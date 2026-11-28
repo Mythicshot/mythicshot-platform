@@ -1,4 +1,4 @@
-// test/harness-run.ts, the helper that runs the cPanel script's Bash file for
+// test/node-tree-run.ts, the helper that runs the cPanel script's Bash file for
 // test/node-cpanel-script.test.ts: a run that hangs is ended at its budget with everything it
 // started, and its temporary folder is gone. Node only; it starts Bash and a subshell.
 import { spawnSync } from "node:child_process";
@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { runTree, stopAll } from "./harness-run.ts";
+import { runTree, stopAll } from "./node-tree-run.ts";
 
 afterAll(stopAll);
 

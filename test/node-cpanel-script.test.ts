@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { NodeDb } from "../src/node/db.ts";
 import { migrate } from "../src/node/migrate.ts";
-import { runTree, stopAll } from "./harness-run.ts";
+import { runTree, stopAll } from "./node-tree-run.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const HARNESS = "deploy/cpanel/test-cpanel.sh";
@@ -74,7 +74,7 @@ const found = findBash();
 
 /**
  * Runs tests of the Bash file with the Bash found: `bash test-cpanel.sh --inside <tests>`, for at
- * most `budgetMs`, through test/harness-run.ts. That helper ends the whole tree at the budget, at
+ * most `budgetMs`, through test/node-tree-run.ts. That helper ends the whole tree at the budget, at
  * the end of the run and at the end of this file or process, and gives the run a temporary folder
  * of its own (the Bash file makes its own under TMPDIR), removed whatever happens. spawnSync's
  * `timeout`, used before, ended bash.exe alone on Windows: the tests it had started in the
