@@ -1,0 +1,151 @@
+// The dashboard's billing screens on a site that sells the yearly price too (0.1.74): the
+// Subscribe page with its choice of plan, its script, and the billing script's card, in the
+// owner's approved words only; and without the setting every page and script as before, byte
+// for byte. Under the same loosened policy as before, with no style attribute, no inline script
+// and nothing loaded from anywhere new.
+import { describe, expect, it } from "vitest";
+import { makeDeps } from "#harness";
+import {
+  BILLING_JS,
+  BILLING_YEARLY_JS,
+  RETURN_HTML,
+  SUBSCRIBE_HTML,
+  SUBSCRIBE_JS,
+  SUBSCRIBE_WORDS,
+  SUBSCRIBE_YEARLY_HTML,
+  SUBSCRIBE_YEARLY_JS,
+  SUBSCRIBE_YEARLY_WORDS,
+  YEARLY_CARD_WORDS,
+} from "../src/dash/billing.ts";
+import { SUBSCRIBE_CSP } from "../src/dash/routes.ts";
+import { DASH_CSS } from "../src/dash/style.ts";
+import { ACCOUNT_PAGE_HEADERS } from "../src/pages.ts";
+import { send } from "./bundle.ts";
+import { withoutSourceLine } from "./dash-checks.ts";
+import { BILLING, BILLING_YEARLY, YEARLY_PRICE, withBilling } from "./fake-stripe.ts";
+
+/** The text a page shows: every text between tags, trimmed, in order. */
+const texts = (html: string) => [...(html.includes("source") ? withoutSourceLine(html) : html).replace(/<script[\s\S]*?<\/script>/g, "").matchAll(/>([^<]+)</g)].map((m) => m[1].trim()).filter((t) => t !== "");
+
+describe("the Subscribe page with the yearly price", () => {
+  it("holds the approved words exactly", () => {
+    expect(SUBSCRIBE_YEARLY_WORDS).toEqual({
+      summary: "$7 a month or $70 a year, plus tax where it applies. 5 GB for tours, images and clips. Cancel any time.",
+      yearly: "Yearly",
+      yearlyPrice: "$70 a year",
+      yearlyNote: "2 months free",
+      monthly: "Monthly",
+      monthlyPrice: "$7 a month",
+    });
+    expect(YEARLY_CARD_WORDS).toEqual({
+      trialText: "Subscribe for $7 a month or $70 a year to get 5 GB and keep everything.",
+      planTitleYearly: "Mythicshot Essentials, $70 a year",
+    });
+  });
+
+  it("shows only the approved new words: the summary in place of today's, and the choice's five, nothing else changed", () => {
+    const before = texts(SUBSCRIBE_HTML);
+    const now = texts(SUBSCRIBE_YEARLY_HTML);
+    const replaced = before.map((t) => (t === SUBSCRIBE_WORDS.summary ? SUBSCRIBE_YEARLY_WORDS.summary : t));
+    const added = now.filter((t) => !replaced.includes(t));
+    expect(added).toEqual(["Yearly", "$70 a year", "2 months free", "Monthly", "$7 a month"]);
+    expect(now.filter((t) => !added.includes(t))).toEqual(replaced);
+    expect(now).not.toContain(SUBSCRIBE_WORDS.summary);
+  });
+
+  it("the choice is a group of two real radio inputs named by the page's heading, yearly first and chosen, above the box", () => {
+    const html = SUBSCRIBE_YEARLY_HTML;
+    const group = html.match(/<fieldset class="plan-choice" id="plan-choice" aria-labelledby="h-page">([\s\S]*?)<\/fieldset>/);
+    expect(group).not.toBeNull();
+    expect(html).toContain('<h1 id="h-page" tabindex="-1">Subscribe to Mythicshot Essentials</h1>');
+    const inputs = [...group![1].matchAll(/<input [^>]*>/g)].map((m) => m[0]);
+    expect(inputs).toEqual(['<input type="radio" name="plan" id="plan-yearly" value="yearly" checked>', '<input type="radio" name="plan" id="plan-monthly" value="monthly">']);
+    // Each input is inside its own label, so the whole option is its name and its target.
+    const labels = [...group![1].matchAll(/<label class="plan-option">([\s\S]*?)<\/label>/g)].map((m) => m[1]);
+    expect(labels).toHaveLength(2);
+    expect(labels[0]).toContain(inputs[0]);
+    expect(labels[1]).toContain(inputs[1]);
+    expect(texts(`<p>${labels[0]}</p>`)).toEqual(["Yearly", "$70 a year", "2 months free"]);
+    expect(texts(`<p>${labels[1]}</p>`)).toEqual(["Monthly", "$7 a month"]);
+    // Above the box Stripe's form mounts in, below the message line.
+    expect(html.indexOf('id="subscribe-message"')).toBeLessThan(html.indexOf('id="plan-choice"'));
+    expect(html.indexOf('id="plan-choice"')).toBeLessThan(html.indexOf('<div class="checkout" id="checkout"></div>'));
+  });
+
+  it("is otherwise the page of before: the same scripts in the same order, no style attribute, no inline script or handler, no key, nothing from elsewhere", () => {
+    expect(SUBSCRIBE_YEARLY_HTML.replace(/  <fieldset class="plan-choice"[\s\S]*?<\/fieldset>\n/, "").replace(SUBSCRIBE_YEARLY_WORDS.summary, SUBSCRIBE_WORDS.summary)).toBe(SUBSCRIBE_HTML);
+    for (const [name, text] of Object.entries({ SUBSCRIBE_YEARLY_HTML, SUBSCRIBE_YEARLY_JS, BILLING_YEARLY_JS })) {
+      expect(text, name).not.toMatch(/\b(?:pk|rk|sk)_(?:test|live)|whsec_|price_/);
+      expect(text, name).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
+      if (name.endsWith("_HTML")) {
+        expect(text, name).not.toMatch(/<[^>]*\son[a-z]+\s*=/i);
+        expect(text, name).not.toMatch(/style="/);
+        for (const tag of text.match(/<script[^>]*>/g) ?? []) expect(tag).toMatch(/ src="/);
+      } else {
+        expect(text, name).not.toMatch(/\.on[a-z]+\s*=[^=]|setAttribute\(\s*"on/);
+      }
+    }
+    expect([...SUBSCRIBE_YEARLY_HTML.matchAll(/(?:src|href)="(https?:[^"]*)"/g)].map((m) => m[1])).toEqual([...SUBSCRIBE_HTML.matchAll(/(?:src|href)="(https?:[^"]*)"/g)].map((m) => m[1]));
+  });
+
+  it("its script asks for the plan chosen by name, never a price, and writes no text of its own", () => {
+    expect(SUBSCRIBE_YEARLY_JS).toContain('Dash.api("POST", "/api/v1/billing/checkout", { plan: plan })');
+    expect(SUBSCRIBE_YEARLY_JS).toContain("createEmbeddedCheckoutPage({ clientSecret: secret })");
+    expect(SUBSCRIBE_YEARLY_JS).toContain('checkout.mount("#checkout")');
+    expect([...new Set(SUBSCRIBE_YEARLY_JS.match(/"[^"]*"/g))].sort()).toEqual(
+      ['"#checkout"', '"/api/v1/billing/checkout"', '"POST"', '"add"', '"change"', '"checkout"', '"function"', '"monthly"', '"mounted"', '"object"', '"plan-monthly"', '"plan-yearly"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"yearly"'].sort(),
+    );
+    expect(SUBSCRIBE_YEARLY_JS).not.toMatch(/textContent\s*=\s*"|createTextNode|innerText/);
+    expect(SUBSCRIBE_YEARLY_JS).not.toMatch(/location|localStorage|sessionStorage|history/);
+  });
+
+  it("the billing script's card takes the trial sentence naming both prices and the title of the subscription's own plan", () => {
+    const enc = (w: string) => JSON.stringify(w).slice(1, -1);
+    expect(BILLING_YEARLY_JS).toContain(enc("Subscribe for $7 a month or $70 a year to get 5 GB and keep everything."));
+    expect(BILLING_YEARLY_JS).not.toContain(enc("Subscribe for $7 a month to get 5 GB and keep everything."));
+    expect(BILLING_YEARLY_JS).toContain(enc("Mythicshot Essentials, $7 a month"));
+    expect(BILLING_YEARLY_JS).toContain(enc("Mythicshot Essentials, $70 a year"));
+    expect(BILLING_YEARLY_JS.match(/title\.textContent = s\.interval === "year" \? W\.planTitleYearly : W\.planTitle;/g)).toHaveLength(2);
+    // Nothing else of the script differs.
+    const back = BILLING_YEARLY_JS.replaceAll('s.interval === "year" ? W.planTitleYearly : W.planTitle', "W.planTitle")
+      .replace(enc(YEARLY_CARD_WORDS.trialText), enc("Subscribe for $7 a month to get 5 GB and keep everything."))
+      .replace(`,"planTitleYearly":${JSON.stringify(YEARLY_CARD_WORDS.planTitleYearly)}`, "");
+    expect(back).toBe(BILLING_JS);
+    expect(BILLING_JS).not.toContain("interval");
+  });
+
+  it("the stylesheet draws the choice with the brand's tokens only, wrapping to one above the other on a phone", () => {
+    const rules = [...DASH_CSS.matchAll(/^(\.plan-[a-z-]+(?:[: ][^{]*)?) \{([^}]*)\}/gm)];
+    expect(rules.map((r) => r[1].trim())).toEqual([".plan-choice", ".plan-option", ".plan-option:has(input:checked)", ".plan-option input", ".plan-text", ".plan-name", ".plan-price", ".plan-note"]);
+    for (const [, sel, body] of rules) {
+      expect(body, sel).not.toMatch(/#[0-9a-f]{3,8}\b|rgb|hsl|url\(|px solid (?!var)/i);
+      expect(body, sel).not.toMatch(/overflow-x|100vw|min-width: [1-9]/);
+    }
+    expect(rules[0][2]).toContain("flex-wrap: wrap");
+    expect(rules[1][2]).toContain("flex: 1 1 180px");
+  });
+});
+
+describe("the routes with the yearly price", () => {
+  it("serve the yearly page, its script and the yearly billing script at the same paths, the page under the same policy", async () => {
+    const { deps } = await makeDeps();
+    withBilling(deps, BILLING_YEARLY);
+    const page = await send(deps, "GET", "/billing/subscribe");
+    expect(page.status).toBe(200);
+    expect(Object.fromEntries(page.headers.entries())).toEqual({ ...ACCOUNT_PAGE_HEADERS, "content-security-policy": SUBSCRIBE_CSP, "content-type": "text/html; charset=utf-8" });
+    expect(page.text).toContain(SUBSCRIBE_YEARLY_WORDS.summary);
+    expect(page.text).toContain('id="plan-choice"');
+    expect(page.text).not.toContain(YEARLY_PRICE);
+    expect((await send(deps, "GET", "/dash/billing-subscribe.js")).text).toBe(SUBSCRIBE_YEARLY_JS);
+    expect((await send(deps, "GET", "/dash/billing.js")).text).toBe(BILLING_YEARLY_JS);
+    expect(withoutSourceLine((await send(deps, "GET", "/billing/return")).text)).toBe(withoutSourceLine(RETURN_HTML));
+  });
+
+  it("without the yearly price serve the pages and scripts of before, byte for byte", async () => {
+    const { deps } = await makeDeps();
+    withBilling(deps, BILLING);
+    expect(withoutSourceLine((await send(deps, "GET", "/billing/subscribe")).text)).toBe(withoutSourceLine(SUBSCRIBE_HTML));
+    expect((await send(deps, "GET", "/dash/billing-subscribe.js")).text).toBe(SUBSCRIBE_JS);
+    expect((await send(deps, "GET", "/dash/billing.js")).text).toBe(BILLING_JS);
+  });
+});
