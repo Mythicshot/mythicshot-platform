@@ -93,10 +93,21 @@ describe("the Subscribe page with the yearly price", () => {
     expect(SUBSCRIBE_YEARLY_JS).toContain("createEmbeddedCheckoutPage({ clientSecret: secret })");
     expect(SUBSCRIBE_YEARLY_JS).toContain('checkout.mount("#checkout")');
     expect([...new Set(SUBSCRIBE_YEARLY_JS.match(/"[^"]*"/g))].sort()).toEqual(
-      ['"#checkout"', '"/api/v1/billing/checkout"', '"POST"', '"add"', '"change"', '"checkout"', '"function"', '"monthly"', '"mounted"', '"object"', '"plan-monthly"', '"plan-yearly"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"yearly"'].sort(),
+      ['"#checkout"', '"/account"', '"/api/v1/billing/checkout"', '"POST"', '"add"', '"already_subscribed"', '"change"', '"checkout"', '"function"', '"monthly"', '"mounted"', '"object"', '"plan-monthly"', '"plan-yearly"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"yearly"'].sort(),
     );
     expect(SUBSCRIBE_YEARLY_JS).not.toMatch(/textContent\s*=\s*"|createTextNode|innerText/);
-    expect(SUBSCRIBE_YEARLY_JS).not.toMatch(/location|localStorage|sessionStorage|history/);
+    // The one navigation: to the Account page, when the server says the workspace is subscribed already. No secret goes into an address or storage.
+    expect(SUBSCRIBE_YEARLY_JS.match(/location\.[a-z]+\([^)]*\)/g)).toEqual(['location.assign("/account")']);
+    expect(SUBSCRIBE_YEARLY_JS).toContain('res.status === 409 && d !== null && typeof d === "object" && d.error === "already_subscribed"');
+    expect(SUBSCRIBE_YEARLY_JS).not.toMatch(/localStorage|sessionStorage|history|location\.(?:href|search|hash)/);
+  });
+
+  it("without the setting the billing script differs from before only in the title of a yearly subscription", () => {
+    const enc = (w: string) => JSON.stringify(w).slice(1, -1);
+    expect(BILLING_JS).toContain(enc("Subscribe for $7 a month to get 5 GB and keep everything."));
+    expect(BILLING_JS).not.toContain(enc(YEARLY_CARD_WORDS.trialText));
+    expect(BILLING_JS.match(/title\.textContent = s\.interval === "year" \? W\.planTitleYearly : W\.planTitle;/g)).toHaveLength(2);
+    expect(BILLING_JS).toContain(enc("Mythicshot Essentials, $70 a year"));
   });
 
   it("the billing script's card takes the trial sentence naming both prices and the title of the subscription's own plan", () => {
@@ -106,17 +117,16 @@ describe("the Subscribe page with the yearly price", () => {
     expect(BILLING_YEARLY_JS).toContain(enc("Mythicshot Essentials, $7 a month"));
     expect(BILLING_YEARLY_JS).toContain(enc("Mythicshot Essentials, $70 a year"));
     expect(BILLING_YEARLY_JS.match(/title\.textContent = s\.interval === "year" \? W\.planTitleYearly : W\.planTitle;/g)).toHaveLength(2);
-    // Nothing else of the script differs.
-    const back = BILLING_YEARLY_JS.replaceAll('s.interval === "year" ? W.planTitleYearly : W.planTitle', "W.planTitle")
-      .replace(enc(YEARLY_CARD_WORDS.trialText), enc("Subscribe for $7 a month to get 5 GB and keep everything."))
-      .replace(`,"planTitleYearly":${JSON.stringify(YEARLY_CARD_WORDS.planTitleYearly)}`, "");
-    expect(back).toBe(BILLING_JS);
-    expect(BILLING_JS).not.toContain("interval");
+    // Nothing else of the script differs from the one without the setting.
+    expect(BILLING_YEARLY_JS.replace(enc(YEARLY_CARD_WORDS.trialText), enc("Subscribe for $7 a month to get 5 GB and keep everything."))).toBe(BILLING_JS);
   });
 
   it("the stylesheet draws the choice with the brand's tokens only, wrapping to one above the other on a phone", () => {
     const rules = [...DASH_CSS.matchAll(/^(\.plan-[a-z-]+(?:[: ][^{]*)?) \{([^}]*)\}/gm)];
-    expect(rules.map((r) => r[1].trim())).toEqual([".plan-choice", ".plan-option", ".plan-option:has(input:checked)", ".plan-option input", ".plan-text", ".plan-name", ".plan-price", ".plan-note"]);
+    expect(rules.map((r) => r[1].trim())).toEqual([".plan-choice", ".plan-option", ".plan-option:has(input:checked)", ".plan-option input", ".plan-option:has(input:focus-visible)", ".plan-text", ".plan-name", ".plan-price", ".plan-note"]);
+    // The option holding the focused radio is outlined with the focus token; the radio keeps the page's own :focus-visible outline where :has is not supported.
+    expect(rules[4][2].trim()).toBe("outline: 2px solid var(--focus); outline-offset: 2px;");
+    expect(DASH_CSS).toMatch(/^:focus-visible \{ outline: 2px solid var\(--focus\);/m);
     for (const [, sel, body] of rules) {
       expect(body, sel).not.toMatch(/#[0-9a-f]{3,8}\b|rgb|hsl|url\(|px solid (?!var)/i);
       expect(body, sel).not.toMatch(/overflow-x|100vw|min-width: [1-9]/);

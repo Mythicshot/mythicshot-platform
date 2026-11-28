@@ -28,7 +28,10 @@
 // SUBSCRIBE_YEARLY_JS, BILLING_YEARLY_JS): the summary names both prices, a choice of the two
 // plans (yearly first and chosen) stands above the box, the trial card names both prices, and
 // the plan's title names the subscription's own price. Every new sentence is the owner's
-// approved wording. Without the setting every page and script is the one of before, byte for byte.
+// approved wording. Without the setting the pages and the Subscribe script are the ones of before;
+// the billing script differs in one thing only: a subscription stored on a yearly price (the
+// setting removed since) keeps its own title, "..., $70 a year". The shared stylesheet holds the
+// choice's .plan-* rules on every site, used only where the choice is shown.
 import { BOTH_PRICES_WORDS, MONTHLY_PRICE_WORDS, PLAN_NAME, RETURN_PATH, SUBSCRIBE_PATH, YEARLY_PRICE_WORDS } from "../billing-rules.ts";
 import { DOWNLOAD_ALL_BUILT } from "../removal-rules.ts";
 import { STRIPE_JS_URL } from "../stripe.ts";
@@ -161,13 +164,13 @@ const COMMON = `  var MONTHS = ${JSON.stringify(MONTHS)};
   function num(v) { return typeof v === "number" && isFinite(v) ? v : null; }`;
 
 /**
- * The billing script. `yearly`: the site sells the yearly price too, and the card takes
- * YEARLY_CARD_WORDS, its plan title by the answer's `interval`; without it the script is the
- * one of before, byte for byte.
+ * The billing script. The plan's title follows the answer's `interval` on every site, so a yearly
+ * subscription keeps its own title also once the yearly setting is removed. `yearly`: the site
+ * sells the yearly price too, and the trial's sentence names both prices.
  */
 function billingJs(yearly: boolean): string {
-  const words = yearly ? { ...WORDS, trialText: YEARLY_CARD_WORDS.trialText, planTitleYearly: YEARLY_CARD_WORDS.planTitleYearly } : WORDS;
-  const planTitle = yearly ? 's.interval === "year" ? W.planTitleYearly : W.planTitle' : "W.planTitle";
+  const words = { ...WORDS, ...(yearly ? { trialText: YEARLY_CARD_WORDS.trialText } : {}), planTitleYearly: YEARLY_CARD_WORDS.planTitleYearly };
+  const planTitle = 's.interval === "year" ? W.planTitleYearly : W.planTitle';
   return `(function () {
   "use strict";
   var W = ${JSON.stringify(words)};
@@ -356,7 +359,7 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
 }
 
 export const BILLING_JS = billingJs(false);
-/** The billing script of a site that sells the yearly price too. */
+/** The billing script of a site that sells the yearly price too: the trial's sentence names both prices. */
 export const BILLING_YEARLY_JS = billingJs(true);
 
 /**
@@ -444,9 +447,16 @@ export const SUBSCRIBE_JS = `(function () {
  * plan chosen, `{ plan: "yearly" }` or `{ plan: "monthly" }`, never a price: the server charges
  * only its own price for that plan. At the start the plan is the one chosen in the page (yearly).
  * A change of the choice takes the form out of the box and asks for the other plan's checkout
- * (the server closes the one before at Stripe). One request at a time: a change made meanwhile is
- * asked for once it is answered, and a form for a plan no longer chosen is never mounted.
+ * (the server closes the one before at Stripe). A change is asked for once the choice has rested
+ * for SETTLE_MS, so moving through the options with the arrow keys makes one checkout, not one per
+ * key. One request at a time: a change made meanwhile is asked for once it is answered, and a form
+ * for a plan no longer chosen is never mounted. When the server says the workspace is subscribed
+ * already (409 already_subscribed: a payment completed just before a change), the page goes to the
+ * Account page, which shows the subscription, instead of the failure sentence.
  */
+/** How long the choice must rest before the other plan's checkout is asked for, in milliseconds. */
+const SETTLE_MS = 400;
+
 export const SUBSCRIBE_YEARLY_JS = `(function () {
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
@@ -485,7 +495,13 @@ export const SUBSCRIBE_YEARLY_JS = `(function () {
   }
   function done(plan) {
     busy = false;
-    if (chosen() !== plan) load();
+    if (chosen() !== plan) later();
+  }
+  // A change is asked for once the choice has rested.
+  var timer = null;
+  function later() {
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(function () { timer = null; load(); }, ${SETTLE_MS});
   }
   function load() {
     var plan = chosen();
@@ -495,6 +511,10 @@ export const SUBSCRIBE_YEARLY_JS = `(function () {
     $("subscribe-message").hidden = true;
     Dash.api("POST", "/api/v1/billing/checkout", { plan: plan }).then(function (res) {
       var d = res.data;
+      if (res.status === 409 && d !== null && typeof d === "object" && d.error === "already_subscribed") {
+        location.assign("/account");
+        return;
+      }
       if (res.status !== 200 || d === null || typeof d !== "object" || typeof d.client_secret !== "string" || typeof d.publishable_key !== "string") {
         failed(res);
         done(plan);
@@ -534,7 +554,7 @@ export const SUBSCRIBE_YEARLY_JS = `(function () {
     }
     ["plan-yearly", "plan-monthly"].forEach(function (id) {
       var input = $(id);
-      if (input !== null) input.addEventListener("change", load);
+      if (input !== null) input.addEventListener("change", later);
     });
     load();
   });

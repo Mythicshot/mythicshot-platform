@@ -416,6 +416,8 @@ h1 { font-size: 20px; line-height: 28px; font-weight: 700; margin: 0 0 4px; }
 .plan-option { flex: 1 1 180px; display: flex; gap: 12px; align-items: flex-start; min-width: 0; padding: 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); color: var(--text); cursor: pointer; }
 .plan-option:has(input:checked) { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); background: var(--selection); }
 .plan-option input { flex: 0 0 auto; width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--primary); }
+/* The option that holds the focused radio is outlined as every focused control is. Where :has is not supported this rule is dropped on its own, and the radio keeps its own outline from :focus-visible above. */
+.plan-option:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .plan-text { min-width: 0; }
 .plan-name { display: block; font-weight: 700; }
 .plan-price { display: block; color: var(--text-muted); font-size: 14px; }
