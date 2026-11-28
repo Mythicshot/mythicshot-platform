@@ -162,6 +162,17 @@ describe("Download all my data: a reader that stops taking bytes (L1, a fake clo
     expect(await askAgain()).toBe(200);
   });
 
+  it("a read that arrives while the idle stop is under way gets the error, never a clean end of a cut-short zip", async () => {
+    const { s, reader, askAgain } = await started();
+    // The idle timer fires and its stop begins; the read comes before the zip's cancel is done.
+    vi.advanceTimersByTime(EXPORT_IDLE_MS);
+    const late = expect(reader.read()).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(1);
+    await late;
+    expect(await exportInProgress(s.deps, s.a.workspaceId, s.deps.now())).toBe(false);
+    expect(await askAgain()).toBe(200);
+  });
+
   it("a reader that keeps taking bytes slowly is stopped at EXPORT_MAX_MS all the same, and the workspace may ask again", async () => {
     const { s, reader, askAgain } = await started();
     let taken = 0;
