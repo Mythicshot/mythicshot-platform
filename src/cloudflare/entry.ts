@@ -1,7 +1,7 @@
 import { createApp } from "../app.ts";
 import { billingFromSettings, type BillingSettings } from "../billing-rules.ts";
 import { billingAddressProblem } from "../billing.ts";
-import { PRICE_MISSING, checkPrice, priceCheckOf, type PriceCheck } from "../billing.ts";
+import { checkPrice, priceCheckOf, priceProblem, type PriceCheck } from "../billing.ts";
 import { stripeOverFetch } from "../stripe.ts";
 import { mediaLimitsProblem } from "../limits.ts";
 import { withBudget } from "../budget.ts";
@@ -28,9 +28,10 @@ import { R2FileStore } from "./files.ts";
  * the three sign-in lifetimes, SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and
  * CONNECTION_MAX_DAYS (src/lifetimes.ts), which an install may add to change a default, nor
  * the four billing settings (src/billing-rules.ts): STRIPE_API_KEY and STRIPE_WEBHOOK_SECRET
- * as secrets, STRIPE_PRICE_ID and STRIPE_PUBLISHABLE_KEY as vars, only on an install that bills.
+ * as secrets, STRIPE_PRICE_ID and STRIPE_PUBLISHABLE_KEY as vars, only on an install that bills,
+ * and the optional fifth, STRIPE_PRICE_ID_YEARLY, a var, only on one that also sells the yearly price.
  */
-type WorkerEnv = Env & { SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = Env & { SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -161,9 +162,9 @@ export function sourceUrlFromWorkerEnv(env: { SOURCE_URL?: unknown }): ReturnTyp
   return sourceUrlSetting(env.SOURCE_URL);
 }
 
-/** The billing settings from the Worker's secrets and vars (billingFromSettings): all four, or billing is off. */
-export function billingFromWorkerEnv(env: { STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown }): ReturnType<typeof billingFromSettings> {
-  return billingFromSettings({ STRIPE_API_KEY: env.STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_ID: env.STRIPE_PRICE_ID, STRIPE_PUBLISHABLE_KEY: env.STRIPE_PUBLISHABLE_KEY });
+/** The billing settings from the Worker's secrets and vars (billingFromSettings): all four, or billing is off; and the optional yearly price beside them. */
+export function billingFromWorkerEnv(env: { STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown }): ReturnType<typeof billingFromSettings> {
+  return billingFromSettings({ STRIPE_API_KEY: env.STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_ID: env.STRIPE_PRICE_ID, STRIPE_PUBLISHABLE_KEY: env.STRIPE_PUBLISHABLE_KEY, STRIPE_PRICE_ID_YEARLY: env.STRIPE_PRICE_ID_YEARLY });
 }
 
 /** The price check of this isolate (src/billing.ts, checkPrice): asked on the first request with billing on, then kept. */
@@ -320,8 +321,9 @@ export default {
     // With billing, Stripe is asked once per isolate, on its first request, for the configured
     // price: a definite "no such price" closes every path; anything else leaves the site serving.
     return checkedPrice(deps).then((price) => {
-      if (price === "missing") {
-        console.error(PRICE_MISSING);
+      const problem = priceProblem(price);
+      if (problem !== null) {
+        console.error(problem);
         return misconfigured();
       }
       return withBudget(deps, request.method, async (metered) => createApp(metered).fetch(request, env, ctx));

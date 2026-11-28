@@ -10,7 +10,7 @@
 // Six mails, five distinct texts: the 30-day and the 7-day mail of a trial and of an ended
 // subscription (the ended 7-day mail without "and the links to them stop working", approved by the
 // owner on 2026-11-24), and the 1-day mail, the same for both.
-import { DAY, SUBSCRIBE_PATH } from "./billing-rules.ts";
+import { BOTH_PRICES_WORDS, DAY, SUBSCRIBE_PATH } from "./billing-rules.ts";
 import type { Mail } from "./mail.ts";
 import { fullDate, type WarningStage } from "./removal-rules.ts";
 
@@ -30,9 +30,13 @@ function isOrigin(origin: unknown): origin is string {
  * Error("bad origin"), and the sweep sends nothing then. For a trial the 30-day mail names the
  * day before the removal day as the trial's end ("If you haven't subscribed by then"): the
  * trial's own end when the mail went on time, and never a day the content is gone by.
+ * `yearly` (0.1.74): the site sells the yearly price too (STRIPE_PRICE_ID_YEARLY), and the line
+ * that names the price names both, in the owner's approved words; without it every mail is the
+ * one of before, byte for byte.
  */
-export function warningMail(to: string, w: WarningOf, origin: string): Mail {
+export function warningMail(to: string, w: WarningOf, origin: string, yearly = false): Mail {
   if (!isOrigin(origin)) throw new Error("bad origin");
+  const keep = yearly ? `To keep them, subscribe for ${BOTH_PRICES_WORDS}: ${origin}${SUBSCRIBE_PATH}` : null;
   const subscribe = `${origin}${SUBSCRIBE_PATH}`;
   const download = `You can download everything in your account first: ${origin}${ACCOUNT_PATH}`;
   const removed = fullDate(w.removalAt);
@@ -42,7 +46,7 @@ export function warningMail(to: string, w: WarningOf, origin: string): Mail {
     subject = "Your Mythicshot trial ends in 30 days";
     lines = [
       `Your trial ends on ${fullDate(w.removalAt - DAY)}. If you haven't subscribed by then, your tours, images and clips are removed and your account is closed.`,
-      `To keep them, subscribe for $7 a month: ${subscribe}`,
+      keep ?? `To keep them, subscribe for $7 a month: ${subscribe}`,
       download,
     ];
   } else if (w.stage === 30) {
@@ -50,7 +54,7 @@ export function warningMail(to: string, w: WarningOf, origin: string): Mail {
     subject = "Your Mythicshot content is removed in 30 days";
     lines = [
       `Your subscription ended on ${fullDate(w.endedAt)}. On ${removed} your tours, images and clips are removed and your account is closed.`,
-      `To keep them, subscribe for $7 a month: ${subscribe}`,
+      keep ?? `To keep them, subscribe for $7 a month: ${subscribe}`,
       download,
     ];
   } else if (w.stage === 7) {
@@ -58,7 +62,7 @@ export function warningMail(to: string, w: WarningOf, origin: string): Mail {
     lines = [
       // An ended subscription's links came down 60 days earlier, so its mail drops that clause (owner, 2026-11-24).
       w.kind === "trial" ? `On ${removed} your tours, images and clips are removed and the links to them stop working.` : `On ${removed} your tours, images and clips are removed.`,
-      `To keep them, subscribe for $7 a month: ${subscribe}`,
+      keep ?? `To keep them, subscribe for $7 a month: ${subscribe}`,
       "If you'd rather leave, there's nothing you need to do.",
       download,
     ];

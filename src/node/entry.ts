@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "../app.ts";
 import { stripeOverFetch } from "../stripe.ts";
-import { PRICE_MISSING, checkPrice } from "../billing.ts";
+import { checkPrice, priceProblem } from "../billing.ts";
 import { withBudget } from "../budget.ts";
 import { setClientAddress } from "../client.ts";
 import { downloadUrlSetting, homeUrlSetting } from "../https-address.ts";
@@ -116,7 +116,8 @@ async function main(): Promise<void> {
   // definite "no such price" stops the start; a key that may not read prices, or no answer, does
   // not (the admin's summary says it could not be checked).
   if (config.billing) {
-    if ((await checkPrice(deps)) === "missing") throw new Error(PRICE_MISSING);
+    const problem = priceProblem(await checkPrice(deps));
+    if (problem !== null) throw new Error(problem);
   }
 
   // Each request gets its own metered ports, as on Cloudflare, so one that goes over the
