@@ -916,13 +916,15 @@ export function exportRoutes(app: Hono, deps: Deps): void {
     const stop = async () => {
       if (ended || stopping) return;
       stopping = true;
-      await zip.cancel().catch(() => {});
-      await end();
+      // The browser is told first, so a read is not held until a slow store call settles; then the
+      // zip is cancelled without waiting for it, and the row released.
       try {
         out?.error(new Error("export stopped"));
       } catch {
         // Already closed.
       }
+      void zip.cancel().catch(() => {});
+      await end();
     };
     const waitForReader = () => {
       clear(idle);
