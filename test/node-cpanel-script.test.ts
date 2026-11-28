@@ -5,7 +5,7 @@
 // that another process holds open in WAL mode. Everything else in that test is a
 // stand-in; no hosting, no network and no container is involved. Where there is no
 // usable Bash the test is skipped with the reason.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -71,6 +71,53 @@ function findBash(): { bash: string } | { reason: string } {
 
 const found = findBash();
 
+/**
+ * Runs tests of the Bash file with the Bash found: `bash test-cpanel.sh --inside <tests>`, for
+ * at most `budgetMs`. The output and the exit code, or `timedOut` with what was printed by then.
+ *
+ * Why not spawnSync with its `timeout`: on Windows that ends bash.exe alone, and the tests it
+ * started in the background (JOBS at a time, each starting hundreds of programs) ran on to
+ * their end, slowing every run after them; three groups in a row then ran past their limit.
+ * Here the whole tree is ended. And the test waits without blocking, so a time-out is said as one.
+ */
+async function runHarness(tests: readonly string[], budgetMs: number): Promise<{ status: number | null; output: string; timedOut: boolean; seconds: number }> {
+  const started = Date.now();
+  const child = spawn((found as { bash: string }).bash, [HARNESS, "--inside", ...tests], { cwd: ROOT, windowsHide: true, detached: process.platform !== "win32" });
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (d: string) => (output += d));
+  child.stderr.setEncoding("utf8").on("data", (d: string) => (output += d));
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    if (child.pid === undefined) return;
+    if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
+    else process.kill(-child.pid, "SIGKILL");
+  }, budgetMs);
+  const status = await new Promise<number | null>((done) => {
+    child.on("error", (err) => {
+      output += `\n(could not run the Bash file: ${err.message})`;
+      done(null);
+    });
+    child.on("close", (code) => done(code));
+  });
+  clearTimeout(timer);
+  return { status, output, timedOut, seconds: Math.round((Date.now() - started) / 1000) };
+}
+
+/**
+ * How long one run of the Bash file may take, for every group here. It is slow work, not a wait:
+ * starting a program under Git Bash on Windows took 0.58 s each on a busy machine (100 in 57 s),
+ * and each test starts hundreds. With two other test runs going, the groups took 242 s (one
+ * test), 332, 433, 552, 586 and 645 s; their earlier limits of 280 and 560 s were crossed at
+ * random. This is about 2.3 times the slowest; only a run that hangs comes near it.
+ */
+const HARNESS_BUDGET_MS = 1_500_000;
+
+/** Says a run that went past its budget as such, with what it printed, rather than as a missing PASS line. */
+function notTimedOut(r: { output: string; timedOut: boolean; seconds: number }): void {
+  expect(r.timedOut, `the Bash file was stopped after ${r.seconds} s, its budget; it had printed:\n${r.output}`).toBe(false);
+}
+
 describe("the cPanel script's backup with a real Node.js", () => {
   it("the Bash file still has the test this file runs", () => {
     expect(readFileSync(join(ROOT, HARNESS), "utf8")).toMatch(new RegExp(`^${TEST}\\(\\) \\{$`, "m"));
@@ -92,27 +139,29 @@ describe("the cPanel script's backup with a real Node.js", () => {
     expect([...new Set(names)].sort()).toEqual(["app.example.com", "appp.example.com", "demo.example.com", "other.example.com", "sub.domain.example.org", "tours.example.com"]);
   });
 
-  it.skipIf("reason" in found)(`copies a database in use, row in the WAL included, and checks the copy${"reason" in found ? ` (skipped: ${found.reason})` : ""}`, () => {
-    const r = spawnSync((found as { bash: string }).bash, [HARNESS, "--inside", TEST], { cwd: ROOT, encoding: "utf8", timeout: 280_000, windowsHide: true });
-    const output = `${r.stdout}\n${r.stderr}`;
+  it.skipIf("reason" in found)(`copies a database in use, row in the WAL included, and checks the copy${"reason" in found ? ` (skipped: ${found.reason})` : ""}`, async () => {
+    const r = await runHarness([TEST], HARNESS_BUDGET_MS);
+    notTimedOut(r);
+    const output = r.output;
     // Run, and passed: not skipped inside the Bash file for want of a Node.js.
     expect(output).toContain(`PASS  ${TEST}`);
     expect(output).toMatch(/^1 passed, 0 failed, 0 skipped$/m);
     expect(r.status, output).toBe(0);
-  }, 300_000);
+  }, HARNESS_BUDGET_MS + 60_000);
 
   it("the Bash file has every test of the admin command", () => {
     const harness = readFileSync(join(ROOT, HARNESS), "utf8");
     for (const name of ADMIN_TESTS) expect(harness, name).toMatch(new RegExp(`^${name}\\(\\) \\{$`, "m"));
   });
 
-  it.skipIf("reason" in found)(`runs the admin command through cpanel.sh: in the app's Node.js, with the settings the app gets, its arguments unchanged${"reason" in found ? ` (skipped: ${found.reason})` : ""}`, () => {
-    const r = spawnSync((found as { bash: string }).bash, [HARNESS, "--inside", ...ADMIN_TESTS], { cwd: ROOT, encoding: "utf8", timeout: 280_000, windowsHide: true });
-    const output = `${r.stdout}\n${r.stderr}`;
+  it.skipIf("reason" in found)(`runs the admin command through cpanel.sh: in the app's Node.js, with the settings the app gets, its arguments unchanged${"reason" in found ? ` (skipped: ${found.reason})` : ""}`, async () => {
+    const r = await runHarness(ADMIN_TESTS, HARNESS_BUDGET_MS);
+    notTimedOut(r);
+    const output = r.output;
     for (const name of ADMIN_TESTS) expect(output, name).toContain(`PASS  ${name}`);
     expect(output).toMatch(new RegExp(`^${ADMIN_TESTS.length} passed, 0 failed, 0 skipped$`, "m"));
     expect(r.status, output).toBe(0);
-  }, 300_000);
+  }, HARNESS_BUDGET_MS + 60_000);
 });
 
 /**
@@ -148,14 +197,14 @@ describe("the licence and the notices in the installed copy", () => {
     expect(harness).toContain(`printf '# notices, as shipped with %s\\n' "$v" >"$d/THIRD-PARTY-NOTICES.md"`);
   });
 
-  it.skipIf("reason" in found)(`install and update copy both, an update from a version without them and its way back work, an archive without them is refused${"reason" in found ? ` (skipped: ${found.reason})` : ""}`, () => {
-    const r = spawnSync((found as { bash: string }).bash, [HARNESS, "--inside", ...NOTICE_TESTS], { cwd: ROOT, encoding: "utf8", timeout: 560_000, windowsHide: true });
-    const output = `${r.stdout}\n${r.stderr}`;
+  it.skipIf("reason" in found)(`install and update copy both, an update from a version without them and its way back work, an archive without them is refused${"reason" in found ? ` (skipped: ${found.reason})` : ""}`, async () => {
+    const r = await runHarness(NOTICE_TESTS, HARNESS_BUDGET_MS);
+    notTimedOut(r);
+    const output = r.output;
     for (const name of NOTICE_TESTS) expect(output, name).toContain(`PASS  ${name}`);
     expect(output).toMatch(new RegExp(`^${NOTICE_TESTS.length} passed, 0 failed, 0 skipped$`, "m"));
     expect(r.status, output).toBe(0);
-    // Each of them takes a minute or two under Git Bash on Windows; run side by side they fit the limit.
-  }, 600_000);
+  }, HARNESS_BUDGET_MS + 60_000);
 });
 
 /** The test of the refusal to go back while a tour is restricted (stand-ins only; it runs here too, being one). */
@@ -166,14 +215,14 @@ describe("the way back while a tour is restricted", () => {
     for (const name of RESTRICTED_TESTS) expect(readFileSync(join(ROOT, HARNESS), "utf8")).toMatch(new RegExp(`^${name}\\(\\) \\{$`, "m"));
   });
 
-  it.skipIf("reason" in found)(`refuses the commands to go back and a downgrade below 0.1.38 while a tour is restricted or the database cannot be read, names the backup and what restoring it loses${"reason" in found ? ` (skipped: ${found.reason})` : ""}`, () => {
-    const r = spawnSync((found as { bash: string }).bash, [HARNESS, "--inside", ...RESTRICTED_TESTS], { cwd: ROOT, encoding: "utf8", timeout: 280_000, windowsHide: true });
-    const output = `${r.stdout}
-${r.stderr}`;
+  it.skipIf("reason" in found)(`refuses the commands to go back and a downgrade below 0.1.38 while a tour is restricted or the database cannot be read, names the backup and what restoring it loses${"reason" in found ? ` (skipped: ${found.reason})` : ""}`, async () => {
+    const r = await runHarness(RESTRICTED_TESTS, HARNESS_BUDGET_MS);
+    notTimedOut(r);
+    const output = r.output;
     for (const name of RESTRICTED_TESTS) expect(output, name).toContain(`PASS  ${name}`);
     expect(output).toMatch(new RegExp(`^${RESTRICTED_TESTS.length} passed, 0 failed, 0 skipped$`, "m"));
     expect(r.status, output).toBe(0);
-  }, 300_000);
+  }, HARNESS_BUDGET_MS + 60_000);
 
   it("the check's own program and statements, run with this Node.js on real databases: 0 before migration 0014 and with public tours only, else the restricted tours and the moves under way", async () => {
     const script = readFileSync(join(ROOT, "deploy/cpanel/cpanel.sh"), "utf8");
@@ -234,14 +283,14 @@ describe("files on R2 in the cPanel script", () => {
     expect(script).toContain(String.raw`v="$(sed -n -e '1s/^\xEF\xBB\xBF//' -e 's/\xC2\xA0/ /g' -e 's/^[[:space:]]*FILE_STORE=//p' "$SETTINGS" | tr -d '\r')"`);
   });
 
-  it.skipIf("reason" in found)(`backup and status say the files on R2 are not in the backup, and update refuses a version before 0.1.71 while they are${"reason" in found ? ` (skipped: ${found.reason})` : ""}`, () => {
-    const r = spawnSync((found as { bash: string }).bash, [HARNESS, "--inside", ...R2_TESTS], { cwd: ROOT, encoding: "utf8", timeout: 560_000, windowsHide: true });
-    const output = `${r.stdout}\n${r.stderr}`;
+  it.skipIf("reason" in found)(`backup and status say the files on R2 are not in the backup, and update refuses a version before 0.1.71 while they are${"reason" in found ? ` (skipped: ${found.reason})` : ""}`, async () => {
+    const r = await runHarness(R2_TESTS, HARNESS_BUDGET_MS);
+    notTimedOut(r);
+    const output = r.output;
     for (const name of R2_TESTS) expect(output, name).toContain(`PASS  ${name}`);
     expect(output).toMatch(new RegExp(`^${R2_TESTS.length} passed, 0 failed, 0 skipped$`, "m"));
     expect(r.status, output).toBe(0);
-    // Each takes a minute or two under Git Bash on Windows; side by side they fit the limit.
-  }, 600_000);
+  }, HARNESS_BUDGET_MS + 60_000);
 });
 
 /** The tests of the refusal to go back while a shared image or clip is restricted (stand-ins only). */
@@ -252,14 +301,14 @@ describe("the way back while a shared item is restricted", () => {
     for (const name of RESTRICTED_ITEM_TESTS) expect(readFileSync(join(ROOT, HARNESS), "utf8")).toMatch(new RegExp(`^${name}\\(\\) \\{$`, "m"));
   });
 
-  it.skipIf("reason" in found)(`refuses the commands to go back and a downgrade below 0.1.47 while an item is restricted or the database cannot be read${"reason" in found ? ` (skipped: ${found.reason})` : ""}`, () => {
-    const r = spawnSync((found as { bash: string }).bash, [HARNESS, "--inside", ...RESTRICTED_ITEM_TESTS], { cwd: ROOT, encoding: "utf8", timeout: 280_000, windowsHide: true });
-    const output = `${r.stdout}
-${r.stderr}`;
+  it.skipIf("reason" in found)(`refuses the commands to go back and a downgrade below 0.1.47 while an item is restricted or the database cannot be read${"reason" in found ? ` (skipped: ${found.reason})` : ""}`, async () => {
+    const r = await runHarness(RESTRICTED_ITEM_TESTS, HARNESS_BUDGET_MS);
+    notTimedOut(r);
+    const output = r.output;
     for (const name of RESTRICTED_ITEM_TESTS) expect(output, name).toContain(`PASS  ${name}`);
     expect(output).toMatch(new RegExp(`^${RESTRICTED_ITEM_TESTS.length} passed, 0 failed, 0 skipped$`, "m"));
     expect(r.status, output).toBe(0);
-  }, 300_000);
+  }, HARNESS_BUDGET_MS + 60_000);
 
   it("the check's own program and statements, run with this Node.js on real databases: 0 before migration 0016 and with public items only, else the restricted items", async () => {
     const script = readFileSync(join(ROOT, "deploy/cpanel/cpanel.sh"), "utf8");
