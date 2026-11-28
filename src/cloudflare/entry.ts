@@ -7,7 +7,7 @@ import { mediaLimitsProblem } from "../limits.ts";
 import { withBudget } from "../budget.ts";
 import { sweepWithinBudget, type SweepSummary } from "../billing-sweep.ts";
 import { storageSweepWithinBudget, type StorageSweepSummary } from "../storage-alert.ts";
-import { monitorWithinBudget, type MonitorSummary } from "../monitor.ts";
+import { scheduledJobs } from "../scheduled.ts";
 import { parseEmail } from "../accounts.ts";
 import { setClientAddress } from "../client.ts";
 import { SOURCE_URL_DEFAULT, downloadUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
@@ -245,14 +245,17 @@ export function operatorMailFromWorkerEnv(env: { OPERATOR_MAIL_TO?: unknown }): 
 }
 
 /**
- * The monitor on Workers (src/monitor.ts): one run within the call budget of one invocation, the
- * files always on R2. What the scheduled handler below runs after the two sweeps. This target sends
- * no mail in this version, so the deps carry no mailer: every result is recorded, and nothing is
- * mailed, whatever OPERATOR_MAIL_TO says. NOT wired to a timer: wrangler.jsonc has no cron trigger,
- * so it runs only once an install adds one (hourly, such as "7 * * * *"). Settings that cannot be
- * used make it do nothing.
+ * What the scheduled handler below runs (src/scheduled.ts): the monitor first, then the billing
+ * sweep and the storage sweep, all three on ONE call meter, so the whole invocation stays within
+ * the call budget. The files are always on R2. This target sends no mail in this version, so the
+ * deps carry no mailer: the monitor records every result and mails nothing, whatever
+ * OPERATOR_MAIL_TO says; it learns its interval from its own runs, since the cron trigger is the
+ * install's own. NOT wired to a timer: wrangler.jsonc has no cron trigger, so it runs only once an
+ * install adds one (hourly, such as "7 * * * *"). Settings that cannot be used make it do nothing;
+ * a billing address that cannot be used leaves the billing sweep out. Answers the calls made, or
+ * null when nothing ran.
  */
-export async function scheduledMonitor(env: WorkerEnv): Promise<MonitorSummary | null> {
+export async function scheduledAll(env: WorkerEnv & { BILLING_REMOVAL?: unknown }): Promise<{ calls: number } | null> {
   const hosts = hostsFromWorkerEnv(env);
   const allowance = allowanceFromWorkerEnv(env);
   const billing = billingFromWorkerEnv(env);
@@ -261,7 +264,7 @@ export async function scheduledMonitor(env: WorkerEnv): Promise<MonitorSummary |
     return null;
   }
   const deps = depsFromEnv(env, hosts.hosts, allowance.bytes, undefined, billing.billing);
-  return (await monitorWithinBudget(deps, { operatorTo: operatorMailFromWorkerEnv(env), store: "r2" })).summary;
+  return scheduledJobs(deps, { removalSetting: env.BILLING_REMOVAL, operatorTo: operatorMailFromWorkerEnv(env), billingSweep: billingAddressProblem(deps.config) === null });
 }
 
 /** The answer to every request while a setting cannot be used. */
@@ -270,17 +273,14 @@ function misconfigured(): Response {
 }
 
 export default {
-  // The billing sweep, the storage sweep and the monitor, for a cron trigger an install may add
-  // (scheduledSweep, scheduledStorageSweep and scheduledMonitor above); none is configured. Each
-  // runs whatever the one before it did: one that fails is one fixed line, and the next still runs,
-  // so the monitor can say that a sweep has not run.
-  async scheduled(_controller: ScheduledController, env: WorkerEnv, _ctx: ExecutionContext): Promise<void> {
-    for (const [name, job] of [["billing sweep", scheduledSweep], ["storage sweep", scheduledStorageSweep], ["monitor", scheduledMonitor]] as const) {
-      try {
-        await job(env);
-      } catch {
-        console.error(`${name}: the scheduled run stopped on an unexpected error`);
-      }
+  // The monitor, the billing sweep and the storage sweep on one call meter, for a cron trigger an
+  // install may add (scheduledAll above); none is configured. Each runs whatever the one before it
+  // did: one that fails is one fixed line, and the next still runs.
+  async scheduled(_controller: ScheduledController, env: WorkerEnv & { BILLING_REMOVAL?: unknown }, _ctx: ExecutionContext): Promise<void> {
+    try {
+      await scheduledAll(env);
+    } catch {
+      console.error("scheduled: the run stopped on an unexpected error");
     }
   },
   fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response> {

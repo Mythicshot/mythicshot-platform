@@ -14,6 +14,7 @@
 //   node dist/node/admin.js storage-sweep --clear-claim <workspace id>
 //   node dist/node/admin.js r2-check
 //   node dist/node/admin.js monitor
+//   node dist/node/admin.js monitor --forget-safety-copy
 //   node dist/node/admin.js files-copy --from disk --to r2 --app-is-stopped [--dry-run] [--remove-extra]
 //   node dist/node/admin.js files-copy --from r2 --to disk --app-is-stopped [--dry-run] [--remove-extra]
 //
@@ -43,6 +44,7 @@ import { clearStorageClaim, storageSweep, storageSweepLines } from "../storage-a
 import type { Mailer } from "../mail.ts";
 import { recordingMailer } from "../mail-record.ts";
 import { monitorLines, runMonitor } from "../monitor.ts";
+import { forgetSafetyCopy } from "../monitor-checks.ts";
 import type { Config, Deps, FileStore } from "../ports.ts";
 import { removalSwitchedOn } from "../removal-rules.ts";
 import { stripeOverFetch, type Stripe } from "../stripe.ts";
@@ -188,6 +190,8 @@ const usage = (name: string): string[] => [
   "      With the five R2 settings in the settings file, whatever FILE_STORE says: mark each bucket with its role the first time (r2-check/role.txt) and check that mark every time after, so two swapped bucket names are found; then write one small probe file to each bucket, read it back, compare it, delete it and check that it is gone. Prints one line per bucket and a verdict.",
   "  monitor",
   "      Run the monitor's checks once, store their results, and mail the operator (OPERATOR_MAIL_TO) what is due: an urgent problem at once, the daily digest, the weekly all-clear. Prints one line per check. Run it every hour.",
+  "  monitor --forget-safety-copy",
+  "      After the safety copy was retired on purpose (its Worker, its status file and its install marker removed): forget that it was ever seen, so the monitor says \"not set up\" for it again instead of alarming.",
   "  files-copy --from disk --to r2 --app-is-stopped [--dry-run] [--remove-extra --expect-extra <n>]",
   "  files-copy --from r2 --to disk --app-is-stopped [--dry-run] [--remove-extra --expect-extra <n>]",
   "      Copy the files to the side the site does not serve from now: the data folder's private files and the private bucket, its public files and the public bucket, never one into the other. Each file is copied with its type and cache control and read back to compare its size and SHA-256; one already the same is left alone, so it can be run again. A file at the destination that the source does not hold is counted and left in place. Prints counts. It refuses to write to the side FILE_STORE names, and to run before r2-check has marked both buckets. Run it only with the app stopped, and say so with --app-is-stopped: a copy while files are being written can leave a deleted file, or a picture of a tour just made restricted, behind at the destination. With --dry-run, counts what it would do and changes nothing.",
@@ -313,6 +317,7 @@ type Parsed =
   | { kind: "storage-clear-claim"; workspaceId: string }
   | { kind: "r2-check" }
   | { kind: "monitor" }
+  | { kind: "monitor-forget" }
   | FilesCopy;
 
 type FilesCopy = { kind: "files-copy"; from: "disk" | "r2"; to: "disk" | "r2"; dryRun: boolean; stopped: boolean; removeExtra: boolean; expectExtra: number | null };
@@ -346,7 +351,7 @@ function parseArgs(argv: readonly string[]): Parsed | null {
     return null;
   }
   if (argv[0] === "r2-check") return argv.length === 1 ? { kind: "r2-check" } : null;
-  if (argv[0] === "monitor") return argv.length === 1 ? { kind: "monitor" } : null;
+  if (argv[0] === "monitor") return argv.length === 1 ? { kind: "monitor" } : argv.length === 2 && argv[1] === "--forget-safety-copy" ? { kind: "monitor-forget" } : null;
   if (argv[0] === "files-copy") return parseFilesCopy(argv.slice(1));
   // The terms commands take words, not options: exactly these shapes and nothing more.
   if (argv[0] === "terms") {
@@ -574,10 +579,16 @@ export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (lin
       return await storageSweepCommand(parsed.dryRun, db, config, env, out, opts);
     }
 
-    if (parsed.kind === "monitor") {
+    if (parsed.kind === "monitor" || parsed.kind === "monitor-forget") {
       if ((await db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [MONITOR_MIGRATION])) === null) {
         out(SAID.older);
         return 1;
+      }
+      if (parsed.kind === "monitor-forget") {
+        await forgetSafetyCopy(db);
+        // UNAPPROVED wording.
+        out("The monitor forgot the safety copy: it says \"not set up\" for it until a status file or its install marker is seen again.");
+        return 0;
       }
       return await monitorCommand(db, config, env, out, opts);
     }
@@ -740,8 +751,8 @@ async function storageSweepCommand(dryRun: boolean, db: NodeDb, config: Config, 
 
 /**
  * monitor (src/monitor.ts): with the site's own data folder, its file store, its mail (sent
- * directly, as the sweeps send, and recorded like every send) and the operator's address from
- * OPERATOR_MAIL_TO, one run of the monitor. Prints the run's lines: one per check, and counts of
+ * directly, as the sweeps send, and NOT recorded: the outgoing-mail check counts the site's own
+ * mails, never the monitor's) and the operator's address from OPERATOR_MAIL_TO, one run of the monitor. Prints the run's lines: one per check, and counts of
  * mails; never the address. Exit 0 when the run was made (whatever the checks found).
  */
 async function monitorCommand(db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
@@ -759,7 +770,7 @@ async function monitorCommand(db: NodeDb, config: Config, env: NodeJS.ProcessEnv
     pub: files.pub,
     config,
     now,
-    ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, now) } : {}),
+    ...(mail.mode === "smtp" ? { mail: mail.mailer } : {}),
   };
   const summary = await runMonitor(deps, { operatorTo: operator.to, store: fileSettings.mode });
   for (const line of monitorLines(summary)) out(line);
