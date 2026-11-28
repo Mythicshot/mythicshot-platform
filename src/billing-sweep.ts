@@ -46,6 +46,7 @@
 // deletion's own account_deleted, and billing_removal_finished, with ids and counts only.
 import { CALLS_AT_THE_END, FILES_SQL, aloneIn, filesParams, readTarget, work } from "./account-removal.ts";
 import { exportInProgress, exportStreaming } from "./export.ts";
+import { noteJobRan } from "./job-runs.ts";
 import { auditStatement } from "./audit.ts";
 import { BILLING_COLUMNS_SQL, DAY, LAPSED_STATUSES, LIVE_STATUSES, REMOVAL_MS, TRIAL_MS, WORKSPACE_IS_ADMIN_SQL, billingConfigured, isFinal, isLive, type BillingRow } from "./billing-rules.ts";
 import { checkoutBeforeRemoval, prepareDeletion, repairPaidCheckout, subscriptionBeforeRemoval } from "./billing.ts";
@@ -249,6 +250,8 @@ export async function billingSweep(input: Deps, opts: SweepOptions): Promise<Swe
           },
         }),
   };
+  // When it last ran, for the monitor's timer-jobs check (src/monitor-checks.ts): one call, never a reason to stop.
+  if (!s.dryRun) await noteJobRan(deps, "billing-sweep");
   const calls = opts.calls;
   const room = (cost: number) => calls === undefined || calls() + cost + CALLS_AT_THE_END <= SUBREQUEST_BUDGET;
   if (!room(3)) return stop(s);

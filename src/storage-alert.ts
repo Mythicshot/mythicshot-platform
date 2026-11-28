@@ -35,6 +35,7 @@ import { parseEmail } from "./accounts.ts";
 import { auditStatement } from "./audit.ts";
 import { BILLING_COLUMNS_SQL, billingConfigured, isReadOnly, standingOf, type BillingRow } from "./billing-rules.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
+import { noteJobRan } from "./job-runs.ts";
 import { NO_MAIL, linkOrigin } from "./mail.ts";
 import { deferOf, mailOf, type Deps } from "./ports.ts";
 import { emailSha256 } from "./removal-store.ts";
@@ -251,6 +252,8 @@ export async function storageSweep(deps: Deps, opts: { dryRun?: boolean; calls?:
     s.mailOff = true;
     return s;
   }
+  // When it last ran, for the monitor's timer-jobs check (src/monitor-checks.ts): one call, never a reason to stop.
+  if (opts.dryRun !== true) await noteJobRan(deps, "storage-sweep");
   const cap = opts.mailsPerRun ?? STORAGE_MAILS_PER_RUN;
   const calls = opts.calls;
   const room = (cost: number) => calls === undefined || calls() + cost + CALLS_KEPT <= SUBREQUEST_BUDGET;
