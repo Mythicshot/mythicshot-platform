@@ -41,8 +41,12 @@ CREATE INDEX monitor_history_at ON monitor_history (at);
 
 -- An incident of an urgent check (or of a group of them, such as the two safety copy checks):
 -- opened when it fails, with the count and time of the failure mails the mail server took,
--- and closed when it is over. `recovery` is 1 while the mail that says it is over is still
--- owed, 0 once it went out or when none is owed (no failure mail ever went out).
+-- and closed after two runs in a row that pass (reopened when it fails again within 6 hours).
+-- `recovery` is the mail still owed once it is over: 1 "back to normal" (a failure mail went
+-- out), 2 "was down" (every failure mail failed), 0 none. `tried` counts the failure mails that
+-- could not be sent, `ok_runs` the passing runs in a row while it is open, `line` the last line
+-- that said what was wrong, `mailed_key` what the failure mails so far named (such as the sides
+-- of a restore test), so a new side failing is mailed at once.
 CREATE TABLE monitor_alert (
   grp TEXT PRIMARY KEY NOT NULL CHECK (length(CAST(grp AS BLOB)) BETWEEN 1 AND 40 AND grp NOT GLOB '*[^a-z0-9-]*'),
   opened_at INTEGER NOT NULL CHECK (opened_at > 0),
@@ -50,7 +54,11 @@ CREATE TABLE monitor_alert (
   first_mail_at INTEGER CHECK (first_mail_at IS NULL OR first_mail_at > 0),
   last_mail_at INTEGER CHECK (last_mail_at IS NULL OR last_mail_at > 0),
   closed_at INTEGER CHECK (closed_at IS NULL OR closed_at > 0),
-  recovery INTEGER NOT NULL CHECK (recovery IN (0, 1))
+  recovery INTEGER NOT NULL CHECK (recovery IN (0, 1, 2)),
+  tried INTEGER NOT NULL CHECK (tried >= 0),
+  ok_runs INTEGER NOT NULL CHECK (ok_runs >= 0),
+  line TEXT NOT NULL CHECK (length(line) BETWEEN 1 AND 400),
+  mailed_key TEXT NOT NULL CHECK (length(mailed_key) <= 100)
 ) STRICT;
 
 -- One row per mail to the operator, by a key that names what it is about and never an
@@ -76,17 +84,22 @@ CREATE TABLE monitor_note (
   at INTEGER NOT NULL CHECK (at > 0)
 ) STRICT;
 
--- When each timer job last started: the billing sweep, the storage sweep and the monitor.
+-- When each timer job last started and last ended without an error: the billing sweep, the
+-- storage sweep and the monitor. A name of its shape, so a new job needs no change here.
 CREATE TABLE job_run (
-  job TEXT PRIMARY KEY NOT NULL CHECK (job IN ('billing-sweep', 'storage-sweep', 'monitor')),
-  last_ran_at INTEGER NOT NULL CHECK (last_ran_at > 0)
+  job TEXT PRIMARY KEY NOT NULL CHECK (length(CAST(job AS BLOB)) BETWEEN 1 AND 40 AND job NOT GLOB '*[^a-z0-9-]*'),
+  last_ran_at INTEGER NOT NULL CHECK (last_ran_at > 0),
+  last_ended_at INTEGER CHECK (last_ended_at IS NULL OR last_ended_at > 0)
 ) STRICT;
 
 -- How the site's last mails went, as the mailer saw them (src/mail-record.ts): one row, the
--- time of the last mail the mail server took, of the last one it did not, and how many failed
--- in a row since the last that went. No recipient, subject or text is ever stored.
+-- time of the last send tried, of the last mail the mail server took, of the last one that
+-- failed to connect, sign in or complete, and how many failed so in a row since the last that
+-- went. A recipient the server refused is no failure here. No recipient, subject or text is
+-- ever stored.
 CREATE TABLE mail_outcome (
   id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+  last_tried_at INTEGER CHECK (last_tried_at IS NULL OR last_tried_at > 0),
   last_ok_at INTEGER CHECK (last_ok_at IS NULL OR last_ok_at > 0),
   last_failed_at INTEGER CHECK (last_failed_at IS NULL OR last_failed_at > 0),
   failed_in_a_row INTEGER NOT NULL CHECK (failed_in_a_row >= 0)
