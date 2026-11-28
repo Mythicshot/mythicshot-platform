@@ -38,6 +38,10 @@
     // Empty: nothing is released. A UTC date such as "2026-11-28": on that date each held side
     // is released once, for its hold's candidates plus the day's allowance.
     "SAFETY_ALLOW_MASS_MISSING": "",
+    // Empty: a release allows the hold's candidates plus the day's allowance. A whole number
+    // (1 to 1000000): a release allows at most that many, a number checked against the app's
+    // own record of what was deleted.
+    "SAFETY_RELEASE_COUNT": "",
     // Storage calls a run may make, 40 to 900. 40 fits the Free plan's 50 per invocation.
     "SAFETY_CALL_BUDGET": "40"
   }

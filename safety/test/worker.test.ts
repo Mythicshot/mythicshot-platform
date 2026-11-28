@@ -125,8 +125,11 @@ describe("the settings", () => {
   it("take whole numbers in range and a real UTC date, and refuse anything else by name", () => {
     expect(
       readSettings({ SAFETY_RETENTION_DAYS: "1", SAFETY_MAX_NEW_MISSING_PERCENT: "0", SAFETY_MIN_NEW_MISSING: "0", SAFETY_MAX_MARKED_PERCENT: "1", SAFETY_ALLOW_MASS_MISSING: "2026-11-28", SAFETY_CALL_BUDGET: "900" }),
-    ).toEqual({ retentionDays: 1, maxNewMissingPercent: 0, minNewMissing: 0, maxMarkedPercent: 1, allowMassMissingOn: "2026-11-28", callBudget: 900 });
+    ).toEqual({ retentionDays: 1, maxNewMissingPercent: 0, minNewMissing: 0, maxMarkedPercent: 1, allowMassMissingOn: "2026-11-28", releaseCount: null, callBudget: 900 });
     for (const v of ["0", "101", "25%"]) expect(readSettings({ SAFETY_MAX_MARKED_PERCENT: v }), v).toEqual({ misconfigured: "SAFETY_MAX_MARKED_PERCENT" });
+    expect(readSettings({ SAFETY_RELEASE_COUNT: "250" })).toMatchObject({ releaseCount: 250 });
+    expect(readSettings({ SAFETY_RELEASE_COUNT: "" })).toMatchObject({ releaseCount: null });
+    for (const v of ["0", "-3", "12.5", "ten", "99999999"]) expect(readSettings({ SAFETY_RELEASE_COUNT: v }), v).toEqual({ misconfigured: "SAFETY_RELEASE_COUNT" });
     for (const v of ["1001", "-1", "ten"]) expect(readSettings({ SAFETY_MIN_NEW_MISSING: v }), v).toEqual({ misconfigured: "SAFETY_MIN_NEW_MISSING" });
     for (const v of ["39", "901", "0", "40.5"]) expect(readSettings({ SAFETY_CALL_BUDGET: v }), v).toEqual({ misconfigured: "SAFETY_CALL_BUDGET" });
     for (const v of ["0", "-1", "1.5", "30d", "3651", "abc"]) expect(readSettings({ SAFETY_RETENTION_DAYS: v }), v).toEqual({ misconfigured: "SAFETY_RETENTION_DAYS" });

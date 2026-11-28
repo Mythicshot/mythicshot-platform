@@ -1,10 +1,12 @@
 /// <reference types="vite/client" />
-// The check that the three bindings are the right three buckets, before anything is done.
+// The check that the three bindings are this install's three buckets, before anything is done:
+// the sentinel in the copy bucket and the install marker in each live bucket, all with one id.
 import { beforeEach, describe, expect, it } from "vitest";
-import { ROLE_MARKER_KEY, SENTINEL_KEY, roleMarkerText, runSafetyCopy, type Buckets } from "../run.ts";
-import { DEFAULTS, fresh, keysOf, putFile, runOnce, wrapped } from "./harness.ts";
+import { SENTINEL_KEY, installMarkerKey, installMarkerText, runSafetyCopy, sentinelText, type Buckets } from "../run.ts";
+import { DEFAULTS, INSTALL_ID, fresh, keysOf, markInstall, putFile, runOnce, wrapped } from "./harness.ts";
 
 const FILE_TOOLS = Object.values(import.meta.glob("../../src/node/file-tools.ts", { query: "?raw", import: "default", eager: true }))[0] as string;
+const R2_FILES = Object.values(import.meta.glob("../../src/node/r2-files.ts", { query: "?raw", import: "default", eager: true }))[0] as string;
 
 let b: Buckets;
 beforeEach(async () => {
@@ -14,60 +16,112 @@ beforeEach(async () => {
 });
 
 /** A run on `buckets` that must refuse: answers the reason; fails if it wrote anything anywhere. */
-async function refused(buckets: Buckets): Promise<string> {
-  const w = wrapped(buckets);
+async function refused(buckets: Buckets, hooks?: Parameters<typeof wrapped>[1]): Promise<string> {
+  const w = wrapped(buckets, hooks);
   const r = await runSafetyCopy(w.buckets, DEFAULTS, Date.now);
   expect(w.writes()).toEqual([]);
+  expect(w.calls()).toBeLessThanOrEqual(5);
   if (r.outcome !== "misconfigured") throw new Error(`not refused: ${JSON.stringify(r)}`);
   return r.setting;
 }
 
-describe("the bindings", () => {
-  it("are accepted as bound, with the sentinel in the copy bucket only", async () => {
+const OTHER_ID = "fedcba9876543210fedcba9876543210";
+
+describe("the install markers", () => {
+  it("are accepted as written at setup, and are never copied", async () => {
     expect((await runOnce(b)).copied).toBe(2);
+    expect(await keysOf(b.copy, "private/")).toEqual(["private/d/a"]);
+    expect(await keysOf(b.copy, "public/")).toEqual(["public/p/a"]);
   });
 
-  it("are refused, with no write anywhere, when the copy bucket has no sentinel", async () => {
+  it("have the shapes the runbook gives", () => {
+    expect(SENTINEL_KEY).toBe("state/safety-copy-bucket.txt");
+    expect(sentinelText(INSTALL_ID)).toBe(`demo-platform safety copy ${INSTALL_ID}\n`);
+    expect(installMarkerKey("private")).toBe("r2-check/safety-private.txt");
+    expect(installMarkerText("public", INSTALL_ID)).toBe(`demo-platform safety public ${INSTALL_ID}\n`);
+  });
+
+  it("refuse a copy bucket without the sentinel", async () => {
     await b.copy.delete(SENTINEL_KEY);
     expect(await refused(b)).toBe("COPY: no sentinel");
-    expect(await keysOf(b.copy)).toEqual([]);
   });
 
-  it("are refused when COPY is bound to the public bucket", async () => {
+  it("refuse a sentinel with another body, an id of the wrong shape, or too large a body", async () => {
+    for (const body of ["", "demo-platform safety copy\n", `demo-platform safety copy ${INSTALL_ID.toUpperCase()}\n`, `demo-platform safety copy ${INSTALL_ID.slice(1)}\n`, `demo-platform safety copy ${INSTALL_ID}`, "x".repeat(300)]) {
+      await b.copy.put(SENTINEL_KEY, body);
+      expect(await refused(b), JSON.stringify(body)).toBe("COPY: sentinel not understood");
+    }
+  });
+
+  it("refuse a live bucket without its install marker", async () => {
+    await b.livePrivate.delete(installMarkerKey("private"));
+    expect(await refused(b)).toBe("LIVE_PRIVATE: no install marker");
+    await markInstall(b);
+    await b.livePublic.delete(installMarkerKey("public"));
+    expect(await refused(b)).toBe("LIVE_PUBLIC: no install marker");
+  });
+
+  it("refuse an install marker of another install", async () => {
+    await b.livePublic.put(installMarkerKey("public"), installMarkerText("public", OTHER_ID));
+    expect(await refused(b)).toBe("LIVE_PUBLIC: install marker of another install or role");
+  });
+
+  it("refuse another install's three buckets as a whole", async () => {
+    await markInstall(b, OTHER_ID);
+    await b.copy.put(SENTINEL_KEY, sentinelText(INSTALL_ID));
+    expect(await refused(b)).toBe("LIVE_PRIVATE: install marker of another install or role");
+  });
+
+  it("refuse a marker with the wrong role in its body, a bad id or too large a body", async () => {
+    for (const body of [installMarkerText("public", INSTALL_ID), `demo-platform safety private ${INSTALL_ID.slice(2)}\n`, "y".repeat(300)]) {
+      await b.livePrivate.put(installMarkerKey("private"), body);
+      expect(await refused(b), JSON.stringify(body.slice(0, 40))).toBe("LIVE_PRIVATE: install marker of another install or role");
+    }
+  });
+
+  it("refuse swapped live bindings, on an install without the server's role markers", async () => {
+    expect(await keysOf(b.livePrivate, "r2-check/role")).toEqual([]);
+    expect(await refused({ ...b, livePrivate: b.livePublic, livePublic: b.livePrivate })).toBe("LIVE_PRIVATE: no install marker");
+  });
+
+  it("refuse COPY bound to a live bucket, and a live binding to the copy bucket", async () => {
     expect(await refused({ ...b, copy: b.livePublic })).toBe("COPY: no sentinel");
-  });
-
-  it("are refused when LIVE_PRIVATE is bound to the copy bucket", async () => {
     expect(await refused({ ...b, livePrivate: b.copy })).toBe("LIVE_PRIVATE: holds the sentinel");
   });
 
-  it("are refused when a live bucket holds the sentinel", async () => {
-    await b.livePublic.put(SENTINEL_KEY, new Uint8Array(0));
+  it("refuse a live bucket that holds the copy's sentinel", async () => {
+    await b.livePublic.put(SENTINEL_KEY, sentinelText(INSTALL_ID));
     expect(await refused(b)).toBe("LIVE_PUBLIC: holds the sentinel");
   });
 
-  it("are refused when the two live bindings are swapped and the buckets carry their role markers", async () => {
-    await b.livePrivate.put(ROLE_MARKER_KEY, roleMarkerText("private"));
-    await b.livePublic.put(ROLE_MARKER_KEY, roleMarkerText("public"));
-    expect((await runOnce(b)).failed).toBe(0);
-    expect(await refused({ ...b, livePrivate: b.livePublic, livePublic: b.livePrivate })).toBe("LIVE_PRIVATE: marked as the public bucket");
+  it("fail closed when a read throws: refused, nothing written", async () => {
+    for (const [bucket, method] of [
+      ["copy", "get"],
+      ["livePrivate", "head"],
+      ["livePublic", "get"],
+    ] as const) {
+      const w = wrapped(b, {
+        before: (x, m) => {
+          if (x === bucket && m === method) throw new Error("internal error");
+        },
+      });
+      const r = await runSafetyCopy(w.buckets, DEFAULTS, Date.now);
+      expect(r.outcome, `${bucket}.${method}`).toBe("error");
+      expect(w.writes()).toEqual([]);
+    }
   });
+});
 
-  it("are refused when a live bucket's role marker holds anything else", async () => {
-    await b.livePublic.put(ROLE_MARKER_KEY, "something else\n");
-    expect(await refused(b)).toBe("LIVE_PUBLIC: role marker not understood");
-  });
-
-  it("are accepted when a live bucket has no role marker, as on a Cloudflare install", async () => {
-    await b.livePrivate.put(ROLE_MARKER_KEY, roleMarkerText("private"));
-    expect((await runOnce(b)).copied).toBe(3);
-  });
-
-  it("use the same role marker as the server's r2-check", () => {
+describe("the server version and the markers under r2-check/", () => {
+  it("never copies, lists for removal or removes them: files-copy leaves every r2-check/ key out of both listings", () => {
+    // listFor skips the prefix for source and destination alike, and --remove-extra removes
+    // only from the destination's listed keys.
     expect(FILE_TOOLS).toContain('export const PROBE_PREFIX = "r2-check/";');
-    expect(FILE_TOOLS).toContain("export const ROLE_MARKER_KEY = `${PROBE_PREFIX}role.txt`;");
-    expect(ROLE_MARKER_KEY).toBe("r2-check/role.txt");
-    expect(FILE_TOOLS).toContain("return `demo-platform bucket role: ${role}\\n`;");
-    expect(roleMarkerText("public")).toBe("demo-platform bucket role: public\n");
+    expect(FILE_TOOLS).toMatch(/for \(const k of found\) \{\n\s+if \(k\.startsWith\(PROBE_PREFIX\)\) continue;/);
+    expect(FILE_TOOLS).toContain("const extra = dest.keys.filter((k) => !held.has(k));");
+    // The only key r2-check itself deletes is its own probe; the other two deletes are --remove-extra's.
+    expect(FILE_TOOLS).toMatch(/const key = `\$\{PROBE_PREFIX\}probe-\$\{randomBytes\(16\)\.toString\("hex"\)\}\.txt`;/);
+    expect(FILE_TOOLS.match(/\.delete\(/g)?.length).toBe(4);
+    expect(R2_FILES).toContain("const ROLE_EXEMPT = /^r2-check\\/(?:role\\.txt|probe-[0-9a-f]{32}\\.txt)$/;");
   });
 });

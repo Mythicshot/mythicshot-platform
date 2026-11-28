@@ -2,18 +2,28 @@
 // or hold up calls, as test/harness.cloudflare.ts and test/counting.ts do for the app.
 import { env } from "cloudflare:workers";
 import { expect } from "vitest";
-import { SENTINEL_KEY, STATE_KEY, runSafetyCopy, type Bucket, type Buckets, type RunResult, type Settings, type Summary } from "../run.ts";
+import { SENTINEL_KEY, STATE_KEY, installMarkerKey, installMarkerText, runSafetyCopy, sentinelText, type Bucket, type Buckets, type RunResult, type Settings, type Summary } from "../run.ts";
 import type { SafetyEnv } from "../entry.ts";
 
 export const testEnv = env as unknown as SafetyEnv & { TEST_STORAGE_IS_LOCAL?: unknown };
 
+/** The install id the tests' buckets are marked with. */
+export const INSTALL_ID = "0123456789abcdef0123456789abcdef";
+
+/** Writes the three install markers, as the operator does at setup. */
+export async function markInstall(b: Buckets, id = INSTALL_ID): Promise<void> {
+  await b.copy.put(SENTINEL_KEY, sentinelText(id));
+  await b.livePrivate.put(installMarkerKey("private"), installMarkerText("private", id));
+  await b.livePublic.put(installMarkerKey("public"), installMarkerText("public", id));
+}
+
 /**
- * Empties the three buckets, then puts the sentinel in the copy bucket as the operator does at
- * setup (`sentinel: false` leaves it out). Pointed at real buckets that would destroy an
- * install's copy, so it runs only when vitest.safety.config.ts has switched remote bindings
- * off, found no `remote` setting in safety/wrangler.jsonc and handed over the marker.
+ * Empties the three buckets, then writes the install markers as the operator does at setup
+ * (`markers: false` leaves them out). Pointed at real buckets that would destroy an install's
+ * copy, so it runs only when vitest.safety.config.ts has switched remote bindings off, found
+ * no `remote` setting in safety/wrangler.jsonc and handed over the marker.
  */
-export async function fresh(opts: { sentinel?: boolean } = {}): Promise<Buckets> {
+export async function fresh(opts: { markers?: boolean } = {}): Promise<Buckets> {
   if (testEnv.TEST_STORAGE_IS_LOCAL !== "local-simulated-storage") {
     throw new Error("refusing to reset storage: the bindings are not known to be the local simulated ones");
   }
@@ -22,8 +32,13 @@ export async function fresh(opts: { sentinel?: boolean } = {}): Promise<Buckets>
     const keys = await keysOf(bucket);
     for (let i = 0; i < keys.length; i += 1000) await bucket.delete(keys.slice(i, i + 1000));
   }
-  if (opts.sentinel !== false) await b.copy.put(SENTINEL_KEY, new Uint8Array(0));
+  if (opts.markers !== false) await markInstall(b);
   return b;
+}
+
+/** A live bucket's keys other than the install marker's (r2-check/). */
+export async function appKeysOf(bucket: Bucket): Promise<string[]> {
+  return (await keysOf(bucket)).filter((k) => !k.startsWith("r2-check/"));
 }
 
 /** The buckets as bound. */
@@ -93,7 +108,7 @@ export function wrapped(b: Buckets, hooks: Hooks = {}) {
   };
 }
 
-export const DEFAULTS: Settings = { retentionDays: 30, maxNewMissingPercent: 20, minNewMissing: 10, maxMarkedPercent: 25, allowMassMissingOn: null, callBudget: 40 };
+export const DEFAULTS: Settings = { retentionDays: 30, maxNewMissingPercent: 20, minNewMissing: 10, maxMarkedPercent: 25, allowMassMissingOn: null, releaseCount: null, callBudget: 40 };
 export const DAY = 24 * 60 * 60_000;
 
 export type RunOpts = { now?: () => number; settings?: Partial<Settings>; hooks?: Hooks; runId?: string };
@@ -150,8 +165,13 @@ export async function stateOf(b: Buckets): Promise<Record<string, any>> {
   return o === null ? {} : (JSON.parse(await o.text()) as Record<string, any>);
 }
 
-/** A side's hold object, parsed, or null. */
-export async function holdOf(b: Buckets, side: "private" | "public"): Promise<Record<string, any> | null> {
+/** A side's object in hold/, parsed, or null. */
+export async function sideOf(b: Buckets, side: "private" | "public"): Promise<Record<string, any> | null> {
   const o = await b.copy.get(`hold/${side}.json`);
   return o === null ? null : (JSON.parse(await o.text()) as Record<string, any>);
+}
+
+/** A side's hold, or null when it has none. */
+export async function holdOf(b: Buckets, side: "private" | "public"): Promise<Record<string, any> | null> {
+  return (await sideOf(b, side))?.held ?? null;
 }

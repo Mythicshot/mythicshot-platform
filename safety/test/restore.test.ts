@@ -1,7 +1,7 @@
 // Restore requests: the only time the Worker writes to a live bucket.
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Buckets } from "../run.ts";
-import { contents, fresh, keysOf, putFile, runOnce, runToEnd, stateOf } from "./harness.ts";
+import { appKeysOf, contents, fresh, keysOf, putFile, runOnce, runToEnd, stateOf } from "./harness.ts";
 
 let b: Buckets;
 beforeEach(async () => {
@@ -38,7 +38,7 @@ describe("restore", () => {
     const r = await result("restored/public/p/t1/pic");
     expect(r).toEqual({ status: "restored", at: expect.any(String), size: 7, etag: back.etag });
     // The private bucket was not touched.
-    expect(await keysOf(b.livePrivate)).toEqual([]);
+    expect(await appKeysOf(b.livePrivate)).toEqual([]);
     // The next pass finds the copy and the live object the same.
     const next = await runToEnd(b);
     expect(next.at(-1)!.changedKept).toBe(0);
@@ -61,8 +61,8 @@ describe("restore", () => {
     const s = await runOnce(b);
     expect(s).toMatchObject({ notInCopy: 1, restored: 0 });
     expect(await result("restored/private/d/never")).toEqual({ status: "not-in-copy", at: expect.any(String) });
-    expect(await keysOf(b.livePrivate)).toEqual([]);
-    expect(await keysOf(b.livePublic)).toEqual([]);
+    expect(await appKeysOf(b.livePrivate)).toEqual([]);
+    expect(await appKeysOf(b.livePublic)).toEqual([]);
   });
 
   it("the private copy only ever goes to the private bucket, and the public copy to the public one", async () => {
@@ -73,14 +73,14 @@ describe("restore", () => {
     await request("restore/public/p/shared/key");
     const wrong = await runOnce(b);
     expect(wrong).toMatchObject({ notInCopy: 1, restored: 0 });
-    expect(await keysOf(b.livePublic)).toEqual([]);
-    expect(await keysOf(b.livePrivate)).toEqual([]);
+    expect(await appKeysOf(b.livePublic)).toEqual([]);
+    expect(await appKeysOf(b.livePrivate)).toEqual([]);
     // Asked on its own side: back into the private bucket only.
     await request("restore/private/p/shared/key");
     const right = await runOnce(b);
     expect(right.restored).toBe(1);
     expect(await (await b.livePrivate.get("p/shared/key"))!.text()).toBe("private bytes");
-    expect(await keysOf(b.livePublic)).toEqual([]);
+    expect(await appKeysOf(b.livePublic)).toEqual([]);
   });
 
   it("with the same key on both sides, each restore takes its own side's bytes", async () => {
@@ -126,7 +126,7 @@ describe("restore", () => {
     expect(await keysOf(b.copy, "restored/")).toEqual([]);
     // The state was rewritten by the run itself, from its own lease, not from the planted copy.
     expect(Object.keys(await contents(b.copy, "state/run.json"))).toEqual(Object.keys(state));
-    expect(JSON.parse(await (await b.copy.get("state/run.json"))!.text())).toMatchObject({ v: 3, holder: null });
+    expect(JSON.parse(await (await b.copy.get("state/run.json"))!.text())).toMatchObject({ v: 4, holder: null });
   });
 
   it("a failed write to the live bucket leaves the request in place for the next run", async () => {
@@ -228,6 +228,6 @@ describe("restore", () => {
     }
     expect(restored).toBe(10);
     expect(copied).toBe(1);
-    expect((await keysOf(b.livePrivate)).length).toBe(10);
+    expect((await appKeysOf(b.livePrivate)).length).toBe(10);
   });
 });

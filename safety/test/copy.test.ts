@@ -1,7 +1,7 @@
 // The copy, missing and expiry steps of a run, on the local buckets.
 import { beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CALL_BUDGET, type Buckets } from "../run.ts";
-import { DAY, contents, fresh, keysOf, putFile, runOnce, runToEnd, stateOf, total, wrapped, DEFAULTS } from "./harness.ts";
+import { DAY, appKeysOf, contents, fresh, keysOf, putFile, runOnce, runToEnd, stateOf, total, wrapped, DEFAULTS } from "./harness.ts";
 import { LEASE_MS, runSafetyCopy } from "../run.ts";
 
 let b: Buckets;
@@ -26,7 +26,7 @@ describe("copy", () => {
     expect(await keysOf(b.copy, "private/")).toEqual(["private/d/ab/one", "private/m/ws/clip"]);
     expect(await keysOf(b.copy, "public/")).toEqual(["public/p/abc/pic"]);
     for (const [side, live] of [["private", b.livePrivate], ["public", b.livePublic]] as const) {
-      for (const key of await keysOf(live)) {
+      for (const key of await appKeysOf(live)) {
         const src = (await live.get(key))!;
         const cp = (await b.copy.get(`${side}/${key}`))!;
         expect(await cp.text()).toBe(await src.text());
@@ -230,7 +230,7 @@ describe("missing", () => {
     // One real deletion first, so there is an old marker.
     await b.livePrivate.delete("d/00");
     await runToEnd(b);
-    for (const k of await keysOf(b.livePrivate)) await b.livePrivate.delete(k);
+    for (const k of await appKeysOf(b.livePrivate)) await b.livePrivate.delete(k);
     const later = Date.now() + 40 * DAY;
     const s = await runOnce(b, { now: () => later });
     expect(s.suspicious).toEqual([{ side: "private", why: "empty-live-listing" }]);
@@ -248,7 +248,7 @@ describe("missing", () => {
     for (let i = 0; i < 30; i++) await putFile(b.livePrivate, `e/${String(i).padStart(2, "0")}`, `e ${i}`);
     const partial = await runOnce(b);
     expect(partial.finished).toBe(false);
-    for (const k of await keysOf(b.livePrivate)) await b.livePrivate.delete(k);
+    for (const k of await appKeysOf(b.livePrivate)) await b.livePrivate.delete(k);
     const s = await runOnce(b, { now: () => Date.now() + 40 * DAY });
     expect(s.suspicious).toEqual([{ side: "private", why: "empty-live-listing" }]);
     expect(s).toMatchObject({ newlyMissing: 0, expired: 0 });

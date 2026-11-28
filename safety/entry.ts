@@ -13,6 +13,7 @@ export type SafetyEnv = {
   SAFETY_MIN_NEW_MISSING?: string;
   SAFETY_MAX_MARKED_PERCENT?: string;
   SAFETY_ALLOW_MASS_MISSING?: string;
+  SAFETY_RELEASE_COUNT?: string;
   SAFETY_CALL_BUDGET?: string;
 };
 
@@ -32,6 +33,7 @@ export async function scheduledRun(env: SafetyEnv, now: () => number = Date.now)
     SAFETY_MIN_NEW_MISSING: env.SAFETY_MIN_NEW_MISSING,
     SAFETY_MAX_MARKED_PERCENT: env.SAFETY_MAX_MARKED_PERCENT,
     SAFETY_ALLOW_MASS_MISSING: env.SAFETY_ALLOW_MASS_MISSING,
+    SAFETY_RELEASE_COUNT: env.SAFETY_RELEASE_COUNT,
     SAFETY_CALL_BUDGET: env.SAFETY_CALL_BUDGET,
   });
   const buckets: Buckets = { livePrivate: env.LIVE_PRIVATE, livePublic: env.LIVE_PUBLIC, copy: env.COPY };

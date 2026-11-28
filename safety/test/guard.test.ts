@@ -142,7 +142,7 @@ describe("the hold", () => {
     await runsOn(0, 2);
     expect(await markers()).toBe(8);
     const hold = await holdOf(b, "private");
-    expect(hold).toMatchObject({ v: 1, side: "private", candidates: 3, allowance: 10, cap: 12, total: 50 });
+    expect(hold).toMatchObject({ candidates: 3, allowance: 10, cap: 12, total: 50 });
     expect(Date.parse(hold!.since)).not.toBeNaN();
     const later = await runsOn(1, 2);
     for (const s of later) expect(s.suspicious).toContainEqual(expect.objectContaining({ side: "private", why: "held", candidates: 3 }));
@@ -253,13 +253,86 @@ describe("the daily allowance of expiries", () => {
   it("a retention lowered to one day with many old markers expires at most the allowance a day", async () => {
     const keys = await seedCopied(100);
     await deleteLive(keys.slice(0, 50));
-    // A deletion that was meant, marked in one day with both shares raised.
-    await runsOn(0, 10, { settings: { maxNewMissingPercent: 100, maxMarkedPercent: 100 } });
+    // An install that allows its whole side to be marked at once.
+    const wide = { maxNewMissingPercent: 100, maxMarkedPercent: 100 };
+    await runsOn(0, 10, { settings: wide });
     expect(await markers()).toBe(50);
     // Allowance max(10, 20% of 100) = 20 a day.
-    const day2 = await runsOn(2, 10, { settings: { retentionDays: 1 } });
+    const day2 = await runsOn(2, 10, { settings: { retentionDays: 1, maxMarkedPercent: 100 } });
     expect(total(day2, "expired")).toBe(20);
     expect(total(day2, "expiryDeferred")).toBeGreaterThan(0);
     expect(await copies()).toBe(80);
+  });
+});
+
+describe("the third review's cases", () => {
+  it("markers made under a release leave no credit behind: after they are restored, a drain is held at the cap of 50, not 70", async () => {
+    const keys = await seedCopied(200);
+    await deleteLive(keys.slice(0, 100));
+    await runsOn(0, 3);
+    expect(await holdOf(b, "private")).not.toBeNull();
+    // Released day after day, one date each, until all 100 are marked.
+    for (let day = 1; (await markers()) < 100 && day < 12; day++) await runsOn(day, 4, { settings: { allowMassMissingOn: utcDate(base + day * DAY) } });
+    expect(await markers()).toBe(100);
+    let byRelease = 0;
+    for (const k of await keysOf(b.copy, "missing/private/")) if (/^\d{4}-\d{2}-\d{2}$/.test((await b.copy.head(k))!.customMetadata?.released ?? "")) byRelease++;
+    expect(byRelease).toBeGreaterThanOrEqual(50);
+    // All restored by the app.
+    for (const k of keys.slice(0, 100)) await b.livePrivate.put(k, k, { httpMetadata: { contentType: "image/png" } });
+    await runsOn(13, 10);
+    expect(await markers()).toBe(0);
+    // A drain of 35 a day: held once the cap (max(10, 25% of 200) = 50) would be passed.
+    for (let day = 14; day < 19; day++) {
+      await deleteLive(keys.slice(100 + (day - 14) * 35, 100 + (day - 13) * 35));
+      await runsOn(day, 3);
+      expect(await markers()).toBeLessThanOrEqual(50);
+    }
+    expect(await holdOf(b, "private")).not.toBeNull();
+  }, 120_000);
+
+  it("SAFETY_RELEASE_COUNT releases exactly that many when it is smaller, and no more than candidates plus the allowance when it is larger", async () => {
+    const keys = await seedCopied(300);
+    await deleteLive(keys.slice(1));
+    await runsOn(0, 4);
+    expect(await holdOf(b, "private")).not.toBeNull();
+    const before = await markers();
+    const small = await runsOn(1, 6, { settings: { allowMassMissingOn: utcDate(base + DAY), releaseCount: 5 } });
+    expect(small.flatMap((s) => s.released)).toEqual([{ side: "private", count: 5 }]);
+    expect((await markers()) - before).toBeLessThanOrEqual(5);
+    const hold = (await holdOf(b, "private"))!;
+    expect(hold).not.toBeNull();
+    const big = await runsOn(2, 6, { settings: { allowMassMissingOn: utcDate(base + 2 * DAY), releaseCount: 100000 } });
+    expect(big.flatMap((s) => s.released)).toEqual([{ side: "private", count: hold.candidates + 60 }]);
+  });
+
+  it("expires nothing while the markers on a side are over the cap, even markers it did not make itself", async () => {
+    const keys = await seedCopied(50);
+    // 30 markers put there by hand, for files gone from the live bucket: the cap is 12.
+    for (const k of keys.slice(0, 30)) {
+      await b.livePrivate.delete(k);
+      await b.copy.put(`missing/private/${k}`, new Uint8Array(0));
+    }
+    const runs = [...(await runsOn(40, 4)), ...(await runsOn(41, 4)), ...(await runsOn(42, 4))];
+    // The first pass learns the 30 as it walks: at most the cap of 12 can go before it is held.
+    expect(total(runs, "expired")).toBeLessThanOrEqual(12);
+    expect(await copies()).toBeGreaterThanOrEqual(38);
+    expect(await holdOf(b, "private")).not.toBeNull();
+  });
+
+  it("counts the markers of a finished pass while a new pass is only partly walked", async () => {
+    const keys = await seedCopied(50);
+    // Ten markers at the end of the key range: the cap is 12.
+    await deleteLive(keys.slice(40));
+    await runsOn(0, 2);
+    await runsOn(1, 2);
+    expect(await markers()).toBe(10);
+    expect((await stateOf(b)).sides.private.markersTotal).toBe(10);
+    // Three more at the start, with new files between, so the batch is decided before the
+    // walk reaches the ten: 10 + 3 is over the cap.
+    await deleteLive(keys.slice(0, 3));
+    for (let i = 0; i < 20; i++) await putFile(b.livePrivate, `d/0005x${String(i).padStart(2, "0")}`, `x${i}`);
+    await runsOn(2, 4);
+    expect(await holdOf(b, "private")).not.toBeNull();
+    expect(await markers()).toBeLessThanOrEqual(12);
   });
 });
