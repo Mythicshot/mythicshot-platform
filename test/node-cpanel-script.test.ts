@@ -94,16 +94,22 @@ afterAll(stopAll);
  *
  * Measured on 2026-11-28, alone, in seconds: backup 78, admin 351, notices 249, restricted 301,
  * R2 424, items 166. With two whole suites side by side they took 1.5 to 5 times as long (the
- * restricted group more than 1500 s), so a run that busy can still cross these; a hung run is
- * stopped within half an hour. The earlier limits of 280 and 560 s were crossed at random.
+ * restricted group more than 1500 s), so a run that busy can still cross these. A hung group is
+ * stopped within half an hour; should every group hang, this file takes about 1 h 50 min (the
+ * six budgets add up to 6560 s). The earlier limits of 280 and 560 s were crossed at random.
+ *
+ * DP_CPANEL_TEST_BUDGET_MS, when set to a whole number of milliseconds, caps each group's budget,
+ * for a quick local run; unset, the budgets below hold.
  */
+const BUDGET_CAP_MS = /^[1-9][0-9]*$/.test(process.env.DP_CPANEL_TEST_BUDGET_MS ?? "") ? Number(process.env.DP_CPANEL_TEST_BUDGET_MS) : Infinity;
+const capped = (ms: number) => Math.min(ms, BUDGET_CAP_MS);
 const BUDGET_MS = {
-  backup: 600_000,
-  admin: 1_400_000,
-  notices: 1_000_000,
-  restricted: 1_200_000,
-  r2: 1_700_000,
-  items: 660_000,
+  backup: capped(600_000),
+  admin: capped(1_400_000),
+  notices: capped(1_000_000),
+  restricted: capped(1_200_000),
+  r2: capped(1_700_000),
+  items: capped(660_000),
 };
 
 /** Says a run that went past its budget as such, with what it printed, rather than as a missing PASS line. */

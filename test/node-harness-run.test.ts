@@ -41,21 +41,27 @@ describe("the helper that runs the Bash file", () => {
       writeFileSync(
         script,
         [
-          `( echo "${id("$BASHPID")}" >"${pids}.sub"; while :; do sleep 1; done ) &`,
+          // $BASHPID is read first: inside $(...) it would be the substitution's own short-lived subshell.
+          `( p=$BASHPID; echo "${id("$p")}" >"${pids}.sub.tmp" && mv "${pids}.sub.tmp" "${pids}.sub"; while :; do sleep 1; done ) &`,
           ': >"$TMPDIR/made-here"',
-          `echo "${id("$$")}" >"${pids}"`,
+          `me=$$; echo "${id("$me")}" >"${pids}.tmp" && mv "${pids}.tmp" "${pids}"`,
           "echo started",
           "wait",
           "",
         ].join("\n"),
       );
-      const r = await runTree(BASH!, [slash(script)], { cwd: dir, budgetMs: 15_000 });
-      expect(r.timedOut).toBe(true);
-      expect(r.output).toContain("started");
+      const run = runTree(BASH!, [slash(script)], { cwd: dir, budgetMs: 20_000 });
+      // Both are running before the budget is up: the ids are of live processes, not of ones already gone.
+      for (let i = 0; i < 150 && !(existsSync(pids) && existsSync(`${pids}.sub`)); i++) await new Promise((done) => setTimeout(done, 100));
       const shell = Number(readFileSync(pids, "utf8"));
       const sub = Number(readFileSync(`${pids}.sub`, "utf8"));
       expect(shell).toBeGreaterThan(0);
       expect(sub).toBeGreaterThan(0);
+      expect(shell).not.toBe(sub);
+      expect([alive(shell), alive(sub)]).toEqual([true, true]);
+      const r = await run;
+      expect(r.timedOut).toBe(true);
+      expect(r.output).toContain("started");
       // taskkill returns once the processes are told to end; give them a moment to be gone.
       for (let i = 0; i < 50 && (alive(shell) || alive(sub)); i++) await new Promise((done) => setTimeout(done, 100));
       expect([alive(shell), alive(sub)]).toEqual([false, false]);
