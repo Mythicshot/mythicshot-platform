@@ -31,6 +31,7 @@ export const NODE_SETTINGS: readonly string[] = [
   "HOME_URL", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_ID", "STRIPE_PUBLISHABLE_KEY", "MAIL_FOOTER",
   "SOURCE_URL",
   "FILE_STORE", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_PRIVATE_BUCKET", "R2_PUBLIC_BUCKET",
+  "OPERATOR_MAIL_TO",
 ];
 
 /**
@@ -156,6 +157,22 @@ export function fileStoreFromEnv(env: NodeJS.ProcessEnv): FileStoreSettings {
   if (!files.ok && files.mode === "disk") return { mode: "disk", r2: null, r2Problem: files.problem };
   if (!files.ok) throw new Error(files.problem);
   return files.settings;
+}
+
+/** The one line for an OPERATOR_MAIL_TO that is not an email address. It never repeats the value. */
+export const OPERATOR_MAIL_PROBLEM = "monitor: OPERATOR_MAIL_TO is not an email address, so the monitor mails nobody. It still records every result.";
+
+/**
+ * The operator's address for the monitor's mails (src/monitor.ts), from OPERATOR_MAIL_TO: the
+ * address as parseEmail gives it, or null when it is unset or empty (no `problem`) or not an
+ * address (`problem` is then the one fixed line). Read by the admin command `monitor` only: the
+ * app never reads it, it is no part of the app's config, and no route or log line ever holds it.
+ */
+export function operatorMailFromEnv(env: NodeJS.ProcessEnv): { to: string | null; problem: string | null } {
+  const raw = typeof env.OPERATOR_MAIL_TO === "string" ? env.OPERATOR_MAIL_TO.trim() : "";
+  if (raw === "") return { to: null, problem: null };
+  const to = parseEmail(raw);
+  return to === null ? { to: null, problem: OPERATOR_MAIL_PROBLEM } : { to, problem: null };
 }
 
 /** The line for a mail setting that is missing or cannot be used. It names the setting and never repeats a value. */

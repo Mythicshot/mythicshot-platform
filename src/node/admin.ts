@@ -13,6 +13,7 @@
 //   node dist/node/admin.js storage-sweep [--dry-run]
 //   node dist/node/admin.js storage-sweep --clear-claim <workspace id>
 //   node dist/node/admin.js r2-check
+//   node dist/node/admin.js monitor
 //   node dist/node/admin.js files-copy --from disk --to r2 --app-is-stopped [--dry-run] [--remove-extra]
 //   node dist/node/admin.js files-copy --from r2 --to disk --app-is-stopped [--dry-run] [--remove-extra]
 //
@@ -40,12 +41,14 @@ import { claimFirstAdmin, setEmailOnServer, signInLinkFor, type ClaimProblem, ty
 import { billingSweep, clearClaim, sweepLines } from "../billing-sweep.ts";
 import { clearStorageClaim, storageSweep, storageSweepLines } from "../storage-alert.ts";
 import type { Mailer } from "../mail.ts";
+import { recordingMailer } from "../mail-record.ts";
+import { monitorLines, runMonitor } from "../monitor.ts";
 import type { Config, Deps, FileStore } from "../ports.ts";
 import { removalSwitchedOn } from "../removal-rules.ts";
 import { stripeOverFetch, type Stripe } from "../stripe.ts";
 import { listTerms, parseTerms, publishTerms, showTerms, TERMS_LIMITS } from "../terms.ts";
 import { parseUsername } from "../usernames.ts";
-import { configFromEnv, fileStoreFromEnv, mailFromEnv, NODE_SETTINGS } from "./config.ts";
+import { configFromEnv, fileStoreFromEnv, mailFromEnv, NODE_SETTINGS, operatorMailFromEnv } from "./config.ts";
 import { NodeDb } from "./db.ts";
 import { makeFileStores, siteFileStores, type FileStoreSettings, type ListableStore } from "./file-stores.ts";
 import { byPrefix, checkMarkers, holdsOtherKind, listFor, mirror, r2Probe, readMarker, reasonWords, writeMarker, type Listing, type MarkerCheck, type MirrorCounts } from "./file-tools.ts";
@@ -65,6 +68,8 @@ export type AdminOptions = {
   makeStripe?: (apiKey: string) => Stripe;
   /** How the R2 stores reach R2 (tests: the stand-in on 127.0.0.1). Never read from a setting. */
   r2?: R2Options;
+  /** The clock of the monitor command (tests). Absent: the system's. */
+  now?: () => number;
 };
 
 /** The name of the recovery setting. Only this file and the startup file use it. */
@@ -136,6 +141,9 @@ const REMOVAL_MIGRATION = "0024_billing_removal.sql";
 /** The migration that made the record of low storage mails, which storage-sweep reads and writes. */
 const STORAGE_MAIL_MIGRATION = "0026_storage_mail.sql";
 
+/** The migration that made the monitor's tables, which the monitor command reads and writes. */
+const MONITOR_MIGRATION = "0028_monitor.sql";
+
 /** How the usage names the command when nothing else is said: run as its own file. */
 const DIRECT_NAME = "node dist/node/admin.js";
 
@@ -178,6 +186,8 @@ const usage = (name: string): string[] => [
   "      Clear a workspace's low storage mail whose sending was never confirmed, so the next check or sweep sends it again if it is still due.",
   "  r2-check",
   "      With the five R2 settings in the settings file, whatever FILE_STORE says: mark each bucket with its role the first time (r2-check/role.txt) and check that mark every time after, so two swapped bucket names are found; then write one small probe file to each bucket, read it back, compare it, delete it and check that it is gone. Prints one line per bucket and a verdict.",
+  "  monitor",
+  "      Run the monitor's checks once, store their results, and mail the operator (OPERATOR_MAIL_TO) what is due: an urgent problem at once, the daily digest, the weekly all-clear. Prints one line per check. Run it every hour.",
   "  files-copy --from disk --to r2 --app-is-stopped [--dry-run] [--remove-extra --expect-extra <n>]",
   "  files-copy --from r2 --to disk --app-is-stopped [--dry-run] [--remove-extra --expect-extra <n>]",
   "      Copy the files to the side the site does not serve from now: the data folder's private files and the private bucket, its public files and the public bucket, never one into the other. Each file is copied with its type and cache control and read back to compare its size and SHA-256; one already the same is left alone, so it can be run again. A file at the destination that the source does not hold is counted and left in place. Prints counts. It refuses to write to the side FILE_STORE names, and to run before r2-check has marked both buckets. Run it only with the app stopped, and say so with --app-is-stopped: a copy while files are being written can leave a deleted file, or a picture of a tour just made restricted, behind at the destination. With --dry-run, counts what it would do and changes nothing.",
@@ -302,6 +312,7 @@ type Parsed =
   | { kind: "storage-sweep"; dryRun: boolean }
   | { kind: "storage-clear-claim"; workspaceId: string }
   | { kind: "r2-check" }
+  | { kind: "monitor" }
   | FilesCopy;
 
 type FilesCopy = { kind: "files-copy"; from: "disk" | "r2"; to: "disk" | "r2"; dryRun: boolean; stopped: boolean; removeExtra: boolean; expectExtra: number | null };
@@ -335,6 +346,7 @@ function parseArgs(argv: readonly string[]): Parsed | null {
     return null;
   }
   if (argv[0] === "r2-check") return argv.length === 1 ? { kind: "r2-check" } : null;
+  if (argv[0] === "monitor") return argv.length === 1 ? { kind: "monitor" } : null;
   if (argv[0] === "files-copy") return parseFilesCopy(argv.slice(1));
   // The terms commands take words, not options: exactly these shapes and nothing more.
   if (argv[0] === "terms") {
@@ -562,6 +574,14 @@ export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (lin
       return await storageSweepCommand(parsed.dryRun, db, config, env, out, opts);
     }
 
+    if (parsed.kind === "monitor") {
+      if ((await db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [MONITOR_MIGRATION])) === null) {
+        out(SAID.older);
+        return 1;
+      }
+      return await monitorCommand(db, config, env, out, opts);
+    }
+
     if (parsed.kind === "terms-publish" || parsed.kind === "terms-list" || parsed.kind === "terms-show") {
       if ((await db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [TERMS_MIGRATION])) === null) {
         out(SAID.older);
@@ -685,7 +705,8 @@ async function sweepCommand(dryRun: boolean, db: NodeDb, config: Config, env: No
     pub: files.pub,
     config,
     now: () => Date.now(),
-    ...(mail.mode === "smtp" ? { mail: mail.mailer } : {}),
+    // Every send's outcome is recorded for the monitor's outgoing-mail check (src/mail-record.ts).
+    ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, () => Date.now()) } : {}),
     ...(billing === null ? {} : { stripe: (opts.makeStripe ?? ((key: string) => stripeOverFetch(key)))(billing.apiKey) }),
   };
   const summary = await billingSweep(deps, { dryRun, removal });
@@ -710,9 +731,38 @@ async function storageSweepCommand(dryRun: boolean, db: NodeDb, config: Config, 
     pub: files.pub,
     config,
     now: () => Date.now(),
-    ...(mail.mode === "smtp" ? { mail: mail.mailer } : {}),
+    // Every send's outcome is recorded for the monitor's outgoing-mail check (src/mail-record.ts).
+    ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, () => Date.now()) } : {}),
   };
   for (const line of storageSweepLines(await storageSweep(deps, { dryRun }))) out(line);
+  return 0;
+}
+
+/**
+ * monitor (src/monitor.ts): with the site's own data folder, its file store, its mail (sent
+ * directly, as the sweeps send, and recorded like every send) and the operator's address from
+ * OPERATOR_MAIL_TO, one run of the monitor. Prints the run's lines: one per check, and counts of
+ * mails; never the address. Exit 0 when the run was made (whatever the checks found).
+ */
+async function monitorCommand(db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
+  const root = resolve(env.DATA_DIR as string);
+  const fileSettings = fileSettingsOrSay(env, out);
+  if (fileSettings === null) return 1;
+  const files = siteFileStores(fileSettings, root, opts.r2);
+  const now = opts.now ?? (() => Date.now());
+  const mail = mailFromEnv(env, config, opts.makeMailer ?? smtpMailer);
+  const operator = operatorMailFromEnv(env);
+  if (operator.problem !== null) out(operator.problem);
+  const deps: Deps = {
+    db,
+    drafts: files.drafts,
+    pub: files.pub,
+    config,
+    now,
+    ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, now) } : {}),
+  };
+  const summary = await runMonitor(deps, { operatorTo: operator.to, store: fileSettings.mode });
+  for (const line of monitorLines(summary)) out(line);
   return 0;
 }
 

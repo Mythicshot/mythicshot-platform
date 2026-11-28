@@ -7,6 +7,8 @@ import { mediaLimitsProblem } from "../limits.ts";
 import { withBudget } from "../budget.ts";
 import { sweepWithinBudget, type SweepSummary } from "../billing-sweep.ts";
 import { storageSweepWithinBudget, type StorageSweepSummary } from "../storage-alert.ts";
+import { monitorWithinBudget, type MonitorSummary } from "../monitor.ts";
+import { parseEmail } from "../accounts.ts";
 import { setClientAddress } from "../client.ts";
 import { SOURCE_URL_DEFAULT, downloadUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
 import { DEFAULT_LIFETIMES, LIFETIME_SETTINGS, lifetimesSetting, sameLifetimes, type LifetimeSetting } from "../lifetimes.ts";
@@ -28,9 +30,11 @@ import { R2FileStore } from "./files.ts";
  * the three sign-in lifetimes, SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and
  * CONNECTION_MAX_DAYS (src/lifetimes.ts), which an install may add to change a default, nor
  * the four billing settings (src/billing-rules.ts): STRIPE_API_KEY and STRIPE_WEBHOOK_SECRET
- * as secrets, STRIPE_PRICE_ID and STRIPE_PUBLISHABLE_KEY as vars, only on an install that bills.
+ * as secrets, STRIPE_PRICE_ID and STRIPE_PUBLISHABLE_KEY as vars, only on an install that bills,
+ * nor OPERATOR_MAIL_TO, the operator's address for the monitor's mails, a var only the scheduled
+ * handler reads.
  */
-type WorkerEnv = Env & { SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = Env & { OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -231,16 +235,53 @@ export async function scheduledStorageSweep(env: WorkerEnv): Promise<StorageSwee
   return (await storageSweepWithinBudget(deps)).summary;
 }
 
+/**
+ * The operator's address for the monitor's mails, from the Worker's var OPERATOR_MAIL_TO: the
+ * address as parseEmail gives it, or null when it is unset, empty, not text or not an address.
+ * Read by the scheduled handler only, never by a request; never logged.
+ */
+export function operatorMailFromWorkerEnv(env: { OPERATOR_MAIL_TO?: unknown }): string | null {
+  return typeof env.OPERATOR_MAIL_TO === "string" && env.OPERATOR_MAIL_TO.trim() !== "" ? parseEmail(env.OPERATOR_MAIL_TO) : null;
+}
+
+/**
+ * The monitor on Workers (src/monitor.ts): one run within the call budget of one invocation, the
+ * files always on R2. What the scheduled handler below runs after the two sweeps. This target sends
+ * no mail in this version, so the deps carry no mailer: every result is recorded, and nothing is
+ * mailed, whatever OPERATOR_MAIL_TO says. NOT wired to a timer: wrangler.jsonc has no cron trigger,
+ * so it runs only once an install adds one (hourly, such as "7 * * * *"). Settings that cannot be
+ * used make it do nothing.
+ */
+export async function scheduledMonitor(env: WorkerEnv): Promise<MonitorSummary | null> {
+  const hosts = hostsFromWorkerEnv(env);
+  const allowance = allowanceFromWorkerEnv(env);
+  const billing = billingFromWorkerEnv(env);
+  if (!hosts.ok || !allowance.ok || !billing.ok) {
+    console.error("monitor: a setting cannot be used; nothing was checked");
+    return null;
+  }
+  const deps = depsFromEnv(env, hosts.hosts, allowance.bytes, undefined, billing.billing);
+  return (await monitorWithinBudget(deps, { operatorTo: operatorMailFromWorkerEnv(env), store: "r2" })).summary;
+}
+
 /** The answer to every request while a setting cannot be used. */
 function misconfigured(): Response {
   return new Response('{"error":"misconfigured"}', { status: 500, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 }
 
 export default {
-  // The billing sweep and the storage sweep, for a cron trigger an install may add (scheduledSweep and scheduledStorageSweep above); none is configured.
+  // The billing sweep, the storage sweep and the monitor, for a cron trigger an install may add
+  // (scheduledSweep, scheduledStorageSweep and scheduledMonitor above); none is configured. Each
+  // runs whatever the one before it did: one that fails is one fixed line, and the next still runs,
+  // so the monitor can say that a sweep has not run.
   async scheduled(_controller: ScheduledController, env: WorkerEnv, _ctx: ExecutionContext): Promise<void> {
-    await scheduledSweep(env);
-    await scheduledStorageSweep(env);
+    for (const [name, job] of [["billing sweep", scheduledSweep], ["storage sweep", scheduledStorageSweep], ["monitor", scheduledMonitor]] as const) {
+      try {
+        await job(env);
+      } catch {
+        console.error(`${name}: the scheduled run stopped on an unexpected error`);
+      }
+    }
   },
   fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response> {
     // A Worker cannot refuse to start, so a pair of addresses that cannot be used closes
