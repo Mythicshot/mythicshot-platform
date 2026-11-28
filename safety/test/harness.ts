@@ -29,12 +29,25 @@ export async function fresh(opts: { markers?: boolean } = {}): Promise<Buckets> 
   }
   const b = real();
   for (const bucket of [b.livePrivate, b.livePublic, b.copy]) {
-    const keys = await keysOf(bucket);
+    const keys = await keysOf(bucket, "", true);
     for (let i = 0; i < keys.length; i += 1000) await bucket.delete(keys.slice(i, i + 1000));
   }
   if (opts.markers !== false) await markInstall(b);
   return b;
 }
+
+/**
+ * Whether the self-test is on in the suites run both ways (describe.each([false, true])): it
+ * sets DEFAULTS.selfTest, and keysOf and contents then leave the test's own objects out (their
+ * keys hold r2-check/safety-test/), so those suites check the customers' files alike either way.
+ * selftest.test.ts never sets it and sees every key.
+ */
+let selfTestShown = true;
+export function useSelfTest(on: boolean): void {
+  DEFAULTS.selfTest = on;
+  selfTestShown = !on;
+}
+const hidden = (k: string) => !selfTestShown && k.includes("r2-check/safety-test/");
 
 /** A live bucket's keys other than the install marker's (r2-check/). */
 export async function appKeysOf(bucket: Bucket): Promise<string[]> {
@@ -46,13 +59,13 @@ export function real(): Buckets {
   return { livePrivate: testEnv.LIVE_PRIVATE, livePublic: testEnv.LIVE_PUBLIC, copy: testEnv.COPY };
 }
 
-/** Every key in a bucket, under a prefix, sorted. */
-export async function keysOf(bucket: Bucket, prefix = ""): Promise<string[]> {
+/** Every key in a bucket, under a prefix, sorted; `all` shows the self-test's too, whatever the suite. */
+export async function keysOf(bucket: Bucket, prefix = "", all = false): Promise<string[]> {
   const out: string[] = [];
   let cursor: string | undefined;
   do {
     const page = await bucket.list({ prefix, cursor });
-    out.push(...page.objects.map((o) => o.key));
+    out.push(...page.objects.map((o) => o.key).filter((k) => all || !hidden(k)));
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
   return out.sort();
@@ -60,12 +73,13 @@ export async function keysOf(bucket: Bucket, prefix = ""): Promise<string[]> {
 
 /**
  * Every object of a bucket as key, body text, content type, cache control and etag, but the
- * status file, which every run rewrites on purpose (selftest.test.ts checks it).
+ * status file in the private live bucket, which every run rewrites on purpose (selftest.test.ts
+ * checks it): a status file anywhere else is shown, and fails a comparison.
  */
 export async function contents(bucket: Bucket, prefix = ""): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const k of await keysOf(bucket, prefix)) {
-    if (k === STATUS_KEY) continue;
+    if (k === STATUS_KEY && bucket === testEnv.LIVE_PRIVATE) continue;
     const o = await bucket.get(k);
     out[k] = `${await o!.text()}|${o!.httpMetadata?.contentType ?? ""}|${o!.httpMetadata?.cacheControl ?? ""}|${o!.etag}`;
   }
