@@ -27,11 +27,12 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const day = (ms: number) => iso(ms).slice(0, 10);
 
 type SideOpts = { day?: string; step?: string; at?: number; error?: string | null; lastPassedDay?: string | null };
-type StatusOpts = { at: number; outcome?: string; held?: string[]; suspicious?: string[]; failedRunsInARow?: number; priv?: SideOpts; pub?: SideOpts; copies?: [number, number] };
+type StatusOpts = { at: number; outcome?: string; held?: string[]; suspicious?: { side?: string; why: string }[]; failedRunsInARow?: number; priv?: SideOpts | null; pub?: SideOpts | null; copies?: [number | null, number | null] };
 
 /** A status file as the safety copy writes it: both sides passed today by default. */
 function status(o: StatusOpts): Record<string, unknown> {
-  const side = (s: SideOpts = {}) => {
+  const side = (s: SideOpts | null = {}) => {
+    if (s === null) return null;
     const out: Record<string, unknown> = { day: s.day ?? day(o.at), step: s.step ?? "passed", at: iso(s.at ?? o.at), lastPassedDay: s.lastPassedDay === undefined ? (s.step === undefined || s.step === "passed" ? (s.day ?? day(o.at)) : null) : s.lastPassedDay };
     if (s.error !== undefined) out.error = s.error;
     return out;
@@ -39,7 +40,7 @@ function status(o: StatusOpts): Record<string, unknown> {
   return {
     v: 1,
     at: iso(o.at),
-    run: { outcome: o.outcome ?? "ran", finished: true, failed: 0, failedRunsInARow: o.failedRunsInARow ?? 0, held: o.held ?? [], suspicious: o.suspicious ?? [], copies: { private: o.copies?.[0] ?? 120, public: o.copies?.[1] ?? 45 } },
+    run: { outcome: o.outcome ?? "ran", finished: true, failed: 0, failedRunsInARow: o.failedRunsInARow ?? 0, held: o.held ?? [], suspicious: o.suspicious ?? [], copies: { private: o.copies === undefined ? 120 : o.copies[0], public: o.copies === undefined ? 45 : o.copies[1] } },
     tests: { private: side(o.priv), public: side(o.pub) },
   };
 }
@@ -335,7 +336,9 @@ describe("the safety copy checks", () => {
       [{ outcome: "misconfigured" }, "The copy program stopped: its settings cannot be used."],
       [{ outcome: "error" }, "The copy program's last run ended with an error."],
       [{ held: ["private", "public"] }, "The copy program is holding back the private and the public side: more files went missing than it allows."],
-      [{ suspicious: ["p/abc.png"] }, "The copy program found something suspicious and is waiting for a look."],
+      [{ suspicious: [{ side: "public", why: "a picture changed size" }, { why: "<b>odd</b> & more" }] }, "The copy program found something suspicious and is waiting for a look: public: a picture changed size; <b>odd</b> & more."],
+      // A held side is listed among the suspicions too: said once, by the hold's line.
+      [{ held: ["private"], suspicious: [{ side: "private", why: "held" }] }, "The copy program is holding back the private side: more files went missing than it allows."],
       [{ failedRunsInARow: 3 }, "The copy program's last 3 runs failed."],
     ];
     for (const [o, line] of cases) {
@@ -439,6 +442,33 @@ describe("the safety copy checks", () => {
     expect((await o.result("safety-copy"))?.text).toBe("not set up");
   });
 
+  it("a side with no test recorded (null) is no failure by itself, and an alarm once the file has been healthy for 24 hours", async () => {
+    const m = await setup({ checks: SAFETY });
+    for (let i = 0; i < 24; i++) {
+      await m.putStatus(status({ at: m.now(), priv: null, copies: [null, 45] }));
+      await m.run();
+      expect(await m.result("restore-test"), `hour ${i}`).toEqual({ result: "ok", text: "waiting for the first restore test", level: "urgent" });
+      expect((await m.result("safety-copy"))?.result).toBe("ok");
+      m.tick(HOUR);
+    }
+    await m.putStatus(status({ at: m.now(), priv: null }));
+    await m.run();
+    expect((await m.result("restore-test"))?.result).toBe("failed");
+    expect(m.sent()[0].text).toContain("Side: private\nStep: no test recorded\nWhat happened: no restore test passed on 23 Nov 2026 or 24 Nov 2026\nLast test that passed: never\n");
+  });
+
+  it("a written 'busy' outcome is accepted as healthy, and a side's copies may be null until its first pass", async () => {
+    const at = MONDAY + 9 * HOUR;
+    const parsed = parseSafetyStatus(new TextEncoder().encode(JSON.stringify(status({ at, outcome: "busy", copies: [null, null], pub: null }))), at);
+    expect(parsed?.run.outcome).toBe("busy");
+    expect(parsed?.run.copies).toEqual({ private: null, public: null });
+    expect(parsed?.tests.public).toBeNull();
+    const m = await setup({ checks: SAFETY });
+    await m.putStatus(status({ at: m.now(), outcome: "busy" }));
+    await m.run();
+    expect((await m.result("safety-copy"))?.result).toBe("ok");
+  });
+
   it("a hostile status file is 'the status file could not be read', never a crash", async () => {
     const at = MONDAY + 9 * HOUR;
     const good = status({ at });
@@ -465,6 +495,16 @@ describe("the safety copy checks", () => {
       { ...good, tests: { ...(good.tests as object), public: { day: day(at), step: "passed", at: iso(at), lastPassedDay: null, error: "line one\nline two" } } },
       { ...good, tests: { ...(good.tests as object), public: { day: day(at), step: "passed", at: iso(at), lastPassedDay: "2027-01-01" } } },
       { ...good, tests: { ...(good.tests as object), public: { day: day(at), step: "exploded", at: iso(at), lastPassedDay: null } } },
+      // The suspicions are objects with a side and a short plain `why`; strings, other sides, long or multi-line text are refused.
+      { ...good, run: { ...(good.run as object), suspicious: ["p/abc.png"] } },
+      { ...good, run: { ...(good.run as object), suspicious: [{ side: "both", why: "x" }] } },
+      { ...good, run: { ...(good.run as object), suspicious: [{ why: "" }] } },
+      { ...good, run: { ...(good.run as object), suspicious: [{ why: "x".repeat(121) }] } },
+      { ...good, run: { ...(good.run as object), suspicious: [{ why: "line\nbreak" }] } },
+      { ...good, run: { ...(good.run as object), suspicious: [{ why: "hidden\u202emark" }] } },
+      { ...good, run: { ...(good.run as object), suspicious: [{ why: "x", extra: 1 }] } },
+      { ...good, run: { ...(good.run as object), copies: { private: null, public: "45" } } },
+      { ...good, tests: { private: null, public: undefined } },
     ];
     for (const [i, v] of variants.entries()) {
       const bytes = v instanceof Uint8Array ? v : new TextEncoder().encode(typeof v === "string" ? v : JSON.stringify(v));

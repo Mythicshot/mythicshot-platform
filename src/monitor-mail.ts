@@ -50,14 +50,17 @@ export const STEP_WORDS: Readonly<Record<string, string>> = {
   failed: "failed",
 };
 
+/** UNAPPROVED. The step of mail 1 for a side with no test recorded at all. */
+export const NO_TEST_STEP = "no test recorded";
+
 /** Mail 1: a restore test failed. Approved. */
-export function restoreFailedMail(f: { day: string; side: string; step: string; error: string; lastPassedDay: string | null; ranAt: number }): MailText {
+export function restoreFailedMail(f: { day: string; side: string; step: string | null; error: string; lastPassedDay: string | null; ranAt: number }): MailText {
   return {
     subject: `${productName()} safety copy: restore test FAILED`,
     text: lines(
       `The daily restore test failed on ${isoDayWords(f.day)}.`,
       `Side: ${f.side}`,
-      `Step: ${STEP_WORDS[f.step] ?? f.step}`,
+      `Step: ${f.step === null ? NO_TEST_STEP : (STEP_WORDS[f.step] ?? f.step)}`,
       `What happened: ${f.error}`,
       `Last test that passed: ${f.lastPassedDay === null ? "never" : isoDayWords(f.lastPassedDay)}`,
       `The copy program last ran: ${timeWords(f.ranAt)} UTC`,
@@ -108,7 +111,7 @@ export const SAFETY_LINES = {
   misconfigured: "The copy program stopped: its settings cannot be used.",
   error: "The copy program's last run ended with an error.",
   held: (sides: string) => `The copy program is holding back the ${sides} side: more files went missing than it allows.`,
-  suspicious: "The copy program found something suspicious and is waiting for a look.",
+  suspicious: (what: string) => `The copy program found something suspicious and is waiting for a look: ${what}.`,
   failedRuns: (n: number) => `The copy program's last ${n} runs failed.`,
   neverReported: (since: number) => `The copy program has not reported since its setup was found on ${timeWords(since)} UTC.`,
   waiting: "set up, waiting for its first report",

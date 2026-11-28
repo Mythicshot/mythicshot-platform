@@ -54,10 +54,14 @@ const STEPS = ["planted", "copied", "restore-requested", "passed", "failed"] as 
 const OUTCOMES = ["ran", "busy", "misconfigured", "error"] as const;
 
 export type SideTest = { day: string; step: (typeof STEPS)[number]; at: number; error: string | null; lastPassedDay: string | null };
+/** Something the copy program found suspicious: the side, when it names one, and why, in short plain text. A held side is one, with `why` "held". */
+export type Suspicion = { side: Side | null; why: string };
 export type SafetyStatus = {
   at: number;
-  run: { outcome: (typeof OUTCOMES)[number]; finished: boolean; failed: number; failedRunsInARow: number; held: Side[]; suspicious: string[]; copies: { private: number; public: number } };
-  tests: Record<Side, SideTest>;
+  /** `copies.<side>` is null until a pass of that side has finished. */
+  run: { outcome: (typeof OUTCOMES)[number]; finished: boolean; failed: number; failedRunsInARow: number; held: Side[]; suspicious: Suspicion[]; copies: { private: number | null; public: number | null } };
+  /** A side's test is null while none is recorded (a new install, the self-test switched off, a lost state): no test yet, not a failure by itself. */
+  tests: Record<Side, SideTest | null>;
 };
 
 // ---- Reading the status file ----
@@ -66,6 +70,8 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const DAY_TEXT = /^\d{4}-\d{2}-\d{2}$/;
 /** A short line of text: no control character, line or paragraph separator, at most 200 characters. */
 const SHORT = /^[^\p{Cc}\p{Zl}\p{Zp}]{0,200}$/u;
+/** The `why` of a suspicion: plain text of 1 to 120 characters, no control or formatting character, no line break. Never markup: the mails are plain text. */
+const WHY = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,120}$/u;
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -96,7 +102,13 @@ export function dayStart(ms: number): number {
   return Math.floor(ms / DAY) * DAY;
 }
 
-function sideTestOf(v: unknown, now: number): SideTest | null {
+/** One side's test: the test, null for "no test yet", or undefined for anything that deviates. */
+function sideTestOf(v: unknown, now: number): SideTest | null | undefined {
+  if (v === null) return null;
+  return sideTestShape(v, now) ?? undefined;
+}
+
+function sideTestShape(v: unknown, now: number): SideTest | null {
   if (!isObj(v) || !keysAre(v, ["day", "step", "at", "lastPassedDay"], ["error"])) return null;
   const day = dayOf(v.day);
   const at = timeOf(v.at);
@@ -112,6 +124,10 @@ function sideTestOf(v: unknown, now: number): SideTest | null {
  * The status file's bytes as a status, or null for anything that deviates from the contract in
  * the slightest: not UTF-8 JSON, a key missing or one too many, a value of another type or
  * shape, a time more than an hour ahead of `now`. Never throws.
+ *
+ * What it says is information from the safety copy Worker, not proof: the app's own storage key
+ * can write this object too, so a file that reads as healthy shows only that something wrote a
+ * healthy file. The checks treat it that way: they raise alarms on it and never act on it.
  */
 export function parseSafetyStatus(bytes: Uint8Array, now: number): SafetyStatus | null {
   if (bytes.byteLength > STATUS_MAX_BYTES) return null;
@@ -129,15 +145,22 @@ export function parseSafetyStatus(bytes: Uint8Array, now: number): SafetyStatus 
   if (!(OUTCOMES as readonly unknown[]).includes(run.outcome) || typeof run.finished !== "boolean" || !count(run.failed) || !count(run.failedRunsInARow)) return null;
   const held = run.held;
   if (!Array.isArray(held) || held.length > 2 || !held.every((s) => (SIDES as readonly unknown[]).includes(s)) || new Set(held).size !== held.length) return null;
-  const suspicious = run.suspicious;
-  if (!Array.isArray(suspicious) || suspicious.length > 1000 || !suspicious.every((s) => typeof s === "string" && s.length > 0 && s.length <= 512)) return null;
+  const raw = run.suspicious;
+  if (!Array.isArray(raw) || raw.length > 100) return null;
+  const suspicious: Suspicion[] = [];
+  for (const x of raw) {
+    if (!isObj(x) || !keysAre(x, ["why"], ["side"]) || typeof x.why !== "string" || !WHY.test(x.why)) return null;
+    if (x.side !== undefined && !(SIDES as readonly unknown[]).includes(x.side)) return null;
+    suspicious.push({ side: (x.side as Side | undefined) ?? null, why: x.why });
+  }
   const copies = run.copies;
-  if (!isObj(copies) || !keysAre(copies, ["private", "public"]) || !count(copies.private) || !count(copies.public)) return null;
+  const copiesOk = (c: unknown) => c === null || count(c);
+  if (!isObj(copies) || !keysAre(copies, ["private", "public"]) || !copiesOk(copies.private) || !copiesOk(copies.public)) return null;
   const tests = v.tests;
   if (!isObj(tests) || !keysAre(tests, ["private", "public"])) return null;
   const priv = sideTestOf(tests.private, now);
   const pub = sideTestOf(tests.public, now);
-  if (priv === null || pub === null) return null;
+  if (priv === undefined || pub === undefined) return null;
   return {
     at,
     run: {
@@ -146,8 +169,8 @@ export function parseSafetyStatus(bytes: Uint8Array, now: number): SafetyStatus 
       failed: run.failed as number,
       failedRunsInARow: run.failedRunsInARow as number,
       held: held as Side[],
-      suspicious: suspicious as string[],
-      copies: { private: copies.private as number, public: copies.public as number },
+      suspicious,
+      copies: { private: copies.private as number | null, public: copies.public as number | null },
     },
     tests: { private: priv, public: pub },
   };
@@ -199,7 +222,9 @@ function runProblem(s: SafetyStatus): string | null {
   if (s.run.outcome === "misconfigured") return SAFETY_LINES.misconfigured;
   if (s.run.outcome === "error") return SAFETY_LINES.error;
   if (s.run.held.length > 0) return SAFETY_LINES.held(s.run.held.join(" and the "));
-  if (s.run.suspicious.length > 0) return SAFETY_LINES.suspicious;
+  // A held side is listed among the suspicions too (`why` "held"): said by the line above, not again.
+  const found = s.run.suspicious.filter((x) => !(x.why === "held" && (x.side === null || s.run.held.includes(x.side))));
+  if (found.length > 0) return SAFETY_LINES.suspicious(found.slice(0, 3).map((x) => (x.side === null ? x.why : `${x.side}: ${x.why}`)).join("; "));
   if (s.run.failedRunsInARow >= 3) return SAFETY_LINES.failedRuns(s.run.failedRunsInARow);
   return null;
 }
@@ -269,6 +294,7 @@ function recordPasses(ctx: CheckContext, s: SafetyStatus): void {
   const oldest = utcDay(ctx.now - 8 * DAY);
   for (const side of SIDES) {
     const t = s.tests[side];
+    if (t === null) continue;
     const days = [t.step === "passed" ? t.day : null, t.lastPassedDay];
     for (const day of days) {
       if (day === null || day > today || day < oldest) continue;
@@ -314,7 +340,7 @@ export const restoreTestCheck: Check = {
     const s = f.status;
     for (const side of SIDES) {
       const t = s.tests[side];
-      if (t.step === "failed") {
+      if (t !== null && t.step === "failed") {
         const mail = restoreFailedMail({ day: t.day, side, step: t.step, error: t.error ?? NO_ERROR_GIVEN, lastPassedDay: t.lastPassedDay, ranAt: s.at });
         return { result: "failed", text: mail.text.split("\n")[0], mail };
       }
@@ -328,11 +354,14 @@ export const restoreTestCheck: Check = {
       for (const side of SIDES) {
         if (passedOn(ctx, side, today) || passedOn(ctx, side, yesterday)) continue;
         const t = s.tests[side];
-        const mail = restoreFailedMail({ day: yesterday, side, step: t.step, error: NO_PASS_ERROR(yesterday, today), lastPassedDay: t.lastPassedDay, ranAt: s.at });
+        const mail = restoreFailedMail({ day: yesterday, side, step: t === null ? null : t.step, error: NO_PASS_ERROR(yesterday, today), lastPassedDay: t === null ? null : t.lastPassedDay, ranAt: s.at });
         return { result: "failed", text: mail.text.split("\n")[0], mail };
       }
     }
-    const lastPassed = SIDES.map((side) => s.tests[side].lastPassedDay ?? (s.tests[side].step === "passed" ? s.tests[side].day : null));
+    const lastPassed = SIDES.map((side) => {
+      const t = s.tests[side];
+      return t === null ? null : (t.lastPassedDay ?? (t.step === "passed" ? t.day : null));
+    });
     if (lastPassed.some((d) => d === null)) return { result: "ok", text: SAFETY_LINES.testWaiting };
     const older = (lastPassed as string[]).sort()[0];
     return { result: "ok", text: SAFETY_LINES.testPassed(older) };

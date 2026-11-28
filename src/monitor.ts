@@ -534,7 +534,8 @@ async function weeklyStep(ctx: CheckContext, send: Send, room: (cost: number) =>
     s.stoppedEarly = true;
     return;
   }
-  const files = facts.status.run.copies.private + facts.status.run.copies.public;
+  // A side whose first pass has not finished has no count yet (null): it adds nothing.
+  const files = (facts.status.run.copies.private ?? 0) + (facts.status.run.copies.public ?? 0);
   await send(`weekly:${monday}`, weeklyMail(monday, files), { once: true });
 }
 
