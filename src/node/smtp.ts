@@ -37,6 +37,15 @@ export type SmtpSettings = { host: string; port: number; user: string; password:
 export type SmtpReason = "connect" | "tls" | "auth" | "refused" | "timeout";
 
 /**
+ * Where a failure happened, for the monitor's record of the site's mail (src/mail-record.ts)
+ * only: `checked` when this client's own check turned the mail down before any connection,
+ * `recipient` when the server refused the recipient (RCPT TO), `conversation` for anything else
+ * (reaching the server, TLS, the sign-in, the rest of the conversation, a wait). Nothing decides
+ * on it but that record: the reason and `bodyWritten` are what they were before it existed.
+ */
+export type SmtpStage = "checked" | "recipient" | "conversation";
+
+/**
  * The only error this file throws. Its text is `smtp: <reason>` and nothing else.
  * `bodyWritten` is true when the message itself had been written to the server before
  * the failure: the mail may then have been taken, and sending it again may deliver it
@@ -45,12 +54,15 @@ export type SmtpReason = "connect" | "tls" | "auth" | "refused" | "timeout";
 export class SmtpError extends Error {
   readonly reason: SmtpReason;
   readonly bodyWritten: boolean;
-  constructor(reason: SmtpReason, bodyWritten: boolean = false) {
+  /** Where it happened (SmtpStage). Default `conversation`. */
+  readonly stage: SmtpStage;
+  constructor(reason: SmtpReason, bodyWritten: boolean = false, stage: SmtpStage = "conversation") {
     super(`smtp: ${reason}`);
     this.name = "SmtpError";
     this.reason = reason;
     // The other three end the conversation before any message, whatever the caller says.
     this.bodyWritten = bodyWritten === true && (reason === "refused" || reason === "timeout");
+    this.stage = stage === "checked" || stage === "recipient" ? stage : "conversation";
   }
 }
 
@@ -485,7 +497,9 @@ async function converse(wire: Wire, s: SmtpSettings, mail: Mail, message: string
     throw new SmtpError("auth");
   }
   await expectCode(wire.ask(`MAIL FROM:<${s.from}>\r\n`), [250], "refused");
-  await expectCode(wire.ask(`RCPT TO:<${mail.to}>\r\n`), [250, 251], "refused");
+  const rcpt = await wire.ask(`RCPT TO:<${mail.to}>\r\n`);
+  // The same `refused` as before; only the stage says that it was the recipient the server turned down.
+  if (rcpt.code !== 250 && rcpt.code !== 251) throw new SmtpError("refused", false, "recipient");
   await expectCode(wire.ask("DATA\r\n"), [354], "refused");
   // Only 250 means the server took the mail.
   await expectCode(wire.ask(onTheWire(message), bodyWritten), [250], "refused");
@@ -495,6 +509,7 @@ async function deliver(s: SmtpSettings, connect: (s: SmtpSettings) => Promise<Du
   let wire: Wire | null = null;
   let expired = false;
   let bodyWritten = false;
+  let stage: SmtpStage = "checked";
   let total: ReturnType<typeof setTimeout> | null = null;
   try {
     // Everything is checked before a connection exists, so a refusal writes nothing.
@@ -507,6 +522,7 @@ async function deliver(s: SmtpSettings, connect: (s: SmtpSettings) => Promise<Du
     if (typeof s.host !== "string" || !HOST.test(s.host)) throw new SmtpError("connect");
     if (!Number.isInteger(s.port) || s.port < 1 || s.port > 65535) throw new SmtpError("connect");
     const message = buildMessage(mail, s.from, Date.now(), randomBytes(16).toString("hex"));
+    stage = "conversation";
 
     total = setTimeout(() => {
       expired = true;
@@ -528,7 +544,7 @@ async function deliver(s: SmtpSettings, connect: (s: SmtpSettings) => Promise<Du
     }
   } catch (error) {
     // Only this file's own fixed reasons leave it, with whether the message had left.
-    throw new SmtpError(error instanceof SmtpError ? error.reason : "refused", bodyWritten);
+    throw new SmtpError(error instanceof SmtpError ? error.reason : "refused", bodyWritten, error instanceof SmtpError && error.stage === "recipient" ? "recipient" : stage);
   } finally {
     if (total !== null) clearTimeout(total);
     wire?.close();

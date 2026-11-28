@@ -1,30 +1,39 @@
 // A record of how the site's mails go (migration 0028, `mail_outcome`), kept at the mail
-// adapter's boundary: the mailer the Node target hands the app and its admin commands is
-// wrapped here, so every real send, whoever asked for it, counts. The monitor's outgoing-mail
-// check reads it (src/monitor-checks.ts). No platform API.
+// adapter's boundary: the mailer the Node target hands the app and its sweeps is wrapped here,
+// so every real send of the site counts. The monitor's own mails do not pass through it (the
+// admin command hands the monitor the mailer unwrapped), so an alert that cannot go out never
+// keeps the check failing by itself. The monitor's outgoing-mail check reads it
+// (src/monitor-checks.ts). No platform API.
 //
-// Only times and a count are stored: never the recipient, the subject or the text, and nothing
-// of an error. Recording never changes a send: the mail goes, or fails, exactly as it would
-// without the record, and a record that cannot be written is left out.
+// What counts as a failure: a send that could not connect, sign in or complete. A recipient the
+// mail server refused, or a mail this client's own check refused before any connection, is no
+// failure of the site's mail (the error's `stage`, src/node/smtp.ts): such a send is only noted
+// as tried. Only times and a count are stored: never the recipient, the subject or the text, and
+// nothing of an error. Recording never changes a send: the mail goes, or fails, exactly as it
+// would without the record, and a record that cannot be written is left out.
 import type { Mail, Mailer } from "./mail.ts";
-import type { Db } from "./ports.ts";
+import type { Db, Value } from "./ports.ts";
+
+export type MailOutcomeKind = "ok" | "failed" | "not_counted";
 
 /** The statement that records one send's outcome at `at`. */
-export function mailOutcomeStatement(ok: boolean, at: number): { sql: string; params: number[] } {
-  return ok
-    ? {
-        sql: "INSERT INTO mail_outcome (id, last_ok_at, last_failed_at, failed_in_a_row) VALUES (1, ?, NULL, 0) ON CONFLICT (id) DO UPDATE SET last_ok_at = excluded.last_ok_at, failed_in_a_row = 0",
-        params: [at],
-      }
-    : {
-        sql: "INSERT INTO mail_outcome (id, last_ok_at, last_failed_at, failed_in_a_row) VALUES (1, NULL, ?, 1) ON CONFLICT (id) DO UPDATE SET last_failed_at = excluded.last_failed_at, failed_in_a_row = mail_outcome.failed_in_a_row + 1",
-        params: [at],
-      };
+export function mailOutcomeStatement(kind: MailOutcomeKind | boolean, at: number): { sql: string; params: Value[] } {
+  const k: MailOutcomeKind = kind === true ? "ok" : kind === false ? "failed" : kind;
+  const insert = "INSERT INTO mail_outcome (id, last_tried_at, last_ok_at, last_failed_at, failed_in_a_row) VALUES (1, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET last_tried_at = excluded.last_tried_at";
+  if (k === "ok") return { sql: `${insert}, last_ok_at = excluded.last_ok_at, failed_in_a_row = 0`, params: [at, at, null, 0] };
+  if (k === "failed") return { sql: `${insert}, last_failed_at = excluded.last_failed_at, failed_in_a_row = mail_outcome.failed_in_a_row + 1`, params: [at, null, at, 1] };
+  return { sql: insert, params: [at, null, null, 0] };
 }
 
-async function record(db: Pick<Db, "run">, ok: boolean, at: number): Promise<void> {
+/** True for a failure that is no failure of the site's mail: a refused recipient, or a mail refused before any connection. */
+export function notCounted(err: unknown): boolean {
+  const stage = (err as { stage?: unknown } | null)?.stage;
+  return stage === "recipient" || stage === "checked";
+}
+
+async function record(db: Pick<Db, "run">, kind: MailOutcomeKind, at: number): Promise<void> {
   try {
-    const s = mailOutcomeStatement(ok, at);
+    const s = mailOutcomeStatement(kind, at);
     await db.run(s.sql, s.params);
   } catch {
     // A record that cannot be written (a database before migration 0028, a busy one) is left out.
@@ -42,18 +51,20 @@ export function recordingMailer(mailer: Mailer, db: Pick<Db, "run">, now: () => 
       try {
         await mailer.send(mail);
       } catch (err) {
-        await record(db, false, now());
+        await record(db, notCounted(err) ? "not_counted" : "failed", now());
         throw err;
       }
-      await record(db, true, now());
+      await record(db, "ok", now());
     },
   };
 }
 
-export type MailOutcome = { lastOkAt: number | null; lastFailedAt: number | null; failedInARow: number };
+export type MailOutcome = { lastTriedAt: number | null; lastOkAt: number | null; lastFailedAt: number | null; failedInARow: number };
 
 /** The record as it stands, or null when no send was ever recorded. */
 export async function readMailOutcome(db: Pick<Db, "first">): Promise<MailOutcome | null> {
-  const row = await db.first<{ last_ok_at: number | null; last_failed_at: number | null; failed_in_a_row: number }>("SELECT last_ok_at, last_failed_at, failed_in_a_row FROM mail_outcome WHERE id = 1");
-  return row === null ? null : { lastOkAt: row.last_ok_at, lastFailedAt: row.last_failed_at, failedInARow: row.failed_in_a_row };
+  const row = await db.first<{ last_tried_at: number | null; last_ok_at: number | null; last_failed_at: number | null; failed_in_a_row: number }>(
+    "SELECT last_tried_at, last_ok_at, last_failed_at, failed_in_a_row FROM mail_outcome WHERE id = 1",
+  );
+  return row === null ? null : { lastTriedAt: row.last_tried_at, lastOkAt: row.last_ok_at, lastFailedAt: row.last_failed_at, failedInARow: row.failed_in_a_row };
 }
