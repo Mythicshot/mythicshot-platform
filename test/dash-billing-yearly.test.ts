@@ -1,4 +1,4 @@
-// The dashboard's billing screens on a site that sells the yearly price too (0.1.74): the
+// The dashboard's billing screens on a site that sells the yearly price too (0.1.75): the
 // Subscribe page with its choice of plan, its script, and the billing script's card, in the
 // owner's approved words only; and without the setting every page and script as before, byte
 // for byte. Under the same loosened policy as before, with no style attribute, no inline script
@@ -93,11 +93,11 @@ describe("the Subscribe page with the yearly price", () => {
     expect(SUBSCRIBE_YEARLY_JS).toContain("createEmbeddedCheckoutPage({ clientSecret: secret })");
     expect(SUBSCRIBE_YEARLY_JS).toContain('checkout.mount("#checkout")');
     expect([...new Set(SUBSCRIBE_YEARLY_JS.match(/"[^"]*"/g))].sort()).toEqual(
-      ['"#checkout"', '"/account"', '"/api/v1/billing/checkout"', '"POST"', '"add"', '"already_subscribed"', '"change"', '"checkout"', '"function"', '"monthly"', '"mounted"', '"object"', '"plan-monthly"', '"plan-yearly"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"yearly"'].sort(),
+      ['"#checkout"', '"/account"', '"/api/v1/billing/checkout"', '"POST"', '"add"', '"already_subscribed"', '"change"', '"checkout"', '"function"', '"monthly"', '"mounted"', '"object"', '"pageshow"', '"plan-monthly"', '"plan-yearly"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"yearly"'].sort(),
     );
     expect(SUBSCRIBE_YEARLY_JS).not.toMatch(/textContent\s*=\s*"|createTextNode|innerText/);
     // The one navigation: to the Account page, when the server says the workspace is subscribed already. No secret goes into an address or storage.
-    expect(SUBSCRIBE_YEARLY_JS.match(/location\.[a-z]+\([^)]*\)/g)).toEqual(['location.assign("/account")']);
+    expect(SUBSCRIBE_YEARLY_JS.match(/location\.[a-z]+\([^)]*\)/g)).toEqual(['location.replace("/account")', "location.reload()"]);
     expect(SUBSCRIBE_YEARLY_JS).toContain('res.status === 409 && d !== null && typeof d === "object" && d.error === "already_subscribed"');
     expect(SUBSCRIBE_YEARLY_JS).not.toMatch(/localStorage|sessionStorage|history|location\.(?:href|search|hash)/);
   });

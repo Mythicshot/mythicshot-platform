@@ -1,4 +1,4 @@
-// What the Subscribe page's script with the choice of plan (SUBSCRIBE_YEARLY_JS, 0.1.74) does:
+// What the Subscribe page's script with the choice of plan (SUBSCRIBE_YEARLY_JS, 0.1.75) does:
 // run in a fresh Node `vm` context against a stand-in Stripe, Dash and page, it asks for the
 // yearly plan's checkout at the start (the plan chosen in the page), asks for the other plan's
 // after a change and takes the first form out of the box before, sends one request at a time
@@ -30,7 +30,8 @@ function page(opts: { stripe?: "missing" | "mounts"; answer?: (plan: string) => 
     },
   };
   const document = { getElementById: (id: string) => (id === "checkout" ? checkoutEl : id === "subscribe-message" ? line : radios[id] ?? null) };
-  const window: Record<string, unknown> = {};
+  const pageListeners: Record<string, ((e: { persisted: boolean }) => void)[]> = {};
+  const window: Record<string, unknown> = { addEventListener: (t: string, f: (e: { persisted: boolean }) => void) => (pageListeners[t] ??= []).push(f) };
   let stripes = 0;
   if (opts.stripe !== "missing") {
     window.Stripe = () => {
@@ -68,7 +69,7 @@ function page(opts: { stripe?: "missing" | "mounts"; answer?: (plan: string) => 
   const setTimeoutFake = (fn: () => void, ms: number) => { const t = { fn, ms }; timers.push(t); return t; };
   const clearTimeoutFake = (t: unknown) => { timers = timers.filter((x) => x !== t); };
   const went: string[] = [];
-  const location = { assign: (to: string) => went.push(to) };
+  const location = { replace: (to: string) => went.push(`replace ${to}`), reload: () => went.push("reload") };
   vm.runInContext(SUBSCRIBE_YEARLY_JS, vm.createContext({ window, document, Dash, Promise, setTimeout: setTimeoutFake, clearTimeout: clearTimeoutFake, location }));
   const ticks = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0)); };
   const settle = async () => {
@@ -82,6 +83,7 @@ function page(opts: { stripe?: "missing" | "mounts"; answer?: (plan: string) => 
   };
   return {
     events, box, line, asked, pending, went,
+    pageshow: (persisted: boolean) => { for (const f of pageListeners.pageshow ?? []) f({ persisted }); },
     stripes: () => stripes,
     timers: () => timers.map((t) => t.ms),
     // A change of the radio: the request follows once the choice has rested (settle).
@@ -163,9 +165,41 @@ describe("the Subscribe page's choice of plan", () => {
     await p.answerNext();
     await p.choose("monthly");
     await p.answerNext();
-    expect(p.went).toEqual(["/account"]);
+    expect(p.went).toEqual(["replace /account"]);
     expect(p.line.hidden).toBe(true);
     expect(p.events.filter((e) => e.startsWith("mount"))).toEqual(["mount secret_yearly_1 #checkout"]);
+  });
+
+  it("a change takes the form of the other plan out of the box at once, before the request waits for the choice to rest", async () => {
+    const p = page();
+    await p.answerNext();
+    expect(p.events).toEqual(["mount secret_yearly_1 #checkout", "add mounted"]);
+    await p.choose("monthly", false);
+    // The timer has not fired: no request yet, and the yearly form is already out of the box.
+    expect(p.timers()).toEqual([400]);
+    expect(p.asked).toHaveLength(1);
+    expect(p.events.at(-1)).toBe("destroy secret_yearly_1");
+    expect([...p.box.classes]).toEqual(["checkout"]);
+    // Back to yearly before it rests: nothing is mounted while the choice and the box disagree; yearly is asked for again.
+    await p.choose("yearly", false);
+    expect(p.events.filter((e) => e.startsWith("mount"))).toHaveLength(1);
+    await p.settle();
+    expect(p.asked.at(-1)).toEqual(["POST", "/api/v1/billing/checkout", { plan: "yearly" }]);
+    await p.answerNext();
+    expect(p.events.slice(-2)).toEqual(["mount secret_yearly_2 #checkout", "add mounted"]);
+  });
+
+  it("after going to the Account page it asks nothing more, and a page come back to from the browser's cache loads again", async () => {
+    const p = page({ answer: () => "subscribed" });
+    await p.answerNext();
+    expect(p.went).toEqual(["replace /account"]);
+    // Not left busy: a change asks again.
+    await p.choose("monthly");
+    expect(p.asked).toHaveLength(2);
+    p.pageshow(false);
+    expect(p.went).toEqual(["replace /account"]);
+    p.pageshow(true);
+    expect(p.went).toEqual(["replace /account", "reload"]);
   });
 
   it("without Stripe's script nothing is asked of the server", async () => {
