@@ -93,7 +93,7 @@ export function wrapped(b: Buckets, hooks: Hooks = {}) {
   };
 }
 
-export const DEFAULTS: Settings = { retentionDays: 30, maxNewMissingPercent: 20, minNewMissing: 10, allowMassMissingOn: null, callBudget: 40 };
+export const DEFAULTS: Settings = { retentionDays: 30, maxNewMissingPercent: 20, minNewMissing: 10, maxMarkedPercent: 25, allowMassMissingOn: null, callBudget: 40 };
 export const DAY = 24 * 60 * 60_000;
 
 export type RunOpts = { now?: () => number; settings?: Partial<Settings>; hooks?: Hooks; runId?: string };
@@ -148,4 +148,10 @@ export function utcDate(ms: number): string {
 export async function stateOf(b: Buckets): Promise<Record<string, any>> {
   const o = await b.copy.get(STATE_KEY);
   return o === null ? {} : (JSON.parse(await o.text()) as Record<string, any>);
+}
+
+/** A side's hold object, parsed, or null. */
+export async function holdOf(b: Buckets, side: "private" | "public"): Promise<Record<string, any> | null> {
+  const o = await b.copy.get(`hold/${side}.json`);
+  return o === null ? null : (JSON.parse(await o.text()) as Record<string, any>);
 }

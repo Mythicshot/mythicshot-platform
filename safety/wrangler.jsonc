@@ -27,12 +27,16 @@
     "SAFETY_RETENTION_DAYS": "30",
     // Each side's daily allowance of new missing markers, and of expiries: this share of the
     // side's copies, as a whole percent (0 to 100), but never fewer than SAFETY_MIN_NEW_MISSING
-    // (0 to 1000). A side that would need more new markers in one UTC day is held: no new
-    // marker and no expiry on it until the hold is cleared.
+    // (0 to 1000).
     "SAFETY_MAX_NEW_MISSING_PERCENT": "20",
     "SAFETY_MIN_NEW_MISSING": "10",
-    // Empty: the allowance holds. A UTC date such as "2026-11-28": runs on that date clear a
-    // hold and may mark without the allowance, for a large deletion that was meant.
+    // The cap: the most markers a side may have, counting the copies expired since its last
+    // release too, as a whole percent of its copies (1 to 100), never under the floor above.
+    // A side that would go over the allowance or the cap is held: no new marker and no expiry
+    // on it until a release.
+    "SAFETY_MAX_MARKED_PERCENT": "25",
+    // Empty: nothing is released. A UTC date such as "2026-11-28": on that date each held side
+    // is released once, for its hold's candidates plus the day's allowance.
     "SAFETY_ALLOW_MASS_MISSING": "",
     // Storage calls a run may make, 40 to 900. 40 fits the Free plan's 50 per invocation.
     "SAFETY_CALL_BUDGET": "40"

@@ -124,8 +124,9 @@ describe("the settings", () => {
 
   it("take whole numbers in range and a real UTC date, and refuse anything else by name", () => {
     expect(
-      readSettings({ SAFETY_RETENTION_DAYS: "1", SAFETY_MAX_NEW_MISSING_PERCENT: "0", SAFETY_MIN_NEW_MISSING: "0", SAFETY_ALLOW_MASS_MISSING: "2026-11-28", SAFETY_CALL_BUDGET: "900" }),
-    ).toEqual({ retentionDays: 1, maxNewMissingPercent: 0, minNewMissing: 0, allowMassMissingOn: "2026-11-28", callBudget: 900 });
+      readSettings({ SAFETY_RETENTION_DAYS: "1", SAFETY_MAX_NEW_MISSING_PERCENT: "0", SAFETY_MIN_NEW_MISSING: "0", SAFETY_MAX_MARKED_PERCENT: "1", SAFETY_ALLOW_MASS_MISSING: "2026-11-28", SAFETY_CALL_BUDGET: "900" }),
+    ).toEqual({ retentionDays: 1, maxNewMissingPercent: 0, minNewMissing: 0, maxMarkedPercent: 1, allowMassMissingOn: "2026-11-28", callBudget: 900 });
+    for (const v of ["0", "101", "25%"]) expect(readSettings({ SAFETY_MAX_MARKED_PERCENT: v }), v).toEqual({ misconfigured: "SAFETY_MAX_MARKED_PERCENT" });
     for (const v of ["1001", "-1", "ten"]) expect(readSettings({ SAFETY_MIN_NEW_MISSING: v }), v).toEqual({ misconfigured: "SAFETY_MIN_NEW_MISSING" });
     for (const v of ["39", "901", "0", "40.5"]) expect(readSettings({ SAFETY_CALL_BUDGET: v }), v).toEqual({ misconfigured: "SAFETY_CALL_BUDGET" });
     for (const v of ["0", "-1", "1.5", "30d", "3651", "abc"]) expect(readSettings({ SAFETY_RETENTION_DAYS: v }), v).toEqual({ misconfigured: "SAFETY_RETENTION_DAYS" });
@@ -234,9 +235,11 @@ describe("overlapping runs", () => {
       },
     });
     await atGate;
-    // A run far enough later finds the lease expired, takes it over and expires d/4 itself.
+    // A run far enough later finds the lease expired and takes it over. The stale run had
+    // already counted and saved the expiry of d/4 (its position is past it), so the takeover
+    // does not do it again.
     const takeover = await runCounted(b, { runId: "takeover", now: () => later + LEASE_MS + 1 });
-    expect(takeover.outcome === "ran" && takeover.summary.expired).toBe(1);
+    expect(takeover.outcome === "ran" && takeover.summary.expired).toBe(0);
     const stateAfterTakeover = await (await b.copy.get(STATE_KEY))!.text();
     const summaryAfterTakeover = await (await b.copy.get("state/last-run.json"))!.text();
     open();
@@ -244,7 +247,8 @@ describe("overlapping runs", () => {
     expect(r.outcome === "ran" && r.leaseLost).toBe(true);
     expect(await (await b.copy.get(STATE_KEY))!.text()).toBe(stateAfterTakeover);
     expect(await (await b.copy.get("state/last-run.json"))!.text()).toBe(summaryAfterTakeover);
-    // The stale run's delete found nothing left to delete; every other copy is still there.
+    // The stale run finished only the expiry it had counted, then stopped; nothing was deleted
+    // twice and every other copy is still there.
     expect((await keysOf(b.copy, "private/")).length).toBe(9);
     expect(await keysOf(b.copy, "missing/")).toEqual([]);
     expect(logLine(r)).toContain('"leaseLost":true');

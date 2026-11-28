@@ -3,29 +3,30 @@
 // The copy bucket holds, under fixed prefixes:
 //   private/<key>            a copy of <key> in the private live bucket, written once
 //   public/<key>             a copy of <key> in the public live bucket, written once
-//   missing/<side>/<key>     an empty marker: its own upload time is when <key> was first seen
-//                            missing from that side's live bucket
+//   missing/<side>/<key>     an empty marker: when <key> was first seen missing from that
+//                            side's live bucket (its upload time, or its first-seen metadata
+//                            when that is later)
 //   restore/<side>/<key>     a restore request, written by the operator
 //   restored/<side>/<key>    the result of a request, a small JSON body
+//   hold/<side>.json         a side's hold, when it has one (see decide); removed only by a
+//                            release on the date SAFETY_ALLOW_MASS_MISSING names
 //   state/safety-copy-bucket.txt  the sentinel the operator writes at setup: this is the copy
 //   state/run.json           the lease, the position of the current pass, and each side's
-//                            daily counts and hold
+//                            counts (never the authority for a hold)
 //   state/last-run.json      the summary of the last run that held the lease to its end
 // Everything under private/ and public/ is written exactly once and deleted only by the
 // expiry step, so the operator can lock those two prefixes; the rest is outside the lock.
 //
-// A run (0) checks that the three bindings are the right buckets, takes the lease, (1) answers
-// the restore requests, then (2) walks each side in key order, from where the last run
-// stopped, comparing three listings at once: the live bucket, the copy of that side and that
-// side's markers. For every key that gives:
+// A run (0) checks that the three bindings are the right buckets, takes the lease, reads the
+// two holds, (1) answers the restore requests, then (2) walks each side in key order, from
+// where the last run stopped, comparing three listings at once: the live bucket, the copy of
+// that side and that side's markers. For every key that gives:
 //   live, no copy             copy it (streamed, with its HTTP metadata), drop any marker
 //   live and copy             compare the copy's record of the source etag and size; drop any marker
-//   copy, no live, no marker  a new missing marker, within the side's daily allowance
+//   copy, no live, no marker  a new missing marker, decided in a batch (decide)
 //   copy and marker, no live  delete the copy, then the marker, once the marker is old enough,
-//                             within the side's daily allowance of expiries
+//                             decided in a batch (decide)
 //   marker only               delete the marker (its copy is already gone)
-// A side that would need more new markers than its allowance left for the day is held: it
-// gets no new marker and no expiry at all until the operator clears it (see markMissing).
 // Every storage call counts against the run's call budget; a run that reaches it stops at the
 // last key it finished, and the next run carries on from there.
 import { checkKey } from "../src/ports.ts";
@@ -47,9 +48,11 @@ export const MAX_CALL_BUDGET = 900;
 const FINISH_CALLS = 2;
 /** Calls spent checking the bindings: the sentinel in each bucket, the role marker of each live one. */
 const CHECK_CALLS = 5;
-/** The calls one restore request may need: read the copy, look at the live key, write it, two tidy-ups. */
+/** Calls a batch of markers or expiries needs besides its own: a hold to write, the count to save first. */
+const BATCH_CALLS = 2;
+/** The calls one restore request may need. */
 const RESTORE_COST = 5;
-/** Tries a restore request gets before it is given up with a `failed` result. */
+/** Failed tries a restore request gets before it is given up with a `failed` result. */
 const RESTORE_TRIES = 3;
 /** The position is saved after about this many calls, so a run stopped from outside loses little. */
 const CHECKPOINT_CALLS = 10;
@@ -78,6 +81,9 @@ export function roleMarkerText(role: Side): string {
 }
 export const SIDES = ["private", "public"] as const;
 export type Side = (typeof SIDES)[number];
+export function holdKey(side: Side): string {
+  return `hold/${side}.json`;
+}
 
 /** The calls the Worker makes on a bucket. */
 export type Bucket = Pick<R2Bucket, "list" | "get" | "head" | "put" | "delete">;
@@ -87,9 +93,11 @@ export type Settings = {
   retentionDays: number;
   /** The share of a side's copies that may get new markers, or expire, in one UTC day. */
   maxNewMissingPercent: number;
-  /** The floor of that daily allowance, whatever the share gives. */
+  /** The floor of the daily allowance and of the cap, whatever the shares give. */
   minNewMissing: number;
-  /** A UTC date (YYYY-MM-DD) on which a hold is cleared and marking needs no allowance, or null. */
+  /** The share of a side's copies that may be marked, or have expired since the last release, at once. */
+  maxMarkedPercent: number;
+  /** A UTC date (YYYY-MM-DD) on which a hold is released once, or null. */
   allowMassMissingOn: string | null;
   callBudget: number;
 };
@@ -113,11 +121,13 @@ export function readSettings(env: Record<string, unknown>): Settings | { misconf
   if (maxNewMissingPercent === null) return { misconfigured: "SAFETY_MAX_NEW_MISSING_PERCENT" };
   const minNewMissing = whole("SAFETY_MIN_NEW_MISSING", 10, 0, 1000);
   if (minNewMissing === null) return { misconfigured: "SAFETY_MIN_NEW_MISSING" };
+  const maxMarkedPercent = whole("SAFETY_MAX_MARKED_PERCENT", 25, 1, 100);
+  if (maxMarkedPercent === null) return { misconfigured: "SAFETY_MAX_MARKED_PERCENT" };
   const callBudget = whole("SAFETY_CALL_BUDGET", DEFAULT_CALL_BUDGET, DEFAULT_CALL_BUDGET, MAX_CALL_BUDGET);
   if (callBudget === null) return { misconfigured: "SAFETY_CALL_BUDGET" };
   const allow = text("SAFETY_ALLOW_MASS_MISSING");
   if (allow !== "" && !isUtcDate(allow)) return { misconfigured: "SAFETY_ALLOW_MASS_MISSING" };
-  return { retentionDays, maxNewMissingPercent, minNewMissing, allowMassMissingOn: allow === "" ? null : allow, callBudget };
+  return { retentionDays, maxNewMissingPercent, minNewMissing, maxMarkedPercent, allowMassMissingOn: allow === "" ? null : allow, callBudget };
 }
 
 function isUtcDate(s: string): boolean {
@@ -140,26 +150,47 @@ export function isAppKey(key: string): boolean {
   }
 }
 
-/** A side's hold: when it tripped, and the numbers that tripped it. */
-export type Hold = { since: string; candidates: number; allowance: number; total: number };
+/** A side's hold, kept in hold/<side>.json: when it tripped, and the numbers that tripped it. */
+export type Hold = {
+  v: 1;
+  side: Side;
+  since: string;
+  /** The new markers in the batch that tripped it. */
+  candidates: number;
+  /** The day's allowance and the cap at that moment, and the side's copies they were taken from. */
+  allowance: number;
+  cap: number;
+  total: number;
+  /** Markers that existed plus copies expired since the last release, when it tripped. */
+  counted: number;
+  /** The date of the release used up the day it tripped, or null. */
+  lastRelease: string | null;
+};
 
 /** What the state keeps for one side. */
 export type SideState = {
   /** Copy objects counted on this side by the last pass that finished it, or null. */
   total: number | null;
-  /** Copy objects seen on this side so far in the current pass. */
+  /** Copy objects seen on this side so far in the current pass, and those of them not copied in it. */
   seen: number;
+  seenOld: number;
+  /** Markers counted on this side by the last finished pass, or null, and so far in this pass. */
+  markersTotal: number | null;
+  markersSeen: number;
+  /** Copies expired since the last release, and the markers a release has allowed since. */
+  expiredSinceRelease: number;
+  releasedMarked: number;
   /** The UTC day the two counts below are for. */
   day: string;
   markedToday: number;
   expiredToday: number;
-  /** Set when the side went over its allowance; cleared only by SAFETY_ALLOW_MASS_MISSING. */
-  held: Hold | null;
+  /** A release in use: the day and how many new markers it still allows. */
+  release: { day: string; left: number } | null;
 };
 
 /** The lease, the position of the current pass and each side's counts, kept in STATE_KEY. */
 export type RunState = {
-  v: 2;
+  v: 3;
   holder: string | null;
   expiresAt: number;
   /** The side the pass is on, and the last key finished there ("" for none yet). */
@@ -171,31 +202,41 @@ export type RunState = {
 };
 
 function freshSide(): SideState {
-  return { total: null, seen: 0, day: "", markedToday: 0, expiredToday: 0, held: null };
+  return { total: null, seen: 0, seenOld: 0, markersTotal: null, markersSeen: 0, expiredSinceRelease: 0, releasedMarked: 0, day: "", markedToday: 0, expiredToday: 0, release: null };
 }
 
 function freshState(): RunState {
-  return { v: 2, holder: null, expiresAt: 0, side: "private", after: "", sides: { private: freshSide(), public: freshSide() }, restoreTries: {} };
+  return { v: 3, holder: null, expiresAt: 0, side: "private", after: "", sides: { private: freshSide(), public: freshSide() }, restoreTries: {} };
 }
 
+const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+
 /**
- * Reads a stored state. A state this code did not write starts a new pass with fresh counts,
- * but its lease, when it can be read, is kept: an unreadable state never lets two runs work.
+ * Reads a stored state: the state, or null for one this code did not write, with the lease
+ * of such a state kept when it can be read, so an unreadable state never lets two runs work.
  */
-function parseState(text: string): RunState {
+function parseState(text: string): { state: RunState; fresh: boolean } {
   let s: Partial<RunState> & Record<string, unknown>;
   try {
     s = JSON.parse(text) as typeof s;
   } catch {
-    return freshState();
+    return { state: freshState(), fresh: true };
   }
-  const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
-  const hold = (h: unknown) =>
-    h === null || (typeof h === "object" && h !== null && typeof (h as Hold).since === "string" && count((h as Hold).candidates) && count((h as Hold).allowance) && count((h as Hold).total));
   const side = (x: SideState | undefined) =>
-    x !== undefined && (x.total === null || count(x.total)) && count(x.seen) && typeof x.day === "string" && count(x.markedToday) && count(x.expiredToday) && hold(x.held);
+    x !== undefined &&
+    (x.total === null || count(x.total)) &&
+    count(x.seen) &&
+    count(x.seenOld) &&
+    (x.markersTotal === null || count(x.markersTotal)) &&
+    count(x.markersSeen) &&
+    count(x.expiredSinceRelease) &&
+    count(x.releasedMarked) &&
+    typeof x.day === "string" &&
+    count(x.markedToday) &&
+    count(x.expiredToday) &&
+    (x.release === null || (typeof x.release === "object" && typeof x.release.day === "string" && count(x.release.left)));
   const ok =
-    s?.v === 2 &&
+    s?.v === 3 &&
     (s.holder === null || typeof s.holder === "string") &&
     typeof s.expiresAt === "number" &&
     SIDES.includes(s.side as Side) &&
@@ -205,17 +246,30 @@ function parseState(text: string): RunState {
     typeof s.restoreTries === "object" &&
     s.restoreTries !== null &&
     Object.values(s.restoreTries).every(count);
-  if (ok) return s as RunState;
+  if (ok) return { state: s as RunState, fresh: false };
   const fresh = freshState();
   if (s !== null && typeof s === "object" && typeof s.holder === "string" && typeof s.expiresAt === "number") {
     fresh.holder = s.holder;
     fresh.expiresAt = s.expiresAt;
   }
-  return fresh;
+  return { state: fresh, fresh: true };
+}
+
+/** Reads a hold object; one that cannot be read still holds, with what could be read. */
+function parseHold(side: Side, text: string): Hold {
+  try {
+    const h = JSON.parse(text) as Hold;
+    if (h?.v === 1 && h.side === side && typeof h.since === "string" && [h.candidates, h.allowance, h.cap, h.total, h.counted].every(count)) {
+      return { ...h, lastRelease: typeof h.lastRelease === "string" ? h.lastRelease : null };
+    }
+  } catch {
+    // Falls through.
+  }
+  return { v: 1, side, since: "unreadable", candidates: 0, allowance: 0, cap: 0, total: 0, counted: 0, lastRelease: null };
 }
 
 export type Failure = { step: string; side?: Side; key?: string; error: string };
-export type Suspicion = { side: Side; why: "empty-live-listing" } | ({ side: Side; why: "held" } & Hold);
+export type Suspicion = { why: "fresh-state" } | { side: Side; why: "empty-live-listing" } | ({ why: "held" } & Hold);
 
 export type Summary = {
   event: "safety-copy";
@@ -245,8 +299,8 @@ export type Summary = {
   ignored: number;
   failed: number;
   suspicious: Suspicion[];
-  /** Sides whose hold this run cleared, with SAFETY_ALLOW_MASS_MISSING. */
-  holdsCleared: Side[];
+  /** Holds this run released with SAFETY_ALLOW_MASS_MISSING, and how many new markers each release allows. */
+  released: { side: Side; count: number }[];
   calls: number;
   /** The first few failures, with their keys. */
   failures: Failure[];
@@ -274,7 +328,7 @@ function emptySummary(at: number): Summary {
     ignored: 0,
     failed: 0,
     suspicious: [],
-    holdsCleared: [],
+    released: [],
     calls: 0,
     failures: [],
   };
@@ -296,7 +350,7 @@ class LeaseLost extends Error {}
 /**
  * The run's calls. Every call through the buckets is charged here by the wrapper in
  * `charged`, so the count is exact; the steps check `can` for their whole cost before they
- * start, and `held` keeps calls back for the end of the run and for the markers to be made.
+ * start, and `held` keeps calls back for the end of the run and for the batch to be decided.
  */
 class Calls {
   used = 0;
@@ -384,7 +438,7 @@ class Listing {
   }
 }
 
-/** A run's clock, its calls, its lease and its summary. */
+/** A run's clock, its calls, its lease, the holds and its summary. */
 type Ctx = {
   b: Buckets;
   now: () => number;
@@ -396,6 +450,8 @@ type Ctx = {
   leaseEtag: string;
   /** Calls used when the position was last saved. */
   savedAt: number;
+  /** Each side's hold as read at the start of the run, or made in it. */
+  holds: Record<Side, Hold | null>;
 };
 
 function liveOf(b: Buckets, side: Side): Bucket {
@@ -477,12 +533,13 @@ export async function runSafetyCopy(
   // The lease: read the state, and take it over with a write that only succeeds if nobody
   // wrote it in between (R2's conditional put on the etag read).
   let state: RunState;
+  let freshStart: boolean;
   let leaseEtag: string;
   try {
     calls.need(1);
     const cur = await b.copy.get(STATE_KEY);
     const curText = cur === null ? null : await cur.text();
-    state = curText === null ? freshState() : parseState(curText);
+    ({ state, fresh: freshStart } = curText === null ? { state: freshState(), fresh: true } : parseState(curText));
     if (state.holder !== null && state.expiresAt > started) return { outcome: "busy", calls: calls.used };
     state.holder = runId;
     state.expiresAt = started + LEASE_MS;
@@ -497,20 +554,41 @@ export async function runSafetyCopy(
     return { outcome: "error", error: message(e), calls: calls.used };
   }
 
-  const ctx: Ctx = { b, now, started, calls, s: emptySummary(started), settings, state, leaseEtag, savedAt: calls.used };
+  const ctx: Ctx = { b, now, started, calls, s: emptySummary(started), settings, state, leaseEtag, savedAt: calls.used, holds: { private: null, public: null } };
   let leaseLost = false;
   try {
+    // The holds live in their own objects, so a lost or damaged state never clears one. A
+    // hold that cannot be read holds, for this run.
+    for (const side of SIDES) {
+      calls.need(1);
+      try {
+        const o = await b.copy.get(holdKey(side));
+        if (o !== null) ctx.holds[side] = parseHold(side, await o.text());
+      } catch (e) {
+        fail(ctx, { step: "hold", side, error: message(e) });
+        ctx.holds[side] = parseHold(side, "");
+      }
+    }
+    // A state that was missing or damaged, where the copy already holds copies, is reported:
+    // the counts start again, and no side expires anything until a whole pass of it is done.
+    if (freshStart) {
+      let holdsCopies = false;
+      for (const side of SIDES) {
+        calls.need(1);
+        if ((await b.copy.list({ prefix: `${side}/`, limit: 1 })).objects.length > 0) holdsCopies = true;
+      }
+      if (holdsCopies) ctx.s.suspicious.push({ why: "fresh-state" });
+    }
     await restores(ctx);
     await pass(ctx);
   } catch (e) {
     if (e instanceof LeaseLost) leaseLost = true;
-    // Every step catches its own failures; this is only a last net.
-    else fail(ctx, { step: "run", error: message(e) });
+    else if (!(e instanceof OutOfCalls)) fail(ctx, { step: "run", error: message(e) });
   }
-  // Every run says which sides are held, until the operator clears them.
+  // Every run says which sides are held, until the operator releases them.
   for (const side of SIDES) {
-    const held = state.sides[side].held;
-    if (held !== null && !ctx.s.suspicious.some((x) => x.side === side && x.why === "held")) ctx.s.suspicious.push({ side, why: "held", ...held });
+    const held = ctx.holds[side];
+    if (held !== null && !ctx.s.suspicious.some((x) => x.why === "held" && x.side === side)) ctx.s.suspicious.push({ why: "held", ...held });
   }
 
   // Release the lease and keep the position, again only if the lease is still ours.
@@ -540,7 +618,7 @@ export async function runSafetyCopy(
 
 /**
  * Saves the state, lease still held, with a write that only succeeds while the lease is
- * ours. Throws LeaseLost if it is not.
+ * ours. Throws LeaseLost if it is not, and OutOfCalls if the budget has no call for it.
  */
 async function checkpoint(ctx: Ctx): Promise<void> {
   const { b, calls, state } = ctx;
@@ -550,9 +628,9 @@ async function checkpoint(ctx: Ctx): Promise<void> {
   try {
     put = await b.copy.put(STATE_KEY, JSON.stringify(state), { onlyIf: { etagMatches: ctx.leaseEtag }, httpMetadata: { contentType: "application/json" } });
   } catch (e) {
-    // Not saved this time; the run goes on and saves at the end.
+    // Not saved: whatever was to follow this save does not happen in this run.
     fail(ctx, { step: "checkpoint", error: message(e) });
-    return;
+    throw new OutOfCalls();
   }
   if (put === null) throw new LeaseLost();
   ctx.leaseEtag = put.etag;
@@ -605,8 +683,9 @@ async function restoreOne(ctx: Ctx, side: Side, key: string, requestKey: string)
   // The side decides both ends: the private copy only ever goes to the private bucket, and
   // the public copy only to the public bucket.
   const live = liveOf(b, side);
+  const resultKey = `restored/${side}/${key}`;
   const at = new Date(ctx.now()).toISOString();
-  let result: Record<string, unknown>;
+  let result: Record<string, unknown> | null;
   let src: R2ObjectBody | null = null;
   try {
     calls.need(1);
@@ -623,13 +702,20 @@ async function restoreOne(ctx: Ctx, side: Side, key: string, requestKey: string)
         // Only if the key is still absent: never overwrite what the app wrote meanwhile.
         put = await live.put(key, src.body, { httpMetadata: src.httpMetadata, onlyIf: { etagDoesNotMatch: "*" } });
       }
-      if (put === null) {
-        await drain(src.body);
-        ctx.s.skipped++;
-        result = { status: "skipped", at, reason: "the live bucket already holds this key" };
-      } else {
+      if (put !== null) {
         ctx.s.restored++;
         result = { status: "restored", at, size: put.size, etag: put.etag };
+      } else {
+        await drain(src.body);
+        // A request already answered `restored` whose clean-up failed: its result stays.
+        calls.need(1);
+        const prior = await b.copy.get(resultKey);
+        const priorStatus = prior === null ? null : (JSON.parse(await prior.text()) as { status?: unknown }).status;
+        if (priorStatus === "restored") result = null;
+        else {
+          ctx.s.skipped++;
+          result = { status: "skipped", at, reason: "the live bucket already holds this key" };
+        }
       }
     }
   } catch (e) {
@@ -646,10 +732,13 @@ async function restoreOne(ctx: Ctx, side: Side, key: string, requestKey: string)
   }
   delete state.restoreTries[requestKey];
   try {
+    // The result first, then the request: a failed clean-up leaves the result standing.
+    if (result !== null) {
+      calls.need(1);
+      await b.copy.put(resultKey, JSON.stringify(result), { httpMetadata: { contentType: "application/json" } });
+    }
     calls.need(1);
-    await b.copy.delete(result.status === "failed" ? requestKey : [requestKey, `missing/${side}/${key}`]);
-    calls.need(1);
-    await b.copy.put(`restored/${side}/${key}`, JSON.stringify(result), { httpMetadata: { contentType: "application/json" } });
+    await b.copy.delete(result?.status === "failed" ? requestKey : [requestKey, `missing/${side}/${key}`]);
   } catch (e) {
     fail(ctx, { step: "restore-result", side, key, error: message(e) });
   }
@@ -664,9 +753,15 @@ async function pass(ctx: Ctx): Promise<void> {
     state.side = side;
     const end = await walkSide(ctx, side);
     if (end === "stopped") return;
-    // A side held back by the empty-listing guard keeps the total of its last real pass.
-    if (end === "done") state.sides[side].total = state.sides[side].seen;
-    state.sides[side].seen = 0;
+    const ss = state.sides[side];
+    // A side held back by the empty-listing guard keeps the figures of its last real pass.
+    if (end === "done") {
+      ss.total = ss.seen;
+      ss.markersTotal = ss.markersSeen;
+    }
+    ss.seen = 0;
+    ss.seenOld = 0;
+    ss.markersSeen = 0;
     state.after = "";
   }
   // The pass is over; the next run starts a new one.
@@ -686,16 +781,40 @@ function roll(ctx: Ctx, side: Side): SideState {
   return ss;
 }
 
-/** How many new markers, and how many expiries, a side may have in one day. */
-function allowance(ctx: Ctx, side: Side): number {
+/**
+ * The side's copies the allowance and the cap are taken from: the last finished pass's
+ * figure, or this pass's when it has seen more, not counting the copies it made itself.
+ */
+function baseOf(ctx: Ctx, side: Side): number {
   const ss = ctx.state.sides[side];
-  const whole = Math.max(ss.total ?? 0, ss.seen);
-  return Math.max(ctx.settings.minNewMissing, Math.floor((ctx.settings.maxNewMissingPercent * whole) / 100));
+  return Math.max(ss.total ?? 0, ss.seenOld);
 }
 
-function allowedToday(ctx: Ctx): boolean {
-  return ctx.settings.allowMassMissingOn === utcDay(ctx.now());
+/** How many new markers, and how many expiries, a side may have in one day. */
+function allowance(ctx: Ctx, side: Side): number {
+  return Math.max(ctx.settings.minNewMissing, Math.floor((ctx.settings.maxNewMissingPercent * baseOf(ctx, side)) / 100));
 }
+
+/** How many markers, with the copies expired since the last release, a side may have at once. */
+function cap(ctx: Ctx, side: Side): number {
+  return Math.max(ctx.settings.minNewMissing, Math.floor((ctx.settings.maxMarkedPercent * baseOf(ctx, side)) / 100));
+}
+
+/**
+ * Markers on the side (the larger of the last finished pass's count and this pass's so far),
+ * plus copies expired since the last release, less the markers a release has allowed since.
+ */
+function counted(ctx: Ctx, side: Side): number {
+  const ss = ctx.state.sides[side];
+  return Math.max(0, Math.max(ss.markersTotal ?? 0, ss.markersSeen) + ss.expiredSinceRelease - ss.releasedMarked);
+}
+
+function today(ctx: Ctx): string {
+  return utcDay(ctx.now());
+}
+
+/** A batch of new markers and of expiries found on a side, waiting to be decided. */
+type Batch = { marks: string[]; expiries: { key: string; copyKey: string; markerKey: string }[] };
 
 /**
  * Walks one side from the state's position: "done" at its end, "stopped" when the budget,
@@ -704,22 +823,20 @@ function allowedToday(ctx: Ctx): boolean {
 async function walkSide(ctx: Ctx, side: Side): Promise<"done" | "stopped" | "suspicious"> {
   const { b, calls, s, state, settings } = ctx;
   const ss = roll(ctx, side);
-  if (ss.held !== null && allowedToday(ctx)) {
-    ss.held = null;
-    s.holdsCleared.push(side);
-  }
   const live = liveOf(b, side);
   const after = state.after;
   const ignored = () => void s.ignored++;
   const L = new Listing(live, "", after, false, calls, ignored);
   const C = new Listing(b.copy, `${side}/`, after, true, calls, ignored);
-  const M = new Listing(b.copy, `missing/${side}/`, after, false, calls, ignored);
-  let candidates: string[] = [];
+  const M = new Listing(b.copy, `missing/${side}/`, after, true, calls, ignored);
+  let batch: Batch = { marks: [], expiries: [] };
   const retentionMs = settings.retentionDays * DAY_MS;
   let complete = false;
+  const pending = () => batch.marks.length + batch.expiries.length > 0;
 
   try {
     if (!timeLeft(ctx)) return "stopped";
+    await releaseIfDated(ctx, side);
     // The empty-listing guard. An empty live bucket while the copy holds objects for that
     // side is what a wrong binding or an outage looks like: nothing on that side is marked,
     // expired or tidied in this run, and the run says so.
@@ -742,12 +859,11 @@ async function walkSide(ctx: Ctx, side: Side): Promise<"done" | "stopped" | "sus
 
     for (;;) {
       if (!timeLeft(ctx)) break;
-      // Save the position now and then: the markers found so far are decided first, so a run
-      // stopped from outside never skips one.
+      // Now and then: decide the batch, and save the position past it.
       if (calls.used - ctx.savedAt >= CHECKPOINT_CALLS && calls.can(1)) {
-        await markMissing(ctx, side, candidates);
-        candidates = [];
-        await checkpoint(ctx);
+        const saved = await decide(ctx, side, batch);
+        batch = { marks: [], expiries: [] };
+        if (!saved) await checkpoint(ctx);
       }
       const l = await L.peek();
       const c = await C.peek();
@@ -760,14 +876,19 @@ async function walkSide(ctx: Ctx, side: Side): Promise<"done" | "stopped" | "sus
       const inL = l?.key === key ? l.obj : null;
       const inC = c?.key === key ? c.obj : null;
       const inM = m?.key === key ? m.obj : null;
-      const due = !inL && inC !== null && inM !== null && ctx.now() - inM.uploaded.getTime() >= retentionMs;
-      // A held side expires nothing; an expiry over the day's allowance waits for the next day.
-      const expire = due && ss.held === null && ss.expiredToday < allowance(ctx, side);
-      const cost = (inL && !inC ? 2 : 0) + (inL && inM ? 1 : 0) + (!inL && inC && !inM ? 1 : 0) + (expire ? 2 : 0) + (!inL && !inC && inM ? 1 : 0);
+      const held = ctx.holds[side] !== null;
+      const firstSeen = inM === null ? 0 : Math.max(inM.uploaded.getTime(), Date.parse(inM.customMetadata?.["first-seen"] ?? "") || 0);
+      // Expiry needs a side that is not held and whose counts come from a whole pass.
+      const due = !inL && inC !== null && inM !== null && ctx.now() - firstSeen >= retentionMs && !held && ss.total !== null;
+      const newMark = !inL && inC !== null && inM === null && !held;
+      const extra = (newMark || due) && !pending() ? BATCH_CALLS : 0;
+      const cost = (inL && !inC ? 2 : 0) + (inL && inM ? 1 : 0) + (newMark ? 1 : 0) + (due ? 2 : 0) + (!inL && !inC && inM ? 1 : 0) + extra;
       if (!calls.can(cost)) break;
+      calls.held += extra;
       if (inL) {
         if (inC) {
           ss.seen++;
+          ss.seenOld++;
           const meta = inC.customMetadata ?? {};
           if (meta["source-etag"] === inL.etag && meta["source-size"] === String(inL.size)) s.alreadyThere++;
           else s.changedKept++;
@@ -780,18 +901,26 @@ async function walkSide(ctx: Ctx, side: Side): Promise<"done" | "stopped" | "sus
             await b.copy.delete(inM.key);
             s.reappeared++;
           } catch (e) {
+            ss.markersSeen++;
             fail(ctx, { step: "reappeared", side, key, error: message(e) });
           }
         }
       } else if (inC && !inM) {
         ss.seen++;
-        // Decided with the batch (markMissing), against the side's allowance.
-        calls.held++;
-        candidates.push(key);
+        ss.seenOld++;
+        if (held) s.heldBack++;
+        else {
+          calls.held++;
+          batch.marks.push(key);
+        }
       } else if (inC && inM) {
         ss.seen++;
-        if (expire) await expireOne(ctx, side, key, inC.key, inM.key);
-        else if (due && ss.held === null) s.expiryDeferred++;
+        ss.seenOld++;
+        ss.markersSeen++;
+        if (due) {
+          calls.held += 2;
+          batch.expiries.push({ key, copyKey: inC.key, markerKey: inM.key });
+        }
       } else if (inM) {
         try {
           calls.need(1);
@@ -809,16 +938,121 @@ async function walkSide(ctx: Ctx, side: Side): Promise<"done" | "stopped" | "sus
   } catch (e) {
     // A listing that fails stops the side here for this run. Nothing is decided from it: a
     // key is only ever found missing once the live listing has gone past it or ended, so the
-    // candidates found before the failure stand.
+    // batch found before the failure stands.
     if (e instanceof ListingFailed) fail(ctx, { step: "list", side, error: e.message });
-    else if (!(e instanceof OutOfCalls)) {
-      calls.release(candidates.length);
-      throw e;
-    }
+    else if (!(e instanceof OutOfCalls)) throw e;
   }
 
-  await markMissing(ctx, side, candidates);
+  await decide(ctx, side, batch);
   return complete ? "done" : "stopped";
+}
+
+/**
+ * On the date SAFETY_ALLOW_MASS_MISSING names, releases the side's hold once: it may then
+ * get exactly the hold's candidates plus the day's allowance in new markers, past both the
+ * allowance and the cap; more than that holds it again, and needs another date. The release
+ * is saved before the hold object is removed, and only while the lease is ours.
+ */
+async function releaseIfDated(ctx: Ctx, side: Side): Promise<void> {
+  const ss = ctx.state.sides[side];
+  const hold = ctx.holds[side];
+  if (hold === null || ctx.settings.allowMassMissingOn !== today(ctx)) return;
+  if (hold.lastRelease === today(ctx) || ss.release?.day === today(ctx)) return;
+  const count = hold.candidates + allowance(ctx, side);
+  ctx.calls.need(2);
+  ss.release = { day: today(ctx), left: count };
+  // What the operator confirms: everything counted against the cap until now.
+  ss.expiredSinceRelease = 0;
+  ss.releasedMarked = 0;
+  await checkpoint(ctx);
+  try {
+    await ctx.b.copy.delete(holdKey(side));
+  } catch (e) {
+    // The hold stays; the release stands in the state for this date, and a later run removes it.
+    fail(ctx, { step: "release", side, error: message(e) });
+  }
+  ctx.holds[side] = null;
+  ctx.s.released.push({ side, count });
+}
+
+/**
+ * Decides a batch. A held side gets no marker and no expiry. A release in use for the day
+ * takes the markers while it lasts. Otherwise a batch of markers larger than what is left of
+ * the side's allowance for the day, or that would take the counted markers past the cap,
+ * gets none and holds the side, in hold/<side>.json. Expiries take at most what is left of
+ * the day's allowance; the rest wait. What is to be done is counted and saved first, so a
+ * run stopped from outside can only have done less than it counted. True if it saved.
+ */
+async function decide(ctx: Ctx, side: Side, batch: Batch): Promise<boolean> {
+  const { b, calls, s } = ctx;
+  if (batch.marks.length + batch.expiries.length === 0) return false;
+  calls.release(BATCH_CALLS);
+  const ss = roll(ctx, side);
+  const day = today(ctx);
+  let marks: string[] = [];
+  const n = batch.marks.length;
+  if (n > 0 && ctx.holds[side] === null) {
+    if (ss.release !== null && ss.release.day === day && n <= ss.release.left) {
+      marks = batch.marks;
+      ss.release.left -= n;
+      ss.releasedMarked += n;
+    } else if (n > allowance(ctx, side) - ss.markedToday || counted(ctx, side) + n > cap(ctx, side)) {
+      const hold: Hold = {
+        v: 1,
+        side,
+        since: new Date(ctx.now()).toISOString(),
+        candidates: n,
+        allowance: allowance(ctx, side),
+        cap: cap(ctx, side),
+        total: baseOf(ctx, side),
+        counted: counted(ctx, side),
+        lastRelease: ss.release?.day === day ? day : null,
+      };
+      ctx.holds[side] = hold;
+      s.suspicious.push({ why: "held", ...hold });
+      try {
+        calls.need(1);
+        // Only where there is none: an existing hold is never replaced.
+        await b.copy.put(holdKey(side), JSON.stringify(hold), { onlyIf: { etagDoesNotMatch: "*" }, httpMetadata: { contentType: "application/json" } });
+      } catch (e) {
+        // Held for this run all the same; the next run trips it again.
+        fail(ctx, { step: "hold", side, error: message(e) });
+      }
+    } else marks = batch.marks;
+  }
+  if (n > marks.length && ctx.holds[side] !== null) s.heldBack += n - marks.length;
+  calls.release(n - marks.length);
+  let expiries = batch.expiries;
+  if (ctx.holds[side] !== null) expiries = [];
+  else expiries = expiries.slice(0, Math.max(0, allowance(ctx, side) - ss.expiredToday));
+  s.expiryDeferred += ctx.holds[side] === null ? batch.expiries.length - expiries.length : 0;
+  calls.release(2 * (batch.expiries.length - expiries.length));
+  if (marks.length + expiries.length === 0) return false;
+
+  // Count first, and save the count.
+  ss.markedToday += marks.length;
+  ss.markersSeen += marks.length;
+  ss.expiredToday += expiries.length;
+  await checkpoint(ctx);
+
+  for (const key of marks) {
+    try {
+      calls.release(1);
+      // Only if there is no marker yet, so the moment first seen is never moved.
+      const put = await b.copy.put(`missing/${side}/${key}`, new Uint8Array(0), {
+        onlyIf: { etagDoesNotMatch: "*" },
+        customMetadata: { "first-seen": new Date(ctx.now()).toISOString() },
+      });
+      if (put !== null) s.newlyMissing++;
+    } catch (e) {
+      fail(ctx, { step: "mark-missing", side, key, error: message(e) });
+    }
+  }
+  for (const x of expiries) {
+    calls.release(2);
+    await expireOne(ctx, side, x.key, x.copyKey, x.markerKey);
+  }
+  return true;
 }
 
 async function listOrFail(bucket: Bucket, options: R2ListOptions): Promise<R2Objects> {
@@ -864,60 +1098,22 @@ async function copyOne(ctx: Ctx, side: Side, key: string): Promise<boolean> {
 
 /** Deletes a copy whose marker is old enough, then the marker. */
 async function expireOne(ctx: Ctx, side: Side, key: string, copyKey: string, markerKey: string): Promise<void> {
-  const { b, calls, s } = ctx;
+  const { b, s } = ctx;
   const ss = ctx.state.sides[side];
   try {
-    calls.need(1);
     await b.copy.delete(copyKey);
   } catch (e) {
     // Refused (a lock, an outage): the marker stays, so a later run tries again.
     fail(ctx, { step: "expire", side, key, error: message(e) });
     return;
   }
-  ss.expiredToday++;
+  ss.expiredSinceRelease++;
+  ss.markersSeen = Math.max(0, ss.markersSeen - 1);
   try {
-    calls.need(1);
     await b.copy.delete(markerKey);
     s.expired++;
   } catch (e) {
     // The marker without its copy is removed by a later run as an orphan.
     fail(ctx, { step: "expire-marker", side, key, error: message(e) });
-  }
-}
-
-/**
- * Decides a batch of new missing markers found on a side. A held side gets none. Otherwise,
- * unless SAFETY_ALLOW_MASS_MISSING names today, a batch larger than what is left of the
- * side's allowance for the day gets none and holds the side; a hold stays until it is
- * cleared, and while it lasts the side gets no new marker and no expiry.
- */
-async function markMissing(ctx: Ctx, side: Side, candidates: string[]): Promise<void> {
-  const { b, calls, s } = ctx;
-  if (candidates.length === 0) return;
-  const ss = roll(ctx, side);
-  if (ss.held === null && !allowedToday(ctx)) {
-    const left = allowance(ctx, side) - ss.markedToday;
-    if (candidates.length > left) {
-      ss.held = { since: new Date(ctx.now()).toISOString(), candidates: candidates.length, allowance: allowance(ctx, side), total: Math.max(ss.total ?? 0, ss.seen) };
-      s.suspicious.push({ side, why: "held", ...ss.held });
-    }
-  }
-  if (ss.held !== null) {
-    s.heldBack += candidates.length;
-    calls.release(candidates.length);
-    return;
-  }
-  for (const key of candidates) {
-    try {
-      calls.release(1);
-      // Only if there is no marker yet, so the moment first seen is never moved.
-      const put = await b.copy.put(`missing/${side}/${key}`, new Uint8Array(0), { onlyIf: { etagDoesNotMatch: "*" } });
-      if (put !== null) {
-        s.newlyMissing++;
-        ss.markedToday++;
-      }
-    } catch (e) {
-      fail(ctx, { step: "mark-missing", side, key, error: message(e) });
-    }
   }
 }

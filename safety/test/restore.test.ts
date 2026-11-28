@@ -126,7 +126,7 @@ describe("restore", () => {
     expect(await keysOf(b.copy, "restored/")).toEqual([]);
     // The state was rewritten by the run itself, from its own lease, not from the planted copy.
     expect(Object.keys(await contents(b.copy, "state/run.json"))).toEqual(Object.keys(state));
-    expect(JSON.parse(await (await b.copy.get("state/run.json"))!.text())).toMatchObject({ v: 2, holder: null });
+    expect(JSON.parse(await (await b.copy.get("state/run.json"))!.text())).toMatchObject({ v: 3, holder: null });
   });
 
   it("a failed write to the live bucket leaves the request in place for the next run", async () => {
@@ -170,6 +170,27 @@ describe("restore", () => {
     expect((await stateOf(b)).restoreTries).toEqual({});
     await request("restore/private/d/good");
     expect((await runOnce(b, failing)).restored).toBe(1);
+  });
+
+  it("a restore whose clean-up fails keeps its result: the next run never turns it into skipped", async () => {
+    await putFile(b.livePrivate, "d/x", "bytes");
+    await runToEnd(b);
+    await b.livePrivate.delete("d/x");
+    await request("restore/private/d/x");
+    const s = await runOnce(b, {
+      hooks: {
+        before: (bucket, method, key) => {
+          if (bucket === "copy" && method === "delete" && key.startsWith("restore/private/d/x")) throw new Error("internal error");
+        },
+      },
+    });
+    expect(s).toMatchObject({ restored: 1, failed: 1 });
+    expect((await result("restored/private/d/x")).status).toBe("restored");
+    expect(await keysOf(b.copy, "restore/")).toEqual(["restore/private/d/x"]);
+    const next = await runOnce(b);
+    expect(next.skipped).toBe(0);
+    expect((await result("restored/private/d/x")).status).toBe("restored");
+    expect(await keysOf(b.copy, "restore/")).toEqual([]);
   });
 
   it("a write by the app between the look and the restore is never overwritten: the result says skipped", async () => {
