@@ -66,6 +66,11 @@
     // the sign-in page, an email address or an https:// address, such as
     // "INVITE_CONTACT": "hello@example.com". Anything else is left out and closes nothing.
     //
+    // OPERATOR_MAIL_TO: not listed here either. Optional: the operator's address for the
+    // monitor's mails (src/monitor.ts), read by the scheduled handler only. This target sends
+    // no mail in this version, so it changes nothing yet: the monitor records its results and
+    // mails nobody. `npm run setup:cloudflare` keeps it the same way.
+    //
     // Mail: this target sends no mail in this version, so MAIL_MODE, MAIL_FROM and the
     // SMTP settings of the Node target are not read here, and CLIENT_ADDRESS_HEADER is
     // not either: the client address is the connecting address Cloudflare gives.

@@ -775,6 +775,37 @@ R2 has no bin, and the update backups hold the database only. On Cloudflare, a s
 > [!warning] A restored database and the buckets can disagree
 > Restoring an older database after files were deleted from R2 leaves tours pointing at pictures that are gone; the way back is the reverse copy and `FILE_STORE=disk`, not a database restore.
 
+## Monitoring
+
+```sh
+./cpanel.sh admin monitor                   # on shared hosting, with the settings file
+node dist/node/admin.js monitor             # beside the app, with the app's settings in the environment
+docker compose exec app node dist/node/admin.js monitor   # in the container stack
+```
+
+The monitor watches the service the way a remote monitoring tool watches machines, for the operator alone: no customer ever gets one of its mails, and nothing of what it stores is reachable from any workspace's session or API token (no route reads it). Each check has a stable name, a level (`urgent`, `watch` or `info`), an expected interval and a result (`ok`, `warning` or `failed`) with one line of text and a time. The latest result of each check is stored with a history of 30 days, which the run itself prunes; a check that has not reported within twice its interval counts as failed. The command prints one line per check and the count of mails it sent; never an address.
+
+Run it every hour. A crontab entry in the server account, such as
+
+```
+7 * * * * /home/you/cpanel.sh admin monitor >> /home/you/monitor-output 2>&1
+```
+
+runs it seven minutes past every hour; the site creates no such entry itself. It is safe to run late or twice at once: a second run while one is going does nothing and says so, and every mail is recorded before it is sent, so none goes out twice.
+
+Its mails go to `OPERATOR_MAIL_TO` (see [Settings](#settings)) through the site's own mail settings. Without that setting, or with mail off, every result is recorded and nothing is sent. An `urgent` check that fails is mailed at once, again at most once every 24 hours while it lasts, and once when it is over. `watch` results are collected into one mail a day, sent only on a day that had one. `info` goes into the daily digest. A mail that could not be sent is recorded and tried again at the next run.
+
+The checks of this version:
+
+- `safety-copy` (urgent): the [safety copy](#a-safety-copy-of-the-files) reports every hour in `r2-check/safety-status.json` in the private bucket. It fails when that file has not been written for 6 hours or is missing, cannot be read, says the copy program's settings cannot be used or that its last run ended with an error, that it is holding a side back or found something suspicious, or that 3 runs in a row failed.
+- `restore-test` (urgent): fails when a side's daily restore test failed, or, once the status file has been healthy for 24 hours, when a side has no passed test on the current or the previous UTC day. On Mondays, when every day's test of the past week passed on both sides, the monitor sends a weekly all-clear: if that mail ever fails to arrive on a Monday, treat that as an alarm.
+- On a site whose files are on disk, or on R2 without the safety copy, both say `not set up` and never mail. The monitor tells a safety copy that was never set up from one that stopped by what it has seen: once it has read a status file, a missing or old one is an alarm; before that, the safety copy's install marker `r2-check/safety-private.txt` in the private bucket (written at its setup) makes it one if no status file follows within 6 hours; with neither, there is nothing to watch.
+- `timer-jobs` (urgent): the billing sweep (on a site with billing) and the storage sweep (on a site with mail) each note when they start, and fail the check when they have not run for 48 hours; the monitor fails it when its own runs were more than 2 hours apart.
+- `outgoing-mail` (urgent): every mail the site sends is recorded as sent or failed, without its recipient, subject or text; the check fails when the last three all failed. That alert is tried like any other, but while outgoing mail fails it cannot arrive: it is recorded all the same, and shows in the command's output.
+- `sign-up-digest` (info): once a UTC day, for the previous day and only when there is at least one line, a mail with the accounts made that day (address and plan), the plan changes and cancellations of that day, and the totals. It is never sent twice for a day. Plan changes and cancellations come from the record billing keeps of each subscription change; an account deleted since is not listed.
+
+On Cloudflare the same run is part of the Worker's scheduled handler, after the two sweeps, once an install adds a cron trigger (hourly, such as `"crons": ["7 * * * *"]`); it is not wired by default. Since a Worker sends no mail in this version, it records every result there and mails nothing.
+
 ## Security notes
 
 - **The site does not say who has an account.** Asking for a sign-in link answers with the same status, body and headers whether or not the address has an account, after the same database work in the same order; everything only an account gets (its code, its audit row and its mail) is done after the answer, and the mail is sent from a separate thread so it cannot slow the next request. Asking for an email change does the same for addresses that are free and taken, and every refusal of an admin route is the same "not found".
@@ -862,6 +893,7 @@ Nothing in the code is tied to a hostname, account or bucket name.
 | `STRIPE_PUBLISHABLE_KEY` | both | Optional, with the other three: Stripe's publishable key (`pk_...`), which is public: the Subscribe page hands it to Stripe's form in the browser. |
 | `MAIL_MODE` | Node | `off` (the default, also when unset) or `smtp`. With `off` the site sends no mail and reads none of the mail settings below. With `smtp` it sends sign-in mails through the mail server those settings name. Mail that is switched on but cannot be used (a mail setting that is missing or malformed, or no address for links from `APP_HOST` or `SITE_HOST`) never stops the site: mail stays off, and the start writes one line that names the setting and never a value. A Cloudflare install sends no mail in this version. |
 | `MAIL_FOOTER` | Node | Optional: one line at the foot of a designed mail ([the low storage mail](#the-low-storage-mail)), such as `Example Co · Sometown`, shown as written, at most 200 characters. Unset or empty (the default): no such line. A value with a line break, or longer, is left out and never stops the site. On a tunnel install set up before 0.1.66, run `sudo bash install.sh install` once before it takes effect: `update` does not rewrite the stack file. |
+| `OPERATOR_MAIL_TO` | both | Optional: the operator's address for the [monitor](#monitoring)'s mails, such as `ops@example.test`. Read by the admin command `monitor` and the Worker's scheduled handler only, never by the app, and never logged. Unset or empty (the default): the monitor records its results and mails nobody. A value that is not an address mails nobody either, and the command says so in one line that never holds the value. Its mails go out through the site's own mail settings, so on Node it needs `MAIL_MODE=smtp`; a Cloudflare install sends no mail in this version. On Cloudflare it is a var in the install's `wrangler.deploy.jsonc`, which `npm run setup:cloudflare -- update` keeps; on a tunnel install set up before this version, run `sudo bash install.sh install` once before it takes effect. |
 | `MAIL_FROM` | Node | With `MAIL_MODE=smtp`: the sender's address, such as `no-reply@example.com`, the address alone without a name around it. |
 | `SMTP_HOST` | Node | With `MAIL_MODE=smtp`: the host name of the mail server, such as `mail.example.com`, without a port. |
 | `SMTP_PORT` | Node | With `MAIL_MODE=smtp`: the mail server's port for SMTP over TLS. Default 465. The connection is encrypted from its first byte on whatever port is given; a port that expects STARTTLS (usually 587) does not work. |

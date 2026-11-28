@@ -49,6 +49,10 @@
 // its value. PORT and PUBLIC_IMAGE_BASE are read by the app too
 // and passed on like any other line; the install writes neither.
 //
+// OPERATOR_MAIL_TO (the operator's address for the monitor's mails, read by the admin
+// command `monitor` only, never by the app; a value that is not an address mails nobody) is
+// passed on like any other line.
+//
 // RECOVERY_LINKS is read only for the admin command below, and never put in the
 // environment: the command is handed it as an explicit yes or no. BILLING_REMOVAL (`on`
 // lets the admin command's billing-sweep remove what is due; anything else is off) is read

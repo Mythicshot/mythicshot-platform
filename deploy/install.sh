@@ -2407,6 +2407,9 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       # The operator's line at the foot of a designed mail, such as a company's name and town.
       MAIL_FOOTER: ${MAIL_FOOTER:-}
+      # The operator's address for the monitor's mails (the admin command monitor, run hourly
+      # with docker compose exec). Read by that command only, never by the app.
+      OPERATOR_MAIL_TO: ${OPERATOR_MAIL_TO:-}
       # The host name sign-in links use on one address (with two, the app address is used).
       SITE_HOST: ${SITE_HOST:-}
       # The header in which a proxy writes the visitor's address, for rate limits only.
