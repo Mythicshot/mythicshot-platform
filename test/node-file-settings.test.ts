@@ -195,7 +195,7 @@ describe("the one factory", () => {
     // With FILE_STORE=r2 the start checks both role markers: a missing or wrong one stops it, R2 not answering does not.
     expect(entry).toContain("if (marks !== null && \"stop\" in marks) throw new Error(marks.stop);\n    if (marks !== null) console.error(marks.warn);");
     const admin = read("../src/node/admin.ts");
-    expect(admin.match(/const fileSettings = fileSettingsOrSay\(env, out\);\n\s+if \(fileSettings === null\) return 1;\n\s+const files = siteFileStores\(fileSettings, root, opts\.r2\);/g)?.length).toBe(2);
+    expect(admin.match(/const fileSettings = fileSettingsOrSay\(env, out\);\n\s+if \(fileSettings === null\) return 1;\n\s+const files = siteFileStores\(fileSettings, root, opts\.r2\);/g)?.length).toBe(3);
     for (const f of ["../src/node/entry.ts", "../src/node/admin.ts", "../src/node/config.ts"]) {
       expect(read(f), f).not.toMatch(/new NodeFileStore\(|r2Stores\(/);
     }
