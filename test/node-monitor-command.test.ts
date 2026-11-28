@@ -14,6 +14,8 @@ import { NODE_SETTINGS, OPERATOR_MAIL_PROBLEM, operatorMailFromEnv } from "../sr
 import { NodeDb } from "../src/node/db.ts";
 import { migrate } from "../src/node/migrate.ts";
 import { FakeMailer } from "./fake-mail.ts";
+import { SmtpError } from "../src/node/smtp.ts";
+import { answerFor, failureOf } from "../src/node/mail-thread.ts";
 
 const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations/", import.meta.url));
 const BASE_ENV = { SETUP_CODE: "made-up-setup-code-0123456789abcdef", SITE_HOST: "app.example.test" };
@@ -82,6 +84,7 @@ describe("monitor", () => {
       "restore-test (urgent): ok, not set up",
       "timer-jobs (urgent): ok, every timer job ran in time",
       "outgoing-mail (urgent): ok, no mail was sent yet",
+      "monitor (urgent): ok, the monitor ran in full",
       "sign-up-digest (info): ok, nothing to report for 22 Nov 2026",
       "Monitor mails sent: 0. Not sent, tried again next run: 0.",
     ]);
@@ -90,8 +93,8 @@ describe("monitor", () => {
     expect(later.lines).toContain("timer-jobs (urgent): failed, The monitor did not run from 23 Nov 2026 09:00 UTC to 23 Nov 2026 12:00 UTC.");
     expect(later.mail.sent.map((m) => [m.to, m.subject])).toEqual([[OPS, "Mythicshot timer jobs: needs a look"]]);
     expect(later.lines.join("\n")).not.toContain("example.test");
-    // The monitor's own send went through the recording mailer: one success, no address stored.
-    expect(rowsOf(s.dir, "SELECT * FROM mail_outcome")).toEqual([{ id: 1, last_ok_at: T0 + 3 * HOUR, last_failed_at: null, failed_in_a_row: 0 }]);
+    // The monitor's own send is not recorded: the outgoing-mail check counts the site's own mails only.
+    expect(rowsOf(s.dir, "SELECT * FROM mail_outcome")).toEqual([]);
   });
 
   it("without OPERATOR_MAIL_TO, or with one that is not an address, records and mails nothing, in one line without the value", async () => {
@@ -126,12 +129,13 @@ describe("monitor", () => {
       db.close();
     }
     const stored = JSON.stringify(rowsOf(s.dir, "SELECT * FROM mail_outcome"));
-    expect(stored).toBe(JSON.stringify([{ id: 1, last_ok_at: T0, last_failed_at: T0 + 3000, failed_in_a_row: 3 }]));
+    expect(stored).toBe(JSON.stringify([{ id: 1, last_tried_at: T0 + 3000, last_ok_at: T0, last_failed_at: T0 + 3000, failed_in_a_row: 3 }]));
     expect(stored).not.toContain("someone");
     const r = await run({ ...s.env, ...SMTP, OPERATOR_MAIL_TO: OPS }, ["monitor"], T0 + HOUR);
     expect(r.lines).toContain("outgoing-mail (urgent): failed, The last 3 mails the site tried to send all failed. The last one failed at 23 Nov 2026 09:00 UTC.");
-    // The alert itself is tried (the fake takes it), and recorded like every send.
+    // The alert itself is tried (the fake takes it), and not recorded.
     expect(r.mail.sent.map((m) => m.subject)).toEqual(["Mythicshot outgoing mail: needs a look"]);
+    expect(JSON.stringify(rowsOf(s.dir, "SELECT * FROM mail_outcome"))).toBe(stored);
     // A recorder on a database without the table changes nothing of the send.
     const old = await site((n) => n < "0028");
     const oldDb = new NodeDb(join(old.dir, "db.sqlite"));
@@ -160,6 +164,54 @@ describe("monitor", () => {
   });
 });
 
+describe("where a send failed, for the record only", () => {
+  it("the SMTP error says the stage; the reason and bodyWritten are what they were; the mail thread carries the stage only when it is not the default", () => {
+    expect(new SmtpError("refused").stage).toBe("conversation");
+    const rcpt = new SmtpError("refused", false, "recipient");
+    expect([rcpt.reason, rcpt.bodyWritten, rcpt.stage, rcpt.message]).toEqual(["refused", false, "recipient", "smtp: refused"]);
+    expect(answerFor(1, new SmtpError("connect"))).toEqual({ id: 1, ok: false, reason: "connect", bodyWritten: false });
+    expect(answerFor(2, rcpt)).toEqual({ id: 2, ok: false, reason: "refused", bodyWritten: false, stage: "recipient" });
+    expect(failureOf({ id: 2, ok: false, reason: "refused", bodyWritten: false, stage: "recipient" })?.stage).toBe("recipient");
+    expect(failureOf({ id: 3, ok: false, reason: "auth", bodyWritten: false, stage: "nonsense" })?.stage).toBe("conversation");
+    expect(failureOf({ id: 3, ok: false, reason: "auth", bodyWritten: false })?.stage).toBe("conversation");
+  });
+
+  it("a refused recipient and a mail refused before any connection are tried, not failures; three that could not complete are", async () => {
+    const s = await site();
+    const db = new NodeDb(join(s.dir, "db.sqlite"));
+    try {
+      for (const err of [new SmtpError("refused", false, "recipient"), new SmtpError("refused", false, "checked"), new SmtpError("refused", false, "recipient")]) {
+        await expect(recordingMailer({ send: () => Promise.reject(err) }, db, () => T0).send({ to: OPS, subject: "s", text: "t\n" })).rejects.toBe(err);
+      }
+      expect(await db.all("SELECT * FROM mail_outcome")).toEqual([{ id: 1, last_tried_at: T0, last_ok_at: null, last_failed_at: null, failed_in_a_row: 0 }]);
+      for (const err of [new SmtpError("connect"), new SmtpError("auth"), new SmtpError("refused", true)]) {
+        await recordingMailer({ send: () => Promise.reject(err) }, db, () => T0 + 1).send({ to: OPS, subject: "s", text: "t\n" }).catch(() => {});
+      }
+      expect(await db.first("SELECT failed_in_a_row FROM mail_outcome")).toEqual({ failed_in_a_row: 3 });
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("monitor --forget-safety-copy", () => {
+  it("clears what the monitor remembers of the safety copy, in one line, and is in the usage", async () => {
+    const s = await site();
+    const db = new NodeDb(join(s.dir, "db.sqlite"));
+    try {
+      await db.run("INSERT INTO monitor_note (key, value, at) VALUES ('safety:seen', '1', 1), ('safety:marker', '1', 1), ('pass:private:2026-11-20', '1', 1), ('first-run', '1', 1)");
+    } finally {
+      db.close();
+    }
+    const help = (await run(s.env, ["--help"])).lines.join("\n");
+    expect(help).toContain("  monitor --forget-safety-copy\n");
+    const r = await run(s.env, ["monitor", "--forget-safety-copy"]);
+    expect(r).toMatchObject({ code: 0, lines: ['The monitor forgot the safety copy: it says "not set up" for it until a status file or its install marker is seen again.'] });
+    expect(rowsOf(s.dir, "SELECT key FROM monitor_note ORDER BY key")).toEqual([{ key: "first-run" }]);
+    expect((await run(s.env, ["monitor", "--forget-safety-copy", "now"])).code).toBe(2);
+  });
+});
+
 describe("migration 0028 on an install of 0.1.73", () => {
   it("adds the monitor's tables and changes no row; a second application stops at its first statement", async () => {
     const s = await site((n) => n < "0028");
@@ -177,7 +229,7 @@ describe("migration 0028 on an install of 0.1.73", () => {
       expect(plain).not.toMatch(/REFERENCES/);
       // The shapes: what the monitor never writes is refused.
       for (const bad of [
-        "INSERT INTO job_run (job, last_ran_at) VALUES ('backup', 1)",
+        "INSERT INTO job_run (job, last_ran_at) VALUES ('Backup Job', 1)",
         "INSERT INTO mail_outcome (id, failed_in_a_row) VALUES (2, 0)",
         "INSERT INTO monitor_mail (key, failures) VALUES ('digest:ops@example.test', 0)",
         "INSERT INTO monitor_check (name, level, interval_ms, result, text, at, since, logged_at) VALUES ('x', 'loud', 1, 'ok', 't', 1, 1, 1)",
