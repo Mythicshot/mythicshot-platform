@@ -134,10 +134,10 @@ describe("Download all my data on the Node server", () => {
 describe("Download all my data: a reader that stops taking bytes (L1, a fake clock)", () => {
   afterEach(() => void vi.useRealTimers());
 
-  /** A started download, read through the app a chunk at a time, and a way to ask again. */
-  async function started() {
+  /** A started download (of a tour of `steps` pictures), read through the app a chunk at a time, and a way to ask again. */
+  async function started(steps = 60) {
     const s = await signedIn({ exportFileReads: null });
-    await uploadTour(s.deps, s.a.token, manifest(60, "Long"));
+    await uploadTour(s.deps, s.a.token, manifest(steps, "Long"));
     const app = createApp(s.deps);
     const askAgain = async () =>
       (await app.fetch(new Request(ORIGIN + EXPORT_PATH, { method: "POST", headers: { cookie: s.cookie, "x-csrf-token": s.csrf, origin: ORIGIN, "sec-fetch-site": "same-origin" } }))).status;
@@ -163,7 +163,7 @@ describe("Download all my data: a reader that stops taking bytes (L1, a fake clo
   });
 
   it("a read that arrives while the idle stop is under way gets the error, never a clean end of a cut-short zip", async () => {
-    const { s, reader, askAgain } = await started();
+    const { s, reader, askAgain } = await started(3);
     // The idle timer fires and its stop begins; the read comes before the zip's cancel is done.
     vi.advanceTimersByTime(EXPORT_IDLE_MS);
     const late = expect(reader.read()).rejects.toThrow();
