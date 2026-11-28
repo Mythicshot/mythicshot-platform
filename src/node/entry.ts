@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "../app.ts";
 import { stripeOverFetch } from "../stripe.ts";
-import { checkPrice, priceProblem } from "../billing.ts";
+import { billingAfterCheck, checkPrice, priceProblem, priceWarnings } from "../billing.ts";
 import { withBudget } from "../budget.ts";
 import { setClientAddress } from "../client.ts";
 import { downloadUrlSetting, homeUrlSetting } from "../https-address.ts";
@@ -118,6 +118,9 @@ async function main(): Promise<void> {
   if (config.billing) {
     const problem = priceProblem(await checkPrice(deps));
     if (problem !== null) throw new Error(problem);
+    // 0.1.75: a price Stripe answers otherwise than the pages state is sold no more, with its line; the site starts.
+    for (const line of priceWarnings(config.billing)) console.error(line);
+    deps.config = { ...deps.config, billing: billingAfterCheck(config.billing) };
   }
 
   // Each request gets its own metered ports, as on Cloudflare, so one that goes over the

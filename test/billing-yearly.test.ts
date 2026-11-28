@@ -1,4 +1,4 @@
-// The yearly plan (0.1.74), on both targets: the optional STRIPE_PRICE_ID_YEARLY, the start-up
+// The yearly plan (0.1.75), on both targets: the optional STRIPE_PRICE_ID_YEARLY, the start-up
 // check of the yearly price, the checkout made with the plan the person chose (only one of the
 // site's own two prices, never one a request names), the plan stored from Stripe's read-back
 // (in any order, twice, and for a subscription stored before the plan was), the state's
@@ -8,7 +8,7 @@
 /// <reference types="vite/client" />
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
-import { BILLING_PATHS, PRICE_MISSING, PRICE_WRONG, PRICE_YEARLY_MISSING, PRICE_YEARLY_WRONG, checkPrice, priceProblem } from "../src/billing.ts";
+import { BILLING_PATHS, PRICE_MISSING, PRICE_WRONG, PRICE_YEARLY_MISSING, PRICE_YEARLY_WRONG, billingAfterCheck, checkPrice, priceProblem, priceSummaryOf, priceWarnings } from "../src/billing.ts";
 import { LIMITS_BILLING } from "../src/rate.ts";
 import { BILLING_COLUMNS_SQL, billingFromSettings, priceOfPlan, planOfPrice, yearlyOffered, type BillingSettings } from "../src/billing-rules.ts";
 import type { Deps } from "../src/ports.ts";
@@ -20,6 +20,9 @@ const T0 = 1_800_000_000_000;
 const FOUR = { STRIPE_API_KEY: "rk_test_FAKE", STRIPE_WEBHOOK_SECRET: "whsec_FAKE", STRIPE_PRICE_ID: "price_FAKE", STRIPE_PUBLISHABLE_KEY: "pk_test_FAKE" };
 
 afterEach(() => vi.restoreAllMocks());
+
+/** A monthly price as Stripe answers it, the one the pages state. */
+const RIGHT_MONTHLY = { id: "price_FAKE", object: "price", active: true, type: "recurring", billing_scheme: "per_unit", currency: "usd", unit_amount: 700, recurring: { interval: "month", interval_count: 1, usage_type: "licensed" } };
 
 /** A site with billing on (the yearly price sold unless `yearly` is false), a still clock, and A and B signed in. */
 async function site(opts: { yearly?: boolean } = {}) {
@@ -117,7 +120,7 @@ describe("the setting", () => {
     expect(asked).not.toHaveBeenCalled();
   });
 
-  it("the Worker closes every path when Stripe says the yearly price does not exist, with the line that names the setting", async () => {
+  it("the Worker keeps serving when Stripe says the yearly price does not exist: its line once, and the Subscribe page sells the monthly price only", async () => {
     const load = import.meta.glob("../src/cloudflare/entry.ts");
     const entry = (await load["../src/cloudflare/entry.ts"]()) as { default: { fetch(request: Request, env: Record<string, unknown>, ctx: unknown): Response | Promise<Response> } };
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -126,37 +129,60 @@ describe("the setting", () => {
       const url = String(input instanceof Request ? input.url : input);
       asked.push(url);
       return url.endsWith("/v1/prices/price_FAKE")
-        ? new Response('{"id":"price_FAKE","object":"price","active":true,"type":"recurring","currency":"usd","unit_amount":700,"recurring":{"interval":"month","interval_count":1}}', { status: 200 })
+        ? new Response(JSON.stringify(RIGHT_MONTHLY), { status: 200 })
         : new Response('{"error":{"code":"resource_missing","type":"invalid_request_error"}}', { status: 404 });
     });
     const env = { DB: {}, DRAFTS: {}, PUB: {}, PUBLIC_IMAGE_BASE: "", SITE_HOST: "tours.example.com", ...FOUR, STRIPE_PRICE_ID_YEARLY: "price_GONE_YEARLY" };
     for (let i = 0; i < 2; i++) {
-      const res = await entry.default.fetch(new Request("https://tours.example.com/healthz"), env, {});
-      expect([res.status, await res.text()]).toEqual([500, '{"error":"misconfigured"}']);
+      const res = await entry.default.fetch(new Request("https://tours.example.com/billing/subscribe"), env, {});
+      expect(res.status).toBe(200);
+      const page = await res.text();
+      expect(page).toContain("$7 a month, plus tax where it applies.");
+      expect(page).not.toContain('id="plan-choice"');
     }
-    // Asked once per isolate, the monthly price first.
+    // Asked once per isolate, the monthly price first; the line said once.
     expect(asked).toEqual(["https://api.stripe.com/v1/prices/price_FAKE", "https://api.stripe.com/v1/prices/price_GONE_YEARLY"]);
-    const lines = logged.mock.calls.map((c) => c.join(" ")).join("\n");
-    expect(lines).toContain(PRICE_YEARLY_MISSING);
-    expect(lines).not.toContain("price_GONE_YEARLY");
+    const lines = logged.mock.calls.map((c) => c.join(" "));
+    expect(lines.filter((l) => l === PRICE_YEARLY_MISSING)).toHaveLength(1);
+    expect(lines.join("\n")).not.toContain("price_GONE_YEARLY");
+  });
+
+  it("the Worker keeps serving when the monthly price is not the one the pages state: its line once, nothing answers misconfigured", async () => {
+    const load = import.meta.glob("../src/cloudflare/entry.ts");
+    const entry = (await load["../src/cloudflare/entry.ts"]()) as { default: { fetch(request: Request, env: Record<string, unknown>, ctx: unknown): Response | Promise<Response> } };
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ ...RIGHT_MONTHLY, id: "price_WRONG_AMOUNT", unit_amount: 900 }), { status: 200 }));
+    const env = { DB: {}, DRAFTS: {}, PUB: {}, PUBLIC_IMAGE_BASE: "", SITE_HOST: "tours.example.com", ...FOUR, STRIPE_PRICE_ID: "price_WRONG_AMOUNT" };
+    for (const path of ["/billing/subscribe", "/dash/billing.js", "/billing/return"]) {
+      const res = await entry.default.fetch(new Request(`https://tours.example.com${path}`), env, {});
+      expect(res.status, path).toBe(200);
+      expect(await res.text(), path).not.toContain("misconfigured");
+    }
+    const lines = logged.mock.calls.map((c) => c.join(" "));
+    expect(lines.filter((l) => l === PRICE_WRONG)).toHaveLength(1);
+    expect(lines.join("\n")).not.toMatch(/price_WRONG_AMOUNT|900/);
   });
 });
 
 describe("the start-up price check", () => {
-  it("asks for the yearly price after the monthly one: ok only when both are, a yearly price Stripe does not have stops the start with its own fixed line", async () => {
+  it("asks for the yearly price after the monthly one: ok only when both are; only a monthly price Stripe has not stops the start, as before", async () => {
     const s = await site();
     expect(await checkPrice(s.deps)).toBe("ok");
     expect(s.stripe.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /v1/prices/price_FAKE", `GET /v1/prices/${YEARLY_PRICE}`]);
-    expect(priceProblem("ok")).toBeNull();
+    expect(billingAfterCheck(BILLING_YEARLY)).toEqual(BILLING_YEARLY);
+    expect(priceWarnings(BILLING_YEARLY)).toEqual([]);
     s.stripe.prices.set(YEARLY_PRICE, "forbidden");
     expect(await checkPrice(s.deps)).toBe("could_not_check");
     expect(priceProblem("could_not_check")).toBeNull();
+    expect(billingAfterCheck(BILLING_YEARLY)).toEqual(BILLING_YEARLY);
+    // A yearly price Stripe has not: the site runs, monthly only, with its line.
     s.stripe.prices.set(YEARLY_PRICE, "missing");
     expect(await checkPrice(s.deps)).toBe("missing_yearly");
-    expect(priceProblem("missing_yearly")).toBe(PRICE_YEARLY_MISSING);
-    expect(PRICE_YEARLY_MISSING).toBe("billing: Stripe has no price STRIPE_PRICE_ID_YEARLY names that STRIPE_API_KEY can see. Use the id of a price of the same Stripe account, in the same mode as the key, or remove it to sell the monthly price only.");
+    expect(priceProblem("missing_yearly")).toBeNull();
+    expect(billingAfterCheck(BILLING_YEARLY)).toEqual({ ...BILLING_YEARLY, yearlyRefused: true });
+    expect(priceWarnings(BILLING_YEARLY)).toEqual([PRICE_YEARLY_MISSING]);
     expect(PRICE_YEARLY_MISSING).not.toMatch(/price_[A-Za-z0-9]|rk_|pk_/);
-    // The monthly price missing is said as before, and the yearly one is then not asked.
+    // The monthly price missing is said as before, stops the start, and the yearly one is then not asked.
     s.stripe.prices.set("price_FAKE", "missing");
     s.stripe.calls = [];
     expect(await checkPrice(s.deps)).toBe("missing");
@@ -164,36 +190,89 @@ describe("the start-up price check", () => {
     expect(s.stripe.calls.map((c) => c.path)).toEqual(["/v1/prices/price_FAKE"]);
   });
 
-  it("a price Stripe answers that is not the one the pages state stops the start with a fixed line naming the setting and what is expected", async () => {
+  it("every kind of price that is not the one the pages state is sold no more, with a fixed line naming the setting and what is expected; none stops the start", async () => {
     const s = await site();
-    const wrongs: Record<string, unknown>[] = [{ unit_amount: 900 }, { currency: "eur" }, { active: false }, { type: "one_time", recurring: null }, { recurring: { interval: "week", interval_count: 1 } }, { recurring: { interval: "month", interval_count: 3 } }, { unit_amount: null }];
-    for (const w of wrongs) {
+    const kinds: Record<string, Record<string, unknown>> = {
+      amount: { unit_amount: 900 },
+      "no amount": { unit_amount: null },
+      currency: { currency: "eur" },
+      inactive: { active: false },
+      "not recurring": { type: "one_time", recurring: null },
+      interval: { recurring: { interval: "week", interval_count: 1, usage_type: "licensed" } },
+      count: { recurring: { interval: "month", interval_count: 3, usage_type: "licensed" } },
+      metered: { recurring: { interval: "month", interval_count: 1, usage_type: "metered" } },
+      tiered: { billing_scheme: "tiered" },
+    };
+    for (const [kind, w] of Object.entries(kinds)) {
       s.stripe.priceOverrides = new Map([["price_FAKE", w]]);
-      expect(await checkPrice(s.deps), JSON.stringify(w)).toBe("wrong");
+      expect(await checkPrice(s.deps), kind).toBe("wrong");
+      expect(priceProblem("wrong"), kind).toBeNull();
+      // No checkout at all; the yearly price is still asked, and is right.
+      expect(billingAfterCheck(BILLING_YEARLY), kind).toEqual({ ...BILLING_YEARLY, checkoutsRefused: true });
+      expect(priceWarnings(BILLING_YEARLY), kind).toEqual([PRICE_WRONG]);
+      const yearlyKind = kind === "interval" || kind === "count" || kind === "metered" ? { recurring: { ...(w.recurring as object), interval: (w.recurring as Json).interval === "month" ? "year" : (w.recurring as Json).interval } } : kind === "amount" ? { unit_amount: 8400 } : w;
+      s.stripe.priceOverrides = new Map([[YEARLY_PRICE, yearlyKind]]);
+      expect(await checkPrice(s.deps), kind).toBe("wrong_yearly");
+      expect(billingAfterCheck(BILLING_YEARLY), kind).toEqual({ ...BILLING_YEARLY, yearlyRefused: true });
+      expect(priceWarnings(BILLING_YEARLY), kind).toEqual([PRICE_YEARLY_WRONG]);
     }
-    s.stripe.priceOverrides = new Map([[YEARLY_PRICE, { recurring: { interval: "month", interval_count: 1 } }]]);
-    expect(await checkPrice(s.deps)).toBe("wrong_yearly");
-    s.stripe.priceOverrides = new Map([[YEARLY_PRICE, { unit_amount: 8400 }]]);
-    expect(await checkPrice(s.deps)).toBe("wrong_yearly");
-    expect([priceProblem("wrong"), priceProblem("wrong_yearly")]).toEqual([PRICE_WRONG, PRICE_YEARLY_WRONG]);
-    expect(PRICE_WRONG).toBe("billing: the price STRIPE_PRICE_ID names is not the one the pages state. Use an active recurring price of 7.00 USD a month, billed one month at a time.");
-    expect(PRICE_YEARLY_WRONG).toBe("billing: the price STRIPE_PRICE_ID_YEARLY names is not the one the pages state. Use an active recurring price of 70.00 USD a year, billed one year at a time, or remove it to sell the monthly price only.");
-    // A wrong monthly price is said first, and the yearly one is then not asked.
+    expect(PRICE_WRONG).toBe("billing: the price STRIPE_PRICE_ID names is not the one the pages state, so no checkout is made. Use an active recurring price of 7.00 USD a month, per unit, billed one month at a time.");
+    expect(PRICE_YEARLY_WRONG).toBe("billing: the price STRIPE_PRICE_ID_YEARLY names is not the one the pages state, so only the monthly price is sold. Use an active recurring price of 70.00 USD a year, per unit, billed one year at a time, or remove it to sell the monthly price only.");
+    // Both wrong: both lines, and no checkout.
     s.stripe.priceOverrides = new Map([["price_FAKE", { unit_amount: 500 }], [YEARLY_PRICE, { unit_amount: 1 }]]);
-    s.stripe.calls = [];
     expect(await checkPrice(s.deps)).toBe("wrong");
-    expect(s.stripe.calls).toHaveLength(1);
-    // Could not check (a key that may not read prices) keeps the site running, as before.
+    expect(billingAfterCheck(BILLING_YEARLY)).toEqual({ ...BILLING_YEARLY, checkoutsRefused: true, yearlyRefused: true });
+    expect(priceWarnings(BILLING_YEARLY)).toEqual([PRICE_WRONG, PRICE_YEARLY_WRONG]);
+    // The admin's summary keeps its three documented words: a price sold no more is "could_not_check".
+    expect(priceSummaryOf({ billing: BILLING_YEARLY })).toBe("could_not_check");
     s.stripe.priceOverrides = new Map();
-    s.stripe.price = "forbidden";
-    expect(await checkPrice(s.deps)).toBe("could_not_check");
-    expect(priceProblem("could_not_check")).toBeNull();
+    expect(await checkPrice(s.deps)).toBe("ok");
+    expect(priceSummaryOf({ billing: BILLING_YEARLY })).toBe("ok");
   });
 
   it("without the yearly price it asks for the monthly one only, as before", async () => {
     const s = await site({ yearly: false });
     expect(await checkPrice(s.deps)).toBe("ok");
     expect(s.stripe.calls.map((c) => c.path)).toEqual(["/v1/prices/price_FAKE"]);
+  });
+});
+
+describe("a site whose price is sold no more", () => {
+  it("a wrong monthly price makes no checkout, for either plan, before Stripe is asked; the state, the portal and the notices still work", async () => {
+    const s = await site();
+    await subscribeTo(s, "b", "yearly", { customer: "cus_B", subscription: "sub_B" }, YEARLY_PRICE);
+    s.deps.config = { ...s.deps.config, billing: { ...BILLING_YEARLY, checkoutsRefused: true } };
+    const calls = s.stripe.calls.length;
+    for (const body of [undefined, '{"plan":"monthly"}', '{"plan":"yearly"}']) {
+      const r = await checkout(s.deps, s.sa.headers, body);
+      expect([r.status, r.json.error], String(body)).toEqual([503, "price_unavailable"]);
+    }
+    expect(s.stripe.calls.length).toBe(calls);
+    expect(await s.deps.db.all("SELECT id FROM stripe_checkout WHERE workspace_id = ?", [s.a.workspaceId])).toEqual([]);
+    // The subscriber's own state, its notices and Stripe's page work as before.
+    expect((await state(s.deps, s.sb.headers)).json).toMatchObject({ state: "subscribed", interval: "year" });
+    s.stripe.subscription("sub_B", "cus_B", "past_due", { price: YEARLY_PRICE });
+    expect((await notify(s.deps, eventOf("invoice.payment_failed", { customer: "cus_B" }))).status).toBe(200);
+    expect((await rowOf(s.deps, s.b.workspaceId))!.subscription_status).toBe("past_due");
+    expect((await send(s.deps, "POST", BILLING_PATHS.portal, { headers: s.sb.headers })).status).toBe(200);
+    expect((await state(s.deps, s.sa.headers)).json.state).toBe("trial");
+  });
+
+  it("a wrong or missing yearly price sells the monthly one only, as without the setting; a yearly subscriber keeps its plan and title", async () => {
+    const s = await site();
+    await subscribeTo(s, "b", "yearly", { customer: "cus_B", subscription: "sub_B" }, YEARLY_PRICE);
+    s.deps.config = { ...s.deps.config, billing: { ...BILLING_YEARLY, yearlyRefused: true } };
+    expect(yearlyOffered(s.deps.config)).toBe(false);
+    // The body is not read, as without the setting: the monthly price.
+    expect((await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}')).status).toBe(200);
+    expect(priceSent(s.stripe, s.stripe.to("/v1/checkout/sessions").length - 1)).toBe("price_FAKE");
+    expect(Object.keys((await state(s.deps, s.sa.headers)).json)).not.toContain("interval");
+    // The yearly subscriber's next notice keeps yearly, and its answer its year.
+    expect((await notify(s.deps, eventOf("invoice.paid", { customer: "cus_B" }))).status).toBe(200);
+    expect((await rowOf(s.deps, s.b.workspaceId))!.subscription_plan).toBe("yearly");
+    expect((await state(s.deps, s.sb.headers)).json.interval).toBe("year");
+    // The Subscribe page and scripts are the ones without the setting.
+    expect((await send(s.deps, "GET", "/billing/subscribe")).text).not.toContain('id="plan-choice"');
   });
 });
 

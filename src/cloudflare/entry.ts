@@ -1,7 +1,7 @@
 import { createApp } from "../app.ts";
 import { billingFromSettings, type BillingSettings } from "../billing-rules.ts";
 import { billingAddressProblem } from "../billing.ts";
-import { checkPrice, priceCheckOf, priceProblem, type PriceCheck } from "../billing.ts";
+import { billingAfterCheck, checkPrice, priceCheckOf, priceProblem, takePriceWarnings, type PriceCheck } from "../billing.ts";
 import { stripeOverFetch } from "../stripe.ts";
 import { mediaLimitsProblem } from "../limits.ts";
 import { withBudget } from "../budget.ts";
@@ -326,6 +326,11 @@ export default {
         console.error(problem);
         return misconfigured();
       }
+      // 0.1.75: a price Stripe answers otherwise than the pages state is sold no more, with its
+      // line once per isolate; every other path serves.
+      const billing = deps.config.billing!;
+      for (const line of takePriceWarnings(billing)) console.error(line);
+      deps.config = { ...deps.config, billing: billingAfterCheck(billing) };
       return withBudget(deps, request.method, async (metered) => createApp(metered).fetch(request, env, ctx));
     });
   },

@@ -8,7 +8,7 @@ import type { Stripe, StripeAnswer, StripeForm } from "../src/stripe.ts";
 import { ORIGIN, send, type Call } from "./bundle.ts";
 
 export const BILLING: BillingSettings = { apiKey: "rk_test_FAKE", webhookSecret: "whsec_FAKE", priceId: "price_FAKE", publishableKey: "pk_test_FAKE" };
-/** The fake yearly price (0.1.74), and the settings of a site that sells it beside the monthly one. */
+/** The fake yearly price (0.1.75), and the settings of a site that sells it beside the monthly one. */
 export const YEARLY_PRICE = "price_FAKE_YEARLY";
 export const BILLING_YEARLY: BillingSettings = { ...BILLING, priceIdYearly: YEARLY_PRICE };
 
@@ -86,9 +86,9 @@ export class FakeStripe implements Stripe {
   down = false;
   /** How GET /v1/prices/<id> answers: the price, no such price, or a key that may not read prices. */
   price: "ok" | "missing" | "forbidden" = "ok";
-  /** How GET /v1/prices/<id> answers for one id, over `price` (0.1.74); the yearly price is known as the monthly one is. */
+  /** How GET /v1/prices/<id> answers for one id, over `price` (0.1.75); the yearly price is known as the monthly one is. */
   prices = new Map<string, "ok" | "missing" | "forbidden">();
-  /** Fields of a price's answer set otherwise (0.1.74), to make it one the pages do not state. */
+  /** Fields of a price's answer set otherwise (0.1.75), to make it one the pages do not state. */
   priceOverrides = new Map<string, Json>();
   /** Paths answered 500. */
   failing = new Set<string>();
@@ -146,7 +146,7 @@ export class FakeStripe implements Stripe {
       if (how === "forbidden") return { status: 403, body: { error: { type: "invalid_request_error", code: "secret_key_required" } } };
       // As Stripe answers a price: the site's monthly one at 7.00 USD a month, the yearly one at 70.00 USD a year.
       const yearly = parts[3] === YEARLY_PRICE;
-      const body: Json = { id: parts[3], object: "price", active: true, type: "recurring", currency: "usd", unit_amount: yearly ? 7000 : 700, recurring: { interval: yearly ? "year" : "month", interval_count: 1, usage_type: "licensed" } };
+      const body: Json = { id: parts[3], object: "price", active: true, type: "recurring", currency: "usd", unit_amount: yearly ? 7000 : 700, billing_scheme: "per_unit", recurring: { interval: yearly ? "year" : "month", interval_count: 1, usage_type: "licensed" } };
       return { status: 200, body: { ...body, ...(this.priceOverrides.get(parts[3]) ?? {}) } };
     }
     if (method === "GET" && parts[2] === "subscriptions") {
@@ -195,7 +195,7 @@ export class FakeStripe implements Stripe {
       automatic_tax: { enabled: true, liability: { type: "stripe" } },
       billing_mode: { type: "flexible" },
       latest_invoice: REAL.invoice,
-      // With `price` (0.1.74) the item names its price, as Stripe's does: an object (or its id, to check both are read).
+      // With `price` (0.1.75) the item names its price, as Stripe's does: an object (or its id, to check both are read).
       items: { object: "list", data: [{ id: "si_TfftB3cKAPe0Zr", object: "subscription_item", current_period_end: more.periodEnd ?? 1_900_000_000, ...(more.price === undefined ? {} : { price: typeof more.price === "string" ? { id: more.price, object: "price", recurring: { interval: more.price === YEARLY_PRICE ? "year" : "month" } } : more.price.id }) }] },
     });
   }

@@ -59,7 +59,7 @@ describe("billing on the Worker", () => {
     const asked: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       asked.push(String(input instanceof Request ? input.url : input));
-      return new Response('{"id":"price_FAKE","object":"price","active":true,"type":"recurring","currency":"usd","unit_amount":700,"recurring":{"interval":"month","interval_count":1}}', { status: 200 });
+      return new Response('{"id":"price_FAKE","object":"price","active":true,"type":"recurring","currency":"usd","unit_amount":700,"billing_scheme":"per_unit","recurring":{"interval":"month","interval_count":1,"usage_type":"licensed"}}', { status: 200 });
     });
     const ok = await entry.default.fetch(new Request("https://tours.example.com/no/such"), { ...bindings(), ...FOUR, SITE_HOST: "tours.example.com" }, {});
     expect(ok.status).toBe(404);
