@@ -16,12 +16,23 @@
 //   state/last-run.json      the summary of the last run that held the lease to its end
 // Each live bucket holds r2-check/safety-<role>.txt, its install marker, with the same id.
 // Everything under private/ and public/ is written exactly once and deleted only by the
-// expiry step, so the operator can lock those two prefixes; the rest is outside the lock.
+// expiry step, so the operator can lock those two prefixes; the rest is outside the lock. The
+// one exception is the self-test's own copies, <side>/r2-check/safety-test/<day>-<side>.txt,
+// which the walk never sees and only the self-test's clean-up deletes, once they are older than
+// the retention and a day.
+//
+// What the Worker writes to a live bucket, and nothing else:
+//   <key>                                   a restored key that was absent, on request
+//   r2-check/safety-test/<day>-<side>.txt   the self-test's file, in each live bucket
+//   r2-check/safety-status.json             the status of the last run, in the private one
+// The walk passes over everything under r2-check/, so none of these is ever copied by it,
+// marked missing, counted against an allowance or the cap, or held.
 //
 // A run (0) checks that the three bindings are this install's buckets, takes the lease, reads
-// the two sides' hold objects, (1) answers the restore requests, then (2) walks each side in
-// key order, from where the last run stopped, comparing three listings at once: the live
-// bucket, the copy of that side and that side's markers. For every key that gives:
+// the two sides' hold objects, (1) answers the restore requests, (2) does the next step of the
+// day's self-test, then (3) walks each side in key order, from where the last run stopped,
+// comparing three listings at once: the live bucket, the copy of that side and that side's
+// markers, and (4) writes the status file. For every key the walk gives:
 //   live, no copy             copy it (streamed, with its HTTP metadata), drop any marker
 //   live and copy             compare the copy's record of the source etag and size; drop any marker
 //   copy, no live, no marker  a new missing marker, decided in a batch (decide)
@@ -30,6 +41,13 @@
 //   marker only               delete the marker (its copy is already gone)
 // Every storage call counts against the run's call budget; a run that reaches it stops at the
 // last key it finished, and the next run carries on from there.
+//
+// The self-test (selfTest below), once a UTC day and side, proves on the real storage that a
+// file can be copied and brought back, with the same copyOne and the same restore request that
+// restores() answers: it writes its test file to the live bucket and copies it; reads the copy
+// back and compares it, deletes the live file and asks for its restore; once the restore is
+// answered, compares the restored file; and in a later run removes the live file, the request
+// and its result. Its record, the SHA-256 included, lives in state/run.json.
 import { checkKey } from "../src/ports.ts";
 
 /**
@@ -45,8 +63,8 @@ export const DEFAULT_CALL_BUDGET = 40;
  * the runbook marks that figure unverified.
  */
 export const MAX_CALL_BUDGET = 900;
-/** Calls kept back from the start for the end of a run: the lease release and the summary. */
-const FINISH_CALLS = 2;
+/** Calls kept back from the start for the end of a run: the lease release, the status file read and written, and the summary. */
+const FINISH_CALLS = 4;
 /** Calls spent checking the bindings: the copy's sentinel, and in each live bucket the sentinel and the install marker. */
 const CHECK_CALLS = 5;
 /** Calls a batch needs besides its own: the side's object written (a save and a write), and once more to correct it. */
@@ -72,6 +90,20 @@ export const WORK_MS = 10 * 60_000;
 /** How many failures a summary names with their key. */
 const FAILURES_NAMED = 5;
 const DAY_MS = 24 * 60 * 60_000;
+/**
+ * The calls kept for the self-test in a run where it has something to do, its own restore
+ * included: a run during the test copies at most 4 files fewer (2 calls a file). One test
+ * restore is asked for at a time, so a run answers at most one, which costs RESTORE_COST.
+ */
+export const SELF_TEST_CALLS = 7;
+/** A test not passed this long after it started is failed. */
+export const SELF_TEST_LIMIT_MS = 6 * 60 * 60_000;
+/** Old test copies deleted per side and run, at most. */
+const SELF_TEST_DELETES = 3;
+/** Days of test files still to be removed kept per side; an older one is forgotten. */
+const SELF_TEST_TIDY_KEPT = 7;
+/** The largest status file read back; a larger one is not read. */
+const MAX_STATUS_BYTES = 16_384;
 
 export const STATE_KEY = "state/run.json";
 export const LAST_RUN_KEY = "state/last-run.json";
@@ -95,6 +127,24 @@ export function installMarkerText(side: Side, id: string): string {
 export function holdKey(side: Side): string {
   return `hold/${side}.json`;
 }
+/** The status file, in the private live bucket. */
+export const STATUS_KEY = `${MARKER_PREFIX}safety-status.json`;
+/** The folder of the self-test's files: the only one under r2-check/ a restore request may name. */
+export const SELF_TEST_PREFIX = `${MARKER_PREFIX}safety-test/`;
+export function selfTestKey(day: string, side: Side): string {
+  return `${SELF_TEST_PREFIX}${day}-${side}.txt`;
+}
+/** True only for a self-test file of `side`, with a real date: every other r2-check/ key is refused. */
+export function isSelfTestKey(key: string, side: Side): boolean {
+  const m = /^r2-check\/safety-test\/(\d{4}-\d{2}-\d{2})-(private|public)\.txt$/.exec(key);
+  return m !== null && m[2] === side && isUtcDate(m[1]) && isAppKey(key);
+}
+function selfTestText(day: string, nonce: string): string {
+  return `demo-platform safety self-test\n${day}\n${nonce}\n`;
+}
+function isSelfTestText(day: string, text: string): boolean {
+  return new RegExp(`^demo-platform safety self-test\\n${day}\\n[0-9a-f]{32}\\n$`).test(text);
+}
 
 /** The calls the Worker makes on a bucket. */
 export type Bucket = Pick<R2Bucket, "list" | "get" | "head" | "put" | "delete">;
@@ -113,6 +163,8 @@ export type Settings = {
   /** When set, a release allows at most this many new markers. */
   releaseCount: number | null;
   callBudget: number;
+  /** The daily self-test of copy and restore: SAFETY_SELF_TEST, "on" (the default) or "off". */
+  selfTest: boolean;
 };
 
 /** The vars, read strictly. A value that cannot be used names its setting and stops the run. */
@@ -142,7 +194,9 @@ export function readSettings(env: Record<string, unknown>): Settings | { misconf
   if (text("SAFETY_RELEASE_COUNT") !== "" && releaseCount === null) return { misconfigured: "SAFETY_RELEASE_COUNT" };
   const allow = text("SAFETY_ALLOW_MASS_MISSING");
   if (allow !== "" && !isUtcDate(allow)) return { misconfigured: "SAFETY_ALLOW_MASS_MISSING" };
-  return { retentionDays, maxNewMissingPercent, minNewMissing, maxMarkedPercent, allowMassMissingOn: allow === "" ? null : allow, releaseCount, callBudget };
+  const selfTest = text("SAFETY_SELF_TEST");
+  if (selfTest !== "" && selfTest !== "on" && selfTest !== "off") return { misconfigured: "SAFETY_SELF_TEST" };
+  return { retentionDays, maxNewMissingPercent, minNewMissing, maxMarkedPercent, allowMassMissingOn: allow === "" ? null : allow, releaseCount, callBudget, selfTest: selfTest !== "off" };
 }
 
 function isUtcDate(s: string): boolean {
@@ -228,7 +282,76 @@ export type RunState = {
   sides: Record<Side, SideState>;
   /** Failed tries so far of each restore request still waiting, by the request's key. */
   restoreTries: Record<string, number>;
+  /**
+   * Each side's self-test. Optional, and read on its own: a record that cannot be read starts
+   * that side's test again and never makes the rest of the state fresh.
+   */
+  selfTest?: Record<Side, SideTest>;
 };
+
+export type TestStep = "planted" | "copied" | "restore-requested" | "passed" | "failed";
+
+/** One day's test of one side. */
+export type TestRecord = {
+  day: string;
+  step: TestStep;
+  /** When the test started, and when its step last changed (ms). */
+  startedAt: number;
+  at: number;
+  /** The random line of the test file, and the SHA-256 of the whole file, in hex. */
+  nonce: string;
+  sha256: string;
+  /** True once the test wrote its file to the live bucket (false: a file there is not its own). */
+  written: boolean;
+  /** Why it failed, when it did: a fixed text, never a storage error or a key. */
+  error: string | null;
+  /** Why the last try of the current step did not complete, a fixed text. */
+  lastError: string | null;
+};
+
+export type SideTest = {
+  rec: TestRecord | null;
+  lastPassedDay: string | null;
+  /** Days of tests that are over whose files are still to be removed; `live` false leaves the live file alone. */
+  tidy: { day: string; live: boolean }[];
+  /** The UTC day the side's old copies were last looked through to the end. */
+  cleanedDay: string;
+};
+
+const STEPS: readonly TestStep[] = ["planted", "copied", "restore-requested", "passed", "failed"];
+
+function freshTest(): SideTest {
+  return { rec: null, lastPassedDay: null, tidy: [], cleanedDay: "" };
+}
+
+function parseTest(x: unknown): SideTest {
+  const t = x as SideTest | null;
+  const shortText = (v: unknown) => v === null || (typeof v === "string" && v.length <= 200);
+  const rec = (r: TestRecord | null) =>
+    r === null ||
+    (typeof r === "object" &&
+      isUtcDate(r.day) &&
+      STEPS.includes(r.step) &&
+      Number.isFinite(r.startedAt) &&
+      Number.isFinite(r.at) &&
+      typeof r.nonce === "string" &&
+      /^[0-9a-f]{32}$/.test(r.nonce) &&
+      typeof r.sha256 === "string" &&
+      /^[0-9a-f]{64}$/.test(r.sha256) &&
+      typeof r.written === "boolean" &&
+      shortText(r.error) &&
+      shortText(r.lastError));
+  const ok =
+    t !== null &&
+    typeof t === "object" &&
+    rec(t.rec) &&
+    (t.lastPassedDay === null || isUtcDate(t.lastPassedDay)) &&
+    Array.isArray(t.tidy) &&
+    t.tidy.length <= SELF_TEST_TIDY_KEPT &&
+    t.tidy.every((d) => d !== null && typeof d === "object" && isUtcDate(d.day) && typeof d.live === "boolean") &&
+    typeof t.cleanedDay === "string";
+  return ok ? t : freshTest();
+}
 
 function freshSide(): SideState {
   return { total: null, seen: 0, seenOld: 0, markersTotal: null, markersSeen: 0, expiredThisPass: 0, day: "", markedToday: 0, expiredToday: 0, sideWritten: false };
@@ -275,7 +398,14 @@ function parseState(text: string): { state: RunState; fresh: boolean } {
     typeof s.restoreTries === "object" &&
     s.restoreTries !== null &&
     Object.values(s.restoreTries).every(count);
-  if (ok) return { state: s as RunState, fresh: false };
+  if (ok) {
+    const state = s as RunState;
+    if (state.selfTest !== undefined) {
+      const t = state.selfTest as unknown as Record<string, unknown> | null;
+      state.selfTest = { private: parseTest(t?.private), public: parseTest(t?.public) };
+    }
+    return { state, fresh: false };
+  }
   const fresh = freshState();
   if (s !== null && typeof s === "object" && typeof s.holder === "string" && typeof s.expiresAt === "number") {
     fresh.holder = s.holder;
@@ -544,23 +674,38 @@ async function smallText(bucket: Bucket, key: string): Promise<string | null | "
  * Checks that the bindings are this install's three buckets, with reads only: the copy
  * bucket's sentinel names an install id, neither live bucket holds the sentinel, and each
  * live bucket holds its install marker with its own role and the same id. Answers what is
- * wrong, or null. A read that throws is the caller's error: the run is refused.
+ * wrong, or null, and whether the copy bucket and the private bucket were both proven this
+ * install's before anything was found wrong. A read that throws is the caller's error: the run
+ * is refused.
  */
-async function checkBindings(b: Buckets): Promise<string | null> {
+async function checkBindings(b: Buckets): Promise<{ wrong: string | null; privateProven: boolean }> {
+  const no = (wrong: string) => ({ wrong, privateProven: false });
   const sentinel = await smallText(b.copy, SENTINEL_KEY);
-  if (sentinel === null) return "COPY: no sentinel";
+  if (sentinel === null) return no("COPY: no sentinel");
   const id = sentinel === "too large" ? null : /^demo-platform safety copy ([0-9a-f]{32})\n$/.exec(sentinel)?.[1];
-  if (id === null || id === undefined || !INSTALL_ID.test(id)) return "COPY: sentinel not understood";
+  if (id === null || id === undefined || !INSTALL_ID.test(id)) return no("COPY: sentinel not understood");
+  let privateProven = false;
   for (const [name, side, bucket] of [
     ["LIVE_PRIVATE", "private", b.livePrivate],
     ["LIVE_PUBLIC", "public", b.livePublic],
   ] as const) {
-    if ((await bucket.head(SENTINEL_KEY)) !== null) return `${name}: holds the sentinel`;
+    if ((await bucket.head(SENTINEL_KEY)) !== null) return { wrong: `${name}: holds the sentinel`, privateProven };
     const marker = await smallText(bucket, installMarkerKey(side));
-    if (marker === null) return `${name}: no install marker`;
-    if (marker !== installMarkerText(side, id)) return `${name}: install marker of another install or role`;
+    if (marker === null) return { wrong: `${name}: no install marker`, privateProven };
+    if (marker !== installMarkerText(side, id)) return { wrong: `${name}: install marker of another install or role`, privateProven };
+    if (side === "private") privateProven = true;
   }
-  return null;
+  return { wrong: null, privateProven };
+}
+
+/**
+ * True if the copy holds a copy on `side` other than the self-test's own (under
+ * <side>/r2-check/). A page of only test copies that is not the whole listing counts as
+ * holding some, the safe answer for both guards that ask.
+ */
+async function holdsCopies(bucket: Bucket, side: Side): Promise<boolean> {
+  const page = await listOrFail(bucket, { prefix: `${side}/`, limit: PAGE });
+  return page.truncated || page.objects.some((o) => !o.key.slice(side.length + 1).startsWith(MARKER_PREFIX));
 }
 
 /**
@@ -582,11 +727,15 @@ export async function runSafetyCopy(
   const b = charged(buckets, calls);
   const started = now();
 
-  // Bindings that are not this install's buckets: refused before any write anywhere.
+  // Bindings that are not this install's buckets: refused before any write anywhere, but the
+  // status file in a private bucket proven this install's (with the copy bucket) just before.
   try {
     calls.need(CHECK_CALLS);
-    const wrong = await checkBindings(b);
-    if (wrong !== null) return { outcome: "misconfigured", setting: wrong, calls: calls.used };
+    const { wrong, privateProven } = await checkBindings(b);
+    if (wrong !== null) {
+      if (privateProven) await statusWhenMisconfigured(b, calls, started);
+      return { outcome: "misconfigured", setting: wrong, calls: calls.used };
+    }
   } catch (e) {
     return { outcome: "error", error: message(e), calls: calls.used };
   }
@@ -596,11 +745,16 @@ export async function runSafetyCopy(
   let state: RunState;
   let freshStart: boolean;
   let leaseEtag: string;
+  let seen: RunState | null = null;
   try {
     calls.need(1);
     const cur = await b.copy.get(STATE_KEY);
     const curText = cur === null ? null : await cur.text();
     ({ state, fresh: freshStart } = curText === null ? { state: freshState(), fresh: true } : parseState(curText));
+    if (!freshStart) seen = state;
+    // Busy: the run holding the lease writes the status at its end, and one that died lets its
+    // lease expire within LEASE_MS, so the next run writes it. A busy run writing it could land
+    // after the holder's and hide its result.
     if (state.holder !== null && state.expiresAt > started) return { outcome: "busy", calls: calls.used };
     state.holder = runId;
     state.expiresAt = started + LEASE_MS;
@@ -612,7 +766,12 @@ export async function runSafetyCopy(
     if (put === null) return { outcome: "busy", calls: calls.used };
     leaseEtag = put.etag;
   } catch (e) {
-    return { outcome: "error", error: message(e), calls: calls.used };
+    // The bindings are proven: the status says so, from the state as far as it was read.
+    const error = message(e);
+    calls.finishCall();
+    calls.finishCall();
+    await writeStatus(b, { outcome: "error", at: started, finished: false, failed: 0, held: [], suspicious: [], state: seen });
+    return { outcome: "error", error, calls: calls.used };
   }
 
   const ctx: Ctx = {
@@ -652,14 +811,24 @@ export async function runSafetyCopy(
     // the counts of the pass and the day start again, and no side expires anything until a
     // whole pass of it is done.
     if (freshStart) {
-      let holdsCopies = false;
+      let holds = false;
       for (const side of SIDES) {
         calls.need(1);
-        if ((await b.copy.list({ prefix: `${side}/`, limit: 1 })).objects.length > 0) holdsCopies = true;
+        // The self-test's own copies are not copies to report.
+        if (await holdsCopies(b.copy, side)) holds = true;
       }
-      if (holdsCopies) ctx.s.suspicious.push({ why: "fresh-state" });
+      if (holds) ctx.s.suspicious.push({ why: "fresh-state" });
     }
-    await restores(ctx);
+    // The self-test's calls are kept back while the restore requests are answered, then used.
+    const pool = selfTestDue(ctx) ? SELF_TEST_CALLS : 0;
+    const asked = pool > 0 ? SIDES.filter((x) => testOf(ctx, x).rec?.step === "restore-requested").length : 0;
+    calls.held += pool;
+    try {
+      await restores(ctx);
+    } finally {
+      calls.held -= pool;
+    }
+    if (pool > 0) await selfTest(ctx, Math.max(0, pool - asked * RESTORE_COST));
     await pass(ctx);
     // Tests only: every reservation freed, so the end's own frees would be second ones.
     if (testing.freeReservationsEarly) calls.held = 0;
@@ -687,6 +856,13 @@ export async function runSafetyCopy(
     }
   }
   if (!leaseLost) {
+    // The status file, only while the lease was ours to the end: a run that lost it would
+    // overwrite the status of the run that took over.
+    calls.finishCall();
+    calls.finishCall();
+    const held = SIDES.filter((x) => ctx.sides[x].obj.held !== null);
+    const error = await writeStatus(b, { outcome: "ran", at: started, finished: ctx.s.finished, failed: ctx.s.failed, held, suspicious: ctx.s.suspicious, state });
+    if (error !== null) fail(ctx, { step: "status", error });
     try {
       calls.finishCall();
       await b.copy.put(LAST_RUN_KEY, JSON.stringify(ctx.s), { httpMetadata: { contentType: "application/json" } });
@@ -696,6 +872,104 @@ export async function runSafetyCopy(
   }
   ctx.s.calls = calls.used;
   return { outcome: "ran", summary: ctx.s, leaseLost };
+}
+
+// --- The status file ---------------------------------------------------------------------
+
+/** What a test side looks like in the status file; null when the side has no test yet. */
+export type TestStatus = { day: string; step: TestStep; at: string; error?: string; lastPassedDay: string | null } | null;
+
+/** r2-check/safety-status.json, rewritten after every run that got past the bindings check (but a busy one). */
+export type Status = {
+  v: 1;
+  at: string;
+  run: {
+    outcome: "ran" | "busy" | "misconfigured" | "error";
+    finished: boolean;
+    failed: number;
+    failedRunsInARow: number;
+    held: Side[];
+    /** The suspicious reports, with the side and the reason only (no figures, never a key). */
+    suspicious: { side?: Side; why: string }[];
+    copies: Record<Side, number | null>;
+  };
+  tests: Record<Side, TestStatus>;
+};
+
+type StatusInput = { outcome: "ran" | "misconfigured" | "error"; at: number; finished: boolean; failed: number; held: Side[]; suspicious: Suspicion[]; state: RunState | null };
+
+function testStatus(t: SideTest | undefined): TestStatus {
+  const rec = t?.rec ?? null;
+  if (t === undefined || rec === null) return null;
+  return { day: rec.day, step: rec.step, at: new Date(rec.at).toISOString(), ...(rec.step === "failed" && rec.error !== null ? { error: rec.error } : {}), lastPassedDay: t.lastPassedDay };
+}
+
+/**
+ * Reads the last status file for its count of failed runs in a row, then writes the new one
+ * over it. Two calls, which the caller has freed. The count goes on after a failed or error
+ * run, starts again after a good one, and stays as it was after a misconfigured one. Never
+ * throws: answers what failed, or null.
+ */
+async function writeStatus(b: Buckets, x: StatusInput): Promise<string | null> {
+  let before = 0;
+  let error: string | null = null;
+  try {
+    const o = await b.livePrivate.get(STATUS_KEY);
+    if (o !== null && o.size > MAX_STATUS_BYTES) await drain(o.body);
+    else if (o !== null) {
+      const n = (JSON.parse(await o.text()) as { v?: unknown; run?: { failedRunsInARow?: unknown } })?.run?.failedRunsInARow;
+      if (count(n)) before = n as number;
+    }
+  } catch (e) {
+    error = message(e);
+  }
+  const bad = x.outcome === "error" || x.failed > 0 || error !== null;
+  const status: Status = {
+    v: 1,
+    at: new Date(x.at).toISOString(),
+    run: {
+      outcome: x.outcome,
+      finished: x.finished,
+      failed: x.failed + (error !== null ? 1 : 0),
+      failedRunsInARow: x.outcome === "misconfigured" ? before : bad ? Math.min(before + 1, Number.MAX_SAFE_INTEGER) : 0,
+      held: x.held,
+      suspicious: x.suspicious.map((s) => ("side" in s ? { side: s.side, why: s.why } : { why: s.why })),
+      copies: { private: x.state?.sides.private.total ?? null, public: x.state?.sides.public.total ?? null },
+    },
+    tests: { private: testStatus(x.state?.selfTest?.private), public: testStatus(x.state?.selfTest?.public) },
+  };
+  try {
+    await b.livePrivate.put(STATUS_KEY, JSON.stringify(status), { httpMetadata: { contentType: "application/json" } });
+  } catch (e) {
+    error ??= message(e);
+  }
+  return error;
+}
+
+/**
+ * The status of a run refused at the bindings check, written only when the copy bucket and the
+ * private bucket were proven this install's: the state and the two sides' objects read from the
+ * copy bucket, nothing written anywhere else, and no failure if any of it cannot be done.
+ */
+async function statusWhenMisconfigured(b: Buckets, calls: Calls, at: number): Promise<void> {
+  try {
+    calls.need(3);
+    const cur = await b.copy.get(STATE_KEY);
+    const text = cur === null ? null : await cur.text();
+    const state = text === null ? null : parseState(text);
+    const st = state === null || state.fresh ? null : state.state;
+    const held: Side[] = [];
+    for (const side of SIDES) {
+      const o = await b.copy.get(holdKey(side));
+      const h = o === null ? (st?.sides[side].sideWritten ? unreadableHold() : null) : parseSide(side, await o.text(), at).held;
+      if (h !== null) held.push(side);
+    }
+    calls.finishCall();
+    calls.finishCall();
+    await writeStatus(b, { outcome: "misconfigured", at, finished: false, failed: 0, held, suspicious: held.map((side) => ({ side, why: "held", ...unreadableHold() })), state: st });
+  } catch {
+    // Nothing is written then: the reader finds the status old.
+  }
 }
 
 /**
@@ -776,7 +1050,9 @@ async function restores(ctx: Ctx): Promise<void> {
     const slash = rest.indexOf("/");
     const side = rest.slice(0, slash) as Side;
     const key = rest.slice(slash + 1);
-    if (slash < 0 || !SIDES.includes(side) || !isCopyable(key)) {
+    // An app key outside r2-check/, or the self-test's own file of that side: never an install
+    // marker, the status file or anything else under r2-check/.
+    if (slash < 0 || !SIDES.includes(side) || !(isCopyable(key) || isSelfTestKey(key, side))) {
       // A request the Worker cannot act on: its name may be anything, so it is named in the
       // summary as a failure (escaped by JSON), removed, and nothing else is touched.
       fail(ctx, { step: "restore", key: req.key.slice(0, 200), error: "not a restore request for an app key" });
@@ -794,6 +1070,8 @@ async function restores(ctx: Ctx): Promise<void> {
 
 async function restoreOne(ctx: Ctx, side: Side, key: string, requestKey: string): Promise<void> {
   const { b, calls, state } = ctx;
+  // The self-test's restores are answered the same way, but not counted with the operator's.
+  const s = isSelfTestKey(key, side) ? emptySummary(0) : ctx.s;
   // The side decides both ends: the private copy only ever goes to the private bucket, and
   // the public copy only to the public bucket.
   const live = liveOf(b, side);
@@ -805,7 +1083,7 @@ async function restoreOne(ctx: Ctx, side: Side, key: string, requestKey: string)
     calls.need(1);
     src = await b.copy.get(`${side}/${key}`);
     if (src === null) {
-      ctx.s.notInCopy++;
+      s.notInCopy++;
       result = { status: "not-in-copy", at };
     } else {
       calls.need(1);
@@ -817,7 +1095,7 @@ async function restoreOne(ctx: Ctx, side: Side, key: string, requestKey: string)
         put = await live.put(key, src.body, { httpMetadata: src.httpMetadata, onlyIf: { etagDoesNotMatch: "*" } });
       }
       if (put !== null) {
-        ctx.s.restored++;
+        s.restored++;
         result = { status: "restored", at, size: put.size, etag: put.etag };
       } else {
         await drain(src.body);
@@ -827,7 +1105,7 @@ async function restoreOne(ctx: Ctx, side: Side, key: string, requestKey: string)
         const priorStatus = prior === null ? null : (JSON.parse(await prior.text()) as { status?: unknown }).status;
         if (priorStatus === "restored") result = null;
         else {
-          ctx.s.skipped++;
+          s.skipped++;
           result = { status: "skipped", at, reason: "the live bucket already holds this key" };
         }
       }
@@ -841,7 +1119,7 @@ async function restoreOne(ctx: Ctx, side: Side, key: string, requestKey: string)
       state.restoreTries[requestKey] = tries;
       return;
     }
-    ctx.s.restoreFailed++;
+    s.restoreFailed++;
     result = { status: "failed", at, tries, error: message(e) };
   }
   delete state.restoreTries[requestKey];
@@ -972,8 +1250,8 @@ async function walkSide(ctx: Ctx, side: Side): Promise<"done" | "stopped" | "sus
     }
     if (liveEmpty) {
       calls.need(1);
-      const held = await listOrFail(b.copy, { prefix: `${side}/`, limit: 1 });
-      if (held.objects.length > 0) {
+      // The self-test's own copies are left out: they never make a side look emptied.
+      if (await holdsCopies(b.copy, side)) {
         s.suspicious.push({ side, why: "empty-live-listing" });
         return "suspicious";
       }
@@ -1018,8 +1296,9 @@ async function walkSide(ctx: Ctx, side: Side): Promise<"done" | "stopped" | "sus
           const meta = inC.customMetadata ?? {};
           if (meta["source-etag"] === inL.etag && meta["source-size"] === String(inL.size)) s.alreadyThere++;
           else s.changedKept++;
-        } else if (await copyOne(ctx, side, key)) {
-          ss.seen++;
+        } else {
+          const r = await copyOne(ctx, side, key);
+          if (r === "copied" || r === "already") ss.seen++;
         }
         if (inM) {
           try {
@@ -1205,16 +1484,21 @@ async function listOrFail(bucket: Bucket, options: R2ListOptions): Promise<R2Obj
   }
 }
 
-/** Copies one live object, streamed. True if the copy now holds it. */
-async function copyOne(ctx: Ctx, side: Side, key: string): Promise<boolean> {
-  const { b, calls, s } = ctx;
+/**
+ * Copies one live object, streamed: "copied", or "already" when the copy held it already (the
+ * copy now holds it either way), "vanished" or "failed". The self-test's file is copied the
+ * same way, but not counted with the customers' files.
+ */
+async function copyOne(ctx: Ctx, side: Side, key: string): Promise<"copied" | "already" | "vanished" | "failed"> {
+  const { b, calls } = ctx;
+  const s = isSelfTestKey(key, side) ? emptySummary(0) : ctx.s;
   let src: R2ObjectBody | null = null;
   try {
     calls.need(1);
     src = await liveOf(b, side).get(key);
     if (src === null) {
       s.vanished++;
-      return false;
+      return "vanished";
     }
     calls.need(1);
     // The etag and size are those of the object read, so the record matches the bytes copied
@@ -1228,13 +1512,15 @@ async function copyOne(ctx: Ctx, side: Side, key: string): Promise<boolean> {
     if (put === null) {
       await drain(src.body);
       s.alreadyThere++;
-    } else s.copied++;
-    return true;
+      return "already";
+    }
+    s.copied++;
+    return "copied";
   } catch (e) {
     // Includes a write the storage service refuses, such as one under a bucket lock.
     await drain(src?.body);
     fail(ctx, { step: "copy", side, key, error: message(e) });
-    return false;
+    return "failed";
   }
 }
 
@@ -1261,4 +1547,274 @@ async function expireOne(ctx: Ctx, side: Side, x: Expiry): Promise<boolean> {
     fail(ctx, { step: "expire-marker", side, key: x.key, error: message(e) });
   }
   return true;
+}
+
+// --- The self-test ---------------------------------------------------------------------------
+
+function testOf(ctx: Ctx, side: Side): SideTest {
+  ctx.state.selfTest ??= { private: freshTest(), public: freshTest() };
+  return ctx.state.selfTest[side];
+}
+
+function isOver(step: TestStep): boolean {
+  return step === "passed" || step === "failed";
+}
+
+/** True if the self-test has anything to do in this run: only then are its calls kept back. */
+function selfTestDue(ctx: Ctx): boolean {
+  if (!ctx.settings.selfTest) return false;
+  const day = today(ctx);
+  return SIDES.some((side) => {
+    const t = testOf(ctx, side);
+    return t.rec === null || t.rec.day !== day || !isOver(t.rec.step) || t.tidy.length > 0 || t.cleanedDay !== day;
+  });
+}
+
+async function sha256Hex(data: ArrayBuffer | string): Promise<string> {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const d = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+/** A small object's bytes, or "too large" for anything larger than a test file can be. */
+async function smallBytes(o: R2ObjectBody): Promise<ArrayBuffer | "too large"> {
+  if (o.size > MAX_MARKER_BYTES) {
+    await drain(o.body);
+    return "too large";
+  }
+  return o.arrayBuffer();
+}
+
+const FOREIGN = "a file the test did not write is in its place";
+const COPY_DIFFERS = "the copy differs from the test file";
+const RESTORED_DIFFERS = "the restored test file differs";
+
+/**
+ * One run's share of the self-test, within `pool` calls: each side's next step, then the
+ * removal of the files of tests that were already over when the run started (so the record
+ * that says so was saved before any of them is removed), then the side's old copies. A step
+ * that cannot complete stays where it is and is tried again by the next run; nothing here
+ * throws but a lost lease.
+ */
+async function selfTest(ctx: Ctx, pool: number): Promise<void> {
+  const { calls } = ctx;
+  const end = calls.used + pool;
+  const fits = (n: number) => calls.used + n <= end && calls.can(n);
+  const day = today(ctx);
+  const now = ctx.now();
+  const tidyAtStart = { private: new Set<string>(), public: new Set<string>() };
+  const doneAtStart = { private: false, public: false };
+  for (const side of SIDES) {
+    const t = testOf(ctx, side);
+    for (const d of t.tidy) tidyAtStart[side].add(d.day);
+    doneAtStart[side] = t.rec !== null && t.rec.day === day && isOver(t.rec.step);
+  }
+
+  for (const side of SIDES) {
+    const t = testOf(ctx, side);
+    // A new day starts a new test, whatever the old one's step.
+    if (t.rec !== null && t.rec.day !== day && !isOver(t.rec.step)) finishTest(ctx, side, t, "not finished before its UTC day ended");
+    if (t.rec === null || t.rec.day !== day) {
+      if (!fits(4)) continue;
+      const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, "0")).join("");
+      const text = selfTestText(day, nonce);
+      t.rec = { day, step: "planted", startedAt: now, at: now, nonce, sha256: await sha256Hex(text), written: false, error: null, lastError: null };
+      await plantStep(ctx, side, t);
+      continue;
+    }
+    const rec = t.rec;
+    if (isOver(rec.step)) continue;
+    if (rec.step === "planted") {
+      if (fits(rec.written ? 2 : 4)) await plantStep(ctx, side, t);
+    } else if (rec.step === "copied") {
+      // One test restore at a time, so a run answers at most one.
+      const other = testOf(ctx, side === "private" ? "public" : "private").rec;
+      const waits = other !== null && other.day === day && other.step === "restore-requested";
+      if (!waits && fits(3)) await checkCopy(ctx, side, t);
+    } else if (fits(2)) await checkRestore(ctx, side, t);
+    // The run at the limit still gets its try; a test not passed by then is failed.
+    if (!isOver(rec.step) && now - rec.startedAt >= SELF_TEST_LIMIT_MS) {
+      finishTest(ctx, side, t, `not passed within 6 hours, at step ${rec.step}${rec.lastError === null ? "" : `: ${rec.lastError}`}`);
+    }
+  }
+
+  for (const side of SIDES) {
+    const t = testOf(ctx, side);
+    for (const d of [...t.tidy]) {
+      if (!tidyAtStart[side].has(d.day)) continue;
+      if (!fits(2)) break;
+      await tidy(ctx, side, t, d);
+    }
+    if (doneAtStart[side] && t.cleanedDay !== day && fits(1)) await cleanUp(ctx, side, t, day, fits);
+  }
+}
+
+function setStep(ctx: Ctx, t: SideTest, step: TestStep): void {
+  const rec = t.rec!;
+  rec.step = step;
+  rec.at = ctx.now();
+  rec.lastError = null;
+}
+
+/** Ends the side's test: passed (reason null), or failed with `reason`; a later run removes its files. */
+function finishTest(ctx: Ctx, side: Side, t: SideTest, reason: string | null): void {
+  const rec = t.rec!;
+  setStep(ctx, t, reason === null ? "passed" : "failed");
+  rec.error = reason === null ? null : reason.slice(0, 200);
+  if (rec.error === null) t.lastPassedDay = rec.day;
+  else fail(ctx, { step: "self-test", side, key: selfTestKey(rec.day, side), error: rec.error });
+  t.tidy = [...t.tidy.filter((d) => d.day !== rec.day), { day: rec.day, live: rec.written }].slice(-SELF_TEST_TIDY_KEPT);
+}
+
+/** A step that did not complete: why, in a fixed text, and the storage error in the summary. */
+function stepFailed(ctx: Ctx, side: Side, t: SideTest, why: string, e: unknown): void {
+  t.rec!.lastError = why;
+  fail(ctx, { step: "self-test", side, key: selfTestKey(t.rec!.day, side), error: message(e) });
+}
+
+/**
+ * Writes the test file to the live bucket, only where there is none, then copies it with the
+ * ordinary copy step. A file already there in the test's own form is one an earlier try wrote
+ * (its record lost with a run cut short): it is taken up, with its own SHA-256.
+ */
+async function plantStep(ctx: Ctx, side: Side, t: SideTest): Promise<void> {
+  const rec = t.rec!;
+  const key = selfTestKey(rec.day, side);
+  const live = liveOf(ctx.b, side);
+  let wroteNow = false;
+  if (!rec.written) {
+    try {
+      const put = await live.put(key, selfTestText(rec.day, rec.nonce), { httpMetadata: { contentType: "text/plain; charset=utf-8" }, onlyIf: { etagDoesNotMatch: "*" } });
+      if (put === null) {
+        const o = await live.get(key);
+        if (o === null) {
+          rec.lastError = "the test file went away while it was written";
+          return;
+        }
+        const bytes = await smallBytes(o);
+        const text = bytes === "too large" ? "" : new TextDecoder().decode(bytes);
+        if (!isSelfTestText(rec.day, text)) {
+          // Never the test's to remove: the live file is left alone.
+          finishTest(ctx, side, t, FOREIGN);
+          return;
+        }
+        rec.nonce = text.split("\n")[2];
+        rec.sha256 = await sha256Hex(text);
+      } else wroteNow = true;
+      rec.written = true;
+    } catch (e) {
+      stepFailed(ctx, side, t, "could not write the test file", e);
+      return;
+    }
+  }
+  const r = await copyOne(ctx, side, key);
+  if (r === "copied" || (r === "already" && !wroteNow)) setStep(ctx, t, "copied");
+  else if (r === "already") finishTest(ctx, side, t, "a copy of the day's test file was already there: an earlier record was lost");
+  else rec.lastError = r === "vanished" ? "the test file was gone before it could be copied" : "could not copy the test file";
+}
+
+/** Reads the copy back and compares it, deletes the live file, and asks for its restore. */
+async function checkCopy(ctx: Ctx, side: Side, t: SideTest): Promise<void> {
+  const rec = t.rec!;
+  const key = selfTestKey(rec.day, side);
+  try {
+    const o = await ctx.b.copy.get(`${side}/${key}`);
+    if (o === null) return finishTest(ctx, side, t, "the copy of the test file is gone");
+    const bytes = await smallBytes(o);
+    if (bytes === "too large" || (await sha256Hex(bytes)) !== rec.sha256) return finishTest(ctx, side, t, COPY_DIFFERS);
+  } catch (e) {
+    return stepFailed(ctx, side, t, "could not read the copy back", e);
+  }
+  try {
+    await liveOf(ctx.b, side).delete(key);
+  } catch (e) {
+    return stepFailed(ctx, side, t, "could not delete the live test file", e);
+  }
+  try {
+    // An ordinary restore request, answered by restores() in a later run.
+    await ctx.b.copy.put(`restore/${side}/${key}`, new Uint8Array(0));
+  } catch (e) {
+    return stepFailed(ctx, side, t, "could not ask for the restore", e);
+  }
+  setStep(ctx, t, "restore-requested");
+}
+
+/** Once the restore is answered: the answer says restored, and the live file is the test file again. */
+async function checkRestore(ctx: Ctx, side: Side, t: SideTest): Promise<void> {
+  const rec = t.rec!;
+  const key = selfTestKey(rec.day, side);
+  try {
+    const o = await ctx.b.copy.get(`restored/${side}/${key}`);
+    if (o === null) {
+      rec.lastError = "the restore was not answered";
+      return;
+    }
+    let answer: unknown;
+    if (o.size > 1024) await drain(o.body);
+    else {
+      try {
+        answer = (JSON.parse(await o.text()) as { status?: unknown } | null)?.status;
+      } catch {
+        answer = undefined;
+      }
+    }
+    if (answer !== "restored") {
+      const known = answer === "skipped" || answer === "not-in-copy" || answer === "failed";
+      return finishTest(ctx, side, t, known ? `the restore was answered ${answer}` : "the restore's answer is not understood");
+    }
+    const l = await liveOf(ctx.b, side).get(key);
+    if (l === null) return finishTest(ctx, side, t, "the restored test file is not in the live bucket");
+    const bytes = await smallBytes(l);
+    if (bytes === "too large" || (await sha256Hex(bytes)) !== rec.sha256) return finishTest(ctx, side, t, RESTORED_DIFFERS);
+  } catch (e) {
+    return stepFailed(ctx, side, t, "could not check the restore", e);
+  }
+  finishTest(ctx, side, t, null);
+}
+
+/** Removes a finished test's live file (when it wrote it), its restore request and the request's result. */
+async function tidy(ctx: Ctx, side: Side, t: SideTest, d: { day: string; live: boolean }): Promise<void> {
+  const key = selfTestKey(d.day, side);
+  try {
+    if (d.live) await liveOf(ctx.b, side).delete(key);
+    await ctx.b.copy.delete([`restore/${side}/${key}`, `restored/${side}/${key}`]);
+    t.tidy = t.tidy.filter((x) => x.day !== d.day);
+  } catch (e) {
+    fail(ctx, { step: "self-test-tidy", side, key, error: message(e) });
+  }
+}
+
+/**
+ * Deletes the side's test copies older than the retention and a day, by both their upload time
+ * and their date, a few a run. They are under the operator's bucket lock until then; a delete
+ * the storage refuses is counted, never fatal, and tried again (by the next run while others
+ * are left, else the next day). No other step deletes them: the walk never sees them.
+ */
+async function cleanUp(ctx: Ctx, side: Side, t: SideTest, day: string, fits: (n: number) => boolean): Promise<void> {
+  let page: R2Objects;
+  try {
+    page = await ctx.b.copy.list({ prefix: `${side}/${SELF_TEST_PREFIX}`, limit: PAGE });
+  } catch (e) {
+    fail(ctx, { step: "self-test-clean-up", side, error: message(e) });
+    return;
+  }
+  const keep = (ctx.settings.retentionDays + 1) * DAY_MS;
+  const now = ctx.now();
+  const old = page.objects.filter((o) => {
+    const key = o.key.slice(side.length + 1);
+    if (!isSelfTestKey(key, side)) return false;
+    const dated = Date.parse(`${key.slice(SELF_TEST_PREFIX.length, SELF_TEST_PREFIX.length + 10)}T00:00:00Z`);
+    return now - o.uploaded.getTime() >= keep && now - dated >= keep;
+  });
+  let tried = 0;
+  for (const o of old) {
+    if (tried >= SELF_TEST_DELETES || !fits(1)) break;
+    tried++;
+    try {
+      await ctx.b.copy.delete(o.key);
+    } catch (e) {
+      fail(ctx, { step: "self-test-clean-up", side, key: o.key.slice(side.length + 1), error: message(e) });
+    }
+  }
+  if (tried === old.length && !page.truncated) t.cleanedDay = day;
 }

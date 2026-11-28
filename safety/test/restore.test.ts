@@ -1,6 +1,6 @@
 // Restore requests: the only time the Worker writes to a live bucket.
 import { beforeEach, describe, expect, it } from "vitest";
-import type { Buckets } from "../run.ts";
+import { STATUS_KEY, type Buckets } from "../run.ts";
 import { appKeysOf, contents, fresh, keysOf, putFile, runOnce, runToEnd, stateOf } from "./harness.ts";
 
 let b: Buckets;
@@ -138,8 +138,9 @@ describe("restore", () => {
     await request("restore/private/d/x");
     const s = await runOnce(b, {
       hooks: {
-        before: (bucket, method) => {
-          if (bucket === "livePrivate" && method === "put") throw new Error("internal error");
+        // Every write to the private bucket but the status file, which every run now writes.
+        before: (bucket, method, key) => {
+          if (bucket === "livePrivate" && method === "put" && key !== STATUS_KEY) throw new Error("internal error");
         },
       },
     });

@@ -2,7 +2,7 @@
 // The check that the three bindings are this install's three buckets, before anything is done:
 // the sentinel in the copy bucket and the install marker in each live bucket, all with one id.
 import { beforeEach, describe, expect, it } from "vitest";
-import { SENTINEL_KEY, installMarkerKey, installMarkerText, runSafetyCopy, sentinelText, type Buckets } from "../run.ts";
+import { SENTINEL_KEY, STATUS_KEY, installMarkerKey, installMarkerText, runSafetyCopy, sentinelText, type Buckets } from "../run.ts";
 import { DEFAULTS, INSTALL_ID, fresh, keysOf, markInstall, putFile, runOnce, wrapped } from "./harness.ts";
 
 const FILE_TOOLS = Object.values(import.meta.glob("../../src/node/file-tools.ts", { query: "?raw", import: "default", eager: true }))[0] as string;
@@ -15,13 +15,18 @@ beforeEach(async () => {
   await putFile(b.livePublic, "p/a", "a");
 });
 
-/** A run on `buckets` that must refuse: answers the reason; fails if it wrote anything anywhere. */
+/**
+ * A run on `buckets` that must refuse: answers the reason; fails if it wrote anything anywhere
+ * but the status file, which it writes only when the copy bucket and the private bucket were
+ * both proven this install's (the refusal is then about LIVE_PUBLIC), with five calls more.
+ */
 async function refused(buckets: Buckets, hooks?: Parameters<typeof wrapped>[1]): Promise<string> {
   const w = wrapped(buckets, hooks);
   const r = await runSafetyCopy(w.buckets, DEFAULTS, Date.now);
-  expect(w.writes()).toEqual([]);
-  expect(w.calls()).toBeLessThanOrEqual(5);
   if (r.outcome !== "misconfigured") throw new Error(`not refused: ${JSON.stringify(r)}`);
+  const proven = r.setting.startsWith("LIVE_PUBLIC:");
+  expect(w.writes()).toEqual(proven ? [`livePrivate.put ${STATUS_KEY}`] : []);
+  expect(w.calls()).toBeLessThanOrEqual(proven ? 10 : 5);
   return r.setting;
 }
 

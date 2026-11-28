@@ -65,7 +65,8 @@ describe("the scheduled run", () => {
       log.mockRestore();
       err.mockRestore();
     }
-    expect(await keysOf(b.copy, "private/")).toEqual(["private/d/customer-file"]);
+    // The self-test is on by default: its first run copies the day's test file as well.
+    expect(await keysOf(b.copy, "private/")).toEqual(["private/d/customer-file", `private/r2-check/safety-test/${new Date().toISOString().slice(0, 10)}-private.txt`]);
     expect(await keysOf(b.copy, "state/")).toEqual(["state/last-run.json", "state/run.json", SENTINEL_KEY].sort());
   });
 
@@ -113,19 +114,19 @@ describe("the scheduled run", () => {
 
 describe("the settings", () => {
   it("default to 30 days, 20% with a floor of 10, no allowance and 40 calls", () => {
-    expect(readSettings({})).toEqual(DEFAULTS);
-    expect(readSettings({ SAFETY_RETENTION_DAYS: "", SAFETY_MAX_NEW_MISSING_PERCENT: " ", SAFETY_ALLOW_MASS_MISSING: "" })).toEqual(DEFAULTS);
+    expect(readSettings({})).toEqual({ ...DEFAULTS, selfTest: true });
+    expect(readSettings({ SAFETY_RETENTION_DAYS: "", SAFETY_MAX_NEW_MISSING_PERCENT: " ", SAFETY_ALLOW_MASS_MISSING: "" })).toEqual({ ...DEFAULTS, selfTest: true });
   });
 
   it("are the repository's defaults in safety/wrangler.jsonc", () => {
     const vars = jsonc(FILES["../wrangler.jsonc"]).vars as Record<string, string>;
-    expect(readSettings(vars)).toEqual(DEFAULTS);
+    expect(readSettings(vars)).toEqual({ ...DEFAULTS, selfTest: true });
   });
 
   it("take whole numbers in range and a real UTC date, and refuse anything else by name", () => {
     expect(
       readSettings({ SAFETY_RETENTION_DAYS: "1", SAFETY_MAX_NEW_MISSING_PERCENT: "0", SAFETY_MIN_NEW_MISSING: "0", SAFETY_MAX_MARKED_PERCENT: "1", SAFETY_ALLOW_MASS_MISSING: "2026-11-28", SAFETY_CALL_BUDGET: "900" }),
-    ).toEqual({ retentionDays: 1, maxNewMissingPercent: 0, minNewMissing: 0, maxMarkedPercent: 1, allowMassMissingOn: "2026-11-28", releaseCount: null, callBudget: 900 });
+    ).toEqual({ retentionDays: 1, maxNewMissingPercent: 0, minNewMissing: 0, maxMarkedPercent: 1, allowMassMissingOn: "2026-11-28", releaseCount: null, callBudget: 900, selfTest: true });
     for (const v of ["0", "101", "25%"]) expect(readSettings({ SAFETY_MAX_MARKED_PERCENT: v }), v).toEqual({ misconfigured: "SAFETY_MAX_MARKED_PERCENT" });
     expect(readSettings({ SAFETY_RELEASE_COUNT: "250" })).toMatchObject({ releaseCount: 250 });
     expect(readSettings({ SAFETY_RELEASE_COUNT: "" })).toMatchObject({ releaseCount: null });

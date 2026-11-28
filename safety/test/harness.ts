@@ -2,7 +2,7 @@
 // or hold up calls, as test/harness.cloudflare.ts and test/counting.ts do for the app.
 import { env } from "cloudflare:workers";
 import { expect } from "vitest";
-import { SENTINEL_KEY, STATE_KEY, installMarkerKey, installMarkerText, runSafetyCopy, sentinelText, type Bucket, type Buckets, type RunResult, type Settings, type Summary } from "../run.ts";
+import { SENTINEL_KEY, STATE_KEY, STATUS_KEY, installMarkerKey, installMarkerText, runSafetyCopy, sentinelText, type Bucket, type Buckets, type RunResult, type Settings, type Summary } from "../run.ts";
 import type { SafetyEnv } from "../entry.ts";
 
 export const testEnv = env as unknown as SafetyEnv & { TEST_STORAGE_IS_LOCAL?: unknown };
@@ -58,10 +58,14 @@ export async function keysOf(bucket: Bucket, prefix = ""): Promise<string[]> {
   return out.sort();
 }
 
-/** Every object of a bucket as key, body text, content type, cache control and etag. */
+/**
+ * Every object of a bucket as key, body text, content type, cache control and etag, but the
+ * status file, which every run rewrites on purpose (selftest.test.ts checks it).
+ */
 export async function contents(bucket: Bucket, prefix = ""): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const k of await keysOf(bucket, prefix)) {
+    if (k === STATUS_KEY) continue;
     const o = await bucket.get(k);
     out[k] = `${await o!.text()}|${o!.httpMetadata?.contentType ?? ""}|${o!.httpMetadata?.cacheControl ?? ""}|${o!.etag}`;
   }
@@ -108,7 +112,11 @@ export function wrapped(b: Buckets, hooks: Hooks = {}) {
   };
 }
 
-export const DEFAULTS: Settings = { retentionDays: 30, maxNewMissingPercent: 20, minNewMissing: 10, maxMarkedPercent: 25, allowMassMissingOn: null, releaseCount: null, callBudget: 40 };
+/**
+ * The settings the suites run with: the Worker's defaults, but with the self-test off, so the
+ * suites written before it keep their exact keys and calls. selftest.test.ts turns it on.
+ */
+export const DEFAULTS: Settings = { retentionDays: 30, maxNewMissingPercent: 20, minNewMissing: 10, maxMarkedPercent: 25, allowMassMissingOn: null, releaseCount: null, callBudget: 40, selfTest: false };
 export const DAY = 24 * 60 * 60_000;
 
 export type RunOpts = { now?: () => number; settings?: Partial<Settings>; hooks?: Hooks; runId?: string };

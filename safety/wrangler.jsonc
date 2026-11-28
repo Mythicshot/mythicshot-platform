@@ -14,8 +14,10 @@
   // Hourly, on the hour (UTC).
   "triggers": { "crons": ["0 * * * *"] },
   "r2_buckets": [
-    // The two live buckets of the app, the same names as in its own deploy file. Read-only by
-    // convention: the Worker writes to them only to restore an absent key on request.
+    // The two live buckets of the app, the same names as in its own deploy file. The Worker
+    // writes to them only: a restored key that was absent, on request; its daily self-test's
+    // file, r2-check/safety-test/<day>-<side>.txt, in each; and the status of its last run,
+    // r2-check/safety-status.json, in the private one. Everything else it only reads.
     { "binding": "LIVE_PRIVATE", "bucket_name": "demo-platform-drafts" },
     { "binding": "LIVE_PUBLIC", "bucket_name": "demo-platform-public" },
     // The copy. The app's own access key must never be given access to it.
@@ -43,6 +45,10 @@
     // own record of what was deleted.
     "SAFETY_RELEASE_COUNT": "",
     // Storage calls a run may make, 40 to 900. 40 fits the Free plan's 50 per invocation.
-    "SAFETY_CALL_BUDGET": "40"
+    "SAFETY_CALL_BUDGET": "40",
+    // "on" (or empty): once a UTC day each side's copy and restore are tested on the real
+    // buckets with a small file under r2-check/safety-test/. "off": no test at all. Any other
+    // value stops every run until it is fixed.
+    "SAFETY_SELF_TEST": "on"
   }
 }
