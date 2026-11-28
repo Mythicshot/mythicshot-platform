@@ -192,6 +192,8 @@ export type SideObject = {
   expiredSinceRelease: number;
   /** The last release: its date, how many it allowed, and how many it still allows that day. */
   release: { day: string; count: number; left: number } | null;
+  /** The days of the last releases: a marker counts as a release's only when its day is here. */
+  releaseDays: string[];
   updatedAt: string;
 };
 
@@ -211,6 +213,8 @@ export type SideState = {
   day: string;
   markedToday: number;
   expiredToday: number;
+  /** True once the side's object in hold/ has been written or read: missing after that, the side is held. */
+  sideWritten: boolean;
 };
 
 /** The lease, the position of the current pass and each side's counts, kept in STATE_KEY. */
@@ -227,7 +231,7 @@ export type RunState = {
 };
 
 function freshSide(): SideState {
-  return { total: null, seen: 0, seenOld: 0, markersTotal: null, markersSeen: 0, expiredThisPass: 0, day: "", markedToday: 0, expiredToday: 0 };
+  return { total: null, seen: 0, seenOld: 0, markersTotal: null, markersSeen: 0, expiredThisPass: 0, day: "", markedToday: 0, expiredToday: 0, sideWritten: false };
 }
 
 function freshState(): RunState {
@@ -258,7 +262,8 @@ function parseState(text: string): { state: RunState; fresh: boolean } {
     count(x.expiredThisPass) &&
     typeof x.day === "string" &&
     count(x.markedToday) &&
-    count(x.expiredToday);
+    count(x.expiredToday) &&
+    typeof x.sideWritten === "boolean";
   const ok =
     s?.v === 4 &&
     (s.holder === null || typeof s.holder === "string") &&
@@ -280,7 +285,7 @@ function parseState(text: string): { state: RunState; fresh: boolean } {
 }
 
 function emptySide(side: Side, at: number): SideObject {
-  return { v: 2, side, held: null, expiredSinceRelease: 0, release: null, updatedAt: new Date(at).toISOString() };
+  return { v: 2, side, held: null, expiredSinceRelease: 0, release: null, releaseDays: [], updatedAt: new Date(at).toISOString() };
 }
 
 /** The hold a side object that cannot be read, or not read, stands for. */
@@ -294,7 +299,8 @@ function parseSide(side: Side, text: string, at: number): SideObject {
     const o = JSON.parse(text) as SideObject;
     const hold = (h: Hold | null) => h === null || (typeof h === "object" && typeof h.since === "string" && [h.candidates, h.allowance, h.cap, h.total, h.counted].every(count));
     const release = (r: SideObject["release"]) => r === null || (typeof r === "object" && typeof r.day === "string" && count(r.count) && count(r.left));
-    if (o?.v === 2 && o.side === side && hold(o.held) && count(o.expiredSinceRelease) && release(o.release)) return o;
+    const days = (d: unknown) => Array.isArray(d) && d.every((x) => typeof x === "string");
+    if (o?.v === 2 && o.side === side && hold(o.held) && count(o.expiredSinceRelease) && release(o.release) && days(o.releaseDays)) return o;
   } catch {
     // Falls through.
   }
@@ -302,7 +308,7 @@ function parseSide(side: Side, text: string, at: number): SideObject {
 }
 
 export type Failure = { step: string; side?: Side; key?: string; error: string };
-export type Suspicion = { why: "fresh-state" } | { side: Side; why: "empty-live-listing" } | ({ side: Side; why: "held" } & Hold);
+export type Suspicion = { why: "fresh-state" } | { side: Side; why: "empty-live-listing" | "side-object-missing" } | ({ side: Side; why: "held" } & Hold);
 
 export type Summary = {
   event: "safety-copy";
@@ -400,6 +406,10 @@ class Calls {
   release(n: number): void {
     if (n > this.held) throw new Error("a call reservation was freed twice");
     this.held -= n;
+  }
+  /** Frees one held call for the run's last two writes; never throws, so they are never lost. */
+  finishCall(): void {
+    this.held = Math.max(0, this.held - 1);
   }
   /** Charged by the wrapper for every call; refuses any call past the limit, as a last net. */
   charge(): void {
@@ -562,6 +572,7 @@ export async function runSafetyCopy(
   settingsOrError: Settings | { misconfigured: string },
   now: () => number,
   runId: string = crypto.randomUUID(),
+  testing: { freeReservationsEarly?: boolean } = {},
 ): Promise<RunResult> {
   // A setting that cannot be used: nothing is read or written, so a run that is working
   // keeps its own summary; the log line says what is wrong.
@@ -624,7 +635,14 @@ export async function runSafetyCopy(
       calls.need(1);
       try {
         const o = await b.copy.get(holdKey(side));
-        if (o !== null) ctx.sides[side] = { obj: parseSide(side, await o.text(), started), etag: o.etag, writable: true };
+        if (o !== null) {
+          ctx.sides[side] = { obj: parseSide(side, await o.text(), started), etag: o.etag, writable: true };
+          state.sides[side].sideWritten = true;
+        } else if (state.sides[side].sideWritten) {
+          // Removed by hand: its count is lost, so the side is held until a dated release.
+          ctx.sides[side].obj.held = { ...unreadableHold(), since: "side-object-missing" };
+          ctx.s.suspicious.push({ side, why: "side-object-missing" });
+        }
       } catch (e) {
         fail(ctx, { step: "hold", side, error: message(e) });
         ctx.sides[side] = { obj: { ...emptySide(side, started), held: unreadableHold() }, etag: null, writable: false };
@@ -643,6 +661,8 @@ export async function runSafetyCopy(
     }
     await restores(ctx);
     await pass(ctx);
+    // Tests only: every reservation freed, so the end's own frees would be second ones.
+    if (testing.freeReservationsEarly) calls.held = 0;
   } catch (e) {
     if (e instanceof LeaseLost) leaseLost = true;
     else if (!(e instanceof OutOfCalls)) fail(ctx, { step: "run", error: message(e) });
@@ -659,7 +679,7 @@ export async function runSafetyCopy(
     state.expiresAt = 0;
     ctx.s.calls = calls.used + calls.held;
     try {
-      calls.release(1);
+      calls.finishCall();
       const put = await b.copy.put(STATE_KEY, JSON.stringify(state), { onlyIf: { etagMatches: ctx.leaseEtag }, httpMetadata: { contentType: "application/json" } });
       leaseLost = put === null;
     } catch (e) {
@@ -668,7 +688,7 @@ export async function runSafetyCopy(
   }
   if (!leaseLost) {
     try {
-      calls.release(1);
+      calls.finishCall();
       await b.copy.put(LAST_RUN_KEY, JSON.stringify(ctx.s), { httpMetadata: { contentType: "application/json" } });
     } catch (e) {
       fail(ctx, { step: "summary", error: message(e) });
@@ -726,6 +746,7 @@ async function writeSide(ctx: Ctx, side: Side): Promise<boolean> {
     throw new LeaseLost();
   }
   rec.etag = put.etag;
+  ctx.state.sides[side].sideWritten = true;
   return true;
 }
 
@@ -947,7 +968,7 @@ async function walkSide(ctx: Ctx, side: Side): Promise<"done" | "stopped" | "sus
       liveEmpty = L.raw === 0;
     } else {
       calls.need(1);
-      liveEmpty = (await listOrFail(live, { limit: 2 })).objects.every((o) => o.key.startsWith(MARKER_PREFIX));
+      liveEmpty = (await listOrFail(live, { limit: PAGE })).objects.every((o) => o.key.startsWith(MARKER_PREFIX));
     }
     if (liveEmpty) {
       calls.need(1);
@@ -980,7 +1001,8 @@ async function walkSide(ctx: Ctx, side: Side): Promise<"done" | "stopped" | "sus
       const inC = c?.key === key ? c.obj : null;
       const inM = m?.key === key ? m.obj : null;
       const held = isHeld(ctx, side);
-      const byRelease = typeof inM?.customMetadata?.released === "string";
+      const tag = inM?.customMetadata?.released;
+      const byRelease = typeof tag === "string" && ctx.sides[side].obj.releaseDays.includes(tag);
       const firstSeen = inM === null ? 0 : Math.max(inM.uploaded.getTime(), Date.parse(inM.customMetadata?.["first-seen"] ?? "") || 0);
       // Expiry needs a side that is not held and whose counts come from a whole pass.
       const due = !inL && inC !== null && inM !== null && ctx.now() - firstSeen >= retentionMs && !held && ss.total !== null;
@@ -1070,7 +1092,7 @@ async function releaseIfDated(ctx: Ctx, side: Side): Promise<void> {
   ctx.calls.need(2);
   const before = rec.obj;
   // What the operator confirms: everything counted against the cap until now.
-  rec.obj = { ...before, held: null, release: { day, count: n, left: n }, expiredSinceRelease: 0 };
+  rec.obj = { ...before, held: null, release: { day, count: n, left: n }, releaseDays: [...before.releaseDays, day].slice(-50), expiredSinceRelease: 0 };
   if (!(await writeSide(ctx, side))) {
     rec.obj = before;
     return;

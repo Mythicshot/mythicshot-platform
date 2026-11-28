@@ -2,7 +2,7 @@
 // untested: a lease taken over mid-checkpoint, the binding reads failing, a run killed with
 // markers still to decide, and counting before writing.
 import { beforeEach, describe, expect, it } from "vitest";
-import { STATE_KEY, runSafetyCopy, type Buckets } from "../run.ts";
+import { LAST_RUN_KEY, STATE_KEY, runSafetyCopy, type Buckets } from "../run.ts";
 import { DAY, DEFAULTS, contents, fresh, holdOf, keysOf, putFile, runCounted, runOnce, runToEnd, sideOf, stateOf, total, utcDate, wrapped } from "./harness.ts";
 import { holdKey } from "../run.ts";
 
@@ -390,5 +390,108 @@ describe("the third review's mutations", () => {
     const second = await runOnce(b, { now: () => base + 2 * DAY + 3_600_000, settings: allow });
     expect(second.released.length).toBe(1);
     expect(await holdOf(b, "private")).toBeNull();
+  });
+});
+
+describe("the fourth review's cases", () => {
+  /** 50 copies, 3 expired after a pass: the side object holds a count of 3. */
+  async function expiredThree(): Promise<string[]> {
+    const keys = await seedCopied(50);
+    for (const k of keys.slice(0, 3)) await b.livePrivate.delete(k);
+    await runToEnd(b, { now: at(0) });
+    await runToEnd(b, { now: at(0) });
+    await runToEnd(b, { now: at(40) });
+    expect((await sideOf(b, "private"))!.expiredSinceRelease).toBe(3);
+    return keys;
+  }
+
+  it("a side object deleted by hand, while the state says it was written, holds the side and is reported", async () => {
+    const keys = await expiredThree();
+    await b.copy.delete(holdKey("private"));
+    // Something to mark and something due.
+    await b.livePrivate.delete(keys[10]);
+    await b.livePrivate.delete(keys[11]);
+    await runToEnd(b, { now: at(41) });
+    const runs = [...(await runToEnd(b, { now: at(80) })), ...(await runToEnd(b, { now: at(80) }))];
+    expect(runs[0].suspicious).toContainEqual({ side: "private", why: "side-object-missing" });
+    expect(runs[0].suspicious).toContainEqual(expect.objectContaining({ side: "private", why: "held" }));
+    expect(total(runs, "newlyMissing")).toBe(0);
+    expect(total(runs, "expired")).toBe(0);
+    // Only a dated release lifts it, and the count then starts again from 0.
+    const day = 81;
+    // The two files gone meanwhile were checked: release exactly two.
+    const released = await runOnce(b, { now: at(day), settings: { allowMassMissingOn: utcDate(base + day * DAY), releaseCount: 2 } });
+    expect(released.released).toEqual([{ side: "private", count: 2 }]);
+    expect(await sideOf(b, "private")).toMatchObject({ held: null, expiredSinceRelease: 0 });
+  });
+
+  it("a side object deleted by hand while the side is held leaves it held", async () => {
+    await heldSide();
+    await b.copy.delete(holdKey("private"));
+    const s = await runOnce(b, { now: at(40) });
+    expect(s.suspicious).toContainEqual({ side: "private", why: "side-object-missing" });
+    expect(s.expired).toBe(0);
+    expect(s.newlyMissing).toBe(0);
+  });
+
+  it("with both the state and the side object gone, it is the fresh start it was", async () => {
+    await expiredThree();
+    await b.copy.delete(holdKey("private"));
+    await b.copy.delete(STATE_KEY);
+    const s = await runOnce(b, { now: at(41) });
+    expect(s.suspicious).toContainEqual({ why: "fresh-state" });
+    expect(s.suspicious).not.toContainEqual({ side: "private", why: "side-object-missing" });
+  });
+
+  it("writes the final state and the summary even when a call reservation is freed twice", async () => {
+    await putFile(b.livePrivate, "d/a", "a");
+    const w = wrapped(b);
+    const r = await runSafetyCopy(w.buckets, DEFAULTS, at(0), "double-free", { freeReservationsEarly: true });
+    expect(r.outcome).toBe("ran");
+    expect((await stateOf(b)).holder).toBeNull();
+    expect(await b.copy.head(LAST_RUN_KEY)).not.toBeNull();
+  });
+
+  it("a marker tagged with a release that was never recorded counts against the cap", async () => {
+    const keys = await seedCopied(50);
+    // Twelve gone, with markers written by hand that claim a release: the cap is 12.
+    for (const k of keys.slice(0, 12)) {
+      await b.livePrivate.delete(k);
+      await b.copy.put(`missing/private/${k}`, new Uint8Array(0), { customMetadata: { released: "2020-01-01" } });
+    }
+    await runToEnd(b, { now: at(1) });
+    await b.livePrivate.delete(keys[30]);
+    await runToEnd(b, { now: at(1) });
+    expect(await holdOf(b, "private")).not.toBeNull();
+    expect(await b.copy.head(`missing/private/${keys[30]}`)).toBeNull();
+  });
+
+  it("a resumed run does not take a live bucket for empty when its app keys sort after r2-check/", async () => {
+    for (let i = 0; i < 30; i++) await putFile(b.livePrivate, `d/${String(i).padStart(2, "0")}`, `d ${i}`);
+    expect((await runOnce(b, { now: at(0) })).finished).toBe(false);
+    expect((await stateOf(b)).after).not.toBe("");
+    for (let i = 0; i < 30; i++) await b.livePrivate.delete(`d/${String(i).padStart(2, "0")}`);
+    await b.livePrivate.put("r2-check/role.txt", "demo-platform bucket role: private\n");
+    await putFile(b.livePrivate, "u/zz", "after the markers");
+    const s = await runOnce(b, { now: at(0) });
+    expect(s.suspicious).not.toContainEqual({ side: "private", why: "empty-live-listing" });
+  });
+
+  it("counts a pass that first expires copies and then finds new ones missing", async () => {
+    const keys = await seedCopied(50);
+    // Five marked at each end of the key range: ten markers, under the cap of 12.
+    await b.livePrivate.delete([...keys.slice(0, 5), ...keys.slice(45)]);
+    await runToEnd(b, { now: at(0) });
+    await runToEnd(b, { now: at(0) });
+    expect((await stateOf(b)).sides.private.markersTotal).toBe(10);
+    // Day 40: the first five expire, then three in the middle go missing, before the walk
+    // reaches the last five. Ten counted (five still marked ahead, five expired) and three
+    // more is over the cap.
+    for (let i = 0; i < 10; i++) await putFile(b.livePrivate, `d/0004x${i}`, `a${i}`);
+    await b.livePrivate.delete(keys.slice(20, 23));
+    for (let i = 0; i < 10; i++) await putFile(b.livePrivate, `d/0030x${i}`, `b${i}`);
+    for (let i = 0; i < 6; i++) await runOnce(b, { now: () => base + 40 * DAY + i * 3_600_000 });
+    expect(await holdOf(b, "private")).not.toBeNull();
+    for (const k of keys.slice(20, 23)) expect(await b.copy.head(`missing/private/${k}`)).toBeNull();
   });
 });

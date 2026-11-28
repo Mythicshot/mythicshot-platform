@@ -114,6 +114,8 @@ describe("restore", () => {
       "restore/private/d/real/",
       "restore/private/.hidden",
       "restore/private/" + "a".repeat(600),
+      "restore/private/r2-check/safety-private.txt",
+      "restore/public/r2-check/role.txt",
     ];
     for (const name of hostile) await request(name);
     const live = { priv: await contents(b.livePrivate), pub: await contents(b.livePublic) };
