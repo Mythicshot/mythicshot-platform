@@ -24,7 +24,8 @@
   "include": [
     "worker-configuration.d.ts",
     "src/**/*.ts",
-    "test/**/*.ts"
+    "test/**/*.ts",
+    "safety/**/*.ts"
   ],
   "exclude": [
     "src/node/**",
