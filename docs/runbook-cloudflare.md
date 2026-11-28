@@ -489,11 +489,11 @@ Only one test restore is asked for at a time, so the public side waits for the p
 
 The test files live under `r2-check/`, which the walk passes over: they never get a missing marker, never count against the daily allowance or the cap, never cause a hold, `empty-live-listing` or `fresh-state`, and a hold does not stop the test. Their copies and restores are not counted in `copied`, `restored` or the other counts. Under `r2-check/`, a restore request is accepted only for `r2-check/safety-test/<YYYY-MM-DD>-<side>.txt` of the request's own side with a real date; one for an install marker, the status file or any other key there is refused and removed as before, and a restore never overwrites.
 
-The test's copies are under the bucket lock like every copy. The test deletes its own copies once both their upload time and the date in their name are older than `SAFETY_RETENTION_DAYS` plus one day, at most three a side per run, in a run after the side's test of the day is over; nothing else ever deletes them. A delete the lock or the storage refuses is counted under `failed` with the step `self-test-clean-up` and tried again, the next day at the latest; it never stops the run.
+The test's copies are under the bucket lock like every copy. The test deletes its own copies once both their upload time and the date in their name are older than `SAFETY_RETENTION_DAYS` plus one day, at most three a side per run, in a run after the side's test of the day is over; nothing else ever deletes them. A delete the lock or the storage refuses, such as under a lock longer than the retention, is counted under `failed` with the step `self-test-clean-up`, ends that side's clean-up for the day and is tried again the next day, so it costs one run of failures a day and never one every hour; it never stops the run.
 
 While the test has something to do, a run keeps 8 calls for it, the restore of its file (5 calls) included, and gives back what it does not use: such a run copies at most 4 files fewer. With hourly runs that is the first five or six runs of the day; after that the test makes no call until the next day. The test never runs in a run refused at the bindings check.
 
-After every run that got past the bindings check, the Worker overwrites `r2-check/safety-status.json` in the private bucket, for the app to read, at a cost of two calls: reading the last one for its count, and writing the new one. A busy run does not write it: the run holding the lease writes it at its end, and a lease left by a stopped run expires within 30 minutes, so the next run writes it, while a busy run's write could land after the holder's and hide its result. A run whose lease was taken over does not write it either. A run refused at the bindings check writes it, as `misconfigured`, only when the copy's sentinel and the private bucket's own install marker were both found right first, so only for a fault in `LIVE_PUBLIC`, with the test records and the counts read from the copy bucket; otherwise it writes nothing anywhere. Its shape:
+After every run that got past the bindings check, the Worker overwrites `r2-check/safety-status.json` in the private bucket, for the app to read, at a cost of two calls: reading the last one, which carries the count of bad runs over runs that cannot save the state, and writing the new one. A busy run does not write it: the run holding the lease writes it at its end, and a lease left by a stopped run expires within 30 minutes, so the next run writes it, while a busy run's write could land after the holder's and hide its result. A run whose lease was taken over does not write it either. A run refused at the bindings check writes it, as `misconfigured`, only when the copy's sentinel and the private bucket's own install marker were both found right first, so only for a fault in `LIVE_PUBLIC`, with the test records and the counts read from the copy bucket; otherwise it writes nothing anywhere. Its shape:
 
 ```json
 {
@@ -519,35 +519,38 @@ After every run that got past the bindings check, the Worker overwrites `r2-chec
 |---|---|
 | `at` | When the run started |
 | `outcome` (in `run`) | `ran`, `misconfigured`, or `error` when a storage call failed while the lease was being taken; never `busy` |
-| `finished`, `failed` (in `run`) | As in the log line; `false` and 0 for `misconfigured` and `error` |
-| `failedRunsInARow` (in `run`) | Runs in a row with an outcome other than `ran`, or with `failed` above 0; a `ran` run without a failure sets it to 0. A Worker refused every hour counts up, so a fresh `at` never makes it look healthy |
+| `finished`, `failed` (in `run`) | As in the log line. For `misconfigured` and `error`, `false` and 0, or 1 when the last status file could not be read |
+| `failedRunsInARow` (in `run`) | Runs in a row with an outcome other than `ran`, or with `failed` above 0; a `ran` run without a failure sets it to 0. It is kept in `state/run.json`, which the app's key cannot reach, and only shown here; runs that cannot save the state (`misconfigured`, `error`) carry it on through the last status file, so a Worker refused every hour counts up and a fresh `at` never makes it look healthy. A lost state starts it again from 0 |
 | `held` (in `run`) | The sides that are held |
 | `suspicious` (in `run`) | Each `suspicious` report of the run, as its side and its reason only |
 | `copies` (in `run`) | Each side's copies as the last finished pass counted them, the test's own left out; `null` until a pass of that side has finished |
-| `private`, `public` (in `tests`) | The side's latest test: its day, its step (`planted`, `copied`, `restore-requested`, `passed` or `failed`), when the step last changed, `error` only when failed, and the last day it passed (`null` when none is known); `null` as a whole when no test is recorded, such as on a new install, with the test off from the start, or after a lost state |
+| `private`, `public` (in `tests`) | The side's latest test: its day, its step (`planted`, `copied`, `restore-requested`, `passed` or `failed`), when the step last changed, `error` only when failed, and the last day it passed (`null` when none is known); `null` as a whole when no test is recorded, such as on a new install, with the test off from the start, or after a lost state. `lastPassedDay` can be the day of a test now `failed`: when a file that is not the test's own was found in its place after the pass |
 
 No key of a file is in it, and an `error` is one of the Worker's own short texts. The app's own access key can write the private bucket, so the file says what the Worker last wrote only as long as nothing else wrote over it.
 
 What to alert on, from the status file:
 
 - `outcome` other than `ran`.
-- `failedRunsInARow` of 3 or more.
+- `failedRunsInARow` of 3 or more, which also covers `failed` above 0 in three status files in a row.
 - `at` older than 6 hours: runs are not finishing, or a setting stops them (such a run writes nothing).
 - A side in `held` or in `suspicious`.
 - A test whose `step` is `failed`.
 - A side whose `lastPassedDay` is neither today nor yesterday (UTC).
 
-Turning the test off with `SAFETY_SELF_TEST` `"off"` stops every call it makes at once, even in the middle of a day's test, so it can leave behind: the day's live test file, `r2-check/safety-test/<YYYY-MM-DD>-<side>.txt` in either live bucket; a restore request for it, which the ordinary restore step still answers, writing the file back to its live bucket; its answer under `restored/<side>/r2-check/safety-test/`; and the test's copies under `<side>/r2-check/safety-test/`, which nothing deletes while the test is off. All of them are harmless and under `r2-check/`. To remove them by hand, with the date and the side filled in (the copies only once they are older than the lock's 30 days):
+Turning the test off with `SAFETY_SELF_TEST` `"off"` stops every call it makes at once, even in the middle of a day's test, so it can leave behind: the day's live test file, `r2-check/safety-test/<YYYY-MM-DD>-<side>.txt` in either live bucket; a restore request for it, which the ordinary restore step still answers, writing the file back to its live bucket; its answer under `restored/<side>/r2-check/safety-test/`; and the test's copies under `<side>/r2-check/safety-test/`, which nothing deletes while the test is off. All of them are harmless and under `r2-check/`. To remove them by hand, with the date filled in, delete each side's request first, or the next run writes the live file back; then the live files, the answers, and the copies only once they are older than the lock's 30 days:
 
 ```sh
+npx wrangler r2 object delete demo-platform-safety/restore/private/r2-check/safety-test/2026-11-29-private.txt --remote
+npx wrangler r2 object delete demo-platform-safety/restore/public/r2-check/safety-test/2026-11-29-public.txt --remote
 npx wrangler r2 object delete demo-platform-drafts/r2-check/safety-test/2026-11-29-private.txt --remote
 npx wrangler r2 object delete demo-platform-public/r2-check/safety-test/2026-11-29-public.txt --remote
-npx wrangler r2 object delete demo-platform-safety/restore/private/r2-check/safety-test/2026-11-29-private.txt --remote
 npx wrangler r2 object delete demo-platform-safety/restored/private/r2-check/safety-test/2026-11-29-private.txt --remote
+npx wrangler r2 object delete demo-platform-safety/restored/public/r2-check/safety-test/2026-11-29-public.txt --remote
 npx wrangler r2 object delete demo-platform-safety/private/r2-check/safety-test/2026-11-29-private.txt --remote
+npx wrangler r2 object delete demo-platform-safety/public/r2-check/safety-test/2026-11-29-public.txt --remote
 ```
 
-Delete the request before the live file, or the next run writes the file back. **Unconfirmed:** these commands have not been run; their options are read from Wrangler's source.
+**Unconfirmed:** these commands have not been run; their options are read from Wrangler's source.
 
 The public bucket's test file can be read on the public bucket's own address, if it was given one ([a separate address for images](#optional-later-step-a-separate-address-for-images)), like its install marker: it holds a date and a random line only.
 

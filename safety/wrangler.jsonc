@@ -16,7 +16,8 @@
   "r2_buckets": [
     // The two live buckets of the app, the same names as in its own deploy file. The Worker
     // writes to them only: a restored key that was absent, on request; its daily self-test's
-    // file, r2-check/safety-test/<day>-<side>.txt, in each; and the status of its last run,
+    // file, r2-check/safety-test/<day>-<side>.txt, in each, which it also deletes again (only
+    // while it is still the file it wrote); and the status of its last run,
     // r2-check/safety-status.json, in the private one. Everything else it only reads.
     { "binding": "LIVE_PRIVATE", "bucket_name": "demo-platform-drafts" },
     { "binding": "LIVE_PUBLIC", "bucket_name": "demo-platform-public" },
