@@ -19,6 +19,7 @@ Examples use `tours.example.com` for your own address, `images.example.com` for 
 - [Manual setup, step by step](#manual-setup-step-by-step)
 - [Update](#update)
 - [Back up and restore](#back-up-and-restore)
+- [A safety copy of the files](#a-safety-copy-of-the-files)
 - [If the setup wizard's answer was lost](#if-the-setup-wizards-answer-was-lost)
 - [Removal](#removal)
 - [Costs](#costs)
@@ -392,7 +393,112 @@ D1 also keeps its own history, called Time Travel: 7 days on the Free plan and 3
 
 To restore an export into a new, empty database, create the database (M2), put its id in `wrangler.deploy.jsonc`, and run the export file against it with `npx wrangler d1 execute demo-platform --remote --file demo-platform.sql --config wrangler.deploy.jsonc` instead of applying the migrations. **Unconfirmed:** this restore has not been tried.
 
-**Unconfirmed:** the Cloudflare pages read for this runbook describe no command that downloads a whole R2 bucket, so backing up the images is not covered here yet.
+**Unconfirmed:** the Cloudflare pages read for this runbook describe no command that downloads a whole R2 bucket, so backing up the images is not covered here yet; the [safety copy](#a-safety-copy-of-the-files) keeps a copy of both buckets in a third one, in the same account.
+
+## A safety copy of the files
+
+R2 has no bin: a file deleted from either bucket is gone, and the database backups above hold no files. The safety copy is a second, separate Worker, in [safety/](../safety/), that keeps a copy of both buckets in a third bucket and lets the operator bring a deleted file back for 30 days. It has its own configuration, [safety/wrangler.jsonc](../safety/wrangler.jsonc), with placeholder names like the app's, and it never runs as part of the app.
+
+**Unconfirmed:** nothing in this section has been run on a real Cloudflare account. It is written from the Worker's code and its tests, which run on the local Workers runtime with simulated buckets.
+
+### What it is
+
+The Worker has no address, and every request it is sent gets an empty 404, whatever its path, so a route given to it by mistake serves nothing. It runs on a timer, every hour by default (`"crons": ["0 * * * *"]` in its configuration), and reaches its three buckets through bindings, so it needs no access key:
+
+| Binding | Bucket | What the Worker does with it |
+|---|---|---|
+| `LIVE_PRIVATE` | The app's private bucket (`demo-platform-drafts`) | Reads it, and writes to it only to restore a key it does not hold |
+| `LIVE_PUBLIC` | The app's public bucket (`demo-platform-public`) | The same |
+| `COPY` | The copy bucket (`demo-platform-safety`) | Reads and writes it |
+
+Each run, from where the last one stopped:
+
+1. Answers the restore requests (below).
+2. Copies every live object the copy does not hold yet to `private/<key>` or `public/<key>`, streamed, with its content type and cache line, and records the source's etag and size on the copy. A copy is never overwritten: an object whose etag or size no longer matches its copy is counted as `changedKept` and the first copy stays. The app never reuses a key for other bytes in normal use.
+3. For every copy whose live object is gone, writes an empty marker `missing/<side>/<key>`; its own upload time is when the absence was first seen. A live object that is back has its marker removed.
+4. Deletes a copy, then its marker, once the marker is as old as the retention (`SAFETY_RETENTION_DAYS`, 30 by default). A copy is never deleted without such a marker.
+5. Logs one line of counts and keeps it as `state/last-run.json` in the copy bucket.
+
+Two guards stop a mistake from becoming a deletion 30 days later. When a live bucket lists no objects at all while the copy holds some of that side, which is what a wrong binding or an outage looks like, the run marks, expires and removes nothing on that side and reports it under `suspicious` as `empty-live-listing`. When more new markers would be made on a side in one run than `SAFETY_MAX_NEW_MISSING_PERCENT` (20 by default) of that side's copies, the run makes none there and reports `large-share`, with the number held back as `heldBack`. After a large deletion that was meant, set `SAFETY_ALLOW_MASS_MISSING` to that day's date in UTC, such as `"2026-11-28"`: runs on that date only may pass the second guard. Remove it afterwards. The first guard cannot be passed: a live bucket that is really empty keeps its copies until they are removed by hand.
+
+A value of one of these three vars that cannot be used (a retention outside 1 to 3650 days, a share outside 0 to 100, an allowance that is not a date) stops every run until it is fixed, and the log line and `state/last-run.json` name the setting.
+
+Every run makes at most 40 storage calls, the same figure the app holds each request to ([Per-request limits on the Free plan](#per-request-limits-on-the-free-plan)), and stops at the last file it finished; the next run carries on from there. Copying a file takes two calls and a run spends about ten on its own bookkeeping, so a large first copy, or many new files at once, takes several runs: about 15 new files a run. Restore requests take at most half of a run. **Unconfirmed:** whether a run's CPU time stays within the Free plan's limit; streaming a file through takes little CPU, but it has not been measured on Cloudflare.
+
+Two runs never work at once: a run takes a lease, `state/run.json`, with a write that only succeeds if nobody else wrote it first, and a run that finds it taken logs `"busy":true` and does nothing. The lease lasts 30 minutes, a run starts no new step after 10, and Cloudflare stops a scheduled run long before 30 (see the [Workers limits page](https://developers.cloudflare.com/workers/platform/limits/)). Every step can be repeated without harm: copies and markers are only written where none exists yet.
+
+### Create the copy bucket and its lock
+
+```sh
+npx wrangler r2 bucket create demo-platform-safety
+```
+
+Give it no public address and no custom domain. Then lock its two copy prefixes for 30 days, so that nothing, not this Worker, not a mistake in the dashboard, can overwrite or delete a copy in its first 30 days ([R2 bucket locks](https://developers.cloudflare.com/r2/buckets/bucket-locks/)):
+
+```sh
+npx wrangler r2 bucket lock add demo-platform-safety copies-private private/ --retention-days 30
+```
+
+```sh
+npx wrangler r2 bucket lock add demo-platform-safety copies-public public/ --retention-days 30
+```
+
+The lock covers only `private/` and `public/`, which the Worker writes once and deletes only after 30 days of absence; `missing/`, `restore/`, `restored/` and `state/` stay outside it. A write or delete the lock refuses is counted under `failed` and tried again in a later run; it never stops the run. Wrangler asks to confirm each rule. **Unconfirmed:** these two commands have not been run (their arguments are read from Wrangler's source), nor whether a lock allows the Worker to delete a copy older than 30 days, which it is expected to.
+
+> [!WARNING]
+> The app's own access key must never be given access to the copy bucket: whatever can reach the copy can destroy it. For the Node target's R2 setting (see [Files on R2](../README.md#files-on-r2) in the README), keep the token limited to the two live buckets.
+
+### Deploy it
+
+Copy [safety/wrangler.jsonc](../safety/wrangler.jsonc) to `safety/wrangler.deploy.jsonc` (Git ignores it) and, in the copy, put your own names: the Worker's `name`, the two live buckets exactly as in your `wrangler.deploy.jsonc`, and the copy bucket. Then:
+
+```sh
+npx wrangler deploy -c safety/wrangler.deploy.jsonc
+```
+
+**Unconfirmed:** this deploy has not been run; the Worker has been bundled locally only. Its first run copies every file there is, over as many runs as that takes.
+
+### Read the last run
+
+The Worker's log shows one line per run (`npx wrangler tail -c safety/wrangler.deploy.jsonc` while it runs), and the copy bucket keeps the last one:
+
+```sh
+npx wrangler r2 object get demo-platform-safety/state/last-run.json --pipe --remote
+```
+
+The line holds counts only: `copied`, `alreadyThere`, `changedKept`, `newlyMissing`, `heldBack`, `reappeared`, `expired`, `restored`, `skipped`, `notInCopy`, `orphanMarkers`, `vanished`, `ignored`, `failed`, `suspicious`, `calls`, and `finished`, which is `false` when the next run carries on. No key of a file is in it, except in `failures`, which names the first five failures. A run with a failure, a suspicious side or a lease it lost is logged as an error. `--remote` makes Wrangler read the account and not its local simulation. **Unconfirmed:** these commands have not been run; their options are read from Wrangler's source.
+
+### Bring a file back
+
+Ask for a restore by writing an empty object named after the side and the file's key into the copy bucket, then wait for the next run:
+
+```sh
+touch empty
+npx wrangler r2 object put demo-platform-safety/restore/private/<key> --file empty --remote
+```
+
+Use `restore/public/<key>` for a published picture. The next run writes the result to `restored/<side>/<key>`, a small JSON body:
+
+```sh
+npx wrangler r2 object get demo-platform-safety/restored/private/<key> --pipe --remote
+```
+
+| `status` | What happened |
+|---|---|
+| `restored` | The copy was written back to its live bucket, with its type and cache line; `size` and `etag` are the restored object's |
+| `skipped` | The live bucket already holds that key, and it was left as it is |
+| `not-in-copy` | The copy holds no such key on that side |
+
+This is the only time the Worker writes to a live bucket, and it never overwrites: the private side of the copy only ever goes back to the private bucket, and the public side to the public bucket. A request whose name is not a side and a key the app could have written is removed and counted as a failure, and nothing else is touched. The app shows a file again only while its database row still points at it: after a wrongly deleted tour, restore the row too (see [Back up and restore](#back-up-and-restore)). **Unconfirmed:** these two commands have not been run.
+
+### What it does not cover
+
+- Losing or being locked out of the Cloudflare account: the copy lives in the same account.
+- A file uploaded and deleted between two runs: it was never copied.
+- The database: see [Back up and restore](#back-up-and-restore).
+
+> [!WARNING]
+> The copy keeps every deleted file for the retention, 30 days by default: a file a customer deleted, or an account deleted for privacy, is still in the copy until then, and the privacy page must say so.
 
 ## If the setup wizard's answer was lost
 
@@ -561,6 +667,7 @@ The var `SOURCE_URL` is the `https://` address of the source code of the copy th
 - [D1 import and export](https://developers.cloudflare.com/d1/best-practices/import-export-data/), for exports and running SQL files.
 - [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/), for its history and restoring.
 - [Create R2 buckets](https://developers.cloudflare.com/r2/buckets/create-buckets/), for the command and the naming rules.
+- [R2 bucket locks](https://developers.cloudflare.com/r2/buckets/bucket-locks/), for the lock on the safety copy's prefixes.
 - [R2 public buckets](https://developers.cloudflare.com/r2/buckets/public-buckets/), for the optional images address and the `r2.dev` limits.
 - [Workers secrets](https://developers.cloudflare.com/workers/configuration/secrets/) and [Workers Wrangler commands](https://developers.cloudflare.com/workers/wrangler/commands/workers/), for `wrangler secret put` (including piped input), `wrangler secret list` and `wrangler deploy`.
 - [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and [R2 pricing](https://developers.cloudflare.com/r2/pricing/), for the free amounts and the paid plan.

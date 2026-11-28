@@ -49,7 +49,7 @@ const GUIDES = import.meta.glob("../docs/hosting/*.md", { query: "?raw", import:
 
 /** Every file a doc may link to; only the keys are used. */
 const REPO_FILES = Object.keys(
-  import.meta.glob(["../*", "../deploy/**", "../docs/**", "../migrations/**", "../scripts/**", "../src/**", "../test/**"], { query: "?raw" }),
+  import.meta.glob(["../*", "../deploy/**", "../docs/**", "../migrations/**", "../safety/**", "../scripts/**", "../src/**", "../test/**"], { query: "?raw" }),
 ).map((k) => k.replace(/^\.\.\//, ""));
 
 /** The code that reads environment variables, as text. */
@@ -63,6 +63,9 @@ const CODE = import.meta.glob(
     "../deploy/tunnel/caddy/Caddyfile.two",
     "../Dockerfile",
     "../wrangler.jsonc",
+    // The safety copy's Worker and its vars (docs/runbook-cloudflare.md, "A safety copy of the files").
+    "../safety/*.ts",
+    "../safety/wrangler.jsonc",
   ],
   { query: "?raw", import: "default", eager: true },
 ) as Record<string, string>;
