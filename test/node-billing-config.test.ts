@@ -14,7 +14,7 @@ describe("billing on the Node server", () => {
     expect("billing" in configFromEnv({ SITE_HOST: "app.example.com" })).toBe(false);
   });
 
-  it("takes the optional yearly price beside the four (0.1.74): without it the settings of before; one of the wrong shape, or alone, stops the start naming it and never a value", () => {
+  it("takes the optional yearly price beside the four (0.1.75): without it the settings of before; one of the wrong shape, or alone, stops the start naming it and never a value", () => {
     expect(configFromEnv({ ...FOUR, STRIPE_PRICE_ID_YEARLY: "price_FAKE_YEARLY" }).billing).toEqual({ apiKey: "rk_test_FAKE", webhookSecret: "whsec_FAKE", priceId: "price_FAKE", publishableKey: "pk_test_FAKE", priceIdYearly: "price_FAKE_YEARLY" });
     expect("priceIdYearly" in configFromEnv({ ...FOUR, STRIPE_PRICE_ID_YEARLY: "" }).billing!).toBe(false);
     let message = "";

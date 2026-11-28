@@ -1,4 +1,4 @@
--- The yearly plan (0.1.74): which of the site's two prices a workspace's subscription is on, and
+-- The yearly plan (0.1.75): which of the site's two prices a workspace's subscription is on, and
 -- which price a checkout this site made was for. Two nullable columns, so rows written before
 -- this migration stay valid and the statements of the versions before it, which name neither,
 -- still run. Nothing is dropped, renamed or rebuilt, and no row is changed. A site without the

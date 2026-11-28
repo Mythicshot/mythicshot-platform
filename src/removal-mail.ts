@@ -30,7 +30,7 @@ function isOrigin(origin: unknown): origin is string {
  * Error("bad origin"), and the sweep sends nothing then. For a trial the 30-day mail names the
  * day before the removal day as the trial's end ("If you haven't subscribed by then"): the
  * trial's own end when the mail went on time, and never a day the content is gone by.
- * `yearly` (0.1.74): the site sells the yearly price too (STRIPE_PRICE_ID_YEARLY), and the line
+ * `yearly` (0.1.75): the site sells the yearly price too (STRIPE_PRICE_ID_YEARLY), and the line
  * that names the price names both, in the owner's approved words; without it every mail is the
  * one of before, byte for byte.
  */

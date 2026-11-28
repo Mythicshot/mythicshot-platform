@@ -43,7 +43,7 @@ describe("the token account migration across an upgrade", () => {
   it("a database at 0024 gets 0025 alone, and one at 0022 gets 0024 and then 0025", async () => {
     const at24 = await makeDepsBefore((n) => n < "0025");
     expect((await at24.applied()).at(-1)).toBe("0024_billing_removal.sql");
-    // 0026 (0.1.66, the low storage mails) and 0027 (0.1.74, the subscription's plan) follow it.
+    // 0026 (0.1.66, the low storage mails) and 0027 (0.1.75, the subscription's plan) follow it.
     expect(await at24.migrate()).toEqual([MINE, "0026_storage_mail.sql", "0027_subscription_plan.sql"]);
     expect(await at24.migrate()).toEqual([]);
     expect((await at24.applied()).at(-1)).toBe("0027_subscription_plan.sql");

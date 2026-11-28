@@ -80,7 +80,7 @@ export const BILLING_PAGES: readonly DashPage[] = [
 export const BILLING_SCRIPT_PATH = "/dash/billing.js";
 
 /**
- * The same pages on a site that sells the yearly price too (STRIPE_PRICE_ID_YEARLY, 0.1.74): the
+ * The same pages on a site that sells the yearly price too (STRIPE_PRICE_ID_YEARLY, 0.1.75): the
  * Subscribe page and its script with the choice of plan, at the same paths. The return page is
  * the same.
  */

@@ -298,7 +298,7 @@ describe("M5: rate limits on the routes that ask Stripe", () => {
     const s = await site();
     const h = await headers(s.deps, s.a.userId);
     let last = 0;
-    // 0.1.74: the open checkout offered again is counted apart (LIMITS_BILLING.checkoutReuse), so 25 presses all get it.
+    // 0.1.75: the open checkout offered again is counted apart (LIMITS_BILLING.checkoutReuse), so 25 presses all get it.
     for (let i = 0; i < 25; i++) last = (await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: h })).status;
     expect(last).toBe(200);
     for (let i = 0; i < 100; i++) last = (await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: h })).status;
