@@ -88,6 +88,8 @@ export class FakeStripe implements Stripe {
   price: "ok" | "missing" | "forbidden" = "ok";
   /** How GET /v1/prices/<id> answers for one id, over `price` (0.1.74); the yearly price is known as the monthly one is. */
   prices = new Map<string, "ok" | "missing" | "forbidden">();
+  /** Fields of a price's answer set otherwise (0.1.74), to make it one the pages do not state. */
+  priceOverrides = new Map<string, Json>();
   /** Paths answered 500. */
   failing = new Set<string>();
   /**
@@ -142,7 +144,10 @@ export class FakeStripe implements Stripe {
       const how = this.prices.get(parts[3]) ?? this.price;
       if (how === "missing" || (parts[3] !== BILLING.priceId && parts[3] !== YEARLY_PRICE)) return { status: 404, body: { error: { code: "resource_missing", type: "invalid_request_error" } } };
       if (how === "forbidden") return { status: 403, body: { error: { type: "invalid_request_error", code: "secret_key_required" } } };
-      return { status: 200, body: { id: parts[3], object: "price", active: true, recurring: { interval: "month" } } };
+      // As Stripe answers a price: the site's monthly one at 7.00 USD a month, the yearly one at 70.00 USD a year.
+      const yearly = parts[3] === YEARLY_PRICE;
+      const body: Json = { id: parts[3], object: "price", active: true, type: "recurring", currency: "usd", unit_amount: yearly ? 7000 : 700, recurring: { interval: yearly ? "year" : "month", interval_count: 1, usage_type: "licensed" } };
+      return { status: 200, body: { ...body, ...(this.priceOverrides.get(parts[3]) ?? {}) } };
     }
     if (method === "GET" && parts[2] === "subscriptions") {
       const s = this.subscriptions.get(parts[3]);

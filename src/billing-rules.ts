@@ -10,7 +10,10 @@
 // read-only.
 //
 // Beside the four, STRIPE_PRICE_ID_YEARLY (0.1.74) is optional: with it the plan is sold at a yearly
-// price too (yearlyOffered), without it at the monthly price only, exactly as before.
+// price too (yearlyOffered), without it at the monthly price only, as before. Without it two things
+// still differ from the version before, neither of them shown: the shared stylesheet holds the
+// choice's .plan-* rules, and an existing subscription's record takes subscription_plan 'monthly'
+// at its next notice from Stripe.
 //
 // With billing on, a workspace stands in one of these places (standingOf), in this order:
 // - subscribed: Stripe says `active`, `trialing` or `past_due` (Stripe retries a failed renewal
@@ -45,6 +48,15 @@ export const PLAN_NAME = "Mythicshot Essentials";
 /** The plan's two prices as the approved screens write them: monthly (always sold), and yearly (only with STRIPE_PRICE_ID_YEARLY). */
 export const MONTHLY_PRICE_WORDS = "$7 a month";
 export const YEARLY_PRICE_WORDS = "$70 a year";
+/**
+ * What each price must be at Stripe for the words above to be true (0.1.74): the start-up check
+ * (checkPrice, src/billing.ts) refuses a configured price Stripe definitely says is otherwise. The
+ * words are constants of the product, the same on every install, so the prices are too.
+ */
+export const PRICE_EXPECTED = {
+  monthly: { interval: "month", intervalCount: 1, unitAmount: 700, currency: "usd" },
+  yearly: { interval: "year", intervalCount: 1, unitAmount: 7000, currency: "usd" },
+} as const;
 /** Both prices in one phrase (approved by the owner), where a sentence names the price and both are sold. */
 export const BOTH_PRICES_WORDS = `${MONTHLY_PRICE_WORDS} or ${YEARLY_PRICE_WORDS}`;
 
