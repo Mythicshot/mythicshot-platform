@@ -93,9 +93,11 @@ const DAY_MS = 24 * 60 * 60_000;
 /**
  * The calls kept for the self-test in a run where it has something to do, its own restore
  * included: a run during the test copies at most 4 files fewer (2 calls a file). One test
- * restore is asked for at a time, so a run answers at most one, which costs RESTORE_COST.
+ * restore is asked for at a time, so a run answers at most one, which costs RESTORE_COST. The
+ * dearest step, the copy's check, takes 5: the copy read, the live file read and deleted, an
+ * old answer deleted and the request written.
  */
-export const SELF_TEST_CALLS = 7;
+export const SELF_TEST_CALLS = 8;
 /** A test not passed this long after it started is failed. */
 export const SELF_TEST_LIMIT_MS = 6 * 60 * 60_000;
 /** Old test copies deleted per side and run, at most. */
@@ -312,11 +314,16 @@ export type TestRecord = {
 export type SideTest = {
   rec: TestRecord | null;
   lastPassedDay: string | null;
-  /** Days of tests that are over whose files are still to be removed; `live` false leaves the live file alone. */
-  tidy: { day: string; live: boolean }[];
+  /**
+   * Days of tests that are over whose files are still to be removed. `live` false leaves the
+   * live file alone; true deletes it only while its SHA-256 is still `sha256`.
+   */
+  tidy: TidyEntry[];
   /** The UTC day the side's old copies were last looked through to the end. */
   cleanedDay: string;
 };
+
+export type TidyEntry = { day: string; live: boolean; sha256: string | null };
 
 const STEPS: readonly TestStep[] = ["planted", "copied", "restore-requested", "passed", "failed"];
 
@@ -348,7 +355,9 @@ function parseTest(x: unknown): SideTest {
     (t.lastPassedDay === null || isUtcDate(t.lastPassedDay)) &&
     Array.isArray(t.tidy) &&
     t.tidy.length <= SELF_TEST_TIDY_KEPT &&
-    t.tidy.every((d) => d !== null && typeof d === "object" && isUtcDate(d.day) && typeof d.live === "boolean") &&
+    t.tidy.every(
+      (d) => d !== null && typeof d === "object" && isUtcDate(d.day) && typeof d.live === "boolean" && (d.live ? typeof d.sha256 === "string" && /^[0-9a-f]{64}$/.test(d.sha256) : d.sha256 === null),
+    ) &&
     typeof t.cleanedDay === "string";
   return ok ? t : freshTest();
 }
@@ -906,9 +915,9 @@ function testStatus(t: SideTest | undefined): TestStatus {
 
 /**
  * Reads the last status file for its count of failed runs in a row, then writes the new one
- * over it. Two calls, which the caller has freed. The count goes on after a failed or error
- * run, starts again after a good one, and stays as it was after a misconfigured one. Never
- * throws: answers what failed, or null.
+ * over it. Two calls, which the caller has freed. The count goes on after every run that did
+ * not run cleanly (an outcome other than `ran`, or a failure), and starts again after a good
+ * one. Never throws: answers what failed, or null.
  */
 async function writeStatus(b: Buckets, x: StatusInput): Promise<string | null> {
   let before = 0;
@@ -923,7 +932,8 @@ async function writeStatus(b: Buckets, x: StatusInput): Promise<string | null> {
   } catch (e) {
     error = message(e);
   }
-  const bad = x.outcome === "error" || x.failed > 0 || error !== null;
+  // A refused run is a bad run too: a Worker refused every hour must not look healthy.
+  const bad = x.outcome !== "ran" || x.failed > 0 || error !== null;
   const status: Status = {
     v: 1,
     at: new Date(x.at).toISOString(),
@@ -931,7 +941,7 @@ async function writeStatus(b: Buckets, x: StatusInput): Promise<string | null> {
       outcome: x.outcome,
       finished: x.finished,
       failed: x.failed + (error !== null ? 1 : 0),
-      failedRunsInARow: x.outcome === "misconfigured" ? before : bad ? Math.min(before + 1, Number.MAX_SAFE_INTEGER) : 0,
+      failedRunsInARow: bad ? Math.min(before + 1, Number.MAX_SAFE_INTEGER) : 0,
       held: x.held,
       suspicious: x.suspicious.map((s) => ("side" in s ? { side: s.side, why: s.why } : { why: s.why })),
       copies: { private: x.state?.sides.private.total ?? null, public: x.state?.sides.public.total ?? null },
@@ -1630,7 +1640,7 @@ async function selfTest(ctx: Ctx, pool: number): Promise<void> {
       // One test restore at a time, so a run answers at most one.
       const other = testOf(ctx, side === "private" ? "public" : "private").rec;
       const waits = other !== null && other.day === day && other.step === "restore-requested";
-      if (!waits && fits(3)) await checkCopy(ctx, side, t);
+      if (!waits && fits(5)) await checkCopy(ctx, side, t);
     } else if (fits(2)) await checkRestore(ctx, side, t);
     // The run at the limit still gets its try; a test not passed by then is failed.
     if (!isOver(rec.step) && now - rec.startedAt >= SELF_TEST_LIMIT_MS) {
@@ -1642,7 +1652,7 @@ async function selfTest(ctx: Ctx, pool: number): Promise<void> {
     const t = testOf(ctx, side);
     for (const d of [...t.tidy]) {
       if (!tidyAtStart[side].has(d.day)) continue;
-      if (!fits(2)) break;
+      if (!fits(d.live ? 3 : 1)) break;
       await tidy(ctx, side, t, d);
     }
     if (doneAtStart[side] && t.cleanedDay !== day && fits(1)) await cleanUp(ctx, side, t, day, fits);
@@ -1663,7 +1673,8 @@ function finishTest(ctx: Ctx, side: Side, t: SideTest, reason: string | null): v
   rec.error = reason === null ? null : reason.slice(0, 200);
   if (rec.error === null) t.lastPassedDay = rec.day;
   else fail(ctx, { step: "self-test", side, key: selfTestKey(rec.day, side), error: rec.error });
-  t.tidy = [...t.tidy.filter((d) => d.day !== rec.day), { day: rec.day, live: rec.written }].slice(-SELF_TEST_TIDY_KEPT);
+  const entry: TidyEntry = rec.written ? { day: rec.day, live: true, sha256: rec.sha256 } : { day: rec.day, live: false, sha256: null };
+  t.tidy = [...t.tidy.filter((d) => d.day !== rec.day), entry].slice(-SELF_TEST_TIDY_KEPT);
 }
 
 /** A step that did not complete: why, in a fixed text, and the storage error in the summary. */
@@ -1725,10 +1736,22 @@ async function checkCopy(ctx: Ctx, side: Side, t: SideTest): Promise<void> {
   } catch (e) {
     return stepFailed(ctx, side, t, "could not read the copy back", e);
   }
+  let gone: "deleted" | "absent" | "foreign";
   try {
-    await liveOf(ctx.b, side).delete(key);
+    gone = await deleteIfOurs(ctx, side, key, rec.sha256);
   } catch (e) {
     return stepFailed(ctx, side, t, "could not delete the live test file", e);
+  }
+  if (gone === "foreign") {
+    // Never the test's to remove, now or later.
+    rec.written = false;
+    return finishTest(ctx, side, t, FOREIGN);
+  }
+  try {
+    // An answer left from an earlier try would be read as this request's.
+    await ctx.b.copy.delete(`restored/${side}/${key}`);
+  } catch (e) {
+    return stepFailed(ctx, side, t, "could not remove an old restore answer", e);
   }
   try {
     // An ordinary restore request, answered by restores() in a later run.
@@ -1772,11 +1795,43 @@ async function checkRestore(ctx: Ctx, side: Side, t: SideTest): Promise<void> {
   finishTest(ctx, side, t, null);
 }
 
-/** Removes a finished test's live file (when it wrote it), its restore request and the request's result. */
-async function tidy(ctx: Ctx, side: Side, t: SideTest, d: { day: string; live: boolean }): Promise<void> {
+/**
+ * Deletes the live file under the test's name only while it is the test's own (its SHA-256 the
+ * one recorded): "absent" when there is none, "foreign" when it is something else, which is left
+ * alone. R2 has no conditional delete, so a write between the read and the delete, a few
+ * milliseconds, is not caught. Throws what the storage throws.
+ */
+async function deleteIfOurs(ctx: Ctx, side: Side, key: string, sha256: string): Promise<"deleted" | "absent" | "foreign"> {
+  const live = liveOf(ctx.b, side);
+  const o = await live.get(key);
+  if (o === null) return "absent";
+  const bytes = await smallBytes(o);
+  if (bytes === "too large" || (await sha256Hex(bytes)) !== sha256) return "foreign";
+  await live.delete(key);
+  return "deleted";
+}
+
+/**
+ * Removes a finished test's live file (only while it is the test's own), its restore request
+ * and the request's result. A live file that is not the test's own fails the day's test, if it
+ * is that day's, and is never deleted later.
+ */
+async function tidy(ctx: Ctx, side: Side, t: SideTest, d: TidyEntry): Promise<void> {
   const key = selfTestKey(d.day, side);
   try {
-    if (d.live) await liveOf(ctx.b, side).delete(key);
+    if (d.live && d.sha256 !== null && (await deleteIfOurs(ctx, side, key, d.sha256)) === "foreign") {
+      d.live = false;
+      d.sha256 = null;
+      const rec = t.rec;
+      if (rec !== null && rec.day === d.day) rec.written = false;
+      // A test that already failed keeps its own reason.
+      if (rec !== null && rec.day === d.day && rec.step !== "failed") {
+        rec.step = "failed";
+        rec.error = FOREIGN;
+        rec.at = ctx.now();
+      }
+      fail(ctx, { step: "self-test", side, key, error: FOREIGN });
+    }
     await ctx.b.copy.delete([`restore/${side}/${key}`, `restored/${side}/${key}`]);
     t.tidy = t.tidy.filter((x) => x.day !== d.day);
   } catch (e) {

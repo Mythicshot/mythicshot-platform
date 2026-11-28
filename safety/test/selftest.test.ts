@@ -119,9 +119,10 @@ describe("the self-test, on both sides", () => {
     }
     expect((await stateOf(b)).sides.private.total).toBe(1);
 
-    // Run 2: the private copy is read back, its live file deleted and a restore asked for. The
-    // public side waits: only one test restore is asked for at a time.
-    expect(await callsOf(1)).toEqual([`copy.get private/${pk}`, `livePrivate.delete ${pk}`, `copy.put restore/private/${pk}`]);
+    // Run 2: the private copy is read back, its live file deleted (once read and found to be the
+    // test's own), any old answer removed and a restore asked for. The public side waits: only
+    // one test restore is asked for at a time.
+    expect(await callsOf(1)).toEqual([`copy.get private/${pk}`, `livePrivate.get ${pk}`, `livePrivate.delete ${pk}`, `copy.delete restored/private/${pk}`, `copy.put restore/private/${pk}`]);
     expect(await live("private").head(pk)).toBeNull();
     expect(await step("private")).toBe("restore-requested");
     expect(await step("public")).toBe("copied");
@@ -132,16 +133,19 @@ describe("the self-test, on both sides", () => {
     expect(r3.slice(-2)).toEqual([`copy.get restored/private/${pk}`, `livePrivate.get ${pk}`]);
     expect((await status())!.tests.private).toEqual({ day: day0, step: "passed", at: iso(2), lastPassedDay: day0 });
 
-    // Run 4: the private files are removed and its old copies looked for; the public side goes on.
+    // Run 4: the public side goes on, and the private files are removed.
     expect(await callsOf(3)).toEqual([
       `copy.get public/${qk}`,
+      `livePublic.get ${qk}`,
       `livePublic.delete ${qk}`,
+      `copy.delete restored/public/${qk}`,
       `copy.put restore/public/${qk}`,
+      `livePrivate.get ${pk}`,
       `livePrivate.delete ${pk}`,
       `copy.delete restore/private/${pk},restored/private/${pk}`,
-      "copy.list private/r2-check/safety-test/",
     ]);
-    await run(4);
+    // Run 5: the public restore is checked, and the private side's old copies looked for.
+    expect((await callsOf(4)).slice(-3)).toEqual([`copy.get restored/public/${qk}`, `livePublic.get ${qk}`, "copy.list private/r2-check/safety-test/"]);
     expect((await status())!.tests.public).toEqual({ day: day0, step: "passed", at: iso(4), lastPassedDay: day0 });
     await run(5);
     await noLeftovers();
@@ -280,7 +284,11 @@ describe("a test that does not pass", () => {
     expect((await status())!.tests.private).toMatchObject({ step: "failed", error: "the restored test file differs" });
     for (let h = 3; h < 7; h++) await run(h);
     expect(await step("public")).toBe("passed");
-    await noLeftovers();
+    // The changed file is not the test's own: it keeps its reason, and the file is left alone.
+    expect((await status())!.tests.private).toMatchObject({ step: "failed", error: "the restored test file differs" });
+    expect(await (await b.livePrivate.get(key))!.text()).toBe("changed after the restore");
+    expect(await keysOf(b.copy, "restore/")).toEqual([]);
+    expect(await keysOf(b.copy, "restored/")).toEqual([]);
   });
 
   it("a restore answered other than restored fails it, with the answer", async () => {
@@ -302,6 +310,55 @@ describe("a test that does not pass", () => {
     await run(1);
     expect(await (await b.livePrivate.get(key))!.text()).toBe("something else");
     expect(await keysOf(b.copy, "private/r2-check/")).toEqual([]);
+  });
+});
+
+describe("a file under the test's name that the test did not write", () => {
+  it("is never deleted by the copy's check: the test fails and the file stays, then and later", async () => {
+    await run(0);
+    const key = selfTestKey(day0, "private");
+    await b.livePrivate.put(key, "the app wrote this");
+    const s = await run(1);
+    expect(s.failures).toContainEqual({ step: "self-test", side: "private", key, error: "a file the test did not write is in its place" });
+    expect((await status())!.tests.private).toMatchObject({ step: "failed", error: "a file the test did not write is in its place" });
+    expect((await stateOf(b)).selfTest.private.tidy).toEqual([{ day: day0, live: false, sha256: null }]);
+    for (let h = 2; h < 30; h++) await run(h);
+    expect(await (await b.livePrivate.get(key))!.text()).toBe("the app wrote this");
+    expect(await keysOf(b.copy, "restore/private/")).toEqual([]);
+  });
+
+  it("is never deleted by the clean-up after a pass: the day's test is failed, and the file stays", async () => {
+    for (let h = 0; h < 3; h++) await run(h);
+    expect(await step("private")).toBe("passed");
+    const key = selfTestKey(day0, "private");
+    await b.livePrivate.put(key, "the app wrote this");
+    const s = await run(3);
+    expect(s.failures).toContainEqual({ step: "self-test", side: "private", key, error: "a file the test did not write is in its place" });
+    expect((await status())!.tests.private).toMatchObject({ step: "failed", error: "a file the test did not write is in its place" });
+    for (let h = 4; h < 30; h++) await run(h);
+    expect(await (await b.livePrivate.get(key))!.text()).toBe("the app wrote this");
+    expect(await keysOf(b.copy, "restored/")).toEqual([]);
+    expect((await stateOf(b)).selfTest.private.tidy).toEqual([]);
+  });
+
+  it("an old day's file replaced after its test is never deleted either", async () => {
+    await run(22);
+    const key = selfTestKey(day0, "private");
+    await b.livePrivate.put(key, "the app wrote this");
+    for (let h = 24.5; h < 34; h++) await run(h);
+    expect(await (await b.livePrivate.get(key))!.text()).toBe("the app wrote this");
+  });
+});
+
+describe("an old restore answer", () => {
+  it("left from an earlier try is removed before the request, so it is never read as this one's", async () => {
+    await run(0);
+    const key = selfTestKey(day0, "private");
+    await b.copy.put(`restored/private/${key}`, JSON.stringify({ status: "not-in-copy", at: "earlier" }));
+    await run(1);
+    expect(await keysOf(b.copy, "restored/private/")).toEqual([]);
+    await run(2);
+    expect(await step("private")).toBe("passed");
   });
 });
 
@@ -466,6 +523,88 @@ describe("the ordinary guards never see a test file", () => {
   });
 });
 
+describe("the guards with test files and test copies present", () => {
+  async function copiedPrivate(n: number, prefix = "d/"): Promise<string[]> {
+    const keys = Array.from({ length: n }, (_, i) => `${prefix}${String(i).padStart(4, "0")}`);
+    for (let i = 0; i < keys.length; i += 100) {
+      await Promise.all(
+        keys.slice(i, i + 100).map(async (k) => {
+          const put = await b.livePrivate.put(k, k, { httpMetadata: { contentType: "image/png" } });
+          await b.copy.put(`private/${k}`, k, { httpMetadata: { contentType: "image/png" }, customMetadata: { "source-etag": put.etag, "source-size": String(put.size) } });
+        }),
+      );
+    }
+    return keys;
+  }
+
+  it("the empty-listing guard, on a run that starts part-way through the side, still holds with only a test file in the live bucket", async () => {
+    const keys = await copiedPrivate(30);
+    await run(0);
+    expect(await live("private").head(selfTestKey(day0, "private"))).not.toBeNull();
+    await b.livePrivate.delete(keys);
+    await b.copy.put(STATE_KEY, JSON.stringify({ ...(await stateOf(b)), side: "private", after: keys[5] }));
+    const s = await run(0.5);
+    expect(s.suspicious).toContainEqual({ side: "private", why: "empty-live-listing" });
+    expect(await keysOf(b.copy, "missing/")).toEqual([]);
+  });
+
+  it("the same path with only test copies on the copy side is not suspicious", async () => {
+    await run(0);
+    await b.copy.put(STATE_KEY, JSON.stringify({ ...(await stateOf(b)), side: "private", after: "d/0005" }));
+    expect((await run(0.5)).suspicious).toEqual([]);
+  });
+
+  it("a lost state is still reported as fresh-state where customer copies sit beside the test's", async () => {
+    await putFile(b.livePrivate, "d/a", "a");
+    await run(0);
+    await b.copy.delete(STATE_KEY);
+    expect((await run(1)).suspicious).toContainEqual({ why: "fresh-state" });
+  });
+
+  it("a side of more than one page, with the test copies on its first page, is walked whole and counted without them", async () => {
+    // x/… sorts after r2-check/…, so the copy's first page starts with the test copies.
+    await copiedPrivate(1100, "x/");
+    // A first pass, so the state exists (copies with no state are rightly fresh-state).
+    await runToEnd(b, { now: () => base - HOUR });
+    for (let h = 0; h < 6; h++) {
+      const runs = await runToEnd(b, { now: () => base + h * HOUR, settings: ON });
+      for (const s of runs) expect(s).toMatchObject({ newlyMissing: 0, suspicious: [], failed: 0 });
+      expect(runs.reduce((n, s) => n + s.alreadyThere, 0)).toBe(1100);
+    }
+    expect((await keysOf(b.copy, "private/r2-check/")).length).toBe(1);
+    expect((await stateOf(b)).sides.private.total).toBe(1100);
+    expect(await step("public")).toBe("passed");
+  });
+
+  it("the allowance, the cap, a hold and its release are taken from the customers' copies only", async () => {
+    const settings = { ...ON, minNewMissing: 0 };
+    const keys = await copiedPrivate(20);
+    // Thirty old test copies: counted, they would make the allowance 10 instead of 4.
+    for (let d = 1; d <= 30; d++) await b.copy.put(`private/${selfTestKey(`2026-01-${String(d).padStart(2, "0")}`, "private")}`, "old");
+    await runToEnd(b, { now: () => base - DAY, settings });
+    expect((await stateOf(b)).sides.private.total).toBe(20);
+    await b.livePrivate.delete(keys.slice(0, 5));
+    await runToEnd(b, { now: () => base, settings });
+    expect(await holdOf(b, "private")).toMatchObject({ candidates: 5, allowance: 4, cap: 5, total: 20 });
+    expect(await keysOf(b.copy, "missing/")).toEqual([]);
+    const released = await runToEnd(b, { now: () => base + HOUR, settings: { ...settings, allowMassMissingOn: day0, releaseCount: 5 } });
+    expect(released.flatMap((s) => s.released)).toEqual([{ side: "private", count: 5 }]);
+    expect((await keysOf(b.copy, "missing/private/")).length).toBe(5);
+    expect(await keysOf(b.copy, "missing/private/r2-check/")).toEqual([]);
+  });
+
+  it("an operator's backlog of restores and the test's own share the half budget, and both get done", async () => {
+    const keys = await copiedPrivate(8);
+    await b.livePrivate.delete(keys);
+    for (const k of keys) await b.copy.put(`restore/private/${k}`, new Uint8Array(0));
+    let restored = 0;
+    for (let h = 0; h < 8; h++) restored += (await run(h)).restored;
+    expect(restored).toBe(8);
+    expect((await status())!.tests.private.lastPassedDay).toBe(day0);
+    expect((await status())!.tests.public.lastPassedDay).toBe(day0);
+  });
+});
+
 describe("restore requests under r2-check/", () => {
   it("only a test file of the request's own side, with a real date, is restorable; the markers and the status file never are", async () => {
     await run(0);
@@ -555,7 +694,7 @@ describe("the status file", () => {
     expect(JSON.parse(text).run).toMatchObject({ failed: 1, failedRunsInARow: 1, suspicious: [{ side: "private", why: "empty-live-listing" }] });
   });
 
-  it("counts failed and error runs in a row, keeps the count over a misconfigured run, and starts again after a good run", async () => {
+  it("counts failed, error and misconfigured runs in a row, and starts again after a good run", async () => {
     const failCopy: Hooks = {
       before: (x, m, k) => {
         if (x === "copy" && m === "put" && k.startsWith("private/d/")) throw new Error("refused");
@@ -582,7 +721,8 @@ describe("the status file", () => {
       run: { outcome: "error", finished: false, failed: 0, failedRunsInARow: 3, held: [], suspicious: [], copies: { private: null, public: null } },
       tests: { private: null, public: null },
     });
-    // Misconfigured on the public side: the private bucket is proven, so the status is written.
+    // Misconfigured on the public side: the private bucket is proven, so the status is written,
+    // and the run counts as a bad one: a Worker refused every hour never looks healthy.
     await b.livePublic.delete(installMarkerKey("public"));
     const mis = await runCounted(b, { now: () => base + 3 * HOUR, settings: ON });
     expect(mis).toMatchObject({ outcome: "misconfigured", setting: "LIVE_PUBLIC: no install marker" });
@@ -590,7 +730,7 @@ describe("the status file", () => {
       v: 1,
       at: iso(3),
       // The failed copy of d/a is not a copy: the finished pass counted none.
-      run: { outcome: "misconfigured", finished: false, failed: 0, failedRunsInARow: 3, held: [], suspicious: [], copies: { private: 0, public: 0 } },
+      run: { outcome: "misconfigured", finished: false, failed: 0, failedRunsInARow: 4, held: [], suspicious: [], copies: { private: 0, public: 0 } },
       tests: {
         private: { day: day0, step: "restore-requested", at: iso(1), lastPassedDay: null },
         public: { day: day0, step: "copied", at: iso(0), lastPassedDay: null },
@@ -641,7 +781,7 @@ describe("the status file", () => {
 
 describe("the call budget", () => {
   it(`keeps ${SELF_TEST_CALLS} calls for the test, its restore included, so a run during the test copies at most 4 files fewer`, async () => {
-    expect(SELF_TEST_CALLS).toBe(7);
+    expect(SELF_TEST_CALLS).toBe(8);
     const seed = async () => {
       for (let i = 0; i < 99; i++) await putFile(b.livePrivate, `d/${String(i).padStart(2, "0")}`, `b${i}`);
     };
