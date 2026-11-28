@@ -333,7 +333,7 @@ describe("the safety copy checks", () => {
 
   it("each rule of the safety copy check fails it with its own line", async () => {
     const cases: [Partial<StatusOpts>, string][] = [
-      [{ outcome: "misconfigured" }, "The copy program stopped: its settings cannot be used."],
+      [{ outcome: "misconfigured" }, "The copy program is refusing to run: a bucket setting does not match."],
       [{ outcome: "error" }, "The copy program's last run ended with an error."],
       [{ held: ["private", "public"] }, "The copy program is holding back the private and the public side: more files went missing than it allows."],
       [{ suspicious: [{ side: "public", why: "a picture changed size" }, { why: "<b>odd</b> & more" }] }, "The copy program found something suspicious and is waiting for a look: public: a picture changed size; <b>odd</b> & more."],
@@ -353,6 +353,17 @@ describe("the safety copy checks", () => {
     await m.putStatus(status({ at: m.now(), failedRunsInARow: 2, outcome: "busy" }));
     await m.run();
     expect((await m.result("safety-copy"))?.result).toBe("ok");
+  });
+
+  it("a copy program that refuses to run, its count of bad runs growing: one 'needs a look' mail with the refusal's line, not one per run", async () => {
+    const m = await setup({ checks: SAFETY });
+    for (let n = 1; n <= 5; n++) {
+      await m.putStatus(status({ at: m.now(), outcome: "misconfigured", failedRunsInARow: n }));
+      await m.run();
+      expect(await m.result("safety-copy"), `run ${n}`).toEqual({ result: "failed", text: "The copy program is refusing to run: a bucket setting does not match.", level: "urgent" });
+      m.tick(HOUR);
+    }
+    expect(m.sent()).toEqual([{ to: OPS, subject: "Mythicshot safety copy: needs a look", text: "The copy program is refusing to run: a bucket setting does not match.\n" }]);
   });
 
   it("a failed restore test: mail 1 in the approved words, one mail for both checks", async () => {

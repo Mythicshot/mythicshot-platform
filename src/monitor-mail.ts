@@ -108,7 +108,7 @@ export const NO_PASS_ERROR = (yesterday: string, today: string) => `no restore t
 export const NO_ERROR_GIVEN = "the copy program gave no reason";
 /** UNAPPROVED. The safety copy's lines for mail 2, one per rule. */
 export const SAFETY_LINES = {
-  misconfigured: "The copy program stopped: its settings cannot be used.",
+  misconfigured: "The copy program is refusing to run: a bucket setting does not match.",
   error: "The copy program's last run ended with an error.",
   held: (sides: string) => `The copy program is holding back the ${sides} side: more files went missing than it allows.`,
   suspicious: (what: string) => `The copy program found something suspicious and is waiting for a look: ${what}.`,
