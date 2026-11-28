@@ -2,17 +2,18 @@
 // or hold up calls, as test/harness.cloudflare.ts and test/counting.ts do for the app.
 import { env } from "cloudflare:workers";
 import { expect } from "vitest";
-import { SAFETY_CALL_BUDGET, runSafetyCopy, type Bucket, type Buckets, type RunResult, type Settings, type Summary } from "../run.ts";
+import { SENTINEL_KEY, STATE_KEY, runSafetyCopy, type Bucket, type Buckets, type RunResult, type Settings, type Summary } from "../run.ts";
 import type { SafetyEnv } from "../entry.ts";
 
 export const testEnv = env as unknown as SafetyEnv & { TEST_STORAGE_IS_LOCAL?: unknown };
 
 /**
- * Empties the three buckets. Pointed at real buckets that would destroy an install's copy, so
- * it runs only when vitest.safety.config.ts has switched remote bindings off, found no
- * `remote` setting in safety/wrangler.jsonc and handed over the marker.
+ * Empties the three buckets, then puts the sentinel in the copy bucket as the operator does at
+ * setup (`sentinel: false` leaves it out). Pointed at real buckets that would destroy an
+ * install's copy, so it runs only when vitest.safety.config.ts has switched remote bindings
+ * off, found no `remote` setting in safety/wrangler.jsonc and handed over the marker.
  */
-export async function fresh(): Promise<Buckets> {
+export async function fresh(opts: { sentinel?: boolean } = {}): Promise<Buckets> {
   if (testEnv.TEST_STORAGE_IS_LOCAL !== "local-simulated-storage") {
     throw new Error("refusing to reset storage: the bindings are not known to be the local simulated ones");
   }
@@ -21,6 +22,7 @@ export async function fresh(): Promise<Buckets> {
     const keys = await keysOf(bucket);
     for (let i = 0; i < keys.length; i += 1000) await bucket.delete(keys.slice(i, i + 1000));
   }
+  if (opts.sentinel !== false) await b.copy.put(SENTINEL_KEY, new Uint8Array(0));
   return b;
 }
 
@@ -51,27 +53,32 @@ export async function contents(bucket: Bucket, prefix = ""): Promise<Record<stri
   return out;
 }
 
+export type BucketName = "livePrivate" | "livePublic" | "copy";
+
 export type Hooks = {
-  /** Called before each call; may throw to make it fail, or return a promise to hold it up. */
-  before?: (bucket: "livePrivate" | "livePublic" | "copy", method: keyof Bucket, key: string) => void | Promise<void>;
+  /**
+   * Called before each call; may throw to make it fail, or return a promise to hold it up.
+   * `options` is what a list call was given.
+   */
+  before?: (bucket: BucketName, method: keyof Bucket, key: string, options?: R2ListOptions) => void | Promise<void>;
 };
 
 /**
  * The buckets wrapped so every call is counted, independently of the run's own count, and
- * may be failed or held up by `hooks`.
+ * may be failed or held up by `hooks`. `log` names every call; `writes` only puts and deletes.
  */
 export function wrapped(b: Buckets, hooks: Hooks = {}) {
   let n = 0;
   const log: string[] = [];
-  const wrap = (name: "livePrivate" | "livePublic" | "copy", bucket: Bucket): Bucket => {
-    const call = async <T>(method: keyof Bucket, key: string, go: () => Promise<T>): Promise<T> => {
+  const wrap = (name: BucketName, bucket: Bucket): Bucket => {
+    const call = async <T>(method: keyof Bucket, key: string, go: () => Promise<T>, options?: R2ListOptions): Promise<T> => {
       n++;
       log.push(`${name}.${method} ${key}`);
-      await hooks.before?.(name, method, key);
+      await hooks.before?.(name, method, key, options);
       return go();
     };
     return {
-      list: (o) => call("list", o?.prefix ?? "", () => bucket.list(o)),
+      list: (o) => call("list", o?.prefix ?? "", () => bucket.list(o), o),
       get: ((k: string, o?: R2GetOptions) => call("get", k, () => bucket.get(k, o))) as Bucket["get"],
       head: (k) => call("head", k, () => bucket.head(k)),
       put: ((k: string, v: never, o?: R2PutOptions) => call("put", k, () => bucket.put(k, v, o))) as Bucket["put"],
@@ -82,33 +89,37 @@ export function wrapped(b: Buckets, hooks: Hooks = {}) {
     buckets: { livePrivate: wrap("livePrivate", b.livePrivate), livePublic: wrap("livePublic", b.livePublic), copy: wrap("copy", b.copy) } as Buckets,
     calls: () => n,
     log,
+    writes: () => log.filter((l) => /\.(put|delete) /.test(l)),
   };
 }
 
-export const DEFAULTS: Settings = { retentionDays: 30, maxNewMissingPercent: 20, allowMassMissingOn: null };
+export const DEFAULTS: Settings = { retentionDays: 30, maxNewMissingPercent: 20, minNewMissing: 10, allowMassMissingOn: null, callBudget: 40 };
 export const DAY = 24 * 60 * 60_000;
 
+export type RunOpts = { now?: () => number; settings?: Partial<Settings>; hooks?: Hooks; runId?: string };
+
 /**
- * One run through the counting wrapper, checked against the budget; answers its summary.
+ * One run through the counting wrapper, checked against its budget; answers its summary.
  * Fails the test if the run did not get to run, or made more calls than the budget, or a
  * count that differs from the run's own.
  */
-export async function runOnce(b: Buckets, opts: { now?: () => number; settings?: Partial<Settings>; hooks?: Hooks; runId?: string } = {}): Promise<Summary> {
+export async function runOnce(b: Buckets, opts: RunOpts = {}): Promise<Summary> {
   const r = await runCounted(b, opts);
   if (r.outcome !== "ran") throw new Error(`the run did not run: ${JSON.stringify(r)}`);
   return r.summary;
 }
 
-export async function runCounted(b: Buckets, opts: { now?: () => number; settings?: Partial<Settings>; hooks?: Hooks; runId?: string } = {}): Promise<RunResult> {
+export async function runCounted(b: Buckets, opts: RunOpts = {}): Promise<RunResult> {
   const w = wrapped(b, opts.hooks);
-  const r = await runSafetyCopy(w.buckets, { ...DEFAULTS, ...opts.settings }, opts.now ?? Date.now, opts.runId);
-  expect(w.calls()).toBeLessThanOrEqual(SAFETY_CALL_BUDGET);
+  const settings = { ...DEFAULTS, ...opts.settings };
+  const r = await runSafetyCopy(w.buckets, settings, opts.now ?? Date.now, opts.runId);
+  expect(w.calls()).toBeLessThanOrEqual(settings.callBudget);
   expect(r.outcome === "ran" ? r.summary.calls : r.calls).toBe(w.calls());
   return r;
 }
 
 /** Runs until a run says the pass is finished; answers the summaries. */
-export async function runToEnd(b: Buckets, opts: Parameters<typeof runOnce>[1] = {}, most = 50): Promise<Summary[]> {
+export async function runToEnd(b: Buckets, opts: RunOpts = {}, most = 60): Promise<Summary[]> {
   const out: Summary[] = [];
   for (let i = 0; i < most; i++) {
     const s = await runOnce(b, opts);
@@ -131,4 +142,10 @@ export async function putFile(bucket: Bucket, key: string, body: string, content
 /** A UTC date as YYYY-MM-DD. */
 export function utcDate(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
+}
+
+/** The stored state, parsed. */
+export async function stateOf(b: Buckets): Promise<Record<string, any>> {
+  const o = await b.copy.get(STATE_KEY);
+  return o === null ? {} : (JSON.parse(await o.text()) as Record<string, any>);
 }

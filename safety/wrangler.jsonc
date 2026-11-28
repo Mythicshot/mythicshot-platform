@@ -25,11 +25,16 @@
     // Days a copied object is kept after its live object was first seen missing: a whole
     // number from 1 to 3650. Any other value stops every run until it is fixed.
     "SAFETY_RETENTION_DAYS": "30",
-    // The most new missing markers one run may create on a side, as a whole percent (0 to
-    // 100) of that side's copied objects. Above it the run creates none on that side.
+    // Each side's daily allowance of new missing markers, and of expiries: this share of the
+    // side's copies, as a whole percent (0 to 100), but never fewer than SAFETY_MIN_NEW_MISSING
+    // (0 to 1000). A side that would need more new markers in one UTC day is held: no new
+    // marker and no expiry on it until the hold is cleared.
     "SAFETY_MAX_NEW_MISSING_PERCENT": "20",
-    // Empty: the limit above holds. A UTC date such as "2026-11-28": runs on that date only
-    // may pass the limit, for a large deletion that was meant.
-    "SAFETY_ALLOW_MASS_MISSING": ""
+    "SAFETY_MIN_NEW_MISSING": "10",
+    // Empty: the allowance holds. A UTC date such as "2026-11-28": runs on that date clear a
+    // hold and may mark without the allowance, for a large deletion that was meant.
+    "SAFETY_ALLOW_MASS_MISSING": "",
+    // Storage calls a run may make, 40 to 900. 40 fits the Free plan's 50 per invocation.
+    "SAFETY_CALL_BUDGET": "40"
   }
 }

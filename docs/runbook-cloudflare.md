@@ -411,7 +411,9 @@ The Worker has no address, and every request it is sent gets an empty 404, whate
 | `LIVE_PUBLIC` | The app's public bucket (`demo-platform-public`) | The same |
 | `COPY` | The copy bucket (`demo-platform-safety`) | Reads and writes it |
 
-Each run, from where the last one stopped:
+Each run first checks that the three bindings are the right buckets, using reads only: the copy bucket must hold the sentinel `state/safety-copy-bucket.txt` (see below) and neither live bucket may. A live bucket that carries the server version's role marker, `r2-check/role.txt` (written by its `r2-check` command, see [Files on R2](../README.md#files-on-r2) in the README), must be marked with its own role, so two swapped live bindings are refused. A Cloudflare install writes no such marker, and a live bucket without one is accepted: there, swapped live bindings are not caught by this check. A run that finds a binding wrong logs `misconfigured` with what is wrong, such as `COPY: no sentinel`, and writes nothing to any bucket.
+
+Then, from where the last run stopped:
 
 1. Answers the restore requests (below).
 2. Copies every live object the copy does not hold yet to `private/<key>` or `public/<key>`, streamed, with its content type and cache line, and records the source's etag and size on the copy. A copy is never overwritten: an object whose etag or size no longer matches its copy is counted as `changedKept` and the first copy stays. The app never reuses a key for other bytes in normal use.
@@ -419,21 +421,49 @@ Each run, from where the last one stopped:
 4. Deletes a copy, then its marker, once the marker is as old as the retention (`SAFETY_RETENTION_DAYS`, 30 by default). A copy is never deleted without such a marker.
 5. Logs one line of counts and keeps it as `state/last-run.json` in the copy bucket.
 
-Two guards stop a mistake from becoming a deletion 30 days later. When a live bucket lists no objects at all while the copy holds some of that side, which is what a wrong binding or an outage looks like, the run marks, expires and removes nothing on that side and reports it under `suspicious` as `empty-live-listing`. When more new markers would be made on a side in one run than `SAFETY_MAX_NEW_MISSING_PERCENT` (20 by default) of that side's copies, the run makes none there and reports `large-share`, with the number held back as `heldBack`. After a large deletion that was meant, set `SAFETY_ALLOW_MASS_MISSING` to that day's date in UTC, such as `"2026-11-28"`: runs on that date only may pass the second guard. Remove it afterwards. The first guard cannot be passed: a live bucket that is really empty keeps its copies until they are removed by hand.
+### The guards
 
-A value of one of these three vars that cannot be used (a retention outside 1 to 3650 days, a share outside 0 to 100, an allowance that is not a date) stops every run until it is fixed, and the log line and `state/last-run.json` name the setting.
+Two guards stop a mistake, such as a wrong binding, a bug in the app or a mass deletion, from becoming a deletion of the copy later.
 
-Every run makes at most 40 storage calls, the same figure the app holds each request to ([Per-request limits on the Free plan](#per-request-limits-on-the-free-plan)), and stops at the last file it finished; the next run carries on from there. Copying a file takes two calls and a run spends about ten on its own bookkeeping, so a large first copy, or many new files at once, takes several runs: about 15 new files a run. Restore requests take at most half of a run. **Unconfirmed:** whether a run's CPU time stays within the Free plan's limit; streaming a file through takes little CPU, but it has not been measured on Cloudflare.
+When a live bucket lists no objects at all while the copy holds some of that side, which is what a wrong binding or an outage looks like, the run marks, expires and removes nothing on that side and reports it under `suspicious` as `empty-live-listing`. This guard cannot be passed: a live bucket that is really empty keeps its copies until they are removed by hand.
+
+Each side also has a daily allowance, counted per UTC day: the larger of `SAFETY_MIN_NEW_MISSING` (10 by default) and `SAFETY_MAX_NEW_MISSING_PERCENT` (20 by default) percent of the side's copies, counted by the last finished pass, or by the current pass when it has seen more. A side gets at most that many new markers a day. When a run finds more missing files on a side than the day's allowance has left, it marks none of them and the side is held: `state/run.json` records when and with what counts. A hold stays, across days and passes, until the operator clears it. While a side is held it gets no new marker and no expiry at all, so it loses nothing; copying, restoring and removing the markers of files that came back go on, and every run reports the side under `suspicious` as `held`, with the files not marked as `heldBack`.
+
+To clear a hold after a large deletion that was meant, set `SAFETY_ALLOW_MASS_MISSING` in `safety/wrangler.deploy.jsonc` to that day's date in UTC, such as `"2026-11-28"`, and deploy again: runs on that date clear the hold and mark without the allowance. The hold stays cleared after that date, until a side goes over its allowance again. Remove the var afterwards.
+
+Expiry has the same daily allowance per side: copies whose markers are old enough beyond it wait for the next day, reported as `expiryDeferred`. That is not a hold.
+
+> [!WARNING]
+> Lowering `SAFETY_RETENTION_DAYS` makes every marker older than the new value due at once: up to the daily allowance of copies per side are deleted each day until they are gone, and the bucket lock no longer protects copies older than its own 30 days.
+
+A value that cannot be used (a retention outside 1 to 3650 days, a share outside 0 to 100, a floor outside 0 to 1000, a call budget outside 40 to 900, an allowance that is not a date) stops every run until it is fixed. The log line names the setting; nothing is written, so `state/last-run.json` keeps the last run that worked.
+
+### How long a deleted file stays in the copy
+
+When nothing is held, a deleted file's copy is removed after the retention plus up to two passes: one pass to find it missing, and the first run of a pass to find its marker old enough once the retention has passed. A pass is one run when there is little to do, and several when a backlog of new files makes passes long. While a side is held, or its live bucket lists empty, deleted files stay in the copy until the operator acts. The daily expiry allowance can add days after a large deletion.
+
+### Calls, and a run stopped part-way
+
+A run makes at most `SAFETY_CALL_BUDGET` storage calls, 40 by default, the same figure the app holds each request to ([Per-request limits on the Free plan](#per-request-limits-on-the-free-plan)), and stops at the last file it finished; the next run carries on from there. Checking the bindings takes five calls, the lease two, saving the position and the summary two more; copying a file takes two. So a run copies about 10 new files by default, and a large first copy, or many new files at once, takes several runs. Restore requests take at most half of a run. The var can raise the budget to 900. **Unconfirmed:** the Paid plan's per-invocation limit was not read for this; 900 stays below the 1,000 subrequests it was last known to allow. Check the [Workers limits page](https://developers.cloudflare.com/workers/platform/limits/) before raising it, and whether a run's CPU time stays within your plan's limit, which has not been measured.
 
 Two runs never work at once: a run takes a lease, `state/run.json`, with a write that only succeeds if nobody else wrote it first, and a run that finds it taken logs `"busy":true` and does nothing. The lease lasts 30 minutes, a run starts no new step after 10, and Cloudflare stops a scheduled run long before 30 (see the [Workers limits page](https://developers.cloudflare.com/workers/platform/limits/)). Every step can be repeated without harm: copies and markers are only written where none exists yet.
 
-### Create the copy bucket and its lock
+A run saves its position in `state/run.json` about every ten calls, with the same conditional write, so a run that Cloudflare stops part-way loses little: once its lease has expired, the next run carries on from the last saved position. Such a run writes no summary, so check that the `at` in `state/last-run.json` is recent: a summary more than a few hours old means runs are not finishing.
+
+### Create the copy bucket, its sentinel and its lock
 
 ```sh
 npx wrangler r2 bucket create demo-platform-safety
 ```
 
-Give it no public address and no custom domain. Then lock its two copy prefixes for 30 days, so that nothing, not this Worker, not a mistake in the dashboard, can overwrite or delete a copy in its first 30 days ([R2 bucket locks](https://developers.cloudflare.com/r2/buckets/bucket-locks/)):
+Give it no public address and no custom domain. Write the sentinel, an empty object that tells the Worker this is the copy bucket:
+
+```sh
+touch empty
+npx wrangler r2 object put demo-platform-safety/state/safety-copy-bucket.txt --file empty --remote
+```
+
+Never write it to a live bucket. Then lock the two copy prefixes for 30 days, so that nothing, not this Worker, not a mistake in the dashboard, can overwrite or delete a copy in its first 30 days ([R2 bucket locks](https://developers.cloudflare.com/r2/buckets/bucket-locks/)):
 
 ```sh
 npx wrangler r2 bucket lock add demo-platform-safety copies-private private/ --retention-days 30
@@ -443,10 +473,10 @@ npx wrangler r2 bucket lock add demo-platform-safety copies-private private/ --r
 npx wrangler r2 bucket lock add demo-platform-safety copies-public public/ --retention-days 30
 ```
 
-The lock covers only `private/` and `public/`, which the Worker writes once and deletes only after 30 days of absence; `missing/`, `restore/`, `restored/` and `state/` stay outside it. A write or delete the lock refuses is counted under `failed` and tried again in a later run; it never stops the run. Wrangler asks to confirm each rule. **Unconfirmed:** these two commands have not been run (their arguments are read from Wrangler's source), nor whether a lock allows the Worker to delete a copy older than 30 days, which it is expected to.
+The lock covers only `private/` and `public/`, which the Worker writes once and deletes only after the retention; `missing/`, `restore/`, `restored/` and `state/` stay outside it. It protects a copy only while the copy is younger than the lock's 30 days: an older copy, such as one of a file deleted months after it was uploaded, can be deleted by anything that can reach the bucket. A write or delete the lock refuses is counted under `failed` and tried again in a later run; it never stops the run. Wrangler asks to confirm each rule. **Unconfirmed:** these commands have not been run (their arguments are read from Wrangler's source), nor whether a lock allows the Worker to delete a copy older than 30 days, which it is expected to.
 
 > [!WARNING]
-> The app's own access key must never be given access to the copy bucket: whatever can reach the copy can destroy it. For the Node target's R2 setting (see [Files on R2](../README.md#files-on-r2) in the README), keep the token limited to the two live buckets.
+> Whatever can reach the copy bucket can destroy it: never give the app's own access key access to it, and remember that any API token with R2 access to the whole account reaches it too, the token Wrangler signs in with included.
 
 ### Deploy it
 
@@ -466,7 +496,7 @@ The Worker's log shows one line per run (`npx wrangler tail -c safety/wrangler.d
 npx wrangler r2 object get demo-platform-safety/state/last-run.json --pipe --remote
 ```
 
-The line holds counts only: `copied`, `alreadyThere`, `changedKept`, `newlyMissing`, `heldBack`, `reappeared`, `expired`, `restored`, `skipped`, `notInCopy`, `orphanMarkers`, `vanished`, `ignored`, `failed`, `suspicious`, `calls`, and `finished`, which is `false` when the next run carries on. No key of a file is in it, except in `failures`, which names the first five failures. A run with a failure, a suspicious side or a lease it lost is logged as an error. `--remote` makes Wrangler read the account and not its local simulation. **Unconfirmed:** these commands have not been run; their options are read from Wrangler's source.
+The line holds counts only: `copied`, `alreadyThere`, `changedKept`, `newlyMissing`, `heldBack`, `reappeared`, `expired`, `expiryDeferred`, `restored`, `skipped`, `notInCopy`, `restoreFailed`, `orphanMarkers`, `vanished`, `ignored`, `failed`, `suspicious`, `holdsCleared`, `calls`, and `finished`, which is `false` when the next run carries on. No key of a file is in it, except in `failures`, which names the first five failures. A run with a failure, a suspicious or held side, or a lease it lost is logged as an error. `--remote` makes Wrangler read the account and not its local simulation. **Unconfirmed:** these commands have not been run; their options are read from Wrangler's source.
 
 ### Bring a file back
 
@@ -488,6 +518,7 @@ npx wrangler r2 object get demo-platform-safety/restored/private/<key> --pipe --
 | `restored` | The copy was written back to its live bucket, with its type and cache line; `size` and `etag` are the restored object's |
 | `skipped` | The live bucket already holds that key, and it was left as it is |
 | `not-in-copy` | The copy holds no such key on that side |
+| `failed` | Three runs in a row could not restore it; `error` says why. The request is removed, so write it again to retry |
 
 This is the only time the Worker writes to a live bucket, and it never overwrites: the private side of the copy only ever goes back to the private bucket, and the public side to the public bucket. A request whose name is not a side and a key the app could have written is removed and counted as a failure, and nothing else is touched. The app shows a file again only while its database row still points at it: after a wrongly deleted tour, restore the row too (see [Back up and restore](#back-up-and-restore)). **Unconfirmed:** these two commands have not been run.
 
@@ -498,7 +529,7 @@ This is the only time the Worker writes to a live bucket, and it never overwrite
 - The database: see [Back up and restore](#back-up-and-restore).
 
 > [!WARNING]
-> The copy keeps every deleted file for the retention, 30 days by default: a file a customer deleted, or an account deleted for privacy, is still in the copy until then, and the privacy page must say so.
+> The copy keeps every deleted file for the retention and more, as above: a file a customer deleted, or an account deleted for privacy, is still in the copy until then, and the privacy page must say so.
 
 ## If the setup wizard's answer was lost
 

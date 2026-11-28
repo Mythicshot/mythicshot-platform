@@ -1,7 +1,7 @@
 // Restore requests: the only time the Worker writes to a live bucket.
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Buckets } from "../run.ts";
-import { contents, fresh, keysOf, putFile, runOnce, runToEnd } from "./harness.ts";
+import { contents, fresh, keysOf, putFile, runOnce, runToEnd, stateOf } from "./harness.ts";
 
 let b: Buckets;
 beforeEach(async () => {
@@ -126,7 +126,7 @@ describe("restore", () => {
     expect(await keysOf(b.copy, "restored/")).toEqual([]);
     // The state was rewritten by the run itself, from its own lease, not from the planted copy.
     expect(Object.keys(await contents(b.copy, "state/run.json"))).toEqual(Object.keys(state));
-    expect(JSON.parse(await (await b.copy.get("state/run.json"))!.text())).toMatchObject({ v: 1, holder: null });
+    expect(JSON.parse(await (await b.copy.get("state/run.json"))!.text())).toMatchObject({ v: 2, holder: null });
   });
 
   it("a failed write to the live bucket leaves the request in place for the next run", async () => {
@@ -146,6 +146,49 @@ describe("restore", () => {
     expect((await runOnce(b)).restored).toBe(1);
   });
 
+  it("a request that keeps failing is given up after three tries, with a result saying so, and does not hold up the others", async () => {
+    await putFile(b.livePrivate, "d/bad", "bytes");
+    await putFile(b.livePrivate, "d/good", "bytes");
+    await runToEnd(b);
+    await b.livePrivate.delete("d/bad");
+    await b.livePrivate.delete("d/good");
+    await request("restore/private/d/bad");
+    const failing = {
+      hooks: {
+        before: (bucket: string, method: string, key: string) => {
+          if (bucket === "livePrivate" && method === "put" && key === "d/bad") throw new Error("internal error");
+        },
+      },
+    };
+    expect(await runOnce(b, failing)).toMatchObject({ restored: 0, failed: 1, restoreFailed: 0 });
+    expect(await runOnce(b, failing)).toMatchObject({ restored: 0, failed: 1, restoreFailed: 0 });
+    expect(await keysOf(b.copy, "restore/")).toEqual(["restore/private/d/bad"]);
+    const third = await runOnce(b, failing);
+    expect(third).toMatchObject({ restoreFailed: 1, failed: 1 });
+    expect(await keysOf(b.copy, "restore/")).toEqual([]);
+    expect(await result("restored/private/d/bad")).toEqual({ status: "failed", at: expect.any(String), tries: 3, error: "internal error" });
+    expect((await stateOf(b)).restoreTries).toEqual({});
+    await request("restore/private/d/good");
+    expect((await runOnce(b, failing)).restored).toBe(1);
+  });
+
+  it("a write by the app between the look and the restore is never overwritten: the result says skipped", async () => {
+    await putFile(b.livePrivate, "d/x", "old bytes");
+    await runToEnd(b);
+    await b.livePrivate.delete("d/x");
+    await request("restore/private/d/x");
+    const s = await runOnce(b, {
+      hooks: {
+        before: async (bucket, method, key) => {
+          if (bucket === "livePrivate" && method === "put" && key === "d/x") await putFile(b.livePrivate, "d/x", "the app's new bytes");
+        },
+      },
+    });
+    expect(s).toMatchObject({ restored: 0, skipped: 1, failed: 0 });
+    expect(await (await b.livePrivate.get("d/x"))!.text()).toBe("the app's new bytes");
+    expect((await result("restored/private/d/x")).status).toBe("skipped");
+  });
+
   it("many requests are answered a few per run, within the budget, while copying goes on", async () => {
     for (let i = 0; i < 10; i++) await putFile(b.livePrivate, `d/${i}`, `bytes ${i}`);
     await runToEnd(b);
@@ -155,10 +198,15 @@ describe("restore", () => {
     const first = await runOnce(b);
     expect(first.restored).toBeGreaterThan(0);
     expect(first.restored).toBeLessThan(10);
-    expect(first.copied).toBe(1);
     let restored = first.restored;
-    for (let i = 0; i < 10 && restored < 10; i++) restored += (await runOnce(b)).restored;
+    let copied = first.copied;
+    for (let i = 0; i < 10 && (restored < 10 || copied < 1); i++) {
+      const s = await runOnce(b);
+      restored += s.restored;
+      copied += s.copied;
+    }
     expect(restored).toBe(10);
+    expect(copied).toBe(1);
     expect((await keysOf(b.livePrivate)).length).toBe(10);
   });
 });

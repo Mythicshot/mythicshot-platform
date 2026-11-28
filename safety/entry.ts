@@ -10,7 +10,9 @@ export type SafetyEnv = {
   COPY: R2Bucket;
   SAFETY_RETENTION_DAYS?: string;
   SAFETY_MAX_NEW_MISSING_PERCENT?: string;
+  SAFETY_MIN_NEW_MISSING?: string;
   SAFETY_ALLOW_MASS_MISSING?: string;
+  SAFETY_CALL_BUDGET?: string;
 };
 
 /** The one line a run logs: counts only, and a key only for the first few failures. */
@@ -26,7 +28,9 @@ export async function scheduledRun(env: SafetyEnv, now: () => number = Date.now)
   const settings = readSettings({
     SAFETY_RETENTION_DAYS: env.SAFETY_RETENTION_DAYS,
     SAFETY_MAX_NEW_MISSING_PERCENT: env.SAFETY_MAX_NEW_MISSING_PERCENT,
+    SAFETY_MIN_NEW_MISSING: env.SAFETY_MIN_NEW_MISSING,
     SAFETY_ALLOW_MASS_MISSING: env.SAFETY_ALLOW_MASS_MISSING,
+    SAFETY_CALL_BUDGET: env.SAFETY_CALL_BUDGET,
   });
   const buckets: Buckets = { livePrivate: env.LIVE_PRIVATE, livePublic: env.LIVE_PUBLIC, copy: env.COPY };
   const result = await runSafetyCopy(buckets, settings, now);

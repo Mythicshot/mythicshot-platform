@@ -1,7 +1,8 @@
 // The copy, missing and expiry steps of a run, on the local buckets.
 import { beforeEach, describe, expect, it } from "vitest";
-import { SAFETY_CALL_BUDGET, type Buckets } from "../run.ts";
-import { DAY, contents, fresh, keysOf, putFile, runOnce, runToEnd, total, utcDate } from "./harness.ts";
+import { DEFAULT_CALL_BUDGET, type Buckets } from "../run.ts";
+import { DAY, contents, fresh, keysOf, putFile, runOnce, runToEnd, stateOf, total, wrapped, DEFAULTS } from "./harness.ts";
+import { LEASE_MS, runSafetyCopy } from "../run.ts";
 
 let b: Buckets;
 beforeEach(async () => {
@@ -66,7 +67,7 @@ describe("copy", () => {
     const runs = [first, ...(await runToEnd(b))];
     expect(total(runs, "copied")).toBe(40);
     expect(total(runs, "failed")).toBe(0);
-    for (const s of runs) expect(s.calls).toBeLessThanOrEqual(SAFETY_CALL_BUDGET);
+    for (const s of runs) expect(s.calls).toBeLessThanOrEqual(DEFAULT_CALL_BUDGET);
     expect((await keysOf(b.copy, "private/")).length).toBe(30);
     expect((await keysOf(b.copy, "public/")).length).toBe(10);
     // The pass is over; the next one finds everything there.
@@ -260,40 +261,6 @@ describe("missing", () => {
     expect(s.suspicious).toEqual([]);
     expect(s.copied).toBe(3);
   });
-
-  it("more than the allowed share of a side going missing at once marks none of it, and says so", async () => {
-    await seed(10, 10);
-    await runToEnd(b);
-    for (const k of ["d/01", "d/02", "d/03"]) await b.livePrivate.delete(k);
-    await b.livePublic.delete("p/05");
-    const s = await runOnce(b);
-    expect(s.suspicious).toEqual([{ side: "private", why: "large-share" }]);
-    expect(s).toMatchObject({ newlyMissing: 1, heldBack: 3 });
-    expect(await keysOf(b.copy, "missing/")).toEqual(["missing/public/p/05"]);
-    // Exactly the share is allowed: 2 of 10 is 20%.
-    await putFile(b.livePrivate, "d/01", "private 1");
-    const s2 = await runOnce(b);
-    expect(s2.suspicious).toEqual([]);
-    expect(s2.newlyMissing).toBe(2);
-  });
-
-  it("the share guard is passed only on the date the allow setting names", async () => {
-    await seed(10);
-    await runToEnd(b);
-    for (const k of ["d/01", "d/02", "d/03"]) await b.livePrivate.delete(k);
-    const yesterday = await runOnce(b, { settings: { allowMassMissingOn: utcDate(Date.now() - DAY) } });
-    expect(yesterday).toMatchObject({ newlyMissing: 0, heldBack: 3 });
-    const today = await runOnce(b, { settings: { allowMassMissingOn: utcDate(Date.now()) } });
-    expect(today).toMatchObject({ newlyMissing: 3, heldBack: 0, suspicious: [] });
-  });
-
-  it("the share is set by SAFETY_MAX_NEW_MISSING_PERCENT's value", async () => {
-    await seed(10);
-    await runToEnd(b);
-    for (const k of ["d/01", "d/02", "d/03"]) await b.livePrivate.delete(k);
-    expect(await runOnce(b, { settings: { maxNewMissingPercent: 29 } })).toMatchObject({ newlyMissing: 0, heldBack: 3 });
-    expect(await runOnce(b, { settings: { maxNewMissingPercent: 30 } })).toMatchObject({ newlyMissing: 3, heldBack: 0 });
-  });
 });
 
 describe("expiry", () => {
@@ -374,6 +341,106 @@ describe("expiry", () => {
   });
 });
 
+describe("the gaps a review found", () => {
+  it("a listing that fails on its second page decides nothing past the failure", async () => {
+    const keys = Array.from({ length: 1100 }, (_, i) => `d/${String(i).padStart(4, "0")}`);
+    for (let i = 0; i < keys.length; i += 100) {
+      await Promise.all(
+        keys.slice(i, i + 100).map(async (k) => {
+          const put = await b.livePrivate.put(k, k, { httpMetadata: { contentType: "image/png" } });
+          await b.copy.put(`private/${k}`, k, { httpMetadata: { contentType: "image/png" }, customMetadata: { "source-etag": put.etag, "source-size": String(put.size) } });
+        }),
+      );
+    }
+    // Beyond the first page: old markers whose live objects are gone, and more gone without a marker.
+    for (let i = 1050; i < 1060; i++) {
+      await b.livePrivate.delete(keys[i]);
+      await b.copy.put(`missing/private/${keys[i]}`, new Uint8Array(0));
+    }
+    for (let i = 1060; i < 1065; i++) await b.livePrivate.delete(keys[i]);
+    const later = Date.now() + 40 * DAY;
+    const s = await runOnce(b, {
+      now: () => later,
+      hooks: {
+        before: (bucket, method, _key, options) => {
+          if (bucket === "livePrivate" && method === "list" && options?.cursor !== undefined) throw new Error("internal error");
+        },
+      },
+    });
+    expect(s).toMatchObject({ finished: false, expired: 0, newlyMissing: 0 });
+    expect(s.failures).toContainEqual({ step: "list", side: "private", error: "internal error" });
+    expect((await keysOf(b.copy, "private/")).length).toBe(1100);
+    expect((await keysOf(b.copy, "missing/")).length).toBe(10);
+    expect((await stateOf(b)).after <= keys[999]).toBe(true);
+  });
+
+  it("a normal pass over several runs reports nothing held back and nothing suspicious", async () => {
+    await seed(30, 20);
+    const runs = await runToEnd(b);
+    expect(runs.length).toBeGreaterThan(2);
+    for (const s of runs) expect(s).toMatchObject({ heldBack: 0, suspicious: [], failed: 0 });
+    await b.livePrivate.delete("d/05");
+    for (const s of await runToEnd(b)) expect(s).toMatchObject({ heldBack: 0, suspicious: [], failed: 0 });
+  });
+
+  it("a resumed run lists the copy and the markers from the position, with their prefixes", async () => {
+    await seed(30);
+    const first = await runOnce(b);
+    expect(first.finished).toBe(false);
+    const after = (await stateOf(b)).after as string;
+    expect(after).not.toBe("");
+    const lists: R2ListOptions[] = [];
+    await runOnce(b, { hooks: { before: (_b, method, _k, options) => void (method === "list" && options && lists.push(options)) } });
+    expect(lists).toContainEqual(expect.objectContaining({ prefix: "private/", startAfter: `private/${after}` }));
+    expect(lists).toContainEqual(expect.objectContaining({ prefix: "missing/private/", startAfter: `missing/private/${after}` }));
+    expect(lists).toContainEqual(expect.objectContaining({ startAfter: after }));
+  });
+
+  it("keeps a call back for every marker it is going to make, so a full run still makes them all", async () => {
+    await seed(40);
+    await runToEnd(b);
+    for (let i = 0; i < 8; i++) await b.livePrivate.delete(`d/${String(i * 5).padStart(2, "0")}`);
+    // A run that runs out of calls with markers still to make.
+    await putFile(b.livePublic, "p/zz", "fill");
+    for (let i = 0; i < 30; i++) await putFile(b.livePrivate, `d/${String(i).padStart(2, "0")}x`, `x ${i}`);
+    const runs = await runToEnd(b);
+    expect(total(runs, "failed")).toBe(0);
+    expect(total(runs, "newlyMissing")).toBe(8);
+    expect((await keysOf(b.copy, "missing/")).length).toBe(8);
+  });
+
+  it("stays within a raised budget too", async () => {
+    await seed(60, 30);
+    const w = wrapped(b);
+    const r = await runSafetyCopy(w.buckets, { ...DEFAULTS, callBudget: 200 }, Date.now);
+    expect(w.calls()).toBeLessThanOrEqual(200);
+    expect(r.outcome === "ran" && r.summary.copied).toBeGreaterThan(60);
+  });
+
+  it("a run killed part-way leaves a position the next run carries on from once the lease has expired", async () => {
+    await seed(30);
+    let n = 0;
+    const never = new Promise<void>(() => {});
+    // The platform stops the run: from its 25th call on, nothing answers any more.
+    const w = wrapped(b, {
+      before: async () => {
+        if (++n >= 25) await never;
+      },
+    });
+    void runSafetyCopy(w.buckets, DEFAULTS, Date.now, "killed");
+    while (n < 25) await new Promise((r) => setTimeout(r, 5));
+    const st = await stateOf(b);
+    expect(st.holder).toBe("killed");
+    expect(st.after).not.toBe("");
+    const lists: R2ListOptions[] = [];
+    const s = await runOnce(b, { now: () => Date.now() + LEASE_MS + 1, hooks: { before: (_b, m, _k, o) => void (m === "list" && o && lists.push(o)) } });
+    expect(lists).toContainEqual(expect.objectContaining({ startAfter: st.after }));
+    const rest = s.finished ? [] : await runToEnd(b);
+    expect((await keysOf(b.copy, "private/")).length).toBe(30);
+    expect(total([s, ...rest], "failed")).toBe(0);
+  });
+});
+
 describe("the summary", () => {
   it("is kept in state/last-run.json and names no key unless it is a failure", async () => {
     await seed(4, 2);
@@ -382,7 +449,7 @@ describe("the summary", () => {
     expect(kept).toEqual(s);
     expect(JSON.stringify(kept)).not.toMatch(/d\/0|p\/0/);
     expect(Object.keys(kept).sort()).toEqual(
-      ["alreadyThere", "at", "calls", "changedKept", "copied", "event", "expired", "failed", "failures", "finished", "heldBack", "ignored", "newlyMissing", "notInCopy", "orphanMarkers", "reappeared", "restored", "skipped", "suspicious", "vanished"].sort(),
+      ["alreadyThere", "at", "calls", "changedKept", "copied", "event", "expired", "expiryDeferred", "failed", "failures", "finished", "heldBack", "holdsCleared", "ignored", "newlyMissing", "notInCopy", "orphanMarkers", "reappeared", "restoreFailed", "restored", "skipped", "suspicious", "vanished"].sort(),
     );
   });
 

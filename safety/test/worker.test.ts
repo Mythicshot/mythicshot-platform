@@ -4,9 +4,9 @@
 import { createScheduledController, SELF } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { logLine, scheduledRun } from "../entry.ts";
-import { LEASE_MS, SAFETY_CALL_BUDGET, STATE_KEY, WORK_MS, isAppKey, readSettings, runSafetyCopy, type Buckets } from "../run.ts";
+import { DEFAULT_CALL_BUDGET, LEASE_MS, MAX_CALL_BUDGET, SENTINEL_KEY, STATE_KEY, WORK_MS, isAppKey, readSettings, runSafetyCopy, type Buckets } from "../run.ts";
 import { checkKey } from "../../src/ports.ts";
-import { DEFAULTS, contents, fresh, keysOf, putFile, runCounted, runOnce, runToEnd, testEnv, wrapped } from "./harness.ts";
+import { DEFAULTS, contents, fresh, keysOf, putFile, runCounted, runOnce, runToEnd, stateOf, testEnv, wrapped } from "./harness.ts";
 
 const FILES = import.meta.glob(["../wrangler.jsonc", "../../.gitignore", "../../wrangler.jsonc"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 
@@ -66,7 +66,7 @@ describe("the scheduled run", () => {
       err.mockRestore();
     }
     expect(await keysOf(b.copy, "private/")).toEqual(["private/d/customer-file"]);
-    expect(await keysOf(b.copy, "state/")).toEqual(["state/last-run.json", "state/run.json"]);
+    expect(await keysOf(b.copy, "state/")).toEqual(["state/last-run.json", "state/run.json", SENTINEL_KEY].sort());
   });
 
   it("logs a failure or a suspicious side on the error stream, with the first failures' keys", async () => {
@@ -82,22 +82,37 @@ describe("the scheduled run", () => {
     }
   });
 
-  it("a value that cannot be used stops the run, names the setting, and is kept as the last run", async () => {
+  it("a value that cannot be used stops the run, names the setting, and writes nothing, not even over the last run", async () => {
     await putFile(b.livePrivate, "d/a", "a");
+    await runToEnd(b);
+    const last = await contents(b.copy, "state/");
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const r = await scheduledRun({ ...testEnv, SAFETY_RETENTION_DAYS: "0" });
-      expect(r).toEqual({ outcome: "misconfigured", setting: "SAFETY_RETENTION_DAYS", calls: 1 });
-      expect(JSON.parse(String(err.mock.calls[0][0]))).toEqual({ event: "safety-copy", misconfigured: "SAFETY_RETENTION_DAYS", calls: 1 });
+      expect(r).toEqual({ outcome: "misconfigured", setting: "SAFETY_RETENTION_DAYS", calls: 0 });
+      expect(JSON.parse(String(err.mock.calls[0][0]))).toEqual({ event: "safety-copy", misconfigured: "SAFETY_RETENTION_DAYS", calls: 0 });
     } finally {
       err.mockRestore();
     }
-    expect(await keysOf(b.copy)).toEqual(["state/last-run.json"]);
+    expect(await contents(b.copy, "state/")).toEqual(last);
+  });
+
+  it("bindings that are not the right buckets stop the run with a line that says which", async () => {
+    await b.copy.delete(SENTINEL_KEY);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const r = await scheduledRun(testEnv);
+      expect(r).toMatchObject({ outcome: "misconfigured", setting: "COPY: no sentinel" });
+      expect(JSON.parse(String(err.mock.calls[0][0]))).toMatchObject({ event: "safety-copy", misconfigured: "COPY: no sentinel" });
+    } finally {
+      err.mockRestore();
+    }
+    expect(await keysOf(b.copy)).toEqual([]);
   });
 });
 
 describe("the settings", () => {
-  it("default to 30 days, 20% and no allowance", () => {
+  it("default to 30 days, 20% with a floor of 10, no allowance and 40 calls", () => {
     expect(readSettings({})).toEqual(DEFAULTS);
     expect(readSettings({ SAFETY_RETENTION_DAYS: "", SAFETY_MAX_NEW_MISSING_PERCENT: " ", SAFETY_ALLOW_MASS_MISSING: "" })).toEqual(DEFAULTS);
   });
@@ -108,11 +123,11 @@ describe("the settings", () => {
   });
 
   it("take whole numbers in range and a real UTC date, and refuse anything else by name", () => {
-    expect(readSettings({ SAFETY_RETENTION_DAYS: "1", SAFETY_MAX_NEW_MISSING_PERCENT: "0", SAFETY_ALLOW_MASS_MISSING: "2026-11-28" })).toEqual({
-      retentionDays: 1,
-      maxNewMissingPercent: 0,
-      allowMassMissingOn: "2026-11-28",
-    });
+    expect(
+      readSettings({ SAFETY_RETENTION_DAYS: "1", SAFETY_MAX_NEW_MISSING_PERCENT: "0", SAFETY_MIN_NEW_MISSING: "0", SAFETY_ALLOW_MASS_MISSING: "2026-11-28", SAFETY_CALL_BUDGET: "900" }),
+    ).toEqual({ retentionDays: 1, maxNewMissingPercent: 0, minNewMissing: 0, allowMassMissingOn: "2026-11-28", callBudget: 900 });
+    for (const v of ["1001", "-1", "ten"]) expect(readSettings({ SAFETY_MIN_NEW_MISSING: v }), v).toEqual({ misconfigured: "SAFETY_MIN_NEW_MISSING" });
+    for (const v of ["39", "901", "0", "40.5"]) expect(readSettings({ SAFETY_CALL_BUDGET: v }), v).toEqual({ misconfigured: "SAFETY_CALL_BUDGET" });
     for (const v of ["0", "-1", "1.5", "30d", "3651", "abc"]) expect(readSettings({ SAFETY_RETENTION_DAYS: v }), v).toEqual({ misconfigured: "SAFETY_RETENTION_DAYS" });
     for (const v of ["101", "-5", "20%", "0.5"]) expect(readSettings({ SAFETY_MAX_NEW_MISSING_PERCENT: v }), v).toEqual({ misconfigured: "SAFETY_MAX_NEW_MISSING_PERCENT" });
     for (const v of ["yes", "true", "2026-02-30", "28-11-2026", "2026-11-28T00:00"]) expect(readSettings({ SAFETY_ALLOW_MASS_MISSING: v }), v).toEqual({ misconfigured: "SAFETY_ALLOW_MASS_MISSING" });
@@ -160,17 +175,24 @@ describe("overlapping runs", () => {
   });
 
   it("an abandoned lease is taken over once it has expired", async () => {
+    await runOnce(b);
+    await b.copy.put(STATE_KEY, JSON.stringify({ ...(await stateOf(b)), holder: "gone", expiresAt: Date.now() - 1 }));
     await putFile(b.livePrivate, "d/a", "a");
-    await b.copy.put(STATE_KEY, JSON.stringify({ v: 1, holder: "gone", expiresAt: Date.now() - 1, side: "private", after: "", totals: { private: null, public: null }, pass: { private: { seen: 0, newMissing: 0 }, public: { seen: 0, newMissing: 0 } } }));
     expect((await runOnce(b)).copied).toBe(1);
   });
 
   it("a lease not yet expired is respected", async () => {
+    await runOnce(b);
+    await b.copy.put(STATE_KEY, JSON.stringify({ ...(await stateOf(b)), holder: "other", expiresAt: Date.now() + LEASE_MS }));
     await putFile(b.livePrivate, "d/a", "a");
-    await b.copy.put(STATE_KEY, JSON.stringify({ v: 1, holder: "other", expiresAt: Date.now() + LEASE_MS, side: "private", after: "", totals: { private: null, public: null }, pass: { private: { seen: 0, newMissing: 0 }, public: { seen: 0, newMissing: 0 } } }));
     const r = await runCounted(b);
-    expect(r).toEqual({ outcome: "busy", calls: 1 });
+    expect(r.outcome).toBe("busy");
     expect(await keysOf(b.copy, "private/")).toEqual([]);
+  });
+
+  it("a state it cannot read still keeps a lease it can read", async () => {
+    await b.copy.put(STATE_KEY, JSON.stringify({ v: 99, holder: "other", expiresAt: Date.now() + LEASE_MS }));
+    expect((await runCounted(b)).outcome).toBe("busy");
   });
 
   it("a run starts no new step after its working time, well inside its lease", async () => {
@@ -230,8 +252,9 @@ describe("overlapping runs", () => {
 });
 
 describe("the budget", () => {
-  it("is well under the Free plan's 50 calls per invocation", () => {
-    expect(SAFETY_CALL_BUDGET).toBeLessThanOrEqual(40);
+  it("is by default well under the Free plan's 50 calls per invocation, and can be raised to 900 at most", () => {
+    expect(DEFAULT_CALL_BUDGET).toBe(40);
+    expect(MAX_CALL_BUDGET).toBe(900);
   });
 
   it("is never exceeded, whatever mix of work a run finds", async () => {
@@ -244,7 +267,7 @@ describe("the budget", () => {
     for (let n = 0; n < 10; n++) {
       const w = wrapped(b);
       const r = await runSafetyCopy(w.buckets, DEFAULTS, () => Date.now() + n * 40 * 24 * 60 * 60_000);
-      expect(w.calls()).toBeLessThanOrEqual(SAFETY_CALL_BUDGET);
+      expect(w.calls()).toBeLessThanOrEqual(DEFAULT_CALL_BUDGET);
       expect(r.outcome).toBe("ran");
     }
   });
