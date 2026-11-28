@@ -2,8 +2,11 @@
 // day, the plan changes and cancellations of that day, and the totals now. No platform API.
 //
 // What it can know, and from where:
-// - New accounts: the account rows whose `created_at` falls in the day, with their present
-//   address and the present plan of their workspace. An account deleted since is not listed.
+// - New accounts: the account rows whose `created_at` falls in the day, each once (an account
+//   has one membership), with its present address and the present plan of its own workspace; an
+//   account that joined someone else's workspace is listed with the plan "member". The count in
+//   the subject is every one of them; at most DIGEST_LINES_AT_MOST are listed. An account deleted
+//   since is not listed.
 // - Plan changes and cancellations: the audit rows `billing_changed` of the day, which billing
 //   writes each time it stores a change of a workspace's subscription (src/billing.ts,
 //   storeSubscription), with the status before (`was`), after (`status`) and whether it is set
@@ -17,7 +20,7 @@
 // Only an address and a plan name go into the digest: no name, username, payment detail, file
 // or tour.
 import { WORKSPACE_IS_ADMIN_SQL, isEnded, isLive, LIVE_STATUSES } from "./billing-rules.ts";
-import type { DigestLines } from "./monitor-mail.ts";
+import { DIGEST_LINES_AT_MOST, MEMBER_PLAN, type DigestLines } from "./monitor-mail.ts";
 import type { Deps } from "./ports.ts";
 
 const DAY_MS = 86_400_000;
@@ -83,12 +86,16 @@ const statusOf = (v: unknown): string | null => (typeof v === "string" && v !== 
  */
 export async function digestLines(deps: Deps, dayStart: number): Promise<DigestLines> {
   const end = dayStart + DAY_MS;
-  const fresh = await deps.db.all<PlanRow & { email: string }>(
-    `SELECT u.email AS email, ${PLAN_COLUMNS_SQL} FROM user u JOIN membership m ON m.user_id = u.id JOIN workspace ON workspace.id = m.workspace_id` +
-      ` WHERE u.created_at >= ? AND u.created_at < ? ORDER BY u.created_at, u.id LIMIT ${ROWS_AT_MOST}`,
+  const total = await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM user WHERE created_at >= ? AND created_at < ?", [dayStart, end]);
+  // Its own workspace: the one whose oldest member it is. LEFT JOIN, so an account without a membership is listed too.
+  const fresh = await deps.db.all<PlanRow & { email: string; own: number | null }>(
+    `SELECT u.email AS email, ${PLAN_COLUMNS_SQL},` +
+      " (SELECT o.user_id FROM membership o WHERE o.workspace_id = m.workspace_id ORDER BY o.created_at, o.user_id LIMIT 1) = u.id AS own" +
+      " FROM user u LEFT JOIN membership m ON m.user_id = u.id LEFT JOIN workspace ON workspace.id = m.workspace_id" +
+      ` WHERE u.created_at >= ? AND u.created_at < ? ORDER BY u.created_at, u.id LIMIT ${DIGEST_LINES_AT_MOST}`,
     [dayStart, end],
   );
-  const newAccounts = fresh.map((r) => ({ address: lineAddress(r.email), plan: planName(r) }));
+  const newAccounts = fresh.map((r) => ({ address: lineAddress(r.email), plan: r.own === 0 ? MEMBER_PLAN : planName(r) }));
 
   const rows = await deps.db.all<{ workspace_id: string | null; detail: string | null }>(
     `SELECT workspace_id, detail FROM audit WHERE event = 'billing_changed' AND at >= ? AND at < ? AND workspace_id IS NOT NULL ORDER BY at, id LIMIT ${ROWS_AT_MOST}`,
@@ -140,7 +147,7 @@ export async function digestLines(deps: Deps, dayStart: number): Promise<DigestL
   );
   const plans = paidPlanNames(deps.config);
   const byPlan = plans.map((plan) => ({ plan, n: paying.filter((p) => planName(p) === plan).length }));
-  return { newAccounts, changes, totals: { accounts: counts?.accounts ?? 0, paying: paying.length, byPlan: plans.length > 1 ? byPlan : null } };
+  return { newAccounts, newAccountsTotal: total?.n ?? newAccounts.length, changes, totals: { accounts: counts?.accounts ?? 0, paying: paying.length, byPlan: plans.length > 1 ? byPlan : null } };
 }
 
 /** True when the digest has at least one line besides the totals: only then is it sent. */

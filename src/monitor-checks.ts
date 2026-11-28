@@ -3,31 +3,38 @@
 //
 // The safety copy (a separate Worker, safety/) writes `r2-check/safety-status.json` to the
 // private file store every hour. Its contents are untrusted input: read through the app's own
-// storage port, at most STATUS_MAX_BYTES, every field checked strictly (parseSafetyStatus).
-// Anything that deviates is "the status file could not be read", never a crash.
+// storage port, at most STATUS_MAX_BYTES, every field checked (parseSafetyStatus), every string
+// stripped of control and formatting characters. Anything that deviates is "the status file
+// could not be read", never a crash. It is information from the Worker, not proof: the app's own
+// storage key can write that object too.
 //
 // "Never set up" against "stopped": an install without the safety copy must get no alarm, and
 // one whose safety copy stopped must. The monitor tells the two apart by what it has seen:
 // - the local disk store has no safety copy at all: "not set up", nothing is read;
 // - a status file that was read and checked once is noted (`safety:seen`); from then on a
-//   missing or old file is an alarm, for good;
+//   missing or old file is an alarm, until the operator retires the safety copy on purpose
+//   (`monitor --forget-safety-copy`, forgetSafetyCopy);
 // - a safety copy that is set up but has not reported yet is told by its install marker,
 //   `r2-check/safety-private.txt`, which the safety copy's setup writes into the private bucket
 //   (safety/run.ts, installMarkerKey) before its first run: once seen it is noted
 //   (`safety:marker`), and a status file that has not come 6 hours after that is an alarm;
 // - neither a status file nor the marker, ever: "not set up", and no alarm.
+// A single read that fails or finds no file is no alarm by itself (a warning): only a second bad
+// read in a row, or one more than 2 hours after the last good read, is.
 import { JOBS, type Job } from "./job-runs.ts";
 import { readMailOutcome } from "./mail-record.ts";
 import {
   MAIL_LINES,
   NOT_SET_UP,
   NO_ERROR_GIVEN,
-  NO_PASS_ERROR,
   SAFETY_LINES,
   STATUS_UNREADABLE,
+  SUSPICION_OTHER,
+  SUSPICION_WORDS,
   TIMER_LINES,
   notReportedLine,
   restoreFailedMail,
+  type FailedSide,
 } from "./monitor-mail.ts";
 import type { Check, CheckContext, Report } from "./monitor.ts";
 import type { FileStore } from "./ports.ts";
@@ -45,8 +52,17 @@ export const STATUS_MAX_BYTES = 16 * 1024;
 const MARKER_MAX_BYTES = 256;
 /** How old the status file's `at` may be before the copy program counts as not reporting. */
 export const STALE_STATUS_MS = 6 * HOUR;
+/** A bad read this soon after the last good one, and the first in a row, is no alarm yet. */
+export const BAD_READ_GRACE_MS = 2 * HOUR;
+/** How old a side's last passed test may be before the restore test fails (once healthy for a day). */
+export const PASS_MAX_AGE_MS = 36 * HOUR;
 /** How far ahead of the monitor's clock a time in the status file may be. */
 const AHEAD_MS = HOUR;
+/** The earliest time the status file may name: anything before is not a time the Worker writes. */
+export const EARLIEST_MS = Date.parse("2020-01-01T00:00:00Z");
+
+/** The notes that remember the safety copy; forgetSafetyCopy clears them. */
+export const SAFETY_NOTES = ["safety:seen", "safety:marker", "safety:last", "safety:read", "safety:bad", "safety:healthy"] as const;
 
 export const SIDES = ["private", "public"] as const;
 export type Side = (typeof SIDES)[number];
@@ -54,7 +70,7 @@ const STEPS = ["planted", "copied", "restore-requested", "passed", "failed"] as 
 const OUTCOMES = ["ran", "busy", "misconfigured", "error"] as const;
 
 export type SideTest = { day: string; step: (typeof STEPS)[number]; at: number; error: string | null; lastPassedDay: string | null };
-/** Something the copy program found suspicious: the side, when it names one, and why, in short plain text. A held side is one, with `why` "held". */
+/** Something the copy program found suspicious: the side, when it names one, and its code (`why`). A held side is one, with `why` "held". */
 export type Suspicion = { side: Side | null; why: string };
 export type SafetyStatus = {
   at: number;
@@ -68,10 +84,8 @@ export type SafetyStatus = {
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const DAY_TEXT = /^\d{4}-\d{2}-\d{2}$/;
-/** A short line of text: no control character, line or paragraph separator, at most 200 characters. */
-const SHORT = /^[^\p{Cc}\p{Zl}\p{Zp}]{0,200}$/u;
-/** The `why` of a suspicion: plain text of 1 to 120 characters, no control or formatting character, no line break. Never markup: the mails are plain text. */
-const WHY = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,120}$/u;
+/** Characters that could end a line or hide in one: control, formatting, surrogate, line and paragraph separators. */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu;
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -81,16 +95,22 @@ function keysAre(o: Obj, required: readonly string[], optional: readonly string[
   return required.every((k) => Object.hasOwn(o, k)) && keys.every((k) => required.includes(k) || optional.includes(k));
 }
 const count = (v: unknown, max = 1e12): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= max;
+/** A time of the form the Worker writes, from 2020 on: anything before (1970, the year 0000) is no time. */
 function timeOf(v: unknown): number | null {
   if (typeof v !== "string" || !ISO.test(v)) return null;
   const t = Date.parse(v);
-  return Number.isNaN(t) ? null : t;
+  return Number.isNaN(t) || t < EARLIEST_MS ? null : t;
 }
-/** A real calendar day written YYYY-MM-DD, or null. */
+/** A real calendar day written YYYY-MM-DD, from 2020 on, or null. */
 export function dayOf(v: unknown): string | null {
   if (typeof v !== "string" || !DAY_TEXT.test(v)) return null;
   const t = Date.parse(`${v}T00:00:00Z`);
-  return Number.isNaN(t) || utcDay(t) !== v ? null : v;
+  return Number.isNaN(t) || t < EARLIEST_MS || utcDay(t) !== v ? null : v;
+}
+/** A text of the status file as it may stand in a line: every hidden character taken out or made a space, at most `max` characters. */
+function plain(v: string, max: number): string {
+  const chars = [...v.replace(/[\p{Cf}\p{Cs}]/gu, "").replace(HIDDEN, " ").replace(/\s+/g, " ").trim()];
+  return chars.length > max ? chars.slice(0, max - 1).join("") + "…" : chars.join("");
 }
 
 /** The UTC day of a moment, YYYY-MM-DD. */
@@ -105,25 +125,22 @@ export function dayStart(ms: number): number {
 /** One side's test: the test, null for "no test yet", or undefined for anything that deviates. */
 function sideTestOf(v: unknown, now: number): SideTest | null | undefined {
   if (v === null) return null;
-  return sideTestShape(v, now) ?? undefined;
-}
-
-function sideTestShape(v: unknown, now: number): SideTest | null {
-  if (!isObj(v) || !keysAre(v, ["day", "step", "at", "lastPassedDay"], ["error"])) return null;
+  if (!isObj(v) || !keysAre(v, ["day", "step", "at", "lastPassedDay"], ["error"])) return undefined;
   const day = dayOf(v.day);
   const at = timeOf(v.at);
-  if (day === null || at === null || at > now + AHEAD_MS || !(STEPS as readonly unknown[]).includes(v.step)) return null;
-  const error = v.error === undefined || v.error === null ? null : typeof v.error === "string" && SHORT.test(v.error) ? v.error : undefined;
-  if (error === undefined) return null;
+  if (day === null || at === null || at > now + AHEAD_MS || !(STEPS as readonly unknown[]).includes(v.step)) return undefined;
+  if (v.error !== undefined && v.error !== null && (typeof v.error !== "string" || v.error.length > 1000)) return undefined;
+  const error = typeof v.error === "string" ? plain(v.error, 200) : "";
   const last = v.lastPassedDay === null ? null : dayOf(v.lastPassedDay);
-  if (v.lastPassedDay !== null && (last === null || last > day)) return null;
-  return { day, step: v.step as SideTest["step"], at, error, lastPassedDay: last };
+  if (v.lastPassedDay !== null && (last === null || last > day)) return undefined;
+  return { day, step: v.step as SideTest["step"], at, error: error === "" ? null : error, lastPassedDay: last };
 }
 
 /**
- * The status file's bytes as a status, or null for anything that deviates from the contract in
- * the slightest: not UTF-8 JSON, a key missing or one too many, a value of another type or
- * shape, a time more than an hour ahead of `now`. Never throws.
+ * The status file's bytes as a status, or null for anything that deviates from the contract: not
+ * UTF-8 JSON, a key missing or one too many (a suspicion may carry keys of its own beside `side`
+ * and `why`), a value of another type or shape, a time before 2020 or more than an hour ahead of
+ * `now`. Never throws.
  *
  * What it says is information from the safety copy Worker, not proof: the app's own storage key
  * can write this object too, so a file that reads as healthy shows only that something wrote a
@@ -142,6 +159,7 @@ export function parseSafetyStatus(bytes: Uint8Array, now: number): SafetyStatus 
   if (at === null || at > now + AHEAD_MS) return null;
   const run = v.run;
   if (!isObj(run) || !keysAre(run, ["outcome", "finished", "failed", "failedRunsInARow", "held", "suspicious", "copies"])) return null;
+  // A written file never says `busy` (such runs write nothing); it is taken as healthy all the same.
   if (!(OUTCOMES as readonly unknown[]).includes(run.outcome) || typeof run.finished !== "boolean" || !count(run.failed) || !count(run.failedRunsInARow)) return null;
   const held = run.held;
   if (!Array.isArray(held) || held.length > 2 || !held.every((s) => (SIDES as readonly unknown[]).includes(s)) || new Set(held).size !== held.length) return null;
@@ -149,9 +167,12 @@ export function parseSafetyStatus(bytes: Uint8Array, now: number): SafetyStatus 
   if (!Array.isArray(raw) || raw.length > 100) return null;
   const suspicious: Suspicion[] = [];
   for (const x of raw) {
-    if (!isObj(x) || !keysAre(x, ["why"], ["side"]) || typeof x.why !== "string" || !WHY.test(x.why)) return null;
+    // Its own keys beside these two are allowed (a hold's figures); only `side` and `why` are read.
+    if (!isObj(x) || typeof x.why !== "string" || x.why.length > 200) return null;
     if (x.side !== undefined && !(SIDES as readonly unknown[]).includes(x.side)) return null;
-    suspicious.push({ side: (x.side as Side | undefined) ?? null, why: x.why });
+    const why = plain(x.why, 120);
+    if (why === "") return null;
+    suspicious.push({ side: (x.side as Side | undefined) ?? null, why });
   }
   const copies = run.copies;
   const copiesOk = (c: unknown) => c === null || count(c);
@@ -208,14 +229,20 @@ async function readSmall(store: FileStore, key: string, max: number): Promise<Ui
 
 // ---- What the two safety checks share ----
 
-/** What the monitor knows of the safety copy in one run, read once for both checks. */
+/** What the monitor knows of the safety copy in one run, read once for both checks. `soft`: a first bad read, no alarm yet. */
 export type SafetyFacts =
   | { kind: "not-set-up" }
   | { kind: "waiting" }
-  | { kind: "bad"; line: string }
+  | { kind: "bad"; line: string; soft: boolean }
   | { kind: "status"; status: SafetyStatus; problem: string | null };
 
 const MARKER_TEXT = /^demo-platform safety private [0-9a-f]{32}\n$/;
+
+/** A suspicion in plain words: its side, when it names one, and what its code means. */
+function suspicionWords(x: Suspicion): string {
+  const words = SUSPICION_WORDS[x.why] ?? SUSPICION_OTHER;
+  return x.side === null ? words : `${x.side} side: ${words}`;
+}
 
 /** The first problem of a readable, fresh status, in the order of the rules, or null. */
 function runProblem(s: SafetyStatus): string | null {
@@ -223,8 +250,8 @@ function runProblem(s: SafetyStatus): string | null {
   if (s.run.outcome === "error") return SAFETY_LINES.error;
   if (s.run.held.length > 0) return SAFETY_LINES.held(s.run.held.join(" and the "));
   // A held side is listed among the suspicions too (`why` "held"): said by the line above, not again.
-  const found = s.run.suspicious.filter((x) => !(x.why === "held" && (x.side === null || s.run.held.includes(x.side))));
-  if (found.length > 0) return SAFETY_LINES.suspicious(found.slice(0, 3).map((x) => (x.side === null ? x.why : `${x.side}: ${x.why}`)).join("; "));
+  const found = s.run.suspicious.filter((x) => x.why !== "held");
+  if (found.length > 0) return SAFETY_LINES.suspicious([...new Set(found.slice(0, 3).map(suspicionWords))].join("; "));
   if (s.run.failedRunsInARow >= 3) return SAFETY_LINES.failedRuns(s.run.failedRunsInARow);
   return null;
 }
@@ -239,13 +266,21 @@ export async function safetyFacts(ctx: CheckContext): Promise<SafetyFacts> {
   if (cached !== undefined) return cached;
   const facts = await readSafety(ctx);
   ctx.cache.set("safety", facts);
-  // Healthy from when on: the restore test's "no pass" rule waits for 24 healthy hours.
+  // Healthy from when on: the restore test's "no pass" rule waits for 24 healthy hours. A first bad read changes nothing.
   if (facts.kind === "status" && facts.problem === null) {
     if (ctx.notes.get("safety:healthy") === undefined) ctx.notes.set("safety:healthy", "1", ctx.now);
-  } else {
+  } else if (!(facts.kind === "bad" && facts.soft)) {
     ctx.notes.delete("safety:healthy");
   }
   return facts;
+}
+
+/** A read that failed, found no file or found one that cannot be used: no alarm yet only when it is the first in a row and the last good read is recent. */
+function badRead(ctx: CheckContext, line: string): SafetyFacts {
+  const read = ctx.notes.get("safety:read");
+  const first = ctx.notes.get("safety:bad") === undefined;
+  if (first) ctx.notes.set("safety:bad", "1", ctx.now);
+  return { kind: "bad", line, soft: first && read !== undefined && ctx.now - read.at <= BAD_READ_GRACE_MS };
 }
 
 async function readSafety(ctx: CheckContext): Promise<SafetyFacts> {
@@ -257,13 +292,13 @@ async function readSafety(ctx: CheckContext): Promise<SafetyFacts> {
     read = await readSmall(ctx.deps.drafts, STATUS_KEY, STATUS_MAX_BYTES);
   } catch {
     // The store did not answer: an alarm only for a safety copy known to exist.
-    if (seen !== undefined || ctx.notes.get("safety:marker") !== undefined) return { kind: "bad", line: STATUS_UNREADABLE };
+    if (seen !== undefined || ctx.notes.get("safety:marker") !== undefined) return badRead(ctx, STATUS_UNREADABLE);
     return { kind: "not-set-up" };
   }
   if (read === null) {
     if (seen !== undefined) {
       const lastAt = last === undefined ? seen.at : last.at;
-      return { kind: "bad", line: ctx.now - lastAt >= STALE_STATUS_MS ? notReportedLine(lastAt) : STATUS_UNREADABLE };
+      return badRead(ctx, ctx.now - lastAt >= STALE_STATUS_MS ? notReportedLine(lastAt) : STATUS_UNREADABLE);
     }
     // Never seen: set up only if the safety copy's install marker is in the bucket.
     let marker: Uint8Array | null | "too_large";
@@ -277,10 +312,12 @@ async function readSafety(ctx: CheckContext): Promise<SafetyFacts> {
     if (!markerOk && noted === undefined) return { kind: "not-set-up" };
     const since = noted?.at ?? ctx.now;
     if (noted === undefined) ctx.notes.set("safety:marker", "1", since);
-    return ctx.now - since >= STALE_STATUS_MS ? { kind: "bad", line: SAFETY_LINES.neverReported(since) } : { kind: "waiting" };
+    return ctx.now - since >= STALE_STATUS_MS ? { kind: "bad", line: SAFETY_LINES.neverReported(since), soft: false } : { kind: "waiting" };
   }
   const status = read === "too_large" ? null : parseSafetyStatus(read, ctx.now);
-  if (status === null) return { kind: "bad", line: STATUS_UNREADABLE };
+  if (status === null) return badRead(ctx, STATUS_UNREADABLE);
+  ctx.notes.delete("safety:bad");
+  ctx.notes.set("safety:read", "1", ctx.now);
   if (seen === undefined) ctx.notes.set("safety:seen", "1", ctx.now);
   ctx.notes.set("safety:last", "1", status.at);
   recordPasses(ctx, status);
@@ -288,7 +325,12 @@ async function readSafety(ctx: CheckContext): Promise<SafetyFacts> {
   return { kind: "status", status, problem: stale ? notReportedLine(status.at) : runProblem(status) };
 }
 
-/** Notes each day a side's test is known to have passed (`pass:<side>:<day>`), within the last 8 days. */
+/**
+ * Notes each day a side's test is known to have passed (`pass:<side>:<day>`, within the last 8
+ * days, for the weekly mail and "today's test passed"), and the latest moment it is known to have
+ * passed (`lastpass:<side>`): the test's own time when its step is `passed`, else the end of its
+ * last passed day (no later than now).
+ */
 function recordPasses(ctx: CheckContext, s: SafetyStatus): void {
   const today = utcDay(ctx.now);
   const oldest = utcDay(ctx.now - 8 * DAY);
@@ -300,6 +342,14 @@ function recordPasses(ctx: CheckContext, s: SafetyStatus): void {
       if (day === null || day > today || day < oldest) continue;
       if (ctx.notes.get(`pass:${side}:${day}`) === undefined) ctx.notes.set(`pass:${side}:${day}`, "1", ctx.now);
     }
+    // The note's value is the day of the last pass, its time the moment: exact when the test itself says it passed.
+    const key = `lastpass:${side}`;
+    const known = ctx.notes.get(key);
+    if (t.step === "passed" && (known === undefined || t.day > known.value || (t.day === known.value && t.at > known.at))) {
+      ctx.notes.set(key, t.day, Math.min(t.at, ctx.now));
+    } else if (t.lastPassedDay !== null && (known === undefined || t.lastPassedDay > known.value)) {
+      ctx.notes.set(key, t.lastPassedDay, Math.min(Date.parse(`${t.lastPassedDay}T00:00:00Z`) + DAY - 1, ctx.now));
+    }
   }
 }
 
@@ -308,7 +358,27 @@ export function passedOn(ctx: CheckContext, side: Side, day: string): boolean {
   return ctx.notes.get(`pass:${side}:${day}`) !== undefined;
 }
 
+/**
+ * Forgets the safety copy on purpose (the admin command `monitor --forget-safety-copy`): the
+ * notes of having seen its status file or its install marker are cleared, so the two checks say
+ * "not set up" again until either is seen anew. Remove the safety copy Worker, its status file
+ * and its install marker first, or the next run sees them again.
+ */
+export async function forgetSafetyCopy(db: { run(sql: string, params?: (string | number | null)[]): Promise<{ changes: number }> }): Promise<number> {
+  const keys = [...SAFETY_NOTES];
+  const r = await db.run(`DELETE FROM monitor_note WHERE key IN (${keys.map(() => "?").join(", ")}) OR key LIKE 'pass:%' OR key LIKE 'lastpass:%'`, keys);
+  return r.changes;
+}
+
 // ---- The checks ----
+
+/** The safety checks' answer for what they share: not set up, waiting, or a bad read (a warning while it is the first). */
+function sharedReport(f: SafetyFacts): Report | null {
+  if (f.kind === "not-set-up") return { result: "ok", text: NOT_SET_UP };
+  if (f.kind === "waiting") return { result: "ok", text: SAFETY_LINES.waiting };
+  if (f.kind === "bad") return f.soft ? { result: "warning", text: SAFETY_LINES.readAgain } : { result: "failed", text: f.line };
+  return null;
+}
 
 /** safety-copy (urgent): the copy program runs, is set up right, holds nothing back, and reports. */
 export const safetyCopyCheck: Check = {
@@ -318,9 +388,8 @@ export const safetyCopyCheck: Check = {
   group: "safety",
   async run(ctx): Promise<Report> {
     const f = await safetyFacts(ctx);
-    if (f.kind === "not-set-up") return { result: "ok", text: NOT_SET_UP };
-    if (f.kind === "waiting") return { result: "ok", text: SAFETY_LINES.waiting };
-    if (f.kind === "bad") return { result: "failed", text: f.line };
+    const shared = sharedReport(f);
+    if (shared !== null || f.kind !== "status") return shared!;
     if (f.problem !== null) return { result: "failed", text: f.problem };
     return { result: "ok", text: SAFETY_LINES.ok(f.status.at) };
   },
@@ -334,28 +403,28 @@ export const restoreTestCheck: Check = {
   group: "safety",
   async run(ctx): Promise<Report> {
     const f = await safetyFacts(ctx);
-    if (f.kind === "not-set-up") return { result: "ok", text: NOT_SET_UP };
-    if (f.kind === "waiting") return { result: "ok", text: SAFETY_LINES.waiting };
-    if (f.kind === "bad") return { result: "failed", text: f.line };
+    const shared = sharedReport(f);
+    if (shared !== null || f.kind !== "status") return shared!;
     const s = f.status;
+    // A failed test: one mail naming every failing side.
+    const failed: (FailedSide & { day: string })[] = [];
     for (const side of SIDES) {
       const t = s.tests[side];
-      if (t !== null && t.step === "failed") {
-        const mail = restoreFailedMail({ day: t.day, side, step: t.step, error: t.error ?? NO_ERROR_GIVEN, lastPassedDay: t.lastPassedDay, ranAt: s.at });
-        return { result: "failed", text: mail.text.split("\n")[0], mail };
-      }
+      if (t !== null && t.step === "failed") failed.push({ side, step: t.step, error: t.error ?? NO_ERROR_GIVEN, lastPassedDay: t.lastPassedDay, day: t.day });
     }
-    // No pass on the current or the previous day, once the file has been healthy for 24 hours:
-    // a fresh install, or one just back from a problem, is not alarmed before a test could finish.
+    if (failed.length > 0) {
+      const mail = restoreFailedMail({ day: failed[0].day, sides: failed, ranAt: s.at });
+      return { result: "failed", text: mail.text.split("\n")[0], mail, key: failed.map((x) => x.side).join(",") };
+    }
+    // A side whose last pass is more than 36 hours old (or that never passed), once the file has
+    // been healthy for 24 hours: a fresh install, or one just back from a problem, is not alarmed
+    // before a test could finish. This is no failed test: it is said in the "needs a look" mail.
     const healthy = ctx.notes.get("safety:healthy");
-    const today = utcDay(ctx.now);
-    const yesterday = utcDay(ctx.now - DAY);
     if (healthy !== undefined && ctx.now - healthy.at >= DAY) {
-      for (const side of SIDES) {
-        if (passedOn(ctx, side, today) || passedOn(ctx, side, yesterday)) continue;
-        const t = s.tests[side];
-        const mail = restoreFailedMail({ day: yesterday, side, step: t === null ? null : t.step, error: NO_PASS_ERROR(yesterday, today), lastPassedDay: t === null ? null : t.lastPassedDay, ranAt: s.at });
-        return { result: "failed", text: mail.text.split("\n")[0], mail };
+      const stale = SIDES.map((side) => ({ side, last: ctx.notes.get(`lastpass:${side}`)?.at ?? null })).filter((x) => x.last === null || ctx.now - x.last > PASS_MAX_AGE_MS);
+      if (stale.length > 0) {
+        const oldest = stale.some((x) => x.last === null) ? null : Math.min(...stale.map((x) => x.last as number));
+        return { result: "failed", text: oldest === null ? SAFETY_LINES.noPassYet : SAFETY_LINES.noPassSince(oldest), key: `nopass:${stale.map((x) => x.side).join(",")}` };
       }
     }
     const lastPassed = SIDES.map((side) => {
@@ -368,7 +437,7 @@ export const restoreTestCheck: Check = {
   },
 };
 
-/** How often each timer job is meant to run. */
+/** How often each timer job is meant to run. The monitor's own may be learned instead (CheckContext.monitorIntervalMs). */
 export const JOB_INTERVALS: Readonly<Record<Job, number>> = { "billing-sweep": DAY, "storage-sweep": DAY, monitor: HOUR };
 
 /** The jobs configured to exist on this site: the billing sweep with billing on, the storage sweep with mail on, and the monitor. */
@@ -376,7 +445,15 @@ export function expectedJobs(ctx: CheckContext): Job[] {
   return JOBS.filter((job) => (job === "billing-sweep" ? ctx.billing : job === "storage-sweep" ? ctx.mailOn : true));
 }
 
-/** timer-jobs (urgent): each configured timer job ran within twice its interval. */
+/** The time a job's record starts from when it has none: when the monitor first expected it (noted). */
+function expectedSince(ctx: CheckContext, key: string): number {
+  const known = ctx.notes.get(key);
+  if (known !== undefined) return known.at;
+  ctx.notes.set(key, "1", ctx.now);
+  return ctx.now;
+}
+
+/** timer-jobs (urgent): each configured timer job started, and ended without an error, within twice its interval. */
 export const timerJobsCheck: Check = {
   name: "timer-jobs",
   level: "urgent",
@@ -385,31 +462,46 @@ export const timerJobsCheck: Check = {
     const problems: string[] = [];
     const expected = expectedJobs(ctx);
     for (const job of JOBS) {
-      const noteKey = `job:${job}:expected`;
+      const startKey = `job:${job}:expected`;
+      const endKey = `job:${job}:expected-end`;
       if (!expected.includes(job) || job === "monitor") {
-        ctx.notes.delete(noteKey);
+        ctx.notes.delete(startKey);
+        ctx.notes.delete(endKey);
         continue;
       }
-      const last = ctx.jobs.get(job);
+      const rec = ctx.jobs.get(job);
       const limit = 2 * JOB_INTERVALS[job];
-      if (last === undefined) {
+      if (rec === undefined) {
         // No record yet (a site just updated, or a job never started): counted from when the monitor first expected it.
-        const since = ctx.notes.get(noteKey)?.at ?? ctx.now;
-        if (ctx.notes.get(noteKey) === undefined) ctx.notes.set(noteKey, "1", since);
+        const since = expectedSince(ctx, startKey);
         if (ctx.now - since > limit) problems.push(TIMER_LINES.never(job, since));
         continue;
       }
-      ctx.notes.delete(noteKey);
-      if (ctx.now - last > limit) problems.push(TIMER_LINES.late(job, last));
+      ctx.notes.delete(startKey);
+      if (ctx.now - rec.ran > limit) {
+        problems.push(TIMER_LINES.late(job, rec.ran));
+        continue;
+      }
+      // Started in time: it must also have ended without an error in time (a sweep that throws every run never does).
+      const ended = rec.ended ?? expectedSince(ctx, endKey);
+      if (rec.ended !== null) ctx.notes.delete(endKey);
+      if (ctx.now - ended > limit) problems.push(TIMER_LINES.notFinished(job, ended));
     }
-    // The monitor itself: the run before this one, if there was one, within twice its interval.
+    // The monitor itself, on its own interval (null while it is not known yet, see monitorIntervalMs).
+    const interval = ctx.monitorIntervalMs;
     const previous = ctx.jobs.get("monitor");
-    if (previous !== undefined && ctx.now - previous > 2 * JOB_INTERVALS.monitor) problems.push(TIMER_LINES.gap(previous, ctx.now));
+    if (interval !== null && previous !== undefined) {
+      if (ctx.now - previous.ran > 2 * interval) problems.push(TIMER_LINES.gap(previous.ran, ctx.now));
+      else {
+        const ended = previous.ended ?? ctx.notes.get("first-run")?.at ?? ctx.now;
+        if (ctx.now - ended > 2 * interval) problems.push(TIMER_LINES.notFinished("monitor", ended));
+      }
+    }
     return problems.length === 0 ? { result: "ok", text: TIMER_LINES.ok } : { result: "failed", text: problems.join(" ") };
   },
 };
 
-/** outgoing-mail (urgent): the last three mails the site tried to send did not all fail. */
+/** outgoing-mail (urgent): the last three mails the site tried to send did not all fail to connect, sign in or complete. */
 export const outgoingMailCheck: Check = {
   name: "outgoing-mail",
   level: "urgent",
@@ -419,9 +511,9 @@ export const outgoingMailCheck: Check = {
     const o = await readMailOutcome(ctx.deps.db);
     if (o === null) return { result: "ok", text: MAIL_LINES.none };
     if (o.failedInARow >= 3 && o.lastFailedAt !== null) return { result: "failed", text: MAIL_LINES.failing(o.failedInARow, o.lastFailedAt) };
-    return { result: "ok", text: o.lastOkAt === null ? MAIL_LINES.none : MAIL_LINES.ok(o.lastOkAt) };
+    return { result: "ok", text: o.lastOkAt === null ? MAIL_LINES.notYet : MAIL_LINES.ok(o.lastOkAt) };
   },
 };
 
-/** The checks of round 1 that run before the mails; the sign-up digest is the monitor's own (src/monitor.ts). */
+/** The checks of round 1 that run before the mails; the sign-up digest and the monitor's own check are the monitor's (src/monitor.ts). */
 export const ROUND_ONE_CHECKS: readonly Check[] = [safetyCopyCheck, restoreTestCheck, timerJobsCheck, outgoingMailCheck];

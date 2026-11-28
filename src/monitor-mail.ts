@@ -2,10 +2,9 @@
 // app's other mails. The product name is the one the other mails use (siteNameOf, src/mail.ts).
 // No customer ever receives one of these: they go to OPERATOR_MAIL_TO only.
 //
-// The five mails of the safety copy and the digest are in the words the operator approved;
-// only their values are filled in. The texts marked UNAPPROVED are proposals in the same
-// pattern, each in a constant of its own, and wait for the operator's approval before the
-// version goes live.
+// The mails of the safety copy and the digest keep the words the operator approved; only their
+// values are filled in. Everything marked UNAPPROVED is a proposal in the same pattern, each in
+// a constant of its own, and waits for the operator's approval before the version goes live.
 import { DEFAULT_SITE_NAME, mailDate, siteNameOf } from "./mail.ts";
 
 /** The product's name as the app's mails write it. */
@@ -39,32 +38,39 @@ function lines(...ls: string[]): string {
   return ls.join("\n") + "\n";
 }
 
-// ---- The safety copy: approved ----
+// ---- The safety copy: approved mails ----
 
-/** The steps of a daily restore test in plain words (the status file's `step`). UNAPPROVED: the words for each step. */
+/** UNAPPROVED. The step of a failed restore test in plain words (the status file's `step`). */
 export const STEP_WORDS: Readonly<Record<string, string>> = {
-  planted: "the test file was planted",
-  copied: "the test file was copied",
-  "restore-requested": "the restore was requested",
-  passed: "passed",
-  failed: "failed",
+  planted: "after planting the test file",
+  copied: "after copying it",
+  "restore-requested": "while bringing it back",
+  passed: "after it passed",
+  failed: "during the test",
 };
-
-/** UNAPPROVED. The step of mail 1 for a side with no test recorded at all. */
+/** UNAPPROVED. The step of mail 1 for a side with no test recorded. */
 export const NO_TEST_STEP = "no test recorded";
+/** UNAPPROVED. What happened, in mail 1, when the status file names no error. */
+export const NO_ERROR_GIVEN = "the copy program gave no reason";
 
-/** Mail 1: a restore test failed. Approved. */
-export function restoreFailedMail(f: { day: string; side: string; step: string | null; error: string; lastPassedDay: string | null; ranAt: number }): MailText {
+/** One failing side of mail 1. */
+export type FailedSide = { side: string; step: string | null; error: string; lastPassedDay: string | null };
+
+/**
+ * Mail 1: a restore test failed. Approved words; with two failing sides the Side / Step / What
+ * happened / Last test that passed block is written once per side (the operator asked for one
+ * mail naming both).
+ */
+export function restoreFailedMail(f: { day: string; sides: FailedSide[]; ranAt: number }): MailText {
+  const blocks = f.sides.flatMap((s) => [
+    `Side: ${s.side}`,
+    `Step: ${s.step === null ? NO_TEST_STEP : (STEP_WORDS[s.step] ?? s.step)}`,
+    `What happened: ${s.error}`,
+    `Last test that passed: ${s.lastPassedDay === null ? "never" : isoDayWords(s.lastPassedDay)}`,
+  ]);
   return {
     subject: `${productName()} safety copy: restore test FAILED`,
-    text: lines(
-      `The daily restore test failed on ${isoDayWords(f.day)}.`,
-      `Side: ${f.side}`,
-      `Step: ${f.step === null ? NO_TEST_STEP : (STEP_WORDS[f.step] ?? f.step)}`,
-      `What happened: ${f.error}`,
-      `Last test that passed: ${f.lastPassedDay === null ? "never" : isoDayWords(f.lastPassedDay)}`,
-      `The copy program last ran: ${timeWords(f.ranAt)} UTC`,
-    ),
+    text: lines(`The daily restore test failed on ${isoDayWords(f.day)}.`, ...blocks, `The copy program last ran: ${timeWords(f.ranAt)} UTC`),
   };
 }
 
@@ -100,30 +106,38 @@ export const STATUS_UNREADABLE = "the status file could not be read";
 /** The result of the two safety copy checks on an install without the safety copy. Approved. */
 export const NOT_SET_UP = "not set up";
 
-// ---- The safety copy: UNAPPROVED result lines ----
+// ---- The safety copy: UNAPPROVED lines ----
 
-/** UNAPPROVED. What happened, in mail 1, when a side has no passed test on the current or the previous day. */
-export const NO_PASS_ERROR = (yesterday: string, today: string) => `no restore test passed on ${isoDayWords(yesterday)} or ${isoDayWords(today)}`;
-/** UNAPPROVED. What happened, in mail 1, when the status file names no error for a failed test. */
-export const NO_ERROR_GIVEN = "the copy program gave no reason";
-/** UNAPPROVED. The safety copy's lines for mail 2, one per rule. */
+/** UNAPPROVED. What the copy program found suspicious, by its code; any other code is SUSPICION_OTHER. */
+export const SUSPICION_WORDS: Readonly<Record<string, string>> = {
+  "empty-live-listing": "an empty listing where files were expected",
+  "fresh-state": "its saved position was lost",
+  "side-object-missing": "its record for a side is missing",
+};
+/** UNAPPROVED. A suspicion code the monitor does not know. */
+export const SUSPICION_OTHER = "something it did not expect";
+
+/** UNAPPROVED. The safety copy's lines for mail 2, one per rule, and its results. */
 export const SAFETY_LINES = {
-  misconfigured: "The copy program is refusing to run: a bucket setting does not match.",
+  misconfigured: "The copy program is refusing to run because one of its storage settings does not match its setup.",
   error: "The copy program's last run ended with an error.",
-  held: (sides: string) => `The copy program is holding back the ${sides} side: more files went missing than it allows.`,
+  held: (sides: string) => `The copy program is holding back the ${sides} side and deletes nothing there until someone looks.`,
   suspicious: (what: string) => `The copy program found something suspicious and is waiting for a look: ${what}.`,
   failedRuns: (n: number) => `The copy program's last ${n} runs failed.`,
   neverReported: (since: number) => `The copy program has not reported since its setup was found on ${timeWords(since)} UTC.`,
+  noPassSince: (at: number) => `No restore test has passed since ${timeWords(at)} UTC.`,
+  noPassYet: "No restore test has passed yet.",
+  readAgain: "the status file could not be read this time; it is read again at the next run",
   waiting: "set up, waiting for its first report",
   ok: (at: number) => `the copy program reported at ${timeWords(at)} UTC`,
   testPassed: (day: string) => `the last restore test passed on ${isoDayWords(day)}`,
   testWaiting: "waiting for the first restore test",
 } as const;
 
-// ---- The other checks: UNAPPROVED ----
+// ---- The other checks and the incidents: UNAPPROVED ----
 
 /** UNAPPROVED. A check that has not reported within twice its interval. */
-export const NOT_REPORTED = (at: number) => `has not reported since ${timeWords(at)} UTC`;
+export const NOT_REPORTED = (check: string, at: number) => `The monitor could not run its ${check} check since ${timeWords(at)} UTC.`;
 
 /** UNAPPROVED. The timer jobs' names in the lines below. */
 export const JOB_WORDS = { "billing-sweep": "The billing sweep", "storage-sweep": "The storage sweep", monitor: "The monitor" } as const;
@@ -131,13 +145,9 @@ export const JOB_WORDS = { "billing-sweep": "The billing sweep", "storage-sweep"
 export const TIMER_LINES = {
   late: (job: keyof typeof JOB_WORDS, at: number) => `${JOB_WORDS[job]} has not run since ${timeWords(at)} UTC.`,
   never: (job: keyof typeof JOB_WORDS, since: number) => `${JOB_WORDS[job]} has not run since the monitor began watching it on ${timeWords(since)} UTC.`,
+  notFinished: (job: keyof typeof JOB_WORDS, at: number) => `${JOB_WORDS[job]} has not finished since ${timeWords(at)} UTC.`,
   gap: (from: number, to: number) => `The monitor did not run from ${timeWords(from)} UTC to ${timeWords(to)} UTC.`,
   ok: "every timer job ran in time",
-} as const;
-/** UNAPPROVED. The timer-jobs alert, and the mail that says it is over. */
-export const TIMER_MAILS = {
-  needsLook: (line: string): MailText => ({ subject: `${productName()} timer jobs: needs a look`, text: lines(line) }),
-  back: (reportedOn: number): MailText => ({ subject: `${productName()} timer jobs: back to normal`, text: lines(`The problem reported on ${dayWords(reportedOn)} is over. Every timer job ran in time.`) }),
 } as const;
 
 /** UNAPPROVED. The outgoing-mail check's lines. */
@@ -145,13 +155,37 @@ export const MAIL_LINES = {
   failing: (n: number, at: number) => `The last ${n} mails the site tried to send all failed. The last one failed at ${timeWords(at)} UTC.`,
   ok: (at: number) => `the last mail went out at ${timeWords(at)} UTC`,
   none: "no mail was sent yet",
+  notYet: "no mail has gone out yet",
   off: "mail is off",
 } as const;
-/** UNAPPROVED. The outgoing-mail alert, and the mail that says it is over. */
-export const OUTGOING_MAILS = {
-  needsLook: (line: string): MailText => ({ subject: `${productName()} outgoing mail: needs a look`, text: lines(line) }),
-  back: (reportedOn: number): MailText => ({ subject: `${productName()} outgoing mail: back to normal`, text: lines(`The problem reported on ${dayWords(reportedOn)} is over. Mail goes out again.`) }),
+
+/** UNAPPROVED. The monitor's own check: whether it could store its results and run in full. */
+export const MONITOR_LINES = {
+  ok: "the monitor ran in full",
+  notStored: "The monitor could not store its results.",
+  partly: "The monitor stopped part of its last run on an unexpected error.",
 } as const;
+
+/** UNAPPROVED. The title of each group in the subjects of its mails. */
+export const GROUP_TITLES: Readonly<Record<string, string>> = { safety: "safety copy", "timer-jobs": "timer jobs", "outgoing-mail": "outgoing mail", monitor: "monitor" };
+
+/** UNAPPROVED. The failure mail of a group other than the safety copy: the one line as its body. */
+export const needsLookMail = (title: string, line: string): MailText => ({ subject: `${productName()} ${title}: needs a look`, text: lines(line) });
+/** UNAPPROVED. The mail that says an incident of a group other than the safety copy is over. */
+export const BACK_LINES: Readonly<Record<string, string>> = {
+  "timer-jobs": "Every timer job ran in time.",
+  "outgoing-mail": "Mail goes out again.",
+  monitor: "The monitor runs in full again.",
+};
+export const backMail = (group: string, title: string, reportedOn: number): MailText => ({
+  subject: `${productName()} ${title}: back to normal`,
+  text: lines(`The problem reported on ${dayWords(reportedOn)} is over.${BACK_LINES[group] === undefined ? "" : ` ${BACK_LINES[group]}`}`),
+});
+/** UNAPPROVED (the coordinator's words). An incident that is over and of which no failure mail could be sent. */
+export const wasDownMail = (title: string, began: number, over: number, line: string): MailText => ({
+  subject: `${productName()} ${title}: was down`,
+  text: lines(`A problem began on ${timeWords(began)} UTC and was over by ${timeWords(over)} UTC. No mail could be sent while it lasted.`, line),
+});
 
 /** UNAPPROVED. The daily summary of the `watch` checks that did not pass. */
 export function watchSummaryMail(day: string, items: { name: string; result: string; text: string }[]): MailText {
@@ -163,40 +197,63 @@ export function watchSummaryMail(day: string, items: { name: string; result: str
 
 // ---- The sign-up digest ----
 
+/** The most lines a section of the digest lists. */
+export const DIGEST_LINES_AT_MOST = 200;
+
 /** The digest's lines, as the digest gathered them (src/monitor-digest.ts). */
 export type DigestLines = {
   newAccounts: { address: string; plan: string }[];
+  /** Every account made that day, also those past the listed ones. */
+  newAccountsTotal: number;
   changes: ({ kind: "plan"; address: string; from: string; to: string } | { kind: "cancelled"; address: string; until: number })[];
   totals: { accounts: number; paying: number; byPlan: { plan: string; n: number }[] | null };
 };
 
-/** UNAPPROVED (flagged): the digest's subject on a day with no new sign-up but other lines. */
-export const DIGEST_NO_SIGNUPS_SUBJECT = (day: string) => `${productName()}: plan changes on ${isoDayWords(day)}`;
+/** UNAPPROVED (the coordinator's words): the digest's subject on a day with no new sign-up but other lines. */
+export const DIGEST_NO_SIGNUPS_SUBJECT = (day: string) => `${productName()}: account changes on ${isoDayWords(day)}`;
+/** UNAPPROVED. The plan of a new account that joined someone else's workspace. */
+export const MEMBER_PLAN = "member";
+/** UNAPPROVED (the coordinator's words). The last line of a section with more lines than it lists. */
+export const MORE_LINES = (n: number) => `… and ${n} more`;
+/** UNAPPROVED. The line that names the days no digest covered, after the monitor did not run for longer than it catches up on. */
+export const NOT_COVERED = (from: string, to: string) =>
+  from === to ? `No digest covers ${isoDayWords(from)}: the monitor did not run then.` : `No digest covers ${isoDayWords(from)} to ${isoDayWords(to)}: the monitor did not run then.`;
 
 /** UNAPPROVED. The digest check's result lines. */
 export const DIGEST_LINES = {
   sent: (day: string) => `the digest for ${isoDayWords(day)} was sent`,
   nothing: (day: string) => `nothing to report for ${isoDayWords(day)}`,
   failed: (day: string) => `the digest for ${isoDayWords(day)} could not be sent; it is tried again at the next run`,
+  uncertain: (day: string) => `the digest for ${isoDayWords(day)} may not have arrived`,
   noAddress: "no operator address is set, so no digest is sent",
   mailOff: "mail is off, so no digest is sent",
   waiting: "the first digest goes out tomorrow",
 } as const;
 
 /**
- * Mail 5, the digest, in the approved words: its subject, the `New accounts` and `Plan changes`
- * sections (a section without lines is left out), and the totals line, without the yearly split
- * while only one paid plan exists (`byPlan` null).
+ * Mail 5, the digest, in the approved words: its subject (the count of every account made that
+ * day), the `New accounts` and `Plan changes` sections (at most DIGEST_LINES_AT_MOST lines each,
+ * then MORE_LINES; a section without lines is left out), the totals line without the yearly
+ * split while only one paid plan exists (`byPlan` null), and, after missed days, NOT_COVERED.
  */
-export function digestMail(day: string, d: DigestLines): MailText {
-  const n = d.newAccounts.length;
+export function digestMail(day: string, d: DigestLines, notCovered: string | null = null): MailText {
+  const n = d.newAccountsTotal;
   const subject = n > 0 ? `${productName()}: ${n} new sign-ups on ${isoDayWords(day)}` : DIGEST_NO_SIGNUPS_SUBJECT(day);
   const body: string[] = [];
-  if (n > 0) body.push("New accounts", ...d.newAccounts.map((a) => `- ${a.address}, ${a.plan}`), "");
+  if (n > 0) {
+    const shown = d.newAccounts.slice(0, DIGEST_LINES_AT_MOST);
+    body.push("New accounts", ...shown.map((a) => `- ${a.address}, ${a.plan}`));
+    if (n > shown.length) body.push(MORE_LINES(n - shown.length));
+    body.push("");
+  }
   if (d.changes.length > 0) {
-    body.push("Plan changes", ...d.changes.map((c) => (c.kind === "plan" ? `- ${c.address}: ${c.from} to ${c.to}` : `- ${c.address}: cancelled, runs until ${dayWords(c.until)}`)), "");
+    const shown = d.changes.slice(0, DIGEST_LINES_AT_MOST);
+    body.push("Plan changes", ...shown.map((c) => (c.kind === "plan" ? `- ${c.address}: ${c.from} to ${c.to}` : `- ${c.address}: cancelled, runs until ${dayWords(c.until)}`)));
+    if (d.changes.length > shown.length) body.push(MORE_LINES(d.changes.length - shown.length));
+    body.push("");
   }
   const split = d.totals.byPlan === null ? "" : ` (${d.totals.byPlan.map((p) => `${p.n} ${p.plan}`).join(", ")})`;
   body.push(`Totals: ${d.totals.accounts} accounts, ${d.totals.paying} paying${split}`);
+  if (notCovered !== null) body.push("", notCovered);
   return { subject, text: lines(...body) };
 }
