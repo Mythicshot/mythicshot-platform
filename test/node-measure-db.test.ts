@@ -152,7 +152,7 @@ describe("the plan of the tables", () => {
 
   it("holds all months for a table that grows, only its window for a swept one, none for the rest", () => {
     expect(monthsHeld(TABLE_PLAN.audit, 12)).toBe(12);
-    expect(monthsHeld(TABLE_PLAN.session, 12)).toBe(2);
+    expect(monthsHeld(TABLE_PLAN.session, 12)).toBe(3);
     expect(monthsHeld(TABLE_PLAN.session, 1)).toBe(1);
     expect(monthsHeld(TABLE_PLAN.rate_counter, 36)).toBeCloseTo(1 / 30);
     expect(monthsHeld(TABLE_PLAN.tour, 12)).toBe(0);
@@ -180,11 +180,15 @@ describe("the arithmetic", () => {
   });
 
   it("scales only the time-made rows of a growing table with the months, and a swept one only up to its window", () => {
-    expect(rowsAt(10, 120, TABLE_PLAN.audit, 12, 36)).toBe(370);
-    expect(rowsAt(10, 120, TABLE_PLAN.audit, 12, 12)).toBe(130);
-    expect(rowsAt(0, 40, TABLE_PLAN.session, 12, 36)).toBe(40);
-    expect(rowsAt(0, 40, TABLE_PLAN.session, 1, 36)).toBe(80);
-    expect(rowsAt(5, 0, TABLE_PLAN.tour, 12, 36)).toBe(5);
+    const rc = (fixed: number, time: number, ghost = 0) => ({ fixed, time, ghost });
+    expect(rowsAt(rc(10, 120), TABLE_PLAN.audit, 12, 36)).toBe(370);
+    expect(rowsAt(rc(10, 120), TABLE_PLAN.audit, 12, 12)).toBe(130);
+    expect(rowsAt(rc(0, 40), TABLE_PLAN.session, 12, 36)).toBe(40);
+    expect(rowsAt(rc(0, 40), TABLE_PLAN.session, 1, 36)).toBe(120);
+    expect(rowsAt(rc(5, 0), TABLE_PLAN.tour, 12, 36)).toBe(5);
+    // What deleted accounts left grows with the square of the months: more of them, each older.
+    expect(rowsAt(rc(0, 0, 100), TABLE_PLAN.audit, 12, 36)).toBe(900);
+    expect(rowsAt(rc(0, 0, 100), TABLE_PLAN.stripe_event, 12, 6)).toBe(25);
     expect(bytesAt(1_000, 10, 30)).toBe(3_000);
     expect(bytesAt(4_096, 0, 0)).toBe(4_096);
   });
@@ -197,25 +201,31 @@ describe("the fill", () => {
     activeDayShare: 1, restrictedItemShare: 0.5, viewerSignInsPerMonth: 60, signInsPerMonth: 60, tokenRevokesPerMonth: 1, tours: 2, images: 3, clips: 2,
   }, "everything");
 
-  async function filled(workspaces: number, seed = 1) {
+  async function filled(workspaces: number, seed = 1, churn = 0) {
     const dir = tempDir();
     const { db, path } = await freshDb(dir, "fill.sqlite");
-    const rows = fill(db, everything, workspaces, 12, seed);
+    const rows = fill(db, everything, workspaces, 12, seed, { churn });
     return { db, path, rows };
   }
+
+  const countOf = (db: NodeDb, table: string) => Number((db.raw.prepare(`SELECT count(*) AS n FROM "${table}"`).get() as { n: number }).n);
 
   it("writes rows that pass every check, trigger and foreign key of the schema, in every table but the transient ones", async () => {
     const { db, rows } = await filled(6);
     expect(db.raw.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     for (const [table, plan] of Object.entries(TABLE_PLAN)) {
-      const n = Number((db.raw.prepare(`SELECT count(*) AS n FROM "${table}"`).get() as { n: number }).n);
+      const n = countOf(db, table);
       if (plan.kind === "transient") expect(n, table).toBe(0);
       else expect(n, table).toBeGreaterThan(0);
       if (table !== "_migrations" && table !== "connect_key") {
-        const counted = rows.get(table) ?? { fixed: 0, time: 0 };
-        expect(counted.fixed + counted.time, table).toBe(n);
+        const counted = rows.get(table) ?? { fixed: 0, time: 0, ghost: 0 };
+        expect(counted.fixed + counted.time + counted.ghost, table).toBe(n);
       }
     }
+    // Deleted accounts leave audit lines and payment notices behind, and nothing else.
+    for (const [table, c] of rows) if (c.ghost > 0) expect(["audit", "stripe_event"], table).toContain(table);
+    expect(rows.get("audit")?.ghost).toBeGreaterThan(0);
+    expect(rows.get("stripe_event")?.ghost).toBeGreaterThan(0);
     // One account per workspace, as the schema wants; every published restricted tour holds the stub only.
     expect(db.raw.prepare("SELECT count(*) AS n FROM user").get()).toEqual({ n: 6 });
     const stubs = db.raw.prepare("SELECT count(*) AS n FROM snapshot s JOIN tour t ON t.id = s.tour_id WHERE t.access <> 'public' AND (s.data <> '{\"restricted\":true}' OR s.private_data IS NULL)").get();
@@ -223,9 +233,74 @@ describe("the fill", () => {
     db.close();
   });
 
+  /**
+   * Columns no row of the fill sets, each with why: the app writes them only in a moment the
+   * fill does not stand in (a replaced chapter, an admin's allowance, a cancelled plan), or they
+   * are left from older versions. A column added to the schema that the fill does not write
+   * fails the test below until it is written or named here.
+   */
+  const STAYS_NULL = new Set([
+    "tour.end_text", "tour.end_button_label", "tour.end_button_url", // the version 1 end card, before end_card JSON
+    "tour.access_set_by", // set only when a token states the access at a first publish over the API
+    "chapter.description", "chapter.revision", "chapter.replaced_version", "chapter.replaced_from", // set by a replace of a chapter
+    "step.caption", // the version 1 caption; no current writer
+    "workspace.storage_allowance_bytes", // an admin's allowance for one workspace
+    "workspace.subscription_cancel_at", "workspace.subscription_ended_at", // a cancelled plan
+    "workspace.checkout_session_id", "workspace.checkout_created_at", // cleared once the checkout is linked
+    "upload.tour_id", "upload.logo_key", "upload.logo_bytes", "upload.closing_at", "upload.replaces_chapter_id", "upload.base_revision", "upload.logo_declared_bytes", // an open upload of a new tour without a logo
+    "billing_warning.export_hold_since", // a download that held a removal back
+  ]);
+
+  it("sets every column of every table it fills in at least one row, or names why not", async () => {
+    const { db } = await filled(12);
+    const missing: string[] = [];
+    for (const [table, plan] of Object.entries(TABLE_PLAN)) {
+      if (plan.kind === "transient") continue;
+      const cols = (db.raw.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((c) => c.name);
+      for (const col of cols) {
+        if (STAYS_NULL.has(`${table}.${col}`)) continue;
+        const set = Number((db.raw.prepare(`SELECT count(*) AS n FROM "${table}" WHERE "${col}" IS NOT NULL`).get() as { n: number }).n);
+        if (set === 0) missing.push(`${table}.${col}`);
+      }
+    }
+    db.close();
+    expect(missing, "columns no row sets: write them in scripts/measure-db.ts or name them in STAYS_NULL with why").toEqual([]);
+  });
+
+  it("is told of every place the app writes an audit line, so the profile is reviewed when one is added", async () => {
+    const { readdirSync, readFileSync } = await import("node:fs");
+    const root = fileURLToPath(new URL("../src/", import.meta.url));
+    let calls = 0;
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (e.name.endsWith(".ts")) calls += (readFileSync(p, "utf8").match(/auditStatement\(/g) ?? []).length - (readFileSync(p, "utf8").match(/function auditStatement\(/g) ?? []).length;
+      }
+    };
+    walk(root);
+    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(54);
+  });
+
+  it("deletes and makes again the tours of a share of the workspaces with --churn, and the rows still pass every check", async () => {
+    const plain = await filled(10);
+    const churned = await filled(10, 1, 0.5);
+    expect(churned.db.raw.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    // The same workspaces and the same lines of the audit record; other tours.
+    expect(countOf(churned.db, "user")).toBe(countOf(plain.db, "user"));
+    expect(countOf(churned.db, "audit")).toBe(countOf(plain.db, "audit"));
+    const ids = (db: NodeDb) => JSON.stringify(db.raw.prepare("SELECT id FROM tour ORDER BY id").all());
+    expect(ids(churned.db)).not.toBe(ids(plain.db));
+    for (const t of ["tour", "step", "snapshot"]) expect(churned.rows.get(t)?.fixed, t).toBe(countOf(churned.db, t));
+    plain.db.close();
+    churned.db.close();
+  });
+
   it("gives the same rows for the same seed, and other rows for another seed", async () => {
     const dump = (db: NodeDb) =>
-      ["step", "snapshot", "audit", "media_object", "session", "rate_counter"].map((t) => JSON.stringify(db.raw.prepare(`SELECT * FROM "${t}" ORDER BY rowid`).all())).join("\n");
+      (db.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT IN ('_migrations', 'connect_key') AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[])
+        .map((t) => `${t.name}\n${JSON.stringify(db.raw.prepare(`SELECT * FROM "${t.name}" ORDER BY rowid`).all())}`)
+        .join("\n");
     const a = await filled(3);
     const b = await filled(3);
     const c = await filled(3, 2);
@@ -259,45 +334,68 @@ describe("the fill", () => {
     }
   });
 
-  it("measures the file after a VACUUM, with every table's bytes", async () => {
-    const { db, path } = await filled(4);
-    const m = measure(db, path);
+  it("measures the file as the fill left it and after a VACUUM, with every table's bytes", async () => {
+    const { db, path } = await filled(4, 1, 0.5);
+    const live = measure(db, path, { vacuum: false });
+    const vacuumed = measure(db, path, { vacuum: true });
     db.close();
-    expect(m.freePages).toBe(0);
-    expect(m.fileBytes).toBe(m.pageSize * m.pageCount);
-    expect(m.tables.map((t) => t.table).sort()).toEqual(Object.keys(TABLE_PLAN).sort());
-    const counted = m.tables.reduce((s, t) => s + t.bytes, 0) + m.schemaBytes;
-    expect(counted).toBe(m.fileBytes);
+    for (const m of [live, vacuumed]) {
+      expect(m.fileBytes).toBe(m.pageSize * m.pageCount);
+      expect(m.tables.map((t) => t.table).sort()).toEqual(Object.keys(TABLE_PLAN).sort());
+      const counted = m.tables.reduce((s, t) => s + t.bytes, 0) + m.schemaBytes + m.freePages * m.pageSize;
+      expect(counted).toBe(m.fileBytes);
+    }
+    expect(vacuumed.freePages).toBe(0);
+    expect(live.vacuumed).toBe(false);
+    expect(vacuumed.vacuumed).toBe(true);
+    // Indexes on random keys are not full until a VACUUM packs them.
+    expect(vacuumed.fileBytes).toBeLessThan(live.fileBytes);
   });
 });
 
 describe("the analysis", () => {
-  const size = (workspaces: number, bytes: number, auditBytes: number, auditRows: number) => ({
+  const measured = (workspaces: number, bytes: number, auditBytes: number, auditRows: number, vacuumed: boolean) => ({
+    fileBytes: bytes, pageSize: 4096, pageCount: bytes / 4096, freePages: 0, method: "dbstat" as const, schemaBytes: 4096, vacuumed,
+    tables: [
+      { table: "audit", rows: auditRows, tableBytes: auditBytes, indexBytes: 0, bytes: auditBytes, pages: 0 },
+      { table: "tour", rows: workspaces, tableBytes: bytes - auditBytes - 4096, indexBytes: 0, bytes: bytes - auditBytes - 4096, pages: 0 },
+    ],
+  });
+  /** One size: the live file 25% larger than the vacuumed one. */
+  const size = (workspaces: number, bytes: number, auditBytes: number, auditRows: number, ghostRows = 0) => ({
     workspaces,
     seconds: { fill: 0, measure: 0 },
-    rows: { audit: { fixed: 0, time: auditRows }, tour: { fixed: workspaces, time: 0 } },
-    measured: {
-      fileBytes: bytes, pageSize: 4096, pageCount: bytes / 4096, freePages: 0, method: "dbstat" as const, schemaBytes: 4096,
-      tables: [
-        { table: "audit", rows: auditRows, tableBytes: auditBytes, indexBytes: 0, bytes: auditBytes, pages: 0 },
-        { table: "tour", rows: workspaces, tableBytes: bytes - auditBytes - 4096, indexBytes: 0, bytes: bytes - auditBytes - 4096, pages: 0 },
-      ],
-    },
+    rows: { audit: { fixed: 0, time: auditRows - ghostRows, ghost: ghostRows }, tour: { fixed: workspaces, time: 0, ghost: 0 } },
+    live: measured(workspaces, bytes * 1.25, auditBytes * 1.25, auditRows, false),
+    vacuumed: measured(workspaces, bytes, auditBytes, auditRows, true),
   });
 
-  it("projects from the slope of the two largest sizes and grows the audit record with the months", () => {
-    const r = analyse(PROFILES.typical, [size(1_000, 200_704_000, 50_000_000, 300_000), size(100, 20_704_000, 5_000_000, 30_000)], 704_000, 12, false);
+  it("projects from the slope of the two largest sizes, the live file as the headline, and grows the audit record with the months", () => {
+    const r = analyse(PROFILES.typical, [size(1_000, 200_704_000, 50_000_000, 300_000), size(100, 20_704_000, 5_000_000, 30_000)], { live: 880_000, vacuumed: 704_000 }, 12, false);
     expect(r.sizes.map((s) => s.workspaces)).toEqual([100, 1_000]);
-    expect(r.marginalPerWorkspace).toBe(200_000);
-    expect(r.interceptBytes).toBe(704_000);
-    expect(r.bytesPerWorkspace).toBe(200_000);
-    expect(r.projected).toBe(10_000_704_000);
-    expect(r.share).toBeCloseTo(1.0000704);
-    const audit = r.time.find((t) => t.table === "audit");
+    const v = r.vacuumed;
+    expect(v.marginalPerWorkspace).toBe(200_000);
+    expect(v.interceptBytes).toBe(704_000);
+    expect(v.bytesPerWorkspace).toBe(200_000);
+    expect(v.projected).toBe(10_000_704_000);
+    expect(v.share).toBeCloseTo(1.0000704);
+    const audit = v.time.find((t) => t.table === "audit");
     expect(audit?.perWorkspace["12"]).toBe(50_000);
     expect(audit?.perWorkspace["36"]).toBe(150_000);
-    expect(r.totalAt["36"] - r.totalAt["12"]).toBe(100_000 * 50_000);
-    expect(r.tables[0].table).toBe("tour");
+    expect(v.totalAt["36"] - v.totalAt["12"]).toBe(100_000 * 50_000);
+    expect(v.tables[0].table).toBe("tour");
+    // The live file is the basis of the headline.
+    expect(r.live.marginalPerWorkspace).toBe(250_000);
+    expect(r.live.projected).toBe(12_500_880_000);
+    expect(r.live.bytesPerWorkspace).toBe(250_000);
+  });
+
+  it("grows what deleted accounts left with the square of the months", () => {
+    const r = analyse(PROFILES.typical, [size(100, 20_704_000, 6_000_000, 30_000, 10_000), size(1_000, 200_704_000, 60_000_000, 300_000, 100_000)], { live: 704_000, vacuumed: 704_000 }, 12, false);
+    const audit = r.vacuumed.time.find((t) => t.table === "audit");
+    // 200 time rows and 100 ghost rows per workspace at 12 months, 200 bytes a row: 36 months is 600 + 900 rows.
+    expect(audit?.perWorkspace["12"]).toBe(60_000);
+    expect(audit?.perWorkspace["36"]).toBe(300_000);
   });
 });
 
@@ -323,6 +421,20 @@ describe("the command line", () => {
     expect(o.seed).toBe(9);
     expect(o.writes).toBe(0);
     expect(o.keep).toBe(true);
+    expect(o.churn).toBe(0);
+    expect(parseArgs(["--churn", "0.3"], noFile).churn).toBe(0.3);
+    expect(parseArgs(["--churn", "1"], noFile).churn).toBe(1);
+    expect(() => parseArgs(["--churn", "1.5"], noFile)).toThrow("not a share");
+    expect(() => parseArgs(["--churn", "lots"], noFile)).toThrow("not a share");
+  });
+
+  it("keeps the sign-in rates within what the session rules need", () => {
+    // A session slides for 30 days and ends at 90, and the desktop app uses a token: well under one sign-in a week.
+    expect(PROFILES.typical.signInsPerMonth).toBe(1.5);
+    for (const p of Object.values(PROFILES)) expect(p.signInsPerMonth).toBeLessThan(4.5);
+    expect(PROFILES.light.signInsPerMonth).toBeLessThan(PROFILES.typical.signInsPerMonth);
+    expect(PROFILES.heavy.signInsPerMonth).toBeGreaterThan(PROFILES.typical.signInsPerMonth);
+    for (const p of Object.values(PROFILES)) expect(p.noticesPerRenewal).toBe(2);
   });
 
   it("runs a profile file alone, or after the named ones", () => {

@@ -61,6 +61,7 @@ import {
   type Options,
   type Profile,
   type Rng,
+  type RowCount,
   type SiteProfile,
 } from "./measure-db-model.ts";
 
@@ -105,31 +106,49 @@ function withSeededRandom<T>(rng: Rng, fn: () => T): T {
 
 // ---------------------------------------------------------------------------------------------
 // The writer: cached statements, row counts per table, split into rows made by what the account
-// keeps and rows made by time (for the projection to other months).
+// keeps, rows made by time, and rows deleted accounts left (for the projection to other months).
 
-export type RowCount = { fixed: number; time: number };
+export type { RowCount };
 
 export class Filler {
   readonly db: NodeDb;
   readonly rows = new Map<string, RowCount>();
+  /** While true, every row written is counted as left behind by a deleted account. */
+  ghost = false;
   private readonly stmts = new Map<string, StatementSync>();
 
   constructor(db: NodeDb) {
     this.db = db;
   }
 
-  /** Writes one row of `table`; `time` marks a row made by time (an audit line, a notice). */
-  put(table: string, sql: string, params: (string | number | null)[], time = false): void {
+  private prepared(sql: string): StatementSync {
     let s = this.stmts.get(sql);
     if (s === undefined) {
       s = this.db.raw.prepare(sql);
       this.stmts.set(sql, s);
     }
-    s.run(...params);
-    const c = this.rows.get(table) ?? { fixed: 0, time: 0 };
-    if (time) c.time++;
+    return s;
+  }
+
+  /** Writes one row of `table`; `time` marks a row made by time (an audit line, a notice). */
+  put(table: string, sql: string, params: (string | number | null)[], time = false): void {
+    this.prepared(sql).run(...params);
+    const c = this.rows.get(table) ?? { fixed: 0, time: 0, ghost: 0 };
+    if (this.ghost) c.ghost++;
+    else if (time) c.time++;
     else c.fixed++;
     this.rows.set(table, c);
+  }
+
+  /** Runs a statement that adds no row (an update, a delete), prepared once; returns the rows it changed. */
+  exec(sql: string, params: (string | number | null)[]): number {
+    return Number(this.prepared(sql).run(...params).changes);
+  }
+
+  /** Takes `n` rows of `table` that kept things off the count, after a delete. */
+  forget(table: string, n: number): void {
+    const c = this.rows.get(table);
+    if (c !== undefined) c.fixed -= n;
   }
 }
 
@@ -289,6 +308,82 @@ function fillSiteAfter(f: Filler, rng: Rng, ctx: Ctx, site: SiteProfile, adminWo
   siteCounters(f, rng, ctx);
 }
 
+/**
+ * The renewals of a paying workspace between `from` and `to`: each moves the paid period's end,
+ * which src/billing.ts writes with a billing_changed line, and leaves the notices the app acted
+ * on in stripe_event (only those are stored; the others are answered and forgotten).
+ */
+function renewals(f: Filler, rng: Rng, ctx: Ctx, p: Profile, ws: string, from: number, to: number): void {
+  const n = rng.count((p.renewalsPerMonth * Math.max(0, to - from)) / MONTH);
+  for (let i = 0; i < n; i++) {
+    const at = timeIn(rng, from, to);
+    audit(f, rng, ctx, at, { event: "billing_changed", workspaceId: ws, detail: { status: "active", was: "active", cancelling: 0, linked: 0 } }, true);
+    for (let k = 0; k < p.noticesPerRenewal; k++) f.put("stripe_event", "INSERT INTO stripe_event (id, received_at) VALUES (?, ?)", [`evt_${rng.alnum(24)}`, at + k * 1_000], true);
+  }
+}
+
+/**
+ * What one deleted account left: its audit lines and its payment notices. Account removal
+ * (src/account-removal.ts) deletes the account's own rows but never the audit record, and
+ * stripe_event names no workspace, so both stay. The account lived from the start of the months
+ * until a time spread over them, did what the profile says while it lived, and its deletion
+ * was recorded. Counted apart, as rows that grow with the square of the months.
+ */
+function fillGhost(f: Filler, rng: Rng, p: Profile, ctx: Ctx, adminUser: string): void {
+  f.ghost = true;
+  try {
+    const ws = ids.of(rng, "ws");
+    const uid = ids.of(rng, "usr");
+    const born = ctx.start;
+    const gone = timeIn(rng, born + DAY, NOW);
+    const life = (perMonth: number) => {
+      const n = rng.count(perMonth * ((gone - born) / MONTH));
+      return Array.from({ length: n }, () => timeIn(rng, born, gone));
+    };
+    audit(f, rng, ctx, born, { event: "invite_accepted", userId: uid, workspaceId: ws, subject: ids.of(rng, "inv") }, true);
+    audit(f, rng, ctx, born, { event: "signin", userId: uid, workspaceId: ws, subject: ids.of(rng, "ses") }, true);
+    for (const t of ctx.terms) if (t.at < gone) audit(f, rng, ctx, Math.max(born, t.at), { event: "terms_agreed", userId: uid, workspaceId: ws, subject: t.id }, true);
+    for (const at of life(p.signInsPerMonth)) {
+      audit(f, rng, ctx, at, { event: "signin_link_sent", userId: uid, workspaceId: ws }, true);
+      audit(f, rng, ctx, at + 45_000, { event: "signin", userId: uid, workspaceId: ws, subject: ids.of(rng, "ses") }, true);
+    }
+    // Viewer sign-ins only for an account that had something restricted.
+    const restrictedTours = p.tours * p.publishedShare * p.restrictedTourShare;
+    const restrictedItems = (p.images + p.clips) * p.restrictedItemShare;
+    if (rng.chance(1 - Math.exp(-(restrictedTours + restrictedItems)))) {
+      for (const at of life(p.viewerSignInsPerMonth)) {
+        audit(f, rng, ctx, at, { event: "viewer_link_sent", subject: ids.of(rng, "vco") }, true);
+        audit(f, rng, ctx, at + 60_000, { event: "viewer_signin", subject: ids.of(rng, "vse") }, true);
+      }
+    }
+    const tokens = rng.count(p.connectedComputers) + life(p.tokenRevokesPerMonth).length;
+    for (let i = 0; i < tokens; i++) {
+      const at = timeIn(rng, born, gone);
+      const tok = ids.of(rng, "tok");
+      const request = ids.of(rng, "crq");
+      audit(f, rng, ctx, at, { event: "connection_confirmed", userId: uid, workspaceId: ws, subject: tok, detail: { request } }, true);
+      audit(f, rng, ctx, at + 5_000, { event: "connection_collected", userId: uid, workspaceId: ws, subject: tok, detail: { request } }, true);
+    }
+    if (p.tours > 0) {
+      for (const at of life(p.accessChangesPerMonth)) {
+        audit(f, rng, ctx, at, { event: "tour_access_changed", userId: uid, workspaceId: ws, subject: ids.of(rng, "tour"), detail: { from: "public", to: "people", viewers_before: 0, viewers: 1, by: "session" } }, true);
+      }
+    }
+    for (const at of life(p.exportsPerMonth)) audit(f, rng, ctx, at, { event: "data_exported", userId: uid, workspaceId: ws }, true);
+    for (const at of life(p.otherAuditPerMonth)) audit(f, rng, ctx, at, { event: "signout", userId: uid, workspaceId: ws, subject: ids.of(rng, "ses") }, true);
+    if (rng.chance(p.payingShare)) {
+      const paid = timeIn(rng, born, Math.min(gone, born + 30 * DAY));
+      audit(f, rng, ctx, paid, { event: "billing_checkout_started", userId: uid, workspaceId: ws }, true);
+      audit(f, rng, ctx, paid + 60_000, { event: "billing_changed", workspaceId: ws, detail: { status: "active", was: "none", cancelling: 0, linked: 1 } }, true);
+      renewals(f, rng, ctx, p, ws, paid, gone);
+      audit(f, rng, ctx, gone - 60_000, { event: "billing_cancelled_for_deletion", userId: adminUser, workspaceId: ws, detail: { checkout: 0 } }, true);
+    }
+    audit(f, rng, ctx, gone, { event: "account_deleted", userId: adminUser, workspaceId: ws, subject: uid }, true);
+  } finally {
+    f.ghost = false;
+  }
+}
+
 /** Buckets a workspace's own requests count under (src/rate.ts), with their windows. */
 const WORKSPACE_BUCKETS = [
   LIMITS_SIGNIN.linkRecipient, LIMITS_SIGNIN.linkRecipientDay, LIMITS_SIGNIN.linkNetwork, LIMITS_SIGNIN.codeNetwork,
@@ -297,97 +392,13 @@ const WORKSPACE_BUCKETS = [
 ];
 
 /**
- * One workspace and everything it holds, as after `ctx.months` of use. Returns its ids for the
- * site rows (the first workspace is the admin's).
+ * Tours: one upload per chapter, committed as src/uploads.ts commits it; published ones with
+ * their snapshot as src/publish.ts builds it. Returns the restricted tours' viewer lists and the ids.
  */
-export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ctx: Ctx): { workspaceId: string; userId: string } {
-  const ws = ids.of(rng, "ws");
-  const uid = ids.of(rng, "usr");
-  const created = ctx.start + rng.int(0, DAY - 1);
-  const username = `user${index}${rng.b32(3)}`;
-  const email = emailOf(rng, `owner${index}`);
-
-  // The workspace, its account, membership and sign-in method: an accepted invite (src/invites.ts).
-  const wsStmt = newWorkspaceStatement({ config: { billing: BILLING_ON } }, ws, username, created);
-  f.put("workspace", wsStmt.sql, wsStmt.params);
-  const paying = rng.chance(p.payingShare);
-  if (paying) {
-    // As src/billing.ts writes a linked subscription and its last confirmation (UPDATE, so it does not count a row).
-    f.db.raw.prepare(
-      "UPDATE workspace SET stripe_customer_id = ?, stripe_subscription_id = ?, subscription_status = 'active', subscription_period_end = ?, subscription_cancel_at = NULL, subscription_cancel_at_period_end = 0, subscription_ended_at = NULL, billing_checked_at = ?, billing_check_ok = 1, billing_confirmed_until = ? WHERE id = ?",
-    ).run(`cus_${rng.alnum(14)}`, `sub_${rng.alnum(24)}`, NOW + rng.int(1, 30) * DAY, NOW - rng.int(1, 3_600_000), NOW + DAY, ws);
-  }
-  f.put("user", "INSERT INTO user (id, workspace_id, email, created_at, username, status, is_admin) VALUES (?, ?, ?, ?, ?, 'active', ?)", [uid, ws, email, created, username, index === 0 ? 1 : 0]);
-  f.put("membership", "INSERT INTO membership (workspace_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)", [ws, uid, created]);
-  f.put("signin_method", "INSERT INTO signin_method (user_id, kind, created_at) VALUES (?, 'email_link', ?)", [uid, created]);
-  audit(f, rng, ctx, created, { event: "invite_accepted", userId: uid, workspaceId: ws, subject: ids.of(rng, "inv") }, false);
-
-  // Terms: the account agrees to every version, the first at once (src/terms.ts).
-  ctx.terms.forEach((t, i) => {
-    const at = Math.max(created, t.at) + rng.int(0, 5 * DAY);
-    const when = Math.min(at, NOW);
-    f.put("terms_agreement", "INSERT INTO terms_agreement (user_id, terms_id, agreed_at) VALUES (?, ?, ?)", [uid, t.id, when], i > 0);
-    audit(f, rng, ctx, when, { event: "terms_agreed", userId: uid, workspaceId: ws, subject: t.id }, i > 0);
-  });
-
-  // An email change on record, kept and replaced on each change (src/email-change.ts).
-  if (rng.chance(p.emailChangeShare)) {
-    const at = timeIn(rng, created, NOW);
-    f.put("email_change", "INSERT INTO email_change (id, user_id, new_email, code_hash, created_at, used_at) VALUES (?, ?, ?, ?, ?, ?)", [ids.of(rng, "emc"), uid, emailOf(rng, `new${index}`), ids.hash(rng), at, at + 120_000]);
-    audit(f, rng, ctx, at, { event: "email_change_requested", userId: uid, workspaceId: ws, subject: uid }, false);
-  }
-
-  // Sign-ins: each leaves a link and a sign-in line in the audit record (src/signin.ts, src/sessions.ts).
-  for (const at of overMonths(rng, ctx, p.signInsPerMonth, created)) {
-    audit(f, rng, ctx, at, { event: "signin_link_sent", userId: uid, workspaceId: ws }, true);
-    audit(f, rng, ctx, at + 45_000, { event: "signin", userId: uid, workspaceId: ws, subject: ids.of(rng, "ses") }, true);
-  }
-  // The browsers signed in now: a session lasts 30 days after its last use, at most 90 days.
-  const liveSessions: string[] = [];
-  const sessions = rng.count(p.liveSessions * windowFill("session", ctx));
-  for (let i = 0; i < sessions; i++) {
-    const id = ids.of(rng, "ses");
-    const born = timeIn(rng, Math.max(created, NOW - 60 * DAY), NOW - 60_000);
-    const used = timeIn(rng, Math.max(born, NOW - 29 * DAY), NOW);
-    f.put("session", "INSERT INTO session (id, user_id, hash, label, created_at, last_used_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [
-      id, uid, ids.hash(rng), sessionLabel(null), born, used, Math.min(used + SESSION_MS, born + 90 * DAY),
-    ], true);
-    liveSessions.push(id);
-  }
-  // Sign-in codes of the last day (15 minutes each, swept a day later).
-  const codes = rng.count((p.signInsPerMonth / 30) * windowFill("signin_code", ctx));
-  for (let i = 0; i < codes; i++) {
-    const at = timeIn(rng, Math.max(created, NOW - DAY), NOW - 60_000);
-    const used = rng.chance(0.9);
-    f.put("signin_code", "INSERT INTO signin_code (id, user_id, hash, created_at, expires_at, used_at, session_id) VALUES (?, ?, ?, ?, ?, ?, ?)", [
-      ids.of(rng, "sic"), uid, ids.hash(rng), at, at + 900_000, used ? at + 40_000 : null, used ? ids.of(rng, "ses") : null,
-    ], true);
-  }
-
-  // Connected computers: live sign-in tokens, and revoked ones, which are kept (src/connect.ts, src/tokens.ts).
-  const connect = (revokedAt: number | null, time: boolean) => {
-    const tok = ids.of(rng, "tok");
-    const at = revokedAt === null ? timeIn(rng, created, NOW) : timeIn(rng, created, revokedAt);
-    f.put("api_token", "INSERT INTO api_token (id, workspace_id, name, hash, created_at, kind, user_id, last_used_at, revoked_at) VALUES (?, ?, ?, ?, ?, 'sign_in', ?, ?, ?)", [
-      tok, ws, `${rng.pick(["Work", "Home", "Office", "Studio"])} laptop ${rng.int(1, 9)}`, ids.hash(rng), at, uid, revokedAt ?? timeIn(rng, at, NOW), revokedAt,
-    ], time);
-    const request = ids.of(rng, "crq");
-    audit(f, rng, ctx, at, { event: "connection_confirmed", userId: uid, workspaceId: ws, subject: tok, detail: { request } }, time);
-    audit(f, rng, ctx, at + 5_000, { event: "connection_collected", userId: uid, workspaceId: ws, subject: tok, detail: { request } }, time);
-    if (revokedAt !== null) audit(f, rng, ctx, revokedAt, { event: "token_revoked", userId: uid, workspaceId: ws, subject: tok }, time);
-  };
-  for (let i = rng.count(p.connectedComputers); i > 0; i--) connect(null, false);
-  for (const at of overMonths(rng, ctx, p.tokenRevokesPerMonth, created)) connect(at, true);
-  if (index === 0) {
-    // The first workspace was made by the site's setup, with its first token (src/workspaces.ts).
-    f.put("api_token", "INSERT INTO api_token (id, workspace_id, name, hash, created_at, user_id) VALUES (?, ?, ?, ?, ?, ?)", [ids.of(rng, "tok"), ws, "First token", ids.hash(rng), created, uid]);
-  }
-
-  // Tours: one upload per chapter, committed as src/uploads.ts commits it; published ones with
-  // their snapshot as src/publish.ts builds it.
+function fillTours(f: Filler, rng: Rng, p: Profile, ws: string, created: number, count: number): { tourTargets: { target: string; emails: string[] }[]; tourIds: string[] } {
   const tourTargets: { target: string; emails: string[] }[] = [];
   const tourIds: string[] = [];
-  for (let t = rng.count(p.tours); t > 0; t--) {
+  for (let t = count; t > 0; t--) {
     const tourId = ids.of(rng, "tour");
     const slug = rng.b32(10);
     const title = rng.words(Math.min(200, rng.around(p.tourTitleChars)));
@@ -447,6 +458,106 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
       tourTargets.push({ target: slug, emails });
     }
   }
+  return { tourTargets, tourIds };
+}
+
+/**
+ * One workspace and everything it holds, as after `ctx.months` of use. Returns its ids for the
+ * site rows (the first workspace is the admin's).
+ */
+export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ctx: Ctx): { workspaceId: string; userId: string; created: number } {
+  const ws = ids.of(rng, "ws");
+  const uid = ids.of(rng, "usr");
+  const created = ctx.start + rng.int(0, DAY - 1);
+  const username = `user${index}${rng.b32(3)}`;
+  const email = emailOf(rng, `owner${index}`);
+
+  // The workspace, its account, membership and sign-in method: an accepted invite (src/invites.ts).
+  const wsStmt = newWorkspaceStatement({ config: { billing: BILLING_ON } }, ws, username, created);
+  f.put("workspace", wsStmt.sql, wsStmt.params);
+  const paying = rng.chance(p.payingShare);
+  if (paying) {
+    // As src/billing.ts writes a linked subscription and its last confirmation (UPDATE, so it does not count a row).
+    f.exec(
+      "UPDATE workspace SET stripe_customer_id = ?, stripe_subscription_id = ?, subscription_status = 'active', subscription_period_end = ?, subscription_cancel_at = NULL, subscription_cancel_at_period_end = 0, subscription_ended_at = NULL, billing_checked_at = ?, billing_check_ok = 1, billing_confirmed_until = ? WHERE id = ?",
+      [`cus_${rng.alnum(14)}`, `sub_${rng.alnum(24)}`, NOW + rng.int(1, 30) * DAY, NOW - rng.int(1, 3_600_000), NOW + DAY, ws],
+    );
+  }
+  f.put("user", "INSERT INTO user (id, workspace_id, email, created_at, username, status, is_admin) VALUES (?, ?, ?, ?, ?, 'active', ?)", [uid, ws, email, created, username, index === 0 ? 1 : 0]);
+  f.put("membership", "INSERT INTO membership (workspace_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)", [ws, uid, created]);
+  f.put("signin_method", "INSERT INTO signin_method (user_id, kind, created_at) VALUES (?, 'email_link', ?)", [uid, created]);
+  // Accepting the invite signs the new account in, in the same batch (src/invites.ts).
+  audit(f, rng, ctx, created, { event: "invite_accepted", userId: uid, workspaceId: ws, subject: ids.of(rng, "inv") }, false);
+  audit(f, rng, ctx, created, { event: "signin", userId: uid, workspaceId: ws, subject: ids.of(rng, "ses") }, false);
+
+  // Terms: the account agrees to every version, the first at once (src/terms.ts).
+  ctx.terms.forEach((t, i) => {
+    const at = Math.max(created, t.at) + rng.int(0, 5 * DAY);
+    const when = Math.min(at, NOW);
+    f.put("terms_agreement", "INSERT INTO terms_agreement (user_id, terms_id, agreed_at) VALUES (?, ?, ?)", [uid, t.id, when], i > 0);
+    audit(f, rng, ctx, when, { event: "terms_agreed", userId: uid, workspaceId: ws, subject: t.id }, i > 0);
+  });
+
+  // An email change on record, kept and replaced on each change (src/email-change.ts).
+  if (rng.chance(p.emailChangeShare)) {
+    const at = timeIn(rng, created, NOW);
+    f.put("email_change", "INSERT INTO email_change (id, user_id, new_email, code_hash, created_at, used_at) VALUES (?, ?, ?, ?, ?, ?)", [ids.of(rng, "emc"), uid, emailOf(rng, `new${index}`), ids.hash(rng), at, at + 120_000]);
+    audit(f, rng, ctx, at, { event: "email_change_requested", userId: uid, workspaceId: ws, subject: uid }, false);
+  }
+
+  // Sign-ins: each leaves a link and a sign-in line in the audit record (src/signin.ts, src/sessions.ts).
+  for (const at of overMonths(rng, ctx, p.signInsPerMonth, created)) {
+    audit(f, rng, ctx, at, { event: "signin_link_sent", userId: uid, workspaceId: ws }, true);
+    audit(f, rng, ctx, at + 45_000, { event: "signin", userId: uid, workspaceId: ws, subject: ids.of(rng, "ses") }, true);
+  }
+  // The browsers signed in now: a session lasts 30 days after its last use and ends 90 days
+  // after it was made (src/sessions.ts). Signed-out ones are kept 30 days more before the sweep.
+  const sessions = rng.count(p.liveSessions * windowFill("session", ctx));
+  for (let i = 0; i < sessions; i++) {
+    const born = timeIn(rng, Math.max(created, NOW - 89 * DAY), NOW - 60_000);
+    const used = timeIn(rng, Math.max(born, NOW - 29 * DAY), NOW);
+    f.put("session", "INSERT INTO session (id, user_id, hash, label, created_at, last_used_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [
+      ids.of(rng, "ses"), uid, ids.hash(rng), sessionLabel(null), born, used, Math.min(used + SESSION_MS, born + 90 * DAY),
+    ], true);
+  }
+  const revoked = rng.count(p.liveSessions * 0.25 * windowFill("session", ctx));
+  for (let i = 0; i < revoked; i++) {
+    const born = timeIn(rng, Math.max(created, NOW - 60 * DAY), NOW - 120_000);
+    const gone = timeIn(rng, Math.max(born, NOW - 29 * DAY), NOW);
+    f.put("session", "INSERT INTO session (id, user_id, hash, label, created_at, last_used_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+      ids.of(rng, "ses"), uid, ids.hash(rng), sessionLabel(null), born, gone, Math.min(gone + SESSION_MS, born + 90 * DAY), gone,
+    ], true);
+  }
+  // Sign-in codes of the last day (15 minutes each, swept a day later).
+  const codes = rng.count((p.signInsPerMonth / 30) * windowFill("signin_code", ctx));
+  for (let i = 0; i < codes; i++) {
+    const at = timeIn(rng, Math.max(created, NOW - DAY), NOW - 60_000);
+    const used = rng.chance(0.9);
+    f.put("signin_code", "INSERT INTO signin_code (id, user_id, hash, created_at, expires_at, used_at, session_id) VALUES (?, ?, ?, ?, ?, ?, ?)", [
+      ids.of(rng, "sic"), uid, ids.hash(rng), at, at + 900_000, used ? at + 40_000 : null, used ? ids.of(rng, "ses") : null,
+    ], true);
+  }
+
+  // Connected computers: live sign-in tokens, and revoked ones, which are kept (src/connect.ts, src/tokens.ts).
+  const connect = (revokedAt: number | null, time: boolean) => {
+    const tok = ids.of(rng, "tok");
+    const at = revokedAt === null ? timeIn(rng, created, NOW) : timeIn(rng, created, revokedAt);
+    f.put("api_token", "INSERT INTO api_token (id, workspace_id, name, hash, created_at, kind, user_id, last_used_at, revoked_at) VALUES (?, ?, ?, ?, ?, 'sign_in', ?, ?, ?)", [
+      tok, ws, `${rng.pick(["Work", "Home", "Office", "Studio"])} laptop ${rng.int(1, 9)}`, ids.hash(rng), at, uid, revokedAt ?? timeIn(rng, at, NOW), revokedAt,
+    ], time);
+    const request = ids.of(rng, "crq");
+    audit(f, rng, ctx, at, { event: "connection_confirmed", userId: uid, workspaceId: ws, subject: tok, detail: { request } }, time);
+    audit(f, rng, ctx, at + 5_000, { event: "connection_collected", userId: uid, workspaceId: ws, subject: tok, detail: { request } }, time);
+    if (revokedAt !== null) audit(f, rng, ctx, revokedAt, { event: "token_revoked", userId: uid, workspaceId: ws, subject: tok }, time);
+  };
+  for (let i = rng.count(p.connectedComputers); i > 0; i--) connect(null, false);
+  for (const at of overMonths(rng, ctx, p.tokenRevokesPerMonth, created)) connect(at, true);
+  if (index === 0) {
+    // The first workspace was made by the site's setup, with its first token (src/workspaces.ts).
+    f.put("api_token", "INSERT INTO api_token (id, workspace_id, name, hash, created_at, user_id) VALUES (?, ?, ?, ?, ?, ?)", [ids.of(rng, "tok"), ws, "First token", ids.hash(rng), created, uid]);
+  }
+
+  const { tourTargets, tourIds } = fillTours(f, rng, p, ws, created, rng.count(p.tours));
 
   // Shared images and clips (src/media.ts), with their parts, previews and viewer lists (src/media-access.ts).
   const itemTargets: { target: string; emails: string[] }[] = [];
@@ -510,7 +621,7 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
     f.put("stripe_checkout", "INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, paid_noted_at) VALUES (?, ?, ?, ?, ?)", [`cs_${rng.alnum(63)}`, ws, at, at + DAY, at + 120_000]);
     audit(f, rng, ctx, at, { event: "billing_checkout_started", userId: uid, workspaceId: ws }, false);
     audit(f, rng, ctx, at + 60_000, { event: "billing_changed", workspaceId: ws, detail: { status: "active", was: "none", cancelling: 0, linked: 1 } }, false);
-    for (const when of overMonths(rng, ctx, p.paymentEventsPerMonth, at)) f.put("stripe_event", "INSERT INTO stripe_event (id, received_at) VALUES (?, ?)", [`evt_${rng.alnum(24)}`, when], true);
+    renewals(f, rng, ctx, p, ws, at, NOW);
   }
   if (rng.chance(p.billingWarningShare)) {
     // A lapsed payment's removal warnings, 30 and 7 days before (src/billing-sweep.ts).
@@ -557,7 +668,7 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
       f.put("rate_counter", "INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?)", [limit.bucket, ids.hash(rng), at - (at % limit.windowMs), rng.int(1, Math.max(1, limit.most))], true);
     }
   }
-  return { workspaceId: ws, userId: uid };
+  return { workspaceId: ws, userId: uid, created };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -576,10 +687,30 @@ export function workspaceSeed(seed: number, profile: string, months: number, ind
   return (hash32(`${seed}/${profile}/${months}`) + Math.imul(index, 0x9e3779b1)) >>> 0;
 }
 
-/** Fills `db` with `workspaces` accounts of profile `p`, in transactions of 200 accounts. */
-export function fill(db: NodeDb, p: Profile, workspaces: number, months: number, seed: number, site: SiteProfile = SITE_DEFAULTS): Map<string, RowCount> {
+/** Deletes the tours of one workspace with everything that hangs off them, child rows first. */
+function deleteTours(f: Filler, ws: string): number {
+  const owned = "IN (SELECT id FROM tour WHERE workspace_id = ?)";
+  for (const table of ["snapshot_object", "snapshot", "tour_viewer", "step", "chapter"]) f.forget(table, f.exec(`DELETE FROM ${table} WHERE tour_id ${owned}`, [ws]));
+  const n = f.exec("DELETE FROM tour WHERE workspace_id = ?", [ws]);
+  f.forget("tour", n);
+  return n;
+}
+
+export type FillOptions = {
+  /** Share of workspaces whose tours are deleted and made again after the fill (--churn). */
+  churn?: number;
+  site?: SiteProfile;
+};
+
+/**
+ * Fills `db` with `workspaces` accounts of profile `p`, in transactions of 200 accounts, with
+ * what the accounts deleted over the months left behind. With `churn`, a share of the
+ * workspaces then has its tours deleted and made again, as real use deletes and adds tours.
+ */
+export function fill(db: NodeDb, p: Profile, workspaces: number, months: number, seed: number, opts: FillOptions = {}): Map<string, RowCount> {
+  const site = opts.site ?? SITE_DEFAULTS;
   const f = new Filler(db);
-  // Speed only: no file sync while filling a throwaway file. VACUUM rewrites every page after.
+  // Speed only: no file sync while filling a throwaway file, and a page cache of 256 MB.
   db.raw.exec("PRAGMA synchronous = OFF");
   db.raw.exec("PRAGMA cache_size = -262144");
   const siteRng = makeRng(hash32(`${seed}/${p.name}/${months}/site`));
@@ -588,32 +719,64 @@ export function fill(db: NodeDb, p: Profile, workspaces: number, months: number,
   const terms = Array.from({ length: versions }, (_, i) => ({ id: ids.of(siteRng, "trm"), at: i === 0 ? start : start + Math.floor((i * (NOW - start)) / versions) }));
   const ctx: Ctx = { months, start, terms, deps: { db, now: () => NOW } as unknown as Deps };
   const BATCH = 200;
-  for (let from = 0; from < workspaces; from += BATCH) {
-    db.raw.exec("BEGIN");
-    try {
-      if (from === 0) fillSiteFirst(f, siteRng, ctx, site);
-      for (let i = from; i < Math.min(workspaces, from + BATCH); i++) {
-        const first = fillWorkspace(f, makeRng(workspaceSeed(seed, p.name, months, i)), p, i, ctx);
-        if (i === 0) fillSiteAfter(f, siteRng, ctx, site, first.workspaceId, first.userId);
+  const made: { workspaceId: string; created: number }[] = [];
+  let admin = "";
+  const inBatches = (count: number, one: (i: number) => void) => {
+    for (let from = 0; from < count; from += BATCH) {
+      db.raw.exec("BEGIN");
+      try {
+        for (let i = from; i < Math.min(count, from + BATCH); i++) one(i);
+        db.raw.exec("COMMIT");
+      } catch (err) {
+        if (db.raw.isTransaction) db.raw.exec("ROLLBACK");
+        throw err;
       }
-      db.raw.exec("COMMIT");
-    } catch (err) {
-      if (db.raw.isTransaction) db.raw.exec("ROLLBACK");
-      throw err;
     }
+  };
+  inBatches(workspaces, (i) => {
+    if (i === 0) fillSiteFirst(f, siteRng, ctx, site);
+    const w = fillWorkspace(f, makeRng(workspaceSeed(seed, p.name, months, i)), p, i, ctx);
+    if (i === 0) {
+      fillSiteAfter(f, siteRng, ctx, site, w.workspaceId, w.userId);
+      admin = w.userId;
+    }
+    made.push(w);
+    // The accounts deleted over the months, one for every live one by the profile's yearly share
+    // (the live ones replace them), each with what it left behind. A stream of its own, so the
+    // live rows do not change with the share.
+    const ghosts = makeRng(workspaceSeed(seed, `${p.name}/deleted`, months, i));
+    for (let g = ghosts.count((p.churnShare * months) / 12); g > 0; g--) fillGhost(f, ghosts, p, ctx, admin);
+  });
+  const churn = opts.churn ?? 0;
+  if (churn > 0) {
+    const churnRng = makeRng(hash32(`${seed}/${p.name}/${months}/churn`));
+    const chosen = made.filter(() => churnRng.chance(churn));
+    inBatches(chosen.length, (i) => {
+      const w = chosen[i];
+      const n = deleteTours(f, w.workspaceId);
+      fillTours(f, makeRng(workspaceSeed(seed, `${p.name}/churn`, months, i)), p, w.workspaceId, w.created, n);
+    });
   }
   db.raw.exec("PRAGMA synchronous = FULL");
   return f.rows;
 }
 
 export type TableSize = { table: string; rows: number; tableBytes: number; indexBytes: number; bytes: number; pages: number };
-export type Measured = { fileBytes: number; pageSize: number; pageCount: number; freePages: number; method: "dbstat" | "estimate"; tables: TableSize[]; schemaBytes: number };
+export type Measured = { fileBytes: number; pageSize: number; pageCount: number; freePages: number; method: "dbstat" | "estimate"; tables: TableSize[]; schemaBytes: number; vacuumed: boolean };
 
-/** Checkpoint, VACUUM, checkpoint again, then the file's size and what every table and index takes. */
-export function measure(db: NodeDb, path: string): Measured {
+/**
+ * The file's size and what every table and index takes, after a checkpoint, so the whole
+ * database is in the file. With `vacuum`, after a VACUUM (and a second checkpoint): every page
+ * rewritten full. Without, as the fill left it: the live-like figure, since the app never runs
+ * VACUUM and sets no auto_vacuum, so its indexes on random text keys stay part-empty and pages
+ * freed by deletes stay in the file.
+ */
+export function measure(db: NodeDb, path: string, opts: { vacuum: boolean }): Measured {
   db.raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-  db.raw.exec("VACUUM");
-  db.raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  if (opts.vacuum) {
+    db.raw.exec("VACUUM");
+    db.raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  }
   const one = (sql: string) => Number(Object.values(db.raw.prepare(sql).get() as Record<string, unknown>)[0]);
   const pageSize = one("PRAGMA page_size");
   const pageCount = one("PRAGMA page_count");
@@ -658,7 +821,7 @@ export function measure(db: NodeDb, path: string): Measured {
     }
   }
   for (const s of sizes.values()) s.bytes = s.tableBytes + s.indexBytes;
-  return { fileBytes: statSync(path).size, pageSize, pageCount, freePages, method, tables: [...sizes.values()], schemaBytes };
+  return { fileBytes: statSync(path).size, pageSize, pageCount, freePages, method, tables: [...sizes.values()], schemaBytes, vacuumed: opts.vacuum };
 }
 
 export type WriteRate = { name: string; how: string; writes: number; seconds: number; perSecond: number; meanMs: number };
@@ -712,7 +875,7 @@ export async function writeRates(path: string, writes: number): Promise<WriteRat
 // ---------------------------------------------------------------------------------------------
 // One profile: every size, then the arithmetic.
 
-export type SizeResult = { workspaces: number; seconds: { fill: number; measure: number }; rows: Record<string, RowCount>; measured: Measured };
+export type SizeResult = { workspaces: number; seconds: { fill: number; measure: number }; rows: Record<string, RowCount>; live: Measured; vacuumed: Measured };
 export type TableResult = {
   table: string;
   kind: string;
@@ -727,9 +890,8 @@ export type TableResult = {
   empty: boolean;
 };
 export type TimeResult = { table: string; kind: string; perWorkspace: Record<string, number>; projected50k: Record<string, number> };
-export type ProfileResult = {
-  profile: Profile;
-  sizes: SizeResult[];
+/** The arithmetic on one basis: the files as the fill left them (live), or after a VACUUM. */
+export type Basis = {
   emptyBytes: number;
   bytesPerWorkspace: number;
   marginalPerWorkspace: number;
@@ -740,22 +902,21 @@ export type ProfileResult = {
   tables: TableResult[];
   time: TimeResult[];
   totalAt: Record<string, number>;
-  scaledDown: boolean;
 };
+export type ProfileResult = { profile: Profile; sizes: SizeResult[]; scaledDown: boolean; live: Basis; vacuumed: Basis };
 
-/** What the run found, from the measured sizes: the arithmetic of the report. */
-export function analyse(profile: Profile, sizes: SizeResult[], emptyBytes: number, months: number, scaledDown: boolean): ProfileResult {
-  const sorted = [...sizes].sort((a, b) => a.workspaces - b.workspaces);
+function basisOf(sorted: SizeResult[], which: "live" | "vacuumed", emptyBytes: number, months: number): Basis {
   const largest = sorted[sorted.length - 1];
-  const bytesPerWs = perWorkspace(largest.measured.fileBytes, emptyBytes, largest.workspaces);
+  const m = largest[which];
+  const bytesPerWs = perWorkspace(m.fileBytes, emptyBytes, largest.workspaces);
   const slope =
     sorted.length >= 2
-      ? marginal({ workspaces: sorted[sorted.length - 2].workspaces, bytes: sorted[sorted.length - 2].measured.fileBytes }, { workspaces: largest.workspaces, bytes: largest.measured.fileBytes })
+      ? marginal({ workspaces: sorted[sorted.length - 2].workspaces, bytes: sorted[sorted.length - 2][which].fileBytes }, { workspaces: largest.workspaces, bytes: m.fileBytes })
       : bytesPerWs;
-  const intercept = largest.measured.fileBytes - slope * largest.workspaces;
+  const intercept = m.fileBytes - slope * largest.workspaces;
   const projected = project(intercept, slope, TARGET_WORKSPACES);
-  const dataBytes = largest.measured.tables.reduce((s, t) => s + t.bytes, 0);
-  const tables: TableResult[] = largest.measured.tables
+  const dataBytes = m.tables.reduce((s, t) => s + t.bytes, 0);
+  const tables: TableResult[] = m.tables
     .map((t) => {
       const plan = TABLE_PLAN[t.table] ?? { kind: "unknown", why: "not in the plan" };
       return {
@@ -764,29 +925,33 @@ export function analyse(profile: Profile, sizes: SizeResult[], emptyBytes: numbe
       };
     })
     .sort((a, b) => b.bytes - a.bytes);
-  // The tables whose size depends on time: their bytes per workspace and at 50,000 after 12 and 36 months.
+  // The tables whose size depends on time: their bytes per workspace and at 50,000 after 12 and
+  // 36 months, extrapolated from the measured months (see rowsAt), not filled at those months.
   const time: TimeResult[] = [];
   const totalAt: Record<string, number> = {};
-  for (const m of SHOWN_MONTHS) totalAt[String(m)] = projected;
-  for (const t of largest.measured.tables) {
+  for (const mo of SHOWN_MONTHS) totalAt[String(mo)] = projected;
+  for (const t of m.tables) {
     const plan = TABLE_PLAN[t.table] as (typeof TABLE_PLAN)[string] | undefined;
     if (plan === undefined || (plan.kind !== "grows" && plan.kind !== "window")) continue;
-    const counted = largest.rows[t.table] ?? { fixed: 0, time: 0 };
+    const counted = largest.rows[t.table] ?? { fixed: 0, time: 0, ghost: 0 };
     const perWs: Record<string, number> = { [String(months)]: t.bytes / largest.workspaces };
     const at50k: Record<string, number> = {};
-    for (const m of SHOWN_MONTHS) {
-      const then = bytesAt(t.bytes, t.rows, rowsAt(counted.fixed, counted.time, plan, months, m));
-      perWs[String(m)] = then / largest.workspaces;
-      at50k[String(m)] = perWs[String(m)] * TARGET_WORKSPACES;
-      totalAt[String(m)] += (then - t.bytes) * (TARGET_WORKSPACES / largest.workspaces);
+    for (const mo of SHOWN_MONTHS) {
+      const then = bytesAt(t.bytes, t.rows, rowsAt(counted, plan, months, mo));
+      perWs[String(mo)] = then / largest.workspaces;
+      at50k[String(mo)] = perWs[String(mo)] * TARGET_WORKSPACES;
+      totalAt[String(mo)] += (then - t.bytes) * (TARGET_WORKSPACES / largest.workspaces);
     }
     time.push({ table: t.table, kind: plan.kind, perWorkspace: perWs, projected50k: at50k });
   }
   time.sort((a, b) => (b.perWorkspace["36"] ?? 0) - (a.perWorkspace["36"] ?? 0));
-  return {
-    profile, sizes: sorted, emptyBytes, bytesPerWorkspace: bytesPerWs, marginalPerWorkspace: slope, interceptBytes: intercept, projected, share: shareOf(projected),
-    fit: workspacesThatFit(Math.max(0, intercept), slope), tables, time, totalAt, scaledDown,
-  };
+  return { emptyBytes, bytesPerWorkspace: bytesPerWs, marginalPerWorkspace: slope, interceptBytes: intercept, projected, share: shareOf(projected), fit: workspacesThatFit(Math.max(0, intercept), slope), tables, time, totalAt };
+}
+
+/** What the run found, from the measured sizes, on both bases; the live one is the headline. */
+export function analyse(profile: Profile, sizes: SizeResult[], empty: { live: number; vacuumed: number }, months: number, scaledDown: boolean): ProfileResult {
+  const sorted = [...sizes].sort((a, b) => a.workspaces - b.workspaces);
+  return { profile, sizes: sorted, scaledDown, live: basisOf(sorted, "live", empty.live, months), vacuumed: basisOf(sorted, "vacuumed", empty.vacuumed, months) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -825,56 +990,82 @@ const PROFILE_NOTES: Partial<Record<keyof Profile, string>> = {
   storageMailShare: "share with storage mails on record",
   billingWarningShare: "share with removal warnings",
   openUploadShare: "share with an upload open at the count",
-  signInsPerMonth: "sign-ins a month",
-  liveSessions: "signed-in browsers at once",
+  signInsPerMonth: "browser sign-ins a month: a session slides 30 days after its last use and ends at 90 days; the desktop app uses a token, not a session",
+  liveSessions: "signed-in browsers at once (a quarter as many signed-out ones are kept 30 days)",
   viewerSignInsPerMonth: "viewer sign-ins a month (restricted tours and items)",
   tokenRevokesPerMonth: "computers dropped a month (tokens kept, revoked)",
   accessChangesPerMonth: "access changes a month",
   exportsPerMonth: "downloads of all data a month",
-  paymentEventsPerMonth: "payment provider notices a month (paying workspaces)",
+  renewalsPerMonth: "renewals a month of a paying workspace (each a billing_changed line)",
+  noticesPerRenewal: "payment notices stored per renewal (only those the app acts on)",
+  churnShare: "accounts deleted a year, as a share of the live ones; their audit lines and payment notices stay",
   otherAuditPerMonth: "other audit lines a month",
   activeDayShare: "share of workspaces active on a given day",
   rateCountersPerActiveDay: "rate counter rows an active day leaves",
 };
 
+/** The limits of the fill that the reports must say, in plain words. */
+const CAVEATS = [
+  "Every workspace is assumed to be the full --months old; a real site has younger accounts, which hold less of what grows with time.",
+  "The 12- and 36-month figures are linear extrapolations from the measured months (what deleted accounts left grows with the square of the months), not fills at those months.",
+  "The headline is the live-like file, as the fill left it: the app never runs VACUUM and sets no auto_vacuum. The vacuumed figure is the floor a VACUUM would reach.",
+  "The fill inserts each workspace's rows together and deletes nothing (unless --churn): its text keys are random, as real ids are, so indexes split as real inserts split them, but no page is freed or half-emptied by deletes. Real use sweeps sessions, codes and counters and deletes tours and uploads, which leaves free and part-empty pages, so the live figure is a lower bound for a database that has never been vacuumed.",
+  "Deleted accounts are counted by churnShare: their audit lines and payment notices stay (account removal keeps them).",
+];
+
 /** The columns of the time table: the measured months (when not shown anyway), 12 and 36 months, per workspace and for 50,000. */
-function timeColumns(months: number, r: ProfileResult): { head: string[]; rows: string[][] } {
+function timeColumns(months: number, b: Basis): { head: string[]; rows: string[][] } {
   const measuredToo = !SHOWN_MONTHS.includes(months);
-  const head = ["table", "kind", ...(measuredToo ? [`per ws ${months} mo (measured)`] : []), ...SHOWN_MONTHS.map((m) => `per ws ${m} mo`), ...SHOWN_MONTHS.map((m) => `50k at ${m} mo`)];
-  const rows = r.time.map((t) => [
+  const head = ["table", "kind", ...(measuredToo ? [`per ws ${months} mo (measured)`] : []), ...SHOWN_MONTHS.map((m) => `per ws ${m} mo (extrapolated)`), ...SHOWN_MONTHS.map((m) => `50k at ${m} mo`)];
+  const rows = b.time.map((t) => [
     t.table, t.kind, ...(measuredToo ? [fmtBytes(t.perWorkspace[String(months)])] : []), ...SHOWN_MONTHS.map((m) => fmtBytes(t.perWorkspace[String(m)])), ...SHOWN_MONTHS.map((m) => fmtBytes(t.projected50k[String(m)])),
   ]);
   return { head, rows };
 }
 
+const sizeHead = ["workspaces", "live file", "live per ws", "free pages", "vacuumed file", "vacuumed per ws", "live / vacuumed", "fill s", "measure s", "per-table by"];
+function sizeRows(r: ProfileResult): string[][] {
+  return r.sizes.map((s) => [
+    fmtInt(s.workspaces), fmtBytes(s.live.fileBytes), fmtBytes(perWorkspace(s.live.fileBytes, r.live.emptyBytes, s.workspaces)), fmtInt(s.live.freePages),
+    fmtBytes(s.vacuumed.fileBytes), fmtBytes(perWorkspace(s.vacuumed.fileBytes, r.vacuumed.emptyBytes, s.workspaces)), (s.live.fileBytes / s.vacuumed.fileBytes).toFixed(2),
+    s.seconds.fill.toFixed(1), s.seconds.measure.toFixed(1), s.live.method,
+  ]);
+}
+const projectionHead = ["basis", "per workspace", "one more", `${fmtInt(TARGET_WORKSPACES)} at 12 mo`, "share", `${fmtInt(TARGET_WORKSPACES)} at 36 mo (extrapolated)`, "share", "workspaces that fit at 12 mo"];
+function projectionRows(r: ProfileResult): string[][] {
+  return (["live", "vacuumed"] as const).map((k) => {
+    const b = r[k];
+    return [k === "live" ? "live-like (headline)" : "after VACUUM", fmtBytes(b.bytesPerWorkspace), fmtBytes(b.marginalPerWorkspace), fmtBytes(b.totalAt["12"]), fmtPct(shareOf(b.totalAt["12"])), fmtBytes(b.totalAt["36"]), fmtPct(shareOf(b.totalAt["36"])), fmtInt(b.fit)];
+  });
+}
+/** Live bytes per workspace of each table, with the vacuumed figure beside it. */
+function tableRows(r: ProfileResult): string[][] {
+  const vac = new Map(r.vacuumed.tables.map((t) => [t.table, t]));
+  return r.live.tables.map((t) => [
+    t.table, t.kind, fmtInt(t.rows), t.rowsPerWorkspace.toFixed(2), fmtBytes(t.tableBytes), fmtBytes(t.indexBytes), fmtBytes(t.bytesPerWorkspace), fmtBytes(vac.get(t.table)?.bytesPerWorkspace ?? 0), fmtPct(t.shareOfData),
+  ]);
+}
+const tableHead = ["table", "kind", "rows", "rows/ws", "table (live)", "indexes (live)", "per ws live", "per ws vacuumed", "share"];
+
 type RunInfo = { opts: Options; folder: string; startedAt: string; seconds: number; nodeVersion: string; sqliteVersion: string; results: ProfileResult[]; writes: { on: string; rates: WriteRate[] } | null; site: SiteProfile };
 
 export function textReport(run: RunInfo): string {
   const out: string[] = [];
-  out.push(`Database measurement: ${run.opts.months} months of use, seed ${run.opts.seed}, Node ${run.nodeVersion}, SQLite ${run.sqliteVersion}`);
+  out.push(`Database measurement: ${run.opts.months} months of use, seed ${run.opts.seed}, churn ${run.opts.churn}, Node ${run.nodeVersion}, SQLite ${run.sqliteVersion}`);
   out.push("The profiles are ASSUMPTIONS about what an account holds, not measurements of real customers.");
+  out.push(...CAVEATS.map((c) => `- ${c}`));
   for (const r of run.results) {
+    const largest = r.sizes[r.sizes.length - 1].workspaces;
     out.push("", `== Profile ${r.profile.name}${r.scaledDown ? ` (scaled down: heavy runs ${HEAVY_DEFAULT_SIZES.join(" and ")} workspaces unless --sizes is given)` : ""} ==`);
-    out.push(textTable(
-      ["workspaces", "file", "page size", "pages", "per workspace", "fill s", "measure s", "per-table by"],
-      r.sizes.map((s) => [fmtInt(s.workspaces), fmtBytes(s.measured.fileBytes), fmtInt(s.measured.pageSize), fmtInt(s.measured.pageCount), fmtBytes(perWorkspace(s.measured.fileBytes, r.emptyBytes, s.workspaces)), s.seconds.fill.toFixed(1), s.seconds.measure.toFixed(1), s.measured.method]),
-    ));
-    out.push(
-      `fixed overhead (empty migrated database): ${fmtBytes(r.emptyBytes)}; intercept of the two largest sizes: ${fmtBytes(r.interceptBytes)}`,
-      `bytes per workspace: ${fmtBytes(r.bytesPerWorkspace)} on average at ${fmtInt(r.sizes[r.sizes.length - 1].workspaces)}; ${fmtBytes(r.marginalPerWorkspace)} for one more (slope of the two largest sizes)`,
-      `projected at ${fmtInt(TARGET_WORKSPACES)} workspaces: ${fmtBytes(r.projected)} = ${fmtPct(r.share)} of 10 GB; about ${fmtInt(r.fit)} workspaces fit`,
-      `after 12 months: ${fmtBytes(r.totalAt["12"])} (${fmtPct(shareOf(r.totalAt["12"]))}); after 36 months: ${fmtBytes(r.totalAt["36"])} (${fmtPct(shareOf(r.totalAt["36"]))})`,
-      "",
-      `Tables at ${fmtInt(r.sizes[r.sizes.length - 1].workspaces)} workspaces (table and its indexes; empty ones say why):`,
-    );
-    out.push(textTable(
-      ["table", "kind", "rows", "rows/ws", "table", "indexes", "per ws", "share"],
-      r.tables.map((t) => [t.table, t.kind, fmtInt(t.rows), t.rowsPerWorkspace.toFixed(2), fmtBytes(t.tableBytes), fmtBytes(t.indexBytes), fmtBytes(t.bytesPerWorkspace), fmtPct(t.shareOfData)]),
-    ));
-    const empty = r.tables.filter((t) => t.empty);
+    out.push(textTable(sizeHead, sizeRows(r)));
+    out.push(`fixed overhead (empty migrated database): ${fmtBytes(r.live.emptyBytes)}; one more workspace is the slope of the two largest sizes`, "");
+    out.push(textTable(projectionHead, projectionRows(r)));
+    out.push("", `Tables at ${fmtInt(largest)} workspaces, live-like (table and its indexes; empty ones say why):`);
+    out.push(textTable(tableHead, tableRows(r)));
+    const empty = r.live.tables.filter((t) => t.empty);
     if (empty.length > 0) out.push("", "Left empty:", ...empty.map((t) => `  ${t.table}: ${t.why}`));
-    out.push("", "Tables that depend on time, not on what the customer keeps (per workspace, and all 50,000):");
-    const t = timeColumns(run.opts.months, r);
+    out.push("", "Tables that depend on time, not on what the customer keeps (live-like; 12 and 36 months are linear extrapolations):");
+    const t = timeColumns(run.opts.months, r.live);
     out.push(textTable(t.head, t.rows));
   }
   if (run.writes !== null) {
@@ -888,30 +1079,36 @@ export function textReport(run: RunInfo): string {
 export function markdownReport(run: RunInfo): string {
   const o: string[] = [];
   o.push("# Database size measurement", "");
-  o.push(`Run ${run.startedAt}, ${run.opts.months} months of use, seed ${run.opts.seed}, Node ${run.nodeVersion}, SQLite ${run.sqliteVersion}, ${run.seconds.toFixed(0)} s.`, "");
+  o.push(`Run ${run.startedAt}, ${run.opts.months} months of use, seed ${run.opts.seed}, churn ${run.opts.churn}, Node ${run.nodeVersion}, SQLite ${run.sqliteVersion}, ${run.seconds.toFixed(0)} s.`, "");
   o.push("> The profiles are assumptions about what an account holds and does, not measurements of real customers. The numbers are only as good as the profile.", "");
   o.push(`Target: ${fmtInt(TARGET_WORKSPACES)} workspaces in one database of 10 GB (taken as ${fmtInt(D1_LIMIT_BYTES)} bytes).`, "");
-  o.push("## Summary", "");
+  o.push("## How to read it", "", ...CAVEATS.map((c) => `- ${c}`), "");
+  o.push("## Summary (live-like, the headline)", "");
   o.push(mdTable(
-    ["profile", "largest size", "per workspace", "one more", `${fmtInt(TARGET_WORKSPACES)} now`, "share", "after 12 mo", "after 36 mo", "fit"],
-    run.results.map((r) => [r.profile.name, fmtInt(r.sizes[r.sizes.length - 1].workspaces), fmtBytes(r.bytesPerWorkspace), fmtBytes(r.marginalPerWorkspace), fmtBytes(r.projected), fmtPct(r.share), `${fmtBytes(r.totalAt["12"])} (${fmtPct(shareOf(r.totalAt["12"]))})`, `${fmtBytes(r.totalAt["36"])} (${fmtPct(shareOf(r.totalAt["36"]))})`, fmtInt(r.fit)]),
+    ["profile", "largest size", "per workspace", "one more", `${fmtInt(TARGET_WORKSPACES)} at 12 mo`, "share", "at 36 mo (extrapolated)", "share", "after VACUUM at 12 mo", "fit"],
+    run.results.map((r) => [
+      r.profile.name, fmtInt(r.sizes[r.sizes.length - 1].workspaces), fmtBytes(r.live.bytesPerWorkspace), fmtBytes(r.live.marginalPerWorkspace), fmtBytes(r.live.totalAt["12"]), fmtPct(shareOf(r.live.totalAt["12"])),
+      fmtBytes(r.live.totalAt["36"]), fmtPct(shareOf(r.live.totalAt["36"])), `${fmtBytes(r.vacuumed.totalAt["12"])} (${fmtPct(shareOf(r.vacuumed.totalAt["12"]))})`, fmtInt(r.live.fit),
+    ]),
   ), "");
   for (const r of run.results) {
     o.push(`## Profile ${r.profile.name}`, "");
     if (r.scaledDown) o.push(`Scaled down: without --sizes the heavy profile runs ${HEAVY_DEFAULT_SIZES.join(" and ")} workspaces only, since 10,000 heavy workspaces take some 35 GB and far longer than ten minutes; its cost per workspace does not change with the size.`, "");
-    o.push(mdTable(
-      ["workspaces", "file after VACUUM", "page size", "pages", "per workspace", "fill s", "measure s", "per-table by"],
-      r.sizes.map((s) => [fmtInt(s.workspaces), fmtBytes(s.measured.fileBytes), fmtInt(s.measured.pageSize), fmtInt(s.measured.pageCount), fmtBytes(perWorkspace(s.measured.fileBytes, r.emptyBytes, s.workspaces)), s.seconds.fill.toFixed(1), s.seconds.measure.toFixed(1), s.measured.method]),
-    ), "");
-    o.push(`Fixed overhead (the empty migrated database): ${fmtBytes(r.emptyBytes)}. One more workspace costs ${fmtBytes(r.marginalPerWorkspace)} (the slope between the two largest sizes). At ${fmtInt(TARGET_WORKSPACES)} workspaces: ${fmtBytes(r.projected)}, ${fmtPct(r.share)} of the limit; about ${fmtInt(r.fit)} workspaces fit.`, "");
+    o.push(mdTable(sizeHead, sizeRows(r)), "");
+    o.push(`Fixed overhead (the empty migrated database): ${fmtBytes(r.live.emptyBytes)}. One more workspace is the slope between the two largest sizes.`, "");
+    o.push(mdTable(projectionHead, projectionRows(r)), "");
     o.push(`### Tables at ${fmtInt(r.sizes[r.sizes.length - 1].workspaces)} workspaces`, "");
+    const vac = new Map(r.vacuumed.tables.map((t) => [t.table, t]));
     o.push(mdTable(
-      ["table", "kind", "rows", "rows per ws", "table", "indexes", "per ws", "share", "why"],
-      r.tables.map((t) => [t.table, t.kind, fmtInt(t.rows), t.rowsPerWorkspace.toFixed(2), fmtBytes(t.tableBytes), fmtBytes(t.indexBytes), fmtBytes(t.bytesPerWorkspace), fmtPct(t.shareOfData), t.empty ? `empty: ${t.why}` : t.why]),
+      [...tableHead, "why"],
+      r.live.tables.map((t) => [
+        t.table, t.kind, fmtInt(t.rows), t.rowsPerWorkspace.toFixed(2), fmtBytes(t.tableBytes), fmtBytes(t.indexBytes), fmtBytes(t.bytesPerWorkspace), fmtBytes(vac.get(t.table)?.bytesPerWorkspace ?? 0), fmtPct(t.shareOfData),
+        t.empty ? `empty: ${t.why}` : t.why,
+      ]),
     ), "");
     o.push("### Tables that depend on time", "");
-    o.push("Linear in the months of use for the tables that grow (scaled from the measured rows); swept tables stop at their window. Pruning is not part of this measurement.", "");
-    const t = timeColumns(run.opts.months, r);
+    o.push("Live-like bytes. Linear extrapolation from the measured months for the tables that grow; what deleted accounts left grows with the square of the months; swept tables stop at their window. Pruning is not part of this measurement.", "");
+    const t = timeColumns(run.opts.months, r.live);
     o.push(mdTable(t.head, t.rows), "");
   }
   if (run.writes !== null) {
@@ -923,7 +1120,7 @@ export function markdownReport(run: RunInfo): string {
   const keys = Object.keys(PROFILE_NOTES) as (keyof Profile)[];
   o.push(mdTable(["field", "meaning", ...run.results.map((r) => r.profile.name)], keys.map((k) => [k, PROFILE_NOTES[k] as string, ...run.results.map((r) => String(r.profile[k]))])), "");
   o.push(`Site-wide: ${run.site.termsVersionsPerYear} version(s) of the terms a year of about ${fmtInt(run.site.termsBodyChars)} characters, ${run.site.openInvites} open invites, the mail cap counters of the last day.`, "");
-  o.push("Other assumptions: every workspace is as old as the months of use; click and box positions carry two decimals; session labels are the app's own fixed words; ids, digests and keys are of the exact lengths the app writes.", "");
+  o.push("Other assumptions: click and box positions carry two decimals; session labels are the app's own fixed words; ids, digests and keys are of the exact lengths the app writes; paying workspaces renew monthly.", "");
   return o.join("\n");
 }
 
@@ -952,13 +1149,14 @@ export async function runMeasure(argv: string[], log: (line: string) => void): P
   let writes: RunInfo["writes"] = null;
   let sqliteVersion = "";
   try {
-    // The fixed overhead: a database with the migrations only.
+    // The fixed overhead: a database with the migrations only, as it is and after a VACUUM.
     const empty = await freshDb(folder, "empty.sqlite");
     dbFiles.push(empty.path);
     sqliteVersion = String((empty.db.raw.prepare("SELECT sqlite_version() AS v").get() as { v: string }).v);
-    const emptyMeasured = measure(empty.db, empty.path);
+    const emptyLive = measure(empty.db, empty.path, { vacuum: false });
+    const emptyVacuumed = measure(empty.db, empty.path, { vacuum: true });
     empty.db.close();
-    log(`empty migrated database: ${fmtBytes(emptyMeasured.fileBytes)} (${emptyMeasured.pageCount} pages of ${emptyMeasured.pageSize}); per-table sizes by ${emptyMeasured.method}`);
+    log(`empty migrated database: ${fmtBytes(emptyLive.fileBytes)} (${emptyLive.pageCount} pages of ${emptyLive.pageSize}), ${fmtBytes(emptyVacuumed.fileBytes)} after VACUUM; per-table sizes by ${emptyLive.method}`);
     const writeTarget = opts.profiles.find((p) => p.name === "typical") ?? opts.profiles[0];
     for (const p of opts.profiles) {
       const sizes = sizesFor(p, opts);
@@ -968,26 +1166,33 @@ export async function runMeasure(argv: string[], log: (line: string) => void): P
         dbFiles.push(path);
         const f0 = performance.now();
         let rows: Map<string, RowCount>;
-        let measured: Measured;
+        let live: Measured;
+        let vacuumed: Measured;
         let f1: number;
         try {
-          rows = fill(db, p, n, opts.months, opts.seed);
+          rows = fill(db, p, n, opts.months, opts.seed, { churn: opts.churn });
           f1 = performance.now();
-          measured = measure(db, path);
+          live = measure(db, path, { vacuum: false });
+          vacuumed = measure(db, path, { vacuum: true });
         } finally {
           db.close();
         }
         const f2 = performance.now();
-        sizeResults.push({ workspaces: n, seconds: { fill: (f1 - f0) / 1000, measure: (f2 - f1) / 1000 }, rows: Object.fromEntries(rows), measured });
-        log(`${p.name} ${fmtInt(n)}: ${fmtBytes(measured.fileBytes)}, fill ${((f1 - f0) / 1000).toFixed(1)} s, measure ${((f2 - f1) / 1000).toFixed(1)} s`);
+        sizeResults.push({ workspaces: n, seconds: { fill: (f1 - f0) / 1000, measure: (f2 - f1) / 1000 }, rows: Object.fromEntries(rows), live, vacuumed });
+        log(`${p.name} ${fmtInt(n)}: ${fmtBytes(live.fileBytes)} live-like, ${fmtBytes(vacuumed.fileBytes)} after VACUUM, fill ${((f1 - f0) / 1000).toFixed(1)} s, measure ${((f2 - f1) / 1000).toFixed(1)} s`);
         const writeSize = sizes.includes(1_000) ? 1_000 : sizes[0];
         if (p === writeTarget && n === writeSize && opts.writes > 0) {
-          writes = { on: `profile ${p.name}, ${fmtInt(n)} workspaces`, rates: await writeRates(path, opts.writes) };
+          writes = { on: `profile ${p.name}, ${fmtInt(n)} workspaces, after VACUUM`, rates: await writeRates(path, opts.writes) };
         }
         if (!opts.keep) removeDb(path);
       }
-      results.push(analyse(p, sizeResults, emptyMeasured.fileBytes, opts.months, sizes.length < opts.sizes.length));
+      results.push(analyse(p, sizeResults, { live: emptyLive.fileBytes, vacuumed: emptyVacuumed.fileBytes }, opts.months, sizes.length < opts.sizes.length));
     }
+  } catch (err) {
+    // A failed run leaves nothing behind: the folder holds only its databases (no report yet).
+    if (!opts.keep) rmSync(folder, { recursive: true, force: true });
+    log(`measure-db failed: ${err instanceof Error ? err.message : String(err)}${opts.keep ? ` (files kept in ${folder})` : ""}`);
+    return 1;
   } finally {
     if (!opts.keep) for (const p of dbFiles) removeDb(p);
   }
@@ -995,7 +1200,7 @@ export async function runMeasure(argv: string[], log: (line: string) => void): P
   const text = textReport(run);
   const jsonPath = join(folder, "measure-db.json");
   const mdPath = join(folder, "measure-db.md");
-  writeFileSync(jsonPath, JSON.stringify({ ...run, opts: { ...run.opts, profiles: run.opts.profiles.map((p) => p.name) }, profiles: run.opts.profiles }, null, 2) + "\n");
+  writeFileSync(jsonPath, JSON.stringify({ ...run, opts: { ...run.opts, profiles: run.opts.profiles.map((p) => p.name) }, profiles: run.opts.profiles, caveats: CAVEATS }, null, 2) + "\n");
   writeFileSync(mdPath, markdownReport(run));
   log("");
   log(text);

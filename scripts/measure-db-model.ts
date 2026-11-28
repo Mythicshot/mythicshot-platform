@@ -179,16 +179,30 @@ export type Profile = {
   /** Share of workspaces with an upload open at the moment of the count. */
   openUploadShare: number;
   // What the customer does, per month.
+  /**
+   * Sign-ins by mailed link. A browser session slides: it lasts 30 days after its last use and
+   * ends 90 days after it was made (src/sessions.ts, SESSION_MS and SESSION_MAX_DAYS), and the
+   * desktop app signs in with its own token, not a session. So a browser used every week needs
+   * a new sign-in once in 90 days; one used less than monthly needs one at almost every use.
+   */
   signInsPerMonth: number;
-  /** Signed-in browsers at one time: sessions are swept 30 days after their last use. */
+  /** Signed-in browsers at one time (sessions live up to 90 days; revoked ones are kept 30 days more). */
   liveSessions: number;
   viewerSignInsPerMonth: number;
   /** Computers connected and later dropped: their tokens stay, revoked. */
   tokenRevokesPerMonth: number;
   accessChangesPerMonth: number;
   exportsPerMonth: number;
-  /** Payment provider notices per paying workspace (renewals, invoices, changes). */
-  paymentEventsPerMonth: number;
+  /** Renewals of a paying workspace a month (1: a monthly plan). Each writes a billing_changed audit line. */
+  renewalsPerMonth: number;
+  /** Payment provider notices stored per renewal: only the notices the app acts on are kept in stripe_event. */
+  noticesPerRenewal: number;
+  /**
+   * Accounts deleted a year, as a share of the live ones, replaced by new ones. A deleted
+   * account's audit lines and its payment notices stay in the database (account removal never
+   * deletes them), so they count against the live accounts.
+   */
+  churnShare: number;
   /** Audit lines a month beyond those the activities above write (renames, revokes, admin steps). */
   otherAuditPerMonth: number;
   /** Share of workspaces with any request on a given day, and the counter rows such a day leaves. */
@@ -241,13 +255,17 @@ const TYPICAL: Profile = {
   storageMailShare: 0.05,
   billingWarningShare: 0.02,
   openUploadShare: 0.02,
-  signInsPerMonth: 8,
+  // Two browsers, each used most weeks: one sign-in per browser every 90 days (2/3 a month),
+  // plus new browsers, cleared cookies and lapses of more than 30 days.
+  signInsPerMonth: 1.5,
   liveSessions: 2,
   viewerSignInsPerMonth: 4,
   tokenRevokesPerMonth: 0.1,
   accessChangesPerMonth: 1,
   exportsPerMonth: 0.05,
-  paymentEventsPerMonth: 4,
+  renewalsPerMonth: 1,
+  noticesPerRenewal: 2,
+  churnShare: 0.25,
   otherAuditPerMonth: 2,
   activeDayShare: 0.3,
   rateCountersPerActiveDay: 12,
@@ -286,13 +304,14 @@ export const PROFILES: Record<"light" | "typical" | "heavy", Profile> = {
     storageMailShare: 0.01,
     billingWarningShare: 0.05,
     openUploadShare: 0.005,
-    signInsPerMonth: 2,
+    // One browser, used now and then: a gap of more than 30 days ends the session, so about every other month a sign-in.
+    signInsPerMonth: 0.5,
     liveSessions: 1,
     viewerSignInsPerMonth: 0.5,
     tokenRevokesPerMonth: 0.02,
     accessChangesPerMonth: 0.2,
     exportsPerMonth: 0.01,
-    paymentEventsPerMonth: 3,
+    churnShare: 0.4,
     otherAuditPerMonth: 0.5,
     activeDayShare: 0.1,
     rateCountersPerActiveDay: 6,
@@ -331,13 +350,14 @@ export const PROFILES: Record<"light" | "typical" | "heavy", Profile> = {
     storageMailShare: 0.2,
     billingWarningShare: 0.01,
     openUploadShare: 0.1,
-    signInsPerMonth: 40,
+    // Four browsers, some used rarely, and more lapses: still far below one sign-in a week.
+    signInsPerMonth: 4,
     liveSessions: 4,
     viewerSignInsPerMonth: 60,
     tokenRevokesPerMonth: 0.5,
     accessChangesPerMonth: 8,
     exportsPerMonth: 0.3,
-    paymentEventsPerMonth: 6,
+    churnShare: 0.1,
     otherAuditPerMonth: 10,
     activeDayShare: 0.8,
     rateCountersPerActiveDay: 40,
@@ -348,7 +368,7 @@ export const PROFILES: Record<"light" | "typical" | "heavy", Profile> = {
 const SHARE_KEYS = new Set<keyof Profile>([
   "publishedShare", "restrictedTourShare", "cardShare", "spotlightShare", "clickShare", "coverShare", "endShare", "ctaShare", "logoShare",
   "previewShare", "restrictedItemShare", "itemTitleShare", "emailChangeShare", "payingShare", "storageMailShare", "billingWarningShare",
-  "openUploadShare", "activeDayShare",
+  "openUploadShare", "activeDayShare", "churnShare",
 ]);
 
 /** Upper ends of the counts that the app's own limits set, so a profile cannot ask for rows the app could never write. */
@@ -439,7 +459,7 @@ export const TABLE_PLAN: Record<string, TablePlan> = {
   audit: { kind: "grows", why: "the audit record: no code ever deletes a row (only an account deletion keeps them too)" },
   stripe_event: { kind: "grows", why: "one row per payment provider notice, kept to refuse repeats; never deleted" },
   terms_agreement: { kind: "grows", why: "one row per account per published version of the terms; versions accumulate" },
-  session: { kind: "window", windowDays: 60, why: "signed-in browsers; swept 30 days after last use, revoked ones 30 days after" },
+  session: { kind: "window", windowDays: 90, why: "signed-in browsers; a session ends 30 days after its last use and 90 days after it was made, revoked ones are swept 30 days later" },
   signin_code: { kind: "window", windowDays: 1, why: "sign-in codes; swept a day after their 15 minutes run out" },
   viewer_session: { kind: "window", windowDays: 30, why: "viewer sign-ins on restricted tours; swept when they expire (30 days idle)" },
   viewer_code: { kind: "window", windowDays: 1, why: "viewer codes; swept a day after their 15 minutes" },
@@ -508,13 +528,23 @@ export function workspacesThatFit(fixedBytes: number, bytesPerWorkspace: number,
 }
 
 /**
- * Rows of a table after `months`, from the rows a run at `measuredMonths` made: the rows that
- * do not depend on time stay, the ones made by time scale with the months the table holds.
+ * The rows the fill wrote to one table, by what made them: what the live accounts keep
+ * (`fixed`), what time made for them (`time`), and what deleted accounts left behind (`ghost`).
  */
-export function rowsAt(fixedRows: number, timeRows: number, plan: TablePlan, measuredMonths: number, months: number): number {
+export type RowCount = { fixed: number; time: number; ghost: number };
+
+/**
+ * Rows of a table after `months`, from the rows a run at `measuredMonths` made. A linear
+ * extrapolation, not a fill at those months: the rows that do not depend on time stay, the
+ * ones made by time scale with the months the table holds, and those deleted accounts left
+ * scale with the square of the months (deleted accounts pile up with the months, and each
+ * left more lines the longer it lived).
+ */
+export function rowsAt(counted: RowCount, plan: TablePlan, measuredMonths: number, months: number): number {
   const held = monthsHeld(plan, measuredMonths);
-  if (held === 0) return fixedRows + timeRows;
-  return fixedRows + (timeRows * monthsHeld(plan, months)) / held;
+  const ghost = counted.ghost * (months / measuredMonths) ** 2;
+  if (held === 0) return counted.fixed + counted.time + ghost;
+  return counted.fixed + (counted.time * monthsHeld(plan, months)) / held + ghost;
 }
 
 /** Bytes of a table after `months`: its measured bytes per row times its rows then. */
@@ -535,6 +565,8 @@ export type Options = {
   seed: number;
   /** How many single writes of each kind the write-rate measurement makes. */
   writes: number;
+  /** Share of workspaces whose tours are deleted and made again before the count, to leave the free and part-empty pages real use leaves. */
+  churn: number;
   help: boolean;
 };
 
@@ -557,14 +589,19 @@ Fills fresh test databases with made-up accounts and measures what they take.
   --months 12              months of use the time-dependent tables are filled for
   --seed 1                 seed of the generator (same seed, same numbers)
   --writes 3000            single writes of each kind for the local write rate
+  --churn 0                share of workspaces (0 to 1) whose tours are deleted and made again
+                           before the count, to leave the free pages real use leaves
   --keep                   keep the database files (default: removed at the end)
   --help                   this text
 
-Without --sizes, the heavy profile runs ${HEAVY_DEFAULT_SIZES.join(" and ")} workspaces only (10,000 would be some 35 GB).`;
+Each database is measured twice: as the fill left it (live-like, the headline: the app never
+runs VACUUM) and after a VACUUM. Without --sizes, the heavy profile runs
+${HEAVY_DEFAULT_SIZES.join(" and ")} workspaces only (10,000 would be some 35 GB). While filling, the
+SQLite page cache is set to 256 MB per database, so the run needs that much memory more.`;
 
 /** Reads the arguments. `readFile` reads a --profile file. Throws one line on anything it cannot use. */
 export function parseArgs(argv: string[], readFile: (path: string) => string): Options {
-  const opts: Options = { sizes: DEFAULT_SIZES, sizesGiven: false, profiles: [PROFILES.light, PROFILES.typical, PROFILES.heavy], months: 12, keep: false, seed: 1, writes: 3000, help: false };
+  const opts: Options = { sizes: DEFAULT_SIZES, sizesGiven: false, profiles: [PROFILES.light, PROFILES.typical, PROFILES.heavy], months: 12, keep: false, seed: 1, writes: 3000, churn: 0, help: false };
   let custom: Profile | null = null;
   let named: Profile[] | null = null;
   const value = (i: number, flag: string): string => {
@@ -604,6 +641,13 @@ export function parseArgs(argv: string[], readFile: (path: string) => string): O
       case "--seed":
         opts.seed = whole(value(i++, a), a, 0, 4_294_967_295);
         break;
+      case "--churn": {
+        const text = value(i++, a);
+        const share = Number(text);
+        if (!/^(0|1|0?\.\d+|1\.0*)$/.test(text) || !(share >= 0 && share <= 1)) throw new Error(`--churn: ${text} is not a share from 0 to 1`);
+        opts.churn = share;
+        break;
+      }
       case "--writes":
         opts.writes = whole(value(i++, a), a, 0, 1_000_000);
         break;
