@@ -285,6 +285,11 @@ export type RunState = {
   /** Failed tries so far of each restore request still waiting, by the request's key. */
   restoreTries: Record<string, number>;
   /**
+   * Runs in a row that did not run cleanly, mirrored into the status file. Kept here, where the
+   * app's key cannot reach it; optional, and a value that cannot be read counts as 0.
+   */
+  failedRunsInARow?: number;
+  /**
    * Each side's self-test. Optional, and read on its own: a record that cannot be read starts
    * that side's test again and never makes the rest of the state fresh.
    */
@@ -409,6 +414,7 @@ function parseState(text: string): { state: RunState; fresh: boolean } {
     Object.values(s.restoreTries).every(count);
   if (ok) {
     const state = s as RunState;
+    if (state.failedRunsInARow !== undefined && !count(state.failedRunsInARow)) state.failedRunsInARow = 0;
     if (state.selfTest !== undefined) {
       const t = state.selfTest as unknown as Record<string, unknown> | null;
       state.selfTest = { private: parseTest(t?.private), public: parseTest(t?.public) };
@@ -779,7 +785,8 @@ export async function runSafetyCopy(
     const error = message(e);
     calls.finishCall();
     calls.finishCall();
-    await writeStatus(b, { outcome: "error", at: started, finished: false, failed: 0, held: [], suspicious: [], state: seen });
+    const prev = await readStatus(b);
+    await writeStatus(b, { outcome: "error", at: started, finished: false, failed: prev.error === null ? 0 : 1, held: [], suspicious: [], state: seen, failedRunsInARow: streak(seen, prev) + 1 });
     return { outcome: "error", error, calls: calls.used };
   }
 
@@ -853,9 +860,15 @@ export async function runSafetyCopy(
 
   // Release the lease and keep the position, again only if the lease is still ours.
   if (!leaseLost) {
+    ctx.s.calls = calls.used + calls.held;
+    // The count of runs in a row that did not run cleanly is kept in the state, saved with the
+    // lease's release; the last status file only bridges runs that could not save it.
+    calls.finishCall();
+    const prev = await readStatus(b);
+    if (prev.error !== null) fail(ctx, { step: "status", error: prev.error });
+    state.failedRunsInARow = ctx.s.failed > 0 ? Math.min(streak(state, prev) + 1, Number.MAX_SAFE_INTEGER) : 0;
     state.holder = null;
     state.expiresAt = 0;
-    ctx.s.calls = calls.used + calls.held;
     try {
       calls.finishCall();
       const put = await b.copy.put(STATE_KEY, JSON.stringify(state), { onlyIf: { etagMatches: ctx.leaseEtag }, httpMetadata: { contentType: "application/json" } });
@@ -868,9 +881,8 @@ export async function runSafetyCopy(
     // The status file, only while the lease was ours to the end: a run that lost it would
     // overwrite the status of the run that took over.
     calls.finishCall();
-    calls.finishCall();
     const held = SIDES.filter((x) => ctx.sides[x].obj.held !== null);
-    const error = await writeStatus(b, { outcome: "ran", at: started, finished: ctx.s.finished, failed: ctx.s.failed, held, suspicious: ctx.s.suspicious, state });
+    const error = await writeStatus(b, { outcome: "ran", at: started, finished: ctx.s.finished, failed: ctx.s.failed, held, suspicious: ctx.s.suspicious, state, failedRunsInARow: state.failedRunsInARow ?? 0 });
     if (error !== null) fail(ctx, { step: "status", error });
     try {
       calls.finishCall();
@@ -905,7 +917,40 @@ export type Status = {
   tests: Record<Side, TestStatus>;
 };
 
-type StatusInput = { outcome: "ran" | "misconfigured" | "error"; at: number; finished: boolean; failed: number; held: Side[]; suspicious: Suspicion[]; state: RunState | null };
+type StatusInput = { outcome: "ran" | "misconfigured" | "error"; at: number; finished: boolean; failed: number; held: Side[]; suspicious: Suspicion[]; state: RunState | null; failedRunsInARow: number };
+
+/** The last status file's outcome and count, or nulls when there is none or it cannot be read. */
+type PrevStatus = { outcome: string | null; count: number; error: string | null };
+
+async function readStatus(b: Buckets): Promise<PrevStatus> {
+  try {
+    const o = await b.livePrivate.get(STATUS_KEY);
+    if (o === null) return { outcome: null, count: 0, error: null };
+    if (o.size > MAX_STATUS_BYTES) {
+      await drain(o.body);
+      return { outcome: null, count: 0, error: null };
+    }
+    const run = (JSON.parse(await o.text()) as { run?: { outcome?: unknown; failedRunsInARow?: unknown } } | null)?.run;
+    const n = run?.failedRunsInARow;
+    return count(n) && typeof run?.outcome === "string" ? { outcome: run.outcome, count: n as number, error: null } : { outcome: null, count: 0, error: null };
+  } catch (e) {
+    return { outcome: null, count: 0, error: message(e) };
+  }
+}
+
+/**
+ * The count of bad runs before this one: the state's, or, after runs that could not save the
+ * state (the last status says misconfigured or error), the status file's when it is higher. A
+ * status file that cannot be read, or a lost state after a run that ran, starts it from the state;
+ * a state that could not be read takes the status file's.
+ */
+function streak(state: RunState | null, prev: PrevStatus): number {
+  // A state that could not be read at all (a run refused or failing before its lease): the
+  // status file is the only record.
+  if (state === null) return prev.count;
+  const kept = state.failedRunsInARow ?? 0;
+  return prev.outcome !== null && prev.outcome !== "ran" ? Math.max(kept, prev.count) : kept;
+}
 
 function testStatus(t: SideTest | undefined): TestStatus {
   const rec = t?.rec ?? null;
@@ -914,34 +959,20 @@ function testStatus(t: SideTest | undefined): TestStatus {
 }
 
 /**
- * Reads the last status file for its count of failed runs in a row, then writes the new one
- * over it. Two calls, which the caller has freed. The count goes on after every run that did
- * not run cleanly (an outcome other than `ran`, or a failure), and starts again after a good
- * one. Never throws: answers what failed, or null.
+ * Writes the status file over the last one: one call, which the caller has freed. The count of
+ * runs in a row that did not run cleanly (an outcome other than `ran`, or a failure) is the
+ * caller's. Never throws: answers what failed, or null.
  */
 async function writeStatus(b: Buckets, x: StatusInput): Promise<string | null> {
-  let before = 0;
   let error: string | null = null;
-  try {
-    const o = await b.livePrivate.get(STATUS_KEY);
-    if (o !== null && o.size > MAX_STATUS_BYTES) await drain(o.body);
-    else if (o !== null) {
-      const n = (JSON.parse(await o.text()) as { v?: unknown; run?: { failedRunsInARow?: unknown } })?.run?.failedRunsInARow;
-      if (count(n)) before = n as number;
-    }
-  } catch (e) {
-    error = message(e);
-  }
-  // A refused run is a bad run too: a Worker refused every hour must not look healthy.
-  const bad = x.outcome !== "ran" || x.failed > 0 || error !== null;
   const status: Status = {
     v: 1,
     at: new Date(x.at).toISOString(),
     run: {
       outcome: x.outcome,
       finished: x.finished,
-      failed: x.failed + (error !== null ? 1 : 0),
-      failedRunsInARow: bad ? Math.min(before + 1, Number.MAX_SAFE_INTEGER) : 0,
+      failed: x.failed,
+      failedRunsInARow: Math.min(x.failedRunsInARow, Number.MAX_SAFE_INTEGER),
       held: x.held,
       suspicious: x.suspicious.map((s) => ("side" in s ? { side: s.side, why: s.why } : { why: s.why })),
       copies: { private: x.state?.sides.private.total ?? null, public: x.state?.sides.public.total ?? null },
@@ -951,7 +982,7 @@ async function writeStatus(b: Buckets, x: StatusInput): Promise<string | null> {
   try {
     await b.livePrivate.put(STATUS_KEY, JSON.stringify(status), { httpMetadata: { contentType: "application/json" } });
   } catch (e) {
-    error ??= message(e);
+    error = message(e);
   }
   return error;
 }
@@ -976,7 +1007,10 @@ async function statusWhenMisconfigured(b: Buckets, calls: Calls, at: number): Pr
     }
     calls.finishCall();
     calls.finishCall();
-    await writeStatus(b, { outcome: "misconfigured", at, finished: false, failed: 0, held, suspicious: held.map((side) => ({ side, why: "held", ...unreadableHold() })), state: st });
+    const prev = await readStatus(b);
+    // A refused run is a bad run too: a Worker refused every hour must not look healthy. It
+    // cannot save the state, so the status file carries the count to the next run.
+    await writeStatus(b, { outcome: "misconfigured", at, finished: false, failed: prev.error === null ? 0 : 1, held, suspicious: held.map((side) => ({ side, why: "held", ...unreadableHold() })), state: st, failedRunsInARow: streak(st, prev) + 1 });
   } catch {
     // Nothing is written then: the reader finds the status old.
   }
@@ -1862,14 +1896,18 @@ async function cleanUp(ctx: Ctx, side: Side, t: SideTest, day: string, fits: (n:
     return now - o.uploaded.getTime() >= keep && now - dated >= keep;
   });
   let tried = 0;
+  let refused = false;
   for (const o of old) {
     if (tried >= SELF_TEST_DELETES || !fits(1)) break;
     tried++;
     try {
       await ctx.b.copy.delete(o.key);
     } catch (e) {
+      refused = true;
       fail(ctx, { step: "self-test-clean-up", side, key: o.key.slice(side.length + 1), error: message(e) });
     }
   }
-  if (tried === old.length && !page.truncated) t.cleanedDay = day;
+  // A refused delete (such as a lock longer than the retention) waits for the next day, so the
+  // same keys are not tried, and counted as failures, every run.
+  if (refused || (tried === old.length && !page.truncated)) t.cleanedDay = day;
 }

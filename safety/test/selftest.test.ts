@@ -15,7 +15,7 @@ import {
   type Side,
   type Summary,
 } from "../run.ts";
-import { DAY, DEFAULTS, INSTALL_ID, fresh, holdOf, keysOf, putFile, runCounted, runOnce, runToEnd, stateOf, utcDate, wrapped, type Hooks, type RunOpts } from "./harness.ts";
+import { DAY, DEFAULTS, INSTALL_ID, useSelfTest, fresh, holdOf, keysOf, putFile, runCounted, runOnce, runToEnd, stateOf, utcDate, wrapped, type Hooks, type RunOpts } from "./harness.ts";
 
 const HOUR = 3_600_000;
 /** Five past midnight UTC, the day after the real one: every object's upload time is before it. */
@@ -491,10 +491,9 @@ describe("the ordinary guards never see a test file", () => {
     await b.copy.put("private/r2-check/safety-test/not-a-test-file.txt", "keep");
     await b.copy.put("private/r2-check/safety-private.txt", "keep");
     const tries: string[][] = [];
-    const refused: Summary[] = [];
-    for (let h = 0; h < 10; h++) {
+    for (let h = 0; h < 48; h++) {
       const these: string[] = [];
-      const s = await runOnce(b, {
+      await runOnce(b, {
         now: () => later + h * HOUR,
         settings: ON,
         hooks: {
@@ -507,19 +506,37 @@ describe("the ordinary guards never see a test file", () => {
         },
       });
       tries.push(these);
-      if (s.failures.some((f) => f.step === "self-test-clean-up")) refused.push(s);
     }
     for (const t of tries) expect(t.length).toBeLessThanOrEqual(3);
-    expect(new Set(tries.flat())).toEqual(new Set(old));
-    expect(refused.length).toBeGreaterThan(0);
-    expect(refused[0].failures).toContainEqual({ step: "self-test-clean-up", side: "private", key: selfTestKey("2026-01-01", "private"), error: "This object is locked" });
-    const today = `private/${selfTestKey(utcDate(later), "private")}`;
-    expect(await keysOf(b.copy, "private/r2-check/")).toEqual([old[0], "private/r2-check/safety-private.txt", "private/r2-check/safety-test/not-a-test-file.txt", today].sort());
-    // Once the day's clean-up is done, the refused one waits for the next day.
-    expect(tries.slice(-2)).toEqual([[], []]);
-    for (let h = 24; h < 34; h++) await runOnce(b, { now: () => later + h * HOUR, settings: ON });
-    expect(await keysOf(b.copy, old[0])).toEqual([]);
-    expect(await keysOf(b.copy, today)).toEqual([today]);
+    // The refused one is tried once a day, the others are deleted over the days.
+    expect(tries.slice(0, 24).flat().filter((k) => k === old[0]).length).toBe(1);
+    expect(tries.slice(24).flat().filter((k) => k === old[0]).length).toBe(1);
+    const today = `private/${selfTestKey(utcDate(later + 24 * HOUR), "private")}`;
+    const yesterday = `private/${selfTestKey(utcDate(later), "private")}`;
+    expect(await keysOf(b.copy, "private/r2-check/")).toEqual([old[0], "private/r2-check/safety-private.txt", "private/r2-check/safety-test/not-a-test-file.txt", yesterday, today].sort());
+  });
+
+  it("a store that refuses every old copy's delete for days costs one run of failures a day, never every hour", async () => {
+    const later = base + 40 * DAY;
+    for (let d = 1; d <= 6; d++) await b.copy.put(`private/${selfTestKey(`2026-01-0${d}`, "private")}`, "old");
+    const lock: Hooks = {
+      before: (x, m, k) => {
+        if (x === "copy" && m === "delete" && /^private\/r2-check\/safety-test\/2026-01-/.test(k)) throw new Error("This object is locked");
+      },
+    };
+    for (let day = 0; day < 4; day++) {
+      let failingRuns = 0;
+      for (let h = 0; h < 24; h++) {
+        const s = await runOnce(b, { now: () => later + day * DAY + h * HOUR, settings: ON, hooks: lock });
+        if (s.failures.some((f) => f.step === "self-test-clean-up")) failingRuns++;
+        if (h >= 12) {
+          expect(s.failed, `day ${day} hour ${h}`).toBe(0);
+          expect((await status())!.run.failedRunsInARow, `day ${day} hour ${h}`).toBe(0);
+        }
+      }
+      expect(failingRuns, `day ${day}`).toBe(1);
+    }
+    expect((await keysOf(b.copy, "private/r2-check/safety-test/2026-01-")).length).toBe(6);
   });
 });
 
@@ -736,9 +753,55 @@ describe("the status file", () => {
         public: { day: day0, step: "copied", at: iso(0), lastPassedDay: null },
       },
     });
+    // Two more refused runs count on through the status file, since they cannot save the state.
+    await runCounted(b, { now: () => base + 3.2 * HOUR, settings: ON });
+    await runCounted(b, { now: () => base + 3.4 * HOUR, settings: ON });
+    expect((await status())!.run.failedRunsInARow).toBe(6);
+    // The next run that runs takes the count on from there, and saves it in the state.
     await b.livePublic.put(installMarkerKey("public"), installMarkerText("public", INSTALL_ID));
+    await run(3.6, { hooks: failCopy });
+    expect((await status())!.run.failedRunsInARow).toBe(7);
+    expect((await stateOf(b)).failedRunsInARow).toBe(7);
     await run(4);
     expect((await status())!.run).toMatchObject({ outcome: "ran", failed: 0, failedRunsInARow: 0 });
+    expect((await stateOf(b)).failedRunsInARow).toBe(0);
+  });
+
+  it("keeps its count in the state: a status file that cannot be read never pins it, and a lost state starts it again", async () => {
+    const failCopy: Hooks = {
+      before: (x, m, k) => {
+        if (x === "copy" && m === "put" && k.startsWith("private/d/")) throw new Error("refused");
+      },
+    };
+    await putFile(b.livePrivate, "d/a", "a");
+    for (let h = 0; h < 3; h++) {
+      // Whatever is in the status file, the next run reads nothing it can use from it.
+      await b.livePrivate.put(STATUS_KEY, "{ not json");
+      await run(h, { hooks: failCopy });
+      expect((await status())!.run.failedRunsInARow).toBe(h + 1);
+    }
+    // A status file the app's key forged with a large count is not taken after a run that ran.
+    await b.livePrivate.put(STATUS_KEY, JSON.stringify({ v: 1, run: { outcome: "ran", failedRunsInARow: 999 } }));
+    await run(3, { hooks: failCopy });
+    expect((await status())!.run.failedRunsInARow).toBe(4);
+    await b.copy.delete(STATE_KEY);
+    await run(4, { hooks: failCopy });
+    expect((await status())!.run.failedRunsInARow).toBe(1);
+  });
+
+  it("a status file that cannot be read adds one failure to a refused or an error run", async () => {
+    await run(0);
+    await b.livePublic.delete(installMarkerKey("public"));
+    await runCounted(b, {
+      now: () => base + HOUR,
+      settings: ON,
+      hooks: {
+        before: (x, m, k) => {
+          if (x === "livePrivate" && m === "get" && k === STATUS_KEY) throw new Error("internal error");
+        },
+      },
+    });
+    expect((await status())!.run).toMatchObject({ outcome: "misconfigured", failed: 1, failedRunsInARow: 1 });
   });
 
   it("a held side is in held, from its own object, in a misconfigured run too", async () => {
@@ -807,6 +870,25 @@ describe("the call budget", () => {
     }
     expect((await status())!.tests.private.lastPassedDay).not.toBeNull();
     expect((await status())!.tests.public.lastPassedDay).not.toBeNull();
+  });
+});
+
+describe("the harness's view of the test's objects, in the suites run both ways", () => {
+  it("leaves out only the test's own objects, by exact name and in their own bucket", async () => {
+    const pk = selfTestKey(day0, "private");
+    const qk = selfTestKey(day0, "public");
+    const livePriv = [pk, qk, "r2-check/safety-test/x.txt", "d/r2-check/safety-test/" + `${day0}-private.txt`];
+    const copyKeys = [`private/${pk}`, `restore/private/${pk}`, `restored/private/${pk}`, `missing/private/${pk}`, `public/${pk}`, `private/${qk}`, `public/${qk}`, `private/d/r2-check/safety-test/${day0}-private.txt`];
+    for (const k of livePriv) await b.livePrivate.put(k, "x");
+    for (const k of copyKeys) await b.copy.put(k, "x");
+    useSelfTest(true);
+    try {
+      expect(await keysOf(b.livePrivate, "", false)).toEqual([installMarkerKey("private"), qk, "r2-check/safety-test/x.txt", livePriv[3]].sort());
+      expect(await keysOf(b.copy, "", false)).toEqual(["state/safety-copy-bucket.txt", `missing/private/${pk}`, `public/${pk}`, `private/${qk}`, `private/d/r2-check/safety-test/${day0}-private.txt`].sort());
+    } finally {
+      useSelfTest(false);
+    }
+    expect((await keysOf(b.copy)).length).toBe(copyKeys.length + 1);
   });
 });
 
