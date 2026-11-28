@@ -106,12 +106,13 @@ async function runHarness(tests: readonly string[], budgetMs: number): Promise<{
 
 /**
  * How long one run of the Bash file may take, for every group here. It is slow work, not a wait:
- * starting a program under Git Bash on Windows took 0.58 s each on a busy machine (100 in 57 s),
- * and each test starts hundreds. With two other test runs going, the groups took 242 s (one
- * test), 332, 433, 552, 586 and 645 s; their earlier limits of 280 and 560 s were crossed at
- * random. This is about 2.3 times the slowest; only a run that hangs comes near it.
+ * starting a program under Git Bash on Windows took 0.53 to 0.58 s each on a busy machine (100 in
+ * 53 to 57 s), and the slowest test, test_update_refuses_the_way_back_when_a_tour_is_restricted,
+ * starts some 900 (473 s alone). With two other test runs going, the groups took 242 to 645 s;
+ * with two whole suites side by side, 360 to 900 s, and the group of that test more than 1500 s.
+ * The earlier limits of 280 and 560 s were crossed at random. Only a run that hangs reaches this.
  */
-const HARNESS_BUDGET_MS = 1_500_000;
+const HARNESS_BUDGET_MS = 3_600_000;
 
 /** Says a run that went past its budget as such, with what it printed, rather than as a missing PASS line. */
 function notTimedOut(r: { output: string; timedOut: boolean; seconds: number }): void {
