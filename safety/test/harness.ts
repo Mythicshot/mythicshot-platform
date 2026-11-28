@@ -47,7 +47,22 @@ export function useSelfTest(on: boolean): void {
   DEFAULTS.selfTest = on;
   selfTestShown = !on;
 }
-const hidden = (k: string) => !selfTestShown && k.includes("r2-check/safety-test/");
+/**
+ * True for the self-test's own objects only, by exact name and in their own bucket: a side's
+ * test file in that side's live bucket, and in the copy bucket its copy, its restore request and
+ * its answer. Never a marker under missing/, a test file in the wrong live bucket, or a customer
+ * key that merely holds the text.
+ */
+function hidden(bucket: Bucket, k: string): boolean {
+  if (selfTestShown) return false;
+  return (["private", "public"] as const).some((side) => {
+    const file = String.raw`r2-check/safety-test/\d{4}-\d{2}-\d{2}-${side}\.txt`;
+    const live = side === "private" ? testEnv.LIVE_PRIVATE : testEnv.LIVE_PUBLIC;
+    if (bucket === live) return new RegExp(`^${file}$`).test(k);
+    if (bucket === testEnv.COPY) return new RegExp(`^(?:${side}|restore/${side}|restored/${side})/${file}$`).test(k);
+    return false;
+  });
+}
 
 /** A live bucket's keys other than the install marker's (r2-check/). */
 export async function appKeysOf(bucket: Bucket): Promise<string[]> {
@@ -65,7 +80,7 @@ export async function keysOf(bucket: Bucket, prefix = "", all = false): Promise<
   let cursor: string | undefined;
   do {
     const page = await bucket.list({ prefix, cursor });
-    out.push(...page.objects.map((o) => o.key).filter((k) => all || !hidden(k)));
+    out.push(...page.objects.map((o) => o.key).filter((k) => all || !hidden(bucket, k)));
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
   return out.sort();

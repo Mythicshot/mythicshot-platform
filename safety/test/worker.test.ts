@@ -54,19 +54,25 @@ describe("the scheduled run", () => {
     await putFile(b.livePrivate, "d/customer-file", "bytes");
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    // The run's clock, injected, so the day's test file is known whenever this runs (at UTC
+    // midnight too): only Date is faked, the storage's own timers run as they are.
+    const now = Date.parse("2030-06-15T12:00:00Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
     try {
-      await worker.scheduled(createScheduledController({ scheduledTime: Date.now(), cron: "0 * * * *" }), testEnv);
+      await worker.scheduled(createScheduledController({ scheduledTime: now, cron: "0 * * * *" }), testEnv);
       expect(err).not.toHaveBeenCalled();
       expect(log).toHaveBeenCalledTimes(1);
       const line = String(log.mock.calls[0][0]);
       expect(JSON.parse(line)).toMatchObject({ event: "safety-copy", copied: 1, finished: true });
       expect(line).not.toContain("customer-file");
     } finally {
+      vi.useRealTimers();
       log.mockRestore();
       err.mockRestore();
     }
     // The self-test is on by default: its first run copies the day's test file as well.
-    expect(await keysOf(b.copy, "private/")).toEqual(["private/d/customer-file", `private/r2-check/safety-test/${new Date().toISOString().slice(0, 10)}-private.txt`]);
+    expect(await keysOf(b.copy, "private/")).toEqual(["private/d/customer-file", "private/r2-check/safety-test/2030-06-15-private.txt"]);
     expect(await keysOf(b.copy, "state/")).toEqual(["state/last-run.json", "state/run.json", SENTINEL_KEY].sort());
   });
 

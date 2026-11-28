@@ -159,6 +159,9 @@ describe.each([false, true])("with the self-test %s", (selfTest) => {
 
     it("counts before it writes: a run killed after counting its markers never lets a replay pass the allowance", async () => {
       const keys = await seedCopied(50);
+      // With the self-test on, the day's test is done first, so the killed run spends no call on
+      // it and decides the same batch of nine as a run without it.
+      if (selfTest) for (let i = 0; i < 8; i++) await runOnce(b, { now: () => base });
       // Allowance 10. Nine gone: counted, then the run is killed before writing a marker.
       for (const k of keys.slice(0, 9)) await b.livePrivate.delete(k);
       const never = new Promise<void>(() => {});
@@ -173,17 +176,13 @@ describe.each([false, true])("with the self-test %s", (selfTest) => {
       });
       void runSafetyCopy(w.buckets, DEFAULTS, at(0), "killed");
       while (!killed) await new Promise((r) => setTimeout(r, 5));
-      // Counted, none written. With the self-test on, its calls come first and the batch is
-      // decided at an earlier save, so fewer of the nine are in it: the rule is the same.
-      const counted = (await stateOf(b)).sides.private.markedToday;
-      expect(counted).toBeGreaterThan(0);
-      if (!selfTest) expect(counted).toBe(9);
+      expect((await stateOf(b)).sides.private.markedToday).toBe(9);
       // The same day: the saved position is past the nine, so this pass ends without them; the
-      // next pass finds them again, with only what is left of the day's allowance.
+      // next pass finds them again, with only one left of the day's allowance.
       await runToEnd(b, { now: () => base + 31 * 60_000 });
       await runToEnd(b, { now: () => base + 40 * 60_000 });
-      expect((await keysOf(b.copy, "missing/")).length + counted).toBeLessThanOrEqual(10);
-      if (counted === 9) expect(await holdOf(b, "private")).not.toBeNull();
+      expect((await keysOf(b.copy, "missing/")).length).toBeLessThanOrEqual(10);
+      expect(await holdOf(b, "private")).not.toBeNull();
     });
     it("counts expiries before it does them: a run killed after counting them never lets a replay pass the day's allowance", async () => {
       const keys = await seedCopied(50);

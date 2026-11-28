@@ -199,8 +199,14 @@ describe.each([false, true])("with the self-test %s", (selfTest) => {
       const keys = await seedCopied(50);
       await deleteLive(keys.slice(0, 11));
       await runsOn(0, 2);
-      // With the self-test on, the batch may be decided at an earlier save, in smaller parts.
-      expect(await holdOf(b, "private")).toMatchObject(selfTest ? {} : { candidates: 11 });
+      // With the self-test on, the batch may be decided at an earlier save, in smaller parts:
+      // the batch that tripped the hold and the markers made before it are the eleven.
+      const hold = (await holdOf(b, "private"))!;
+      expect(hold).not.toBeNull();
+      if (selfTest) {
+        expect(hold.candidates).toBeGreaterThan(0);
+        expect(hold.candidates + (await markers())).toBe(11);
+      } else expect(hold).toMatchObject({ candidates: 11 });
       await runsOn(1, 3, { settings: { allowMassMissingOn: utcDate(base + DAY) } });
       expect(await markers()).toBe(11);
       expect(await holdOf(b, "private")).toBeNull();
