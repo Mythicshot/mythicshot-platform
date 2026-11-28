@@ -1,0 +1,191 @@
+// The server command's monitor (src/node/admin.ts, src/monitor.ts), run in this process on a
+// database file in a scratch folder, as `cpanel.sh admin monitor` runs it from cron: its lines,
+// OPERATOR_MAIL_TO, the database before migration 0028, the record of every send at the mail
+// adapter's boundary, and the sweeps' note of when they ran. Node only. No mail is sent: the fake
+// mailer is handed in.
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { recordingMailer } from "../src/mail-record.ts";
+import { runAdmin } from "../src/node/admin.ts";
+import { NODE_SETTINGS, OPERATOR_MAIL_PROBLEM, operatorMailFromEnv } from "../src/node/config.ts";
+import { NodeDb } from "../src/node/db.ts";
+import { migrate } from "../src/node/migrate.ts";
+import { FakeMailer } from "./fake-mail.ts";
+
+const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations/", import.meta.url));
+const BASE_ENV = { SETUP_CODE: "made-up-setup-code-0123456789abcdef", SITE_HOST: "app.example.test" };
+const SMTP = { MAIL_MODE: "smtp", MAIL_FROM: "no-reply@example.test", SMTP_HOST: "mail.example.test", SMTP_PORT: "465", SMTP_USER: "no-reply@example.test", SMTP_PASSWORD: "made-up-password" };
+const OPS = "ops@example.test";
+const HOUR = 3_600_000;
+const T0 = Date.parse("2026-11-23T09:00:00Z");
+
+const made: string[] = [];
+afterEach(() => {
+  for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+/** A data folder with a migrated database (all migrations, or those `keep` takes). */
+async function site(keep: (name: string) => boolean = () => true) {
+  const dir = mkdtempSync(join(tmpdir(), "demo-platform-test-monitor-"));
+  made.push(dir);
+  const db = new NodeDb(join(dir, "db.sqlite"));
+  if (keep("0028_monitor.sql")) {
+    await migrate(db, MIGRATIONS_DIR);
+  } else {
+    const some = join(dir, "migrations");
+    const { mkdirSync, copyFileSync, readdirSync } = await import("node:fs");
+    mkdirSync(some);
+    for (const f of readdirSync(MIGRATIONS_DIR)) if (f.endsWith(".sql") && keep(f)) copyFileSync(join(MIGRATIONS_DIR, f), join(some, f));
+    await migrate(db, some);
+  }
+  db.close();
+  return { dir, env: { DATA_DIR: dir, ...BASE_ENV } as NodeJS.ProcessEnv };
+}
+
+async function run(env: NodeJS.ProcessEnv, argv: string[], now = T0, mail = new FakeMailer()) {
+  const lines: string[] = [];
+  const code = await runAdmin(argv, env, (line) => lines.push(line), { makeMailer: () => mail, now: () => now });
+  return { code, lines, mail };
+}
+
+function rowsOf(dir: string, sql: string) {
+  const db = new NodeDb(join(dir, "db.sqlite"));
+  try {
+    return db.raw.prepare(sql).all();
+  } finally {
+    db.close();
+  }
+}
+
+describe("monitor", () => {
+  it("is in the usage, takes no option, and says the database is older before migration 0028", async () => {
+    const s = await site();
+    const help = (await run(s.env, ["--help"])).lines.join("\n");
+    expect(help).toContain("  monitor\n      Run the monitor's checks once");
+    expect((await run(s.env, ["monitor", "--now"])).code).toBe(2);
+    const old = await site((n) => n < "0028");
+    const r = await run(old.env, ["monitor"]);
+    expect(r).toMatchObject({ code: 1, lines: ["The database is from an older version. Update the site first."] });
+  });
+
+  it("with mail on and OPERATOR_MAIL_TO set: one line per check, the operator mailed, and never the address in a line", async () => {
+    const s = await site();
+    const env = { ...s.env, ...SMTP, OPERATOR_MAIL_TO: OPS };
+    const first = await run(env, ["monitor"]);
+    expect(first.code).toBe(0);
+    expect(first.lines).toEqual([
+      "Monitor run done.",
+      "safety-copy (urgent): ok, not set up",
+      "restore-test (urgent): ok, not set up",
+      "timer-jobs (urgent): ok, every timer job ran in time",
+      "outgoing-mail (urgent): ok, no mail was sent yet",
+      "sign-up-digest (info): ok, nothing to report for 22 Nov 2026",
+      "Monitor mails sent: 0. Not sent, tried again next run: 0.",
+    ]);
+    // Three hours later: the monitor did not run in between, which is said and mailed at once.
+    const later = await run(env, ["monitor"], T0 + 3 * HOUR);
+    expect(later.lines).toContain("timer-jobs (urgent): failed, The monitor did not run from 23 Nov 2026 09:00 UTC to 23 Nov 2026 12:00 UTC.");
+    expect(later.mail.sent.map((m) => [m.to, m.subject])).toEqual([[OPS, "Mythicshot timer jobs: needs a look"]]);
+    expect(later.lines.join("\n")).not.toContain("example.test");
+    // The monitor's own send went through the recording mailer: one success, no address stored.
+    expect(rowsOf(s.dir, "SELECT * FROM mail_outcome")).toEqual([{ id: 1, last_ok_at: T0 + 3 * HOUR, last_failed_at: null, failed_in_a_row: 0 }]);
+  });
+
+  it("without OPERATOR_MAIL_TO, or with one that is not an address, records and mails nothing, in one line without the value", async () => {
+    const s = await site();
+    const none = await run({ ...s.env, ...SMTP }, ["monitor"]);
+    expect(none.lines).toContain("No operator address is set (OPERATOR_MAIL_TO), so no monitor mail was sent.");
+    const bad = await run({ ...s.env, ...SMTP, OPERATOR_MAIL_TO: "ops at example" }, ["monitor"], T0 + 3 * HOUR);
+    expect(bad.lines[0]).toBe(OPERATOR_MAIL_PROBLEM);
+    expect(bad.lines.join("\n")).not.toContain("ops at example");
+    expect(bad.mail.sent).toEqual([]);
+    expect(rowsOf(s.dir, "SELECT result FROM monitor_check WHERE name = 'timer-jobs'")).toEqual([{ result: "failed" }]);
+    expect(operatorMailFromEnv({ OPERATOR_MAIL_TO: "  Ops@Example.test " })).toEqual({ to: OPS, problem: null });
+    expect(operatorMailFromEnv({})).toEqual({ to: null, problem: null });
+    expect(NODE_SETTINGS).toContain("OPERATOR_MAIL_TO");
+  });
+
+  it("a send that fails is recorded at the mail adapter's boundary, passed on unchanged, and three in a row fail the outgoing-mail check", async () => {
+    const s = await site();
+    const db = new NodeDb(join(s.dir, "db.sqlite"));
+    let t = T0;
+    const fake = new FakeMailer();
+    const mailer = recordingMailer(fake, db, () => t);
+    const err = Object.assign(new Error("down"), { bodyWritten: false });
+    const failing = recordingMailer({ send: () => Promise.reject(err) }, db, () => t);
+    try {
+      await mailer.send({ to: "someone@example.test", subject: "Hello", text: "secret words\n" });
+      for (let i = 0; i < 3; i++) {
+        t += 1000;
+        await expect(failing.send({ to: "someone@example.test", subject: "Hello", text: "secret words\n" })).rejects.toBe(err);
+      }
+    } finally {
+      db.close();
+    }
+    const stored = JSON.stringify(rowsOf(s.dir, "SELECT * FROM mail_outcome"));
+    expect(stored).toBe(JSON.stringify([{ id: 1, last_ok_at: T0, last_failed_at: T0 + 3000, failed_in_a_row: 3 }]));
+    expect(stored).not.toContain("someone");
+    const r = await run({ ...s.env, ...SMTP, OPERATOR_MAIL_TO: OPS }, ["monitor"], T0 + HOUR);
+    expect(r.lines).toContain("outgoing-mail (urgent): failed, The last 3 mails the site tried to send all failed. The last one failed at 23 Nov 2026 09:00 UTC.");
+    // The alert itself is tried (the fake takes it), and recorded like every send.
+    expect(r.mail.sent.map((m) => m.subject)).toEqual(["Mythicshot outgoing mail: needs a look"]);
+    // A recorder on a database without the table changes nothing of the send.
+    const old = await site((n) => n < "0028");
+    const oldDb = new NodeDb(join(old.dir, "db.sqlite"));
+    try {
+      await recordingMailer(fake, oldDb, () => t).send({ to: OPS, subject: "s", text: "t\n" });
+    } finally {
+      oldDb.close();
+    }
+  });
+
+  it("the sweep commands note when they ran, and wrap their mailer in the record", async () => {
+    const s = await site();
+    expect((await run({ ...s.env, ...SMTP }, ["storage-sweep"])).code).toBe(0);
+    const rows = rowsOf(s.dir, "SELECT job FROM job_run") as { job: string }[];
+    expect(rows.map((r) => r.job)).toEqual(["storage-sweep"]);
+    // Without mail the storage sweep does nothing, and notes nothing.
+    const t = await site();
+    await run(t.env, ["storage-sweep"]);
+    expect(rowsOf(t.dir, "SELECT job FROM job_run")).toEqual([]);
+  });
+
+  it("app.cjs, the stack files and the README name the setting", () => {
+    for (const f of ["../deploy/cpanel/app.cjs", "../deploy/install.sh", "../deploy/tunnel/docker-compose.yml", "../README.md", "../wrangler.jsonc"]) {
+      expect(readFileSync(fileURLToPath(new URL(f, import.meta.url)), "utf8"), f).toContain("OPERATOR_MAIL_TO");
+    }
+  });
+});
+
+describe("migration 0028 on an install of 0.1.73", () => {
+  it("adds the monitor's tables and changes no row; a second application stops at its first statement", async () => {
+    const s = await site((n) => n < "0028");
+    const db = new NodeDb(join(s.dir, "db.sqlite"));
+    try {
+      await db.run("INSERT INTO workspace (id, name, created_at) VALUES (?, 'Old', 1)", ["ws_" + "a".repeat(24)]);
+      const before = await db.all("SELECT * FROM workspace");
+      expect(await migrate(db, MIGRATIONS_DIR)).toEqual(["0028_monitor.sql"]);
+      expect(await db.all("SELECT * FROM workspace")).toEqual(before);
+      for (const t of ["monitor_check", "monitor_history", "monitor_alert", "monitor_mail", "monitor_note", "job_run", "mail_outcome"]) expect(await db.all(`SELECT * FROM ${t}`), t).toEqual([]);
+      const sql = readFileSync(join(MIGRATIONS_DIR, "0028_monitor.sql"), "utf8");
+      expect(() => db.transaction(() => db.raw.exec(sql))).toThrow(/already exists/);
+      const plain = sql.split("\n").filter((l) => !l.trimStart().startsWith("--")).join("\n");
+      expect(plain).not.toMatch(/\b(DROP|RENAME|DELETE|UPDATE|INSERT|ALTER)\b/i);
+      expect(plain).not.toMatch(/REFERENCES/);
+      // The shapes: what the monitor never writes is refused.
+      for (const bad of [
+        "INSERT INTO job_run (job, last_ran_at) VALUES ('backup', 1)",
+        "INSERT INTO mail_outcome (id, failed_in_a_row) VALUES (2, 0)",
+        "INSERT INTO monitor_mail (key, failures) VALUES ('digest:ops@example.test', 0)",
+        "INSERT INTO monitor_check (name, level, interval_ms, result, text, at, since, logged_at) VALUES ('x', 'loud', 1, 'ok', 't', 1, 1, 1)",
+      ]) {
+        await expect(db.run(bad), bad).rejects.toThrow(/constraint failed/);
+      }
+    } finally {
+      db.close();
+    }
+  });
+});
