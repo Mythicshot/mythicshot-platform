@@ -1,6 +1,6 @@
 {
   "name": "demo-platform",
-  "version": "0.1.72",
+  "version": "0.1.73",
   "private": true,
   "description": "Hosted platform for interactive product tours, on Cloudflare or in a container.",
   "license": "AGPL-3.0-or-later",
@@ -15,7 +15,7 @@
     "dev": "wrangler dev",
     "types": "wrangler types",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.cloudflare.json && tsc -p tsconfig.player.json && tsc -p tsconfig.docs.json",
-    "test:cf": "vitest run -c vitest.cloudflare.config.ts",
+    "test:cf": "vitest run -c vitest.cloudflare.config.ts && vitest run -c vitest.safety.config.ts",
     "test:node": "vitest run -c vitest.node.config.ts",
     "test": "npm run test:cf && npm run test:node",
     "test:container": "bash deploy/test-container.sh",

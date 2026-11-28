@@ -756,6 +756,10 @@ A file that can never be copied, such as a damaged object file in the data folde
 
 Stop the app, run `files-copy --from r2 --to disk --app-is-stopped` while `FILE_STORE` still says `r2`, until it ends with `Done:`, set `FILE_STORE=disk` (or remove the line), and start the app. Only then go back to a version before 0.1.71, which knows only files on disk: while the settings file says `FILE_STORE=r2`, `cpanel.sh update` refuses to install one and says so.
 
+### A safety copy of the files
+
+R2 has no bin, and the update backups hold the database only. On Cloudflare, a small separate Worker in `safety/` can keep a copy of both buckets in a third bucket that the app's key cannot reach, and bring a deleted file back for 30 days on the operator's request. It runs on a timer, serves nothing, and never writes to a live bucket except to restore a file that is missing there. How to set it up, read its runs and restore a file is in [A safety copy of the files](docs/runbook-cloudflare.md#a-safety-copy-of-the-files) in the Cloudflare runbook.
+
 ### Before giving the public bucket its own address
 
 - `R2_PUBLIC_BUCKET` in the settings file decides which bucket holds the public pictures, not a bucket's name. In the Cloudflare dashboard, confirm that exactly the bucket `R2_PUBLIC_BUCKET` names is the one that gets public access, and that the private bucket has no public address of any kind.
@@ -913,5 +917,6 @@ The site refuses an `SMTP_PASSWORD` that is empty, longer than 255 characters, o
 | `docs/` | The two hosting runbooks, the hosting guides, and the lists of what to check in a browser: the documentation page, the sign-in pages and the dashboard |
 | `test/contract/` | Adapter contract suites run against both targets |
 | `wrangler.jsonc` | Worker bindings; the database id and bucket names are placeholders. Each install's own copy is `wrangler.deploy.jsonc`, ignored by Git |
+| `safety/` | The safety copy: a separate Worker on a timer that copies both buckets into a third (`run.ts`, `entry.ts`), its settings with placeholder names (`wrangler.jsonc`; each install's own copy is `safety/wrangler.deploy.jsonc`, ignored by Git) and its tests (`test/`, run by `npm run test:cf`) |
 
 The application (`src/app.ts` and everything outside `src/cloudflare/` and `src/node/`) reaches data only through the `Db` and `FileStore` interfaces in `src/ports.ts`, and never imports a platform API.

@@ -1,0 +1,48 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // The safety copy (docs/runbook-cloudflare.md, "A safety copy of the files"): a second
+  // Worker, separate from the app, that copies both live buckets into a third on a timer.
+  // Placeholders, as in the repository's wrangler.jsonc: an install writes its own copy of
+  // this file to safety/wrangler.deploy.jsonc (ignored by Git) with its own Worker and
+  // bucket names, and deploys with `wrangler deploy -c safety/wrangler.deploy.jsonc`.
+  "name": "demo-platform-safety-copy",
+  "main": "entry.ts",
+  "compatibility_date": "2026-11-17",
+  // No address at all: the Worker answers every request with an empty 404 anyway.
+  "workers_dev": false,
+  "preview_urls": false,
+  // Hourly, on the hour (UTC).
+  "triggers": { "crons": ["0 * * * *"] },
+  "r2_buckets": [
+    // The two live buckets of the app, the same names as in its own deploy file. Read-only by
+    // convention: the Worker writes to them only to restore an absent key on request.
+    { "binding": "LIVE_PRIVATE", "bucket_name": "demo-platform-drafts" },
+    { "binding": "LIVE_PUBLIC", "bucket_name": "demo-platform-public" },
+    // The copy. The app's own access key must never be given access to it.
+    { "binding": "COPY", "bucket_name": "demo-platform-safety" }
+  ],
+  "vars": {
+    // Days a copied object is kept after its live object was first seen missing: a whole
+    // number from 1 to 3650. Any other value stops every run until it is fixed.
+    "SAFETY_RETENTION_DAYS": "30",
+    // Each side's daily allowance of new missing markers, and of expiries: this share of the
+    // side's copies, as a whole percent (0 to 100), but never fewer than SAFETY_MIN_NEW_MISSING
+    // (0 to 1000).
+    "SAFETY_MAX_NEW_MISSING_PERCENT": "20",
+    "SAFETY_MIN_NEW_MISSING": "10",
+    // The cap: the most markers a side may have, counting the copies expired since its last
+    // release too, as a whole percent of its copies (1 to 100), never under the floor above.
+    // A side that would go over the allowance or the cap is held: no new marker and no expiry
+    // on it until a release.
+    "SAFETY_MAX_MARKED_PERCENT": "25",
+    // Empty: nothing is released. A UTC date such as "2026-11-28": on that date each held side
+    // is released once, for its hold's candidates plus the day's allowance.
+    "SAFETY_ALLOW_MASS_MISSING": "",
+    // Empty: a release allows the hold's candidates plus the day's allowance. A whole number
+    // (1 to 1000000): a release allows at most that many, a number checked against the app's
+    // own record of what was deleted.
+    "SAFETY_RELEASE_COUNT": "",
+    // Storage calls a run may make, 40 to 900. 40 fits the Free plan's 50 per invocation.
+    "SAFETY_CALL_BUDGET": "40"
+  }
+}

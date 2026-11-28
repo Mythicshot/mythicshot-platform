@@ -3,6 +3,7 @@ dist/
 .wrangler/
 wrangler.deploy.jsonc
 wrangler.deploy.jsonc.tmp
+safety/wrangler.deploy.jsonc
 .data/
 data/
 *.sqlite
