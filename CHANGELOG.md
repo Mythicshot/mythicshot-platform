@@ -2,6 +2,13 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.74 (2026-11-28)
+
+- `npm run measure:db` (`scripts/measure-db.ts`) fills fresh test databases with made-up accounts at several sizes and measures each twice: as the app would leave it, which is the headline since the app never runs VACUUM, and after a VACUUM.
+- It reports bytes per workspace, per table and per index, the fixed overhead, and a projection to 50,000 workspaces against a 10 GB database, including what deleted accounts leave in the audit record and the tables that grow with time at 12 and 36 months (extrapolated).
+- Its light, typical and heavy account profiles, or your own JSON file, are written-down assumptions tied to the app's session and billing rules, not measurements of customers. `--churn` deletes and re-adds tours before the count.
+- A local write rate is reported and labelled as not predicting any other database. The script is not part of the cPanel package or the container image.
+
 ## 0.1.73 (2026-11-28)
 
 - A safety copy of the files on Cloudflare: a second, separate Worker in `safety/`, with its own configuration (`safety/wrangler.jsonc`, placeholder names; each install's own copy is `safety/wrangler.deploy.jsonc`, ignored by Git) and an hourly timer. It has no address and answers every request with an empty 404. Each run copies every object of the two live buckets that the copy bucket does not hold yet to `private/<key>` or `public/<key>`, streamed, with its content type and cache line and a record of the source's etag and size. It never overwrites a copy: a source changed under the same key is counted as `changedKept` and the first copy stays. A copy whose live object is gone gets an empty marker `missing/<side>/<key>`, removed when the object is back, and the copy and then its marker are deleted once the marker is as old as `SAFETY_RETENTION_DAYS` (30 by default, at least 1).
