@@ -26,7 +26,8 @@
     "setup:cloudflare": "node scripts/setup-cloudflare.ts",
     "package:cpanel": "node scripts/package-cpanel.ts",
     "sync:core": "node scripts/sync-core.ts",
-    "rehearse:upgrade": "node scripts/rehearse-upgrade.ts"
+    "rehearse:upgrade": "node scripts/rehearse-upgrade.ts",
+    "measure:db": "node scripts/measure-db.ts"
   },
   "dependencies": {
     "@hono/node-server": "2.1.9",
