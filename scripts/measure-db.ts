@@ -296,9 +296,11 @@ function fillSiteFirst(f: Filler, rng: Rng, ctx: Ctx, site: SiteProfile): void {
   }
 }
 
-/** The rows the whole site holds once its admin exists: setup, open invites, the mail cap counters (src/setup.ts, src/invites.ts, src/rate.ts). */
+/** The rows the whole site holds once its admin exists: setup, open invites, the mail cap counters, and one hold of the audit trim (src/setup.ts, src/invites.ts, src/rate.ts, src/audit-trim.ts). */
 function fillSiteAfter(f: Filler, rng: Rng, ctx: Ctx, site: SiteProfile, adminWorkspace: string, adminUser: string): void {
   f.put("setup", "INSERT INTO setup (id, workspace_id, completed_at) VALUES (1, ?, ?)", [adminWorkspace, ctx.start]);
+  // An operator's hold for a dispute: a few rows on any site, so one stands for them all.
+  f.put("audit_hold", "INSERT INTO audit_hold (workspace_id, held_since) VALUES (?, ?)", [adminWorkspace, ctx.start]);
   for (let i = 0; i < Math.min(100, site.openInvites); i++) {
     const created = timeIn(rng, NOW - 7 * DAY + 60_000, NOW);
     f.put("invite", "INSERT INTO invite (id, email, code_hash, invited_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)", [
