@@ -45,10 +45,11 @@ export class SmtpError extends Error {
   readonly reason: SmtpReason;
   readonly bodyWritten: boolean;
   /**
-   * How far the send came when it failed (SmtpStage), or `queue` when it waited in no queue at all
-   * because the queue was full, or null when not known. For the monitor's record of the site's
-   * mail only (src/mail-record.ts): a mail refused before any connection (`check`) or at its
-   * recipient (`recipient`) is no failure of the mail server. Nothing else decides on it.
+   * For the monitor's record of the site's mail only (src/mail-record.ts), and set only on what is
+   * no fault of the mail server: `check` when this client refused the mail before any connection,
+   * `recipient` when the server's own reply refused the recipient (RCPT TO answered, not 250 or
+   * 251), `queue` when the queue was full. Null for everything else, a wait that ran out or a
+   * connection that dropped at any stage included: those count as failures. Nothing else decides on it.
    */
   readonly failedAt: SmtpStage | "queue" | null;
   constructor(reason: SmtpReason, bodyWritten: boolean = false, failedAt: SmtpStage | "queue" | null = null) {
@@ -527,7 +528,9 @@ async function converse(wire: Wire, connection: SmtpConnection, s: SmtpSettings,
   at("sender");
   await expectCode(wire.ask(`MAIL FROM:<${s.from}>\r\n`), [250], "refused");
   at("recipient");
-  await expectCode(wire.ask(`RCPT TO:<${mail.to}>\r\n`), [250, 251], "refused");
+  const rcpt = await wire.ask(`RCPT TO:<${mail.to}>\r\n`);
+  // The server's own reply refused the recipient: the same `refused` as before, marked for the record only.
+  if (rcpt.code !== 250 && rcpt.code !== 251) throw new SmtpError("refused", false, "recipient");
   at("data");
   await expectCode(wire.ask("DATA\r\n"), [354], "refused");
   at("body");
@@ -646,7 +649,9 @@ async function run(s: SmtpSettings, open: (s: SmtpSettings) => Promise<SmtpConne
     }
   } catch (error) {
     // Only this file's own fixed reasons leave it, with whether the message had left.
-    throw new SmtpError(error instanceof SmtpError ? error.reason : "refused", bodyWritten, reached);
+    // `recipient` only from the server's refusal above, `check` only before any connection; a wait or a drop is neither.
+    const failedAt = error instanceof SmtpError && error.failedAt === "recipient" ? "recipient" : reached === "check" ? "check" : null;
+    throw new SmtpError(error instanceof SmtpError ? error.reason : "refused", bodyWritten, failedAt);
   } finally {
     if (total !== null) clearTimeout(total);
     wire?.close();
