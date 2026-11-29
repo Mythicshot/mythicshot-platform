@@ -27,7 +27,7 @@ const ASCII_LETTERS_DIGITS_HYPHENS = /^[A-Za-z0-9-]+$/;
  */
 const RESERVED_NAMES = [
   "abuse", "account", "accounts", "admin", "administrator", "admins", "anonymous", "api", "app",
-  "assets", "auth", "autoconfig", "autodiscover", "beta", "billing", "blog", "bot", "cdn",
+  "assets", "auth", "autoconfig", "autodiscover", "beta", "billing", "blog", "bot", "brand", "cdn",
   "connect", "connections", "contact", "copyright", "cpanel", "dash", "dashboard", "deleted",
   "demo", "dev", "dmca", "docs", "email", "embed", "ember", "everyone", "example", "false", "favicon",
   "feedback", "fonts", "ftp", "gifs", "guest", "healthz", "hello", "help", "helpdesk", "home", "hostmaster",

@@ -27,7 +27,7 @@
 // whole snapshot malformed, which answers the same 404 as an unknown slug.
 import type { Hono } from "hono";
 import { beforeAccountsToo, noDisabledAccount } from "./accounts.ts";
-import { NO_CREDIT, creditOf, creditSql, type Credit } from "./credit.ts";
+import { NO_CREDIT, beforeCreditLineToo, creditOf, creditSql, type Credit } from "./credit.ts";
 import { linksUpSql } from "./removal-rules.ts";
 import type { Autoplay, Box, Card, EndCard, Link, Note, Point, Theme, Zoom } from "./manifest.ts";
 import { PLAYER_CSS, PLAYER_CSS_ETAG, PLAYER_CSS_PATH, PLAYER_JS, PLAYER_JS_ETAG, PLAYER_JS_PATH } from "./player/assets.ts";
@@ -197,8 +197,8 @@ const PAGE_SQL_BEFORE_ACCOUNTS = `SELECT s.data ${PAGE_FROM}`;
 // (src/restricted.ts), which this route asks only after this lookup found nothing. The same
 // statement reads what the page shows of the credit (creditSql, src/credit.ts) from the tour's
 // own workspace: no call more.
-const pageSql = (config: Parameters<typeof creditSql>[0]) =>
-  `SELECT s.data, ${creditSql(config, "t.workspace_id")} AS credit ${PAGE_FROM} AND t.access = 'public' AND ${noDisabledAccount("t.workspace_id")}`;
+const pageSql = (config: Parameters<typeof creditSql>[0], column = true) =>
+  `SELECT s.data, ${creditSql(config, "t.workspace_id", column)} AS credit ${PAGE_FROM} AND t.access = 'public' AND ${noDisabledAccount("t.workspace_id")}`;
 
 const HTML_ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
@@ -422,7 +422,12 @@ export function pageRoutes(app: Hono, deps: Deps, restricted?: RestrictedAnswer)
       // With billing on, a workspace whose links are down (src/removal-rules.ts) is not found
       // either, in this same statement; without billing it reads no billing column. A database
       // the accounts migration has not reached has no credit column either: the line, no stamp.
-      () => deps.db.first<{ data: string; credit: unknown }>(pageSql(deps.config) + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug]),
+      // A database migration 0031 has not reached: the same lookup without the switch (beforeCreditLineToo).
+      () =>
+        beforeCreditLineToo(
+          () => deps.db.first<{ data: string; credit: unknown }>(pageSql(deps.config) + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug]),
+          () => deps.db.first<{ data: string; credit: unknown }>(pageSql(deps.config, false) + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug]),
+        ),
       () => deps.db.first<{ data: string }>(PAGE_SQL_BEFORE_ACCOUNTS, [slug]),
     );
     // Not a public tour: perhaps a restricted one, which only src/restricted.ts may serve.

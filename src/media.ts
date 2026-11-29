@@ -74,7 +74,7 @@ import { checkImage, mediaInfo, type ImageType, type MediaType } from "./sniff.t
 import { allowanceOfSqlFor, USED_SQL, allowanceParams, storageFull, usageOf } from "./usage.ts";
 import { readOnlyRefusal } from "./billing.ts";
 import { storageMailSoon } from "./storage-alert.ts";
-import { creditSql } from "./credit.ts";
+import { beforeCreditLineToo, creditSql } from "./credit.ts";
 import { linksUpSql } from "./removal-rules.ts";
 import { itemCreationAccess } from "./media-access.ts";
 import { ACCESS_BODY_BYTES, creationAccess, hasAccessFields, type Access } from "./viewing.ts";
@@ -625,19 +625,23 @@ export type OnlineItemFiles = {
  * link id and one no item has included (each is looked up as "", which finds nothing), so
  * the work done does not tell which ids exist. What it answers cannot change while the
  * item is online: the keys are its current claims, which change only while uploading.
+ * (Three, on a database migration 0031 has not reached: the first again without the credit
+ * line's switch, beforeCreditLineToo in src/credit.ts, for every input alike.)
  */
 export async function onlineItemFiles(deps: Deps, linkId: string): Promise<OnlineItemFiles | null> {
   const wellFormed = /^[a-z2-7]{20}$/.test(linkId);
   const asked = wellFormed ? linkId : "";
   // A public item by its link id; a restricted one by its real link id alone, which is in
   // private_link_id (its link_id is a name nobody was given, and finds nothing here).
-  const item = await deps.db.first<ItemRow & { online_at: number | null; workspace_id: string; credit: number | null }>(
-    `SELECT ${ITEM_COLUMNS}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id")} AS credit FROM media m
+  // On a database migration 0031 has not reached, the same call without the switch (src/credit.ts).
+  const lookup = (column: boolean) => deps.db.first<ItemRow & { online_at: number | null; workspace_id: string; credit: number | null }>(
+    `SELECT ${ITEM_COLUMNS}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id", column)} AS credit FROM media m
       WHERE ((m.link_id = ? AND m.access = 'public') OR (m.private_link_id = ? AND m.access <> 'public')) AND m.state = 'online'
         AND NOT EXISTS (SELECT 1 FROM user u WHERE u.status = 'disabled'
                           AND (u.workspace_id = m.workspace_id OR u.id IN (SELECT ms.user_id FROM membership ms WHERE ms.workspace_id = m.workspace_id)))${linksUpSql(deps.config, "m.workspace_id", deps.now())}`,
     [asked, asked],
   );
+  const item = await beforeCreditLineToo(() => lookup(true), () => lookup(false));
   // The second call is made for every input, with "" when there is no item, which finds nothing.
   const parts = await deps.db.all<{ n: number; claim: string }>("SELECT n, claim FROM media_object WHERE media_id = ? AND current = 1 AND n >= 0 ORDER BY n", [item?.id ?? ""]);
   if (item === null) return null;

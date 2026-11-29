@@ -64,8 +64,10 @@ const quoted = (list: readonly string[]) => list.map((s) => `'${s}'`).join(", ")
  * in the same statement. Without billing it reads the flag alone (every workspace is exempt);
  * with the site's line off and no billing it reads nothing at all.
  */
-export function creditSql(config: CreditConfig, ws: string): string {
+export function creditSql(config: CreditConfig, ws: string, column = true): string {
   if (!/^[a-z]{1,2}\.workspace_id$/.test(ws)) throw new Error("not a workspace column");
+  // A database migration 0031 has not reached (beforeCreditLineToo): no switch to read, so no value.
+  if (!column) return "NULL";
   if (!billingConfigured(config)) return config.creditLine === false ? "0" : `(SELECT ${HIDDEN_BIT} * coalesce(workspace.credit_line_off, 0) FROM workspace WHERE workspace.id = ${ws})`;
   const hidden = `${HIDDEN_BIT} * coalesce(workspace.credit_line_off, 0)`;
   return (
@@ -80,6 +82,34 @@ export function creditSql(config: CreditConfig, ws: string): string {
     // The trial (also past its end): the stamp, the line always.
     ` ELSE ${STAMP_BIT} END FROM workspace WHERE workspace.id = ${ws})`
   );
+}
+
+/**
+ * True for the failure of a lookup on a database migration 0031 has not reached: the switch's
+ * column by its name, as the two runtimes write it (`no such column: workspace.credit_line_off`
+ * on Node, the same after `D1_ERROR: ` and before ` at offset ` on Workers). Any other failure,
+ * another missing name included, is a real failure.
+ */
+export function isBeforeCreditLine(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (/(?:^|: )no such column: (?:workspace\.)?credit_line_off(?:$|:| at offset )/.test(e.message)) return true;
+  }
+  return false;
+}
+
+/**
+ * A public lookup with the credit folded in, and on a database migration 0031 has not reached
+ * (the code deployed before its migrations) the same lookup without it (creditSql's `column`
+ * false: the line, no stamp, as before the switch existed). One call, or two only on such a
+ * database. Any other failure is a failure.
+ */
+export async function beforeCreditLineToo<T>(withColumn: () => Promise<T>, without: () => Promise<T>): Promise<T> {
+  try {
+    return await withColumn();
+  } catch (err) {
+    if (!isBeforeCreditLine(err)) throw err;
+    return without();
+  }
 }
 
 /** What a page shows for creditSql's value (null or anything not a whole number: no row, the line and no stamp). */

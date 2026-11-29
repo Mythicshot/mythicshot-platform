@@ -7,7 +7,8 @@
 // are in test/restricted.test.ts and test/media-access.test.ts; the migration in
 // test/node-migration-0031.test.ts; the stamp's corner in test/player-layout.test.ts.
 import { describe, expect, it } from "vitest";
-import { makeDeps, seedAccount } from "#harness";
+import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
+import { tourForServing } from "../src/access.ts";
 import { newId, newLinkId } from "../src/auth.ts";
 import { MARK_SMALL_SVG, WORDMARK_DARK_PNG } from "../src/brand-assets.ts";
 import { PICTURE_CSP } from "../src/brand-routes.ts";
@@ -478,5 +479,43 @@ describe("the workspace's switch, PUT and GET /api/v1/workspace/credit-line", ()
     const so = await sessionOf(off.deps, off.a.userId);
     for (let i = 0; i < 3; i++) expect((await put(off.deps, so.headers, { hidden: true })).json.error).toBe("credit_line_site_off");
     expect(await counted(off.deps)).toBe(0);
+  });
+});
+
+describe("a database migration 0031 has not reached yet", () => {
+  it("still serves every public page as before the switch existed: the line, no stamp, never an error; the next migration finds it as it was", SLOW, async () => {
+    for (const billing of [false, true]) {
+      const before = await makeDepsBefore((n) => n < "0031");
+      const { deps } = before;
+      deps.now = () => T0;
+      if (billing) withBilling(deps, BILLING_ALL);
+      await seedAccount(deps, { admin: true });
+      const a = await seedAccount(deps);
+      const slug = await tourOf(deps, a);
+      const { link } = await imageOf(deps, a.workspaceId);
+      const what = billing ? "with billing" : "without billing";
+      const t = await pageOf(deps, slug);
+      expect([t.status, tourShows(t)], what).toEqual([200, { line: true, stamp: false }]);
+      // One call more than on a migrated database, only on such a database: the lookup again without the column.
+      expect(t.calls, what).toBe(2);
+      const i = await imagePage(deps, link);
+      expect([i.status, imageShows(i)], what).toEqual([200, { line: true, stamp: false }]);
+      expect((await tourForServing(deps, { slug }))?.credit, what).toBe(0);
+      expect(await before.migrate(), what).toEqual(["0031_credit_line.sql"]);
+      const after = await pageOf(deps, slug);
+      expect([after.status, after.calls], what).toEqual([200, 1]);
+    }
+  });
+});
+
+describe("the fallback's own check", () => {
+  it("takes the missing switch column by its name on both runtimes, and nothing else", async () => {
+    const { isBeforeCreditLine } = await import("../src/credit.ts");
+    for (const m of ["no such column: workspace.credit_line_off", "D1_ERROR: no such column: workspace.credit_line_off at offset 120: SQLITE_ERROR", "no such column: credit_line_off"]) {
+      expect(isBeforeCreditLine(new Error(m)), m).toBe(true);
+      expect(isBeforeCreditLine(new Error("D1_ERROR", { cause: new Error(m) })), m).toBe(true);
+    }
+    for (const m of ["no such column: workspace.credit_line_offx", "no such column: workspace.credit_line", "no such table: workspace", "database is locked", "no such column: t.access"]) expect(isBeforeCreditLine(new Error(m)), m).toBe(false);
+    expect(isBeforeCreditLine("no such column: workspace.credit_line_off")).toBe(false);
   });
 });
