@@ -141,7 +141,12 @@
 #   staging/tours) write backups of the same names into ~/backups, and neither prunes the
 #   other's. A backup without the file, made by a version before 0.1.78, is never removed: the
 #   prune says once how many there are, to be removed by hand.
-# Anything else is left alone and does not count toward the n kept. While the marker of an
+# Anything else is left alone and does not count toward the n kept. The order is the time in the
+# name, the server's local time when it was made, and a clock or time zone that was ahead can
+# name an older backup after a newer one; so the backup this run made and the one its update goes
+# back to (a resumed update's first backup) are never removed, whatever their rank, and count as
+# kept. (Names stay in local time: names in UTC would sort before older local ones east of UTC.)
+# While the marker of an
 # update that has not finished (.cpanel-update) is there, nothing is removed at all. A backup is
 # removed by renaming it to <name>.removing first, out of the name pattern, then deleting that,
 # so a removal cut off half-way never leaves a half backup that still looks finished; the next
@@ -213,6 +218,8 @@ KEEP_GIVEN=0
 # update: how many backups to keep after it passed; 0 keeps every one.
 KEEP_BACKUPS=""
 KEEP_BACKUPS_GIVEN=0
+# What plan_prune never removes: the backups of this run (see prune_backups, announce_prune).
+PRUNE_PROTECT=()
 # What plan_prune found.
 PRUNE_REMOVE=()
 PRUNE_LEFTOVERS=()
@@ -1016,13 +1023,23 @@ is_this_installs() {
   [ -f "$1/$OWNER_NAME" ] && [ ! -L "$1/$OWNER_NAME" ] && printf '%s\n' "$APP_DIR" | cmp -s - "$1/$OWNER_NAME"
 }
 
+# True when $1 is one of PRUNE_PROTECT: a backup this run made or an update goes back to.
+is_protected() {
+  local p
+  for p in "${PRUNE_PROTECT[@]}"; do [ -z "$p" ] || [ "$p" != "$1" ] || return 0; done
+  return 1
+}
+
 # Fills PRUNE_REMOVE (paths, oldest last) with the finished backups of this install beyond the
 # newest $1, counting $2 more (1 for the backup an update is about to make), and PRUNE_FOUND,
 # PRUNE_OLDER (backups without an owner record) and PRUNE_LEFTOVERS (this install's
-# .removing folders). With $3 = say, prints one line for each folder it leaves alone. Reads
-# only; changes nothing.
+# .removing folders). A backup in PRUNE_PROTECT is never in PRUNE_REMOVE, whatever the time in
+# its name says: it counts as one of the n kept, as the $2 not yet made do, so a clock or a time
+# zone that names another backup after it never makes the prune take it, and what the update's
+# plan announces is what its prune then removes. With $3 = say, prints one line for each folder
+# it leaves alone. Reads only; changes nothing.
 plan_prune() {
-  local keep="$1" extra="$2" say="${3:-}" d name rest ts n line kept="$2"
+  local keep="$1" extra="$2" say="${3:-}" d name rest ts n line kept="$2" protected=0
   local -a found=()
   PRUNE_REMOVE=(); PRUNE_LEFTOVERS=(); PRUNE_FOUND=0; PRUNE_OLDER=0
   for d in "$BACKUP_ROOT"/*; do
@@ -1038,13 +1055,18 @@ plan_prune() {
     if ! is_finished_backup "$d"; then [ -z "$say" ] || info "left alone, not a finished backup: $d"; continue; fi
     if [ ! -e "$d/$OWNER_NAME" ]; then PRUNE_OLDER=$((PRUNE_OLDER + 1)); continue; fi
     if ! is_this_installs "$d"; then [ -z "$say" ] || info "left alone, another install's: $d"; continue; fi
+    if is_protected "$d"; then
+      kept=$((kept + 1)); protected=$((protected + 1))
+      [ -z "$say" ] || info "kept, this update's own backup or its way back: $d"
+      continue
+    fi
     rest="${name#"$APP_NAME"-}"
     ts="${rest:0:15}"
     n=1
     if [ "${#rest}" -gt 15 ]; then n="${rest:16}"; fi
     found+=("$(printf '%s %09d %s' "$ts" "$((10#$n))" "$name")")
   done
-  PRUNE_FOUND="${#found[@]}"
+  PRUNE_FOUND=$((${#found[@]} + protected))
   [ "${#found[@]}" -gt 0 ] || return 0
   while IFS= read -r line; do
     name="${line##* }"
@@ -1070,6 +1092,8 @@ prune_backups() {
   prune_allowed || rc=$?
   [ "$rc" != 2 ] || return 0
   [ "$rc" = 0 ] || return 1
+  # The backup this run made and the one its update goes back to stay, whatever their rank.
+  PRUNE_PROTECT=("$LAST_BACKUP" "$ROLLBACK_BACKUP")
   plan_prune "$keep" 0 say
   say "Keeping the newest $keep of $PRUNE_FOUND finished backups of this install in $BACKUP_ROOT"
   if [ "$PRUNE_OLDER" -gt 0 ]; then
@@ -1091,6 +1115,7 @@ prune_backups() {
   for path in "${PRUNE_REMOVE[@]}"; do
     # Looked at again right before: still a finished backup of this install, still no link.
     { is_finished_backup "$path" && is_this_installs "$path"; } || { info "left alone, changed while this ran: $path"; continue; }
+    ! is_protected "$path" || continue
     # Out of the name pattern first: from here on it is never taken for a finished backup.
     mv -- "$path" "$path.removing" || { warn "could not remove $path"; return 1; }
     rm -rf -- "$path.removing" || { warn "could not finish removing $path.removing; the next prune finishes it"; return 1; }
@@ -1104,6 +1129,15 @@ prune_backups() {
 announce_prune() {
   local keep="${KEEP_BACKUPS:-$DEFAULT_KEEP}"
   if [ "$keep" = 0 ]; then info "Every backup is kept (--keep-backups keep-all)."; return 0; fi
+  # As the prune after it will: the backup about to be made counts as kept (the 1 below), and so
+  # does the way back a resumed update's marker names, which read_marker makes ROLLBACK_BACKUP.
+  local back=""
+  PRUNE_PROTECT=()
+  if [ -f "$MARKER" ]; then
+    back="$(value_in "$MARKER" BACKUP)"
+    # Exactly the one read_marker takes.
+    case "$back" in "$BACKUP_ROOT"/?*) if [ -f "$back/app.tgz" ]; then PRUNE_PROTECT=("$back"); fi ;; esac
+  fi
   if [ -e "$BACKUP_ROOT" ] && [ ! -L "$BACKUP_ROOT" ] && [ -d "$BACKUP_ROOT" ]; then plan_prune "$keep" 1; else PRUNE_REMOVE=(); fi
   if [ "${#PRUNE_REMOVE[@]}" = 0 ]; then
     info "After the health check passes, no backup will be removed: there are fewer than $keep."

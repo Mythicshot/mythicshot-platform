@@ -365,6 +365,8 @@ const PRUNE_TESTS = [
   "test_backups_prune_asks_first_and_finishes_a_removal_that_was_cut_off",
   "test_update_announces_the_prune_before_it_asks",
   "test_update_prunes_backups_after_it_passed",
+  "test_update_never_prunes_the_backup_it_made_when_another_is_named_newer",
+  "test_a_resumed_update_that_passes_keeps_the_backup_it_goes_back_to",
   "test_a_failed_update_removes_no_backup",
 ];
 

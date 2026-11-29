@@ -2259,6 +2259,52 @@ test_update_prunes_backups_after_it_passed() {
   expect "1: it is the one this update made, with the version from before it" test "$(tar -xzOf "$BACKUPS/$(backup_names)/app.tgz" VERSION)" = 0.3.0
 }
 
+# The number an update's plan announced, and the number of backups its prune then removed.
+announced_removals() { sed -n 's/^    After the health check passes, \([0-9][0-9]*\) older backups\{0,1\} will be removed.*/\1/p' "$OUT"; }
+removals_done() { grep -c '^    removed: ' "$OUT" || true; }
+
+test_update_never_prunes_the_backup_it_made_when_another_is_named_newer() {
+  new_sandbox
+  fresh_install
+  app_has_run
+  fake_backup tours-20240101-000000
+  fake_backup tours-20240102-000000
+  # Named after the clock: a clock or a time zone that was ahead when it was made.
+  fake_backup tours-20991231-235959
+  make_release "$T/v2" 0.2.0
+  cpanel_in "$T/v2" "" update --yes --keep-backups 1
+  expect "exit code 0 (stderr: $(cat "$ERR"))" test "$RC" = 0
+  expect "one backup is left" test "$(backup_names | wc -l | tr -d ' ')" = 1
+  expect "it is the one this update made, whatever its rank" test "$(tar -xzOf "$BACKUPS/$(backup_names)/app.tgz" VERSION)" = 0.1.1
+  expect "the one named after the clock went" test ! -e "$BACKUPS/tours-20991231-235959"
+  expect "says it kept the one this run made" grep -qxF "    kept, this update's own backup or its way back: $BACKUPS/$(backup_names)" "$OUT"
+  expect "the plan said 3" test "$(announced_removals)" = 3
+  expect "and 3 were removed" test "$(removals_done)" = 3
+}
+
+test_a_resumed_update_that_passes_keeps_the_backup_it_goes_back_to() {
+  new_sandbox
+  fresh_install
+  app_has_run
+  local i
+  for i in 1 2 3; do fake_backup "tours-2024010$i-000000"; done
+  make_release "$T/v2" 0.2.0
+  # The first try stops after its backup and the new files: the marker names that backup as the way back.
+  STUB_NPM_FAIL=1 cpanel_in "$T/v2" "" update --yes --keep-backups 1
+  expect "first try: fails" test "$RC" != 0
+  local back; back="$(sed -n 's/^BACKUP=//p' "$APP/.cpanel-update")"
+  expect "first try: the marker names its backup" test -d "$back" -a -f "$back/app.tgz"
+  # Resumed, it makes a second backup, newer than the first, passes, and prunes to one.
+  cpanel_in "$T/v2" "" update --yes --keep-backups 1
+  expect "resumed: exit code 0 (stderr: $(cat "$ERR"))" test "$RC" = 0
+  expect "resumed: the way back stays" test -d "$back"
+  expect "resumed: says why" grep -qxF "    kept, this update's own backup or its way back: $back" "$OUT"
+  expect "resumed: it and the new one are all that is left" test "$(backup_names | wc -l | tr -d ' ')" = 2
+  for i in 1 2 3; do expect "resumed: the old backup $i went" test ! -e "$BACKUPS/tours-2024010$i-000000"; done
+  expect "resumed: the plan said 3" test "$(announced_removals)" = 3
+  expect "resumed: and 3 were removed" test "$(removals_done)" = 3
+}
+
 test_a_failed_update_removes_no_backup() {
   new_sandbox
   fresh_install
