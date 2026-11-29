@@ -360,7 +360,10 @@ const PRUNE_TESTS = [
   "test_backups_prune_dry_run_removes_nothing",
   "test_backups_prune_removes_only_finished_backups_of_this_app",
   "test_backups_prune_refuses_a_link",
-  "test_backups_prune_keeps_the_way_back_of_an_unfinished_update",
+  "test_backups_prune_refuses_while_an_update_is_not_finished",
+  "test_backups_prune_never_touches_another_installs_backups",
+  "test_backups_prune_asks_first_and_finishes_a_removal_that_was_cut_off",
+  "test_update_announces_the_prune_before_it_asks",
   "test_update_prunes_backups_after_it_passed",
   "test_a_failed_update_removes_no_backup",
 ];
@@ -371,14 +374,20 @@ describe("pruning backups in the cPanel script", () => {
     for (const name of PRUNE_TESTS) expect(harness, name).toMatch(new RegExp(`^${name}\\(\\) \\{$`, "m"));
     const script = readFileSync(join(ROOT, "deploy/cpanel/cpanel.sh"), "utf8");
     expect(script).toMatch(/^readonly DEFAULT_KEEP=3$/m);
-    // A backup folder is removed in two places only: the half-made one do_backup cleans up, and
-    // the prune, right after it looked again that the folder is still a finished backup.
-    const removals = [...script.matchAll(/^.*\brm -rf -- "\$(?:path|PARTIAL_BACKUP)".*$/gm)].map((m) => m[0].trim());
+    // A backup folder is removed in three places only: the half-made one do_backup cleans up, a
+    // .removing folder of this install's that a cut-off prune left, and the prune's own, which
+    // first looks again that the folder is still a finished backup of this install, then renames
+    // it out of the name pattern, then deletes it.
+    const removals = [...script.matchAll(/^.*\brm -rf -- "\$(?:path|PARTIAL_BACKUP)[^"]*".*$/gm)].map((m) => m[0].trim());
     expect(removals).toEqual([
       '"$BACKUP_ROOT"/?*.partial) [ ! -d "$PARTIAL_BACKUP" ] || rm -rf -- "$PARTIAL_BACKUP" ;;',
       'rm -rf -- "$path" || { warn "could not remove $path"; return 1; }',
+      'rm -rf -- "$path.removing" || { warn "could not finish removing $path.removing; the next prune finishes it"; return 1; }',
     ]);
-    expect(script).toContain('    is_finished_backup "$path" || { info "left alone, changed while this ran: $path"; continue; }\n    rm -rf -- "$path"');
+    expect(script).toContain('    { is_finished_backup "$path" && is_this_installs "$path"; } || { info "left alone, changed while this ran: $path"; continue; }\n    # Out of the name pattern first: from here on it is never taken for a finished backup.\n    mv -- "$path" "$path.removing" || { warn "could not remove $path"; return 1; }\n    rm -rf -- "$path.removing"');
+    // The owner record is written before the settings copy, the part that makes a backup finished.
+    expect(script.indexOf('>"$PARTIAL_BACKUP/$OWNER_NAME"')).toBeLessThan(script.indexOf('cp -- "$SETTINGS" "$PARTIAL_BACKUP/$APP_NAME-config.env"'));
+    expect(script.indexOf('>"$PARTIAL_BACKUP/$OWNER_NAME"')).toBeGreaterThan(0);
   });
 
   it.skipIf("reason" in found)(`removes only finished backups beyond the newest n, and nothing on a dry run, a link or a failed update${"reason" in found ? ` (skipped: ${found.reason})` : ""}`, async () => {

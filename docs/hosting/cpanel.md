@@ -266,7 +266,7 @@ The update refuses to start when it does not know the address, because it could 
 
 **How to tell it worked:** the script ends with "Updated to version" and the address. If it says the health check did not pass, it prints the commands to go back; see [step 12](#12-roll-back-an-update).
 
-After an update whose health check passed, the script keeps the newest 3 backups and removes older ones, as in [Old backups](#old-backups), and prints each one it removed. `--keep-backups <n>` keeps another number, and `--keep-backups 0` or `--keep-backups keep-all` keeps every one. An update that fails, is cut off or does not pass its health check removes no backup.
+After an update whose health check passed, the script keeps the newest 3 backups of this install and removes older ones, as in [Old backups](#old-backups), and prints each one it removed. Before it asks to go ahead, the update says how many backups that will remove and names the oldest. `--keep-backups <n>` keeps another number, and `--keep-backups 0` or `--keep-backups keep-all` keeps every one. An update that fails, is cut off or does not pass its health check removes no backup.
 
 ### Rehearse an update on a copy of a backup
 
@@ -330,6 +330,7 @@ It writes a new folder, `/home/you/backups/tours-<date>-<time>`, and prints its 
 | `db.sqlite` | A consistent copy of the database, made by SQLite itself while the app keeps running and then checked for damage. The app's own Node.js makes it; the `sqlite3` tool is used only where that Node.js is not found |
 | `drafts` and `public` | The uploaded and the published images |
 | `app.tgz` | The app files as they are now, the licence and the notices included, without the installed packages |
+| `.backup-of` | The app folder the backup was made of, one line: how `backups prune` tells this install's backups from another's (from 0.1.78) |
 | `tours-config.env` | A copy of the settings file, with the setup code in it |
 
 The script finds the data folder through the `DATA_DIR` line of the settings file. If the settings file is missing, has no such line, or there is no database in that folder, the backup stops and writes nothing. The one exception is a platform that has never started, whose first install did not finish: it has no database yet, and the backup says that it holds none.
@@ -351,7 +352,7 @@ cd ~/apps/tours && ./cpanel.sh backups prune --keep 3 --dry-run
 cd ~/apps/tours && ./cpanel.sh backups prune --keep 3
 ```
 
-The first says what it would remove and removes nothing; the second removes it, one line per backup. `--keep` is 3 unless given and never less than 1, so the newest backup always stays. It orders the backups by the date and time in their names and removes only folders directly in `/home/you/backups` that it made itself: named `tours-<date>-<time>` (or with `-2`, `-3` after it) and finished, which means holding the copy of the settings file, the last part a backup writes before it gets its name. A backup being written (`.partial`), one that never finished, another app's, anything else in the folder and any link are left alone. So is the backup an update that was cut off names as its way back, until that update is finished. If `/home/you/backups` itself is a link, it removes nothing and says so.
+The first says what it would remove and removes nothing; the second lists the same, asks before it removes anything (`--yes` does not ask), then says each one it removed. `--keep` is 3 unless given and never less than 1, so the newest backup always stays. It orders the backups by the date and time in their names and removes only folders directly in `/home/you/backups` that this install made: named `tours-<date>-<time>` (or with `-2`, `-3` after it), finished (holding the copy of the settings file, the last part a backup writes before it gets its name), and holding `.backup-of`, which names the app folder the backup was made of, so a second install under the same account whose folder has the same name, such as `staging/tours`, never loses its backups to this one. A backup being written (`.partial`), one that never finished, another install's or app's, anything else in the folder and any link are left alone. Backups made before 0.1.78 have no `.backup-of`: they are never removed by the script, which says how many there are; remove them by hand once copied elsewhere. While an update is not finished (`.cpanel-update` is in the app folder), it removes nothing and says to finish the update first. If `/home/you/backups` itself is a link, it removes nothing and says so. A backup is renamed to `<name>.removing` before it is deleted, so a removal that is cut off never leaves a half backup that looks whole; the next prune finishes it.
 
 A removed backup cannot be brought back from the hosting: copy each one you want to keep somewhere else first, as in step 2 above.
 

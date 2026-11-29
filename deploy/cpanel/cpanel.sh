@@ -134,12 +134,21 @@
 #   names one, <app>-YYYYMMDD-HHMMSS or <app>-YYYYMMDD-HHMMSS-<n>, ordered by that time and n;
 # - that is finished: do_backup writes into <name>.partial and renames it only after its last
 #   part, the copy of the settings file (<app>-config.env), was written, so a finished backup
-#   is one with that name holding that file as a plain file. Anything else is left alone, and
-#   does not count toward the n kept;
-# - that is not the backup the marker of an update that has not finished names as its way
-#   back (BACKUP= in .cpanel-update), nor the one this run made.
-# The backups folder itself must not be a link: then nothing is removed. Links are never
-# followed. With --dry-run it says what it would remove and removes nothing.
+#   is one with that name holding that file as a plain file;
+# - that is this install's: just before the settings copy, do_backup writes .backup-of, the
+#   absolute app folder, one line, and a backup is this install's only when that file holds
+#   exactly this install's app folder. Two installs whose folders share a name (apps/tours and
+#   staging/tours) write backups of the same names into ~/backups, and neither prunes the
+#   other's. A backup without the file, made by a version before 0.1.78, is never removed: the
+#   prune says once how many there are, to be removed by hand.
+# Anything else is left alone and does not count toward the n kept. While the marker of an
+# update that has not finished (.cpanel-update) is there, nothing is removed at all. A backup is
+# removed by renaming it to <name>.removing first, out of the name pattern, then deleting that,
+# so a removal cut off half-way never leaves a half backup that still looks finished; the next
+# prune finishes a .removing folder of this install's. The backups folder itself must not be a
+# link: then nothing is removed. Links are never followed. Before it removes anything, backups
+# prune lists it and asks (--yes does not ask); an update says in its plan, before it asks, how
+# many backups the prune after it will remove. With --dry-run nothing is removed.
 #
 # Every outside command (cloudlinux-selector, npm, node, sqlite3, curl, and touch for
 # the restart file) is found through PATH, so the tests put stand-ins in front.
@@ -154,6 +163,8 @@ readonly DEFAULT_APP_ROOT=apps/tours
 readonly DEFAULT_NODE=24
 readonly STATE_NAME=.cpanel-install
 readonly MARKER_NAME=.cpanel-update
+# In each backup: the absolute app folder it was made of, one line (see "Pruning backups").
+readonly OWNER_NAME=.backup-of
 # What the archive holds, and so what the app folder is made of.
 readonly RELEASE_DIRS="dist migrations"
 readonly RELEASE_FILES="package.json package-lock.json app.cjs cpanel.sh VERSION LICENSE THIRD-PARTY-NOTICES.md"
@@ -198,8 +209,15 @@ ADMIN_ARGS=()
 # backups: what to do with them (prune), and how many to keep.
 BACKUPS_ACTION=""
 KEEP=""
+KEEP_GIVEN=0
 # update: how many backups to keep after it passed; 0 keeps every one.
 KEEP_BACKUPS=""
+KEEP_BACKUPS_GIVEN=0
+# What plan_prune found.
+PRUNE_REMOVE=()
+PRUNE_LEFTOVERS=()
+PRUNE_FOUND=0
+PRUNE_OLDER=0
 # The default of both.
 readonly DEFAULT_KEEP=3
 
@@ -310,8 +328,8 @@ parse_args() {
         --domain) DOMAIN="$a"; DOMAIN_GIVEN=1 ;;
         --app-domain) APP_DOMAIN="$a"; APP_DOMAIN_GIVEN=1 ;;
         --node) NODE_MAJOR="$a" ;;
-        --keep) KEEP="$a" ;;
-        --keep-backups) KEEP_BACKUPS="$a" ;;
+        --keep) KEEP="$a"; KEEP_GIVEN=1 ;;
+        --keep-backups) KEEP_BACKUPS="$a"; KEEP_BACKUPS_GIVEN=1 ;;
       esac
       want=""
       continue
@@ -333,8 +351,8 @@ parse_args() {
         [ "$COMMAND" = backups ] && [ -z "$BACKUPS_ACTION" ] || usage_error "prune goes only after backups: backups prune [--keep <n>]"
         BACKUPS_ACTION=prune ;;
       --keep | --keep-backups) want="$a" ;;
-      --keep=*) KEEP="${a#*=}" ;;
-      --keep-backups=*) KEEP_BACKUPS="${a#*=}" ;;
+      --keep=*) KEEP="${a#*=}"; KEEP_GIVEN=1 ;;
+      --keep-backups=*) KEEP_BACKUPS="${a#*=}"; KEEP_BACKUPS_GIVEN=1 ;;
       --app-root | --domain | --app-domain | --node) want="$a" ;;
       --app-root=*) APP_ROOT="${a#*=}" ;;
       --domain=*) DOMAIN="${a#*=}"; DOMAIN_GIVEN=1 ;;
@@ -356,11 +374,11 @@ parse_args() {
     [ "$DOMAIN_GIVEN" = 0 ] && [ "$APP_DOMAIN_GIVEN" = 0 ] || usage_error "--domain and --app-domain do not go with backups prune"
     [ -z "$NODE_MAJOR" ] || usage_error "--node does not go with backups prune"
   fi
-  if [ -n "$KEEP" ]; then
+  if [ "$KEEP_GIVEN" = 1 ]; then
     [ "$COMMAND" = backups ] || usage_error "--keep goes only with backups prune; for update it is --keep-backups"
     [[ "$KEEP" =~ ^[1-9][0-9]{0,3}$ ]] || usage_error "--keep must be a whole number from 1 to 9999: at least the newest backup always stays"
   fi
-  if [ -n "$KEEP_BACKUPS" ]; then
+  if [ "$KEEP_BACKUPS_GIVEN" = 1 ]; then
     [ "$COMMAND" = update ] || usage_error "--keep-backups goes only with update; for backups prune it is --keep"
     [[ "$KEEP_BACKUPS" =~ ^(0|[1-9][0-9]{0,3}|keep-all)$ ]] || usage_error "--keep-backups must be a whole number from 0 to 9999, or keep-all (0 and keep-all keep every backup)"
   fi
@@ -963,6 +981,9 @@ do_backup() {
     info "the app files, as app.tgz: ${members[*]}"
     tar -czf "$PARTIAL_BACKUP/app.tgz" -C "$APP_DIR" -- "${members[@]}" || { warn "archiving the app files failed"; remove_partial_backup; return 1; }
   fi
+  # Which install this backup is of: two installs under one account whose folders have the same
+  # name write backups of the same names into the same folder, and a prune must tell them apart.
+  printf '%s\n' "$APP_DIR" >"$PARTIAL_BACKUP/$OWNER_NAME" || { warn "writing the backup's owner record failed"; remove_partial_backup; return 1; }
   info "the settings file (it holds the setup code; kept at mode 600)"
   cp -- "$SETTINGS" "$PARTIAL_BACKUP/$APP_NAME-config.env" || { warn "copying the settings file failed"; remove_partial_backup; return 1; }
   chmod 600 -- "$PARTIAL_BACKUP/$APP_NAME-config.env" || { remove_partial_backup; return 1; }
@@ -990,49 +1011,110 @@ is_finished_backup() {
   [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/$APP_NAME-config.env" ] && [ ! -L "$1/$APP_NAME-config.env" ]
 }
 
-# Removes all but the newest $1 finished backups of this app (see "Pruning backups" above);
-# with --dry-run says what it would remove. Returns 1, having removed nothing, when the
-# backups folder is a link or not a folder.
-prune_backups() {
-  local keep="$1" d name rest ts n line kept=0 removed=0 protected="" path
+# True when the folder's owner record is a plain file holding exactly this install's app folder.
+is_this_installs() {
+  [ -f "$1/$OWNER_NAME" ] && [ ! -L "$1/$OWNER_NAME" ] && printf '%s\n' "$APP_DIR" | cmp -s - "$1/$OWNER_NAME"
+}
+
+# Fills PRUNE_REMOVE (paths, oldest last) with the finished backups of this install beyond the
+# newest $1, counting $2 more (1 for the backup an update is about to make), and PRUNE_FOUND,
+# PRUNE_OLDER (backups without an owner record) and PRUNE_LEFTOVERS (this install's
+# .removing folders). With $3 = say, prints one line for each folder it leaves alone. Reads
+# only; changes nothing.
+plan_prune() {
+  local keep="$1" extra="$2" say="${3:-}" d name rest ts n line kept="$2"
   local -a found=()
-  if [ -L "$BACKUP_ROOT" ]; then warn "$BACKUP_ROOT is a link, so no backup was removed: this script removes backups only inside a real folder"; return 1; fi
-  if [ ! -e "$BACKUP_ROOT" ]; then info "there is no backups folder yet ($BACKUP_ROOT), so there is nothing to remove"; return 0; fi
-  [ -d "$BACKUP_ROOT" ] || { warn "$BACKUP_ROOT is not a folder, so no backup was removed"; return 1; }
-  # The way back of an update that has not finished is never removed.
-  if [ -f "$MARKER" ]; then protected="$(value_in "$MARKER" BACKUP)"; fi
+  PRUNE_REMOVE=(); PRUNE_LEFTOVERS=(); PRUNE_FOUND=0; PRUNE_OLDER=0
   for d in "$BACKUP_ROOT"/*; do
     name="${d##*/}"
+    if [ "${name%.removing}" != "$name" ] && is_backup_name "${name%.removing}"; then
+      # A removal that was cut off: this install's when its record says so, or when the record
+      # is already gone (it was this install's to remove only if a prune of this one renamed it).
+      if [ -d "$d" ] && [ ! -L "$d" ] && { is_this_installs "$d" || [ ! -e "$d/$OWNER_NAME" ]; }; then PRUNE_LEFTOVERS+=("$d"); fi
+      continue
+    fi
     is_backup_name "$name" || continue
-    if [ -L "$d" ]; then info "left alone, a link: $d"; continue; fi
-    if ! is_finished_backup "$d"; then info "left alone, not a finished backup: $d"; continue; fi
+    if [ -L "$d" ]; then [ -z "$say" ] || info "left alone, a link: $d"; continue; fi
+    if ! is_finished_backup "$d"; then [ -z "$say" ] || info "left alone, not a finished backup: $d"; continue; fi
+    if [ ! -e "$d/$OWNER_NAME" ]; then PRUNE_OLDER=$((PRUNE_OLDER + 1)); continue; fi
+    if ! is_this_installs "$d"; then [ -z "$say" ] || info "left alone, another install's: $d"; continue; fi
     rest="${name#"$APP_NAME"-}"
     ts="${rest:0:15}"
     n=1
     if [ "${#rest}" -gt 15 ]; then n="${rest:16}"; fi
     found+=("$(printf '%s %09d %s' "$ts" "$((10#$n))" "$name")")
   done
-  say "Keeping the newest $keep of ${#found[@]} finished backups in $BACKUP_ROOT"
+  PRUNE_FOUND="${#found[@]}"
   [ "${#found[@]}" -gt 0 ] || return 0
   while IFS= read -r line; do
     name="${line##* }"
-    path="$BACKUP_ROOT/$name"
-    if [ "$kept" -lt "$keep" ]; then kept=$((kept + 1)); info "kept: $path"; continue; fi
-    if [ "$path" = "$protected" ]; then info "kept, the way back of an update that has not finished ($MARKER_NAME names it): $path"; continue; fi
-    if [ "$path" = "$LAST_BACKUP" ] || [ "$path" = "$ROLLBACK_BACKUP" ]; then info "kept, the backup this run made: $path"; continue; fi
-    if [ "$DRY_RUN" = 1 ]; then info "would remove: $path"; removed=$((removed + 1)); continue; fi
-    # Looked at again right before: still a finished backup, still no link.
-    is_finished_backup "$path" || { info "left alone, changed while this ran: $path"; continue; }
+    if [ "$kept" -lt "$keep" ]; then kept=$((kept + 1)); [ -z "$say" ] || info "kept: $BACKUP_ROOT/$name"; continue; fi
+    PRUNE_REMOVE+=("$BACKUP_ROOT/$name")
+  done < <(printf '%s\n' "${found[@]}" | sort -r)
+}
+
+# The checks before any prune: no update half done, and a real backups folder. Returns 1 after
+# saying why; 2 when there is no backups folder at all (nothing to do).
+prune_allowed() {
+  if [ -e "$MARKER" ]; then warn "an update of $APP_DIR is not finished ($MARKER is there), so no backup was removed: run the update again to finish it first"; return 1; fi
+  if [ -L "$BACKUP_ROOT" ]; then warn "$BACKUP_ROOT is a link, so no backup was removed: this script removes backups only inside a real folder"; return 1; fi
+  if [ ! -e "$BACKUP_ROOT" ]; then info "there is no backups folder yet ($BACKUP_ROOT), so there is nothing to remove"; return 2; fi
+  [ -d "$BACKUP_ROOT" ] || { warn "$BACKUP_ROOT is not a folder, so no backup was removed"; return 1; }
+}
+
+# Removes all but the newest $1 finished backups of this install (see "Pruning backups" above).
+# With $2 = ask, lists them first and asks (--yes does not). With --dry-run says what it would
+# remove. Returns 1, having removed nothing, when a check fails or the answer is no.
+prune_backups() {
+  local keep="$1" ask="${2:-}" path removed=0 rc=0
+  prune_allowed || rc=$?
+  [ "$rc" != 2 ] || return 0
+  [ "$rc" = 0 ] || return 1
+  plan_prune "$keep" 0 say
+  say "Keeping the newest $keep of $PRUNE_FOUND finished backups of this install in $BACKUP_ROOT"
+  if [ "$PRUNE_OLDER" -gt 0 ]; then
+    info "$PRUNE_OLDER backup$([ "$PRUNE_OLDER" = 1 ] && printf ' here names' || printf 's here name') no app folder (made before 0.1.78), so $([ "$PRUNE_OLDER" = 1 ] && printf 'it is' || printf 'they are') never removed by this script: remove $([ "$PRUNE_OLDER" = 1 ] && printf 'it' || printf 'them') by hand once you have copied $([ "$PRUNE_OLDER" = 1 ] && printf 'it' || printf 'them') elsewhere."
+  fi
+  for path in "${PRUNE_REMOVE[@]}"; do info "would remove: $path"; done
+  if [ "$DRY_RUN" = 1 ]; then
+    for path in "${PRUNE_LEFTOVERS[@]}"; do info "would finish removing: $path"; done
+    info "would remove ${#PRUNE_REMOVE[@]}; nothing was removed"
+    return 0
+  fi
+  if [ "$ask" = ask ] && [ "${#PRUNE_REMOVE[@]}" -gt 0 ]; then
+    confirm "Remove these ${#PRUNE_REMOVE[@]} backup$([ "${#PRUNE_REMOVE[@]}" = 1 ] || printf s)?" || { warn "stopped; no backup was removed"; return 1; }
+  fi
+  for path in "${PRUNE_LEFTOVERS[@]}"; do
     rm -rf -- "$path" || { warn "could not remove $path"; return 1; }
+    info "finished removing: $path"
+  done
+  for path in "${PRUNE_REMOVE[@]}"; do
+    # Looked at again right before: still a finished backup of this install, still no link.
+    { is_finished_backup "$path" && is_this_installs "$path"; } || { info "left alone, changed while this ran: $path"; continue; }
+    # Out of the name pattern first: from here on it is never taken for a finished backup.
+    mv -- "$path" "$path.removing" || { warn "could not remove $path"; return 1; }
+    rm -rf -- "$path.removing" || { warn "could not finish removing $path.removing; the next prune finishes it"; return 1; }
     info "removed: $path"
     removed=$((removed + 1))
-  done < <(printf '%s\n' "${found[@]}" | sort -r)
-  if [ "$DRY_RUN" = 1 ]; then info "would remove $removed; nothing was removed"; else info "removed $removed"; fi
+  done
+  info "removed $removed"
+}
+
+# The line an update's plan says about the prune after it, before it asks.
+announce_prune() {
+  local keep="${KEEP_BACKUPS:-$DEFAULT_KEEP}"
+  if [ "$keep" = 0 ]; then info "Every backup is kept (--keep-backups keep-all)."; return 0; fi
+  if [ -e "$BACKUP_ROOT" ] && [ ! -L "$BACKUP_ROOT" ] && [ -d "$BACKUP_ROOT" ]; then plan_prune "$keep" 1; else PRUNE_REMOVE=(); fi
+  if [ "${#PRUNE_REMOVE[@]}" = 0 ]; then
+    info "After the health check passes, no backup will be removed: there are fewer than $keep."
+  else
+    info "After the health check passes, ${#PRUNE_REMOVE[@]} older backup$([ "${#PRUNE_REMOVE[@]}" = 1 ] || printf s) will be removed, the oldest ${PRUNE_REMOVE[${#PRUNE_REMOVE[@]} - 1]}. To keep them, add --keep-backups keep-all."
+  fi
 }
 
 cmd_backups() {
   local keep="${KEEP:-$DEFAULT_KEEP}"
-  prune_backups "$keep" || die "the prune stopped; the lines above say what, if anything, was removed"
+  prune_backups "$keep" ask || die "the prune stopped; the lines above say what, if anything, was removed"
   if [ "$DRY_RUN" = 1 ]; then say "Dry run: nothing was changed"; fi
 }
 
@@ -1503,6 +1585,7 @@ cmd_update() {
       precheck_app_address
     fi
   fi
+  announce_prune
   confirm "Back up, replace the app files and restart?" || die "stopped; nothing was changed"
 
   do_backup || die "the backup failed, so the update did not start; nothing was changed"
@@ -1552,7 +1635,7 @@ cmd_update() {
   if [ "$DRY_RUN" = 1 ]; then
     report_health
     if [ "${KEEP_BACKUPS:-$DEFAULT_KEEP}" != 0 ]; then
-      info "would then keep the newest ${KEEP_BACKUPS:-$DEFAULT_KEEP} finished backups, the one this update makes included, and remove older ones (see backups prune --dry-run)"
+      info "would then keep the newest ${KEEP_BACKUPS:-$DEFAULT_KEEP} finished backups of this install, the one this update makes included, and remove older ones (see backups prune --dry-run)"
     else
       info "would keep every backup (--keep-backups 0)"
     fi
