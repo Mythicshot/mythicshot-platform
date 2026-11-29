@@ -2,6 +2,11 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.83 (2026-11-29)
+
+- Dashboard lists: the name of an image, a GIF or a published tour is now a link that opens it in a new tab, to the address the "Open" button used; an image's or a GIF's preview opens it too. The "Open" button is gone from the rows; "Copy link" and "More" stay.
+- A name stays plain text where there was no "Open": a tour that is not published, and an item whose address the page does not trust.
+
 ## 0.1.82 (2026-11-29)
 
 - A third plan, Mythicshot Personal: $36 a year, 1 GB, sold only when `STRIPE_PRICE_ID_PERSONAL` is set (optional; migration 0030). Without the setting every page, mail and allowance is as before.

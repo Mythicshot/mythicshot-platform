@@ -134,6 +134,9 @@ h1 { font-size: 20px; line-height: 28px; font-weight: 700; margin: 0 0 4px; }
 .tours .t { font-weight: 600; }
 .tours .d { color: var(--text-muted); font-size: 13px; }
 .tours .status .tag + .tag { margin-left: 4px; }
+/* A row's name is its link (the Tours, Images and GIFs pages): it looks as the name does, underlined on hover, with every link's focus ring. A long name wraps as before. */
+.t-link { color: inherit; text-decoration: none; }
+.t-link:hover { text-decoration: underline; text-decoration-thickness: 2px; }
 .acts { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
 .narrow-only { display: none; }
 .vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
@@ -206,6 +209,8 @@ h1 { font-size: 20px; line-height: 28px; font-weight: 700; margin: 0 0 4px; }
 .media .d { color: var(--text-muted); font-size: 13px; }
 .media .thumb-cell { width: 66px; }
 .thumb { position: relative; display: block; width: 56px; height: 36px; overflow: hidden; border-radius: var(--radius-sm); border: 1px solid var(--border); background: linear-gradient(135deg, var(--selection) 0 55%, var(--border) 55% 100%); }
+/* The preview as a link to the item: only as large as the preview. */
+.thumb-link { display: block; width: max-content; }
 .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .thumb.play::after { content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-35%, -50%); border-left: 10px solid var(--text-muted); border-top: 6px solid transparent; border-bottom: 6px solid transparent; filter: drop-shadow(0 0 1px var(--surface)); }
 /* Selecting items: a checkbox at the start of each row, the one above the table, and the bar while something is selected. */

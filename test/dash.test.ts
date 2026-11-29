@@ -143,7 +143,6 @@ const TOURS_TEXT: Record<string, string> = {
   notPublished: "Not published",
   copy: "Copy link",
   copied: "Copied",
-  open: "Open",
   more: "More",
   publish: "Publish",
   publishChanges: "Publish changes",
@@ -558,9 +557,11 @@ describe("the dashboard's pages and files", () => {
     expect(TOURS_JS).not.toContain("function safe(");
     // The only href the script sets is that link, on a link that opens a new tab without the opener or a referrer.
     expect(TOURS_JS.match(/setAttribute\("href"/g)).toHaveLength(1);
-    expect(TOURS_JS).toContain('open.setAttribute("href", link);');
-    expect(TOURS_JS).toContain('open.setAttribute("target", "_blank");');
-    expect(TOURS_JS).toContain('open.setAttribute("rel", "noopener noreferrer");');
+    // That link is the tour's name, made by one helper.
+    expect(TOURS_JS).toContain('a.setAttribute("href", link);');
+    expect(TOURS_JS).toContain('a.setAttribute("target", "_blank");');
+    expect(TOURS_JS).toContain('a.setAttribute("rel", "noopener noreferrer");');
+    expect(TOURS_JS).not.toContain("TEXT.open");
   });
 
   it("the one link to another site, the app's download page, is made in one place of the shared script, from a checked address, opening a new tab with no opener or referrer", () => {

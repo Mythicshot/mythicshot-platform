@@ -170,8 +170,14 @@ for (const which of ["images", "gifs"] as Which[]) {
       // On a phone the column is hidden (src/dash/style.ts) and the setting joins the details line, as on the Tours page.
       const narrow = (row: FakeElement) => row.all().find((e) => e.className === "narrow-only")!.textContent;
       expect(rows(tab).map((r) => narrow(r).split(" · ").slice(-1)[0])).toEqual(["Anyone with the link", "4 people", "1 person", "Nobody yet", "Only me", "19 Nov", "19 Nov"]);
-      // Copy link, Open and More; More holds Sharing… then Delete.
-      expect(rows(tab).map((r) => r.all().filter((e) => (e.tagName === "button" || e.tagName === "a") && e.shown).map((e) => e.textContent))).toEqual(Array(7).fill(["Copy link", "Open", "More"]));
+      // The preview and the name link to the item whatever its setting, restricted ones too (as Open did); then Copy link and More; More holds Sharing… then Delete.
+      expect(rows(tab).map((r) => r.all().filter((e) => (e.tagName === "button" || e.tagName === "a") && e.shown).map((e) => e.textContent))).toEqual(list.map((it) => ["", it.title, "Copy link", "More"]));
+      expect(rows(tab).map((r) => r.all().filter((e) => e.tagName === "a").map((a) => [a.className, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel"), a.getAttribute("tabindex"), a.getAttribute("aria-hidden")]))).toEqual(
+        list.map((it) => [
+          ["thumb-link", it.link, "_blank", "noopener noreferrer", "-1", "true"],
+          ["t-link", it.link, "_blank", "noopener noreferrer", null, null],
+        ]),
+      );
       expect(rows(tab).map((r) => menuItems(r).map((m) => [m.textContent, m.className]))).toEqual(Array(7).fill([["Sharing…", ""], ["Delete", "danger"]]));
       expect(tab.$("media-gate").shown).toBe(true);
       expect(tab.$("media-gate").textContent).toBe(S.gate);

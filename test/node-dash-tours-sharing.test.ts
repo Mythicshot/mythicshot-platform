@@ -30,6 +30,7 @@ import {
   key,
   menuItems,
   menuOf,
+  nameLinkOf,
   openTours,
   rowButtons,
   rows,
@@ -135,8 +136,9 @@ describe("the Tours list shows who can view each tour", () => {
     expect(tab.$("tours-gate").shown).toBe(true);
     expect(tab.$("tours-gate").textContent).toBe("Opening a restricted tour asks you for your email address too: the dashboard's sign-in does not carry over to the tour's address.");
     expect(tab.$("tours-hint").textContent).toBe('"Changes waiting" means Mythicshot uploaded a newer version that visitors do not see yet. "More" holds: Sharing, Chapters, Publish changes, Unpublish, Delete.');
-    // Open on a restricted tour is its link, as for any tour.
-    expect(byText(rows(tab)[1], "Open").getAttribute("href")).toBe(`${APP}/t/k3f9abcdef`);
+    // The name of a restricted tour is its link, as for any tour (as Open was).
+    expect(nameLinkOf(rows(tab)[1])!.getAttribute("href")).toBe(`${APP}/t/k3f9abcdef`);
+    expect(nameLinkOf(rows(tab)[1])!.getAttribute("target")).toBe("_blank");
   });
 
   it("shows no line about restricted tours when none is published restricted", async () => {

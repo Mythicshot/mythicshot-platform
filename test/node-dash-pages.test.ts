@@ -15,7 +15,7 @@ import { DASH_JS } from "../src/dash/script.ts";
 import { SESSION_COOKIE, createSignInCode, redeemSignInCode } from "../src/sessions.ts";
 import { fixtures, send, uploadTour, type Json } from "./bundle.ts";
 import { FakeElement } from "./pages-dom.ts";
-import { APP, CSRF, FIREFOX, NOW, day, MONTHS, shown, FAILED, TOO_MANY, EMPTY_TOUR, PUBLISH_BUSY, NOT_RELOADED, type Answer, checkTabs, openTours, answers, SIGNED_OUT, session, ME_ONE, meTwo, usage, T1, T2, T3, tour, MOCKUP_TOURS, toursAnswer, USED, standard, rows, controlsOf, byText, menuOf, menuItems, key, rowButtons, holding, browser } from "./node-tours-page.ts";
+import { APP, CSRF, FIREFOX, NOW, day, MONTHS, shown, FAILED, TOO_MANY, EMPTY_TOUR, PUBLISH_BUSY, NOT_RELOADED, type Answer, checkTabs, openTours, answers, SIGNED_OUT, session, ME_ONE, meTwo, usage, T1, T2, T3, tour, MOCKUP_TOURS, toursAnswer, USED, standard, rows, controlsOf, nameLinkOf, opens, byText, menuOf, menuItems, key, rowButtons, holding, browser } from "./node-tours-page.ts";
 import { SIZE_TABLE } from "./sizes.ts";
 
 afterEach(checkTabs);
@@ -136,7 +136,7 @@ describe("the Tours page", () => {
       };
     };
     expect(r.map(summary)).toEqual([
-      { wide: "14 steps · app.example.com/t/k3f9…", narrow: `14 steps · 6.1 MB · ${shown(day(2026, 11, 19))} · Anyone with the link`, tags: [["tag ok", "Published"]], view: [["", "Anyone with the link"]], size: "6.1 MB", when: shown(day(2026, 11, 19)), controls: ["Copy link", "Open", "More"] },
+      { wide: "14 steps · app.example.com/t/k3f9…", narrow: `14 steps · 6.1 MB · ${shown(day(2026, 11, 19))} · Anyone with the link`, tags: [["tag ok", "Published"]], view: [["", "Anyone with the link"]], size: "6.1 MB", when: shown(day(2026, 11, 19)), controls: ["Copy link", "More"] },
       {
         wide: "9 steps · app.example.com/t/p71c…",
         narrow: `9 steps · 2.6 MB · ${shown(day(2026, 11, 18))} · 4 people`,
@@ -144,7 +144,7 @@ describe("the Tours page", () => {
         view: [["tag warn", "4 people"]],
         size: "2.6 MB",
         when: shown(day(2026, 11, 18)),
-        controls: ["Copy link", "Open", "More"],
+        controls: ["Copy link", "More"],
       },
       { wide: "6 steps · no public link", narrow: `6 steps · 1.9 MB · ${shown(day(2026, 11, 17))}`, tags: [["tag", "Not published"]], view: [["", "—"]], size: "1.9 MB", when: shown(day(2026, 11, 17)), controls: ["Publish", "More"] },
     ]);
@@ -161,9 +161,16 @@ describe("the Tours page", () => {
     expect(tab.$("tours-hint").shown).toBe(true);
     expect(tab.$("tours-empty").shown).toBe(false);
     expect(tab.$("tours-list").shown).toBe(true);
-    // Open is a real link to the public tour in a new tab, without the opener or a referrer.
-    const openLink = byText(r[0], "Open");
-    expect([openLink.tagName, openLink.getAttribute("href"), openLink.getAttribute("target"), openLink.getAttribute("rel")]).toEqual(["a", `${APP}/t/k3f9abcdef`, "_blank", "noopener noreferrer"]);
+    // A published tour's name is a real link to the public tour in a new tab, without the opener or a referrer (what Open was), and there is no Open.
+    const nameLink = nameLinkOf(r[0])!;
+    expect([nameLink.tagName, nameLink.textContent, nameLink.getAttribute("href"), nameLink.getAttribute("target"), nameLink.getAttribute("rel"), nameLink.className]).toEqual(["a", "Timeline rehearsal walkthrough", `${APP}/t/k3f9abcdef`, "_blank", "noopener noreferrer", "t-link"]);
+    // It is in the Tab order and read as the name: no tabindex, nothing hidden, no second description.
+    expect([nameLink.getAttribute("tabindex"), nameLink.getAttribute("aria-hidden"), nameLink.getAttribute("aria-describedby")]).toEqual([null, null, null]);
+    expect(nameLinkOf(r[1])!.getAttribute("href")).toBe(`${APP}/t/p71cabcdef`);
+    // A tour that is not published has no link to open: its name stays plain text, as it had no Open. A tours row has no preview.
+    expect(nameLinkOf(r[2])).toBeUndefined();
+    expect(r[2].all().find((e) => e.className === "t")!.textContent).toBe("Note send rehearsal");
+    for (const row of r) expect([opens(row), row.all().filter((e) => e.tagName === "a").length]).toEqual([[], row === r[2] ? 0 : 1]);
     // Every control names its tour for a screen reader.
     for (const [i, row] of r.entries()) for (const c of controlsOf(row)) expect(c.getAttribute("aria-describedby"), c.textContent).toBe(`tour-${i}`);
     for (const row of r) for (const b of row.all().filter((e) => e.tagName === "button")) expect(b.getAttribute("type")).toBe("button");
@@ -198,7 +205,10 @@ describe("the Tours page", () => {
     await tab.settle();
     const title = rows(tab)[0].all().find((e) => e.className === "t")!;
     expect(title.textContent).toBe('<img src=x onerror="alert(1)">');
-    expect(title.children.every((c) => !(c instanceof FakeElement))).toBe(true);
+    // The name is its one link, which holds only text.
+    const named = nameLinkOf(rows(tab)[0])!;
+    expect(title.children).toEqual([named]);
+    expect(named.children.every((c) => !(c instanceof FakeElement))).toBe(true);
     expect(tab.$("tours-in").textContent).toBe(" in <i>ws</i>");
     expect(tab.doc.root.all().some((e) => (e.tagName === "img" && !isBrandMark(e)) || e.tagName === "i")).toBe(false);
   });
@@ -208,11 +218,14 @@ describe("the Tours page", () => {
       const tab = openTours(standard({ "GET /api/v1/me": me, "GET /api/v1/tours": toursAnswer([tour(T1, { url })]) }), { origin });
       await tab.settle();
       const row = rows(tab)[0];
-      const link = row.all().find((e) => e.tagName === "a");
+      // The row's one link is its name, where Open was offered; where it was not, the name stays plain.
+      const links = row.all().filter((e) => e.tagName === "a");
+      expect(links, "one link per row at most").toEqual(links.length === 0 ? [] : [nameLinkOf(row)]);
+      const link = links[0];
       const wide = row.all().find((e) => e.className === "wide-only")!;
       return { href: link?.getAttribute("href") ?? null, controls: controlsOf(row).map((c) => c.textContent), text: wide.textContent, title: wide.getAttribute("title") };
     };
-    expect(await linkFor(meTwo("tours.example.com"))).toEqual({ href: "https://tours.example.com/t/k3f9abcdef", controls: ["Copy link", "Open", "More"], text: " · tours.example.com/t/k3f9…", title: "https://tours.example.com/t/k3f9abcdef" });
+    expect(await linkFor(meTwo("tours.example.com"))).toEqual({ href: "https://tours.example.com/t/k3f9abcdef", controls: ["Copy link", "More"], text: " · tours.example.com/t/k3f9…", title: "https://tours.example.com/t/k3f9abcdef" });
     // A slug of four characters or fewer is shown whole.
     expect((await linkFor(ME_ONE, "/t/k3f9")).text).toBe(" · app.example.com/t/k3f9");
     expect((await linkFor(meTwo("TOURS.example.com:8443"))).href).toBe("https://tours.example.com:8443/t/k3f9abcdef");
@@ -367,7 +380,8 @@ describe("the Tours page", () => {
       [`/api/v1/tours/${T3}/publish`, CSRF, "application/json", '{"publish_id":"pub_1"}'],
       [`/api/v1/tours/${T3}/publish`, CSRF, "application/json", '{"publish_id":"pub_1"}'],
     ]);
-    expect(controlsOf(rows(tab)[2]).map((c) => c.textContent)).toEqual(["Copy link", "Open", "More"]);
+    expect(controlsOf(rows(tab)[2]).map((c) => c.textContent)).toEqual(["Copy link", "More"]);
+    expect(nameLinkOf(rows(tab)[2])!.getAttribute("href")).toBe(`${APP}/t/q2zzabcdef`);
     expect(tab.doc.activeElement).toBe(byText(rows(tab)[2], "Copy link"));
 
     byText(rows(tab)[1], "More").click();
@@ -729,7 +743,7 @@ describe("the Tours page against the real app", () => {
     const tab = openTours(browser(deps, cookie));
     await tab.settle();
     const row = rows(tab)[0];
-    expect(byText(row, "Open").getAttribute("href")).toBe(`https://tours.example.com/t/${slug}`);
+    expect(nameLinkOf(row)!.getAttribute("href")).toBe(`https://tours.example.com/t/${slug}`);
     expect(row.all().find((e) => e.className === "tag ok")!.textContent).toBe("Published");
 
     // Unpublish, through the real API with the real anti-forgery check.
@@ -738,13 +752,15 @@ describe("the Tours page against the real app", () => {
     await tab.settle();
     expect(tab.$("tours-message").textContent).toBe("");
     expect(controlsOf(rows(tab)[0]).map((c) => c.textContent)).toEqual(["Publish", "More"]);
+    // Unpublished, the name is plain text again.
+    expect(nameLinkOf(rows(tab)[0])).toBeUndefined();
     expect((await send(deps, "GET", `/t/${slug}`, { origin: "https://tours.example.com" })).status).toBe(404);
 
     // Publish again: the same link comes back.
     byText(rows(tab)[0], "Publish").click();
     await tab.settle();
     expect(tab.$("tours-message").textContent).toBe("");
-    expect(byText(rows(tab)[0], "Open").getAttribute("href")).toBe(`https://tours.example.com/t/${slug}`);
+    expect(nameLinkOf(rows(tab)[0])!.getAttribute("href")).toBe(`https://tours.example.com/t/${slug}`);
 
     // Delete, after the question.
     byText(rows(tab)[0], "More").click();
