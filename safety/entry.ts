@@ -15,6 +15,7 @@ export type SafetyEnv = {
   SAFETY_ALLOW_MASS_MISSING?: string;
   SAFETY_RELEASE_COUNT?: string;
   SAFETY_CALL_BUDGET?: string;
+  SAFETY_SELF_TEST?: string;
 };
 
 /** The one line a run logs: counts only, and a key only for the first few failures. */
@@ -35,6 +36,7 @@ export async function scheduledRun(env: SafetyEnv, now: () => number = Date.now)
     SAFETY_ALLOW_MASS_MISSING: env.SAFETY_ALLOW_MASS_MISSING,
     SAFETY_RELEASE_COUNT: env.SAFETY_RELEASE_COUNT,
     SAFETY_CALL_BUDGET: env.SAFETY_CALL_BUDGET,
+    SAFETY_SELF_TEST: env.SAFETY_SELF_TEST,
   });
   const buckets: Buckets = { livePrivate: env.LIVE_PRIVATE, livePublic: env.LIVE_PUBLIC, copy: env.COPY };
   const result = await runSafetyCopy(buckets, settings, now);

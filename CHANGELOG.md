@@ -2,6 +2,14 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.77 (2026-11-28)
+
+- The safety copy tests itself once a day on the real buckets: a small file under `r2-check/safety-test/` in each live bucket is copied, read back, deleted and restored by the Worker's ordinary steps. A test not passed within 6 hours is reported as failed. `SAFETY_SELF_TEST` (`on` by default, `off` to disable).
+- After every run the safety copy writes `r2-check/safety-status.json` to the private bucket: the run's outcome, failed runs in a row, held and suspicious sides, the copy counts and each side's test. The runbook lists what to alert on.
+- This changes three statements of 0.1.73. A refused run still writes nothing anywhere, except this status file when the copy's sentinel and the private bucket's own marker were both found right first; a run stopped by a var that cannot be used still makes no call at all. The walk never copies, marks or counts anything under `r2-check/`; only the self-test copies its own file there. Restore on request is the only write to a live bucket outside `r2-check/`.
+- Restore requests under `r2-check/` are accepted only for the self-test's own file of that side with a real date; the install markers and the status file can never be restored or overwritten. The Worker deletes a test file from a live bucket only while it is byte for byte the file it wrote.
+- A run copies about one file fewer by default (the status file costs two calls), and up to four fewer in the few runs a day the test has work in.
+
 ## 0.1.76 (2026-11-28)
 
 - Optional `STRIPE_PRICE_ID_YEARLY`: with it, the plan is also sold yearly at $70 a year beside $7 a month. Without it the site sells the monthly price only, as before; the differences that remain are listed in the README.
