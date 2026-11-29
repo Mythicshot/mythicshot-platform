@@ -195,12 +195,23 @@ export type FakeSocket = {
  * by `scriptFor(call)` (null: the connection is refused). It records every call: the address,
  * the options, the server, and for STARTTLS the options of startTls and whether the first
  * socket's streams were still locked then. `chunkSize` cuts what the server says into pieces.
+ * `neverOpens` makes a socket (all, or those of the calls it names) whose `opened` never settles.
+ * `maxOpen` is the platform's limit on connections open at once in one invocation: a socket
+ * counts until it is closed, and a call beyond the limit throws. `open()` says how many are open.
  */
-export function fakeSocketConnect(scriptFor: (call: number) => Script | null, opts: { chunkSize?: number; neverOpens?: boolean } = {}) {
+export function fakeSocketConnect(scriptFor: (call: number) => Script | null, opts: { chunkSize?: number; neverOpens?: boolean | ((call: number) => boolean); maxOpen?: number } = {}) {
+  let openNow = 0;
   const calls: { address: { hostname: string; port: number }; options: { secureTransport: string; allowHalfOpen: boolean }; server: FakeServer | null; startTls: { expectedServerHostname?: string }[]; lockedAtStartTls: boolean[]; sockets: FakeSocket[] }[] = [];
-  const socketFor = (server: FakeServer, record: (typeof calls)[number]): FakeSocket => {
+  const socketFor = (server: FakeServer, record: (typeof calls)[number], neverOpens: boolean): FakeSocket => {
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     let open = true;
+    // Whether this socket object still holds a connection the platform counts.
+    let counted = true;
+    const uncount = () => {
+      if (!counted) return;
+      counted = false;
+      openNow -= 1;
+    };
     const readable = new ReadableStream<Uint8Array>({
       start(c) {
         controller = c;
@@ -215,10 +226,11 @@ export function fakeSocketConnect(scriptFor: (call: number) => Script | null, op
     const socket: FakeSocket = {
       readable,
       writable,
-      opened: opts.neverOpens === true ? new Promise(() => {}) : Promise.resolve({}),
+      opened: neverOpens ? new Promise(() => {}) : Promise.resolve({}),
       closed: false,
       close: async () => {
         socket.closed = true;
+        uncount();
         if (open) {
           open = false;
           try {
@@ -234,7 +246,10 @@ export function fakeSocketConnect(scriptFor: (call: number) => Script | null, op
         if (!server.awaitingTls) throw new Error("no STARTTLS was agreed");
         open = false;
         server.upgraded();
-        const next = socketFor(server, record);
+        // The connection goes on in the new socket object, which now carries the count.
+        uncount();
+        openNow += 1;
+        const next = socketFor(server, record, false);
         record.sockets.push(next);
         return next;
       },
@@ -270,12 +285,15 @@ export function fakeSocketConnect(scriptFor: (call: number) => Script | null, op
     const record: (typeof calls)[number] = { address, options, server: null, startTls: [], lockedAtStartTls: [], sockets: [] };
     calls.push(record);
     if (script === null) throw new Error("connection refused");
+    if (opts.maxOpen !== undefined && openNow >= opts.maxOpen) throw new Error("too many open connections");
     const server = new FakeServer(script, options.secureTransport === "starttls");
     record.server = server;
-    const socket = socketFor(server, record);
+    openNow += 1;
+    const never = typeof opts.neverOpens === "function" ? opts.neverOpens(calls.length - 1) : opts.neverOpens === true;
+    const socket = socketFor(server, record, never);
     record.sockets.push(socket);
     setTimeout(() => server.start(), 0);
     return socket;
   };
-  return { connect, calls };
+  return { connect, calls, open: () => openNow };
 }

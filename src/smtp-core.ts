@@ -1,7 +1,7 @@
 // The SMTP client without a platform: the checks, the message, the conversation and every
 // wait, over a connection that is handed in as text. Two thin transports carry it: the Node
 // target's (src/node/smtp.ts, TLS from the first byte over node:tls) and the Worker's
-// (src/cloudflare/smtp-socket.ts, the platform's TCP sockets, TLS from the first byte or
+// (src/cloudflare/mail.ts, the platform's TCP sockets, TLS from the first byte or
 // STARTTLS). No Buffer, no node: module and no platform API here, so the same code runs on
 // both, and the tests drive it with connections that live in memory.
 //

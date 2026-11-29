@@ -16,7 +16,7 @@ import { setupCodeFromEnv } from "../setup.ts";
 import { allowanceFromSetting } from "../usage.ts";
 import { D1Db } from "./db.ts";
 import { R2FileStore } from "./files.ts";
-import { mailCheck, mailFromWorkerEnv, workerMailSettings, type WorkerMailEnv, type WorkerMailOptions } from "./mail.ts";
+import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, workerMailSettings, type WorkerMailEnv, type WorkerMailOptions } from "./mail.ts";
 
 /**
  * SETUP_CODE is a Worker secret, so `wrangler types` does not list it. Nor does it list
@@ -150,7 +150,11 @@ export function depsFromEnv(
     ...(billing === null ? {} : { billing }),
   };
   // No mailer at all while mail is off, so the deps are then the ones of a site without mail.
-  const mail = mailFromWorkerEnv(env, config, mailOptions).mailer;
+  // A request's mail (it has a context, so its mail runs in waitUntil) is held to one bound
+  // in all; a scheduled run's mails each have their own time.
+  const limits = mailOptions.limits ?? WORKER_SMTP_LIMITS;
+  const options = ctx === undefined || mailOptions.boundMs !== undefined ? mailOptions : { ...mailOptions, boundMs: requestMailBound(limits) };
+  const mail = mailFromWorkerEnv(env, config, options).mailer;
   return {
     db: new D1Db(env.DB),
     drafts: new R2FileStore(env.DRAFTS),

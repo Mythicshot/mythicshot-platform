@@ -105,6 +105,7 @@ function socketLink(socket: MailSocket): { link: SmtpLink; release(): void } {
     try {
       reader = socket.readable.getReader();
       for (;;) {
+        if (stopped) return;
         const { value, done } = await reader.read();
         if (stopped) return;
         if (done) break;
@@ -174,8 +175,22 @@ function socketLink(socket: MailSocket): { link: SmtpLink; release(): void } {
   return { link, release };
 }
 
-/** The connection to the server in `s`: TLS from the first byte, or plain until STARTTLS on 587. */
-export function socketOpener(connect: MailConnect = defaultConnect): (s: SmtpSettings) => Promise<SmtpConnection> {
+/** Closes a socket, whatever state it is in. Never throws. */
+function closeQuietly(socket: MailSocket): void {
+  try {
+    void socket.close().catch(() => {});
+  } catch {
+    // Already closed.
+  }
+}
+
+/**
+ * The connection to the server in `s`: TLS from the first byte, or plain until STARTTLS on 587.
+ * `opened` is held to `connectMs` here, not only by the client: a socket whose connection never
+ * opens is closed when that time runs out, so it never holds one of the six connections the
+ * platform allows one invocation at once.
+ */
+export function socketOpener(connect: MailConnect = defaultConnect, connectMs: number = WORKER_SMTP_LIMITS.connectMs): (s: SmtpSettings) => Promise<SmtpConnection> {
   return async (s) => {
     const secure = (s as Partial<WorkerSmtp>).secure === "starttls" ? "starttls" : "on";
     // Never port 25: the settings refuse it, and this refuses it again, before any socket.
@@ -186,15 +201,19 @@ export function socketOpener(connect: MailConnect = defaultConnect): (s: SmtpSet
     } catch {
       throw new SmtpError("connect");
     }
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      await socket.opened;
-    } catch {
-      try {
-        void socket.close().catch(() => {});
-      } catch {
-        // Already closed.
-      }
-      throw new SmtpError("connect");
+      await Promise.race([
+        socket.opened,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new SmtpError("timeout")), connectMs);
+        }),
+      ]);
+    } catch (error) {
+      closeQuietly(socket);
+      throw new SmtpError(error instanceof SmtpError ? error.reason : "connect");
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
     const first = socketLink(socket);
     if (secure === "on") return { link: first.link, tls: "first" };
@@ -203,7 +222,10 @@ export function socketOpener(connect: MailConnect = defaultConnect): (s: SmtpSet
       tls: "starttls",
       startTls: () => {
         first.release();
-        // The platform checks the certificate against the host name given here.
+        // The platform checks the certificate against the host name given here. The original
+        // socket object is not closed afterwards: the types say only that startTls gives a new
+        // Socket, not whether closing the old one leaves the new one open, and both carry the
+        // same connection. The new one is closed when the conversation ends.
         return socketLink(socket.startTls({ expectedServerHostname: s.host })).link;
       },
     };
@@ -239,13 +261,46 @@ export function workerMailSettings(env: WorkerMailEnv, config: Config): { server
   return { servers: [first, { host: other.host, port: other.port, user: other.user, password: other.password, from: first.from, helo: first.helo, secure: secureFor(other.port) }], lines: [] };
 }
 
-export type WorkerMailOptions = { connect?: MailConnect; limits?: SmtpLimits };
+/**
+ * `boundMs`: the most time all mails of this mailer may take together, counted from its first
+ * send (a request's mailer; see requestMailBound). Without it each mail has its own time (a
+ * scheduled run, which may send many).
+ */
+export type WorkerMailOptions = { connect?: MailConnect; limits?: SmtpLimits; boundMs?: number };
 
-/** A mailer over `servers`, in order, one try each (failoverMailer); one connection per mail, one mail at a time. */
+/**
+ * The time one request may spend on mail after its answer: one mail's worst case, tried on both
+ * servers (24 s with WORKER_SMTP_LIMITS), so whatever a route defers ends within what the
+ * platform gives work handed to waitUntil.
+ */
+export function requestMailBound(limits: SmtpLimits): number {
+  return 2 * limits.totalMs;
+}
+
+/**
+ * A mailer over `servers`, in order, one try each (failoverMailer); one connection per mail, one
+ * mail at a time. With `boundMs`, every wait of a mail is cut to what is left of that bound, and a
+ * mail with nothing left is refused at once, not sent (`timeout`, `bodyWritten` false).
+ */
 export function workerSmtpMailer(servers: readonly WorkerSmtp[], opts: WorkerMailOptions = {}): Mailer {
-  const open = socketOpener(opts.connect);
   const limits = opts.limits ?? WORKER_SMTP_LIMITS;
-  return failoverMailer(servers.map((s) => (mail, stage) => sendOnce(s, open, mail, { limits, stage })));
+  const open = socketOpener(opts.connect, limits.connectMs);
+  let deadline: number | null = null;
+  const limitsNow = (): SmtpLimits | null => {
+    if (opts.boundMs === undefined) return limits;
+    const now = Date.now();
+    deadline ??= now + opts.boundMs;
+    const left = deadline - now;
+    if (left <= 0) return null;
+    return { connectMs: Math.min(limits.connectMs, left), replyMs: Math.min(limits.replyMs, left), totalMs: Math.min(limits.totalMs, left) };
+  };
+  return failoverMailer(
+    servers.map((s) => (mail, stage) => {
+      const l = limitsNow();
+      if (l === null) return Promise.reject(new SmtpError("timeout", false));
+      return sendOnce(s, open, mail, { limits: l, stage });
+    }),
+  );
 }
 
 /**
@@ -274,8 +329,8 @@ export async function mailCheck(env: WorkerMailEnv, config: Config, opts: Worker
   const { servers, lines } = workerMailSettings(env, config);
   const out = [...lines];
   if (servers.length === 0) return [...out, MAIL_CHECK_LINES.off];
-  const open = socketOpener(opts.connect);
   const limits = opts.limits ?? WORKER_SMTP_LIMITS;
+  const open = socketOpener(opts.connect, limits.connectMs);
   for (const [i, s] of servers.entries()) {
     const which = i === 0 ? "first" : "second";
     try {

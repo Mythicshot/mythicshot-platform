@@ -14,7 +14,7 @@ import { SmtpError, type SmtpLimits } from "../src/smtp-core.ts";
 import { fakeSocketConnect, unstuffed, type Script } from "./fake-smtp.ts";
 
 type Connect = ReturnType<typeof fakeSocketConnect>["connect"];
-type Options = { connect?: Connect; limits?: SmtpLimits };
+type Options = { connect?: Connect; limits?: SmtpLimits; boundMs?: number };
 type WorkerSmtp = { host: string; port: number; user: string; password: string; from: string; helo: string; secure: "on" | "starttls" };
 type MailModule = {
   workerMailSettings(env: Record<string, unknown>, config: Config): { servers: WorkerSmtp[]; lines: string[] };
@@ -23,6 +23,7 @@ type MailModule = {
   mailCheck(env: Record<string, unknown>, config: Config, opts?: Options): Promise<string[]>;
   WORKER_SMTP_LIMITS: SmtpLimits;
   WORKER_MAIL_VARS: readonly string[];
+  requestMailBound(limits: SmtpLimits): number;
 };
 type Entry = {
   depsFromEnv(env: Record<string, unknown>, hosts: Hosts | null, allowance?: number | null, ctx?: unknown, billing?: null, mailOptions?: Options): Deps;
@@ -267,6 +268,74 @@ describe("the wiring: every mail of the app goes through the Worker's mailer", (
     expect(deps.mail).toBeDefined();
     // Making it contacts nothing.
     expect(fake.calls).toEqual([]);
+  });
+});
+
+
+describe("connections that never open, and the time one request may spend on mail", () => {
+  const first: WorkerSmtp = { host: "mail.example.test", port: 465, user: "no-reply@example.test", password: PASSWORD, from: "no-reply@example.test", helo: "app.example.test", secure: "on" };
+  const second: WorkerSmtp = { ...first, host: "backup.example.test", user: "backup@example.test", password: PASSWORD2 };
+  const settle = () => new Promise((r) => setTimeout(r, QUICK.connectMs + 40));
+  /** Waits where a server that never greets uses a mail's whole time. */
+  const SLOW: SmtpLimits = { connectMs: 60, replyMs: 300, totalMs: 300 };
+
+  it("a socket whose connection never opens is closed when the connect time runs out", async () => {
+    const fake = fakeSocketConnect(() => ({}), { neverOpens: true });
+    const e = await mail.workerSmtpMailer([first], { connect: fake.connect, limits: QUICK }).send(MESSAGE).then(() => "sent", (x: unknown) => x);
+    expect((e as SmtpError).reason).toBe("timeout");
+    await settle();
+    expect(fake.calls[0].sockets[0].closed).toBe(true);
+    expect(fake.open()).toBe(0);
+  });
+
+  it("after more than six mails to a first server that never opens, in one run, the second still gets its turn", async () => {
+    // The platform allows six connections open at once in one invocation: a socket left open would use one up.
+    const fake = fakeSocketConnect(() => ({}), { neverOpens: (call) => call % 2 === 0, maxOpen: 6 });
+    const mailer = mail.workerSmtpMailer([first, second], { connect: fake.connect, limits: QUICK });
+    for (let i = 0; i < 8; i++) await mailer.send({ ...MESSAGE, subject: `Hello ${i}` });
+    const seconds = fake.calls.filter((c) => c.address.hostname === "backup.example.test");
+    expect(seconds).toHaveLength(8);
+    for (const c of seconds) expect(c.server!.bodies).toHaveLength(1);
+    await settle();
+    for (const c of fake.calls) expect(c.sockets.every((x) => x.closed)).toBe(true);
+    expect(fake.open()).toBe(0);
+  });
+
+  it("the bound of one request is one mail's worst case: both servers' whole time", () => {
+    expect(mail.requestMailBound(mail.WORKER_SMTP_LIMITS)).toBe(24_000);
+    expect(mail.requestMailBound(mail.WORKER_SMTP_LIMITS)).toBeLessThan(30_000);
+  });
+
+  it("mails a request defers all end within that one bound, however many there are", async () => {
+    const fake = fakeSocketConnect(() => ({ greeting: null }));
+    const mailer = mail.workerSmtpMailer([first], { connect: fake.connect, limits: SLOW, boundMs: 500 });
+    const started = Date.now();
+    const results = await Promise.all([0, 1, 2].map((i) => mailer.send({ ...MESSAGE, subject: `Hello ${i}` }).then(() => "sent", (x: unknown) => x)));
+    expect(Date.now() - started).toBeLessThan(500 + 150);
+    for (const r of results) expect((r as SmtpError).reason).toBe("timeout");
+    // The third never reached a server: no time was left for it, and it was not sent.
+    expect(fake.calls.length).toBeLessThan(3);
+    expect((results[2] as SmtpError).bodyWritten).toBe(false);
+  });
+
+  it("the deps of a request hold their mail to that bound; those of a scheduled run do not", async () => {
+    const hosts = { tours: "tours.example.test", app: "app.example.test" };
+    const env = { DB: {}, DRAFTS: {}, PUB: {}, ...MAIL_ENV };
+    const stalled = () => fakeSocketConnect(() => ({ greeting: null }));
+    // A request (it has a context): three stalled mails, each up to 300 ms, end within 2 x 300 ms.
+    const inRequest = stalled();
+    const ctx = { waitUntil: () => {} };
+    const d = entry.depsFromEnv(env, hosts, null, ctx, null, { connect: inRequest.connect, limits: SLOW });
+    let started = Date.now();
+    await Promise.all([0, 1, 2].map(() => d.mail!.send(MESSAGE).catch(() => {})));
+    expect(Date.now() - started).toBeLessThan(2 * SLOW.totalMs + 150);
+    expect(inRequest.calls.length).toBeLessThan(3);
+    // A scheduled run (no context): each mail gets its own time.
+    const scheduled = stalled();
+    const s = entry.depsFromEnv(env, hosts, null, undefined, null, { connect: scheduled.connect, limits: SLOW });
+    started = Date.now();
+    await Promise.all([0, 1, 2].map(() => s.mail!.send(MESSAGE).catch(() => {})));
+    expect(scheduled.calls).toHaveLength(3);
   });
 });
 
