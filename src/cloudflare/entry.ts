@@ -7,6 +7,7 @@ import { mediaLimitsProblem } from "../limits.ts";
 import { withBudget } from "../budget.ts";
 import { sweepWithinBudget, type SweepSummary } from "../billing-sweep.ts";
 import { storageSweepWithinBudget, type StorageSweepSummary } from "../storage-alert.ts";
+import { auditTrimWithinBudget, type AuditTrimSummary } from "../audit-trim.ts";
 import { setClientAddress } from "../client.ts";
 import { SOURCE_URL_DEFAULT, downloadUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
 import { DEFAULT_LIFETIMES, LIFETIME_SETTINGS, lifetimesSetting, sameLifetimes, type LifetimeSetting } from "../lifetimes.ts";
@@ -28,9 +29,11 @@ import { R2FileStore } from "./files.ts";
  * the three sign-in lifetimes, SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and
  * CONNECTION_MAX_DAYS (src/lifetimes.ts), which an install may add to change a default, nor
  * the four billing settings (src/billing-rules.ts): STRIPE_API_KEY and STRIPE_WEBHOOK_SECRET
- * as secrets, STRIPE_PRICE_ID and STRIPE_PUBLISHABLE_KEY as vars, only on an install that bills.
+ * as secrets, STRIPE_PRICE_ID and STRIPE_PUBLISHABLE_KEY as vars, only on an install that bills,
+ * nor the audit trim's two (src/audit-trim.ts), AUDIT_KEEP_DAYS and AUDIT_TRIM, read by the
+ * scheduled handler only.
  */
-type WorkerEnv = Env & { SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = Env & { SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -195,7 +198,7 @@ function lifetimeVars(env: Partial<Record<LifetimeSetting, unknown>>): Partial<R
  * only takes effect once the Worker can send mail. NOT wired: wrangler.jsonc has no cron trigger,
  * so the handler never runs until an install adds one (README, "The billing sweep").
  */
-export async function scheduledSweep(env: WorkerEnv & { BILLING_REMOVAL?: unknown }): Promise<SweepSummary | null> {
+export async function scheduledSweep(env: WorkerEnv & { BILLING_REMOVAL?: unknown }, used?: { calls: number }): Promise<SweepSummary | null> {
   const hosts = hostsFromWorkerEnv(env);
   const allowance = allowanceFromWorkerEnv(env);
   const billing = billingFromWorkerEnv(env);
@@ -208,7 +211,9 @@ export async function scheduledSweep(env: WorkerEnv & { BILLING_REMOVAL?: unknow
     console.error("billing sweep: a setting cannot be used; nothing was swept");
     return null;
   }
-  return (await sweepWithinBudget(deps, env.BILLING_REMOVAL)).summary;
+  const run = await sweepWithinBudget(deps, env.BILLING_REMOVAL);
+  if (used !== undefined) used.calls += run.calls;
+  return run.summary;
 }
 
 /**
@@ -219,7 +224,7 @@ export async function scheduledSweep(env: WorkerEnv & { BILLING_REMOVAL?: unknow
  * wrangler.jsonc has no cron trigger, so it runs only once an install adds one, beside the
  * billing sweep in the same scheduled handler. Settings that cannot be used make it do nothing.
  */
-export async function scheduledStorageSweep(env: WorkerEnv): Promise<StorageSweepSummary | null> {
+export async function scheduledStorageSweep(env: WorkerEnv, used?: { calls: number }): Promise<StorageSweepSummary | null> {
   const hosts = hostsFromWorkerEnv(env);
   const allowance = allowanceFromWorkerEnv(env);
   const billing = billingFromWorkerEnv(env);
@@ -228,7 +233,24 @@ export async function scheduledStorageSweep(env: WorkerEnv): Promise<StorageSwee
     return null;
   }
   const deps = depsFromEnv(env, hosts.hosts, allowance.bytes, undefined, billing.billing);
-  return (await storageSweepWithinBudget(deps)).summary;
+  const run = await storageSweepWithinBudget(deps);
+  if (used !== undefined) used.calls += run.calls;
+  return run.summary;
+}
+
+/**
+ * The audit trim on Workers (src/audit-trim.ts, 0.1.76): one trim within the call budget of one
+ * invocation, from the vars AUDIT_KEEP_DAYS and AUDIT_TRIM, which only an install that wants them
+ * adds. It deletes only with AUDIT_TRIM=on; otherwise it counts what it would delete. It needs the
+ * database alone, so it runs with or without billing, and no other setting stops it: the deps are
+ * made without addresses or billing, which the trim never reads. NOT wired: wrangler.jsonc has no
+ * cron trigger, so it runs only once an install adds one, beside the two sweeps in the same
+ * scheduled handler, after them: `used` holds the calls they made, which this invocation's budget
+ * no longer has, so the trim takes only what is left. Each line it logs holds counts and times only.
+ */
+export async function scheduledAuditTrim(env: WorkerEnv, used: { calls: number } = { calls: 0 }): Promise<AuditTrimSummary> {
+  const deps = depsFromEnv(env, null);
+  return (await auditTrimWithinBudget(deps, { keep: env.AUDIT_KEEP_DAYS, trim: env.AUDIT_TRIM }, undefined, used.calls)).summary;
 }
 
 /** The answer to every request while a setting cannot be used. */
@@ -237,10 +259,20 @@ function misconfigured(): Response {
 }
 
 export default {
-  // The billing sweep and the storage sweep, for a cron trigger an install may add (scheduledSweep and scheduledStorageSweep above); none is configured.
+  // The billing sweep, the storage sweep and the audit trim, for a cron trigger an install may add
+  // (scheduledSweep, scheduledStorageSweep and scheduledAuditTrim above); none is configured. The
+  // trim takes only the calls the two sweeps left of the budget, and a failure of one step never
+  // stops the next.
   async scheduled(_controller: ScheduledController, env: WorkerEnv, _ctx: ExecutionContext): Promise<void> {
-    await scheduledSweep(env);
-    await scheduledStorageSweep(env);
+    const used = { calls: 0 };
+    for (const step of [scheduledSweep, scheduledStorageSweep, scheduledAuditTrim]) {
+      try {
+        await step(env, used);
+      } catch {
+        // Fixed text only: the error could carry anything a back end put in its message.
+        console.error("scheduled: a step stopped on an unexpected error");
+      }
+    }
   },
   fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response> {
     // A Worker cannot refuse to start, so a pair of addresses that cannot be used closes

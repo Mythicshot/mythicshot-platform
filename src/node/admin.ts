@@ -12,6 +12,9 @@
 //   node dist/node/admin.js billing-sweep --clear-claim <workspace id>
 //   node dist/node/admin.js storage-sweep [--dry-run]
 //   node dist/node/admin.js storage-sweep --clear-claim <workspace id>
+//   node dist/node/admin.js audit-trim [--dry-run]
+//   node dist/node/admin.js audit-hold --workspace <workspace id> on|off
+//   node dist/node/admin.js audit-hold list
 //   node dist/node/admin.js r2-check
 //   node dist/node/admin.js files-copy --from disk --to r2 --app-is-stopped [--dry-run] [--remove-extra]
 //   node dist/node/admin.js files-copy --from r2 --to disk --app-is-stopped [--dry-run] [--remove-extra]
@@ -37,6 +40,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEmail } from "../accounts.ts";
 import { claimFirstAdmin, setEmailOnServer, signInLinkFor, type ClaimProblem, type EmailSetProblem } from "../admin.ts";
+import { AUDIT_KEEP_SETTING, AUDIT_TRIM_SETTING, auditTrim, auditTrimLines, auditTrimSwitchedOn, keepDaysSetting, listAuditHolds, setAuditHold } from "../audit-trim.ts";
 import { billingSweep, clearClaim, sweepLines } from "../billing-sweep.ts";
 import { clearStorageClaim, storageSweep, storageSweepLines } from "../storage-alert.ts";
 import type { Mailer } from "../mail.ts";
@@ -81,7 +85,7 @@ export const REMOVAL_SETTING = "BILLING_REMOVAL";
  * settings file for this command, so the file is the command's only source: each one the
  * Node target reads, and the recovery setting.
  */
-export const ADMIN_SETTINGS: readonly string[] = [...NODE_SETTINGS, RECOVERY_SETTING, REMOVAL_SETTING];
+export const ADMIN_SETTINGS: readonly string[] = [...NODE_SETTINGS, RECOVERY_SETTING, REMOVAL_SETTING, AUDIT_KEEP_SETTING, AUDIT_TRIM_SETTING];
 
 /**
  * True for the command line of this application's server as the image starts it (the
@@ -136,6 +140,9 @@ const REMOVAL_MIGRATION = "0024_billing_removal.sql";
 /** The migration that made the record of low storage mails, which storage-sweep reads and writes. */
 const STORAGE_MAIL_MIGRATION = "0026_storage_mail.sql";
 
+/** The migration that made the table of holds, which audit-trim reads and audit-hold writes. */
+const AUDIT_HOLD_MIGRATION = "0029_audit_hold.sql";
+
 /** How the usage names the command when nothing else is said: run as its own file. */
 const DIRECT_NAME = "node dist/node/admin.js";
 
@@ -176,6 +183,12 @@ const usage = (name: string): string[] => [
   "      Send the low storage mails that are due and were not sent when the storage filled up (mail was off, or the mail server refused), with or without billing. Prints counts. With --dry-run, says what it would send and changes nothing. Run it once a day.",
   "  storage-sweep --clear-claim <workspace id>",
   "      Clear a workspace's low storage mail whose sending was never confirmed, so the next check or sweep sends it again if it is still due.",
+  "  audit-trim [--dry-run]",
+  "      Delete the audit rows older than AUDIT_KEEP_DAYS days (default 365, from 30 to 3650), in small batches, except those of a workspace on hold, only while the settings file holds AUDIT_TRIM=on; otherwise, and with --dry-run, count what it would delete and change nothing. Prints counts. Run it once a day.",
+  "  audit-hold --workspace <workspace id> on|off",
+  "      Put a workspace's audit rows on hold, so the trim deletes none of them, or take the hold off. Works for a deleted workspace whose rows are still in the record.",
+  "  audit-hold list",
+  "      List the workspaces on hold, with when each hold began.",
   "  r2-check",
   "      With the five R2 settings in the settings file, whatever FILE_STORE says: mark each bucket with its role the first time (r2-check/role.txt) and check that mark every time after, so two swapped bucket names are found; then write one small probe file to each bucket, read it back, compare it, delete it and check that it is gone. Prints one line per bucket and a verdict.",
   "  files-copy --from disk --to r2 --app-is-stopped [--dry-run] [--remove-extra --expect-extra <n>]",
@@ -301,6 +314,9 @@ type Parsed =
   | { kind: "clear-claim"; workspaceId: string }
   | { kind: "storage-sweep"; dryRun: boolean }
   | { kind: "storage-clear-claim"; workspaceId: string }
+  | { kind: "audit-trim"; dryRun: boolean }
+  | { kind: "audit-hold"; workspaceId: string; on: boolean }
+  | { kind: "audit-hold-list" }
   | { kind: "r2-check" }
   | FilesCopy;
 
@@ -332,6 +348,17 @@ function parseArgs(argv: readonly string[]): Parsed | null {
     if (argv.length === 1) return { kind: "storage-sweep", dryRun: false };
     if (argv.length === 2 && argv[1] === "--dry-run") return { kind: "storage-sweep", dryRun: true };
     if (argv.length === 3 && argv[1] === "--clear-claim" && /^ws_[0-9a-f]{24}$/.test(argv[2])) return { kind: "storage-clear-claim", workspaceId: argv[2] };
+    return null;
+  }
+  // The audit trim takes --dry-run and nothing else; the hold, a workspace id and on or off, or list.
+  if (argv[0] === "audit-trim") {
+    if (argv.length === 1) return { kind: "audit-trim", dryRun: false };
+    if (argv.length === 2 && argv[1] === "--dry-run") return { kind: "audit-trim", dryRun: true };
+    return null;
+  }
+  if (argv[0] === "audit-hold") {
+    if (argv.length === 2 && argv[1] === "list") return { kind: "audit-hold-list" };
+    if (argv.length === 4 && argv[1] === "--workspace" && /^ws_[0-9a-f]{24}$/.test(argv[2]) && (argv[3] === "on" || argv[3] === "off")) return { kind: "audit-hold", workspaceId: argv[2], on: argv[3] === "on" };
     return null;
   }
   if (argv[0] === "r2-check") return argv.length === 1 ? { kind: "r2-check" } : null;
@@ -562,6 +589,14 @@ export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (lin
       return await storageSweepCommand(parsed.dryRun, db, config, env, out, opts);
     }
 
+    if (parsed.kind === "audit-trim" || parsed.kind === "audit-hold" || parsed.kind === "audit-hold-list") {
+      if ((await db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [AUDIT_HOLD_MIGRATION])) === null) {
+        out(SAID.older);
+        return 1;
+      }
+      return await auditCommand(parsed, deps, env, out);
+    }
+
     if (parsed.kind === "terms-publish" || parsed.kind === "terms-list" || parsed.kind === "terms-show") {
       if ((await db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [TERMS_MIGRATION])) === null) {
         out(SAID.older);
@@ -713,6 +748,52 @@ async function storageSweepCommand(dryRun: boolean, db: NodeDb, config: Config, 
     ...(mail.mode === "smtp" ? { mail: mail.mailer } : {}),
   };
   for (const line of storageSweepLines(await storageSweep(deps, { dryRun }))) out(line);
+  return 0;
+}
+
+/** What audit-hold says: fixed lines, and functions for the lines with a workspace id and a time. */
+export const HOLD_SAID = {
+  on: (id: string, since: number) => `Audit hold on for ${id} since ${new Date(since).toISOString()}: the audit trim deletes none of its rows until the hold is taken off.`,
+  already: (id: string, since: number) => `${id} is already on hold, since ${new Date(since).toISOString()}. Nothing was changed.`,
+  off: (id: string) => `Audit hold taken off ${id}: the next audit trim deletes its rows that are due.`,
+  notHeld: (id: string) => `${id} is not on hold. Nothing was changed.`,
+  unknown: "No workspace and no audit row has that id. Nothing was changed.",
+  none: "No workspace is on hold.",
+  row: (h: { workspaceId: string; heldSince: number; exists: boolean; rows: number }) =>
+    `${h.workspaceId}  held since ${new Date(h.heldSince).toISOString()}  ${h.exists ? "workspace exists" : "workspace deleted"}  ${h.rows === 1 ? "1 audit row" : `${h.rows} audit rows`}`,
+} as const;
+
+/**
+ * audit-trim, audit-hold and audit-hold list (src/audit-trim.ts). The trim deletes only with
+ * AUDIT_TRIM=on in the settings and no --dry-run; otherwise it counts. Its exit code is 1 only for
+ * an AUDIT_KEEP_DAYS it cannot use. Every line holds counts, times or the workspace id typed.
+ */
+async function auditCommand(
+  parsed: { kind: "audit-trim"; dryRun: boolean } | { kind: "audit-hold"; workspaceId: string; on: boolean } | { kind: "audit-hold-list" },
+  deps: Deps,
+  env: NodeJS.ProcessEnv,
+  out: (line: string) => void,
+): Promise<number> {
+  if (parsed.kind === "audit-trim") {
+    const on = auditTrimSwitchedOn(env[AUDIT_TRIM_SETTING]);
+    const remove = on && !parsed.dryRun;
+    const summary = await auditTrim(deps, { keepDays: keepDaysSetting(env[AUDIT_KEEP_SETTING]), remove, ...(remove ? {} : { why: parsed.dryRun ? ("dry_run" as const) : ("off" as const) }) });
+    for (const line of auditTrimLines(summary)) out(line);
+    return summary.mode === "refused" ? 1 : 0;
+  }
+  if (parsed.kind === "audit-hold-list") {
+    const holds = await listAuditHolds(deps);
+    if (holds.length === 0) out(HOLD_SAID.none);
+    for (const h of holds) out(HOLD_SAID.row(h));
+    return 0;
+  }
+  const r = await setAuditHold(deps, parsed.workspaceId, parsed.on);
+  if (!r.ok) {
+    out(HOLD_SAID.unknown);
+    return 1;
+  }
+  if (parsed.on) out(r.changed ? HOLD_SAID.on(parsed.workspaceId, r.heldSince!) : HOLD_SAID.already(parsed.workspaceId, r.heldSince!));
+  else out(r.changed ? HOLD_SAID.off(parsed.workspaceId) : HOLD_SAID.notHeld(parsed.workspaceId));
   return 0;
 }
 

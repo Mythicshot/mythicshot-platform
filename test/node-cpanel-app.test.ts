@@ -142,9 +142,9 @@ describe("the cPanel startup file", () => {
     expect(r.stderr).toMatch(/entry\.js/);
   });
 
-  it("its header comment names every setting it passes on: each one the app reads, the recovery setting and the removal setting", () => {
+  it("its header comment names every setting it passes on: each one the app reads, the recovery setting, the removal setting and the audit trim's two", () => {
     const header = readFileSync(APP_CJS, "utf8").split("\n").filter((l) => l.startsWith("//")).join("\n");
-    for (const name of [...NODE_SETTINGS, "RECOVERY_LINKS", "BILLING_REMOVAL"]) expect(header, name).toMatch(new RegExp(`\\b${name}\\b`));
+    for (const name of [...NODE_SETTINGS, "RECOVERY_LINKS", "BILLING_REMOVAL", "AUDIT_KEEP_DAYS", "AUDIT_TRIM"]) expect(header, name).toMatch(new RegExp(`\\b${name}\\b`));
   });
 });
 

@@ -1,0 +1,197 @@
+// The server command's audit-trim and audit-hold (0.1.76, src/node/admin.ts), run in this
+// process on a database file in a scratch folder, as `cpanel.sh admin audit-trim` runs it: off
+// unless the settings say AUDIT_TRIM=on, --dry-run, the setting's bounds, the hold on, off and
+// listed, an older database, the usage, and two trims at once on two connections to the same
+// file. Node only. The clock is the real one: rows are written relative to it.
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { auditTrim } from "../src/audit-trim.ts";
+import { DAY_MS } from "../src/lifetimes.ts";
+import { ADMIN_SETTINGS, HOLD_SAID, runAdmin } from "../src/node/admin.ts";
+import { NODE_SETTINGS } from "../src/node/config.ts";
+import { NodeDb } from "../src/node/db.ts";
+import { migrate } from "../src/node/migrate.ts";
+import type { Deps } from "../src/ports.ts";
+import { workspaceStatements } from "../src/workspaces.ts";
+
+const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations/", import.meta.url));
+const BASE_ENV = { SETUP_CODE: "made-up-setup-code-0123456789abcdef", SITE_HOST: "app.example.com" };
+const none = { put: async () => {}, get: async () => null, delete: async () => {} };
+const OLD = 400 * DAY_MS;
+
+const made: string[] = [];
+afterEach(() => {
+  for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+let n = 0;
+async function insert(db: NodeDb, count: number, at: number, ws: string | null) {
+  for (let i = 0; i < count; i++) {
+    n += 1;
+    await db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, ?, 'signin', NULL, ?, NULL, NULL)", ["aud_" + n.toString(16).padStart(24, "0"), at, ws]);
+  }
+}
+
+/** A data folder with two workspaces: 30 old rows of A, 20 of B, 10 of none, and 5 recent ones. */
+async function site(keep?: (name: string) => boolean) {
+  const dir = mkdtempSync(join(tmpdir(), "demo-platform-test-audit-trim-"));
+  made.push(dir);
+  const db = new NodeDb(join(dir, "db.sqlite"));
+  if (keep === undefined) {
+    await migrate(db, MIGRATIONS_DIR);
+  } else {
+    const { mkdirSync, readdirSync, copyFileSync } = await import("node:fs");
+    const some = join(dir, "migrations");
+    mkdirSync(some);
+    for (const f of readdirSync(MIGRATIONS_DIR)) if (f.endsWith(".sql") && keep(f)) copyFileSync(join(MIGRATIONS_DIR, f), join(some, f));
+    await migrate(db, some);
+  }
+  const deps: Deps = { db, drafts: none, pub: none, config: { publicImageBase: "", setupCode: null }, now: () => Date.now() };
+  const a = await workspaceStatements(deps, "Alpha", "alpha@example.com");
+  const b = await workspaceStatements(deps, "Bravo", "bravo@example.com");
+  await db.batch([...a.stmts, ...b.stmts]);
+  const now = Date.now();
+  await insert(db, 30, now - OLD, a.workspaceId);
+  await insert(db, 20, now - OLD, b.workspaceId);
+  await insert(db, 10, now - OLD, null);
+  await insert(db, 5, now - DAY_MS, null);
+  db.close();
+  return { dir, env: { DATA_DIR: dir, ...BASE_ENV } as NodeJS.ProcessEnv, a: a.workspaceId, b: b.workspaceId };
+}
+
+async function run(env: NodeJS.ProcessEnv, argv: string[]) {
+  const lines: string[] = [];
+  const code = await runAdmin(argv, env, (line) => lines.push(line));
+  return { code, lines };
+}
+
+function signins(dir: string): number {
+  const db = new NodeDb(join(dir, "db.sqlite"));
+  try {
+    return Number((db.raw.prepare("SELECT count(*) AS n FROM audit WHERE event = 'signin'").get() as { n: number }).n);
+  } finally {
+    db.close();
+  }
+}
+
+describe("audit-trim", () => {
+  it("is in the usage, takes --dry-run alone, and refuses anything else", async () => {
+    const s = await site();
+    const help = (await run(s.env, ["--help"])).lines.join("\n");
+    for (const t of ["audit-trim [--dry-run]", "audit-hold --workspace <workspace id> on|off", "audit-hold list"]) expect(help).toContain(t);
+    for (const argv of [["audit-trim", "--dry-run", "--dry-run"], ["audit-trim", "now"], ["audit-hold"], ["audit-hold", "--workspace", "ws_1", "on"], ["audit-hold", "--workspace", s.a], ["audit-hold", "--workspace", s.a, "yes"], ["audit-hold", "list", "all"], ["audit-hold", s.a, "on"]]) {
+      expect((await run(s.env, argv)).code, argv.join(" ")).toBe(2);
+    }
+    expect(signins(s.dir)).toBe(65);
+  });
+
+  it("no route reaches it: only the admin command and the Worker's scheduled handler use the trim, and nothing else names the holds", () => {
+    const root = fileURLToPath(new URL("../src/", import.meta.url));
+    const users: string[] = [];
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (e.name.endsWith(".ts") && /audit-trim\.ts"|audit_hold\b|DELETE FROM audit\b/.test(readFileSync(p, "utf8"))) users.push(p.slice(root.length).replace(/\\/g, "/"));
+      }
+    };
+    walk(root);
+    expect(users.sort()).toEqual(["audit-trim.ts", "cloudflare/entry.ts", "node/admin.ts"]);
+    // In the Worker's entry it is the scheduled handler's alone: the fetch handler never calls it.
+    const entry = readFileSync(join(root, "cloudflare/entry.ts"), "utf8");
+    const fetchPart = entry.slice(entry.indexOf("  fetch(request: Request"));
+    expect(fetchPart).not.toMatch(/AuditTrim|auditTrim/);
+  });
+
+  it("its two settings are read by this command only, and cleared from the shell like every other", () => {
+    for (const name of ["AUDIT_KEEP_DAYS", "AUDIT_TRIM"]) {
+      expect(ADMIN_SETTINGS).toContain(name);
+      expect(NODE_SETTINGS).not.toContain(name);
+    }
+  });
+
+  it("without AUDIT_TRIM=on, or with --dry-run, it deletes nothing and counts what it would", async () => {
+    const s = await site();
+    for (const env of [s.env, { ...s.env, AUDIT_TRIM: "off" }, { ...s.env, AUDIT_TRIM: "yes" }]) {
+      const r = await run(env, ["audit-trim"]);
+      expect(r.code).toBe(0);
+      expect(r.lines[0]).toBe("Audit trim is off (AUDIT_TRIM is not on): nothing was deleted.");
+      expect(r.lines).toContain("Audit rows that would be deleted: 60.");
+    }
+    const dry = await run({ ...s.env, AUDIT_TRIM: "on" }, ["audit-trim", "--dry-run"]);
+    expect(dry.lines[0]).toBe("Audit trim, dry run: nothing was deleted.");
+    expect(dry.lines).toContain("Audit rows that would be deleted: 60.");
+    expect(signins(s.dir)).toBe(65);
+  });
+
+  it("with AUDIT_TRIM=on it deletes what is due, skips a held workspace, and prints counts only", async () => {
+    const s = await site();
+    const held = await run(s.env, ["audit-hold", "--workspace", s.a, "on"]);
+    expect(held.code).toBe(0);
+    expect(held.lines[0]).toMatch(new RegExp(`^Audit hold on for ${s.a} since \\d{4}-\\d\\d-\\d\\dT`));
+    expect((await run(s.env, ["audit-hold", "--workspace", s.a, "on"])).lines[0]).toMatch(/is already on hold, since .*\. Nothing was changed\.$/);
+    const r = await run({ ...s.env, AUDIT_TRIM: " ON " }, ["audit-trim"]);
+    expect(r.code).toBe(0);
+    expect(r.lines[0]).toBe("Audit trim done.");
+    expect(r.lines).toContain("Audit rows deleted: 30.");
+    expect(r.lines).toContain("Older audit rows kept because their workspace is on hold: 30 (workspaces on hold: 1).");
+    expect(r.lines.join("\n")).not.toMatch(/ws_|aud_|signin/);
+    expect(signins(s.dir)).toBe(35);
+    // The list, then off, then the next run takes the rest.
+    const list = await run(s.env, ["audit-hold", "list"]);
+    expect(list.lines).toEqual([expect.stringMatching(new RegExp(`^${s.a}  held since .*  workspace exists  31 audit rows$`))]);
+    expect((await run(s.env, ["audit-hold", "--workspace", s.a, "off"])).lines).toEqual([HOLD_SAID.off(s.a)]);
+    expect((await run(s.env, ["audit-hold", "--workspace", s.a, "off"])).lines).toEqual([HOLD_SAID.notHeld(s.a)]);
+    expect((await run(s.env, ["audit-hold", "list"])).lines).toEqual([HOLD_SAID.none]);
+    expect((await run({ ...s.env, AUDIT_TRIM: "on" }, ["audit-trim"])).lines).toContain("Audit rows deleted: 30.");
+    expect(signins(s.dir)).toBe(5);
+  });
+
+  it("refuses an unknown workspace id, and an AUDIT_KEEP_DAYS outside 30 to 3650 deletes nothing", async () => {
+    const s = await site();
+    expect(await run(s.env, ["audit-hold", "--workspace", "ws_" + "f".repeat(24), "on"])).toEqual({ code: 1, lines: [HOLD_SAID.unknown] });
+    for (const keep of ["29", "3651", "off", "365 days"]) {
+      const r = await run({ ...s.env, AUDIT_TRIM: "on", AUDIT_KEEP_DAYS: keep }, ["audit-trim"]);
+      expect(r.code).toBe(1);
+      expect(r.lines).toEqual(["audit trim: AUDIT_KEEP_DAYS is not a whole number of days from 30 to 3650, so nothing was deleted. Correct or remove the line."]);
+    }
+    // 500 days keeps the rows that are 400 days old.
+    expect((await run({ ...s.env, AUDIT_TRIM: "on", AUDIT_KEEP_DAYS: "500" }, ["audit-trim"])).lines).toContain("Audit rows deleted: 0.");
+    expect(signins(s.dir)).toBe(65);
+  });
+
+  it("on a database without the hold's migration it says to update first and changes nothing", async () => {
+    const s = await site((f) => f < "0029");
+    for (const argv of [["audit-trim"], ["audit-hold", "list"], ["audit-hold", "--workspace", s.a, "on"]]) {
+      expect(await run({ ...s.env, AUDIT_TRIM: "on" }, argv)).toEqual({ code: 1, lines: ["The database is from an older version. Update the site first."] });
+    }
+    expect(signins(s.dir)).toBe(65);
+  });
+
+  it("two trims at once on two connections to the same file delete every due row once, and nothing else", async () => {
+    const s = await site();
+    await run(s.env, ["audit-hold", "--workspace", s.b, "on"]);
+    const one = new NodeDb(join(s.dir, "db.sqlite"));
+    const two = new NodeDb(join(s.dir, "db.sqlite"));
+    try {
+      const deps = (db: NodeDb): Deps => ({ db, drafts: none, pub: none, config: { publicImageBase: "", setupCode: null }, now: () => Date.now() });
+      // Small batches, and each connection waits for the other between them.
+      const trims = [one, two].map(async (db) => {
+        const d = deps(db);
+        const slow: Deps = { ...d, db: { ...d.db, all: d.db.all.bind(d.db), first: d.db.first.bind(d.db), batch: d.db.batch.bind(d.db), run: async (sql, p) => (await new Promise((r) => setTimeout(r, 1)), db.run(sql, p)) } };
+        return auditTrim(slow, { keepDays: 365, remove: true, batch: 3 });
+      });
+      const [x, y] = await Promise.all(trims);
+      expect(x.deleted + y.deleted).toBe(40);
+      expect(x.deleted).toBeGreaterThan(0);
+      expect(y.deleted).toBeGreaterThan(0);
+    } finally {
+      one.close();
+      two.close();
+    }
+    expect(signins(s.dir)).toBe(25);
+  });
+});
