@@ -31,10 +31,11 @@
 //   startFailedLine, so the log never makes it look as if a mail server refused.
 import { Worker } from "node:worker_threads";
 import type { InlinePicture, Mail, Mailer } from "../mail.ts";
+import { MAIL_QUEUE_MAX } from "../smtp-core.ts";
 import { SMTP_LIMITS, SmtpError, type SmtpReason, type SmtpSettings } from "./smtp.ts";
 
-/** The most mails that wait for the one being sent. One more is refused at once, and not sent. */
-export const MAIL_QUEUE_MAX = 16;
+/** The most mails that wait for the one being sent (shared with the Worker's mailer). One more is refused at once, and not sent. */
+export { MAIL_QUEUE_MAX };
 
 /** How often the worker may be made in any 60 s, the first time included. A send beyond it is refused, and not sent. */
 export const MAIL_WORKER_STARTS_PER_MINUTE = 5;

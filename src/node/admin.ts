@@ -37,8 +37,8 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEmail } from "../accounts.ts";
 import { claimFirstAdmin, setEmailOnServer, signInLinkFor, type ClaimProblem, type EmailSetProblem } from "../admin.ts";
-import { billingSweep, clearClaim, sweepLines } from "../billing-sweep.ts";
-import { clearStorageClaim, storageSweep, storageSweepLines } from "../storage-alert.ts";
+import { billingSweep, clearClaim, clearClaimLine, sweepLines, youngWarningClaims } from "../billing-sweep.ts";
+import { clearStorageClaim, clearStorageClaimLine, storageSweep, storageSweepLines, youngStorageClaims } from "../storage-alert.ts";
 import type { Mailer } from "../mail.ts";
 import type { Config, Deps, FileStore } from "../ports.ts";
 import { removalSwitchedOn } from "../removal-rules.ts";
@@ -543,7 +543,7 @@ export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (lin
       }
       if (parsed.kind === "clear-claim") {
         const n = await clearClaim({ db, drafts: NO_FILES, pub: NO_FILES, config, now: () => Date.now() }, parsed.workspaceId);
-        out(n === 0 ? "That workspace has no unconfirmed warning mail. Nothing was changed." : `Cleared ${n === 1 ? "1 unconfirmed warning mail" : `${n} unconfirmed warning mails`}; the next sweep sends it again.`);
+        out(clearClaimLine(n, n === 0 ? await youngWarningClaims(deps, parsed.workspaceId) : 0));
         return 0;
       }
       return await sweepCommand(parsed.dryRun, db, config, env, out, opts);
@@ -556,7 +556,7 @@ export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (lin
       }
       if (parsed.kind === "storage-clear-claim") {
         const n = await clearStorageClaim(deps, parsed.workspaceId);
-        out(n === 0 ? "That workspace has no unconfirmed storage mail. Nothing was changed." : `Cleared ${n === 1 ? "1 unconfirmed storage mail" : `${n} unconfirmed storage mails`}; the next check or sweep sends it again if it is still due.`);
+        out(clearStorageClaimLine(n, n === 0 ? await youngStorageClaims(deps, parsed.workspaceId) : 0));
         return 0;
       }
       return await storageSweepCommand(parsed.dryRun, db, config, env, out, opts);

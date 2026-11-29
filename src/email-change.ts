@@ -31,7 +31,7 @@
 // refused by the unique index on the user table, on both targets. Sessions stay signed in.
 import type { Hono } from "hono";
 import { parseEmail } from "./accounts.ts";
-import { auditStatement } from "./audit.ts";
+import { auditStatement, recordMailNotSent } from "./audit.ts";
 import { hashToken, newId, requireAuth } from "./auth.ts";
 import { apiError, json } from "./http.ts";
 import { emailChangedMail, emailChangeLink, emailChangeMail, linkOrigin } from "./mail.ts";
@@ -133,11 +133,12 @@ async function changeJob(deps: Deps, job: ChangeJob): Promise<void> {
     await mailOf(deps).send(emailChangeMail(to, link));
   } catch (err) {
     console.error(`mail: an email-change mail could not be sent (${reasonOf(err)})`);
+    await recordMailNotSent(deps, "email_change_link", reasonOf(err), { userId: job.userId, workspaceId: job.workspaceId, subject: job.userId });
   }
 }
 
 /** The notice to the old address, after the answer. Never tried twice. */
-async function noticeJob(deps: Deps, notice: { to: string; username: string | null; newEmail: string }): Promise<void> {
+async function noticeJob(deps: Deps, notice: { to: string; username: string | null; newEmail: string; userId: string; workspaceId: string }): Promise<void> {
   await afterTheAnswer();
   if (!canMailLinks(deps)) {
     console.error(EMAIL_CHANGE_LINES.noticeOff);
@@ -147,6 +148,7 @@ async function noticeJob(deps: Deps, notice: { to: string; username: string | nu
     await mailOf(deps).send(emailChangedMail(notice.to, notice.username, notice.newEmail));
   } catch (err) {
     console.error(`mail: an email-change notice could not be sent (${reasonOf(err)})`);
+    await recordMailNotSent(deps, "email_change_notice", reasonOf(err), { userId: notice.userId, workspaceId: notice.workspaceId, subject: notice.userId });
   }
 }
 
@@ -282,7 +284,7 @@ export function emailChangeRoutes(app: Hono, deps: Deps): void {
 
     const changed = await confirmEmailChange(deps, userId, code);
     if (changed === null) return badCode();
-    deferOf(deps)(noticeJob(deps, { to: changed.oldEmail, username: changed.username, newEmail: changed.newEmail }));
+    deferOf(deps)(noticeJob(deps, { to: changed.oldEmail, username: changed.username, newEmail: changed.newEmail, userId: changed.userId, workspaceId: changed.workspaceId }));
     return json(200, { email: changed.newEmail, previous_email: changed.oldEmail });
   });
 }

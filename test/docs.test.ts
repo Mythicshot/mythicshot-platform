@@ -20,7 +20,7 @@ import installSh from "../deploy/install.sh?raw";
 import NOTICES from "../THIRD-PARTY-NOTICES.md?raw";
 import setupCloudflareTs from "../scripts/setup-cloudflare.ts?raw";
 import adminTs from "../src/node/admin.ts?raw";
-import configTs from "../src/node/config.ts?raw";
+import mailSettingsTs from "../src/mail-settings.ts?raw";
 import mailThreadTs from "../src/node/mail-thread.ts?raw";
 import signinTs from "../src/signin.ts?raw";
 import mailTs from "../src/mail.ts?raw";
@@ -30,7 +30,7 @@ import dashAdminTs from "../src/dash/admin.ts?raw";
 import dashStorageTs from "../src/dash/storage.ts?raw";
 import emailChangeTs from "../src/email-change.ts?raw";
 import signinPageTs from "../src/signin/page.ts?raw";
-import smtpTs from "../src/node/smtp.ts?raw";
+import smtpCoreTs from "../src/smtp-core.ts?raw";
 import usageTs from "../src/usage.ts?raw";
 import { AUDIT_EVENTS } from "../src/audit.ts";
 import { SHARE_FILE_CACHE, SHARE_FILE_CSP, SHARE_ITEM_CACHE } from "../src/media-page.ts";
@@ -529,7 +529,7 @@ describe("the sentences the guides quote from the server command and the log", (
     expect(signinTs).toContain('"signin: the hourly limit of sign-in mails was reached; none was sent"');
     expect(docs[DOCKER]).toContain("`signin: an address asked for more sign-in links than its limit; none was sent`");
     expect(docs[DOCKER]).toContain("`signin: the hourly limit of sign-in mails was reached; none was sent`");
-    expect(configTs).toContain("`mail: off, because ${setting} is missing or not usable. The site runs; sign-in mails are not sent.`");
+    expect(mailSettingsTs).toContain("`mail: off, because ${setting} is missing or not usable. The site runs; sign-in mails are not sent.`");
     expect(docs[README]).toContain("`mail: off, because SMTP_PORT is missing or not usable. The site runs; sign-in mails are not sent.`");
   });
 
@@ -646,10 +646,10 @@ describe("the numbers and the remaining sentences the guides state are the code'
   });
 
   it("the mail thread's queue, wait and restart limit", () => {
-    expect(mailThreadTs).toContain("export const MAIL_QUEUE_MAX = 16;");
+    expect(smtpCoreTs).toContain("export const MAIL_QUEUE_MAX = 16;");
     expect(mailThreadTs).toContain("export const MAIL_WORKER_STARTS_PER_MINUTE = 5;");
     expect(mailThreadTs).toContain("export const MAIL_QUEUE_WAIT_MS = SMTP_LIMITS.totalMs;");
-    expect(smtpTs).toContain("totalMs: 30_000");
+    expect(smtpCoreTs).toContain("totalMs: 30_000");
     expect(docs[README]).toContain("up to 16 more wait their turn");
     expect(docs[README]).toContain("one that has waited 30 seconds");
     expect(docs[README]).toContain(`at most ${WORDS[5]} times a minute`);

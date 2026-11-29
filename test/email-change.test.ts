@@ -437,6 +437,24 @@ describe("asking for an email change", () => {
     expect(r.text).toBe(OK);
     expect(errors.mock.calls).toEqual([["mail: an email-change mail could not be sent (failed)"]]);
     expect(JSON.stringify(errors.mock.calls)).not.toContain(NEW);
+    // And one audit row, with the reason word and no address.
+    const rows = await deps.db.all<{ event: string; user_id: string; workspace_id: string; subject: string; detail: string }>("SELECT event, user_id, workspace_id, subject, detail FROM audit WHERE event = 'mail_not_sent'");
+    expect(rows).toEqual([{ event: "mail_not_sent", user_id: a.userId, workspace_id: a.workspaceId, subject: a.userId, detail: '{"mail":"email_change_link","reason":"failed"}' }]);
+    expect(JSON.stringify(await deps.db.all("SELECT * FROM audit"))).not.toContain(NEW);
+  });
+
+  it("a notice to the old address the mail server did not take leaves an audit row, and the change stands", async () => {
+    const { deps, mail, a } = await site();
+    const s = await signIn(deps, a.userId);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const code = await askedCode(deps, mail, s, NEW);
+    mail.failNext();
+    expect((await confirm(deps, s, code)).status).toBe(200);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await emailOf(deps, a.userId)).toBe(NEW);
+    const rows = await deps.db.all<{ user_id: string; detail: string }>("SELECT user_id, detail FROM audit WHERE event = 'mail_not_sent'");
+    expect(rows).toEqual([{ user_id: a.userId, detail: '{"mail":"email_change_notice","reason":"failed"}' }]);
+    expect(JSON.stringify(await deps.db.all("SELECT * FROM audit"))).not.toContain(a.email);
   });
 });
 

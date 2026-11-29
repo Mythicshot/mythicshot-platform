@@ -29,6 +29,7 @@ import { apiError, json, noContent, readCapped } from "./http.ts";
 import { downloadUrlSetting } from "./https-address.ts";
 import { SESSION_AGE_SQL, lifetimesOf, sessionEndsAt, sessionParams } from "./lifetimes.ts";
 import { NO_MAIL, linkOrigin, signInLink, signInMail } from "./mail.ts";
+import { recordMailNotSent } from "./audit.ts";
 import { canMailLinks, deferOf, mailOf, type Deps, type Stmt } from "./ports.ts";
 import { LIMITS_SIGNIN, SITE_KEY, SITE_QUIET_KEY, hitLimit, networkKey, recipientKey, sweepCounters, type Limit } from "./rate.ts";
 import { clearedCookie, createSignInCodeFor, csrfFor, isBeforeTerms, readSessionCookie, redeemSignInCode, revokeAll, revokeSession, sameOriginChange, sessionCookie, sessionHost, sweepSessions } from "./sessions.ts";
@@ -149,10 +150,14 @@ type LinkJob = { overRecipient: boolean; overHour: boolean; link: { userId: stri
  * that cannot be written is one fixed line and no mail; a mail that fails is one fixed line.
  * Nothing is ever tried twice: a mail that failed after its text was sent may have arrived.
  *
- * Every job makes the same database work: one write and then one batch, each changing one
- * row. Without a link they add twice to the pad counter. On a target whose database blocks
- * (Node), a job that wrote for an account alone would delay the next request, whatever it
- * is, and so tell who has an account.
+ * Every job makes the same database work up to its mail: one write and then one batch, each
+ * changing one row. Without a link they add twice to the pad counter. On a target whose
+ * database blocks (Node), a job that wrote for an account alone would delay the next request,
+ * whatever it is, and so tell who has an account. One write is not matched: when the mail
+ * server does not take the mail, one more batch records it (mail_not_sent). It comes only after
+ * the mail server failed, which takes from a moment to the client's longest wait, not at a time
+ * a request can tie to the address, and nothing of the answer changes; matching it with a pad
+ * write after every job would cost a write for every request and still not match its time.
  */
 async function linkJob(deps: Deps, job: LinkJob): Promise<void> {
   await afterTheAnswer();
@@ -194,7 +199,10 @@ async function linkJob(deps: Deps, job: LinkJob): Promise<void> {
     // Only a mail client's own fixed word is repeated: an error's text could hold
     // anything a mail server said, and the address.
     const reason = (err as { reason?: unknown } | null)?.reason;
-    console.error(`mail: a sign-in mail could not be sent (${typeof reason === "string" && MAIL_REASONS.includes(reason) ? reason : "failed"})`);
+    const word = typeof reason === "string" && MAIL_REASONS.includes(reason) ? reason : "failed";
+    console.error(`mail: a sign-in mail could not be sent (${word})`);
+    // The person was told a link is on its way: the failure is kept where a log may not last.
+    await recordMailNotSent(deps, "signin_link", word, { userId, workspaceId, subject: userId });
   }
 }
 

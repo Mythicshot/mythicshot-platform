@@ -11,11 +11,12 @@ import { setClientAddress } from "../client.ts";
 import { SOURCE_URL_DEFAULT, downloadUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
 import { DEFAULT_LIFETIMES, LIFETIME_SETTINGS, lifetimesSetting, sameLifetimes, type LifetimeSetting } from "../lifetimes.ts";
 import { HOST_ROLES, hostSettingsFrom, normaliseHost, resolveHosts, settingOf, type Hosts, type HostsResult } from "../hosts.ts";
-import { DEFER_FAILED, type Deps } from "../ports.ts";
+import { DEFER_FAILED, type Config, type Deps } from "../ports.ts";
 import { setupCodeFromEnv } from "../setup.ts";
 import { allowanceFromSetting } from "../usage.ts";
 import { D1Db } from "./db.ts";
 import { R2FileStore } from "./files.ts";
+import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, workerMailSettings, type WorkerMailEnv, type WorkerMailOptions } from "./mail.ts";
 
 /**
  * SETUP_CODE is a Worker secret, so `wrangler types` does not list it. Nor does it list
@@ -30,8 +31,11 @@ import { R2FileStore } from "./files.ts";
  * the four billing settings (src/billing-rules.ts): STRIPE_API_KEY and STRIPE_WEBHOOK_SECRET
  * as secrets, STRIPE_PRICE_ID and STRIPE_PUBLISHABLE_KEY as vars, only on an install that bills,
  * and the optional fifth, STRIPE_PRICE_ID_YEARLY, a var, only on one that also sells the yearly price.
+ * Nor the mail settings (src/cloudflare/mail.ts): MAIL_MODE, MAIL_FROM, SMTP_HOST, SMTP_PORT and
+ * SMTP_USER as vars and SMTP_PASSWORD as a secret, and the optional second server's SMTP2_HOST,
+ * SMTP2_PORT and SMTP2_USER as vars and SMTP2_PASSWORD as a secret, only on an install that mails.
  */
-type WorkerEnv = Env & { SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = WorkerMailEnv & Env & { SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -48,12 +52,18 @@ export function inviteContactFromWorkerEnv(env: { INVITE_CONTACT?: unknown }): s
  * The host name sign-in links use on a one-address install, from the Worker's var
  * SITE_HOST, or null. With two addresses it is ignored: links then use the app address.
  * Unset, empty, not text or not a host name is null and nothing else: it is used for
- * links only, so a value that cannot be used closes no path, and this target sends no
- * mail in this phase, so there is nothing to say about it either.
+ * links only, so a value that cannot be used closes no path; with mail switched on, the
+ * mail settings' line names it (workerMailSettings).
  */
 export function siteHostFromWorkerEnv(env: { SITE_HOST?: unknown }, hosts: Hosts | null): string | null {
   if (hosts !== null || typeof env.SITE_HOST !== "string") return null;
   return normaliseHost(env.SITE_HOST);
+}
+
+/** The site host as a config key, for reading the mail settings before the deps are made. */
+function siteHostConfig(env: { SITE_HOST?: unknown }, hosts: Hosts | null): { siteHost?: string } {
+  const siteHost = siteHostFromWorkerEnv(env, hosts);
+  return siteHost === null ? {} : { siteHost };
 }
 
 /**
@@ -93,10 +103,13 @@ export function allowanceFromWorkerEnv(env: { STORAGE_ALLOWANCE_BYTES?: unknown 
  * one-address mode. `storageAllowanceBytes` is what allowanceFromWorkerEnv gave: with
  * null (no limit) the config has no such key, as before the setting existed.
  *
- * The deps carry no mailer: this target sends no mail in this phase, whatever mail
- * settings its vars hold, so mail is off. `ctx` is the request's context: with it,
- * deferred work is handed to the runtime (`waitUntil`), which keeps the Worker alive
- * until the work ends; a failure of that work is one fixed line.
+ * The deps carry the mailer of the mail settings (mailFromWorkerEnv, src/cloudflare/mail.ts)
+ * when MAIL_MODE is `smtp` and every mail setting can be used, and no mailer otherwise, so
+ * mail is then off exactly as before this target could send any. Making it contacts nothing.
+ * `mailOptions` replaces how its connections are made (tests). `ctx` is the request's
+ * context: with it, deferred work (a mail being sent after the answer, as on the Node target)
+ * is handed to the runtime (`waitUntil`), which keeps the Worker alive until the work ends;
+ * a failure of that work is one fixed line.
  */
 export function depsFromEnv(
   env: WorkerEnv,
@@ -104,6 +117,7 @@ export function depsFromEnv(
   storageAllowanceBytes: number | null = null,
   ctx?: { waitUntil(work: Promise<unknown>): void },
   billing: BillingSettings | null = null,
+  mailOptions: WorkerMailOptions = {},
 ): Deps {
   const siteHost = siteHostFromWorkerEnv(env, hosts);
   const inviteContact = inviteContactFromWorkerEnv(env);
@@ -117,29 +131,37 @@ export function depsFromEnv(
   const sourceUrl = source.ok && source.url !== SOURCE_URL_DEFAULT ? source.url : null;
   // The sign-in lifetimes: a var that cannot be used is its default (lifetimesSetting).
   const { lifetimes } = lifetimesSetting(lifetimeVars(env));
+  const config: Config = {
+    // Empty by default: the app serves published images on /p/<name> through the PUB
+    // binding. When set, the public bucket serves them itself on its own custom domain,
+    // so the app cannot add headers to them, and that domain MUST carry a response-header
+    // rule adding `X-Content-Type-Options: nosniff` and
+    // `Content-Security-Policy: default-src 'none'; sandbox` (see wrangler.jsonc).
+    publicImageBase: env.PUBLIC_IMAGE_BASE ?? "",
+    setupCode: setupCodeFromEnv(env.SETUP_CODE),
+    hosts,
+    ...(storageAllowanceBytes === null ? {} : { storageAllowanceBytes }),
+    ...(siteHost === null ? {} : { siteHost }),
+    ...(inviteContact === null ? {} : { inviteContact }),
+    ...(downloadUrl === null ? {} : { downloadUrl }),
+    ...(homeUrl === null ? {} : { homeUrl }),
+    ...(sourceUrl === null ? {} : { sourceUrl }),
+    ...(sameLifetimes(lifetimes, DEFAULT_LIFETIMES) ? {} : { lifetimes }),
+    ...(billing === null ? {} : { billing }),
+  };
+  // No mailer at all while mail is off, so the deps are then the ones of a site without mail.
+  // A request's mail (it has a context, so its mail runs in waitUntil) is held to one bound
+  // in all; a scheduled run's mails each have their own time.
+  const limits = mailOptions.limits ?? WORKER_SMTP_LIMITS;
+  const options = ctx === undefined || mailOptions.boundMs !== undefined ? mailOptions : { ...mailOptions, boundMs: requestMailBound(limits) };
+  const mail = mailFromWorkerEnv(env, config, options).mailer;
   return {
     db: new D1Db(env.DB),
     drafts: new R2FileStore(env.DRAFTS),
     pub: new R2FileStore(env.PUB),
-    config: {
-      // Empty by default: the app serves published images on /p/<name> through the PUB
-      // binding. When set, the public bucket serves them itself on its own custom domain,
-      // so the app cannot add headers to them, and that domain MUST carry a response-header
-      // rule adding `X-Content-Type-Options: nosniff` and
-      // `Content-Security-Policy: default-src 'none'; sandbox` (see wrangler.jsonc).
-      publicImageBase: env.PUBLIC_IMAGE_BASE ?? "",
-      setupCode: setupCodeFromEnv(env.SETUP_CODE),
-      hosts,
-      ...(storageAllowanceBytes === null ? {} : { storageAllowanceBytes }),
-      ...(siteHost === null ? {} : { siteHost }),
-      ...(inviteContact === null ? {} : { inviteContact }),
-      ...(downloadUrl === null ? {} : { downloadUrl }),
-      ...(homeUrl === null ? {} : { homeUrl }),
-      ...(sourceUrl === null ? {} : { sourceUrl }),
-      ...(sameLifetimes(lifetimes, DEFAULT_LIFETIMES) ? {} : { lifetimes }),
-      ...(billing === null ? {} : { billing }),
-    },
+    config,
     now: () => Date.now(),
+    ...(mail === null ? {} : { mail }),
     ...(billing === null ? {} : { stripe: stripeOverFetch(billing.apiKey) }),
     ...(ctx === undefined
       ? {}
@@ -180,6 +202,33 @@ let downloadSaid = false;
 let homeSaid = false;
 /** Whether this isolate has said the lines for the sign-in lifetimes that cannot be used. */
 let lifetimesSaid = false;
+/** Whether this isolate has said the lines for mail settings that cannot be used. */
+let mailSaid = false;
+
+/**
+ * The cron name of the operator's mail check (mailCheck, src/cloudflare/mail.ts). It is not a
+ * schedule, so no Cron Trigger ever sends it: only an operator running the scheduled handler by
+ * hand, with `wrangler dev --test-scheduled` and `/__scheduled?cron=mail-check` (the Cloudflare
+ * runbook, "Mail"), reaches the check. No request reaches it.
+ */
+export const MAIL_CHECK_CRON = "mail-check";
+
+/**
+ * The operator's mail check from the scheduled handler: the settings read as a request reads
+ * them, then each mail server is connected to, signed in to and left, with nothing sent. Each
+ * line is logged; none holds a value. Settings of the site that cannot be used check nothing.
+ */
+export async function scheduledMailCheck(env: WorkerEnv, opts: WorkerMailOptions = {}): Promise<string[]> {
+  const hosts = hostsFromWorkerEnv(env);
+  if (!hosts.ok) {
+    console.log("mail check: a setting of the site cannot be used; nothing was checked.");
+    return [];
+  }
+  const config: Config = { publicImageBase: "", setupCode: null, hosts: hosts.hosts, ...siteHostConfig(env, hosts.hosts) };
+  const lines = await mailCheck(env, config, opts);
+  for (const line of lines) console.log(line);
+  return lines;
+}
 
 /** The three sign-in lifetime vars of the env, by name. */
 function lifetimeVars(env: Partial<Record<LifetimeSetting, unknown>>): Partial<Record<LifetimeSetting, unknown>> {
@@ -191,10 +240,11 @@ function lifetimeVars(env: Partial<Record<LifetimeSetting, unknown>>): Partial<R
  * runs, one sweep within the call budget of one invocation. BILLING_REMOVAL is a var only an
  * install that wants removal adds (removalSwitchedOn: `on`, else off). Settings that cannot be
  * used make it do nothing, with the same one line each the fetch handler writes; so does a site
- * without billing. Each summary line is logged; none holds a value of the settings. This target
- * sends no mail in this phase, so no warning is ever recorded here and nothing is ever removed:
- * only takes effect once the Worker can send mail. NOT wired: wrangler.jsonc has no cron trigger,
- * so the handler never runs until an install adds one (README, "The billing sweep").
+ * without billing. Each summary line is logged; none holds a value of the settings. With mail off
+ * (no mail settings, or settings that cannot be used) no warning is ever recorded here and nothing
+ * is ever removed, as on the Node target; with mail on, the warnings go out through the Worker's
+ * mailer (src/cloudflare/mail.ts), and removal follows them as on Node. NOT wired: wrangler.jsonc
+ * has no cron trigger, so the handler never runs until an install adds one (README, "The billing sweep").
  */
 export async function scheduledSweep(env: WorkerEnv & { BILLING_REMOVAL?: unknown }): Promise<SweepSummary | null> {
   const hosts = hostsFromWorkerEnv(env);
@@ -215,8 +265,9 @@ export async function scheduledSweep(env: WorkerEnv & { BILLING_REMOVAL?: unknow
 /**
  * The storage sweep on Workers (src/storage-alert.ts, 0.1.66): the low storage mails a request's
  * own check did not send, and the re-arming of workspaces seen below 70%, within the call budget
- * of one invocation, with or without billing. This target sends no mail in this version, so the
- * deps carry no mailer and the sweep reads and sends nothing (it says mail is off). NOT wired:
+ * of one invocation, with or without billing. With mail off the deps carry no mailer and the
+ * sweep reads and sends nothing (it says mail is off); with mail on it sends through the Worker's
+ * mailer (src/cloudflare/mail.ts), one mail at a time, as on the Node target. NOT wired:
  * wrangler.jsonc has no cron trigger, so it runs only once an install adds one, beside the
  * billing sweep in the same scheduled handler. Settings that cannot be used make it do nothing.
  */
@@ -239,7 +290,13 @@ function misconfigured(): Response {
 
 export default {
   // The billing sweep and the storage sweep, for a cron trigger an install may add (scheduledSweep and scheduledStorageSweep above); none is configured.
-  async scheduled(_controller: ScheduledController, env: WorkerEnv, _ctx: ExecutionContext): Promise<void> {
+  // And the operator's mail check, for the one cron name no schedule has (MAIL_CHECK_CRON).
+  async scheduled(controller: ScheduledController, env: WorkerEnv, _ctx: ExecutionContext): Promise<void> {
+    // The operator's mail check, run by hand: it sends nothing and sweeps nothing.
+    if ((controller as { cron?: unknown } | undefined)?.cron === MAIL_CHECK_CRON) {
+      await scheduledMailCheck(env);
+      return;
+    }
     await scheduledSweep(env);
     await scheduledStorageSweep(env);
   },
@@ -300,6 +357,13 @@ export default {
     if (!lifetimesSaid) {
       lifetimesSaid = true;
       for (const line of lifetimesSetting(lifetimeVars(env)).problems) console.error(line);
+    }
+    // Nor do mail settings that cannot be used: mail is off (or goes through the first server
+    // only), and each one fixed line, which holds no value, is written once for the life of the
+    // isolate. The mail server is not contacted here: the first mail does that.
+    if (!mailSaid) {
+      mailSaid = true;
+      for (const line of workerMailSettings(env, { publicImageBase: "", setupCode: null, hosts: hosts.hosts, ...siteHostConfig(env, hosts.hosts) }).lines) console.error(line);
     }
     // Each request gets its own metered ports, so one that goes over the call budget is logged.
     const defers = typeof (ctx as { waitUntil?: unknown } | undefined)?.waitUntil === "function" ? ctx : undefined;
