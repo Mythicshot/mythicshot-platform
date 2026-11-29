@@ -33,9 +33,11 @@
 // lasts, and at once when a problem the mails did not name fails too; every mail names every open
 // problem of the group. It is over after two passing runs in a row, and each end gets its own mail,
 // once: "back to normal", or, when no failure mail of it could be sent, "was down". A failure after
-// "back to normal" is a new incident, mailed at once. Flapping is bounded: the mails that change
-// what the operator was told are at most FLIPS_PER_DAY per group in any 24 hours, and past that the
-// state as it then is goes out as soon as the 24 hours allow (see alertGroup).
+// "back to normal" is a new incident, mailed at once: a failure mail is never held back. Flapping is
+// bounded on the other side: once a group's mails changed what the operator was told FLIPS_PER_DAY
+// times within 24 hours, its next "back to normal" waits until the group has passed for OVER_HOLD_MS,
+// so the operator stays told it is down while it flaps, and a failure during the wait needs no mail
+// (see alertGroup).
 //
 // Every mail is claimed in monitor_mail under a key that names what it is about before it is
 // handed to the mail server, so two runs never send the same one at once; the claim is confirmed
@@ -210,8 +212,12 @@ const CLAIM_STALE_MS = HOUR;
 export const CATCH_UP_DAYS = 3;
 /** Passing runs in a row before an incident is over. */
 export const OK_RUNS_TO_CLOSE = 2;
-/** The most mails per group in any 24 hours that change what the operator was told (needs a look after back to normal, and back). */
+/** Mails per group in any 24 hours that change what the operator was told, before its "back to normal" waits (OVER_HOLD_MS). */
 export const FLIPS_PER_DAY = 4;
+/** How long a flapping group must pass before its "back to normal" goes out. */
+export const OVER_HOLD_MS = 6 * HOUR;
+/** A lock is taken over when it runs out further ahead than LOCK_MS and this margin: a clock set back by more. */
+export const LOCK_SKEW_MS = 10 * 60_000;
 /** The calls a metered run keeps in hand for its end: the last writes and the lock. */
 const CALLS_KEPT = 3;
 const TEXT_MAX = 400;
@@ -278,11 +284,13 @@ const cut = (text: string) => {
 
 /**
  * Takes the run lock: its token, or null when another run holds it. Two calls. A lock that has run
- * out is taken over, and so is one that runs out further ahead than LOCK_MS: a lock taken before
- * the clock was set back would otherwise hold for as long as the clock went back.
+ * out is taken over, and so is one that runs out further ahead than LOCK_MS and LOCK_SKEW_MS: a lock
+ * taken before the clock was set back by more than that would otherwise hold for as long as the
+ * clock went back. The margin keeps a fresh lock of a run that started a moment ago (a clock a
+ * second ahead, a read before the other's insert) from being taken over.
  */
 export async function takeLock(deps: Pick<Deps, "db">, now: number): Promise<string | null> {
-  await deps.db.run("DELETE FROM monitor_note WHERE key = 'lock' AND (at <= ? OR at > ?)", [now, clampTime(now + LOCK_MS)]);
+  await deps.db.run("DELETE FROM monitor_note WHERE key = 'lock' AND (at <= ? OR at > ?)", [now, clampTime(now + LOCK_MS + LOCK_SKEW_MS)]);
   const token = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const took = await deps.db.run("INSERT INTO monitor_note (key, value, at) VALUES ('lock', ?, ?) ON CONFLICT (key) DO NOTHING", [token, clampTime(now + LOCK_MS)]);
   return took.changes === 1 ? token : null;
@@ -344,6 +352,11 @@ export async function runMonitor(deps: Deps, opts: MonitorOptions): Promise<Moni
   try {
     token = await takeLock(deps, clampTime(deps.now()));
   } catch (err) {
+    // A database busy with another writer (another run, the app) is no refusal: this run does nothing, as when a run holds the lock.
+    if (isBusy(err)) {
+      s.alreadyRunning = true;
+      return s;
+    }
     await unrecorded();
     throw err;
   }
@@ -364,6 +377,14 @@ export async function runMonitor(deps: Deps, opts: MonitorOptions): Promise<Moni
     }
   }
   return s;
+}
+
+/** True for a database that was busy with another writer past its wait (SQLite's busy answer), on either target. */
+export function isBusy(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (/\bdatabase is locked\b|\bSQLITE_BUSY\b/i.test(e.message)) return true;
+  }
+  return false;
 }
 
 /** Runs one step after the results are stored; a step that throws is noted, never thrown. */
@@ -581,9 +602,19 @@ function flipsWithin(flips: string, now: number): number[] {
     .filter((t) => Number.isSafeInteger(t) && t > now - DAY && t <= now);
 }
 
-/** True when one more mail that changes what the operator was told fits FLIPS_PER_DAY. */
-function flipAllowed(row: AlertRow, now: number): boolean {
-  return flipsWithin(row.flips, now).length < FLIPS_PER_DAY;
+/** True when the group's "back to normal" may go now: fewer than FLIPS_PER_DAY changes in 24 hours, or it has passed for OVER_HOLD_MS since its end. */
+function overAllowed(row: AlertRow, now: number): boolean {
+  return flipsWithin(row.flips, now).length < FLIPS_PER_DAY || (row.closed_at !== null && now - row.closed_at >= OVER_HOLD_MS);
+}
+
+/** A short code of a list of problems, for a mail's claim key: the same problems give the same code. */
+function codeOf(problems: readonly string[]): string {
+  let h = 0x811c9dc5;
+  for (const ch of [...new Set(problems)].sort().join(",")) {
+    h ^= ch.charCodeAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
 }
 
 /** The flips with `now` added, the last FLIPS_PER_DAY of the last day. */
@@ -608,7 +639,10 @@ async function alerts(
     (await ctx.deps.db.all<AlertRow>("SELECT grp, opened_at, mails, first_mail_at, last_mail_at, closed_at, recovery, tried, ok_runs, line, mailed_key, told, flips FROM monitor_alert")).map((r) => [r.grp, r]),
   );
   for (const name of names) {
-    if (!room(6)) {
+    // The worst case of a group: its row, per mail a claim, the send, its record and the confirm, the
+    // last update; two mails for a group whose checks have mails of their own (the safety copy).
+    const own = urgent.filter((c) => (c.group ?? c.name) === name).length;
+    if (!room(2 + 4 * Math.max(1, Math.min(own, 2)))) {
       s.stoppedEarly = true;
       return;
     }
@@ -635,10 +669,10 @@ async function alerts(
  * - Passing: the incident is over after two passing runs in a row (and, for the safety copy, once
  *   today's test passed on both sides). Each end gets its own mail, once: "back to normal" when the
  *   operator was told it is down, "was down" when no failure mail of it could be sent.
- * - Flapping: mails that change what the operator was told (needs a look after back to normal, back
- *   to normal after needs a look) are at most FLIPS_PER_DAY per group in any 24 hours. Past that
- *   they are held, and the state as it then is goes out as soon as the 24 hours allow: the last mail
- *   always matches the final state.
+ * - Flapping: a failure mail is never held. Once the group's mails changed what the operator was
+ *   told FLIPS_PER_DAY times within 24 hours, its "back to normal" waits until it has passed for
+ *   OVER_HOLD_MS: meanwhile the operator stays told it is down, and a failure needs no mail (unless
+ *   it names a new problem, or 24 hours passed). The last mail always matches the final state.
  */
 async function alertGroup(ctx: CheckContext, name: string, group: AlertGroup, urgent: readonly Check[], reports: Map<string, Report>, found: AlertRow | undefined, send: Send | null): Promise<void> {
   const { deps, now } = ctx;
@@ -673,14 +707,16 @@ async function alertGroup(ctx: CheckContext, name: string, group: AlertGroup, ur
     const told = new Set(partsOf(row.mailed_key));
     const change = row.told !== "down";
     const due = change || problems.some((p) => !told.has(p)) || row.last_mail_at === null || now - row.last_mail_at >= DAY;
-    if (send === null || !due || (change && !flipAllowed(row, now))) return;
+    if (send === null || !due) return;
     // Every open problem: a check's own mail, and one "needs a look" with the lines of the others.
     const mails = [...failing.filter((f) => f.r.mail !== undefined).map((f) => f.r.mail!)];
     const plain = [...new Set(failing.filter((f) => f.r.mail === undefined).map((f) => f.r.text))];
     if (plain.length > 0) mails.push(group.needsLook(plain.join("\n")));
     let all = true;
+    // Each mail's claim names the problems it is about, never its place in the list.
+    const about = [...failing.filter((f) => f.r.mail !== undefined).map((f) => problemsOf(f.name, f.r)), failing.filter((f) => f.r.mail === undefined).flatMap((f) => problemsOf(f.name, f.r))];
     for (const [i, mail] of mails.entries()) {
-      const out = await send(`alert:${name}:${row.opened_at}:${row.mails}:${i}`, mail, { once: false });
+      const out = await send(`alert:${name}:${row.opened_at}:${row.mails}:${codeOf(about[i] ?? [])}`, mail, { once: false });
       if (out !== "sent" && out !== "already") all = false;
     }
     if (!all) {
@@ -708,7 +744,7 @@ async function alertGroup(ctx: CheckContext, name: string, group: AlertGroup, ur
     await deps.db.run("UPDATE monitor_alert SET closed_at = ?, recovery = ?, ok_runs = ? WHERE grp = ? AND opened_at = ? AND closed_at IS NULL", [now, recovery, Math.min(okRuns, 1000), name, row.opened_at]);
   }
   if (row.recovery === 0 || send === null || row.closed_at === null) return;
-  if (row.recovery === 1 && !flipAllowed(row, now)) return;
+  if (row.recovery === 1 && !overAllowed(row, now)) return;
   const mail = row.recovery === 1 ? group.back(row.first_mail_at ?? row.opened_at) : wasDownMail(group.title, row.opened_at, row.closed_at, row.line);
   // Its own key for every end, so a second end of the same group is mailed too.
   await send(`over:${name}:${row.closed_at}`, mail, {
