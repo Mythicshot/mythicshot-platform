@@ -489,6 +489,10 @@ describe("without the setting", () => {
       ["unpaid", "unpaid", 1, "monthly"],
       ["expired", "incomplete_expired", 1, null],
       ["own", "active", 1, "monthly"],
+      // The rows the reordered statement touches: exempt with a live and with a lapsed subscription.
+      ["exempt live", "active", 0, "yearly"],
+      ["exempt lapsed", "canceled", 0, "monthly"],
+      ["exempt past due", "past_due", 0, null],
     ];
     let n = 0;
     for (const [name, status, trial, plan] of rows) {
@@ -496,6 +500,11 @@ describe("without the setting", () => {
       const id = "ws_" + n.toString(16).padStart(24, "0");
       await s.deps.db.run("INSERT INTO workspace (id, name, created_at, billing_trial, subscription_status, subscription_plan, storage_allowance_bytes) VALUES (?, ?, ?, ?, ?, ?, ?)", [id, name, T0, trial, status, plan, name === "own" ? 2 * GB : null]);
     }
+    // And the admin's own workspace with a live subscription (it is on the trial's clock, but the admin's).
+    await s.deps.db.run(
+      "UPDATE workspace SET subscription_status = 'active', subscription_plan = 'yearly' WHERE id IN (SELECT m.workspace_id FROM membership m JOIN user u ON u.id = m.user_id WHERE u.is_admin = 1)",
+    );
+    expect((await s.deps.db.all("SELECT id FROM workspace WHERE subscription_status = 'active' AND billing_trial = 1 AND id IN (SELECT m.workspace_id FROM membership m JOIN user u ON u.id = m.user_id WHERE u.is_admin = 1)")).length).toBe(1);
     for (const billing of [BILLING, BILLING_YEARLY]) {
       for (const site of [null, 7 * GB]) {
         const read = (sql: string) => s.deps.db.all<{ id: string; a: number | null }>(`SELECT workspace.id AS id, ${sql} AS a FROM workspace ORDER BY workspace.id`, [site]);
@@ -543,6 +552,20 @@ describe("without the setting", () => {
     const facts = { stage: 80 as const, workspaceName: "W", used: 90 * 1024 * 1024, allowance: TRIAL_BYTES, tours: 0, gifs: 0, images: 0, origin: "https://tours.example.com", trial: true, footer: null };
     expect(storageMail("a@example.com", { ...facts, personal: false })).toEqual(storageMail("a@example.com", facts));
     expect(storageMail("a@example.com", facts).text).toContain("A subscription raises the allowance to 5 GB:");
+  });
+
+  it("an Essentials subscriber moved at Stripe to a price of 36.00 a year is stored yearly with 5 GiB, as before: a site that sells no Personal plan never stores it", async () => {
+    for (const billing of [BILLING, BILLING_YEARLY]) {
+      const s = await site(billing);
+      const A = { customer: "cus_A", subscription: "sub_A" };
+      await subscribeTo(s, "a", "monthly", A, "price_FAKE");
+      s.stripe.subscription(A.subscription, A.customer, "active", { price: { id: "price_SOME_YEARLY_3600", interval: "year", amount: 3600 }, periodEnd: (T0 + 300 * DAY) / 1000 });
+      expect((await notify(s.deps, eventOf("customer.subscription.updated", { id: A.subscription, customer: A.customer }))).status).toBe(200);
+      const row = (await rowOf(s.deps, s.a.workspaceId))!;
+      expect([row.subscription_plan, row.subscription_plan_personal]).toEqual(["yearly", null]);
+      expect((await usageOf(s.deps, s.a.workspaceId)).allowance).toBe(PLAN_BYTES);
+      expect((await state(s.deps, s.sa.headers)).json.plan).toBe(PLAN_NAME);
+    }
   });
 
   it("the state answer has the keys of before, and the digest the totals of before", async () => {
