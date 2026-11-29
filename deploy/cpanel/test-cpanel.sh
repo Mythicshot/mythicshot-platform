@@ -2371,6 +2371,28 @@ test_a_resumed_update_that_passes_keeps_the_backup_it_goes_back_to() {
   expect "resumed: and 3 were removed" test "$(removals_done)" = 3
 }
 
+test_a_resumed_update_keeps_its_way_back_however_the_marker_spells_it() {
+  new_sandbox
+  fresh_install
+  app_has_run
+  local i
+  for i in 1 2; do fake_backup "tours-2024010$i-000000"; done
+  make_release "$T/v2" 0.2.0
+  STUB_NPM_FAIL=1 cpanel_in "$T/v2" "" update --yes --keep-backups 1
+  expect "first try: fails" test "$RC" != 0
+  local back; back="$(sed -n 's/^BACKUP=//p' "$APP/.cpanel-update")"
+  expect "first try: the marker names its backup" test -d "$back"
+  # The same folder, spelt with a doubled slash and a trailing one.
+  sed -i "s#^BACKUP=.*#BACKUP=$BACKUPS//${back##*/}/#" "$APP/.cpanel-update"
+  expect "the marker is spelt otherwise" grep -qxF "BACKUP=$BACKUPS//${back##*/}/" "$APP/.cpanel-update"
+  cpanel_in "$T/v2" "" update --yes --keep-backups 1
+  expect "resumed: exit code 0 (stderr: $(cat "$ERR"))" test "$RC" = 0
+  expect "resumed: the way back stays" test -d "$back"
+  expect "resumed: it and the new one are left" test "$(backup_names | wc -l | tr -d ' ')" = 2
+  expect "resumed: the plan said 2" test "$(announced_removals)" = 2
+  expect "resumed: and 2 were removed" test "$(removals_done)" = 2
+}
+
 test_a_failed_update_removes_no_backup() {
   new_sandbox
   fresh_install

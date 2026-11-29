@@ -1031,12 +1031,19 @@ is_this_installs() {
   [ -f "$1/$OWNER_NAME" ] && [ ! -L "$1/$OWNER_NAME" ] && printf '%s\n' "$APP_DIR" | cmp -s - "$1/$OWNER_NAME"
 }
 
-# True when $1 is one of PRUNE_PROTECT: a backup this run made or an update goes back to.
+# True when $1 is one of PRUNE_PROTECT: a backup this run made or an update goes back to. The
+# same folder however it is spelt (a doubled or a trailing slash): by name, or by -ef.
 is_protected() {
   local p
-  for p in "${PRUNE_PROTECT[@]}"; do [ -z "$p" ] || [ "$p" != "$1" ] || return 0; done
+  for p in "${PRUNE_PROTECT[@]}"; do
+    [ -n "$p" ] || continue
+    if [ "$(normal_path "$p")" = "$(normal_path "$1")" ] || [ "$p" -ef "$1" ]; then return 0; fi
+  done
   return 1
 }
+
+# $1 with each run of slashes made one and a trailing slash dropped.
+normal_path() { printf '%s' "$1" | sed -e 's#//*#/#g' -e 's#\(.\)/$#\1#'; }
 
 # Fills PRUNE_REMOVE (paths, oldest last) with the finished backups of this install beyond the
 # newest $1, counting $2 more (1 for the backup an update is about to make), and PRUNE_FOUND,
@@ -1195,7 +1202,7 @@ announce_prune() {
   local back=""
   PRUNE_PROTECT=()
   if [ -f "$MARKER" ]; then
-    back="$(value_in "$MARKER" BACKUP)"
+    back="$(normal_path "$(value_in "$MARKER" BACKUP)")"
     # Exactly the one read_marker takes.
     case "$back" in "$BACKUP_ROOT"/?*) if [ -f "$back/app.tgz" ]; then PRUNE_PROTECT=("$back"); fi ;; esac
   fi
@@ -1577,7 +1584,8 @@ known_files() {
 # What the interrupted update recorded about the way back.
 read_marker() {
   local b f
-  b="$(value_in "$MARKER" BACKUP)"
+  # One spelling of the folder, as do_backup names it, whatever slashes the line has.
+  b="$(normal_path "$(value_in "$MARKER" BACKUP)")"
   case "$b" in
     "$BACKUP_ROOT"/?*) if [ -f "$b/app.tgz" ]; then ROLLBACK_BACKUP="$b"; fi ;;
   esac
