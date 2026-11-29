@@ -161,7 +161,7 @@ export function fileStoreFromEnv(env: NodeJS.ProcessEnv): FileStoreSettings {
   return files.settings;
 }
 
-/** The one line for an OPERATOR_MAIL_TO that is not an email address. It never repeats the value. */
+/** The one line for an OPERATOR_MAIL_TO that is not an email address. It never repeats the value. UNAPPROVED wording. */
 export const OPERATOR_MAIL_PROBLEM = "monitor: OPERATOR_MAIL_TO is not an email address, so the monitor mails nobody. It still records every result.";
 
 /**

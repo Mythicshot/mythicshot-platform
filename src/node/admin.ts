@@ -34,7 +34,7 @@
 // process's environment: app.cjs hands over what the settings file says (RECOVERY_LINKS),
 // and run as its own file the gate is what the environment of process 1 says, which in
 // the container is the app started from the stack's .env.
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEmail } from "../accounts.ts";
@@ -43,7 +43,7 @@ import { billingSweep, clearClaim, sweepLines } from "../billing-sweep.ts";
 import { clearStorageClaim, storageSweep, storageSweepLines } from "../storage-alert.ts";
 import type { Mailer } from "../mail.ts";
 import { recordingMailer } from "../mail-record.ts";
-import { monitorLines, runMonitor } from "../monitor.ts";
+import { monitorLines, runMonitor, underRunLock } from "../monitor.ts";
 import { forgetSafetyCopy } from "../monitor-checks.ts";
 import type { Config, Deps, FileStore } from "../ports.ts";
 import { removalSwitchedOn } from "../removal-rules.ts";
@@ -188,6 +188,7 @@ const usage = (name: string): string[] => [
   "      Clear a workspace's low storage mail whose sending was never confirmed, so the next check or sweep sends it again if it is still due.",
   "  r2-check",
   "      With the five R2 settings in the settings file, whatever FILE_STORE says: mark each bucket with its role the first time (r2-check/role.txt) and check that mark every time after, so two swapped bucket names are found; then write one small probe file to each bucket, read it back, compare it, delete it and check that it is gone. Prints one line per bucket and a verdict.",
+  // UNAPPROVED wording: the two monitor entries.
   "  monitor",
   "      Run the monitor's checks once, store their results, and mail the operator (OPERATOR_MAIL_TO) what is due: an urgent problem at once, the daily digest, the weekly all-clear. Prints one line per check. Run it every hour.",
   "  monitor --forget-safety-copy",
@@ -585,7 +586,13 @@ export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (lin
         return 1;
       }
       if (parsed.kind === "monitor-forget") {
-        await forgetSafetyCopy(db);
+        // Under the run lock, so a run going on cannot write back what is forgotten.
+        const open = db;
+        if ((await underRunLock({ db: open }, (opts.now ?? Date.now)(), () => forgetSafetyCopy(open))) === null) {
+          // UNAPPROVED wording.
+          out("The monitor is running just now. Nothing was changed; run this again in a minute.");
+          return 1;
+        }
         // UNAPPROVED wording.
         out("The monitor forgot the safety copy: it says \"not set up\" for it until a status file or its install marker is seen again.");
         return 0;
@@ -770,11 +777,44 @@ async function monitorCommand(db: NodeDb, config: Config, env: NodeJS.ProcessEnv
     pub: files.pub,
     config,
     now,
-    ...(mail.mode === "smtp" ? { mail: mail.mailer } : {}),
+    // The monitor's own mails count as proof that mail works when the mail server takes them, and
+    // never as a failure of the site's mail (src/mail-record.ts).
+    ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, now, { failures: false }) } : {}),
   };
-  const summary = await runMonitor(deps, { operatorTo: operator.to, store: fileSettings.mode });
+  let summary;
+  try {
+    summary = await runMonitor(deps, { operatorTo: operator.to, store: fileSettings.mode, unrecordedGate: () => unrecordedGate(root, now()) });
+  } catch (err) {
+    // A database that refuses writes: the run sent what it could (once, unrecorded) and ends with exit code 1.
+    out(isBusy(err) ? SAID.busy : SAID.failed);
+    return 1;
+  }
   for (const line of monitorLines(summary)) out(line);
   return 0;
+}
+
+/** The file beside the database that bounds the monitor's unrecorded failure mail to one an hour. It holds a time only. */
+export const UNRECORDED_MARK = "monitor-unrecorded-mail.txt";
+
+/**
+ * Whether the monitor's own failure mail may go out unrecorded now (src/monitor.ts): not when the
+ * mark in the data folder says one went out less than an hour ago; else the mark is written and it
+ * may. A mark that cannot be read counts as none; one that cannot be written does not stop the mail.
+ */
+async function unrecordedGate(root: string, now: number): Promise<boolean> {
+  const mark = join(root, UNRECORDED_MARK);
+  try {
+    const last = Number(readFileSync(mark, "utf8").trim());
+    if (Number.isFinite(last) && now - last < 3_600_000 && now >= last) return false;
+  } catch {
+    // No mark yet.
+  }
+  try {
+    writeFileSync(mark, `${now}\n`, { mode: 0o600 });
+  } catch {
+    // The mail still goes, once for this run.
+  }
+  return true;
 }
 
 /**

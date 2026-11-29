@@ -25,7 +25,7 @@ async function note(deps: { db: Run }, job: Job, s: { sql: string; params: (stri
   try {
     await deps.db.run(s.sql, s.params);
   } catch {
-    // Fixed: the error itself is never written.
+    // Fixed: the error itself is never written. UNAPPROVED wording (a log line).
     console.error(`${job}: when it ran could not be noted; the monitor may say it has not run`);
   }
 }
