@@ -115,7 +115,7 @@ describe("whole runs of the Worker: the status file it writes is one the monitor
     expect((await judge(bytes, base)).copy.text).toBe("The copy program is refusing to run because one of its storage settings does not match its setup.");
     // The same hold in a run that ran.
     const held = (await judge(enc(statusOf({ outcome: "ran", at: base, finished: true, failed: 0, held: ["private"], suspicious: [{ side: "private", why: "held", since: day0, candidates: 15, allowance: 10, cap: 10, total: 30, counted: 15 }], state: null, failedRunsInARow: 0 })), base)).copy;
-    expect(held).toMatchObject({ result: "failed", text: "The copy program is holding back the private side and deletes nothing there until someone looks." });
+    expect(held).toEqual({ result: "failed", text: "The copy program is holding back the private side and deletes nothing there until someone looks.", key: "held-private" });
   });
 });
 
@@ -146,9 +146,9 @@ describe("the Worker's status builder in every outcome, read and judged by the m
       ["normal", {}, { result: "ok", text: expect.stringMatching(/^the copy program reported at /) as unknown as string }],
       ["copies null", { state: state(sideTest("passed"), sideTest("passed"), [null, null]) }, { result: "ok", text: expect.stringMatching(/^the copy program reported at /) as unknown as string }],
       ["no state", { state: null }, { result: "ok", text: expect.stringMatching(/^the copy program reported at /) as unknown as string }],
-      ["misconfigured", { outcome: "misconfigured", finished: false }, { result: "failed", text: "The copy program is refusing to run because one of its storage settings does not match its setup." }],
-      ["error", { outcome: "error", finished: false }, { result: "failed", text: "The copy program's last run ended with an error." }],
-      ["held both", { held: ["private", "public"], suspicious: [{ side: "private", why: "held", since: day0, candidates: 1, allowance: 1, cap: 1, total: 1, counted: 1 }, { side: "public", why: "held", since: day0, candidates: 1, allowance: 1, cap: 1, total: 1, counted: 1 }] }, { result: "failed", text: "The copy program is holding back the private and the public side and deletes nothing there until someone looks." }],
+      ["misconfigured", { outcome: "misconfigured", finished: false }, { result: "failed", text: "The copy program is refusing to run because one of its storage settings does not match its setup.", key: "misconfigured" }],
+      ["error", { outcome: "error", finished: false }, { result: "failed", text: "The copy program's last run ended with an error.", key: "error" }],
+      ["held both", { held: ["private", "public"], suspicious: [{ side: "private", why: "held", since: day0, candidates: 1, allowance: 1, cap: 1, total: 1, counted: 1 }, { side: "public", why: "held", since: day0, candidates: 1, allowance: 1, cap: 1, total: 1, counted: 1 }] }, { result: "failed", text: "The copy program is holding back the private and the public side and deletes nothing there until someone looks.", key: "held-private,held-public" }],
       ["suspicious", { suspicious: [{ why: "fresh-state" }, { side: "public", why: "empty-live-listing" }, { side: "private", why: "side-object-missing" }] }, { result: "failed", text: "The copy program found something suspicious and is waiting for a look: its saved position was lost; public side: an empty listing where files were expected; private side: its record for a side is missing." }],
       ["bad runs below 3", { failed: 2, failedRunsInARow: 2 }, { result: "ok", text: expect.stringMatching(/^the copy program reported at /) as unknown as string }],
       ["bad runs at 3", { failed: 1, failedRunsInARow: 3 }, { result: "failed", text: "The copy program's last 3 runs failed." }],

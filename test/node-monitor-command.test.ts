@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { recordingMailer } from "../src/mail-record.ts";
-import { runAdmin } from "../src/node/admin.ts";
+import { UNRECORDED_MARK, runAdmin, unrecordedGate } from "../src/node/admin.ts";
 import { NODE_SETTINGS, OPERATOR_MAIL_PROBLEM, operatorMailFromEnv } from "../src/node/config.ts";
 import { NodeDb } from "../src/node/db.ts";
 import { migrate } from "../src/node/migrate.ts";
@@ -133,9 +133,9 @@ describe("monitor", () => {
     expect(stored).not.toContain("someone");
     const r = await run({ ...s.env, ...SMTP, OPERATOR_MAIL_TO: OPS }, ["monitor"], T0 + HOUR);
     expect(r.lines).toContain("outgoing-mail (urgent): failed, The last 3 mails the site tried to send all failed. The last one failed at 23 Nov 2026 09:00 UTC.");
-    // The alert itself is tried; the fake takes it, which proves mail works again: the count starts over.
+    // The alert itself is tried and the fake takes it; with the site's failures an hour old that proves nothing yet: the count stands.
     expect(r.mail.sent.map((m) => m.subject)).toEqual(["Mythicshot outgoing mail: needs a look"]);
-    expect(rowsOf(s.dir, "SELECT failed_in_a_row, last_ok_at FROM mail_outcome")).toEqual([{ failed_in_a_row: 0, last_ok_at: T0 + HOUR }]);
+    expect(rowsOf(s.dir, "SELECT failed_in_a_row, last_ok_at FROM mail_outcome")).toEqual([{ failed_in_a_row: 3, last_ok_at: T0 }]);
     // A monitor's own mail that fails never counts against the site's mail.
     const refusing = new FakeMailer();
     refusing.failNext();
@@ -233,6 +233,19 @@ describe("monitor --forget-safety-copy", () => {
     const busy = await run(s.env, ["monitor", "--forget-safety-copy"]);
     expect(busy).toMatchObject({ code: 1, lines: ["The monitor is running just now. Nothing was changed; run this again in a minute."] });
     expect(rowsOf(s.dir, "SELECT key FROM monitor_note WHERE key = 'safety:seen'")).toEqual([{ key: "safety:seen" }]);
+  });
+});
+
+describe("the hourly bound on the monitor's unrecorded mail", () => {
+  it("a mark in the data folder: yes and written when there is none or it is an hour old; no within the hour; yes when it cannot be written", async () => {
+    const s = await site();
+    expect(await unrecordedGate(s.dir, T0)).toBe(true);
+    expect(readFileSync(join(s.dir, UNRECORDED_MARK), "utf8")).toBe(`${T0}
+`);
+    expect(await unrecordedGate(s.dir, T0 + HOUR - 1)).toBe(false);
+    expect(await unrecordedGate(s.dir, T0 + HOUR)).toBe(true);
+    // A folder the mark cannot be written to: the mail may still go (the run itself sends it once at most).
+    expect(await unrecordedGate(join(s.dir, "no-such-folder"), T0)).toBe(true);
   });
 });
 

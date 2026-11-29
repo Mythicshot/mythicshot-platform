@@ -7,8 +7,8 @@ import { makeDeps } from "#harness";
 import { auditStatement } from "../src/audit.ts";
 import { SUBREQUEST_BUDGET } from "../src/budget.ts";
 import { jobEndedStatement, jobRanStatement } from "../src/job-runs.ts";
-import { mailOutcomeStatement, recordingMailer } from "../src/mail-record.ts";
-import { FLIPS_PER_DAY, LOCK_MS, monitorLines, monitorWithinBudget, runMonitor, underRunLock, type AlertGroup, type Check, type MonitorOptions } from "../src/monitor.ts";
+import { PROOF_QUIET_MS, mailOutcomeStatement, recordingMailer } from "../src/mail-record.ts";
+import { FLIPS_PER_DAY, LOCK_MS, LOCK_SKEW_MS, OVER_HOLD_MS, monitorLines, monitorWithinBudget, runMonitor, underRunLock, type AlertGroup, type Check, type MonitorOptions } from "../src/monitor.ts";
 import { MARKER_KEY, STATUS_KEY, STATUS_MAX_BYTES, forgetSafetyCopy, parseSafetyStatus, restoreTestCheck, safetyCopyCheck, timerJobsCheck } from "../src/monitor-checks.ts";
 import { planName } from "../src/monitor-digest.ts";
 import type { Db, Deps } from "../src/ports.ts";
@@ -253,12 +253,36 @@ describe("the monitor's core", () => {
     expect(m.sent()).toHaveLength(2);
   });
 
+  it("the run lock: a fresh lock survives a clock a second behind, and two runs interleaved take it once", async () => {
+    const m = await setup();
+    const { takeLock } = await import("../src/monitor.ts");
+    expect(await takeLock(m.deps, m.now())).not.toBeNull();
+    // Another run whose clock is a second behind: the fresh lock is not taken over.
+    expect(await takeLock(m.deps, m.now() - 1000)).toBeNull();
+    // Nor by one ten minutes behind, within the margin.
+    expect(await takeLock(m.deps, m.now() - LOCK_SKEW_MS + 1000)).toBeNull();
+    await m.deps.db.run("DELETE FROM monitor_note WHERE key = 'lock'");
+    const both = await Promise.all([takeLock(m.deps, m.now()), takeLock(m.deps, m.now() + 500)]);
+    expect(both.filter((t) => t !== null)).toHaveLength(1);
+  });
+
+  it("a database busy with another writer on the lock: the run does nothing, and sends no alarm", async () => {
+    const m = await setup({ checks: [] });
+    const busy = async () => {
+      throw new Error("database is locked");
+    };
+    const deps: Deps = { ...m.deps, db: { ...m.deps.db, all: (q, p) => m.deps.db.all(q, p), first: (q, p) => m.deps.db.first(q, p), run: busy, batch: busy } };
+    const s = await runMonitor(deps, { operatorTo: OPS, store: "disk", checks: [] });
+    expect(s.alreadyRunning).toBe(true);
+    expect(m.sent()).toEqual([]);
+  });
+
   it("the run lock: work under it waits for no run, a lock set ahead of the clock (a clock set back) is taken over", async () => {
     const m = await setup();
     await m.deps.db.run("INSERT INTO monitor_note (key, value, at) VALUES ('lock', 'other', ?)", [m.now() + LOCK_MS - 1]);
     expect(await underRunLock(m.deps, m.now(), async () => "done")).toBeNull();
     // A lock that would run out far later than any run's: a clock set back since it was taken.
-    await m.deps.db.run("UPDATE monitor_note SET at = ? WHERE key = 'lock'", [m.now() + 30 * DAY]);
+    await m.deps.db.run("UPDATE monitor_note SET at = ? WHERE key = 'lock'", [m.now() + LOCK_MS + LOCK_SKEW_MS + 1]);
     expect(await underRunLock(m.deps, m.now(), async () => "done")).toBe("done");
     expect(await m.deps.db.first("SELECT 1 AS x FROM monitor_note WHERE key = 'lock'")).toBeNull();
     // Forgetting the safety copy while a run holds the lock changes nothing.
@@ -354,36 +378,51 @@ describe("urgent mails", () => {
     expect(await m.deps.db.all<{ key: string }>("SELECT key FROM monitor_mail WHERE key LIKE 'over:%' AND sent_at IS NOT NULL")).toHaveLength(2);
   });
 
-  it("flapping is bounded: at most FLIPS_PER_DAY (4) mails that change what was told in any 24 hours, and the last mail always matches the final state", async () => {
+  it("flapping is bounded without ever holding a failure: failures are told at once, back to normal waits OVER_HOLD_MS, the last mail matches", async () => {
     for (const final of [true, false]) {
       const m = await setup();
       const sw = switchable();
-      const at: number[] = [];
+      const last = () => m.subjects()[m.subjects().length - 1];
       const run = async (failing: boolean) => {
         sw.set(failing);
-        const before = m.sent().length;
         await m.run({ checks: [sw.check], groups: sw.groups });
-        for (let i = before; i < m.sent().length; i++) at.push(m.now());
+        // A failure is never held: after every failing run the operator's last mail says it is down.
+        if (failing) expect(last(), `failing at ${iso(m.now())}`).toBe("down");
         m.tick(HOUR);
       };
-      // A day and a half of fail, ok, ok, hour after hour.
-      for (let i = 0; i < 12; i++) {
+      // A day and a half of failing and passing every other hour.
+      for (let i = 0; i < 18; i++) {
         await run(true);
         await run(false);
-        await run(false);
       }
-      for (const t of at) expect(at.filter((x) => x > t - DAY && x <= t).length, `mails in the 24 hours up to ${iso(t)}`).toBeLessThanOrEqual(FLIPS_PER_DAY);
-      expect(m.sent().length).toBeGreaterThanOrEqual(FLIPS_PER_DAY);
-      // It settles: the next mail allowed says the state as it is, and nothing comes after.
+      // Bounded: after FLIPS_PER_DAY changes the operator stays told "down", and the hourly failures send nothing more.
+      expect(m.sent().length).toBeLessThanOrEqual(FLIPS_PER_DAY + 2);
+      // It settles: passing, "back to normal" once the group has passed for OVER_HOLD_MS; failing, nothing but the daily reminder.
       for (let i = 0; i < 30; i++) await run(final);
-      const last = m.subjects()[m.subjects().length - 1];
-      expect(last, `settled ${final ? "failing" : "passing"}`).toBe(final ? "down" : "up");
-      // After that only what the final state calls for: the reminder every 24 hours while it fails, nothing while it passes.
+      expect(last(), `settled ${final ? "failing" : "passing"}`).toBe(final ? "down" : "up");
       const n = m.sent().length;
       for (let i = 0; i < 10; i++) await run(final);
       if (final) expect(m.subjects().slice(n).every((x) => x === "down")).toBe(true);
       else expect(m.sent()).toHaveLength(n);
     }
+    expect(OVER_HOLD_MS).toBe(6 * HOUR);
+  });
+
+  it("a mail's claim key names the problems it is about, not its place in the list", async () => {
+    const m = await setup({ checks: SAFETY });
+    await m.putStatus(status({ at: m.now(), outcome: "misconfigured" }));
+    await m.run();
+    m.tick(HOUR);
+    await m.putStatus(status({ at: m.now(), outcome: "misconfigured", pub: { step: "failed", error: "the copy differs from the test file", lastPassedDay: "2026-11-21" } }));
+    await m.run();
+    const keys = (await m.deps.db.all<{ key: string }>("SELECT key FROM monitor_mail WHERE key LIKE 'alert:%' AND sent_at IS NOT NULL ORDER BY claimed_at, key")).map((r) => r.key);
+    expect(keys).toHaveLength(3);
+    for (const k of keys) expect(k).toMatch(/^alert:safety:\d+:\d+:[0-9a-f]{8}$/);
+    // The "needs a look" mail about the refusal has the same code both times; mail 1 about the failed test has its own.
+    const code = (k: string) => k.split(":")[4];
+    const [first, ...second] = keys;
+    expect(second.map(code)).toContain(code(first));
+    expect(new Set(second.map(code)).size).toBe(2);
   });
 
   it("a new problem in a group already mailed is mailed at once, and every mail names every open problem", async () => {
@@ -945,16 +984,47 @@ describe("timer jobs and outgoing mail", () => {
     expect(m.subjects()[1]).toBe("Mythicshot outgoing mail: back to normal");
   });
 
+  it("the monitor's own mail that goes clears nothing while the site's mail is failing; on a quiet site, six hours after its last failure, it does", async () => {
+    const m = await setup({ checks: [] });
+    const deps: Deps = { ...m.deps, mail: recordingMailer(m.deps.mail!, m.deps.db, () => m.now(), { failures: false }) };
+    const siteFails = () => recordingMailer({ send: () => Promise.reject(Object.assign(new Error("x"), { failedAt: null })) }, m.deps.db, () => m.now()).send({ to: "x@example.test", subject: "s", text: "t\n" }).catch(() => {});
+    const { outgoingMailCheck } = await import("../src/monitor-checks.ts");
+    const run = () => runMonitor(deps, { operatorTo: OPS, store: "disk", checks: [outgoingMailCheck] });
+    for (let i = 0; i < 3; i++) await siteFails();
+    await run();
+    expect(m.subjects()).toEqual(["Mythicshot outgoing mail: needs a look"]);
+    // The site's mail goes on failing while the monitor's own mail goes: still failed, no "back to normal".
+    for (let h = 0; h < 4; h++) {
+      m.tick(HOUR);
+      await siteFails();
+      await run();
+      expect((await m.result("outgoing-mail"))?.result, `hour ${h}`).toBe("failed");
+    }
+    expect(m.subjects()).not.toContain("Mythicshot outgoing mail: back to normal");
+    // Fixed, and quiet: no mail of the site's own. The monitor's next mail (its reminder after 24 hours),
+    // more than six hours after the last failure, proves mail works: over, and said so.
+    for (let h = 0; h < 26; h++) {
+      m.tick(HOUR);
+      await run();
+    }
+    expect((await m.result("outgoing-mail"))?.result).toBe("ok");
+    expect(m.subjects()).toContain("Mythicshot outgoing mail: back to normal");
+  });
+
   it("the monitor's own mail proves that mail works when it goes, and never counts against it; a full queue counts only once nothing went out for an hour", async () => {
     const m = await setup({ checks: [] });
     const fail = (failedAt: string) => recordingMailer({ send: () => Promise.reject(Object.assign(new Error("x"), { failedAt })) }, m.deps.db, () => m.now());
     for (let i = 0; i < 3; i++) await fail("connect").send({ to: "x@example.test", subject: "s", text: "t\n" }).catch(() => {});
     const state = async () => m.deps.db.first<{ failed_in_a_row: number; last_ok_at: number | null }>("SELECT failed_in_a_row, last_ok_at FROM mail_outcome");
     expect((await state())?.failed_in_a_row).toBe(3);
-    // The monitor's own mail, as the admin command wraps it: a failure changes nothing, a success resets the count.
+    // The monitor's own mail, as the admin command wraps it: a failure changes nothing; a success right
+    // after the site's failures clears nothing either; six hours after the last of them, it does.
     const own = (mailer: { send(mail: unknown): Promise<void> }) => recordingMailer(mailer as never, m.deps.db, () => m.now(), { failures: false });
     await own({ send: () => Promise.reject(new Error("down")) }).send({ to: OPS, subject: "s", text: "t\n" }).catch(() => {});
     expect((await state())?.failed_in_a_row).toBe(3);
+    await own(m.deps.mail!).send({ to: OPS, subject: "s", text: "t\n" });
+    expect(await state()).toEqual({ failed_in_a_row: 3, last_ok_at: null });
+    m.tick(PROOF_QUIET_MS + 1);
     await own(m.deps.mail!).send({ to: OPS, subject: "s", text: "t\n" });
     expect(await state()).toEqual({ failed_in_a_row: 0, last_ok_at: m.now() });
     // A full queue right after a mail went: not counted. An hour later with nothing gone: counted.
@@ -1242,6 +1312,36 @@ describe("the call budget", () => {
     expect(lines, lines.join(" | ")).toContain("The sweep stopped at its call budget; the next sweep goes on.");
     // With the Worker's mailer the monitor mails the operator, and the run's sends are recorded on the same meter.
     expect(m.subjects()).toContain(NEEDS_LOOK);
+    expect((await m.deps.db.first<{ last_ok_at: number | null }>("SELECT last_ok_at FROM mail_outcome"))?.last_ok_at).toBe(m.now());
+  });
+
+  it("the same with the safety group sending two mails (mail 1 and needs a look): still within the budget", async () => {
+    const m = await setup({ billing: true });
+    await m.putStatus(status({ at: m.now(), outcome: "misconfigured", pub: { step: "failed", error: "the copy differs from the test file", lastPassedDay: "2026-11-21" } }));
+    // Many workspaces with storage mails due, so the storage sweep would use far more than the budget alone.
+    const stmts = [];
+    for (let i = 0; i < 40; i++) {
+      const w = await workspaceStatements(m.deps, "W", `w${i}@example.test`);
+      stmts.push(...w.stmts, { sql: "UPDATE workspace SET storage_allowance_bytes = 1000 WHERE id = ?", params: [w.workspaceId] });
+      stmts.push({
+        sql: "INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, state, created_at, online_at) VALUES (?, ?, ?, 'image', 'image/png', 950, 1, 1, 1, 'online', 1, 1)",
+        params: ["med_" + String(i).padStart(24, "0"), w.workspaceId, "a".repeat(18) + "abcdefghijklmnopqrstuvwxyz234567"[i >> 5] + "abcdefghijklmnopqrstuvwxyz234567"[i & 31]],
+      });
+    }
+    await m.deps.db.batch(stmts);
+    const before = m.calls();
+    const lines: string[] = [];
+    const errors: string[] = [];
+    const r = await scheduledJobs(m.deps, { removalSetting: undefined, operatorTo: OPS, billingSweep: true }, (l) => lines.push(l), (l) => errors.push(l));
+    expect(r.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
+    // The storage and database calls the harness itself counted for the whole invocation, too.
+    expect(m.calls() - before).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
+    expect(errors).toEqual([]);
+    expect(lines[0]).toBe("Monitor run done.");
+    expect(lines, lines.join(" | ")).toContain("The sweep stopped at its call budget; the next sweep goes on.");
+    // With the Worker's mailer the monitor mails the operator, and the run's sends are recorded on the same meter.
+    expect(m.subjects()).toContain(NEEDS_LOOK);
+    expect(m.subjects()).toContain("Mythicshot safety copy: restore test FAILED");
     expect((await m.deps.db.first<{ last_ok_at: number | null }>("SELECT last_ok_at FROM mail_outcome"))?.last_ok_at).toBe(m.now());
   });
 });
