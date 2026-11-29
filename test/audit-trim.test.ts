@@ -20,6 +20,7 @@ import {
   auditTrimLines,
   auditTrimSwitchedOn,
   auditTrimWithinBudget,
+  futureAuditRows,
   keepDaysSetting,
   listAuditHolds,
   setAuditHold,
@@ -468,16 +469,37 @@ describe("the sanity bound (a wrong clock makes every row look old)", () => {
     expect([ok.summary.refusal, ok.summary.deleted]).toEqual([null, 1200]);
   });
 
-  it("a row more than a day in the future of the clock refuses, whatever is allowed", async () => {
+  it("a row more than a day in the future of the clock refuses, whatever is allowed, and says how many, from when to when, and both ways it comes about", async () => {
     const w = await world();
     await rows(w.deps, 10, T0 - 2 * YEAR, null);
-    await rows(w.deps, 1, T0 + DAY_MS + 1, null);
-    for (const opts of [on(), { ...on(), allowLarge: true as const }]) {
+    await rows(w.deps, 2, T0 + DAY_MS + 1, null);
+    await rows(w.deps, 1, T0 + 3 * YEAR, null);
+    // Exactly a day ahead is not counted among them.
+    await rows(w.deps, 1, T0 + DAY_MS, null);
+    for (const opts of [on(), { ...on(), allowLarge: true as const }, { ...on(), allowLarge: 1_000_000 }]) {
       const s = await auditTrim(w.deps, opts);
-      expect([s.mode, s.refusal, s.deleted]).toEqual(["counted", "future", 0]);
-      expect(auditTrimLines(s)[0]).toBe(FUTURE_REFUSED(T0 + DAY_MS + 1, T0));
+      expect([s.mode, s.refusal, s.deleted, s.ahead, s.aheadFirst, s.newest]).toEqual(["counted", "future", 0, 3, T0 + DAY_MS + 1, T0 + 3 * YEAR]);
+      expect(auditTrimLines(s)[0]).toBe(FUTURE_REFUSED("node", 3, T0 + DAY_MS + 1, T0 + 3 * YEAR, T0));
     }
-    expect(await count(w.deps)).toBe(11);
+    expect(await count(w.deps)).toBe(14);
+    // The line names the count and both ends, and both causes: a clock wrong now, or one that was wrong when the rows were written.
+    expect(FUTURE_REFUSED("node", 3, T0 + DAY_MS + 1, T0 + 3 * YEAR, T0)).toBe(
+      `Audit trim refused: 3 audit rows are dated more than a day after this run's clock (${new Date(T0).toISOString()}), the earliest ${new Date(T0 + DAY_MS + 1).toISOString()}, the latest ${new Date(T0 + 3 * YEAR).toISOString()}. Nothing was deleted. Either the clock is wrong now: put it right and run it again. Or it was ahead when those rows were written and is right now: then the trim deletes nothing while they are there; audit-trim --future shows their times, and the README (How long it is kept) says how to go on.`,
+    );
+    expect(FUTURE_REFUSED("worker", 1, T0 + 2 * DAY_MS, T0 + 2 * DAY_MS, T0)).toBe(
+      `Audit trim refused: 1 audit row is dated more than a day after this run's clock (${new Date(T0).toISOString()}), the earliest ${new Date(T0 + 2 * DAY_MS).toISOString()}, the latest ${new Date(T0 + 2 * DAY_MS).toISOString()}. Nothing was deleted. Either the clock is wrong now: put it right and run it again. Or it was ahead when those rows were written and is right now: then the trim deletes nothing while they are there; the README (How long it is kept) says how to go on.`,
+    );
+    // The read-only view: counts and times only, nothing changed.
+    expect(await futureAuditRows(w.deps)).toEqual({ count: 3, first: T0 + DAY_MS + 1, last: T0 + 3 * YEAR, now: T0 });
+    expect(await count(w.deps)).toBe(14);
+    expect(await futureAuditRows((await world()).deps)).toEqual({ count: 0, first: null, last: null, now: T0 });
+    // Rows written while the clock was two years ahead, the clock put right since: still refused, with the same line, never deleted.
+    const c = await world();
+    await rows(c.deps, 5, T0 - 2 * YEAR, null);
+    await rows(c.deps, 4, T0 + 2 * YEAR, null);
+    const after = await auditTrim(c.deps, on());
+    expect([after.refusal, after.ahead, after.deleted]).toEqual(["future", 4, 0]);
+    expect(await count(c.deps)).toBe(9);
     // Exactly a day ahead is still allowed.
     const v = await world();
     await rows(v.deps, 3, T0 - 2 * YEAR, null);

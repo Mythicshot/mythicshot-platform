@@ -218,6 +218,33 @@ describe("audit-trim's guards", () => {
     expect((await run(env, ["--help"])).lines.join("\n")).toContain("audit-trim [--dry-run] [--allow-large]");
   });
 
+  it("--future shows the rows dated more than a day after the clock, counts and times only, changes nothing, and goes with no other flag", async () => {
+    const s = await site();
+    const none = await run(s.env, ["audit-trim", "--future"]);
+    expect(none.code).toBe(0);
+    expect(none.lines).toEqual([expect.stringMatching(/^No audit row is dated more than a day after the clock \(\d{4}-\d\d-\d\dT[^)]*Z\)\. Nothing was changed\.$/)]);
+    const db = new NodeDb(join(s.dir, "db.sqlite"));
+    const ahead = Date.now() + 700 * DAY_MS;
+    await insert(db, 2, ahead, s.a);
+    await insert(db, 1, ahead + 5 * DAY_MS, null);
+    db.close();
+    const env = { ...s.env, AUDIT_TRIM: "on" };
+    const r = await run(env, ["audit-trim", "--future"]);
+    expect(r.code).toBe(0);
+    expect(r.lines).toEqual([
+      expect.stringMatching(new RegExp(`^Audit rows dated more than a day after the clock \\(\\d{4}-[^)]*Z\\): 3, the earliest ${new Date(ahead).toISOString()}, the latest ${new Date(ahead + 5 * DAY_MS).toISOString()}\\. Nothing was changed\\.$`)),
+    ]);
+    expect(r.lines.join("\n")).not.toMatch(/ws_|aud_|signin/);
+    expect(signins(s.dir)).toBe(68);
+    // The trim itself refuses with the count and both ends.
+    const refused = await run(env, ["audit-trim"]);
+    expect(refused.code).toBe(1);
+    expect(refused.lines[1]).toMatch(/^Audit trim refused: 3 audit rows are dated more than a day after this run's clock .* audit-trim --future shows their times/);
+    expect(signins(s.dir)).toBe(68);
+    for (const argv of [["audit-trim", "--future", "--dry-run"], ["audit-trim", "--future", "--allow-large"], ["audit-trim", "--future", "--future"]]) expect((await run(env, argv)).code, argv.join(" ")).toBe(2);
+    expect((await run(env, ["--help"])).lines.join("\n")).toContain("audit-trim --future");
+  });
+
   it("says where AUDIT_TRIM=on came from before it deletes: the settings file through cpanel.sh, process 1 when run as its own file", async () => {
     const s = await site();
     const lines: string[] = [];

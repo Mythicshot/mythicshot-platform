@@ -13,6 +13,7 @@
 //   node dist/node/admin.js storage-sweep [--dry-run]
 //   node dist/node/admin.js storage-sweep --clear-claim <workspace id>
 //   node dist/node/admin.js audit-trim [--dry-run] [--allow-large]
+//   node dist/node/admin.js audit-trim --future
 //   node dist/node/admin.js audit-hold --workspace <workspace id> on|off
 //   node dist/node/admin.js audit-hold list
 //   node dist/node/admin.js r2-check
@@ -40,7 +41,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEmail } from "../accounts.ts";
 import { claimFirstAdmin, setEmailOnServer, signInLinkFor, type ClaimProblem, type EmailSetProblem } from "../admin.ts";
-import { AUDIT_KEEP_SETTING, AUDIT_TRIM_SETTING, HOLD_NOT_HELD, NODE_MAX_BATCHES, auditTrim, auditTrimLines, auditTrimSwitchedOn, keepDaysSetting, listAuditHolds, setAuditHold } from "../audit-trim.ts";
+import { AUDIT_KEEP_SETTING, AUDIT_TRIM_SETTING, HOLD_NOT_HELD, NODE_MAX_BATCHES, auditTrim, auditTrimLines, auditTrimSwitchedOn, futureAuditLines, futureAuditRows, keepDaysSetting, listAuditHolds, setAuditHold } from "../audit-trim.ts";
 import { billingSweep, clearClaim, sweepLines } from "../billing-sweep.ts";
 import { clearStorageClaim, storageSweep, storageSweepLines } from "../storage-alert.ts";
 import type { Mailer } from "../mail.ts";
@@ -210,6 +211,8 @@ const usage = (name: string): string[] => [
   "  audit-trim [--dry-run] [--allow-large]",
   "      Delete the audit rows older than AUDIT_KEEP_DAYS days (default 365, from 30 to 3650), in small batches, at most 100,000 a run, except those of a workspace on hold, only while the settings file holds AUDIT_TRIM=on; otherwise, and with --dry-run, count what it would delete and change nothing. Prints counts. Run it once a day.",
   "      It refuses when the newest row is more than a day after the clock, and when the record holds 1,000 rows or more of which more than half are due; --allow-large lets the second through for this one run, after you checked the clock.",
+  "  audit-trim --future",
+  "      Show how many audit rows are dated more than a day after the clock, the earliest and the latest: the rows that make audit-trim refuse. Counts and times only; changes nothing.",
   "  audit-hold --workspace <workspace id> on|off",
   "      Put a workspace's audit rows on hold, so the trim deletes none of them, or take the hold off. Works for a deleted workspace whose rows are still in the record.",
   "  audit-hold list",
@@ -340,6 +343,7 @@ type Parsed =
   | { kind: "storage-sweep"; dryRun: boolean }
   | { kind: "storage-clear-claim"; workspaceId: string }
   | { kind: "audit-trim"; dryRun: boolean; allowLarge: boolean }
+  | { kind: "audit-future" }
   | { kind: "audit-hold"; workspaceId: string; on: boolean }
   | { kind: "audit-hold-list" }
   | { kind: "r2-check" }
@@ -375,9 +379,11 @@ function parseArgs(argv: readonly string[]): Parsed | null {
     if (argv.length === 3 && argv[1] === "--clear-claim" && /^ws_[0-9a-f]{24}$/.test(argv[2])) return { kind: "storage-clear-claim", workspaceId: argv[2] };
     return null;
   }
-  // The audit trim takes --dry-run and nothing else; the hold, a workspace id and on or off, or list.
+  // The audit trim takes --dry-run and --allow-large, or --future alone; the hold, a workspace id
+  // and on or off, or list.
   if (argv[0] === "audit-trim") {
     const rest = argv.slice(1);
+    if (rest.length === 1 && rest[0] === "--future") return { kind: "audit-future" };
     if (rest.some((a) => a !== "--dry-run" && a !== "--allow-large") || new Set(rest).size !== rest.length) return null;
     return { kind: "audit-trim", dryRun: rest.includes("--dry-run"), allowLarge: rest.includes("--allow-large") };
   }
@@ -614,7 +620,7 @@ export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (lin
       return await storageSweepCommand(parsed.dryRun, db, config, env, out, opts);
     }
 
-    if (parsed.kind === "audit-trim" || parsed.kind === "audit-hold" || parsed.kind === "audit-hold-list") {
+    if (parsed.kind === "audit-trim" || parsed.kind === "audit-future" || parsed.kind === "audit-hold" || parsed.kind === "audit-hold-list") {
       if ((await db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [AUDIT_HOLD_MIGRATION])) === null) {
         out(SAID.older);
         return 1;
@@ -794,7 +800,7 @@ export const HOLD_SAID = {
  * an AUDIT_KEEP_DAYS it cannot use. Every line holds counts, times or the workspace id typed.
  */
 async function auditCommand(
-  parsed: { kind: "audit-trim"; dryRun: boolean; allowLarge: boolean } | { kind: "audit-hold"; workspaceId: string; on: boolean } | { kind: "audit-hold-list" },
+  parsed: { kind: "audit-trim"; dryRun: boolean; allowLarge: boolean } | { kind: "audit-future" } | { kind: "audit-hold"; workspaceId: string; on: boolean } | { kind: "audit-hold-list" },
   deps: Deps,
   env: NodeJS.ProcessEnv,
   out: (line: string) => void,
@@ -817,6 +823,11 @@ async function auditCommand(
     });
     for (const line of auditTrimLines(summary)) out(line);
     return summary.mode === "refused" || summary.why === "refused" ? 1 : 0;
+  }
+  if (parsed.kind === "audit-future") {
+    // Reads only, whatever the settings say: the rows that make the trim refuse, by count and times.
+    for (const line of futureAuditLines(await futureAuditRows(deps))) out(line);
+    return 0;
   }
   if (parsed.kind === "audit-hold-list") {
     const holds = await listAuditHolds(deps);
