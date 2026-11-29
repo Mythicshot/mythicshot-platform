@@ -244,6 +244,13 @@ export type MonitorOptions = {
    * small file in the data folder. Absent: once per run.
    */
   unrecordedGate?: () => Promise<boolean>;
+  /**
+   * Counts the runs in a row that found the database busy, outside the database (Node: a small file
+   * in the data folder). `busy` notes one more and answers whether it is time to alarm; `reset` is
+   * called by every run that got the lock. Absent (the Worker, which has nowhere else to count): a
+   * busy database alarms at once, as a database that refuses writes does.
+   */
+  busyRuns?: { busy(now: number): Promise<boolean>; reset(): Promise<void> };
 };
 
 export type MonitorSummary = {
@@ -352,13 +359,31 @@ export async function runMonitor(deps: Deps, opts: MonitorOptions): Promise<Moni
   try {
     token = await takeLock(deps, clampTime(deps.now()));
   } catch (err) {
-    // A database busy with another writer (another run, the app) is no refusal: this run does nothing, as when a run holds the lock.
+    // A database busy with another writer (another run, the app): once is no refusal, and this run does
+    // nothing, as when a run holds the lock. Busy run after run (busyRuns says when) is one: the
+    // monitor's own failure mail goes, unrecorded, and the run throws.
     if (isBusy(err)) {
-      s.alreadyRunning = true;
-      return s;
+      let alarm = true;
+      try {
+        if (opts.busyRuns !== undefined) alarm = await opts.busyRuns.busy(clampTime(deps.now()));
+      } catch {
+        // A count that cannot be kept: no alarm on a guess, this run does nothing.
+        alarm = false;
+      }
+      if (!alarm) {
+        s.alreadyRunning = true;
+        return s;
+      }
     }
     await unrecorded();
     throw err;
+  }
+  if (token !== null && opts.busyRuns !== undefined) {
+    try {
+      await opts.busyRuns.reset();
+    } catch {
+      // The count stays; the next run that gets the lock clears it.
+    }
   }
   if (token === null) {
     s.alreadyRunning = true;

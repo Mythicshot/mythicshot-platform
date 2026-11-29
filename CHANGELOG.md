@@ -2,6 +2,12 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.81 (2026-11-29)
+
+- Monitor: a database that stays busy no longer keeps the monitor silent. On Node one or two busy runs in a row say so and exit 0; from the third in a row, or after 2 hours of them, the monitor sends its one fixed mail and exits 1 (the count is the small file `monitor-busy-runs.txt` in the data folder). On Cloudflare a busy database is mailed at once, once per scheduled run.
+- Monitor: its own mail that goes clears the outgoing-mail check only when that check has already failed and the site's own mail has had no failure for 6 hours; it never lowers a count that has not reached the alarm.
+- The outgoing-mail count leaves out only a recipient the mail server refused for good (a 5xx reply); a temporary refusal (4xx) counts as a failure.
+
 ## 0.1.80 (2026-11-29)
 
 - Monitoring, round 1: `monitor` (run it every hour; on Cloudflare it is a step of the scheduled run) makes four checks, stores their results (migration 0028) and mails the operator at `OPERATOR_MAIL_TO`. The checks: the safety copy and its daily restore test, read from `r2-check/safety-status.json`; the timer jobs (billing sweep, storage sweep, the monitor itself) ran in time; the site's outgoing mail goes out; the monitor ran in full.

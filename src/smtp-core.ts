@@ -47,8 +47,8 @@ export class SmtpError extends Error {
   /**
    * For the monitor's record of the site's mail only (src/mail-record.ts), and set only on what is
    * no fault of the mail server: `check` when this client refused the mail before any connection,
-   * `recipient` when the server's own reply refused the recipient (RCPT TO answered, not 250 or
-   * 251), `queue` when the queue was full. Null for everything else, a wait that ran out or a
+   * `recipient` when the server's own reply refused the recipient for good (RCPT TO answered with a
+   * 5xx), `queue` when the queue was full. Null for everything else, a wait that ran out or a
    * connection that dropped at any stage included: those count as failures. Nothing else decides on it.
    */
   readonly failedAt: SmtpStage | "queue" | null;
@@ -529,8 +529,9 @@ async function converse(wire: Wire, connection: SmtpConnection, s: SmtpSettings,
   await expectCode(wire.ask(`MAIL FROM:<${s.from}>\r\n`), [250], "refused");
   at("recipient");
   const rcpt = await wire.ask(`RCPT TO:<${mail.to}>\r\n`);
-  // The server's own reply refused the recipient: the same `refused` as before, marked for the record only.
-  if (rcpt.code !== 250 && rcpt.code !== 251) throw new SmtpError("refused", false, "recipient");
+  // The same `refused` as before for any other reply. Only a permanent refusal (5xx) is the recipient's,
+  // marked for the record; a temporary one (4xx: 421, 451, 452) is the server's trouble and counts.
+  if (rcpt.code !== 250 && rcpt.code !== 251) throw new SmtpError("refused", false, rcpt.code >= 500 && rcpt.code <= 599 ? "recipient" : null);
   at("data");
   await expectCode(wire.ask("DATA\r\n"), [354], "refused");
   at("body");

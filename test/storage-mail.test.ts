@@ -948,7 +948,7 @@ describe("the storage sweep on Workers", () => {
       // With AUDIT_TRIM not on the trim reads nothing either; the monitor, the handler's first step, reads the
       // database, which this one refuses: that step fails, the sweeps do not, and the invocation says so.
       await expect(entry.default.scheduled({}, env, {})).rejects.toThrow("scheduled: 1 of 4 steps failed");
-      // Switched on, the trim has nothing left after the failed step's whole share, so it reads nothing.
+      // Switched on, the trim has nothing left after the failed step's whole share, so it reads nothing. With the earlier steps succeeding and the trim off, it touches nothing: test/audit-trim.test.ts, "the scheduled handler with the trim off and room left".
       await expect(entry.default.scheduled({}, { ...env, AUDIT_TRIM: "on" }, {})).rejects.toThrow("scheduled: 1 of 4 steps failed");
       expect(await entry.scheduledStorageSweep({ ...env, TOURS_HOST: "tours.example.com" })).toBeNull();
       expect(await entry.scheduledStorageSweep({ ...env, STORAGE_ALLOWANCE_BYTES: "lots" })).toBeNull();

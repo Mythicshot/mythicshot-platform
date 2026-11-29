@@ -2,9 +2,10 @@
 // adapter's boundary: the mailer the Node target hands the app and its sweeps is wrapped here,
 // and so are the Worker's scheduled run's (src/scheduled.ts), so the site's real sends count. The
 // monitor's own mails are wrapped with `failures: false`: one that fails never counts against the
-// site's mail, and one that goes proves mail works only when no failure of the site's own mail is
-// on record since its last success, or none for PROOF_QUIET_MS (a quiet site after an outage was
-// fixed). The monitor's outgoing-mail check reads it (src/monitor-checks.ts). No platform API.
+// site's mail, and one that goes clears the count only when the check is already failed (the count
+// at ALARM_AT or more) and the site's own mail has had no failure for PROOF_QUIET_MS (a quiet site
+// after an outage was fixed). It never lowers a count still below ALARM_AT, so failures of the
+// site's own mail add up to the alarm however many of the monitor's mails go between them. The monitor's outgoing-mail check reads it (src/monitor-checks.ts). No platform API.
 //
 // What counts as a failure: a send that could not connect, sign in or complete. A recipient the
 // mail server refused, or a mail this client's own check refused before any connection, is no
@@ -19,6 +20,8 @@ export type MailOutcomeKind = "ok" | "failed" | "not_counted" | "queue" | "proof
 
 /** How long the site's own mail must have had no failure before one of the monitor's mails that went may clear the count. */
 export const PROOF_QUIET_MS = 6 * 3_600_000;
+/** Failures in a row at which the outgoing-mail check fails (src/monitor-checks.ts). */
+export const ALARM_AT = 3;
 
 /** A full queue of the mail thread counts as a failure only once no mail has gone out for this long. */
 export const QUEUE_GRACE_MS = 3_600_000;
@@ -39,11 +42,11 @@ export function mailOutcomeStatement(kind: MailOutcomeKind | boolean, at: number
     };
   }
   if (k === "proof") {
-    // The monitor's own mail went: it clears the count only with no failure of the site's mail since its last success, or none for PROOF_QUIET_MS.
-    const clears = "(mail_outcome.failed_in_a_row = 0 OR coalesce(mail_outcome.last_failed_at, 0) < ?)";
+    // The monitor's own mail went: it clears a count only at the alarm already, after PROOF_QUIET_MS without a failure of the site's mail.
+    const clears = `(mail_outcome.failed_in_a_row >= ${ALARM_AT} AND coalesce(mail_outcome.last_failed_at, 0) < ?)`;
     return {
       sql: `${insert}, last_ok_at = CASE WHEN ${clears} THEN excluded.last_tried_at ELSE mail_outcome.last_ok_at END, failed_in_a_row = CASE WHEN ${clears} THEN 0 ELSE mail_outcome.failed_in_a_row END`,
-      params: [at, at, null, 0, at - PROOF_QUIET_MS, at - PROOF_QUIET_MS],
+      params: [at, null, null, 0, at - PROOF_QUIET_MS, at - PROOF_QUIET_MS],
     };
   }
   return { sql: insert, params: [at, null, null, 0] };

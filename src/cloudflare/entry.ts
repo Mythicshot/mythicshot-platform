@@ -328,13 +328,13 @@ export type ScheduledStep = { name: string; run: (env: WorkerEnv, used: { calls:
 
 /**
  * Runs every step, also after one failed: each failure is one fixed line naming the step, and a
- * failed step counts as having spent a whole budget in `used` (it may have made any number of
- * calls before it stopped). Only the audit trim reads `used`: it takes what is left and reads
- * nothing when that is too little. The two sweeps do not read it; each meters its own calls
- * against a whole SUBREQUEST_BUDGET of its own and only adds what it made, so a sweep after a
- * failed one still runs in full, and the invocation as a whole may make up to two budgets' worth
- * of calls (the two sweeps' own; the trim only fills what they left of one).
- * After the last step, one fixed error says how many failed, so the invocation is reported as failed.
+ * failed step counts as having spent a whole budget in `used` (it may have made any number of calls
+ * before it stopped). The steps of the scheduled handler (scheduledStepsFor): the monitor, the
+ * billing sweep and the storage sweep share ONE call meter, the monitor first, and add what they
+ * made to `used`; the audit trim, last, reads `used`, takes what is left of the one budget and
+ * reads nothing when that is too little (or while it is off). So the invocation as a whole stays
+ * within one SUBREQUEST_BUDGET. After the last step, one fixed error says how many failed, so the
+ * invocation is reported as failed.
  */
 export async function runScheduledSteps(steps: readonly ScheduledStep[], env: WorkerEnv): Promise<void> {
   const used = { calls: 0 };

@@ -266,15 +266,36 @@ describe("the monitor's core", () => {
     expect(both.filter((t) => t !== null)).toHaveLength(1);
   });
 
-  it("a database busy with another writer on the lock: the run does nothing, and sends no alarm", async () => {
+  it("a database busy on the lock: silent while the count says so, an alarm once it says so, the count reset by a run that gets the lock", async () => {
     const m = await setup({ checks: [] });
-    const busy = async () => {
-      throw new Error("database is locked");
+    let locked = true;
+    const maybeBusy = async <T>(go: () => Promise<T>): Promise<T> => {
+      if (locked) throw new Error("database is locked");
+      return go();
     };
-    const deps: Deps = { ...m.deps, db: { ...m.deps.db, all: (q, p) => m.deps.db.all(q, p), first: (q, p) => m.deps.db.first(q, p), run: busy, batch: busy } };
-    const s = await runMonitor(deps, { operatorTo: OPS, store: "disk", checks: [] });
-    expect(s.alreadyRunning).toBe(true);
+    const deps: Deps = { ...m.deps, db: { all: (q, p) => m.deps.db.all(q, p), first: (q, p) => m.deps.db.first(q, p), run: (q, p) => maybeBusy(() => m.deps.db.run(q, p)), batch: (b) => maybeBusy(() => m.deps.db.batch(b)) } };
+    // A counter as the Node command keeps one: the third busy run in a row alarms.
+    let n = 0;
+    let resets = 0;
+    const busyRuns = { busy: async () => ++n >= 3, reset: async () => void ((n = 0), (resets += 1)) };
+    for (let i = 0; i < 2; i++) {
+      expect((await runMonitor(deps, { operatorTo: OPS, store: "disk", checks: [], busyRuns })).alreadyRunning).toBe(true);
+      m.tick(HOUR);
+    }
     expect(m.sent()).toEqual([]);
+    await expect(runMonitor(deps, { operatorTo: OPS, store: "disk", checks: [], busyRuns })).rejects.toThrow(/database is locked/);
+    expect(m.sent()).toEqual([{ to: OPS, subject: "Mythicshot monitor: needs a look", text: "The monitor could not store its results.\n" }]);
+    // The database free again: the run gets the lock and the count starts over.
+    locked = false;
+    m.tick(HOUR);
+    await runMonitor(deps, { operatorTo: OPS, store: "disk", checks: [], busyRuns });
+    expect([n, resets]).toEqual([0, 1]);
+    // Without a counter (the Worker, which has nowhere to keep one): a busy database alarms at once.
+    locked = true;
+    m.tick(HOUR);
+    const before = m.sent().length;
+    await expect(runMonitor(deps, { operatorTo: OPS, store: "disk", checks: [] })).rejects.toThrow(/database is locked/);
+    expect(m.sent().length).toBe(before + 1);
   });
 
   it("the run lock: work under it waits for no run, a lock set ahead of the clock (a clock set back) is taken over", async () => {
@@ -1011,6 +1032,35 @@ describe("timer jobs and outgoing mail", () => {
     expect(m.subjects()).toContain("Mythicshot outgoing mail: back to normal");
   });
 
+  it("two failing mails of the site a day, with the monitor's daily mail going between them: the count still reaches the alarm", async () => {
+    const m = await setup({ checks: [] });
+    const siteFails = () => recordingMailer({ send: () => Promise.reject(new Error("x")) }, m.deps.db, () => m.now()).send({ to: "x@example.test", subject: "s", text: "t\n" }).catch(() => {});
+    const monitorMail = () => recordingMailer(m.deps.mail!, m.deps.db, () => m.now(), { failures: false }).send({ to: OPS, subject: "digest", text: "t\n" });
+    const count = async () => (await m.deps.db.first<{ failed_in_a_row: number }>("SELECT failed_in_a_row FROM mail_outcome"))?.failed_in_a_row;
+    await siteFails();
+    m.tick(8 * HOUR);
+    await monitorMail();
+    expect(await count()).toBe(1);
+    m.tick(8 * HOUR);
+    await siteFails();
+    m.tick(8 * HOUR);
+    await monitorMail();
+    expect(await count()).toBe(2);
+    m.tick(8 * HOUR);
+    await siteFails();
+    expect(await count()).toBe(3);
+    const { outgoingMailCheck } = await import("../src/monitor-checks.ts");
+    await runMonitor(m.deps, { operatorTo: OPS, store: "disk", checks: [outgoingMailCheck] });
+    expect((await m.result("outgoing-mail"))?.result).toBe("failed");
+    // At the alarm, the monitor's mail clears it only after six quiet hours.
+    m.tick(HOUR);
+    await monitorMail();
+    expect(await count()).toBe(3);
+    m.tick(PROOF_QUIET_MS);
+    await monitorMail();
+    expect(await count()).toBe(0);
+  });
+
   it("the monitor's own mail proves that mail works when it goes, and never counts against it; a full queue counts only once nothing went out for an hour", async () => {
     const m = await setup({ checks: [] });
     const fail = (failedAt: string) => recordingMailer({ send: () => Promise.reject(Object.assign(new Error("x"), { failedAt })) }, m.deps.db, () => m.now());
@@ -1312,7 +1362,7 @@ describe("the call budget", () => {
     expect(lines, lines.join(" | ")).toContain("The sweep stopped at its call budget; the next sweep goes on.");
     // With the Worker's mailer the monitor mails the operator, and the run's sends are recorded on the same meter.
     expect(m.subjects()).toContain(NEEDS_LOOK);
-    expect((await m.deps.db.first<{ last_ok_at: number | null }>("SELECT last_ok_at FROM mail_outcome"))?.last_ok_at).toBe(m.now());
+    expect((await m.deps.db.first<{ last_tried_at: number | null }>("SELECT last_tried_at FROM mail_outcome"))?.last_tried_at).toBe(m.now());
     // The audit trim, the handler's last step, takes only what the three left of the one budget, and reads nothing while it is off.
     const { auditTrimWithinBudget } = await import("../src/audit-trim.ts");
     const off = await auditTrimWithinBudget(m.deps, { keep: "365", trim: undefined }, () => {}, r.calls);
@@ -1348,7 +1398,7 @@ describe("the call budget", () => {
     // With the Worker's mailer the monitor mails the operator, and the run's sends are recorded on the same meter.
     expect(m.subjects()).toContain(NEEDS_LOOK);
     expect(m.subjects()).toContain("Mythicshot safety copy: restore test FAILED");
-    expect((await m.deps.db.first<{ last_ok_at: number | null }>("SELECT last_ok_at FROM mail_outcome"))?.last_ok_at).toBe(m.now());
+    expect((await m.deps.db.first<{ last_tried_at: number | null }>("SELECT last_tried_at FROM mail_outcome"))?.last_tried_at).toBe(m.now());
   });
 });
 

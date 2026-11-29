@@ -471,6 +471,45 @@ describe("the audit trim on Workers", () => {
   });
 });
 
+describe("the scheduled handler with the trim off and room left", () => {
+  it("the monitor and both sweeps run on the database without a failure, the trim has room, and with AUDIT_TRIM off it touches nothing", async () => {
+    const w = await world();
+    await rows(w.deps, 3, Date.now() - 2 * YEAR, null);
+    // Every statement the handler sends, in order.
+    const sent: string[] = [];
+    const logging: Db = {
+      all: (q, p) => (sent.push(q), w.deps.db.all(q, p)),
+      first: (q, p) => (sent.push(q), w.deps.db.first(q, p)),
+      run: (q, p) => (sent.push(q), w.deps.db.run(q, p)),
+      batch: (b) => (b.forEach((x) => sent.push(x.sql)), w.deps.db.batch(b)),
+    };
+    const load = import.meta.glob("../src/cloudflare/entry.ts");
+    const entry = (await load["../src/cloudflare/entry.ts"]()) as { default: { scheduled(c: unknown, env: Record<string, unknown>, ctx: unknown): Promise<void> } };
+    const untouchable = new Proxy({}, { get: () => { throw new Error("a file store was used"); } });
+    const logged: string[] = [];
+    const errors: string[] = [];
+    const log = console.log;
+    const error = console.error;
+    console.log = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
+    console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
+    try {
+      // No step fails: the invocation resolves.
+      await entry.default.scheduled({}, { DB: d1Over(logging), DRAFTS: untouchable, PUB: untouchable }, {});
+    } finally {
+      console.log = log;
+      console.error = error;
+    }
+    expect(errors.filter((e) => e.startsWith("scheduled:"))).toEqual([]);
+    // The earlier steps used the database (the monitor stored its results) and left room.
+    expect(sent.some((q) => q.includes("monitor_check"))).toBe(true);
+    expect(sent.length).toBeLessThan(SUBREQUEST_BUDGET);
+    // The trim, off, said so and sent nothing: no statement touched the record or its holds.
+    expect(logged).toContain(TRIM_OFF_UNREAD);
+    expect(sent.filter((q) => /\baudit_hold\b|DELETE FROM audit\b|FROM audit\b/.test(q))).toEqual([]);
+    expect(await count(w.deps)).toBe(3);
+  });
+});
+
 describe("the sanity bound (a wrong clock makes every row look old)", () => {
   it("a clock two years ahead: most rows look due, so it refuses and deletes nothing", async () => {
     const w = await world();

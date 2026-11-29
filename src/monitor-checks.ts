@@ -22,7 +22,7 @@
 // A single read that fails or finds no file is no alarm by itself (a warning): only a second bad
 // read in a row, or one more than 2 hours after the last good read, is.
 import { JOBS, type Job } from "./job-runs.ts";
-import { readMailOutcome } from "./mail-record.ts";
+import { ALARM_AT, readMailOutcome } from "./mail-record.ts";
 import {
   MAIL_LINES,
   NOT_SET_UP,
@@ -528,7 +528,7 @@ export const outgoingMailCheck: Check = {
     if (!ctx.mailOn) return { result: "ok", text: MAIL_LINES.off };
     const o = await readMailOutcome(ctx.deps.db);
     if (o === null) return { result: "ok", text: MAIL_LINES.none };
-    if (o.failedInARow >= 3 && o.lastFailedAt !== null) return { result: "failed", text: MAIL_LINES.failing(o.failedInARow, o.lastFailedAt) };
+    if (o.failedInARow >= ALARM_AT && o.lastFailedAt !== null) return { result: "failed", text: MAIL_LINES.failing(o.failedInARow, o.lastFailedAt) };
     return { result: "ok", text: o.lastOkAt === null ? MAIL_LINES.notYet : MAIL_LINES.ok(o.lastOkAt) };
   },
 };
