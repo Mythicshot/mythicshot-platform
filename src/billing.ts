@@ -294,6 +294,8 @@ export type Subscription = {
   interval: "month" | "year" | null;
   /** That price's amount in its currency's smallest unit (unit_amount), and its currency, when the answer gives them. */
   amount: number | null;
+  /** True when the answer gives the price as Stripe's object (its facts can be read), false for its id alone. */
+  priceObject: boolean;
   currency: string | null;
 };
 
@@ -342,6 +344,7 @@ function subscriptionOf(b: Obj, id: string): Subscription | null {
     price: idOf(first?.price, "price"),
     interval: intervalOfPrice(first?.price),
     amount: isObj(first?.price) && Number.isSafeInteger(first.price.unit_amount) ? (first.price.unit_amount as number) : null,
+    priceObject: isObj(first?.price),
     currency: isObj(first?.price) && typeof first.price.currency === "string" ? first.price.currency : null,
   };
 }
@@ -357,14 +360,18 @@ function intervalOfPrice(price: unknown): "month" | "year" | null {
 /** The workspace's own subscription as ended now: what is stored when Stripe no longer has it. */
 function goneSubscription(row: BillingRow, now: number): Subscription | null {
   if (row.subscription === null || row.customer === null) return null;
-  return { id: row.subscription, customer: row.customer, status: "canceled", periodEnd: row.period_end, cancelAt: row.cancel_at, cancelAtPeriodEnd: row.cancel_at_period_end === 1 ? 1 : 0, endedAt: isEnded(row.status) && row.ended_at !== null ? row.ended_at : now, price: null, interval: null, amount: null, currency: null };
+  return { id: row.subscription, customer: row.customer, status: "canceled", periodEnd: row.period_end, cancelAt: row.cancel_at, cancelAtPeriodEnd: row.cancel_at_period_end === 1 ? 1 : 0, endedAt: isEnded(row.status) && row.ended_at !== null ? row.ended_at : now, price: null, interval: null, amount: null, currency: null, priceObject: false };
 }
 
 const asPlan = (v: string | null): Plan | null => (v === "monthly" || v === "yearly" || v === "personal" ? v : null);
 
-/** The plan whose price is of these facts (PRICE_EXPECTED, the constants of the product), or null. */
-function planOfFacts(sub: Subscription): Plan | null {
-  for (const plan of ["monthly", "yearly", "personal"] as const) {
+/**
+ * The plan whose price is of these facts (PRICE_EXPECTED, the constants of the product), or null.
+ * `personal` only where Personal may be meant (`personal`): else a yearly price of Personal's
+ * amount is no Personal plan.
+ */
+function planOfFacts(sub: Subscription, personal: boolean): Plan | null {
+  for (const plan of personal ? (["monthly", "yearly", "personal"] as const) : (["monthly", "yearly"] as const)) {
     const e = PRICE_EXPECTED[plan];
     if (sub.interval === e.interval && sub.amount === e.unitAmount && (sub.currency === null || sub.currency === e.currency)) return plan;
   }
@@ -379,13 +386,17 @@ function planOfFacts(sub: Subscription): Plan | null {
  * 2. a price one of the settings names (planOfPrice);
  * 3. a price no setting names (one removed, or pointed at a new price, or a switch at Stripe to a
  *    price of its own) whose answer gives its period and amount: the plan of exactly those facts
- *    (PRICE_EXPECTED: 7.00 a month monthly, 70.00 a year yearly, 36.00 a year Personal);
+ *    (PRICE_EXPECTED: 7.00 a month monthly, 70.00 a year yearly, 36.00 a year Personal). Personal
+ *    only where it may be meant: the site has a Personal price setting, the plan stored is
+ *    Personal, or the paid checkout being linked was made for it; elsewhere a yearly price of
+ *    Personal's amount is yearly, as before the Personal plan;
  * 4. the plan the paid checkout being linked was made for (stripe_checkout's plan, by `link`);
- * 5. when the answer gives no amount (the price by its id alone): the plan stored before, unless
- *    Stripe's own period of the price says otherwise (a month is never yearly or Personal, a year
- *    never monthly), then the Essentials plan of that period; with nothing stored, that plan;
- * 6. an amount of no plan: the Essentials plan of its period, the larger allowance, never a guess
- *    toward 1 GB, with PRICE_UNKNOWN_PLAN in the log when that changes what is stored.
+ * 5. when the answer gives the price by its id alone (no facts to read): the plan stored before,
+ *    unless Stripe's own period of the price says otherwise (a month is never yearly or Personal,
+ *    a year never monthly), then the Essentials plan of that period; with nothing stored, that plan;
+ * 6. a price object of no plan's amount, or with no usable amount (tiered, or a decimal amount
+ *    only): the Essentials plan of its period, the larger allowance, never a stored Personal kept
+ *    nor a guess toward 1 GB, with PRICE_UNKNOWN_PLAN in the log when that changes what is stored.
  * Every read-back stores it, so whichever notice comes last, or twice, the plan follows Stripe.
  * The read-back is the one GET of the subscription each notice already makes: the price's facts
  * come in it (items.data[0].price), so this makes no call more.
@@ -396,12 +407,15 @@ function planToStore(deps: Deps, row: BillingRow, sub: Subscription, link: strin
   if (sub.price === null) return before;
   const named = billing === undefined || billing === null ? null : planOfPrice(billing, sub.price);
   if (named !== null) return named;
-  const facts = planOfFacts(sub);
-  if (facts !== null) return facts;
   const checkout = link !== null && link === row.checkout_session ? asPlan(row.checkout_plan) : null;
-  if (checkout !== null) return checkout;
+  const personalMeant = typeof billing?.priceIdPersonal === "string" || before === "personal" || checkout === "personal";
+  const facts = planOfFacts(sub, personalMeant);
+  if (facts !== null) return facts;
   const ofPeriod: Plan | null = sub.interval === "year" ? "yearly" : sub.interval === "month" ? "monthly" : null;
-  if (sub.amount === null) {
+  // Personal's amount on a site where Personal is not meant: the yearly plan, as before it, with no line.
+  if (!personalMeant && planOfFacts(sub, true) === "personal") return "yearly";
+  if (checkout !== null) return checkout;
+  if (!sub.priceObject) {
     if (before === null || ofPeriod === null) return before ?? ofPeriod;
     return (sub.interval === "month") === (before === "monthly") ? before : ofPeriod;
   }

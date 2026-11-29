@@ -180,6 +180,28 @@ describe("the plan of a price the settings do not name", () => {
     expect(PRICE_UNKNOWN_PLAN).toBe("billing: a subscription's price is none the settings name and of no plan's amount, so it is stored as Mythicshot Essentials, the plan with the larger allowance. Look at the subscription's price in Stripe.");
   });
 
+  it("a price object with no usable amount (tiered, or a decimal amount only) does not keep a stored Personal: Essentials of its period, with the line", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const s = await site(BILLING_YEARLY);
+    await subscribe(s, "yearly", YEARLY_PRICE);
+    await s.deps.db.run("UPDATE workspace SET subscription_plan = NULL, subscription_plan_personal = 1 WHERE id = ?", [s.a.workspaceId]);
+    // Tiered: Stripe gives unit_amount null.
+    expect(await stripeSays(s, { id: "price_TIERED_YEAR", interval: "year", amount: null })).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual(["yearly", null]);
+    expect((await usageOf(s.deps, s.a.workspaceId)).allowance).toBe(PLAN_BYTES);
+    // A decimal amount only, on a monthly price.
+    await s.deps.db.run("UPDATE workspace SET subscription_plan = NULL, subscription_plan_personal = 1 WHERE id = ?", [s.a.workspaceId]);
+    s.stripe.subscription(A.subscription, A.customer, "active", { price: { id: "price_DECIMAL_MONTH", interval: "month", amount: null }, periodEnd: (T0 + 300 * DAY) / 1000 });
+    (s.stripe.subscriptions.get(A.subscription)!.items.data[0].price as Json).unit_amount_decimal = "699.5";
+    expect((await notify(s.deps, eventOf("customer.subscription.updated", { id: A.subscription, customer: A.customer }))).status).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual(["monthly", null]);
+    expect(logged.mock.calls.map((c) => c.join(" ")).filter((l) => l === PRICE_UNKNOWN_PLAN)).toHaveLength(2);
+    // The price by its id alone still keeps the stored Personal.
+    await s.deps.db.run("UPDATE workspace SET subscription_plan = NULL, subscription_plan_personal = 1 WHERE id = ?", [s.a.workspaceId]);
+    expect(await stripeSays(s, { id: "price_ONLY_ID" })).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual([null, 1]);
+  });
+
   it("an answer that names no price, or the price by id alone, keeps the plan stored, as before", async () => {
     const s = await site();
     await subscribe(s, "personal", PERSONAL_PRICE);
