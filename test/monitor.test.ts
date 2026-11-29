@@ -849,22 +849,56 @@ describe("the daily watch summary", () => {
 
 describe("the sign-up digest", () => {
   /** An account made at `at` with an example.test address; its workspace's billing columns as given. */
-  async function account(m: Awaited<ReturnType<typeof setup>>, email: string, at: number, ws: { status?: string; trial?: 0 | 1; cancelAt?: number } = {}) {
+  async function account(m: Awaited<ReturnType<typeof setup>>, email: string, at: number, ws: { status?: string; trial?: 0 | 1; cancelAt?: number; plan?: "monthly" | "yearly" } = {}) {
     const d: Deps = { ...m.deps, now: () => at };
     const made = await workspaceStatements(d, "W", email);
     await m.deps.db.batch(made.stmts);
-    await m.deps.db.run("UPDATE workspace SET billing_trial = ?, subscription_status = ?, subscription_cancel_at = ?, stripe_subscription_id = ? WHERE id = ?", [
+    await m.deps.db.run("UPDATE workspace SET billing_trial = ?, subscription_status = ?, subscription_cancel_at = ?, stripe_subscription_id = ?, subscription_plan = ? WHERE id = ?", [
       ws.trial ?? 1,
       ws.status ?? null,
       ws.cancelAt ?? null,
       ws.status === undefined ? null : `sub_${made.workspaceId.slice(3)}`,
+      ws.plan ?? null,
       made.workspaceId,
     ]);
     return made;
   }
-  async function changed(m: Awaited<ReturnType<typeof setup>>, workspaceId: string, at: number, detail: { status: string; was: string; cancelling: 0 | 1 }) {
+  async function changed(m: Awaited<ReturnType<typeof setup>>, workspaceId: string, at: number, detail: { status: string; was: string; cancelling: 0 | 1; plan?: string; plan_was?: string }) {
     await m.deps.db.batch([auditStatement({ ...m.deps, now: () => at }, { event: "billing_changed", workspaceId, detail: { ...detail, linked: 0 } })]);
   }
+
+  it("the yearly plan: named as billing stores it, a switch from monthly named from the audit row, and the totals split", async () => {
+    const m = await setup({ checks: [] });
+    m.at(MONDAY - DAY);
+    await m.run({ store: "disk" });
+    await account(m, "year@example.test", MONDAY + HOUR, { status: "active", plan: "yearly" });
+    const switched = (await account(m, "switch@example.test", MONDAY - 40 * DAY, { status: "active", plan: "yearly" })).workspaceId;
+    await changed(m, switched, MONDAY + 2 * HOUR, { status: "active", was: "active", cancelling: 0, plan: "yearly", plan_was: "monthly" });
+    // A row written before the plan was recorded: no switch can be told from it.
+    const old = (await account(m, "old@example.test", MONDAY - 40 * DAY, { status: "active", plan: "yearly" })).workspaceId;
+    await changed(m, old, MONDAY + 3 * HOUR, { status: "active", was: "active", cancelling: 0 });
+    await account(m, "month@example.test", MONDAY - 40 * DAY, { status: "active", plan: "monthly" });
+    m.at(MONDAY + DAY + HOUR);
+    await m.run({ store: "disk" });
+    expect(m.sent()).toEqual([
+      {
+        to: OPS,
+        subject: "Mythicshot: 1 new sign-ups on 23 Nov 2026",
+        text: "New accounts\n- year@example.test, yearly\n\nPlan changes\n- switch@example.test: monthly to yearly\n\nTotals: 4 accounts, 4 paying (3 yearly, 1 monthly)\n",
+      },
+    ]);
+  });
+
+  it("with the yearly price on sale but nobody on it, the totals still split", async () => {
+    const m = await setup({ checks: [] });
+    m.deps.config = { ...m.deps.config, billing: { ...BILLING, priceIdYearly: "price_y" } };
+    m.at(MONDAY - DAY);
+    await m.run({ store: "disk" });
+    await account(m, "month@example.test", MONDAY + HOUR, { status: "active", plan: "monthly" });
+    m.at(MONDAY + DAY + HOUR);
+    await m.run({ store: "disk" });
+    expect(m.sent()[0].text).toContain("Totals: 1 accounts, 1 paying (0 yearly, 1 monthly)\n");
+  });
 
   it("for the previous UTC day: new accounts, plan changes and cancellations, and the totals, in the approved words, once", async () => {
     const m = await setup({ checks: [] });
@@ -1009,10 +1043,14 @@ describe("the sign-up digest", () => {
     expect((await n.result("sign-up-digest"))?.text).toBe("the digest for 23 Nov 2026 may not have arrived");
   });
 
-  it("names plans through one function: trial, monthly, ended and no plan", () => {
-    const base = { trial: 1, admin: 0, own_allowance: null, subscription: null };
+  it("names plans through one function: trial, monthly, yearly, ended and no plan", () => {
+    const base = { trial: 1, admin: 0, own_allowance: null, subscription: null, sub_plan: null };
     expect(planName({ ...base, status: null })).toBe("trial");
     expect(planName({ ...base, status: "active" })).toBe("monthly");
+    expect(planName({ ...base, status: "active", sub_plan: "monthly" })).toBe("monthly");
+    expect(planName({ ...base, status: "active", sub_plan: "yearly" })).toBe("yearly");
+    expect(planName({ ...base, status: "active", sub_plan: "something" })).toBe("monthly");
+    expect(planName({ ...base, status: "canceled", sub_plan: "yearly" })).toBe("ended");
     expect(planName({ ...base, status: "past_due" })).toBe("monthly");
     expect(planName({ ...base, status: "canceled" })).toBe("ended");
     expect(planName({ ...base, trial: 0, status: null })).toBe("no plan");

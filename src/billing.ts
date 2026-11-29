@@ -435,7 +435,9 @@ async function storeSubscription(deps: Deps, eventId: string | null, row: Billin
     }
     const audit = auditStatement(
       deps,
-      { event: "billing_changed", workspaceId: row.id, detail: { status: sub.status, was: row.status ?? "none", cancelling: sub.cancelAt !== null || sub.cancelAtPeriodEnd === 1 ? 1 : 0, linked: link !== null ? 1 : 0 } },
+      // `plan` and `plan_was` (the subscription's plan after and before): the monitor's digest names a
+      // switch between plans from them (src/monitor-digest.ts). A change of the plan alone writes no row.
+      { event: "billing_changed", workspaceId: row.id, detail: { status: sub.status, was: row.status ?? "none", cancelling: sub.cancelAt !== null || sub.cancelAtPeriodEnd === 1 ? 1 : 0, linked: link !== null ? 1 : 0, plan: plan ?? "none", plan_was: was ?? "none" } },
       { onlyAfterOneChange: true },
     );
     await deps.db.batch([update, audit, ...tail]);
