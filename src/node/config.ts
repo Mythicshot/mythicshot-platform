@@ -6,12 +6,12 @@ import { billingFromSettings } from "../billing-rules.ts";
 import { billingAddressProblem } from "../billing.ts";
 import { canonicalAddress } from "../client.ts";
 import { hasNetwork } from "../rate.ts";
-import { parseEmail } from "../accounts.ts";
 import { misdirected } from "../host-gate.ts";
 import { hostSettingsFrom, normaliseHost, resolveHosts, type Hosts } from "../hosts.ts";
 import { SOURCE_URL_DEFAULT, downloadUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
 import { DEFAULT_LIFETIMES, lifetimesSetting, sameLifetimes } from "../lifetimes.ts";
-import { linkOrigin, NO_MAIL, type Mailer } from "../mail.ts";
+import { NO_MAIL, type Mailer } from "../mail.ts";
+import { smtpSettingsFrom } from "../mail-settings.ts";
 import type { Config } from "../ports.ts";
 import { setupCodeFromEnv } from "../setup.ts";
 import { allowanceFromSetting } from "../usage.ts";
@@ -160,21 +160,6 @@ export function fileStoreFromEnv(env: NodeJS.ProcessEnv): FileStoreSettings {
   return files.settings;
 }
 
-/** The line for a mail setting that is missing or cannot be used. It names the setting and never repeats a value. */
-function mailOffBecause(setting: string): string {
-  return `mail: off, because ${setting} is missing or not usable. The site runs; sign-in mails are not sent.`;
-}
-
-/** The line for mail switched on at a site that has no address to put in a sign-in link. */
-const NO_LINK_HOST = "mail: off, because no address for sign-in links is set. Set APP_HOST and TOURS_HOST, or SITE_HOST.";
-
-/** The port of SMTP over TLS from the first byte, used when SMTP_PORT is not set. */
-const SMTP_TLS_PORT = 465;
-
-// A mailbox sign-in name or password: at least one character, at most 255, none of them a
-// control character (a line break or a NUL could end the line or the field it is sent in).
-const NO_CONTROL = /^[^\p{Cc}\p{Zl}\p{Zp}]{1,255}$/u;
-
 /**
  * The mailer from the mail settings, and what to say at the start. Never throws and
  * writes nothing itself: a mail block that cannot be used leaves mail off and the site
@@ -182,6 +167,7 @@ const NO_CONTROL = /^[^\p{Cc}\p{Zl}\p{Zp}]{1,255}$/u;
  * first setting that is missing or not usable and never holds a value, so no address,
  * host name or password can reach a log through it.
  *
+ * The settings are read and checked as on the Worker (smtpSettingsFrom, src/mail-settings.ts).
  * MAIL_MODE is `off` (also when unset or empty; nothing else is then read and nothing is
  * said) or `smtp`. For `smtp` every one of these must be usable, or mail stays off:
  * MAIL_FROM, one plain address; SMTP_HOST, a host name or IPv4 address without a port;
@@ -206,44 +192,14 @@ export function mailFromEnv(
   config: Config,
   make: (settings: SmtpSettings) => Mailer = (settings) => workerMailer(settings),
 ): { mailer: Mailer; mode: "off" | "smtp"; problem: string | null; setting: string | null } {
-  const off = (problem: string | null, setting: string | null = null) => ({ mailer: NO_MAIL, mode: "off" as const, problem, setting });
-  const bad = (setting: string) => off(mailOffBecause(setting), setting);
-  const text = (value: string | undefined) => (typeof value === "string" ? value.trim() : "");
-
-  const mode = text(env.MAIL_MODE).toLowerCase();
-  if (mode === "" || mode === "off") return off(null);
-  if (mode !== "smtp") return bad("MAIL_MODE");
-
-  const from = parseEmail(env.MAIL_FROM);
-  if (from === null) return bad("MAIL_FROM");
-
-  // No colon at all in what was written: a port belongs in SMTP_PORT, and one the host
-  // rule would drop (`:443`) must not end as a quiet connection on the default port.
-  const hostText = text(env.SMTP_HOST);
-  const host = hostText.includes(":") ? null : normaliseHost(hostText);
-  if (host === null) return bad("SMTP_HOST");
-
-  const portText = text(env.SMTP_PORT);
-  const port = portText === "" ? SMTP_TLS_PORT : /^[1-9][0-9]{0,4}$/.test(portText) ? Number(portText) : 0;
-  if (port < 1 || port > 65535) return bad("SMTP_PORT");
-
-  const user = text(env.SMTP_USER);
-  if (!NO_CONTROL.test(user)) return bad("SMTP_USER");
-
-  const password = env.SMTP_PASSWORD;
-  if (typeof password !== "string" || !NO_CONTROL.test(password)) return bad("SMTP_PASSWORD");
-
-  // Last: where a sign-in link points. A SITE_HOST that was written but is not a host
-  // name is named as the setting to fix; with nothing written the line says what to set.
-  const origin = linkOrigin(config);
-  if (origin === null) {
-    const written = (config.hosts ?? null) === null && text(env.SITE_HOST) !== "" && normaliseHost(text(env.SITE_HOST)) === null;
-    return written ? bad("SITE_HOST") : off(NO_LINK_HOST);
-  }
-  // The name this site gives the mail server is its own link host, without a port.
-  const helo = origin.replace(/^https?:\/\//, "").split(":")[0];
-
-  return { mailer: make({ host, port, user, password, from, helo }), mode: "smtp", problem: null, setting: null };
+  // Read by name: env.MAIL_MODE, env.MAIL_FROM, env.SMTP_HOST, env.SMTP_PORT, env.SMTP_USER,
+  // env.SMTP_PASSWORD, and env.SITE_HOST for the line about an address for links.
+  const read = smtpSettingsFrom(
+    { MAIL_MODE: env.MAIL_MODE, MAIL_FROM: env.MAIL_FROM, SMTP_HOST: env.SMTP_HOST, SMTP_PORT: env.SMTP_PORT, SMTP_USER: env.SMTP_USER, SMTP_PASSWORD: env.SMTP_PASSWORD, SITE_HOST: env.SITE_HOST },
+    config,
+  );
+  if (!read.ok) return { mailer: NO_MAIL, mode: "off", problem: read.problem, setting: read.setting };
+  return { mailer: make(read.settings), mode: "smtp", problem: null, setting: null };
 }
 
 /** The line for a CLIENT_ADDRESS_HEADER that cannot be used. It never repeats the value. */
