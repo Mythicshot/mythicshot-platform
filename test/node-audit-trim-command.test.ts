@@ -260,10 +260,11 @@ describe("audit-trim's guards", () => {
     expect(viaFile.lines[0]).toBe(TRIM_SOURCE.settings);
   });
 
-  it("when process 1 cannot be read it says it could not tell what the running app uses, points to cpanel.sh admin, and reads and deletes nothing", async () => {
+  it("when process 1 cannot be read it says it could not tell what the running app uses, points to cpanel.sh admin, and deletes nothing", async () => {
     const s = await site();
+    // The command has checked the migrations by then, so the line claims only that nothing was deleted.
     expect(TRIM_SOURCE.unknown).toBe(
-      "audit-trim could not tell what the running app uses for AUDIT_TRIM and AUDIT_KEEP_DAYS: run as its own file it reads them only from the environment of process 1, which here cannot be read or is not the app's own server. Nothing was read or deleted. On shared hosting run it as cpanel.sh admin audit-trim, which reads the settings file.",
+      "audit-trim could not tell what the running app uses for AUDIT_TRIM and AUDIT_KEEP_DAYS: run as its own file it reads them only from the environment of process 1, which here cannot be read or is not the app's own server. Nothing was deleted. On shared hosting run it as cpanel.sh admin audit-trim, which reads the settings file.",
     );
     for (const argv of [["audit-trim"], ["audit-trim", "--dry-run"], ["audit-trim", "--allow-large"]]) {
       const lines: string[] = [];

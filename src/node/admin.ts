@@ -85,7 +85,7 @@ export const TRIM_SOURCE = {
   settings: "AUDIT_TRIM=on was read from the settings file.",
   processOne: "AUDIT_TRIM=on was read from the environment of the app's own process (process 1), not from this command's.",
   unknown:
-    "audit-trim could not tell what the running app uses for AUDIT_TRIM and AUDIT_KEEP_DAYS: run as its own file it reads them only from the environment of process 1, which here cannot be read or is not the app's own server. Nothing was read or deleted. On shared hosting run it as cpanel.sh admin audit-trim, which reads the settings file.",
+    "audit-trim could not tell what the running app uses for AUDIT_TRIM and AUDIT_KEEP_DAYS: run as its own file it reads them only from the environment of process 1, which here cannot be read or is not the app's own server. Nothing was deleted. On shared hosting run it as cpanel.sh admin audit-trim, which reads the settings file.",
 } as const;
 
 /** The name of the recovery setting. Only this file and the startup file use it. */
@@ -829,8 +829,9 @@ async function auditCommand(
 ): Promise<number> {
   if (parsed.kind === "audit-trim") {
     // Run as its own file, the two settings are process 1's (the app's), never this command's own.
-    // When process 1 cannot be read, what the app uses is not known: nothing is read or deleted,
-    // and the line says so rather than calling the trim off.
+    // When process 1 cannot be read, what the app uses is not known: the audit record is not read
+    // and nothing is deleted (only the migrations were checked), and the line says so rather than
+    // calling the trim off.
     const given = opts.auditTrim;
     if (given?.source === "process-one-unknown") {
       out(TRIM_SOURCE.unknown);
