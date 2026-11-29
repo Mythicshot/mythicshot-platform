@@ -8,9 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { auditTrim } from "../src/audit-trim.ts";
+import { HOLD_NOT_HELD, auditTrim } from "../src/audit-trim.ts";
 import { DAY_MS } from "../src/lifetimes.ts";
-import { ADMIN_SETTINGS, HOLD_SAID, runAdmin } from "../src/node/admin.ts";
+import { ADMIN_SETTINGS, HOLD_SAID, TRIM_SOURCE, processOneSetting, runAdmin } from "../src/node/admin.ts";
 import { NODE_SETTINGS } from "../src/node/config.ts";
 import { NodeDb } from "../src/node/db.ts";
 import { migrate } from "../src/node/migrate.ts";
@@ -135,7 +135,7 @@ describe("audit-trim", () => {
     expect((await run(s.env, ["audit-hold", "--workspace", s.a, "on"])).lines[0]).toMatch(/is already on hold, since .*\. Nothing was changed\.$/);
     const r = await run({ ...s.env, AUDIT_TRIM: " ON " }, ["audit-trim"]);
     expect(r.code).toBe(0);
-    expect(r.lines[0]).toBe("Audit trim done.");
+    expect(r.lines.slice(0, 2)).toEqual([TRIM_SOURCE.settings, "Audit trim done."]);
     expect(r.lines).toContain("Audit rows deleted: 30.");
     expect(r.lines).toContain("Older audit rows kept because their workspace is on hold: 30 (workspaces on hold: 1).");
     expect(r.lines.join("\n")).not.toMatch(/ws_|aud_|signin/);
@@ -156,7 +156,7 @@ describe("audit-trim", () => {
     for (const keep of ["29", "3651", "off", "365 days"]) {
       const r = await run({ ...s.env, AUDIT_TRIM: "on", AUDIT_KEEP_DAYS: keep }, ["audit-trim"]);
       expect(r.code).toBe(1);
-      expect(r.lines).toEqual(["audit trim: AUDIT_KEEP_DAYS is not a whole number of days from 30 to 3650, so nothing was deleted. Correct or remove the line."]);
+      expect(r.lines).toEqual([TRIM_SOURCE.settings, "audit trim: AUDIT_KEEP_DAYS is not a whole number of days from 30 to 3650, so nothing was deleted. Correct or remove the line."]);
     }
     // 500 days keeps the rows that are 400 days old.
     expect((await run({ ...s.env, AUDIT_TRIM: "on", AUDIT_KEEP_DAYS: "500" }, ["audit-trim"])).lines).toContain("Audit rows deleted: 0.");
@@ -193,5 +193,65 @@ describe("audit-trim", () => {
       two.close();
     }
     expect(signins(s.dir)).toBe(25);
+  });
+});
+
+describe("audit-trim's guards", () => {
+  it("refuses a large trim without --allow-large, and takes it with the flag for that run only", async () => {
+    const s = await site();
+    const db = new NodeDb(join(s.dir, "db.sqlite"));
+    await insert(db, 1200, Date.now() - OLD, null);
+    db.close();
+    const env = { ...s.env, AUDIT_TRIM: "on" };
+    const refused = await run(env, ["audit-trim"]);
+    expect(refused.code).toBe(1);
+    expect(refused.lines[1]).toMatch(/^Audit trim refused: 1260 of the 1265 audit rows are due, more than half, .* run audit-trim --allow-large once\.$/);
+    expect(signins(s.dir)).toBe(1265);
+    for (const argv of [["audit-trim", "--allow-large", "--allow-large"], ["audit-trim", "--allow-large=yes"]]) expect((await run(env, argv)).code, argv.join(" ")).toBe(2);
+    const dry = await run(env, ["audit-trim", "--dry-run", "--allow-large"]);
+    expect(dry.lines[0]).toBe("Audit trim, dry run: nothing was deleted.");
+    expect(signins(s.dir)).toBe(1265);
+    const ok = await run(env, ["audit-trim", "--allow-large"]);
+    expect(ok.code).toBe(0);
+    expect(ok.lines).toContain("Audit rows deleted: 1260.");
+    expect(signins(s.dir)).toBe(5);
+    expect((await run(env, ["--help"])).lines.join("\n")).toContain("audit-trim [--dry-run] [--allow-large]");
+  });
+
+  it("says where AUDIT_TRIM=on came from before it deletes: the settings file through cpanel.sh, process 1 when run as its own file", async () => {
+    const s = await site();
+    const lines: string[] = [];
+    // Run as its own file: the command's own environment does not count, process 1's does.
+    await runAdmin(["audit-trim"], { ...s.env, AUDIT_TRIM: "on" }, (l) => lines.push(l), { auditTrim: { trim: undefined, keep: undefined, source: "process-one" } });
+    expect(lines[0]).toBe("Audit trim is off (AUDIT_TRIM is not on): nothing was deleted.");
+    expect(signins(s.dir)).toBe(65);
+    lines.length = 0;
+    await runAdmin(["audit-trim"], s.env, (l) => lines.push(l), { auditTrim: { trim: "on", keep: undefined, source: "process-one" } });
+    expect(lines[0]).toBe(TRIM_SOURCE.processOne);
+    expect(signins(s.dir)).toBe(5);
+    const viaFile = await run({ ...s.env, AUDIT_TRIM: "on" }, ["audit-trim"]);
+    expect(viaFile.lines[0]).toBe(TRIM_SOURCE.settings);
+  });
+
+  it("reads a setting of process 1 only from the app's own server, only on Linux, never from itself", () => {
+    const env = (pairs: string[]) => Buffer.from(pairs.join("\0") + "\0");
+    const at = (cmd: string[], environ: string[], platform: NodeJS.Platform = "linux", pid = 42) => ({
+      pid,
+      platform,
+      read: (p: string) => (p === "/proc/1/cmdline" ? Buffer.from(cmd.join("\0")) : env(environ)),
+    });
+    const app = ["node", "dist/node/entry.js"];
+    expect(processOneSetting("AUDIT_TRIM", at(app, ["AUDIT_TRIM=on", "X=1"]))).toBe("on");
+    expect(processOneSetting("AUDIT_TRIM", at(app, ["X=1"]))).toBeUndefined();
+    expect(processOneSetting("AUDIT_TRIM", at(["bash"], ["AUDIT_TRIM=on"]))).toBeUndefined();
+    expect(processOneSetting("AUDIT_TRIM", at(app, ["AUDIT_TRIM=on"], "win32"))).toBeUndefined();
+    expect(processOneSetting("AUDIT_TRIM", at(app, ["AUDIT_TRIM=on"], "linux", 1))).toBeUndefined();
+  });
+
+  it("audit-hold on names the rows no hold keeps, and the refusal of an unknown id says they may be trimmed already", async () => {
+    const s = await site();
+    const r = await run(s.env, ["audit-hold", "--workspace", s.a, "on"]);
+    expect(r.lines[1]).toBe(HOLD_NOT_HELD);
+    expect(HOLD_SAID.unknown).toBe("No workspace and no audit row has that id, or its rows were already trimmed. Nothing was changed.");
   });
 });

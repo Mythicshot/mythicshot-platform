@@ -8,7 +8,11 @@ import { makeDeps, seedAccount, seedWorkspace } from "#harness";
 import {
   AUDIT_KEEP_SETTING,
   DEFAULT_KEEP_DAYS,
+  FUTURE_REFUSED,
+  HOLD_NOT_HELD,
   KEEP_UNUSABLE,
+  LARGE_REFUSED,
+  NODE_MAX_BATCHES,
   MAX_KEEP_DAYS,
   MIN_KEEP_DAYS,
   TRIM_BATCH,
@@ -133,7 +137,8 @@ describe("what is deleted", () => {
     const sizes: number[] = [];
     const db = w.deps.db;
     w.deps.db = afterDeletes(db, async (_n, changes) => void sizes.push(changes));
-    const s = await auditTrim(w.deps, on());
+    // Most of the record is due: past the sanity bound only with --allow-large.
+    const s = await auditTrim(w.deps, { ...on(), allowLarge: true });
     expect(sizes).toEqual([500, 500, 203]);
     expect([s.deleted, s.stoppedEarly]).toEqual([1203, false]);
     expect(await ids(w.deps)).toEqual(keep);
@@ -352,14 +357,14 @@ describe("off, the dry run, overlap and interruption", () => {
     const w = await world();
     await rows(w.deps, 40 * TRIM_BATCH, T0 - 2 * YEAR, null);
     const said: string[] = [];
-    const first = await auditTrimWithinBudget(w.deps, { keep: "365", trim: "on" }, (l) => said.push(l));
+    const first = await auditTrimWithinBudget(w.deps, { keep: "365", trim: "on", allowDue: String(40 * TRIM_BATCH) }, (l) => said.push(l));
     expect(first.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
     expect(first.summary.stoppedEarly).toBe(true);
     expect(first.summary.deleted).toBeGreaterThan(0);
     expect(said.at(-1)).toBe("The trim stopped before it was done; the next run goes on.");
     let total = first.summary.deleted;
     for (let i = 0; i < 5 && total < 40 * TRIM_BATCH; i++) {
-      const next = await auditTrimWithinBudget(w.deps, { keep: "365", trim: "on" }, () => {});
+      const next = await auditTrimWithinBudget(w.deps, { keep: "365", trim: "on", allowDue: String(40 * TRIM_BATCH) }, () => {});
       expect(next.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
       total += next.summary.deleted;
     }
@@ -415,5 +420,152 @@ describe("the audit trim on Workers", () => {
     expect(logged).toContain("Audit rows deleted: 12.");
     expect(errors).toContain("billing sweep: a setting cannot be used; nothing was swept");
     for (const line of [...logged, ...errors]) expect(line).not.toMatch(/rk_test_FAKE|aud_/);
+  });
+});
+
+describe("the sanity bound (a wrong clock makes every row look old)", () => {
+  it("a clock two years ahead: most rows look due, so it refuses and deletes nothing", async () => {
+    const w = await world();
+    await rows(w.deps, 1200, T0 - 30 * DAY_MS, null);
+    w.at(T0 + 2 * YEAR);
+    const s = await auditTrim(w.deps, on());
+    expect([s.mode, s.refusal, s.deleted, s.wouldDelete, s.total]).toEqual(["counted", "large", 0, 1200, 1200]);
+    expect(auditTrimLines(s)[0]).toBe(LARGE_REFUSED("node", 1200, 1200, T0 + 2 * YEAR));
+    expect(await count(w.deps)).toBe(1200);
+    expect(await trimRows(w.deps)).toEqual([]);
+  });
+
+  it("a first run on an old install refuses without --allow-large and deletes with it; under 1,000 rows or half due it never asks", async () => {
+    const w = await world();
+    await rows(w.deps, 800, T0 - 3 * YEAR, null);
+    const recent = await rows(w.deps, 300, T0 - DAY_MS, null);
+    expect((await auditTrim(w.deps, on())).refusal).toBe("large");
+    expect(await count(w.deps)).toBe(1100);
+    const s = await auditTrim(w.deps, { ...on(), allowLarge: true });
+    expect([s.mode, s.refusal, s.deleted]).toEqual(["deleted", null, 800]);
+    expect(await ids(w.deps)).toEqual(recent);
+    // 999 rows, all due: under the bound.
+    const v = await world();
+    await rows(v.deps, 999, T0 - 2 * YEAR, null);
+    expect((await auditTrim(v.deps, on())).deleted).toBe(999);
+    // 1,000 rows, exactly half due: not more than half.
+    const u = await world();
+    await rows(u.deps, 500, T0 - 2 * YEAR, null);
+    await rows(u.deps, 500, T0, null);
+    expect((await auditTrim(u.deps, on())).deleted).toBe(500);
+  });
+
+  it("on Workers the bound gives way only to AUDIT_TRIM_ALLOW_DUE of at least the rows due, never to anything else", async () => {
+    const w = await world();
+    await rows(w.deps, 1200, T0 - 2 * YEAR, null);
+    const said: string[] = [];
+    const r = await auditTrimWithinBudget(w.deps, { keep: undefined, trim: "on" }, (l) => said.push(l));
+    expect(r.summary.refusal).toBe("large");
+    expect(said[0]).toBe(LARGE_REFUSED("worker", 1200, 1200, T0));
+    for (const allow of ["1199", "lots", "", "-1", "on"]) expect((await auditTrimWithinBudget(w.deps, { keep: undefined, trim: "on", allowDue: allow }, () => {})).summary.refusal, allow).toBe("large");
+    expect(await count(w.deps)).toBe(1200);
+    const ok = await auditTrimWithinBudget(w.deps, { keep: undefined, trim: "on", allowDue: "1200" }, () => {});
+    expect([ok.summary.refusal, ok.summary.deleted]).toEqual([null, 1200]);
+  });
+
+  it("a row more than a day in the future of the clock refuses, whatever is allowed", async () => {
+    const w = await world();
+    await rows(w.deps, 10, T0 - 2 * YEAR, null);
+    await rows(w.deps, 1, T0 + DAY_MS + 1, null);
+    for (const opts of [on(), { ...on(), allowLarge: true as const }]) {
+      const s = await auditTrim(w.deps, opts);
+      expect([s.mode, s.refusal, s.deleted]).toEqual(["counted", "future", 0]);
+      expect(auditTrimLines(s)[0]).toBe(FUTURE_REFUSED(T0 + DAY_MS + 1, T0));
+    }
+    expect(await count(w.deps)).toBe(11);
+    // Exactly a day ahead is still allowed.
+    const v = await world();
+    await rows(v.deps, 3, T0 - 2 * YEAR, null);
+    await rows(v.deps, 1, T0 + DAY_MS, null);
+    expect((await auditTrim(v.deps, on())).deleted).toBe(3);
+  });
+
+  it("a count-only run says when a deleting run would refuse", async () => {
+    const w = await world();
+    await rows(w.deps, 1200, T0 - 2 * YEAR, null);
+    const s = await auditTrim(w.deps, { keepDays: DEFAULT_KEEP_DAYS, remove: false, why: "dry_run" });
+    expect(s.refusal).toBe("large");
+    expect(auditTrimLines(s)).toContain(`A run that deletes would refuse: ${LARGE_REFUSED("node", 1200, 1200, T0)}`);
+  });
+
+  it(`a run on Node stops after ${NODE_MAX_BATCHES} batches and the next goes on`, async () => {
+    expect(NODE_MAX_BATCHES).toBe(200);
+    const w = await world();
+    await rows(w.deps, 25, T0 - 2 * YEAR, null);
+    const s = await auditTrim(w.deps, { ...on(DEFAULT_KEEP_DAYS, { batch: 2 }) });
+    expect([s.deleted, s.stoppedEarly]).toEqual([25, false]);
+    await rows(w.deps, 450, T0 - 2 * YEAR, null);
+    const t = await auditTrim(w.deps, { ...on(DEFAULT_KEEP_DAYS, { batch: 2, maxBatches: NODE_MAX_BATCHES }) });
+    expect([t.deleted, t.stoppedEarly]).toEqual([400, true]);
+    expect((await auditTrim(w.deps, { ...on(DEFAULT_KEEP_DAYS, { batch: 2, maxBatches: NODE_MAX_BATCHES }) })).deleted).toBe(50);
+  });
+});
+
+describe("what the hold says", () => {
+  it("on says which rows no hold can keep; the refusal of an unknown id says its rows may be trimmed already", () => {
+    expect(HOLD_NOT_HELD).toBe("Rows that name no workspace (a visitor's link and sign-in on a shared tour, a checkout that matched no workspace) are not held.");
+  });
+});
+
+describe("the scheduled handler's steps", () => {
+  type Entry = {
+    runScheduledSteps(steps: { name: string; run: (env: Record<string, unknown>, used: { calls: number }) => Promise<unknown> }[], env: Record<string, unknown>): Promise<void>;
+    SCHEDULED_FAILED: (n: number, of: number) => string;
+    default: { scheduled(c: unknown, env: Record<string, unknown>, ctx: unknown): Promise<void> };
+  };
+  const load = import.meta.glob("../src/cloudflare/entry.ts");
+  const entryOf = async () => (await load["../src/cloudflare/entry.ts"]()) as Entry;
+  async function quietly<T>(work: () => Promise<T>): Promise<{ result: T | Error; logged: string[]; errors: string[] }> {
+    const logged: string[] = [];
+    const errors: string[] = [];
+    const log = console.log;
+    const error = console.error;
+    console.log = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
+    console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
+    try {
+      return { result: await work(), logged, errors };
+    } catch (err) {
+      return { result: err as Error, logged, errors };
+    } finally {
+      console.log = log;
+      console.error = error;
+    }
+  }
+
+  it("runs every step when one throws, names it, counts its whole share as spent, and rejects with one fixed line", async () => {
+    const entry = await entryOf();
+    const seen: number[] = [];
+    const steps = [
+      { name: "the first step", run: async (_e: unknown, used: { calls: number }) => { seen.push(used.calls); used.calls += 4; } },
+      { name: "the second step", run: async (_e: unknown, used: { calls: number }) => { seen.push(used.calls); throw new Error("rk_test_SECRET in a message"); } },
+      { name: "the third step", run: async (_e: unknown, used: { calls: number }) => { seen.push(used.calls); } },
+    ];
+    const r = await quietly(() => entry.runScheduledSteps(steps, {}));
+    expect(r.result).toBeInstanceOf(Error);
+    expect((r.result as Error).message).toBe(entry.SCHEDULED_FAILED(1, 3));
+    expect(entry.SCHEDULED_FAILED(1, 3)).toBe("scheduled: 1 of 3 steps failed; the lines above name it");
+    expect(seen).toEqual([0, 4, 4 + SUBREQUEST_BUDGET]);
+    expect(r.errors).toEqual(["scheduled: the second step stopped on an unexpected error"]);
+    for (const line of [...r.logged, ...r.errors, (r.result as Error).message]) expect(line).not.toContain("SECRET");
+  });
+
+  it("a database without the hold table: the trim says so in a fixed line, the sweeps still run, and the invocation fails", async () => {
+    const w = await world();
+    await w.deps.db.run("DROP TABLE audit_hold");
+    const entry = await entryOf();
+    const untouchable = new Proxy({}, { get: () => { throw new Error("a file store was used"); } });
+    const env = { DB: d1Over(w.deps.db), DRAFTS: untouchable, PUB: untouchable, AUDIT_TRIM: "on" };
+    const r = await quietly(() => entry.default.scheduled({}, env, {}));
+    expect(r.result).toBeInstanceOf(Error);
+    expect((r.result as Error).message).toBe(entry.SCHEDULED_FAILED(1, 3));
+    expect(r.errors).toContain("audit trim: the audit hold table is missing: apply the migrations");
+    expect(r.errors).toContain("scheduled: the audit trim stopped on an unexpected error");
+    // The two sweeps before it ran: the storage sweep's line is there.
+    expect(r.logged).toContain("Mail is off, so no storage mail was sent. Nothing was changed.");
   });
 });

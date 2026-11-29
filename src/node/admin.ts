@@ -12,7 +12,7 @@
 //   node dist/node/admin.js billing-sweep --clear-claim <workspace id>
 //   node dist/node/admin.js storage-sweep [--dry-run]
 //   node dist/node/admin.js storage-sweep --clear-claim <workspace id>
-//   node dist/node/admin.js audit-trim [--dry-run]
+//   node dist/node/admin.js audit-trim [--dry-run] [--allow-large]
 //   node dist/node/admin.js audit-hold --workspace <workspace id> on|off
 //   node dist/node/admin.js audit-hold list
 //   node dist/node/admin.js r2-check
@@ -40,7 +40,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEmail } from "../accounts.ts";
 import { claimFirstAdmin, setEmailOnServer, signInLinkFor, type ClaimProblem, type EmailSetProblem } from "../admin.ts";
-import { AUDIT_KEEP_SETTING, AUDIT_TRIM_SETTING, auditTrim, auditTrimLines, auditTrimSwitchedOn, keepDaysSetting, listAuditHolds, setAuditHold } from "../audit-trim.ts";
+import { AUDIT_KEEP_SETTING, AUDIT_TRIM_SETTING, HOLD_NOT_HELD, NODE_MAX_BATCHES, auditTrim, auditTrimLines, auditTrimSwitchedOn, keepDaysSetting, listAuditHolds, setAuditHold } from "../audit-trim.ts";
 import { billingSweep, clearClaim, sweepLines } from "../billing-sweep.ts";
 import { clearStorageClaim, storageSweep, storageSweepLines } from "../storage-alert.ts";
 import type { Mailer } from "../mail.ts";
@@ -69,7 +69,19 @@ export type AdminOptions = {
   makeStripe?: (apiKey: string) => Stripe;
   /** How the R2 stores reach R2 (tests: the stand-in on 127.0.0.1). Never read from a setting. */
   r2?: R2Options;
+  /**
+   * The audit trim's two settings when the command runs as its own file: what process 1's
+   * environment says (processOneSetting), never this process's own. Absent (through app.cjs,
+   * which puts the settings file's lines and nothing else in the environment): the environment.
+   */
+  auditTrim?: { trim: string | undefined; keep: string | undefined; source: "process-one" };
 };
+
+/** The line audit-trim says before it deletes: where AUDIT_TRIM=on came from. */
+export const TRIM_SOURCE = {
+  settings: "AUDIT_TRIM=on was read from the settings file.",
+  processOne: "AUDIT_TRIM=on was read from the environment of the app's own process (process 1), not from this command's.",
+} as const;
 
 /** The name of the recovery setting. Only this file and the startup file use it. */
 const RECOVERY_SETTING = "RECOVERY_LINKS";
@@ -113,19 +125,31 @@ export function isRecoveryOn(value: unknown): boolean {
  * cannot open it. Closed when this is process 1 itself, on any system but Linux, and for
  * any file that cannot be read (shared hosting does not let it be read).
  */
-export function recoveryFromProcessOne(at: { pid: number; platform: NodeJS.Platform; read: (path: string) => Buffer } = { pid: process.pid, platform: process.platform, read: (p) => readFileSync(p) }): boolean {
-  if (at.pid === 1 || at.platform !== "linux") return false;
+export function recoveryFromProcessOne(at: ProcessOne = THIS_SYSTEM): boolean {
+  return isRecoveryOn(processOneSetting(RECOVERY_SETTING, at));
+}
+
+type ProcessOne = { pid: number; platform: NodeJS.Platform; read: (path: string) => Buffer };
+const THIS_SYSTEM: ProcessOne = { pid: process.pid, platform: process.platform, read: (p) => readFileSync(p) };
+
+/**
+ * One setting as the environment of process 1 holds it, read as the recovery gate is: only on
+ * Linux, only when process 1 is this application's own server and this is not it; undefined
+ * otherwise, and for anything that cannot be read.
+ */
+export function processOneSetting(name: string, at: ProcessOne = THIS_SYSTEM): string | undefined {
+  if (at.pid === 1 || at.platform !== "linux") return undefined;
   let text: string;
   try {
     // Process 1 counts only when it is this application's own server.
-    if (!isAppServer(at.read("/proc/1/cmdline").toString("utf8").split("\0").filter((s) => s !== ""))) return false;
+    if (!isAppServer(at.read("/proc/1/cmdline").toString("utf8").split("\0").filter((s) => s !== ""))) return undefined;
     text = at.read("/proc/1/environ").toString("utf8");
   } catch {
-    return false;
+    return undefined;
   }
-  const prefix = `${RECOVERY_SETTING}=`;
-  for (const pair of text.split("\0")) if (pair.startsWith(prefix)) return isRecoveryOn(pair.slice(prefix.length));
-  return false;
+  const prefix = `${name}=`;
+  for (const pair of text.split("\0")) if (pair.startsWith(prefix)) return pair.slice(prefix.length);
+  return undefined;
 }
 
 /** The migration that made the tables this command reads and writes. */
@@ -183,8 +207,9 @@ const usage = (name: string): string[] => [
   "      Send the low storage mails that are due and were not sent when the storage filled up (mail was off, or the mail server refused), with or without billing. Prints counts. With --dry-run, says what it would send and changes nothing. Run it once a day.",
   "  storage-sweep --clear-claim <workspace id>",
   "      Clear a workspace's low storage mail whose sending was never confirmed, so the next check or sweep sends it again if it is still due.",
-  "  audit-trim [--dry-run]",
-  "      Delete the audit rows older than AUDIT_KEEP_DAYS days (default 365, from 30 to 3650), in small batches, except those of a workspace on hold, only while the settings file holds AUDIT_TRIM=on; otherwise, and with --dry-run, count what it would delete and change nothing. Prints counts. Run it once a day.",
+  "  audit-trim [--dry-run] [--allow-large]",
+  "      Delete the audit rows older than AUDIT_KEEP_DAYS days (default 365, from 30 to 3650), in small batches, at most 100,000 a run, except those of a workspace on hold, only while the settings file holds AUDIT_TRIM=on; otherwise, and with --dry-run, count what it would delete and change nothing. Prints counts. Run it once a day.",
+  "      It refuses when the newest row is more than a day after the clock, and when the record holds 1,000 rows or more of which more than half are due; --allow-large lets the second through for this one run, after you checked the clock.",
   "  audit-hold --workspace <workspace id> on|off",
   "      Put a workspace's audit rows on hold, so the trim deletes none of them, or take the hold off. Works for a deleted workspace whose rows are still in the record.",
   "  audit-hold list",
@@ -314,7 +339,7 @@ type Parsed =
   | { kind: "clear-claim"; workspaceId: string }
   | { kind: "storage-sweep"; dryRun: boolean }
   | { kind: "storage-clear-claim"; workspaceId: string }
-  | { kind: "audit-trim"; dryRun: boolean }
+  | { kind: "audit-trim"; dryRun: boolean; allowLarge: boolean }
   | { kind: "audit-hold"; workspaceId: string; on: boolean }
   | { kind: "audit-hold-list" }
   | { kind: "r2-check" }
@@ -352,9 +377,9 @@ function parseArgs(argv: readonly string[]): Parsed | null {
   }
   // The audit trim takes --dry-run and nothing else; the hold, a workspace id and on or off, or list.
   if (argv[0] === "audit-trim") {
-    if (argv.length === 1) return { kind: "audit-trim", dryRun: false };
-    if (argv.length === 2 && argv[1] === "--dry-run") return { kind: "audit-trim", dryRun: true };
-    return null;
+    const rest = argv.slice(1);
+    if (rest.some((a) => a !== "--dry-run" && a !== "--allow-large") || new Set(rest).size !== rest.length) return null;
+    return { kind: "audit-trim", dryRun: rest.includes("--dry-run"), allowLarge: rest.includes("--allow-large") };
   }
   if (argv[0] === "audit-hold") {
     if (argv.length === 2 && argv[1] === "list") return { kind: "audit-hold-list" };
@@ -594,7 +619,7 @@ export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (lin
         out(SAID.older);
         return 1;
       }
-      return await auditCommand(parsed, deps, env, out);
+      return await auditCommand(parsed, deps, env, out, opts);
     }
 
     if (parsed.kind === "terms-publish" || parsed.kind === "terms-list" || parsed.kind === "terms-show") {
@@ -757,7 +782,7 @@ export const HOLD_SAID = {
   already: (id: string, since: number) => `${id} is already on hold, since ${new Date(since).toISOString()}. Nothing was changed.`,
   off: (id: string) => `Audit hold taken off ${id}: the next audit trim deletes its rows that are due.`,
   notHeld: (id: string) => `${id} is not on hold. Nothing was changed.`,
-  unknown: "No workspace and no audit row has that id. Nothing was changed.",
+  unknown: "No workspace and no audit row has that id, or its rows were already trimmed. Nothing was changed.",
   none: "No workspace is on hold.",
   row: (h: { workspaceId: string; heldSince: number; exists: boolean; rows: number }) =>
     `${h.workspaceId}  held since ${new Date(h.heldSince).toISOString()}  ${h.exists ? "workspace exists" : "workspace deleted"}  ${h.rows === 1 ? "1 audit row" : `${h.rows} audit rows`}`,
@@ -769,17 +794,29 @@ export const HOLD_SAID = {
  * an AUDIT_KEEP_DAYS it cannot use. Every line holds counts, times or the workspace id typed.
  */
 async function auditCommand(
-  parsed: { kind: "audit-trim"; dryRun: boolean } | { kind: "audit-hold"; workspaceId: string; on: boolean } | { kind: "audit-hold-list" },
+  parsed: { kind: "audit-trim"; dryRun: boolean; allowLarge: boolean } | { kind: "audit-hold"; workspaceId: string; on: boolean } | { kind: "audit-hold-list" },
   deps: Deps,
   env: NodeJS.ProcessEnv,
   out: (line: string) => void,
+  opts: AdminOptions,
 ): Promise<number> {
   if (parsed.kind === "audit-trim") {
-    const on = auditTrimSwitchedOn(env[AUDIT_TRIM_SETTING]);
-    const remove = on && !parsed.dryRun;
-    const summary = await auditTrim(deps, { keepDays: keepDaysSetting(env[AUDIT_KEEP_SETTING]), remove, ...(remove ? {} : { why: parsed.dryRun ? ("dry_run" as const) : ("off" as const) }) });
+    // Run as its own file, the two settings are process 1's (the app's), never this command's own.
+    const given = opts.auditTrim;
+    const trim = given === undefined ? env[AUDIT_TRIM_SETTING] : given.trim;
+    const keep = given === undefined ? env[AUDIT_KEEP_SETTING] : given.keep;
+    const remove = auditTrimSwitchedOn(trim) && !parsed.dryRun;
+    if (remove) out(given === undefined ? TRIM_SOURCE.settings : TRIM_SOURCE.processOne);
+    const summary = await auditTrim(deps, {
+      keepDays: keepDaysSetting(keep),
+      remove,
+      ...(remove ? {} : { why: parsed.dryRun ? ("dry_run" as const) : ("off" as const) }),
+      maxBatches: NODE_MAX_BATCHES,
+      target: "node",
+      ...(parsed.allowLarge ? { allowLarge: true as const } : {}),
+    });
     for (const line of auditTrimLines(summary)) out(line);
-    return summary.mode === "refused" ? 1 : 0;
+    return summary.mode === "refused" || summary.why === "refused" ? 1 : 0;
   }
   if (parsed.kind === "audit-hold-list") {
     const holds = await listAuditHolds(deps);
@@ -792,7 +829,10 @@ async function auditCommand(
     out(HOLD_SAID.unknown);
     return 1;
   }
-  if (parsed.on) out(r.changed ? HOLD_SAID.on(parsed.workspaceId, r.heldSince!) : HOLD_SAID.already(parsed.workspaceId, r.heldSince!));
+  if (parsed.on) {
+    out(r.changed ? HOLD_SAID.on(parsed.workspaceId, r.heldSince!) : HOLD_SAID.already(parsed.workspaceId, r.heldSince!));
+    out(HOLD_NOT_HELD);
+  }
   else out(r.changed ? HOLD_SAID.off(parsed.workspaceId) : HOLD_SAID.notHeld(parsed.workspaceId));
   return 0;
 }
@@ -1122,12 +1162,12 @@ async function termsCommand(
  * `opts.recoveryLinks` is the recovery gate, given by the caller: app.cjs hands over the
  * settings file's value, and a run as its own file hands over recoveryFromProcessOne().
  */
-export async function main(argv: string[], opts: { recoveryLinks?: boolean } = {}): Promise<void> {
+export async function main(argv: string[], opts: { recoveryLinks?: boolean; auditTrim?: AdminOptions["auditTrim"] } = {}): Promise<void> {
   // As the app does: anything SQLite creates beside the database is for this account only.
   process.umask(0o077);
   process.exitCode = await runAdmin(argv, process.env, (line) => {
     process.stdout.write(line + "\n");
-  }, { recoveryLinks: opts.recoveryLinks === true });
+  }, { recoveryLinks: opts.recoveryLinks === true, ...(opts.auditTrim === undefined ? {} : { auditTrim: opts.auditTrim }) });
 }
 
 /** The usage, to standard output, for a start under this command's name that is not recognised as this file. */
@@ -1172,5 +1212,6 @@ export function mainDecision(argv1: string | undefined, moduleUrl: string): "run
 }
 
 const decision = mainDecision(process.argv[1], import.meta.url);
-if (decision === "run") void main(process.argv.slice(2), { recoveryLinks: recoveryFromProcessOne() });
+// Run as its own file, the gate and the audit trim's two settings are process 1's, never this process's own.
+if (decision === "run") void main(process.argv.slice(2), { recoveryLinks: recoveryFromProcessOne(), auditTrim: { trim: processOneSetting(AUDIT_TRIM_SETTING), keep: processOneSetting(AUDIT_KEEP_SETTING), source: "process-one" } });
 else if (decision === "usage") usageAndStop();

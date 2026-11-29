@@ -4,7 +4,7 @@ import { billingAddressProblem } from "../billing.ts";
 import { billingAfterCheck, checkPrice, priceCheckOf, priceProblem, takePriceWarnings, type PriceCheck } from "../billing.ts";
 import { stripeOverFetch } from "../stripe.ts";
 import { mediaLimitsProblem } from "../limits.ts";
-import { withBudget } from "../budget.ts";
+import { SUBREQUEST_BUDGET, withBudget } from "../budget.ts";
 import { sweepWithinBudget, type SweepSummary } from "../billing-sweep.ts";
 import { storageSweepWithinBudget, type StorageSweepSummary } from "../storage-alert.ts";
 import { auditTrimWithinBudget, type AuditTrimSummary } from "../audit-trim.ts";
@@ -31,10 +31,10 @@ import { R2FileStore } from "./files.ts";
  * the four billing settings (src/billing-rules.ts): STRIPE_API_KEY and STRIPE_WEBHOOK_SECRET
  * as secrets, STRIPE_PRICE_ID and STRIPE_PUBLISHABLE_KEY as vars, only on an install that bills,
  * and the optional fifth, STRIPE_PRICE_ID_YEARLY, a var, only on one that also sells the yearly price,
- * nor the audit trim's two (src/audit-trim.ts), AUDIT_KEEP_DAYS and AUDIT_TRIM, read by the
- * scheduled handler only.
+ * nor the audit trim's three (src/audit-trim.ts), AUDIT_KEEP_DAYS, AUDIT_TRIM and
+ * AUDIT_TRIM_ALLOW_DUE, read by the scheduled handler only.
  */
-type WorkerEnv = Env & { SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = Env & { SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -251,7 +251,51 @@ export async function scheduledStorageSweep(env: WorkerEnv, used?: { calls: numb
  */
 export async function scheduledAuditTrim(env: WorkerEnv, used: { calls: number } = { calls: 0 }): Promise<AuditTrimSummary> {
   const deps = depsFromEnv(env, null);
-  return (await auditTrimWithinBudget(deps, { keep: env.AUDIT_KEEP_DAYS, trim: env.AUDIT_TRIM }, undefined, used.calls)).summary;
+  try {
+    return (await auditTrimWithinBudget(deps, { keep: env.AUDIT_KEEP_DAYS, trim: env.AUDIT_TRIM, allowDue: env.AUDIT_TRIM_ALLOW_DUE }, undefined, used.calls)).summary;
+  } catch (err) {
+    // A database the migrations were not applied to: one clear line, and the step fails.
+    if (/no such table: audit_hold\b/.test(String((err as Error)?.message ?? ""))) console.error(HOLD_TABLE_MISSING);
+    throw err;
+  }
+}
+
+/** The line for a database without migration 0029. */
+export const HOLD_TABLE_MISSING = "audit trim: the audit hold table is missing: apply the migrations";
+
+/** The one error a scheduled invocation ends with when steps failed: how many, never what they said. */
+export const SCHEDULED_FAILED = (n: number, of: number): string => `scheduled: ${n} of ${of} steps failed; the lines above name ${n === 1 ? "it" : "them"}`;
+
+type ScheduledStep = { name: string; run: (env: WorkerEnv, used: { calls: number }) => Promise<unknown> };
+
+/** The scheduled handler's steps, in order: the billing sweep, the storage sweep, the audit trim. */
+const SCHEDULED_STEPS: ScheduledStep[] = [
+  { name: "the billing sweep", run: (env, used) => scheduledSweep(env, used) },
+  { name: "the storage sweep", run: (env, used) => scheduledStorageSweep(env, used) },
+  { name: "the audit trim", run: (env, used) => scheduledAuditTrim(env, used) },
+];
+
+/**
+ * Runs every step, also after one failed: each failure is one fixed line naming the step, and a
+ * failed step counts as having spent its whole share of the budget (it may have made any number of
+ * calls before it stopped), so the steps after it take only what is surely left. After the last
+ * step, one fixed error says how many failed, so the invocation is reported as failed.
+ */
+export async function runScheduledSteps(steps: readonly ScheduledStep[], env: WorkerEnv): Promise<void> {
+  const used = { calls: 0 };
+  let failed = 0;
+  for (const step of steps) {
+    const before = used.calls;
+    try {
+      await step.run(env, used);
+    } catch {
+      failed += 1;
+      used.calls = before + SUBREQUEST_BUDGET;
+      // Fixed text only: the error could carry anything a back end put in its message.
+      console.error(`scheduled: ${step.name} stopped on an unexpected error`);
+    }
+  }
+  if (failed > 0) throw new Error(SCHEDULED_FAILED(failed, steps.length));
 }
 
 /** The answer to every request while a setting cannot be used. */
@@ -262,18 +306,10 @@ function misconfigured(): Response {
 export default {
   // The billing sweep, the storage sweep and the audit trim, for a cron trigger an install may add
   // (scheduledSweep, scheduledStorageSweep and scheduledAuditTrim above); none is configured. The
-  // trim takes only the calls the two sweeps left of the budget, and a failure of one step never
-  // stops the next.
+  // trim takes only the calls the two sweeps left of the budget; a failure of one step never stops
+  // the next, and the invocation still fails at the end (runScheduledSteps).
   async scheduled(_controller: ScheduledController, env: WorkerEnv, _ctx: ExecutionContext): Promise<void> {
-    const used = { calls: 0 };
-    for (const step of [scheduledSweep, scheduledStorageSweep, scheduledAuditTrim]) {
-      try {
-        await step(env, used);
-      } catch {
-        // Fixed text only: the error could carry anything a back end put in its message.
-        console.error("scheduled: a step stopped on an unexpected error");
-      }
-    }
+    await runScheduledSteps(SCHEDULED_STEPS, env);
   },
   fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response> {
     // A Worker cannot refuse to start, so a pair of addresses that cannot be used closes

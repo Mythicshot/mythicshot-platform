@@ -928,7 +928,8 @@ describe("the storage sweep on Workers", () => {
     console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
     try {
       expect(await entry.scheduledStorageSweep(env)).toEqual(expect.objectContaining({ mailOff: true, checked: 0 }));
-      await entry.default.scheduled({}, env, {});
+      // The audit trim reads the database, which this one refuses: that step fails, the sweeps do not, and the invocation says so.
+    await expect(entry.default.scheduled({}, env, {})).rejects.toThrow("scheduled: 1 of 3 steps failed");
       expect(await entry.scheduledStorageSweep({ ...env, TOURS_HOST: "tours.example.com" })).toBeNull();
       expect(await entry.scheduledStorageSweep({ ...env, STORAGE_ALLOWANCE_BYTES: "lots" })).toBeNull();
       expect(await entry.scheduledStorageSweep({ ...env, STRIPE_API_KEY: "rk_test_FAKE" })).toBeNull();
