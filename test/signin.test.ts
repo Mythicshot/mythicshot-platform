@@ -173,6 +173,21 @@ async function everythingStored(deps: Deps): Promise<string> {
 }
 
 describe("asking for a sign-in link", () => {
+  it("a mail the server did not take adds one batch after the mail, and nothing before the answer or before the mail", async () => {
+    const { deps, mail, settle, a } = await site();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const kinds = recordKinds(deps);
+    const app = answered([kinds]);
+    mail.failNext();
+    await ask(deps, a.email, { app });
+    await settle();
+    const calls = split(kinds);
+    // The answer waited for the same calls as ever; the job made its usual two before the mail,
+    // and only once the mail server had failed, its mail_not_sent row.
+    expect(calls.before).toEqual(AWAITED);
+    expect(calls.after).toEqual([...JOB, "batch"]);
+  });
+
   it("asking for a link answers the same for an account and for a stranger: status, body, headers and database calls", async () => {
     const { deps, mail, a } = await site();
     const kinds = recordKinds(deps);
