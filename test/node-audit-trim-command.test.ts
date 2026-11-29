@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { HOLD_NOT_HELD, auditTrim } from "../src/audit-trim.ts";
 import { DAY_MS } from "../src/lifetimes.ts";
-import { ADMIN_SETTINGS, HOLD_SAID, TRIM_SOURCE, processOneSetting, runAdmin } from "../src/node/admin.ts";
+import { ADMIN_SETTINGS, HOLD_SAID, TRIM_SOURCE, auditTrimFromProcessOne, processOneSetting, processOneSettings, runAdmin } from "../src/node/admin.ts";
 import { NODE_SETTINGS } from "../src/node/config.ts";
 import { NodeDb } from "../src/node/db.ts";
 import { migrate } from "../src/node/migrate.ts";
@@ -258,6 +258,44 @@ describe("audit-trim's guards", () => {
     expect(signins(s.dir)).toBe(5);
     const viaFile = await run({ ...s.env, AUDIT_TRIM: "on" }, ["audit-trim"]);
     expect(viaFile.lines[0]).toBe(TRIM_SOURCE.settings);
+  });
+
+  it("when process 1 cannot be read it says it could not tell what the running app uses, points to cpanel.sh admin, and reads and deletes nothing", async () => {
+    const s = await site();
+    expect(TRIM_SOURCE.unknown).toBe(
+      "audit-trim could not tell what the running app uses for AUDIT_TRIM and AUDIT_KEEP_DAYS: run as its own file it reads them only from the environment of process 1, which here cannot be read or is not the app's own server. Nothing was read or deleted. On shared hosting run it as cpanel.sh admin audit-trim, which reads the settings file.",
+    );
+    for (const argv of [["audit-trim"], ["audit-trim", "--dry-run"], ["audit-trim", "--allow-large"]]) {
+      const lines: string[] = [];
+      const code = await runAdmin(argv, { ...s.env, AUDIT_TRIM: "on" }, (l) => lines.push(l), { auditTrim: { source: "process-one-unknown" } });
+      expect([code, lines], argv.join(" ")).toEqual([1, [TRIM_SOURCE.unknown]]);
+      expect(lines.join("\n")).not.toContain("Audit trim is off");
+    }
+    expect(signins(s.dir)).toBe(65);
+    // --future needs neither setting, so it still answers.
+    const lines: string[] = [];
+    expect(await runAdmin(["audit-trim", "--future"], s.env, (l) => lines.push(l), { auditTrim: { source: "process-one-unknown" } })).toBe(0);
+    expect(lines[0]).toMatch(/^No audit row is dated more than a day after the clock/);
+  });
+
+  it("tells a process 1 it cannot read from one that has no such line", () => {
+    const env = (pairs: string[]) => Buffer.from(pairs.join("\0") + "\0");
+    const at = (cmd: string[], environ: string[] | null, platform: NodeJS.Platform = "linux", pid = 42) => ({
+      pid,
+      platform,
+      read: (p: string) => {
+        if (p === "/proc/1/cmdline") return Buffer.from(cmd.join("\0"));
+        if (environ === null) throw new Error("EACCES");
+        return env(environ);
+      },
+    });
+    const app = ["node", "dist/node/entry.js"];
+    const names = ["AUDIT_TRIM", "AUDIT_KEEP_DAYS"];
+    expect(processOneSettings(names, at(app, ["AUDIT_TRIM=on"]))).toEqual({ AUDIT_TRIM: "on", AUDIT_KEEP_DAYS: undefined });
+    expect(processOneSettings(names, at(app, []))).toEqual({ AUDIT_TRIM: undefined, AUDIT_KEEP_DAYS: undefined });
+    for (const unknown of [at(app, null), at(["bash"], ["AUDIT_TRIM=on"]), at(app, ["AUDIT_TRIM=on"], "win32"), at(app, ["AUDIT_TRIM=on"], "linux", 1)]) expect(processOneSettings(names, unknown)).toBeNull();
+    expect(auditTrimFromProcessOne(at(app, null))).toEqual({ source: "process-one-unknown" });
+    expect(auditTrimFromProcessOne(at(app, ["AUDIT_KEEP_DAYS=400"]))).toEqual({ trim: undefined, keep: "400", source: "process-one" });
   });
 
   it("reads a setting of process 1 only from the app's own server, only on Linux, never from itself", () => {

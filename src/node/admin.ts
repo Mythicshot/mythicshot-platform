@@ -72,16 +72,20 @@ export type AdminOptions = {
   r2?: R2Options;
   /**
    * The audit trim's two settings when the command runs as its own file: what process 1's
-   * environment says (processOneSetting), never this process's own. Absent (through app.cjs,
-   * which puts the settings file's lines and nothing else in the environment): the environment.
+   * environment says (auditTrimFromProcessOne), never this process's own, or `process-one-unknown`
+   * when process 1 could not be read, so what the running app uses is not known. Absent (through
+   * app.cjs, which puts the settings file's lines and nothing else in the environment): the
+   * environment.
    */
-  auditTrim?: { trim: string | undefined; keep: string | undefined; source: "process-one" };
+  auditTrim?: { trim: string | undefined; keep: string | undefined; source: "process-one" } | { source: "process-one-unknown" };
 };
 
 /** The line audit-trim says before it deletes: where AUDIT_TRIM=on came from. */
 export const TRIM_SOURCE = {
   settings: "AUDIT_TRIM=on was read from the settings file.",
   processOne: "AUDIT_TRIM=on was read from the environment of the app's own process (process 1), not from this command's.",
+  unknown:
+    "audit-trim could not tell what the running app uses for AUDIT_TRIM and AUDIT_KEEP_DAYS: run as its own file it reads them only from the environment of process 1, which here cannot be read or is not the app's own server. Nothing was read or deleted. On shared hosting run it as cpanel.sh admin audit-trim, which reads the settings file.",
 } as const;
 
 /** The name of the recovery setting. Only this file and the startup file use it. */
@@ -139,18 +143,35 @@ const THIS_SYSTEM: ProcessOne = { pid: process.pid, platform: process.platform, 
  * otherwise, and for anything that cannot be read.
  */
 export function processOneSetting(name: string, at: ProcessOne = THIS_SYSTEM): string | undefined {
-  if (at.pid === 1 || at.platform !== "linux") return undefined;
+  return processOneSettings([name], at)?.[name];
+}
+
+/**
+ * Settings as the environment of process 1 holds them, read as the recovery gate reads its own:
+ * each name with its value, or undefined when process 1 has no such line. Null when process 1
+ * cannot be read at all, is not this application's own server, or is this process: then what
+ * the running app uses is not known, which is not the same as the line being absent.
+ */
+export function processOneSettings(names: readonly string[], at: ProcessOne = THIS_SYSTEM): Record<string, string | undefined> | null {
+  if (at.pid === 1 || at.platform !== "linux") return null;
   let text: string;
   try {
     // Process 1 counts only when it is this application's own server.
-    if (!isAppServer(at.read("/proc/1/cmdline").toString("utf8").split("\0").filter((s) => s !== ""))) return undefined;
+    if (!isAppServer(at.read("/proc/1/cmdline").toString("utf8").split("\0").filter((s) => s !== ""))) return null;
     text = at.read("/proc/1/environ").toString("utf8");
   } catch {
-    return undefined;
+    return null;
   }
-  const prefix = `${name}=`;
-  for (const pair of text.split("\0")) if (pair.startsWith(prefix)) return pair.slice(prefix.length);
-  return undefined;
+  const pairs = text.split("\0");
+  const out: Record<string, string | undefined> = {};
+  for (const name of names) out[name] = pairs.find((pair) => pair.startsWith(`${name}=`))?.slice(name.length + 1);
+  return out;
+}
+
+/** The audit trim's two settings for a run as its own file: process 1's, or unknown when it cannot be read. */
+export function auditTrimFromProcessOne(at: ProcessOne = THIS_SYSTEM): NonNullable<AdminOptions["auditTrim"]> {
+  const read = processOneSettings([AUDIT_TRIM_SETTING, AUDIT_KEEP_SETTING], at);
+  return read === null ? { source: "process-one-unknown" } : { trim: read[AUDIT_TRIM_SETTING], keep: read[AUDIT_KEEP_SETTING], source: "process-one" };
 }
 
 /** The migration that made the tables this command reads and writes. */
@@ -808,7 +829,13 @@ async function auditCommand(
 ): Promise<number> {
   if (parsed.kind === "audit-trim") {
     // Run as its own file, the two settings are process 1's (the app's), never this command's own.
+    // When process 1 cannot be read, what the app uses is not known: nothing is read or deleted,
+    // and the line says so rather than calling the trim off.
     const given = opts.auditTrim;
+    if (given?.source === "process-one-unknown") {
+      out(TRIM_SOURCE.unknown);
+      return 1;
+    }
     const trim = given === undefined ? env[AUDIT_TRIM_SETTING] : given.trim;
     const keep = given === undefined ? env[AUDIT_KEEP_SETTING] : given.keep;
     const remove = auditTrimSwitchedOn(trim) && !parsed.dryRun;
@@ -1224,5 +1251,5 @@ export function mainDecision(argv1: string | undefined, moduleUrl: string): "run
 
 const decision = mainDecision(process.argv[1], import.meta.url);
 // Run as its own file, the gate and the audit trim's two settings are process 1's, never this process's own.
-if (decision === "run") void main(process.argv.slice(2), { recoveryLinks: recoveryFromProcessOne(), auditTrim: { trim: processOneSetting(AUDIT_TRIM_SETTING), keep: processOneSetting(AUDIT_KEEP_SETTING), source: "process-one" } });
+if (decision === "run") void main(process.argv.slice(2), { recoveryLinks: recoveryFromProcessOne(), auditTrim: auditTrimFromProcessOne() });
 else if (decision === "usage") usageAndStop();
