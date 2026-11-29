@@ -248,8 +248,9 @@ function pageSql(deps: Pick<Deps, "config">): string {
  */
 export async function storageSweep(deps: Deps, opts: { dryRun?: boolean; calls?: () => number; mailsPerRun?: number } = {}): Promise<StorageSweepSummary> {
   const s = await storageSweepBody(deps, opts);
-  // It ended without an error: one call, for the monitor's timer-jobs check. A sweep that throws never gets here.
-  if (!s.mailOff && !s.dryRun) await noteJobEnded(deps, "storage-sweep");
+  // It ended without an error: one call, for the monitor's timer-jobs check, only while the budget
+  // has it. A sweep that throws never gets here.
+  if (!s.mailOff && !s.dryRun && (opts.calls === undefined || opts.calls() + 1 <= SUBREQUEST_BUDGET)) await noteJobEnded(deps, "storage-sweep");
   return s;
 }
 
@@ -259,11 +260,15 @@ async function storageSweepBody(deps: Deps, opts: { dryRun?: boolean; calls?: ()
     s.mailOff = true;
     return s;
   }
-  // When it last ran, for the monitor's timer-jobs check (src/monitor-checks.ts): one call, never a reason to stop.
-  if (opts.dryRun !== true) await noteJobRan(deps, "storage-sweep");
   const cap = opts.mailsPerRun ?? STORAGE_MAILS_PER_RUN;
   const calls = opts.calls;
   const room = (cost: number) => calls === undefined || calls() + cost + CALLS_KEPT <= SUBREQUEST_BUDGET;
+  // When it last ran, for the monitor's timer-jobs check (src/monitor-checks.ts): one call, within the budget.
+  if (!room(2)) {
+    s.stoppedEarly = true;
+    return s;
+  }
+  if (opts.dryRun !== true) await noteJobRan(deps, "storage-sweep");
   let tried = 0;
   let after = "";
   for (;;) {

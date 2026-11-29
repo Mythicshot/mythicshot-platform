@@ -250,11 +250,12 @@ export async function billingSweep(input: Deps, opts: SweepOptions): Promise<Swe
           },
         }),
   };
-  // When it last ran, for the monitor's timer-jobs check (src/monitor-checks.ts): one call, never a reason to stop.
-  if (!s.dryRun) await noteJobRan(deps, "billing-sweep");
   const calls = opts.calls;
   const room = (cost: number) => calls === undefined || calls() + cost + CALLS_AT_THE_END <= SUBREQUEST_BUDGET;
-  if (!room(3)) return stop(s);
+  // When it last ran, for the monitor's timer-jobs check (src/monitor-checks.ts): one call, within the
+  // budget like every other, and never a reason to stop.
+  if (!room(4)) return stop(s);
+  if (!s.dryRun) await noteJobRan(deps, "billing-sweep");
   const lock = s.dryRun ? 0 : await takeLock(deps);
   if (lock === null) {
     s.alreadyRunning = true;
@@ -275,8 +276,9 @@ export async function billingSweep(input: Deps, opts: SweepOptions): Promise<Swe
   } finally {
     if (held !== 0) await deps.db.run("DELETE FROM rate_counter WHERE bucket = ? AND key = ? AND window_start = ?", [LOCK_BUCKET, LOCK_KEY, held]);
   }
-  // It ended without an error: one call, for the monitor's timer-jobs check. A sweep that throws never gets here.
-  if (!s.dryRun) await noteJobEnded(deps, "billing-sweep");
+  // It ended without an error: one call, for the monitor's timer-jobs check, only while the budget
+  // has it (a sweep cut off by the budget ends at the next invocation). A sweep that throws never gets here.
+  if (!s.dryRun && (calls === undefined || calls() + 1 <= SUBREQUEST_BUDGET)) await noteJobEnded(deps, "billing-sweep");
   return s;
 }
 
