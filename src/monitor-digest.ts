@@ -55,6 +55,7 @@ function paidPlanOf(stored: unknown): string {
  * billing needs for its own column check and types anyway. The digest names it as billing stores
  * it, counts it in the totals and names a switch to or from it, with no change here.
  */
+// UNAPPROVED wording: the plan names below ("ended", "trial", "no plan"; "monthly" and "yearly" are billing's own).
 export function planName(row: PlanRow): string {
   if (isLive(row.status)) return paidPlanOf(row.sub_plan);
   if (isEnded(row.status)) return "ended";
@@ -96,7 +97,7 @@ const statusOf = (v: unknown): string | null => (typeof v === "string" && v !== 
 
 /**
  * The digest's lines for the UTC day that starts at `dayStart`, with the totals as they are now.
- * Five reads at most. Nothing is written.
+ * Seven reads at most. Nothing is written.
  */
 export async function digestLines(deps: Deps, dayStart: number): Promise<DigestLines> {
   const end = dayStart + DAY_MS;

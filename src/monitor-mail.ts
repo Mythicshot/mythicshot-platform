@@ -40,21 +40,56 @@ function lines(...ls: string[]): string {
 
 // ---- The safety copy: approved mails ----
 
-/** UNAPPROVED. The step of a failed restore test in plain words (the status file's `step`). */
+/** UNAPPROVED. The steps of a daily restore test in plain words, for mail 1's Step line. */
 export const STEP_WORDS: Readonly<Record<string, string>> = {
   planted: "after planting the test file",
   copied: "after copying it",
   "restore-requested": "while bringing it back",
-  passed: "after it passed",
-  failed: "during the test",
 };
-/** UNAPPROVED. The step of mail 1 for a side with no test recorded. */
-export const NO_TEST_STEP = "no test recorded";
-/** UNAPPROVED. What happened, in mail 1, when the status file names no error. */
+/** UNAPPROVED. The Step line when the reason names no step the monitor knows. */
+export const STEP_NOT_KNOWN = "not known";
+/** UNAPPROVED. What happened, in mail 1, when the status file names no reason, or one the monitor does not know. */
 export const NO_ERROR_GIVEN = "the copy program gave no reason";
+export const UNKNOWN_REASON = "the copy program gave a reason the monitor does not know";
 
-/** One failing side of mail 1. */
-export type FailedSide = { side: string; step: string | null; error: string; lastPassedDay: string | null };
+/**
+ * The Worker's fixed reasons for a failed test (safety/run.ts, finishTest), each with the step it
+ * stops at. Only these words ever reach a mail: a reason the monitor does not know is
+ * UNKNOWN_REASON, never relayed. UNAPPROVED: the words of each, which are the Worker's own.
+ */
+const REASONS: Readonly<Record<string, string | null>> = {
+  "not finished before its UTC day ended": null,
+  "a file the test did not write is in its place": "planted",
+  "a copy of the day's test file was already there: an earlier record was lost": "copied",
+  "the copy of the test file is gone": "copied",
+  "the copy differs from the test file": "copied",
+  "the restore's answer is not understood": "restore-requested",
+  "the restored test file is not in the live bucket": "restore-requested",
+  "the restored test file differs": "restore-requested",
+  "the restore was answered not-in-copy": "restore-requested",
+  "the restore was answered skipped": "restore-requested",
+  "the restore was answered failed": "restore-requested",
+};
+/** The Worker's fixed reasons a try of a step did not complete, within "not passed within 6 hours, at step <step>: <reason>". */
+const TRY_REASONS = new Set(["could not write the test file", "could not read the copy back", "could not delete the live test file", "could not remove an old restore answer", "could not ask for the restore", "could not check the restore"]);
+const SIX_HOURS = /^not passed within 6 hours, at step (planted|copied|restore-requested)(?:: (.+))?$/;
+
+/** A failed test's reason in fixed words: its Step line and its What happened line. */
+export function testFailureWords(reason: string | null): { step: string; error: string } {
+  if (reason === null) return { step: STEP_NOT_KNOWN, error: NO_ERROR_GIVEN };
+  if (Object.hasOwn(REASONS, reason)) {
+    const step = REASONS[reason];
+    return { step: step === null ? STEP_NOT_KNOWN : STEP_WORDS[step], error: reason };
+  }
+  const six = SIX_HOURS.exec(reason);
+  if (six !== null && (six[2] === undefined || TRY_REASONS.has(six[2]))) {
+    return { step: STEP_WORDS[six[1]], error: six[2] === undefined ? `not passed within 6 hours, at step ${six[1]}` : `not passed within 6 hours, at step ${six[1]}: ${six[2]}` };
+  }
+  return { step: STEP_NOT_KNOWN, error: UNKNOWN_REASON };
+}
+
+/** One failing side of mail 1: its step and what happened already in the monitor's own words. */
+export type FailedSide = { side: string; step: string; error: string; lastPassedDay: string | null };
 
 /**
  * Mail 1: a restore test failed. Approved words; with two failing sides the Side / Step / What
@@ -62,12 +97,7 @@ export type FailedSide = { side: string; step: string | null; error: string; las
  * mail naming both).
  */
 export function restoreFailedMail(f: { day: string; sides: FailedSide[]; ranAt: number }): MailText {
-  const blocks = f.sides.flatMap((s) => [
-    `Side: ${s.side}`,
-    `Step: ${s.step === null ? NO_TEST_STEP : (STEP_WORDS[s.step] ?? s.step)}`,
-    `What happened: ${s.error}`,
-    `Last test that passed: ${s.lastPassedDay === null ? "never" : isoDayWords(s.lastPassedDay)}`,
-  ]);
+  const blocks = f.sides.flatMap((s) => [`Side: ${s.side}`, `Step: ${s.step}`, `What happened: ${s.error}`, `Last test that passed: ${s.lastPassedDay === null ? "never" : isoDayWords(s.lastPassedDay)}`]);
   return {
     subject: `${productName()} safety copy: restore test FAILED`,
     text: lines(`The daily restore test failed on ${isoDayWords(f.day)}.`, ...blocks, `The copy program last ran: ${timeWords(f.ranAt)} UTC`),

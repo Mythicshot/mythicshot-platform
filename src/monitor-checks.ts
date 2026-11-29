@@ -26,7 +26,7 @@ import { readMailOutcome } from "./mail-record.ts";
 import {
   MAIL_LINES,
   NOT_SET_UP,
-  NO_ERROR_GIVEN,
+  testFailureWords,
   SAFETY_LINES,
   STATUS_UNREADABLE,
   SUSPICION_OTHER,
@@ -233,8 +233,8 @@ async function readSmall(store: FileStore, key: string, max: number): Promise<Ui
 export type SafetyFacts =
   | { kind: "not-set-up" }
   | { kind: "waiting" }
-  | { kind: "bad"; line: string; soft: boolean }
-  | { kind: "status"; status: SafetyStatus; problem: string | null };
+  | { kind: "bad"; line: string; soft: boolean; key: string }
+  | { kind: "status"; status: SafetyStatus; problem: { line: string; key: string } | null };
 
 const MARKER_TEXT = /^demo-platform safety private [0-9a-f]{32}\n$/;
 
@@ -245,14 +245,17 @@ function suspicionWords(x: Suspicion): string {
 }
 
 /** The first problem of a readable, fresh status, in the order of the rules, or null. */
-function runProblem(s: SafetyStatus): string | null {
-  if (s.run.outcome === "misconfigured") return SAFETY_LINES.misconfigured;
-  if (s.run.outcome === "error") return SAFETY_LINES.error;
-  if (s.run.held.length > 0) return SAFETY_LINES.held(s.run.held.join(" and the "));
+function runProblem(s: SafetyStatus): { line: string; key: string } | null {
+  if (s.run.outcome === "misconfigured") return { line: SAFETY_LINES.misconfigured, key: "misconfigured" };
+  if (s.run.outcome === "error") return { line: SAFETY_LINES.error, key: "error" };
+  if (s.run.held.length > 0) return { line: SAFETY_LINES.held(s.run.held.join(" and the ")), key: s.run.held.map((side) => `held-${side}`).join(",") };
   // A held side is listed among the suspicions too (`why` "held"): said by the line above, not again.
   const found = s.run.suspicious.filter((x) => x.why !== "held");
-  if (found.length > 0) return SAFETY_LINES.suspicious([...new Set(found.slice(0, 3).map(suspicionWords))].join("; "));
-  if (s.run.failedRunsInARow >= 3) return SAFETY_LINES.failedRuns(s.run.failedRunsInARow);
+  if (found.length > 0) {
+    const codes = [...new Set(found.map((x) => `suspicious-${SUSPICION_WORDS[x.why] === undefined ? "other" : x.why}${x.side === null ? "" : `-${x.side}`}`))];
+    return { line: SAFETY_LINES.suspicious([...new Set(found.slice(0, 3).map(suspicionWords))].join("; ")), key: codes.join(",") };
+  }
+  if (s.run.failedRunsInARow >= 3) return { line: SAFETY_LINES.failedRuns(s.run.failedRunsInARow), key: "failed-runs" };
   return null;
 }
 
@@ -276,11 +279,11 @@ export async function safetyFacts(ctx: CheckContext): Promise<SafetyFacts> {
 }
 
 /** A read that failed, found no file or found one that cannot be used: no alarm yet only when it is the first in a row and the last good read is recent. */
-function badRead(ctx: CheckContext, line: string): SafetyFacts {
+function badRead(ctx: CheckContext, line: string, key: string): SafetyFacts {
   const read = ctx.notes.get("safety:read");
   const first = ctx.notes.get("safety:bad") === undefined;
   if (first) ctx.notes.set("safety:bad", "1", ctx.now);
-  return { kind: "bad", line, soft: first && read !== undefined && ctx.now - read.at <= BAD_READ_GRACE_MS };
+  return { kind: "bad", line, key, soft: first && read !== undefined && ctx.now - read.at <= BAD_READ_GRACE_MS };
 }
 
 async function readSafety(ctx: CheckContext): Promise<SafetyFacts> {
@@ -292,13 +295,13 @@ async function readSafety(ctx: CheckContext): Promise<SafetyFacts> {
     read = await readSmall(ctx.deps.drafts, STATUS_KEY, STATUS_MAX_BYTES);
   } catch {
     // The store did not answer: an alarm only for a safety copy known to exist.
-    if (seen !== undefined || ctx.notes.get("safety:marker") !== undefined) return badRead(ctx, STATUS_UNREADABLE);
+    if (seen !== undefined || ctx.notes.get("safety:marker") !== undefined) return badRead(ctx, STATUS_UNREADABLE, "unreadable");
     return { kind: "not-set-up" };
   }
   if (read === null) {
     if (seen !== undefined) {
       const lastAt = last === undefined ? seen.at : last.at;
-      return badRead(ctx, ctx.now - lastAt >= STALE_STATUS_MS ? notReportedLine(lastAt) : STATUS_UNREADABLE);
+      return ctx.now - lastAt >= STALE_STATUS_MS ? badRead(ctx, notReportedLine(lastAt), "not-reporting") : badRead(ctx, STATUS_UNREADABLE, "unreadable");
     }
     // Never seen: set up only if the safety copy's install marker is in the bucket.
     let marker: Uint8Array | null | "too_large";
@@ -312,17 +315,17 @@ async function readSafety(ctx: CheckContext): Promise<SafetyFacts> {
     if (!markerOk && noted === undefined) return { kind: "not-set-up" };
     const since = noted?.at ?? ctx.now;
     if (noted === undefined) ctx.notes.set("safety:marker", "1", since);
-    return ctx.now - since >= STALE_STATUS_MS ? { kind: "bad", line: SAFETY_LINES.neverReported(since), soft: false } : { kind: "waiting" };
+    return ctx.now - since >= STALE_STATUS_MS ? { kind: "bad", line: SAFETY_LINES.neverReported(since), soft: false, key: "never-reported" } : { kind: "waiting" };
   }
   const status = read === "too_large" ? null : parseSafetyStatus(read, ctx.now);
-  if (status === null) return badRead(ctx, STATUS_UNREADABLE);
+  if (status === null) return badRead(ctx, STATUS_UNREADABLE, "unreadable");
   ctx.notes.delete("safety:bad");
   ctx.notes.set("safety:read", "1", ctx.now);
   if (seen === undefined) ctx.notes.set("safety:seen", "1", ctx.now);
   ctx.notes.set("safety:last", "1", status.at);
   recordPasses(ctx, status);
   const stale = ctx.now - status.at >= STALE_STATUS_MS;
-  return { kind: "status", status, problem: stale ? notReportedLine(status.at) : runProblem(status) };
+  return { kind: "status", status, problem: stale ? { line: notReportedLine(status.at), key: "not-reporting" } : runProblem(status) };
 }
 
 /**
@@ -376,7 +379,7 @@ export async function forgetSafetyCopy(db: { run(sql: string, params?: (string |
 function sharedReport(f: SafetyFacts): Report | null {
   if (f.kind === "not-set-up") return { result: "ok", text: NOT_SET_UP };
   if (f.kind === "waiting") return { result: "ok", text: SAFETY_LINES.waiting };
-  if (f.kind === "bad") return f.soft ? { result: "warning", text: SAFETY_LINES.readAgain } : { result: "failed", text: f.line };
+  if (f.kind === "bad") return f.soft ? { result: "warning", text: SAFETY_LINES.readAgain } : { result: "failed", text: f.line, key: f.key };
   return null;
 }
 
@@ -390,7 +393,7 @@ export const safetyCopyCheck: Check = {
     const f = await safetyFacts(ctx);
     const shared = sharedReport(f);
     if (shared !== null || f.kind !== "status") return shared!;
-    if (f.problem !== null) return { result: "failed", text: f.problem };
+    if (f.problem !== null) return { result: "failed", text: f.problem.line, key: f.problem.key };
     return { result: "ok", text: SAFETY_LINES.ok(f.status.at) };
   },
 };
@@ -410,11 +413,12 @@ export const restoreTestCheck: Check = {
     const failed: (FailedSide & { day: string })[] = [];
     for (const side of SIDES) {
       const t = s.tests[side];
-      if (t !== null && t.step === "failed") failed.push({ side, step: t.step, error: t.error ?? NO_ERROR_GIVEN, lastPassedDay: t.lastPassedDay, day: t.day });
+      // The Worker's reason in fixed words of the monitor's own, never its text relayed (testFailureWords).
+      if (t !== null && t.step === "failed") failed.push({ side, ...testFailureWords(t.error), lastPassedDay: t.lastPassedDay, day: t.day });
     }
     if (failed.length > 0) {
       const mail = restoreFailedMail({ day: failed[0].day, sides: failed, ranAt: s.at });
-      return { result: "failed", text: mail.text.split("\n")[0], mail, key: failed.map((x) => x.side).join(",") };
+      return { result: "failed", text: mail.text.split("\n")[0], mail, key: failed.map((x) => `failed-${x.side}`).join(",") };
     }
     // A side whose last pass is more than 36 hours old (or that never passed), once the file has
     // been healthy for 24 hours: a fresh install, or one just back from a problem, is not alarmed
@@ -424,7 +428,7 @@ export const restoreTestCheck: Check = {
       const stale = SIDES.map((side) => ({ side, last: ctx.notes.get(`lastpass:${side}`)?.at ?? null })).filter((x) => x.last === null || ctx.now - x.last > PASS_MAX_AGE_MS);
       if (stale.length > 0) {
         const oldest = stale.some((x) => x.last === null) ? null : Math.min(...stale.map((x) => x.last as number));
-        return { result: "failed", text: oldest === null ? SAFETY_LINES.noPassYet : SAFETY_LINES.noPassSince(oldest), key: `nopass:${stale.map((x) => x.side).join(",")}` };
+        return { result: "failed", text: oldest === null ? SAFETY_LINES.noPassYet : SAFETY_LINES.noPassSince(oldest), key: stale.map((x) => `no-pass-${x.side}`).join(",") };
       }
     }
     const lastPassed = SIDES.map((side) => {
@@ -460,6 +464,7 @@ export const timerJobsCheck: Check = {
   intervalMs: HOUR,
   async run(ctx): Promise<Report> {
     const problems: string[] = [];
+    const keys: string[] = [];
     const expected = expectedJobs(ctx);
     for (const job of JOBS) {
       const startKey = `job:${job}:expected`;
@@ -474,30 +479,43 @@ export const timerJobsCheck: Check = {
       if (rec === undefined) {
         // No record yet (a site just updated, or a job never started): counted from when the monitor first expected it.
         const since = expectedSince(ctx, startKey);
-        if (ctx.now - since > limit) problems.push(TIMER_LINES.never(job, since));
+        if (ctx.now - since > limit) {
+          problems.push(TIMER_LINES.never(job, since));
+          keys.push(`not-run-${job}`);
+        }
         continue;
       }
       ctx.notes.delete(startKey);
       if (ctx.now - rec.ran > limit) {
         problems.push(TIMER_LINES.late(job, rec.ran));
+        keys.push(`not-run-${job}`);
         continue;
       }
       // Started in time: it must also have ended without an error in time (a sweep that throws every run never does).
       const ended = rec.ended ?? expectedSince(ctx, endKey);
       if (rec.ended !== null) ctx.notes.delete(endKey);
-      if (ctx.now - ended > limit) problems.push(TIMER_LINES.notFinished(job, ended));
+      if (ctx.now - ended > limit) {
+        problems.push(TIMER_LINES.notFinished(job, ended));
+        keys.push(`not-finished-${job}`);
+      }
     }
     // The monitor itself, on its own interval (null while it is not known yet, see monitorIntervalMs).
     const interval = ctx.monitorIntervalMs;
     const previous = ctx.jobs.get("monitor");
     if (interval !== null && previous !== undefined) {
-      if (ctx.now - previous.ran > 2 * interval) problems.push(TIMER_LINES.gap(previous.ran, ctx.now));
+      if (ctx.now - previous.ran > 2 * interval) {
+        problems.push(TIMER_LINES.gap(previous.ran, ctx.now));
+        keys.push("monitor-gap");
+      }
       else {
         const ended = previous.ended ?? ctx.notes.get("first-run")?.at ?? ctx.now;
-        if (ctx.now - ended > 2 * interval) problems.push(TIMER_LINES.notFinished("monitor", ended));
+        if (ctx.now - ended > 2 * interval) {
+          problems.push(TIMER_LINES.notFinished("monitor", ended));
+          keys.push("not-finished-monitor");
+        }
       }
     }
-    return problems.length === 0 ? { result: "ok", text: TIMER_LINES.ok } : { result: "failed", text: problems.join(" ") };
+    return problems.length === 0 ? { result: "ok", text: TIMER_LINES.ok } : { result: "failed", text: problems.join(" "), key: keys.join(",") };
   },
 };
 
