@@ -251,6 +251,16 @@ describe("the fill", () => {
     "billing_warning.export_hold_since", // a download that held a removal back
   ]);
 
+  it("sets the Personal plan's columns (migration 0030) in every fill of four workspaces, whatever the seed", async () => {
+    for (const seed of [1, 2, 3, 99]) {
+      const { db } = await filled(4, seed);
+      const n = (q: string) => Number((db.raw.prepare(q).get() as { n: number }).n);
+      expect(n("SELECT count(*) AS n FROM workspace WHERE subscription_plan_personal = 1 AND subscription_plan IS NULL"), String(seed)).toBeGreaterThan(0);
+      expect(n("SELECT count(*) AS n FROM stripe_checkout WHERE plan_personal = 1 AND plan IS NULL"), String(seed)).toBeGreaterThan(0);
+      db.close();
+    }
+  });
+
   it("sets every column of every table it fills in at least one row, or names why not", async () => {
     const { db } = await filled(12);
     const missing: string[] = [];

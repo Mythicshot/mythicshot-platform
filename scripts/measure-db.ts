@@ -523,9 +523,10 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
   // The workspace, its account, membership and sign-in method: an accepted invite (src/invites.ts).
   const wsStmt = newWorkspaceStatement({ config: { billing: BILLING_ON } }, ws, username, created);
   f.put("workspace", wsStmt.sql, wsStmt.params);
-  const paying = rng.chance(p.payingShare);
-  // Every fourth workspace that pays is on the Personal plan (migration 0030): chosen by its
-  // number, not drawn, so a seed gives the rows of before for every other column.
+  // The fourth workspace pays on the Personal plan whatever the seed, so the columns of migration
+  // 0030 are set in every fill of four or more; so does every fourth one that pays. Chosen by number,
+  // not drawn, so a seed gives the rows of before for every other workspace.
+  const paying = rng.chance(p.payingShare) || index === 3;
   const personal = paying && index % 4 === 3;
   if (paying) {
     // As src/billing.ts writes a linked subscription and its last confirmation (UPDATE, so it does not count a row).
