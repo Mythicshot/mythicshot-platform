@@ -991,3 +991,19 @@ describe("the two address settings (TOURS_HOST and APP_HOST)", () => {
     });
   }
 });
+
+describe("the mail vars of a Worker install", () => {
+  it("update keeps the mail vars written by hand, and never a password written as a var", () => {
+    const root = mkdtempSync(join(tmpdir(), "setup-mail-"));
+    try {
+      const mailVars = { MAIL_MODE: "smtp", MAIL_FROM: "no-reply@example.test", SMTP_HOST: "mail.example.test", SMTP_PORT: "587", SMTP_USER: "no-reply@example.test", SMTP2_HOST: "backup.example.test", SMTP2_PORT: "465", SMTP2_USER: "backup@example.test" };
+      const vars = { PUBLIC_IMAGE_BASE: "", TOURS_HOST: "", APP_HOST: "", ...mailVars, SMTP_PASSWORD: "made-up-password", SMTP2_PASSWORD: "made-up-second" };
+      writeFileSync(join(root, DEPLOY_CONFIG), JSON.stringify({ name: "demo-platform", vars }));
+      const install = readInstall(root);
+      expect(install?.keptVars).toEqual(mailVars);
+      expect(JSON.stringify(install)).not.toContain("made-up");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

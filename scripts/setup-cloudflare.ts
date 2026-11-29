@@ -222,7 +222,11 @@ const HOST_VARS = ["TOURS_HOST", "APP_HOST"] as const;
  * not drop. IMG_HOST, the optional third address, is one of them: an install sets it by
  * hand beside TOURS_HOST and APP_HOST.
  */
-const KEPT_VARS = ["STORAGE_ALLOWANCE_BYTES", "SITE_HOST", "INVITE_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS", "HOME_URL", "SOURCE_URL"] as const;
+const KEPT_VARS = [
+  "STORAGE_ALLOWANCE_BYTES", "SITE_HOST", "INVITE_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS", "HOME_URL", "SOURCE_URL",
+  // The mail settings (src/cloudflare/mail.ts), without the two passwords: those are secrets, never vars.
+  "MAIL_MODE", "MAIL_FROM", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP2_HOST", "SMTP2_PORT", "SMTP2_USER",
+] as const;
 
 /** The comment line in wrangler.deploy.jsonc that records a confirmed address not attached yet. */
 const PENDING_LINE = /^\/\/ setup:cloudflare: address (\S+) confirmed, not attached yet; attached before: (\S+)$/m;
@@ -307,8 +311,8 @@ export function deployConfigText(root: string, install: Install & { databaseId: 
   // A storage allowance, a link host (SITE_HOST), who to ask for an invite
   // (INVITE_CONTACT), the app's download page (DOWNLOAD_URL), a sign-in lifetime
   // (SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS, CONNECTION_MAX_DAYS), the site's home page
-  // (HOME_URL) or the address of the copy's source code (SOURCE_URL) set by hand in the
-  // install's file is written back as it was, too.
+  // (HOME_URL), the address of the copy's source code (SOURCE_URL) or a mail var set by hand
+  // in the install's file is written back as it was, too.
   c.vars = { ...(c.vars ?? {}), PUBLIC_IMAGE_BASE: install.publicImageBase, ...(install.hostVars ?? {}), ...(install.keptVars ?? {}) };
   const pending =
     install.domain && install.pending
@@ -320,7 +324,9 @@ export function deployConfigText(root: string, install: Install & { databaseId: 
     "// name, database id, address, PUBLIC_IMAGE_BASE, TOURS_HOST, APP_HOST, IMG_HOST,\n" +
     "// STORAGE_ALLOWANCE_BYTES, SITE_HOST, INVITE_CONTACT, DOWNLOAD_URL, the sign-in\n" +
     "// lifetimes SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and CONNECTION_MAX_DAYS, and\n" +
-    "// HOME_URL and SOURCE_URL.\n" +
+    "// HOME_URL and SOURCE_URL, and the mail vars MAIL_MODE, MAIL_FROM, SMTP_HOST,\n" +
+    "// SMTP_PORT, SMTP_USER, SMTP2_HOST, SMTP2_PORT and SMTP2_USER (the mail passwords\n" +
+    "// are secrets).\n" +
     pending +
     JSON.stringify(c, null, 2) +
     "\n"
