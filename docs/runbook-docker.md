@@ -402,6 +402,8 @@ Keeping Debian and Docker patched is yours to do, for example with `apt-get upda
 
 ### Going back to an earlier version
 
+Going back below the version with the Personal plan on a site that sells it: remove `STRIPE_PRICE_ID_PERSONAL` first, restart and wait 35 minutes, so every Personal checkout has expired. The older version reads a Personal subscriber as a monthly Essentials one: 5 GB, and "$7 a month" in the plan's title, while Stripe keeps charging $36 a year.
+
 Going back below 0.1.76 on a site that sells the yearly price: remove `STRIPE_PRICE_ID_YEARLY` first, restart and wait 35 minutes, so every checkout made for a plan has expired. The older version offers the open pending checkout again whatever its plan, so a person who chose monthly could be shown a yearly checkout still open. Yearly subscribers keep paying their yearly price at Stripe; the older version's Account page shows them "$7 a month" in the plan's title.
 
 Going back to a version before 0.1.38 is refused once a tour is restricted: on cPanel, `cpanel.sh` refuses it (unless `--no-restricted-tours-checked-by-hand` states that someone checked by hand, and only when it cannot read the database). On this route nothing checks it for you before you start an earlier image: only the database stands in the way, whose triggers make an earlier version's publish or rename of a restricted tour fail instead of making it public. Version 0.1.38 brings who may view a tour. A version before it does not know that setting, so once any tour has been made `people` or `me`, or is being changed to or from that, never start an earlier image on the same data: it could show that tour to anyone.
