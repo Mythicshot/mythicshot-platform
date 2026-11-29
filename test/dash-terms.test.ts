@@ -158,7 +158,7 @@ describe("what the script may do", () => {
     expect(TERMS_JS).toContain('if (method !== "GET") headers["X-Csrf-Token"] = csrf;');
     // Where it goes: /signin, or a dashboard tab named in ?next=, else Tours.
     expect([...TERMS_JS.matchAll(/location\.replace\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['"/signin"', "next(", "next("]);
-    expect(TERMS_JS).toContain('var BACK_TO = ["/images","/gifs","/tours","/storage","/connections","/account","/admin"];');
+    expect(TERMS_JS).toContain('var BACK_TO = ["/images","/gifs","/tours","/storage","/connections","/settings","/account","/admin"];');
     expect(TERMS_JS).toContain('return BACK_TO.indexOf(path) >= 0 ? path : "/tours";');
     // Links: the strict shape, a new tab, no opener, no referrer; the label as text.
     expect(TERMS_JS).toContain('l.url.length <= 300 && LINK.test(l.url)');

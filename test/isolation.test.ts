@@ -318,7 +318,7 @@ const LISTS: Record<string, { path: string; holds: string; only?: "token" | "ses
   "GET /api/v1/terms/agreed": { path: "/api/v1/terms/agreed", holds: "the version of the site's terms the caller's own account agreed to last, and when", only: "session" },
   "GET /api/v1/account/data": { path: "/api/v1/account/data", holds: "whether a download of all of the caller's own workspace's data is being prepared or sent", only: "session" },
   "GET /api/v1/billing": { path: "/api/v1/billing", holds: "where the caller's own workspace stands with billing: its state, dates, usage and allowance", only: "session" },
-  "GET /api/v1/workspace/credit-line": { path: "/api/v1/workspace/credit-line", holds: "the caller's own workspace's credit line switch, whether its plan lets it use it, and whether the site shows the line", only: "session" },
+  "GET /api/v1/workspace/credit-line": { path: "/api/v1/workspace/credit-line", holds: "the caller's own workspace's credit line switch, whether its plan lets it use it, whether the site shows the line, and why the switch is locked (its plan or the site's setting)", only: "session" },
 };
 
 /**
@@ -482,6 +482,8 @@ const OPEN: Record<string, { reason: string; samples: (w: World) => Sample[]; by
   "GET /dash/storage.js": { reason: "the Storage page's script, fixed text", samples: () => [{ method: "GET", path: "/dash/storage.js" }] },
   "GET /connections": { reason: "the dashboard's Connections page, fixed text the same for everyone; the connections it shows and the codes it confirms go through the API", samples: () => [{ method: "GET", path: "/connections" }] },
   "GET /dash/connections.js": { reason: "the Connections page's script, fixed text", samples: () => [{ method: "GET", path: "/dash/connections.js" }] },
+  "GET /settings": { reason: "the dashboard's Settings page, fixed text the same for everyone; the switch it shows and why it is locked its script asks the API for", samples: () => [{ method: "GET", path: "/settings" }] },
+  "GET /dash/settings.js": { reason: "the Settings page's script, fixed text", samples: () => [{ method: "GET", path: "/dash/settings.js" }] },
   "GET /admin": { reason: "the dashboard's Admin page, fixed text the same for everyone; its script asks the admin routes only for an admin's session, and they answer no one else", samples: () => [{ method: "GET", path: "/admin" }] },
   "GET /dash/admin.js": { reason: "the Admin page's script, fixed text", samples: () => [{ method: "GET", path: "/dash/admin.js" }] },
   "GET /dash/account.js": { reason: "the Account page's script, fixed text", samples: () => [{ method: "GET", path: "/dash/account.js" }] },

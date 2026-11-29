@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { MANROPE_FACE } from "../src/brand-css.ts";
 import { makeDeps, seedAccount } from "#harness";
 import { ACCOUNT_EMAIL_HTML, ACCOUNT_EMAIL_JS } from "../src/dash/account-email.ts";
-import { ACCOUNT_HTML, ACCOUNT_JS, CREDIT_SWITCH_WORDS } from "../src/dash/account.ts";
+import { ACCOUNT_HTML, ACCOUNT_JS } from "../src/dash/account.ts";
 import { DASH_LINK_PAGES, DASH_PAGES } from "../src/dash/routes.ts";
 import { DASH_JS } from "../src/dash/script.ts";
 import { DASH_CSS } from "../src/dash/style.ts";
@@ -71,7 +71,7 @@ async function signedIn(deps: Parameters<typeof seedAccount>[0], opts: { admin?:
 
 // ---- The wording ----
 
-const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Account", "Admin", "This page needs JavaScript."];
+const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "This page needs JavaScript."];
 
 /** Not in the mockups: the line under the address when the site cannot send mail, the server's own sentence (review follow-up L6). */
 const MAIL_OFF_LINE = "This site cannot send mail, so an email address cannot be changed here.";
@@ -86,10 +86,6 @@ const ACCOUNT_WORDING = [
   "Change",
   MAIL_OFF_LINE,
   "Workspace",
-  // The credit line's switch (src/credit.ts), hidden unless the workspace may switch the line off.
-  // Its two strings are the proposed, not yet approved, CREDIT_SWITCH_WORDS.
-  CREDIT_SWITCH_WORDS.label,
-  CREDIT_SWITCH_WORDS.help,
   // 0.1.53: the line on the site's terms, hidden unless the account has agreed to a version
   // (its sentence is filled by the script; test/dash-terms.test.ts pins it).
   "\u2713",
@@ -440,7 +436,7 @@ describe("the Account page and the page an email-change link opens", () => {
       for (const id of asked) expect(ids.has(id), `${p.path} #${id}`).toBe(true);
     }
     const account = new FakeDocument(ACCOUNT_HTML);
-    expect(account.root.all().filter((e) => /\bmessage\b/.test(e.className) && e.parent?.tagName !== "noscript").map((m) => m.id).sort()).toEqual(["account-message", "change-message", "credit-message", "data-message"]);
+    expect(account.root.all().filter((e) => /\bmessage\b/.test(e.className) && e.parent?.tagName !== "noscript").map((m) => m.id).sort()).toEqual(["account-message", "change-message", "data-message"]);
     // The two dialogs: tied to their titles and texts, outside the part of the page made inert while one is open.
     const dialogs = account.body.all().filter((e) => e.getAttribute("role") === "dialog");
     expect(dialogs.map((d) => [d.getAttribute("aria-modal"), d.getAttribute("aria-labelledby"), d.getAttribute("aria-describedby")])).toEqual([

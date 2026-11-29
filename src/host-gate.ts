@@ -203,6 +203,8 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "GET /dash/storage.js": "app",
   "GET /connections": "app",
   "GET /dash/connections.js": "app",
+  "GET /settings": "app",
+  "GET /dash/settings.js": "app",
   "GET /admin": "app",
   "GET /dash/admin.js": "app",
   // Billing's pages and scripts (src/dash/billing.ts), registered only with billing switched on.

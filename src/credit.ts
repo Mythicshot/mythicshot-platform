@@ -24,8 +24,10 @@
 // onlineItemFiles (src/media.ts), as linksUpSql is. creditRuleOf is the same rule in TypeScript,
 // over a billing row, for the dashboard's request; test/credit.test.ts holds the two together.
 //
-// The dashboard's request, GET and PUT /api/v1/workspace/credit-line, reads and changes the
-// caller's own workspace's flag only: the workspace is the session's, the body names none.
+// The dashboard's request, GET and PUT /api/v1/workspace/credit-line (the Settings page,
+// src/dash/settings.ts), reads and changes the caller's own workspace's flag only: the workspace
+// is the session's, the body names none. Its answer says why the switch is locked (`locked`),
+// from creditRuleOf's lock, so the page can say why without a rule of its own.
 import type { Hono } from "hono";
 import { requireAuth } from "./auth.ts";
 import { auditStatement } from "./audit.ts";
@@ -91,23 +93,38 @@ export function creditOf(config: CreditConfig, value: unknown): Credit {
   };
 }
 
-/** Where a workspace stands for the credit: the stamp, and whether its switch may hide the line. */
-export type CreditRule = { stamp: boolean; mayHide: boolean };
+/**
+ * Why a workspace's plan keeps its switch from hiding the line, by the rows of the owner's table:
+ * "trial" (on its trial, running or past its days: the stamp, the line always), "personal" (a
+ * Mythicshot Personal subscriber) or "lapsed" (a canceled or unpaid subscription in its grace).
+ * Each needs billing: a site without it has none of them.
+ */
+export type CreditLock = "trial" | "personal" | "lapsed";
 
-/** creditSql's rule over a billing row (BILLING_COLUMNS_SQL); every workspace of a site without billing may hide it. */
+/** Where a workspace stands for the credit: the stamp, whether its switch may hide the line, and if not, why (null when it may). */
+export type CreditRule = { stamp: boolean; mayHide: boolean; lock: CreditLock | null };
+
+const ruleOf = (lock: CreditLock | null): CreditRule => ({ stamp: lock === "trial", mayHide: lock === null, lock });
+
+/**
+ * creditSql's rule over a billing row (BILLING_COLUMNS_SQL); every workspace of a site without
+ * billing may hide it. The rule is the lock alone: the stamp is the trial's, and the switch may
+ * hide the line exactly when nothing locks it, so the three can never disagree.
+ */
 export function creditRuleOf(config: CreditConfig, row: BillingRow | null, now: number): CreditRule {
-  if (!billingConfigured(config)) return { stamp: false, mayHide: true };
-  if (row === null) return { stamp: false, mayHide: false };
+  if (!billingConfigured(config)) return ruleOf(null);
+  // No row: what creditOf shows for no row (the line, no stamp), as a lapsed subscription has it.
+  if (row === null) return ruleOf("lapsed");
   const s = standingOf(row, now);
-  if (s.kind === "subscribed") return { stamp: false, mayHide: row.plan !== "personal" };
-  if (s.kind === "exempt") return { stamp: false, mayHide: true };
-  if (s.kind === "ended") return { stamp: false, mayHide: false };
-  return { stamp: true, mayHide: false };
+  if (s.kind === "subscribed") return ruleOf(row.plan === "personal" ? "personal" : null);
+  if (s.kind === "exempt") return ruleOf(null);
+  if (s.kind === "ended") return ruleOf("lapsed");
+  return ruleOf("trial");
 }
 
 // ---- The dashboard's request ----
 
-/** Where the Account page reads and changes the switch. */
+/** Where the Settings page reads and changes the switch. */
 export const CREDIT_LINE_PATH = "/api/v1/workspace/credit-line";
 
 /** Changes of the switch, counted per workspace (workspaceKey). */
@@ -130,10 +147,18 @@ async function rowOf(deps: Deps, workspaceId: string): Promise<{ off: boolean; r
   return { off: row.off === 1, rule: creditRuleOf(deps.config, billing ? (row as BillingRow) : null, deps.now()) };
 }
 
-/** The answer of both requests: the stored switch, whether this workspace may use it, and whether its pages show the line now. */
+/** Why the switch is locked, in the answer: the plan's lock, or "site_off" while the site's CREDIT_LINE setting has the line off (which wins). */
+export type CreditLocked = CreditLock | "site_off" | null;
+
+/**
+ * The answer of both requests: the stored switch, whether this workspace may use it, whether its
+ * pages show the line now, whether the site has the line off, and why the switch is locked (null
+ * exactly when may_hide is true). All of it is the session's own workspace's.
+ */
 function stateOf(deps: Deps, s: { off: boolean; rule: CreditRule }) {
   const siteOff = deps.config.creditLine === false;
-  return { hidden: s.off, may_hide: s.rule.mayHide && !siteOff, shown: !siteOff && !(s.off && s.rule.mayHide), site_off: siteOff };
+  const locked: CreditLocked = siteOff ? "site_off" : s.rule.lock;
+  return { hidden: s.off, may_hide: locked === null, shown: !siteOff && !(s.off && s.rule.mayHide), site_off: siteOff, locked };
 }
 
 const noWorkspace = () => apiError(404, "not_found", "no such workspace");

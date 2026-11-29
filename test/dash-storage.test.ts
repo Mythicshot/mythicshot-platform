@@ -67,6 +67,7 @@ const STORAGE_WORDING = [
   "Tours",
   "Storage",
   "Connections",
+  "Settings",
   "Account",
   "Admin",
   "This page needs JavaScript.",
@@ -246,7 +247,7 @@ describe("the Storage page", () => {
     const navEnd = STORAGE_HTML.indexOf("</nav>");
     expect(navEnd).toBeGreaterThanOrEqual(0);
     for (const path of ["/images", "/gifs"]) for (const text of [STORAGE_HTML.slice(navEnd), STORAGE_JS]) expect(text, path).not.toContain(path);
-    expect(doc.body.all().filter((e) => e.tagName === "a" && !inSourceLine(e)).map((a) => a.getAttribute("href"))).toEqual(["/images", "/gifs", "/tours", "/storage", "/connections", "/account", "/admin"]);
+    expect(doc.body.all().filter((e) => e.tagName === "a" && !inSourceLine(e)).map((a) => a.getAttribute("href"))).toEqual(["/images", "/gifs", "/tours", "/storage", "/connections", "/settings", "/account", "/admin"]);
     for (const api of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "createContextualFragment", "DOMParser", "srcdoc", "confirm(", "alert(", "prompt("]) expect(STORAGE_JS, api).not.toContain(api);
   });
 

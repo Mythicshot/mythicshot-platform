@@ -167,13 +167,8 @@ function openPage(html: string, js: string, url: string, respond: Responder, tim
   return tab;
 }
 
-/** The credit line's switch as a workspace that may not use it sees it (src/credit.ts): the Account page shows no switch. */
-const NO_SWITCH: Answer = { status: 200, json: { hidden: false, may_hide: false, shown: true, site_off: false } };
-const CREDIT = "/api/v1/workspace/credit-line";
-
-/** The answers, with the credit line's switch answered NO_SWITCH unless the table answers it. */
 function answers(table: Record<string, Answer | Answer[]>): Responder {
-  const queues = new Map(Object.entries({ [`GET ${CREDIT}`]: NO_SWITCH, ...table }).map(([k, v]) => [k, Array.isArray(v) ? [...v] : [v]]));
+  const queues = new Map(Object.entries(table).map(([k, v]) => [k, Array.isArray(v) ? [...v] : [v]]));
   return (req) => {
     const q = queues.get(`${req.method} ${req.path}`);
     if (!q || q.length === 0) throw new Error(`unexpected request ${req.method} ${req.path}`);
@@ -275,9 +270,7 @@ describe("the Account page", () => {
       expect([button.getAttribute("type"), button.className]).toEqual(["button", "btn sm quiet"]);
       expect(row.contains(tab.doc.getElementById(button.getAttribute("aria-describedby")!))).toBe(true);
     }
-    // The switch's state is asked beside the sessions (src/credit.ts); this workspace may not use it, so none shows.
-    expect(tab.fetched.map((f) => `${f.method} ${f.path}`)).toEqual(["GET /api/v1/session", `GET ${CREDIT}`, "GET /api/v1/sessions"]);
-    expect(tab.$("row-credit").shown).toBe(false);
+    expect(tab.fetched.map((f) => `${f.method} ${f.path}`)).toEqual(["GET /api/v1/session", "GET /api/v1/sessions"]);
     for (const f of tab.fetched) expect([f.init.credentials, f.headers], f.path).toEqual(["same-origin", {}]);
     expect([tab.$("account-message").hidden, tab.$("dash-load").textContent]).toEqual([true, ""]);
     // The page leaves the address bar alone.
@@ -562,57 +555,6 @@ const HOSTILE: unknown[] = [
   "",
 ];
 
-describe("the Account page's credit line switch", () => {
-  const MAY: Answer = { status: 200, json: { hidden: false, may_hide: true, shown: true, site_off: false } };
-
-  it("shows only to a workspace that may switch the line off, on while the line shows, under the workspace", async () => {
-    for (const [answer, shown] of [[NO_SWITCH, false], [{ status: 200, json: { hidden: true, may_hide: false, shown: false, site_off: true } }, false], [{ status: 500, json: {} }, false], ["network", false], [MAY, true]] as [Answer, boolean][]) {
-      const tab = account({ [`GET ${CREDIT}`]: answer });
-      await tab.settle();
-      expect([tab.$("row-credit").shown, tab.$("credit-hint").shown], JSON.stringify(answer)).toEqual([shown, shown]);
-      // The rest of the page shows whatever the switch's request answered.
-      expect(tab.$("account").hidden, JSON.stringify(answer)).toBe(false);
-      expect(sessionRows(tab)).toHaveLength(3);
-    }
-    const on = account({ [`GET ${CREDIT}`]: MAY });
-    await on.settle();
-    expect(on.$("credit-line").checked).toBe(true);
-    const off = account({ [`GET ${CREDIT}`]: { status: 200, json: { hidden: true, may_hide: true, shown: false, site_off: false } } });
-    await off.settle();
-    expect(off.$("credit-line").checked).toBe(false);
-    // Under the workspace, in the details.
-    const details = off.$("h-details").parent!.all().filter((e) => e.className === "row" && e.shown).map((r) => r.id);
-    expect(details.slice(-2)).toEqual(["", "row-credit"]);
-  });
-
-  it("a change asks PUT at once with the anti-forgery header; while it runs the box is disabled; a failure puts it back and says so; a lost session signs out", async () => {
-    const tab = account({ [`GET ${CREDIT}`]: MAY, [`PUT ${CREDIT}`]: { status: 200, json: { hidden: true, may_hide: true, shown: false, site_off: false } } });
-    await tab.settle();
-    const box = tab.$("credit-line");
-    box.click();
-    expect([box.checked, box.disabled]).toEqual([false, true]);
-    await tab.settle();
-    const put = tab.fetched.find((f) => f.method === "PUT")!;
-    expect([put.path, put.headers, put.body, put.init.credentials]).toEqual([CREDIT, { "content-type": "application/json", "X-Csrf-Token": CSRF }, '{"hidden":true}', "same-origin"]);
-    expect([box.checked, box.disabled, tab.$("credit-message").hidden]).toEqual([false, false, true]);
-
-    for (const answer of [{ status: 409, json: { error: "credit_line_required" } }, { status: 403, json: { error: "bad_csrf" } }, { status: 500, json: {} }, "network"] as Answer[]) {
-      const t = account({ [`GET ${CREDIT}`]: MAY, [`PUT ${CREDIT}`]: answer });
-      await t.settle();
-      t.$("credit-line").click();
-      await t.settle();
-      expect([t.$("credit-line").checked, t.$("credit-line").disabled], JSON.stringify(answer)).toEqual([true, false]);
-      expect(t.$("credit-message").hidden, JSON.stringify(answer)).toBe(false);
-      expect(t.$("credit-message").textContent.length, JSON.stringify(answer)).toBeGreaterThan(10);
-    }
-    const gone = account({ [`GET ${CREDIT}`]: MAY, [`PUT ${CREDIT}`]: SIGNED_OUT });
-    await gone.settle();
-    gone.$("credit-line").click();
-    await gone.settle();
-    expect(gone.left()).toBe("/signin");
-  });
-});
-
 describe("the Account page's download card", () => {
   // The links to other sites, but the source line at the foot of every page (test/source-link.test.ts).
   const anchors = (tab: Tab) => tab.doc.root.all().filter((e) => e.tagName === "a" && !(e.getAttribute("href") ?? "").startsWith("/") && !inSourceLine(e));
@@ -653,7 +595,7 @@ describe("the Account page's download card", () => {
     const cards = tab.$("account").children.filter((c): c is FakeElement => c instanceof FakeElement && c.className === "card");
     expect(cards.map((c) => c.all().find((e) => e.tagName === "h2")!.id)).toEqual(["h-details", "h-download", "h-data", "h-where"]);
     // It asks nothing more than the page did.
-    expect(tab.fetched.map((f) => `${f.method} ${f.path}`)).toEqual(["GET /api/v1/session", `GET ${CREDIT}`, "GET /api/v1/sessions"]);
+    expect(tab.fetched.map((f) => `${f.method} ${f.path}`)).toEqual(["GET /api/v1/session", "GET /api/v1/sessions"]);
   });
 
   it("without download_url, or with null, there is no card and no link, and the page reads as it did", async () => {

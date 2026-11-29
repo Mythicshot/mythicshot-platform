@@ -43,24 +43,9 @@
 // and the focus stays inside it. When a box closes the focus goes back to Change. Message
 // lines are hidden while they have nothing to say.
 //
-// The credit line's switch (src/credit.ts), the details card's last row, under the workspace: one
-// checkbox, on while the workspace's tours, images and clips show "Made with Mythicshot". Shown
-// only to a workspace that may switch the line off (GET /api/v1/workspace/credit-line says
-// may_hide: an Essentials subscription, an exempt workspace, every workspace of a site without
-// billing; never while the site's CREDIT_LINE setting has the line off). Changing it asks PUT
-// /api/v1/workspace/credit-line at once; while that runs the box is disabled, and a request that
-// fails puts the box back and says the dashboard's own failure sentence (Dash.failure).
-import { escapeHtml } from "../signin/invite.ts";
+// The credit line's switch, which was the details card's last row, is the Settings page's now
+// (src/dash/settings.ts).
 import { dashHtml } from "./shell.ts";
-
-/**
- * The switch's words. UNAPPROVED wording: proposed for the owner's approval; swap these two
- * strings once approved (they are the only words of the switch, set here and nowhere else).
- */
-export const CREDIT_SWITCH_WORDS = {
-  label: "Show \"Made with Mythicshot\" on shared pages",
-  help: "A small line under your tours, images and clips that links to Mythicshot.",
-} as const;
 
 const ACCOUNT_MAIN = `  <div id="account-page">
   <h1 id="h-page" tabindex="-1">Account</h1>
@@ -72,9 +57,6 @@ const ACCOUNT_MAIN = `  <div id="account-page">
       <div class="row"><span>Email address</span><span class="r"><span id="account-email"></span><button type="button" class="btn sm quiet" id="email-change" hidden>Change</button></span></div>
       <p class="hint" id="email-off" hidden>This site cannot send mail, so an email address cannot be changed here.</p>
       <div class="row"><span>Workspace</span><span class="r" id="account-workspace"></span></div>
-      <div class="row" id="row-credit" hidden><label for="credit-line">${escapeHtml(CREDIT_SWITCH_WORDS.label)}</label><span class="r"><input type="checkbox" id="credit-line" aria-describedby="credit-hint credit-message"></span></div>
-      <p class="hint" id="credit-hint" hidden>${escapeHtml(CREDIT_SWITCH_WORDS.help)}</p>
-      <p class="message" id="credit-message" role="status" aria-live="polite" hidden></p>
       <p class="terms-agreed" id="terms-agreed" hidden><span class="terms-check" aria-hidden="true">✓</span> <span id="terms-agreed-text"></span> <a href="/terms?read" id="terms-read">Read them</a></p>
     </div>
     <div class="card" id="download-card" hidden>
@@ -322,41 +304,6 @@ export const ACCOUNT_JS = `(function () {
     Dash.api("POST", "/api/v1/account/email", { email: value }).then(settle, function () { settle(null); });
   }
 
-  // ---- The credit line's switch ----
-
-  var CREDIT_PATH = "/api/v1/workspace/credit-line";
-
-  // Shown only when the server says this workspace may switch the line off; the box is on while the line shows.
-  function showCredit(res) {
-    if (res === null || res.status !== 200 || res.data === null || typeof res.data !== "object" || res.data.may_hide !== true) return;
-    $("credit-line").checked = res.data.hidden !== true;
-    $("row-credit").hidden = false;
-    $("credit-hint").hidden = false;
-  }
-
-  function switchCredit() {
-    var box = $("credit-line");
-    var message = $("credit-message");
-    var wanted = box.checked;
-    sayIn(message, "");
-    box.disabled = true;
-    box.setAttribute("aria-busy", "true");
-    function back(res) {
-      box.checked = !wanted;
-      box.removeAttribute("aria-busy");
-      box.disabled = false;
-      sayIn(message, Dash.failure(res));
-      box.focus();
-    }
-    Dash.api("PUT", CREDIT_PATH, { hidden: !wanted }).then(function (res) {
-      if (res.status === 401) { Dash.signedOut(); return; }
-      if (res.status !== 200 || res.data === null || typeof res.data !== "object") { back(res); return; }
-      box.checked = res.data.hidden !== true;
-      box.removeAttribute("aria-busy");
-      box.disabled = false;
-    }, function () { back(null); });
-  }
-
   // ---- Download all my data ----
 
   // The address the server answers for the file: one path of this site, of exactly this shape.
@@ -407,7 +354,6 @@ export const ACCOUNT_JS = `(function () {
 
   function startPage() {
     $("data-download").addEventListener("click", downloadData);
-    $("credit-line").addEventListener("change", switchCredit);
     $("signout").addEventListener("click", function () {
       leave($("signout"), $("signout-everywhere"), function () { return Dash.api("POST", "/api/v1/signout"); });
     });
@@ -455,11 +401,7 @@ export const ACCOUNT_JS = `(function () {
     $("email-change").hidden = !who.emailChange;
     $("email-off").hidden = who.emailChange;
     showAgreement(who.agreed);
-    // The switch is a convenience: its request failing leaves it hidden and the page as before.
-    var credit = Dash.api("GET", CREDIT_PATH).then(showCredit, function () {});
     return Dash.api("GET", "/api/v1/sessions").then(showSessions, function () { return null; }).then(function (shown) {
-      return credit.then(function () { return shown; });
-    }).then(function (shown) {
       if (shown === "out") { Dash.signedOut(); return; }
       if (shown !== true) sayIn($("account-message"), Dash.failure(shown));
       $("account").hidden = false;

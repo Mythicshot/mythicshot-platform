@@ -170,6 +170,8 @@ const GATE: Record<string, Entry> = {
   "GET /dash/storage.js": page("/dash/storage.js"),
   "GET /connections": page("/connections"),
   "GET /dash/connections.js": page("/dash/connections.js"),
+  "GET /settings": page("/settings"),
+  "GET /dash/settings.js": page("/dash/settings.js"),
   "GET /admin": page("/admin"),
   "GET /dash/admin.js": page("/dash/admin.js"),
   "GET /account": page("/account"),
