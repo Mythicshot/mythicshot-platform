@@ -419,7 +419,7 @@ describe("the listener", () => {
     expect(row).toMatchObject({ stripe_customer_id: "cus_A", stripe_subscription_id: "sub_A", subscription_status: "active", subscription_period_end: 1_900_000_000_000, checkout_session_id: null, checkout_created_at: null });
     expect(await rowOf(s.deps, s.b.workspaceId)).toEqual(bBefore);
     expect((await usageOf(s.deps, s.a.workspaceId)).allowance).toBe(PLAN_BYTES);
-    expect(await s.deps.db.all("SELECT event, workspace_id, detail FROM audit WHERE event = 'billing_changed'")).toEqual([{ event: "billing_changed", workspace_id: s.a.workspaceId, detail: '{"status":"active","was":"none","cancelling":0,"linked":1}' }]);
+    expect(await s.deps.db.all("SELECT event, workspace_id, detail FROM audit WHERE event = 'billing_changed'")).toEqual([{ event: "billing_changed", workspace_id: s.a.workspaceId, detail: '{"status":"active","was":"none","cancelling":0,"linked":1,"plan":"none","plan_was":"none"}' }]);
     expect(s.stripe.to("/v1/subscriptions/sub_A").length).toBe(1);
   });
 

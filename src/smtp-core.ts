@@ -44,12 +44,21 @@ export type SmtpReason = "connect" | "tls" | "auth" | "refused" | "timeout";
 export class SmtpError extends Error {
   readonly reason: SmtpReason;
   readonly bodyWritten: boolean;
-  constructor(reason: SmtpReason, bodyWritten: boolean = false) {
+  /**
+   * For the monitor's record of the site's mail only (src/mail-record.ts), and set only on what is
+   * no fault of the mail server: `check` when this client refused the mail before any connection,
+   * `recipient` when the server's own reply refused the recipient (RCPT TO answered, not 250 or
+   * 251), `queue` when the queue was full. Null for everything else, a wait that ran out or a
+   * connection that dropped at any stage included: those count as failures. Nothing else decides on it.
+   */
+  readonly failedAt: SmtpStage | "queue" | null;
+  constructor(reason: SmtpReason, bodyWritten: boolean = false, failedAt: SmtpStage | "queue" | null = null) {
     super(`smtp: ${reason}`);
     this.name = "SmtpError";
     this.reason = reason;
     // The other three end the conversation before any message, whatever the caller says.
     this.bodyWritten = bodyWritten === true && (reason === "refused" || reason === "timeout");
+    this.failedAt = failedAt === "queue" || (SMTP_STAGES as readonly unknown[]).includes(failedAt) ? failedAt : null;
   }
 }
 
@@ -511,6 +520,7 @@ async function expectCode(pending: Promise<Reply>, codes: number[], otherwise: S
  * `data`, `body` (the message was written), `done` (the server took it). Holds no text.
  */
 export type SmtpStage = "check" | "connect" | "greeting" | "hello" | "starttls" | "auth" | "sender" | "recipient" | "data" | "body" | "done";
+export const SMTP_STAGES: readonly SmtpStage[] = ["check", "connect", "greeting", "hello", "starttls", "auth", "sender", "recipient", "data", "body", "done"];
 
 /** The conversation, from the greeting to the server taking the message. `bodyWritten` is called when the message leaves. */
 async function converse(wire: Wire, connection: SmtpConnection, s: SmtpSettings, mail: Mail, message: string, bodyWritten: () => void, at: (stage: SmtpStage) => void): Promise<void> {
@@ -518,7 +528,9 @@ async function converse(wire: Wire, connection: SmtpConnection, s: SmtpSettings,
   at("sender");
   await expectCode(wire.ask(`MAIL FROM:<${s.from}>\r\n`), [250], "refused");
   at("recipient");
-  await expectCode(wire.ask(`RCPT TO:<${mail.to}>\r\n`), [250, 251], "refused");
+  const rcpt = await wire.ask(`RCPT TO:<${mail.to}>\r\n`);
+  // The server's own reply refused the recipient: the same `refused` as before, marked for the record only.
+  if (rcpt.code !== 250 && rcpt.code !== 251) throw new SmtpError("refused", false, "recipient");
   at("data");
   await expectCode(wire.ask("DATA\r\n"), [354], "refused");
   at("body");
@@ -587,7 +599,9 @@ export function checkOnce(s: SmtpSettings, open: (s: SmtpSettings) => Promise<Sm
 /** One conversation: a send for `{ mail }` (whatever the mail is), a check of the sign-in alone for null. */
 async function run(s: SmtpSettings, open: (s: SmtpSettings) => Promise<SmtpConnection>, sending: { mail: Mail } | null, opts: SendOptions): Promise<void> {
   const limits = opts.limits ?? SMTP_LIMITS;
+  let reached: SmtpStage = "check";
   const at = (stage: SmtpStage) => {
+    reached = stage;
     try {
       opts.stage?.(stage);
     } catch {
@@ -635,7 +649,9 @@ async function run(s: SmtpSettings, open: (s: SmtpSettings) => Promise<SmtpConne
     }
   } catch (error) {
     // Only this file's own fixed reasons leave it, with whether the message had left.
-    throw new SmtpError(error instanceof SmtpError ? error.reason : "refused", bodyWritten);
+    // `recipient` only from the server's refusal above, `check` only before any connection; a wait or a drop is neither.
+    const failedAt = error instanceof SmtpError && error.failedAt === "recipient" ? "recipient" : reached === "check" ? "check" : null;
+    throw new SmtpError(error instanceof SmtpError ? error.reason : "refused", bodyWritten, failedAt);
   } finally {
     if (total !== null) clearTimeout(total);
     wire?.close();
@@ -685,7 +701,7 @@ export function failoverMailer(routes: readonly SmtpRoute[]): Mailer {
   };
   return {
     send(mail: Mail): Promise<void> {
-      if (held >= MAIL_QUEUE_MAX + 1) return Promise.reject(new SmtpError("refused", false));
+      if (held >= MAIL_QUEUE_MAX + 1) return Promise.reject(new SmtpError("refused", false, "queue"));
       held += 1;
       const run = chain.then(() => one(mail)).finally(() => {
         held -= 1;

@@ -17,6 +17,8 @@
 //   node dist/node/admin.js audit-hold --workspace <workspace id> on|off
 //   node dist/node/admin.js audit-hold list
 //   node dist/node/admin.js r2-check
+//   node dist/node/admin.js monitor
+//   node dist/node/admin.js monitor --forget-safety-copy
 //   node dist/node/admin.js files-copy --from disk --to r2 --app-is-stopped [--dry-run] [--remove-extra]
 //   node dist/node/admin.js files-copy --from r2 --to disk --app-is-stopped [--dry-run] [--remove-extra]
 //
@@ -36,7 +38,7 @@
 // process's environment: app.cjs hands over what the settings file says (RECOVERY_LINKS),
 // and run as its own file the gate is what the environment of process 1 says, which in
 // the container is the app started from the stack's .env.
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEmail } from "../accounts.ts";
@@ -45,12 +47,15 @@ import { AUDIT_KEEP_SETTING, AUDIT_TRIM_SETTING, HOLD_NOT_HELD, NODE_MAX_BATCHES
 import { billingSweep, clearClaim, clearClaimLine, sweepLines, youngWarningClaims } from "../billing-sweep.ts";
 import { clearStorageClaim, clearStorageClaimLine, storageSweep, storageSweepLines, youngStorageClaims } from "../storage-alert.ts";
 import type { Mailer } from "../mail.ts";
+import { recordingMailer } from "../mail-record.ts";
+import { monitorLines, runMonitor, underRunLock } from "../monitor.ts";
+import { forgetSafetyCopy } from "../monitor-checks.ts";
 import type { Config, Deps, FileStore } from "../ports.ts";
 import { removalSwitchedOn } from "../removal-rules.ts";
 import { stripeOverFetch, type Stripe } from "../stripe.ts";
 import { listTerms, parseTerms, publishTerms, showTerms, TERMS_LIMITS } from "../terms.ts";
 import { parseUsername } from "../usernames.ts";
-import { configFromEnv, fileStoreFromEnv, mailFromEnv, NODE_SETTINGS } from "./config.ts";
+import { configFromEnv, fileStoreFromEnv, mailFromEnv, NODE_SETTINGS, operatorMailFromEnv } from "./config.ts";
 import { NodeDb } from "./db.ts";
 import { makeFileStores, siteFileStores, type FileStoreSettings, type ListableStore } from "./file-stores.ts";
 import { byPrefix, checkMarkers, holdsOtherKind, listFor, mirror, r2Probe, readMarker, reasonWords, writeMarker, type Listing, type MarkerCheck, type MirrorCounts } from "./file-tools.ts";
@@ -70,6 +75,8 @@ export type AdminOptions = {
   makeStripe?: (apiKey: string) => Stripe;
   /** How the R2 stores reach R2 (tests: the stand-in on 127.0.0.1). Never read from a setting. */
   r2?: R2Options;
+  /** The clock of the monitor command (tests). Absent: the system's. */
+  now?: () => number;
   /**
    * The audit trim's two settings when the command runs as its own file: what process 1's
    * environment says (auditTrimFromProcessOne), never this process's own, or `process-one-unknown`
@@ -186,6 +193,9 @@ const REMOVAL_MIGRATION = "0024_billing_removal.sql";
 /** The migration that made the record of low storage mails, which storage-sweep reads and writes. */
 const STORAGE_MAIL_MIGRATION = "0026_storage_mail.sql";
 
+/** The migration that made the monitor's tables, which the monitor command reads and writes. */
+const MONITOR_MIGRATION = "0028_monitor.sql";
+
 /** The migration that made the table of holds, which audit-trim reads and audit-hold writes. */
 const AUDIT_HOLD_MIGRATION = "0029_audit_hold.sql";
 
@@ -240,6 +250,10 @@ const usage = (name: string): string[] => [
   "      List the workspaces on hold, with when each hold began.",
   "  r2-check",
   "      With the five R2 settings in the settings file, whatever FILE_STORE says: mark each bucket with its role the first time (r2-check/role.txt) and check that mark every time after, so two swapped bucket names are found; then write one small probe file to each bucket, read it back, compare it, delete it and check that it is gone. Prints one line per bucket and a verdict.",
+  "  monitor",
+  "      Run the monitor's checks once, store their results, and mail the operator (OPERATOR_MAIL_TO) what is due: an urgent problem at once, the daily digest, the weekly all-clear. Prints one line per check. Run it every hour.",
+  "  monitor --forget-safety-copy",
+  "      After the safety copy was retired on purpose (its Worker, its status file and its install marker removed): forget that it was ever seen, so the monitor says \"not set up\" for it again instead of alarming.",
   "  files-copy --from disk --to r2 --app-is-stopped [--dry-run] [--remove-extra --expect-extra <n>]",
   "  files-copy --from r2 --to disk --app-is-stopped [--dry-run] [--remove-extra --expect-extra <n>]",
   "      Copy the files to the side the site does not serve from now: the data folder's private files and the private bucket, its public files and the public bucket, never one into the other. Each file is copied with its type and cache control and read back to compare its size and SHA-256; one already the same is left alone, so it can be run again. A file at the destination that the source does not hold is counted and left in place. Prints counts. It refuses to write to the side FILE_STORE names, and to run before r2-check has marked both buckets. Run it only with the app stopped, and say so with --app-is-stopped: a copy while files are being written can leave a deleted file, or a picture of a tour just made restricted, behind at the destination. With --dry-run, counts what it would do and changes nothing.",
@@ -368,6 +382,8 @@ type Parsed =
   | { kind: "audit-hold"; workspaceId: string; on: boolean }
   | { kind: "audit-hold-list" }
   | { kind: "r2-check" }
+  | { kind: "monitor" }
+  | { kind: "monitor-forget" }
   | FilesCopy;
 
 type FilesCopy = { kind: "files-copy"; from: "disk" | "r2"; to: "disk" | "r2"; dryRun: boolean; stopped: boolean; removeExtra: boolean; expectExtra: number | null };
@@ -414,6 +430,7 @@ function parseArgs(argv: readonly string[]): Parsed | null {
     return null;
   }
   if (argv[0] === "r2-check") return argv.length === 1 ? { kind: "r2-check" } : null;
+  if (argv[0] === "monitor") return argv.length === 1 ? { kind: "monitor" } : argv.length === 2 && argv[1] === "--forget-safety-copy" ? { kind: "monitor-forget" } : null;
   if (argv[0] === "files-copy") return parseFilesCopy(argv.slice(1));
   // The terms commands take words, not options: exactly these shapes and nothing more.
   if (argv[0] === "terms") {
@@ -641,6 +658,24 @@ export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (lin
       return await storageSweepCommand(parsed.dryRun, db, config, env, out, opts);
     }
 
+    if (parsed.kind === "monitor" || parsed.kind === "monitor-forget") {
+      if ((await db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [MONITOR_MIGRATION])) === null) {
+        out(SAID.older);
+        return 1;
+      }
+      if (parsed.kind === "monitor-forget") {
+        // Under the run lock, so a run going on cannot write back what is forgotten.
+        const open = db;
+        if ((await underRunLock({ db: open }, (opts.now ?? Date.now)(), () => forgetSafetyCopy(open))) === null) {
+          out("The monitor is running just now. Nothing was changed; run this again in a minute.");
+          return 1;
+        }
+        out("The monitor forgot the safety copy: it says \"not set up\" for it until a status file or its install marker is seen again.");
+        return 0;
+      }
+      return await monitorCommand(db, config, env, out, opts);
+    }
+
     if (parsed.kind === "audit-trim" || parsed.kind === "audit-future" || parsed.kind === "audit-hold" || parsed.kind === "audit-hold-list") {
       if ((await db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [AUDIT_HOLD_MIGRATION])) === null) {
         out(SAID.older);
@@ -772,7 +807,8 @@ async function sweepCommand(dryRun: boolean, db: NodeDb, config: Config, env: No
     pub: files.pub,
     config,
     now: () => Date.now(),
-    ...(mail.mode === "smtp" ? { mail: mail.mailer } : {}),
+    // Every send's outcome is recorded for the monitor's outgoing-mail check (src/mail-record.ts).
+    ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, () => Date.now()) } : {}),
     ...(billing === null ? {} : { stripe: (opts.makeStripe ?? ((key: string) => stripeOverFetch(key)))(billing.apiKey) }),
   };
   const summary = await billingSweep(deps, { dryRun, removal });
@@ -797,7 +833,8 @@ async function storageSweepCommand(dryRun: boolean, db: NodeDb, config: Config, 
     pub: files.pub,
     config,
     now: () => Date.now(),
-    ...(mail.mode === "smtp" ? { mail: mail.mailer } : {}),
+    // Every send's outcome is recorded for the monitor's outgoing-mail check (src/mail-record.ts).
+    ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, () => Date.now()) } : {}),
   };
   for (const line of storageSweepLines(await storageSweep(deps, { dryRun }))) out(line);
   return 0;
@@ -874,6 +911,67 @@ async function auditCommand(
   }
   else out(r.changed ? HOLD_SAID.off(parsed.workspaceId) : HOLD_SAID.notHeld(parsed.workspaceId));
   return 0;
+}
+
+/**
+ * monitor (src/monitor.ts): with the site's own data folder, its file store, its mail (sent
+ * directly, as the sweeps send, and recorded with `failures: false`, src/mail-record.ts: a failure
+ * never counts against the site's mail, a success proves mail works only as that file says) and the operator's address from OPERATOR_MAIL_TO, one run of the monitor. Prints the run's lines: one per check, and counts of
+ * mails; never the address. Exit 0 when the run was made (whatever the checks found).
+ */
+async function monitorCommand(db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
+  const root = resolve(env.DATA_DIR as string);
+  const fileSettings = fileSettingsOrSay(env, out);
+  if (fileSettings === null) return 1;
+  const files = siteFileStores(fileSettings, root, opts.r2);
+  const now = opts.now ?? (() => Date.now());
+  const mail = mailFromEnv(env, config, opts.makeMailer ?? smtpMailer);
+  const operator = operatorMailFromEnv(env);
+  if (operator.problem !== null) out(operator.problem);
+  const deps: Deps = {
+    db,
+    drafts: files.drafts,
+    pub: files.pub,
+    config,
+    now,
+    // The monitor's own mails count as proof that mail works when the mail server takes them, and
+    // never as a failure of the site's mail (src/mail-record.ts).
+    ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, now, { failures: false }) } : {}),
+  };
+  let summary;
+  try {
+    summary = await runMonitor(deps, { operatorTo: operator.to, store: fileSettings.mode, unrecordedGate: () => unrecordedGate(root, now()) });
+  } catch (err) {
+    // A database that refuses writes: the run sent what it could (once, unrecorded) and ends with exit code 1.
+    out(isBusy(err) ? SAID.busy : SAID.failed);
+    return 1;
+  }
+  for (const line of monitorLines(summary)) out(line);
+  return 0;
+}
+
+/** The file beside the database that bounds the monitor's unrecorded failure mail to one an hour. It holds a time only. */
+export const UNRECORDED_MARK = "monitor-unrecorded-mail.txt";
+
+/**
+ * Whether the monitor's own failure mail may go out unrecorded now (src/monitor.ts): not when the
+ * mark in the data folder says one went out less than an hour ago; else the mark is written and it
+ * may. A mark that cannot be read counts as none; one that cannot be written does not stop the mail.
+ */
+export async function unrecordedGate(root: string, now: number): Promise<boolean> {
+  const mark = join(root, UNRECORDED_MARK);
+  try {
+    const last = Number(readFileSync(mark, "utf8").trim());
+    if (Number.isFinite(last) && now - last < 3_600_000 && now >= last) return false;
+  } catch {
+    // No mark yet.
+  }
+  try {
+    writeFileSync(mark, `${now}\n`, { mode: 0o600 });
+  } catch {
+    // The mail still goes, once for this run.
+  }
+  return true;
 }
 
 /**

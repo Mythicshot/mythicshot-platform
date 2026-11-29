@@ -2,6 +2,18 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.80 (2026-11-29)
+
+- Monitoring, round 1: `monitor` (run it every hour; on Cloudflare it is a step of the scheduled run) makes four checks, stores their results (migration 0028) and mails the operator at `OPERATOR_MAIL_TO`. The checks: the safety copy and its daily restore test, read from `r2-check/safety-status.json`; the timer jobs (billing sweep, storage sweep, the monitor itself) ran in time; the site's outgoing mail goes out; the monitor ran in full.
+- An urgent problem is mailed at the run it is found, again every 24 hours while it lasts, and once when it is over. A new problem in a group already mailed is mailed at once, and every mail names every open problem of its group. A failure mail is never held back; a check that flaps has its next "back to normal" held until it has passed for 6 hours.
+- A daily digest of new accounts, plan changes and cancellations, with each account's address and plan and nothing else, sent only on a day with news; a weekly all-clear on Mondays when the safety copy is set up.
+- When the database refuses writes the monitor still sends one fixed mail per run (on Node at most one an hour), and the command exits 1.
+- `billing_changed` audit rows carry `plan` and `plan_was`, so the digest can name a switch between the monthly and the yearly plan.
+- The shared mail client marks how far a send came (`failedAt`); only a recipient the server's own reply refused, or a mail refused before any connection, is left out of the outgoing-mail count.
+- On Cloudflare the scheduled run has four steps on one 40-call budget: the monitor, the billing sweep, the storage sweep and the audit trim. One step's failure does not stop the others.
+- `monitor --forget-safety-copy` after the safety copy was retired on purpose.
+- Tests: the test that starts the app takes a port the system hands out, since a random port can fall in a range Windows refuses to open.
+
 ## 0.1.79 (2026-11-29)
 
 - The audit record can be trimmed to a set age: `AUDIT_KEEP_DAYS` (365 unless set) and `AUDIT_TRIM` (`on` to delete; without it a run only counts). Off unless switched on. Apply migration 0029 before turning it on.

@@ -1,0 +1,169 @@
+// The sign-up digest's lines (src/monitor.ts sends it): for one UTC day, the accounts made that
+// day, the plan changes and cancellations of that day, and the totals now. No platform API.
+//
+// What it can know, and from where:
+// - New accounts: the account rows whose `created_at` falls in the day, each once (an account
+//   has one membership), with its present address and the present plan of its own workspace; an
+//   account that joined someone else's workspace is listed with the plan "member". The count in
+//   the subject is every one of them; at most DIGEST_LINES_AT_MOST are listed. An account deleted
+//   since is not listed.
+// - Plan changes and cancellations: the audit rows `billing_changed` of the day, which billing
+//   writes each time it stores a change of a workspace's subscription (src/billing.ts,
+//   storeSubscription), with the status before (`was`), after (`status`) and whether it is set
+//   to end (`cancelling`), and, from this version on, the plan after (`plan`) and before
+//   (`plan_was`). These rows exist since billing did (0.1.5x), so past days are covered as far as
+//   the audit record goes. The day a cancelled subscription runs until is the workspace's stored
+//   end as it stands when the digest is made. A change of a workspace whose account is gone since
+//   is not listed.
+// - A switch between paid plans (monthly and yearly) is named from `plan_was` and `plan` of rows
+//   written from this version on. Not knowable: such a switch before it (those rows name no plan;
+//   the plan stored on the workspace, `subscription_plan`, is today's, so it stands for both ends),
+//   and a switch that changed the plan alone, with nothing else of the subscription, which billing
+//   records without an audit row (src/billing.ts, storeSubscription) and so leaves no trace of when.
+//
+// Only an address and a plan name go into the digest: no name, username, payment detail, file
+// or tour.
+import { PLANS, WORKSPACE_IS_ADMIN_SQL, isEnded, isLive, LIVE_STATUSES, yearlyOffered } from "./billing-rules.ts";
+import { DIGEST_LINES_AT_MOST, MEMBER_PLAN, type DigestLines } from "./monitor-mail.ts";
+import type { Deps } from "./ports.ts";
+
+const DAY_MS = 86_400_000;
+/** The most rows a section reads for one day. */
+const ROWS_AT_MOST = 1000;
+
+/** What a plan name is read from: the workspace's billing columns, as PLAN_COLUMNS_SQL reads them. */
+export type PlanRow = { status: string | null; trial: number; admin: number; own_allowance: number | null; subscription: string | null; sub_plan: string | null };
+
+/** The columns of PlanRow, over the row `workspace` in scope. They take no parameter. */
+export const PLAN_COLUMNS_SQL =
+  "workspace.subscription_status AS status, workspace.billing_trial AS trial, " +
+  `${WORKSPACE_IS_ADMIN_SQL} AS admin, workspace.storage_allowance_bytes AS own_allowance, workspace.stripe_subscription_id AS subscription, ` +
+  "workspace.subscription_plan AS sub_plan";
+
+/** The paid plan of a stored plan name: one of billing's PLANS, else the first of them (a subscription stored before plans were, 0.1.76, was monthly). */
+function paidPlanOf(stored: unknown): string {
+  return typeof stored === "string" && (PLANS as readonly string[]).includes(stored) ? stored : PLANS[0];
+}
+
+/**
+ * The plan a workspace is on, as the digest names it: its paid plan while its subscription is live
+ * (`monthly` or `yearly`, as billing stores it in `subscription_plan`), `ended` once one ended,
+ * `trial` while it is on the trial's clock, and `no plan` for one billing does not apply to (a site
+ * without billing, the admin's, one with an allowance set by hand).
+ *
+ * A NEW PAID PLAN IS ONE CHANGE, IN BILLING: add its name to PLANS (src/billing-rules.ts), which
+ * billing needs for its own column check and types anyway. The digest names it as billing stores
+ * it, counts it in the totals and names a switch to or from it, with no change here.
+ */
+export function planName(row: PlanRow): string {
+  if (isLive(row.status)) return paidPlanOf(row.sub_plan);
+  if (isEnded(row.status)) return "ended";
+  if (row.trial === 1 && row.admin !== 1 && !(row.own_allowance !== null && row.subscription === null)) return "trial";
+  return "no plan";
+}
+
+/**
+ * The paid plans the totals line splits the paying ones by, in its order: billing's PLANS, the
+ * first of them last ("<y> yearly, <m> monthly"). The split is there once the site sells more than
+ * one price, or anyone is on a plan other than the first; else the line has none, as with one plan.
+ */
+export function paidPlanNames(): string[] {
+  return [...PLANS.slice(1)].reverse().concat(PLANS[0]);
+}
+function splitTotals(config: Deps["config"], paying: PlanRow[]): boolean {
+  return yearlyOffered(config) || paying.some((p) => planName(p) !== PLANS[0]);
+}
+
+/** A stored address as it may stand on one line of the digest: nothing that could end or hide in a line. */
+function lineAddress(email: string): string {
+  return email.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]/gu, "�");
+}
+
+type Detail = { status?: unknown; was?: unknown; cancelling?: unknown; plan?: unknown; plan_was?: unknown };
+/** The plan a row of the audit names, or the workspace's stored one when the row names none (rows before this version). */
+const planIn = (v: unknown, stored: string | null): string | null => (typeof v === "string" && v !== "none" ? v : v === "none" ? null : stored);
+
+function detailOf(text: string | null): Detail {
+  try {
+    const v: unknown = JSON.parse(text ?? "null");
+    return v !== null && typeof v === "object" ? (v as Detail) : {};
+  } catch {
+    return {};
+  }
+}
+
+const statusOf = (v: unknown): string | null => (typeof v === "string" && v !== "none" ? v : null);
+
+/**
+ * The digest's lines for the UTC day that starts at `dayStart`, with the totals as they are now.
+ * Seven reads at most. Nothing is written.
+ */
+export async function digestLines(deps: Deps, dayStart: number): Promise<DigestLines> {
+  const end = dayStart + DAY_MS;
+  const total = await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM user WHERE created_at >= ? AND created_at < ?", [dayStart, end]);
+  // Its own workspace: the one whose oldest member it is. LEFT JOIN, so an account without a membership is listed too.
+  const fresh = await deps.db.all<PlanRow & { email: string; own: number | null }>(
+    `SELECT u.email AS email, ${PLAN_COLUMNS_SQL},` +
+      " (SELECT o.user_id FROM membership o WHERE o.workspace_id = m.workspace_id ORDER BY o.created_at, o.user_id LIMIT 1) = u.id AS own" +
+      " FROM user u LEFT JOIN membership m ON m.user_id = u.id LEFT JOIN workspace ON workspace.id = m.workspace_id" +
+      ` WHERE u.created_at >= ? AND u.created_at < ? ORDER BY u.created_at, u.id LIMIT ${DIGEST_LINES_AT_MOST}`,
+    [dayStart, end],
+  );
+  const newAccounts = fresh.map((r) => ({ address: lineAddress(r.email), plan: r.own === 0 ? MEMBER_PLAN : planName(r) }));
+
+  const rows = await deps.db.all<{ workspace_id: string | null; detail: string | null }>(
+    `SELECT workspace_id, detail FROM audit WHERE event = 'billing_changed' AND at >= ? AND at < ? AND workspace_id IS NOT NULL ORDER BY at, id LIMIT ${ROWS_AT_MOST}`,
+    [dayStart, end],
+  );
+  const byWorkspace = new Map<string, Detail[]>();
+  for (const r of rows) {
+    if (r.workspace_id === null) continue;
+    const list = byWorkspace.get(r.workspace_id) ?? [];
+    list.push(detailOf(r.detail));
+    byWorkspace.set(r.workspace_id, list);
+  }
+  const changes: DigestLines["changes"] = [];
+  if (byWorkspace.size > 0) {
+    const ids = JSON.stringify([...byWorkspace.keys()]);
+    const before = await deps.db.all<{ workspace_id: string; detail: string | null }>(
+      "SELECT workspace_id, detail FROM (SELECT workspace_id, detail, row_number() OVER (PARTITION BY workspace_id ORDER BY at DESC, id DESC) AS rn" +
+        " FROM audit WHERE event = 'billing_changed' AND at < ? AND workspace_id IN (SELECT value FROM json_each(?))) WHERE rn = 1",
+      [dayStart, ids],
+    );
+    const wasCancelling = new Map(before.map((b) => [b.workspace_id, detailOf(b.detail).cancelling === 1]));
+    const now = await deps.db.all<PlanRow & { id: string; email: string | null; cancel_at: number | null; period_end: number | null }>(
+      `SELECT workspace.id AS id, ${PLAN_COLUMNS_SQL}, workspace.subscription_cancel_at AS cancel_at, workspace.subscription_period_end AS period_end,` +
+        " (SELECT u.email FROM membership m JOIN user u ON u.id = m.user_id WHERE m.workspace_id = workspace.id ORDER BY m.created_at, u.id LIMIT 1) AS email" +
+        " FROM workspace WHERE workspace.id IN (SELECT value FROM json_each(?)) ORDER BY workspace.id",
+      [ids],
+    );
+    const rowOf = new Map(now.map((w) => [w.id, w]));
+    for (const [id, list] of byWorkspace) {
+      const w = rowOf.get(id);
+      if (w === undefined || w.email === null) continue;
+      const address = lineAddress(w.email);
+      const first = list[0];
+      const last = list[list.length - 1];
+      const from = planName({ ...w, status: statusOf(first.was), sub_plan: planIn(first.plan_was, w.sub_plan) });
+      const to = planName({ ...w, status: statusOf(last.status), sub_plan: planIn(last.plan, w.sub_plan) });
+      if (from !== to) changes.push({ kind: "plan", address, from, to });
+      const cancelling = last.cancelling === 1 && isLive(statusOf(last.status));
+      // Set to end during this day: it was not set to end before the day's first change, or a change of the day set it.
+      const newlySet = list.some((d, i) => d.cancelling === 1 && (i === 0 ? wasCancelling.get(id) !== true : list[i - 1].cancelling !== 1));
+      const until = w.cancel_at ?? w.period_end;
+      if (cancelling && newlySet && until !== null) changes.push({ kind: "cancelled", address, until });
+    }
+  }
+
+  const counts = await deps.db.first<{ accounts: number }>("SELECT count(*) AS accounts FROM user");
+  const paying = await deps.db.all<PlanRow>(
+    `SELECT ${PLAN_COLUMNS_SQL} FROM workspace WHERE workspace.subscription_status IN (${LIVE_STATUSES.map((s) => `'${s}'`).join(", ")}) LIMIT 100000`,
+  );
+  const byPlan = paidPlanNames().map((plan) => ({ plan, n: paying.filter((p) => planName(p) === plan).length }));
+  return { newAccounts, newAccountsTotal: total?.n ?? newAccounts.length, changes, totals: { accounts: counts?.accounts ?? 0, paying: paying.length, byPlan: splitTotals(deps.config, paying) ? byPlan : null } };
+}
+
+/** True when the digest has at least one line besides the totals: only then is it sent. */
+export function digestHasLines(d: DigestLines): boolean {
+  return d.newAccounts.length > 0 || d.changes.length > 0;
+}

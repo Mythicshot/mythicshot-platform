@@ -35,6 +35,7 @@ import { parseEmail } from "./accounts.ts";
 import { auditStatement } from "./audit.ts";
 import { BILLING_COLUMNS_SQL, billingConfigured, isReadOnly, standingOf, type BillingRow } from "./billing-rules.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
+import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { NO_MAIL, linkOrigin } from "./mail.ts";
 import { deferOf, mailOf, type Deps } from "./ports.ts";
 import { emailSha256 } from "./removal-store.ts";
@@ -251,6 +252,14 @@ function pageSql(deps: Pick<Deps, "config">): string {
  * `calls` (a metered invocation, the Worker's scheduled handler) it stops before the call budget.
  */
 export async function storageSweep(deps: Deps, opts: { dryRun?: boolean; calls?: () => number; mailsPerRun?: number } = {}): Promise<StorageSweepSummary> {
+  const s = await storageSweepBody(deps, opts);
+  // It ended without an error: one call, for the monitor's timer-jobs check, only while the budget
+  // has it. A sweep that throws never gets here.
+  if (!s.mailOff && !s.dryRun && (opts.calls === undefined || opts.calls() + 1 <= SUBREQUEST_BUDGET)) await noteJobEnded(deps, "storage-sweep");
+  return s;
+}
+
+async function storageSweepBody(deps: Deps, opts: { dryRun?: boolean; calls?: () => number; mailsPerRun?: number }): Promise<StorageSweepSummary> {
   const s: StorageSweepSummary = { dryRun: opts.dryRun === true, mailOff: false, checked: 0, sentLow: 0, sentFull: 0, failed: 0, unconfirmed: 0, skipped: 0, rearmed: 0, wouldSend: 0, waiting: 0, staleClaims: 0, staleClaimIds: [], stoppedEarly: false };
   if (mailOf(deps) === NO_MAIL) {
     s.mailOff = true;
@@ -259,6 +268,12 @@ export async function storageSweep(deps: Deps, opts: { dryRun?: boolean; calls?:
   const cap = opts.mailsPerRun ?? STORAGE_MAILS_PER_RUN;
   const calls = opts.calls;
   const room = (cost: number) => calls === undefined || calls() + cost + CALLS_KEPT <= SUBREQUEST_BUDGET;
+  // When it last ran, for the monitor's timer-jobs check (src/monitor-checks.ts): one call, within the budget.
+  if (!room(2)) {
+    s.stoppedEarly = true;
+    return s;
+  }
+  if (opts.dryRun !== true) await noteJobRan(deps, "storage-sweep");
   let tried = 0;
   let after = "";
   for (;;) {

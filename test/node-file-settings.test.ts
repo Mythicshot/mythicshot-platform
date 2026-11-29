@@ -195,7 +195,7 @@ describe("the one factory", () => {
     // With FILE_STORE=r2 the start checks both role markers: a missing or wrong one stops it, R2 not answering does not.
     expect(entry).toContain("if (marks !== null && \"stop\" in marks) throw new Error(marks.stop);\n    if (marks !== null) console.error(marks.warn);");
     const admin = read("../src/node/admin.ts");
-    expect(admin.match(/const fileSettings = fileSettingsOrSay\(env, out\);\n\s+if \(fileSettings === null\) return 1;\n\s+const files = siteFileStores\(fileSettings, root, opts\.r2\);/g)?.length).toBe(2);
+    expect(admin.match(/const fileSettings = fileSettingsOrSay\(env, out\);\n\s+if \(fileSettings === null\) return 1;\n\s+const files = siteFileStores\(fileSettings, root, opts\.r2\);/g)?.length).toBe(3);
     for (const f of ["../src/node/entry.ts", "../src/node/admin.ts", "../src/node/config.ts"]) {
       expect(read(f), f).not.toMatch(/new NodeFileStore\(|r2Stores\(/);
     }
@@ -226,7 +226,12 @@ describe("with the files on disk, R2 settings that cannot be used yet never stop
     const base: Record<string, string> = {};
     for (const k of ["PATH", "Path", "SystemRoot", "TEMP", "TMP"]) if (process.env[k] !== undefined) base[k] = process.env[k] as string;
     const entry = fileURLToPath(new URL("../src/node/entry.ts", import.meta.url));
-    const env = { ...base, DATA_DIR: data, PORT: String(40000 + Math.floor(Math.random() * 20000)), R2_PUBLIC_BUCKET: "Bad_Bucket", R2_SECRET_ACCESS_KEY: SECRET };
+    // A port the system hands out, not a random one: Windows keeps ranges of ports it refuses to
+    // open (they move with every restart of its virtual networking), and a random port inside
+    // one stopped the app with EACCES before it could say it listens.
+    const free = spawnSync(process.execPath, ["-e", `const s = require("node:net").createServer(); s.listen(0, () => { process.stdout.write(String(s.address().port)); s.close(); });`], { encoding: "utf8", timeout: 20_000, windowsHide: true });
+    expect(free.stdout).toMatch(/^[0-9]+$/);
+    const env = { ...base, DATA_DIR: data, PORT: free.stdout, R2_PUBLIC_BUCKET: "Bad_Bucket", R2_SECRET_ACCESS_KEY: SECRET };
     // It would listen for ever: the test ends it as soon as it says it listens.
     const r = spawnSync(process.execPath, ["-e", `process.on("message", () => {}); const c = require("node:child_process").spawn(process.execPath, [${JSON.stringify(entry)}], { env: process.env, stdio: ["ignore", "pipe", "pipe"] }); let out = "", err = ""; c.stdout.on("data", (d) => { out += d; if (out.includes("listening")) { c.kill(); } }); c.stderr.on("data", (d) => (err += d)); c.on("exit", () => { process.stdout.write(JSON.stringify({ out, err })); }); setTimeout(() => c.kill(), 30000);`], { env, encoding: "utf8", timeout: 60_000, windowsHide: true });
     const seen = JSON.parse(r.stdout) as { out: string; err: string };

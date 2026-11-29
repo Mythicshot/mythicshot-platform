@@ -7,6 +7,8 @@ import { mediaLimitsProblem } from "../limits.ts";
 import { SUBREQUEST_BUDGET, withBudget } from "../budget.ts";
 import { sweepWithinBudget, type SweepSummary } from "../billing-sweep.ts";
 import { storageSweepWithinBudget, type StorageSweepSummary } from "../storage-alert.ts";
+import { scheduledParts, type ScheduledParts } from "../scheduled.ts";
+import { parseEmail } from "../accounts.ts";
 import { auditTrimWithinBudget, type AuditTrimSummary } from "../audit-trim.ts";
 import { setClientAddress } from "../client.ts";
 import { SOURCE_URL_DEFAULT, downloadUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
@@ -36,9 +38,10 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * SMTP_USER as vars and SMTP_PASSWORD as a secret, and the optional second server's SMTP2_HOST,
  * SMTP2_PORT and SMTP2_USER as vars and SMTP2_PASSWORD as a secret, only on an install that mails.
  * Nor the audit trim's three (src/audit-trim.ts), AUDIT_KEEP_DAYS, AUDIT_TRIM and
- * AUDIT_TRIM_ALLOW_DUE, read by the scheduled handler only.
+ * AUDIT_TRIM_ALLOW_DUE, read by the scheduled handler only. Nor OPERATOR_MAIL_TO, the operator's address
+ * for the monitor's mails, a var only the scheduled handler reads.
  */
-type WorkerEnv = WorkerMailEnv & Env & { SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = WorkerMailEnv & Env & { OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -320,14 +323,8 @@ export const HOLD_TABLE_MISSING = "audit trim: the audit hold table is missing: 
 /** The one error a scheduled invocation ends with when steps failed: how many, never what they said. */
 export const SCHEDULED_FAILED = (n: number, of: number): string => `scheduled: ${n} of ${of} steps failed; the lines above name ${n === 1 ? "it" : "them"}`;
 
-type ScheduledStep = { name: string; run: (env: WorkerEnv, used: { calls: number }) => Promise<unknown> };
+export type ScheduledStep = { name: string; run: (env: WorkerEnv, used: { calls: number }) => Promise<unknown> };
 
-/** The scheduled handler's steps, in order: the billing sweep, the storage sweep, the audit trim. */
-const SCHEDULED_STEPS: ScheduledStep[] = [
-  { name: "the billing sweep", run: (env, used) => scheduledSweep(env, used) },
-  { name: "the storage sweep", run: (env, used) => scheduledStorageSweep(env, used) },
-  { name: "the audit trim", run: (env, used) => scheduledAuditTrim(env, used) },
-];
 
 /**
  * Runs every step, also after one failed: each failure is one fixed line naming the step, and a
@@ -356,25 +353,100 @@ export async function runScheduledSteps(steps: readonly ScheduledStep[], env: Wo
   if (failed > 0) throw new Error(SCHEDULED_FAILED(failed, steps.length));
 }
 
+/**
+ * The operator's address for the monitor's mails, from the Worker's var OPERATOR_MAIL_TO: the
+ * address as parseEmail gives it, or null when it is unset, empty, not text or not an address.
+ * Read by the scheduled handler only, never by a request; never logged.
+ */
+export function operatorMailFromWorkerEnv(env: { OPERATOR_MAIL_TO?: unknown }): string | null {
+  return typeof env.OPERATOR_MAIL_TO === "string" && env.OPERATOR_MAIL_TO.trim() !== "" ? parseEmail(env.OPERATOR_MAIL_TO) : null;
+}
+
+/**
+ * The monitor and the two sweeps as the scheduled handler runs them (src/scheduled.ts): on ONE call
+ * meter, the monitor first, then the billing sweep and the storage sweep with what is left. The files
+ * are always on R2. The deps carry the Worker's mailer when its mail settings are on (depsFromEnv):
+ * the monitor then mails OPERATOR_MAIL_TO through it, and the sweeps' mails and the monitor's own are
+ * recorded for its outgoing-mail check; with mail off it records every result and mails nothing. It
+ * learns its interval from its own runs, since the cron trigger is the install's own. Settings that
+ * cannot be used: null, and each of the three says so in its line; a billing address that cannot
+ * be used leaves the billing sweep out.
+ */
+export function scheduledPartsFor(env: WorkerEnv & { BILLING_REMOVAL?: unknown }): ScheduledParts | null {
+  const hosts = hostsFromWorkerEnv(env);
+  const allowance = allowanceFromWorkerEnv(env);
+  const billing = billingFromWorkerEnv(env);
+  if (!hosts.ok || !allowance.ok || !billing.ok) return null;
+  const deps = depsFromEnv(env, hosts.hosts, allowance.bytes, undefined, billing.billing);
+  return scheduledParts(deps, { removalSetting: env.BILLING_REMOVAL, operatorTo: operatorMailFromWorkerEnv(env), billingSweep: billingAddressProblem(deps.config) === null });
+}
+
+/**
+ * The scheduled handler's steps, in order: the monitor, the billing sweep and the storage sweep on
+ * one meter (scheduledPartsFor), then the audit trim with what they left (`used` follows the
+ * meter). With settings that cannot be used, each of the three says so in one line and does nothing.
+ */
+export function scheduledStepsFor(env: WorkerEnv & { BILLING_REMOVAL?: unknown }): ScheduledStep[] {
+  const parts = scheduledPartsFor(env);
+  const step = (name: string, refused: string, run: (p: ScheduledParts) => Promise<void>): ScheduledStep => ({
+    name,
+    run: async (_env, used) => {
+      if (parts === null) {
+        console.error(refused);
+        return;
+      }
+      const before = parts.calls();
+      try {
+        await run(parts);
+      } finally {
+        used.calls += parts.calls() - before;
+      }
+    },
+  });
+  return [
+    step("the monitor", "monitor: a setting cannot be used; nothing was checked", (p) => p.monitor()),
+    step("the billing sweep", "billing sweep: a setting cannot be used; nothing was swept", (p) => p.billing()),
+    step("the storage sweep", "storage sweep: a setting cannot be used; nothing was swept", (p) => p.storage()),
+    { name: "the audit trim", run: (e, used) => scheduledAuditTrim(e, used) },
+  ];
+}
+
+/** The monitor and the two sweeps alone, on one meter (tests, and a caller without the trim): null when a setting cannot be used. */
+export async function scheduledAll(env: WorkerEnv & { BILLING_REMOVAL?: unknown }): Promise<{ calls: number } | null> {
+  const parts = scheduledPartsFor(env);
+  if (parts === null) {
+    console.error("monitor: a setting cannot be used; nothing was checked");
+    return null;
+  }
+  for (const run of [parts.monitor, parts.billing, parts.storage]) {
+    try {
+      await run();
+    } catch {
+      console.error("scheduled: a step stopped on an unexpected error");
+    }
+  }
+  return { calls: parts.calls() };
+}
+
 /** The answer to every request while a setting cannot be used. */
 function misconfigured(): Response {
   return new Response('{"error":"misconfigured"}', { status: 500, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 }
 
 export default {
-  // The billing sweep, the storage sweep and the audit trim, for a cron trigger an install may add
-  // (scheduledSweep, scheduledStorageSweep and scheduledAuditTrim above); none is configured. The
-  // trim takes only the calls the two sweeps left of one budget; the sweeps each run within a
-  // budget of their own and do not look at what the others used. A failure of one step never stops
-  // the next, and the invocation still fails at the end (runScheduledSteps).
-  // And the operator's mail check, for the one cron name no schedule has (MAIL_CHECK_CRON).
-  async scheduled(controller: ScheduledController, env: WorkerEnv, _ctx: ExecutionContext): Promise<void> {
+  // The monitor, the billing sweep, the storage sweep and the audit trim, for a cron trigger an
+  // install may add (scheduledStepsFor above); none is configured. The monitor and the two sweeps
+  // share one call meter, the monitor first; the trim takes only what they left of the one budget,
+  // reading nothing while it is off. A failure of one step never stops the next, and the invocation
+  // still fails at the end (runScheduledSteps). And the operator's mail check, for the one cron
+  // name no schedule has (MAIL_CHECK_CRON).
+  async scheduled(controller: ScheduledController, env: WorkerEnv & { BILLING_REMOVAL?: unknown }, _ctx: ExecutionContext): Promise<void> {
     // The operator's mail check, run by hand: it sends nothing, sweeps nothing and trims nothing.
     if ((controller as { cron?: unknown } | undefined)?.cron === MAIL_CHECK_CRON) {
       await scheduledMailCheck(env);
       return;
     }
-    await runScheduledSteps(SCHEDULED_STEPS, env);
+    await runScheduledSteps(scheduledStepsFor(env), env);
   },
   fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response> {
     // A Worker cannot refuse to start, so a pair of addresses that cannot be used closes

@@ -338,7 +338,7 @@ Keep the code only until you finish the wizard. Neither Wrangler nor the dashboa
 npm ci
 ```
 
-3. Run the update. It refreshes `wrangler.deploy.jsonc` from the new `wrangler.jsonc` (keeping your name, database id, address and `PUBLIC_IMAGE_BASE`, and the vars `TOURS_HOST`, `APP_HOST`, `STORAGE_ALLOWANCE_BYTES`, `SITE_HOST`, `INVITE_CONTACT`, `DOWNLOAD_URL`, `HOME_URL`, `SOURCE_URL`, `SESSION_MAX_DAYS`, `CONNECTION_IDLE_DAYS` and `CONNECTION_MAX_DAYS` when they were set by hand), applies any new migrations, then deploys. Add `--dry-run` to see the commands first. **Unconfirmed:** migrating before deploying assumes each migration only adds to the schema, which holds for the migrations so far.
+3. Run the update. It refreshes `wrangler.deploy.jsonc` from the new `wrangler.jsonc` (keeping your name, database id, address and `PUBLIC_IMAGE_BASE`, and the vars `TOURS_HOST`, `APP_HOST`, `STORAGE_ALLOWANCE_BYTES`, `SITE_HOST`, `INVITE_CONTACT`, `DOWNLOAD_URL`, `HOME_URL`, `SOURCE_URL`, `SESSION_MAX_DAYS`, `CONNECTION_IDLE_DAYS`, `CONNECTION_MAX_DAYS` and `OPERATOR_MAIL_TO` when they were set by hand), applies any new migrations, then deploys. Add `--dry-run` to see the commands first. **Unconfirmed:** migrating before deploying assumes each migration only adds to the schema, which holds for the migrations so far.
 
 ```sh
 npm run setup:cloudflare -- update

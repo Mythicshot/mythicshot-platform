@@ -485,6 +485,14 @@ export const TABLE_PLAN: Record<string, TablePlan> = {
   tour_deletion: { kind: "transient", why: "a tour being deleted: removed when its files are gone" },
   deleted_object: { kind: "transient", why: "files of a tour being deleted" },
   account_removal: { kind: "transient", why: "an account being deleted: removed when done" },
+  // The monitor (migration 0028, src/monitor.ts): the operator's own, a few rows for the whole site.
+  monitor_check: { kind: "site", why: "one row per check of the monitor (six in round 1), replaced every run" },
+  monitor_history: { kind: "window", windowDays: 30, why: "a row per check when its result changes, else one an hour; the monitor deletes rows older than 30 days" },
+  monitor_alert: { kind: "site", why: "one row per group of urgent checks: its last incident, replaced by the next" },
+  monitor_mail: { kind: "window", windowDays: 90, why: "one row per mail to the operator (a digest a day, a weekly mail, alerts); deleted 90 days after it was sent or tried" },
+  monitor_note: { kind: "site", why: "the monitor's facts between runs: a few, plus two passed-test days per day for 30 days" },
+  job_run: { kind: "site", why: "one row per timer job (three)" },
+  mail_outcome: { kind: "site", why: "one row: how the site's last mails went" },
 };
 
 /** Months of activity a table holds after `months` of use: all of them, or only its window. */

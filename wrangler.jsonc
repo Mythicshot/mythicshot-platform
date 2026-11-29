@@ -74,6 +74,10 @@
     // the sign-in page, an email address or an https:// address, such as
     // "INVITE_CONTACT": "hello@example.com". Anything else is left out and closes nothing.
     //
+    // OPERATOR_MAIL_TO: not listed here either. Optional: the operator's address for the
+    // monitor's mails (src/monitor.ts), read by the scheduled handler only, which sends them
+    // through the mail settings below. `npm run setup:cloudflare` keeps it the same way.
+    //
     // Mail: not listed here either, so by default mail is off. An install that mails adds
     // MAIL_MODE ("smtp"), MAIL_FROM, SMTP_HOST, SMTP_PORT ("465", or "587" for STARTTLS;
     // never "25") and SMTP_USER to its own file, and sets the password as a secret

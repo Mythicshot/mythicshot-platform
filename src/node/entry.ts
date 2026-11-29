@@ -9,6 +9,7 @@ import { setClientAddress } from "../client.ts";
 import { downloadUrlSetting, homeUrlSetting } from "../https-address.ts";
 import { lifetimesSetting } from "../lifetimes.ts";
 import { DEFER_FAILED, deferTracker, type Deps } from "../ports.ts";
+import { recordingMailer } from "../mail-record.ts";
 import { clientAddressReader, configFromEnv, fileStoreFromEnv, guardTarget, mailFromEnv, proxyHint, type Incoming } from "./config.ts";
 import { APP_UID, prepareDataDir } from "./datadir.ts";
 import { NodeDb } from "./db.ts";
@@ -106,7 +107,9 @@ async function main(): Promise<void> {
     config: { ...config, exportFileReads: null },
     now: () => Date.now(),
     // No mailer at all while mail is off, so the deps are then the ones of a site without mail.
-    ...(mail.mode === "smtp" ? { mail: mail.mailer } : {}),
+    // Every send's outcome is recorded for the monitor's outgoing-mail check (src/mail-record.ts):
+    // times and a count only, never a recipient or a text.
+    ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, () => Date.now()) } : {}),
     defer: background.defer,
     // Only with billing on: the client that reaches Stripe, made from the key, which goes nowhere else.
     ...(config.billing ? { stripe: stripeOverFetch(config.billing.apiKey) } : {}),

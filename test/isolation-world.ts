@@ -579,6 +579,15 @@ export const SHARED: Readonly<Record<string, string>> = {
   // Billing (migration 0021): the ids of Stripe's notices already taken, so one sent twice works once.
   stripe_event: "the ids of Stripe's signed notices the listener has taken, and when; no workspace, account or customer is named",
   terms_version: "the versions of the site's terms, published by the server command and the same for everyone; who agreed to one is terms_agreement, the account's own",
+  // The monitor (migration 0028, src/monitor.ts): the operator's own data, which no route reads
+  // or writes; the admin command and the Worker's scheduled handler alone reach it.
+  monitor_check: "the latest result of each of the operator's checks: a check's name, a level, a result and a line of text; no workspace, account or address",
+  monitor_history: "the operator's checks' results of the last 30 days, as monitor_check holds them; no workspace, account or address",
+  monitor_alert: "the operator's incidents: a group of checks and the times of its mails; no workspace, account or address",
+  monitor_mail: "the record of the monitor's mails to the operator, by a key that names a day or a check, never an address",
+  monitor_note: "the monitor's own facts between runs (its lock, days a restore test passed); no workspace, account or address",
+  job_run: "when each of the site's timer jobs last started; no workspace or account",
+  mail_outcome: "one row of times and a count: how the site's last mails went; no recipient, subject or text",
 };
 
 /**

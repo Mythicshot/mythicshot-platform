@@ -226,6 +226,8 @@ const KEPT_VARS = [
   "STORAGE_ALLOWANCE_BYTES", "SITE_HOST", "INVITE_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS", "HOME_URL", "SOURCE_URL",
   // The mail settings (src/cloudflare/mail.ts), without the two passwords: those are secrets, never vars.
   "MAIL_MODE", "MAIL_FROM", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP2_HOST", "SMTP2_PORT", "SMTP2_USER",
+  // The operator's address for the monitor's mails (src/monitor.ts).
+  "OPERATOR_MAIL_TO",
 ] as const;
 
 /** The comment line in wrangler.deploy.jsonc that records a confirmed address not attached yet. */
@@ -311,8 +313,9 @@ export function deployConfigText(root: string, install: Install & { databaseId: 
   // A storage allowance, a link host (SITE_HOST), who to ask for an invite
   // (INVITE_CONTACT), the app's download page (DOWNLOAD_URL), a sign-in lifetime
   // (SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS, CONNECTION_MAX_DAYS), the site's home page
-  // (HOME_URL), the address of the copy's source code (SOURCE_URL) or a mail var set by hand
-  // in the install's file is written back as it was, too.
+  // (HOME_URL), the address of the copy's source code (SOURCE_URL), a mail var or the operator's
+  // address for the monitor's mails (OPERATOR_MAIL_TO) set by hand in the install's file is written
+  // back as it was, too.
   c.vars = { ...(c.vars ?? {}), PUBLIC_IMAGE_BASE: install.publicImageBase, ...(install.hostVars ?? {}), ...(install.keptVars ?? {}) };
   // A mail password is a secret: one written as a var in the template is never copied (main warns of it).
   for (const name of PASSWORD_VARS) delete c.vars[name];
@@ -328,7 +331,7 @@ export function deployConfigText(root: string, install: Install & { databaseId: 
     "// lifetimes SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and CONNECTION_MAX_DAYS, and\n" +
     "// HOME_URL and SOURCE_URL, and the mail vars MAIL_MODE, MAIL_FROM, SMTP_HOST,\n" +
     "// SMTP_PORT, SMTP_USER, SMTP2_HOST, SMTP2_PORT and SMTP2_USER (the mail passwords\n" +
-    "// are secrets).\n" +
+    "// are secrets), and OPERATOR_MAIL_TO.\n" +
     pending +
     JSON.stringify(c, null, 2) +
     "\n"

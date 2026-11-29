@@ -308,6 +308,52 @@ function fillSiteAfter(f: Filler, rng: Rng, ctx: Ctx, site: SiteProfile, adminWo
     ]);
   }
   siteCounters(f, rng, ctx);
+  fillMonitor(f, rng, ctx);
+}
+
+/**
+ * The monitor's own rows (migration 0028, src/monitor.ts), as a site that has run it every hour:
+ * its six checks, their history (a row an hour for its last 30 days at most), one closed incident
+ * per group, a digest a day and a weekly mail for its last 90 days, its notes, the three timer
+ * jobs and the record of the last mails.
+ */
+function fillMonitor(f: Filler, rng: Rng, ctx: Ctx): void {
+  const checks = ["safety-copy", "restore-test", "timer-jobs", "outgoing-mail", "monitor", "sign-up-digest"];
+  for (const name of checks) {
+    f.put("monitor_check", "INSERT INTO monitor_check (name, level, interval_ms, result, text, at, since, logged_at) VALUES (?, ?, ?, 'ok', ?, ?, ?, ?)", [
+      name, name === "sign-up-digest" ? "info" : "urgent", 3_600_000, rng.words(8).slice(0, 400), NOW - 60_000, Math.max(ctx.start, NOW - 10 * DAY), NOW - 60_000,
+    ]);
+  }
+  const historyHours = Math.min(30 * 24, Math.floor((NOW - ctx.start) / 3_600_000));
+  for (let h = 0; h < historyHours; h++) {
+    for (const name of checks) f.put("monitor_history", "INSERT INTO monitor_history (name, result, text, at) VALUES (?, 'ok', ?, ?)", [name, rng.words(8).slice(0, 400), NOW - h * 3_600_000], true);
+  }
+  for (const grp of ["safety", "timer-jobs", "outgoing-mail", "monitor"]) {
+    const opened = timeIn(rng, Math.max(ctx.start, NOW - 30 * DAY), NOW - 2 * DAY);
+    f.put("monitor_alert", "INSERT INTO monitor_alert (grp, opened_at, mails, first_mail_at, last_mail_at, closed_at, recovery, tried, ok_runs, line, mailed_key, told, flips) VALUES (?, ?, 1, ?, ?, ?, 0, 1, 2, ?, ?, 'up', ?)", [
+      grp, opened, opened + 60_000, opened + 60_000, opened + 3 * 3_600_000, rng.words(10).slice(0, 400), grp === "safety" ? "restore-test:failed-private" : `${grp}`, `${opened + 60_000},${opened + 3 * 3_600_000}`,
+    ]);
+  }
+  const mailDays = Math.min(90, Math.floor((NOW - ctx.start) / DAY));
+  for (let d = 1; d <= mailDays; d++) {
+    const at = NOW - d * DAY + 3_600_000;
+    const day = new Date(NOW - d * DAY).toISOString().slice(0, 10);
+    // A send that failed once and went at the next run, now and then.
+    const failedOnce = rng.chance(0.05);
+    f.put("monitor_mail", "INSERT INTO monitor_mail (key, claimed_at, sent_at, failures, failed_at) VALUES (?, ?, ?, ?, ?)", [`digest:${day}`, at, at + 2_000, failedOnce ? 1 : 0, failedOnce ? at - 3_600_000 : null], true);
+    if (new Date(NOW - d * DAY).getUTCDay() === 1) f.put("monitor_mail", "INSERT INTO monitor_mail (key, claimed_at, sent_at, failures, failed_at) VALUES (?, ?, ?, 0, NULL)", [`weekly:${day}`, at, at + 2_000], true);
+  }
+  for (const [key, value] of [["first-run", "1"], ["safety:seen", "1"], ["safety:last", "1"], ["safety:read", "1"], ["safety:healthy", "1"], ["digest:done", new Date(NOW - DAY).toISOString().slice(0, 10)], ["lastpass:private", "1"], ["lastpass:public", "1"]]) {
+    f.put("monitor_note", "INSERT INTO monitor_note (key, value, at) VALUES (?, ?, ?)", [key, value, NOW - 3_600_000]);
+  }
+  for (let d = 0; d < Math.min(30, mailDays); d++) {
+    const day = new Date(NOW - d * DAY).toISOString().slice(0, 10);
+    for (const side of ["private", "public"]) f.put("monitor_note", "INSERT INTO monitor_note (key, value, at) VALUES (?, '1', ?)", [`pass:${side}:${day}`, NOW - d * DAY], true);
+  }
+  for (const job of ["billing-sweep", "storage-sweep", "monitor"]) {
+    f.put("job_run", "INSERT INTO job_run (job, last_ran_at, last_ended_at) VALUES (?, ?, ?)", [job, NOW - 3_600_000, NOW - 3_500_000]);
+  }
+  f.put("mail_outcome", "INSERT INTO mail_outcome (id, last_tried_at, last_ok_at, last_failed_at, failed_in_a_row) VALUES (1, ?, ?, ?, 0)", [NOW - 60_000, NOW - 60_000, NOW - 5 * DAY]);
 }
 
 /**
