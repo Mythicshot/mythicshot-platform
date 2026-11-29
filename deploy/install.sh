@@ -2379,6 +2379,8 @@ services:
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
       STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
       STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
+      # Optional, beside the four: the plan's yearly price. Empty: the monthly price only.
+      STRIPE_PRICE_ID_YEARLY: ${STRIPE_PRICE_ID_YEARLY:-}
       # Where the files are kept: disk (the default) or r2, and the five R2 settings, all
       # five or none. R2_SECRET_ACCESS_KEY is a secret, like SETUP_CODE: it lives in .env only.
       FILE_STORE: ${FILE_STORE:-}

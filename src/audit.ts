@@ -69,7 +69,7 @@ export const AUDIT_EVENTS = [
   "storage_mail_sent",
   // The admin cleared a workspace's unconfirmed storage mail claims (storage-sweep --clear-claim).
   "storage_mail_claim_cleared",
-  // 0.1.76: the audit trim deleted old rows, and an operator put a workspace's rows on hold or took them off (src/audit-trim.ts).
+  // 0.1.78: the audit trim deleted old rows, and an operator put a workspace's rows on hold or took them off (src/audit-trim.ts).
   "audit_trimmed",
   "audit_hold_on",
   "audit_hold_off",

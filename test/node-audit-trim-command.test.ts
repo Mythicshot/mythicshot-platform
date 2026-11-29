@@ -1,4 +1,4 @@
-// The server command's audit-trim and audit-hold (0.1.76, src/node/admin.ts), run in this
+// The server command's audit-trim and audit-hold (0.1.78, src/node/admin.ts), run in this
 // process on a database file in a scratch folder, as `cpanel.sh admin audit-trim` runs it: off
 // unless the settings say AUDIT_TRIM=on, --dry-run, the setting's bounds, the hold on, off and
 // listed, an older database, the usage, and two trims at once on two connections to the same

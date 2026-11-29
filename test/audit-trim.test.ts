@@ -1,4 +1,4 @@
-// The audit trim and the hold (0.1.76, src/audit-trim.ts), on both targets, with a clock that
+// The audit trim and the hold (0.1.78, src/audit-trim.ts), on both targets, with a clock that
 // moves only when told: the setting's bounds, the boundary day, the batches, a held workspace
 // (also one put on hold after its rows became old, between two batches, and one whose account
 // was deleted), the mode that only counts, two runs at once, a run stopped half-way, and the

@@ -1,4 +1,4 @@
-// The audit trim (0.1.76): the audit record (src/audit.ts) is kept for AUDIT_KEEP_DAYS days
+// The audit trim (0.1.78): the audit record (src/audit.ts) is kept for AUDIT_KEEP_DAYS days
 // (default 365) and the rows older than that are deleted, except the rows of a workspace an
 // operator has put on hold. No platform API and no web framework, and no route reaches any of
 // it: it runs only from the server's admin command (`audit-trim`, `audit-hold`, Node) and the

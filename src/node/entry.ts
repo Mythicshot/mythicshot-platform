@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "../app.ts";
 import { stripeOverFetch } from "../stripe.ts";
-import { PRICE_MISSING, checkPrice } from "../billing.ts";
+import { billingAfterCheck, checkPrice, priceProblem, priceWarnings } from "../billing.ts";
 import { withBudget } from "../budget.ts";
 import { setClientAddress } from "../client.ts";
 import { downloadUrlSetting, homeUrlSetting } from "../https-address.ts";
@@ -116,7 +116,11 @@ async function main(): Promise<void> {
   // definite "no such price" stops the start; a key that may not read prices, or no answer, does
   // not (the admin's summary says it could not be checked).
   if (config.billing) {
-    if ((await checkPrice(deps)) === "missing") throw new Error(PRICE_MISSING);
+    const problem = priceProblem(await checkPrice(deps));
+    if (problem !== null) throw new Error(problem);
+    // 0.1.76: a price Stripe answers otherwise than the pages state is sold no more, with its line; the site starts.
+    for (const line of priceWarnings(config.billing)) console.error(line);
+    deps.config = { ...deps.config, billing: billingAfterCheck(config.billing) };
   }
 
   // Each request gets its own metered ports, as on Cloudflare, so one that goes over the

@@ -107,6 +107,11 @@ export const LIMITS_MEDIA = {
  */
 export const LIMITS_BILLING = {
   checkout: { bucket: "billing_checkout", windowMs: 3_600_000, most: 20 },
+  // 0.1.76: a checkout request answered with the open pending checkout (one read at Stripe, no new
+  // checkout) is counted here, not in `checkout`, so asking again for the same plan never uses up
+  // the count of new checkouts, while the reads at Stripe stay bounded. A switch of plan makes a
+  // new checkout and is counted in `checkout`: one count per switch.
+  checkoutReuse: { bucket: "billing_checkout_reuse", windowMs: 3_600_000, most: 120 },
   portal: { bucket: "billing_portal", windowMs: 3_600_000, most: 30 },
   checkoutState: { bucket: "billing_checkout_state", windowMs: 3_600_000, most: 60 },
   state: { bucket: "billing_state", windowMs: 3_600_000, most: 600 },

@@ -411,4 +411,15 @@ h1 { font-size: 20px; line-height: 28px; font-weight: 700; margin: 0 0 4px; }
 .checkout { min-height: 320px; margin: 0 0 16px; }
 /* Once Stripe's form is mounted (the script adds "mounted"): a centred card at the width Stripe's form takes one column, its corners clipped to the radius. No fill of its own: Stripe's form paints the whole box in the colours set in Stripe's Branding settings, dark or light, and a fill here would flash before it loads. No height of its own: the form grows it. Narrower than 480px it takes the page's width inside its gutter. */
 .checkout.mounted { width: 100%; max-width: 480px; margin-block: 16px; margin-inline: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+/* The Subscribe page's choice of plan (0.1.76), above the box, only on a site that sells the yearly price: two options side by side at the width of Stripe's form, one above the other on a phone. The chosen one is drawn as the Sharing box's chosen option. */
+.plan-choice { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; max-width: 480px; min-width: 0; margin: 0 auto 16px; padding: 0; border: 0; }
+.plan-option { flex: 1 1 180px; display: flex; gap: 12px; align-items: flex-start; min-width: 0; padding: 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); color: var(--text); cursor: pointer; }
+.plan-option:has(input:checked) { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); background: var(--selection); }
+.plan-option input { flex: 0 0 auto; width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--primary); }
+/* The option that holds the focused radio is outlined as every focused control is. Where :has is not supported this rule is dropped on its own, and the radio keeps its own outline from :focus-visible above. */
+.plan-option:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.plan-text { min-width: 0; }
+.plan-name { display: block; font-weight: 700; }
+.plan-price { display: block; color: var(--text-muted); font-size: 14px; }
+.plan-note { margin-top: 6px; }
 `;

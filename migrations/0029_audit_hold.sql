@@ -1,4 +1,4 @@
--- The audit trim (0.1.76): the workspaces whose audit rows are held. Additive only: one new
+-- The audit trim (0.1.78): the workspaces whose audit rows are held. Additive only: one new
 -- table, so rows written before this migration stay valid and the statements of the versions
 -- before it, which name none of this, still run. Nothing is dropped, renamed or rebuilt, and no
 -- existing row is changed. (Numbered 0029: 0027 and 0028 are taken by work on other branches.)

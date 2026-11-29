@@ -350,7 +350,7 @@ describe("the way back while a shared item is restricted", () => {
 });
 
 /**
- * The tests of pruning backups (0.1.76, stand-ins only): `backups prune --keep <n>` and the prune
+ * The tests of pruning backups (0.1.78, stand-ins only): `backups prune --keep <n>` and the prune
  * after an update that passed remove only finished backups this script made, beyond the newest n;
  * a dry run, a link, an unfinished backup, the way back of an update that has not finished and a
  * failed update remove nothing. They need no Debian, so they run here too.
