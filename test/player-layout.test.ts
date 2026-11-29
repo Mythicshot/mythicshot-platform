@@ -134,3 +134,17 @@ describe("the trial stamp's corner", () => {
     expect(stampSide(W, right, [clear])).toBe("right");
   });
 });
+
+describe("the trial stamp and the spotlight", () => {
+  it("moves off a spotlight in the bottom right corner, as the always-on button does, with the hotspot elsewhere", () => {
+    const W = 640;
+    const right: Rect = { x0: 512, y0: 372, x1: 632, y1: 392 };
+    const hot = hotspotBox(120, 80);
+    const spot: Rect = { x0: 480, y0: 300, x1: 640, y1: 400 };
+    // The keep-clear set the player passes: the hotspot, the spotlight (layout's avoid), then the button.
+    expect(stampSide(W, right, [hot, null])).toBe("right");
+    expect(stampSide(W, right, [hot, spot])).toBe("left");
+    // A spotlight across the whole bottom: no corner is clear, so it is not shown.
+    expect(stampSide(W, right, [hot, { x0: 0, y0: 340, x1: 640, y1: 400 }])).toBeNull();
+  });
+});

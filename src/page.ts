@@ -237,11 +237,13 @@ export function imageSource(base: string): string {
  * The page's policy. `stamp`: the page carries the trial stamp, whose wordmark is a picture of
  * this origin (src/stamp.ts); with an image base of another origin, that page's img-src takes
  * 'self' beside it, and nothing else changes. Without the stamp, or with no image base (img-src is
- * 'self' already), the policy is the one of before.
+ * 'self' already), the policy is the one of before. An image base that cannot be used (img-src
+ * 'none', see imageSource) stays 'none' with the stamp too: the page then loads no picture at
+ * all, the wordmark included, and the stamp shows the mark alone (an inline SVG, not a picture).
  */
 export function contentSecurityPolicy(base: string, stamp = false): string {
   const source = imageSource(base);
-  const img = !stamp || source === "'self'" ? source : source === "'none'" ? "'self'" : `${source} 'self'`;
+  const img = !stamp || source === "'self'" || source === "'none'" ? source : `${source} 'self'`;
   return `default-src 'none'; img-src ${img}; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'`;
 }
 
@@ -274,7 +276,7 @@ export type PageExtra = { head?: string; afterMain?: string };
 export const CREDIT_LINE = { before: "Made with ", brand: "Mythicshot", site: "https://mythicshot.com/" } as const;
 
 /** The credit line, as it stands under the tour (after the restricted page's line, when there is one). */
-export const CREDIT_LINE_HTML = `<p class="dp-made">${escapeHtml(CREDIT_LINE.before)}<a href="${CREDIT_LINE.site}" target="_blank" rel="noopener">${escapeHtml(CREDIT_LINE.brand)}</a></p>\n`;
+export const CREDIT_LINE_HTML = `<p class="dp-made">${escapeHtml(CREDIT_LINE.before)}<a href="${CREDIT_LINE.site}" target="_blank" rel="noopener noreferrer">${escapeHtml(CREDIT_LINE.brand)}</a></p>\n`;
 
 /**
  * The page for a published snapshot. Byte-for-byte the same on both targets. `credit`: the

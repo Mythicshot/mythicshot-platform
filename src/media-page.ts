@@ -236,7 +236,7 @@ const HEAD = `<meta charset="utf-8">
 <meta name="robots" content="noindex">`;
 
 /** The credit line, the page's footer (src/credit.ts decides whether it is there). The link opens the product's site in a new tab. */
-const FOOT = `<footer class="foot">${esc(SHARE_TEXT.footBefore)}<a href="${esc(SHARE_TEXT.site)}" target="_blank" rel="noopener">${esc(SHARE_TEXT.brand)}</a>${esc(SHARE_TEXT.footAfter)}</footer>`;
+const FOOT = `<footer class="foot">${esc(SHARE_TEXT.footBefore)}<a href="${esc(SHARE_TEXT.site)}" target="_blank" rel="noopener noreferrer">${esc(SHARE_TEXT.brand)}</a>${esc(SHARE_TEXT.footAfter)}</footer>`;
 
 /** Where the trial stamp's stylesheet is served: linked only by a page that carries the stamp, so no other page changes. */
 export const STAMP_CSS_PATH = "/s/stamp.css";

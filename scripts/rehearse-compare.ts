@@ -50,6 +50,18 @@ export type Recorded = { key: string; route: string; answer: Answer };
  *   page's policy gained that one directive and nothing else. Only the header is swapped; the
  *   status, every other header and every byte must still be the same, or meet the other
  *   allowances as they are. Such answers are counted apart.
+ * - from the old build to the new one only (never on the way back): the credit line
+ *   (src/credit.ts), when the comparison allows it (withCreditLineOf). On a public tour page
+ *   (GET /t/:slug, a 200 HTML answer) exactly CREDIT_LINE_HTML inserted right before the
+ *   tour's data block, which the old page had once and the new one has once; on a shared
+ *   item's page (GET /i/:name, GET /r/:name, a 200 HTML answer) exactly OLD_FOOT, which the old
+ *   page had once, become NEW_FOOT. The swap is made on the old answer, which keeps its own
+ *   ETag rule: its `etag` (when it is the old page's own, by pageEtag) becomes the new text's,
+ *   and `content-length` follows the text. Every other byte and header must then be the same,
+ *   or meet another allowance as it is (the player's new file names on a tour page). The HEAD
+ *   and the conditional GET (304) of the same item page are let follow only that page's old
+ *   ETag to its new one, recorded from the page's own GET earlier in the same comparison, and
+ *   nothing else. Such answers are counted apart.
  * The API description's ETags would be a further entry, but the rehearsal records no
  * description answer: its text changes with every version by design.
  */
@@ -74,6 +86,20 @@ export const ITEM_ROUTES: readonly string[] = [
   "HEAD /r/:name/download",
   "HEAD /r/:name/preview",
 ];
+/**
+ * The credit line as the new build writes it under a public tour (CREDIT_LINE_HTML in
+ * src/page.ts; test/node-rehearse.test.ts holds the two equal), and the tour's data block it
+ * stands before.
+ */
+export const CREDIT_LINE_HTML = '<p class="dp-made">Made with <a href="https://mythicshot.com/" target="_blank" rel="noopener noreferrer">Mythicshot</a></p>\n';
+export const TOUR_DATA_TAG = '<script type="application/json" id="tour">';
+/** A shared item's page footer before the credit line (0.1.83 and earlier) and with it (src/media-page.ts). */
+export const OLD_FOOT = '<footer class="foot">Shared with <a href="https://mythicshot.com/">Mythicshot</a>, a screenshot and recording tool.</footer>';
+export const NEW_FOOT = '<footer class="foot">Made with <a href="https://mythicshot.com/" target="_blank" rel="noopener noreferrer">Mythicshot</a>, a screenshot and recording tool.</footer>';
+/** The item page routes the footer swap applies to, and those that follow its ETag (HEAD, and the 304 of a conditional GET). */
+const ITEM_PAGE_ROUTES: readonly string[] = ["GET /i/:name", "GET /r/:name"];
+const ITEM_PAGE_FOLLOWERS: readonly string[] = ["HEAD /i/:name", "HEAD /r/:name", "GET /i/:name", "GET /r/:name"];
+
 /** The one directive 0.1.54 added to every page's policy, and where: right after this one. */
 export const FONT_SRC_AFTER = "style-src 'self'; ";
 export const FONT_SRC = "font-src 'self'; ";
@@ -106,6 +132,12 @@ export type AnswerComparison = {
    * allows it: counted here whether the rest was then identical or met another allowance.
    */
   fontSrc: number;
+  /**
+   * Tour and item pages (and an item page's HEAD and 304) let through by the credit line's swap
+   * (withCreditLineOf), when the comparison allows it: counted here whether the rest was then
+   * identical or met another allowance.
+   */
+  creditLine: number;
   /**
    * Answers whose newer JSON body only adds object keys (see onlyAddedFields), when the
    * comparison allows it: the count, and per route the added field paths, each once.
@@ -264,7 +296,7 @@ export function identityProblems(c: AnswerComparison): string[] {
   // An answer let through by the font-src swap alone is counted only in fontSrc; one that also
   // met another allowance is counted in both, and once here.
   const fontOnly = c.fontSrc - Math.min(c.fontSrc, c.playerNames + c.itemCache);
-  const allowed = c.allowed + c.playerNames + c.itemCache + c.addedFields + fontOnly;
+  const allowed = c.allowed + c.playerNames + c.itemCache + c.addedFields + fontOnly + c.creditLine;
   if (c.allowed > 0) out.push(`${c.allowed} answer(s) differ in the version`);
   if (allowed - c.allowed > 0) out.push(`${allowed - c.allowed} answer(s) differ in a way allowed only for a new build`);
   return out;
@@ -409,6 +441,55 @@ export function withFontSrcOf(before: Answer, after: Answer): Answer | null {
   return { ...before, headers: { ...before.headers, "content-security-policy": now } };
 }
 
+const countOf = (text: string, part: string) => text.split(part).length - 1;
+
+/**
+ * The old answer with the credit line's change made on it (see the allow-list), or null when it
+ * does not apply. `retag` holds each item page's old ETag and length and the new ones, written
+ * by its own GET and read by its HEAD and its 304, which carry no body to swap.
+ */
+export function withCreditLineOf(route: string, before: Answer, after: Answer, retag: Map<string, { etag: string; length: string; was: string }>): Answer | null {
+  if (!HTML_TYPE.test(before.headers["content-type"] ?? "") || !HTML_TYPE.test(after.headers["content-type"] ?? "")) {
+    // A 304 has no content type: it may only follow an item page's ETag.
+    if (!(before.status === 304 && after.status === 304 && ITEM_PAGE_FOLLOWERS.includes(route))) return null;
+  }
+  const followed = retag.get(before.headers.etag ?? "");
+  // An item page's HEAD or 304: no body on either side, the old page's ETag (and length) to the new page's.
+  if (ITEM_PAGE_FOLLOWERS.includes(route) && before.body.length === 0 && after.body.length === 0 && followed !== undefined && (before.status === 304 || route.startsWith("HEAD "))) {
+    const headers: Record<string, string> = { ...before.headers, etag: followed.etag };
+    if (before.status !== 304 && headers["content-length"] === followed.was) headers["content-length"] = followed.length;
+    return { ...before, headers };
+  }
+  if (before.status !== 200 || after.status !== 200) return null;
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(before.body);
+  } catch {
+    return null;
+  }
+  let next: string;
+  if (route === PAGE_ROUTE) {
+    if (countOf(text, TOUR_DATA_TAG) !== 1 || text.includes(CREDIT_LINE_HTML)) return null;
+    next = text.replace(TOUR_DATA_TAG, () => CREDIT_LINE_HTML + TOUR_DATA_TAG);
+  } else if (ITEM_PAGE_ROUTES.includes(route)) {
+    if (countOf(text, OLD_FOOT) !== 1 || text.includes(NEW_FOOT)) return null;
+    next = text.replace(OLD_FOOT, () => NEW_FOOT);
+  } else return null;
+  const body = new TextEncoder().encode(next);
+  // The new text must be exactly what the new build sent, but for what another allowance swaps
+  // (the player's file names, of the same length): never a longer or shorter page.
+  if (body.length !== after.body.length) return null;
+  const headers = { ...before.headers };
+  if (headers["content-length"] === String(before.body.length)) headers["content-length"] = String(body.length);
+  if ("etag" in before.headers) {
+    // Only an ETag that is the old page's own may follow, to the new text's.
+    if (before.headers.etag !== pageEtag(before.body)) return null;
+    headers.etag = pageEtag(body);
+    if (ITEM_PAGE_ROUTES.includes(route)) retag.set(before.headers.etag, { etag: headers.etag, length: String(body.length), was: String(before.body.length) });
+  }
+  return { status: before.status, headers, body };
+}
+
 /** Whether `a` is the plain not-found answer every build gives a route it does not have. */
 export function isPlainNotFound(a: Answer): boolean {
   return a.status === 404 && decoder.decode(a.body) === NOT_FOUND_BODY;
@@ -428,8 +509,9 @@ export function isPlainNotFound(a: Answer): boolean {
  * differs only in the player's file names is let through (playerNamesOnly) and counted
  * apart. Without it, such a page is a difference like any other.
  */
-export function compareAnswers(before: Recorded[], after: Recorded[], opts: { allowAddedFields?: boolean; allowPlayerNames?: boolean; allowItemCache?: boolean; allowFontSrc?: boolean } = {}): AnswerComparison {
-  const result: AnswerComparison = { identical: 0, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] };
+export function compareAnswers(before: Recorded[], after: Recorded[], opts: { allowAddedFields?: boolean; allowPlayerNames?: boolean; allowItemCache?: boolean; allowFontSrc?: boolean; allowCreditLine?: boolean } = {}): AnswerComparison {
+  const result: AnswerComparison = { identical: 0, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, creditLine: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] };
+  const retag = new Map<string, { etag: string; length: string; was: string }>();
   const later = new Map(after.map((r) => [r.key, r]));
   const earlier = new Set(before.map((r) => r.key));
   for (const b of before) {
@@ -454,9 +536,12 @@ export function compareAnswers(before: Recorded[], after: Recorded[], opts: { al
     // The policy's added font-src, when allowed, is swapped in first; every check below then
     // looks at the rest of the answer as it is.
     const fonted = opts.allowFontSrc === true ? withFontSrcOf(b.answer, a.answer) : null;
-    const base = fonted ?? b.answer;
-    if (fonted !== null && answerProblems(base, a.answer).length === 0) {
-      result.fontSrc++;
+    // Then the credit line's change, when allowed, on what that left.
+    const credited = opts.allowCreditLine === true ? withCreditLineOf(b.route, fonted ?? b.answer, a.answer, retag) : null;
+    const base = credited ?? fonted ?? b.answer;
+    if ((fonted !== null || credited !== null) && answerProblems(base, a.answer).length === 0) {
+      if (fonted !== null) result.fontSrc++;
+      if (credited !== null) result.creditLine++;
       continue;
     }
     const swapped = withVersionOf(b.route, base, a.answer);
@@ -467,11 +552,13 @@ export function compareAnswers(before: Recorded[], after: Recorded[], opts: { al
     if (opts.allowPlayerNames === true && playerNamesOnly(b.route, base, a.answer)) {
       result.playerNames++;
       if (fonted !== null) result.fontSrc++;
+      if (credited !== null) result.creditLine++;
       continue;
     }
     if (opts.allowItemCache === true && itemCacheOnly(b.route, base, a.answer)) {
       result.itemCache++;
       if (fonted !== null) result.fontSrc++;
+      if (credited !== null) result.creditLine++;
       continue;
     }
     const only = opts.allowAddedFields === true ? onlyAddedFields(swapped ?? base, a.answer) : null;

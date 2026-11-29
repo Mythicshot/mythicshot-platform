@@ -171,7 +171,8 @@ function stampEl(): { layer: HTMLElement; link: HTMLAnchorElement } {
   const a = el("a", STAMP_CLASS.link);
   a.href = STAMP_SITE;
   a.target = "_blank";
-  a.rel = "noopener";
+  a.rel = "noopener noreferrer";
+  a.referrerPolicy = "no-referrer";
   a.setAttribute("aria-label", STAMP_LABEL);
   const mark = svgEl("svg", { viewBox: "0 0 100 100", class: STAMP_CLASS.mark, width: 16, height: 16, "aria-hidden": "true", focusable: "false" });
   for (const shape of STAMP_MARK) mark.append(svgEl(shape.tag, shape.attrs));
@@ -349,11 +350,13 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamped 
   bar.setAttribute("aria-hidden", "true");
   const scrim = el("div", "dp-scrim");
   frame.append(view, bar, scrim);
-  const stamp = stamped ? stampEl() : null;
-  if (stamp) frame.append(stamp.layer);
   // The always-on button sits in the picture's top corner on a step (moving to the other
   // corner when the spotlight is there) and at the top of the chapter menu.
   if (ctaEl) frame.append(ctaEl);
+  // The trial stamp after it, so keyboard focus reaches the owner's button first. render()
+  // moves the button back to the end of the frame from the menu; insertBefore keeps it ahead.
+  const stamp = stamped ? stampEl() : null;
+  if (stamp) frame.append(stamp.layer);
   const card = el("div", "dp-card");
   card.setAttribute("role", "group");
   card.hidden = true;
@@ -854,7 +857,7 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamped 
       ctaEl.classList.toggle("left", corner.left);
       ctaEl.classList.toggle("bottom", corner.bottom);
     }
-    if (stamp) placeStamp(p.step, z, sz);
+    if (stamp) placeStamp(p.step, z, sz, avoid);
     if (!animate) {
       void view.offsetWidth;
       view.style.transition = "";
@@ -872,16 +875,17 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamped 
   }
 
   /**
-   * The stamp in the bottom right corner, or the bottom left one when the hotspot's click target
-   * or the always-on button is under it there; hidden when both corners are taken, so it never
-   * covers either. Measured in the frame's pixels, as the hotspot and the button are.
+   * The stamp in the bottom right corner, or the bottom left one when the hotspot's click target,
+   * the spotlight (`avoid`, as the always-on button keeps clear of it) or the always-on button is
+   * under it there; hidden when both corners are taken, so it never covers any of them. Measured
+   * in the frame's pixels, as the hotspot, the spotlight and the button are.
    */
-  function placeStamp(st: PageStep, z: Zoomed, sz: { w: number; h: number }): void {
+  function placeStamp(st: PageStep, z: Zoomed, sz: { w: number; h: number }, avoid: Avoid | null): void {
     if (!stamp) return;
     const a = stamp.link;
     a.classList.remove(STAMP_CLASS.flip, STAMP_CLASS.off);
     const box = (e: HTMLElement): Rect => ({ x0: e.offsetLeft, y0: e.offsetTop, x1: e.offsetLeft + e.offsetWidth, y1: e.offsetTop + e.offsetHeight });
-    const keepClear: (Rect | null)[] = [hotspotFor(st, z, sz)];
+    const keepClear: (Rect | null)[] = [hotspotFor(st, z, sz), avoid];
     if (ctaEl && ctaEl.parentElement === frame && !ctaEl.hidden) keepClear.push(box(ctaEl));
     const side = stampSide(stamp.layer.clientWidth, box(a), keepClear);
     a.classList.toggle(STAMP_CLASS.flip, side === "left");
@@ -950,6 +954,7 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamped 
       if (ctaEl.parentElement !== home) {
         ctaEl.classList.remove("left", "bottom");
         if (home === menu) menu.prepend(ctaEl);
+        else if (stamp) frame.insertBefore(ctaEl, stamp.layer);
         else frame.append(ctaEl);
       }
     }

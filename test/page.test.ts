@@ -356,7 +356,7 @@ describe("the player page", () => {
     // The credit line (src/credit.ts), on by default, is one link to the product's site, in a new tab.
     expect(refs.sort()).toEqual([PLAYER_CSS_PATH, PLAYER_JS_PATH, CREDIT_LINE.site].sort());
     expect(html.split("https://")).toHaveLength(2);
-    expect(html).toContain(`<a href="${CREDIT_LINE.site}" target="_blank" rel="noopener">`);
+    expect(html).toContain(`<a href="${CREDIT_LINE.site}" target="_blank" rel="noopener noreferrer">`);
     expect(html).not.toMatch(/\sstyle\s*=|\son[a-z]+\s*=/i);
     // With the data block taken out, the player's own tag is the only script left.
     expect(html.match(/<script\b/g)).toEqual(["<script"]);

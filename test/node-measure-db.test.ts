@@ -291,7 +291,8 @@ describe("the fill", () => {
     walk(root);
     // 54: mail_not_sent (a promised mail the server did not take) is new, only on a failed send and at most one per mail the caps allow, so the profiles need no rate of their own for it; the two claim clearings now share one statement (clearOldClaims), with the same rows.
     // 57: the audit trim's audit_trimmed (one row per run that deleted anything) and the hold's audit_hold_on and audit_hold_off (an operator's command each), all rarer than a day's sign-ins, so the profiles need no rate of their own for them either.
-    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(57);
+    // 58: the credit line's switch, credit_line_changed (src/credit.ts), one row per change a person makes on the Account page; scripts/measure-db.ts writes it for every fifth workspace, rarer than a day's sign-ins.
+    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(58);
   });
 
   it("deletes and makes again the tours of a share of the workspaces with --churn, and the rows still pass every check", async () => {

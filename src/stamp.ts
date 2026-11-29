@@ -7,7 +7,7 @@
 //
 // This module imports nothing, so the player's bundle takes only what it uses of it. The mark is
 // written here as shapes (STAMP_MARK) so the player can build it with its own svgEl, and the shared
-// pages as markup (stampHtml); test/credit-stamp.test.ts holds both to the brand's small mark,
+// pages as markup (stampHtml); test/credit.test.ts holds both to the brand's small mark,
 // MARK_SMALL_SVG in src/brand-assets.ts. Only presentation attributes, never a style attribute, so
 // the pages' style-src 'self' policy has nothing to refuse.
 
@@ -42,7 +42,7 @@ export function stampHtml(): string {
   const shapes = STAMP_MARK.map((s) => `<${s.tag} ${Object.entries(s.attrs).map(([k, v]) => `${k}="${v}"`).join(" ")}/>`).join("");
   const mark = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" class="${STAMP_CLASS.mark}" width="16" height="16" aria-hidden="true" focusable="false">${shapes}</svg>`;
   const word = `<img class="${STAMP_CLASS.word}" src="${STAMP_WORDMARK_PATH}" alt="" width="${STAMP_WORD.width}" height="${STAMP_WORD.height}">`;
-  return `<div class="${STAMP_CLASS.layer}"><a class="${STAMP_CLASS.link}" href="${STAMP_SITE}" target="_blank" rel="noopener" aria-label="${STAMP_LABEL}">${mark}${word}</a></div>`;
+  return `<div class="${STAMP_CLASS.layer}"><a class="${STAMP_CLASS.link}" href="${STAMP_SITE}" target="_blank" rel="noopener noreferrer" aria-label="${STAMP_LABEL}">${mark}${word}</a></div>`;
 }
 
 /**

@@ -605,7 +605,7 @@ describe("public items", () => {
     // with", and its link opens a new tab; a page's ETag is the digest of its text, so it follows,
     // in the 304s that name it too. (A workspace of a site without billing has no stamp.)
     const OLD_FOOT = `<footer class="foot">Shared with <a href="https://mythicshot.com/">Mythicshot</a>`;
-    const NEW_FOOT = `<footer class="foot">Made with <a href="https://mythicshot.com/" target="_blank" rel="noopener">Mythicshot</a>`;
+    const NEW_FOOT = `<footer class="foot">Made with <a href="https://mythicshot.com/" target="_blank" rel="noopener noreferrer">Mythicshot</a>`;
     const tagOf = async (text: string) => `"${(await sha256Hex(new TextEncoder().encode(text))).slice(0, 32)}"`;
     const retagged = new Map<string, string>();
     for (const answers of Object.values(frozen.modes)) {
@@ -779,7 +779,7 @@ describe("the credit line and the trial stamp on a restricted item's page", () =
     const { deps, mode } = s;
     const listed = await mediaViewerFor(deps, mode, LISTED);
     const pageOf = () => send(deps, "GET", `/i/${s.image.link}`, { origin: mode.media, headers: { cookie: listed } });
-    const FOOT = '<footer class="foot">Made with <a href="https://mythicshot.com/" target="_blank" rel="noopener">Mythicshot</a>, a screenshot and recording tool.</footer>';
+    const FOOT = '<footer class="foot">Made with <a href="https://mythicshot.com/" target="_blank" rel="noopener noreferrer">Mythicshot</a>, a screenshot and recording tool.</footer>';
     const first = await pageOf();
     expect(first.status).toBe(200);
     expect(first.text).toContain(` · <a href="/i/${s.image.link}/signout">Not you?</a></p>\n${FOOT}\n</body>`);

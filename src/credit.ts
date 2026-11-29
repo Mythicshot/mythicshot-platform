@@ -153,7 +153,7 @@ export function creditRoutes(app: Hono, deps: Deps): void {
    * own workspace off or on again. A session alone, from the site's own page (origin and
    * anti-forgery header, src/auth.ts), counted per workspace. Refused while the site has the line
    * off, and for a workspace whose plan always shows it (a trial, Personal, a lapsed
-   * subscription). One audit row, with ids only, when the stored value changed.
+   * subscription). One audit row, with the ids and the new value of the switch only (detail hidden 0 or 1), when the stored value changed. The refusals that change nothing come before the count.
    */
   app.put(CREDIT_LINE_PATH, async (c) => {
     const req = c.req.raw;
@@ -166,20 +166,21 @@ export function creditRoutes(app: Hono, deps: Deps): void {
     if (keys.length !== 1 || keys[0] !== "hidden" || typeof body.hidden !== "boolean") return apiError(400, "bad_request", NEEDS_BODY);
     const hidden = body.hidden;
     if (deps.config.creditLine === false) return apiError(409, "credit_line_site_off", "this site shows no credit line on any page, so there is nothing to switch");
+    // The refusals that change nothing come before the count, so they never use it up.
+    const s = await rowOf(deps, auth.workspaceId);
+    if (s === null) return noWorkspace();
+    if (!s.rule.mayHide) return apiError(409, "credit_line_required", "this workspace's plan always shows the credit line; Mythicshot Essentials can switch it off");
     const limit = await hitLimit(deps, LIMITS_CREDIT.change, await workspaceKey(auth.workspaceId));
     if (limit.over) {
       const res = apiError(429, "rate_limited", "this workspace changed the credit line too often in the last hour; try again later");
       res.headers.set("retry-after", String(limit.retryAfterSeconds));
       return res;
     }
-    const s = await rowOf(deps, auth.workspaceId);
-    if (s === null) return noWorkspace();
-    if (!s.rule.mayHide) return apiError(409, "credit_line_required", "this workspace's plan always shows the credit line; Mythicshot Essentials can switch it off");
     if (s.off !== hidden) {
       try {
         await deps.db.batch([
           { sql: "UPDATE workspace SET credit_line_off = ? WHERE id = ? AND credit_line_off IS NOT ?", params: [hidden ? 1 : null, auth.workspaceId, hidden ? 1 : null] },
-          auditStatement(deps, { event: "credit_line_changed", userId: auth.session.userId, workspaceId: auth.workspaceId }, { onlyAfterOneChange: true }),
+          auditStatement(deps, { event: "credit_line_changed", userId: auth.session.userId, workspaceId: auth.workspaceId, detail: { hidden: hidden ? 1 : 0 } }, { onlyAfterOneChange: true }),
         ]);
       } catch (err) {
         // Another request set the same value meanwhile: nothing changed here, and no row is written.

@@ -25,7 +25,7 @@ const SLOW = { timeout: 600_000 };
 const T0 = Date.UTC(2026, 10, 29, 12);
 const IMAGE_BASE = "https://images.example.net";
 const DATA_BLOCK = /<script type="application\/json" id="tour">([\s\S]*?)<\/script>/;
-const MEDIA_LINE = `<footer class="foot">Made with <a href="https://mythicshot.com/" target="_blank" rel="noopener">Mythicshot</a>, a screenshot and recording tool.</footer>`;
+const MEDIA_LINE = `<footer class="foot">Made with <a href="https://mythicshot.com/" target="_blank" rel="noopener noreferrer">Mythicshot</a>, a screenshot and recording tool.</footer>`;
 
 type Account = { workspaceId: string; userId: string; token: string };
 
@@ -156,7 +156,7 @@ describe("the credit's pieces", () => {
     expect(mark).toBe(inline.replace(/\n/g, ""));
     expect(html).not.toMatch(/\sstyle\s*=|\son[a-z]+\s*=|<script|<title/i);
     expect(html).toBe(
-      `<div class="ms-trial"><a class="ms-stamp" href="${STAMP_SITE}" target="_blank" rel="noopener" aria-label="${STAMP_LABEL}">${mark}<img class="ms-word" src="${STAMP_WORDMARK_PATH}" alt="" width="102" height="16"></a></div>`,
+      `<div class="ms-trial"><a class="ms-stamp" href="${STAMP_SITE}" target="_blank" rel="noopener noreferrer" aria-label="${STAMP_LABEL}">${mark}<img class="ms-word" src="${STAMP_WORDMARK_PATH}" alt="" width="102" height="16"></a></div>`,
     );
     expect([STAMP_SITE, STAMP_LABEL, STAMP_WORDMARK_PATH]).toEqual(["https://mythicshot.com/", "Mythicshot (opens in a new tab)", "/brand/wordmark-dark.png"]);
     // The approved choices: bottom right, the solid chip, the mark alone below 375 px, never wider than a quarter.
@@ -179,7 +179,9 @@ describe("the credit's pieces", () => {
     expect(contentSecurityPolicy(IMAGE_BASE)).toBe(plain(IMAGE_BASE));
     expect(contentSecurityPolicy(IMAGE_BASE, true)).toBe(plain(`${IMAGE_BASE} 'self'`));
     expect(contentSecurityPolicy("http://images.example.net")).toBe(plain("'none'"));
-    expect(contentSecurityPolicy("http://images.example.net", true)).toBe(plain("'self'"));
+    // A base that cannot be used loads nothing, the wordmark included: 'none' stays 'none'.
+    expect(contentSecurityPolicy("http://images.example.net", true)).toBe(plain("'none'"));
+    expect(contentSecurityPolicy("not a url", true)).toBe(plain("'none'"));
   });
 });
 
@@ -413,11 +415,13 @@ describe("the workspace's switch, PUT and GET /api/v1/workspace/credit-line", ()
     expect(tourShows(await pageOf(deps, slugB))).toEqual({ line: true, stamp: false });
     // The same again changes nothing and writes no second row.
     expect((await put(deps, sa.headers, { hidden: true })).status).toBe(200);
-    expect(await auditsOf(deps)).toEqual([{ event: "credit_line_changed", user_id: a.userId, workspace_id: a.workspaceId, subject: null, detail: null }]);
+    // The ids and the new value of the switch, nothing more.
+    expect(await auditsOf(deps)).toEqual([{ event: "credit_line_changed", user_id: a.userId, workspace_id: a.workspaceId, subject: null, detail: '{"hidden":1}' }]);
     // On again.
     expect((await put(deps, sa.headers, { hidden: false })).json).toEqual({ hidden: false, may_hide: true, shown: true, site_off: false });
     expect(await offOf(deps, a.workspaceId)).toBeNull();
-    expect((await auditsOf(deps)).length).toBe(2);
+    // Both written in the same millisecond here, so in no fixed order: one off, one on again.
+    expect((await auditsOf(deps)).map((r) => r.detail).sort()).toEqual(['{"hidden":0}', '{"hidden":1}']);
   });
 
   it("is refused for a workspace whose plan always shows the line (a trial, Personal, a lapsed subscription), which keeps the switch it had; Essentials and exempt workspaces may switch it", SLOW, async () => {
@@ -457,5 +461,22 @@ describe("the workspace's switch, PUT and GET /api/v1/workspace/credit-line", ()
     expect(Number(over.headers.get("retry-after"))).toBeGreaterThan(0);
     // Another workspace's count is its own.
     expect((await put(deps, (await sessionOf(deps, b.userId)).headers, { hidden: true })).status).toBe(200);
+  });
+
+  it("a refusal that changes nothing (a plan that may not switch, the site's line off) uses none of the hour's count", SLOW, async () => {
+    const counted = async (deps: Deps) => (await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM rate_counter WHERE bucket = ?", [LIMITS_CREDIT.change.bucket]))!.n;
+    const billed = await site({ billing: true });
+    const s = await sessionOf(billed.deps, billed.a.userId);
+    await stand(billed.deps, billed.a, "trial", false);
+    for (let i = 0; i < LIMITS_CREDIT.change.most + 5; i++) expect((await put(billed.deps, s.headers, { hidden: true })).json.error).toBe("credit_line_required");
+    expect(await counted(billed.deps)).toBe(0);
+    // Once it may, the whole count is there.
+    await stand(billed.deps, billed.a, "monthly", false);
+    for (let i = 0; i < LIMITS_CREDIT.change.most; i++) expect((await put(billed.deps, s.headers, { hidden: i % 2 === 0 })).status, String(i)).toBe(200);
+    expect((await put(billed.deps, s.headers, { hidden: true })).status).toBe(429);
+    const off = await site({ config: { creditLine: false } });
+    const so = await sessionOf(off.deps, off.a.userId);
+    for (let i = 0; i < 3; i++) expect((await put(off.deps, so.headers, { hidden: true })).json.error).toBe("credit_line_site_off");
+    expect(await counted(off.deps)).toBe(0);
   });
 });
