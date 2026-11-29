@@ -93,7 +93,7 @@ afterAll(stopAll);
  * on Windows took 0.36 s then (100 in 36 s), 0.53 to 0.58 s on a busy machine.
  *
  * Measured on 2026-11-28, alone, in seconds: backup 78, admin 351, notices 249, restricted 301,
- * R2 424, items 166. With two whole suites side by side they took 1.5 to 5 times as long (the
+ * R2 424, items 166; prune (added 2026-11-28) PRUNE_SECONDS. With two whole suites side by side they took 1.5 to 5 times as long (the
  * restricted group more than 1500 s), so a run that busy can still cross these. A hung group is
  * stopped within half an hour; should every group hang, this file takes about 1 h 50 min (the
  * six budgets add up to 6560 s). The earlier limits of 280 and 560 s were crossed at random.
@@ -110,6 +110,7 @@ const BUDGET_MS = {
   restricted: capped(1_200_000),
   r2: capped(1_700_000),
   items: capped(660_000),
+  prune: capped(1_200_000),
 };
 
 /** Says a run that went past its budget as such, with what it printed, rather than as a missing PASS line. */
@@ -346,4 +347,46 @@ describe("the way back while a shared item is restricted", () => {
       db.close();
     }
   });
+});
+
+/**
+ * The tests of pruning backups (0.1.76, stand-ins only): `backups prune --keep <n>` and the prune
+ * after an update that passed remove only finished backups this script made, beyond the newest n;
+ * a dry run, a link, an unfinished backup, the way back of an update that has not finished and a
+ * failed update remove nothing. They need no Debian, so they run here too.
+ */
+const PRUNE_TESTS = [
+  "test_backups_prune_arguments_are_checked",
+  "test_backups_prune_dry_run_removes_nothing",
+  "test_backups_prune_removes_only_finished_backups_of_this_app",
+  "test_backups_prune_refuses_a_link",
+  "test_backups_prune_keeps_the_way_back_of_an_unfinished_update",
+  "test_update_prunes_backups_after_it_passed",
+  "test_a_failed_update_removes_no_backup",
+];
+
+describe("pruning backups in the cPanel script", () => {
+  it("the Bash file has the tests, and the script removes a backup folder in its prune and nowhere new", () => {
+    const harness = readFileSync(join(ROOT, HARNESS), "utf8");
+    for (const name of PRUNE_TESTS) expect(harness, name).toMatch(new RegExp(`^${name}\\(\\) \\{$`, "m"));
+    const script = readFileSync(join(ROOT, "deploy/cpanel/cpanel.sh"), "utf8");
+    expect(script).toMatch(/^readonly DEFAULT_KEEP=3$/m);
+    // A backup folder is removed in two places only: the half-made one do_backup cleans up, and
+    // the prune, right after it looked again that the folder is still a finished backup.
+    const removals = [...script.matchAll(/^.*\brm -rf -- "\$(?:path|PARTIAL_BACKUP)".*$/gm)].map((m) => m[0].trim());
+    expect(removals).toEqual([
+      '"$BACKUP_ROOT"/?*.partial) [ ! -d "$PARTIAL_BACKUP" ] || rm -rf -- "$PARTIAL_BACKUP" ;;',
+      'rm -rf -- "$path" || { warn "could not remove $path"; return 1; }',
+    ]);
+    expect(script).toContain('    is_finished_backup "$path" || { info "left alone, changed while this ran: $path"; continue; }\n    rm -rf -- "$path"');
+  });
+
+  it.skipIf("reason" in found)(`removes only finished backups beyond the newest n, and nothing on a dry run, a link or a failed update${"reason" in found ? ` (skipped: ${found.reason})` : ""}`, async () => {
+    const r = await runHarness(PRUNE_TESTS, BUDGET_MS.prune);
+    notTimedOut(r);
+    const output = r.output;
+    for (const name of PRUNE_TESTS) expect(output, name).toContain(`PASS  ${name}`);
+    expect(output).toMatch(new RegExp(`^${PRUNE_TESTS.length} passed, 0 failed, 0 skipped$`, "m"));
+    expect(r.status, output).toBe(0);
+  }, BUDGET_MS.prune + 60_000);
 });

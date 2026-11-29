@@ -1966,6 +1966,218 @@ test_backups_never_overwrite_each_other() {
   expect "says nothing is installed" has "$ERR" "nothing is installed"
 }
 
+# ---------------------------------------------------------------- pruning backups
+
+# A finished backup as do_backup leaves one, with an old name: fake_backup <name>. Its
+# last part, the copy of the settings file, is what makes it finished.
+fake_backup() {
+  mkdir -p "$BACKUPS/$1"
+  printf 'SQLite format 3\0(a backup)\n' >"$BACKUPS/$1/db.sqlite"
+  printf 'DATA_DIR=%s\nSETUP_CODE=old\n' "$DATA" >"$BACKUPS/$1/tours-config.env"
+}
+# The names of the backups folder's entries, sorted, one per line.
+backup_names() { find "$BACKUPS" -mindepth 1 -maxdepth 1 2>/dev/null | sed 's#.*/##' | sort; }
+# A link made as a link, also under Git Bash, or a skip when this system cannot make one.
+make_link() {
+  { MSYS=winsymlinks:native ln -s "$1" "$2" 2>/dev/null && [ -L "$2" ]; } || { rm -rf -- "$2"; MSYS=winsymlinks:lnk ln -s "$1" "$2" 2>/dev/null && [ -L "$2" ]; } || skip "this system cannot make a symbolic link here"
+}
+
+test_backups_prune_arguments_are_checked() {
+  new_sandbox
+  fresh_install
+  fake_backup tours-20240101-000001
+  fake_backup tours-20240101-000002
+  local before; before="$(snapshot)"
+  : >"$LOG"
+  local bad
+  for bad in "backups" "prune" "backup prune" "backups prune prune" "backups prune --keep" "backups prune --keep 0" "backups prune --keep -1" \
+             "backups prune --keep two" "backups prune --keep 1.5" "backups prune --keep=0" "backups prune --keep 10000" \
+             "backups prune --keep-backups 2" "update --keep 2" "update --keep-backups -1" "update --keep-backups all" "update --keep-backups=x" \
+             "status --keep-backups 2" "backups prune --domain tours.example.com" "backups prune --app-domain app.example.com" "backups prune --node 24" "backups remove"; do
+    # shellcheck disable=SC2086
+    cpanel "" $bad
+    [ "$RC" = 2 ] || die "accepted (exit $RC): $bad"
+    has "$ERR" "ERROR:" || die "no error for: $bad"
+  done
+  expect "no stand-in was called" test ! -s "$LOG"
+  expect "nothing was removed or written" test "$(snapshot)" = "$before"
+  cpanel "" --help
+  expect "--help names the command" has "$OUT" "backups prune"
+  expect "--help says why" has "$OUT" "Each backup holds a copy of the settings file, with its secrets."
+}
+
+test_backups_prune_dry_run_removes_nothing() {
+  new_sandbox
+  fresh_install
+  local i
+  for i in 1 2 3 4 5; do fake_backup "tours-2024010$i-000000"; done
+  local before; before="$(snapshot)"
+  : >"$LOG"
+  cpanel "" backups prune --keep 2 --dry-run
+  expect "exit code 0 (stderr: $(cat "$ERR"))" test "$RC" = 0
+  expect "nothing was removed" test "$(snapshot)" = "$before"
+  expect "no stand-in was called" test ! -s "$LOG"
+  expect "names what it would remove, the three oldest" test "$(grep -c '^    would remove: ' "$OUT")" = 3
+  for i in 1 2 3; do expect "would remove $i" grep -qxF "    would remove: $BACKUPS/tours-2024010$i-000000" "$OUT"; done
+  for i in 4 5; do expect "keeps $i" grep -qxF "    kept: $BACKUPS/tours-2024010$i-000000" "$OUT"; done
+  expect "says it removed nothing" has "$OUT" "would remove 3; nothing was removed"
+  expect "and that it was a dry run" has "$OUT" "Dry run: nothing was changed"
+}
+
+test_backups_prune_removes_only_finished_backups_of_this_app() {
+  new_sandbox
+  fresh_install
+  # Five finished backups of this app; within one second, -10 is newer than -2.
+  fake_backup tours-20240101-000000
+  fake_backup tours-20240102-000000
+  fake_backup tours-20250101-000000
+  fake_backup tours-20250101-000000-2
+  fake_backup tours-20250101-000000-10
+  # What is not one: a backup being written, one never finished, another app's, names that
+  # only look like one, a plain file with a backup's name, and a folder whose settings copy is a link.
+  mkdir -p "$BACKUPS/tours-20200101-000000.partial"; printf 'x\n' >"$BACKUPS/tours-20200101-000000.partial/tours-config.env"
+  mkdir -p "$BACKUPS/tours-20200102-000000"; printf 'SQLite format 3\0(half)\n' >"$BACKUPS/tours-20200102-000000/db.sqlite"
+  fake_backup other-20200101-000000; mv "$BACKUPS/other-20200101-000000/tours-config.env" "$BACKUPS/other-20200101-000000/other-config.env"
+  fake_backup tours-20200101-000000-01
+  fake_backup tours-2020010-000000
+  fake_backup tours-20200101-000000x
+  fake_backup tours-x-20200101-000000
+  fake_backup Tours-20200101-000000
+  mkdir -p "$BACKUPS/keep-me"; printf 'notes\n' >"$BACKUPS/keep-me/tours-config.env"
+  printf 'a file\n' >"$BACKUPS/tours-20200103-000000"
+  : >"$LOG"
+  cpanel "" backups prune --keep 2
+  expect "exit code 0 (stderr: $(cat "$ERR"))" test "$RC" = 0
+  expect "no stand-in was called" test ! -s "$LOG"
+  expect "the three oldest finished backups are gone, the newest two stay, nothing else is touched" test "$(backup_names | tr '\n' ' ')" = \
+    "Tours-20200101-000000 keep-me other-20200101-000000 tours-2020010-000000 tours-20200101-000000-01 tours-20200101-000000.partial tours-20200101-000000x tours-20200102-000000 tours-20200103-000000 tours-20250101-000000-10 tours-20250101-000000-2 tours-x-20200101-000000 "
+  expect "says each one it removed" test "$(grep -c '^    removed: ' "$OUT")" = 3
+  expect "names the one never finished" grep -qxF "    left alone, not a finished backup: $BACKUPS/tours-20200102-000000" "$OUT"
+  expect "and the file with a backup's name" grep -qxF "    left alone, not a finished backup: $BACKUPS/tours-20200103-000000" "$OUT"
+  expect "counts" has "$OUT" "removed 3"
+  # Default 3; and keeping one leaves the newest.
+  cpanel "" backups prune
+  expect "the default keeps 3: both stay" test -d "$BACKUPS/tours-20250101-000000-2" -a -d "$BACKUPS/tours-20250101-000000-10"
+  cpanel "" backups prune --keep=1
+  expect "--keep 1 keeps the newest only" test -d "$BACKUPS/tours-20250101-000000-10" -a ! -e "$BACKUPS/tours-20250101-000000-2"
+  expect "the one never finished is still there" test -d "$BACKUPS/tours-20200102-000000"
+  cpanel "" backups prune --keep 1
+  expect "the newest is never removed" test -d "$BACKUPS/tours-20250101-000000-10"
+  # A settings copy that is a link makes a folder no finished backup.
+  fake_backup tours-20190101-000000
+  rm "$BACKUPS/tours-20190101-000000/tours-config.env"
+  if MSYS=winsymlinks:native ln -s "$SETTINGS" "$BACKUPS/tours-20190101-000000/tours-config.env" 2>/dev/null && [ -L "$BACKUPS/tours-20190101-000000/tours-config.env" ]; then
+    cpanel "" backups prune --keep 1
+    expect "a folder whose settings copy is a link stays" test -d "$BACKUPS/tours-20190101-000000"
+    expect "and the file it points at too" test -f "$SETTINGS"
+  else
+    printf '      SKIP: this system cannot make a symbolic link here\n'
+  fi
+}
+
+test_backups_prune_refuses_a_link() {
+  new_sandbox
+  fresh_install
+  # The backups folder is a link to another folder: nothing is removed in either.
+  local elsewhere="$T/elsewhere"
+  mkdir -p "$elsewhere"
+  local i
+  for i in 1 2 3 4; do mkdir -p "$elsewhere/tours-2024010$i-000000"; printf 'x\n' >"$elsewhere/tours-2024010$i-000000/tours-config.env"; done
+  make_link "$elsewhere" "$BACKUPS"
+  local before; before="$(tree_of "$elsewhere")"
+  cpanel "" backups prune --keep 1
+  expect "exit code non-zero" test "$RC" != 0
+  expect "says why" has "$ERR" "$BACKUPS is a link, so no backup was removed"
+  expect "nothing was removed through the link" test "$(tree_of "$elsewhere")" = "$before"
+  # A backup's name that is a link to a finished backup elsewhere is left alone, and so is what it points at.
+  rm "$BACKUPS"
+  mkdir -p "$BACKUPS"
+  for i in 5 6; do fake_backup "tours-2024010$i-000000"; done
+  make_link "$elsewhere/tours-20240101-000000" "$BACKUPS/tours-20230101-000000"
+  cpanel "" backups prune --keep 1
+  expect "exit code 0 (stderr: $(cat "$ERR"))" test "$RC" = 0
+  expect "the link stays" test -L "$BACKUPS/tours-20230101-000000"
+  expect "says so" grep -qxF "    left alone, a link: $BACKUPS/tours-20230101-000000" "$OUT"
+  expect "what it points at stays" test "$(tree_of "$elsewhere")" = "$before"
+  expect "the older real backup went" test ! -e "$BACKUPS/tours-20240105-000000"
+  expect "the newest stays" test -d "$BACKUPS/tours-20240106-000000"
+}
+
+test_backups_prune_keeps_the_way_back_of_an_unfinished_update() {
+  new_sandbox
+  fresh_install
+  local i
+  for i in 1 2 3 4; do fake_backup "tours-2024010$i-000000"; done
+  # An update that was cut off names the oldest as its way back.
+  printf 'PREVIOUS=0.1.0\nBACKUP=%s\nRESTORE=\nREMOVE=\n' "$BACKUPS/tours-20240101-000000" >"$APP/.cpanel-update"
+  cpanel "" backups prune --keep 1
+  expect "exit code 0 (stderr: $(cat "$ERR"))" test "$RC" = 0
+  expect "the way back stays" test -d "$BACKUPS/tours-20240101-000000"
+  expect "says why" grep -qxF "    kept, the way back of an update that has not finished (.cpanel-update names it): $BACKUPS/tours-20240101-000000" "$OUT"
+  expect "the others beyond the newest went" test ! -e "$BACKUPS/tours-20240102-000000" -a ! -e "$BACKUPS/tours-20240103-000000"
+  expect "the newest stays" test -d "$BACKUPS/tours-20240104-000000"
+}
+
+test_update_prunes_backups_after_it_passed() {
+  new_sandbox
+  fresh_install
+  app_has_run
+  local i
+  for i in 1 2 3 4; do fake_backup "tours-2024010$i-000000"; done
+  make_release "$T/v2" 0.2.0
+  cpanel_in "$T/v2" "" update --yes
+  expect "exit code 0 (stderr: $(cat "$ERR"))" test "$RC" = 0
+  expect "says it is updated" has "$OUT" "Updated to version 0.2.0"
+  expect "three backups stay" test "$(backup_names | wc -l | tr -d ' ')" = 3
+  expect "the two newest old ones among them" test -d "$BACKUPS/tours-20240103-000000" -a -d "$BACKUPS/tours-20240104-000000"
+  expect "and the one this update made" test "$(tar -xzOf "$BACKUPS/$(backup_names | grep -v '^tours-2024')/app.tgz" VERSION)" = 0.1.1
+  expect "the two oldest are gone" test ! -e "$BACKUPS/tours-20240101-000000" -a ! -e "$BACKUPS/tours-20240102-000000"
+  expect "says what it removed" grep -qxF "    removed: $BACKUPS/tours-20240101-000000" "$OUT"
+  # keep-all, or 0, keeps every one.
+  make_release "$T/v3" 0.3.0
+  cpanel_in "$T/v3" "" update --yes --keep-backups keep-all
+  expect "keep-all: exit code 0" test "$RC" = 0
+  expect "keep-all: nothing removed" test "$(backup_names | wc -l | tr -d ' ')" = 4
+  expect "keep-all: says nothing of a prune" hasnt "$OUT" "removed:"
+  cpanel_in "$T/v3" "" update --yes --keep-backups 0
+  expect "0: nothing removed" test "$(backup_names | wc -l | tr -d ' ')" = 5
+  # A dry run says what it would do and removes nothing.
+  local before; before="$(backup_names)"
+  cpanel_in "$T/v3" "" update --yes --keep-backups 2 --dry-run
+  expect "dry run: exit code 0" test "$RC" = 0
+  expect "dry run: says it would keep the newest 2" has "$OUT" "would then keep the newest 2 finished backups"
+  expect "dry run: nothing removed" test "$(backup_names)" = "$before"
+  # 1 keeps the one this update made.
+  cpanel_in "$T/v3" "" update --yes --keep-backups 1
+  expect "1: one backup left" test "$(backup_names | wc -l | tr -d ' ')" = 1
+  expect "1: it is the one this update made, with the version from before it" test "$(tar -xzOf "$BACKUPS/$(backup_names)/app.tgz" VERSION)" = 0.3.0
+}
+
+test_a_failed_update_removes_no_backup() {
+  new_sandbox
+  fresh_install
+  app_has_run
+  local i
+  for i in 1 2 3 4; do fake_backup "tours-2024010$i-000000"; done
+  make_release "$T/v2" 0.2.0
+  local before; before="$(backup_names)"
+  # The health check fails: the new backup is added, nothing is removed.
+  STUB_HEALTH=fail CPANEL_HEALTH_TRIES=1 cpanel_in "$T/v2" "" update --yes --keep-backups 1
+  expect "health: exit code non-zero" test "$RC" != 0
+  expect "health: every old backup stays" test "$(backup_names | grep -c '^tours-2024')" = 4
+  expect "health: and the new one" test "$(backup_names | wc -l | tr -d ' ')" = 5
+  expect "health: says nothing of a prune" hasnt "$OUT" "removed:"
+  # The packages fail.
+  STUB_NPM_FAIL=1 cpanel_in "$T/v2" "" update --yes --keep-backups 1
+  expect "packages: exit code non-zero" test "$RC" != 0
+  expect "packages: every backup stays" test "$(backup_names | wc -l | tr -d ' ')" = 6
+  # The backup itself fails.
+  STUB_NODE_FAIL=1 cpanel_in "$T/v2" "" update --yes --keep-backups 1
+  expect "backup: exit code non-zero" test "$RC" != 0
+  expect "backup: every backup stays" test "$(backup_names | wc -l | tr -d ' ')" = 6
+  for i in 1 2 3 4; do expect "the old backup $i is still there" test -d "$BACKUPS/tours-2024010$i-000000"; done
+}
+
 # ---------------------------------------------------------------- packages
 
 test_a_node_modules_link_that_npm_replaces_is_reported() {

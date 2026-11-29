@@ -266,6 +266,8 @@ The update refuses to start when it does not know the address, because it could 
 
 **How to tell it worked:** the script ends with "Updated to version" and the address. If it says the health check did not pass, it prints the commands to go back; see [step 12](#12-roll-back-an-update).
 
+After an update whose health check passed, the script keeps the newest 3 backups and removes older ones, as in [Old backups](#old-backups), and prints each one it removed. `--keep-backups <n>` keeps another number, and `--keep-backups 0` or `--keep-backups keep-all` keeps every one. An update that fails, is cut off or does not pass its health check removes no backup.
+
 ### Rehearse an update on a copy of a backup
 
 Before an update that changes the database, you can try it first on a copy of your own data, on your own computer.
@@ -337,7 +339,21 @@ The script finds the data folder through the `DATA_DIR` line of the settings fil
 > [!WARNING]
 > A backup that stays on the hosting is lost with the hosting account. Copy every backup somewhere else, and keep it as private as a password: it holds the owner's email, the token hashes, every draft image and the setup code.
 
-The script never removes a backup. Old ones count against your hosting's disk space, so remove the ones you have copied elsewhere and no longer need.
+### Old backups
+
+Every backup holds a copy of the settings file, with the setup code, any mailbox password and any R2 key in it, so the script does not let them pile up: after an update whose health check passed it keeps the newest 3 and removes the older ones. To do the same at any time, or to keep another number:
+
+```sh
+cd ~/apps/tours && ./cpanel.sh backups prune --keep 3 --dry-run
+```
+
+```sh
+cd ~/apps/tours && ./cpanel.sh backups prune --keep 3
+```
+
+The first says what it would remove and removes nothing; the second removes it, one line per backup. `--keep` is 3 unless given and never less than 1, so the newest backup always stays. It orders the backups by the date and time in their names and removes only folders directly in `/home/you/backups` that it made itself: named `tours-<date>-<time>` (or with `-2`, `-3` after it) and finished, which means holding the copy of the settings file, the last part a backup writes before it gets its name. A backup being written (`.partial`), one that never finished, another app's, anything else in the folder and any link are left alone. So is the backup an update that was cut off names as its way back, until that update is finished. If `/home/you/backups` itself is a link, it removes nothing and says so.
+
+A removed backup cannot be brought back from the hosting: copy each one you want to keep somewhere else first, as in step 2 above.
 
 **Unconfirmed:** what backups your hosting provider makes by itself, how long it keeps them and what a restore from them costs. Do not plan on them.
 
@@ -878,6 +894,7 @@ A site can ask everyone to agree to its terms before they use the dashboard (see
 - The database copy made with the `sqlite3` tool, which is used only where the app's Node.js is not found. It was only run against a stand-in.
 - Resuming an update that was cut off, and the commands to go back. Both were run against stand-ins, with the cut made at the points the tests can reach.
 - The second address of [step 14](#14-a-second-address-for-the-app): the `--app-domain` option, the check before an update records it, and the check that each address reports its own role. All of it was run against stand-ins only.
+- Removing old backups: `./cpanel.sh backups prune` and the prune after an update that passed. Run against stand-ins only, on a development computer.
 - The optional third address of [step 14](#an-optional-third-address-for-images-and-clips): only the platform's own tests have run it, and `cpanel.sh` does not check it.
 - `./cpanel.sh admin` of [step 15](#15-make-yourself-the-admin): the script's part was run against stand-ins, and once with a real Node.js and the real `app.cjs` in front of a stand-in command; the command itself was run against a real database on a development computer only. The backup that refuses a `sqlite3` tool older than 3.37 was run against a stand-in.
 - Sending mail, in [step 16](#16-send-sign-in-mail): the mail client and the thread it runs in were run only against a fake mail server on a development computer, and no mail has been sent through this guide's steps on real hosting.
