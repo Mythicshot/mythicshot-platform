@@ -301,6 +301,34 @@ describe("connections that never open, and the time one request may spend on mai
     expect(fake.open()).toBe(0);
   });
 
+  it("a socket whose STARTTLS cannot start is closed, and the second server keeps its turn past six such mails", async () => {
+    const tls: WorkerSmtp = { ...first, port: 587, secure: "starttls" };
+    const one = fakeSocketConnect(() => ({}), { startTlsThrows: true });
+    const e = await mail.workerSmtpMailer([tls], { connect: one.connect, limits: QUICK }).send(MESSAGE).then(() => "sent", (x: unknown) => x);
+    expect((e as SmtpError).reason).toBe("tls");
+    expect(one.calls[0].startTls).toHaveLength(1);
+    expect(one.calls[0].sockets[0].closed).toBe(true);
+    expect(one.open()).toBe(0);
+    // Eight mails, each first to a server whose STARTTLS cannot start, with six connections allowed at once.
+    const many = fakeSocketConnect(() => ({}), { startTlsThrows: true, maxOpen: 6 });
+    const mailer = mail.workerSmtpMailer([tls, second], { connect: many.connect, limits: QUICK });
+    for (let i = 0; i < 8; i++) await mailer.send({ ...MESSAGE, subject: `Hello ${i}` });
+    const seconds = many.calls.filter((c) => c.address.hostname === "backup.example.test");
+    expect(seconds).toHaveLength(8);
+    for (const c of seconds) expect(c.server!.bodies).toHaveLength(1);
+    expect(many.open()).toBe(0);
+  });
+
+  it("with a request's bound, a socket that never opens is closed at the time left, not after the whole connect time", async () => {
+    const fake = fakeSocketConnect(() => ({}), { neverOpens: true });
+    const long: SmtpLimits = { connectMs: 2_000, replyMs: 2_000, totalMs: 2_000 };
+    const started = Date.now();
+    await mail.workerSmtpMailer([first], { connect: fake.connect, limits: long, boundMs: 100 }).send(MESSAGE).catch(() => {});
+    await new Promise((r) => setTimeout(r, 60));
+    expect(fake.calls[0].sockets[0].closed).toBe(true);
+    expect(Date.now() - started).toBeLessThan(600);
+  });
+
   it("the bound of one request is one mail's worst case: both servers' whole time", () => {
     expect(mail.requestMailBound(mail.WORKER_SMTP_LIMITS)).toBe(24_000);
     expect(mail.requestMailBound(mail.WORKER_SMTP_LIMITS)).toBeLessThan(30_000);
@@ -313,9 +341,8 @@ describe("connections that never open, and the time one request may spend on mai
     const results = await Promise.all([0, 1, 2].map((i) => mailer.send({ ...MESSAGE, subject: `Hello ${i}` }).then(() => "sent", (x: unknown) => x)));
     expect(Date.now() - started).toBeLessThan(500 + 150);
     for (const r of results) expect((r as SmtpError).reason).toBe("timeout");
-    // The third never reached a server: no time was left for it, and it was not sent.
-    expect(fake.calls.length).toBeLessThan(3);
-    expect((results[2] as SmtpError).bodyWritten).toBe(false);
+    // The third never reached a server: no time was left for it, so no socket was made for it.
+    expect(fake.calls).toHaveLength(2);
   });
 
   it("the deps of a request hold their mail to that bound; those of a scheduled run do not", async () => {

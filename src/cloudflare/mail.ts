@@ -226,7 +226,16 @@ export function socketOpener(connect: MailConnect = defaultConnect, connectMs: n
         // socket object is not closed afterwards: the types say only that startTls gives a new
         // Socket, not whether closing the old one leaves the new one open, and both carry the
         // same connection. The new one is closed when the conversation ends.
-        return socketLink(socket.startTls({ expectedServerHostname: s.host })).link;
+        let upgraded: MailSocket;
+        try {
+          upgraded = socket.startTls({ expectedServerHostname: s.host });
+        } catch (error) {
+          // No TLS socket took over the connection: the first one is closed here, since the
+          // link it served was released and no longer closes it.
+          closeQuietly(socket);
+          throw error;
+        }
+        return socketLink(upgraded).link;
       },
     };
   };
@@ -284,7 +293,6 @@ export function requestMailBound(limits: SmtpLimits): number {
  */
 export function workerSmtpMailer(servers: readonly WorkerSmtp[], opts: WorkerMailOptions = {}): Mailer {
   const limits = opts.limits ?? WORKER_SMTP_LIMITS;
-  const open = socketOpener(opts.connect, limits.connectMs);
   let deadline: number | null = null;
   const limitsNow = (): SmtpLimits | null => {
     if (opts.boundMs === undefined) return limits;
@@ -298,7 +306,8 @@ export function workerSmtpMailer(servers: readonly WorkerSmtp[], opts: WorkerMai
     servers.map((s) => (mail, stage) => {
       const l = limitsNow();
       if (l === null) return Promise.reject(new SmtpError("timeout", false));
-      return sendOnce(s, open, mail, { limits: l, stage });
+      // The opener gives up at this mail's connect time, cut to what is left of the bound.
+      return sendOnce(s, socketOpener(opts.connect, l.connectMs), mail, { limits: l, stage });
     }),
   );
 }

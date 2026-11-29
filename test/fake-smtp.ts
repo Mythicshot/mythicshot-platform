@@ -199,7 +199,7 @@ export type FakeSocket = {
  * `maxOpen` is the platform's limit on connections open at once in one invocation: a socket
  * counts until it is closed, and a call beyond the limit throws. `open()` says how many are open.
  */
-export function fakeSocketConnect(scriptFor: (call: number) => Script | null, opts: { chunkSize?: number; neverOpens?: boolean | ((call: number) => boolean); maxOpen?: number } = {}) {
+export function fakeSocketConnect(scriptFor: (call: number) => Script | null, opts: { chunkSize?: number; neverOpens?: boolean | ((call: number) => boolean); maxOpen?: number; startTlsThrows?: boolean } = {}) {
   let openNow = 0;
   const calls: { address: { hostname: string; port: number }; options: { secureTransport: string; allowHalfOpen: boolean }; server: FakeServer | null; startTls: { expectedServerHostname?: string }[]; lockedAtStartTls: boolean[]; sockets: FakeSocket[] }[] = [];
   const socketFor = (server: FakeServer, record: (typeof calls)[number], neverOpens: boolean): FakeSocket => {
@@ -243,6 +243,8 @@ export function fakeSocketConnect(scriptFor: (call: number) => Script | null, op
       startTls: (options) => {
         record.startTls.push(options ?? {});
         record.lockedAtStartTls.push(readable.locked || writable.locked);
+        // A platform that refuses to start TLS on this socket: it stays open until closed.
+        if (opts.startTlsThrows === true) throw new Error("TLS could not be started");
         if (!server.awaitingTls) throw new Error("no STARTTLS was agreed");
         open = false;
         server.upgraded();
