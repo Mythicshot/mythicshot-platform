@@ -39,7 +39,8 @@
 //   count the refusal names, and removes it once the backlog is gone (each run says when it is
 //   set). A value that is no whole number, or that is more than the rows the record holds, is
 //   unusable: it lets nothing through, so a number written once as "large enough for ever" never
-//   turns the bound off, and each run says so in one fixed line that never holds the value. A run on Node stops after NODE_MAX_BATCHES batches; the next run goes on.
+//   turns the bound off, and each run says so in one fixed line that never holds the value. A
+//   run on Node stops after NODE_MAX_BATCHES batches; the next run goes on.
 //
 // It says counts and times only, never a row's content.
 import { auditStatement } from "./audit.ts";

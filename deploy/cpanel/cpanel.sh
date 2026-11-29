@@ -1200,8 +1200,10 @@ announce_prune() {
     case "$back" in "$BACKUP_ROOT"/?*) if [ -f "$back/app.tgz" ]; then PRUNE_PROTECT=("$back"); fi ;; esac
   fi
   if [ -e "$BACKUP_ROOT" ] && [ ! -L "$BACKUP_ROOT" ] && [ -d "$BACKUP_ROOT" ]; then plan_prune "$keep" 1; else PRUNE_REMOVE=(); PRUNE_LEFTOVERS=(); PRUNE_OTHER=0; fi
-  if [ "${#PRUNE_REMOVE[@]}" = 0 ]; then
+  if [ "${#PRUNE_REMOVE[@]}" = 0 ] && [ $((PRUNE_FOUND + 1)) -le "$keep" ]; then
     info "After the health check passes, no backup will be removed: there are fewer than $keep."
+  elif [ "${#PRUNE_REMOVE[@]}" = 0 ]; then
+    info "After the health check passes, no backup will be removed."
   else
     info "After the health check passes, ${#PRUNE_REMOVE[@]} older backup$([ "${#PRUNE_REMOVE[@]}" = 1 ] || printf s) will be removed, the oldest ${PRUNE_REMOVE[${#PRUNE_REMOVE[@]} - 1]}. To keep them, add --keep-backups keep-all."
   fi
