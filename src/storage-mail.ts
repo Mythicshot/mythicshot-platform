@@ -19,7 +19,7 @@
 // workspace's name goes through lineName (src/mail.ts) first, as a device's name does in the
 // connection mail, so it cannot leave its line, close its quotes or become a link.
 import { MARK_MAIL_PNG, MARK_MAIL_SIZE, WORDMARK_HEIGHT, WORDMARK_LIGHT_PNG, WORDMARK_WIDTH } from "./brand-assets.ts";
-import { PLAN_BYTES, SUBSCRIBE_PATH } from "./billing-rules.ts";
+import { PERSONAL_BYTES, PLAN_BYTES, SUBSCRIBE_PATH } from "./billing-rules.ts";
 import { COLOR_TOKENS } from "./brand-tokens.ts";
 import { DEFAULT_SITE_NAME, isOrigin, lineName, siteNameOf, type Mail } from "./mail.ts";
 import { formatBytes } from "./usage.ts";
@@ -71,6 +71,8 @@ export type StorageFacts = {
   origin: string | null;
   /** True only on a site with billing for a workspace on its trial: the line about a subscription is added, while the allowance is below the plan's. */
   trial: boolean;
+  /** True on a site that sells the Personal plan too: the line about a subscription names both allowances a subscription gives. Absent or false: the line of before. */
+  personal?: boolean;
   /** The footer line of the operator (MAIL_FOOTER), or null for none. */
   footer: string | null;
   siteName?: string;
@@ -150,7 +152,8 @@ export function storageMail(to: string, f: StorageFacts): Mail {
   const storageLink = origin === null ? null : `${origin}${STORAGE_PATH}`;
   // Only where a subscription would give more room than the workspace has now.
   const subscribeLink = origin === null || !f.trial || f.allowance >= PLAN_BYTES ? null : `${origin}${SUBSCRIBE_PATH}`;
-  const plan = formatBytes(PLAN_BYTES);
+  // UNAPPROVED wording (with the Personal plan on sale: "1 GB or 5 GB" in place of "5 GB")
+  const plan = f.personal === true ? `${formatBytes(PERSONAL_BYTES)} or ${formatBytes(PLAN_BYTES)}` : formatBytes(PLAN_BYTES);
   const footer = mailFooterOf(f.footer);
   const subject = full ? `Your ${site} storage is full` : `Your ${site} storage is ${percent}% full`;
   const headline = full ? "Your storage is full" : `Your storage is ${percent}% full`;

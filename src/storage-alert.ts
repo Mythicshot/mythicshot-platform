@@ -33,7 +33,7 @@
 //   address, a name or an id.
 import { parseEmail } from "./accounts.ts";
 import { auditStatement } from "./audit.ts";
-import { BILLING_COLUMNS_SQL, billingConfigured, isReadOnly, standingOf, type BillingRow } from "./billing-rules.ts";
+import { BILLING_COLUMNS_SQL, billingConfigured, isReadOnly, personalOffered, standingOf, type BillingRow } from "./billing-rules.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { NO_MAIL, linkOrigin } from "./mail.ts";
@@ -160,6 +160,8 @@ export async function checkStorage(deps: Deps, workspaceId: string, opts: { dryR
     images: usage.imageBytes,
     origin: linkOrigin(deps.config),
     trial,
+    // Only on a site that sells the Personal plan, so every other mail is the one of before.
+    ...(personalOffered(deps.config) ? { personal: true } : {}),
     footer: deps.config.mailFooter ?? null,
   });
   if (opts.dryRun === true) return { did: "would_send" };

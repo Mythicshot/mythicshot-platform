@@ -15,9 +15,18 @@
 // choice's .plan-* rules, and an existing subscription's record takes subscription_plan 'monthly'
 // at its next notice from Stripe.
 //
+// Beside them, STRIPE_PRICE_ID_PERSONAL is optional too: with it a second plan, Mythicshot
+// Personal, is sold at a yearly price of its own (personalOffered), with an allowance of
+// PERSONAL_BYTES in place of PLAN_BYTES; without it no Personal plan is sold and nothing shown or
+// charged changes. A subscription stored as Personal while the setting was there keeps its plan,
+// its name and its allowance once the setting is removed, as a yearly one keeps its title. Its
+// mark is a column of its own (subscription_plan_personal, migration 0030), read with
+// subscription_plan as one plan (BILLING_COLUMNS_SQL, PLAN_SQL).
+//
 // With billing on, a workspace stands in one of these places (standingOf), in this order:
 // - subscribed: Stripe says `active`, `trialing` or `past_due` (Stripe retries a failed renewal
-//   and the account keeps working meanwhile). The allowance is PLAN_BYTES. A live subscription
+//   and the account keeps working meanwhile). The allowance is the plan's: PERSONAL_BYTES on the
+//   Personal plan, PLAN_BYTES on any other (planBytesOf). A live subscription
 //   wins over everything below, the exemptions included. With a cancellation on record it is
 //   "ending" on the dashboard, and still subscribed until then. A live status whose stored
 //   period ended more than STALE_MS ago is `stale`: it is read back from Stripe before it is
@@ -30,8 +39,8 @@
 // - ended: Stripe says `canceled` or `unpaid` (0.1.62: no longer `incomplete_expired`, a first
 //   payment that never completed, which is the trial below). Read-only at once: view,
 //   download and delete work; upload, publish, rename and widening who may view are refused
-//   (src/billing.ts, readOnlyRefusal). The allowance stays PLAN_BYTES (or the admin's number),
-//   so the content it holds is never "over".
+//   (src/billing.ts, readOnlyRefusal). The allowance stays the plan's (or the admin's number),
+//   so the content it holds is never "over" unless it was over before it ended.
 // - trial: no subscription that ever went live (none at all, or one Stripe calls `incomplete`,
 //   `incomplete_expired` or `paused`): TRIAL_BYTES for TRIAL_MS from the workspace's creation.
 // - trial_over: the same, past TRIAL_MS: read-only like an ended subscription. Removing anything
@@ -45,6 +54,11 @@ export const RETURN_PATH = "/billing/return";
 
 /** The plan's name, as the approved screens write it. */
 export const PLAN_NAME = "Mythicshot Essentials";
+/** The Personal plan's name, price and allowance, as the approved design states them: sold only with STRIPE_PRICE_ID_PERSONAL. */
+export const PERSONAL_PLAN_NAME = "Mythicshot Personal";
+export const PERSONAL_PRICE_WORDS = "$36 a year";
+/** 1 GiB: the allowance of a workspace subscribed to the Personal plan, so "1 GB" on the dashboard is never less. */
+export const PERSONAL_BYTES = 1_073_741_824;
 /** The plan's two prices as the approved screens write them: monthly (always sold), and yearly (only with STRIPE_PRICE_ID_YEARLY). */
 export const MONTHLY_PRICE_WORDS = "$7 a month";
 export const YEARLY_PRICE_WORDS = "$70 a year";
@@ -58,19 +72,31 @@ export const YEARLY_PRICE_WORDS = "$70 a year";
 export const PRICE_EXPECTED = {
   monthly: { interval: "month", intervalCount: 1, unitAmount: 700, currency: "usd", usageType: "licensed", billingScheme: "per_unit" },
   yearly: { interval: "year", intervalCount: 1, unitAmount: 7000, currency: "usd", usageType: "licensed", billingScheme: "per_unit" },
+  personal: { interval: "year", intervalCount: 1, unitAmount: 3600, currency: "usd", usageType: "licensed", billingScheme: "per_unit" },
 } as const;
 /** Both prices in one phrase (approved by the owner), where a sentence names the price and both are sold. */
 export const BOTH_PRICES_WORDS = `${MONTHLY_PRICE_WORDS} or ${YEARLY_PRICE_WORDS}`;
 
 /**
- * Which of the site's prices a subscription is on (0.1.76): "monthly" (STRIPE_PRICE_ID) or
- * "yearly" (STRIPE_PRICE_ID_YEARLY). Stored on the workspace as Stripe's read-back says it
- * (subscription_plan, migration 0027); a subscription stored before then, or of a price the
- * settings do not name, has none and reads as the monthly plan it was.
+ * Every plan on sale in one phrase, where a sentence names the prices and the Personal plan is
+ * sold: each plan by its name, its price or prices and its allowance. `yearly`: the yearly price is
+ * sold too.
  */
-export type Plan = "monthly" | "yearly";
-export const PLANS = ["monthly", "yearly"] as const;
-/** 5 GiB: the allowance of a subscribed workspace, so "5 GB" on the dashboard is never less. */
+export function personalOfferWords(yearly: boolean): string {
+  // UNAPPROVED wording
+  return `${PERSONAL_PLAN_NAME} for ${PERSONAL_PRICE_WORDS} (1 GB) or ${PLAN_NAME} for ${yearly ? BOTH_PRICES_WORDS : MONTHLY_PRICE_WORDS} (5 GB)`;
+}
+
+/**
+ * Which of the site's prices a subscription is on (0.1.76): "monthly" (STRIPE_PRICE_ID),
+ * "yearly" (STRIPE_PRICE_ID_YEARLY) or "personal" (STRIPE_PRICE_ID_PERSONAL, the Personal plan).
+ * Stored on the workspace as Stripe's read-back says it (subscription_plan, migration 0027, and
+ * for "personal" subscription_plan_personal, migration 0030); a subscription stored before then,
+ * or of a price the settings do not name, has none and reads as the monthly plan it was.
+ */
+export type Plan = "monthly" | "yearly" | "personal";
+export const PLANS = ["monthly", "yearly", "personal"] as const;
+/** 5 GiB: the allowance of a workspace subscribed to Mythicshot Essentials, so "5 GB" on the dashboard is never less. */
 export const PLAN_BYTES = 5_368_709_120;
 /** 100 MB (1024 × 1024 × 100): the allowance of a workspace on its trial. */
 export const TRIAL_BYTES = 104_857_600;
@@ -125,6 +151,11 @@ export type BillingSettings = {
    */
   priceIdYearly?: string;
   /**
+   * The Personal plan's price, from the optional STRIPE_PRICE_ID_PERSONAL. Absent (the key is not
+   * there at all): no Personal plan is sold, and the settings are those of before.
+   */
+  priceIdPersonal?: string;
+  /**
    * Set by the entries only, after the start-up price check (0.1.76), never by a setting:
    * `checkoutsRefused` when Stripe definitely says the monthly price is not the one the pages
    * state (no new checkout is made; everything else works), `yearlyRefused` when it says so of the
@@ -133,12 +164,16 @@ export type BillingSettings = {
    */
   checkoutsRefused?: true;
   yearlyRefused?: true;
+  /** Set by the entries only, as yearlyRefused is: Stripe says the Personal price is not the one the pages state, or that there is none. No Personal plan is sold. */
+  personalRefused?: true;
 };
 
 /** The names of the four settings, in the order they are checked. */
 export const BILLING_SETTINGS = ["STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_ID", "STRIPE_PUBLISHABLE_KEY"] as const;
 /** The optional fifth setting (0.1.76): the yearly price, beside the four. */
 export const YEARLY_PRICE_SETTING = "STRIPE_PRICE_ID_YEARLY";
+/** The optional sixth setting: the Personal plan's price, beside the four. */
+export const PERSONAL_PRICE_SETTING = "STRIPE_PRICE_ID_PERSONAL";
 /** The shape of a price id as the settings take it. */
 const PRICE_ID = /^price_[A-Za-z0-9_]{1,250}$/;
 
@@ -157,7 +192,7 @@ const SHAPES: Record<(typeof BILLING_SETTINGS)[number], { test: (v: string) => b
  * problem: one fixed line that names the setting and never repeats its value, for the entry to
  * refuse to start with. Nothing about a key is checked but its prefix.
  */
-export function billingFromSettings(raw: Partial<Record<(typeof BILLING_SETTINGS)[number] | typeof YEARLY_PRICE_SETTING, unknown>>): { ok: true; billing: BillingSettings | null } | { ok: false; problem: string } {
+export function billingFromSettings(raw: Partial<Record<(typeof BILLING_SETTINGS)[number] | typeof YEARLY_PRICE_SETTING | typeof PERSONAL_PRICE_SETTING, unknown>>): { ok: true; billing: BillingSettings | null } | { ok: false; problem: string } {
   const values: Partial<Record<(typeof BILLING_SETTINGS)[number], string>> = {};
   for (const name of BILLING_SETTINGS) {
     const v = raw[name];
@@ -173,8 +208,11 @@ export function billingFromSettings(raw: Partial<Record<(typeof BILLING_SETTINGS
   // The optional yearly price (0.1.76): unset, empty or only spaces is not there at all.
   const yearly = yearlyFrom(raw[YEARLY_PRICE_SETTING]);
   if (yearly !== null && !yearly.ok) return yearly;
-  // None at all: billing is off, exactly as before billing existed. A yearly price alone is not billing.
-  if (missing.length === BILLING_SETTINGS.length && yearly === null) return { ok: true, billing: null };
+  // The optional Personal price, the same way.
+  const personal = personalFrom(raw[PERSONAL_PRICE_SETTING]);
+  if (personal !== null && !personal.ok) return personal;
+  // None at all: billing is off, exactly as before billing existed. A yearly or Personal price alone is not billing.
+  if (missing.length === BILLING_SETTINGS.length && yearly === null && personal === null) return { ok: true, billing: null };
   if (apiKey === undefined || webhookSecret === undefined || priceId === undefined || publishableKey === undefined) {
     return { ok: false, problem: `billing: ${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} missing. Set all four Stripe settings to switch billing on, or none of them to leave it off.` };
   }
@@ -183,7 +221,11 @@ export function billingFromSettings(raw: Partial<Record<(typeof BILLING_SETTINGS
     return { ok: false, problem: "billing: STRIPE_API_KEY and STRIPE_PUBLISHABLE_KEY must both be test keys (rk_test_ or sk_test_ with pk_test_) or both live keys (rk_live_ or sk_live_ with pk_live_)." };
   }
   if (yearly !== null && yearly.price === priceId) return { ok: false, problem: `billing: ${YEARLY_PRICE_SETTING} names the same price as STRIPE_PRICE_ID. Set it to the id of the yearly price, or remove it to sell the monthly price only.` };
-  return { ok: true, billing: yearly === null ? { apiKey, webhookSecret, priceId, publishableKey } : { apiKey, webhookSecret, priceId, publishableKey, priceIdYearly: yearly.price } };
+  // UNAPPROVED wording (the two lines below, parallel to the yearly price's)
+  if (personal !== null && personal.price === priceId) return { ok: false, problem: `billing: ${PERSONAL_PRICE_SETTING} names the same price as STRIPE_PRICE_ID. Set it to the id of the Personal price, or remove it to sell no Personal plan.` };
+  if (personal !== null && yearly !== null && personal.price === yearly.price) return { ok: false, problem: `billing: ${PERSONAL_PRICE_SETTING} names the same price as ${YEARLY_PRICE_SETTING}. Set it to the id of the Personal price, or remove it to sell no Personal plan.` };
+  const settings: BillingSettings = yearly === null ? { apiKey, webhookSecret, priceId, publishableKey } : { apiKey, webhookSecret, priceId, publishableKey, priceIdYearly: yearly.price };
+  return { ok: true, billing: personal === null ? settings : { ...settings, priceIdPersonal: personal.price } };
 }
 
 /**
@@ -199,13 +241,35 @@ function yearlyFrom(v: unknown): { ok: true; price: string } | { ok: false; prob
   return PRICE_ID.test(text) ? { ok: true, price: text } : problem;
 }
 
+/** The optional Personal price from its raw value, as yearlyFrom reads the yearly one. */
+function personalFrom(v: unknown): { ok: true; price: string } | { ok: false; problem: string } | null {
+  if (v === undefined || v === null) return null;
+  // UNAPPROVED wording
+  const problem = { ok: false as const, problem: `billing: ${PERSONAL_PRICE_SETTING} is not the id of a Stripe price, which starts with price_. Fix it, or remove it to sell no Personal plan.` };
+  if (typeof v !== "string") return problem;
+  const text = v.trim();
+  if (text === "") return null;
+  return PRICE_ID.test(text) ? { ok: true, price: text } : problem;
+}
+
 /** True when the site sells the yearly price beside the monthly one (STRIPE_PRICE_ID_YEARLY set). */
 export function yearlyOffered(config: { billing?: BillingSettings | null }): boolean {
   return config.billing !== undefined && config.billing !== null && typeof config.billing.priceIdYearly === "string" && config.billing.yearlyRefused !== true;
 }
 
-/** The price id the site charges for a plan: the yearly one only where the site sells it, else the monthly one. */
+/** True when the site sells the Personal plan (STRIPE_PRICE_ID_PERSONAL set, and its price not refused at the start). */
+export function personalOffered(config: { billing?: BillingSettings | null }): boolean {
+  return config.billing !== undefined && config.billing !== null && typeof config.billing.priceIdPersonal === "string" && config.billing.personalRefused !== true;
+}
+
+/** The plans on sale, in the order the Subscribe page offers them: Personal, yearly, monthly; the monthly one always. */
+export function plansOffered(config: { billing?: BillingSettings | null }): Plan[] {
+  return [...(personalOffered(config) ? (["personal"] as const) : []), ...(yearlyOffered(config) ? (["yearly"] as const) : []), "monthly"];
+}
+
+/** The price id the site charges for a plan: the yearly or Personal one only where the site sells it, else the monthly one. */
 export function priceOfPlan(billing: BillingSettings, plan: Plan): string {
+  if (plan === "personal" && personalOffered({ billing })) return billing.priceIdPersonal!;
   return plan === "yearly" && yearlyOffered({ billing }) ? billing.priceIdYearly! : billing.priceId;
 }
 
@@ -213,7 +277,18 @@ export function priceOfPlan(billing: BillingSettings, plan: Plan): string {
 export function planOfPrice(billing: BillingSettings, price: string): Plan | null {
   if (price === billing.priceId) return "monthly";
   if (typeof billing.priceIdYearly === "string" && price === billing.priceIdYearly) return "yearly";
+  if (typeof billing.priceIdPersonal === "string" && price === billing.priceIdPersonal) return "personal";
   return null;
+}
+
+/** The name of a stored plan: PERSONAL_PLAN_NAME for "personal", PLAN_NAME for any other or none. */
+export function planNameOf(plan: string | null): string {
+  return plan === "personal" ? PERSONAL_PLAN_NAME : PLAN_NAME;
+}
+
+/** The allowance of a stored plan: PERSONAL_BYTES for "personal", PLAN_BYTES for any other or none. */
+export function planBytesOf(plan: string | null): number {
+  return plan === "personal" ? PERSONAL_BYTES : PLAN_BYTES;
 }
 
 /** The mode of a Stripe key from its prefix: test, live, or null when the prefix does not say. */
@@ -253,18 +328,42 @@ export const WORKSPACE_IS_ADMIN_SQL =
   "EXISTS (SELECT 1 FROM membership bm JOIN user bu ON bu.id = bm.user_id WHERE bm.workspace_id = workspace.id AND bu.is_admin = 1)";
 
 /**
+ * The plan of the row of `workspace` in scope, as one value: 'personal' where its Personal mark is
+ * set (migration 0030), else what subscription_plan says ('monthly', 'yearly' or null). It takes no
+ * parameter.
+ */
+export const PLAN_SQL = "CASE WHEN coalesce(workspace.subscription_plan_personal, 0) = 1 AND workspace.subscription_plan IS NULL THEN 'personal' ELSE workspace.subscription_plan END";
+// A row with both columns set (after a rollback, an older version wrote subscription_plan on a row
+// whose mark it does not know) reads as what subscription_plan says: an Essentials plan, the larger
+// allowance, so nobody who may pay for Essentials is held to 1 GB. The next write from Stripe's
+// read-back (a notice or a heal) leaves exactly one of the two set (src/billing.ts, planColumns).
+
+/** True for the row of `workspace` in scope on the Personal plan alone (PLAN_SQL's 'personal'); never null. No parameter. */
+const PERSONAL_ONLY_SQL = "(coalesce(workspace.subscription_plan_personal, 0) = 1 AND workspace.subscription_plan IS NULL)";
+
+/** The allowance of the plan of the row of `workspace` in scope, as planBytesOf gives it for PLAN_SQL. It takes no parameter. */
+const PLAN_BYTES_SQL = `CASE WHEN ${PERSONAL_ONLY_SQL} THEN ${PERSONAL_BYTES} ELSE ${PLAN_BYTES} END`;
+
+/**
  * The allowance of the row of `workspace` in scope, taking one parameter, the site's default.
  * Without billing it is the text of the version before billing exactly. With billing: the
- * workspace's own number, else the plan for a live subscription, the site's default for an
- * exempt workspace, the plan for an ended subscription, else the trial's.
+ * workspace's own number, else its plan's for a live subscription, the site's default for an
+ * exempt workspace, its plan's for an ended subscription, else the trial's. A workspace's plan is
+ * Personal only while its Personal mark is set, which only a site that sold the Personal plan
+ * writes, so on every other workspace the value is the one of the version before it. An exempt
+ * workspace (or the admin's) with a live Personal subscription has the larger of the site's
+ * default and the plan's 1 GB (none, for no limit), so subscribing never lowers it; one with a live
+ * Essentials subscription has the plan's 5 GiB, as before.
  */
 export function allowanceSqlOf(config: { billing?: BillingSettings | null }): string {
   if (!billingConfigured(config)) return "coalesce(workspace.storage_allowance_bytes, ?)";
   return (
     "coalesce(workspace.storage_allowance_bytes, CASE" +
-    ` WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) THEN ${PLAN_BYTES}` +
-    ` WHEN workspace.billing_trial = 0 OR ${WORKSPACE_IS_ADMIN_SQL} THEN ?` +
-    ` WHEN workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}) THEN ${PLAN_BYTES}` +
+    ` WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) AND NOT ${PERSONAL_ONLY_SQL} THEN ${PLAN_BYTES}` +
+    // max() of a null (no limit) is null; a site default is never below 0, so max(?, 0) is the default itself.
+    ` WHEN workspace.billing_trial = 0 OR ${WORKSPACE_IS_ADMIN_SQL} THEN max(?, CASE WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) THEN ${PERSONAL_BYTES} ELSE 0 END)` +
+    ` WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) THEN ${PERSONAL_BYTES}` +
+    ` WHEN workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}) THEN ${PLAN_BYTES_SQL}` +
     ` ELSE ${TRIAL_BYTES} END)`
   );
 }
@@ -289,10 +388,13 @@ export type BillingRow = {
   checked_at: number | null;
   check_ok: number | null;
   confirmed_until: number | null;
-  /** The subscription's plan as last stored (subscription_plan, 0.1.76): "monthly", "yearly", or null when not known. */
+  /** The subscription's plan as last stored (PLAN_SQL: subscription_plan, 0.1.76, with its Personal mark, 0030): "monthly", "yearly", "personal", or null when not known. */
   plan: string | null;
-  /** The plan of the pending checkout (stripe_checkout.plan, 0.1.76), or null for one made before then (the monthly price). */
+  /** The plan of the pending checkout (stripe_checkout.plan, 0.1.76, "personal" by its mark, 0030), or null for one made before then (the monthly price). */
   checkout_plan: string | null;
+  /** The two columns `plan` is read from, as stored (subscription_plan and its Personal mark): the store's guard compares these, never `plan`. */
+  plan_column: string | null;
+  plan_personal: number | null;
 };
 
 /** The columns of BillingRow, over the row `workspace` in scope. They take no parameter. */
@@ -305,8 +407,9 @@ export const BILLING_COLUMNS_SQL =
   "workspace.checkout_session_id AS checkout_session, workspace.checkout_created_at AS checkout_created_at, " +
   "(SELECT bc.expires_at FROM stripe_checkout bc WHERE bc.id = workspace.checkout_session_id AND bc.workspace_id = workspace.id) AS checkout_expires_at, " +
   "workspace.billing_checked_at AS checked_at, workspace.billing_check_ok AS check_ok, workspace.billing_confirmed_until AS confirmed_until, " +
-  "workspace.subscription_plan AS plan, " +
-  "(SELECT bc.plan FROM stripe_checkout bc WHERE bc.id = workspace.checkout_session_id AND bc.workspace_id = workspace.id) AS checkout_plan";
+  `${PLAN_SQL} AS plan, ` +
+  "(SELECT CASE WHEN bc.plan_personal = 1 THEN 'personal' ELSE bc.plan END FROM stripe_checkout bc WHERE bc.id = workspace.checkout_session_id AND bc.workspace_id = workspace.id) AS checkout_plan, " +
+  "workspace.subscription_plan AS plan_column, workspace.subscription_plan_personal AS plan_personal";
 
 export type Standing =
   | { kind: "exempt" }

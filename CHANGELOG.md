@@ -2,6 +2,17 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.82 (2026-11-29)
+
+- A third plan, Mythicshot Personal: $36 a year, 1 GB, sold only when `STRIPE_PRICE_ID_PERSONAL` is set (optional; migration 0030). Without the setting every page, mail and allowance is as before.
+- With it, the Subscribe page offers Personal beside the Essentials price or prices, and a Personal subscriber's allowance, Billing card, storage mails and return page say 1 GB and "Mythicshot Personal, $36 a year".
+- A workspace holding more than 1 GB that moves to Personal loses nothing: it is over its allowance, uploads are refused, nothing is deleted or taken offline.
+- The plan stored is decided by what Stripe says was paid: a price the settings name; else the price's own period and amount (the Personal amount only on a site that sells Personal, or for someone already on it); else the paid checkout's plan; else the plan stored before. A price of any other amount is stored as Essentials, the larger allowance, with one line in the log.
+- An exempt workspace that subscribes to Personal keeps the larger of the site's default allowance and 1 GB.
+- The operator digest names `personal` and counts it in its totals.
+- Going back to an older version and forward again never refuses a notice: a row the older version wrote reads as Essentials until Stripe's next notice stores its plan again.
+- Tests: the guard on the Worker script's compressed size is 1,100,000 bytes (was 1,000,000); the script is 1,001,762, of which most is the embedded API docs viewer.
+
 ## 0.1.81 (2026-11-29)
 
 - Monitor: a database that stays busy no longer keeps the monitor silent. On Node one or two busy runs in a row say so and exit 0; from the third in a row, or after 2 hours of them, the monitor sends its one fixed mail and exits 1 (the count is the small file `monitor-busy-runs.txt` in the data folder). On Cloudflare a busy database is mailed at once, once per scheduled run.

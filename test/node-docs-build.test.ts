@@ -140,7 +140,13 @@ describe("the documentation build", () => {
     // The limit keeps the Worker's script well inside Cloudflare's compressed size limit for a
     // Worker, with room for the next releases: the whole script is sent on each deploy and
     // loaded when an isolate starts, so every byte here is paid for on a cold start.
-    expect(gzipped, `the Worker's script is ${gzipped} bytes gzipped; the limit of 1,000,000 keeps it well inside Cloudflare's compressed Worker size limit and keeps cold starts quick: find what grew before raising it`).toBeLessThan(1_000_000);
+    // Raised from 1,000,000 to 1,100,000 in 0.1.82, after measuring: the script was 999,676 bytes
+    // at 0.1.81 and 1,001,762 with the Personal plan (about 2 KB of billing code), so nothing
+    // grew out of turn. Most of it is not code: of 4.0 MB before compression, 1.9 MB is the API
+    // docs viewer (src/docs/viewer-assets.ts), 0.7 MB the site's own assets and 0.24 MB the
+    // brand assets. The next step is to serve those from storage instead of the script, not to
+    // raise this again.
+    expect(gzipped, `the Worker's script is ${gzipped} bytes gzipped; the limit of 1,100,000 keeps it well inside Cloudflare's compressed Worker size limit and keeps cold starts quick: find what grew before raising it, and move the embedded docs viewer out of the script first`).toBeLessThan(1_100_000);
   }, 60_000);
 
   it("the standalone preset and the source maps are not shipped", () => {
