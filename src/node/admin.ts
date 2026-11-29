@@ -38,7 +38,7 @@
 // process's environment: app.cjs hands over what the settings file says (RECOVERY_LINKS),
 // and run as its own file the gate is what the environment of process 1 says, which in
 // the container is the app started from the stack's .env.
-import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEmail } from "../accounts.ts";
@@ -940,7 +940,7 @@ async function monitorCommand(db: NodeDb, config: Config, env: NodeJS.ProcessEnv
   };
   let summary;
   try {
-    summary = await runMonitor(deps, { operatorTo: operator.to, store: fileSettings.mode, unrecordedGate: () => unrecordedGate(root, now()) });
+    summary = await runMonitor(deps, { operatorTo: operator.to, store: fileSettings.mode, unrecordedGate: () => unrecordedGate(root, now()), busyRuns: busyRuns(root) });
   } catch (err) {
     // A database that refuses writes: the run sent what it could (once, unrecorded) and ends with exit code 1.
     out(isBusy(err) ? SAID.busy : SAID.failed);
@@ -948,6 +948,47 @@ async function monitorCommand(db: NodeDb, config: Config, env: NodeJS.ProcessEnv
   }
   for (const line of monitorLines(summary)) out(line);
   return 0;
+}
+
+/** The file beside the database that counts the monitor's runs in a row that found the database busy: a count and a time. */
+export const BUSY_MARK = "monitor-busy-runs.txt";
+/** Busy runs in a row, or a time since the first of them, from which a busy database alarms. */
+export const BUSY_RUNS_ALARM = 3;
+export const BUSY_FOR_ALARM_MS = 2 * 3_600_000;
+
+/**
+ * The count of the monitor's runs in a row that found the database busy, in the data folder (the
+ * database cannot hold it). One busy run is silent; from the third in a row, or once they have gone
+ * on for BUSY_FOR_ALARM_MS, the run alarms. A mark that cannot be read starts the count again; one
+ * that cannot be written cannot count, so that run alarms rather than stay silent for good.
+ */
+export function busyRuns(root: string): { busy(now: number): Promise<boolean>; reset(): Promise<void> } {
+  const mark = join(root, BUSY_MARK);
+  return {
+    async busy(now) {
+      let n = 0;
+      let first = now;
+      try {
+        const [a, b] = readFileSync(mark, "utf8").trim().split(" ").map(Number);
+        if (Number.isSafeInteger(a) && a > 0 && Number.isFinite(b) && b <= now) {
+          n = a;
+          first = b;
+        }
+      } catch {
+        // No mark: the first busy run.
+      }
+      n += 1;
+      try {
+        writeFileSync(mark, `${n} ${first}\n`, { mode: 0o600 });
+      } catch {
+        return true;
+      }
+      return n >= BUSY_RUNS_ALARM || now - first >= BUSY_FOR_ALARM_MS;
+    },
+    async reset() {
+      if (existsSync(mark)) rmSync(mark, { force: true });
+    },
+  };
 }
 
 /** The file beside the database that bounds the monitor's unrecorded failure mail to one an hour. It holds a time only. */
