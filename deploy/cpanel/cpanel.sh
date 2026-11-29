@@ -1154,6 +1154,8 @@ prune_backups() {
   PRUNE_PROTECT=("$LAST_BACKUP" "$ROLLBACK_BACKUP")
   plan_prune "$keep" 0 say
   say "Keeping the newest $keep of $PRUNE_FOUND finished backups of this install in $BACKUP_ROOT"
+  # backups prune alone: what "newest" means, before the list and the question.
+  [ "$ask" != ask ] || info "The order is the date and time in each backup's name, as the server's clock gave it when the backup was made, not the folders' own dates."
   say_other_installs
   if [ "$PRUNE_OLDER" -gt 0 ]; then
     info "$PRUNE_OLDER backup$([ "$PRUNE_OLDER" = 1 ] && printf ' here names' || printf 's here name') no app folder (made before 0.1.78), so $([ "$PRUNE_OLDER" = 1 ] && printf 'it is' || printf 'they are') never removed by this script: remove $([ "$PRUNE_OLDER" = 1 ] && printf 'it' || printf 'them') by hand once you have copied $([ "$PRUNE_OLDER" = 1 ] && printf 'it' || printf 'them') elsewhere."

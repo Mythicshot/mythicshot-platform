@@ -2030,6 +2030,13 @@ test_backups_prune_dry_run_removes_nothing() {
   for i in 4 5; do expect "keeps $i" grep -qxF "    kept: $BACKUPS/tours-2024010$i-000000" "$OUT"; done
   expect "says it removed nothing" has "$OUT" "would remove 3; nothing was removed"
   expect "and that it was a dry run" has "$OUT" "Dry run: nothing was changed"
+  # What the order is, said with the listing.
+  expect "says it ranks by the time in the name" grep -qxF "    The order is the date and time in each backup's name, as the server's clock gave it when the backup was made, not the folders' own dates." "$OUT"
+  # And before the question.
+  cpanel "n
+" backups prune --keep 2
+  expect "before the question too" test "$(grep -n 'The order is the date and time' "$OUT" | cut -d: -f1)" -gt 0
+  expect "a no removes nothing" test "$(snapshot)" = "$before"
 }
 
 test_backups_prune_removes_only_finished_backups_of_this_app() {
