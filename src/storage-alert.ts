@@ -310,6 +310,11 @@ const WORKSPACE_ID = /^ws_[0-9a-f]{24}$/;
  * Confirmed rows stay. The count cleared; with one or more, the audit row
  * `storage_mail_claim_cleared` (the workspace's id and the count). A malformed id clears nothing.
  */
+/** What clearing says, from the count clearStorageClaim gave: the Node admin command and the Cloudflare one (scripts/claims-cloudflare.ts) alike. */
+export function clearStorageClaimLine(n: number): string {
+  return n === 0 ? "That workspace has no unconfirmed storage mail. Nothing was changed." : `Cleared ${n === 1 ? "1 unconfirmed storage mail" : `${n} unconfirmed storage mails`}; the next check or sweep sends it again if it is still due.`;
+}
+
 export async function clearStorageClaim(deps: Deps, workspaceId: string): Promise<number> {
   if (!WORKSPACE_ID.test(workspaceId)) return 0;
   const found = await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM storage_mail WHERE workspace_id = ? AND sent_at IS NULL", [workspaceId]);

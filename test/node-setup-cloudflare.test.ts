@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkDomain, checkName, DEPLOY_CONFIG, isCustomDomainFailure, main, parseArgs, readInstall, stripJsonComments, wranglerError, type Io, type WranglerResult } from "../scripts/setup-cloudflare.ts";
+import { checkDomain, checkName, DEPLOY_CONFIG, isCustomDomainFailure, main, parseArgs, passwordVarLine, readInstall, stripJsonComments, wranglerError, type Io, type WranglerResult } from "../scripts/setup-cloudflare.ts";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const DB_ID = "11111111-2222-3333-4444-555555555555";
@@ -1005,5 +1005,24 @@ describe("the mail vars of a Worker install", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("a mail password written as a var", () => {
+  it("is warned about, by name only, on every run, and is not written back", async () => {
+    const account = fakeAccount();
+    const first = harness(account);
+    expect(await first.run("--yes")).toBe(0);
+    const path = join(first.root, DEPLOY_CONFIG);
+    writeFileSync(path, readFileSync(path, "utf8").replace(/"APP_HOST": ""/, `"APP_HOST": "", "SMTP_PASSWORD": "made-up-password", "SMTP2_PASSWORD": "made-up-second"`));
+    for (const argv of [["status"], ["update", "--yes"]]) {
+      const h = harness(account, { root: first.root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(0);
+      const said = text(h.out) + text(h.err);
+      for (const name of ["SMTP_PASSWORD", "SMTP2_PASSWORD"]) expect(said, argv.join(" ")).toContain(passwordVarLine(name));
+      expect(said).not.toContain("made-up");
+    }
+    // `update` wrote the file without them.
+    expect(readFileSync(path, "utf8")).not.toContain("PASSWORD");
   });
 });

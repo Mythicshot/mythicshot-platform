@@ -706,6 +706,11 @@ async function stopRemoval(deps: Deps, ws: string, userId: string, reason: "live
  * sweep's (`billing-sweep --clear-claim <workspace id>`). The count cleared; with one or more, the
  * audit row `billing_warning_claim_cleared`. A malformed id clears nothing.
  */
+/** What clearing says, from the count clearClaim gave: the Node admin command and the Cloudflare one (scripts/claims-cloudflare.ts) alike. */
+export function clearClaimLine(n: number): string {
+  return n === 0 ? "That workspace has no unconfirmed warning mail. Nothing was changed." : `Cleared ${n === 1 ? "1 unconfirmed warning mail" : `${n} unconfirmed warning mails`}; the next sweep sends it again.`;
+}
+
 export async function clearClaim(deps: Deps, workspaceId: string): Promise<number> {
   if (!WORKSPACE_ID.test(workspaceId)) return 0;
   const found = await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM billing_warning WHERE workspace_id = ? AND sent_at IS NULL", [workspaceId]);

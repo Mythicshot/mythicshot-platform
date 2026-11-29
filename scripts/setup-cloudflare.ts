@@ -962,6 +962,28 @@ Options:
 With several Cloudflare accounts, set CLOUDFLARE_ACCOUNT_ID to choose one.
 It never deletes a database, bucket, Worker or secret. See ${DOCS.runbook}.`;
 
+/** The mail passwords, which are Worker secrets (src/cloudflare/mail.ts) and never vars. */
+const PASSWORD_VARS = ["SMTP_PASSWORD", "SMTP2_PASSWORD"] as const;
+
+/** The warning for a mail password found written as a var. It names the setting, never its value. */
+export function passwordVarLine(name: string): string {
+  return `WARNING: ${name} is written as a var in ${DEPLOY_CONFIG}, where anyone who sees the file or the dashboard can read it. Change the mailbox password at your mail provider, set the new one with \`npx wrangler secret put ${name} --config ${DEPLOY_CONFIG}\`, and delete the line. This command leaves it out of the file it writes.`;
+}
+
+/** The warnings for the mail passwords the install's file holds as vars; none when it holds none or cannot be read. */
+function passwordVarLines(root: string): string[] {
+  const path = join(root, DEPLOY_CONFIG);
+  if (!existsSync(path)) return [];
+  let vars: unknown;
+  try {
+    vars = readJsonc(path).vars;
+  } catch {
+    return [];
+  }
+  if (vars === null || typeof vars !== "object") return [];
+  return PASSWORD_VARS.filter((name) => Object.hasOwn(vars as object, name)).map(passwordVarLine);
+}
+
 /** Runs the command; returns the exit code. */
 export async function main(argv: string[], io: Io): Promise<number> {
   const o = parseArgs(argv);
@@ -973,6 +995,8 @@ export async function main(argv: string[], io: Io): Promise<number> {
     io.out(HELP);
     return 0;
   }
+  // A mail password written as a var is readable by anyone who sees the file or the dashboard.
+  for (const line of passwordVarLines(io.root)) io.err(line);
   try {
     if (o.command === "status") await status(io, o);
     else if (o.command === "update") await update(io, o);

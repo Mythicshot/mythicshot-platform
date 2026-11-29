@@ -696,7 +696,7 @@ The var `SOURCE_URL` is the `https://` address of the source code of the copy th
 
 A Worker sends the same mails as the Node target, through the same kind of mail server, once mail is switched on: sign-in links, the link and notice of an email change, invites, links for viewers of a restricted tour or item, the notice of a new connection of Mythicshot, the low storage mails and, from the scheduled handler, the billing warnings. Mail is off until it is switched on; without the settings below, nothing changes. What each mail says, and the limits on how many go out, are the Node target's, in [Mail](../README.md#mail) in the README.
 
-Nothing in this section has been tried against a real mail server from a real Worker: see [What is not confirmed](#what-is-not-confirmed) below.
+Nothing in this section has been tried against a real mail server from a real Worker: see [To try in the rehearsal](#to-try-in-the-rehearsal) below.
 
 ### Switch mail on
 
@@ -721,6 +721,8 @@ Run `npm run setup:cloudflare -- update`, which deploys and keeps the mail vars 
 > [!WARNING]
 > Never put `SMTP_PASSWORD` or `SMTP2_PASSWORD` in `vars`: vars are plain text in the file and in the dashboard. Set them only with `wrangler secret put`.
 
+If one is written there anyway, every run of `npm run setup:cloudflare` says so, naming the setting and never the value, and `update` leaves it out of the file it writes: change the mailbox password at your provider, since the old one has been readable, and set the new one as a secret.
+
 To switch mail off again, set `"MAIL_MODE": "off"` (or remove the line) and run `update`; the secret can stay, or be removed with `npx wrangler secret delete SMTP_PASSWORD --config wrangler.deploy.jsonc`.
 
 ### Ports
@@ -732,7 +734,7 @@ To switch mail off again, set `"MAIL_MODE": "off"` (or remove the line) and run 
 | `"25"` | Refused: the platform blocks outgoing connections to port 25. Mail stays off, and the log says `mail: off, because SMTP_PORT is 25, which the hosting platform blocks. Use 465, or 587 for STARTTLS. The site runs; sign-in mails are not sent.` |
 | any other | TLS from the first byte, as on Node |
 
-The platform checks the mail server's certificate against `SMTP_HOST`; it cannot be switched off.
+The platform is expected to check the mail server's certificate against `SMTP_HOST`, and this app has no setting to switch that off. That is expected, not yet confirmed: it is among the items in [To try in the rehearsal](#to-try-in-the-rehearsal).
 
 ### A second mail server
 
@@ -760,7 +762,25 @@ A mail setting that cannot be used never closes the site: mail stays off, and th
 
 ### How sending fits the requests
 
-The mails that Node sends after the answer are sent after the answer here too, kept alive with `waitUntil`: asking for a sign-in link answers the same, at once, whether the address has an account or not and however slow the mail server is. Invites wait for the mail server before they answer, as on Node. Each mail is one connection, one mail at a time per request, and every wait is shorter than on Node (5 s to connect, 10 s for each reply, 12 s for a whole mail per server), so a mail tried on both servers ends within the 30 seconds the platform gives work after the answer. Each mail counts as one call against the request's budget of 40, as on Node.
+The mails that Node sends after the answer are sent after the answer here too, kept alive with `waitUntil`: asking for a sign-in link answers the same, at once, whether the address has an account or not and however slow the mail server is. Invites wait for the mail server before they answer, as on Node. Each mail is one connection, one mail at a time per request, and every wait is shorter than on Node (5 s to connect, 10 s for each reply, 12 s for a whole mail per server). All the mails one request sends after its answer share one bound of 24 seconds, one mail tried on both servers, so they end within the 30 seconds the platform gives work after the answer; a mail with no time left is not sent, and leaves its line and its audit row. A connection that does not open within its 5 seconds is closed, so a mail server that never answers cannot use up the six connections one invocation may hold open. The scheduled handler's sweeps are not held to that bound: each of their mails has its own time. Each mail counts as one call against the request's budget of 40, as on Node.
+
+### Removal warnings once mail is on
+
+> [!WARNING]
+> An install that has a Cron Trigger for the scheduled handler and `"BILLING_REMOVAL": "on"` starts sending the billing removal warnings as soon as mail settings are added, and removal of the workspaces whose warnings went out follows on their removal day, as on Node (see [Removal after 90 days](../README.md#removal-after-90-days) in the README).
+
+Until now a Worker could send no warning, so nothing on such an install was ever removed. Before you add the mail settings to an install that bills, decide whether removal should run: if not, remove `BILLING_REMOVAL` (or set it to anything but `on`) first, and run `update`.
+
+### Clear an unconfirmed claim
+
+A low storage mail or a billing warning that was handed to the mail server and then failed, or whose sending was cut off, may have arrived, so the sweep never sends it again by itself: its claim stays unconfirmed, and each sweep's summary in the Worker's log lists the workspace by its id once the claim is an hour old. On Node the admin clears it with `storage-sweep --clear-claim` or `billing-sweep --clear-claim`. A Worker has no command line, and no address of the site may do this, so on Cloudflare the same clearing runs from your computer, in the checkout you set the install up from, against the install's database through Wrangler, as the other database steps of this runbook do:
+
+```sh
+node scripts/claims-cloudflare.ts storage <workspace id>
+node scripts/claims-cloudflare.ts billing <workspace id>
+```
+
+It runs the app's own clearing, with the Node command's words: `Cleared 1 unconfirmed storage mail; the next check or sweep sends it again if it is still due.`, or `That workspace has no unconfirmed storage mail. Nothing was changed.`, and records `storage_mail_claim_cleared` or `billing_warning_claim_cleared` in the audit record. Each step is one `npx wrangler d1 execute <name> --remote --config wrangler.deploy.jsonc` with your own Wrangler login. **Unconfirmed:** that D1 runs the two statements of one clearing (the delete and its audit row) all or nothing when they come in one `--command`; if only the delete ran, the claim is cleared without its row.
 
 ### Check the settings
 
@@ -778,15 +798,23 @@ curl "http://localhost:8787/__scheduled?cron=mail-check"
 
 The first terminal then shows one line per server, such as `mail check: the first mail server took the sign-in; nothing was sent.` or `mail check: the first mail server did not take the sign-in (auth); nothing was sent.`, after any line about the settings. This connection leaves from your computer, so it checks the settings and the mail server, not the platform's way out (see below).
 
-### What is not confirmed
+### To try in the rehearsal
 
-**Unconfirmed:** nothing in this section has run against a real mail server from a real Worker; the tests drive the whole conversation over sockets that live in memory. Try each of these in the move's rehearsal, before relying on mail:
+Nothing in this section has run against a real mail server from a real Worker: the tests drive the whole conversation over sockets that live in memory. Try each of these in the move's rehearsal, before relying on mail, and watch `npx wrangler tail --config wrangler.deploy.jsonc` while you do:
 
-1. That the platform lets a deployed Worker connect out to the mail server's port. Its documentation names only port 25 as blocked; it does not say that 465 or 587 are open. Ask for a sign-in link for an account and watch `npx wrangler tail` for the mail line.
-2. Port 465 with TLS from the first byte, and port 587 with STARTTLS, each with your provider, and that a server certificate that does not match `SMTP_HOST` is refused.
-3. That a failure of TLS on port 465 shows as `connect` or `tls` (the platform may report it either way), and that the second server takes over when the first is made unreachable (for example by a wrong `SMTP_HOST` for one deploy).
-4. That a mail sent after the answer is not cut short: the platform's time for work after the answer, and the Free plan's CPU time per request, with a TLS connection in it.
-5. Whether `npx wrangler dev --remote --test-scheduled --config wrangler.deploy.jsonc` runs the check from Cloudflare's network with the deployed secrets; if it does, that checks item 1 without sending a mail.
+1. That a deployed Worker can reach the mail server on port 465 and on port 587. The platform's documentation names only port 25 as blocked; it does not say that the others are open.
+2. On port 465, three bad certificates are refused: one for another host name, one that has expired, and one signed by no trusted authority. Use a test server of your own for these.
+3. The same three bad certificates on port 587, after STARTTLS.
+4. An `SMTP_HOST` written as an address (such as `192.0.2.10`) rather than a name: whether the platform connects and how it checks the certificate then.
+5. A server that sends plain text after its yes to STARTTLS and before TLS: the mail must not be sent (the line says `tls`).
+6. A first server that never answers (an address that drops every packet): the mail goes through the second server within the 24 seconds, and the first socket is closed.
+7. A first server that refuses the connection, and one that refuses the sign-in: each time the second server sends the mail, once.
+8. The real time the platform gives work after the answer (`waitUntil`) and the CPU time a request with a TLS connection in it uses on your plan: a mail on a slow server must not be cut off.
+9. Whether the log lines are kept and can be read in the dashboard later, and for how long.
+10. Whether `npx wrangler dev --remote --test-scheduled --config wrangler.deploy.jsonc` runs the mail check from Cloudflare's network with the deployed secrets.
+11. Your mail provider's limit on sign-ins at once from one mailbox: several requests at once each open their own connection.
+12. A sweep cut off by the scheduled handler's time limit in the middle of its mails: the claims it leaves, and clearing one with `node scripts/claims-cloudflare.ts`.
+13. A deploy with no mail settings opens no socket at all: ask for a sign-in link and check the log and the dashboard show no connection.
 
 ## Troubleshooting by symptom
 
