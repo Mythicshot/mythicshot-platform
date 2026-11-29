@@ -1,0 +1,230 @@
+// The Personal plan's storage, after review, on both targets: a row with both plan columns set
+// (an older version wrote subscription_plan while the Personal mark stayed) reads as the larger
+// allowance and is put right by the next read-back, notice or heal; the plan of a price the
+// settings do not name is decided by what Stripe says was paid (the price's own period and amount,
+// then the paid checkout's plan, then the stored plan), and anything else is stored as the plan with
+// the larger allowance with one fixed line in the log; an exempt workspace is never lowered by
+// subscribing to Personal; and migration 0030 on a database that already holds billing rows.
+// Stripe is the fake of test/fake-stripe.ts: no test reaches any network.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
+import { BILLING_PATHS, PRICE_UNKNOWN_PLAN } from "../src/billing.ts";
+import { BILLING_COLUMNS_SQL, PERSONAL_BYTES, PERSONAL_PLAN_NAME, PLAN_BYTES, PLAN_NAME, type BillingSettings } from "../src/billing-rules.ts";
+import type { Deps } from "../src/ports.ts";
+import { usageOf } from "../src/usage.ts";
+import { BILLING, BILLING_ALL, BILLING_YEARLY, PERSONAL_PRICE, YEARLY_PRICE, eventOf, notify, sessionOf, withBilling, type FakeStripe } from "./fake-stripe.ts";
+import { send, type Json } from "./bundle.ts";
+
+const T0 = 1_800_000_000_000;
+const DAY = 86_400_000;
+const GB = 1024 * 1024 * 1024;
+const A = { customer: "cus_A", subscription: "sub_A" };
+
+afterEach(() => vi.restoreAllMocks());
+
+async function site(billing: BillingSettings = BILLING_ALL, config: Record<string, unknown> = {}) {
+  const ctx = await makeDeps({ siteHost: "tours.example.com", ...config });
+  ctx.deps.now = () => T0;
+  const stripe = withBilling(ctx.deps, billing);
+  await seedAccount(ctx.deps, { username: "siteadmin", admin: true });
+  const a = await seedAccount(ctx.deps, { username: "alpha" });
+  const b = await seedAccount(ctx.deps, { username: "bravo" });
+  const sa = await sessionOf(ctx.deps, a.userId);
+  return { ...ctx, stripe: stripe as FakeStripe, a, b, sa };
+}
+type Site = Awaited<ReturnType<typeof site>>;
+
+const state = (s: Site) => send(s.deps, "GET", BILLING_PATHS.state, { headers: s.sa.headers });
+const columns = async (deps: Deps, ws: string) => {
+  const r = (await deps.db.first<Json>("SELECT subscription_plan AS plan, subscription_plan_personal AS mark FROM workspace WHERE id = ?", [ws]))!;
+  return [r.plan, r.mark];
+};
+type Price = string | { id: string } | { id: string; interval: "month" | "year"; amount: number | null };
+
+/** A checkout of `plan`, and Stripe's completed notice for a live subscription of `price`. */
+async function subscribe(s: Site, plan: string, price: Price, period = T0 + 300 * DAY) {
+  const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...s.sa.headers, "content-type": "application/json" }, body: JSON.stringify({ plan }) });
+  expect(r.status, r.text).toBe(200);
+  const cs = (await s.deps.db.first<Json>("SELECT checkout_session_id FROM workspace WHERE id = ?", [s.a.workspaceId]))!.checkout_session_id as string;
+  s.stripe.subscription(A.subscription, A.customer, "active", { price, periodEnd: period / 1000 });
+  const n = await notify(s.deps, eventOf("checkout.session.completed", { id: cs, object: "checkout.session", client_reference_id: s.a.workspaceId, customer: A.customer, subscription: A.subscription, payment_status: "paid" }));
+  expect(n.status, n.text).toBe(200);
+}
+
+/** Stripe now says `price` (and `status`), and a notice comes. */
+async function stripeSays(s: Site, price: Price, opts: { status?: string; period?: number; type?: string; endedAt?: number } = {}) {
+  s.stripe.subscription(A.subscription, A.customer, opts.status ?? "active", { price, periodEnd: (opts.period ?? T0 + 300 * DAY) / 1000, ...(opts.endedAt === undefined ? {} : { endedAt: opts.endedAt / 1000 }) });
+  const type = opts.type ?? "customer.subscription.updated";
+  const n = await notify(s.deps, eventOf(type, type.startsWith("invoice.") ? { customer: A.customer } : { id: A.subscription, customer: A.customer }));
+  return n.status;
+}
+
+/** What an older version leaves after a rollback: it wrote subscription_plan on a row whose Personal mark it does not know. */
+async function rolledBack(s: Site, plan: "monthly" | "yearly") {
+  await s.deps.db.run("UPDATE workspace SET subscription_plan = ? WHERE id = ?", [plan, s.a.workspaceId]);
+  expect(await columns(s.deps, s.a.workspaceId)).toEqual([plan, 1]);
+}
+
+describe("a row with both plan columns set (after a rollback)", () => {
+  it("reads as the larger allowance and as Essentials until Stripe's next word: never holds a possible Essentials payer to 1 GB", async () => {
+    const s = await site();
+    await subscribe(s, "personal", PERSONAL_PRICE);
+    await rolledBack(s, "yearly");
+    expect((await usageOf(s.deps, s.a.workspaceId)).allowance).toBe(PLAN_BYTES);
+    expect((await state(s)).json).toMatchObject({ plan: PLAN_NAME, interval: "year", allowance_bytes: PLAN_BYTES });
+    const row = await s.deps.db.first<Json>(`SELECT ${BILLING_COLUMNS_SQL} FROM workspace WHERE workspace.id = ?`, [s.a.workspaceId]);
+    expect([row!.plan, row!.plan_column, row!.plan_personal]).toEqual(["yearly", "yearly", 1]);
+  });
+
+  it("a renewal, a switch either way and a cancellation are each stored, never a conflict, and the row is left with one column set", async () => {
+    const s = await site();
+    await subscribe(s, "personal", PERSONAL_PRICE);
+    // A renewal on the yearly price (switched to during the rollback): yearly, the mark cleared.
+    await rolledBack(s, "monthly");
+    expect(await stripeSays(s, YEARLY_PRICE, { type: "invoice.paid", period: T0 + 400 * DAY })).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual(["yearly", null]);
+    expect((await usageOf(s.deps, s.a.workspaceId)).allowance).toBe(PLAN_BYTES);
+    // Back to Personal at Stripe, then a rollback writes monthly again: Stripe says Personal, so Personal, 1 GB.
+    expect(await stripeSays(s, PERSONAL_PRICE)).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual([null, 1]);
+    await rolledBack(s, "monthly");
+    expect(await stripeSays(s, PERSONAL_PRICE)).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual([null, 1]);
+    expect((await usageOf(s.deps, s.a.workspaceId)).allowance).toBe(PERSONAL_BYTES);
+    // A switch to monthly in that state.
+    await rolledBack(s, "yearly");
+    expect(await stripeSays(s, "price_FAKE")).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual(["monthly", null]);
+    // A cancellation of a Personal subscription in that state.
+    expect(await stripeSays(s, PERSONAL_PRICE)).toBe(200);
+    await rolledBack(s, "yearly");
+    expect(await stripeSays(s, PERSONAL_PRICE, { status: "canceled", type: "customer.subscription.deleted", endedAt: T0 })).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual([null, 1]);
+    expect((await state(s)).json).toMatchObject({ state: "ended", allowance_bytes: PERSONAL_BYTES });
+    // Every notice was taken: none left for Stripe to send again.
+    expect(await s.deps.db.all("SELECT event FROM audit WHERE event = 'billing_answer_refused'")).toEqual([]);
+  });
+
+  it("a read-back that changes nothing else still puts the row right", async () => {
+    const s = await site();
+    await subscribe(s, "personal", PERSONAL_PRICE);
+    await rolledBack(s, "yearly");
+    expect(await stripeSays(s, YEARLY_PRICE)).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual(["yearly", null]);
+  });
+
+  it("the heal of a stale row reads it back and puts it right", async () => {
+    const s = await site();
+    await subscribe(s, "personal", PERSONAL_PRICE, T0 - 10 * DAY);
+    await rolledBack(s, "yearly");
+    s.stripe.subscription(A.subscription, A.customer, "active", { price: PERSONAL_PRICE, periodEnd: (T0 + 300 * DAY) / 1000 });
+    const r = await state(s);
+    expect(r.json).toMatchObject({ state: "subscribed", plan: PERSONAL_PLAN_NAME, allowance_bytes: PERSONAL_BYTES });
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual([null, 1]);
+  });
+});
+
+describe("the plan of a price the settings do not name", () => {
+  it("a Personal checkout paid after the setting was removed is Personal, from the price's own year and amount", async () => {
+    const s = await site();
+    const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...s.sa.headers, "content-type": "application/json" }, body: '{"plan":"personal"}' });
+    expect(r.status).toBe(200);
+    s.deps.config = { ...s.deps.config, billing: BILLING_YEARLY };
+    const cs = (await s.deps.db.first<Json>("SELECT checkout_session_id FROM workspace WHERE id = ?", [s.a.workspaceId]))!.checkout_session_id;
+    s.stripe.subscription(A.subscription, A.customer, "active", { price: PERSONAL_PRICE, periodEnd: (T0 + 300 * DAY) / 1000 });
+    expect((await notify(s.deps, eventOf("checkout.session.completed", { id: cs, client_reference_id: s.a.workspaceId, customer: A.customer, subscription: A.subscription, payment_status: "paid" }))).status).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual([null, 1]);
+    expect((await usageOf(s.deps, s.a.workspaceId)).allowance).toBe(PERSONAL_BYTES);
+  });
+
+  it("with the setting pointed at another price: the old Personal price stays Personal; a paid checkout whose price gives no facts takes the checkout's own plan", async () => {
+    const s = await site();
+    await subscribe(s, "personal", PERSONAL_PRICE);
+    s.deps.config = { ...s.deps.config, billing: { ...BILLING_ALL, priceIdPersonal: "price_FAKE_PERSONAL_2027" } };
+    expect(await stripeSays(s, PERSONAL_PRICE, { type: "invoice.paid" })).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual([null, 1]);
+    // B's Personal checkout, then the setting changed, then paid with an answer that names the price by id alone.
+    const t = await site();
+    const r = await send(t.deps, "POST", BILLING_PATHS.checkout, { headers: { ...t.sa.headers, "content-type": "application/json" }, body: '{"plan":"personal"}' });
+    expect(r.status).toBe(200);
+    t.deps.config = { ...t.deps.config, billing: { ...BILLING_ALL, priceIdPersonal: "price_FAKE_PERSONAL_2027" } };
+    const cs = (await t.deps.db.first<Json>("SELECT checkout_session_id FROM workspace WHERE id = ?", [t.a.workspaceId]))!.checkout_session_id;
+    t.stripe.subscription(A.subscription, A.customer, "active", { price: { id: PERSONAL_PRICE }, periodEnd: (T0 + 300 * DAY) / 1000 });
+    expect((await notify(t.deps, eventOf("checkout.session.completed", { id: cs, client_reference_id: t.a.workspaceId, customer: A.customer, subscription: A.subscription, payment_status: "paid" }))).status).toBe(200);
+    expect(await columns(t.deps, t.a.workspaceId)).toEqual([null, 1]);
+  });
+
+  it("a switch at Stripe to a price the site does not know is decided by its amount, each way", async () => {
+    const s = await site();
+    await subscribe(s, "personal", PERSONAL_PRICE);
+    expect(await stripeSays(s, { id: "price_OTHER_ESSENTIALS_YEAR", interval: "year", amount: 7000 })).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual(["yearly", null]);
+    expect((await usageOf(s.deps, s.a.workspaceId)).allowance).toBe(PLAN_BYTES);
+    expect(await stripeSays(s, { id: "price_OTHER_PERSONAL", interval: "year", amount: 3600 })).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual([null, 1]);
+    expect(await stripeSays(s, { id: "price_OTHER_MONTHLY", interval: "month", amount: 700 })).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual(["monthly", null]);
+  });
+
+  it("an amount of no plan is stored as the plan with the larger allowance, with one fixed line in the log and no value in it", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const s = await site();
+    await subscribe(s, "personal", PERSONAL_PRICE);
+    expect(await stripeSays(s, { id: "price_ODD_AMOUNT", interval: "year", amount: 4200 })).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual(["yearly", null]);
+    expect(await stripeSays(s, { id: "price_ODD_MONTH", interval: "month", amount: 900 })).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual(["monthly", null]);
+    const lines = logged.mock.calls.map((c) => c.join(" "));
+    expect(lines.filter((l) => l === PRICE_UNKNOWN_PLAN)).toHaveLength(2);
+    expect(lines.join("\n")).not.toMatch(/price_ODD|4200|900|cus_|sub_|ws_/);
+    expect(PRICE_UNKNOWN_PLAN).toBe("billing: a subscription's price is none the settings name and of no plan's amount, so it is stored as Mythicshot Essentials, the plan with the larger allowance. Look at the subscription's price in Stripe.");
+  });
+
+  it("an answer that names no price, or the price by id alone, keeps the plan stored, as before", async () => {
+    const s = await site();
+    await subscribe(s, "personal", PERSONAL_PRICE);
+    s.stripe.subscription(A.subscription, A.customer, "active", { periodEnd: (T0 + 300 * DAY) / 1000 });
+    expect((await notify(s.deps, eventOf("invoice.paid", { customer: A.customer }))).status).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual([null, 1]);
+    expect(await stripeSays(s, { id: "price_UNNAMED" })).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual([null, 1]);
+  });
+});
+
+describe("an exempt workspace that subscribes", () => {
+  it("is never lowered by the Personal plan: the larger of the site's default and 1 GB; Essentials as before", async () => {
+    for (const [allowance, personal, essentials] of [[10 * GB, 10 * GB, PLAN_BYTES], [500 * 1024 * 1024, PERSONAL_BYTES, PLAN_BYTES], [null, null, PLAN_BYTES]] as const) {
+      const s = await site(BILLING_ALL, allowance === null ? {} : { storageAllowanceBytes: allowance });
+      await s.deps.db.run("UPDATE workspace SET billing_trial = 0 WHERE id = ?", [s.a.workspaceId]);
+      expect((await usageOf(s.deps, s.a.workspaceId)).allowance, String(allowance)).toBe(allowance);
+      await subscribe(s, "personal", PERSONAL_PRICE);
+      expect((await usageOf(s.deps, s.a.workspaceId)).allowance, String(allowance)).toBe(personal);
+      expect(await stripeSays(s, YEARLY_PRICE)).toBe(200);
+      expect((await usageOf(s.deps, s.a.workspaceId)).allowance, String(allowance)).toBe(essentials);
+    }
+  });
+});
+
+describe("migration 0030 on a database with billing rows", () => {
+  it("keeps every row, and billing reads them as before: a yearly subscriber 5 GiB, a pending checkout its own plan", async () => {
+    const before = await makeDepsBefore((n) => n < "0030", { siteHost: "tours.example.com" });
+    withBilling(before.deps, BILLING);
+    const ws = "ws_" + "a".repeat(24);
+    await before.deps.db.run(
+      "INSERT INTO workspace (id, name, created_at, billing_trial, stripe_customer_id, stripe_subscription_id, subscription_status, subscription_period_end, subscription_plan) VALUES (?, 'Old', 1, 1, 'cus_OLD', 'sub_OLD', 'active', ?, 'yearly')",
+      [ws, T0 + DAY],
+    );
+    const ws2 = "ws_" + "d".repeat(24);
+    const cs = "cs_test_" + "c".repeat(20);
+    await before.deps.db.run("INSERT INTO workspace (id, name, created_at, billing_trial, checkout_session_id, checkout_created_at) VALUES (?, 'Trial', 1, 1, ?, 2)", [ws2, cs]);
+    await before.deps.db.run("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, plan) VALUES (?, ?, 2, ?, 'monthly')", [cs, ws2, T0 + DAY]);
+    const old = await before.deps.db.all<Json>("SELECT * FROM workspace ORDER BY id");
+    expect(await before.migrate()).toEqual(["0030_personal_plan.sql"]);
+    const after = await before.deps.db.all<Json>("SELECT * FROM workspace ORDER BY id");
+    expect(after.map(({ subscription_plan_personal, ...rest }) => (expect(subscription_plan_personal).toBeNull(), rest))).toEqual(old);
+    before.deps.now = () => T0;
+    expect((await usageOf(before.deps, ws)).allowance).toBe(PLAN_BYTES);
+    const rows = await before.deps.db.all<Json>(`SELECT ${BILLING_COLUMNS_SQL} FROM workspace ORDER BY workspace.id`);
+    expect(rows.map((r) => [r.id, r.plan, r.checkout_plan])).toEqual([[ws, "yearly", null], [ws2, null, "monthly"]]);
+  });
+});

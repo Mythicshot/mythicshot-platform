@@ -185,7 +185,7 @@ export class FakeStripe implements Stripe {
   }
 
   /** Puts a subscription as Stripe would answer it. Times in seconds, as Stripe gives them. */
-  subscription(id: string, customer: string, status: string, more: { periodEnd?: number; cancelAt?: number | null; cancelAtPeriodEnd?: boolean; endedAt?: number | null; price?: string | { id: string } } = {}): void {
+  subscription(id: string, customer: string, status: string, more: { periodEnd?: number; cancelAt?: number | null; cancelAtPeriodEnd?: boolean; endedAt?: number | null; price?: string | { id: string } | { id: string; interval: "month" | "year"; amount: number | null } } = {}): void {
     this.subscriptions.set(id, {
       id,
       object: "subscription",
@@ -201,7 +201,7 @@ export class FakeStripe implements Stripe {
       billing_mode: { type: "flexible" },
       latest_invoice: REAL.invoice,
       // With `price` (0.1.76) the item names its price, as Stripe's does: an object (or its id, to check both are read).
-      items: { object: "list", data: [{ id: "si_TfftB3cKAPe0Zr", object: "subscription_item", current_period_end: more.periodEnd ?? 1_900_000_000, ...(more.price === undefined ? {} : { price: typeof more.price === "string" ? { id: more.price, object: "price", recurring: { interval: more.price === YEARLY_PRICE || more.price === PERSONAL_PRICE ? "year" : "month" } } : more.price.id }) }] },
+      items: { object: "list", data: [{ id: "si_TfftB3cKAPe0Zr", object: "subscription_item", current_period_end: more.periodEnd ?? 1_900_000_000, ...(more.price === undefined ? {} : { price: priceObject(more.price) }) }] },
     });
   }
 
@@ -222,6 +222,21 @@ export class FakeStripe implements Stripe {
   to(path: string): StripeCall[] {
     return this.calls.filter((c) => c.path === path);
   }
+}
+
+/**
+ * A subscription item's price as the fake answers it: an id alone ({ id }) as its id; a known id as
+ * Stripe's object with its period (and, for the site's three fake prices, its amount); one with
+ * `interval` and `amount` as Stripe's object of exactly those facts, to stand for a price the
+ * settings do not name.
+ */
+function priceObject(price: string | { id: string } | { id: string; interval: "month" | "year"; amount: number | null }): unknown {
+  if (typeof price !== "string") {
+    if (!("interval" in price)) return price.id;
+    return { id: price.id, object: "price", currency: "usd", unit_amount: price.amount, recurring: { interval: price.interval, interval_count: 1 } };
+  }
+  const amount = price === BILLING.priceId ? 700 : price === YEARLY_PRICE ? 7000 : price === PERSONAL_PRICE ? 3600 : undefined;
+  return { id: price, object: "price", ...(amount === undefined ? {} : { currency: "usd", unit_amount: amount }), recurring: { interval: price === YEARLY_PRICE || price === PERSONAL_PRICE ? "year" : "month" } };
 }
 
 /** Deps with billing on and a fresh fake Stripe. */

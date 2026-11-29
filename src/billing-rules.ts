@@ -332,10 +332,17 @@ export const WORKSPACE_IS_ADMIN_SQL =
  * set (migration 0030), else what subscription_plan says ('monthly', 'yearly' or null). It takes no
  * parameter.
  */
-export const PLAN_SQL = "CASE WHEN workspace.subscription_plan_personal = 1 THEN 'personal' ELSE workspace.subscription_plan END";
+export const PLAN_SQL = "CASE WHEN coalesce(workspace.subscription_plan_personal, 0) = 1 AND workspace.subscription_plan IS NULL THEN 'personal' ELSE workspace.subscription_plan END";
+// A row with both columns set (after a rollback, an older version wrote subscription_plan on a row
+// whose mark it does not know) reads as what subscription_plan says: an Essentials plan, the larger
+// allowance, so nobody who may pay for Essentials is held to 1 GB. The next write from Stripe's
+// read-back (a notice or a heal) leaves exactly one of the two set (src/billing.ts, planColumns).
 
-/** The allowance of the plan of the row of `workspace` in scope, as planBytesOf gives it. It takes no parameter. */
-const PLAN_BYTES_SQL = `CASE WHEN workspace.subscription_plan_personal = 1 THEN ${PERSONAL_BYTES} ELSE ${PLAN_BYTES} END`;
+/** True for the row of `workspace` in scope on the Personal plan alone (PLAN_SQL's 'personal'); never null. No parameter. */
+const PERSONAL_ONLY_SQL = "(coalesce(workspace.subscription_plan_personal, 0) = 1 AND workspace.subscription_plan IS NULL)";
+
+/** The allowance of the plan of the row of `workspace` in scope, as planBytesOf gives it for PLAN_SQL. It takes no parameter. */
+const PLAN_BYTES_SQL = `CASE WHEN ${PERSONAL_ONLY_SQL} THEN ${PERSONAL_BYTES} ELSE ${PLAN_BYTES} END`;
 
 /**
  * The allowance of the row of `workspace` in scope, taking one parameter, the site's default.
@@ -343,14 +350,19 @@ const PLAN_BYTES_SQL = `CASE WHEN workspace.subscription_plan_personal = 1 THEN 
  * workspace's own number, else its plan's for a live subscription, the site's default for an
  * exempt workspace, its plan's for an ended subscription, else the trial's. A workspace's plan is
  * Personal only while its Personal mark is set, which only a site that sold the Personal plan
- * writes, so on every other workspace the value is the one of the version before it.
+ * writes, so on every other workspace the value is the one of the version before it. An exempt
+ * workspace (or the admin's) with a live Personal subscription has the larger of the site's
+ * default and the plan's 1 GB (none, for no limit), so subscribing never lowers it; one with a live
+ * Essentials subscription has the plan's 5 GiB, as before.
  */
 export function allowanceSqlOf(config: { billing?: BillingSettings | null }): string {
   if (!billingConfigured(config)) return "coalesce(workspace.storage_allowance_bytes, ?)";
   return (
     "coalesce(workspace.storage_allowance_bytes, CASE" +
-    ` WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) THEN ${PLAN_BYTES_SQL}` +
-    ` WHEN workspace.billing_trial = 0 OR ${WORKSPACE_IS_ADMIN_SQL} THEN ?` +
+    ` WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) AND NOT ${PERSONAL_ONLY_SQL} THEN ${PLAN_BYTES}` +
+    // max() of a null (no limit) is null; a site default is never below 0, so max(?, 0) is the default itself.
+    ` WHEN workspace.billing_trial = 0 OR ${WORKSPACE_IS_ADMIN_SQL} THEN max(?, CASE WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) THEN ${PERSONAL_BYTES} ELSE 0 END)` +
+    ` WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) THEN ${PERSONAL_BYTES}` +
     ` WHEN workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}) THEN ${PLAN_BYTES_SQL}` +
     ` ELSE ${TRIAL_BYTES} END)`
   );
@@ -380,6 +392,9 @@ export type BillingRow = {
   plan: string | null;
   /** The plan of the pending checkout (stripe_checkout.plan, 0.1.76, "personal" by its mark, 0030), or null for one made before then (the monthly price). */
   checkout_plan: string | null;
+  /** The two columns `plan` is read from, as stored (subscription_plan and its Personal mark): the store's guard compares these, never `plan`. */
+  plan_column: string | null;
+  plan_personal: number | null;
 };
 
 /** The columns of BillingRow, over the row `workspace` in scope. They take no parameter. */
@@ -393,7 +408,8 @@ export const BILLING_COLUMNS_SQL =
   "(SELECT bc.expires_at FROM stripe_checkout bc WHERE bc.id = workspace.checkout_session_id AND bc.workspace_id = workspace.id) AS checkout_expires_at, " +
   "workspace.billing_checked_at AS checked_at, workspace.billing_check_ok AS check_ok, workspace.billing_confirmed_until AS confirmed_until, " +
   `${PLAN_SQL} AS plan, ` +
-  "(SELECT CASE WHEN bc.plan_personal = 1 THEN 'personal' ELSE bc.plan END FROM stripe_checkout bc WHERE bc.id = workspace.checkout_session_id AND bc.workspace_id = workspace.id) AS checkout_plan";
+  "(SELECT CASE WHEN bc.plan_personal = 1 THEN 'personal' ELSE bc.plan END FROM stripe_checkout bc WHERE bc.id = workspace.checkout_session_id AND bc.workspace_id = workspace.id) AS checkout_plan, " +
+  "workspace.subscription_plan AS plan_column, workspace.subscription_plan_personal AS plan_personal";
 
 export type Standing =
   | { kind: "exempt" }

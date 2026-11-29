@@ -292,6 +292,9 @@ export type Subscription = {
   price: string | null;
   /** Stripe's own billing period of that price (price.recurring.interval), when the answer gives it. */
   interval: "month" | "year" | null;
+  /** That price's amount in its currency's smallest unit (unit_amount), and its currency, when the answer gives them. */
+  amount: number | null;
+  currency: string | null;
 };
 
 /**
@@ -338,6 +341,8 @@ function subscriptionOf(b: Obj, id: string): Subscription | null {
     endedAt: msOf(b.ended_at),
     price: idOf(first?.price, "price"),
     interval: intervalOfPrice(first?.price),
+    amount: isObj(first?.price) && Number.isSafeInteger(first.price.unit_amount) ? (first.price.unit_amount as number) : null,
+    currency: isObj(first?.price) && typeof first.price.currency === "string" ? first.price.currency : null,
   };
 }
 
@@ -352,28 +357,57 @@ function intervalOfPrice(price: unknown): "month" | "year" | null {
 /** The workspace's own subscription as ended now: what is stored when Stripe no longer has it. */
 function goneSubscription(row: BillingRow, now: number): Subscription | null {
   if (row.subscription === null || row.customer === null) return null;
-  return { id: row.subscription, customer: row.customer, status: "canceled", periodEnd: row.period_end, cancelAt: row.cancel_at, cancelAtPeriodEnd: row.cancel_at_period_end === 1 ? 1 : 0, endedAt: isEnded(row.status) && row.ended_at !== null ? row.ended_at : now, price: null, interval: null };
+  return { id: row.subscription, customer: row.customer, status: "canceled", periodEnd: row.period_end, cancelAt: row.cancel_at, cancelAtPeriodEnd: row.cancel_at_period_end === 1 ? 1 : 0, endedAt: isEnded(row.status) && row.ended_at !== null ? row.ended_at : now, price: null, interval: null, amount: null, currency: null };
+}
+
+const asPlan = (v: string | null): Plan | null => (v === "monthly" || v === "yearly" || v === "personal" ? v : null);
+
+/** The plan whose price is of these facts (PRICE_EXPECTED, the constants of the product), or null. */
+function planOfFacts(sub: Subscription): Plan | null {
+  for (const plan of ["monthly", "yearly", "personal"] as const) {
+    const e = PRICE_EXPECTED[plan];
+    if (sub.interval === e.interval && sub.amount === e.unitAmount && (sub.currency === null || sub.currency === e.currency)) return plan;
+  }
+  return null;
 }
 
 /**
- * The plan to store for what Stripe says (0.1.76): the plan of the subscription's price among the
- * site's own (planOfPrice); for a price no setting names (the yearly or Personal setting removed,
- * or pointed at a new price, since the person subscribed), the plan of Stripe's own billing period
- * of that price (a year is yearly, a month monthly; a year stays Personal for a subscription stored
- * as Personal, so it keeps its plan and its allowance); else the plan stored before. A known plan
- * is never overwritten with none. Every read-back stores it, so whichever notice comes last, or
- * twice, the plan is the one Stripe says now.
+ * The plan to store for what Stripe says (0.1.76; after review, by what was paid). Only the first
+ * item is read, here and for the period's end: every subscription this site makes has one line
+ * item (its checkout sends line_items[0] alone). In this order:
+ * 1. an answer that names no price: the plan stored before;
+ * 2. a price one of the settings names (planOfPrice);
+ * 3. a price no setting names (one removed, or pointed at a new price, or a switch at Stripe to a
+ *    price of its own) whose answer gives its period and amount: the plan of exactly those facts
+ *    (PRICE_EXPECTED: 7.00 a month monthly, 70.00 a year yearly, 36.00 a year Personal);
+ * 4. the plan the paid checkout being linked was made for (stripe_checkout's plan, by `link`);
+ * 5. when the answer gives no amount (the price by its id alone): the plan stored before, unless
+ *    Stripe's own period of the price says otherwise (a month is never yearly or Personal, a year
+ *    never monthly), then the Essentials plan of that period; with nothing stored, that plan;
+ * 6. an amount of no plan: the Essentials plan of its period, the larger allowance, never a guess
+ *    toward 1 GB, with PRICE_UNKNOWN_PLAN in the log when that changes what is stored.
+ * Every read-back stores it, so whichever notice comes last, or twice, the plan follows Stripe.
+ * The read-back is the one GET of the subscription each notice already makes: the price's facts
+ * come in it (items.data[0].price), so this makes no call more.
  */
-function planToStore(deps: Deps, row: BillingRow, sub: Subscription): Plan | null {
+function planToStore(deps: Deps, row: BillingRow, sub: Subscription, link: string | null): Plan | null {
   const billing = deps.config.billing;
-  const before: Plan | null = row.plan === "monthly" || row.plan === "yearly" || row.plan === "personal" ? row.plan : null;
-  const named = sub.price === null || billing === undefined || billing === null ? null : planOfPrice(billing, sub.price);
+  const before = asPlan(row.plan);
+  if (sub.price === null) return before;
+  const named = billing === undefined || billing === null ? null : planOfPrice(billing, sub.price);
   if (named !== null) return named;
-  // Only the first item is read, here and for the period's end: every subscription this site makes
-  // has one line item (its checkout sends line_items[0] alone), so a second item could only come
-  // from a change made at Stripe by hand, which the site does not sell.
-  if (sub.price !== null && sub.interval !== null) return sub.interval === "year" ? (before === "personal" ? "personal" : "yearly") : "monthly";
-  return before;
+  const facts = planOfFacts(sub);
+  if (facts !== null) return facts;
+  const checkout = link !== null && link === row.checkout_session ? asPlan(row.checkout_plan) : null;
+  if (checkout !== null) return checkout;
+  const ofPeriod: Plan | null = sub.interval === "year" ? "yearly" : sub.interval === "month" ? "monthly" : null;
+  if (sub.amount === null) {
+    if (before === null || ofPeriod === null) return before ?? ofPeriod;
+    return (sub.interval === "month") === (before === "monthly") ? before : ofPeriod;
+  }
+  const larger = ofPeriod ?? "monthly";
+  if (larger !== before) console.error(PRICE_UNKNOWN_PLAN);
+  return larger;
 }
 
 /** A plan as its two columns store it (migration 0030): subscription_plan, and the Personal mark. */
@@ -402,7 +436,7 @@ type Stored = "stored" | "unchanged" | "conflict" | "customer_taken";
 async function storeSubscription(deps: Deps, eventId: string | null, row: BillingRow, sub: Subscription, link: string | null, extra: Stmt | null = null): Promise<Stored> {
   const endedAt = sub.endedAt ?? (isEnded(sub.status) ? (isEnded(row.status) && row.ended_at !== null ? row.ended_at : deps.now()) : null);
   const tail = [...(extra === null ? [] : [extra]), ...(eventId === null ? [] : [recordEvent(deps, eventId)])];
-  const plan = planToStore(deps, row, sub);
+  const plan = planToStore(deps, row, sub, link);
   const others =
     row.subscription !== sub.id ||
     row.customer !== sub.customer ||
@@ -413,9 +447,12 @@ async function storeSubscription(deps: Deps, eventId: string | null, row: Billin
     row.ended_at !== endedAt ||
     (link !== null && row.checkout_session === link);
   const was = row.plan ?? null;
-  const changed = others || was !== plan;
   const [planNow, personalNow] = planColumns(plan);
-  const [planWas, personalWas] = planColumns(was === "monthly" || was === "yearly" || was === "personal" ? was : null);
+  // The guard compares the two columns as stored, never the plan read from them, so a row with both
+  // set (after a rollback) is matched, and put right: exactly one of them is set after the write.
+  const planWas = row.plan_column;
+  const personalWas = row.plan_personal;
+  const changed = others || was !== plan || planWas !== planNow || personalWas !== personalNow;
   try {
     if (!changed) {
       if (tail.length > 0) await deps.db.batch(tail);
@@ -1602,6 +1639,9 @@ export const PRICE_YEARLY_WRONG = "billing: the price STRIPE_PRICE_ID_YEARLY nam
 /** The same two lines for the Personal price. Fixed text: the setting and what is expected, never a value. */
 // UNAPPROVED wording (the two lines below, parallel to the yearly price's)
 export const PRICE_PERSONAL_MISSING = "billing: Stripe has no price STRIPE_PRICE_ID_PERSONAL names that STRIPE_API_KEY can see. Use the id of a price of the same Stripe account, in the same mode as the key, or remove it to sell no Personal plan.";
+/** The line for a subscription whose price no setting names and no plan's amount is (planToStore). Fixed text: never an id or an amount. */
+// UNAPPROVED wording
+export const PRICE_UNKNOWN_PLAN = "billing: a subscription's price is none the settings name and of no plan's amount, so it is stored as Mythicshot Essentials, the plan with the larger allowance. Look at the subscription's price in Stripe.";
 export const PRICE_PERSONAL_WRONG = "billing: the price STRIPE_PRICE_ID_PERSONAL names is not the one the pages state, so the Personal plan is not sold. Use an active recurring price of 36.00 USD a year, per unit, billed one year at a time, or remove it to sell no Personal plan.";
 
 /** The start-up line for what checkPrice found when it stops the start (a monthly price Stripe has not, as before 0.1.76), or null. */
