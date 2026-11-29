@@ -24,6 +24,7 @@ Examples use `tours.example.com` for your own address, `images.example.com` for 
 - [Removal](#removal)
 - [Costs](#costs)
 - [Accounts and mail](#accounts-and-mail)
+- [Mail](#mail)
 - [Troubleshooting by symptom](#troubleshooting-by-symptom)
 - [Pages this runbook relies on](#pages-this-runbook-relies-on)
 
@@ -762,13 +763,13 @@ The API documentation page (`/docs`, see [API documentation](../README.md#api-do
 
 The site's terms (see [The site's terms](../README.md#the-sites-terms) in the README) work on Cloudflare as on the Node target: the screen, "I agree", the Account line and the Admin column, all from the database. But they are published with the server command, which runs on the Node target only, so terms cannot be published on Cloudflare yet, and a Cloudflare install has none: nobody is asked anything, and every answer is as before.
 
-The database of a Cloudflare install holds accounts as the Node target's does: the setup wizard makes the owner's. But in this version a Worker sends no mail, whatever mail vars it is given, and the server command that makes the first admin, prints recovery links, changes an address and reads the audit record runs on the Node target only. So a Cloudflare install has no admin, its sign-in page sends no link, and nobody can sign in to its dashboard. Mythicshot, the API tokens, tours, publishing and the storage allowance work as before. How accounts behave where they can be used is in [Accounts and signing in](../README.md#accounts-and-signing-in) in the README.
+The database of a Cloudflare install holds accounts as the Node target's does: the setup wizard makes the owner's. A Worker sends mail once it is switched on (see [Mail](#mail)), but the server command that makes the first admin, prints recovery links, changes an address and reads the audit record runs on the Node target only. Sign-in links go only to the accounts of a site that has an admin, so a Cloudflare install has no admin, its sign-in page sends no link, and nobody can sign in to its dashboard, with mail on or off. Mythicshot, the API tokens, tours, publishing and the storage allowance work as before. How accounts behave where they can be used is in [Accounts and signing in](../README.md#accounts-and-signing-in) in the README.
 
 What that means for the operator's usual tasks:
 
 | Task | On Cloudflare in this version |
 |---|---|
-| Mail does not arrive | None is sent: a Worker has no mailer. Nothing needs fixing, and Mythicshot is not affected |
+| Mail does not arrive | With mail off none is sent, and nothing needs fixing. With mail on, read the Worker's log and run the check in [Mail](#mail). Mythicshot is not affected either way |
 | Someone is locked out | Nobody can sign in to the dashboard here. Mythicshot keeps working with its token |
 | An account's address is wrong | There is no command to change it here. Nothing on a Cloudflare install uses the address yet, since no mail is sent and nobody signs in |
 | A workspace is over its allowance | Delete tours with Mythicshot or the API (see [The tour API](../README.md#the-tour-api)), or raise or remove the `STORAGE_ALLOWANCE_BYTES` var in `wrangler.deploy.jsonc` and run `npm run setup:cloudflare -- update`, which keeps the var. A workspace's own allowance is set on the dashboard's Admin page, which needs an admin, so it cannot be set here |
@@ -779,6 +780,132 @@ The var `INVITE_CONTACT`, who to ask for an invite, works here: the sign-in page
 The var `HOME_URL`, your site's home page, works here too: the mark and the name "Mythicshot" at the top of the dashboard, the sign-in pages and the invite page become one link to it, in the same tab (see [The brand and the home page](../README.md#the-brand-and-the-home-page) in the README). Add it by hand to `vars` in `wrangler.deploy.jsonc`, such as `"HOME_URL": "https://www.example.com/"`, and run `npm run setup:cloudflare -- update`, which keeps it. As with `DOWNLOAD_URL`, a value that cannot be used closes nothing: the mark and the name are no link, and the Worker's log shows `home page: off, because HOME_URL is not a usable address. The site runs; the logo is not a link.` once per instance.
 
 The var `SOURCE_URL` is the `https://` address of the source code of the copy the Worker runs: every sign-in page, every dashboard page and the API documentation end with the line "Mythicshot <version> · Source code", whose link leads to it, and to the product's own repository without it (see [Settings](../README.md#settings) in the README). An install that runs a changed copy adds it by hand to `vars` in `wrangler.deploy.jsonc`, such as `"SOURCE_URL": "https://code.example.com/our-copy"`, and runs `npm run setup:cloudflare -- update`, which keeps it. Unlike the vars above, a value that cannot be used is refused, as a storage allowance that cannot be read is: every path answers 500 `misconfigured` until it is fixed, and the Worker's log shows `source code: SOURCE_URL is not a usable https address. Write the address of this copy's source code, or leave it out for the default.`
+
+## Mail
+
+A Worker sends the same mails as the Node target, through the same kind of mail server, once mail is switched on: sign-in links, the link and notice of an email change, invites, links for viewers of a restricted tour or item, the notice of a new connection of Mythicshot, the low storage mails and, from the scheduled handler, the billing warnings. Mail is off until it is switched on; without the settings below, nothing changes. What each mail says, and the limits on how many go out, are the Node target's, in [Mail](../README.md#mail) in the README.
+
+Nothing in this section has been tried against a real mail server from a real Worker: see [To try in the rehearsal](#to-try-in-the-rehearsal) below.
+
+### Switch mail on
+
+The settings are the Node target's, with the same names. Add the vars by hand to `vars` in `wrangler.deploy.jsonc`, each value in quotes, with your own sender, mail server and mailbox in place of the examples:
+
+```jsonc
+"MAIL_MODE": "smtp",
+"MAIL_FROM": "no-reply@example.com",
+"SMTP_HOST": "mail.example.com",
+"SMTP_PORT": "465",
+"SMTP_USER": "no-reply@example.com"
+```
+
+Then set the mailbox's password as a Worker secret. The command asks for it and does not show it as you type:
+
+```sh
+npx wrangler secret put SMTP_PASSWORD --config wrangler.deploy.jsonc
+```
+
+Run `npm run setup:cloudflare -- update`, which deploys and keeps the mail vars as you wrote them. Links in the mails use the app address with two addresses, or `SITE_HOST` on one address, as on Node.
+
+> [!WARNING]
+> Never put `SMTP_PASSWORD` or `SMTP2_PASSWORD` in `vars`: vars are plain text in the file and in the dashboard. Set them only with `wrangler secret put`.
+
+If one is written there anyway, in `wrangler.deploy.jsonc` or in the checked-in `wrangler.jsonc`, every run of `npm run setup:cloudflare` says so, naming the setting and the file and never the value, and a run that writes `wrangler.deploy.jsonc` (setup or `update`, without `--dry-run`) leaves it out; one in `wrangler.jsonc` is never copied into it. Change the mailbox password at your provider, since the old one has been readable, and set the new one as a secret.
+
+To switch mail off again, set `"MAIL_MODE": "off"` (or remove the line) and run `update`; the secret can stay, or be removed with `npx wrangler secret delete SMTP_PASSWORD --config wrangler.deploy.jsonc`.
+
+### Ports
+
+| `SMTP_PORT` | What the Worker does |
+|---|---|
+| unset, empty or `"465"` | TLS from the first byte, as on Node. Use this when your mail server offers it |
+| `"587"` | STARTTLS: it greets the server in plain text, asks it to start TLS, and sends the sign-in only over TLS. A server that does not offer TLS there gets nothing more |
+| `"25"` | Refused: the platform blocks outgoing connections to port 25. Mail stays off, and the log says `mail: off, because SMTP_PORT is 25, which the hosting platform blocks. Use 465, or 587 for STARTTLS. The site runs; sign-in mails are not sent.` |
+| any other | TLS from the first byte, as on Node |
+
+The platform is expected to check the mail server's certificate against `SMTP_HOST`, and this app has no setting to switch that off. That is expected, not yet confirmed: it is among the items in [To try in the rehearsal](#to-try-in-the-rehearsal).
+
+### A second mail server
+
+Optionally, a second mail server takes over when the first cannot be used, so that one provider being down does not stop sign-in. It has four settings like the first server's, `SMTP2_HOST`, `SMTP2_PORT`, `SMTP2_USER` and `SMTP2_PASSWORD`, and the same sender (`MAIL_FROM`):
+
+```jsonc
+"SMTP2_HOST": "backup-mail.example.com",
+"SMTP2_PORT": "587",
+"SMTP2_USER": "no-reply@example.com"
+```
+
+```sh
+npx wrangler secret put SMTP2_PASSWORD --config wrangler.deploy.jsonc
+```
+
+Each mail is tried on the first server once. The second is tried, once, only when the first could not be reached, did not start TLS, refused the sign-in or refused the sender. It is never tried for a recipient the first server refused or did not answer for, nor once the mail itself had been handed over, so a mail is never sent twice by this. A second server whose settings cannot be used leaves mail on through the first, and the log says `mail: the second mail server is not used, because SMTP2_HOST is missing or not usable. Mail goes through the first one only.` (naming the setting). To change provider later, change the vars and the secret and run `update`; nothing else changes. The Node target does not read these four.
+
+### What the log says
+
+The Worker's log lines are kept by Cloudflare: `wrangler.jsonc` switches on the Worker's logs (`observability`), so they can be read later in the dashboard, under the Worker's Observability (or Logs) page, as well as live with `npx wrangler tail --config wrangler.deploy.jsonc`. The platform's own line for every request is left out, and none of the app's lines holds an address, a code or a secret. **Unconfirmed:** how long Cloudflare keeps them on your plan; check it in the dashboard before relying on them.
+
+A mail that the person was told is on its way (a sign-in link, an email change's link or notice, a viewer link) and that the mail server did not take also leaves a row `mail_not_sent` in the audit record, with which mail and the reason word, never the address; the same row is written on the Node target. The audit record is in the database, so it lasts whatever happens to the logs.
+
+A mail setting that cannot be used never closes the site: mail stays off, and the Worker's log shows one line once per instance that names the setting and never a value, the same lines as on Node, such as `mail: off, because SMTP_HOST is missing or not usable. The site runs; sign-in mails are not sent.` A value written without quotes (a number in the JSON) is a value that cannot be used. A mail that the server did not take is one line with a fixed reason (`connect`, `tls`, `auth`, `refused` or `timeout`), such as `mail: a sign-in mail could not be sent (auth)`, as on Node.
+
+### How sending fits the requests
+
+The mails that Node sends after the answer are sent after the answer here too, kept alive with `waitUntil`: asking for a sign-in link answers the same, at once, whether the address has an account or not and however slow the mail server is. Invites wait for the mail server before they answer, as on Node. Each mail is one connection, one mail at a time per request, and every wait is shorter than on Node (5 s to connect, 10 s for each reply, 12 s for a whole mail per server). All the mails one request sends after its answer share one bound of 24 seconds, one mail tried on both servers, so they end within the 30 seconds the platform gives work after the answer; a mail with no time left is not sent, and leaves its line and its audit row. A connection that does not open within its 5 seconds is closed, so a mail server that never answers cannot use up the six connections one invocation may hold open. The scheduled handler's sweeps are not held to that bound: each of their mails has its own time. Each mail counts as one call against the request's budget of 40, as on Node.
+
+### Removal warnings once mail is on
+
+> [!WARNING]
+> An install that has a Cron Trigger for the scheduled handler and `"BILLING_REMOVAL": "on"` starts sending the billing removal warnings as soon as mail settings are added, and removal of the workspaces whose warnings went out follows on their removal day, as on Node (see [Removal after 90 days](../README.md#removal-after-90-days) in the README).
+
+Until now a Worker could send no warning, so nothing on such an install was ever removed. Before you add the mail settings to an install that bills, decide whether removal should run: if not, remove `BILLING_REMOVAL` (or set it to anything but `on`) first, and run `update`.
+
+### Clear an unconfirmed claim
+
+A low storage mail or a billing warning that was handed to the mail server and then failed, or whose sending was cut off, may have arrived, so the sweep never sends it again by itself: its claim stays unconfirmed, and each sweep's summary in the Worker's log lists the workspace by its id once the claim is an hour old. On Node the admin clears it with `storage-sweep --clear-claim` or `billing-sweep --clear-claim`. A Worker has no command line, and no address of the site may do this, so on Cloudflare the same clearing runs from your computer, in the checkout you set the install up from, against the install's database through Wrangler, as the other database steps of this runbook do:
+
+```sh
+node scripts/claims-cloudflare.ts storage <workspace id>
+node scripts/claims-cloudflare.ts billing <workspace id>
+```
+
+It runs the app's own clearing, with the Node command's words: `Cleared 1 unconfirmed storage mail; the next check or sweep sends it again if it is still due.`, or `That workspace has no unconfirmed storage mail. Nothing was changed.`, and records `storage_mail_claim_cleared` or `billing_warning_claim_cleared` in the audit record. Only a claim more than an hour old is cleared, on Cloudflare as on Node: a younger one may belong to a mail still on its way, and clearing it could send the mail twice, so the command says `That workspace's unconfirmed storage mail is less than an hour old and may still be on its way. Nothing was changed; run this again later.` Each step is one `npx wrangler d1 execute` on the database `wrangler.deploy.jsonc` names under the binding `DB`, with `--remote` and your own Wrangler login.
+
+A clearing is two statements in one call: first its audit row, written only while the claims counted just before are still there, then the delete, which runs only right after that row was written. **Unconfirmed:** that D1 runs the two together, all or nothing. If it does not, the worst half-done state is the audit row with nothing cleared, never claims deleted without their row; the command then says `Wrangler could not finish the query on the install's database, so it may have been partly done: at worst a record of the clearing with nothing cleared. Run the same command again to see what is left.`, and running it again clears what is left, with a row of its own.
+
+### Check the settings
+
+The check connects to each mail server, starts TLS, signs in and says goodbye; it sends no mail. It runs in the Worker's scheduled handler, for the name `mail-check`, which no Cron Trigger sends: no request or address reaches it. Run the Worker on your computer with its scheduled handler exposed, with the password in `.dev.vars` beside `wrangler.deploy.jsonc` (a line `SMTP_PASSWORD="<password>"`, deleted afterwards):
+
+```sh
+npx wrangler dev --test-scheduled --config wrangler.deploy.jsonc
+```
+
+and, in a second terminal:
+
+```sh
+curl "http://localhost:8787/__scheduled?cron=mail-check"
+```
+
+The first terminal then shows one line per server, such as `mail check: the first mail server took the sign-in; nothing was sent.` or `mail check: the first mail server did not take the sign-in (auth); nothing was sent.`, after any line about the settings. This connection leaves from your computer, so it checks the settings and the mail server, not the platform's way out (see below).
+
+### To try in the rehearsal
+
+Nothing in this section has run against a real mail server from a real Worker: the tests drive the whole conversation over sockets that live in memory. Try each of these in the move's rehearsal, before relying on mail, and watch `npx wrangler tail --config wrangler.deploy.jsonc` while you do:
+
+1. That a deployed Worker can reach the mail server on port 465 and on port 587. The platform's documentation names only port 25 as blocked; it does not say that the others are open.
+2. On port 465, three bad certificates are refused: one for another host name, one that has expired, and one signed by no trusted authority. Use a test server of your own for these.
+3. The same three bad certificates on port 587, after STARTTLS.
+4. An `SMTP_HOST` written as an address (such as `192.0.2.10`) rather than a name: whether the platform connects and how it checks the certificate then.
+5. A server that sends plain text after its yes to STARTTLS and before TLS: the mail must not be sent (the line says `tls`).
+6. A first server that never answers (an address that drops every packet): the mail goes through the second server within the 24 seconds, and the first socket is closed.
+7. A first server that refuses the connection, and one that refuses the sign-in: each time the second server sends the mail, once.
+8. The real time the platform gives work after the answer (`waitUntil`) and the CPU time a request with a TLS connection in it uses on your plan: a mail on a slow server must not be cut off.
+9. Whether the log lines are kept and can be read in the dashboard later, and for how long.
+10. Whether `npx wrangler dev --remote --test-scheduled --config wrangler.deploy.jsonc` runs the mail check from Cloudflare's network with the deployed secrets.
+11. Your mail provider's limit on sign-ins at once from one mailbox: several requests at once each open their own connection.
+12. A sweep cut off by the scheduled handler's time limit in the middle of its mails: the claims it leaves, and clearing one with `node scripts/claims-cloudflare.ts`.
+13. A deploy with no mail settings opens no socket at all: ask for a sign-in link and check the log and the dashboard show no connection.
 
 ## Troubleshooting by symptom
 
@@ -823,6 +950,7 @@ The var `SOURCE_URL` is the `https://` address of the source code of the copy th
 - [R2 public buckets](https://developers.cloudflare.com/r2/buckets/public-buckets/), for the optional images address and the `r2.dev` limits.
 - [Workers secrets](https://developers.cloudflare.com/workers/configuration/secrets/) and [Workers Wrangler commands](https://developers.cloudflare.com/workers/wrangler/commands/workers/), for `wrangler secret put` (including piped input), `wrangler secret list` and `wrangler deploy`.
 - [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and [R2 pricing](https://developers.cloudflare.com/r2/pricing/), for the free amounts and the paid plan.
+- [Workers TCP sockets](https://developers.cloudflare.com/workers/runtime-apis/tcp-sockets/), for `connect()`, `secureTransport`, `startTls()` and the blocked port 25.
 - [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [D1 limits](https://developers.cloudflare.com/d1/platform/limits/), for the daily request limit, error 1027, and the subrequests, CPU time and queries allowed per request.
 
 The guided command is [scripts/setup-cloudflare.ts](../scripts/setup-cloudflare.ts), the repository's Worker settings are in [wrangler.jsonc](../wrangler.jsonc), and the migrations in [migrations/](../migrations/).

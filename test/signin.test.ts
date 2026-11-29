@@ -57,6 +57,9 @@ async function site(config: Partial<Config> = TWO, opts: MakeOptions & { admin?:
   return { ...made, clock, admin, a, b };
 }
 
+/** The audit rows of mails reported as sent that the mail server did not take. */
+const unsent = (deps: Deps) => deps.db.all<{ user_id: string | null; workspace_id: string | null; subject: string | null; detail: string }>("SELECT user_id, workspace_id, subject, detail FROM audit WHERE event = 'mail_not_sent' ORDER BY at, rowid");
+
 type Signed = { secret: string; sessionId: string; userId: string; cookie: string; csrf: string };
 
 /** A session made as the server makes one, without the two requests. */
@@ -170,6 +173,21 @@ async function everythingStored(deps: Deps): Promise<string> {
 }
 
 describe("asking for a sign-in link", () => {
+  it("a mail the server did not take adds one batch after the mail, and nothing before the answer or before the mail", async () => {
+    const { deps, mail, settle, a } = await site();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const kinds = recordKinds(deps);
+    const app = answered([kinds]);
+    mail.failNext();
+    await ask(deps, a.email, { app });
+    await settle();
+    const calls = split(kinds);
+    // The answer waited for the same calls as ever; the job made its usual two before the mail,
+    // and only once the mail server had failed, its mail_not_sent row.
+    expect(calls.before).toEqual(AWAITED);
+    expect(calls.after).toEqual([...JOB, "batch"]);
+  });
+
   it("asking for a link answers the same for an account and for a stranger: status, body, headers and database calls", async () => {
     const { deps, mail, a } = await site();
     const kinds = recordKinds(deps);
@@ -717,6 +735,19 @@ describe("completing a sign-in", () => {
     expect((await complete(deps, good, { app: from("203.0.113.8") })).status).toBe(200);
   });
 
+  it("a sign-in mail the mail server did not take leaves an audit row with its reason, and no address", async () => {
+    const { deps, mail, settle, a } = await site();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await ask(deps, a.email);
+    await settle();
+    expect(await unsent(deps)).toEqual([]);
+    mail.failNext();
+    await ask(deps, a.email);
+    await settle();
+    expect(await unsent(deps)).toEqual([{ user_id: a.userId, workspace_id: a.workspaceId, subject: a.userId, detail: '{"mail":"signin_link","reason":"failed"}' }]);
+    expect(JSON.stringify(await deps.db.all("SELECT * FROM audit"))).not.toContain(a.email);
+  });
+
   it("the code is never in a log line, an error body or an audit row", async () => {
     const { deps, mail, settle, a } = await site();
     const logged: unknown[][] = [];
@@ -772,10 +803,11 @@ describe("completing a sign-in", () => {
     const stored = await everythingStored(deps);
     for (const text of [code, code.slice(4), secret, secret.slice(4), session.json.csrf]) expect(stored.includes(text), text.slice(0, 8)).toBe(false);
     const audit = await rowsOf<Record<string, unknown>>(deps, "SELECT * FROM audit");
-    expect(audit.map((row) => row.event).sort()).toEqual(["signin", "signin_link_sent", "signin_link_sent", "signout"]);
+    // The mail that failed is recorded too, by its reason word only.
+    expect(audit.map((row) => row.event).sort()).toEqual(["mail_not_sent", "signin", "signin_link_sent", "signin_link_sent", "signout"]);
     for (const row of audit) {
       expect(JSON.stringify(row)).not.toMatch(/dp[ls]?_[0-9a-f]{8}|[0-9a-f]{32}|@/);
-      expect(row.detail).toBeNull();
+      expect(row.detail).toBe(row.event === "mail_not_sent" ? '{"mail":"signin_link","reason":"failed"}' : null);
     }
   });
 });

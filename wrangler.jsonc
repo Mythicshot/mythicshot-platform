@@ -3,6 +3,14 @@
   "name": "demo-platform",
   "main": "src/cloudflare/entry.ts",
   "compatibility_date": "2026-11-17",
+  // The Worker's own log lines (a mail that was not sent, a request over its budget, a setting
+  // that cannot be used) are kept by the platform, to be read later in the dashboard, not only
+  // while `wrangler tail` runs. The lines hold no address, code or secret. The platform's own
+  // line for every request (its address and status) is left out.
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "persist": true, "invocation_logs": false }
+  },
   // Placeholders: an install sets its own database id and bucket names (in wrangler.deploy.jsonc).
   // SETUP_CODE is a secret (`wrangler secret put SETUP_CODE`, or .dev.vars locally), never a var.
   "d1_databases": [
@@ -67,12 +75,16 @@
     // "INVITE_CONTACT": "hello@example.com". Anything else is left out and closes nothing.
     //
     // OPERATOR_MAIL_TO: not listed here either. Optional: the operator's address for the
-    // monitor's mails (src/monitor.ts), read by the scheduled handler only. This target sends
-    // no mail in this version, so it changes nothing yet: the monitor records its results and
-    // mails nobody. `npm run setup:cloudflare` keeps it the same way.
+    // monitor's mails (src/monitor.ts), read by the scheduled handler only, which sends them
+    // through the mail settings below. `npm run setup:cloudflare` keeps it the same way.
     //
-    // Mail: this target sends no mail in this version, so MAIL_MODE, MAIL_FROM and the
-    // SMTP settings of the Node target are not read here, and CLIENT_ADDRESS_HEADER is
-    // not either: the client address is the connecting address Cloudflare gives.
+    // Mail: not listed here either, so by default mail is off. An install that mails adds
+    // MAIL_MODE ("smtp"), MAIL_FROM, SMTP_HOST, SMTP_PORT ("465", or "587" for STARTTLS;
+    // never "25") and SMTP_USER to its own file, and sets the password as a secret
+    // (`wrangler secret put SMTP_PASSWORD`), never as a var; optionally a second mail
+    // server the same way with SMTP2_HOST, SMTP2_PORT, SMTP2_USER and the secret
+    // SMTP2_PASSWORD. See the Cloudflare runbook, "Mail". `npm run setup:cloudflare` keeps
+    // these vars. CLIENT_ADDRESS_HEADER is not read here: the client address is the
+    // connecting address Cloudflare gives.
   }
 }

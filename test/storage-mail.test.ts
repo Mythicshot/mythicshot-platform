@@ -11,7 +11,7 @@ import { MARK_MAIL_PNG, WORDMARK_LIGHT_PNG } from "../src/brand-assets.ts";
 import type { Mail, Mailer } from "../src/mail.ts";
 import { DEFER_FAILED, type Db, type Deps } from "../src/ports.ts";
 import { emailSha256 } from "../src/removal-store.ts";
-import { CLAIM_STALE_MS, STORAGE_MAILS_PER_RUN, checkStorage, clearStorageClaim, storageMailSoon, storageSweep, storageSweepLines, storageSweepWithinBudget } from "../src/storage-alert.ts";
+import { CLAIM_STALE_MS, STORAGE_MAILS_PER_RUN, checkStorage, clearStorageClaim, clearStorageClaimLine, storageMailSoon, storageSweep, storageSweepLines, storageSweepWithinBudget, youngStorageClaims } from "../src/storage-alert.ts";
 import { MARK_CID, STORAGE_WORDS, WORDMARK_CID, escapeHtml, mailFooterOf, percentOf, stageOf, storageMail } from "../src/storage-mail.ts";
 import { formatBytes } from "../src/usage.ts";
 import { clone, fixtures, png, send, sendAll, uploadTour, type Json } from "./bundle.ts";
@@ -797,12 +797,29 @@ describe("claims and races", () => {
     expect(await clearStorageClaim(w.deps, a.workspaceId)).toBe(1);
     expect(await clearStorageClaim(w.deps, a.workspaceId)).toBe(0);
     expect(await records(w.deps, a.workspaceId)).toEqual([]);
+    // B's claim is a minute old and may still be on its way: clearing it would send it twice. It stays.
+    expect(await clearStorageClaim(w.deps, b.workspaceId)).toBe(0);
+    expect(await youngStorageClaims(w.deps, b.workspaceId)).toBe(1);
+    expect(clearStorageClaimLine(0, 1)).toBe("That workspace's unconfirmed storage mail is less than an hour old and may still be on its way. Nothing was changed; run this again later.");
     expect(await records(w.deps, b.workspaceId)).toHaveLength(1);
     const cleared = await w.deps.db.all<{ workspace_id: string; detail: string }>("SELECT workspace_id, detail FROM audit WHERE event = 'storage_mail_claim_cleared'");
     expect(cleared).toEqual([{ workspace_id: a.workspaceId, detail: '{"count":1}' }]);
     // A confirmed row is never cleared.
     await seedRecord(w.deps, a.workspaceId, 100, T0, T0);
     expect(await clearStorageClaim(w.deps, a.workspaceId)).toBe(0);
+    await w.deps.db.run("DELETE FROM storage_mail WHERE workspace_id = ?", [a.workspaceId]);
+    // A claim confirmed between the count and the delete is neither deleted nor counted.
+    await seedRecord(w.deps, a.workspaceId, 100, T0 - 2 * 3_600_000, null);
+    const realFirst = w.deps.db.first.bind(w.deps.db);
+    w.deps.db.first = (async (sql: string, params?: (string | number | null)[]) => {
+      const row = await realFirst(sql, params);
+      if (sql.includes("FROM storage_mail")) await w.deps.db.run("UPDATE storage_mail SET sent_at = ? WHERE workspace_id = ?", [T0, a.workspaceId]);
+      return row;
+    }) as typeof w.deps.db.first;
+    expect(await clearStorageClaim(w.deps, a.workspaceId)).toBe(0);
+    w.deps.db.first = realFirst;
+    expect(await w.deps.db.all("SELECT stage, sent_at FROM storage_mail WHERE workspace_id = ?", [a.workspaceId])).toEqual([{ stage: 100, sent_at: T0 }]);
+    expect(await w.deps.db.all("SELECT workspace_id FROM audit WHERE event = 'storage_mail_claim_cleared'")).toHaveLength(1);
     await w.deps.db.run("DELETE FROM storage_mail WHERE workspace_id = ?", [a.workspaceId]);
     // Cleared: the next sweep sends A's mail; B's young claim is neither sent nor stale yet.
     const after = await storageSweep(w.deps);

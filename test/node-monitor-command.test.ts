@@ -178,22 +178,23 @@ describe("monitor", () => {
 });
 
 describe("where a send failed, for the record only", () => {
-  it("the SMTP error says the stage; the reason and bodyWritten are what they were; the mail thread carries the stage only when it is not the default", () => {
-    expect(new SmtpError("refused").stage).toBe("conversation");
+  it("the SMTP error says how far it came; the reason and bodyWritten are what they were; the mail thread carries it only when known", () => {
+    expect(new SmtpError("refused").failedAt).toBeNull();
     const rcpt = new SmtpError("refused", false, "recipient");
-    expect([rcpt.reason, rcpt.bodyWritten, rcpt.stage, rcpt.message]).toEqual(["refused", false, "recipient", "smtp: refused"]);
+    expect([rcpt.reason, rcpt.bodyWritten, rcpt.failedAt, rcpt.message]).toEqual(["refused", false, "recipient", "smtp: refused"]);
     expect(answerFor(1, new SmtpError("connect"))).toEqual({ id: 1, ok: false, reason: "connect", bodyWritten: false });
-    expect(answerFor(2, rcpt)).toEqual({ id: 2, ok: false, reason: "refused", bodyWritten: false, stage: "recipient" });
-    expect(failureOf({ id: 2, ok: false, reason: "refused", bodyWritten: false, stage: "recipient" })?.stage).toBe("recipient");
-    expect(failureOf({ id: 3, ok: false, reason: "auth", bodyWritten: false, stage: "nonsense" })?.stage).toBe("conversation");
-    expect(failureOf({ id: 3, ok: false, reason: "auth", bodyWritten: false })?.stage).toBe("conversation");
+    expect(answerFor(2, rcpt)).toEqual({ id: 2, ok: false, reason: "refused", bodyWritten: false, failedAt: "recipient" });
+    expect(failureOf({ id: 2, ok: false, reason: "refused", bodyWritten: false, failedAt: "recipient" })?.failedAt).toBe("recipient");
+    expect(failureOf({ id: 2, ok: false, reason: "refused", bodyWritten: false, failedAt: "queue" })?.failedAt).toBe("queue");
+    expect(failureOf({ id: 3, ok: false, reason: "auth", bodyWritten: false, failedAt: "nonsense" })?.failedAt).toBeNull();
+    expect(failureOf({ id: 3, ok: false, reason: "auth", bodyWritten: false })?.failedAt).toBeNull();
   });
 
   it("a refused recipient and a mail refused before any connection are tried, not failures; three that could not complete are", async () => {
     const s = await site();
     const db = new NodeDb(join(s.dir, "db.sqlite"));
     try {
-      for (const err of [new SmtpError("refused", false, "recipient"), new SmtpError("refused", false, "checked"), new SmtpError("refused", false, "recipient")]) {
+      for (const err of [new SmtpError("refused", false, "recipient"), new SmtpError("refused", false, "check"), new SmtpError("refused", false, "recipient")]) {
         await expect(recordingMailer({ send: () => Promise.reject(err) }, db, () => T0).send({ to: OPS, subject: "s", text: "t\n" })).rejects.toBe(err);
       }
       expect(await db.all("SELECT * FROM mail_outcome")).toEqual([{ id: 1, last_tried_at: T0, last_ok_at: null, last_failed_at: null, failed_in_a_row: 0 }]);

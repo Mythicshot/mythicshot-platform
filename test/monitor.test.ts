@@ -920,14 +920,14 @@ describe("timer jobs and outgoing mail", () => {
     const run = () => runMonitor(deps, { operatorTo: null, store: "disk" });
     await run();
     expect((await m.result("outgoing-mail"))?.text).toBe("no mail was sent yet");
-    const failing = (stage?: string) => recordingMailer({ send: () => Promise.reject(Object.assign(new Error("x"), stage === undefined ? {} : { stage })) }, m.deps.db, () => m.now());
-    for (const stage of ["recipient", "checked", "recipient"]) await failing(stage).send({ to: "x@example.test", subject: "s", text: "t\n" }).catch(() => {});
+    const failing = (failedAt?: string) => recordingMailer({ send: () => Promise.reject(Object.assign(new Error("x"), failedAt === undefined ? {} : { failedAt })) }, m.deps.db, () => m.now());
+    for (const at of ["recipient", "check", "recipient"]) await failing(at).send({ to: "x@example.test", subject: "s", text: "t\n" }).catch(() => {});
     m.tick(HOUR);
     await runMonitor(deps, { operatorTo: null, store: "disk", checks: [(await import("../src/monitor-checks.ts")).outgoingMailCheck] });
     expect((await m.result("outgoing-mail"))?.text).toBe("no mail has gone out yet");
     for (let i = 0; i < 3; i++) {
       m.tick(1000);
-      await failing("conversation").send({ to: "x@example.test", subject: "s", text: "t\n" }).catch(() => {});
+      await failing("data").send({ to: "x@example.test", subject: "s", text: "t\n" }).catch(() => {});
     }
     m.tick(HOUR);
     const { outgoingMailCheck } = await import("../src/monitor-checks.ts");
@@ -947,8 +947,8 @@ describe("timer jobs and outgoing mail", () => {
 
   it("the monitor's own mail proves that mail works when it goes, and never counts against it; a full queue counts only once nothing went out for an hour", async () => {
     const m = await setup({ checks: [] });
-    const fail = (stage: string) => recordingMailer({ send: () => Promise.reject(Object.assign(new Error("x"), { stage })) }, m.deps.db, () => m.now());
-    for (let i = 0; i < 3; i++) await fail("conversation").send({ to: "x@example.test", subject: "s", text: "t\n" }).catch(() => {});
+    const fail = (failedAt: string) => recordingMailer({ send: () => Promise.reject(Object.assign(new Error("x"), { failedAt })) }, m.deps.db, () => m.now());
+    for (let i = 0; i < 3; i++) await fail("connect").send({ to: "x@example.test", subject: "s", text: "t\n" }).catch(() => {});
     const state = async () => m.deps.db.first<{ failed_in_a_row: number; last_ok_at: number | null }>("SELECT failed_in_a_row, last_ok_at FROM mail_outcome");
     expect((await state())?.failed_in_a_row).toBe(3);
     // The monitor's own mail, as the admin command wraps it: a failure changes nothing, a success resets the count.
@@ -1240,6 +1240,9 @@ describe("the call budget", () => {
     expect(errors).toEqual([]);
     expect(lines[0]).toBe("Monitor run done.");
     expect(lines, lines.join(" | ")).toContain("The sweep stopped at its call budget; the next sweep goes on.");
+    // With the Worker's mailer the monitor mails the operator, and the run's sends are recorded on the same meter.
+    expect(m.subjects()).toContain(NEEDS_LOOK);
+    expect((await m.deps.db.first<{ last_ok_at: number | null }>("SELECT last_ok_at FROM mail_outcome"))?.last_ok_at).toBe(m.now());
   });
 });
 

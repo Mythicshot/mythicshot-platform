@@ -7,7 +7,7 @@
 //
 // What counts as a failure: a send that could not connect, sign in or complete. A recipient the
 // mail server refused, or a mail this client's own check refused before any connection, is no
-// failure of the site's mail (the error's `stage`, src/node/smtp.ts): such a send is only noted
+// failure of the site's mail (the error's `failedAt`, src/smtp-core.ts): such a send is only noted
 // as tried. Only times and a count are stored: never the recipient, the subject or the text, and
 // nothing of an error. Recording never changes a send: the mail goes, or fails, exactly as it
 // would without the record, and a record that cannot be written is left out.
@@ -39,9 +39,9 @@ export function mailOutcomeStatement(kind: MailOutcomeKind | boolean, at: number
 
 /** How a failed send counts: not at all (a refused recipient, a mail refused before any connection), as a full queue, or as a failure. */
 export function failureKind(err: unknown): MailOutcomeKind {
-  const stage = (err as { stage?: unknown } | null)?.stage;
-  if (stage === "recipient" || stage === "checked") return "not_counted";
-  return stage === "queue" ? "queue" : "failed";
+  const at = (err as { failedAt?: unknown } | null)?.failedAt;
+  if (at === "recipient" || at === "check") return "not_counted";
+  return at === "queue" ? "queue" : "failed";
 }
 
 async function record(db: Pick<Db, "run">, kind: MailOutcomeKind, at: number): Promise<void> {

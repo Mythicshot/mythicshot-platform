@@ -8,7 +8,7 @@
 // row id has, whole numbers, nulls and short lowercase words) and refuses everything
 // else, so a mistake in a caller fails loudly in its tests instead of putting a secret
 // in the database.
-import type { Deps, Stmt } from "./ports.ts";
+import type { Deps, Stmt, Value } from "./ports.ts";
 
 export const AUDIT_EVENTS = [
   "first_admin",
@@ -67,8 +67,31 @@ export const AUDIT_EVENTS = [
   "storage_mail_sent",
   // The admin cleared a workspace's unconfirmed storage mail claims (storage-sweep --clear-claim).
   "storage_mail_claim_cleared",
+  // A mail the person was told was on its way (a sign-in link, an email change's link or notice,
+  // a viewer link) that the mail server did not take: which mail, and the client's reason word.
+  "mail_not_sent",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
+
+/** The mails a `mail_not_sent` row names: each one sent after its answer, which told the person it was on its way. */
+export type UnsentMail = "signin_link" | "email_change_link" | "email_change_notice" | "viewer_link";
+
+/** The line when even the row for a mail that was not sent could not be written. Fixed text. */
+export const MAIL_NOT_RECORDED = "mail: a mail that was not sent could not be recorded either";
+
+/**
+ * Records that a mail sent after its answer was not taken by the mail server: one `mail_not_sent`
+ * row with which mail and `reason` (a mail client's fixed word, or `failed`), and the ids the
+ * caller gives; never an address. Never throws: a row that cannot be written is the fixed line.
+ * On both targets, so a failure leaves a trace where logs do not last.
+ */
+export async function recordMailNotSent(deps: Deps, mail: UnsentMail, reason: string, ids: { userId?: string | null; workspaceId?: string | null; subject?: string | null } = {}): Promise<void> {
+  try {
+    await deps.db.batch([auditStatement(deps, { event: "mail_not_sent", userId: ids.userId ?? null, workspaceId: ids.workspaceId ?? null, subject: ids.subject ?? null, detail: { mail, reason } })]);
+  } catch {
+    console.error(MAIL_NOT_RECORDED);
+  }
+}
 
 export type AuditEntry = {
   event: AuditEvent;
@@ -167,7 +190,9 @@ function newAuditId(): string {
  * action itself, so the record and the action are written together or not at all.
  * Nothing is written by calling this. The time is `deps.now()`. With `onlyAfterOneChange`,
  * the row also guards the batch: placed right after another statement, it fails (and so
- * undoes the batch) unless that statement changed exactly one row.
+ * undoes the batch) unless that statement changed exactly one row. With `onlyIf`, the row is
+ * written only while that SQL condition holds (and nothing fails when it does not); the row's
+ * id is the statement's first value, so a caller can look up whether it was written.
  *
  * Throws `Error("audit: unknown event")` for an event outside `AUDIT_EVENTS`, and
  * `Error("audit: a value that must not be recorded")` when:
@@ -185,12 +210,16 @@ function newAuditId(): string {
  * repeats the value. The JSON of the largest detail is under 1000 bytes, the most the
  * table takes.
  */
-export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneChange?: boolean } = {}): Stmt {
+export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneChange?: boolean; onlyIf?: { sql: string; params: Value[] } } = {}): Stmt {
   if (typeof e.event !== "string" || !(AUDIT_EVENTS as readonly string[]).includes(e.event)) throw new Error("audit: unknown event");
   const userId = idField(e.userId);
   const workspaceId = idField(e.workspaceId);
   const subject = idField(e.subject);
   const detail = detailText(e.detail);
+  const values = [newAuditId(), deps.now(), e.event, userId, workspaceId, subject, detail];
+  if (opts.onlyIf !== undefined) {
+    return { sql: `INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${opts.onlyIf.sql}`, params: [...values, ...opts.onlyIf.params] };
+  }
   return {
     // With onlyAfterOneChange the row is the guard of a batch: it must come right after the
     // statement it judges, and unless that statement changed exactly one row its time is
@@ -200,6 +229,6 @@ export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneCh
       opts.onlyAfterOneChange === true
         ? "INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, CASE WHEN changes() = 1 THEN ? END, ?, ?, ?, ?, ?)"
         : "INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    params: [newAuditId(), deps.now(), e.event, userId, workspaceId, subject, detail],
+    params: values,
   };
 }

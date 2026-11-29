@@ -222,7 +222,13 @@ const HOST_VARS = ["TOURS_HOST", "APP_HOST"] as const;
  * not drop. IMG_HOST, the optional third address, is one of them: an install sets it by
  * hand beside TOURS_HOST and APP_HOST.
  */
-const KEPT_VARS = ["STORAGE_ALLOWANCE_BYTES", "SITE_HOST", "INVITE_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS", "HOME_URL", "SOURCE_URL", "OPERATOR_MAIL_TO"] as const;
+const KEPT_VARS = [
+  "STORAGE_ALLOWANCE_BYTES", "SITE_HOST", "INVITE_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS", "HOME_URL", "SOURCE_URL",
+  // The mail settings (src/cloudflare/mail.ts), without the two passwords: those are secrets, never vars.
+  "MAIL_MODE", "MAIL_FROM", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP2_HOST", "SMTP2_PORT", "SMTP2_USER",
+  // The operator's address for the monitor's mails (src/monitor.ts).
+  "OPERATOR_MAIL_TO",
+] as const;
 
 /** The comment line in wrangler.deploy.jsonc that records a confirmed address not attached yet. */
 const PENDING_LINE = /^\/\/ setup:cloudflare: address (\S+) confirmed, not attached yet; attached before: (\S+)$/m;
@@ -307,10 +313,12 @@ export function deployConfigText(root: string, install: Install & { databaseId: 
   // A storage allowance, a link host (SITE_HOST), who to ask for an invite
   // (INVITE_CONTACT), the app's download page (DOWNLOAD_URL), a sign-in lifetime
   // (SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS, CONNECTION_MAX_DAYS), the site's home page
-  // (HOME_URL), the address of the copy's source code (SOURCE_URL) or the operator's address
-  // for the monitor's mails (OPERATOR_MAIL_TO) set by hand in the install's file is written
+  // (HOME_URL), the address of the copy's source code (SOURCE_URL), a mail var or the operator's
+  // address for the monitor's mails (OPERATOR_MAIL_TO) set by hand in the install's file is written
   // back as it was, too.
   c.vars = { ...(c.vars ?? {}), PUBLIC_IMAGE_BASE: install.publicImageBase, ...(install.hostVars ?? {}), ...(install.keptVars ?? {}) };
+  // A mail password is a secret: one written as a var in the template is never copied (main warns of it).
+  for (const name of PASSWORD_VARS) delete c.vars[name];
   const pending =
     install.domain && install.pending
       ? `// setup:cloudflare: address ${install.domain} confirmed, not attached yet; attached before: ${install.pending.previous ?? "none"}\n`
@@ -321,7 +329,9 @@ export function deployConfigText(root: string, install: Install & { databaseId: 
     "// name, database id, address, PUBLIC_IMAGE_BASE, TOURS_HOST, APP_HOST, IMG_HOST,\n" +
     "// STORAGE_ALLOWANCE_BYTES, SITE_HOST, INVITE_CONTACT, DOWNLOAD_URL, the sign-in\n" +
     "// lifetimes SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and CONNECTION_MAX_DAYS, and\n" +
-    "// HOME_URL, SOURCE_URL and OPERATOR_MAIL_TO.\n" +
+    "// HOME_URL and SOURCE_URL, and the mail vars MAIL_MODE, MAIL_FROM, SMTP_HOST,\n" +
+    "// SMTP_PORT, SMTP_USER, SMTP2_HOST, SMTP2_PORT and SMTP2_USER (the mail passwords\n" +
+    "// are secrets), and OPERATOR_MAIL_TO.\n" +
     pending +
     JSON.stringify(c, null, 2) +
     "\n"
@@ -957,6 +967,36 @@ Options:
 With several Cloudflare accounts, set CLOUDFLARE_ACCOUNT_ID to choose one.
 It never deletes a database, bucket, Worker or secret. See ${DOCS.runbook}.`;
 
+/** The mail passwords, which are Worker secrets (src/cloudflare/mail.ts) and never vars. */
+const PASSWORD_VARS = ["SMTP_PASSWORD", "SMTP2_PASSWORD"] as const;
+
+/**
+ * The warning for a mail password found written as a var in `file` (the install's file, or the
+ * checked-in template). It names the setting and the file, never the value, and promises only
+ * what every run that writes the install's file does: a status or a dry run writes nothing.
+ */
+export function passwordVarLine(name: string, file: string): string {
+  return `WARNING: ${name} is written as a var in ${file}, where anyone who sees the file or the dashboard can read it. Change the mailbox password at your mail provider, set the new one with \`npx wrangler secret put ${name} --config ${DEPLOY_CONFIG}\`, and delete the line. A run that writes the file (setup or update, without --dry-run) leaves it out of it.`;
+}
+
+/** The mail passwords each of the two files holds as vars, as warnings; none for a file that holds none or cannot be read. */
+function passwordVarLines(root: string): string[] {
+  const lines: string[] = [];
+  for (const file of [BASE_CONFIG, DEPLOY_CONFIG]) {
+    const path = join(root, file);
+    if (!existsSync(path)) continue;
+    let vars: unknown;
+    try {
+      vars = readJsonc(path).vars;
+    } catch {
+      continue;
+    }
+    if (vars === null || typeof vars !== "object") continue;
+    for (const name of PASSWORD_VARS) if (Object.hasOwn(vars as object, name)) lines.push(passwordVarLine(name, file));
+  }
+  return lines;
+}
+
 /** Runs the command; returns the exit code. */
 export async function main(argv: string[], io: Io): Promise<number> {
   const o = parseArgs(argv);
@@ -968,6 +1008,8 @@ export async function main(argv: string[], io: Io): Promise<number> {
     io.out(HELP);
     return 0;
   }
+  // A mail password written as a var is readable by anyone who sees the file or the dashboard.
+  for (const line of passwordVarLines(io.root)) io.err(line);
   try {
     if (o.command === "status") await status(io, o);
     else if (o.command === "update") await update(io, o);

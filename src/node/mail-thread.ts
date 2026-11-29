@@ -31,10 +31,11 @@
 //   startFailedLine, so the log never makes it look as if a mail server refused.
 import { Worker } from "node:worker_threads";
 import type { InlinePicture, Mail, Mailer } from "../mail.ts";
-import { SMTP_LIMITS, SmtpError, type SmtpReason, type SmtpSettings, type SmtpStage } from "./smtp.ts";
+import { MAIL_QUEUE_MAX, SMTP_STAGES, type SmtpStage } from "../smtp-core.ts";
+import { SMTP_LIMITS, SmtpError, type SmtpReason, type SmtpSettings } from "./smtp.ts";
 
-/** The most mails that wait for the one being sent. One more is refused at once, and not sent. */
-export const MAIL_QUEUE_MAX = 16;
+/** The most mails that wait for the one being sent (shared with the Worker's mailer). One more is refused at once, and not sent. */
+export { MAIL_QUEUE_MAX };
 
 /** How often the worker may be made in any 60 s, the first time included. A send beyond it is refused, and not sent. */
 export const MAIL_WORKER_STARTS_PER_MINUTE = 5;
@@ -73,7 +74,7 @@ function mailFields(m: { to: string; subject: string; text: string; html?: unkno
 }
 
 /** What comes back: the id, and ok or one of the client's fixed reasons with whether the message had left. */
-export type MailAnswer = { id: number; ok: true } | { id: number; ok: false; reason: SmtpReason; bodyWritten: boolean; stage?: SmtpStage };
+export type MailAnswer = { id: number; ok: true } | { id: number; ok: false; reason: SmtpReason; bodyWritten: boolean; failedAt?: SmtpStage | "queue" };
 
 /** The data the worker is made with. */
 export type MailWorkerData = { settings: SmtpSettings };
@@ -110,8 +111,8 @@ const REASONS: readonly SmtpReason[] = ["connect", "tls", "auth", "refused", "ti
  */
 export function answerFor(id: number, error: unknown): MailAnswer {
   if (error instanceof SmtpError && REASONS.includes(error.reason)) {
-    // The stage only when it is not the default, so every other answer is what it was before it existed.
-    return { id, ok: false, reason: error.reason, bodyWritten: error.bodyWritten === true, ...(error.stage === "conversation" ? {} : { stage: error.stage }) };
+    // How far it came only when known, so every other answer is what it was before it existed.
+    return { id, ok: false, reason: error.reason, bodyWritten: error.bodyWritten === true, ...(error.failedAt === null ? {} : { failedAt: error.failedAt }) };
   }
   return { id, ok: false, reason: "refused", bodyWritten: true };
 }
@@ -124,8 +125,8 @@ export function answerFor(id: number, error: unknown): MailAnswer {
 export function failureOf(answer: unknown): SmtpError | null {
   if (isRecord(answer) && answer.ok === true) return null;
   if (isRecord(answer) && answer.ok === false && typeof answer.reason === "string" && (REASONS as readonly string[]).includes(answer.reason) && typeof answer.bodyWritten === "boolean") {
-    const stage = answer.stage === "checked" || answer.stage === "recipient" || answer.stage === "queue" ? answer.stage : "conversation";
-    return new SmtpError(answer.reason as SmtpReason, answer.bodyWritten, stage);
+    const failedAt = answer.failedAt === "queue" || (SMTP_STAGES as readonly unknown[]).includes(answer.failedAt) ? (answer.failedAt as SmtpStage | "queue") : null;
+    return new SmtpError(answer.reason as SmtpReason, answer.bodyWritten, failedAt);
   }
   return new SmtpError("refused", true);
 }
@@ -344,7 +345,7 @@ export function workerMailer(s: SmtpSettings, options: WorkerMailerOptions = {})
     send(mail: Mail): Promise<void> {
       return new Promise<void>((resolve, reject) => {
         if (closed) return reject(notSent());
-        if (!isRecord(mail) || typeof mail.to !== "string" || typeof mail.subject !== "string" || typeof mail.text !== "string") return reject(new SmtpError("refused", false, "checked"));
+        if (!isRecord(mail) || typeof mail.to !== "string" || typeof mail.subject !== "string" || typeof mail.text !== "string") return reject(new SmtpError("refused", false, "check"));
         if (queue.length >= MAIL_QUEUE_MAX) return reject(new SmtpError("refused", false, "queue"));
         lastId += 1;
         const pending: Pending = { request: { id: lastId, ...mailFields(mail) } as MailRequest, resolve, reject, timer: null };
