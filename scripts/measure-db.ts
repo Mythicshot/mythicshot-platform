@@ -328,8 +328,8 @@ function fillMonitor(f: Filler, rng: Rng, ctx: Ctx): void {
   }
   for (const grp of ["safety", "timer-jobs", "outgoing-mail", "monitor"]) {
     const opened = timeIn(rng, Math.max(ctx.start, NOW - 30 * DAY), NOW - 2 * DAY);
-    f.put("monitor_alert", "INSERT INTO monitor_alert (grp, opened_at, mails, first_mail_at, last_mail_at, closed_at, recovery, tried, ok_runs, line, mailed_key) VALUES (?, ?, 1, ?, ?, ?, 0, 1, 2, ?, ?)", [
-      grp, opened, opened + 60_000, opened + 60_000, opened + 3 * 3_600_000, rng.words(10).slice(0, 400), grp === "safety" ? "private" : "",
+    f.put("monitor_alert", "INSERT INTO monitor_alert (grp, opened_at, mails, first_mail_at, last_mail_at, closed_at, recovery, tried, ok_runs, line, mailed_key, told, flips) VALUES (?, ?, 1, ?, ?, ?, 0, 1, 2, ?, ?, 'up', ?)", [
+      grp, opened, opened + 60_000, opened + 60_000, opened + 3 * 3_600_000, rng.words(10).slice(0, 400), grp === "safety" ? "restore-test:failed-private" : `${grp}`, `${opened + 60_000},${opened + 3 * 3_600_000}`,
     ]);
   }
   const mailDays = Math.min(90, Math.floor((NOW - ctx.start) / DAY));

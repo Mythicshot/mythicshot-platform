@@ -10,7 +10,7 @@
 -- session or API token: only the admin command `monitor` (Node) and the Worker's scheduled
 -- handler (Cloudflare) do.
 --
--- 0027 is left free on purpose: another slice built at the same time may take it.
+-- It follows 0027 (0.1.76, the subscription's plan).
 --
 -- The first statement fails on a database that already has this migration, so a second
 -- application stops before it changes anything.
@@ -39,14 +39,18 @@ CREATE TABLE monitor_history (
 CREATE INDEX monitor_history_name_at ON monitor_history (name, at);
 CREATE INDEX monitor_history_at ON monitor_history (at);
 
--- An incident of an urgent check (or of a group of them, such as the two safety copy checks):
--- opened when it fails, with the count and time of the failure mails the mail server took,
--- and closed after two runs in a row that pass (reopened when it fails again within 6 hours).
--- `recovery` is the mail still owed once it is over: 1 "back to normal" (a failure mail went
--- out), 2 "was down" (every failure mail failed), 0 none. `tried` counts the failure mails that
--- could not be sent, `ok_runs` the passing runs in a row while it is open, `line` the last line
--- that said what was wrong, `mailed_key` what the failure mails so far named (such as the sides
--- of a restore test), so a new side failing is mailed at once.
+-- One row per group of urgent checks (such as the two safety copy checks): its present incident,
+-- and what the operator was last told of the group.
+-- - The incident: opened when the group fails while none is open, closed after two runs in a row
+--   that pass (`opened_at`, `closed_at`, `ok_runs`); `mails` counts its failure mails the mail
+--   server took, `tried` those that could not be sent, `line` is the last line that said what was
+--   wrong. `recovery` is the mail still owed for its end: 1 "back to normal" (the operator was told
+--   it is down), 2 "was down" (no failure mail of it could ever be sent), 0 none.
+-- - What the operator was told: `told` ('none', 'down', 'up'), since when it is 'down'
+--   (`first_mail_at`), the last failure mail (`last_mail_at`, for the reminder every 24 hours), the
+--   problems the failure mails named since the last "back to normal" (`mailed_key`, so a new one is
+--   mailed at once), and the times of the last mails that changed what the operator was told
+--   (`flips`, at most FLIPS_PER_DAY a day, src/monitor.ts).
 CREATE TABLE monitor_alert (
   grp TEXT PRIMARY KEY NOT NULL CHECK (length(CAST(grp AS BLOB)) BETWEEN 1 AND 40 AND grp NOT GLOB '*[^a-z0-9-]*'),
   opened_at INTEGER NOT NULL CHECK (opened_at > 0),
@@ -58,7 +62,9 @@ CREATE TABLE monitor_alert (
   tried INTEGER NOT NULL CHECK (tried >= 0),
   ok_runs INTEGER NOT NULL CHECK (ok_runs >= 0),
   line TEXT NOT NULL CHECK (length(line) BETWEEN 1 AND 400),
-  mailed_key TEXT NOT NULL CHECK (length(mailed_key) <= 100)
+  mailed_key TEXT NOT NULL CHECK (length(mailed_key) <= 1000),
+  told TEXT NOT NULL CHECK (told IN ('none', 'down', 'up')),
+  flips TEXT NOT NULL CHECK (length(flips) <= 100 AND flips NOT GLOB '*[^0-9,]*')
 ) STRICT;
 
 -- One row per mail to the operator, by a key that names what it is about and never an

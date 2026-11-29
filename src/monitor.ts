@@ -18,19 +18,24 @@
 //    result stands until it is older than twice its interval, when it counts as failed;
 // 4. stores the results (a row of history when a result changes, else at most one an hour) and its
 //    notes, in one batch. A store that fails is caught: the monitor's own check (`monitor`,
-//    urgent) then says it could not store its results, is stored on its own and is mailed, so
-//    nothing the monitor reads can silence it. A step after this one that fails makes the next
-//    run's `monitor` check fail the same way;
+//    urgent) then says it could not store its results, is stored on its own and is mailed. A step
+//    after this one that fails makes the next run's `monitor` check fail the same way. A database
+//    that refuses every write (the lock, the claim of a mail) cannot record anything at all: the
+//    run then sends the monitor's own failure mail once, unrecorded, as far as `unrecordedGate`
+//    lets it (on Node at most once an hour, on the Worker once per scheduled run), and throws, so
+//    the command ends with exit code 1;
 // 5. the mails: urgent incidents, the daily summary of the `watch` checks, the sign-up digest (the
 //    `info` check of this round), and on Mondays the safety copy's weekly all-clear;
 // 6. deletes history, notes and mail records it no longer needs, notes that it ended (only after
 //    a run without an error), and lets the lock go.
 //
-// An incident (one per group of urgent checks) is mailed at once, again at most once per 24 hours
-// while it lasts, and at once when what it names grows (a second side of a restore test failing).
-// It is over after two passing runs in a row; failing again within 6 hours of that reopens it,
-// with the same 24 hours between mails, so a check that flaps is mailed once. Once over, one mail
-// says so: "back to normal", or, when no failure mail of it could ever be sent, "was down".
+// An incident (one per group of urgent checks) is mailed at once, again every 24 hours while it
+// lasts, and at once when a problem the mails did not name fails too; every mail names every open
+// problem of the group. It is over after two passing runs in a row, and each end gets its own mail,
+// once: "back to normal", or, when no failure mail of it could be sent, "was down". A failure after
+// "back to normal" is a new incident, mailed at once. Flapping is bounded: the mails that change
+// what the operator was told are at most FLIPS_PER_DAY per group in any 24 hours, and past that the
+// state as it then is goes out as soon as the 24 hours allow (see alertGroup).
 //
 // Every mail is claimed in monitor_mail under a key that names what it is about before it is
 // handed to the mail server, so two runs never send the same one at once; the claim is confirmed
@@ -205,8 +210,8 @@ const CLAIM_STALE_MS = HOUR;
 export const CATCH_UP_DAYS = 3;
 /** Passing runs in a row before an incident is over. */
 export const OK_RUNS_TO_CLOSE = 2;
-/** An incident that fails again this soon after it was over is the same incident. */
-export const REOPEN_MS = 6 * HOUR;
+/** The most mails per group in any 24 hours that change what the operator was told (needs a look after back to normal, and back). */
+export const FLIPS_PER_DAY = 4;
 /** The calls a metered run keeps in hand for its end: the last writes and the lock. */
 const CALLS_KEPT = 3;
 const TEXT_MAX = 400;
@@ -227,6 +232,12 @@ export type MonitorOptions = {
   groups?: Readonly<Record<string, AlertGroup>>;
   /** The calls made so far on these deps, when they are metered for one invocation (the Worker's scheduled handler). */
   calls?: () => number;
+  /**
+   * Whether the monitor's own failure mail may go out unrecorded now, when the database refuses
+   * writes (it is sent at most once per run whatever this says). Node: at most once an hour, by a
+   * small file in the data folder. Absent: once per run.
+   */
+  unrecordedGate?: () => Promise<boolean>;
 };
 
 export type MonitorSummary = {
@@ -255,6 +266,8 @@ type AlertRow = {
   ok_runs: number;
   line: string;
   mailed_key: string;
+  told: "none" | "down" | "up";
+  flips: string;
 };
 
 const cut = (text: string) => {
@@ -263,12 +276,30 @@ const cut = (text: string) => {
   return t === "" ? "-" : t;
 };
 
-/** Takes the run lock: its token, or null when another run holds it. Two calls. */
-async function takeLock(deps: Deps, now: number): Promise<string | null> {
-  await deps.db.run("DELETE FROM monitor_note WHERE key = 'lock' AND at <= ?", [now]);
+/**
+ * Takes the run lock: its token, or null when another run holds it. Two calls. A lock that has run
+ * out is taken over, and so is one that runs out further ahead than LOCK_MS: a lock taken before
+ * the clock was set back would otherwise hold for as long as the clock went back.
+ */
+export async function takeLock(deps: Pick<Deps, "db">, now: number): Promise<string | null> {
+  await deps.db.run("DELETE FROM monitor_note WHERE key = 'lock' AND (at <= ? OR at > ?)", [now, clampTime(now + LOCK_MS)]);
   const token = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const took = await deps.db.run("INSERT INTO monitor_note (key, value, at) VALUES ('lock', ?, ?) ON CONFLICT (key) DO NOTHING", [token, clampTime(now + LOCK_MS)]);
   return took.changes === 1 ? token : null;
+}
+
+/**
+ * Runs `work` under the run lock, as a run of the monitor holds it: null when a run holds it now.
+ * For the admin command's `monitor --forget-safety-copy`, so a run going on cannot undo it.
+ */
+export async function underRunLock<T>(deps: Pick<Deps, "db">, now: number, work: () => Promise<T>): Promise<T | null> {
+  const token = await takeLock(deps, clampTime(now));
+  if (token === null) return null;
+  try {
+    return await work();
+  } finally {
+    await deps.db.run("DELETE FROM monitor_note WHERE key = 'lock' AND value = ?", [token]);
+  }
 }
 
 /**
@@ -291,15 +322,46 @@ export async function runMonitor(deps: Deps, opts: MonitorOptions): Promise<Moni
   };
   const calls = opts.calls;
   const room = (cost: number) => calls === undefined || calls() + cost + CALLS_KEPT <= SUBREQUEST_BUDGET;
-  const token = await takeLock(deps, clampTime(deps.now()));
+  // The monitor's own failure mail, unrecorded, once per run at most, for a database that refuses writes.
+  let unrecordedTried = false;
+  const unrecorded = async (): Promise<void> => {
+    if (unrecordedTried || s.mail !== "on" || opts.operatorTo === null) return;
+    unrecordedTried = true;
+    try {
+      if (opts.unrecordedGate !== undefined && !(await opts.unrecordedGate())) return;
+    } catch {
+      // A gate that cannot say: the mail goes, once for this run.
+    }
+    const mail = (opts.groups ?? ALERT_GROUPS)[MONITOR_CHECK.name]?.needsLook(MONITOR_LINES.notStored) ?? plainGroup(MONITOR_CHECK.name).needsLook(MONITOR_LINES.notStored);
+    try {
+      await mailOf(deps).send({ to: opts.operatorTo, subject: mail.subject, text: mail.text });
+      s.mailsSent += 1;
+    } catch {
+      s.mailsFailed += 1;
+    }
+  };
+  let token: string | null;
+  try {
+    token = await takeLock(deps, clampTime(deps.now()));
+  } catch (err) {
+    await unrecorded();
+    throw err;
+  }
   if (token === null) {
     s.alreadyRunning = true;
     return s;
   }
   try {
-    await underLock(deps, opts, s, room);
+    await underLock(deps, opts, s, room, unrecorded);
+  } catch (err) {
+    await unrecorded();
+    throw err;
   } finally {
-    await deps.db.run("DELETE FROM monitor_note WHERE key = 'lock' AND value = ?", [token]);
+    try {
+      await deps.db.run("DELETE FROM monitor_note WHERE key = 'lock' AND value = ?", [token]);
+    } catch {
+      // A lock that cannot be let go runs out after LOCK_MS.
+    }
   }
   return s;
 }
@@ -310,6 +372,7 @@ async function step(s: MonitorSummary, name: string, work: () => Promise<void>):
     await work();
   } catch {
     s.errors.push(name);
+    // UNAPPROVED wording (a log line).
     console.error(`monitor: the step ${name} stopped on an unexpected error; the next run says so`);
   }
 }
@@ -323,7 +386,7 @@ function monitorInterval(notes: Notes, opts: MonitorOptions, previous: number | 
   return gaps.length >= 3 ? Math.max(HOUR, Math.min(...gaps)) : null;
 }
 
-async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, room: (cost: number) => boolean): Promise<void> {
+async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, room: (cost: number) => boolean, unrecorded: () => Promise<void>): Promise<void> {
   const now = clampTime(deps.now());
   const noteRows = await deps.db.all<{ key: string; value: string; at: number }>("SELECT key, value, at FROM monitor_note WHERE key != 'lock'");
   const notes = new Notes(noteRows);
@@ -364,6 +427,7 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
     } catch {
       // Reported nothing this run: its last result stands until it is too old.
       s.silent.push(check.name);
+      // UNAPPROVED wording (a log line).
       console.error(`monitor: the check ${check.name} could not be made just now`);
     }
   }
@@ -372,7 +436,7 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
     if (reports.has(check.name)) continue;
     const row = checkRows.get(check.name);
     const since = row?.at ?? notes.get("first-run")!.at;
-    if (now - since > 2 * check.intervalMs) reports.set(check.name, { result: "failed", text: cut(NOT_REPORTED(check.name, since)) });
+    if (now - since > 2 * check.intervalMs) reports.set(check.name, { result: "failed", text: cut(NOT_REPORTED(check.name, since)), key: "silent" });
   }
 
   // 4. The results and the notes, in one batch; a store that fails is the monitor's own urgent failure.
@@ -388,12 +452,13 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
   } catch {
     stored = false;
     s.errors.push("store");
+    // UNAPPROVED wording (a log line).
     console.error("monitor: the results could not be stored; the monitor's own check says so");
   }
   const own: Report = !stored
-    ? { result: "failed", text: MONITOR_LINES.notStored }
+    ? { result: "failed", text: MONITOR_LINES.notStored, key: "not-stored" }
     : previousErrors !== undefined
-      ? { result: "failed", text: MONITOR_LINES.partly }
+      ? { result: "failed", text: MONITOR_LINES.partly, key: "partly" }
       : { result: "ok", text: MONITOR_LINES.ok };
   reports.set(MONITOR_CHECK.name, own);
   await step(s, "store-own", async () => {
@@ -403,7 +468,7 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
   // 5. The mails.
   const send = s.mail === "on" && opts.operatorTo !== null ? sender(deps, opts.operatorTo, s) : null;
   const urgent = [...checks, MONITOR_CHECK].filter((c) => c.level === "urgent");
-  await step(s, "alerts", () => alerts(ctx, urgent, groups, reports, send, room, s));
+  await step(s, "alerts", () => alerts(ctx, urgent, groups, reports, send, room, s, unrecorded));
 
   // The digest (the info check) and the watch summary, for the previous day and any missed ones.
   await step(s, "digest", async () => {
@@ -437,6 +502,7 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
   try {
     await deps.db.batch(end);
   } catch {
+    // UNAPPROVED wording (a log line).
     console.error("monitor: the end of the run could not be noted");
   }
 }
@@ -468,6 +534,7 @@ type Send = (key: string, mail: MailText, opts: { once: boolean; after?: Stmt[] 
  * claim back and counts the failure, so the next run tries again; with `once`, one whose message
  * was handed over before it failed (it may have arrived) keeps its claim and is never sent again.
  * Without `once`, a claim never confirmed for an hour is taken again: the one repeat after a crash.
+ * A claim that cannot even be written (a database that refuses writes) throws.
  */
 function sender(deps: Deps, to: string, s: MonitorSummary): Send {
   return async (key, mail, { once, after = [] }) => {
@@ -502,20 +569,33 @@ function sender(deps: Deps, to: string, s: MonitorSummary): Send {
   };
 }
 
-/** True when every part of `key` (a list separated by commas) is among the parts of `mailed`. */
-function within(key: string | undefined, mailed: string): boolean {
-  if (key === undefined || key === "") return true;
-  const have = new Set(mailed.split(",").filter((x) => x !== ""));
-  return key.split(",").every((x) => have.has(x));
+/** The parts of a list separated by commas. */
+const partsOf = (list: string) => list.split(",").filter((x) => x !== "");
+
+/** Every problem a failing check names, each as `<check>:<problem>` (just `<check>` when it names none). */
+function problemsOf(name: string, r: Report): string[] {
+  const keys = partsOf(r.key ?? "");
+  return keys.length === 0 ? [name] : keys.map((k) => `${name}:${k}`);
 }
 
-/** `mailed` with the parts of `key` added, at most 100 characters. */
-function union(mailed: string, key: string | undefined): string {
-  const parts = new Set([...mailed.split(","), ...(key ?? "").split(",")].filter((x) => x !== ""));
-  return [...parts].join(",").slice(0, 100);
+/** The times of the mails that changed what the operator was told, within the last day. */
+function flipsWithin(flips: string, now: number): number[] {
+  return partsOf(flips)
+    .map(Number)
+    .filter((t) => Number.isSafeInteger(t) && t > now - DAY && t <= now);
 }
 
-/** The groups' incidents: opened, mailed, reminded, closed after two passing runs, reopened, and said to be over. Each group on its own. */
+/** True when one more mail that changes what the operator was told fits FLIPS_PER_DAY. */
+function flipAllowed(row: AlertRow, now: number): boolean {
+  return flipsWithin(row.flips, now).length < FLIPS_PER_DAY;
+}
+
+/** The flips with `now` added, the last FLIPS_PER_DAY of the last day. */
+function withFlip(flips: string, now: number): string {
+  return [...flipsWithin(flips, now), now].slice(-FLIPS_PER_DAY).join(",");
+}
+
+/** The groups' incidents, each group on its own (see alertGroup). */
 async function alerts(
   ctx: CheckContext,
   urgent: readonly Check[],
@@ -524,21 +604,46 @@ async function alerts(
   send: Send | null,
   room: (cost: number) => boolean,
   s: MonitorSummary,
+  unrecorded: () => Promise<void>,
 ): Promise<void> {
   const names = [...new Set(urgent.map((c) => c.group ?? c.name))];
   if (names.length === 0) return;
   const rows = new Map(
-    (await ctx.deps.db.all<AlertRow>("SELECT grp, opened_at, mails, first_mail_at, last_mail_at, closed_at, recovery, tried, ok_runs, line, mailed_key FROM monitor_alert")).map((r) => [r.grp, r]),
+    (await ctx.deps.db.all<AlertRow>("SELECT grp, opened_at, mails, first_mail_at, last_mail_at, closed_at, recovery, tried, ok_runs, line, mailed_key, told, flips FROM monitor_alert")).map((r) => [r.grp, r]),
   );
   for (const name of names) {
-    if (!room(5)) {
+    if (!room(6)) {
       s.stoppedEarly = true;
       return;
     }
-    await step(s, `alert:${name}`, () => alertGroup(ctx, name, groups[name] ?? plainGroup(name), urgent, reports, rows.get(name), send));
+    await step(s, `alert:${name}`, async () => {
+      try {
+        await alertGroup(ctx, name, groups[name] ?? plainGroup(name), urgent, reports, rows.get(name), send);
+      } catch (err) {
+        // The monitor's own failure still reaches the operator when its records cannot be written.
+        if (name === MONITOR_CHECK.name && reports.get(MONITOR_CHECK.name)?.result === "failed") await unrecorded();
+        throw err;
+      }
+    });
   }
 }
 
+/**
+ * One group's incident and mails.
+ *
+ * - Failing: an incident is opened when none is open. A mail goes out at once when the operator
+ *   was not told the group is down (a mail that changes what they were told), when a problem fails
+ *   that the mails since the last "back to normal" did not name, and every 24 hours while it lasts.
+ *   It names every open problem of the group: a failing check's own mail (a failed restore test's
+ *   mail 1), and one "needs a look" mail with the line of every other failing check.
+ * - Passing: the incident is over after two passing runs in a row (and, for the safety copy, once
+ *   today's test passed on both sides). Each end gets its own mail, once: "back to normal" when the
+ *   operator was told it is down, "was down" when no failure mail of it could be sent.
+ * - Flapping: mails that change what the operator was told (needs a look after back to normal, back
+ *   to normal after needs a look) are at most FLIPS_PER_DAY per group in any 24 hours. Past that
+ *   they are held, and the state as it then is goes out as soon as the 24 hours allow: the last mail
+ *   always matches the final state.
+ */
 async function alertGroup(ctx: CheckContext, name: string, group: AlertGroup, urgent: readonly Check[], reports: Map<string, Report>, found: AlertRow | undefined, send: Send | null): Promise<void> {
   const { deps, now } = ctx;
   const members = urgent.filter((c) => (c.group ?? c.name) === name);
@@ -553,35 +658,44 @@ async function alertGroup(ctx: CheckContext, name: string, group: AlertGroup, ur
     .sort((a, b) => rank(a.name) - rank(b.name) || a.i - b.i);
   let row = found;
   if (failing.length > 0) {
-    const first = failing[0];
-    const line = first.r.text;
-    const key = failing.map((f) => f.r.key ?? "").filter((k) => k !== "").join(",");
-    if (row === undefined || (row.closed_at !== null && now - row.closed_at > REOPEN_MS)) {
-      // A new incident.
-      row = { grp: name, opened_at: now, mails: 0, first_mail_at: null, last_mail_at: null, closed_at: null, recovery: 0, tried: 0, ok_runs: 0, line, mailed_key: "" };
+    const line = failing[0].r.text;
+    if (row === undefined) {
+      row = { grp: name, opened_at: now, mails: 0, first_mail_at: null, last_mail_at: null, closed_at: null, recovery: 0, tried: 0, ok_runs: 0, line, mailed_key: "", told: "none", flips: "" };
       await deps.db.run(
-        "INSERT INTO monitor_alert (grp, opened_at, mails, first_mail_at, last_mail_at, closed_at, recovery, tried, ok_runs, line, mailed_key) VALUES (?, ?, 0, NULL, NULL, NULL, 0, 0, 0, ?, '')" +
-          " ON CONFLICT (grp) DO UPDATE SET opened_at = excluded.opened_at, mails = 0, first_mail_at = NULL, last_mail_at = NULL, closed_at = NULL, recovery = 0, tried = 0, ok_runs = 0, line = excluded.line, mailed_key = ''",
+        "INSERT INTO monitor_alert (grp, opened_at, mails, first_mail_at, last_mail_at, closed_at, recovery, tried, ok_runs, line, mailed_key, told, flips) VALUES (?, ?, 0, NULL, NULL, NULL, 0, 0, 0, ?, '', 'none', '')",
         [name, now, line],
       );
+    } else if (row.closed_at !== null) {
+      // A new incident. An end not yet mailed is dropped: what the operator was told stays true.
+      row = { ...row, opened_at: now, mails: 0, closed_at: null, recovery: 0, tried: 0, ok_runs: 0, line };
+      await deps.db.run("UPDATE monitor_alert SET opened_at = ?, mails = 0, closed_at = NULL, recovery = 0, tried = 0, ok_runs = 0, line = ? WHERE grp = ?", [now, line, name]);
     } else {
-      // Still open, or failing again within REOPEN_MS of its end: the same incident, its mails and their 24 hours kept.
-      row = { ...row, closed_at: null, recovery: 0, ok_runs: 0, line };
-      await deps.db.run("UPDATE monitor_alert SET closed_at = NULL, recovery = 0, ok_runs = 0, line = ? WHERE grp = ? AND opened_at = ?", [line, name, row.opened_at]);
+      row = { ...row, ok_runs: 0, line };
+      await deps.db.run("UPDATE monitor_alert SET ok_runs = 0, line = ? WHERE grp = ? AND opened_at = ?", [line, name, row.opened_at]);
     }
-    const due = row.mails === 0 || row.last_mail_at === null || now - row.last_mail_at >= DAY || !within(key, row.mailed_key);
-    if (send === null || !due) return;
-    const mail = first.r.mail ?? group.needsLook(line);
-    const outcome = await send(`alert:${name}:${row.opened_at}:${row.mails}`, mail, {
-      once: false,
-      after: [
-        {
-          sql: "UPDATE monitor_alert SET mails = mails + 1, last_mail_at = ?, first_mail_at = coalesce(first_mail_at, ?), mailed_key = ? WHERE grp = ? AND opened_at = ? AND mails = ?",
-          params: [now, now, union(row.mailed_key, key), name, row.opened_at, row.mails],
-        },
-      ],
-    });
-    if (outcome === "failed") await deps.db.run("UPDATE monitor_alert SET tried = tried + 1 WHERE grp = ? AND opened_at = ?", [name, row.opened_at]);
+    const problems = failing.flatMap((f) => problemsOf(f.name, f.r));
+    const told = new Set(partsOf(row.mailed_key));
+    const change = row.told !== "down";
+    const due = change || problems.some((p) => !told.has(p)) || row.last_mail_at === null || now - row.last_mail_at >= DAY;
+    if (send === null || !due || (change && !flipAllowed(row, now))) return;
+    // Every open problem: a check's own mail, and one "needs a look" with the lines of the others.
+    const mails = [...failing.filter((f) => f.r.mail !== undefined).map((f) => f.r.mail!)];
+    const plain = [...new Set(failing.filter((f) => f.r.mail === undefined).map((f) => f.r.text))];
+    if (plain.length > 0) mails.push(group.needsLook(plain.join("\n")));
+    let all = true;
+    for (const [i, mail] of mails.entries()) {
+      const out = await send(`alert:${name}:${row.opened_at}:${row.mails}:${i}`, mail, { once: false });
+      if (out !== "sent" && out !== "already") all = false;
+    }
+    if (!all) {
+      await deps.db.run("UPDATE monitor_alert SET tried = tried + 1 WHERE grp = ? AND opened_at = ?", [name, row.opened_at]);
+      return;
+    }
+    const mailedKey = [...new Set([...told, ...problems])].join(",").slice(0, 1000);
+    await deps.db.run(
+      "UPDATE monitor_alert SET mails = mails + 1, last_mail_at = ?, first_mail_at = CASE WHEN told = 'down' THEN coalesce(first_mail_at, ?) ELSE ? END, told = 'down', mailed_key = ?, flips = ? WHERE grp = ? AND opened_at = ?",
+      [now, now, now, mailedKey, change ? withFlip(row.flips, now) : row.flips, name, row.opened_at],
+    );
     return;
   }
   if (row === undefined) return;
@@ -592,16 +706,22 @@ async function alertGroup(ctx: CheckContext, name: string, group: AlertGroup, ur
       await deps.db.run("UPDATE monitor_alert SET ok_runs = ? WHERE grp = ? AND opened_at = ?", [Math.min(okRuns, 1000), name, row.opened_at]);
       return;
     }
-    // Over: "back to normal" when a failure mail went out, "was down" when every one of them failed.
-    const recovery = row.mails > 0 ? 1 : row.tried > 0 ? 2 : 0;
+    // Over: "back to normal" when the operator was told it is down, "was down" when no failure mail of it could be sent.
+    const recovery = row.told === "down" ? 1 : row.tried > 0 ? 2 : 0;
     row = { ...row, closed_at: now, recovery, ok_runs: okRuns };
     await deps.db.run("UPDATE monitor_alert SET closed_at = ?, recovery = ?, ok_runs = ? WHERE grp = ? AND opened_at = ? AND closed_at IS NULL", [now, recovery, Math.min(okRuns, 1000), name, row.opened_at]);
   }
-  if (row.recovery === 0 || send === null) return;
-  const mail = row.recovery === 1 ? group.back(row.first_mail_at ?? row.opened_at) : wasDownMail(group.title, row.opened_at, row.closed_at ?? now, row.line);
-  await send(`recovered:${name}:${row.opened_at}`, mail, {
+  if (row.recovery === 0 || send === null || row.closed_at === null) return;
+  if (row.recovery === 1 && !flipAllowed(row, now)) return;
+  const mail = row.recovery === 1 ? group.back(row.first_mail_at ?? row.opened_at) : wasDownMail(group.title, row.opened_at, row.closed_at, row.line);
+  // Its own key for every end, so a second end of the same group is mailed too.
+  await send(`over:${name}:${row.closed_at}`, mail, {
     once: false,
-    after: [{ sql: "UPDATE monitor_alert SET recovery = 0 WHERE grp = ? AND opened_at = ?", params: [name, row.opened_at] }],
+    after: [
+      row.recovery === 1
+        ? { sql: "UPDATE monitor_alert SET recovery = 0, told = 'up', mailed_key = '', flips = ? WHERE grp = ? AND closed_at = ?", params: [withFlip(row.flips, now), name, row.closed_at] }
+        : { sql: "UPDATE monitor_alert SET recovery = 0 WHERE grp = ? AND closed_at = ?", params: [name, row.closed_at] },
+    ],
   });
 }
 
