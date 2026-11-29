@@ -41,6 +41,7 @@ import type { Context, Hono } from "hono";
 import { mayView, tourForServing, type ServedPicture, type ServedTour } from "./access.ts";
 import { isBeforeAccounts } from "./accounts.ts";
 import { hashToken } from "./auth.ts";
+import { NO_CREDIT, creditOf, type Credit } from "./credit.ts";
 import { MalformedSnapshot, contentSecurityPolicy, escapeHtml, pageHtml, pageTour, type PageTour } from "./page.ts";
 import { ACCOUNT_PAGE_HEADERS } from "./pages.ts";
 import type { Deps } from "./ports.ts";
@@ -131,13 +132,22 @@ export function restrictedTour(tour: ServableTour): PageTour {
   return page;
 }
 
-/** The restricted tour's page: the public page's document, its pictures under the tour's own path, and the one line under it. */
-export function restrictedPageHtml(tour: PageTour, slug: string, email: string): string {
+/**
+ * The restricted tour's page: the public page's document, its pictures under the tour's own path,
+ * and the one line under it; then, with `credit` (src/credit.ts, read with the tour in
+ * tourForServing's one call), the credit line below that line, and the trial stamp.
+ */
+export function restrictedPageHtml(tour: PageTour, slug: string, email: string, credit: Credit = NO_CREDIT): string {
   if (!SLUG.test(slug)) throw new Error("not a slug");
-  return pageHtml(tour, `/t/${slug}`, {
-    head: `<link rel="stylesheet" href="/view/shared.css">\n`,
-    afterMain: `<p class="dp-shared">${escapeHtml(SHARED_LINE.before)}${escapeHtml(email)} · <a href="/view/signout/${slug}">${escapeHtml(SHARED_LINE.notYou)}</a></p>\n`,
-  });
+  return pageHtml(
+    tour,
+    `/t/${slug}`,
+    {
+      head: `<link rel="stylesheet" href="/view/shared.css">\n`,
+      afterMain: `<p class="dp-shared">${escapeHtml(SHARED_LINE.before)}${escapeHtml(email)} · <a href="/view/signout/${slug}">${escapeHtml(SHARED_LINE.notYou)}</a></p>\n`,
+    },
+    credit,
+  );
 }
 
 /** The headers of the restricted tour page. */
@@ -178,7 +188,7 @@ export const restrictedAnswer = guarded(async (req: Request, deps: Deps, slug: s
   const email = await provedEmail(req, deps);
   if (email === null) return platformPage(VIEW_GATE_HTML, 403);
   if (!(await mayView(deps, tour, email))) return platformPage(VIEW_DENIED_HTML, 403);
-  return new Response(restrictedPageHtml(page, tour.slug, email), { status: 200, headers: RESTRICTED_PAGE_HEADERS });
+  return new Response(restrictedPageHtml(page, tour.slug, email, creditOf(deps.config, tour.credit)), { status: 200, headers: RESTRICTED_PAGE_HEADERS });
 });
 
 /**

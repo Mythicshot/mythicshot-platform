@@ -11,6 +11,7 @@ import { SHARE_CSS } from "../src/media-assets.ts";
 import { MEDIA_SHARED_CSS, MEDIA_VIEW_CSS } from "../src/media-view-page.ts";
 import { PLAYER_CSS } from "../src/player/assets.ts";
 import { SETUP_CSS } from "../src/setup/page.ts";
+import { STAMP_CSS } from "../src/stamp.ts";
 import { SIGNIN_CSS } from "../src/signin/page.ts";
 import { SHARED_CSS, VIEW_CSS } from "../src/view-page.ts";
 import { contrastTable } from "./brand-contrast.ts";
@@ -134,7 +135,14 @@ describe("every stylesheet uses the one token set", () => {
     // The stage (test/player-stage.ts) is the tour's own look, as 0.1.53 drew it: the one
     // allow-list of colour literals, which test/player-theme.test.ts holds to 0.1.53's bytes.
     expect(PLAYER_CSS.startsWith(PLAYER_BASE_CSS)).toBe(true);
-    const rules = rulesOf(PLAYER_CSS.slice(PLAYER_BASE_CSS.length));
+    // The trial stamp (src/stamp.ts) ends the stylesheet: a chip over the picture that is dark in
+    // both schemes, so its two colours are fixed, not the scheme's tokens: the brand's dark ground
+    // (#16121c) at 72% and 86%, and a faint white edge. Nothing else of it is a colour literal.
+    expect(PLAYER_CSS.endsWith(STAMP_CSS)).toBe(true);
+    const stamp = rulesOf(STAMP_CSS).flatMap((r) => values(`x{${r.body}}`)).map((v) => v.value).filter((v) => LITERAL.test(v));
+    expect(stamp).toEqual(["rgba(22, 18, 28, 0.72)", "inset 0 0 0 1px rgba(255, 255, 255, 0.14)", "rgba(22, 18, 28, 0.86)"]);
+    expect(COLOR_TOKENS.find((t) => t.name === "ground")?.dark).toBe("#16121c");
+    const rules = rulesOf(PLAYER_CSS.slice(PLAYER_BASE_CSS.length, PLAYER_CSS.length - STAMP_CSS.length));
     const coloured = (r: { body: string }) => values(`x{${r.body}}`).some((v) => LITERAL.test(v.value));
     expect(rules.filter((r) => !isStageRule(r) && coloured(r)).map((r) => `${r.context} ${r.selector}`)).toEqual([]);
     expect(rules.filter((r) => isStageRule(r) && coloured(r)).length).toBeGreaterThan(5);

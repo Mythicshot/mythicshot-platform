@@ -2373,6 +2373,9 @@ services:
       # the dashboard and the API documentation links to: an https address. Empty: the product's
       # own repository. A value that is not an https address keeps the app from starting.
       SOURCE_URL: ${SOURCE_URL:-}
+      # The credit line, "Made with Mythicshot" under tours and on image and clip pages: off
+      # turns it off for the whole site. Empty: on.
+      CREDIT_LINE: ${CREDIT_LINE:-}
       # Billing (optional, all four or none): a Stripe restricted key, the listener's signing
       # secret, the plan's price and the publishable key. Without all four there is no billing.
       STRIPE_API_KEY: ${STRIPE_API_KEY:-}

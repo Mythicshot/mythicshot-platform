@@ -6,6 +6,7 @@ import { billingRoutes } from "./billing.ts";
 import { brandRoutes } from "./brand-routes.ts";
 import { chapterRoutes } from "./chapters.ts";
 import { connectRoutes } from "./connect.ts";
+import { creditRoutes } from "./credit.ts";
 import { dashRoutes } from "./dash/routes.ts";
 import { docsRoutes } from "./docs/page.ts";
 import { emailChangeRoutes } from "./email-change.ts";
@@ -57,6 +58,7 @@ export function createApp(deps: Deps): Hono {
   signinRoutes(app, deps);
   emailChangeRoutes(app, deps);
   exportRoutes(app, deps);
+  creditRoutes(app, deps);
   connectRoutes(app, deps);
   tokenRoutes(app, deps);
   adminRoutes(app, deps);

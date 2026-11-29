@@ -7,7 +7,13 @@
 // setting is not 'public' (src/access.ts) and a broken snapshot row all run the same single query and answer the same 404 page, so the answer says
 // nothing about which it was. Only then is a restricted tour looked for (src/restricted.ts),
 // which answers its own pages, or this same 404 page for one that cannot be served. The page is cached for a minute (PAGE_CACHE), so a page
-// fetched just before its account was disabled can still be shown from a cache that long.
+// fetched just before its account was disabled can still be shown from a cache that long; a
+// page that carries the trial stamp (src/credit.ts) is no-cache instead (STAMPED_PAGE_CACHE), so
+// the stamp is gone on the very next view after its workspace subscribes.
+//
+// Under the tour stands the credit line, "Made with Mythicshot", unless the workspace or the site
+// switched it off, and the data block asks the player for the trial stamp; the same one lookup
+// reads both from the tour's own workspace (creditSql), so neither costs a call.
 //
 // Untrusted text reaches this page in two places, and neither can become markup: the
 // title is HTML-escaped into <title> and the no-script heading, and the snapshot is JSON
@@ -21,6 +27,7 @@
 // whole snapshot malformed, which answers the same 404 as an unknown slug.
 import type { Hono } from "hono";
 import { beforeAccountsToo, noDisabledAccount } from "./accounts.ts";
+import { NO_CREDIT, creditOf, creditSql, type Credit } from "./credit.ts";
 import { linksUpSql } from "./removal-rules.ts";
 import type { Autoplay, Box, Card, EndCard, Link, Note, Point, Theme, Zoom } from "./manifest.ts";
 import { PLAYER_CSS, PLAYER_CSS_ETAG, PLAYER_CSS_PATH, PLAYER_JS, PLAYER_JS_ETAG, PLAYER_JS_PATH } from "./player/assets.ts";
@@ -53,8 +60,12 @@ export type PageTour = {
   autoplay: Autoplay;
   chapters: PageChapter[];
 };
-/** The page's data block, `#tour`. `base` is the configured public image base at serve time. */
-export type PageData = { base: string; tour: PageTour };
+/**
+ * The page's data block, `#tour`. `base` is the configured public image base at serve time.
+ * `stamp` (only when true): the player draws the trial stamp over the picture (src/stamp.ts),
+ * written by the server alone from the tour's own workspace (src/credit.ts), never by the export.
+ */
+export type PageData = { base: string; tour: PageTour; stamp?: true };
 
 /** A snapshot part of the wrong type. Carries no content, so it is safe to log. */
 export class MalformedSnapshot extends Error {
@@ -179,11 +190,15 @@ const SLUG = /^[a-z2-7]{10}$/;
  * The one lookup of the page. A tour of a workspace with a disabled account is not found,
  * in this same statement, so it costs no call more and answers exactly as an unknown slug.
  */
-const PAGE_SQL_BEFORE_ACCOUNTS = "SELECT s.data FROM snapshot s JOIN tour t ON t.id = s.tour_id WHERE t.slug = ? AND t.status = 'published'";
+const PAGE_FROM = "FROM snapshot s JOIN tour t ON t.id = s.tour_id WHERE t.slug = ? AND t.status = 'published'";
+const PAGE_SQL_BEFORE_ACCOUNTS = `SELECT s.data ${PAGE_FROM}`;
 // A tour whose setting is not 'public' (src/access.ts) is not found here either, from the
 // moment its setting changes: its page is served only by the route that checks the viewer
-// (src/restricted.ts), which this route asks only after this lookup found nothing.
-const PAGE_SQL = `${PAGE_SQL_BEFORE_ACCOUNTS} AND t.access = 'public' AND ${noDisabledAccount("t.workspace_id")}`;
+// (src/restricted.ts), which this route asks only after this lookup found nothing. The same
+// statement reads what the page shows of the credit (creditSql, src/credit.ts) from the tour's
+// own workspace: no call more.
+const pageSql = (config: Parameters<typeof creditSql>[0]) =>
+  `SELECT s.data, ${creditSql(config, "t.workspace_id")} AS credit ${PAGE_FROM} AND t.access = 'public' AND ${noDisabledAccount("t.workspace_id")}`;
 
 const HTML_ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
@@ -218,18 +233,26 @@ export function imageSource(base: string): string {
   return "'none'";
 }
 
-export function contentSecurityPolicy(base: string): string {
-  return `default-src 'none'; img-src ${imageSource(base)}; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'`;
+/**
+ * The page's policy. `stamp`: the page carries the trial stamp, whose wordmark is a picture of
+ * this origin (src/stamp.ts); with an image base of another origin, that page's img-src takes
+ * 'self' beside it, and nothing else changes. Without the stamp, or with no image base (img-src is
+ * 'self' already), the policy is the one of before.
+ */
+export function contentSecurityPolicy(base: string, stamp = false): string {
+  const source = imageSource(base);
+  const img = !stamp || source === "'self'" ? source : source === "'none'" ? "'self'" : `${source} 'self'`;
+  return `default-src 'none'; img-src ${img}; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'`;
 }
 
 /**
  * Headers both the page and the 404 carry. Framing is allowed on purpose, since tours are
  * meant to be embedded, so there is no X-Frame-Options and no frame-ancestors.
  */
-function baseHeaders(base: string): Record<string, string> {
+function baseHeaders(base: string, stamp = false): Record<string, string> {
   return {
     "content-type": "text/html; charset=utf-8",
-    "content-security-policy": contentSecurityPolicy(base),
+    "content-security-policy": contentSecurityPolicy(base, stamp),
     "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff",
   };
@@ -247,9 +270,20 @@ const HEAD = `<meta charset="utf-8">
  */
 export type PageExtra = { head?: string; afterMain?: string };
 
-/** The page for a published snapshot. Byte-for-byte the same on both targets. */
-export function pageHtml(tour: PageTour, base: string, extra: PageExtra = {}): string {
+/** The words of the credit line under a tour (approved). The link opens the product's site in a new tab. */
+export const CREDIT_LINE = { before: "Made with ", brand: "Mythicshot", site: "https://mythicshot.com/" } as const;
+
+/** The credit line, as it stands under the tour (after the restricted page's line, when there is one). */
+export const CREDIT_LINE_HTML = `<p class="dp-made">${escapeHtml(CREDIT_LINE.before)}<a href="${CREDIT_LINE.site}" target="_blank" rel="noopener">${escapeHtml(CREDIT_LINE.brand)}</a></p>\n`;
+
+/**
+ * The page for a published snapshot. Byte-for-byte the same on both targets. `credit`: the
+ * credit line under the tour, and the trial stamp, which only the data block asks the player
+ * for; without it (NO_CREDIT) the page is the one of before, byte for byte.
+ */
+export function pageHtml(tour: PageTour, base: string, extra: PageExtra = {}, credit: Credit = NO_CREDIT): string {
   const title = escapeHtml(tour.title);
+  const data: PageData = credit.stamp ? { base: normaliseBase(base), tour, stamp: true } : { base: normaliseBase(base), tour };
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -265,7 +299,7 @@ ${extra.head ?? ""}<script src="${PLAYER_JS_PATH}" defer></script>
 <noscript><p>This tour needs JavaScript to play. Turn it on in your browser to click through it.</p></noscript>
 </div>
 </main>
-${extra.afterMain ?? ""}<script type="application/json" id="tour">${scriptJson({ base: normaliseBase(base), tour } satisfies PageData)}</script>
+${extra.afterMain ?? ""}${credit.line ? CREDIT_LINE_HTML : ""}<script type="application/json" id="tour">${scriptJson(data)}</script>
 </body>
 </html>
 `;
@@ -312,12 +346,20 @@ export function matchesEtag(header: string | null, etag: string): boolean {
  * so a cached page never points at deleted images.
  */
 export const PAGE_CACHE = "public, max-age=60";
+/**
+ * The page of a tour that carries the trial stamp: a cache may keep it, but must ask again
+ * before every use (a cheap 304 by ETag while nothing changed). The stamp is gone on the very
+ * next view after its workspace subscribes, since that view's page differs and so does its ETag.
+ * Every other tour page keeps PAGE_CACHE: no page goes from no stamp to the stamp but one of a
+ * workspace whose hand-set allowance an admin takes back, which then shows it within the minute.
+ */
+export const STAMPED_PAGE_CACHE = "no-cache";
 
 /** The page's response, with its ETag; a matching If-None-Match answers 304. */
-export async function renderPage(tour: PageTour, base: string, ifNoneMatch: string | null = null): Promise<Response> {
-  const html = pageHtml(tour, base);
+export async function renderPage(tour: PageTour, base: string, ifNoneMatch: string | null = null, credit: Credit = NO_CREDIT): Promise<Response> {
+  const html = pageHtml(tour, base, {}, credit);
   const etag = await etagOf(html);
-  const headers = { ...baseHeaders(base), "cache-control": PAGE_CACHE, etag };
+  const headers = { ...baseHeaders(base, credit.stamp), "cache-control": credit.stamp ? STAMPED_PAGE_CACHE : PAGE_CACHE, etag };
   if (matchesEtag(ifNoneMatch, etag)) return new Response(null, { status: 304, headers });
   return new Response(html, { status: 200, headers });
 }
@@ -374,10 +416,11 @@ export function pageRoutes(app: Hono, deps: Deps, restricted?: RestrictedAnswer)
     const base = deps.config.publicImageBase;
     const raw = c.req.param("slug");
     const slug = SLUG.test(raw) ? raw : "";
-    const row = await beforeAccountsToo(
+    const row = await beforeAccountsToo<{ data: string; credit?: unknown } | null>(
       // With billing on, a workspace whose links are down (src/removal-rules.ts) is not found
-      // either, in this same statement; without billing the statement is as before.
-      () => deps.db.first<{ data: string }>(PAGE_SQL + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug]),
+      // either, in this same statement; without billing it reads no billing column. A database
+      // the accounts migration has not reached has no credit column either: the line, no stamp.
+      () => deps.db.first<{ data: string; credit: unknown }>(pageSql(deps.config) + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug]),
       () => deps.db.first<{ data: string }>(PAGE_SQL_BEFORE_ACCOUNTS, [slug]),
     );
     // Not a public tour: perhaps a restricted one, which only src/restricted.ts may serve.
@@ -391,6 +434,6 @@ export function pageRoutes(app: Hono, deps: Deps, restricted?: RestrictedAnswer)
       console.error("page: a published snapshot is malformed; answering 404");
       return notFoundPage(base);
     }
-    return renderPage(tour, base, c.req.header("if-none-match") ?? null);
+    return renderPage(tour, base, c.req.header("if-none-match") ?? null, creditOf(deps.config, row.credit));
   });
 }

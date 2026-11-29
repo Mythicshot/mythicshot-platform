@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { makeDeps, seedWorkspace } from "#harness";
 import type { Deps } from "../src/ports.ts";
-import { pageTour, type PageData } from "../src/page.ts";
+import { CREDIT_LINE, pageTour, type PageData } from "../src/page.ts";
 import { PLAYER_CSS_PATH, PLAYER_JS_PATH } from "../src/player/assets.ts";
 import type { Snapshot } from "../src/publish.ts";
 import { clone, fixtures, send, uploadTour, type Call, type Json } from "./bundle.ts";
@@ -348,13 +348,15 @@ describe("the player page", () => {
     expect(plain.text).not.toContain(a.token);
   });
 
-  it("the page carries no link to anything but its own player files", async () => {
+  it("the page carries no link to anything but its own player files and the credit line's", async () => {
     const { deps, a } = await setup({ publicImageBase: IMAGE_BASE });
     const { slug } = await published(deps, a.token, v3);
     const html = (await page(deps, slug)).text.replace(DATA_BLOCK, "");
     const refs = [...html.matchAll(/\b(?:href|src|action|srcset|poster|data)\s*=\s*"([^"]*)"/gi)].map((x) => x[1]);
-    expect(refs.sort()).toEqual([PLAYER_CSS_PATH, PLAYER_JS_PATH].sort());
-    expect(html).not.toContain("https://");
+    // The credit line (src/credit.ts), on by default, is one link to the product's site, in a new tab.
+    expect(refs.sort()).toEqual([PLAYER_CSS_PATH, PLAYER_JS_PATH, CREDIT_LINE.site].sort());
+    expect(html.split("https://")).toHaveLength(2);
+    expect(html).toContain(`<a href="${CREDIT_LINE.site}" target="_blank" rel="noopener">`);
     expect(html).not.toMatch(/\sstyle\s*=|\son[a-z]+\s*=/i);
     // With the data block taken out, the player's own tag is the only script left.
     expect(html.match(/<script\b/g)).toEqual(["<script"]);

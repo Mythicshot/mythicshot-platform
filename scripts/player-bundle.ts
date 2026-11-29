@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { PLAYER_BASE_CSS } from "../src/brand-css.ts";
+import { STAMP_CSS } from "../src/stamp.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 export const ASSETS_MODULE = fileURLToPath(new URL("../src/player/assets.ts", import.meta.url));
@@ -30,8 +31,9 @@ export async function bundlePlayer(): Promise<{ js: string; css: string }> {
     logLevel: "silent",
   });
   const js = out.outputFiles[0].text;
-  // The brand's tokens and font first (src/brand-css.ts), then the player's own rules.
-  const css = PLAYER_BASE_CSS + readFileSync(fileURLToPath(new URL("../src/player/player.css", import.meta.url)), "utf8");
+  // The brand's tokens and font first (src/brand-css.ts), then the player's own rules, then the
+  // trial stamp's (src/stamp.ts), which the shared items' pages use too.
+  const css = PLAYER_BASE_CSS + readFileSync(fileURLToPath(new URL("../src/player/player.css", import.meta.url)), "utf8") + STAMP_CSS;
   return { js, css };
 }
 

@@ -167,6 +167,12 @@ body { background: var(--ground); color: var(--text); font: 15px/1.5 var(--font-
 .dp-p-body { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
 .dp-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 18px; }
 
+/* The credit line under the tour (src/credit.ts), the look of the restricted page's "Shared with you" line; below that line when there is one. */
+.dp-made { margin: 0; padding: 10px 16px 16px; text-align: center; font: 13px/20px var(--font-sans); color: var(--text-muted); overflow-wrap: anywhere; }
+.dp-made a { color: inherit; text-underline-offset: 2px; }
+.dp-made a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-sm); }
+.dp-shared + .dp-made { padding-top: 0; }
+
 .dp-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
 /* ---- Phones ---- */

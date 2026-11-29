@@ -74,6 +74,7 @@ import { checkImage, mediaInfo, type ImageType, type MediaType } from "./sniff.t
 import { allowanceOfSqlFor, USED_SQL, allowanceParams, storageFull, usageOf } from "./usage.ts";
 import { readOnlyRefusal } from "./billing.ts";
 import { storageMailSoon } from "./storage-alert.ts";
+import { creditSql } from "./credit.ts";
 import { linksUpSql } from "./removal-rules.ts";
 import { itemCreationAccess } from "./media-access.ts";
 import { ACCESS_BODY_BYTES, creationAccess, hasAccessFields, type Access } from "./viewing.ts";
@@ -612,6 +613,8 @@ export type OnlineItemFiles = {
   parts: string[];
   /** The preview's key in `deps.drafts` and its type as read from its bytes, or null. */
   preview: { key: string; type: ImageType } | null;
+  /** What its page shows of the credit, creditSql's value (src/credit.ts) of its own workspace, read in the same call; creditOf reads it. Never answered. */
+  credit: number;
 };
 
 /**
@@ -628,8 +631,8 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
   const asked = wellFormed ? linkId : "";
   // A public item by its link id; a restricted one by its real link id alone, which is in
   // private_link_id (its link_id is a name nobody was given, and finds nothing here).
-  const item = await deps.db.first<ItemRow & { online_at: number | null; workspace_id: string }>(
-    `SELECT ${ITEM_COLUMNS}, m.online_at, m.workspace_id FROM media m
+  const item = await deps.db.first<ItemRow & { online_at: number | null; workspace_id: string; credit: number | null }>(
+    `SELECT ${ITEM_COLUMNS}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id")} AS credit FROM media m
       WHERE ((m.link_id = ? AND m.access = 'public') OR (m.private_link_id = ? AND m.access <> 'public')) AND m.state = 'online'
         AND NOT EXISTS (SELECT 1 FROM user u WHERE u.status = 'disabled'
                           AND (u.workspace_id = m.workspace_id OR u.id IN (SELECT ms.user_id FROM membership ms WHERE ms.workspace_id = m.workspace_id)))${linksUpSql(deps.config, "m.workspace_id", deps.now())}`,
@@ -653,6 +656,7 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
     access: item.access,
     parts: parts.map((p) => objectKey(item.id, { n: p.n, claim: p.claim, ext: null })),
     preview: item.preview_claim === null || item.preview_type === null ? null : { key: objectKey(item.id, { n: PREVIEW, claim: item.preview_claim, ext: item.preview_type }), type: item.preview_type },
+    credit: typeof item.credit === "number" ? item.credit : 0,
   };
 }
 

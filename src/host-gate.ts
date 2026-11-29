@@ -105,6 +105,9 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "GET /api/v1/account/data": "app",
   "POST /api/v1/account/data": "app",
   "GET /api/v1/account/data/:ticket": "app",
+  // The workspace's credit line (src/credit.ts): read and switched with a session alone, where the cookie lives.
+  "GET /api/v1/workspace/credit-line": "app",
+  "PUT /api/v1/workspace/credit-line": "app",
   // The site's terms (src/terms.ts): the screen's three requests take a session alone, so they
   // live where the cookie does.
   "GET /api/v1/terms": "app",
@@ -241,6 +244,8 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "GET /r/:name/preview": "media",
   "GET /s/share.css": "media",
   "GET /s/share.js": "media",
+  // The trial stamp's stylesheet (src/stamp.ts), linked only by a page that carries the stamp.
+  "GET /s/stamp.css": "media",
   // A restricted item's pages around it (src/media-view-page.ts): they read the media viewer
   // cookie, so they live where it does.
   "GET /i/:name/signout": "media",
@@ -267,6 +272,8 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "GET /favicon.ico": "every",
   "GET /fonts/:file{manrope(?:\\.[0-9a-f]{16})?\\.ttf}": "every",
   "GET /fonts/manrope-OFL.txt": "every",
+  // The wordmark of the trial stamp (src/stamp.ts): tour pages and shared items' pages show it from their own origin.
+  "GET /brand/wordmark-dark.png": "every",
 };
 
 /** The answer to a host this install does not serve: 421 with nothing in it. */

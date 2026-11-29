@@ -11,7 +11,7 @@ import { noDisabledAccount } from "../src/accounts.ts";
 import { hashToken, newId } from "../src/auth.ts";
 import { createApp } from "../src/app.ts";
 import type { Hosts } from "../src/hosts.ts";
-import { MalformedSnapshot, notFoundPage, pageTour, renderPage } from "../src/page.ts";
+import { CREDIT_LINE_HTML, MalformedSnapshot, notFoundPage, pageTour, renderPage } from "../src/page.ts";
 import { ACCOUNT_PAGE_HEADERS } from "../src/pages.ts";
 import type { Db, Deps, FileStore } from "../src/ports.ts";
 import { COPY_BATCH } from "../src/publish.ts";
@@ -22,6 +22,7 @@ import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../
 import { VIEW_DENIED_HTML, VIEW_GATE_HTML } from "../src/view-page.ts";
 import { VIEWER_CODE_MS, VIEWER_COOKIE } from "../src/viewers.ts";
 import { send, uploadTour, type Call, type Json } from "./bundle.ts";
+import { BILLING_ALL, withBilling } from "./fake-stripe.ts";
 import { manifestOf } from "./isolation-world.ts";
 import FROZEN from "./fixtures/public-page-0.1.38.json" with { type: "json" };
 
@@ -411,7 +412,8 @@ async function previousPage(deps: Deps, raw: string, ifNoneMatch: string | null)
     if (!(err instanceof MalformedSnapshot) && !(err instanceof SyntaxError)) throw err;
     return notFoundPage(base);
   }
-  return renderPage(tour, base, ifNoneMatch);
+  // With the credit line, on by default (src/credit.ts); a site without billing has no stamp.
+  return renderPage(tour, base, ifNoneMatch, { line: true, stamp: false });
 }
 
 async function seenOf(res: Response) {
@@ -494,12 +496,14 @@ describe("a database migrations have not reached", () => {
 });
 
 describe("public tours", () => {
-  it("answer the very bytes 0.1.38 answered for a fixed tour, apart from the player's file names (and so the ETag) and the policy's font-src 'self' (0.1.54)", SLOW, async () => {
+  it("answer the very bytes 0.1.38 answered for a fixed tour, apart from the player's file names (and so the ETag), the policy's font-src 'self' (0.1.54) and the credit line before the data block", SLOW, async () => {
     const s = await site();
     const { deps, p } = s;
     await deps.db.run("UPDATE snapshot SET data = ? WHERE tour_id = ?", [FROZEN.snapshot, p.id]);
     const listed = await viewerFor(deps, LISTED, s.a.slug);
-    const fill = (body: string) => body.split("{{PLAYER_JS}}").join(PLAYER_JS_PATH).split("{{PLAYER_CSS}}").join(PLAYER_CSS_PATH);
+    // The credit line (src/credit.ts), on by default and with no stamp on a site without billing, stands right before the data block.
+    const credited = (body: string) => body.replace('<script type="application/json" id="tour">', () => `${CREDIT_LINE_HTML}<script type="application/json" id="tour">`);
+    const fill = (body: string) => credited(body.split("{{PLAYER_JS}}").join(PLAYER_JS_PATH).split("{{PLAYER_CSS}}").join(PLAYER_CSS_PATH));
     expect(FROZEN.cases).toHaveLength(4);
     for (const c of FROZEN.cases) {
       deps.config.publicImageBase = c.base;
@@ -668,5 +672,34 @@ describe("asking for a viewer link, with the real gate", () => {
     expect(mail.sent.map((m) => m.to)).toEqual([LISTED]);
     expect(await deps.db.all("SELECT email, slug FROM viewer_code WHERE email = ? AND slug = ? AND used_at IS NULL", [LISTED, a.slug])).toHaveLength(1);
     expect(LIMITS_VIEWER.mailWorkspace.most).toBeGreaterThan(1);
+  });
+});
+
+describe("the credit line and the trial stamp on a restricted tour's page", () => {
+  it("stand below the shared line, from the tour's own workspace, in the same calls; the stamp for a trial on a site with billing", SLOW, async () => {
+    const s = await site();
+    const { deps } = s;
+    const listed = await viewerFor(deps, LISTED, s.a.slug);
+    const pageOf = (slug: string, cookie: string) => send(deps, "GET", `/t/${slug}`, { origin: TOURS, headers: { cookie } });
+    const first = await pageOf(s.a.slug, listed);
+    expect(first.status).toBe(200);
+    expect(first.text).toContain(`<a href="/view/signout/${s.a.slug}">Not you?</a></p>\n${CREDIT_LINE_HTML}<script type="application/json" id="tour">`);
+    expect(first.text).not.toContain('"stamp":true');
+    // The owner's workspace (the admin's: exempt) switches it off: the shared line stays.
+    await deps.db.run("UPDATE workspace SET credit_line_off = 1 WHERE id = ?", [s.owner.workspaceId]);
+    const off = await pageOf(s.a.slug, listed);
+    expect([off.text.includes(CREDIT_LINE_HTML), off.text.includes('<p class="dp-shared">'), off.calls]).toEqual([false, true, first.calls]);
+    // A site with billing: the other workspace on its trial shows the line whatever its switch says, and the stamp.
+    withBilling(deps, BILLING_ALL);
+    await deps.db.run("UPDATE workspace SET billing_trial = 1, credit_line_off = 1 WHERE id = ?", [s.second.workspaceId]);
+    const theirs = await viewerFor(deps, B_LISTED, s.b.slug);
+    const trial = await pageOf(s.b.slug, theirs);
+    expect(trial.status).toBe(200);
+    expect(trial.text).toContain(`</a></p>\n${CREDIT_LINE_HTML}<script type="application/json" id="tour">`);
+    expect(trial.text).toContain('"stamp":true');
+    expect(Object.fromEntries(trial.headers.entries())).toMatchObject(RESTRICTED_PAGE_HEADERS);
+    // The admin's tour still follows its own workspace: no line, no stamp.
+    const again = await pageOf(s.a.slug, listed);
+    expect([again.text.includes(CREDIT_LINE_HTML), again.text.includes('"stamp":true')]).toEqual([false, false]);
   });
 });

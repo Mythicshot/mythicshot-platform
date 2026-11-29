@@ -161,6 +161,12 @@ export type Config = {
    */
   sourceUrl?: string | null;
   /**
+   * The credit line, from the CREDIT_LINE setting (creditLineSetting, src/credit.ts): false
+   * with CREDIT_LINE=off, and then no tour, image or clip page of the site shows
+   * "Made with Mythicshot". Absent: on, the default.
+   */
+  creditLine?: false;
+  /**
    * The sign-in lifetimes in whole days, from SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and
    * CONNECTION_MAX_DAYS (lifetimesSetting, src/lifetimes.ts). A key that is absent is its
    * default (90, 90 and off); null is off. Read it through lifetimesOf.

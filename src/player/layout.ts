@@ -26,6 +26,21 @@ export function ctaBox(W: number, H: number, w: number, h: number, inset: number
   return { x0, y0, x1: x0 + w, y1: y0 + h };
 }
 
+/** Room kept between the trial stamp and what it must never cover. */
+export const STAMP_GAP = 4;
+
+/**
+ * The bottom corner for the trial stamp (src/stamp.ts), whose box in the bottom right corner of
+ * a picture `W` pixels wide is `right`: "right" when that box is clear of every box in
+ * `keepClear` (the hotspot's click target, the always-on button) by STAMP_GAP, else "left" when
+ * the same box mirrored into the bottom left corner is, else null: the stamp is not shown.
+ */
+export function stampSide(W: number, right: Rect, keepClear: (Rect | null)[]): "right" | "left" | null {
+  const clear = (b: Rect) => keepClear.every((a) => !hits(a, b, STAMP_GAP));
+  if (clear(right)) return "right";
+  return clear({ x0: W - right.x1, y0: right.y0, x1: W - right.x0, y1: right.y1 }) ? "left" : null;
+}
+
 /** The square kept clear around a hotspot at (x, y) in displayed pixels, `zoom` its scale. */
 export function hotspotBox(x: number, y: number, zoom = 1): Rect {
   const half = Math.max(HOTSPOT_HALF, 15 * zoom + 7);

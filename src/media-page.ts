@@ -39,9 +39,17 @@
 // full or as the one range asked, checked like any request), framing refused, and
 // Cross-Origin-Resource-Policy: same-origin; the page has no link preview tags, and carries
 // the line "Shared with you, <address> · Not you?". A public item's answers are byte for byte
-// those of 0.1.46, with the same calls (test/fixtures/public-items-0.1.46.json): the viewer
-// cookie is never read for it.
+// those of 0.1.46 but for the changes test/media-access.test.ts names (the cache rule, the font,
+// the credit line's footer), with the same calls (test/fixtures/public-items-0.1.46.json): the
+// viewer cookie is never read for it.
+//
+// The footer is the credit line, "Made with Mythicshot, a screenshot and recording tool.", unless
+// the workspace or the site switched it off; a workspace on its trial gets the trial stamp drawn
+// over the picture too (src/credit.ts, src/stamp.ts), with its own stylesheet, /s/stamp.css. Both
+// come from the item's own workspace in onlineItemFiles' lookup: no call more. The page's ETag is
+// over its text, so the stamp is gone at the very next view after the workspace subscribes.
 import type { Context, Hono } from "hono";
+import { creditOf, type Credit } from "./credit.ts";
 import { mediaOrigin } from "./hosts.ts";
 import { MAX_SERVED_PARTS, RESTRICTED_SERVED_PARTS, SERVE_LOOKUP_CALLS } from "./limits.ts";
 import { PART_BYTES, onlineItemFiles, type OnlineItemFiles } from "./media.ts";
@@ -53,6 +61,7 @@ import { RESTRICTED_CACHE, SHARED_LINE, guarded } from "./restricted.ts";
 import { provedMediaEmail } from "./viewers.ts";
 import { capRange, parseRange, partsCovered, rangeStream, type FilePart } from "./media-serve.ts";
 import { escapeHtml, matchesEtag } from "./page.ts";
+import { STAMP_CSS, stampHtml } from "./stamp.ts";
 import type { Config, Deps } from "./ports.ts";
 import { formatBytes } from "./usage.ts";
 
@@ -72,7 +81,7 @@ export const SHARE_TEXT = {
   openFull: "Open full size",
   openFile: "Open file",
   download: "Download",
-  footBefore: "Shared with ",
+  footBefore: "Made with ",
   footAfter: ", a screenshot and recording tool.",
   site: "https://mythicshot.com/",
   goneTitle: "This link no longer works",
@@ -99,7 +108,7 @@ const FILE_NAME = /^([a-z2-7]{20})\.(png|jpg|gif|mp4)$/;
  * site's checks; 0.1.46 allowed a minute for a page and an hour for a file.
  */
 export const SHARE_ITEM_CACHE = "no-cache";
-/** The pages' stylesheet and script: an hour. They are fixed text and hold nothing of any item. */
+/** The pages' stylesheets and script: an hour. They are fixed text and hold nothing of any item. */
 export const SHARE_FILE_CACHE = "public, max-age=3600";
 /** The database calls of every request here: the lookup, onlineItemFiles. */
 export const SHARE_LOOKUP_CALLS = SERVE_LOOKUP_CALLS;
@@ -226,14 +235,33 @@ const HEAD = `<meta charset="utf-8">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">`;
 
-const FOOT = `<footer class="foot">${esc(SHARE_TEXT.footBefore)}<a href="${esc(SHARE_TEXT.site)}">${esc(SHARE_TEXT.brand)}</a>${esc(SHARE_TEXT.footAfter)}</footer>`;
+/** The credit line, the page's footer (src/credit.ts decides whether it is there). The link opens the product's site in a new tab. */
+const FOOT = `<footer class="foot">${esc(SHARE_TEXT.footBefore)}<a href="${esc(SHARE_TEXT.site)}" target="_blank" rel="noopener">${esc(SHARE_TEXT.brand)}</a>${esc(SHARE_TEXT.footAfter)}</footer>`;
+
+/** Where the trial stamp's stylesheet is served: linked only by a page that carries the stamp, so no other page changes. */
+export const STAMP_CSS_PATH = "/s/stamp.css";
+/**
+ * The stamp's own rules (src/stamp.ts), and the picture's own box inside the stage, so the stamp
+ * sits on the picture and never in a letterbox: with the width attribute as its width, a
+ * max-height that bites makes the picture's box wider than the picture (object-fit: contain
+ * letterboxes it), and a corner of that box is then off the picture. Width auto keeps the box at
+ * the picture's ratio.
+ */
+export const SHARE_STAMP_CSS = `.ms-pic { position: relative; max-width: 100%; line-height: 0; }
+.ms-pic > img, .ms-pic > video { width: auto; }
+${STAMP_CSS}`;
+
+/** What a page shows when nothing says otherwise: the credit line, no stamp, as every page did before. */
+const LINE_ONLY: Credit = { line: true, stamp: false };
 
 /**
  * The page of one online item. Byte for byte the same on both targets. With `viewer` (a
  * restricted item, for an address that may view it): no link preview tags, and the line
  * "Shared with you, <address> · Not you?" above the footer, with its own small stylesheet.
+ * `credit` (src/credit.ts, from the item's own workspace): the footer, which is the credit line,
+ * and the trial stamp over the picture, drawn by the page and never written into any file.
  */
-export function sharePageHtml(item: ShareItem, origin: string, viewer?: string): string {
+export function sharePageHtml(item: ShareItem, origin: string, viewer?: string, credit: Credit = LINE_ONLY): string {
   const title = titleOf(item);
   const type = FILE_TYPES[item.contentType];
   const file = filePath(item);
@@ -255,15 +283,14 @@ ${HEAD}
 <title>${esc(title)}</title>
 ${viewer === undefined ? previewTags(item, title, origin) : `<link rel="stylesheet" href="${MEDIA_SHARED_CSS_PATH}">`}
 <link rel="stylesheet" href="${SHARE_CSS_PATH}">
-${mp4 ? `<script src="${SHARE_JS_PATH}" defer></script>\n` : ""}</head>
+${credit.stamp ? `<link rel="stylesheet" href="${STAMP_CSS_PATH}">\n` : ""}${mp4 ? `<script src="${SHARE_JS_PATH}" defer></script>\n` : ""}</head>
 <body>
 <header class="top"><span class="brand">${esc(SHARE_TEXT.brand)}</span><span class="who">${esc(item.kind === "image" ? SHARE_TEXT.sharedImage : SHARE_TEXT.sharedClip)}</span></header>
 <main>
-<div class="stage">${stage}</div>
+<div class="stage">${credit.stamp ? `<div class="ms-pic">${stage}${stampHtml()}</div>` : stage}</div>
 <div class="meta"><div><h1>${esc(title)}</h1>${lines.join("")}</div><div class="acts"><a class="btn" href="${esc(file)}">${esc(open)}</a><a class="btn" href="${esc(pagePath(item) + "/download")}">${esc(SHARE_TEXT.download)}</a></div></div>
 </main>
-${viewer === undefined ? "" : `<p class="dp-shared">${esc(SHARED_LINE.before)}${esc(viewer)} · <a href="${esc(pagePath(item) + "/signout")}">${esc(SHARED_LINE.notYou)}</a></p>\n`}${FOOT}
-</body>
+${viewer === undefined ? "" : `<p class="dp-shared">${esc(SHARED_LINE.before)}${esc(viewer)} · <a href="${esc(pagePath(item) + "/signout")}">${esc(SHARED_LINE.notYou)}</a></p>\n`}${credit.line ? `${FOOT}\n` : ""}</body>
 </html>
 `;
 }
@@ -442,8 +469,11 @@ async function servePreview(c: Context, deps: Deps, item: ShareItem, restricted 
 }
 
 async function servePage(c: Context, deps: Deps, item: ShareItem, viewer?: string): Promise<Response> {
-  if (viewer !== undefined) return new Response(sharePageHtml(item, originOf(deps.config), viewer), { status: 200, headers: RESTRICTED_SHARE_PAGE_HEADERS });
-  const html = sharePageHtml(item, originOf(deps.config));
+  // Read with the item in onlineItemFiles' one lookup: no call more. The ETag is over the page,
+  // stamp included, so the stamp is gone at the very next view after the workspace subscribes.
+  const credit = creditOf(deps.config, item.credit);
+  if (viewer !== undefined) return new Response(sharePageHtml(item, originOf(deps.config), viewer, credit), { status: 200, headers: RESTRICTED_SHARE_PAGE_HEADERS });
+  const html = sharePageHtml(item, originOf(deps.config), undefined, credit);
   const etag = await digestTag(html);
   const headers = { ...PAGE_HEADERS, "cache-control": SHARE_ITEM_CACHE, etag };
   if (matchesEtag(c.req.header("if-none-match") ?? null, etag)) return new Response(null, { status: 304, headers });
@@ -512,4 +542,5 @@ export function sharePageRoutes(app: Hono, deps: Deps): void {
   app.get(MEDIA_SHARED_CSS_PATH, () => viewerPage(MEDIA_SHARED_CSS, 200, "text/css; charset=utf-8"));
   app.get(SHARE_CSS_PATH, asset(SHARE_CSS, "text/css; charset=utf-8"));
   app.get(SHARE_JS_PATH, asset(SHARE_JS, "text/javascript; charset=utf-8"));
+  app.get(STAMP_CSS_PATH, asset(SHARE_STAMP_CSS, "text/css; charset=utf-8"));
 }
