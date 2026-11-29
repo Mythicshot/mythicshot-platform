@@ -945,10 +945,11 @@ describe("the storage sweep on Workers", () => {
     console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
     try {
       expect(await entry.scheduledStorageSweep(env)).toEqual(expect.objectContaining({ mailOff: true, checked: 0 }));
-      // With AUDIT_TRIM not on the trim reads nothing either, so the handler as a whole uses no binding.
-      await entry.default.scheduled({}, env, {});
-      // Switched on, the trim reads the database, which this one refuses: that step fails, the sweeps do not, and the invocation says so.
-      await expect(entry.default.scheduled({}, { ...env, AUDIT_TRIM: "on" }, {})).rejects.toThrow("scheduled: 1 of 3 steps failed");
+      // With AUDIT_TRIM not on the trim reads nothing either; the monitor, the handler's first step, reads the
+      // database, which this one refuses: that step fails, the sweeps do not, and the invocation says so.
+      await expect(entry.default.scheduled({}, env, {})).rejects.toThrow("scheduled: 1 of 4 steps failed");
+      // Switched on, the trim has nothing left after the failed step's whole share, so it reads nothing.
+      await expect(entry.default.scheduled({}, { ...env, AUDIT_TRIM: "on" }, {})).rejects.toThrow("scheduled: 1 of 4 steps failed");
       expect(await entry.scheduledStorageSweep({ ...env, TOURS_HOST: "tours.example.com" })).toBeNull();
       expect(await entry.scheduledStorageSweep({ ...env, STORAGE_ALLOWANCE_BYTES: "lots" })).toBeNull();
       expect(await entry.scheduledStorageSweep({ ...env, STRIPE_API_KEY: "rk_test_FAKE" })).toBeNull();
