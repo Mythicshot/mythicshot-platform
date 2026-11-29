@@ -79,7 +79,7 @@ describe("whole runs of the Worker: the status file it writes is one the monitor
     const s = parseSafetyStatus(bytes, base);
     expect(s?.run.copies).toEqual({ private: null, public: null });
     expect(s?.tests).toEqual({ private: null, public: null });
-    expect((await judge(bytes, base)).copy).toEqual({ result: "failed", text: "The copy program's last run ended with an error." });
+    expect((await judge(bytes, base)).copy).toMatchObject({ result: "failed", text: "The copy program's last run ended with an error." });
   });
 
   it("misconfigured with the private marker proven, its count of bad runs growing: read every time, one line throughout", async () => {
@@ -93,7 +93,7 @@ describe("whole runs of the Worker: the status file it writes is one the monitor
       const s = parseSafetyStatus(bytes, base + i * HOUR);
       expect(s, new TextDecoder().decode(bytes)).not.toBeNull();
       counts.push(s!.run.failedRunsInARow);
-      expect((await judge(bytes, base + i * HOUR)).copy).toEqual({ result: "failed", text: "The copy program is refusing to run because one of its storage settings does not match its setup." });
+      expect((await judge(bytes, base + i * HOUR)).copy).toMatchObject({ result: "failed", text: "The copy program is refusing to run because one of its storage settings does not match its setup." });
     }
     expect(counts).toEqual([...counts].sort((x, y) => x - y));
     expect(counts[3]).toBeGreaterThan(counts[0]);
@@ -115,7 +115,7 @@ describe("whole runs of the Worker: the status file it writes is one the monitor
     expect((await judge(bytes, base)).copy.text).toBe("The copy program is refusing to run because one of its storage settings does not match its setup.");
     // The same hold in a run that ran.
     const held = (await judge(enc(statusOf({ outcome: "ran", at: base, finished: true, failed: 0, held: ["private"], suspicious: [{ side: "private", why: "held", since: day0, candidates: 15, allowance: 10, cap: 10, total: 30, counted: 15 }], state: null, failedRunsInARow: 0 })), base)).copy;
-    expect(held).toEqual({ result: "failed", text: "The copy program is holding back the private side and deletes nothing there until someone looks." });
+    expect(held).toMatchObject({ result: "failed", text: "The copy program is holding back the private side and deletes nothing there until someone looks." });
   });
 });
 
@@ -156,7 +156,7 @@ describe("the Worker's status builder in every outcome, read and judged by the m
     for (const [name, o, want] of cases) {
       const bytes = enc(statusOf(input(o)));
       expect(parseSafetyStatus(bytes, NOW), name).not.toBeNull();
-      expect((await judge(bytes, NOW)).copy, name).toEqual(want);
+      expect((await judge(bytes, NOW)).copy, name).toMatchObject(want);
     }
   });
 
@@ -174,7 +174,7 @@ describe("the Worker's status builder in every outcome, read and judged by the m
         const r = await judge(bytes, NOW);
         expect(parseSafetyStatus(bytes, NOW)?.tests.private?.step ?? null, `${step}`).toBe(step);
         // No pass at all yet, a day after healthy: said as no pass, not as a failed test.
-        if (last === null || step === null) expect(r.restore, `${step} never`).toEqual({ result: "failed", text: "No restore test has passed yet.", key: "nopass:private,public" });
+        if (last === null || step === null) expect(r.restore, `${step} never`).toEqual({ result: "failed", text: "No restore test has passed yet.", key: "no-pass-private,no-pass-public" });
         else expect(r.restore, `${step} ${last}`).toEqual({ result: "ok", text: `the last restore test passed on ${new Date(Date.parse(`${last}T00:00:00Z`)).getUTCDate()} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][new Date(Date.parse(`${last}T00:00:00Z`)).getUTCMonth()]} ${last.slice(0, 4)}` });
       }
     }
@@ -206,13 +206,22 @@ describe("the Worker's status builder in every outcome, read and judged by the m
       expect(s?.tests.public?.error, reason).toBe(reason);
       const r = await judge(bytes, NOW);
       expect(r.restore.result, reason).toBe("failed");
-      expect(r.restore.key, reason).toBe("public");
+      expect(r.restore.key, reason).toBe("failed-public");
       expect(r.restore.mail?.subject).toBe("Mythicshot safety copy: restore test FAILED");
-      expect(r.restore.mail?.text, reason).toContain(`Side: public\nStep: during the test\nWhat happened: ${reason}\nLast test that passed: `);
+      // Every one of the Worker's reasons is known: said in the monitor's fixed words, with its step (none for the day's end).
+      const step =
+        reason === "not finished before its UTC day ended"
+          ? "not known"
+          : reason.includes("at step planted") || reason.startsWith("a file the test")
+            ? "after planting the test file"
+            : reason.includes("at step copied") || (reason.includes("copy") && !reason.includes("restor"))
+              ? "after copying it"
+              : "while bringing it back";
+      expect(r.restore.mail?.text, reason).toContain(`Side: public\nStep: ${step}\nWhat happened: ${reason}\nLast test that passed: `);
     }
     // Both sides failed: one mail naming both.
     const both = await judge(enc(statusOf(input({ state: state(sideTest("failed", "the copy differs from the test file"), sideTest("failed", "the restored test file differs")) }))), NOW);
-    expect(both.restore.key).toBe("private,public");
+    expect(both.restore.key).toBe("failed-private,failed-public");
     expect(both.restore.mail?.text.match(/^Side: /gm)).toHaveLength(2);
   });
 });

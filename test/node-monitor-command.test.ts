@@ -93,8 +93,8 @@ describe("monitor", () => {
     expect(later.lines).toContain("timer-jobs (urgent): failed, The monitor did not run from 23 Nov 2026 09:00 UTC to 23 Nov 2026 12:00 UTC.");
     expect(later.mail.sent.map((m) => [m.to, m.subject])).toEqual([[OPS, "Mythicshot timer jobs: needs a look"]]);
     expect(later.lines.join("\n")).not.toContain("example.test");
-    // The monitor's own send is not recorded: the outgoing-mail check counts the site's own mails only.
-    expect(rowsOf(s.dir, "SELECT * FROM mail_outcome")).toEqual([]);
+    // The monitor's own send that went is proof that mail works: noted, with times only.
+    expect(rowsOf(s.dir, "SELECT * FROM mail_outcome")).toEqual([{ id: 1, last_tried_at: T0 + 3 * HOUR, last_ok_at: T0 + 3 * HOUR, last_failed_at: null, failed_in_a_row: 0 }]);
   });
 
   it("without OPERATOR_MAIL_TO, or with one that is not an address, records and mails nothing, in one line without the value", async () => {
@@ -133,9 +133,22 @@ describe("monitor", () => {
     expect(stored).not.toContain("someone");
     const r = await run({ ...s.env, ...SMTP, OPERATOR_MAIL_TO: OPS }, ["monitor"], T0 + HOUR);
     expect(r.lines).toContain("outgoing-mail (urgent): failed, The last 3 mails the site tried to send all failed. The last one failed at 23 Nov 2026 09:00 UTC.");
-    // The alert itself is tried (the fake takes it), and not recorded.
+    // The alert itself is tried; the fake takes it, which proves mail works again: the count starts over.
     expect(r.mail.sent.map((m) => m.subject)).toEqual(["Mythicshot outgoing mail: needs a look"]);
-    expect(JSON.stringify(rowsOf(s.dir, "SELECT * FROM mail_outcome"))).toBe(stored);
+    expect(rowsOf(s.dir, "SELECT failed_in_a_row, last_ok_at FROM mail_outcome")).toEqual([{ failed_in_a_row: 0, last_ok_at: T0 + HOUR }]);
+    // A monitor's own mail that fails never counts against the site's mail.
+    const refusing = new FakeMailer();
+    refusing.failNext();
+    const db2 = new NodeDb(join(s.dir, "db.sqlite"));
+    try {
+      await db2.run("UPDATE mail_outcome SET failed_in_a_row = 3, last_failed_at = ?", [T0 + HOUR]);
+    } finally {
+      db2.close();
+    }
+    const again = await run({ ...s.env, ...SMTP, OPERATOR_MAIL_TO: OPS }, ["monitor"], T0 + 26 * HOUR, refusing);
+    expect(again.lines.find((l) => l.startsWith("Monitor mails sent:"))).toMatch(/Not sent, tried again next run: 1\.$/);
+    // The failed one did not count (it would be 4); the monitor's other mail of the run went, and proves mail works.
+    expect(rowsOf(s.dir, "SELECT failed_in_a_row FROM mail_outcome")).toEqual([{ failed_in_a_row: 0 }]);
     // A recorder on a database without the table changes nothing of the send.
     const old = await site((n) => n < "0028");
     const oldDb = new NodeDb(join(old.dir, "db.sqlite"));
@@ -209,6 +222,16 @@ describe("monitor --forget-safety-copy", () => {
     expect(r).toMatchObject({ code: 0, lines: ['The monitor forgot the safety copy: it says "not set up" for it until a status file or its install marker is seen again.'] });
     expect(rowsOf(s.dir, "SELECT key FROM monitor_note ORDER BY key")).toEqual([{ key: "first-run" }]);
     expect((await run(s.env, ["monitor", "--forget-safety-copy", "now"])).code).toBe(2);
+    // While a run holds the lock it changes nothing.
+    const held = new NodeDb(join(s.dir, "db.sqlite"));
+    try {
+      await held.run("INSERT INTO monitor_note (key, value, at) VALUES ('lock', 'run', ?), ('safety:seen', '1', 1)", [T0 + 60_000]);
+    } finally {
+      held.close();
+    }
+    const busy = await run(s.env, ["monitor", "--forget-safety-copy"]);
+    expect(busy).toMatchObject({ code: 1, lines: ["The monitor is running just now. Nothing was changed; run this again in a minute."] });
+    expect(rowsOf(s.dir, "SELECT key FROM monitor_note WHERE key = 'safety:seen'")).toEqual([{ key: "safety:seen" }]);
   });
 });
 
