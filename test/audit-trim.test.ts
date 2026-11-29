@@ -6,6 +6,8 @@
 import { describe, expect, it } from "vitest";
 import { makeDeps, seedAccount, seedWorkspace } from "#harness";
 import {
+  ALLOW_DUE_UNUSABLE,
+  AUDIT_ALLOW_DUE_SETTING,
   AUDIT_KEEP_SETTING,
   DEFAULT_KEEP_DAYS,
   ALL_DUE_REFUSED,
@@ -362,14 +364,18 @@ describe("off, the dry run, overlap and interruption", () => {
     const said: string[] = [];
     const first = await auditTrimWithinBudget(w.deps, { keep: "365", trim: "on", allowDue: String(40 * TRIM_BATCH) }, (l) => said.push(l));
     expect(first.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
-    expect(first.summary.stoppedEarly).toBe(true);
-    expect(first.summary.deleted).toBeGreaterThan(0);
+    expect(first.summary!.stoppedEarly).toBe(true);
+    expect(first.summary!.deleted).toBeGreaterThan(0);
     expect(said.at(-1)).toBe("The trim stopped before it was done; the next run goes on.");
-    let total = first.summary.deleted;
+    let total = first.summary!.deleted;
+    // The var may be no more than the rows the record holds, so it is lowered as the rows go: the
+    // first value is now more than are left, and lets nothing through.
+    const stale = await auditTrimWithinBudget(w.deps, { keep: "365", trim: "on", allowDue: String(40 * TRIM_BATCH) }, () => {});
+    expect([stale.summary!.refusal, stale.summary!.deleted, stale.summary!.allow]).toEqual(["large", 0, "unusable"]);
     for (let i = 0; i < 5 && total < 40 * TRIM_BATCH; i++) {
-      const next = await auditTrimWithinBudget(w.deps, { keep: "365", trim: "on", allowDue: String(40 * TRIM_BATCH) }, () => {});
+      const next = await auditTrimWithinBudget(w.deps, { keep: "365", trim: "on", allowDue: String(await count(w.deps)) }, () => {});
       expect(next.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
-      total += next.summary.deleted;
+      total += next.summary!.deleted;
     }
     expect(total).toBe(40 * TRIM_BATCH);
     expect(await count(w.deps)).toBe(0);
@@ -469,12 +475,40 @@ describe("the sanity bound (a wrong clock makes every row look old)", () => {
     await rows(w.deps, 1200, T0 - 2 * YEAR, null);
     const said: string[] = [];
     const r = await auditTrimWithinBudget(w.deps, { keep: undefined, trim: "on" }, (l) => said.push(l));
-    expect(r.summary.refusal).toBe("large");
+    expect(r.summary!.refusal).toBe("large");
     expect(said[0]).toBe(LARGE_REFUSED("worker", 1200, 1200, T0));
-    for (const allow of ["1199", "lots", "", "-1", "on"]) expect((await auditTrimWithinBudget(w.deps, { keep: undefined, trim: "on", allowDue: allow }, () => {})).summary.refusal, allow).toBe("large");
+    for (const allow of ["1199", "1201", "lots", "", "-1", "on"]) expect((await auditTrimWithinBudget(w.deps, { keep: undefined, trim: "on", allowDue: allow }, () => {})).summary!.refusal, allow).toBe("large");
     expect(await count(w.deps)).toBe(1200);
-    const ok = await auditTrimWithinBudget(w.deps, { keep: undefined, trim: "on", allowDue: "1200" }, () => {});
-    expect([ok.summary.refusal, ok.summary.deleted]).toEqual([null, 1200]);
+    const ok: string[] = [];
+    const done = await auditTrimWithinBudget(w.deps, { keep: undefined, trim: "on", allowDue: "1200" }, (l) => ok.push(l));
+    expect([done.summary!.refusal, done.summary!.deleted]).toEqual([null, 1200]);
+    expect(ok).toContain(`${AUDIT_ALLOW_DUE_SETTING} is set: remove it once the rows due are back to a day's worth.`);
+    expect(ok).not.toContain(ALLOW_DUE_UNUSABLE);
+  });
+
+  it(`${AUDIT_ALLOW_DUE_SETTING} above the rows the record holds, or not a whole number, is unusable: it lets nothing through, and one line says so`, async () => {
+    const w = await world();
+    await rows(w.deps, 1200, T0 - 2 * YEAR, null);
+    expect(ALLOW_DUE_UNUSABLE).toBe(`audit trim: ${AUDIT_ALLOW_DUE_SETTING} is set but cannot be used (a whole number of rows, no more than the rows the audit record holds), so it lets nothing through.`);
+    for (const allow of ["1201", "99999999", "lots", "-1", "1e9"]) {
+      const said: string[] = [];
+      const r = await auditTrimWithinBudget(w.deps, { keep: undefined, trim: "on", allowDue: allow }, (l) => said.push(l));
+      expect([r.summary!.refusal, r.summary!.deleted, r.summary!.allow], allow).toEqual(["large", 0, "unusable"]);
+      expect(said.filter((l) => l === ALLOW_DUE_UNUSABLE).length, allow).toBe(1);
+      expect(said.join("\n"), allow).not.toContain("is set: remove it");
+      expect(said.join("\n"), allow).not.toContain(allow);
+    }
+    // The same cap on the option itself.
+    expect((await auditTrim(w.deps, { ...on(), allowLarge: 1201 })).refusal).toBe("large");
+    expect(await count(w.deps)).toBe(1200);
+    // Unset, or empty, says nothing of it.
+    for (const allowDue of [undefined, "", "  "]) {
+      const said: string[] = [];
+      const r = await auditTrimWithinBudget(w.deps, { keep: undefined, trim: "on", allowDue }, (l) => said.push(l));
+      expect(r.summary!.allow).toBe("none");
+      expect(said).not.toContain(ALLOW_DUE_UNUSABLE);
+      expect(said.join("\n")).not.toContain("is set");
+    }
   });
 
   it("a row more than a day in the future of the clock refuses, whatever is allowed, and says how many, from when to when, and both ways it comes about", async () => {
