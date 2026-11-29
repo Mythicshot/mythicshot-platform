@@ -145,6 +145,31 @@ export function readZip(data: Uint8Array): ReadZip {
   return { entries, zip64End };
 }
 
+/**
+ * How two files' bytes compare: their lengths and the first position where they differ (null
+ * when none does). Two files are the same when this equals `sameAs(expected)`. For files of
+ * megabytes: toEqual walks a byte array element by element, about 6 seconds for 4 MB, which on
+ * a busy machine took a test past its time limit; this is one loop, and says where they part.
+ */
+export function bytesCompared(actual: Uint8Array | undefined, expected: Uint8Array): { length: number | null; firstDifference: number | null } {
+  if (actual === undefined) return { length: null, firstDifference: 0 };
+  const n = Math.min(actual.length, expected.length);
+  let at: number | null = null;
+  for (let i = 0; i < n; i++) {
+    if (actual[i] !== expected[i]) {
+      at = i;
+      break;
+    }
+  }
+  if (at === null && actual.length !== expected.length) at = n;
+  return { length: actual.length, firstDifference: at };
+}
+
+/** What bytesCompared gives for a file that is exactly `expected`. */
+export function sameAs(expected: Uint8Array): { length: number; firstDifference: null } {
+  return { length: expected.length, firstDifference: null };
+}
+
 /** The files of a zip by name, read by readZip. */
 export function filesOf(data: Uint8Array): Map<string, Uint8Array> {
   return new Map(readZip(data).entries.map((e) => [e.name, e.bytes]));

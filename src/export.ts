@@ -896,6 +896,10 @@ export function exportRoutes(app: Hono, deps: Deps): void {
     // The row goes when the zip has been sent, when it fails, when the browser stops taking it,
     // when the browser takes nothing for EXPORT_IDLE_MS, and after EXPORT_MAX_MS whatever happens.
     let ended = false;
+    // Set the moment a stop begins: a read that arrives while the zip is being cancelled must
+    // get the error stop() ends with, never the zip's end, which would close the download as if
+    // it were whole when it is cut short.
+    let stopping = false;
     let idle: ReturnType<typeof setTimeout> | null = null;
     let total: ReturnType<typeof setTimeout> | null = null;
     const clear = (t: ReturnType<typeof setTimeout> | null) => {
@@ -910,14 +914,17 @@ export function exportRoutes(app: Hono, deps: Deps): void {
       await release().catch(() => console.error("export: the end of a download could not be recorded; the next one may start after six hours"));
     };
     const stop = async () => {
-      if (ended) return;
-      await zip.cancel().catch(() => {});
-      await end();
+      if (ended || stopping) return;
+      stopping = true;
+      // The browser is told first, so a read is not held until a slow store call settles; then the
+      // zip is cancelled without waiting for it, and the row released.
       try {
         out?.error(new Error("export stopped"));
       } catch {
         // Already closed.
       }
+      void zip.cancel().catch(() => {});
+      await end();
     };
     const waitForReader = () => {
       clear(idle);
@@ -931,20 +938,22 @@ export function exportRoutes(app: Hono, deps: Deps): void {
           waitForReader();
         },
         async pull(controller) {
+          // A stop under way ends the stream with its error.
+          if (stopping) return;
           // The reader wants bytes: it is not idle while the next ones are being read.
           clear(idle);
           let next: Awaited<ReturnType<typeof zip.read>>;
           try {
             next = await zip.read();
           } catch {
-            if (ended) return;
+            if (ended || stopping) return;
             // Fixed text only: the error could carry a key or anything a store put in it.
             console.error("export: a download stopped because a file could not be read");
             await end();
             controller.error(new Error("export failed"));
             return;
           }
-          if (ended) return;
+          if (ended || stopping) return;
           if (next.done) {
             await end();
             controller.close();

@@ -38,6 +38,7 @@
     "test/node-admin-page.ts",
     "test/node-tours-page.ts",
     "test/node-r2-standin.ts",
+    "test/node-tree-run.ts",
     "node_modules",
     "dist"
   ]

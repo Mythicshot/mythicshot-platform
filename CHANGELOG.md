@@ -2,6 +2,13 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.75 (2026-11-28)
+
+- Download all my data: a download that is stopped, because the browser took nothing for five minutes or the download ran past its longest time, now always ends with an error. Before, a read arriving at that moment could end the download cleanly, so a cut-short file could look whole.
+- Tests: the large files of the data download are compared byte for byte in one loop, so these tests no longer cross their time limit on a busy machine.
+- Tests: the cPanel script's tests end the whole Bash tree and remove its temporary folder on every way out, say plainly when a run went past its budget, and have a budget per group measured on a quiet machine. `DP_CPANEL_TEST_BUDGET_MS` caps each group's budget for a quick local run.
+- Tests: the install.sh FILE_STORE parsing test has a budget for its fifteen Bash starts.
+
 ## 0.1.74 (2026-11-28)
 
 - `npm run measure:db` (`scripts/measure-db.ts`) fills fresh test databases with made-up accounts at several sizes and measures each twice: as the app would leave it, which is the headline since the app never runs VACUUM, and after a VACUUM.
