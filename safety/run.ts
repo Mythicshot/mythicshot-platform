@@ -917,7 +917,7 @@ export type Status = {
   tests: Record<Side, TestStatus>;
 };
 
-type StatusInput = { outcome: "ran" | "misconfigured" | "error"; at: number; finished: boolean; failed: number; held: Side[]; suspicious: Suspicion[]; state: RunState | null; failedRunsInARow: number };
+export type StatusInput = { outcome: "ran" | "misconfigured" | "error"; at: number; finished: boolean; failed: number; held: Side[]; suspicious: Suspicion[]; state: RunState | null; failedRunsInARow: number };
 
 /** The last status file's outcome and count, or nulls when there is none or it cannot be read. */
 type PrevStatus = { outcome: string | null; count: number; error: string | null };
@@ -963,9 +963,9 @@ function testStatus(t: SideTest | undefined): TestStatus {
  * runs in a row that did not run cleanly (an outcome other than `ran`, or a failure) is the
  * caller's. Never throws: answers what failed, or null.
  */
-async function writeStatus(b: Buckets, x: StatusInput): Promise<string | null> {
-  let error: string | null = null;
-  const status: Status = {
+/** The status file's contents for a run (exported so the app's monitor can test its reader against the real shape). */
+export function statusOf(x: StatusInput): Status {
+  return {
     v: 1,
     at: new Date(x.at).toISOString(),
     run: {
@@ -979,6 +979,11 @@ async function writeStatus(b: Buckets, x: StatusInput): Promise<string | null> {
     },
     tests: { private: testStatus(x.state?.selfTest?.private), public: testStatus(x.state?.selfTest?.public) },
   };
+}
+
+async function writeStatus(b: Buckets, x: StatusInput): Promise<string | null> {
+  let error: string | null = null;
+  const status = statusOf(x);
   try {
     await b.livePrivate.put(STATUS_KEY, JSON.stringify(status), { httpMetadata: { contentType: "application/json" } });
   } catch (e) {
