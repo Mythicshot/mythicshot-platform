@@ -176,6 +176,7 @@ export const YEARLY_CARD_WORDS = {
  * sale, with and without the yearly price.
  */
 export const PERSONAL_CARD_WORDS = {
+  // UNAPPROVED wording (the title, parallel to the approved "Mythicshot Essentials, $70 a year")
   planTitlePersonal: `${PERSONAL_PLAN_NAME}, ${PERSONAL_PRICE_WORDS}`,
   // UNAPPROVED wording (both trial sentences, parallel to the approved "Subscribe for ... to get 5 GB and keep everything.")
   trialText: `Subscribe to ${personalOfferWords(true)} and keep everything.`,

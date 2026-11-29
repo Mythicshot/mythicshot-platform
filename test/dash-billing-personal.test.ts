@@ -37,7 +37,18 @@ type Json = Record<string, any>;
 /** The text a page shows: every text between tags, trimmed, in order. */
 const texts = (html: string) => [...(html.includes("source") ? withoutSourceLine(html) : html).replace(/<script[\s\S]*?<\/script>/g, "").matchAll(/>([^<]+)</g)].map((m) => m[1].trim()).filter((t) => t !== "");
 
-/** The approved mockup's choice, exactly as it draws it (its one empty line left out). */
+/**
+ * The approved mockup's choice, exactly as it draws it (its one empty line left out). The mockup,
+ * approved on 2026-11-28, is no longer in the worktree; these are its three option lines and its
+ * summary sentence, pasted exactly as they were used:
+ *
+ *   <p class="sub" id="subscribe-summary">Choose a plan. Tax is added where it applies. Cancel any time.</p>
+ *   <label class="plan-option"><input type="radio" name="plan" id="plan-personal" value="personal"><span class="plan-text"><span class="plan-name">Personal</span><span class="plan-price">$36 a year</span><span class="tag ok plan-note">1 GB</span></span></label>
+ *   <label class="plan-option"><input type="radio" name="plan" id="plan-yearly" value="yearly" checked><span class="plan-text"><span class="plan-name">Essentials, yearly</span><span class="plan-price">$70 a year</span><span class="tag ok plan-note">5 GB</span> <span class="tag ok plan-note">2 months free</span></span></label>
+ *   <label class="plan-option"><input type="radio" name="plan" id="plan-monthly" value="monthly"><span class="plan-text"><span class="plan-name">Essentials, monthly</span><span class="plan-price">$7 a month</span><span class="tag ok plan-note">5 GB</span></span></label>
+ *
+ * Its heading was "Subscribe to Mythicshot".
+ */
 const MOCKUP_CHOICE = `  <fieldset class="plan-choice" id="plan-choice" aria-labelledby="h-page">
   <label class="plan-option"><input type="radio" name="plan" id="plan-personal" value="personal"><span class="plan-text"><span class="plan-name">Personal</span><span class="plan-price">$36 a year</span><span class="tag ok plan-note">1 GB</span></span></label>
   <label class="plan-option"><input type="radio" name="plan" id="plan-yearly" value="yearly" checked><span class="plan-text"><span class="plan-name">Essentials, yearly</span><span class="plan-price">$70 a year</span><span class="tag ok plan-note">5 GB</span> <span class="tag ok plan-note">2 months free</span></span></label>
