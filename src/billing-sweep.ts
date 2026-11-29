@@ -55,6 +55,7 @@ import { canMailLinks, isNotNullViolation, mailOf, type Db, type Deps } from "./
 import { warningMail } from "./removal-mail.ts";
 import { CLOCK_SKEW_MS, ONE_ACCOUNT_SQL, REMOVALS_PER_DAY, REMOVALS_PER_RUN, SWEEP_ACTOR, clockOf, notDueReason, planOf, removalSwitchedOn, type Clock, type WarningStage } from "./removal-rules.ts";
 import { WARNINGS_JSON_SQL, emailSha256, warningsOf } from "./removal-store.ts";
+import { clearOldClaims, youngClaims } from "./storage-alert.ts";
 
 /**
  * Condition 6: whether a download of the workspace ("Download all my data", src/export.ts) is in
@@ -700,22 +701,29 @@ async function stopRemoval(deps: Deps, ws: string, userId: string, reason: "live
   }
 }
 
+/** What clearing says, from the count clearClaim gave and, when it cleared none, the claims too young to clear: the Node admin command and the Cloudflare one (scripts/claims-cloudflare.ts) alike. */
+export function clearClaimLine(n: number, young: number = 0): string {
+  if (n > 0) return `Cleared ${n === 1 ? "1 unconfirmed warning mail" : `${n} unconfirmed warning mails`}; the next sweep sends it again.`;
+  if (young > 0) return "That workspace's unconfirmed warning mail is less than an hour old and may still be on its way. Nothing was changed; run this again later.";
+  return "That workspace has no unconfirmed warning mail. Nothing was changed.";
+}
+
 /**
  * Clears one workspace's unconfirmed warning claims (a mail handed over and then failed, never
- * recorded as accepted), so the next sweep sends that mail again: the admin's decision, never the
- * sweep's (`billing-sweep --clear-claim <workspace id>`). The count cleared; with one or more, the
- * audit row `billing_warning_claim_cleared`. A malformed id clears nothing.
+ * recorded as accepted) older than CLAIM_STALE_MS, so the next sweep sends that mail again: the
+ * admin's decision, never the sweep's (`billing-sweep --clear-claim <workspace id>`, and on
+ * Cloudflare scripts/claims-cloudflare.ts). A younger claim may belong to a send still on its way,
+ * and clearing it could send the warning twice, so it stays (youngWarningClaims counts those). The
+ * count cleared; with one or more, the audit row `billing_warning_claim_cleared`. A malformed id
+ * clears nothing. See clearOldClaims (src/storage-alert.ts) for how the count is the one deleted.
  */
-export async function clearClaim(deps: Deps, workspaceId: string): Promise<number> {
-  if (!WORKSPACE_ID.test(workspaceId)) return 0;
-  const found = await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM billing_warning WHERE workspace_id = ? AND sent_at IS NULL", [workspaceId]);
-  const n = found?.n ?? 0;
-  if (n === 0) return 0;
-  await deps.db.batch([
-    { sql: "DELETE FROM billing_warning WHERE workspace_id = ? AND sent_at IS NULL", params: [workspaceId] },
-    auditStatement(deps, { event: "billing_warning_claim_cleared", workspaceId, detail: { count: n } }),
-  ]);
-  return n;
+export function clearClaim(deps: Deps, workspaceId: string): Promise<number> {
+  return clearOldClaims(deps, "billing_warning", "billing_warning_claim_cleared", workspaceId);
+}
+
+/** The workspace's unconfirmed warning claims too young to clear (clearClaim). */
+export function youngWarningClaims(deps: Deps, workspaceId: string): Promise<number> {
+  return youngClaims(deps, "billing_warning", workspaceId);
 }
 
 /** The dry run's line on a site whose published pictures come straight from a public bucket. Fixed text. */

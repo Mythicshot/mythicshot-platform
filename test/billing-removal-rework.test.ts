@@ -6,7 +6,8 @@
 // (M4), Stripe's clock (M5), and the low items. Fake Stripe and the fake mailer only.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { seedAccount } from "#harness";
-import { MAILS_PER_RUN, billingSweep, clearClaim, sweepLines } from "../src/billing-sweep.ts";
+import { MAILS_PER_RUN, billingSweep, clearClaim, clearClaimLine, sweepLines, youngWarningClaims } from "../src/billing-sweep.ts";
+import { CLAIM_STALE_MS } from "../src/storage-alert.ts";
 import { BILLING_PATHS, billingProblems } from "../src/billing.ts";
 import { DAY, TRIAL_MS } from "../src/billing-rules.ts";
 import type { Stripe } from "../src/stripe.ts";
@@ -291,6 +292,13 @@ describe("M4: the mail cap and unconfirmed claims", () => {
     expect(r.unconfirmedIds).toEqual([s.a.workspaceId]);
     expect(sweepLines(r)).toContain(`  unconfirmed ${s.a.workspaceId}`);
     expect(mailsTo(s, s.a.email)).toEqual([]);
+    // A minute old, it may still be on its way: clearing it would send the warning twice. It stays.
+    expect(await clearClaim(s.deps, s.a.workspaceId)).toBe(0);
+    expect(await youngWarningClaims(s.deps, s.a.workspaceId)).toBe(1);
+    expect(clearClaimLine(0, 1)).toBe("That workspace's unconfirmed warning mail is less than an hour old and may still be on its way. Nothing was changed; run this again later.");
+    expect(await audits(s.deps, s.a.workspaceId, "billing_warning_claim_cleared")).toHaveLength(0);
+    // Past CLAIM_STALE_MS it is cleared, once, and the count is what was deleted.
+    s.at(at3(2, 12) + CLAIM_STALE_MS);
     expect(await clearClaim(s.deps, s.a.workspaceId)).toBe(1);
     expect(await clearClaim(s.deps, s.a.workspaceId)).toBe(0);
     expect(await audits(s.deps, s.a.workspaceId, "billing_warning_claim_cleared")).toHaveLength(1);

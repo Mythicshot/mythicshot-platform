@@ -82,7 +82,7 @@
 // the two together cannot send more viewer mail than one could.
 import type { Hono } from "hono";
 import { parseEmail } from "./accounts.ts";
-import { auditStatement } from "./audit.ts";
+import { auditStatement, recordMailNotSent } from "./audit.ts";
 import { hashToken, newId } from "./auth.ts";
 import { mediaRole, onRole, type HostRole, type Hosts } from "./hosts.ts";
 import { apiError, json, noContent } from "./http.ts";
@@ -435,9 +435,11 @@ async function linkJob(scope: ViewerScope, deps: Deps, job: LinkJob): Promise<vo
   }
   const { to, target, origin } = job.link;
   let link: string;
+  let codeId: string;
   try {
     const code = scope.codePrefix + randomHex(20);
     const id = newId(scope.codeId);
+    codeId = id;
     const now = deps.now();
     await deps.db.run(`INSERT INTO ${scope.codeTable} (id, email, ${scope.target}, code_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`, [id, to, target, await hashToken(code), now, now + VIEWER_CODE_MS]);
     await deps.db.batch([auditStatement(deps, { event: "viewer_link_sent", subject: id })]);
@@ -451,7 +453,9 @@ async function linkJob(scope: ViewerScope, deps: Deps, job: LinkJob): Promise<vo
   } catch (err) {
     // Only a mail client's own fixed word is repeated: an error's text could hold the address.
     const reason = (err as { reason?: unknown } | null)?.reason;
-    console.error(`${VIEWER_LINES.mailFailed} (${typeof reason === "string" && MAIL_REASONS.includes(reason) ? reason : "failed"})`);
+    const word = typeof reason === "string" && MAIL_REASONS.includes(reason) ? reason : "failed";
+    console.error(`${VIEWER_LINES.mailFailed} (${word})`);
+    await recordMailNotSent(deps, "viewer_link", word, { subject: codeId });
   }
 }
 

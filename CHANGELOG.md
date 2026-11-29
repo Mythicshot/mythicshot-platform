@@ -2,6 +2,24 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.78 (2026-11-29)
+
+- The Cloudflare version can send mail: the same mail settings as the Node version, sent over the platform's TCP sockets (`src/cloudflare/mail.ts`, with the protocol shared in `src/smtp-core.ts`). A second server can be named with `SMTP2_*` and takes over when the first does not take a mail. Port 25 is not available there; the runbook lists what is still to be tried in a rehearsal.
+- On the Worker, a mail connection that never opens, or whose switch to an encrypted connection fails, is closed, and all mails one request sends share one 24 s bound.
+- A mail a person was told was on its way and that the mail server did not take now leaves an audit row `mail_not_sent` with the kind of mail and a reason word, never an address, on both targets.
+- `node scripts/claims-cloudflare.ts storage|billing <workspace id>` clears an unconfirmed storage mail or warning claim on a Cloudflare install. The record of the clearing is written first, so the worst half-done state is a record with nothing cleared.
+- Clearing a claim, on both targets, now leaves claims younger than one hour alone, since their mail may still be on its way, and says so.
+- The Worker template keeps the Worker's log lines, without the per-request lines.
+- `setup:cloudflare` warns when a mail password is written as a var instead of a secret, and never copies it into the install's file.
+
+## 0.1.77 (2026-11-28)
+
+- The safety copy tests itself once a day on the real buckets: a small file under `r2-check/safety-test/` in each live bucket is copied, read back, deleted and restored by the Worker's ordinary steps. A test not passed within 6 hours is reported as failed. `SAFETY_SELF_TEST` (`on` by default, `off` to disable).
+- After every run the safety copy writes `r2-check/safety-status.json` to the private bucket: the run's outcome, failed runs in a row, held and suspicious sides, the copy counts and each side's test. The runbook lists what to alert on.
+- This changes three statements of 0.1.73. A refused run still writes nothing anywhere, except this status file when the copy's sentinel and the private bucket's own marker were both found right first; a run stopped by a var that cannot be used still makes no call at all. The walk never copies, marks or counts anything under `r2-check/`; only the self-test copies its own file there. Restore on request is the only write to a live bucket outside `r2-check/`.
+- Restore requests under `r2-check/` are accepted only for the self-test's own file of that side with a real date; the install markers and the status file can never be restored or overwritten. The Worker deletes a test file from a live bucket only while it is byte for byte the file it wrote.
+- A run copies about one file fewer by default (the status file costs two calls), and up to four fewer in the few runs a day the test has work in.
+
 ## 0.1.76 (2026-11-28)
 
 - Optional `STRIPE_PRICE_ID_YEARLY`: with it, the plan is also sold yearly at $70 a year beside $7 a month. Without it the site sells the monthly price only, as before; the differences that remain are listed in the README.

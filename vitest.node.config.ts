@@ -28,7 +28,12 @@ export const R2_SUITES = [
 
 export default defineConfig({
   resolve: {
-    alias: { "#harness": fileURLToPath(new URL("./test/harness.node.ts", import.meta.url)) },
+    alias: {
+      "#harness": fileURLToPath(new URL("./test/harness.node.ts", import.meta.url)),
+      // The Worker's mail code imports the platform's sockets; outside the Workers runtime the
+      // tests that load it hand in sockets of their own, and this stand-in connects nowhere.
+      "cloudflare:sockets": fileURLToPath(new URL("./test/stub-cloudflare-sockets.ts", import.meta.url)),
+    },
   },
   test: {
     // The suite runs its files side by side, and with some two thousand tests a slow one

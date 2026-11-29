@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkDomain, checkName, DEPLOY_CONFIG, isCustomDomainFailure, main, parseArgs, readInstall, stripJsonComments, wranglerError, type Io, type WranglerResult } from "../scripts/setup-cloudflare.ts";
+import { checkDomain, checkName, DEPLOY_CONFIG, isCustomDomainFailure, main, parseArgs, passwordVarLine, readInstall, stripJsonComments, wranglerError, type Io, type WranglerResult } from "../scripts/setup-cloudflare.ts";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const DB_ID = "11111111-2222-3333-4444-555555555555";
@@ -990,4 +990,54 @@ describe("the two address settings (TOURS_HOST and APP_HOST)", () => {
       }
     });
   }
+});
+
+describe("the mail vars of a Worker install", () => {
+  it("update keeps the mail vars written by hand, and never a password written as a var", () => {
+    const root = mkdtempSync(join(tmpdir(), "setup-mail-"));
+    try {
+      const mailVars = { MAIL_MODE: "smtp", MAIL_FROM: "no-reply@example.test", SMTP_HOST: "mail.example.test", SMTP_PORT: "587", SMTP_USER: "no-reply@example.test", SMTP2_HOST: "backup.example.test", SMTP2_PORT: "465", SMTP2_USER: "backup@example.test" };
+      const vars = { PUBLIC_IMAGE_BASE: "", TOURS_HOST: "", APP_HOST: "", ...mailVars, SMTP_PASSWORD: "made-up-password", SMTP2_PASSWORD: "made-up-second" };
+      writeFileSync(join(root, DEPLOY_CONFIG), JSON.stringify({ name: "demo-platform", vars }));
+      const install = readInstall(root);
+      expect(install?.keptVars).toEqual(mailVars);
+      expect(JSON.stringify(install)).not.toContain("made-up");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a mail password written as a var", () => {
+  it("is warned about, by name only, on every run, and is not written back", async () => {
+    const account = fakeAccount();
+    const first = harness(account);
+    expect(await first.run("--yes")).toBe(0);
+    const path = join(first.root, DEPLOY_CONFIG);
+    writeFileSync(path, readFileSync(path, "utf8").replace(/"APP_HOST": ""/, `"APP_HOST": "", "SMTP_PASSWORD": "made-up-password", "SMTP2_PASSWORD": "made-up-second"`));
+    for (const argv of [["status"], ["update", "--yes"]]) {
+      const h = harness(account, { root: first.root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(0);
+      const said = text(h.out) + text(h.err);
+      for (const name of ["SMTP_PASSWORD", "SMTP2_PASSWORD"]) expect(said, argv.join(" ")).toContain(passwordVarLine(name, DEPLOY_CONFIG));
+      expect(said).not.toContain("made-up");
+    }
+    // `update` wrote the file without them.
+    expect(readFileSync(path, "utf8")).not.toContain("PASSWORD");
+    // The warning promises only what every run does: it does not say this run leaves it out.
+    expect(passwordVarLine("SMTP_PASSWORD", DEPLOY_CONFIG)).toContain("A run that writes the file (setup or update, without --dry-run) leaves it out of it.");
+  });
+
+  it("a password var in the checked-in wrangler.jsonc is warned about and never copied into the install's file", async () => {
+    const account = fakeAccount();
+    const first = harness(account);
+    const template = join(first.root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(/"APP_HOST": ""/, `"APP_HOST": "", "SMTP_PASSWORD": "made-up-password"`));
+    expect(await first.run("--yes")).toBe(0);
+    const said = text(first.out) + text(first.err);
+    expect(said).toContain(passwordVarLine("SMTP_PASSWORD", "wrangler.jsonc"));
+    expect(said).not.toContain("made-up");
+    expect(readFileSync(join(first.root, DEPLOY_CONFIG), "utf8")).not.toContain("PASSWORD");
+    expect(JSON.parse(stripJsonComments(readFileSync(join(first.root, DEPLOY_CONFIG), "utf8"))).vars).not.toHaveProperty("SMTP_PASSWORD");
+  });
 });

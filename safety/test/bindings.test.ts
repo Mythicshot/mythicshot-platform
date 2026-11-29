@@ -2,7 +2,7 @@
 // The check that the three bindings are this install's three buckets, before anything is done:
 // the sentinel in the copy bucket and the install marker in each live bucket, all with one id.
 import { beforeEach, describe, expect, it } from "vitest";
-import { SENTINEL_KEY, installMarkerKey, installMarkerText, runSafetyCopy, sentinelText, type Buckets } from "../run.ts";
+import { SENTINEL_KEY, STATUS_KEY, installMarkerKey, installMarkerText, runSafetyCopy, sentinelText, type Buckets } from "../run.ts";
 import { DEFAULTS, INSTALL_ID, fresh, keysOf, markInstall, putFile, runOnce, wrapped } from "./harness.ts";
 
 const FILE_TOOLS = Object.values(import.meta.glob("../../src/node/file-tools.ts", { query: "?raw", import: "default", eager: true }))[0] as string;
@@ -15,12 +15,17 @@ beforeEach(async () => {
   await putFile(b.livePublic, "p/a", "a");
 });
 
-/** A run on `buckets` that must refuse: answers the reason; fails if it wrote anything anywhere. */
-async function refused(buckets: Buckets, hooks?: Parameters<typeof wrapped>[1]): Promise<string> {
-  const w = wrapped(buckets, hooks);
+/**
+ * A run on `buckets` that must refuse: answers the reason; fails if it wrote anything anywhere.
+ * With `status`, the one case where the copy bucket and the private bucket were both proven
+ * this install's first, it must write the status file to the private bucket and nothing else,
+ * with five calls more; the caller says which case it is, never the refusal's own text.
+ */
+async function refused(buckets: Buckets, opts: { status?: boolean; hooks?: Parameters<typeof wrapped>[1] } = {}): Promise<string> {
+  const w = wrapped(buckets, opts.hooks);
   const r = await runSafetyCopy(w.buckets, DEFAULTS, Date.now);
-  expect(w.writes()).toEqual([]);
-  expect(w.calls()).toBeLessThanOrEqual(5);
+  expect(w.writes()).toEqual(opts.status === true ? [`livePrivate.put ${STATUS_KEY}`] : []);
+  expect(w.calls()).toBeLessThanOrEqual(opts.status === true ? 10 : 5);
   if (r.outcome !== "misconfigured") throw new Error(`not refused: ${JSON.stringify(r)}`);
   return r.setting;
 }
@@ -58,12 +63,12 @@ describe("the install markers", () => {
     expect(await refused(b)).toBe("LIVE_PRIVATE: no install marker");
     await markInstall(b);
     await b.livePublic.delete(installMarkerKey("public"));
-    expect(await refused(b)).toBe("LIVE_PUBLIC: no install marker");
+    expect(await refused(b, { status: true })).toBe("LIVE_PUBLIC: no install marker");
   });
 
   it("refuse an install marker of another install", async () => {
     await b.livePublic.put(installMarkerKey("public"), installMarkerText("public", OTHER_ID));
-    expect(await refused(b)).toBe("LIVE_PUBLIC: install marker of another install or role");
+    expect(await refused(b, { status: true })).toBe("LIVE_PUBLIC: install marker of another install or role");
   });
 
   it("refuse another install's three buckets as a whole", async () => {
@@ -91,7 +96,7 @@ describe("the install markers", () => {
 
   it("refuse a live bucket that holds the copy's sentinel", async () => {
     await b.livePublic.put(SENTINEL_KEY, sentinelText(INSTALL_ID));
-    expect(await refused(b)).toBe("LIVE_PUBLIC: holds the sentinel");
+    expect(await refused(b, { status: true })).toBe("LIVE_PUBLIC: holds the sentinel");
   });
 
   it("fail closed when a read throws: refused, nothing written", async () => {
