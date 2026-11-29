@@ -810,7 +810,7 @@ Run `npm run setup:cloudflare -- update`, which deploys and keeps the mail vars 
 > [!WARNING]
 > Never put `SMTP_PASSWORD` or `SMTP2_PASSWORD` in `vars`: vars are plain text in the file and in the dashboard. Set them only with `wrangler secret put`.
 
-If one is written there anyway, every run of `npm run setup:cloudflare` says so, naming the setting and never the value, and `update` leaves it out of the file it writes: change the mailbox password at your provider, since the old one has been readable, and set the new one as a secret.
+If one is written there anyway, in `wrangler.deploy.jsonc` or in the checked-in `wrangler.jsonc`, every run of `npm run setup:cloudflare` says so, naming the setting and the file and never the value, and a run that writes `wrangler.deploy.jsonc` (setup or `update`, without `--dry-run`) leaves it out; one in `wrangler.jsonc` is never copied into it. Change the mailbox password at your provider, since the old one has been readable, and set the new one as a secret.
 
 To switch mail off again, set `"MAIL_MODE": "off"` (or remove the line) and run `update`; the secret can stay, or be removed with `npx wrangler secret delete SMTP_PASSWORD --config wrangler.deploy.jsonc`.
 

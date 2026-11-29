@@ -314,6 +314,8 @@ export function deployConfigText(root: string, install: Install & { databaseId: 
   // (HOME_URL), the address of the copy's source code (SOURCE_URL) or a mail var set by hand
   // in the install's file is written back as it was, too.
   c.vars = { ...(c.vars ?? {}), PUBLIC_IMAGE_BASE: install.publicImageBase, ...(install.hostVars ?? {}), ...(install.keptVars ?? {}) };
+  // A mail password is a secret: one written as a var in the template is never copied (main warns of it).
+  for (const name of PASSWORD_VARS) delete c.vars[name];
   const pending =
     install.domain && install.pending
       ? `// setup:cloudflare: address ${install.domain} confirmed, not attached yet; attached before: ${install.pending.previous ?? "none"}\n`
@@ -965,23 +967,31 @@ It never deletes a database, bucket, Worker or secret. See ${DOCS.runbook}.`;
 /** The mail passwords, which are Worker secrets (src/cloudflare/mail.ts) and never vars. */
 const PASSWORD_VARS = ["SMTP_PASSWORD", "SMTP2_PASSWORD"] as const;
 
-/** The warning for a mail password found written as a var. It names the setting, never its value. */
-export function passwordVarLine(name: string): string {
-  return `WARNING: ${name} is written as a var in ${DEPLOY_CONFIG}, where anyone who sees the file or the dashboard can read it. Change the mailbox password at your mail provider, set the new one with \`npx wrangler secret put ${name} --config ${DEPLOY_CONFIG}\`, and delete the line. This command leaves it out of the file it writes.`;
+/**
+ * The warning for a mail password found written as a var in `file` (the install's file, or the
+ * checked-in template). It names the setting and the file, never the value, and promises only
+ * what every run that writes the install's file does: a status or a dry run writes nothing.
+ */
+export function passwordVarLine(name: string, file: string): string {
+  return `WARNING: ${name} is written as a var in ${file}, where anyone who sees the file or the dashboard can read it. Change the mailbox password at your mail provider, set the new one with \`npx wrangler secret put ${name} --config ${DEPLOY_CONFIG}\`, and delete the line. A run that writes the file (setup or update, without --dry-run) leaves it out of it.`;
 }
 
-/** The warnings for the mail passwords the install's file holds as vars; none when it holds none or cannot be read. */
+/** The mail passwords each of the two files holds as vars, as warnings; none for a file that holds none or cannot be read. */
 function passwordVarLines(root: string): string[] {
-  const path = join(root, DEPLOY_CONFIG);
-  if (!existsSync(path)) return [];
-  let vars: unknown;
-  try {
-    vars = readJsonc(path).vars;
-  } catch {
-    return [];
+  const lines: string[] = [];
+  for (const file of [BASE_CONFIG, DEPLOY_CONFIG]) {
+    const path = join(root, file);
+    if (!existsSync(path)) continue;
+    let vars: unknown;
+    try {
+      vars = readJsonc(path).vars;
+    } catch {
+      continue;
+    }
+    if (vars === null || typeof vars !== "object") continue;
+    for (const name of PASSWORD_VARS) if (Object.hasOwn(vars as object, name)) lines.push(passwordVarLine(name, file));
   }
-  if (vars === null || typeof vars !== "object") return [];
-  return PASSWORD_VARS.filter((name) => Object.hasOwn(vars as object, name)).map(passwordVarLine);
+  return lines;
 }
 
 /** Runs the command; returns the exit code. */

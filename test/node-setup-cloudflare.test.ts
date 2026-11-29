@@ -1019,10 +1019,25 @@ describe("a mail password written as a var", () => {
       const h = harness(account, { root: first.root });
       expect(await h.run(...argv), argv.join(" ")).toBe(0);
       const said = text(h.out) + text(h.err);
-      for (const name of ["SMTP_PASSWORD", "SMTP2_PASSWORD"]) expect(said, argv.join(" ")).toContain(passwordVarLine(name));
+      for (const name of ["SMTP_PASSWORD", "SMTP2_PASSWORD"]) expect(said, argv.join(" ")).toContain(passwordVarLine(name, DEPLOY_CONFIG));
       expect(said).not.toContain("made-up");
     }
     // `update` wrote the file without them.
     expect(readFileSync(path, "utf8")).not.toContain("PASSWORD");
+    // The warning promises only what every run does: it does not say this run leaves it out.
+    expect(passwordVarLine("SMTP_PASSWORD", DEPLOY_CONFIG)).toContain("A run that writes the file (setup or update, without --dry-run) leaves it out of it.");
+  });
+
+  it("a password var in the checked-in wrangler.jsonc is warned about and never copied into the install's file", async () => {
+    const account = fakeAccount();
+    const first = harness(account);
+    const template = join(first.root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(/"APP_HOST": ""/, `"APP_HOST": "", "SMTP_PASSWORD": "made-up-password"`));
+    expect(await first.run("--yes")).toBe(0);
+    const said = text(first.out) + text(first.err);
+    expect(said).toContain(passwordVarLine("SMTP_PASSWORD", "wrangler.jsonc"));
+    expect(said).not.toContain("made-up");
+    expect(readFileSync(join(first.root, DEPLOY_CONFIG), "utf8")).not.toContain("PASSWORD");
+    expect(JSON.parse(stripJsonComments(readFileSync(join(first.root, DEPLOY_CONFIG), "utf8"))).vars).not.toHaveProperty("SMTP_PASSWORD");
   });
 });
