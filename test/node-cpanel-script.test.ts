@@ -93,7 +93,7 @@ afterAll(stopAll);
  * on Windows took 0.36 s then (100 in 36 s), 0.53 to 0.58 s on a busy machine.
  *
  * Measured on 2026-11-28, alone, in seconds: backup 78, admin 351, notices 249, restricted 301,
- * R2 424, items 166; prune (added 2026-11-28) PRUNE_SECONDS. With two whole suites side by side they took 1.5 to 5 times as long (the
+ * R2 424, items 166; prune 182 (measured alone on 2026-11-28 with the Bash file run directly). With two whole suites side by side they took 1.5 to 5 times as long (the
  * restricted group more than 1500 s), so a run that busy can still cross these. A hung group is
  * stopped within half an hour; should every group hang, this file takes about 1 h 50 min (the
  * six budgets add up to 6560 s). The earlier limits of 280 and 560 s were crossed at random.
