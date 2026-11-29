@@ -410,19 +410,20 @@ The Worker has no address, and every request it is sent gets an empty 404, whate
 
 | Binding | Bucket | What the Worker does with it |
 |---|---|---|
-| `LIVE_PRIVATE` | The app's private bucket (`demo-platform-drafts`) | Reads it, and writes to it only to restore a key it does not hold |
-| `LIVE_PUBLIC` | The app's public bucket (`demo-platform-public`) | The same |
+| `LIVE_PRIVATE` | The app's private bucket (`demo-platform-drafts`) | Reads it, and writes to it only a restored key it did not hold, its daily test file `r2-check/safety-test/<date>-private.txt`, and the status file `r2-check/safety-status.json` |
+| `LIVE_PUBLIC` | The app's public bucket (`demo-platform-public`) | Reads it, and writes to it only a restored key it did not hold and its daily test file `r2-check/safety-test/<date>-public.txt` |
 | `COPY` | The copy bucket (`demo-platform-safety`) | Reads and writes it |
 
-Each run first checks that the three bindings are this install's buckets, using reads only. At setup the operator chooses an install id and writes three small markers with it (below): the sentinel `state/safety-copy-bucket.txt` in the copy bucket, and `r2-check/safety-private.txt` and `r2-check/safety-public.txt` in the live buckets, each naming its role. A run refuses when a marker is missing, cannot be read, is larger than a marker can be, names another role or another id, or when a live bucket holds the copy's sentinel; a read that fails refuses the run too. So a binding to a wrong bucket, two swapped live bindings, or another install's buckets are refused before anything is done. A refused run logs `misconfigured` with what is wrong, such as `COPY: no sentinel` or `LIVE_PRIVATE: no install marker`, on the error stream, and writes nothing to any bucket. The markers live under `r2-check/`, the prefix of the server version's own check objects: the Worker never copies anything under it, the app never serves it, and the server version's `files-copy` leaves it out of what it copies and of what `--remove-extra` removes.
+Each run first checks that the three bindings are this install's buckets, using reads only. At setup the operator chooses an install id and writes three small markers with it (below): the sentinel `state/safety-copy-bucket.txt` in the copy bucket, and `r2-check/safety-private.txt` and `r2-check/safety-public.txt` in the live buckets, each naming its role. A run refuses when a marker is missing, cannot be read, is larger than a marker can be, names another role or another id, or when a live bucket holds the copy's sentinel; a read that fails refuses the run too. So a binding to a wrong bucket, two swapped live bindings, or another install's buckets are refused before anything is done. A refused run logs `misconfigured` with what is wrong, such as `COPY: no sentinel` or `LIVE_PRIVATE: no install marker`, on the error stream, and writes nothing to any bucket, but the status file in the private bucket when the copy's sentinel and the private bucket's marker were both found right first ([The daily self-test and the status file](#the-daily-self-test-and-the-status-file)). The markers live under `r2-check/`, the prefix of the server version's own check objects: the Worker never copies anything under it, the app never serves it, and the server version's `files-copy` leaves it out of what it copies and of what `--remove-extra` removes.
 
 Then, from where the last run stopped:
 
 1. Answers the restore requests (below).
-2. Copies every live object the copy does not hold yet to `private/<key>` or `public/<key>`, streamed, with its content type and cache line, and records the source's etag and size on the copy. A copy is never overwritten: an object whose etag or size no longer matches its copy is counted as `changedKept` and the first copy stays. The app never reuses a key for other bytes in normal use.
-3. For every copy whose live object is gone, writes an empty marker `missing/<side>/<key>`; its own upload time is when the absence was first seen. A live object that is back has its marker removed.
-4. Deletes a copy, then its marker, once the marker is as old as the retention (`SAFETY_RETENTION_DAYS`, 30 by default). A copy is never deleted without such a marker.
-5. Logs one line of counts and keeps it as `state/last-run.json` in the copy bucket.
+2. Does the next step of the day's self-test, which proves on the real buckets that a file can be copied and brought back ([below](#the-daily-self-test-and-the-status-file)).
+3. Copies every live object the copy does not hold yet to `private/<key>` or `public/<key>`, streamed, with its content type and cache line, and records the source's etag and size on the copy. A copy is never overwritten: an object whose etag or size no longer matches its copy is counted as `changedKept` and the first copy stays. The app never reuses a key for other bytes in normal use.
+4. For every copy whose live object is gone, writes an empty marker `missing/<side>/<key>`; its own upload time is when the absence was first seen. A live object that is back has its marker removed.
+5. Deletes a copy, then its marker, once the marker is as old as the retention (`SAFETY_RETENTION_DAYS`, 30 by default). A copy is never deleted without such a marker.
+6. Writes the status file `r2-check/safety-status.json` to the private bucket, then logs one line of counts and keeps it as `state/last-run.json` in the copy bucket.
 
 ### The guards
 
@@ -440,7 +441,7 @@ The run decides new markers in batches. A batch that would go over what is left 
 > [!WARNING]
 > Lowering `SAFETY_RETENTION_DAYS` makes every marker older than the new value due at once: up to the daily allowance of copies per side are deleted each day until they are gone, and the bucket lock no longer protects copies older than its own 30 days.
 
-A value that cannot be used (a retention outside 1 to 3650 days, a share outside 0 to 100, a cap outside 1 to 100, a floor outside 0 to 1000, a call budget outside 40 to 900, an allowance that is not a date) stops every run until it is fixed. The log line names the setting; nothing is written, so `state/last-run.json` keeps the last run that worked.
+A value that cannot be used (a retention outside 1 to 3650 days, a share outside 0 to 100, a cap outside 1 to 100, a floor outside 0 to 1000, a call budget outside 40 to 900, an allowance that is not a date, a `SAFETY_SELF_TEST` other than `on`, `off` or empty) stops every run until it is fixed. The log line names the setting; nothing is read or written, not even the status file, so `state/last-run.json` and `r2-check/safety-status.json` keep the last run that worked, and their `at` grows old.
 
 ### When a side is held
 
@@ -468,13 +469,95 @@ On an install with little to do, where every run is a whole pass, a deleted file
 
 ### Calls, and a run stopped part-way
 
-A run makes at most `SAFETY_CALL_BUDGET` storage calls, 40 by default, the same figure the app holds each request to ([Per-request limits on the Free plan](#per-request-limits-on-the-free-plan)), and stops at the last file it finished; the next run carries on from there. Checking the bindings takes five calls, the lease two, reading the two sides' objects in `hold/` two, and saving the position and the summary two more; copying a file takes two. So a run copies about 10 new files by default, and a large first copy, or many new files at once, takes several runs. Restore requests take at most half of a run, so a large backlog of them slows copying until it is answered. The var can raise the budget to 900. **Unconfirmed:** the Paid plan's per-invocation limit was not read for this; 900 stays below the 1,000 subrequests it was last known to allow. Check the [Workers limits page](https://developers.cloudflare.com/workers/platform/limits/) before raising it, and whether a run's CPU time stays within your plan's limit, which has not been measured.
+A run makes at most `SAFETY_CALL_BUDGET` storage calls, 40 by default, the same figure the app holds each request to ([Per-request limits on the Free plan](#per-request-limits-on-the-free-plan)), and stops at the last file it finished; the next run carries on from there. Checking the bindings takes five calls, the lease two, reading the two sides' objects in `hold/` two, and saving the position, reading and writing the status file and saving the summary four more; copying a file takes two. So a run copies about 9 new files by default, up to 4 fewer in the few runs a day the self-test has work in ([below](#the-daily-self-test-and-the-status-file)), and a large first copy, or many new files at once, takes several runs. Restore requests take at most half of a run, so a large backlog of them slows copying until it is answered. The var can raise the budget to 900. **Unconfirmed:** the Paid plan's per-invocation limit was not read for this; 900 stays below the 1,000 subrequests it was last known to allow. Check the [Workers limits page](https://developers.cloudflare.com/workers/platform/limits/) before raising it, and whether a run's CPU time stays within your plan's limit, which has not been measured.
 
-On a large install, check that the Worker can mark files as fast as the cap needs: the markers it can make in a day, times the retention, should be at least the cap's share of the largest side. With hourly runs and about 15 new markers a run at the default budget, that is about 360 a day, or 10,800 in 30 days, which covers a side of up to about 43,000 copies at 25%; above that, raise `SAFETY_CALL_BUDGET`, which adds about one new marker a run for each extra call. Whatever the size, watch `newlyMissing` in the log: a steady stream of new markers that no deletion in the app explains is the sign to act on, before anything expires.
+On a large install, check that the Worker can mark files as fast as the cap needs: the markers it can make in a day, times the retention, should be at least the cap's share of the largest side. With hourly runs and about 14 new markers a run at the default budget, that is about 336 a day, or about 10,000 in 30 days, which covers a side of up to about 40,000 copies at 25%; above that, raise `SAFETY_CALL_BUDGET`, which adds about one new marker a run for each extra call. Whatever the size, watch `newlyMissing` in the log: a steady stream of new markers that no deletion in the app explains is the sign to act on, before anything expires.
 
 Two runs never work at once: a run takes a lease, `state/run.json`, with a write that only succeeds if nobody else wrote it first, and a run that finds it taken logs `"busy":true` and does nothing. The lease lasts 30 minutes, a run starts no new step after 10, and Cloudflare stops a scheduled run long before 30 (see the [Workers limits page](https://developers.cloudflare.com/workers/platform/limits/)). Every step can be repeated without harm: copies and markers are only written where none exists yet.
 
 A run saves its position in `state/run.json` about every ten calls, with the same conditional write, so a run that Cloudflare stops part-way loses little: once its lease has expired, the next run carries on from the last saved position. Such a run writes no summary, so check that the `at` in `state/last-run.json` is recent: a summary more than a few hours old means runs are not finishing.
+
+### The daily self-test and the status file
+
+Once a UTC day, for each side, the Worker proves on the real buckets that a file can be copied and brought back, with its own ordinary steps: the same copy step as every file, and an ordinary restore request answered like the operator's. It is on by default; `SAFETY_SELF_TEST` set to `"off"` turns it off and leaves the test's copies where they are.
+
+The steps of one side, one per run:
+
+1. The first run of the day writes a small test file, `r2-check/safety-test/<YYYY-MM-DD>-<side>.txt` (a fixed line, the date and a random line), to the side's live bucket, only where there is none, and copies it to `<side>/r2-check/safety-test/...` in the copy bucket. The test's record, with the file's SHA-256, is kept in `state/run.json`.
+2. The next run reads the copy back and compares it byte for byte, deletes the live test file, removes any answer left in `restored/` from an earlier try, so an old answer is never read as this one's, and writes the restore request `restore/<side>/r2-check/safety-test/<YYYY-MM-DD>-<side>.txt`.
+3. The next run's restore step answers that request like any other; the test then checks that the answer is `restored` and compares the restored live file byte for byte. The side has passed.
+4. A later run deletes the live test file, the request and its result, once the record that the test is over has been saved, so a run cut short can only do a step again, never skip one.
+
+Only one test restore is asked for at a time, so the public side waits for the private side's: with hourly runs, the private side passes on the third run of the day and the public side on the fifth. A step that cannot complete is tried again in the next run, and is counted under `failed` with the step `self-test`. A test not passed 6 hours after it started is failed with a short reason, such as `the copy differs from the test file` or `not passed within 6 hours, at step copied: could not ask for the restore`, named in the run's `failures`. A new UTC day starts a new test whatever the old one's step; one not finished by then fails with `not finished before its UTC day ended`. The test deletes its live file only after reading it and finding the SHA-256 it recorded, both before asking for the restore and when it tidies up; a file under its name that is not its own fails the day's test with `a file the test did not write is in its place`, keeps the reason of a test that had already failed, and is never deleted, then or later. R2 has no conditional delete, so a write in the few milliseconds between that read and the delete is not caught.
+
+The test files live under `r2-check/`, which the walk passes over: they never get a missing marker, never count against the daily allowance or the cap, never cause a hold, `empty-live-listing` or `fresh-state`, and a hold does not stop the test. Their copies and restores are not counted in `copied`, `restored` or the other counts. Under `r2-check/`, a restore request is accepted only for `r2-check/safety-test/<YYYY-MM-DD>-<side>.txt` of the request's own side with a real date; one for an install marker, the status file or any other key there is refused and removed as before, and a restore never overwrites.
+
+The test's copies are under the bucket lock like every copy. The test deletes its own copies once both their upload time and the date in their name are older than `SAFETY_RETENTION_DAYS` plus one day, at most three a side per run, in a run after the side's test of the day is over; nothing else ever deletes them. A delete the lock or the storage refuses, such as under a lock longer than the retention, is counted under `failed` with the step `self-test-clean-up`, ends that side's clean-up for the day and is tried again the next day, so it costs one run of failures a day and never one every hour; it never stops the run.
+
+While the test has something to do, a run keeps 8 calls for it, the restore of its file (5 calls) included, and gives back what it does not use: such a run copies at most 4 files fewer. With hourly runs that is the first five or six runs of the day; after that the test makes no call until the next day. The test never runs in a run refused at the bindings check.
+
+After every run that got past the bindings check, the Worker overwrites `r2-check/safety-status.json` in the private bucket, for the app to read, at a cost of two calls: reading the last one, which carries the count of bad runs over runs that cannot save the state, and writing the new one. A busy run does not write it: the run holding the lease writes it at its end, and a lease left by a stopped run expires within 30 minutes, so the next run writes it, while a busy run's write could land after the holder's and hide its result. A run whose lease was taken over does not write it either. A run refused at the bindings check writes it, as `misconfigured`, only when the copy's sentinel and the private bucket's own install marker were both found right first, so only for a fault in `LIVE_PUBLIC`, with the test records and the counts read from the copy bucket; otherwise it writes nothing anywhere. Its shape:
+
+```json
+{
+  "v": 1,
+  "at": "2026-11-29T06:00:00.000Z",
+  "run": {
+    "outcome": "ran",
+    "finished": true,
+    "failed": 1,
+    "failedRunsInARow": 1,
+    "held": ["private"],
+    "suspicious": [{ "side": "private", "why": "held" }],
+    "copies": { "private": 123, "public": 45 }
+  },
+  "tests": {
+    "private": { "day": "2026-11-29", "step": "passed", "at": "2026-11-29T02:00:00.000Z", "lastPassedDay": "2026-11-29" },
+    "public": { "day": "2026-11-29", "step": "failed", "at": "2026-11-29T06:00:00.000Z", "error": "the copy differs from the test file", "lastPassedDay": "2026-11-28" }
+  }
+}
+```
+
+| Field | What it holds |
+|---|---|
+| `at` | When the run started |
+| `outcome` (in `run`) | `ran`, `misconfigured`, or `error` when a storage call failed while the lease was being taken; never `busy` |
+| `finished`, `failed` (in `run`) | As in the log line. For `misconfigured` and `error`, `false` and 0, or 1 when the last status file could not be read |
+| `failedRunsInARow` (in `run`) | Runs in a row with an outcome other than `ran`, or with `failed` above 0; a `ran` run without a failure sets it to 0. It is kept in `state/run.json`, which the app's key cannot reach, and only shown here; runs that cannot save the state (`misconfigured`, `error`) carry it on through the last status file, so a Worker refused every hour counts up and a fresh `at` never makes it look healthy. A lost state starts it again from 0 |
+| `held` (in `run`) | The sides that are held |
+| `suspicious` (in `run`) | Each `suspicious` report of the run, as its side and its reason only |
+| `copies` (in `run`) | Each side's copies as the last finished pass counted them, the test's own left out; `null` until a pass of that side has finished |
+| `private`, `public` (in `tests`) | The side's latest test: its day, its step (`planted`, `copied`, `restore-requested`, `passed` or `failed`), when the step last changed, `error` only when failed, and the last day it passed (`null` when none is known); `null` as a whole when no test is recorded, such as on a new install, with the test off from the start, or after a lost state. `lastPassedDay` can be the day of a test now `failed`: when a file that is not the test's own was found in its place after the pass |
+
+No key of a file is in it, and an `error` is one of the Worker's own short texts. The app's own access key can write the private bucket, so the file says what the Worker last wrote only as long as nothing else wrote over it.
+
+What to alert on, from the status file:
+
+- `outcome` other than `ran`.
+- `failedRunsInARow` of 3 or more, which also covers `failed` above 0 in three status files in a row.
+- `at` older than 6 hours: runs are not finishing, or a setting stops them (such a run writes nothing).
+- A side in `held` or in `suspicious`.
+- A test whose `step` is `failed`.
+- A side whose `lastPassedDay` is neither today nor yesterday (UTC).
+
+Turning the test off with `SAFETY_SELF_TEST` `"off"` stops every call it makes at once, even in the middle of a day's test, so it can leave behind: the day's live test file, `r2-check/safety-test/<YYYY-MM-DD>-<side>.txt` in either live bucket; a restore request for it, which the ordinary restore step still answers, writing the file back to its live bucket; its answer under `restored/<side>/r2-check/safety-test/`; and the test's copies under `<side>/r2-check/safety-test/`, which nothing deletes while the test is off. All of them are harmless and under `r2-check/`. To remove them by hand, with the date filled in, delete each side's request first, or the next run writes the live file back; then the live files, the answers, and the copies only once they are older than the lock's 30 days:
+
+```sh
+npx wrangler r2 object delete demo-platform-safety/restore/private/r2-check/safety-test/2026-11-29-private.txt --remote
+npx wrangler r2 object delete demo-platform-safety/restore/public/r2-check/safety-test/2026-11-29-public.txt --remote
+npx wrangler r2 object delete demo-platform-drafts/r2-check/safety-test/2026-11-29-private.txt --remote
+npx wrangler r2 object delete demo-platform-public/r2-check/safety-test/2026-11-29-public.txt --remote
+npx wrangler r2 object delete demo-platform-safety/restored/private/r2-check/safety-test/2026-11-29-private.txt --remote
+npx wrangler r2 object delete demo-platform-safety/restored/public/r2-check/safety-test/2026-11-29-public.txt --remote
+npx wrangler r2 object delete demo-platform-safety/private/r2-check/safety-test/2026-11-29-private.txt --remote
+npx wrangler r2 object delete demo-platform-safety/public/r2-check/safety-test/2026-11-29-public.txt --remote
+```
+
+**Unconfirmed:** these commands have not been run; their options are read from Wrangler's source.
+
+The public bucket's test file can be read on the public bucket's own address, if it was given one ([a separate address for images](#optional-later-step-a-separate-address-for-images)), like its install marker: it holds a date and a random line only.
+
+**Unconfirmed:** none of this has run on real buckets. In particular: that R2 refuses a delete of a locked copy with an error, as the clean-up expects; that R2 answers a delete of a key that is not there with success, which the tidy-up and a step done again rely on; that a test copy can be deleted once it is older than the lock; and the conditional writes the test relies on (a test file written only where none is), which were checked on the local simulation only.
 
 ### Create the copy bucket, its sentinel and its lock
 
@@ -506,7 +589,7 @@ npx wrangler r2 bucket lock add demo-platform-safety copies-private private/ --r
 npx wrangler r2 bucket lock add demo-platform-safety copies-public public/ --retention-days 30
 ```
 
-The lock covers only `private/` and `public/`, which the Worker writes once and deletes only after the retention; `missing/`, `restore/`, `restored/`, `hold/` and `state/` stay outside it. It protects a copy only while the copy is younger than the lock's 30 days: an older copy, such as one of a file deleted months after it was uploaded, can be deleted by anything that can reach the bucket. A write or delete the lock refuses is counted under `failed` and tried again in a later run; it never stops the run. Wrangler asks to confirm each rule. **Unconfirmed:** these commands have not been run (their arguments are read from Wrangler's source), nor whether a lock allows the Worker to delete a copy older than 30 days, which it is expected to.
+The lock covers only `private/` and `public/`, which the Worker writes once and deletes only after the retention (the self-test's own copies under `<side>/r2-check/safety-test/` after the retention and a day); `missing/`, `restore/`, `restored/`, `hold/` and `state/` stay outside it. It protects a copy only while the copy is younger than the lock's 30 days: an older copy, such as one of a file deleted months after it was uploaded, can be deleted by anything that can reach the bucket. A write or delete the lock refuses is counted under `failed` and tried again in a later run; it never stops the run. Wrangler asks to confirm each rule. **Unconfirmed:** these commands have not been run (their arguments are read from Wrangler's source), nor whether a lock allows the Worker to delete a copy older than 30 days, which it is expected to.
 
 > [!WARNING]
 > Whatever can reach the copy bucket can destroy it: never give the app's own access key access to it, and remember that any API token with R2 access to the whole account reaches it too, the token Wrangler signs in with included.
@@ -529,7 +612,13 @@ The Worker's log shows one line per run (`npx wrangler tail -c safety/wrangler.d
 npx wrangler r2 object get demo-platform-safety/state/last-run.json --pipe --remote
 ```
 
-The line holds counts only: `copied`, `alreadyThere`, `changedKept`, `newlyMissing`, `heldBack`, `reappeared`, `expired`, `expiryDeferred`, `restored`, `skipped`, `notInCopy`, `restoreFailed`, `orphanMarkers`, `vanished`, `ignored`, `failed`, `suspicious`, `released`, `calls`, and `finished`, which is `false` when the next run carries on. No key of a file is in it, except in `failures`, which names the first five failures. A run with a failure, a suspicious or held side, or a lease it lost is logged as an error. `--remote` makes Wrangler read the account and not its local simulation. **Unconfirmed:** these commands have not been run; their options are read from Wrangler's source.
+The line holds counts only: `copied`, `alreadyThere`, `changedKept`, `newlyMissing`, `heldBack`, `reappeared`, `expired`, `expiryDeferred`, `restored`, `skipped`, `notInCopy`, `restoreFailed`, `orphanMarkers`, `vanished`, `ignored`, `failed`, `suspicious`, `released`, `calls`, and `finished`, which is `false` when the next run carries on. No key of a file is in it, except in `failures`, which names the first five failures; a failure of the self-test has the step `self-test`, `self-test-tidy` or `self-test-clean-up` and names only its own key under `r2-check/`, and a failed status file has the step `status`. A run with a failure, a suspicious or held side, or a lease it lost is logged as an error. `--remote` makes Wrangler read the account and not its local simulation. The status file is in the private bucket:
+
+```sh
+npx wrangler r2 object get demo-platform-drafts/r2-check/safety-status.json --pipe --remote
+```
+
+**Unconfirmed:** these commands have not been run; their options are read from Wrangler's source.
 
 ### Bring a file back
 
@@ -553,7 +642,7 @@ npx wrangler r2 object get demo-platform-safety/restored/private/<key> --pipe --
 | `not-in-copy` | The copy holds no such key on that side |
 | `failed` | Three tries of this request failed; `error` says why. The request is removed, so write it again to retry |
 
-This is the only time the Worker writes to a live bucket, and it never overwrites: the private side of the copy only ever goes back to the private bucket, and the public side to the public bucket. A request whose name is not a side and a key the app could have written is removed and counted as a failure, and nothing else is touched. The app shows a file again only while its database row still points at it: after a wrongly deleted tour, restore the row too (see [Back up and restore](#back-up-and-restore)). **Unconfirmed:** these two commands have not been run.
+Besides the self-test's file and the status file, both under `r2-check/`, this is the only time the Worker writes to a live bucket, and it never overwrites: the private side of the copy only ever goes back to the private bucket, and the public side to the public bucket. A request whose name is not a side and a key the app could have written, outside `r2-check/`, is removed and counted as a failure, and nothing else is touched; under `r2-check/`, only the self-test's own file of that side is accepted. The app shows a file again only while its database row still points at it: after a wrongly deleted tour, restore the row too (see [Back up and restore](#back-up-and-restore)). **Unconfirmed:** these two commands have not been run.
 
 ### What it does not cover
 
