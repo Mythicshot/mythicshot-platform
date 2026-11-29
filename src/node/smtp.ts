@@ -40,10 +40,12 @@ export type SmtpReason = "connect" | "tls" | "auth" | "refused" | "timeout";
  * Where a failure happened, for the monitor's record of the site's mail (src/mail-record.ts)
  * only: `checked` when this client's own check turned the mail down before any connection,
  * `recipient` when the server refused the recipient (RCPT TO), `conversation` for anything else
- * (reaching the server, TLS, the sign-in, the rest of the conversation, a wait). Nothing decides
+ * (reaching the server, TLS, the sign-in, the rest of the conversation, a wait); `queue` when the
+ * mail thread's queue was full (src/node/mail-thread.ts) and the mail was never handed to a
+ * connection. Nothing decides
  * on it but that record: the reason and `bodyWritten` are what they were before it existed.
  */
-export type SmtpStage = "checked" | "recipient" | "conversation";
+export type SmtpStage = "checked" | "recipient" | "queue" | "conversation";
 
 /**
  * The only error this file throws. Its text is `smtp: <reason>` and nothing else.
@@ -62,7 +64,7 @@ export class SmtpError extends Error {
     this.reason = reason;
     // The other three end the conversation before any message, whatever the caller says.
     this.bodyWritten = bodyWritten === true && (reason === "refused" || reason === "timeout");
-    this.stage = stage === "checked" || stage === "recipient" ? stage : "conversation";
+    this.stage = stage === "checked" || stage === "recipient" || stage === "queue" ? stage : "conversation";
   }
 }
 

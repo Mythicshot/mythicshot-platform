@@ -124,7 +124,7 @@ export function answerFor(id: number, error: unknown): MailAnswer {
 export function failureOf(answer: unknown): SmtpError | null {
   if (isRecord(answer) && answer.ok === true) return null;
   if (isRecord(answer) && answer.ok === false && typeof answer.reason === "string" && (REASONS as readonly string[]).includes(answer.reason) && typeof answer.bodyWritten === "boolean") {
-    const stage = answer.stage === "checked" || answer.stage === "recipient" ? answer.stage : "conversation";
+    const stage = answer.stage === "checked" || answer.stage === "recipient" || answer.stage === "queue" ? answer.stage : "conversation";
     return new SmtpError(answer.reason as SmtpReason, answer.bodyWritten, stage);
   }
   return new SmtpError("refused", true);
@@ -345,7 +345,7 @@ export function workerMailer(s: SmtpSettings, options: WorkerMailerOptions = {})
       return new Promise<void>((resolve, reject) => {
         if (closed) return reject(notSent());
         if (!isRecord(mail) || typeof mail.to !== "string" || typeof mail.subject !== "string" || typeof mail.text !== "string") return reject(new SmtpError("refused", false, "checked"));
-        if (queue.length >= MAIL_QUEUE_MAX) return reject(notSent());
+        if (queue.length >= MAIL_QUEUE_MAX) return reject(new SmtpError("refused", false, "queue"));
         lastId += 1;
         const pending: Pending = { request: { id: lastId, ...mailFields(mail) } as MailRequest, resolve, reject, timer: null };
         pending.timer = setTimeout(() => {

@@ -14,7 +14,10 @@
 import type { Mail, Mailer } from "./mail.ts";
 import type { Db, Value } from "./ports.ts";
 
-export type MailOutcomeKind = "ok" | "failed" | "not_counted";
+export type MailOutcomeKind = "ok" | "failed" | "not_counted" | "queue";
+
+/** A full queue of the mail thread counts as a failure only once no mail has gone out for this long. */
+export const QUEUE_GRACE_MS = 3_600_000;
 
 /** The statement that records one send's outcome at `at`. */
 export function mailOutcomeStatement(kind: MailOutcomeKind | boolean, at: number): { sql: string; params: Value[] } {
@@ -22,13 +25,23 @@ export function mailOutcomeStatement(kind: MailOutcomeKind | boolean, at: number
   const insert = "INSERT INTO mail_outcome (id, last_tried_at, last_ok_at, last_failed_at, failed_in_a_row) VALUES (1, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET last_tried_at = excluded.last_tried_at";
   if (k === "ok") return { sql: `${insert}, last_ok_at = excluded.last_ok_at, failed_in_a_row = 0`, params: [at, at, null, 0] };
   if (k === "failed") return { sql: `${insert}, last_failed_at = excluded.last_failed_at, failed_in_a_row = mail_outcome.failed_in_a_row + 1`, params: [at, null, at, 1] };
+  if (k === "queue") {
+    // A failure only when nothing went out in the last QUEUE_GRACE_MS: a full queue that does not last is no fault of the mail server.
+    return {
+      sql:
+        `${insert}, last_failed_at = CASE WHEN coalesce(mail_outcome.last_ok_at, 0) > ? THEN mail_outcome.last_failed_at ELSE excluded.last_tried_at END,` +
+        " failed_in_a_row = CASE WHEN coalesce(mail_outcome.last_ok_at, 0) > ? THEN mail_outcome.failed_in_a_row ELSE mail_outcome.failed_in_a_row + 1 END",
+      params: [at, null, at, 1, at - QUEUE_GRACE_MS, at - QUEUE_GRACE_MS],
+    };
+  }
   return { sql: insert, params: [at, null, null, 0] };
 }
 
-/** True for a failure that is no failure of the site's mail: a refused recipient, or a mail refused before any connection. */
-export function notCounted(err: unknown): boolean {
+/** How a failed send counts: not at all (a refused recipient, a mail refused before any connection), as a full queue, or as a failure. */
+export function failureKind(err: unknown): MailOutcomeKind {
   const stage = (err as { stage?: unknown } | null)?.stage;
-  return stage === "recipient" || stage === "checked";
+  if (stage === "recipient" || stage === "checked") return "not_counted";
+  return stage === "queue" ? "queue" : "failed";
 }
 
 async function record(db: Pick<Db, "run">, kind: MailOutcomeKind, at: number): Promise<void> {
@@ -44,14 +57,16 @@ async function record(db: Pick<Db, "run">, kind: MailOutcomeKind, at: number): P
  * `mailer`, with every send's outcome recorded in `db`. The send's own answer is passed on
  * unchanged, its rejection included (the same error object, so `bodyWritten` and the rest
  * still reach the caller). The record is written after the send ended, and never throws.
+ * With `failures: false` (the monitor's own mails) a failed send is only noted as tried: the
+ * monitor's mails prove that mail works when they go, and never count against it.
  */
-export function recordingMailer(mailer: Mailer, db: Pick<Db, "run">, now: () => number): Mailer {
+export function recordingMailer(mailer: Mailer, db: Pick<Db, "run">, now: () => number, opts: { failures?: boolean } = {}): Mailer {
   return {
     async send(mail: Mail): Promise<void> {
       try {
         await mailer.send(mail);
       } catch (err) {
-        await record(db, notCounted(err) ? "not_counted" : "failed", now());
+        await record(db, opts.failures === false ? "not_counted" : failureKind(err), now());
         throw err;
       }
       await record(db, "ok", now());
