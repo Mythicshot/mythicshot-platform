@@ -106,7 +106,8 @@ describe("the Subscribe page with the yearly price", () => {
     const enc = (w: string) => JSON.stringify(w).slice(1, -1);
     expect(BILLING_JS).toContain(enc("Subscribe for $7 a month to get 5 GB and keep everything."));
     expect(BILLING_JS).not.toContain(enc(YEARLY_CARD_WORDS.trialText));
-    expect(BILLING_JS.match(/title\.textContent = s\.interval === "year" \? W\.planTitleYearly : W\.planTitle;/g)).toHaveLength(2);
+    // Since the Personal plan, a Personal subscription's title comes first (test/dash-billing-personal.test.ts).
+    expect(BILLING_JS.match(/title\.textContent = s\.plan === W\.personalName \? W\.planTitlePersonal : s\.interval === "year" \? W\.planTitleYearly : W\.planTitle;/g)).toHaveLength(2);
     expect(BILLING_JS).toContain(enc("Mythicshot Essentials, $70 a year"));
   });
 
@@ -116,7 +117,7 @@ describe("the Subscribe page with the yearly price", () => {
     expect(BILLING_YEARLY_JS).not.toContain(enc("Subscribe for $7 a month to get 5 GB and keep everything."));
     expect(BILLING_YEARLY_JS).toContain(enc("Mythicshot Essentials, $7 a month"));
     expect(BILLING_YEARLY_JS).toContain(enc("Mythicshot Essentials, $70 a year"));
-    expect(BILLING_YEARLY_JS.match(/title\.textContent = s\.interval === "year" \? W\.planTitleYearly : W\.planTitle;/g)).toHaveLength(2);
+    expect(BILLING_YEARLY_JS.match(/title\.textContent = s\.plan === W\.personalName \? W\.planTitlePersonal : s\.interval === "year" \? W\.planTitleYearly : W\.planTitle;/g)).toHaveLength(2);
     // Nothing else of the script differs from the one without the setting.
     expect(BILLING_YEARLY_JS.replace(enc(YEARLY_CARD_WORDS.trialText), enc("Subscribe for $7 a month to get 5 GB and keep everything."))).toBe(BILLING_JS);
   });

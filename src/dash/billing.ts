@@ -32,7 +32,17 @@
 // the billing script differs in one thing only: a subscription stored on a yearly price (the
 // setting removed since) keeps its own title, "..., $70 a year". The shared stylesheet holds the
 // choice's .plan-* rules on every site, used only where the choice is shown.
-import { BOTH_PRICES_WORDS, MONTHLY_PRICE_WORDS, PLAN_NAME, RETURN_PATH, SUBSCRIBE_PATH, YEARLY_PRICE_WORDS } from "../billing-rules.ts";
+//
+// On a site that also sells the Personal plan (STRIPE_PRICE_ID_PERSONAL) the Subscribe page is
+// the approved Personal mockup's (SUBSCRIBE_PERSONAL_HTML: three options, Personal first, the
+// yearly one chosen; without the yearly price, SUBSCRIBE_PERSONAL_NO_YEARLY_HTML: Personal and
+// monthly, monthly chosen), with its script (SUBSCRIBE_PERSONAL_JS, the yearly variant's with a
+// third option), the return page's script tells a Personal subscriber its own 1 GB
+// (RETURN_PERSONAL_JS), and the billing script's trial card names every plan on sale. On every
+// site the billing script gives a subscription stored on the Personal plan its own title,
+// "Mythicshot Personal, $36 a year", which no other workspace is shown. Every sentence beyond the
+// mockup's and the plan's constants is marked UNAPPROVED wording.
+import { BOTH_PRICES_WORDS, MONTHLY_PRICE_WORDS, PERSONAL_PLAN_NAME, PERSONAL_PRICE_WORDS, PLAN_NAME, RETURN_PATH, SUBSCRIBE_PATH, YEARLY_PRICE_WORDS, personalOfferWords } from "../billing-rules.ts";
 import { DOWNLOAD_ALL_BUILT } from "../removal-rules.ts";
 import { STRIPE_JS_URL } from "../stripe.ts";
 import { dashHtml } from "./shell.ts";
@@ -56,6 +66,25 @@ export const SUBSCRIBE_YEARLY_WORDS = {
   yearlyPrice: YEARLY_PRICE_WORDS,
   yearlyNote: "2 months free",
   monthly: "Monthly",
+  monthlyPrice: MONTHLY_PRICE_WORDS,
+} as const;
+
+/**
+ * The Subscribe page's wording on a site that sells the Personal plan too (the approved mockup,
+ * .personal-subscribe-mockup.html): the heading and the summary in place of SUBSCRIBE_WORDS', and
+ * each option's name, price and notes.
+ */
+export const SUBSCRIBE_PERSONAL_WORDS = {
+  heading: "Subscribe to Mythicshot",
+  summary: "Choose a plan. Tax is added where it applies. Cancel any time.",
+  personal: "Personal",
+  personalPrice: PERSONAL_PRICE_WORDS,
+  personalNote: "1 GB",
+  yearly: "Essentials, yearly",
+  yearlyPrice: YEARLY_PRICE_WORDS,
+  essentialsNote: "5 GB",
+  yearlyNote: "2 months free",
+  monthly: "Essentials, monthly",
   monthlyPrice: MONTHLY_PRICE_WORDS,
 } as const;
 
@@ -141,6 +170,18 @@ export const YEARLY_CARD_WORDS = {
   planTitleYearly: `${PLAN_NAME}, ${YEARLY_PRICE_WORDS}`,
 } as const;
 
+/**
+ * The Billing card's words for the Personal plan: a Personal subscription's title (the plan's name
+ * and price, on every site), and on a site that sells it the trial's sentence naming every plan on
+ * sale, with and without the yearly price.
+ */
+export const PERSONAL_CARD_WORDS = {
+  planTitlePersonal: `${PERSONAL_PLAN_NAME}, ${PERSONAL_PRICE_WORDS}`,
+  // UNAPPROVED wording (both trial sentences, parallel to the approved "Subscribe for ... to get 5 GB and keep everything.")
+  trialText: `Subscribe to ${personalOfferWords(true)} and keep everything.`,
+  trialTextNoYearly: `Subscribe to ${personalOfferWords(false)} and keep everything.`,
+} as const;
+
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /**
@@ -164,13 +205,21 @@ const COMMON = `  var MONTHS = ${JSON.stringify(MONTHS)};
   function num(v) { return typeof v === "number" && isFinite(v) ? v : null; }`;
 
 /**
- * The billing script. The plan's title follows the answer's `interval` on every site, so a yearly
- * subscription keeps its own title also once the yearly setting is removed. `yearly`: the site
- * sells the yearly price too, and the trial's sentence names both prices.
+ * The billing script. The plan's title follows the answer's `plan` and `interval` on every site,
+ * so a Personal or yearly subscription keeps its own title also once its setting is removed.
+ * `yearly`: the site sells the yearly price too, and the trial's sentence names both prices.
+ * `personal`: the site sells the Personal plan too, and the trial's sentence names every plan.
  */
-function billingJs(yearly: boolean): string {
-  const words = { ...WORDS, ...(yearly ? { trialText: YEARLY_CARD_WORDS.trialText } : {}), planTitleYearly: YEARLY_CARD_WORDS.planTitleYearly };
-  const planTitle = 's.interval === "year" ? W.planTitleYearly : W.planTitle';
+function billingJs(yearly: boolean, personal = false): string {
+  const words = {
+    ...WORDS,
+    ...(yearly ? { trialText: YEARLY_CARD_WORDS.trialText } : {}),
+    ...(personal ? { trialText: yearly ? PERSONAL_CARD_WORDS.trialText : PERSONAL_CARD_WORDS.trialTextNoYearly } : {}),
+    planTitleYearly: YEARLY_CARD_WORDS.planTitleYearly,
+    personalName: PERSONAL_PLAN_NAME,
+    planTitlePersonal: PERSONAL_CARD_WORDS.planTitlePersonal,
+  };
+  const planTitle = 's.plan === W.personalName ? W.planTitlePersonal : s.interval === "year" ? W.planTitleYearly : W.planTitle';
   return `(function () {
   "use strict";
   var W = ${JSON.stringify(words)};
@@ -361,6 +410,9 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
 export const BILLING_JS = billingJs(false);
 /** The billing script of a site that sells the yearly price too: the trial's sentence names both prices. */
 export const BILLING_YEARLY_JS = billingJs(true);
+/** The billing script of a site that sells the Personal plan too, with and without the yearly price: the trial's sentence names every plan on sale. */
+export const BILLING_PERSONAL_JS = billingJs(true, true);
+export const BILLING_PERSONAL_NO_YEARLY_JS = billingJs(false, true);
 
 /**
  * The choice of plan above the box (0.1.76), on a site that sells the yearly price: two real
@@ -374,13 +426,40 @@ const PLAN_CHOICE = `  <fieldset class="plan-choice" id="plan-choice" aria-label
   </fieldset>
 `;
 
-function subscribeMain(yearly: boolean): string {
+/**
+ * The choice of plan on a site that sells the Personal plan too, as the approved mockup draws it:
+ * Personal first, then the yearly price (chosen) and the monthly one, each with its allowance; the
+ * yearly one also with its note. Without the yearly price: Personal and the monthly one, which is
+ * then chosen. The same radio group as PLAN_CHOICE, drawn by the same rules.
+ */
+function personalChoice(yearly: boolean): string {
+  const w = SUBSCRIBE_PERSONAL_WORDS;
+  return `  <fieldset class="plan-choice" id="plan-choice" aria-labelledby="h-page">
+  <label class="plan-option"><input type="radio" name="plan" id="plan-personal" value="personal"><span class="plan-text"><span class="plan-name">${w.personal}</span><span class="plan-price">${w.personalPrice}</span><span class="tag ok plan-note">${w.personalNote}</span></span></label>
+${
+  yearly
+    ? `  <label class="plan-option"><input type="radio" name="plan" id="plan-yearly" value="yearly" checked><span class="plan-text"><span class="plan-name">${w.yearly}</span><span class="plan-price">${w.yearlyPrice}</span><span class="tag ok plan-note">${w.essentialsNote}</span> <span class="tag ok plan-note">${w.yearlyNote}</span></span></label>
+`
+    : ""
+}  <label class="plan-option"><input type="radio" name="plan" id="plan-monthly" value="monthly"${yearly ? "" : " checked"}><span class="plan-text"><span class="plan-name">${w.monthly}</span><span class="plan-price">${w.monthlyPrice}</span><span class="tag ok plan-note">${w.essentialsNote}</span></span></label>
+  </fieldset>
+`;
+}
+
+/** Which Subscribe page: the monthly price alone, with the yearly one, or with the Personal plan (with or without the yearly price). */
+type SubscribeKind = "monthly" | "yearly" | "personal" | "personal_no_yearly";
+
+function subscribeMain(kind: SubscribeKind): string {
+  const personal = kind === "personal" || kind === "personal_no_yearly";
+  const heading = personal ? SUBSCRIBE_PERSONAL_WORDS.heading : SUBSCRIBE_WORDS.heading;
+  const summary = personal ? SUBSCRIBE_PERSONAL_WORDS.summary : kind === "yearly" ? SUBSCRIBE_YEARLY_WORDS.summary : SUBSCRIBE_WORDS.summary;
+  const choice = personal ? personalChoice(kind === "personal") : kind === "yearly" ? PLAN_CHOICE : "";
   return `  <section class="billing-page" aria-labelledby="h-page">
-  <h1 id="h-page" tabindex="-1">${SUBSCRIBE_WORDS.heading}</h1>
-  <p class="sub" id="subscribe-summary">${yearly ? SUBSCRIBE_YEARLY_WORDS.summary : SUBSCRIBE_WORDS.summary}</p>
+  <h1 id="h-page" tabindex="-1">${heading}</h1>
+  <p class="sub" id="subscribe-summary">${summary}</p>
   <p class="hint" id="subscribe-seller">${SUBSCRIBE_WORDS.seller}</p>
   <p class="message" id="subscribe-message" role="status" aria-live="polite" hidden></p>
-${yearly ? PLAN_CHOICE : ""}  <div class="checkout" id="checkout"></div>
+${choice}  <div class="checkout" id="checkout"></div>
   <p><a href="/account" id="subscribe-back">${SUBSCRIBE_WORDS.back}</a></p>
   </section>`;
 }
@@ -389,16 +468,20 @@ ${yearly ? PLAN_CHOICE : ""}  <div class="checkout" id="checkout"></div>
  * The Subscribe page: the shell with Stripe's script loaded before the page's own (both
  * deferred, so in order), and nothing else of Stripe's in the document.
  */
-function subscribeHtml(yearly: boolean): string {
-  return dashHtml({ title: "Account", active: "account", main: subscribeMain(yearly), script: "/dash/billing-subscribe.js" }).replace(
+function subscribeHtml(kind: SubscribeKind): string {
+  return dashHtml({ title: "Account", active: "account", main: subscribeMain(kind), script: "/dash/billing-subscribe.js" }).replace(
     '<script src="/dash/dash.js" defer></script>',
     `<script src="${STRIPE_JS_URL}" defer></script>\n<script src="/dash/dash.js" defer></script>`,
   );
 }
 
-export const SUBSCRIBE_HTML = subscribeHtml(false);
+export const SUBSCRIBE_HTML = subscribeHtml("monthly");
 /** The Subscribe page of a site that sells the yearly price too: the summary naming both, and the choice above the box. */
-export const SUBSCRIBE_YEARLY_HTML = subscribeHtml(true);
+export const SUBSCRIBE_YEARLY_HTML = subscribeHtml("yearly");
+/** The Subscribe page of a site that sells the Personal plan too (the approved mockup): its heading and summary, and the choice of three above the box. */
+export const SUBSCRIBE_PERSONAL_HTML = subscribeHtml("personal");
+/** The same without the yearly price: the choice of Personal and the monthly price, the monthly one chosen. */
+export const SUBSCRIBE_PERSONAL_NO_YEARLY_HTML = subscribeHtml("personal_no_yearly");
 
 export const SUBSCRIBE_JS = `(function () {
   "use strict";
@@ -573,6 +656,52 @@ export const SUBSCRIBE_YEARLY_JS = `(function () {
 })();
 `;
 
+/**
+ * The Subscribe page's script on a site that sells the Personal plan too: the yearly variant's,
+ * with the plan read from whichever of the page's options is checked (by its id, never its value)
+ * and `fallback` (the option the page chose) when none is. It asks for the checkout of that plan by
+ * name, as the yearly variant does.
+ */
+function subscribePersonalJs(fallback: "yearly" | "monthly"): string {
+  const swaps: [string, string][] = [
+    [
+      `  // The plan chosen in the page: the monthly one only when its input is checked.
+  function chosen() {
+    var monthly = $("plan-monthly");
+    return monthly !== null && monthly.checked ? "monthly" : "yearly";
+  }`,
+      `  // The plan chosen in the page: the one whose input is checked, else the one the page chose.
+  var PLANS = [["plan-personal", "personal"], ["plan-yearly", "yearly"], ["plan-monthly", "monthly"]];
+  function chosen() {
+    for (var i = 0; i < PLANS.length; i++) {
+      var input = $(PLANS[i][0]);
+      if (input !== null && input.checked) return PLANS[i][1];
+    }
+    return ${JSON.stringify(fallback)};
+  }`,
+    ],
+    [
+      `    ["plan-yearly", "plan-monthly"].forEach(function (id) {
+      var input = $(id);`,
+      `    PLANS.forEach(function (p) {
+      var input = $(p[0]);`,
+    ],
+  ];
+  let js = SUBSCRIBE_YEARLY_JS;
+  for (const [from, to] of swaps) {
+    if (js.split(from).length !== 2) throw new Error("the Subscribe script's choice is not where it was");
+    js = js.replace(from, to);
+  }
+  return js;
+}
+
+export const SUBSCRIBE_PERSONAL_JS = subscribePersonalJs("yearly");
+export const SUBSCRIBE_PERSONAL_NO_YEARLY_JS = subscribePersonalJs("monthly");
+
+/** The return page's sentence for a Personal subscriber, in place of the one that names 5 GB. */
+// UNAPPROVED wording (parallel to the approved "You now have 5 GB. Your receipt is on its way by email from Link.")
+export const RETURN_PERSONAL_DONE = "You now have 1 GB. Your receipt is on its way by email from Link.";
+
 const RETURN_MAIN = `  <section class="billing-page" aria-live="polite">
   <div class="card" id="return-waiting" hidden>
     <h1 class="card-title">Confirming your payment</h1>
@@ -603,7 +732,30 @@ const POLL_FIRST_MS = 2000;
 const POLL_MOST_MS = 15000;
 const POLLS = 60;
 
-export const RETURN_JS = `(function () {
+export const RETURN_JS = returnJs();
+
+/** The return page's script on a site that sells the Personal plan: a Personal subscriber is told its own 1 GB. */
+export const RETURN_PERSONAL_JS = (() => {
+  const from = `      if (SUBSCRIBED.indexOf(s.state) >= 0) {
+        show("return-done");`;
+  if (RETURN_JS.split(from).length !== 2) throw new Error("the return script's subscribed state is not where it was");
+  return RETURN_JS.replace(
+    '  var SUBSCRIBED = ["subscribed", "past_due", "ending"];',
+    `  var SUBSCRIBED = ["subscribed", "past_due", "ending"];
+  var PERSONAL = ${JSON.stringify(PERSONAL_PLAN_NAME)};
+  var DONE_PERSONAL = ${JSON.stringify(RETURN_PERSONAL_DONE)};`,
+  ).replace(
+    from,
+    `      if (SUBSCRIBED.indexOf(s.state) >= 0) {
+        // A Personal subscriber is told its own allowance.
+        var done = s.plan === PERSONAL ? $("return-done").querySelector("p.sub") : null;
+        if (done !== null) done.textContent = DONE_PERSONAL;
+        show("return-done");`,
+  );
+})();
+
+function returnJs(): string {
+  return `(function () {
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
   var SUBSCRIBED = ["subscribed", "past_due", "ending"];
@@ -667,3 +819,4 @@ export const RETURN_JS = `(function () {
   Dash.start(function () { look(); });
 })();
 `;
+}

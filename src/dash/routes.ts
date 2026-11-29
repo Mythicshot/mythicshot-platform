@@ -31,8 +31,24 @@ import { ACCOUNT_HTML, ACCOUNT_JS } from "./account.ts";
 import { CONNECTIONS_HTML, CONNECTIONS_JS } from "./connections.ts";
 import { ACCOUNT_EMAIL_HTML, ACCOUNT_EMAIL_JS } from "./account-email.ts";
 import { TERMS_HTML, TERMS_JS } from "./terms.ts";
-import { BILLING_JS, BILLING_YEARLY_JS, RETURN_HTML, RETURN_JS, SUBSCRIBE_HTML, SUBSCRIBE_JS, SUBSCRIBE_YEARLY_HTML, SUBSCRIBE_YEARLY_JS } from "./billing.ts";
-import { RETURN_PATH, SUBSCRIBE_PATH, billingConfigured, yearlyOffered } from "../billing-rules.ts";
+import {
+  BILLING_JS,
+  BILLING_PERSONAL_JS,
+  BILLING_PERSONAL_NO_YEARLY_JS,
+  BILLING_YEARLY_JS,
+  RETURN_HTML,
+  RETURN_JS,
+  RETURN_PERSONAL_JS,
+  SUBSCRIBE_HTML,
+  SUBSCRIBE_JS,
+  SUBSCRIBE_PERSONAL_HTML,
+  SUBSCRIBE_PERSONAL_JS,
+  SUBSCRIBE_PERSONAL_NO_YEARLY_HTML,
+  SUBSCRIBE_PERSONAL_NO_YEARLY_JS,
+  SUBSCRIBE_YEARLY_HTML,
+  SUBSCRIBE_YEARLY_JS,
+} from "./billing.ts";
+import { RETURN_PATH, SUBSCRIBE_PATH, billingConfigured, personalOffered, yearlyOffered } from "../billing-rules.ts";
 
 /** One dashboard page: where it is served, its document, and its own script. */
 export type DashPage = { path: string; html: string; script: { path: string; body: string } };
@@ -90,6 +106,21 @@ export const BILLING_YEARLY_PAGES: readonly DashPage[] = [
 ];
 
 /**
+ * The same pages on a site that sells the Personal plan too (STRIPE_PRICE_ID_PERSONAL), with and
+ * without the yearly price: the Subscribe page and its script with the approved choice of plans,
+ * and the return page with the script that tells a Personal subscriber its own allowance, at the
+ * same paths. The return page itself is the same.
+ */
+export const BILLING_PERSONAL_PAGES: readonly DashPage[] = [
+  { path: SUBSCRIBE_PATH, html: SUBSCRIBE_PERSONAL_HTML, script: { path: "/dash/billing-subscribe.js", body: SUBSCRIBE_PERSONAL_JS } },
+  { path: RETURN_PATH, html: RETURN_HTML, script: { path: "/dash/billing-return.js", body: RETURN_PERSONAL_JS } },
+];
+export const BILLING_PERSONAL_NO_YEARLY_PAGES: readonly DashPage[] = [
+  { path: SUBSCRIBE_PATH, html: SUBSCRIBE_PERSONAL_NO_YEARLY_HTML, script: { path: "/dash/billing-subscribe.js", body: SUBSCRIBE_PERSONAL_NO_YEARLY_JS } },
+  { path: RETURN_PATH, html: RETURN_HTML, script: { path: "/dash/billing-return.js", body: RETURN_PERSONAL_JS } },
+];
+
+/**
  * The Subscribe page's policy: the pages' own (ACCOUNT_PAGE_HEADERS) with only what Stripe's
  * embedded checkout needs added, as Stripe's security guide lists it for Checkout: its script
  * and checkout hosts for scripts and frames, its API and checkout hosts for connections, and its
@@ -131,12 +162,14 @@ export function dashRoutes(app: Hono, config: Pick<Config, "homeUrl" | "sourceUr
   // Billing's pages and script: only with billing switched on, else no such path.
   if (billingConfigured(config)) {
     const yearly = yearlyOffered(config);
-    for (const p of yearly ? BILLING_YEARLY_PAGES : BILLING_PAGES) {
+    const personal = personalOffered(config);
+    const pages = personal ? (yearly ? BILLING_PERSONAL_PAGES : BILLING_PERSONAL_NO_YEARLY_PAGES) : yearly ? BILLING_YEARLY_PAGES : BILLING_PAGES;
+    for (const p of pages) {
       const headers = p.path === SUBSCRIBE_PATH ? { ...ACCOUNT_PAGE_HEADERS, "content-security-policy": SUBSCRIBE_CSP, "content-type": HTML } : { ...ACCOUNT_PAGE_HEADERS, "content-type": HTML };
       app.get(p.path, () => new Response(dressed(p.html), { status: 200, headers }));
       app.get(p.script.path, serve(p.script.body, JS));
     }
-    app.get(BILLING_SCRIPT_PATH, serve(yearly ? BILLING_YEARLY_JS : BILLING_JS, JS));
+    app.get(BILLING_SCRIPT_PATH, serve(personal ? (yearly ? BILLING_PERSONAL_JS : BILLING_PERSONAL_NO_YEARLY_JS) : yearly ? BILLING_YEARLY_JS : BILLING_JS, JS));
   }
   // The brand's small mark, the same file as the tab icon, and the wordmark's two pictures:
   // the pages' own headers, but a picture's policy, so a picture opened on its own runs
