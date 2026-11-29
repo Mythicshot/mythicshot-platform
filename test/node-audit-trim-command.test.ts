@@ -205,7 +205,7 @@ describe("audit-trim's guards", () => {
     const env = { ...s.env, AUDIT_TRIM: "on" };
     const refused = await run(env, ["audit-trim"]);
     expect(refused.code).toBe(1);
-    expect(refused.lines[1]).toMatch(/^Audit trim refused: 1260 of the 1265 audit rows are due, more than half, .* run audit-trim --allow-large once\.$/);
+    expect(refused.lines[1]).toMatch(/^Audit trim refused: 1260 of the 1265 audit rows no hold keeps are due, more than half, .* run audit-trim --allow-large once\.$/);
     expect(signins(s.dir)).toBe(1265);
     for (const argv of [["audit-trim", "--allow-large", "--allow-large"], ["audit-trim", "--allow-large=yes"]]) expect((await run(env, argv)).code, argv.join(" ")).toBe(2);
     const dry = await run(env, ["audit-trim", "--dry-run", "--allow-large"]);

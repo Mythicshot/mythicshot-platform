@@ -210,7 +210,7 @@ const usage = (name: string): string[] => [
   "      Clear a workspace's low storage mail whose sending was never confirmed, so the next check or sweep sends it again if it is still due.",
   "  audit-trim [--dry-run] [--allow-large]",
   "      Delete the audit rows older than AUDIT_KEEP_DAYS days (default 365, from 30 to 3650), in small batches, at most 100,000 a run, except those of a workspace on hold, only while the settings file holds AUDIT_TRIM=on; otherwise, and with --dry-run, count what it would delete and change nothing. Prints counts. Run it once a day.",
-  "      It refuses when the newest row is more than a day after the clock, and when the record holds 1,000 rows or more of which more than half are due; --allow-large lets the second through for this one run, after you checked the clock.",
+  "      It refuses when the newest row is more than a day after the clock; when the record holds 1,000 rows or more and more than half of the rows no hold keeps are due; and when every row no hold keeps is due, whatever the size. --allow-large lets the last two through for this one run, after you checked the clock.",
   "  audit-trim --future",
   "      Show how many audit rows are dated more than a day after the clock, the earliest and the latest: the rows that make audit-trim refuse. Counts and times only; changes nothing.",
   "  audit-hold --workspace <workspace id> on|off",

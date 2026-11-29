@@ -8,6 +8,7 @@ import { makeDeps, seedAccount, seedWorkspace } from "#harness";
 import {
   AUDIT_KEEP_SETTING,
   DEFAULT_KEEP_DAYS,
+  ALL_DUE_REFUSED,
   FUTURE_REFUSED,
   HOLD_NOT_HELD,
   KEEP_UNUSABLE,
@@ -156,11 +157,11 @@ describe("what is deleted", () => {
     const w = await world();
     const oldest = await rows(w.deps, 10, T0 - 3 * YEAR, null);
     const old = await rows(w.deps, 10, T0 - 2 * YEAR, null);
-    const s = await auditTrim(w.deps, on(DEFAULT_KEEP_DAYS, { batch: 4, maxBatches: 3 }));
+    const s = await auditTrim(w.deps, { ...on(DEFAULT_KEEP_DAYS, { batch: 4, maxBatches: 3 }), allowLarge: true });
     expect([s.deleted, s.stoppedEarly]).toEqual([12, true]);
     expect(await ids(w.deps)).toEqual([...oldest, ...old].slice(12));
     expect(auditTrimLines(s).at(-1)).toBe("The trim stopped before it was done; the next run goes on.");
-    expect((await auditTrim(w.deps, on(DEFAULT_KEEP_DAYS, { batch: 4 }))).deleted).toBe(8);
+    expect((await auditTrim(w.deps, { ...on(DEFAULT_KEEP_DAYS, { batch: 4 }), allowLarge: true })).deleted).toBe(8);
     expect(await ids(w.deps)).toEqual([]);
   });
 
@@ -212,7 +213,8 @@ describe("the hold", () => {
     expect((await auditTrim(w.deps, { keepDays: DEFAULT_KEEP_DAYS, remove: false })).wouldDelete).toBe(12);
     await setAuditHold(w.deps, a.workspaceId, true);
     expect((await auditTrim(w.deps, { keepDays: DEFAULT_KEEP_DAYS, remove: false })).wouldDelete).toBe(6);
-    expect((await auditTrim(w.deps, on())).deleted).toBe(6);
+    // Every row no hold keeps is due: past the sanity bound only with --allow-large.
+    expect((await auditTrim(w.deps, { ...on(), allowLarge: true })).deleted).toBe(6);
     expect(await ids(w.deps)).toEqual(aRows);
 
     // B's rows are being deleted, 3 a batch, when the operator puts B on hold after the first batch.
@@ -445,10 +447,16 @@ describe("the sanity bound (a wrong clock makes every row look old)", () => {
     const s = await auditTrim(w.deps, { ...on(), allowLarge: true });
     expect([s.mode, s.refusal, s.deleted]).toEqual(["deleted", null, 800]);
     expect(await ids(w.deps)).toEqual(recent);
-    // 999 rows, all due: under the bound.
+    // 999 rows, all due: under the large bound, but every row it could delete is due, so it refuses too.
     const v = await world();
     await rows(v.deps, 999, T0 - 2 * YEAR, null);
-    expect((await auditTrim(v.deps, on())).deleted).toBe(999);
+    expect((await auditTrim(v.deps, on())).refusal).toBe("all_due");
+    expect((await auditTrim(v.deps, { ...on(), allowLarge: true })).deleted).toBe(999);
+    // 999 rows, all but one due: under the bound.
+    const t = await world();
+    await rows(t.deps, 998, T0 - 2 * YEAR, null);
+    await rows(t.deps, 1, T0, null);
+    expect((await auditTrim(t.deps, on())).deleted).toBe(998);
     // 1,000 rows, exactly half due: not more than half.
     const u = await world();
     await rows(u.deps, 500, T0 - 2 * YEAR, null);
@@ -507,6 +515,48 @@ describe("the sanity bound (a wrong clock makes every row look old)", () => {
     expect((await auditTrim(v.deps, on())).deleted).toBe(3);
   });
 
+  it("a small install: 900 rows with the clock two years ahead are all due, so it refuses whatever the size", async () => {
+    const w = await world();
+    await rows(w.deps, 900, T0 - 30 * DAY_MS, null);
+    w.at(T0 + 2 * YEAR);
+    const s = await auditTrim(w.deps, on());
+    expect([s.mode, s.refusal, s.deleted, s.wouldDelete, s.total, s.unheld]).toEqual(["counted", "all_due", 0, 900, 900, 900]);
+    expect(auditTrimLines(s)[0]).toBe(ALL_DUE_REFUSED("node", 900, T0 + 2 * YEAR));
+    expect(ALL_DUE_REFUSED("node", 900, T0 + 2 * YEAR)).toBe(
+      `Audit trim refused: all 900 audit rows no hold keeps are due, as a clock set too far ahead would also make them. Nothing was deleted. The clock says ${new Date(T0 + 2 * YEAR).toISOString()}: check the server's clock, then run audit-trim --allow-large once.`,
+    );
+    expect(await count(w.deps)).toBe(900);
+    // The same ways through as the large rule: --allow-large on Node, AUDIT_TRIM_ALLOW_DUE of at least the rows due on Workers.
+    const said: string[] = [];
+    expect((await auditTrimWithinBudget(w.deps, { keep: undefined, trim: "on", allowDue: "899" }, (l) => said.push(l))).summary!.refusal).toBe("all_due");
+    expect(said[0]).toBe(ALL_DUE_REFUSED("worker", 900, T0 + 2 * YEAR));
+    expect(await count(w.deps)).toBe(900);
+    expect((await auditTrimWithinBudget(w.deps, { keep: undefined, trim: "on", allowDue: "900" }, () => {})).summary!.deleted).toBe(900);
+    // An empty record refuses nothing.
+    const e = await world();
+    expect((await auditTrim(e.deps, on())).refusal).toBeNull();
+  });
+
+  it("held rows do not dilute the bound: 2,000 held and 1,500 unheld rows all due refuse", async () => {
+    const w = await world();
+    const a = await seedWorkspace(w.deps, "A");
+    await rows(w.deps, 2000, T0 - 2 * YEAR, a.workspaceId);
+    await setAuditHold(w.deps, a.workspaceId, true);
+    await rows(w.deps, 1500, T0 - 2 * YEAR, null);
+    const s = await auditTrim(w.deps, on());
+    // The hold's own record is a held row too.
+    expect([s.refusal, s.deleted, s.wouldDelete, s.total, s.unheld]).toEqual(["large", 0, 1500, 3501, 1500]);
+    expect(auditTrimLines(s)[0]).toBe(LARGE_REFUSED("node", 1500, 1500, T0));
+    expect(LARGE_REFUSED("node", 1500, 1500, T0)).toBe(
+      `Audit trim refused: 1500 of the 1500 audit rows no hold keeps are due, more than half, as a clock set too far ahead would also make them. Nothing was deleted. The clock says ${new Date(T0).toISOString()}: check the server's clock, then run audit-trim --allow-large once.`,
+    );
+    expect(await count(w.deps)).toBe(3500);
+    // More than half of the unheld rows due, though not of all rows: refused as well.
+    await rows(w.deps, 1000, T0, null);
+    expect((await auditTrim(w.deps, on())).refusal).toBe("large");
+    expect((await auditTrim(w.deps, { ...on(), allowLarge: true })).deleted).toBe(1500);
+  });
+
   it("a count-only run says when a deleting run would refuse", async () => {
     const w = await world();
     await rows(w.deps, 1200, T0 - 2 * YEAR, null);
@@ -519,12 +569,13 @@ describe("the sanity bound (a wrong clock makes every row look old)", () => {
     expect(NODE_MAX_BATCHES).toBe(200);
     const w = await world();
     await rows(w.deps, 25, T0 - 2 * YEAR, null);
+    await rows(w.deps, 1, T0, null);
     const s = await auditTrim(w.deps, { ...on(DEFAULT_KEEP_DAYS, { batch: 2 }) });
     expect([s.deleted, s.stoppedEarly]).toEqual([25, false]);
     await rows(w.deps, 450, T0 - 2 * YEAR, null);
-    const t = await auditTrim(w.deps, { ...on(DEFAULT_KEEP_DAYS, { batch: 2, maxBatches: NODE_MAX_BATCHES }) });
+    const t = await auditTrim(w.deps, { ...on(DEFAULT_KEEP_DAYS, { batch: 2, maxBatches: NODE_MAX_BATCHES }), allowLarge: true });
     expect([t.deleted, t.stoppedEarly]).toEqual([400, true]);
-    expect((await auditTrim(w.deps, { ...on(DEFAULT_KEEP_DAYS, { batch: 2, maxBatches: NODE_MAX_BATCHES }) })).deleted).toBe(50);
+    expect((await auditTrim(w.deps, { ...on(DEFAULT_KEEP_DAYS, { batch: 2, maxBatches: NODE_MAX_BATCHES }), allowLarge: true })).deleted).toBe(50);
   });
 });
 

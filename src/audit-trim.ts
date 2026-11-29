@@ -29,9 +29,12 @@
 // - the newest row is more than a day after the run's clock: the clock is wrong now, or it was
 //   ahead when those rows were written. The line says how many there are, the earliest and the
 //   latest; `audit-trim --future` shows the same without trimming. Nothing lets this through;
-// - the table holds LARGE_MIN_ROWS rows or more and more than half are due: a first run on an
-//   old install looks like this, and so does a clock set far ahead. On Node `audit-trim
-//   --allow-large` lets it through for that one run. On Workers the var AUDIT_TRIM_ALLOW_DUE
+// - the table holds LARGE_MIN_ROWS rows or more and more than half of the rows no hold keeps are
+//   due (`large`), or, whatever the size, every row no hold keeps is due and there is one at
+//   least (`all_due`): a first run on an old install looks like this, and so does a clock set far
+//   ahead. Held rows are left out of the comparison, since the trim can never take them, so a
+//   large held workspace does not dilute it. On Node `audit-trim --allow-large` lets either
+//   through for that one run. On Workers the var AUDIT_TRIM_ALLOW_DUE
 //   does, but only while the rows due are no more than its number: the operator sets it to the
 //   count the refusal names, and removes it once the backlog is gone (each run says when it is
 //   set). A run on Node stops after NODE_MAX_BATCHES batches; the next run goes on.
@@ -68,13 +71,21 @@ export const AUDIT_ALLOW_DUE_SETTING = "AUDIT_TRIM_ALLOW_DUE";
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
-/** The fixed line of a refused large trim: how many rows are due of how many, and what lets it through on this target. */
-export function LARGE_REFUSED(target: "node" | "worker", due: number, total: number, now: number): string {
-  const how =
-    target === "node"
-      ? "check the server's clock, then run audit-trim --allow-large once"
-      : `check the clock, then set the var ${AUDIT_ALLOW_DUE_SETTING} to ${due} for the runs that clear them and remove it afterwards`;
-  return `Audit trim refused: ${due} of the ${total} audit rows are due, more than half, as a clock set too far ahead would also make them. Nothing was deleted. The clock says ${iso(now)}: ${how}.`;
+/** What lets a refused large or all-due trim through on this target. */
+function allowHow(target: "node" | "worker", due: number): string {
+  return target === "node"
+    ? "check the server's clock, then run audit-trim --allow-large once"
+    : `check the clock, then set the var ${AUDIT_ALLOW_DUE_SETTING} to ${due} for the runs that clear them and remove it afterwards`;
+}
+
+/** The fixed line of a refused large trim: how many rows are due of the rows no hold keeps, and what lets it through on this target. */
+export function LARGE_REFUSED(target: "node" | "worker", due: number, unheld: number, now: number): string {
+  return `Audit trim refused: ${due} of the ${unheld} audit rows no hold keeps are due, more than half, as a clock set too far ahead would also make them. Nothing was deleted. The clock says ${iso(now)}: ${allowHow(target, due)}.`;
+}
+
+/** The fixed line of a trim refused because every row it could delete is due, whatever the size of the record. */
+export function ALL_DUE_REFUSED(target: "node" | "worker", due: number, now: number): string {
+  return `Audit trim refused: all ${due} audit rows no hold keeps are due, as a clock set too far ahead would also make them. Nothing was deleted. The clock says ${iso(now)}: ${allowHow(target, due)}.`;
 }
 
 /**
@@ -139,6 +150,8 @@ export function auditTrimSwitchedOn(raw: unknown): boolean {
 
 /** The rows the trim may take: older than the bound (`?`), in no held workspace. */
 const DUE_SQL = "at < ? AND (workspace_id IS NULL OR workspace_id NOT IN (SELECT h.workspace_id FROM audit_hold h))";
+/** Rows that no hold keeps, whatever their age. */
+const UNHELD_SQL = "workspace_id IS NULL OR workspace_id NOT IN (SELECT h.workspace_id FROM audit_hold h)";
 /** Old rows that a hold keeps. */
 const HELD_SQL = "at < ? AND workspace_id IN (SELECT h.workspace_id FROM audit_hold h)";
 
@@ -148,12 +161,14 @@ export type AuditTrimSummary = {
   mode: "deleted" | "counted" | "refused";
   /** Why it only counted, when it did: off, a dry run, or the sanity bound (`refusal`). */
   why: "off" | "dry_run" | "refused" | null;
-  /** The sanity bound this run met, or null: `large` (more than half of many rows due), `future` (a row after the clock). In a count-only run, what a deleting run would meet. */
-  refusal: "large" | "future" | null;
+  /** The sanity bound this run met, or null: `large` (more than half of many unheld rows due), `all_due` (every unheld row due), `future` (a row after the clock). In a count-only run, what a deleting run would meet. */
+  refusal: "large" | "all_due" | "future" | null;
   /** Which target's way through the bound the lines name. */
   target: "node" | "worker";
   /** Rows of the record before the run, the newest row's time, and the clock of the run. */
   total: number;
+  /** Rows of the record no hold keeps, whatever their age. */
+  unheld: number;
   newest: number | null;
   now: number;
   /** Rows from more than FUTURE_SLACK_MS after the clock, and the earliest of them (the latest is `newest`). */
@@ -199,7 +214,7 @@ export async function auditTrim(
 ): Promise<AuditTrimSummary> {
   const now = deps.now();
   const s: AuditTrimSummary = {
-    mode: "refused", why: null, refusal: null, target: opts.target ?? "node", total: 0, newest: null, now, ahead: 0, aheadFirst: null, allowSet: typeof opts.allowLarge === "number",
+    mode: "refused", why: null, refusal: null, target: opts.target ?? "node", total: 0, unheld: 0, newest: null, now, ahead: 0, aheadFirst: null, allowSet: typeof opts.allowLarge === "number",
     keepDays: opts.keepDays, cutoff: null, deleted: 0, wouldDelete: 0, held: 0, holds: 0, oldestKept: null, stoppedEarly: false,
   };
   if (opts.keepDays === null || !Number.isSafeInteger(opts.keepDays) || opts.keepDays < MIN_KEEP_DAYS || opts.keepDays > MAX_KEEP_DAYS) {
@@ -211,19 +226,23 @@ export async function auditTrim(
   // The sanity bound, from one statement: rows, due rows, the newest row's time, and the rows from
   // after the clock with the earliest of them.
   const ahead = now + FUTURE_SLACK_MS;
-  const sizes = await deps.db.first<{ total: number; due: number | null; newest: number | null; ahead: number | null; ahead_first: number | null }>(
-    `SELECT count(*) AS total, sum(CASE WHEN ${DUE_SQL} THEN 1 ELSE 0 END) AS due, max(at) AS newest, sum(CASE WHEN at > ? THEN 1 ELSE 0 END) AS ahead, min(CASE WHEN at > ? THEN at END) AS ahead_first FROM audit`,
+  const sizes = await deps.db.first<{ total: number; unheld: number | null; due: number | null; newest: number | null; ahead: number | null; ahead_first: number | null }>(
+    `SELECT count(*) AS total, sum(CASE WHEN ${UNHELD_SQL} THEN 1 ELSE 0 END) AS unheld, sum(CASE WHEN ${DUE_SQL} THEN 1 ELSE 0 END) AS due, max(at) AS newest, sum(CASE WHEN at > ? THEN 1 ELSE 0 END) AS ahead, min(CASE WHEN at > ? THEN at END) AS ahead_first FROM audit`,
     [cutoff, ahead, ahead],
   );
   s.total = sizes?.total ?? 0;
+  s.unheld = sizes?.unheld ?? 0;
   s.newest = sizes?.newest ?? null;
   s.ahead = sizes?.ahead ?? 0;
   s.aheadFirst = sizes?.ahead_first ?? null;
   const due = sizes?.due ?? 0;
   if (s.newest !== null && s.newest > ahead) s.refusal = "future";
-  else if (s.total >= LARGE_MIN_ROWS && due * 2 > s.total) {
+  else {
+    // The size is counted over every row, as before, so no install that refused before passes
+    // now; the due rows are compared with the rows the trim could ever take.
+    const bound = s.total >= LARGE_MIN_ROWS && due * 2 > s.unheld ? "large" : due > 0 && due === s.unheld ? "all_due" : null;
     const allowed = opts.allowLarge === true || (typeof opts.allowLarge === "number" && due <= opts.allowLarge);
-    if (!allowed) s.refusal = "large";
+    if (bound !== null && !allowed) s.refusal = bound;
   }
   if (opts.remove && s.refusal !== null) {
     s.mode = "counted";
@@ -278,7 +297,7 @@ async function finish(deps: Deps, s: AuditTrimSummary, cutoff: number): Promise<
 export function auditTrimLines(s: AuditTrimSummary): string[] {
   if (s.mode === "refused") return [KEEP_UNUSABLE];
   const lines: string[] = [];
-  const bound = s.refusal === "future" ? FUTURE_REFUSED(s.target, s.ahead, s.aheadFirst!, s.newest!, s.now) : s.refusal === "large" ? LARGE_REFUSED(s.target, s.wouldDelete, s.total, s.now) : null;
+  const bound = s.refusal === "future" ? FUTURE_REFUSED(s.target, s.ahead, s.aheadFirst!, s.newest!, s.now) : s.refusal === "large" ? LARGE_REFUSED(s.target, s.wouldDelete, s.unheld, s.now) : s.refusal === "all_due" ? ALL_DUE_REFUSED(s.target, s.wouldDelete, s.now) : null;
   if (s.why === "refused") {
     lines.push(bound!);
   } else if (s.mode === "counted") {
