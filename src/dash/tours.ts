@@ -1,6 +1,6 @@
 // The Tours page of the dashboard, /tours, as in the approved mockups 1, 2 and 11: the
-// workspace's tours, newest change first, with Copy link, Open and the More menu
-// (Publish changes, Unpublish, Delete), the in-page question before a delete, the empty
+// workspace's tours, newest change first, each published one's name a link to it, with
+// Copy link and the More menu (Publish changes, Unpublish, Delete), the in-page question before a delete, the empty
 // state and the phone layout (each tour a block; src/dash/style.ts). Its body is fixed
 // text; its script, /dash/tours.js, fetches the tours through Dash.api and builds every row
 // with createElement and textContent, so a title can never become markup.
@@ -10,8 +10,9 @@
 // page's own address). The link is that address's origin, written as the server writes it
 // (https, or http for localhost and 127.0.0.1, as originOf in src/hosts.ts), and the path.
 // It is made only from a path of exactly that shape and a tours address that is a plain
-// host name with an optional port; anything else gives the tour no link, no Copy link and
-// no Open. The row shows the link without its scheme and with the slug cut after four
+// host name with an optional port; anything else gives the tour no link, no Copy link, and
+// a name that is plain text. The name is the link, in a new tab without the opener or a
+// referrer. The row shows the link without its scheme and with the slug cut after four
 // characters, as the mockup does; the whole link is in the text's title and is what Copy
 // link copies.
 //
@@ -147,7 +148,6 @@ export const TOURS_JS = `(function () {
     notPublished: "Not published",
     copy: "Copy link",
     copied: "Copied",
-    open: "Open",
     more: "More",
     publish: "Publish",
     publishChanges: "Publish changes",
@@ -327,6 +327,15 @@ ${shareMenu(TOUR_SHARING)}
 
   // ---- One row ----
 
+  // A link to the tour in a new tab, without the opener or a referrer: the row's name.
+  function linkTo(link, cls, text) {
+    var a = el("a", cls, text);
+    a.setAttribute("href", link);
+    a.setAttribute("target", "_blank");
+    a.setAttribute("rel", "noopener noreferrer");
+    return a;
+  }
+
 ${shareViewOf(TOUR_SHARING)}
   function row(t, i) {
     var tr = el("tr");
@@ -339,9 +348,12 @@ ${shareViewOf(TOUR_SHARING)}
     var steps = t.steps === 1 ? TEXT.oneStep : (typeof t.steps === "number" ? t.steps : 0) + TEXT.steps;
     var view = viewOf(t);
 
+    // The name is the tour's link while it has one (a published tour); else it stays plain text.
     var what = el("td", "what");
-    var name = el("div", "t", String(t.title));
+    var name = el("div", "t");
     name.setAttribute("id", titleId);
+    if (link !== null) name.appendChild(linkTo(link, "t-link", String(t.title)));
+    else name.textContent = String(t.title);
     what.appendChild(name);
     var d = el("div", "d");
     d.appendChild(el("span", "", steps));
@@ -388,12 +400,6 @@ ${shareViewOf(TOUR_SHARING)}
       acts.appendChild(copy);
       rowButtons.push(copy);
       first = copy;
-      var open = el("a", "btn sm quiet", TEXT.open);
-      open.setAttribute("href", link);
-      open.setAttribute("target", "_blank");
-      open.setAttribute("rel", "noopener noreferrer");
-      open.setAttribute("aria-describedby", titleId);
-      acts.appendChild(open);
     }
     if (!published) {
       var pub = el("button", "btn sm quiet", TEXT.publish);

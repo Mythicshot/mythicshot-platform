@@ -1,8 +1,8 @@
 // The Images and GIFs pages of the dashboard, /images and /gifs, as in the approved mockups
 // 3, 4 and 11: the workspace's shared items of one kind (GET /api/v1/media?kind=image or
 // kind=clip), newest first, each with its preview, title, details, size and day, and Copy
-// link, Open and Delete; the in-page question before a delete, the empty state, "Show more"
-// while the list has another page, and the phone layout (each item a block;
+// link and Delete (the name and the preview open the item); the in-page question before a
+// delete, the empty state, "Show more" while the list has another page, and the phone layout (each item a block;
 // src/dash/style.ts). Both pages are made here by one function of the kind, so their
 // documents and scripts cannot drift apart: what differs is the words and the API's kind.
 // Each body is fixed text; each script fills it through createElement and textContent, so
@@ -10,9 +10,9 @@
 //
 // Who can view an item (Plan 2k): the list's "Who can view" column shows each item's setting
 // from the list (`access`, and `viewers`, the count on its list), as the Tours page shows a
-// tour's, and on a phone the setting joins the details line. Each row has Copy link, Open and
-// More, as a published tour's row has; More holds "Sharing…" then Delete. Sharing… reads GET
-// /api/v1/media/<id>/access and opens the tour's Sharing box, made by src/dash/sharing.ts for
+// tour's, and on a phone the setting joins the details line. Each row's name is its link
+// (as a published tour's is), then Copy link and More; More holds "Sharing…" then Delete.
+// Sharing… reads GET /api/v1/media/<id>/access and opens the tour's Sharing box, made by src/dash/sharing.ts for
 // both pages, with an item's differences: nothing moves, so a change is in force at once (no
 // progress and no stopped move); 409 too_large_to_restrict has its own sentence; and while a
 // restricted setting is chosen for an item that is public now, a line says that restricting
@@ -38,7 +38,10 @@
 // A link goes into an href, and into what Copy link copies, only when it is http(s) with a
 // plain host name (and optional port) followed by one path, or one path of this site
 // (which is then put after this page's own origin, as the Tours page does in one-address
-// mode). Anything else gives the row no Copy link and no Open.
+// mode). That link is what the row's name and preview open, in a new tab without the opener
+// or a referrer: the name is the row's one link a keyboard or a screen reader meets; the
+// preview is the same link, out of the Tab order and hidden from a screen reader. Anything
+// else gives the row no Copy link, and its name and preview are no links.
 //
 // Delete, in More, asks first (Dash.question). While it answers 500 cleanup_pending (the item is
 // deleted; some of its files are not removed yet) it is sent again after a pause, at most
@@ -116,7 +119,6 @@ const SHARED_TEXT = {
   jpeg: "JPEG",
   copy: "Copy link",
   copied: "Copied",
-  open: "Open",
   remove: "Delete",
   askBefore: 'Delete "',
   askAfter: '"?',
@@ -415,6 +417,16 @@ ${shareMenu(p.sharing)}
 
   // ---- One row ----
 
+  // A link to the item in a new tab, without the opener or a referrer: the row's name and its
+  // preview are both made here, so they always go to the same place in the same way.
+  function linkTo(link, cls, text) {
+    var a = el("a", cls, text);
+    a.setAttribute("href", link);
+    a.setAttribute("target", "_blank");
+    a.setAttribute("rel", "noopener noreferrer");
+    return a;
+  }
+
 ${shareViewOf(p.sharing)}
   function row(it, i) {
     var tr = el("tr");
@@ -438,14 +450,27 @@ ${shareViewOf(p.sharing)}
     rowButtons.push(box);
     pickOf[it.id] = box;
 
+    // The preview is a link to the item too, out of the Tab order and hidden from a screen
+    // reader (as its cell is), so a row has one link to meet: its name.
     var thumb = el("td", "thumb-cell");
     thumb.setAttribute("aria-hidden", "true");
-    thumb.appendChild(preview(it));
+    if (link !== null) {
+      var go = linkTo(link, "thumb-link");
+      go.setAttribute("tabindex", "-1");
+      go.setAttribute("aria-hidden", "true");
+      go.appendChild(preview(it));
+      thumb.appendChild(go);
+    } else {
+      thumb.appendChild(preview(it));
+    }
     tr.appendChild(thumb);
 
+    // The name is the row's link to the item; without a link it stays plain text.
     var what = el("td", "what");
-    var name = el("div", "t", titleOf(it));
+    var name = el("div", "t");
     name.setAttribute("id", titleId);
+    if (link !== null) name.appendChild(linkTo(link, "t-link", titleOf(it)));
+    else name.textContent = titleOf(it);
     what.appendChild(name);
     var d = el("div", "d");
     d.appendChild(el("span", "", details));
@@ -488,12 +513,6 @@ ${shareViewOf(p.sharing)}
       acts.appendChild(copy);
       rowButtons.push(copy);
       firstOf[it.id] = copy;
-      var open = el("a", "btn sm quiet", TEXT.open);
-      open.setAttribute("href", link);
-      open.setAttribute("target", "_blank");
-      open.setAttribute("rel", "noopener noreferrer");
-      open.setAttribute("aria-describedby", titleId);
-      acts.appendChild(open);
     }
     acts.appendChild(moreMenu(it, i, [{ text: TEXT.sharing, kind: "share" }, { text: TEXT.remove, kind: "delete", danger: true }], titleId));
     if (firstOf[it.id] === undefined) firstOf[it.id] = moreOf[it.id];

@@ -253,7 +253,20 @@ function standard(which: Which, extra: Record<string, Answer | Answer[]> = {}): 
 const rows = (tab: Tab) => tab.$("media-rows").children.filter((c): c is FakeElement => c instanceof FakeElement);
 const cells = (row: FakeElement) => row.children.filter((c): c is FakeElement => c instanceof FakeElement);
 const titleOf = (row: FakeElement) => row.all().find((e) => e.className === "t")!;
-const controlsOf = (row: FakeElement) => row.all().filter((e) => (e.tagName === "button" || e.tagName === "a") && e.shown);
+/** The row's buttons and links in its last cell (Copy link, More): the name and the preview are links of their own. */
+const controlsOf = (row: FakeElement) => cells(row).at(-1)!.all().filter((e) => (e.tagName === "button" || e.tagName === "a") && e.shown);
+/** The link the row's name is, or undefined when the name is plain text. */
+const nameLinkOf = (row: FakeElement) => titleOf(row).all().find((e) => e.tagName === "a");
+/** The link the row's preview is, or undefined when the preview is no link. */
+const thumbLinkOf = (row: FakeElement) => cells(row)[1].all().find((e) => e.tagName === "a");
+/** The name holds only text: directly, or inside its one link, which holds only text. */
+const nameIsText = (row: FakeElement) => {
+  const t = titleOf(row);
+  const a = nameLinkOf(row);
+  return a === undefined ? t.children.every((c) => !(c instanceof FakeElement)) : t.children.length === 1 && t.children[0] === a && a.children.every((c) => !(c instanceof FakeElement));
+};
+/** Whatever in the row reads "Open": nothing, since the name is the link. */
+const opens = (row: FakeElement) => row.all().filter((e) => (e.tagName === "button" || e.tagName === "a") && e.textContent === "Open");
 const byText = (row: FakeElement, text: string) => {
   const found = row.all().find((e) => (e.tagName === "button" || e.tagName === "a") && e.textContent === text);
   if (!found) throw new Error(`no "${text}" in the row`);
@@ -277,7 +290,7 @@ const details = (row: FakeElement) => {
     narrow: parts.filter((c) => c.className !== "wide-only").map((c) => c.textContent).join(""),
   };
 };
-const thumbOf = (row: FakeElement) => cells(row)[1].all()[0];
+const thumbOf = (row: FakeElement) => cells(row)[1].all().find((e) => e.tagName === "span")!;
 const imgOf = (row: FakeElement) => row.all().find((e) => e.tagName === "img") as (FakeElement & { src?: string }) | undefined;
 const deletes = (tab: Tab) => tab.fetched.filter((f) => f.method === "DELETE");
 const lists = (tab: Tab, which: Which = "images") => tab.fetched.filter((f) => f.method === "GET" && f.path.startsWith(which === "images" ? IMAGES_LIST : GIFS_LIST));
@@ -292,15 +305,29 @@ describe("the Images page", () => {
     const r = rows(tab);
     expect(r.map((row) => titleOf(row).textContent)).toEqual(["Loot window, settings tab", "Timeline, boss two", "Untitled image"]);
     expect(r.map((row) => ({ ...details(row), size: cells(row)[4].textContent, when: cells(row)[5].textContent, controls: controlsOf(row).map((c) => c.textContent) }))).toEqual([
-      { wide: "1920 × 1080 · PNG · img.example.com/i/q8d2…", narrow: `1920 × 1080 · PNG · 1.4 MB · ${shown(day(2026, 11, 19))}`, size: "1.4 MB", when: "19 Nov", controls: ["Copy link", "Open", "More"] },
-      { wide: "1280 × 720 · JPEG · img.example.com/i/m04x…", narrow: `1280 × 720 · JPEG · 612 KB · ${shown(day(2026, 11, 19))}`, size: "612 KB", when: "19 Nov", controls: ["Copy link", "Open", "More"] },
-      { wide: "842 × 311 · PNG · img.example.com/i/z7ha…", narrow: `842 × 311 · PNG · 88 KB · ${shown(day(2026, 11, 18))}`, size: "88 KB", when: shown(day(2026, 11, 18)), controls: ["Copy link", "Open", "More"] },
+      { wide: "1920 × 1080 · PNG · img.example.com/i/q8d2…", narrow: `1920 × 1080 · PNG · 1.4 MB · ${shown(day(2026, 11, 19))}`, size: "1.4 MB", when: "19 Nov", controls: ["Copy link", "More"] },
+      { wide: "1280 × 720 · JPEG · img.example.com/i/m04x…", narrow: `1280 × 720 · JPEG · 612 KB · ${shown(day(2026, 11, 19))}`, size: "612 KB", when: "19 Nov", controls: ["Copy link", "More"] },
+      { wide: "842 × 311 · PNG · img.example.com/i/z7ha…", narrow: `842 × 311 · PNG · 88 KB · ${shown(day(2026, 11, 18))}`, size: "88 KB", when: shown(day(2026, 11, 18)), controls: ["Copy link", "More"] },
     ]);
-    // The whole link is in the shortened text's title; Open is a real link in a new tab, without the opener or a referrer.
+    // The whole link is in the shortened text's title. The name is a real link in a new tab, without the opener or a referrer (what Open was), and there is no Open.
     expect(r[0].all().find((e) => e.className === "wide-only")!.getAttribute("title")).toBe("https://img.example.com/i/q8d2abcdefghijklmnop");
-    const openLink = byText(r[0], "Open");
-    expect([openLink.tagName, openLink.getAttribute("href"), openLink.getAttribute("target"), openLink.getAttribute("rel")]).toEqual(["a", "https://img.example.com/i/q8d2abcdefghijklmnop", "_blank", "noopener noreferrer"]);
-    expect([byText(r[0], "More").className, byText(r[0], "Copy link").className, openLink.className]).toEqual(["btn sm quiet", "btn sm", "btn sm quiet"]);
+    const nameLink = nameLinkOf(r[0])!;
+    expect([nameLink.tagName, nameLink.textContent, nameLink.getAttribute("href"), nameLink.getAttribute("target"), nameLink.getAttribute("rel"), nameLink.className]).toEqual(["a", "Loot window, settings tab", "https://img.example.com/i/q8d2abcdefghijklmnop", "_blank", "noopener noreferrer", "t-link"]);
+    // The name link is in the Tab order and read as the name: no tabindex, nothing hidden, no second description.
+    expect([nameLink.getAttribute("tabindex"), nameLink.getAttribute("aria-hidden"), nameLink.getAttribute("aria-describedby")]).toEqual([null, null, null]);
+    expect(r.map((row) => [nameLinkOf(row)!.textContent, nameLinkOf(row)!.getAttribute("href")])).toEqual([
+      ["Loot window, settings tab", "https://img.example.com/i/q8d2abcdefghijklmnop"],
+      ["Timeline, boss two", "https://img.example.com/i/m04xabcdefghijklmnop"],
+      ["Untitled image", "https://img.example.com/i/z7haabcdefghijklmnop"],
+    ]);
+    // The preview is the same link, with or without a picture, out of the Tab order and hidden from a screen reader, so a row has one link to meet.
+    for (const row of r) {
+      const name = nameLinkOf(row)!;
+      const thumb = thumbLinkOf(row)!;
+      expect([thumb.getAttribute("href"), thumb.getAttribute("target"), thumb.getAttribute("rel"), thumb.getAttribute("tabindex"), thumb.getAttribute("aria-hidden"), thumb.className, thumb.contains(thumbOf(row))]).toEqual([name.getAttribute("href"), "_blank", "noopener noreferrer", "-1", "true", "thumb-link", true]);
+      expect(opens(row)).toEqual([]);
+    }
+    expect([byText(r[0], "More").className, byText(r[0], "Copy link").className]).toEqual(["btn sm quiet", "btn sm"]);
     // Delete is in More, after Sharing…, as on the Tours page (Plan 2k).
     expect(r[0].all().filter((e) => e.getAttribute("role") === "menuitem").map((e) => [e.textContent, e.className])).toEqual([["Sharing…", ""], ["Delete", "danger"]]);
     // The preview: the item's own route on this site, at a fixed size, lazily, with no referrer and no words; a plain box without one; no play mark on an image.
@@ -359,12 +386,15 @@ describe("the Images page", () => {
     await tab.settle();
     const r = rows(tab);
     expect(r.map((row) => titleOf(row).textContent)).toEqual(hostile);
-    for (const row of r) expect(titleOf(row).children.every((c) => !(c instanceof FakeElement))).toBe(true);
+    for (const row of r) expect(nameIsText(row)).toBe(true);
     expect(tab.$("media-in").textContent).toBe(" in <i>ws</i>");
     // No element came from a title: only the page's own img, a and script tags are anywhere.
     expect(tab.doc.root.all().filter((e) => ["img", "i", "script", "b"].includes(e.tagName) && !isBrandMark(e) && e.parent?.tagName !== "head")).toEqual([]);
-    // The only links in the rows are Open, to the item's own link.
-    for (const row of r) expect(row.all().filter((e) => e.tagName === "a").map((a) => a.getAttribute("href"))).toEqual([row.all().find((e) => e.className === "wide-only")!.getAttribute("title")]);
+    // The only links in the rows are the preview and the name, to the item's own link.
+    for (const row of r) {
+      const link = row.all().find((e) => e.className === "wide-only")!.getAttribute("title");
+      expect(row.all().filter((e) => e.tagName === "a").map((a) => [a.className, a.getAttribute("href")])).toEqual([["thumb-link", link], ["t-link", link]]);
+    }
     // The question names it as text too.
     pressDelete(r[1]);
     expect(tab.$("delete-title").textContent).toBe('Delete "javascript:alert("x")"?');
@@ -377,13 +407,14 @@ describe("the Images page", () => {
       await tab.settle();
       const row = rows(tab)[0];
       const wide = row.all().find((e) => e.className === "wide-only");
-      return { hrefs: row.all().filter((e) => e.tagName === "a").map((a) => a.getAttribute("href")), controls: controlsOf(row).map((c) => c.textContent), text: wide?.textContent ?? null, title: wide?.getAttribute("title") ?? null };
+      // Where Open was offered the name and the preview are links to it; where it was not, both stay plain.
+      return { hrefs: row.all().filter((e) => e.tagName === "a").map((a) => a.getAttribute("href")), named: nameLinkOf(row) !== undefined, controls: controlsOf(row).map((c) => c.textContent), text: wide?.textContent ?? null, title: wide?.getAttribute("title") ?? null };
     };
-    expect(await linkFor("https://img.example.com/i/q8d2abcdefghijklmnop")).toEqual({ hrefs: ["https://img.example.com/i/q8d2abcdefghijklmnop"], controls: ["Copy link", "Open", "More"], text: " · img.example.com/i/q8d2…", title: "https://img.example.com/i/q8d2abcdefghijklmnop" });
+    expect(await linkFor("https://img.example.com/i/q8d2abcdefghijklmnop")).toEqual({ hrefs: ["https://img.example.com/i/q8d2abcdefghijklmnop", "https://img.example.com/i/q8d2abcdefghijklmnop"], named: true, controls: ["Copy link", "More"], text: " · img.example.com/i/q8d2…", title: "https://img.example.com/i/q8d2abcdefghijklmnop" });
     expect((await linkFor("http://tours.localhost:8787/i/q8d2")).text).toBe(" · tours.localhost:8787/i/q8d2");
     // A path is put after this page's own origin, as the Tours page does in one-address mode.
-    expect(await linkFor("/i/q8d2abcdefghijklmnop", "http://localhost:3000")).toEqual({ hrefs: ["http://localhost:3000/i/q8d2abcdefghijklmnop"], controls: ["Copy link", "Open", "More"], text: " · localhost:3000/i/q8d2…", title: "http://localhost:3000/i/q8d2abcdefghijklmnop" });
-    const none = { hrefs: [], controls: ["More"], text: null, title: null };
+    expect(await linkFor("/i/q8d2abcdefghijklmnop", "http://localhost:3000")).toEqual({ hrefs: ["http://localhost:3000/i/q8d2abcdefghijklmnop", "http://localhost:3000/i/q8d2abcdefghijklmnop"], named: true, controls: ["Copy link", "More"], text: " · localhost:3000/i/q8d2…", title: "http://localhost:3000/i/q8d2abcdefghijklmnop" });
+    const none = { hrefs: [], named: false, controls: ["More"], text: null, title: null };
     const hostile = [
       "javascript:alert(1)", "JAVASCRIPT:alert(1)", " javascript:alert(1)", "data:text/html,<b>x</b>", "vbscript:x", "//evil.example.net/i/x", "/\\evil.example.net/i/x", "\\\\evil.example.net/i/x",
       "https://evil.example.net", "https://user@evil.example.net/i/x", "https://evil.example.net//x", "https:/evil.example.net/i/x", "ftp://img.example.com/i/x", "/i/x y", '/i/x"><b>x', "/i/x\n", "i/x", "",
@@ -453,7 +484,11 @@ describe("the GIFs page", () => {
     ]);
     // Every box carries the play mark, with or without a preview.
     expect(r.map((row) => [thumbOf(row).className, imgOf(row)?.src ?? null])).toEqual([["thumb play", `/api/v1/media/${M1}/preview`], ["thumb play", null], ["thumb play", `/api/v1/media/${M3}/preview`]]);
-    expect(r.map((row) => controlsOf(row).map((c) => c.textContent))).toEqual([["Copy link", "Open", "More"], ["Copy link", "Open", "More"], ["Copy link", "Open", "More"]]);
+    expect(r.map((row) => controlsOf(row).map((c) => c.textContent))).toEqual([["Copy link", "More"], ["Copy link", "More"], ["Copy link", "More"]]);
+    for (const row of r) {
+      const link = row.all().find((e) => e.className === "wide-only")!.getAttribute("title");
+      expect([nameLinkOf(row)!.getAttribute("href"), thumbLinkOf(row)!.getAttribute("href"), thumbLinkOf(row)!.getAttribute("tabindex"), thumbLinkOf(row)!.getAttribute("aria-hidden"), opens(row).length]).toEqual([link, link, "-1", "true", 0]);
+    }
     expect(tab.$("media-hint").textContent).toBe('Deleting a GIF stops its link for everyone. "More" holds: Sharing, Delete.');
   });
 
@@ -1025,7 +1060,7 @@ describe("selecting items", () => {
     await tab.settle();
     expect(titled(tab)).toEqual(hostile);
     expect(rows(tab).map((row) => pickIn(row).getAttribute("aria-label"))).toEqual(hostile.map((t) => "Select " + t));
-    for (const row of rows(tab)) expect(titleOf(row).children.every((c) => !(c instanceof FakeElement))).toBe(true);
+    for (const row of rows(tab)) expect(nameIsText(row)).toBe(true);
     tab.$("media-all").click();
     tab.$("pick-delete").click();
     expect([tab.$("bulk-title").textContent, tab.$("bulk-go").textContent, tab.$("bulk-text").textContent]).toEqual(["Delete 4 images?", "Delete 4 images", QUESTION_SOME]);
@@ -1606,7 +1641,7 @@ describe("the Images and GIFs pages against the real app", () => {
     // The line is the usage's: the image with its preview (5,000 + 300 bytes).
     expect(line(images)).toBe("1 image in Account · 5.2 KB used");
     const row = rows(images)[0];
-    const href = byText(row, "Open").getAttribute("href")!;
+    const href = nameLinkOf(row)!.getAttribute("href")!;
     expect(href).toMatch(/^https:\/\/img\.example\.com\/i\/[a-z0-9]+$/);
     expect(details(row).wide).toBe(`640 × 480 · PNG · img.example.com/i/${href.slice(href.lastIndexOf("/") + 1, href.lastIndexOf("/") + 5)}…`);
     // The preview's address answers this session's browser with the picture, and nobody without the session.
@@ -1692,7 +1727,7 @@ describe("the Images and GIFs pages against the real app", () => {
     });
     await tab.settle();
     // One-address mode: the link is a path, put after this page's own origin.
-    expect(byText(rows(tab)[0], "Open").getAttribute("href")).toMatch(/^https:\/\/app\.example\.com\/i\/[a-z0-9]+$/);
+    expect(nameLinkOf(rows(tab)[0])!.getAttribute("href")).toMatch(/^https:\/\/app\.example\.com\/i\/[a-z0-9]+$/);
     pressDelete(rows(tab)[0]);
     tab.$("delete-go").click();
     await tab.settle();

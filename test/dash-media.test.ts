@@ -62,7 +62,6 @@ const SHARED_TEXT: Record<string, string> = {
   jpeg: "JPEG",
   copy: "Copy link",
   copied: "Copied",
-  open: "Open",
   remove: "Delete",
   askBefore: 'Delete "',
   askAfter: '"?',
@@ -469,9 +468,11 @@ describe("the Images and GIFs pages", () => {
       expect(p.js).toContain("if (ABSOLUTE.test(it.link)) return it.link;");
       expect(p.js).toContain("if (PATH.test(it.link)) return location.origin + it.link;");
       expect(p.js.match(/setAttribute\("href"/g), p.path).toHaveLength(1);
-      expect(p.js).toContain('open.setAttribute("href", link);');
-      expect(p.js).toContain('open.setAttribute("target", "_blank");');
-      expect(p.js).toContain('open.setAttribute("rel", "noopener noreferrer");');
+      // One helper makes every link to the item (the row's name, and its preview), so they cannot differ.
+      expect(p.js).toContain('a.setAttribute("href", link);');
+      expect(p.js).toContain('a.setAttribute("target", "_blank");');
+      expect(p.js).toContain('a.setAttribute("rel", "noopener noreferrer");');
+      expect(p.js).not.toContain("TEXT.open");
     }
     // The two patterns as the page compiles them.
     const absolute = /^https?:\/\/(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::[0-9]{1,5})?\/(?![/\\])[A-Za-z0-9._~!$&()*+,;=:@%/?#-]*$/i;

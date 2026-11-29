@@ -229,8 +229,22 @@ export function standard(extra: Record<string, Answer | Answer[]> = {}): Respond
 
 /** The rows of the list. */
 export const rows = (tab: Tab) => tab.$("tours-rows").children.filter((c): c is FakeElement => c instanceof FakeElement);
-/** The controls a person can use in a row, by their words: buttons and links shown. */
-export const controlsOf = (row: FakeElement) => row.all().filter((e) => (e.tagName === "button" || e.tagName === "a") && e.shown && e.getAttribute("role") !== "menuitem");
+/** The controls a person can use in a row's last cell, by their words: buttons and links shown (the name, a link of its own, is not among them). */
+export const controlsOf = (row: FakeElement) =>
+  row
+    .all()
+    .find((e) => e.className === "acts-cell")!
+    .all()
+    .filter((e) => (e.tagName === "button" || e.tagName === "a") && e.shown && e.getAttribute("role") !== "menuitem");
+/** The link the row's name is, or undefined while the name is plain text. */
+export const nameLinkOf = (row: FakeElement) =>
+  row
+    .all()
+    .find((e) => e.className === "t")!
+    .all()
+    .find((e) => e.tagName === "a");
+/** Whatever in the row reads "Open": nothing, since the name is the link. */
+export const opens = (row: FakeElement) => row.all().filter((e) => (e.tagName === "button" || e.tagName === "a") && e.textContent === "Open");
 export const byText = (row: FakeElement, text: string) => {
   const found = row.all().find((e) => (e.tagName === "button" || e.tagName === "a") && e.textContent === text);
   if (!found) throw new Error(`no "${text}" in the row`);
