@@ -755,8 +755,8 @@ async function storageSweepCommand(dryRun: boolean, db: NodeDb, config: Config, 
 
 /**
  * monitor (src/monitor.ts): with the site's own data folder, its file store, its mail (sent
- * directly, as the sweeps send, and NOT recorded: the outgoing-mail check counts the site's own
- * mails, never the monitor's) and the operator's address from OPERATOR_MAIL_TO, one run of the monitor. Prints the run's lines: one per check, and counts of
+ * directly, as the sweeps send, and recorded with `failures: false`, src/mail-record.ts: a failure
+ * never counts against the site's mail, a success proves mail works only as that file says) and the operator's address from OPERATOR_MAIL_TO, one run of the monitor. Prints the run's lines: one per check, and counts of
  * mails; never the address. Exit 0 when the run was made (whatever the checks found).
  */
 async function monitorCommand(db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
@@ -798,7 +798,7 @@ export const UNRECORDED_MARK = "monitor-unrecorded-mail.txt";
  * mark in the data folder says one went out less than an hour ago; else the mark is written and it
  * may. A mark that cannot be read counts as none; one that cannot be written does not stop the mail.
  */
-async function unrecordedGate(root: string, now: number): Promise<boolean> {
+export async function unrecordedGate(root: string, now: number): Promise<boolean> {
   const mark = join(root, UNRECORDED_MARK);
   try {
     const last = Number(readFileSync(mark, "utf8").trim());

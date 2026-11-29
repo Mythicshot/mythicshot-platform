@@ -1,9 +1,10 @@
 // A record of how the site's mails go (migration 0028, `mail_outcome`), kept at the mail
 // adapter's boundary: the mailer the Node target hands the app and its sweeps is wrapped here,
-// so every real send of the site counts. The monitor's own mails do not pass through it (the
-// admin command hands the monitor the mailer unwrapped), so an alert that cannot go out never
-// keeps the check failing by itself. The monitor's outgoing-mail check reads it
-// (src/monitor-checks.ts). No platform API.
+// and so are the Worker's scheduled run's (src/scheduled.ts), so the site's real sends count. The
+// monitor's own mails are wrapped with `failures: false`: one that fails never counts against the
+// site's mail, and one that goes proves mail works only when no failure of the site's own mail is
+// on record since its last success, or none for PROOF_QUIET_MS (a quiet site after an outage was
+// fixed). The monitor's outgoing-mail check reads it (src/monitor-checks.ts). No platform API.
 //
 // What counts as a failure: a send that could not connect, sign in or complete. A recipient the
 // mail server refused, or a mail this client's own check refused before any connection, is no
@@ -14,7 +15,10 @@
 import type { Mail, Mailer } from "./mail.ts";
 import type { Db, Value } from "./ports.ts";
 
-export type MailOutcomeKind = "ok" | "failed" | "not_counted" | "queue";
+export type MailOutcomeKind = "ok" | "failed" | "not_counted" | "queue" | "proof";
+
+/** How long the site's own mail must have had no failure before one of the monitor's mails that went may clear the count. */
+export const PROOF_QUIET_MS = 6 * 3_600_000;
 
 /** A full queue of the mail thread counts as a failure only once no mail has gone out for this long. */
 export const QUEUE_GRACE_MS = 3_600_000;
@@ -32,6 +36,14 @@ export function mailOutcomeStatement(kind: MailOutcomeKind | boolean, at: number
         `${insert}, last_failed_at = CASE WHEN coalesce(mail_outcome.last_ok_at, 0) > ? THEN mail_outcome.last_failed_at ELSE excluded.last_tried_at END,` +
         " failed_in_a_row = CASE WHEN coalesce(mail_outcome.last_ok_at, 0) > ? THEN mail_outcome.failed_in_a_row ELSE mail_outcome.failed_in_a_row + 1 END",
       params: [at, null, at, 1, at - QUEUE_GRACE_MS, at - QUEUE_GRACE_MS],
+    };
+  }
+  if (k === "proof") {
+    // The monitor's own mail went: it clears the count only with no failure of the site's mail since its last success, or none for PROOF_QUIET_MS.
+    const clears = "(mail_outcome.failed_in_a_row = 0 OR coalesce(mail_outcome.last_failed_at, 0) < ?)";
+    return {
+      sql: `${insert}, last_ok_at = CASE WHEN ${clears} THEN excluded.last_tried_at ELSE mail_outcome.last_ok_at END, failed_in_a_row = CASE WHEN ${clears} THEN 0 ELSE mail_outcome.failed_in_a_row END`,
+      params: [at, at, null, 0, at - PROOF_QUIET_MS, at - PROOF_QUIET_MS],
     };
   }
   return { sql: insert, params: [at, null, null, 0] };
@@ -57,8 +69,8 @@ async function record(db: Pick<Db, "run">, kind: MailOutcomeKind, at: number): P
  * `mailer`, with every send's outcome recorded in `db`. The send's own answer is passed on
  * unchanged, its rejection included (the same error object, so `bodyWritten` and the rest
  * still reach the caller). The record is written after the send ended, and never throws.
- * With `failures: false` (the monitor's own mails) a failed send is only noted as tried: the
- * monitor's mails prove that mail works when they go, and never count against it.
+ * With `failures: false` (the monitor's own mails) a failed send is only noted as tried, and one
+ * that went is a proof (see the top of this file), never a plain success.
  */
 export function recordingMailer(mailer: Mailer, db: Pick<Db, "run">, now: () => number, opts: { failures?: boolean } = {}): Mailer {
   return {
@@ -69,7 +81,7 @@ export function recordingMailer(mailer: Mailer, db: Pick<Db, "run">, now: () => 
         await record(db, opts.failures === false ? "not_counted" : failureKind(err), now());
         throw err;
       }
-      await record(db, "ok", now());
+      await record(db, opts.failures === false ? "proof" : "ok", now());
     },
   };
 }
