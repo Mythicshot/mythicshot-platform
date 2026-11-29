@@ -525,7 +525,8 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
   f.put("workspace", wsStmt.sql, wsStmt.params);
   // The fourth workspace pays on the Personal plan whatever the seed, so the columns of migration
   // 0030 are set in every fill of four or more; so does every fourth one that pays. Chosen by number,
-  // not drawn, so a seed gives the rows of before for every other workspace.
+  // not drawn. Forcing the fourth to pay changes the random draws after this point for that
+  // workspace when it would not have paid (its own seed; every other workspace's rows are as before).
   const paying = rng.chance(p.payingShare) || index === 3;
   const personal = paying && index % 4 === 3;
   if (paying) {
