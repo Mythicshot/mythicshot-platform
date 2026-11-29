@@ -174,7 +174,7 @@ A public tour ("Anyone with the link") can be shown inside another website. In t
 <iframe src="https://<tours address>/t/<slug>" title="<tour title>" style="width:100%;aspect-ratio:<w>/<h>;border:0" loading="lazy" allowfullscreen></iframe>
 ```
 
-The frame takes the width of the column it is put in. Its shape is worked out from the tour's first picture plus the slim header and footer of the embedded look, at 880 pixels wide, and is 16/10 when the size is not known; at other widths the tour fits its picture into the frame. The title is the tour's own, escaped for the attribute. `GET /api/v1/tours` gives the first picture's size as `picture` for this.
+The frame takes the width of the column it is put in. Its shape is worked out from the tour's first picture plus the slim header and footer of the embedded look, at 880 pixels wide, and is 16/10 when the size is not known; at other widths the tour fits its picture into the frame. The title is the tour's own, escaped for the attribute. On a one-address site the snippet uses the address the dashboard was opened on, as Copy link does. `GET /api/v1/tours` gives the first picture's size as `picture` for this.
 
 What may be framed, and what may not:
 
@@ -187,7 +187,7 @@ What may be framed, and what may not:
 
 Inside a frame the player notices it is framed (its window is not the top window) and goes compact: a slim header with the tour's title, the "Chapters" button and two small icon buttons, "Open in a new tab" (a link to the tour's own address) and "Full screen"; no hint under the picture; smaller controls; and the page fills the frame's height exactly, the credit line included, with no scrollbar of its own. "Full screen" is there only where the browser and the frame allow it: the snippet's `allowfullscreen` does, and a frame pasted without it shows "Open in a new tab" alone. The address, the cache rules and what is stored stay as they are: nothing tells the server the page is framed. The credit line and the trial stamp follow their own rules inside a frame too (see "The credit line and the trial stamp"). The zip of "Download all my data" never goes compact, wherever it is opened.
 
-A framed tour that is not available (unpublished, deleted, restricted since, or of an account whose links are down) shows a small panel, the brand's mark above "This tour is not available", centred, from a 320 by 240 frame up to a whole window; the same `404`, headers and `no-store` as before.
+A framed tour that is not available (unpublished, deleted, restricted since, or of an account whose links are down) shows a small panel, the brand's mark above "This tour is not available", centred, down to a 320 by 240 frame; in a whole window the page looks as before, with the mark above the sentence. The same `404`, headers and `no-store` as before.
 
 A public tour's page and its files set no cookie, and viewing one writes nothing to the database: no count, no address, no visitor id. What a viewer leaves is the hosting's own request log (the container writes none of its own; Cloudflare's logs follow the account's settings).
 

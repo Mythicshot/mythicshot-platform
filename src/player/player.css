@@ -211,7 +211,10 @@ html.dp-embed .dp-chapter { display: none; }
 html.dp-embed .dp-chapters { min-height: 30px; padding: 4px 10px; font-size: 12px; }
 html.dp-embed .dp-body { padding: 8px; }
 html.dp-embed .dp-shot { max-width: calc(100vw - 16px); max-height: calc(100vh - 116px); }
-html.dp-embed .dp-foot { flex: none; min-height: 34px; padding: 4px 12px; gap: 4px 12px; font-size: 12px; }
+html.dp-embed .dp-foot { flex: none; flex-wrap: nowrap; min-height: 34px; padding: 4px 12px; gap: 4px 12px; overflow: hidden; font-size: 12px; white-space: nowrap; }
+html.dp-embed .dp-where { min-width: 0; }
+html.dp-embed .dp-where-text, html.dp-embed .dp-play { flex: none; }
+html.dp-embed .dp-dots { min-width: 0; overflow: hidden; }
 html.dp-embed .dp-hint { display: none; }
 html.dp-embed .dp-play { min-height: 26px; padding: 2px 10px; font-size: 12px; }
 html.dp-embed .dp-made { flex: none; padding: 2px 12px 8px; font-size: 12px; line-height: 16px; }
@@ -222,16 +225,20 @@ html.dp-embed .dp-list { grid-template-columns: repeat(auto-fill, minmax(220px, 
 .dp-icon svg { display: block; }
 
 /* ---- The not-found page, also inside a frame ----
-   A small neutral panel: the mark above the sentence, centred in whatever room there is, so it
-   fits a 320 x 240 frame as well as a whole window. The line under it is left out where the
-   room is short, so the panel never needs a scrollbar. CSS alone: the answer is the same for
-   every request, framed or not. */
-.fallback.gone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; max-width: none; min-height: 100vh; min-height: 100dvh; margin: 0; padding: 16px; }
-.gone-mark { display: block; width: 28px; height: 28px; opacity: .8; }
-.fallback.gone h1 { margin: 0; font-size: 15px; font-weight: 600; line-height: 22px; color: var(--text); }
-.fallback.gone p { max-width: 440px; font-size: 14px; }
-@media (max-height: 420px), (max-width: 360px) {
+   In a whole window it is the page of before (.fallback above) with the brand's mark over the
+   sentence. Where the room is small, as in a frame of another site down to 320 x 240, it is a
+   small neutral panel: the mark above the sentence, centred, the line under it left out, so it
+   never needs a scrollbar. CSS alone: the answer is the same for every request, framed or not. */
+.gone-mark { display: block; width: 28px; height: 28px; margin: 0 auto 12px; opacity: .8; }
+@media (max-width: 480px), (max-height: 420px) {
+  .fallback.gone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; max-width: none; min-height: 100vh; min-height: 100dvh; margin: 0; padding: 16px; }
+  .fallback.gone .gone-mark { margin: 0; }
+  .fallback.gone h1 { margin: 0; font-size: 15px; font-weight: 600; line-height: 22px; }
   .fallback.gone p { display: none; }
+}
+/* An embedded footer row too narrow for the chapter dots: the dots go, the words stay. */
+@media (max-width: 360px) {
+  html.dp-embed .dp-dots { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

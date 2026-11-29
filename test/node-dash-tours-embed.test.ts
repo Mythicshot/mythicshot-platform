@@ -90,6 +90,8 @@ describe("the Embed box", () => {
     const frames = pv.all().filter((e) => e.tagName === "iframe");
     expect(frames).toHaveLength(1);
     expect([frames[0].getAttribute("src"), frames[0].getAttribute("title"), frames[0].getAttribute("tabindex"), frames[0].style.aspectRatio]).toEqual([link, "How it looks", "-1", "55 / 41"]);
+    // Sandboxed: scripts run, in an opaque origin, so the tour cannot reach this signed-in page (no allow-same-origin).
+    expect(frames[0].getAttribute("sandbox")).toBe("allow-scripts");
     // The focus starts on Copy the code.
     expect(tab.doc.activeElement).toBe(tab.$("embed-copy"));
 
@@ -146,6 +148,59 @@ describe("the Embed box", () => {
     const old = page({ tours: [tour(T1, { title: "A tour" })] });
     await openEmbed(old, 0);
     expect(old.$("embed-code").value).toContain("aspect-ratio:16/10;");
+  });
+});
+
+describe("the Embed box as a box", () => {
+  const key = (el: FakeElement, k: string, shiftKey = false) => el.dispatch("keydown", { key: k, shiftKey });
+
+  it("Escape closes it and gives the focus back to More; so does a click on the dimmed area, but not one inside the box", async () => {
+    const tab = page();
+    await openEmbed(tab, 0);
+    key(tab.$("embed-copy"), "Escape");
+    expect(tab.$("embed-dialog").hidden).toBe(true);
+    expect(tab.$("embed-preview").all().filter((e) => e.tagName === "iframe")).toEqual([]);
+    expect(tab.doc.activeElement).toBe(more(rows(tab)[0]));
+
+    await openEmbed(tab, 0);
+    tab.$("embed-box").click();
+    expect(tab.$("embed-dialog").hidden).toBe(false);
+    tab.$("embed-dialog").click();
+    expect(tab.$("embed-dialog").hidden).toBe(true);
+    expect(tab.doc.activeElement).toBe(more(rows(tab)[0]));
+  });
+
+  it("Tab goes round the code, Done and Copy the code; for a tour that is not public round Done alone", async () => {
+    const tab = page();
+    await openEmbed(tab, 0);
+    const order: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      key(tab.doc.activeElement as FakeElement, "Tab");
+      order.push((tab.doc.activeElement as FakeElement).id);
+    }
+    expect(order).toEqual(["embed-code", "embed-done", "embed-copy", "embed-code"]);
+    key(tab.doc.activeElement as FakeElement, "Tab", true);
+    expect((tab.doc.activeElement as FakeElement).id).toBe("embed-copy");
+    key(tab.$("embed-copy"), "Escape");
+
+    await openEmbed(tab, 1);
+    expect(tab.doc.activeElement).toBe(tab.$("embed-done"));
+    for (const shift of [false, true, false]) {
+      key(tab.doc.activeElement as FakeElement, "Tab", shift);
+      expect(tab.doc.activeElement).toBe(tab.$("embed-done"));
+    }
+  });
+
+  it('"Copied." is gone when the box opens again', async () => {
+    const tab = page();
+    await openEmbed(tab, 0);
+    tab.$("embed-copy").click();
+    await tab.settle();
+    expect(tab.$("embed-message").shown).toBe(true);
+    tab.$("embed-done").click();
+    await openEmbed(tab, 0);
+    expect(tab.$("embed-message").shown).toBe(false);
+    expect(tab.$("embed-message").textContent).toBe("");
   });
 });
 

@@ -154,9 +154,16 @@ describe("the player page", () => {
     // The mark above the sentence, then the line that is left out where the room is short.
     expect(plain.text).toMatch(/<div class="fallback gone">\n<svg [^>]*class="gone-mark"[^>]*aria-hidden="true"[^>]*>(?:<(?:polygon|circle) [^>]*\/>){5}<\/svg>\n<h1>This tour is not available<\/h1>\n<p>The link may be mistyped, or the tour may have been taken down\.<\/p>\n<\/div>/);
     expect(plain.text).not.toMatch(/\sstyle\s*=|<script|<style/i);
-    // Its rules in the player's stylesheet: centred in whatever room there is, and the line dropped below 420 x 360.
-    expect(PLAYER_CSS).toContain(".fallback.gone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; max-width: none; min-height: 100vh; min-height: 100dvh; margin: 0; padding: 16px; }");
-    expect(PLAYER_CSS).toContain("@media (max-height: 420px), (max-width: 360px) {\n  .fallback.gone p { display: none; }\n}");
+    // In a whole window the page of before (its .fallback sizes untouched) with the mark over the sentence;
+    // the panel's rules apply only where the room is small, as in a frame.
+    expect(PLAYER_CSS).toContain(".fallback { max-width: 560px; margin: 0 auto; padding: 18vh 20px 24px; text-align: center; }");
+    expect(PLAYER_CSS).toContain(".fallback h1 { margin: 0 0 10px; font-size: 24px; font-weight: 700; line-height: 32px; overflow-wrap: anywhere; }");
+    expect(PLAYER_CSS).toContain(".gone-mark { display: block; width: 28px; height: 28px; margin: 0 auto 12px; opacity: .8; }");
+    expect(PLAYER_CSS).toContain(
+      "@media (max-width: 480px), (max-height: 420px) {\n  .fallback.gone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; max-width: none; min-height: 100vh; min-height: 100dvh; margin: 0; padding: 16px; }\n  .fallback.gone .gone-mark { margin: 0; }\n  .fallback.gone h1 { margin: 0; font-size: 15px; font-weight: 600; line-height: 22px; }\n  .fallback.gone p { display: none; }\n}",
+    );
+    // No rule outside that block changes the page of before.
+    expect(PLAYER_CSS.match(/\.fallback\.gone[^{]*\{/g)).toHaveLength(4);
   });
 
   it("an unpublished tour answers 404 again", async () => {

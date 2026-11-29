@@ -238,7 +238,7 @@ export function tourRoutes(app: Hono, deps: Deps): void {
     // read in this same statement too.
     // access is the tour's viewing setting and viewers the count of addresses on its list
     // (src/access.ts), never the addresses themselves: both in this same statement.
-    const rows = await deps.db.all<{ id: string; title: string; status: "draft" | "published"; slug: string; chapters: number; steps: number; bytes: number; updated_at: number; published_at: number | null; draft_version: number; live_version: number | null; access: "public" | "people" | "me"; viewers: number; pic_w: unknown; pic_h: unknown }>(
+    const rows = await deps.db.all<{ id: string; title: string; status: "draft" | "published"; slug: string; chapters: number; steps: number; bytes: number; updated_at: number; published_at: number | null; draft_version: number; live_version: number | null; access: "public" | "people" | "me"; viewers: number; pic: string | null }>(
       `SELECT t.id, t.title, t.status, t.slug, t.access,
               (SELECT count(*) FROM tour_viewer v WHERE v.tour_id = t.id) AS viewers,
               (SELECT count(*) FROM chapter c WHERE c.tour_id = t.id) AS chapters,
@@ -246,8 +246,7 @@ export function tourRoutes(app: Hono, deps: Deps): void {
               ${TOUR_BYTES_SQL} AS bytes,
               t.updated_at, t.published_at, t.draft_version,
               (SELECT n.draft_version FROM snapshot n WHERE n.tour_id = t.id) AS live_version,
-              (SELECT CASE WHEN json_valid(n.data) THEN json_extract(n.data, '$.chapters[0].steps[0].width') END FROM snapshot n WHERE n.tour_id = t.id) AS pic_w,
-              (SELECT CASE WHEN json_valid(n.data) THEN json_extract(n.data, '$.chapters[0].steps[0].height') END FROM snapshot n WHERE n.tour_id = t.id) AS pic_h
+              (SELECT CASE WHEN json_valid(n.data) THEN json_extract(n.data, '$.chapters[0].steps[0].width', '$.chapters[0].steps[0].height') END FROM snapshot n WHERE n.tour_id = t.id) AS pic
          FROM tour t WHERE t.workspace_id = ? ORDER BY t.updated_at DESC, t.id`,
       [auth.workspaceId],
     );
@@ -265,6 +264,17 @@ export function tourRoutes(app: Hono, deps: Deps): void {
     // null for a draft, a restricted tour (whose snapshot row holds no chapters) or a size that
     // is not a whole number of pixels.
     const px = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
+    // json_extract with two paths answers one JSON array, [width, height].
+    const sizeOf = (pic: string | null): { width: number; height: number } | null => {
+      if (typeof pic !== "string") return null;
+      let wh: unknown;
+      try {
+        wh = JSON.parse(pic);
+      } catch {
+        return null;
+      }
+      return Array.isArray(wh) && wh.length === 2 && px(wh[0]) && px(wh[1]) ? { width: wh[0], height: wh[1] } : null;
+    };
     const tours = rows.map((t) => ({
       id: t.id,
       title: t.title,
@@ -279,7 +289,7 @@ export function tourRoutes(app: Hono, deps: Deps): void {
       unpublished_changes: t.status === "published" && (t.live_version === null || t.live_version < t.draft_version),
       access: t.access,
       viewers: t.viewers,
-      picture: t.status === "published" && t.access === "public" && px(t.pic_w) && px(t.pic_h) ? { width: t.pic_w, height: t.pic_h } : null,
+      picture: t.status === "published" && t.access === "public" ? sizeOf(t.pic) : null,
     }));
     return json(200, { tours });
   });

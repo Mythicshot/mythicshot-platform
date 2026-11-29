@@ -529,6 +529,10 @@ describe("the dashboard's pages and files", () => {
     const PREVIEW_SRC = 'frame.setAttribute("src", link);';
     const PREVIEW_SHAPE = 'frame.style.aspectRatio = shape.w + " / " + shape.h;';
     expect(TOURS_JS.split(PREVIEW_SRC)).toHaveLength(2);
+    // And sandboxes that one frame, once: scripts in an opaque origin, never allow-same-origin.
+    expect(TOURS_JS.split('frame.setAttribute("sandbox", "allow-scripts");')).toHaveLength(2);
+    expect(TOURS_JS.match(/setAttribute\(\s*["']sandbox["']/g)).toHaveLength(1);
+    expect(TOURS_JS).not.toContain("allow-same-origin");
     expect(TOURS_JS.split(PREVIEW_SHAPE)).toHaveLength(2);
     expect(TOURS_JS).toContain("    var link = linkOf(t);\n    var open = t.access === \"public\" && link !== null;");
     for (const [path, whole] of [["/dash/dash.js", DASH_JS], ...DASH_PAGES.map((p) => [p.path, p.script.body])]) {

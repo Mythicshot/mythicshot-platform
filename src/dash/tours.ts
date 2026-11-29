@@ -994,6 +994,9 @@ ${EMBED_JS}
       var frame = el("iframe", "embed-frame");
       frame.setAttribute("title", TEXT.preview);
       frame.setAttribute("tabindex", "-1");
+      // Scripts run, but in an opaque origin of its own: on a one-address site the tour cannot
+      // reach this signed-in page through window.parent, nor anything this origin keeps.
+      frame.setAttribute("sandbox", "allow-scripts");
       frame.style.aspectRatio = shape.w + " / " + shape.h;
       frame.setAttribute("src", link);
       pv.appendChild(frame);

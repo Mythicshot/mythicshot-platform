@@ -11,7 +11,7 @@
 import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import { CREDIT_LINE_HTML, pageHtml, type PageTour } from "../src/page.ts";
-import { PLAYER_JS } from "../src/player/assets.ts";
+import { PLAYER_CSS, PLAYER_JS } from "../src/player/assets.ts";
 import { offlinePageHtml } from "../src/export.ts";
 
 const TOURS = "https://tours.example.com";
@@ -113,7 +113,8 @@ function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fulls
   const context: Record<string, unknown> = {
     document,
     window,
-    location: { origin: url.origin, pathname: url.pathname, hash: "", search: url.search },
+    // A sandboxed frame (the dashboard's preview) reads its origin as "null"; the player builds its link from the parts.
+    location: { origin: opts.top === "throws" ? "null" : url.origin, protocol: url.protocol, host: url.host, pathname: url.pathname, hash: "", search: url.search },
     history: { state: null, replaceState: () => {} },
     Image: function Image() {
       return thing();
@@ -188,6 +189,34 @@ describe("the embedded look", () => {
     expect(labelled(r, "Open in a new tab")).toHaveLength(1);
     expect(labelled(r, "Full screen")).toEqual([]);
     expect(r.head!.children).toHaveLength(3);
+  });
+
+  it("a restricted tour's page never goes compact either, framed or not, and shows no new button", () => {
+    const html = pageHtml(TOUR, "").replace('{"base":""', '{"base":"/t/abcdefghij"');
+    expect(html).toContain('{"base":"/t/abcdefghij"');
+    for (const top of ["self", "other", "throws"] as const) {
+      const r = runPlayer(html, { top, fullscreen: true });
+      expect([...r.rootClasses], top).toEqual([]);
+      expect(labelled(r, "Open in a new tab"), top).toEqual([]);
+      expect(labelled(r, "Full screen"), top).toEqual([]);
+      expect(r.head!.children, top).toHaveLength(2);
+    }
+    // A base of another shape than the server writes is no public base: not compact.
+    const odd = runPlayer(pageHtml(TOUR, "").replace('{"base":""', '{"base":"https://x.example/a b"'), { top: "other", fullscreen: true });
+    expect([...odd.rootClasses]).toEqual([]);
+  });
+
+  it("the embedded footer stays one row, as the picture's room assumes: no wrapping, the dots clip, and go below 361 px", () => {
+    expect(PLAYER_CSS).toContain("html.dp-embed .dp-foot { flex: none; flex-wrap: nowrap; min-height: 34px; padding: 4px 12px; gap: 4px 12px; overflow: hidden; font-size: 12px; white-space: nowrap; }");
+    expect(PLAYER_CSS).toContain("html.dp-embed .dp-where { min-width: 0; }");
+    expect(PLAYER_CSS).toContain("html.dp-embed .dp-where-text, html.dp-embed .dp-play { flex: none; }");
+    expect(PLAYER_CSS).toContain("html.dp-embed .dp-dots { min-width: 0; overflow: hidden; }");
+    expect(PLAYER_CSS).toContain("@media (max-width: 360px) {\n  html.dp-embed .dp-dots { display: none; }\n}");
+    // A 320 px frame with 12 chapters: the row's padding (24), "Chapter 12 of 12" at 12 px (about 16 x 7 = 112),
+    // the gap (12) and Pause (2 x 10 padding and about 5 x 7 for the word, 2 border: 57) leave room without the dots.
+    expect(24 + 16 * 7 + 12 + 57).toBeLessThan(320);
+    // With them (12 dots of 7 px, 11 gaps of 6, and the 10 px gap before them: 160) it would not, so they clip or go.
+    expect(24 + 16 * 7 + 10 + 12 * 7 + 11 * 6 + 12 + 57).toBeGreaterThan(320);
   });
 
   it("the offline copy in the zip export never goes compact, framed or not", async () => {

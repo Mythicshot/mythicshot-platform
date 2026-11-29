@@ -171,7 +171,7 @@ describe("the embedded look at small sizes (pure geometry)", () => {
     expect(PLAYER_CSS).toContain("html.dp-embed .dp-shot { max-width: calc(100vw - 16px); max-height: calc(100vh - 116px); }");
     expect(PLAYER_CSS).toContain("html.dp-embed .dp-head { min-height: 40px;");
     expect(PLAYER_CSS).toContain("html.dp-embed .dp-body { padding: 8px; }");
-    expect(PLAYER_CSS).toContain("html.dp-embed .dp-foot { flex: none; min-height: 34px;");
+    expect(PLAYER_CSS).toContain("html.dp-embed .dp-foot { flex: none; flex-wrap: nowrap; min-height: 34px;");
     expect(PLAYER_CSS).toContain("html.dp-embed .dp-made { flex: none; padding: 2px 12px 8px; font-size: 12px; line-height: 16px; }");
     // The stamp's own rule, which stampBox follows.
     expect(STAMP_CSS).toContain("--ms-h: clamp(16px, calc(14px + 0.78cqw), 24px); --ms-in: calc(var(--ms-h) * 0.42);");

@@ -42,6 +42,8 @@ const RESTRICTED_KEY = /^v\/[0-9a-f]{32}\.(png|jpg)$/;
  * only with that base, and that base takes no other name.
  */
 const OFFLINE_BASE = ".";
+/** The public image base as the server writes it: an https address with nothing that could leave an attribute. */
+const PUBLIC_BASE = /^https:\/\/[^\s"'<>\\]+$/;
 const OFFLINE_KEY = /^pictures\/[a-z0-9][a-z0-9-]{0,62}\.(png|jpg)$/;
 const ZOOM_MS = 550;
 const FADE_MS = 400;
@@ -154,7 +156,7 @@ function boot(): void {
   // from the configuration (or "" for this origin's /p/), or a restricted tour's own path
   // from its slug (src/restricted.ts), or "." for a page opened from disk (src/export.ts).
   // Anything else is no base, and no picture is asked for.
-  const base = data.base === "" || /^https:\/\/[^\s"'<>\\]+$/.test(data.base) || RESTRICTED_BASE.test(data.base) || data.base === OFFLINE_BASE ? data.base : null;
+  const base = data.base === "" || PUBLIC_BASE.test(data.base) || RESTRICTED_BASE.test(data.base) || data.base === OFFLINE_BASE ? data.base : null;
   player(root, tour, base, data.stamp === true, embeddable(data.base) && framed());
 }
 
@@ -177,7 +179,7 @@ function framed(): boolean {
  * opened; a restricted tour's page (its own path as base) refuses to be framed in the first place.
  */
 function embeddable(base: string): boolean {
-  return base === "" || /^https:\/\//.test(base);
+  return base === "" || PUBLIC_BASE.test(base);
 }
 
 // ---- The player ------------------------------------------------------------------------
@@ -227,7 +229,8 @@ const FULL_SCREEN_LABEL = "Full screen";
  */
 function embedControls(): HTMLElement[] {
   const open = el("a", "dp-icon");
-  open.href = location.origin + location.pathname;
+  // From the address's parts, not location.origin, which a sandboxed frame (the dashboard's preview) reads as "null".
+  open.href = location.protocol + "//" + location.host + location.pathname;
   open.target = "_blank";
   open.rel = "noopener noreferrer";
   open.referrerPolicy = "no-referrer";
