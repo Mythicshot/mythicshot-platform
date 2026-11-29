@@ -752,7 +752,11 @@ Each mail is tried on the first server once. The second is tried, once, only whe
 
 ### What the log says
 
-A mail setting that cannot be used never closes the site: mail stays off, and the Worker's log (`npx wrangler tail --config wrangler.deploy.jsonc`) shows one line once per instance that names the setting and never a value, the same lines as on Node, such as `mail: off, because SMTP_HOST is missing or not usable. The site runs; sign-in mails are not sent.` A value written without quotes (a number in the JSON) is a value that cannot be used. A mail that the server did not take is one line with a fixed reason (`connect`, `tls`, `auth`, `refused` or `timeout`), such as `mail: a sign-in mail could not be sent (auth)`, as on Node.
+The Worker's log lines are kept by Cloudflare: `wrangler.jsonc` switches on the Worker's logs (`observability`), so they can be read later in the dashboard, under the Worker's Observability (or Logs) page, as well as live with `npx wrangler tail --config wrangler.deploy.jsonc`. The platform's own line for every request is left out, and none of the app's lines holds an address, a code or a secret. **Unconfirmed:** how long Cloudflare keeps them on your plan; check it in the dashboard before relying on them.
+
+A mail that the person was told is on its way (a sign-in link, an email change's link or notice, a viewer link) and that the mail server did not take also leaves a row `mail_not_sent` in the audit record, with which mail and the reason word, never the address; the same row is written on the Node target. The audit record is in the database, so it lasts whatever happens to the logs.
+
+A mail setting that cannot be used never closes the site: mail stays off, and the Worker's log shows one line once per instance that names the setting and never a value, the same lines as on Node, such as `mail: off, because SMTP_HOST is missing or not usable. The site runs; sign-in mails are not sent.` A value written without quotes (a number in the JSON) is a value that cannot be used. A mail that the server did not take is one line with a fixed reason (`connect`, `tls`, `auth`, `refused` or `timeout`), such as `mail: a sign-in mail could not be sent (auth)`, as on Node.
 
 ### How sending fits the requests
 

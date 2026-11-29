@@ -67,8 +67,31 @@ export const AUDIT_EVENTS = [
   "storage_mail_sent",
   // The admin cleared a workspace's unconfirmed storage mail claims (storage-sweep --clear-claim).
   "storage_mail_claim_cleared",
+  // A mail the person was told was on its way (a sign-in link, an email change's link or notice,
+  // a viewer link) that the mail server did not take: which mail, and the client's reason word.
+  "mail_not_sent",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
+
+/** The mails a `mail_not_sent` row names: each one sent after its answer, which told the person it was on its way. */
+export type UnsentMail = "signin_link" | "email_change_link" | "email_change_notice" | "viewer_link";
+
+/** The line when even the row for a mail that was not sent could not be written. Fixed text. */
+export const MAIL_NOT_RECORDED = "mail: a mail that was not sent could not be recorded either";
+
+/**
+ * Records that a mail sent after its answer was not taken by the mail server: one `mail_not_sent`
+ * row with which mail and `reason` (a mail client's fixed word, or `failed`), and the ids the
+ * caller gives; never an address. Never throws: a row that cannot be written is the fixed line.
+ * On both targets, so a failure leaves a trace where logs do not last.
+ */
+export async function recordMailNotSent(deps: Deps, mail: UnsentMail, reason: string, ids: { userId?: string | null; workspaceId?: string | null; subject?: string | null } = {}): Promise<void> {
+  try {
+    await deps.db.batch([auditStatement(deps, { event: "mail_not_sent", userId: ids.userId ?? null, workspaceId: ids.workspaceId ?? null, subject: ids.subject ?? null, detail: { mail, reason } })]);
+  } catch {
+    console.error(MAIL_NOT_RECORDED);
+  }
+}
 
 export type AuditEntry = {
   event: AuditEvent;

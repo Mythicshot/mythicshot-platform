@@ -29,6 +29,7 @@ import { apiError, json, noContent, readCapped } from "./http.ts";
 import { downloadUrlSetting } from "./https-address.ts";
 import { SESSION_AGE_SQL, lifetimesOf, sessionEndsAt, sessionParams } from "./lifetimes.ts";
 import { NO_MAIL, linkOrigin, signInLink, signInMail } from "./mail.ts";
+import { recordMailNotSent } from "./audit.ts";
 import { canMailLinks, deferOf, mailOf, type Deps, type Stmt } from "./ports.ts";
 import { LIMITS_SIGNIN, SITE_KEY, SITE_QUIET_KEY, hitLimit, networkKey, recipientKey, sweepCounters, type Limit } from "./rate.ts";
 import { clearedCookie, createSignInCodeFor, csrfFor, isBeforeTerms, readSessionCookie, redeemSignInCode, revokeAll, revokeSession, sameOriginChange, sessionCookie, sessionHost, sweepSessions } from "./sessions.ts";
@@ -194,7 +195,10 @@ async function linkJob(deps: Deps, job: LinkJob): Promise<void> {
     // Only a mail client's own fixed word is repeated: an error's text could hold
     // anything a mail server said, and the address.
     const reason = (err as { reason?: unknown } | null)?.reason;
-    console.error(`mail: a sign-in mail could not be sent (${typeof reason === "string" && MAIL_REASONS.includes(reason) ? reason : "failed"})`);
+    const word = typeof reason === "string" && MAIL_REASONS.includes(reason) ? reason : "failed";
+    console.error(`mail: a sign-in mail could not be sent (${word})`);
+    // The person was told a link is on its way: the failure is kept where a log may not last.
+    await recordMailNotSent(deps, "signin_link", word, { userId, workspaceId, subject: userId });
   }
 }
 

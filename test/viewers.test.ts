@@ -804,6 +804,13 @@ describe("the viewer session", () => {
     const text = lines.join("\n");
     expect(lines).toContain(`${VIEWER_LINES.mailFailed} (failed)`);
     expect(text).not.toMatch(/dp[vw]_|@/);
+    // The failed mail is one audit row: the viewer code's id, the reason word, no address.
+    const rows = await deps.db.all<{ user_id: string | null; subject: string; detail: string }>("SELECT user_id, subject, detail FROM audit WHERE event = 'mail_not_sent'");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].user_id).toBeNull();
+    expect(rows[0].subject).toMatch(/^[a-z]{2,4}_[0-9a-f]{24}$/);
+    expect(rows[0].detail).toBe('{"mail":"viewer_link","reason":"failed"}');
+    expect(JSON.stringify(await deps.db.all("SELECT * FROM audit"))).not.toContain("@");
   });
 
   it("sweeps remove ended sessions and codes a day after they ran out, and nothing live", async () => {
