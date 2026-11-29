@@ -238,21 +238,34 @@ describe("the wiring: every mail of the app goes through the Worker's mailer", (
   });
 
   it("a slow mail server holds no answer, and the answer is the same for an address without an account", async () => {
+    // A server that never greets: the mail can end only when the client gives up on it. What
+    // happens is recorded in order, so the test says what came first, whatever the machine's speed.
     const s = await site({ greeting: null });
+    const events: string[] = [];
+    const real = s.deps.mail!;
+    s.deps.mail = {
+      send: (m) => {
+        events.push("mail started");
+        return real.send(m).finally(() => events.push("mail ended"));
+      },
+    };
     const { value, lines } = await errorsDuring(async () => {
-      const started = Date.now();
       const known = await ask(s.deps, s.a.email);
-      const knownMs = Date.now() - started;
+      events.push("answer");
       // The answer is out before the mail server has even been reached.
       const callsAtAnswer = s.fake.calls.length;
       const stranger = await ask(s.deps, "nobody-here@example.test");
+      events.push("stranger's answer");
       const answers = [known.status, await known.text(), stranger.status, await stranger.text()];
       await s.settle();
-      return { answers, knownMs, callsAtAnswer };
+      return { answers, callsAtAnswer };
     });
     expect(value.answers).toEqual([200, '{"ok":true}', 200, '{"ok":true}']);
     expect(value.callsAtAnswer).toBe(0);
-    expect(value.knownMs).toBeLessThan(QUICK.replyMs);
+    // The answer came before the mail even started, and the mail ended only after it: it never waited for the server.
+    expect(events.indexOf("answer")).toBeLessThan(events.indexOf("mail started"));
+    expect(events.indexOf("answer")).toBeLessThan(events.indexOf("mail ended"));
+    expect(events.filter((e) => e === "mail started")).toHaveLength(1);
     expect(s.fake.calls).toHaveLength(1);
     expect(lines).toContain("mail: a sign-in mail could not be sent (timeout)");
     for (const line of lines) expect(line).not.toContain(s.a.email);
@@ -271,6 +284,21 @@ describe("the wiring: every mail of the app goes through the Worker's mailer", (
   });
 });
 
+
+/**
+ * Runs `work` on a fake clock (timers and Date), moved only by `advance`: waits are then counted
+ * in the clock's time, never the machine's, so a busy machine cannot break them.
+ */
+async function onFakeClock<T>(work: (advance: (ms: number) => Promise<void>) => Promise<T>): Promise<T> {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    return await work(async (ms) => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 describe("connections that never open, and the time one request may spend on mail", () => {
   const first: WorkerSmtp = { host: "mail.example.test", port: 465, user: "no-reply@example.test", password: PASSWORD, from: "no-reply@example.test", helo: "app.example.test", secure: "on" };
@@ -322,11 +350,16 @@ describe("connections that never open, and the time one request may spend on mai
   it("with a request's bound, a socket that never opens is closed at the time left, not after the whole connect time", async () => {
     const fake = fakeSocketConnect(() => ({}), { neverOpens: true });
     const long: SmtpLimits = { connectMs: 2_000, replyMs: 2_000, totalMs: 2_000 };
-    const started = Date.now();
-    await mail.workerSmtpMailer([first], { connect: fake.connect, limits: long, boundMs: 100 }).send(MESSAGE).catch(() => {});
-    await new Promise((r) => setTimeout(r, 60));
-    expect(fake.calls[0].sockets[0].closed).toBe(true);
-    expect(Date.now() - started).toBeLessThan(600);
+    await onFakeClock(async (advance) => {
+      let ended = false;
+      void mail.workerSmtpMailer([first], { connect: fake.connect, limits: long, boundMs: 100 }).send(MESSAGE).catch(() => {}).finally(() => (ended = true));
+      await advance(99);
+      expect(fake.calls[0].sockets[0].closed).toBe(false);
+      // At the time left (100 ms), far before the 2,000 ms connect time: the send has ended and the socket is closed.
+      await advance(1);
+      expect(ended).toBe(true);
+      expect(fake.calls[0].sockets[0].closed).toBe(true);
+    });
   });
 
   it("the bound of one request is one mail's worst case: both servers' whole time", () => {
@@ -337,9 +370,16 @@ describe("connections that never open, and the time one request may spend on mai
   it("mails a request defers all end within that one bound, however many there are", async () => {
     const fake = fakeSocketConnect(() => ({ greeting: null }));
     const mailer = mail.workerSmtpMailer([first], { connect: fake.connect, limits: SLOW, boundMs: 500 });
-    const started = Date.now();
-    const results = await Promise.all([0, 1, 2].map((i) => mailer.send({ ...MESSAGE, subject: `Hello ${i}` }).then(() => "sent", (x: unknown) => x)));
-    expect(Date.now() - started).toBeLessThan(500 + 150);
+    const results = await onFakeClock(async (advance) => {
+      const done: unknown[] = [];
+      const all = Promise.all([0, 1, 2].map((i) => mailer.send({ ...MESSAGE, subject: `Hello ${i}` }).then(() => "sent", (x: unknown) => x).finally(() => done.push(i))));
+      // One mail alone would take 300 ms of the clock; three of them, all of the bound and no more.
+      await advance(499);
+      expect(done.length).toBeLessThan(3);
+      await advance(1);
+      expect(done).toHaveLength(3);
+      return all;
+    });
     for (const r of results) expect((r as SmtpError).reason).toBe("timeout");
     // The third never reached a server: no time was left for it, so no socket was made for it.
     expect(fake.calls).toHaveLength(2);
@@ -349,18 +389,23 @@ describe("connections that never open, and the time one request may spend on mai
     const hosts = { tours: "tours.example.test", app: "app.example.test" };
     const env = { DB: {}, DRAFTS: {}, PUB: {}, ...MAIL_ENV };
     const stalled = () => fakeSocketConnect(() => ({ greeting: null }));
-    // A request (it has a context): three stalled mails, each up to 300 ms, end within 2 x 300 ms.
+    // A request (it has a context): three stalled mails, each up to 300 ms, all end at 2 x 300 ms of the clock.
     const inRequest = stalled();
     const ctx = { waitUntil: () => {} };
     const d = entry.depsFromEnv(env, hosts, null, ctx, null, { connect: inRequest.connect, limits: SLOW });
-    let started = Date.now();
-    await Promise.all([0, 1, 2].map(() => d.mail!.send(MESSAGE).catch(() => {})));
-    expect(Date.now() - started).toBeLessThan(2 * SLOW.totalMs + 150);
-    expect(inRequest.calls.length).toBeLessThan(3);
+    await onFakeClock(async (advance) => {
+      let done = 0;
+      const all = Promise.all([0, 1, 2].map(() => d.mail!.send(MESSAGE).catch(() => {}).finally(() => (done += 1))));
+      await advance(2 * SLOW.totalMs - 1);
+      expect(done).toBeLessThan(3);
+      await advance(1);
+      expect(done).toBe(3);
+      await all;
+    });
+    expect(inRequest.calls).toHaveLength(2);
     // A scheduled run (no context): each mail gets its own time.
     const scheduled = stalled();
     const s = entry.depsFromEnv(env, hosts, null, undefined, null, { connect: scheduled.connect, limits: SLOW });
-    started = Date.now();
     await Promise.all([0, 1, 2].map(() => s.mail!.send(MESSAGE).catch(() => {})));
     expect(scheduled.calls).toHaveLength(3);
   });
