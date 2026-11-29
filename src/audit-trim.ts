@@ -62,6 +62,12 @@ export const MAX_KEEP_DAYS = 3650;
 export const TRIM_BATCH = 500;
 /** Calls left unused under the budget of one Worker invocation, for the closing record and the last count. */
 const CALLS_KEPT = 3;
+/** The fewest calls a Worker trim starts with: the probe and one delete, besides the CALLS_KEPT. */
+export const TRIM_MIN_CALLS = 2 + CALLS_KEPT;
+/** What the Worker's trim says when AUDIT_TRIM is not on: it reads nothing, so it counts nothing either. */
+export const TRIM_OFF_UNREAD = `Audit trim is off (${AUDIT_TRIM_SETTING} is not on): nothing was read or deleted.`;
+/** What the Worker's trim says when the steps before it left it less than TRIM_MIN_CALLS. */
+export const TRIM_NO_ROOM = "audit trim: the steps before it left too little of this run's call budget, so it read and deleted nothing; the next run goes on.";
 /** The most delete statements one run of the admin command makes: 100,000 rows; the next run goes on. */
 export const NODE_MAX_BATCHES = 200;
 /** From this many rows on, a run that finds more than half of them due refuses (see the top). */
@@ -337,17 +343,33 @@ export function auditTrimLines(s: AuditTrimSummary): string[] {
  * One trim within the call budget of one invocation (SUBREQUEST_BUDGET), as the Worker's
  * scheduled handler runs it, from the two vars: the deps are metered here and each line goes to
  * `log`. `spent` is the calls the invocation already made before it (the two sweeps of the same
- * scheduled handler), which the trim counts as its own, so the invocation as a whole stays within
- * the budget. Answers the summary and the calls the trim made.
+ * scheduled handler), which the trim counts as its own. Answers the summary and the calls the
+ * trim made; the summary is null when it read nothing at all:
+ * - with AUDIT_TRIM not on. Unlike the admin command it does not count what it would delete, so
+ *   a trim that is off scans no table every day, and a database without migration 0029 does not
+ *   fail the scheduled run;
+ * - when what is left of the budget after `spent` is less than TRIM_MIN_CALLS: the probe alone
+ *   would only take calls from the closing record and the last count.
+ * An AUDIT_KEEP_DAYS it cannot use says its line in either case, reading nothing either.
  */
 export async function auditTrimWithinBudget(
   deps: Deps,
   vars: { keep: unknown; trim: unknown; allowDue?: unknown },
   log: (line: string) => void = (line) => console.log(line),
   spent = 0,
-): Promise<{ summary: AuditTrimSummary; calls: number }> {
-  const meter = metered(deps);
+): Promise<{ summary: AuditTrimSummary | null; calls: number }> {
   const remove = auditTrimSwitchedOn(vars.trim);
+  if (keepDaysSetting(vars.keep) !== null) {
+    if (!remove) {
+      log(TRIM_OFF_UNREAD);
+      return { summary: null, calls: 0 };
+    }
+    if (spent + TRIM_MIN_CALLS > SUBREQUEST_BUDGET) {
+      log(TRIM_NO_ROOM);
+      return { summary: null, calls: 0 };
+    }
+  }
+  const meter = metered(deps);
   // Unset, or written empty, is not set; anything else that is no whole number is set but unusable.
   const given = vars.allowDue !== undefined && vars.allowDue !== null && !(typeof vars.allowDue === "string" && vars.allowDue.trim() === "");
   const allowDue = given ? allowDueSetting(vars.allowDue) : null;

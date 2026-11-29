@@ -242,14 +242,17 @@ export async function scheduledStorageSweep(env: WorkerEnv, used?: { calls: numb
 /**
  * The audit trim on Workers (src/audit-trim.ts, 0.1.78): one trim within the call budget of one
  * invocation, from the vars AUDIT_KEEP_DAYS and AUDIT_TRIM, which only an install that wants them
- * adds. It deletes only with AUDIT_TRIM=on; otherwise it counts what it would delete. It needs the
- * database alone, so it runs with or without billing, and no other setting stops it: the deps are
- * made without addresses or billing, which the trim never reads. NOT wired: wrangler.jsonc has no
- * cron trigger, so it runs only once an install adds one, beside the two sweeps in the same
- * scheduled handler, after them: `used` holds the calls they made, which this invocation's budget
- * no longer has, so the trim takes only what is left. Each line it logs holds counts and times only.
+ * adds. It deletes only with AUDIT_TRIM=on; otherwise it reads nothing at all (no scan of the
+ * record, and no failed run on a database without migration 0029) and says so in one line, and
+ * null is answered. It needs the database alone, so it runs with or without billing, and no other
+ * setting stops it: the deps are made without addresses or billing, which the trim never reads.
+ * NOT wired: wrangler.jsonc has no cron trigger, so it runs only once an install adds one, beside
+ * the two sweeps in the same scheduled handler, after them: `used` holds the calls they made (or
+ * a failed step's whole budget), and the trim takes only what is left, reading nothing (null)
+ * when that is too little for the probe and one delete. Each line it logs holds counts and times
+ * only.
  */
-export async function scheduledAuditTrim(env: WorkerEnv, used: { calls: number } = { calls: 0 }): Promise<AuditTrimSummary> {
+export async function scheduledAuditTrim(env: WorkerEnv, used: { calls: number } = { calls: 0 }): Promise<AuditTrimSummary | null> {
   const deps = depsFromEnv(env, null);
   try {
     return (await auditTrimWithinBudget(deps, { keep: env.AUDIT_KEEP_DAYS, trim: env.AUDIT_TRIM, allowDue: env.AUDIT_TRIM_ALLOW_DUE }, undefined, used.calls)).summary;
@@ -277,9 +280,13 @@ const SCHEDULED_STEPS: ScheduledStep[] = [
 
 /**
  * Runs every step, also after one failed: each failure is one fixed line naming the step, and a
- * failed step counts as having spent its whole share of the budget (it may have made any number of
- * calls before it stopped), so the steps after it take only what is surely left. After the last
- * step, one fixed error says how many failed, so the invocation is reported as failed.
+ * failed step counts as having spent a whole budget in `used` (it may have made any number of
+ * calls before it stopped). Only the audit trim reads `used`: it takes what is left and reads
+ * nothing when that is too little. The two sweeps do not read it; each meters its own calls
+ * against a whole SUBREQUEST_BUDGET of its own and only adds what it made, so a sweep after a
+ * failed one still runs in full, and the invocation as a whole may make up to two budgets' worth
+ * of calls (the two sweeps' own; the trim only fills what they left of one).
+ * After the last step, one fixed error says how many failed, so the invocation is reported as failed.
  */
 export async function runScheduledSteps(steps: readonly ScheduledStep[], env: WorkerEnv): Promise<void> {
   const used = { calls: 0 };
@@ -306,7 +313,8 @@ function misconfigured(): Response {
 export default {
   // The billing sweep, the storage sweep and the audit trim, for a cron trigger an install may add
   // (scheduledSweep, scheduledStorageSweep and scheduledAuditTrim above); none is configured. The
-  // trim takes only the calls the two sweeps left of the budget; a failure of one step never stops
+  // trim takes only the calls the two sweeps left of one budget; the sweeps each run within a
+  // budget of their own and do not look at what the others used. A failure of one step never stops
   // the next, and the invocation still fails at the end (runScheduledSteps).
   async scheduled(_controller: ScheduledController, env: WorkerEnv, _ctx: ExecutionContext): Promise<void> {
     await runScheduledSteps(SCHEDULED_STEPS, env);

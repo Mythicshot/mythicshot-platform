@@ -19,6 +19,9 @@ import {
   MAX_KEEP_DAYS,
   MIN_KEEP_DAYS,
   TRIM_BATCH,
+  TRIM_MIN_CALLS,
+  TRIM_NO_ROOM,
+  TRIM_OFF_UNREAD,
   auditTrim,
   auditTrimLines,
   auditTrimSwitchedOn,
@@ -60,6 +63,14 @@ const ids = async (deps: Deps) => (await deps.db.all<{ id: string }>("SELECT id 
 const count = async (deps: Deps, sql = "SELECT count(*) AS n FROM audit WHERE event = 'signin'", params: (string | number)[] = []) => (await deps.db.first<{ n: number }>(sql, params))!.n;
 const trimRows = (deps: Deps) => deps.db.all<{ event: string; workspace_id: string | null; detail: string | null }>("SELECT event, workspace_id, detail FROM audit WHERE event LIKE 'audit_%' ORDER BY at, id");
 const on = (keepDays: number | null = DEFAULT_KEEP_DAYS, extra: { batch?: number; maxBatches?: number } = {}) => ({ keepDays, remove: true, ...extra });
+
+/** A database that fails the test if it is used at all. */
+function untouchableDb(): Db {
+  const used = async (): Promise<never> => {
+    throw new Error("the database was used");
+  };
+  return { all: used, first: used, run: used, batch: used };
+}
 
 /** The database with `hook` run after each DELETE FROM audit statement, which it is given the number of. */
 function afterDeletes(db: Db, hook: (n: number, changes: number) => Promise<void>): Db {
@@ -310,14 +321,38 @@ describe("off, the dry run, overlap and interruption", () => {
     expect(auditTrimLines(dry)[0]).toBe("Audit trim, dry run: nothing was deleted.");
     expect(await ids(w.deps)).toEqual(before);
     expect(await trimRows(w.deps)).toEqual([]);
-    // The scheduled handler's run with the var unset, or anything but on, only counts too.
+    // The scheduled handler's run with the var unset, or anything but on, does not even read the
+    // table: no daily scan of the record for a trim that is off. One line says so.
+    const untouched = { ...w.deps, db: untouchableDb() };
     for (const trim of [undefined, "off", "yes"]) {
       const said: string[] = [];
-      const r = await auditTrimWithinBudget(w.deps, { keep: undefined, trim }, (l) => said.push(l));
-      expect(r.summary.wouldDelete).toBe(8);
-      expect(said[0]).toBe("Audit trim is off (AUDIT_TRIM is not on): nothing was deleted.");
+      const r = await auditTrimWithinBudget(untouched, { keep: undefined, trim, allowDue: "lots" }, (l) => said.push(l));
+      expect([r.summary, r.calls]).toEqual([null, 0]);
+      expect(said).toEqual([TRIM_OFF_UNREAD]);
     }
+    expect(TRIM_OFF_UNREAD).toBe("Audit trim is off (AUDIT_TRIM is not on): nothing was read or deleted.");
+    // An AUDIT_KEEP_DAYS it cannot use still says its line, without reading either.
+    const said: string[] = [];
+    await auditTrimWithinBudget(untouched, { keep: "1", trim: undefined }, (l) => said.push(l));
+    expect(said).toEqual([KEEP_UNUSABLE]);
     expect(await ids(w.deps)).toEqual(before);
+  });
+
+  it("on a Worker invocation without room for the probe and one delete, it reads nothing and says so", async () => {
+    const w = await world();
+    await rows(w.deps, 8, T0 - 2 * YEAR, null);
+    await rows(w.deps, 2, T0, null);
+    expect(TRIM_MIN_CALLS).toBe(5);
+    const said: string[] = [];
+    const none = await auditTrimWithinBudget({ ...w.deps, db: untouchableDb() }, { keep: undefined, trim: "on" }, (l) => said.push(l), SUBREQUEST_BUDGET - TRIM_MIN_CALLS + 1);
+    expect([none.summary, none.calls]).toEqual([null, 0]);
+    expect(said).toEqual([TRIM_NO_ROOM]);
+    expect(TRIM_NO_ROOM).toBe("audit trim: the steps before it left too little of this run's call budget, so it read and deleted nothing; the next run goes on.");
+    // Just enough room: it runs, and stays within the budget.
+    const spent = SUBREQUEST_BUDGET - TRIM_MIN_CALLS;
+    const some = await auditTrimWithinBudget(w.deps, { keep: undefined, trim: "on" }, () => {}, spent);
+    expect(some.summary!.deleted).toBe(8);
+    expect(spent + some.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
   });
 
   it("the lines hold counts and times only, never an id or a row's content", async () => {
@@ -402,7 +437,7 @@ describe("the audit trim on Workers", () => {
     const recent = await rows(w.deps, 2, Date.now(), null);
     const load = import.meta.glob("../src/cloudflare/entry.ts");
     const entry = (await load["../src/cloudflare/entry.ts"]()) as {
-      scheduledAuditTrim(env: Record<string, unknown>): Promise<{ mode: string; deleted: number; wouldDelete: number }>;
+      scheduledAuditTrim(env: Record<string, unknown>): Promise<{ mode: string; deleted: number; wouldDelete: number } | null>;
       default: { scheduled(c: unknown, env: Record<string, unknown>, ctx: unknown): Promise<void> };
     };
     const untouchable = new Proxy({}, { get: () => { throw new Error("a file store was used"); } });
@@ -414,9 +449,10 @@ describe("the audit trim on Workers", () => {
     console.log = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
     console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
     try {
-      // Unset: it only counts.
-      expect(await entry.scheduledAuditTrim(env)).toEqual(expect.objectContaining({ mode: "counted", deleted: 0, wouldDelete: 12 }));
-      await entry.default.scheduled({}, env, {});
+      // Unset: it reads nothing at all, and the invocation does not fail.
+      const unread = { ...env, DB: d1Over(untouchableDb()) };
+      expect(await entry.scheduledAuditTrim(unread)).toBeNull();
+      await entry.default.scheduled({}, unread, {});
       expect(await count(w.deps)).toBe(14);
       // A setting of the billing sweep that cannot be used stops that sweep, never the trim.
       await entry.default.scheduled({}, { ...env, STRIPE_API_KEY: "rk_test_FAKE", AUDIT_TRIM: "on" }, {});
@@ -425,7 +461,8 @@ describe("the audit trim on Workers", () => {
       console.error = error;
     }
     expect(await ids(w.deps)).toEqual(recent);
-    expect(logged).toContain("Audit rows that would be deleted: 12.");
+    expect(logged).toContain(TRIM_OFF_UNREAD);
+    expect(logged).not.toContain("Audit rows that would be deleted: 12.");
     expect(logged).toContain("Audit rows deleted: 12.");
     expect(errors).toContain("billing sweep: a setting cannot be used; nothing was swept");
     for (const line of [...logged, ...errors]) expect(line).not.toMatch(/rk_test_FAKE|aud_/);
@@ -623,6 +660,7 @@ describe("the scheduled handler's steps", () => {
   type Entry = {
     runScheduledSteps(steps: { name: string; run: (env: Record<string, unknown>, used: { calls: number }) => Promise<unknown> }[], env: Record<string, unknown>): Promise<void>;
     SCHEDULED_FAILED: (n: number, of: number) => string;
+    scheduledAuditTrim(env: Record<string, unknown>, used: { calls: number }): Promise<unknown>;
     default: { scheduled(c: unknown, env: Record<string, unknown>, ctx: unknown): Promise<void> };
   };
   const load = import.meta.glob("../src/cloudflare/entry.ts");
@@ -674,5 +712,23 @@ describe("the scheduled handler's steps", () => {
     expect(r.errors).toContain("scheduled: the audit trim stopped on an unexpected error");
     // The two sweeps before it ran: the storage sweep's line is there.
     expect(r.logged).toContain("Mail is off, so no storage mail was sent. Nothing was changed.");
+    // With AUDIT_TRIM not on, an install that has not applied migration 0029 has no failed run.
+    const off = await quietly(() => entry.default.scheduled({}, { ...env, AUDIT_TRIM: undefined }, {}));
+    expect(off.result).toBeUndefined();
+    expect(off.errors).toEqual([]);
+    expect(off.logged).toContain("Audit trim is off (AUDIT_TRIM is not on): nothing was read or deleted.");
+  });
+
+  it("a step after a failed one: the trim, finding no room left, reads nothing", async () => {
+    const entry = await entryOf();
+    const steps = [
+      { name: "the first step", run: async () => { throw new Error("stopped"); } },
+      { name: "the trim", run: async (env: Record<string, unknown>, used: { calls: number }) => entry.scheduledAuditTrim(env, used) },
+    ];
+    const env = { DB: d1Over(untouchableDb()), AUDIT_TRIM: "on" };
+    const r = await quietly(() => entry.runScheduledSteps(steps, env));
+    expect((r.result as Error).message).toBe(entry.SCHEDULED_FAILED(1, 2));
+    expect(r.logged).toContain(TRIM_NO_ROOM);
+    expect(r.errors).toEqual(["scheduled: the first step stopped on an unexpected error"]);
   });
 });
