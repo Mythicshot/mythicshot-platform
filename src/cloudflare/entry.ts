@@ -261,7 +261,6 @@ export async function scheduledAll(env: WorkerEnv & { BILLING_REMOVAL?: unknown 
   const allowance = allowanceFromWorkerEnv(env);
   const billing = billingFromWorkerEnv(env);
   if (!hosts.ok || !allowance.ok || !billing.ok) {
-    // UNAPPROVED wording (a log line).
     console.error("monitor: a setting cannot be used; nothing was checked");
     return null;
   }
@@ -282,7 +281,6 @@ export default {
     try {
       await scheduledAll(env);
     } catch {
-      // UNAPPROVED wording (a log line).
       console.error("scheduled: the run stopped on an unexpected error");
     }
   },

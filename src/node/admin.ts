@@ -188,7 +188,6 @@ const usage = (name: string): string[] => [
   "      Clear a workspace's low storage mail whose sending was never confirmed, so the next check or sweep sends it again if it is still due.",
   "  r2-check",
   "      With the five R2 settings in the settings file, whatever FILE_STORE says: mark each bucket with its role the first time (r2-check/role.txt) and check that mark every time after, so two swapped bucket names are found; then write one small probe file to each bucket, read it back, compare it, delete it and check that it is gone. Prints one line per bucket and a verdict.",
-  // UNAPPROVED wording: the two monitor entries.
   "  monitor",
   "      Run the monitor's checks once, store their results, and mail the operator (OPERATOR_MAIL_TO) what is due: an urgent problem at once, the daily digest, the weekly all-clear. Prints one line per check. Run it every hour.",
   "  monitor --forget-safety-copy",
@@ -589,11 +588,9 @@ export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (lin
         // Under the run lock, so a run going on cannot write back what is forgotten.
         const open = db;
         if ((await underRunLock({ db: open }, (opts.now ?? Date.now)(), () => forgetSafetyCopy(open))) === null) {
-          // UNAPPROVED wording.
           out("The monitor is running just now. Nothing was changed; run this again in a minute.");
           return 1;
         }
-        // UNAPPROVED wording.
         out("The monitor forgot the safety copy: it says \"not set up\" for it until a status file or its install marker is seen again.");
         return 0;
       }

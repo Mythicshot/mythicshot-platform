@@ -55,7 +55,6 @@ function paidPlanOf(stored: unknown): string {
  * billing needs for its own column check and types anyway. The digest names it as billing stores
  * it, counts it in the totals and names a switch to or from it, with no change here.
  */
-// UNAPPROVED wording: the plan names below ("ended", "trial", "no plan"; "monthly" and "yearly" are billing's own).
 export function planName(row: PlanRow): string {
   if (isLive(row.status)) return paidPlanOf(row.sub_plan);
   if (isEnded(row.status)) return "ended";

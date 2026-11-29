@@ -21,7 +21,6 @@ export type ScheduledOptions = {
 };
 
 /** Runs the three jobs on one meter; answers the calls the whole invocation made. Every line goes to `log`, a failure to `error`. */
-// UNAPPROVED wording: the log lines below.
 export async function scheduledJobs(deps: Deps, opts: ScheduledOptions, log: (line: string) => void = (l) => console.log(l), error: (line: string) => void = (l) => console.error(l)): Promise<{ calls: number }> {
   const meter = metered(deps);
   try {

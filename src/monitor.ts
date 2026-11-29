@@ -372,7 +372,6 @@ async function step(s: MonitorSummary, name: string, work: () => Promise<void>):
     await work();
   } catch {
     s.errors.push(name);
-    // UNAPPROVED wording (a log line).
     console.error(`monitor: the step ${name} stopped on an unexpected error; the next run says so`);
   }
 }
@@ -427,7 +426,6 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
     } catch {
       // Reported nothing this run: its last result stands until it is too old.
       s.silent.push(check.name);
-      // UNAPPROVED wording (a log line).
       console.error(`monitor: the check ${check.name} could not be made just now`);
     }
   }
@@ -452,7 +450,6 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
   } catch {
     stored = false;
     s.errors.push("store");
-    // UNAPPROVED wording (a log line).
     console.error("monitor: the results could not be stored; the monitor's own check says so");
   }
   const own: Report = !stored
@@ -502,7 +499,6 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
   try {
     await deps.db.batch(end);
   } catch {
-    // UNAPPROVED wording (a log line).
     console.error("monitor: the end of the run could not be noted");
   }
 }
@@ -832,7 +828,7 @@ async function weeklyStep(ctx: CheckContext, send: Send, room: (cost: number) =>
   await send(`weekly:${monday}`, weeklyMail(monday, files), { once: true });
 }
 
-/** What a run says, one line each. No line holds an address. The admin command prints these; the Worker logs them. UNAPPROVED wording. */
+/** What a run says, one line each. No line holds an address. The admin command prints these; the Worker logs them. */
 export function monitorLines(s: MonitorSummary): string[] {
   if (s.alreadyRunning) return ["The monitor is already running. Nothing was done."];
   const lines = ["Monitor run done."];
