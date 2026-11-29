@@ -279,8 +279,8 @@ describe("the fill", () => {
       }
     };
     walk(root);
-    // 55: mail_not_sent (a promised mail the server did not take) only on a failed send, at most one per mail the caps allow, so the profiles need no rate of their own for it.
-    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(55);
+    // 54: mail_not_sent (a promised mail the server did not take) is new, only on a failed send and at most one per mail the caps allow, so the profiles need no rate of their own for it; the two claim clearings now share one statement (clearOldClaims), with the same rows.
+    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(54);
   });
 
   it("deletes and makes again the tours of a share of the workspaces with --churn, and the rows still pass every check", async () => {

@@ -8,7 +8,7 @@
 // row id has, whole numbers, nulls and short lowercase words) and refuses everything
 // else, so a mistake in a caller fails loudly in its tests instead of putting a secret
 // in the database.
-import type { Deps, Stmt } from "./ports.ts";
+import type { Deps, Stmt, Value } from "./ports.ts";
 
 export const AUDIT_EVENTS = [
   "first_admin",
@@ -190,7 +190,9 @@ function newAuditId(): string {
  * action itself, so the record and the action are written together or not at all.
  * Nothing is written by calling this. The time is `deps.now()`. With `onlyAfterOneChange`,
  * the row also guards the batch: placed right after another statement, it fails (and so
- * undoes the batch) unless that statement changed exactly one row.
+ * undoes the batch) unless that statement changed exactly one row. With `onlyIf`, the row is
+ * written only while that SQL condition holds (and nothing fails when it does not); the row's
+ * id is the statement's first value, so a caller can look up whether it was written.
  *
  * Throws `Error("audit: unknown event")` for an event outside `AUDIT_EVENTS`, and
  * `Error("audit: a value that must not be recorded")` when:
@@ -208,12 +210,16 @@ function newAuditId(): string {
  * repeats the value. The JSON of the largest detail is under 1000 bytes, the most the
  * table takes.
  */
-export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneChange?: boolean } = {}): Stmt {
+export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneChange?: boolean; onlyIf?: { sql: string; params: Value[] } } = {}): Stmt {
   if (typeof e.event !== "string" || !(AUDIT_EVENTS as readonly string[]).includes(e.event)) throw new Error("audit: unknown event");
   const userId = idField(e.userId);
   const workspaceId = idField(e.workspaceId);
   const subject = idField(e.subject);
   const detail = detailText(e.detail);
+  const values = [newAuditId(), deps.now(), e.event, userId, workspaceId, subject, detail];
+  if (opts.onlyIf !== undefined) {
+    return { sql: `INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${opts.onlyIf.sql}`, params: [...values, ...opts.onlyIf.params] };
+  }
   return {
     // With onlyAfterOneChange the row is the guard of a batch: it must come right after the
     // statement it judges, and unless that statement changed exactly one row its time is
@@ -223,6 +229,6 @@ export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneCh
       opts.onlyAfterOneChange === true
         ? "INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, CASE WHEN changes() = 1 THEN ? END, ?, ?, ?, ?, ?)"
         : "INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    params: [newAuditId(), deps.now(), e.event, userId, workspaceId, subject, detail],
+    params: values,
   };
 }

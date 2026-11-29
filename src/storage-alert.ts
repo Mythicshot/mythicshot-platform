@@ -41,7 +41,12 @@ import { emailSha256 } from "./removal-store.ts";
 import { stageOf, storageMail, type StorageStage } from "./storage-mail.ts";
 import { USAGE_COLUMNS, allowanceSqlFor, usageFromRow, type UsageRow } from "./usage.ts";
 
-/** How old a claim must be before a re-arm takes it away too: far past the longest send (about a minute). */
+/**
+ * How old a claim must be before a re-arm takes it away too, and before the admin may clear it:
+ * far past the longest send. On Node a mail waits at most 30 s in the mail thread's queue and is
+ * then given 32 s; on the Worker a request's mails end within 24 s. An hour leaves room for clocks
+ * and stops, so a claim this old belongs to no send still on its way.
+ */
 export const CLAIM_STALE_MS = 3_600_000;
 /** The most storage mails one sweep sends (or tries); the rest wait for the next. */
 export const STORAGE_MAILS_PER_RUN = 50;
@@ -303,28 +308,71 @@ export async function storageSweep(deps: Deps, opts: { dryRun?: boolean; calls?:
 
 const WORKSPACE_ID = /^ws_[0-9a-f]{24}$/;
 
-/**
- * Clears one workspace's storage mail claims that were never confirmed (sent_at NULL), so the
- * next check or sweep sends that mail again if it is still due: the admin's decision, never the
- * sweep's (`storage-sweep --clear-claim <workspace id>`), since such a mail may have arrived.
- * Confirmed rows stay. The count cleared; with one or more, the audit row
- * `storage_mail_claim_cleared` (the workspace's id and the count). A malformed id clears nothing.
- */
-/** What clearing says, from the count clearStorageClaim gave: the Node admin command and the Cloudflare one (scripts/claims-cloudflare.ts) alike. */
-export function clearStorageClaimLine(n: number): string {
-  return n === 0 ? "That workspace has no unconfirmed storage mail. Nothing was changed." : `Cleared ${n === 1 ? "1 unconfirmed storage mail" : `${n} unconfirmed storage mails`}; the next check or sweep sends it again if it is still due.`;
+/** What clearing says, from the count clearStorageClaim gave and, when it cleared none, the claims too young to clear: the Node admin command and the Cloudflare one (scripts/claims-cloudflare.ts) alike. */
+export function clearStorageClaimLine(n: number, young: number = 0): string {
+  if (n > 0) return `Cleared ${n === 1 ? "1 unconfirmed storage mail" : `${n} unconfirmed storage mails`}; the next check or sweep sends it again if it is still due.`;
+  if (young > 0) return "That workspace's unconfirmed storage mail is less than an hour old and may still be on its way. Nothing was changed; run this again later.";
+  return "That workspace has no unconfirmed storage mail. Nothing was changed.";
 }
 
-export async function clearStorageClaim(deps: Deps, workspaceId: string): Promise<number> {
+/** Thrown when the audit row of a clearing was written and its claims are still there: the database did half of it. Fixed text. */
+export class ClaimsHalfCleared extends Error {
+  constructor() {
+    super("claims: the record of a clearing was written, and the claims were not all deleted");
+  }
+}
+
+/**
+ * Deletes a workspace's unconfirmed claims older than CLAIM_STALE_MS from `table` (storage_mail or
+ * billing_warning), with the audit row `event`, and answers how many were deleted. The audit row
+ * comes first and is written only while the count read just before still holds; the delete runs
+ * only right after that row was written (`changes() = 1`). So the delete never happens without its
+ * row, and the worst half-done state a database that does not run the two together could leave is
+ * a row with nothing cleared, which ClaimsHalfCleared reports. A claim confirmed in between makes
+ * the row's condition fail: nothing is written or deleted, and the count is read again.
+ */
+export async function clearOldClaims(deps: Deps, table: "storage_mail" | "billing_warning", event: "storage_mail_claim_cleared" | "billing_warning_claim_cleared", workspaceId: string): Promise<number> {
   if (!WORKSPACE_ID.test(workspaceId)) return 0;
-  const found = await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM storage_mail WHERE workspace_id = ? AND sent_at IS NULL", [workspaceId]);
-  const n = found?.n ?? 0;
-  if (n === 0) return 0;
-  await deps.db.batch([
-    { sql: "DELETE FROM storage_mail WHERE workspace_id = ? AND sent_at IS NULL", params: [workspaceId] },
-    auditStatement(deps, { event: "storage_mail_claim_cleared", workspaceId, detail: { count: n } }),
-  ]);
-  return n;
+  const cutoff = deps.now() - CLAIM_STALE_MS;
+  const where = "workspace_id = ? AND sent_at IS NULL AND claimed_at < ?";
+  const count = async () => (await deps.db.first<{ n: number }>(`SELECT count(*) AS n FROM ${table} WHERE ${where}`, [workspaceId, cutoff]))?.n ?? 0;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const n = await count();
+    if (n === 0) return 0;
+    const row = auditStatement(deps, { event, workspaceId, detail: { count: n } }, { onlyIf: { sql: `(SELECT count(*) FROM ${table} WHERE ${where}) = ?`, params: [workspaceId, cutoff, n] } });
+    await deps.db.batch([row, { sql: `DELETE FROM ${table} WHERE ${where} AND changes() = 1`, params: [workspaceId, cutoff] }]);
+    // The row's id is its statement's first value: written means the n claims went with it.
+    const written = await deps.db.first<{ x: number }>("SELECT 1 AS x FROM audit WHERE id = ?", [row.params![0]]);
+    if (written === null) continue;
+    if ((await count()) > 0) throw new ClaimsHalfCleared();
+    return n;
+  }
+  return 0;
+}
+
+/** How many of a workspace's unconfirmed claims in `table` are younger than CLAIM_STALE_MS, so not cleared. */
+export async function youngClaims(deps: Deps, table: "storage_mail" | "billing_warning", workspaceId: string): Promise<number> {
+  if (!WORKSPACE_ID.test(workspaceId)) return 0;
+  return (await deps.db.first<{ n: number }>(`SELECT count(*) AS n FROM ${table} WHERE workspace_id = ? AND sent_at IS NULL AND claimed_at >= ?`, [workspaceId, deps.now() - CLAIM_STALE_MS]))?.n ?? 0;
+}
+
+/**
+ * Clears one workspace's storage mail claims that were never confirmed (sent_at NULL) and are
+ * older than CLAIM_STALE_MS, so the next check or sweep sends that mail again if it is still due:
+ * the admin's decision, never the sweep's (`storage-sweep --clear-claim <workspace id>`, and on
+ * Cloudflare scripts/claims-cloudflare.ts), since such a mail may have arrived. A younger claim may
+ * belong to a send still on its way, and clearing it could send the mail twice, so it stays
+ * (youngStorageClaims counts those). Confirmed rows stay. The count cleared; with one or more, the
+ * audit row `storage_mail_claim_cleared` (the workspace's id and the count). A malformed id clears
+ * nothing. See clearOldClaims for how the count is the one deleted.
+ */
+export function clearStorageClaim(deps: Deps, workspaceId: string): Promise<number> {
+  return clearOldClaims(deps, "storage_mail", "storage_mail_claim_cleared", workspaceId);
+}
+
+/** The workspace's unconfirmed storage mail claims too young to clear (clearStorageClaim). */
+export function youngStorageClaims(deps: Deps, workspaceId: string): Promise<number> {
+  return youngClaims(deps, "storage_mail", workspaceId);
 }
 
 /** What a storage sweep says, one line each, counts only. The admin command prints these; the Worker's scheduled handler logs them. */
