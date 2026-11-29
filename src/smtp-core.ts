@@ -665,7 +665,8 @@ export function mayTryNext(error: unknown, stage: SmtpStage): boolean {
 export function failoverMailer(routes: readonly SmtpRoute[]): Mailer {
   const list = [...routes];
   let chain: Promise<void> = Promise.resolve();
-  let waiting = 0;
+  // Mails handed in and not yet ended: the one on its way and those that wait for it.
+  let held = 0;
   const one = async (mail: Mail): Promise<void> => {
     let last: unknown = new SmtpError("refused");
     for (const route of list) {
@@ -684,11 +685,10 @@ export function failoverMailer(routes: readonly SmtpRoute[]): Mailer {
   };
   return {
     send(mail: Mail): Promise<void> {
-      if (waiting >= MAIL_QUEUE_MAX) return Promise.reject(new SmtpError("refused", false));
-      waiting += 1;
-      const run = chain.then(() => {
-        waiting -= 1;
-        return one(mail);
+      if (held >= MAIL_QUEUE_MAX + 1) return Promise.reject(new SmtpError("refused", false));
+      held += 1;
+      const run = chain.then(() => one(mail)).finally(() => {
+        held -= 1;
       });
       chain = run.then(
         () => {},
