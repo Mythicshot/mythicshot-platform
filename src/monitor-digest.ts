@@ -23,7 +23,7 @@
 //
 // Only an address and a plan name go into the digest: no name, username, payment detail, file
 // or tour.
-import { PLANS, WORKSPACE_IS_ADMIN_SQL, isEnded, isLive, LIVE_STATUSES, yearlyOffered } from "./billing-rules.ts";
+import { PLANS, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, isEnded, isLive, LIVE_STATUSES, plansOffered } from "./billing-rules.ts";
 import { DIGEST_LINES_AT_MOST, MEMBER_PLAN, type DigestLines } from "./monitor-mail.ts";
 import type { Deps } from "./ports.ts";
 
@@ -38,7 +38,7 @@ export type PlanRow = { status: string | null; trial: number; admin: number; own
 export const PLAN_COLUMNS_SQL =
   "workspace.subscription_status AS status, workspace.billing_trial AS trial, " +
   `${WORKSPACE_IS_ADMIN_SQL} AS admin, workspace.storage_allowance_bytes AS own_allowance, workspace.stripe_subscription_id AS subscription, ` +
-  "workspace.subscription_plan AS sub_plan";
+  `${PLAN_SQL} AS sub_plan`;
 
 /** The paid plan of a stored plan name: one of billing's PLANS, else the first of them (a subscription stored before plans were, 0.1.76, was monthly). */
 function paidPlanOf(stored: unknown): string {
@@ -47,7 +47,7 @@ function paidPlanOf(stored: unknown): string {
 
 /**
  * The plan a workspace is on, as the digest names it: its paid plan while its subscription is live
- * (`monthly` or `yearly`, as billing stores it in `subscription_plan`), `ended` once one ended,
+ * (`monthly`, `yearly` or `personal`, as billing stores it: PLAN_SQL), `ended` once one ended,
  * `trial` while it is on the trial's clock, and `no plan` for one billing does not apply to (a site
  * without billing, the admin's, one with an allowance set by hand).
  *
@@ -64,14 +64,16 @@ export function planName(row: PlanRow): string {
 
 /**
  * The paid plans the totals line splits the paying ones by, in its order: billing's PLANS, the
- * first of them last ("<y> yearly, <m> monthly"). The split is there once the site sells more than
- * one price, or anyone is on a plan other than the first; else the line has none, as with one plan.
+ * first of them last ("<p> personal, <y> yearly, <m> monthly"). The split is there once the site
+ * sells more than one price, or anyone is on a plan other than the first; else the line has none,
+ * as with one plan. It names each plan the site sells or anyone is on, so a site that sells no
+ * Personal plan and has no Personal subscriber gets the line of before.
  */
 export function paidPlanNames(): string[] {
   return [...PLANS.slice(1)].reverse().concat(PLANS[0]);
 }
 function splitTotals(config: Deps["config"], paying: PlanRow[]): boolean {
-  return yearlyOffered(config) || paying.some((p) => planName(p) !== PLANS[0]);
+  return plansOffered(config).length > 1 || paying.some((p) => planName(p) !== PLANS[0]);
 }
 
 /** A stored address as it may stand on one line of the digest: nothing that could end or hide in a line. */
@@ -159,7 +161,10 @@ export async function digestLines(deps: Deps, dayStart: number): Promise<DigestL
   const paying = await deps.db.all<PlanRow>(
     `SELECT ${PLAN_COLUMNS_SQL} FROM workspace WHERE workspace.subscription_status IN (${LIVE_STATUSES.map((s) => `'${s}'`).join(", ")}) LIMIT 100000`,
   );
-  const byPlan = paidPlanNames().map((plan) => ({ plan, n: paying.filter((p) => planName(p) === plan).length }));
+  const sold: string[] = plansOffered(deps.config);
+  const byPlan = paidPlanNames()
+    .map((plan) => ({ plan, n: paying.filter((p) => planName(p) === plan).length }))
+    .filter((p) => p.n > 0 || sold.includes(p.plan));
   return { newAccounts, newAccountsTotal: total?.n ?? newAccounts.length, changes, totals: { accounts: counts?.accounts ?? 0, paying: paying.length, byPlan: splitTotals(deps.config, paying) ? byPlan : null } };
 }
 

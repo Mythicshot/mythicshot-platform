@@ -33,7 +33,8 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * CONNECTION_MAX_DAYS (src/lifetimes.ts), which an install may add to change a default, nor
  * the four billing settings (src/billing-rules.ts): STRIPE_API_KEY and STRIPE_WEBHOOK_SECRET
  * as secrets, STRIPE_PRICE_ID and STRIPE_PUBLISHABLE_KEY as vars, only on an install that bills,
- * and the optional fifth, STRIPE_PRICE_ID_YEARLY, a var, only on one that also sells the yearly price.
+ * and the optional fifth, STRIPE_PRICE_ID_YEARLY, a var, only on one that also sells the yearly price,
+ * and the optional sixth, STRIPE_PRICE_ID_PERSONAL, a var, only on one that also sells the Personal plan.
  * Nor the mail settings (src/cloudflare/mail.ts): MAIL_MODE, MAIL_FROM, SMTP_HOST, SMTP_PORT and
  * SMTP_USER as vars and SMTP_PASSWORD as a secret, and the optional second server's SMTP2_HOST,
  * SMTP2_PORT and SMTP2_USER as vars and SMTP2_PASSWORD as a secret, only on an install that mails.
@@ -41,7 +42,7 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * AUDIT_TRIM_ALLOW_DUE, read by the scheduled handler only. Nor OPERATOR_MAIL_TO, the operator's address
  * for the monitor's mails, a var only the scheduled handler reads.
  */
-type WorkerEnv = WorkerMailEnv & Env & { OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = WorkerMailEnv & Env & { OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -190,9 +191,16 @@ export function sourceUrlFromWorkerEnv(env: { SOURCE_URL?: unknown }): ReturnTyp
   return sourceUrlSetting(env.SOURCE_URL);
 }
 
-/** The billing settings from the Worker's secrets and vars (billingFromSettings): all four, or billing is off; and the optional yearly price beside them. */
-export function billingFromWorkerEnv(env: { STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown }): ReturnType<typeof billingFromSettings> {
-  return billingFromSettings({ STRIPE_API_KEY: env.STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_ID: env.STRIPE_PRICE_ID, STRIPE_PUBLISHABLE_KEY: env.STRIPE_PUBLISHABLE_KEY, STRIPE_PRICE_ID_YEARLY: env.STRIPE_PRICE_ID_YEARLY });
+/** The billing settings from the Worker's secrets and vars (billingFromSettings): all four, or billing is off; and the optional yearly and Personal prices beside them. */
+export function billingFromWorkerEnv(env: { STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown }): ReturnType<typeof billingFromSettings> {
+  return billingFromSettings({
+    STRIPE_API_KEY: env.STRIPE_API_KEY,
+    STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET,
+    STRIPE_PRICE_ID: env.STRIPE_PRICE_ID,
+    STRIPE_PUBLISHABLE_KEY: env.STRIPE_PUBLISHABLE_KEY,
+    STRIPE_PRICE_ID_YEARLY: env.STRIPE_PRICE_ID_YEARLY,
+    STRIPE_PRICE_ID_PERSONAL: env.STRIPE_PRICE_ID_PERSONAL,
+  });
 }
 
 /** The price check of this isolate (src/billing.ts, checkPrice): asked on the first request with billing on, then kept. */

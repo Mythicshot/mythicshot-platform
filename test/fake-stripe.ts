@@ -11,6 +11,10 @@ export const BILLING: BillingSettings = { apiKey: "rk_test_FAKE", webhookSecret:
 /** The fake yearly price (0.1.76), and the settings of a site that sells it beside the monthly one. */
 export const YEARLY_PRICE = "price_FAKE_YEARLY";
 export const BILLING_YEARLY: BillingSettings = { ...BILLING, priceIdYearly: YEARLY_PRICE };
+/** The fake Personal price, and the settings of a site that sells it beside the monthly one, and beside both. */
+export const PERSONAL_PRICE = "price_FAKE_PERSONAL";
+export const BILLING_PERSONAL: BillingSettings = { ...BILLING, priceIdPersonal: PERSONAL_PRICE };
+export const BILLING_ALL: BillingSettings = { ...BILLING, priceIdYearly: YEARLY_PRICE, priceIdPersonal: PERSONAL_PRICE };
 
 /** The config of a site with billing switched on (the route table's tests build their app from it). */
 export const BILLING_CONFIG = { publicImageBase: "", setupCode: null, siteHost: "tours.example.com", billing: BILLING };
@@ -142,11 +146,12 @@ export class FakeStripe implements Stripe {
     if (method === "POST" && path === "/v1/billing_portal/sessions") return { status: 200, body: { id: "bps_1Uf75j0x7W4K5JLaW1rD2Mbc", object: "billing_portal.session", url: "https://billing.stripe.com/p/session/test_YWNjdF8xVWY3NTQweDdXNEs1SkxhLF9UZmZ0QjNjS0FQZQ0100ZJ1kW5aT" } };
     if (method === "GET" && parts[2] === "prices") {
       const how = this.prices.get(parts[3]) ?? this.price;
-      if (how === "missing" || (parts[3] !== BILLING.priceId && parts[3] !== YEARLY_PRICE)) return { status: 404, body: { error: { code: "resource_missing", type: "invalid_request_error" } } };
+      if (how === "missing" || (parts[3] !== BILLING.priceId && parts[3] !== YEARLY_PRICE && parts[3] !== PERSONAL_PRICE)) return { status: 404, body: { error: { code: "resource_missing", type: "invalid_request_error" } } };
       if (how === "forbidden") return { status: 403, body: { error: { type: "invalid_request_error", code: "secret_key_required" } } };
-      // As Stripe answers a price: the site's monthly one at 7.00 USD a month, the yearly one at 70.00 USD a year.
+      // As Stripe answers a price: the site's monthly one at 7.00 USD a month, the yearly one at 70.00 USD a year, the Personal one at 36.00 USD a year.
       const yearly = parts[3] === YEARLY_PRICE;
-      const body: Json = { id: parts[3], object: "price", active: true, type: "recurring", currency: "usd", unit_amount: yearly ? 7000 : 700, billing_scheme: "per_unit", recurring: { interval: yearly ? "year" : "month", interval_count: 1, usage_type: "licensed" } };
+      const personal = parts[3] === PERSONAL_PRICE;
+      const body: Json = { id: parts[3], object: "price", active: true, type: "recurring", currency: "usd", unit_amount: personal ? 3600 : yearly ? 7000 : 700, billing_scheme: "per_unit", recurring: { interval: yearly || personal ? "year" : "month", interval_count: 1, usage_type: "licensed" } };
       return { status: 200, body: { ...body, ...(this.priceOverrides.get(parts[3]) ?? {}) } };
     }
     if (method === "GET" && parts[2] === "subscriptions") {
@@ -196,7 +201,7 @@ export class FakeStripe implements Stripe {
       billing_mode: { type: "flexible" },
       latest_invoice: REAL.invoice,
       // With `price` (0.1.76) the item names its price, as Stripe's does: an object (or its id, to check both are read).
-      items: { object: "list", data: [{ id: "si_TfftB3cKAPe0Zr", object: "subscription_item", current_period_end: more.periodEnd ?? 1_900_000_000, ...(more.price === undefined ? {} : { price: typeof more.price === "string" ? { id: more.price, object: "price", recurring: { interval: more.price === YEARLY_PRICE ? "year" : "month" } } : more.price.id }) }] },
+      items: { object: "list", data: [{ id: "si_TfftB3cKAPe0Zr", object: "subscription_item", current_period_end: more.periodEnd ?? 1_900_000_000, ...(more.price === undefined ? {} : { price: typeof more.price === "string" ? { id: more.price, object: "price", recurring: { interval: more.price === YEARLY_PRICE || more.price === PERSONAL_PRICE ? "year" : "month" } } : more.price.id }) }] },
     });
   }
 

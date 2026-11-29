@@ -31,6 +31,7 @@ export const NODE_SETTINGS: readonly string[] = [
   "INVITE_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS",
   "HOME_URL", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_ID", "STRIPE_PUBLISHABLE_KEY", "MAIL_FOOTER",
   "STRIPE_PRICE_ID_YEARLY",
+  "STRIPE_PRICE_ID_PERSONAL",
   "SOURCE_URL",
   "FILE_STORE", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_PRIVATE_BUCKET", "R2_PUBLIC_BUCKET",
   "OPERATOR_MAIL_TO",
@@ -92,8 +93,15 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
   // Billing: all four settings, or none of it. A setting of the wrong shape stops the start
   // with a line that names it and never its value. Read by name: env.STRIPE_API_KEY,
   // env.STRIPE_WEBHOOK_SECRET, env.STRIPE_PRICE_ID, env.STRIPE_PUBLISHABLE_KEY, and the optional
-  // yearly price beside them, env.STRIPE_PRICE_ID_YEARLY.
-  const billing = billingFromSettings({ STRIPE_API_KEY: env.STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_ID: env.STRIPE_PRICE_ID, STRIPE_PUBLISHABLE_KEY: env.STRIPE_PUBLISHABLE_KEY, STRIPE_PRICE_ID_YEARLY: env.STRIPE_PRICE_ID_YEARLY });
+  // yearly price beside them, env.STRIPE_PRICE_ID_YEARLY, and the optional Personal plan's price, env.STRIPE_PRICE_ID_PERSONAL.
+  const billing = billingFromSettings({
+    STRIPE_API_KEY: env.STRIPE_API_KEY,
+    STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET,
+    STRIPE_PRICE_ID: env.STRIPE_PRICE_ID,
+    STRIPE_PUBLISHABLE_KEY: env.STRIPE_PUBLISHABLE_KEY,
+    STRIPE_PRICE_ID_YEARLY: env.STRIPE_PRICE_ID_YEARLY,
+    STRIPE_PRICE_ID_PERSONAL: env.STRIPE_PRICE_ID_PERSONAL,
+  });
   if (!billing.ok) throw new Error(billing.problem);
   // The address of this copy's source code: a value that cannot be used stops the start, with a
   // line that never holds it. The admin command shows no page, so for it (`forCommands`) such a
