@@ -364,6 +364,7 @@ const PRUNE_TESTS = [
   "test_backups_prune_never_touches_another_installs_backups",
   "test_backups_prune_asks_first_and_finishes_a_removal_that_was_cut_off",
   "test_backups_prune_leaves_a_backup_whose_removing_name_is_taken",
+  "test_backups_of_another_app_folder_are_counted_once_with_a_hint_for_a_moved_install",
   "test_update_announces_the_prune_before_it_asks",
   "test_update_prunes_backups_after_it_passed",
   "test_update_never_prunes_the_backup_it_made_when_another_is_named_newer",

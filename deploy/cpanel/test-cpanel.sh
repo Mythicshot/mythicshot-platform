@@ -2240,6 +2240,34 @@ test_backups_prune_leaves_a_backup_whose_removing_name_is_taken() {
   expect "a link: says so" grep -qxF "    left alone, $BACKUPS/tours-20240101-000000.removing is already there: $BACKUPS/tours-20240101-000000" "$OUT"
 }
 
+test_backups_of_another_app_folder_are_counted_once_with_a_hint_for_a_moved_install() {
+  new_sandbox
+  fresh_install
+  app_has_run
+  fake_backup tours-20240101-000000
+  fake_backup tours-20240102-000000
+  # Made while this install was at another folder, before it was moved here.
+  fake_backup tours-20230101-000000 "$H/old/tours"
+  fake_backup tours-20230102-000000 "$H/old/tours"
+  local hint="2 backups here name another app folder: another install's, or this one's from before it was moved. This script never removes them; if this install was moved, remove its old ones by hand once you have copied them elsewhere."
+  cpanel "" backups prune --keep 1 --yes
+  expect "prune: exit code 0 (stderr: $(cat "$ERR"))" test "$RC" = 0
+  expect "prune: says how many, with the hint" grep -qxF "    $hint" "$OUT"
+  expect "prune: once" test "$(grep -c 'name another app folder' "$OUT")" = 1
+  expect "prune: they stay" test -d "$BACKUPS/tours-20230101-000000" -a -d "$BACKUPS/tours-20230102-000000"
+  # An update says it in its plan, before it asks, and not again in its prune.
+  make_release "$T/v2" 0.2.0
+  cpanel_in "$T/v2" "" update --yes --keep-backups 1
+  expect "update: exit code 0 (stderr: $(cat "$ERR"))" test "$RC" = 0
+  expect "update: says it once" test "$(grep -c 'name another app folder' "$OUT")" = 1
+  expect "update: in the plan, before the backup" test "$(grep -n 'name another app folder' "$OUT" | cut -d: -f1)" -lt "$(grep -n '^==> Backing up to ' "$OUT" | cut -d: -f1)"
+  expect "update: they stay" test -d "$BACKUPS/tours-20230101-000000" -a -d "$BACKUPS/tours-20230102-000000"
+  # One of them says it in the singular.
+  rm -rf "$BACKUPS/tours-20230102-000000"
+  cpanel "" backups prune --keep 1 --yes
+  expect "one: in the singular" has "$OUT" "1 backup here names another app folder: another install's, or this one's from before it was moved. This script never removes it; if this install was moved, remove it by hand once you have copied it elsewhere."
+}
+
 test_update_announces_the_prune_before_it_asks() {
   new_sandbox
   fresh_install

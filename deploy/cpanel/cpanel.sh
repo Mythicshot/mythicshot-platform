@@ -140,7 +140,9 @@
 #   exactly this install's app folder. Two installs whose folders share a name (apps/tours and
 #   staging/tours) write backups of the same names into ~/backups, and neither prunes the
 #   other's. A backup without the file, made by a version before 0.1.78, is never removed: the
-#   prune says once how many there are, to be removed by hand.
+#   prune says once how many there are, to be removed by hand. So is one whose file names another
+#   folder, another install's or this one's from before it was moved: each run says once how many
+#   (an update in its plan), with a hint that after a move they are removed by hand.
 # Anything else is left alone and does not count toward the n kept. The order is the time in the
 # name, the server's local time when it was made, and a clock or time zone that was ahead can
 # name an older backup after a newer one; so the backup this run made and the one its update goes
@@ -228,6 +230,9 @@ PRUNE_REMOVE=()
 PRUNE_LEFTOVERS=()
 PRUNE_FOUND=0
 PRUNE_OLDER=0
+# Backups whose owner record names another app folder, and whether this run has said how many.
+PRUNE_OTHER=0
+PRUNE_OTHER_SAID=0
 # The default of both.
 readonly DEFAULT_KEEP=3
 
@@ -1044,7 +1049,7 @@ is_protected() {
 plan_prune() {
   local keep="$1" extra="$2" say="${3:-}" d name rest ts n line kept="$2" protected=0
   local -a found=()
-  PRUNE_REMOVE=(); PRUNE_LEFTOVERS=(); PRUNE_FOUND=0; PRUNE_OLDER=0
+  PRUNE_REMOVE=(); PRUNE_LEFTOVERS=(); PRUNE_FOUND=0; PRUNE_OLDER=0; PRUNE_OTHER=0
   for d in "$BACKUP_ROOT"/*; do
     name="${d##*/}"
     if [ "${name%.removing}" != "$name" ] && is_backup_name "${name%.removing}"; then
@@ -1057,7 +1062,7 @@ plan_prune() {
     if [ -L "$d" ]; then [ -z "$say" ] || info "left alone, a link: $d"; continue; fi
     if ! is_finished_backup "$d"; then [ -z "$say" ] || info "left alone, not a finished backup: $d"; continue; fi
     if [ ! -e "$d/$OWNER_NAME" ]; then PRUNE_OLDER=$((PRUNE_OLDER + 1)); continue; fi
-    if ! is_this_installs "$d"; then [ -z "$say" ] || info "left alone, another install's: $d"; continue; fi
+    if ! is_this_installs "$d"; then PRUNE_OTHER=$((PRUNE_OTHER + 1)); [ -z "$say" ] || info "left alone, another install's: $d"; continue; fi
     if is_protected "$d"; then
       kept=$((kept + 1)); protected=$((protected + 1))
       [ -z "$say" ] || info "kept, this update's own backup or its way back: $d"
@@ -1109,6 +1114,18 @@ rename_for_removal() {
   fi
 }
 
+# Says once per run how many backups name another app folder (PRUNE_OTHER, from plan_prune):
+# another install's, or this one's from before it was moved, which the prune never takes.
+say_other_installs() {
+  [ "$PRUNE_OTHER" -gt 0 ] && [ "$PRUNE_OTHER_SAID" = 0 ] || return 0
+  PRUNE_OTHER_SAID=1
+  if [ "$PRUNE_OTHER" = 1 ]; then
+    info "1 backup here names another app folder: another install's, or this one's from before it was moved. This script never removes it; if this install was moved, remove it by hand once you have copied it elsewhere."
+  else
+    info "$PRUNE_OTHER backups here name another app folder: another install's, or this one's from before it was moved. This script never removes them; if this install was moved, remove its old ones by hand once you have copied them elsewhere."
+  fi
+}
+
 # The checks before any prune: no update half done, and a real backups folder. Returns 1 after
 # saying why; 2 when there is no backups folder at all (nothing to do).
 prune_allowed() {
@@ -1130,6 +1147,7 @@ prune_backups() {
   PRUNE_PROTECT=("$LAST_BACKUP" "$ROLLBACK_BACKUP")
   plan_prune "$keep" 0 say
   say "Keeping the newest $keep of $PRUNE_FOUND finished backups of this install in $BACKUP_ROOT"
+  say_other_installs
   if [ "$PRUNE_OLDER" -gt 0 ]; then
     info "$PRUNE_OLDER backup$([ "$PRUNE_OLDER" = 1 ] && printf ' here names' || printf 's here name') no app folder (made before 0.1.78), so $([ "$PRUNE_OLDER" = 1 ] && printf 'it is' || printf 'they are') never removed by this script: remove $([ "$PRUNE_OLDER" = 1 ] && printf 'it' || printf 'them') by hand once you have copied $([ "$PRUNE_OLDER" = 1 ] && printf 'it' || printf 'them') elsewhere."
   fi
@@ -1181,7 +1199,7 @@ announce_prune() {
     # Exactly the one read_marker takes.
     case "$back" in "$BACKUP_ROOT"/?*) if [ -f "$back/app.tgz" ]; then PRUNE_PROTECT=("$back"); fi ;; esac
   fi
-  if [ -e "$BACKUP_ROOT" ] && [ ! -L "$BACKUP_ROOT" ] && [ -d "$BACKUP_ROOT" ]; then plan_prune "$keep" 1; else PRUNE_REMOVE=(); PRUNE_LEFTOVERS=(); fi
+  if [ -e "$BACKUP_ROOT" ] && [ ! -L "$BACKUP_ROOT" ] && [ -d "$BACKUP_ROOT" ]; then plan_prune "$keep" 1; else PRUNE_REMOVE=(); PRUNE_LEFTOVERS=(); PRUNE_OTHER=0; fi
   if [ "${#PRUNE_REMOVE[@]}" = 0 ]; then
     info "After the health check passes, no backup will be removed: there are fewer than $keep."
   else
@@ -1190,6 +1208,7 @@ announce_prune() {
   if [ "${#PRUNE_LEFTOVERS[@]}" -gt 0 ]; then
     info "It will also finish removing the ${#PRUNE_LEFTOVERS[@]} folder$([ "${#PRUNE_LEFTOVERS[@]}" = 1 ] || printf s) left by a prune that was cut off, the first ${PRUNE_LEFTOVERS[0]}."
   fi
+  say_other_installs
 }
 
 cmd_backups() {
