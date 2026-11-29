@@ -37,7 +37,7 @@
 //   through for that one run. On Workers the var AUDIT_TRIM_ALLOW_DUE
 //   does, but only while the rows due are no more than its number: the operator sets it to the
 //   count the refusal names, and removes it once the backlog is gone (each run says when it is
-//   set). A value that is no whole number, or that is more than the rows the record holds, is
+//   set). A value that is no whole number, or that is more than the rows no hold keeps, is
 //   unusable: it lets nothing through, so a number written once as "large enough for ever" never
 //   turns the bound off, and each run says so in one fixed line that never holds the value. A
 //   run on Node stops after NODE_MAX_BATCHES batches; the next run goes on.
@@ -84,7 +84,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 function allowHow(target: "node" | "worker", due: number): string {
   return target === "node"
     ? "check the server's clock, then run audit-trim --allow-large once"
-    : `check the clock, then set the var ${AUDIT_ALLOW_DUE_SETTING} to ${due}; it may be no more than the rows the record holds, so lower it to the count each later run names, and remove it once they are cleared`;
+    : `check the clock, then set the var ${AUDIT_ALLOW_DUE_SETTING} to ${due}; it lets through only while the rows due are no more than it, and it may be no more than the audit rows no hold keeps, so set it again to the count each later refusal names, lower or higher, and remove it once they are cleared`;
 }
 
 /** The fixed line of a refused large trim: how many rows are due of the rows no hold keeps, and what lets it through on this target. */
@@ -123,7 +123,7 @@ export function futureAuditLines(f: { count: number; first: number | null; last:
 }
 
 /** The one line for an AUDIT_TRIM_ALLOW_DUE that is set but cannot be used. It never repeats the value. */
-export const ALLOW_DUE_UNUSABLE = `audit trim: ${AUDIT_ALLOW_DUE_SETTING} is set but cannot be used (a whole number of rows, no more than the rows the audit record holds), so it lets nothing through.`;
+export const ALLOW_DUE_UNUSABLE = `audit trim: ${AUDIT_ALLOW_DUE_SETTING} is set but cannot be used (a whole number of rows, no more than the audit rows no hold keeps), so it lets nothing through.`;
 
 /** The line `audit-hold ... on` adds: the rows no hold can keep. */
 export const HOLD_NOT_HELD = "Rows that name no workspace (a visitor's link and sign-in on a shared tour, a checkout that matched no workspace) are not held.";
@@ -164,6 +164,8 @@ export function auditTrimSwitchedOn(raw: unknown): boolean {
 const DUE_SQL = "at < ? AND (workspace_id IS NULL OR workspace_id NOT IN (SELECT h.workspace_id FROM audit_hold h))";
 /** Rows that no hold keeps, whatever their age. */
 const UNHELD_SQL = "workspace_id IS NULL OR workspace_id NOT IN (SELECT h.workspace_id FROM audit_hold h)";
+/** Rows other than the trim's and the hold's own records, which the all-due rule leaves out. */
+const NOT_BOOKKEEPING_SQL = "event NOT IN ('audit_trimmed', 'audit_hold_on', 'audit_hold_off')";
 /** Old rows that a hold keeps. */
 const HELD_SQL = "at < ? AND workspace_id IN (SELECT h.workspace_id FROM audit_hold h)";
 
@@ -186,7 +188,7 @@ export type AuditTrimSummary = {
   /** Rows from more than FUTURE_SLACK_MS after the clock, and the earliest of them (the latest is `newest`). */
   ahead: number;
   aheadFirst: number | null;
-  /** AUDIT_TRIM_ALLOW_DUE (Worker): not set, set to a number it may use, or set to something it cannot use (no whole number, or more than `total`), which lets nothing through. */
+  /** AUDIT_TRIM_ALLOW_DUE (Worker): not set, set to a number it may use, or set to something it cannot use (no whole number, or more than `unheld`), which lets nothing through. */
   allow: "none" | "usable" | "unusable";
   keepDays: number | null;
   /** Rows older than this time are due. */
@@ -219,7 +221,7 @@ export async function auditTrim(
     calls?: () => number;
     batch?: number;
     maxBatches?: number;
-    /** true: past the large bound for this run (Node, --allow-large); a number: while the rows due are no more than it, and only when it is no more than the rows of the record (Worker, AUDIT_TRIM_ALLOW_DUE). */
+    /** true: past the large bound for this run (Node, --allow-large); a number: while the rows due are no more than it, and only when it is no more than the rows no hold keeps (Worker, AUDIT_TRIM_ALLOW_DUE). */
     allowLarge?: true | number | null;
     /** AUDIT_TRIM_ALLOW_DUE was set to something that is no number of rows: it lets nothing through, and the lines say so. */
     allowUnusable?: boolean;
@@ -240,9 +242,9 @@ export async function auditTrim(
   // The sanity bound, from one statement: rows, due rows, the newest row's time, and the rows from
   // after the clock with the earliest of them.
   const ahead = now + FUTURE_SLACK_MS;
-  const sizes = await deps.db.first<{ total: number; unheld: number | null; due: number | null; newest: number | null; ahead: number | null; ahead_first: number | null }>(
-    `SELECT count(*) AS total, sum(CASE WHEN ${UNHELD_SQL} THEN 1 ELSE 0 END) AS unheld, sum(CASE WHEN ${DUE_SQL} THEN 1 ELSE 0 END) AS due, max(at) AS newest, sum(CASE WHEN at > ? THEN 1 ELSE 0 END) AS ahead, min(CASE WHEN at > ? THEN at END) AS ahead_first FROM audit`,
-    [cutoff, ahead, ahead],
+  const sizes = await deps.db.first<{ total: number; unheld: number | null; unheld_work: number | null; due: number | null; due_work: number | null; newest: number | null; ahead: number | null; ahead_first: number | null }>(
+    `SELECT count(*) AS total, sum(CASE WHEN ${UNHELD_SQL} THEN 1 ELSE 0 END) AS unheld, sum(CASE WHEN (${UNHELD_SQL}) AND ${NOT_BOOKKEEPING_SQL} THEN 1 ELSE 0 END) AS unheld_work, sum(CASE WHEN ${DUE_SQL} THEN 1 ELSE 0 END) AS due, sum(CASE WHEN ${DUE_SQL} AND ${NOT_BOOKKEEPING_SQL} THEN 1 ELSE 0 END) AS due_work, max(at) AS newest, sum(CASE WHEN at > ? THEN 1 ELSE 0 END) AS ahead, min(CASE WHEN at > ? THEN at END) AS ahead_first FROM audit`,
+    [cutoff, cutoff, ahead, ahead],
   );
   s.total = sizes?.total ?? 0;
   s.unheld = sizes?.unheld ?? 0;
@@ -250,9 +252,14 @@ export async function auditTrim(
   s.ahead = sizes?.ahead ?? 0;
   s.aheadFirst = sizes?.ahead_first ?? null;
   const due = sizes?.due ?? 0;
-  // A number of rows above the rows the record holds cannot be the count a refusal named: unusable.
+  // The all-due rule counts neither the trim's nor the hold's own rows: on a quiet install the last
+  // trim's audit_trimmed row becomes the only unheld row, and due, which would refuse every day;
+  // and a fresh one beside rows that are all due must not hide a clock set ahead either.
+  const dueWork = sizes?.due_work ?? 0;
+  const unheldWork = sizes?.unheld_work ?? 0;
+  // A number above the rows no hold keeps cannot be the count a refusal named: unusable.
   let allowLarge = opts.allowLarge;
-  if (typeof allowLarge === "number" && allowLarge > s.total) {
+  if (typeof allowLarge === "number" && allowLarge > s.unheld) {
     allowLarge = null;
     s.allow = "unusable";
   }
@@ -260,7 +267,7 @@ export async function auditTrim(
   else {
     // The size is counted over every row, as before, so no install that refused before passes
     // now; the due rows are compared with the rows the trim could ever take.
-    const bound = s.total >= LARGE_MIN_ROWS && due * 2 > s.unheld ? "large" : due > 0 && due === s.unheld ? "all_due" : null;
+    const bound = s.total >= LARGE_MIN_ROWS && due * 2 > s.unheld ? "large" : dueWork > 0 && dueWork === unheldWork ? "all_due" : null;
     const allowed = allowLarge === true || (typeof allowLarge === "number" && due <= allowLarge);
     if (bound !== null && !allowed) s.refusal = bound;
   }

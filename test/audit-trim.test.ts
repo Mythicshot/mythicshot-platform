@@ -236,7 +236,8 @@ describe("the hold", () => {
     w.deps.db = afterDeletes(db, async (n) => {
       if (n === 1) await setAuditHold({ ...w.deps, db }, b.workspaceId, true);
     });
-    const s = await auditTrim(w.deps, on(DEFAULT_KEEP_DAYS, { batch: 3 }));
+    // B's rows are every unheld row but the trim's own record: past the sanity bound only with --allow-large.
+    const s = await auditTrim(w.deps, { ...on(DEFAULT_KEEP_DAYS, { batch: 3 }), allowLarge: true });
     w.deps.db = db;
     expect(s.deleted).toBe(3);
     expect(s.held).toBe(12);
@@ -526,7 +527,7 @@ describe("the sanity bound (a wrong clock makes every row look old)", () => {
   it(`${AUDIT_ALLOW_DUE_SETTING} above the rows the record holds, or not a whole number, is unusable: it lets nothing through, and one line says so`, async () => {
     const w = await world();
     await rows(w.deps, 1200, T0 - 2 * YEAR, null);
-    expect(ALLOW_DUE_UNUSABLE).toBe(`audit trim: ${AUDIT_ALLOW_DUE_SETTING} is set but cannot be used (a whole number of rows, no more than the rows the audit record holds), so it lets nothing through.`);
+    expect(ALLOW_DUE_UNUSABLE).toBe(`audit trim: ${AUDIT_ALLOW_DUE_SETTING} is set but cannot be used (a whole number of rows, no more than the audit rows no hold keeps), so it lets nothing through.`);
     for (const allow of ["1201", "99999999", "lots", "-1", "1e9"]) {
       const said: string[] = [];
       const r = await auditTrimWithinBudget(w.deps, { keep: undefined, trim: "on", allowDue: allow }, (l) => said.push(l));
@@ -546,6 +547,16 @@ describe("the sanity bound (a wrong clock makes every row look old)", () => {
       expect(said).not.toContain(ALLOW_DUE_UNUSABLE);
       expect(said.join("\n")).not.toContain("is set");
     }
+    // Held rows do not raise the cap: 500 held beside 1,200 unheld leave it at 1,200. (A new world
+    // last: on Workers it empties the one database.)
+    const h = await world();
+    const a = await seedWorkspace(h.deps, "A");
+    await rows(h.deps, 500, T0 - 2 * YEAR, a.workspaceId);
+    await setAuditHold(h.deps, a.workspaceId, true);
+    await rows(h.deps, 1200, T0 - 2 * YEAR, null);
+    const held = await auditTrimWithinBudget(h.deps, { keep: undefined, trim: "on", allowDue: "1300" }, () => {});
+    expect([held.summary!.refusal, held.summary!.deleted, held.summary!.allow]).toEqual(["large", 0, "unusable"]);
+    expect((await auditTrimWithinBudget(h.deps, { keep: undefined, trim: "on", allowDue: "1200" }, () => {})).summary!.deleted).toBe(1200);
   });
 
   it("a row more than a day in the future of the clock refuses, whatever is allowed, and says how many, from when to when, and both ways it comes about", async () => {
@@ -606,6 +617,31 @@ describe("the sanity bound (a wrong clock makes every row look old)", () => {
     // An empty record refuses nothing.
     const e = await world();
     expect((await auditTrim(e.deps, on())).refusal).toBeNull();
+  });
+
+  it("a quiet install: the trim's own bookkeeping rows never make it refuse, and never hide a wrong clock", async () => {
+    const w = await world();
+    const a = await seedWorkspace(w.deps, "A");
+    await rows(w.deps, 5, T0 - 2 * YEAR, a.workspaceId);
+    await setAuditHold(w.deps, a.workspaceId, true);
+    // The last trim, a year and more ago: its own audit_trimmed row is now the only unheld row, and due.
+    await w.deps.db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES ('aud_trim_old', ?, 'audit_trimmed', NULL, NULL, NULL, '{\"rows\":3}')", [T0 - 400 * DAY_MS]);
+    const s = await auditTrim(w.deps, on());
+    expect([s.refusal, s.deleted]).toEqual([null, 1]);
+    expect(await count(w.deps, "SELECT count(*) AS n FROM audit WHERE id = 'aud_trim_old'")).toBe(0);
+    // Nothing new since, and the clock moves on: a daily run keeps going without a refusal.
+    w.at(T0 + 400 * DAY_MS);
+    expect((await auditTrim(w.deps, on())).refusal).toBeNull();
+    expect(await count(w.deps)).toBe(5);
+    // Old rows of the trim's own beside rows that are all due still refuse, as without them.
+    const v = await world();
+    await rows(v.deps, 900, T0 - 30 * DAY_MS, null);
+    await v.deps.db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES ('aud_trim_new', ?, 'audit_trimmed', NULL, NULL, NULL, '{\"rows\":3}')", [T0 + 2 * YEAR - 3 * DAY_MS]);
+    v.at(T0 + 2 * YEAR - 2 * DAY_MS);
+    // A fresh audit_trimmed row does not dilute it: the 900 rows are all due.
+    const t = await auditTrim(v.deps, on());
+    expect([t.refusal, t.deleted]).toEqual(["all_due", 0]);
+    expect(await count(v.deps)).toBe(900);
   });
 
   it("held rows do not dilute the bound: 2,000 held and 1,500 unheld rows all due refuse", async () => {
