@@ -479,7 +479,7 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
   if (paying) {
     // As src/billing.ts writes a linked subscription and its last confirmation (UPDATE, so it does not count a row).
     f.exec(
-      "UPDATE workspace SET stripe_customer_id = ?, stripe_subscription_id = ?, subscription_status = 'active', subscription_period_end = ?, subscription_cancel_at = NULL, subscription_cancel_at_period_end = 0, subscription_ended_at = NULL, billing_checked_at = ?, billing_check_ok = 1, billing_confirmed_until = ? WHERE id = ?",
+      "UPDATE workspace SET stripe_customer_id = ?, stripe_subscription_id = ?, subscription_status = 'active', subscription_plan = 'monthly', subscription_period_end = ?, subscription_cancel_at = NULL, subscription_cancel_at_period_end = 0, subscription_ended_at = NULL, billing_checked_at = ?, billing_check_ok = 1, billing_confirmed_until = ? WHERE id = ?",
       [`cus_${rng.alnum(14)}`, `sub_${rng.alnum(24)}`, NOW + rng.int(1, 30) * DAY, NOW - rng.int(1, 3_600_000), NOW + DAY, ws],
     );
   }
@@ -618,7 +618,7 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
   // Billing: the paid checkout, the provider's notices over the months (src/billing.ts).
   if (paying) {
     const at = timeIn(rng, created, Math.min(NOW, created + 30 * DAY));
-    f.put("stripe_checkout", "INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, paid_noted_at) VALUES (?, ?, ?, ?, ?)", [`cs_${rng.alnum(63)}`, ws, at, at + DAY, at + 120_000]);
+    f.put("stripe_checkout", "INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, paid_noted_at, plan) VALUES (?, ?, ?, ?, ?, 'monthly')", [`cs_${rng.alnum(63)}`, ws, at, at + DAY, at + 120_000]);
     audit(f, rng, ctx, at, { event: "billing_checkout_started", userId: uid, workspaceId: ws }, false);
     audit(f, rng, ctx, at + 60_000, { event: "billing_changed", workspaceId: ws, detail: { status: "active", was: "none", cancelling: 0, linked: 1 } }, false);
     renewals(f, rng, ctx, p, ws, at, NOW);

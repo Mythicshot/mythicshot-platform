@@ -14,6 +14,20 @@ describe("billing on the Node server", () => {
     expect("billing" in configFromEnv({ SITE_HOST: "app.example.com" })).toBe(false);
   });
 
+  it("takes the optional yearly price beside the four (0.1.76): without it the settings of before; one of the wrong shape, or alone, stops the start naming it and never a value", () => {
+    expect(configFromEnv({ ...FOUR, STRIPE_PRICE_ID_YEARLY: "price_FAKE_YEARLY" }).billing).toEqual({ apiKey: "rk_test_FAKE", webhookSecret: "whsec_FAKE", priceId: "price_FAKE", publishableKey: "pk_test_FAKE", priceIdYearly: "price_FAKE_YEARLY" });
+    expect("priceIdYearly" in configFromEnv({ ...FOUR, STRIPE_PRICE_ID_YEARLY: "" }).billing!).toBe(false);
+    let message = "";
+    try {
+      configFromEnv({ ...FOUR, STRIPE_PRICE_ID_YEARLY: "wrong_FAKE_value" });
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toContain("STRIPE_PRICE_ID_YEARLY");
+    expect(message).not.toContain("wrong_FAKE_value");
+    expect(() => configFromEnv({ ...HOST, STRIPE_PRICE_ID_YEARLY: "price_FAKE_YEARLY" })).toThrow(/are missing/);
+  });
+
   it("on localhost over http only with both keys in test mode: a live key, or a host that is not local, stops the start", () => {
     const { SITE_HOST: _, ...keys } = FOUR;
     expect(configFromEnv({ ...keys, SITE_HOST: "localhost:3000" }).billing).toBeDefined();

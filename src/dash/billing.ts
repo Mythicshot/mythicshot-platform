@@ -22,7 +22,17 @@
 //   It grants nothing: it asks GET /api/v1/billing (with that id) until the workspace's own
 //   record says it is subscribed, which only Stripe's signed notice makes so.
 // A failure shows the dashboard's one failure sentence (Dash.failure) and nothing new.
-import { RETURN_PATH, SUBSCRIBE_PATH } from "../billing-rules.ts";
+//
+// On a site that also sells the yearly price (STRIPE_PRICE_ID_YEARLY, 0.1.76) the Subscribe page,
+// its script and the billing script are their yearly variants (SUBSCRIBE_YEARLY_HTML,
+// SUBSCRIBE_YEARLY_JS, BILLING_YEARLY_JS): the summary names both prices, a choice of the two
+// plans (yearly first and chosen) stands above the box, the trial card names both prices, and
+// the plan's title names the subscription's own price. Every new sentence is the owner's
+// approved wording. Without the setting the pages and the Subscribe script are the ones of before;
+// the billing script differs in one thing only: a subscription stored on a yearly price (the
+// setting removed since) keeps its own title, "..., $70 a year". The shared stylesheet holds the
+// choice's .plan-* rules on every site, used only where the choice is shown.
+import { BOTH_PRICES_WORDS, MONTHLY_PRICE_WORDS, PLAN_NAME, RETURN_PATH, SUBSCRIBE_PATH, YEARLY_PRICE_WORDS } from "../billing-rules.ts";
 import { DOWNLOAD_ALL_BUILT } from "../removal-rules.ts";
 import { STRIPE_JS_URL } from "../stripe.ts";
 import { dashHtml } from "./shell.ts";
@@ -33,6 +43,20 @@ export const SUBSCRIBE_WORDS = {
   summary: "$7 a month, plus tax where it applies. 5 GB for tours, images and clips. Cancel any time.",
   seller: "The payment form below is run by Stripe. The seller is Link, a Stripe company, so your receipt and card statement show Link, not Mythicshot. We never see your card.",
   back: "Back to your account",
+} as const;
+
+/**
+ * The Subscribe page's wording on a site that sells the yearly price too (approved by the owner,
+ * 0.1.76): the summary in place of SUBSCRIBE_WORDS.summary, and the two options of the choice,
+ * each a name and a price, the yearly one with its note.
+ */
+export const SUBSCRIBE_YEARLY_WORDS = {
+  summary: `${BOTH_PRICES_WORDS}, plus tax where it applies. 5 GB for tours, images and clips. Cancel any time.`,
+  yearly: "Yearly",
+  yearlyPrice: YEARLY_PRICE_WORDS,
+  yearlyNote: "2 months free",
+  monthly: "Monthly",
+  monthlyPrice: MONTHLY_PRICE_WORDS,
 } as const;
 
 /**
@@ -108,6 +132,15 @@ const WORDS = {
   endedText: "Subscribe again before then and everything comes back as it was.",
 } as const;
 
+/**
+ * The Billing card's words on a site that sells the yearly price too (approved by the owner,
+ * 0.1.76): the trial's sentence names both prices, and a yearly subscription's title its own.
+ */
+export const YEARLY_CARD_WORDS = {
+  trialText: `Subscribe for ${BOTH_PRICES_WORDS} to get 5 GB and keep everything.`,
+  planTitleYearly: `${PLAN_NAME}, ${YEARLY_PRICE_WORDS}`,
+} as const;
+
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /**
@@ -130,9 +163,17 @@ const COMMON = `  var MONTHS = ${JSON.stringify(MONTHS)};
   }
   function num(v) { return typeof v === "number" && isFinite(v) ? v : null; }`;
 
-export const BILLING_JS = `(function () {
+/**
+ * The billing script. The plan's title follows the answer's `interval` on every site, so a yearly
+ * subscription keeps its own title also once the yearly setting is removed. `yearly`: the site
+ * sells the yearly price too, and the trial's sentence names both prices.
+ */
+function billingJs(yearly: boolean): string {
+  const words = { ...WORDS, ...(yearly ? { trialText: YEARLY_CARD_WORDS.trialText } : {}), planTitleYearly: YEARLY_CARD_WORDS.planTitleYearly };
+  const planTitle = 's.interval === "year" ? W.planTitleYearly : W.planTitle';
+  return `(function () {
   "use strict";
-  var W = ${JSON.stringify(WORDS)};
+  var W = ${JSON.stringify(words)};
   var OVER = ${JSON.stringify(TRIAL_OVER_WORDS)};
   var REMOVAL = ${JSON.stringify(TRIAL_REMOVAL_WORDS)};
   var CUT = ${JSON.stringify(DOWNLOAD_SENTENCE.split("Account page"))};
@@ -276,14 +317,14 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
       c.appendChild(el("p", "hint", W.trialText));
       acts.appendChild(subscribeLink(W.subscribe));
     } else if (s.state === "subscribed" || s.state === "past_due") {
-      title.textContent = W.planTitle;
+      title.textContent = ${planTitle};
       meter(c, s);
       c.appendChild(row(W.nextPayment, dateOf(s.next_payment_at)));
       c.appendChild(row(W.soldBy, W.link));
       c.appendChild(el("p", "hint", W.subscribedText));
       if (s.manage === true) acts.appendChild(manageButton(line));
     } else if (s.state === "ending") {
-      title.textContent = W.planTitle;
+      title.textContent = ${planTitle};
       c.appendChild(row(W.ends, dateOf(s.ends_at)));
       c.appendChild(row(W.linksUntil, dateOf(s.links_until)));
       c.appendChild(row(W.contentRemoved, dateOf(s.removed_at)));
@@ -315,24 +356,49 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
   }, function () {});
 })();
 `;
+}
 
-const SUBSCRIBE_MAIN = `  <section class="billing-page" aria-labelledby="h-page">
+export const BILLING_JS = billingJs(false);
+/** The billing script of a site that sells the yearly price too: the trial's sentence names both prices. */
+export const BILLING_YEARLY_JS = billingJs(true);
+
+/**
+ * The choice of plan above the box (0.1.76), on a site that sells the yearly price: two real
+ * radio inputs in a group named by the page's heading, each inside its label (name, price, and
+ * for the yearly one its note), yearly first and chosen. Arrow keys move between them as in any
+ * radio group; the page's own stylesheet draws them (no style attribute, no script of its own).
+ */
+const PLAN_CHOICE = `  <fieldset class="plan-choice" id="plan-choice" aria-labelledby="h-page">
+  <label class="plan-option"><input type="radio" name="plan" id="plan-yearly" value="yearly" checked><span class="plan-text"><span class="plan-name">${SUBSCRIBE_YEARLY_WORDS.yearly}</span><span class="plan-price">${SUBSCRIBE_YEARLY_WORDS.yearlyPrice}</span><span class="tag ok plan-note">${SUBSCRIBE_YEARLY_WORDS.yearlyNote}</span></span></label>
+  <label class="plan-option"><input type="radio" name="plan" id="plan-monthly" value="monthly"><span class="plan-text"><span class="plan-name">${SUBSCRIBE_YEARLY_WORDS.monthly}</span><span class="plan-price">${SUBSCRIBE_YEARLY_WORDS.monthlyPrice}</span></span></label>
+  </fieldset>
+`;
+
+function subscribeMain(yearly: boolean): string {
+  return `  <section class="billing-page" aria-labelledby="h-page">
   <h1 id="h-page" tabindex="-1">${SUBSCRIBE_WORDS.heading}</h1>
-  <p class="sub" id="subscribe-summary">${SUBSCRIBE_WORDS.summary}</p>
+  <p class="sub" id="subscribe-summary">${yearly ? SUBSCRIBE_YEARLY_WORDS.summary : SUBSCRIBE_WORDS.summary}</p>
   <p class="hint" id="subscribe-seller">${SUBSCRIBE_WORDS.seller}</p>
   <p class="message" id="subscribe-message" role="status" aria-live="polite" hidden></p>
-  <div class="checkout" id="checkout"></div>
+${yearly ? PLAN_CHOICE : ""}  <div class="checkout" id="checkout"></div>
   <p><a href="/account" id="subscribe-back">${SUBSCRIBE_WORDS.back}</a></p>
   </section>`;
+}
 
 /**
  * The Subscribe page: the shell with Stripe's script loaded before the page's own (both
  * deferred, so in order), and nothing else of Stripe's in the document.
  */
-export const SUBSCRIBE_HTML = dashHtml({ title: "Account", active: "account", main: SUBSCRIBE_MAIN, script: "/dash/billing-subscribe.js" }).replace(
-  '<script src="/dash/dash.js" defer></script>',
-  `<script src="${STRIPE_JS_URL}" defer></script>\n<script src="/dash/dash.js" defer></script>`,
-);
+function subscribeHtml(yearly: boolean): string {
+  return dashHtml({ title: "Account", active: "account", main: subscribeMain(yearly), script: "/dash/billing-subscribe.js" }).replace(
+    '<script src="/dash/dash.js" defer></script>',
+    `<script src="${STRIPE_JS_URL}" defer></script>\n<script src="/dash/dash.js" defer></script>`,
+  );
+}
+
+export const SUBSCRIBE_HTML = subscribeHtml(false);
+/** The Subscribe page of a site that sells the yearly price too: the summary naming both, and the choice above the box. */
+export const SUBSCRIBE_YEARLY_HTML = subscribeHtml(true);
 
 export const SUBSCRIBE_JS = `(function () {
   "use strict";
@@ -372,6 +438,137 @@ export const SUBSCRIBE_JS = `(function () {
         failed(null);
       }
     }, function () { failed(null); });
+  });
+})();
+`;
+
+/**
+ * The Subscribe page's script with the choice of plan (0.1.76). It asks for the checkout of the
+ * plan chosen, `{ plan: "yearly" }` or `{ plan: "monthly" }`, never a price: the server charges
+ * only its own price for that plan. At the start the plan is the one chosen in the page (yearly).
+ * A change of the choice takes the form out of the box and asks for the other plan's checkout
+ * (the server closes the one before at Stripe). A change is asked for once the choice has rested
+ * for SETTLE_MS, so moving through the options with the arrow keys makes one checkout, not one per
+ * key. One request at a time: a change made meanwhile is asked for once it is answered, and a form
+ * for a plan no longer chosen is never mounted. When the server says the workspace is subscribed
+ * already (409 already_subscribed: a payment completed just before a change), the page goes to the
+ * Account page, which shows the subscription, instead of the failure sentence, in place of this
+ * page in the history; come back to from the browser's cache, the page loads again. A change takes
+ * the form out of the box at once: only the request waits for the choice to rest.
+ */
+/** How long the choice must rest before the other plan's checkout is asked for, in milliseconds. */
+const SETTLE_MS = 400;
+
+export const SUBSCRIBE_YEARLY_JS = `(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  // The box is framed as a light card (class "mounted", src/dash/style.ts) only while Stripe's
+  // form is in it: never while the page waits, and never around the failure sentence.
+  function framed(on) {
+    var box = $("checkout");
+    if (box !== null) box.classList[on ? "add" : "remove"]("mounted");
+  }
+  function failed(res) {
+    framed(false);
+    var line = $("subscribe-message");
+    line.textContent = Dash.failure(res);
+    line.hidden = false;
+  }
+  // The plan chosen in the page: the monthly one only when its input is checked.
+  function chosen() {
+    var monthly = $("plan-monthly");
+    return monthly !== null && monthly.checked ? "monthly" : "yearly";
+  }
+  var stripe = null;
+  var current = null;
+  var shown = null;
+  var busy = false;
+  // Takes Stripe's form out of the box, if one is in it.
+  function clear() {
+    var was = current;
+    current = null;
+    shown = null;
+    framed(false);
+    if (was === null) return;
+    try {
+      if (typeof was.destroy === "function") was.destroy();
+      else if (typeof was.unmount === "function") was.unmount();
+    } catch (e) {}
+  }
+  function done(plan) {
+    busy = false;
+    if (chosen() !== plan) later();
+  }
+  // A change takes the form of the other plan out of the box at once, so nothing payable stands
+  // beside a choice it is not for; its checkout is asked for once the choice has rested.
+  function changed() {
+    if (chosen() !== shown) clear();
+    later();
+  }
+  var timer = null;
+  function later() {
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(function () { timer = null; load(); }, ${SETTLE_MS});
+  }
+  function load() {
+    var plan = chosen();
+    if (busy || plan === shown) return;
+    busy = true;
+    clear();
+    $("subscribe-message").hidden = true;
+    Dash.api("POST", "/api/v1/billing/checkout", { plan: plan }).then(function (res) {
+      var d = res.data;
+      if (res.status === 409 && d !== null && typeof d === "object" && d.error === "already_subscribed") {
+        busy = false;
+        location.replace("/account");
+        return;
+      }
+      if (res.status !== 200 || d === null || typeof d !== "object" || typeof d.client_secret !== "string" || typeof d.publishable_key !== "string") {
+        failed(res);
+        done(plan);
+        return;
+      }
+      // Chosen otherwise meanwhile: this form is never shown.
+      if (chosen() !== plan) {
+        done(plan);
+        return;
+      }
+      var secret = d.client_secret;
+      try {
+        if (stripe === null) stripe = window.Stripe(d.publishable_key);
+        Promise.resolve(stripe.createEmbeddedCheckoutPage({ clientSecret: secret })).then(function (checkout) {
+          if (chosen() !== plan) {
+            try { if (typeof checkout.destroy === "function") checkout.destroy(); } catch (e) {}
+            done(plan);
+            return;
+          }
+          checkout.mount("#checkout");
+          current = checkout;
+          shown = plan;
+          framed(true);
+          done(plan);
+        }, function () { failed(null); done(plan); });
+      } catch (e) {
+        failed(null);
+        done(plan);
+      }
+    }, function () { failed(null); done(plan); });
+  }
+  // Come back to from the browser's cache (Back after the Account page): asked again from the start.
+  window.addEventListener("pageshow", function (e) {
+    if (e.persisted) location.reload();
+  });
+  Dash.start(function () {
+    // Stripe's script did not load: nothing is asked of the server.
+    if (typeof window.Stripe !== "function") {
+      failed(null);
+      return;
+    }
+    ["plan-yearly", "plan-monthly"].forEach(function (id) {
+      var input = $(id);
+      if (input !== null) input.addEventListener("change", changed);
+    });
+    load();
   });
 })();
 `;

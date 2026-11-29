@@ -2,6 +2,15 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.76 (2026-11-28)
+
+- Optional `STRIPE_PRICE_ID_YEARLY`: with it, the plan is also sold yearly at $70 a year beside $7 a month. Without it the site sells the monthly price only, as before; the differences that remain are listed in the README.
+- The Subscribe page offers Yearly (2 months free, chosen first) or Monthly above the payment form, and the checkout is made with the chosen plan's own configured price. Switching plans takes the old payment form away at once, and a payment that just completed leads to the Account page.
+- The Account page shows the subscription's own plan, read back from Stripe with every notice (migration 0027). A subscription keeps its plan when the yearly price setting is removed or changed.
+- The trial card and the removal warning mails name both prices when the yearly price is sold.
+- The start-up check also looks at what each configured price is. A price that is not 7.00 USD a month (or 70.00 USD a year), or is archived, never stops the site: a wrong monthly price makes no new checkout, a wrong or missing yearly price sells the monthly price only, each with one line in the log.
+- Reusing the open checkout no longer counts toward the hourly limit of new checkouts.
+
 ## 0.1.75 (2026-11-28)
 
 - Download all my data: a download that is stopped, because the browser took nothing for five minutes or the download ran past its longest time, now always ends with an error. Before, a read arriving at that moment could end the download cleanly, so a cut-short file could look whole.

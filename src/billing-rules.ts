@@ -9,6 +9,12 @@
 // before it, byte for byte, no route of src/billing.ts is registered, and no workspace is ever
 // read-only.
 //
+// Beside the four, STRIPE_PRICE_ID_YEARLY (0.1.76) is optional: with it the plan is sold at a yearly
+// price too (yearlyOffered), without it at the monthly price only, as before. Without it two things
+// still differ from the version before, neither of them shown: the shared stylesheet holds the
+// choice's .plan-* rules, and an existing subscription's record takes subscription_plan 'monthly'
+// at its next notice from Stripe.
+//
 // With billing on, a workspace stands in one of these places (standingOf), in this order:
 // - subscribed: Stripe says `active`, `trialing` or `past_due` (Stripe retries a failed renewal
 //   and the account keeps working meanwhile). The allowance is PLAN_BYTES. A live subscription
@@ -39,6 +45,31 @@ export const RETURN_PATH = "/billing/return";
 
 /** The plan's name, as the approved screens write it. */
 export const PLAN_NAME = "Mythicshot Essentials";
+/** The plan's two prices as the approved screens write them: monthly (always sold), and yearly (only with STRIPE_PRICE_ID_YEARLY). */
+export const MONTHLY_PRICE_WORDS = "$7 a month";
+export const YEARLY_PRICE_WORDS = "$70 a year";
+/**
+ * What each price must be at Stripe for the words above to be true (0.1.76): the start-up check
+ * (checkPrice, src/billing.ts) asks for each configured price, and one Stripe definitely says is
+ * otherwise is sold no more (checkoutsRefused, yearlyRefused), with a line in the log; the site
+ * keeps running. The words are constants of the product, the same on every install, so the
+ * prices are too.
+ */
+export const PRICE_EXPECTED = {
+  monthly: { interval: "month", intervalCount: 1, unitAmount: 700, currency: "usd", usageType: "licensed", billingScheme: "per_unit" },
+  yearly: { interval: "year", intervalCount: 1, unitAmount: 7000, currency: "usd", usageType: "licensed", billingScheme: "per_unit" },
+} as const;
+/** Both prices in one phrase (approved by the owner), where a sentence names the price and both are sold. */
+export const BOTH_PRICES_WORDS = `${MONTHLY_PRICE_WORDS} or ${YEARLY_PRICE_WORDS}`;
+
+/**
+ * Which of the site's prices a subscription is on (0.1.76): "monthly" (STRIPE_PRICE_ID) or
+ * "yearly" (STRIPE_PRICE_ID_YEARLY). Stored on the workspace as Stripe's read-back says it
+ * (subscription_plan, migration 0027); a subscription stored before then, or of a price the
+ * settings do not name, has none and reads as the monthly plan it was.
+ */
+export type Plan = "monthly" | "yearly";
+export const PLANS = ["monthly", "yearly"] as const;
 /** 5 GiB: the allowance of a subscribed workspace, so "5 GB" on the dashboard is never less. */
 export const PLAN_BYTES = 5_368_709_120;
 /** 100 MB (1024 × 1024 × 100): the allowance of a workspace on its trial. */
@@ -83,10 +114,33 @@ export type StripeStatus = (typeof STRIPE_STATUSES)[number];
  * answered or put in an error; the publishable key is public by design (Stripe's page in the
  * browser needs it) and is handed to the Subscribe page by the checkout route.
  */
-export type BillingSettings = { apiKey: string; webhookSecret: string; priceId: string; publishableKey: string };
+export type BillingSettings = {
+  apiKey: string;
+  webhookSecret: string;
+  priceId: string;
+  publishableKey: string;
+  /**
+   * The yearly price (0.1.76), from the optional STRIPE_PRICE_ID_YEARLY. Absent (the key is
+   * not there at all): the site sells the monthly price only, as before (the README lists what still differs).
+   */
+  priceIdYearly?: string;
+  /**
+   * Set by the entries only, after the start-up price check (0.1.76), never by a setting:
+   * `checkoutsRefused` when Stripe definitely says the monthly price is not the one the pages
+   * state (no new checkout is made; everything else works), `yearlyRefused` when it says so of the
+   * yearly price, or that there is none (the site sells the monthly price only, as without the
+   * setting; a subscription already on the yearly price keeps its plan). Absent: as configured.
+   */
+  checkoutsRefused?: true;
+  yearlyRefused?: true;
+};
 
 /** The names of the four settings, in the order they are checked. */
 export const BILLING_SETTINGS = ["STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_ID", "STRIPE_PUBLISHABLE_KEY"] as const;
+/** The optional fifth setting (0.1.76): the yearly price, beside the four. */
+export const YEARLY_PRICE_SETTING = "STRIPE_PRICE_ID_YEARLY";
+/** The shape of a price id as the settings take it. */
+const PRICE_ID = /^price_[A-Za-z0-9_]{1,250}$/;
 
 const SHAPES: Record<(typeof BILLING_SETTINGS)[number], { test: (v: string) => boolean; says: string }> = {
   STRIPE_API_KEY: { test: (v) => v.startsWith("rk_") || v.startsWith("sk_"), says: "a Stripe key, which starts with rk_ (a restricted key) or sk_" },
@@ -103,7 +157,7 @@ const SHAPES: Record<(typeof BILLING_SETTINGS)[number], { test: (v: string) => b
  * problem: one fixed line that names the setting and never repeats its value, for the entry to
  * refuse to start with. Nothing about a key is checked but its prefix.
  */
-export function billingFromSettings(raw: Partial<Record<(typeof BILLING_SETTINGS)[number], unknown>>): { ok: true; billing: BillingSettings | null } | { ok: false; problem: string } {
+export function billingFromSettings(raw: Partial<Record<(typeof BILLING_SETTINGS)[number] | typeof YEARLY_PRICE_SETTING, unknown>>): { ok: true; billing: BillingSettings | null } | { ok: false; problem: string } {
   const values: Partial<Record<(typeof BILLING_SETTINGS)[number], string>> = {};
   for (const name of BILLING_SETTINGS) {
     const v = raw[name];
@@ -116,8 +170,11 @@ export function billingFromSettings(raw: Partial<Record<(typeof BILLING_SETTINGS
   }
   const { STRIPE_API_KEY: apiKey, STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_PRICE_ID: priceId, STRIPE_PUBLISHABLE_KEY: publishableKey } = values;
   const missing = BILLING_SETTINGS.filter((name) => values[name] === undefined);
-  // None at all: billing is off, exactly as before billing existed.
-  if (missing.length === BILLING_SETTINGS.length) return { ok: true, billing: null };
+  // The optional yearly price (0.1.76): unset, empty or only spaces is not there at all.
+  const yearly = yearlyFrom(raw[YEARLY_PRICE_SETTING]);
+  if (yearly !== null && !yearly.ok) return yearly;
+  // None at all: billing is off, exactly as before billing existed. A yearly price alone is not billing.
+  if (missing.length === BILLING_SETTINGS.length && yearly === null) return { ok: true, billing: null };
   if (apiKey === undefined || webhookSecret === undefined || priceId === undefined || publishableKey === undefined) {
     return { ok: false, problem: `billing: ${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} missing. Set all four Stripe settings to switch billing on, or none of them to leave it off.` };
   }
@@ -125,7 +182,38 @@ export function billingFromSettings(raw: Partial<Record<(typeof BILLING_SETTINGS
   if (apiMode === null || apiMode !== keyMode(publishableKey)) {
     return { ok: false, problem: "billing: STRIPE_API_KEY and STRIPE_PUBLISHABLE_KEY must both be test keys (rk_test_ or sk_test_ with pk_test_) or both live keys (rk_live_ or sk_live_ with pk_live_)." };
   }
-  return { ok: true, billing: { apiKey, webhookSecret, priceId, publishableKey } };
+  if (yearly !== null && yearly.price === priceId) return { ok: false, problem: `billing: ${YEARLY_PRICE_SETTING} names the same price as STRIPE_PRICE_ID. Set it to the id of the yearly price, or remove it to sell the monthly price only.` };
+  return { ok: true, billing: yearly === null ? { apiKey, webhookSecret, priceId, publishableKey } : { apiKey, webhookSecret, priceId, publishableKey, priceIdYearly: yearly.price } };
+}
+
+/**
+ * The optional yearly price from its raw value: null when unset, empty or only spaces; the price
+ * when it is of a price id's shape; else the one fixed line that names the setting and never the value.
+ */
+function yearlyFrom(v: unknown): { ok: true; price: string } | { ok: false; problem: string } | null {
+  if (v === undefined || v === null) return null;
+  const problem = { ok: false as const, problem: `billing: ${YEARLY_PRICE_SETTING} is not the id of a Stripe price, which starts with price_. Fix it, or remove it to sell the monthly price only.` };
+  if (typeof v !== "string") return problem;
+  const text = v.trim();
+  if (text === "") return null;
+  return PRICE_ID.test(text) ? { ok: true, price: text } : problem;
+}
+
+/** True when the site sells the yearly price beside the monthly one (STRIPE_PRICE_ID_YEARLY set). */
+export function yearlyOffered(config: { billing?: BillingSettings | null }): boolean {
+  return config.billing !== undefined && config.billing !== null && typeof config.billing.priceIdYearly === "string" && config.billing.yearlyRefused !== true;
+}
+
+/** The price id the site charges for a plan: the yearly one only where the site sells it, else the monthly one. */
+export function priceOfPlan(billing: BillingSettings, plan: Plan): string {
+  return plan === "yearly" && yearlyOffered({ billing }) ? billing.priceIdYearly! : billing.priceId;
+}
+
+/** The plan a configured price id is the price of, or null for a price the settings do not name. */
+export function planOfPrice(billing: BillingSettings, price: string): Plan | null {
+  if (price === billing.priceId) return "monthly";
+  if (typeof billing.priceIdYearly === "string" && price === billing.priceIdYearly) return "yearly";
+  return null;
 }
 
 /** The mode of a Stripe key from its prefix: test, live, or null when the prefix does not say. */
@@ -201,6 +289,10 @@ export type BillingRow = {
   checked_at: number | null;
   check_ok: number | null;
   confirmed_until: number | null;
+  /** The subscription's plan as last stored (subscription_plan, 0.1.76): "monthly", "yearly", or null when not known. */
+  plan: string | null;
+  /** The plan of the pending checkout (stripe_checkout.plan, 0.1.76), or null for one made before then (the monthly price). */
+  checkout_plan: string | null;
 };
 
 /** The columns of BillingRow, over the row `workspace` in scope. They take no parameter. */
@@ -212,7 +304,9 @@ export const BILLING_COLUMNS_SQL =
   "workspace.subscription_cancel_at_period_end AS cancel_at_period_end, workspace.subscription_ended_at AS ended_at, " +
   "workspace.checkout_session_id AS checkout_session, workspace.checkout_created_at AS checkout_created_at, " +
   "(SELECT bc.expires_at FROM stripe_checkout bc WHERE bc.id = workspace.checkout_session_id AND bc.workspace_id = workspace.id) AS checkout_expires_at, " +
-  "workspace.billing_checked_at AS checked_at, workspace.billing_check_ok AS check_ok, workspace.billing_confirmed_until AS confirmed_until";
+  "workspace.billing_checked_at AS checked_at, workspace.billing_check_ok AS check_ok, workspace.billing_confirmed_until AS confirmed_until, " +
+  "workspace.subscription_plan AS plan, " +
+  "(SELECT bc.plan FROM stripe_checkout bc WHERE bc.id = workspace.checkout_session_id AND bc.workspace_id = workspace.id) AS checkout_plan";
 
 export type Standing =
   | { kind: "exempt" }
