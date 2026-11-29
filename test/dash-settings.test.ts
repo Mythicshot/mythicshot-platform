@@ -165,9 +165,9 @@ describe("the Settings page", () => {
     expect(CREDIT_LOCK_WORDS).toEqual({ personal: PERSONAL, trial: TRIAL });
     expect(Object.keys(CREDIT_LOCK_UNAPPROVED).sort()).toEqual(["lapsed", "site_off"]);
     for (const t of Object.values(CREDIT_LOCK_UNAPPROVED)) expect(t.length).toBeGreaterThan(20);
-    // The script holds exactly those four, by lock, and the plan's locks get the link.
+    // The script holds exactly those four, by lock; a trial and a lapsed subscription get the link, Personal not (the Subscribe page refuses a live subscription).
     expect(SETTINGS_JS).toContain(`var LOCKS = ${JSON.stringify({ ...CREDIT_LOCK_WORDS, ...CREDIT_LOCK_UNAPPROVED })};`);
-    expect(SETTINGS_JS).toContain('var PLAN_LOCKS = ["trial","personal","lapsed"];');
+    expect(SETTINGS_JS).toContain('var PLAN_LOCKS = ["trial","lapsed"];');
     // The switch's words are set in the Settings module and nowhere else: the Account page holds none of the switch.
     for (const text of [ACCOUNT_HTML, ACCOUNT_JS]) {
       for (const gone of [SWITCH_LABEL, SWITCH_HELP, "credit-line", "credit-hint", "credit-message", "row-credit", "/api/v1/workspace/credit-line"]) expect(text, gone).not.toContain(gone);
@@ -199,9 +199,9 @@ describe("the Settings page", () => {
     expect(own.replace(/#card-credit\b/g, "")).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
   });
 
-  it("keeps to this site: two requests, both through Dash.api, and leaving only for /signin", () => {
+  it("keeps to this site: two requests (the switch read, also again after a 409, and changed), all through Dash.api, and leaving only for /signin", () => {
     expect(SETTINGS_JS).not.toMatch(/\bfetch\(|csrf/i);
-    expect([...SETTINGS_JS.matchAll(/Dash\.api\(([^)]*)\)/g)].map((m) => m[1]).sort()).toEqual(['"GET", CREDIT_PATH', '"PUT", CREDIT_PATH, { hidden: !wanted }']);
+    expect([...SETTINGS_JS.matchAll(/Dash\.api\(([^)]*)\)/g)].map((m) => m[1]).sort()).toEqual(['"GET", CREDIT_PATH', '"GET", CREDIT_PATH', '"PUT", CREDIT_PATH, { hidden: !wanted }']);
     expect(SETTINGS_JS).toContain('var CREDIT_PATH = "/api/v1/workspace/credit-line";');
     const forbidden = ["localStorage", "sessionStorage", "indexedDB", "cookie", "cookieStore", "caches", "postMessage", "window.name", "pushState", "replaceState", "location", "sendBeacon", "XMLHttpRequest", "WebSocket", "EventSource", "import(", "eval(", "Function(", "console.", "window.open", "setInterval(", "setTimeout(", "document.referrer", "navigator"];
     for (const api of forbidden) expect(SETTINGS_JS, api).not.toContain(api);

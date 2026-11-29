@@ -12,10 +12,11 @@
 // When the workspace may not switch the line off, the card still shows: the box is disabled,
 // ticked while the line shows (unticked while the site's CREDIT_LINE setting has the line off
 // everywhere), and one lock line under it says why, from the answer's `locked` ("trial",
-// "personal", "lapsed" or "site_off"), with a link "See the plans" to the Subscribe page for
-// the three locks a plan makes. Those three exist only on a site with billing (creditRuleOf), so
-// the link shows only where the Subscribe page is served. The lock line is in the box's
-// aria-describedby.
+// "personal", "lapsed" or "site_off"), with a link "See the plans" to the Subscribe page for a
+// trial and a lapsed subscription (not for Personal: the Subscribe page refuses a live
+// subscription). Those locks exist only on a site with billing (creditRuleOf), so the link shows
+// only where the Subscribe page is served. The lock line is in the box's aria-describedby. A PUT
+// answered 409 (the plan changed since the page asked) asks the switch again and shows that.
 //
 // The body is fixed text; the script fills the lock line through textContent and shows or hides
 // the fixed link, so nothing the server answers can become markup or an address. A first request
@@ -57,7 +58,10 @@ export const CREDIT_LOCK_UNAPPROVED = {
 
 /** Every lock line, by the answer's `locked`; the locks with "See the plans" are the plan's. */
 const LOCK_LINES = { ...CREDIT_LOCK_WORDS, ...CREDIT_LOCK_UNAPPROVED };
-const PLAN_LOCKS = ["trial", "personal", "lapsed"];
+// Not "personal": the Subscribe page refuses a workspace with a live subscription (409
+// already_subscribed) and sends it back to the Account page, so a link would lead nowhere. A trial
+// (running or past its days) and a lapsed subscription get a checkout there.
+const PLAN_LOCKS = ["trial", "lapsed"];
 
 const SETTINGS_MAIN = `  <div id="settings-page">
   <h1 id="h-page" tabindex="-1">${escapeHtml(SETTINGS_WORDS.title)}</h1>
@@ -132,8 +136,22 @@ export const SETTINGS_JS = `(function () {
       sayIn(message, Dash.failure(res));
       box.focus();
     }
+    // A 409: the workspace's plan or the site's setting changed since the page asked. The box is
+    // put back and locked, and the switch asked again, so the card shows why; it stays locked when
+    // that ask fails too.
+    function changedMeanwhile(res) {
+      back(res);
+      canChange = false;
+      box.disabled = true;
+      $("h-shared").focus();
+      return Dash.api("GET", CREDIT_PATH).then(function (again) {
+        if (again.status === 401) { Dash.signedOut(); return; }
+        if (answered(again)) showCredit(again.data);
+      }, function () {});
+    }
     Dash.api("PUT", CREDIT_PATH, { hidden: !wanted }).then(function (res) {
       if (res.status === 401) { Dash.signedOut(); return; }
+      if (res.status === 409) return changedMeanwhile(res);
       if (!answered(res)) { back(res); return; }
       box.checked = res.data.hidden !== true;
       box.removeAttribute("aria-busy");

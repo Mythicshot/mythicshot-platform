@@ -19,6 +19,7 @@ import { PLAYER_CSS, PLAYER_JS } from "../src/player/assets.ts";
 import type { Config, Deps } from "../src/ports.ts";
 import { STAMP_CSS, STAMP_LABEL, STAMP_SITE, STAMP_WORDMARK_PATH, stampHtml } from "../src/stamp.ts";
 import { fixtures, png, send, uploadTour, type Call, type Json } from "./bundle.ts";
+import { BILLING_PATHS } from "../src/billing.ts";
 import { BILLING_ALL, sessionOf, withBilling } from "./fake-stripe.ts";
 
 const SLOW = { timeout: 600_000 };
@@ -465,6 +466,26 @@ describe("the workspace's switch, PUT and GET /api/v1/workspace/credit-line", ()
     const r = await put(deps, s.headers, { hidden: true });
     expect([r.status, r.json.error]).toEqual([409, "credit_line_site_off"]);
     expect(await offOf(deps, a.workspaceId)).toBeNull();
+  });
+
+  it("the locks the Settings page links to the plans for get a checkout there; Personal, which it does not link, is refused one", SLOW, async () => {
+    const { deps, a } = await site({ billing: true });
+    const s = await sessionOf(deps, a.userId);
+    const checkout = () => send(deps, "POST", BILLING_PATHS.checkout, { headers: { ...s.headers, "content-type": "application/json" }, body: '{"plan":"monthly"}' });
+    for (const [standing, pastDays, locked, ok] of [
+      ["trial", false, "trial", true],
+      ["trial", true, "trial", true],
+      ["lapsed", false, "lapsed", true],
+      ["personal", false, "personal", false],
+    ] as [string, boolean, string, boolean][]) {
+      const what = `${standing}${pastDays ? ", past its days" : ""}`;
+      await stand(deps, a, standing, false);
+      await deps.db.run("UPDATE workspace SET created_at = ?, checkout_session_id = NULL WHERE id = ?", [pastDays ? T0 - TRIAL_MS - DAY : T0 - DAY, a.workspaceId]);
+      expect((await get(deps, s.headers)).json.locked, what).toBe(locked);
+      const r = await checkout();
+      if (ok) expect([r.status, typeof r.json.client_secret], what).toEqual([200, "string"]);
+      else expect([r.status, r.json.error], what).toEqual([409, "already_subscribed"]);
+    }
   });
 
   it("the site's line off is the lock it names, whatever the plan would say, on a site with billing too", SLOW, async () => {

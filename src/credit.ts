@@ -114,6 +114,7 @@ const ruleOf = (lock: CreditLock | null): CreditRule => ({ stamp: lock === "tria
 export function creditRuleOf(config: CreditConfig, row: BillingRow | null, now: number): CreditRule {
   if (!billingConfigured(config)) return ruleOf(null);
   // No row: what creditOf shows for no row (the line, no stamp), as a lapsed subscription has it.
+  // The dashboard's request never shows this to a page: with no row it answers 404 (rowOf, noWorkspace) first.
   if (row === null) return ruleOf("lapsed");
   const s = standingOf(row, now);
   if (s.kind === "subscribed") return ruleOf(row.plan === "personal" ? "personal" : null);

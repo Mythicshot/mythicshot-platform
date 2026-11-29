@@ -191,7 +191,6 @@ describe("the Settings page", () => {
     expect([box.checked, box.disabled, box.hasAttribute("aria-busy"), tab.$("credit-message").hidden]).toEqual([false, false, false, true]);
 
     for (const [answer, says] of [
-      [{ status: 409, json: { error: "credit_line_required" } }, FAILED],
       [{ status: 403, json: { error: "bad_csrf" } }, null],
       [{ status: 429, json: { error: "rate_limited" } }, TOO_MANY],
       [{ status: 500, json: {} }, FAILED],
@@ -218,7 +217,8 @@ describe("the Settings page", () => {
 
   it("a workspace that may not switch it: the card still shows, the box ticked and disabled, with the one lock line that says why, and the link to the plans for a plan's lock", async () => {
     const cases: [Locked, boolean, string, boolean][] = [
-      ["personal", true, CREDIT_LOCK_WORDS.personal, true],
+      // Personal: no link, the Subscribe page refuses a live subscription (409 already_subscribed; test/credit.test.ts).
+      ["personal", true, CREDIT_LOCK_WORDS.personal, false],
       ["trial", true, CREDIT_LOCK_WORDS.trial, true],
       ["lapsed", true, CREDIT_LOCK_UNAPPROVED.lapsed, true],
       // The site's line off: no line anywhere, so the box is unticked; no plan changes that, so no link.
@@ -240,6 +240,35 @@ describe("the Settings page", () => {
       await tab.settle();
       expect(tab.fetched.filter((f) => f.method === "PUT"), String(locked)).toEqual([]);
     }
+  });
+
+  it("a PUT answered 409 (the plan changed meanwhile) puts the box back, asks the switch again and shows the lock; it stays locked when that ask fails", async () => {
+    for (const [again, card] of [
+      [credit(false, "personal"), { checked: true, disabled: true, lock: true, plans: false, text: CREDIT_LOCK_WORDS.personal }],
+      [credit(false, "trial"), { checked: true, disabled: true, lock: true, plans: true, text: CREDIT_LOCK_WORDS.trial }],
+      [credit(false, "site_off"), { checked: false, disabled: true, lock: true, plans: false, text: CREDIT_LOCK_UNAPPROVED.site_off }],
+      [{ status: 500, json: {} }, { checked: true, disabled: true, lock: false, plans: false, text: "" }],
+      ["network", { checked: true, disabled: true, lock: false, plans: false, text: "" }],
+    ] as [Answer, ReturnType<typeof cardOf>][]) {
+      const what = JSON.stringify(again);
+      const tab = settings({ [`GET ${CREDIT}`]: [MAY, again], [`PUT ${CREDIT}`]: { status: 409, json: { error: "credit_line_required" } } });
+      await tab.settle();
+      tab.$("credit-line").click();
+      await tab.settle();
+      expect(tab.fetched.map((f) => `${f.method} ${f.path}`), what).toEqual(["GET /api/v1/session", `GET ${CREDIT}`, `PUT ${CREDIT}`, `GET ${CREDIT}`]);
+      expect(cardOf(tab), what).toEqual(card);
+      expect(tab.$("credit-message").textContent, what).toBe(FAILED);
+      expect(tab.doc.activeElement, what).toBe(tab.$("h-shared"));
+      // Locked: another click sends nothing.
+      tab.$("credit-line").click();
+      await tab.settle();
+      expect(tab.fetched.filter((f) => f.method === "PUT"), what).toHaveLength(1);
+    }
+    const gone = settings({ [`GET ${CREDIT}`]: [MAY, SIGNED_OUT], [`PUT ${CREDIT}`]: { status: 409, json: { error: "credit_line_site_off" } } });
+    await gone.settle();
+    gone.$("credit-line").click();
+    await gone.settle();
+    expect(gone.left()).toBe("/signin");
   });
 
   it("an answer it cannot read keeps the box locked and says nothing it does not know; a lock it does not know has no sentence", async () => {
