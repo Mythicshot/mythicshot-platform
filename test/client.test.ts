@@ -75,7 +75,7 @@ describe("the client address of a request", () => {
     expect(clientAddressOf(one)).toBeNull();
   });
 
-  it("on Workers the address is the connecting one and mail is off", async () => {
+  it("on Workers the address is the connecting one, and mail is on only with a usable mail block", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     // A route that answers without a binding: no credential, so 401 before anything is read.
     const req = new Request("https://app.example.com/api/v1/me", { headers: { "cf-connecting-ip": "203.0.113.7", "x-forwarded-for": "198.51.100.1, 198.51.100.2", "x-real-ip": "198.51.100.3" } });
@@ -87,16 +87,18 @@ describe("the client address of a request", () => {
     expect((await entry.default.fetch(bare, { ...bindings(), ...MAIL_BLOCK }, {})).status).toBe(401);
     expect(clientAddressOf(bare)).toBeNull();
 
-    // Mail is off on this target in this phase, also with a full mail block in the vars.
-    for (const env of [bindings(), { ...bindings(), ...MAIL_BLOCK }, { ...bindings(), ...MAIL_BLOCK, SITE_HOST: "tours.example.com" }]) {
+    // Mail is off without a mail block, and with one that has no address for links.
+    for (const env of [bindings(), { ...bindings(), ...MAIL_BLOCK }]) {
       const deps = entry.depsFromEnv(env, null);
       expect(deps.mail).toBeUndefined();
       expect(mailOf(deps)).toBe(NO_MAIL);
       await expect(mailOf(deps).send(MAIL)).rejects.toBeInstanceOf(MailOff);
     }
-    // The answer says nothing about mail, and nothing was logged.
+    // With an address for links the Worker has its mailer (src/cloudflare/mail.ts); making it contacts nothing.
+    expect(entry.depsFromEnv({ ...bindings(), ...MAIL_BLOCK, SITE_HOST: "tours.example.com" }, null).mail).toBeDefined();
+    // The answer says nothing about mail, and the only line logged is the fixed one for a mail block without an address for links.
     expect(await res.text()).toBe('{"error":"unauthorized"}');
-    expect(errors).not.toHaveBeenCalled();
+    for (const call of errors.mock.calls) expect(call).toEqual(["mail: off, because no address for sign-in links is set. Set APP_HOST and TOURS_HOST, or SITE_HOST."]);
   });
 
   it("on Workers SITE_HOST is the link host of a one-address install, and is ignored with two addresses", () => {
