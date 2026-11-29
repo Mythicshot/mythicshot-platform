@@ -150,10 +150,13 @@
 # update that has not finished (.cpanel-update) is there, nothing is removed at all. A backup is
 # removed by renaming it to <name>.removing first, out of the name pattern, then deleting that,
 # so a removal cut off half-way never leaves a half backup that still looks finished; the next
-# prune finishes a .removing folder of this install's. The backups folder itself must not be a
+# prune finishes a .removing folder of this install's. A backup whose <name>.removing is already
+# there, another install's leftover or a link, is left alone; the rename never moves a backup into
+# a folder of that name (mv -T, or a check after a plain mv). The backups folder itself must not be a
 # link: then nothing is removed. Links are never followed. Before it removes anything, backups
-# prune lists it and asks (--yes does not ask); an update says in its plan, before it asks, how
-# many backups the prune after it will remove. With --dry-run nothing is removed.
+# prune lists it, leftovers of a cut-off prune included, and asks (--yes does not ask); an update
+# says in its plan, before it asks, how many backups the prune after it will remove. With
+# --dry-run nothing is removed.
 #
 # Every outside command (cloudlinux-selector, npm, node, sqlite3, curl, and touch for
 # the restart file) is found through PATH, so the tests put stand-ins in front.
@@ -1071,8 +1074,39 @@ plan_prune() {
   while IFS= read -r line; do
     name="${line##* }"
     if [ "$kept" -lt "$keep" ]; then kept=$((kept + 1)); [ -z "$say" ] || info "kept: $BACKUP_ROOT/$name"; continue; fi
+    if removing_name_taken "$BACKUP_ROOT/$name"; then [ -z "$say" ] || info "left alone, $BACKUP_ROOT/$name.removing is already there: $BACKUP_ROOT/$name"; continue; fi
     PRUNE_REMOVE+=("$BACKUP_ROOT/$name")
   done < <(printf '%s\n' "${found[@]}" | sort -r)
+}
+
+# True when the name $1.removing is taken by anything, a link included, other than a leftover of
+# this install's that the prune finishes before it renames anything (PRUNE_LEFTOVERS).
+removing_name_taken() {
+  local p
+  [ -e "$1.removing" ] || [ -L "$1.removing" ] || return 1
+  for p in "${PRUNE_LEFTOVERS[@]}"; do [ "$p" != "$1.removing" ] || return 1; done
+  return 0
+}
+
+# Whether this system's mv takes -T (the target is never a folder to move into): empty until asked.
+MV_T=""
+
+# Renames the backup $1 to $1.removing, never into a folder or through a link of that name.
+# Returns 0 when renamed; 2, having said so, when the name is taken (it is left alone); 1 when the
+# rename failed or did not end as a plain rename.
+rename_for_removal() {
+  if [ -e "$1.removing" ] || [ -L "$1.removing" ]; then info "left alone, $1.removing is already there: $1"; return 2; fi
+  if [ -z "$MV_T" ]; then if mv -T --help >/dev/null 2>&1; then MV_T=1; else MV_T=0; fi; fi
+  if [ "$MV_T" = 1 ]; then
+    mv -T -- "$1" "$1.removing" || return 1
+  else
+    mv -- "$1" "$1.removing" || return 1
+    # Without -T, a folder of that name made after the check above takes the backup inside it.
+    if [ -e "$1" ] || [ -L "$1.removing" ] || [ ! -d "$1.removing" ] || [ -e "$1.removing/${1##*/}" ]; then
+      warn "renaming $1 did not end as $1.removing alone; nothing more was removed: look at both by hand"
+      return 1
+    fi
+  fi
 }
 
 # The checks before any prune: no update half done, and a real backups folder. Returns 1 after
@@ -1100,13 +1134,19 @@ prune_backups() {
     info "$PRUNE_OLDER backup$([ "$PRUNE_OLDER" = 1 ] && printf ' here names' || printf 's here name') no app folder (made before 0.1.78), so $([ "$PRUNE_OLDER" = 1 ] && printf 'it is' || printf 'they are') never removed by this script: remove $([ "$PRUNE_OLDER" = 1 ] && printf 'it' || printf 'them') by hand once you have copied $([ "$PRUNE_OLDER" = 1 ] && printf 'it' || printf 'them') elsewhere."
   fi
   for path in "${PRUNE_REMOVE[@]}"; do info "would remove: $path"; done
+  # Before the question too: a leftover of a cut-off prune is removed as well.
+  for path in "${PRUNE_LEFTOVERS[@]}"; do info "would finish removing: $path"; done
   if [ "$DRY_RUN" = 1 ]; then
-    for path in "${PRUNE_LEFTOVERS[@]}"; do info "would finish removing: $path"; done
     info "would remove ${#PRUNE_REMOVE[@]}; nothing was removed"
     return 0
   fi
-  if [ "$ask" = ask ] && [ "${#PRUNE_REMOVE[@]}" -gt 0 ]; then
-    confirm "Remove these ${#PRUNE_REMOVE[@]} backup$([ "${#PRUNE_REMOVE[@]}" = 1 ] || printf s)?" || { warn "stopped; no backup was removed"; return 1; }
+  local nr="${#PRUNE_REMOVE[@]}" nl="${#PRUNE_LEFTOVERS[@]}" question
+  if [ "$ask" = ask ] && [ $((nr + nl)) -gt 0 ]; then
+    local backups="$nr backup$([ "$nr" = 1 ] || printf s)" leftovers="the $nl folder$([ "$nl" = 1 ] || printf s) left by a prune that was cut off"
+    if [ "$nl" = 0 ]; then question="Remove these $backups?"
+    elif [ "$nr" = 0 ]; then question="Finish removing $leftovers?"
+    else question="Remove these $backups, and finish removing $leftovers?"; fi
+    confirm "$question" || { warn "stopped; no backup was removed"; return 1; }
   fi
   for path in "${PRUNE_LEFTOVERS[@]}"; do
     rm -rf -- "$path" || { warn "could not remove $path"; return 1; }
@@ -1117,7 +1157,10 @@ prune_backups() {
     { is_finished_backup "$path" && is_this_installs "$path"; } || { info "left alone, changed while this ran: $path"; continue; }
     ! is_protected "$path" || continue
     # Out of the name pattern first: from here on it is never taken for a finished backup.
-    mv -- "$path" "$path.removing" || { warn "could not remove $path"; return 1; }
+    rc=0
+    rename_for_removal "$path" || rc=$?
+    [ "$rc" != 2 ] || continue
+    [ "$rc" = 0 ] || { warn "could not remove $path"; return 1; }
     rm -rf -- "$path.removing" || { warn "could not finish removing $path.removing; the next prune finishes it"; return 1; }
     info "removed: $path"
     removed=$((removed + 1))
@@ -1138,11 +1181,14 @@ announce_prune() {
     # Exactly the one read_marker takes.
     case "$back" in "$BACKUP_ROOT"/?*) if [ -f "$back/app.tgz" ]; then PRUNE_PROTECT=("$back"); fi ;; esac
   fi
-  if [ -e "$BACKUP_ROOT" ] && [ ! -L "$BACKUP_ROOT" ] && [ -d "$BACKUP_ROOT" ]; then plan_prune "$keep" 1; else PRUNE_REMOVE=(); fi
+  if [ -e "$BACKUP_ROOT" ] && [ ! -L "$BACKUP_ROOT" ] && [ -d "$BACKUP_ROOT" ]; then plan_prune "$keep" 1; else PRUNE_REMOVE=(); PRUNE_LEFTOVERS=(); fi
   if [ "${#PRUNE_REMOVE[@]}" = 0 ]; then
     info "After the health check passes, no backup will be removed: there are fewer than $keep."
   else
     info "After the health check passes, ${#PRUNE_REMOVE[@]} older backup$([ "${#PRUNE_REMOVE[@]}" = 1 ] || printf s) will be removed, the oldest ${PRUNE_REMOVE[${#PRUNE_REMOVE[@]} - 1]}. To keep them, add --keep-backups keep-all."
+  fi
+  if [ "${#PRUNE_LEFTOVERS[@]}" -gt 0 ]; then
+    info "It will also finish removing the ${#PRUNE_LEFTOVERS[@]} folder$([ "${#PRUNE_LEFTOVERS[@]}" = 1 ] || printf s) left by a prune that was cut off, the first ${PRUNE_LEFTOVERS[0]}."
   fi
 }
 

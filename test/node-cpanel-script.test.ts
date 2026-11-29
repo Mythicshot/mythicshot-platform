@@ -363,6 +363,7 @@ const PRUNE_TESTS = [
   "test_backups_prune_refuses_while_an_update_is_not_finished",
   "test_backups_prune_never_touches_another_installs_backups",
   "test_backups_prune_asks_first_and_finishes_a_removal_that_was_cut_off",
+  "test_backups_prune_leaves_a_backup_whose_removing_name_is_taken",
   "test_update_announces_the_prune_before_it_asks",
   "test_update_prunes_backups_after_it_passed",
   "test_update_never_prunes_the_backup_it_made_when_another_is_named_newer",
@@ -386,7 +387,14 @@ describe("pruning backups in the cPanel script", () => {
       'rm -rf -- "$path" || { warn "could not remove $path"; return 1; }',
       'rm -rf -- "$path.removing" || { warn "could not finish removing $path.removing; the next prune finishes it"; return 1; }',
     ]);
-    expect(script).toContain('    { is_finished_backup "$path" && is_this_installs "$path"; } || { info "left alone, changed while this ran: $path"; continue; }\n    # Out of the name pattern first: from here on it is never taken for a finished backup.\n    mv -- "$path" "$path.removing" || { warn "could not remove $path"; return 1; }\n    rm -rf -- "$path.removing"');
+    // Never this run's own backup or its way back; renamed only when the .removing name is free,
+    // and never into a folder of that name (mv -T, else a check after the plain mv).
+    expect(script).toContain(
+      '    { is_finished_backup "$path" && is_this_installs "$path"; } || { info "left alone, changed while this ran: $path"; continue; }\n    ! is_protected "$path" || continue\n    # Out of the name pattern first: from here on it is never taken for a finished backup.\n    rc=0\n    rename_for_removal "$path" || rc=$?\n    [ "$rc" != 2 ] || continue\n    [ "$rc" = 0 ] || { warn "could not remove $path"; return 1; }\n    rm -rf -- "$path.removing"',
+    );
+    expect(script).toContain('  if [ -e "$1.removing" ] || [ -L "$1.removing" ]; then info "left alone, $1.removing is already there: $1"; return 2; fi');
+    expect(script).toContain('    mv -T -- "$1" "$1.removing" || return 1');
+    expect(script).toContain('  PRUNE_PROTECT=("$LAST_BACKUP" "$ROLLBACK_BACKUP")\n  plan_prune "$keep" 0 say');
     // The owner record is written before the settings copy, the part that makes a backup finished.
     expect(script.indexOf('>"$PARTIAL_BACKUP/$OWNER_NAME"')).toBeLessThan(script.indexOf('cp -- "$SETTINGS" "$PARTIAL_BACKUP/$APP_NAME-config.env"'));
     expect(script.indexOf('>"$PARTIAL_BACKUP/$OWNER_NAME"')).toBeGreaterThan(0);

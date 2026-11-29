@@ -2193,13 +2193,51 @@ test_backups_prune_asks_first_and_finishes_a_removal_that_was_cut_off() {
   # Another install's cut-off removal is not this one's to finish.
   fake_backup tours-20230102-000000 "$H/staging/tours"
   mv "$BACKUPS/tours-20230102-000000" "$BACKUPS/tours-20230102-000000.removing"
-  expect "a renamed backup is not counted as one" has "$REL/cpanel.sh" 'mv -- "$path" "$path.removing"'
+  expect "a renamed backup is not counted as one" has "$REL/cpanel.sh" 'rename_for_removal "$path" ||'
+  # Listed before the question, not only in a dry run; a no leaves it.
+  cpanel "n
+" backups prune --keep 1
+  expect "a no: lists the leftover before it asks" grep -qxF "    would finish removing: $BACKUPS/tours-20230101-000000.removing" "$OUT"
+  expect "a no: asks about it" has "$ERR" "Finish removing the 1 folder left by a prune that was cut off? [y/N]"
+  expect "a no: it stays" test -d "$BACKUPS/tours-20230101-000000.removing"
   cpanel "" backups prune --keep 1 --yes
   expect "exit code 0 (stderr: $(cat "$ERR"))" test "$RC" = 0
   expect "this install's cut-off removal is finished" test ! -e "$BACKUPS/tours-20230101-000000.removing"
   expect "says so" grep -qxF "    finished removing: $BACKUPS/tours-20230101-000000.removing" "$OUT"
   expect "another install's stays" test -d "$BACKUPS/tours-20230102-000000.removing"
   expect "the newest stays" test -d "$BACKUPS/tours-20240103-000000"
+}
+
+test_backups_prune_leaves_a_backup_whose_removing_name_is_taken() {
+  new_sandbox
+  fresh_install
+  local i
+  for i in 1 2 3 4; do fake_backup "tours-2024010$i-000000"; done
+  # Another install's cut-off removal holds the name the oldest would be renamed to.
+  fake_backup tours-20240101-000000.removing "$H/staging/tours"
+  # And a leftover of this install's with the next name: finished first, so that name is free again.
+  fake_backup tours-20240102-000000.removing
+  : >"$LOG"
+  cpanel "" backups prune --keep 2 --yes
+  expect "exit code 0 (stderr: $(cat "$ERR"))" test "$RC" = 0
+  expect "the backup whose name is taken stays" test -d "$BACKUPS/tours-20240101-000000" -a -f "$BACKUPS/tours-20240101-000000/tours-config.env"
+  expect "and what holds the name too" test -f "$BACKUPS/tours-20240101-000000.removing/.backup-of"
+  expect "says so" grep -qxF "    left alone, $BACKUPS/tours-20240101-000000.removing is already there: $BACKUPS/tours-20240101-000000" "$OUT"
+  expect "the other old one went" test ! -e "$BACKUPS/tours-20240102-000000" -a ! -e "$BACKUPS/tours-20240102-000000.removing"
+  expect "the newest two stay" test -d "$BACKUPS/tours-20240103-000000" -a -d "$BACKUPS/tours-20240104-000000"
+  expect "counts only the one removed" has "$OUT" "removed 1"
+  # The script renames without ever moving into a folder of that name.
+  expect "mv -T where it can" has "$REL/cpanel.sh" 'mv -T -- "$1" "$1.removing"'
+  # A link with that name: left alone, and so is what it points at.
+  mkdir -p "$T/elsewhere"; printf 'x\n' >"$T/elsewhere/keep"
+  rm -rf "$BACKUPS/tours-20240101-000000.removing"
+  make_link "$T/elsewhere" "$BACKUPS/tours-20240101-000000.removing"
+  cpanel "" backups prune --keep 2 --yes
+  expect "a link: exit code 0 (stderr: $(cat "$ERR"))" test "$RC" = 0
+  expect "a link: the backup stays" test -d "$BACKUPS/tours-20240101-000000"
+  expect "a link: it stays a link" test -L "$BACKUPS/tours-20240101-000000.removing"
+  expect "a link: what it points at is untouched" test "$(ls "$T/elsewhere")" = keep
+  expect "a link: says so" grep -qxF "    left alone, $BACKUPS/tours-20240101-000000.removing is already there: $BACKUPS/tours-20240101-000000" "$OUT"
 }
 
 test_update_announces_the_prune_before_it_asks() {
