@@ -5,7 +5,8 @@
 #
 #   ./cpanel.sh install --domain tours.example.com [--app-root apps/tours] [--node 24]
 #   ./cpanel.sh update | backup | status          [--app-root apps/tours]
-#   options: --yes, --dry-run, and for update: --allow-downgrade
+#   ./cpanel.sh backups prune [--keep <n>]       (default 3; see "Pruning backups" below)
+#   options: --yes, --dry-run, and for update: --allow-downgrade, --keep-backups <n|keep-all>
 #   a second address, for the app: --app-domain app.example.com with update or status
 #   (see "Two addresses" below)
 #   ./cpanel.sh admin [--app-root apps/tours] [--dry-run] <the admin command's arguments>
@@ -47,8 +48,10 @@
 #   and the backup of update say so in one line and hold the database, the app files and
 #   the settings file only; status says so beside its disk usage; and update refuses a
 #   version from before R2_SINCE, which knows only files on disk (see older_version_allowed).
-# - It never removes or overwrites the data folder, the settings file or a backup. An
-#   existing settings file or data folder is kept as it is, also by install.
+# - It never removes or overwrites the data folder or the settings file. An existing
+#   settings file or data folder is kept as it is, also by install. A backup is removed
+#   only by `backups prune` and by the prune after an update whose health check passed,
+#   and only as "Pruning backups" below says.
 # - update takes a backup first and stops if the backup fails; a backup without the
 #   database is a failed backup. The database is copied by SQLite itself and the copy is
 #   checked (PRAGMA integrity_check).
@@ -102,7 +105,8 @@
 #   update that is not the new version's fault, so no commands to go back are printed.
 #
 # The admin command. `admin` runs the site's own admin command (dist/node/admin.js:
-# first-admin, signin-link, change-email, mail-check, audit, terms, billing-sweep) in the installed app,
+# first-admin, signin-link, change-email, mail-check, audit, terms, billing-sweep, storage-sweep,
+# audit-trim, audit-hold) in the installed app,
 # beside the running app:
 # - Options of this script (--app-root, --node, --dry-run) go before the command's first
 #   argument; from there on every argument is the command's and reaches it unchanged.
@@ -119,6 +123,42 @@
 #   never a file of the app; it applies no migration. --dry-run prints what would be run.
 #   The one exception is billing-sweep with BILLING_REMOVAL=on, which also deletes the stored
 #   files of the workspaces it removes, in the data folder (never a file of the app).
+#   audit-trim with AUDIT_TRIM=on deletes old rows of the audit record, in small batches.
+#
+# Pruning backups. Every backup holds a copy of the settings file, with the setup code and
+# any mailbox password or R2 key in it, so old ones are not left to pile up: `backups prune
+# --keep <n>` keeps the newest n (default 3, never fewer than 1), and an update whose health
+# check passed prunes to --keep-backups <n> (default 3; 0 or keep-all keeps every one). A
+# failed or cut-off update removes nothing. What may be removed, and nothing else:
+# - a folder directly in ~/backups, itself no link, whose name is exactly what do_backup
+#   names one, <app>-YYYYMMDD-HHMMSS or <app>-YYYYMMDD-HHMMSS-<n>, ordered by that time and n;
+# - that is finished: do_backup writes into <name>.partial and renames it only after its last
+#   part, the copy of the settings file (<app>-config.env), was written, so a finished backup
+#   is one with that name holding that file as a plain file;
+# - that is this install's: just before the settings copy, do_backup writes .backup-of, the
+#   absolute app folder, one line, and a backup is this install's only when that file holds
+#   exactly this install's app folder. Two installs whose folders share a name (apps/tours and
+#   staging/tours) write backups of the same names into ~/backups, and neither prunes the
+#   other's. A backup without the file, made by a version before 0.1.78, is never removed: the
+#   prune says once how many there are, to be removed by hand. So is one whose file names another
+#   folder, another install's or this one's from before it was moved: each run says once how many
+#   (an update in its plan), with a hint that after a move they are removed by hand.
+# Anything else is left alone and does not count toward the n kept. The order is the time in the
+# name, the server's local time when it was made, and a clock or time zone that was ahead can
+# name an older backup after a newer one; so the backup this run made and the one its update goes
+# back to (a resumed update's first backup) are never removed, whatever their rank, and count as
+# kept. (Names stay in local time: names in UTC would sort before older local ones east of UTC.)
+# While the marker of an
+# update that has not finished (.cpanel-update) is there, nothing is removed at all. A backup is
+# removed by renaming it to <name>.removing first, out of the name pattern, then deleting that,
+# so a removal cut off half-way never leaves a half backup that still looks finished; the next
+# prune finishes a .removing folder of this install's. A backup whose <name>.removing is already
+# there, another install's leftover or a link, is left alone; the rename never moves a backup into
+# a folder of that name (mv -T, or a check after a plain mv). The backups folder itself must not be a
+# link: then nothing is removed. Links are never followed. Before it removes anything, backups
+# prune lists it, leftovers of a cut-off prune included, and asks (--yes does not ask); an update
+# says in its plan, before it asks, how many backups the prune after it will remove. With
+# --dry-run nothing is removed.
 #
 # Every outside command (cloudlinux-selector, npm, node, sqlite3, curl, and touch for
 # the restart file) is found through PATH, so the tests put stand-ins in front.
@@ -133,6 +173,8 @@ readonly DEFAULT_APP_ROOT=apps/tours
 readonly DEFAULT_NODE=24
 readonly STATE_NAME=.cpanel-install
 readonly MARKER_NAME=.cpanel-update
+# In each backup: the absolute app folder it was made of, one line (see "Pruning backups").
+readonly OWNER_NAME=.backup-of
 # What the archive holds, and so what the app folder is made of.
 readonly RELEASE_DIRS="dist migrations"
 readonly RELEASE_FILES="package.json package-lock.json app.cjs cpanel.sh VERSION LICENSE THIRD-PARTY-NOTICES.md"
@@ -174,6 +216,25 @@ NO_RESTRICTED_ITEMS_CHECKED_BY_HAND=0
 ROLLBACK_TO=""
 # admin: the arguments for the admin command, as they were given.
 ADMIN_ARGS=()
+# backups: what to do with them (prune), and how many to keep.
+BACKUPS_ACTION=""
+KEEP=""
+KEEP_GIVEN=0
+# update: how many backups to keep after it passed; 0 keeps every one.
+KEEP_BACKUPS=""
+KEEP_BACKUPS_GIVEN=0
+# What plan_prune never removes: the backups of this run (see prune_backups, announce_prune).
+PRUNE_PROTECT=()
+# What plan_prune found.
+PRUNE_REMOVE=()
+PRUNE_LEFTOVERS=()
+PRUNE_FOUND=0
+PRUNE_OLDER=0
+# Backups whose owner record names another app folder, and whether this run has said how many.
+PRUNE_OTHER=0
+PRUNE_OTHER_SAID=0
+# The default of both.
+readonly DEFAULT_KEEP=3
 
 SRC_DIR=""
 APP_DIR=""
@@ -219,8 +280,12 @@ Commands:
   install     Create the Node.js app, copy the files, write the settings file, install
               the packages, restart and check health. Needs --domain.
   update      Back up, then put this archive's version in place of the installed one.
+              When its health check passed, keep only the newest 3 backups.
   backup      Copy the database, the drafts and public folders, the app files and the
               settings file to a new folder under ~/backups.
+  backups prune
+              Remove all but the newest backups of this app (3 unless --keep says).
+              Each backup holds a copy of the settings file, with its secrets.
   status      Show the installed version, the folders, the last backup and the health.
   admin       Run the site's admin command, for example: admin first-admin --email you@example.com --username yourname
               This script's options go before the command's arguments.
@@ -235,6 +300,10 @@ Options:
   --node <major>      The Node.js version to run on (default 24).
   --yes               Do not ask "continue?" questions.
   --dry-run           Print what would be done and change nothing.
+  --keep <n>          With backups prune: how many of the newest backups stay, 1 or more
+                      (default 3). Only finished backups this script made are removed.
+  --keep-backups <n>  With update: how many backups stay after an update that passed
+                      (default 3); 0 or keep-all keeps every one.
   --allow-downgrade   With update: accept an archive older than the installed version.
                       Refused for a version before 0.1.38 while a tour is restricted,
                       before 0.1.47 while a shared image or clip is restricted, and
@@ -274,6 +343,8 @@ parse_args() {
         --domain) DOMAIN="$a"; DOMAIN_GIVEN=1 ;;
         --app-domain) APP_DOMAIN="$a"; APP_DOMAIN_GIVEN=1 ;;
         --node) NODE_MAJOR="$a" ;;
+        --keep) KEEP="$a"; KEEP_GIVEN=1 ;;
+        --keep-backups) KEEP_BACKUPS="$a"; KEEP_BACKUPS_GIVEN=1 ;;
       esac
       want=""
       continue
@@ -288,9 +359,15 @@ parse_args() {
       install | update | backup | status)
         [ "$seen" = 0 ] || usage_error "give only one command"
         COMMAND="$a"; seen=1 ;;
-      admin)
+      admin | backups)
         [ "$seen" = 0 ] || usage_error "give only one command"
         COMMAND="$a"; seen=1 ;;
+      prune)
+        [ "$COMMAND" = backups ] && [ -z "$BACKUPS_ACTION" ] || usage_error "prune goes only after backups: backups prune [--keep <n>]"
+        BACKUPS_ACTION=prune ;;
+      --keep | --keep-backups) want="$a" ;;
+      --keep=*) KEEP="${a#*=}"; KEEP_GIVEN=1 ;;
+      --keep-backups=*) KEEP_BACKUPS="${a#*=}"; KEEP_BACKUPS_GIVEN=1 ;;
       --app-root | --domain | --app-domain | --node) want="$a" ;;
       --app-root=*) APP_ROOT="${a#*=}" ;;
       --domain=*) DOMAIN="${a#*=}"; DOMAIN_GIVEN=1 ;;
@@ -306,7 +383,21 @@ parse_args() {
     esac
   done
   [ -z "$want" ] || usage_error "$want needs a value"
-  [ -n "$COMMAND" ] || usage_error "give a command: install, update, backup, status or admin"
+  [ -n "$COMMAND" ] || usage_error "give a command: install, update, backup, backups prune, status or admin"
+  if [ "$COMMAND" = backups ]; then
+    [ "$BACKUPS_ACTION" = prune ] || usage_error "backups needs what to do: backups prune [--keep <n>]"
+    [ "$DOMAIN_GIVEN" = 0 ] && [ "$APP_DOMAIN_GIVEN" = 0 ] || usage_error "--domain and --app-domain do not go with backups prune"
+    [ -z "$NODE_MAJOR" ] || usage_error "--node does not go with backups prune"
+  fi
+  if [ "$KEEP_GIVEN" = 1 ]; then
+    [ "$COMMAND" = backups ] || usage_error "--keep goes only with backups prune; for update it is --keep-backups"
+    [[ "$KEEP" =~ ^[1-9][0-9]{0,3}$ ]] || usage_error "--keep must be a whole number from 1 to 9999: at least the newest backup always stays"
+  fi
+  if [ "$KEEP_BACKUPS_GIVEN" = 1 ]; then
+    [ "$COMMAND" = update ] || usage_error "--keep-backups goes only with update; for backups prune it is --keep"
+    [[ "$KEEP_BACKUPS" =~ ^(0|[1-9][0-9]{0,3}|keep-all)$ ]] || usage_error "--keep-backups must be a whole number from 0 to 9999, or keep-all (0 and keep-all keep every backup)"
+  fi
+  [ "$KEEP_BACKUPS" != keep-all ] || KEEP_BACKUPS=0
   if [ "$COMMAND" = admin ]; then
     [ "${#ADMIN_ARGS[@]}" -gt 0 ] || usage_error "admin needs the admin command's arguments, for example: admin first-admin --email you@example.com --username yourname"
     [ "$DOMAIN_GIVEN" = 0 ] && [ "$APP_DOMAIN_GIVEN" = 0 ] || usage_error "--domain and --app-domain do not go with admin"
@@ -318,7 +409,7 @@ parse_args() {
     [ "$APP_DOMAIN" != "$DOMAIN" ] || usage_error "--app-domain must be a different name than --domain"
     # The second name can only be attached to the app once the app exists.
     [ "$COMMAND" != install ] || usage_error "--app-domain does not go with install: install with one address first, then add the second with update, as the guide's section \"A second address for the app\" describes"
-    [ "$COMMAND" != backup ] || usage_error "--app-domain goes only with update and status"
+    [ "$COMMAND" != backup ] && [ "$COMMAND" != backups ] || usage_error "--app-domain goes only with update and status"
     APP_DOMAIN_NEW=1
   fi
   [ -z "$NODE_MAJOR" ] || [[ "$NODE_MAJOR" =~ ^[1-9][0-9]?$ ]] || usage_error "--node must be a major version number, such as 24"
@@ -905,6 +996,9 @@ do_backup() {
     info "the app files, as app.tgz: ${members[*]}"
     tar -czf "$PARTIAL_BACKUP/app.tgz" -C "$APP_DIR" -- "${members[@]}" || { warn "archiving the app files failed"; remove_partial_backup; return 1; }
   fi
+  # Which install this backup is of: two installs under one account whose folders have the same
+  # name write backups of the same names into the same folder, and a prune must tell them apart.
+  printf '%s\n' "$APP_DIR" >"$PARTIAL_BACKUP/$OWNER_NAME" || { warn "writing the backup's owner record failed"; remove_partial_backup; return 1; }
   info "the settings file (it holds the setup code; kept at mode 600)"
   cp -- "$SETTINGS" "$PARTIAL_BACKUP/$APP_NAME-config.env" || { warn "copying the settings file failed"; remove_partial_backup; return 1; }
   chmod 600 -- "$PARTIAL_BACKUP/$APP_NAME-config.env" || { remove_partial_backup; return 1; }
@@ -914,7 +1008,224 @@ do_backup() {
   PARTIAL_BACKUP=""
   LAST_BACKUP="$dest"
   info "Backup written: $dest"
-  info "Older backups are never removed, and a backup on the hosting is lost with the hosting: copy it somewhere else."
+  info "A backup on the hosting is lost with the hosting: copy it somewhere else. Each one holds a copy of the settings file; update keeps the newest $DEFAULT_KEEP, and backups prune removes older ones."
+}
+
+# ---------------------------------------------------------------- pruning backups
+
+# True for the name do_backup gives a backup of this app: <app>-YYYYMMDD-HHMMSS, or with
+# -<n> after it when that name was taken. Nothing else, a .partial folder included.
+is_backup_name() {
+  local rest="${1#"$APP_NAME"-}"
+  [ "$rest" != "$1" ] && [[ "$rest" =~ ^[0-9]{8}-[0-9]{6}(-[1-9][0-9]{0,8})?$ ]]
+}
+
+# True for a finished backup: a folder, no link, holding the copy of the settings file as a
+# plain file. do_backup writes that copy last and only then gives the folder its name.
+is_finished_backup() {
+  [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/$APP_NAME-config.env" ] && [ ! -L "$1/$APP_NAME-config.env" ]
+}
+
+# True when the folder's owner record is a plain file holding exactly this install's app folder.
+is_this_installs() {
+  [ -f "$1/$OWNER_NAME" ] && [ ! -L "$1/$OWNER_NAME" ] && printf '%s\n' "$APP_DIR" | cmp -s - "$1/$OWNER_NAME"
+}
+
+# True when $1 is one of PRUNE_PROTECT: a backup this run made or an update goes back to. The
+# same folder however it is spelt (a doubled or a trailing slash): by name, or by -ef.
+is_protected() {
+  local p
+  for p in "${PRUNE_PROTECT[@]}"; do
+    [ -n "$p" ] || continue
+    if [ "$(normal_path "$p")" = "$(normal_path "$1")" ] || [ "$p" -ef "$1" ]; then return 0; fi
+  done
+  return 1
+}
+
+# $1 with each run of slashes made one and a trailing slash dropped.
+normal_path() { printf '%s' "$1" | sed -e 's#//*#/#g' -e 's#\(.\)/$#\1#'; }
+
+# Fills PRUNE_REMOVE (paths, oldest last) with the finished backups of this install beyond the
+# newest $1, counting $2 more (1 for the backup an update is about to make), and PRUNE_FOUND,
+# PRUNE_OLDER (backups without an owner record) and PRUNE_LEFTOVERS (this install's
+# .removing folders). A backup in PRUNE_PROTECT is never in PRUNE_REMOVE, whatever the time in
+# its name says: it counts as one of the n kept, as the $2 not yet made do, so a clock or a time
+# zone that names another backup after it never makes the prune take it, and what the update's
+# plan announces is what its prune then removes. With $3 = say, prints one line for each folder
+# it leaves alone. Reads only; changes nothing.
+plan_prune() {
+  local keep="$1" extra="$2" say="${3:-}" d name rest ts n line kept="$2" protected=0
+  local -a found=()
+  PRUNE_REMOVE=(); PRUNE_LEFTOVERS=(); PRUNE_FOUND=0; PRUNE_OLDER=0; PRUNE_OTHER=0
+  for d in "$BACKUP_ROOT"/*; do
+    name="${d##*/}"
+    if [ "${name%.removing}" != "$name" ] && is_backup_name "${name%.removing}"; then
+      # A removal that was cut off: this install's when its record says so, or when the record
+      # is already gone (it was this install's to remove only if a prune of this one renamed it).
+      if [ -d "$d" ] && [ ! -L "$d" ] && { is_this_installs "$d" || [ ! -e "$d/$OWNER_NAME" ]; }; then PRUNE_LEFTOVERS+=("$d"); fi
+      continue
+    fi
+    is_backup_name "$name" || continue
+    if [ -L "$d" ]; then [ -z "$say" ] || info "left alone, a link: $d"; continue; fi
+    if ! is_finished_backup "$d"; then [ -z "$say" ] || info "left alone, not a finished backup: $d"; continue; fi
+    if [ ! -e "$d/$OWNER_NAME" ]; then PRUNE_OLDER=$((PRUNE_OLDER + 1)); continue; fi
+    if ! is_this_installs "$d"; then PRUNE_OTHER=$((PRUNE_OTHER + 1)); [ -z "$say" ] || info "left alone, another install's: $d"; continue; fi
+    if is_protected "$d"; then
+      kept=$((kept + 1)); protected=$((protected + 1))
+      [ -z "$say" ] || info "kept, this update's own backup or its way back: $d"
+      continue
+    fi
+    rest="${name#"$APP_NAME"-}"
+    ts="${rest:0:15}"
+    n=1
+    if [ "${#rest}" -gt 15 ]; then n="${rest:16}"; fi
+    found+=("$(printf '%s %09d %s' "$ts" "$((10#$n))" "$name")")
+  done
+  PRUNE_FOUND=$((${#found[@]} + protected))
+  [ "${#found[@]}" -gt 0 ] || return 0
+  while IFS= read -r line; do
+    name="${line##* }"
+    if [ "$kept" -lt "$keep" ]; then kept=$((kept + 1)); [ -z "$say" ] || info "kept: $BACKUP_ROOT/$name"; continue; fi
+    if removing_name_taken "$BACKUP_ROOT/$name"; then [ -z "$say" ] || info "left alone, $BACKUP_ROOT/$name.removing is already there: $BACKUP_ROOT/$name"; continue; fi
+    PRUNE_REMOVE+=("$BACKUP_ROOT/$name")
+  done < <(printf '%s\n' "${found[@]}" | sort -r)
+}
+
+# True when the name $1.removing is taken by anything, a link included, other than a leftover of
+# this install's that the prune finishes before it renames anything (PRUNE_LEFTOVERS).
+removing_name_taken() {
+  local p
+  [ -e "$1.removing" ] || [ -L "$1.removing" ] || return 1
+  for p in "${PRUNE_LEFTOVERS[@]}"; do [ "$p" != "$1.removing" ] || return 1; done
+  return 0
+}
+
+# Whether this system's mv takes -T (the target is never a folder to move into): empty until asked.
+MV_T=""
+
+# Renames the backup $1 to $1.removing, never into a folder or through a link of that name.
+# Returns 0 when renamed; 2, having said so, when the name is taken (it is left alone); 1 when the
+# rename failed or did not end as a plain rename.
+rename_for_removal() {
+  if [ -e "$1.removing" ] || [ -L "$1.removing" ]; then info "left alone, $1.removing is already there: $1"; return 2; fi
+  if [ -z "$MV_T" ]; then if mv -T --help >/dev/null 2>&1; then MV_T=1; else MV_T=0; fi; fi
+  if [ "$MV_T" = 1 ]; then
+    mv -T -- "$1" "$1.removing" || return 1
+  else
+    mv -- "$1" "$1.removing" || return 1
+    # Without -T, a folder of that name made after the check above takes the backup inside it.
+    if [ -e "$1" ] || [ -L "$1.removing" ] || [ ! -d "$1.removing" ] || [ -e "$1.removing/${1##*/}" ]; then
+      warn "renaming $1 did not end as $1.removing alone; nothing more was removed: look at both by hand"
+      return 1
+    fi
+  fi
+}
+
+# Says once per run how many backups name another app folder (PRUNE_OTHER, from plan_prune):
+# another install's, or this one's from before it was moved, which the prune never takes.
+say_other_installs() {
+  [ "$PRUNE_OTHER" -gt 0 ] && [ "$PRUNE_OTHER_SAID" = 0 ] || return 0
+  PRUNE_OTHER_SAID=1
+  if [ "$PRUNE_OTHER" = 1 ]; then
+    info "1 backup here names another app folder: another install's, or this one's from before it was moved. This script never removes it; if this install was moved, remove it by hand once you have copied it elsewhere."
+  else
+    info "$PRUNE_OTHER backups here name another app folder: another install's, or this one's from before it was moved. This script never removes them; if this install was moved, remove its old ones by hand once you have copied them elsewhere."
+  fi
+}
+
+# The checks before any prune: no update half done, and a real backups folder. Returns 1 after
+# saying why; 2 when there is no backups folder at all (nothing to do).
+prune_allowed() {
+  if [ -e "$MARKER" ]; then warn "an update of $APP_DIR is not finished ($MARKER is there), so no backup was removed: run the update again to finish it first"; return 1; fi
+  if [ -L "$BACKUP_ROOT" ]; then warn "$BACKUP_ROOT is a link, so no backup was removed: this script removes backups only inside a real folder"; return 1; fi
+  if [ ! -e "$BACKUP_ROOT" ]; then info "there is no backups folder yet ($BACKUP_ROOT), so there is nothing to remove"; return 2; fi
+  [ -d "$BACKUP_ROOT" ] || { warn "$BACKUP_ROOT is not a folder, so no backup was removed"; return 1; }
+}
+
+# Removes all but the newest $1 finished backups of this install (see "Pruning backups" above).
+# With $2 = ask, lists them first and asks (--yes does not). With --dry-run says what it would
+# remove. Returns 1, having removed nothing, when a check fails or the answer is no.
+prune_backups() {
+  local keep="$1" ask="${2:-}" path removed=0 rc=0
+  prune_allowed || rc=$?
+  [ "$rc" != 2 ] || return 0
+  [ "$rc" = 0 ] || return 1
+  # The backup this run made and the one its update goes back to stay, whatever their rank.
+  PRUNE_PROTECT=("$LAST_BACKUP" "$ROLLBACK_BACKUP")
+  plan_prune "$keep" 0 say
+  say "Keeping the newest $keep of $PRUNE_FOUND finished backups of this install in $BACKUP_ROOT"
+  # backups prune alone: what "newest" means, before the list and the question.
+  [ "$ask" != ask ] || info "The order is the date and time in each backup's name, as the server's clock gave it when the backup was made, not the folders' own dates."
+  say_other_installs
+  if [ "$PRUNE_OLDER" -gt 0 ]; then
+    info "$PRUNE_OLDER backup$([ "$PRUNE_OLDER" = 1 ] && printf ' here names' || printf 's here name') no app folder (made before 0.1.78), so $([ "$PRUNE_OLDER" = 1 ] && printf 'it is' || printf 'they are') never removed by this script: remove $([ "$PRUNE_OLDER" = 1 ] && printf 'it' || printf 'them') by hand once you have copied $([ "$PRUNE_OLDER" = 1 ] && printf 'it' || printf 'them') elsewhere."
+  fi
+  for path in "${PRUNE_REMOVE[@]}"; do info "would remove: $path"; done
+  # Before the question too: a leftover of a cut-off prune is removed as well.
+  for path in "${PRUNE_LEFTOVERS[@]}"; do info "would finish removing: $path"; done
+  if [ "$DRY_RUN" = 1 ]; then
+    info "would remove ${#PRUNE_REMOVE[@]}; nothing was removed"
+    return 0
+  fi
+  local nr="${#PRUNE_REMOVE[@]}" nl="${#PRUNE_LEFTOVERS[@]}" question
+  if [ "$ask" = ask ] && [ $((nr + nl)) -gt 0 ]; then
+    local backups="$nr backup$([ "$nr" = 1 ] || printf s)" leftovers="the $nl folder$([ "$nl" = 1 ] || printf s) left by a prune that was cut off"
+    if [ "$nl" = 0 ]; then question="Remove these $backups?"
+    elif [ "$nr" = 0 ]; then question="Finish removing $leftovers?"
+    else question="Remove these $backups, and finish removing $leftovers?"; fi
+    confirm "$question" || { warn "stopped; no backup was removed"; return 1; }
+  fi
+  for path in "${PRUNE_LEFTOVERS[@]}"; do
+    rm -rf -- "$path" || { warn "could not remove $path"; return 1; }
+    info "finished removing: $path"
+  done
+  for path in "${PRUNE_REMOVE[@]}"; do
+    # Looked at again right before: still a finished backup of this install, still no link.
+    { is_finished_backup "$path" && is_this_installs "$path"; } || { info "left alone, changed while this ran: $path"; continue; }
+    ! is_protected "$path" || continue
+    # Out of the name pattern first: from here on it is never taken for a finished backup.
+    rc=0
+    rename_for_removal "$path" || rc=$?
+    [ "$rc" != 2 ] || continue
+    [ "$rc" = 0 ] || { warn "could not remove $path"; return 1; }
+    rm -rf -- "$path.removing" || { warn "could not finish removing $path.removing; the next prune finishes it"; return 1; }
+    info "removed: $path"
+    removed=$((removed + 1))
+  done
+  info "removed $removed"
+}
+
+# The line an update's plan says about the prune after it, before it asks.
+announce_prune() {
+  local keep="${KEEP_BACKUPS:-$DEFAULT_KEEP}"
+  if [ "$keep" = 0 ]; then info "Every backup is kept (--keep-backups keep-all)."; return 0; fi
+  # As the prune after it will: the backup about to be made counts as kept (the 1 below), and so
+  # does the way back a resumed update's marker names, which read_marker makes ROLLBACK_BACKUP.
+  local back=""
+  PRUNE_PROTECT=()
+  if [ -f "$MARKER" ]; then
+    back="$(normal_path "$(value_in "$MARKER" BACKUP)")"
+    # Exactly the one read_marker takes.
+    case "$back" in "$BACKUP_ROOT"/?*) if [ -f "$back/app.tgz" ]; then PRUNE_PROTECT=("$back"); fi ;; esac
+  fi
+  if [ -e "$BACKUP_ROOT" ] && [ ! -L "$BACKUP_ROOT" ] && [ -d "$BACKUP_ROOT" ]; then plan_prune "$keep" 1; else PRUNE_REMOVE=(); PRUNE_LEFTOVERS=(); PRUNE_OTHER=0; fi
+  if [ "${#PRUNE_REMOVE[@]}" = 0 ] && [ $((PRUNE_FOUND + 1)) -le "$keep" ]; then
+    info "After the health check passes, no backup will be removed: there are fewer than $keep."
+  elif [ "${#PRUNE_REMOVE[@]}" = 0 ]; then
+    info "After the health check passes, no backup will be removed."
+  else
+    info "After the health check passes, ${#PRUNE_REMOVE[@]} older backup$([ "${#PRUNE_REMOVE[@]}" = 1 ] || printf s) will be removed, the oldest ${PRUNE_REMOVE[${#PRUNE_REMOVE[@]} - 1]}. To keep them, add --keep-backups keep-all."
+  fi
+  if [ "${#PRUNE_LEFTOVERS[@]}" -gt 0 ]; then
+    info "It will also finish removing the ${#PRUNE_LEFTOVERS[@]} folder$([ "${#PRUNE_LEFTOVERS[@]}" = 1 ] || printf s) left by a prune that was cut off, the first ${PRUNE_LEFTOVERS[0]}."
+  fi
+  say_other_installs
+}
+
+cmd_backups() {
+  local keep="${KEEP:-$DEFAULT_KEEP}"
+  prune_backups "$keep" ask || die "the prune stopped; the lines above say what, if anything, was removed"
+  if [ "$DRY_RUN" = 1 ]; then say "Dry run: nothing was changed"; fi
 }
 
 # The newest backup folder of this app, by name; prints nothing when there is none.
@@ -1275,7 +1586,8 @@ known_files() {
 # What the interrupted update recorded about the way back.
 read_marker() {
   local b f
-  b="$(value_in "$MARKER" BACKUP)"
+  # One spelling of the folder, as do_backup names it, whatever slashes the line has.
+  b="$(normal_path "$(value_in "$MARKER" BACKUP)")"
   case "$b" in
     "$BACKUP_ROOT"/?*) if [ -f "$b/app.tgz" ]; then ROLLBACK_BACKUP="$b"; fi ;;
   esac
@@ -1384,6 +1696,7 @@ cmd_update() {
       precheck_app_address
     fi
   fi
+  announce_prune
   confirm "Back up, replace the app files and restart?" || die "stopped; nothing was changed"
 
   do_backup || die "the backup failed, so the update did not start; nothing was changed"
@@ -1432,6 +1745,11 @@ cmd_update() {
   trap - INT TERM HUP
   if [ "$DRY_RUN" = 1 ]; then
     report_health
+    if [ "${KEEP_BACKUPS:-$DEFAULT_KEEP}" != 0 ]; then
+      info "would then keep the newest ${KEEP_BACKUPS:-$DEFAULT_KEEP} finished backups of this install, the one this update makes included, and remove older ones (see backups prune --dry-run)"
+    else
+      info "would keep every backup (--keep-backups 0)"
+    fi
     say "Dry run: nothing was changed"
     return 0
   fi
@@ -1442,6 +1760,10 @@ cmd_update() {
     write_state
     say "Updated to version $new, and it answers at $(answers_at)"
     info "The previous version stays in dist.old and migrations.old until the next update."
+    # Only an update that passed prunes, and a prune that fails does not undo the update.
+    if [ "${KEEP_BACKUPS:-$DEFAULT_KEEP}" != 0 ]; then
+      prune_backups "${KEEP_BACKUPS:-$DEFAULT_KEEP}" || warn "the old backups were not pruned; the update itself is done"
+    fi
     return 0
   fi
   if [ "$HEALTH_ALL" = roles ]; then
@@ -1546,6 +1868,7 @@ main() {
     backup) cmd_backup ;;
     status) cmd_status ;;
     admin) cmd_admin ;;
+    backups) cmd_backups ;;
   esac
 }
 

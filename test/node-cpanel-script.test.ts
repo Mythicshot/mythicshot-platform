@@ -93,7 +93,7 @@ afterAll(stopAll);
  * on Windows took 0.36 s then (100 in 36 s), 0.53 to 0.58 s on a busy machine.
  *
  * Measured on 2026-11-28, alone, in seconds: backup 78, admin 351, notices 249, restricted 301,
- * R2 424, items 166. With two whole suites side by side they took 1.5 to 5 times as long (the
+ * R2 424, items 166; prune 182 (measured alone on 2026-11-28 with the Bash file run directly). With two whole suites side by side they took 1.5 to 5 times as long (the
  * restricted group more than 1500 s), so a run that busy can still cross these. A hung group is
  * stopped within half an hour; should every group hang, this file takes about 1 h 50 min (the
  * six budgets add up to 6560 s). The earlier limits of 280 and 560 s were crossed at random.
@@ -110,6 +110,7 @@ const BUDGET_MS = {
   restricted: capped(1_200_000),
   r2: capped(1_700_000),
   items: capped(660_000),
+  prune: capped(1_200_000),
 };
 
 /** Says a run that went past its budget as such, with what it printed, rather than as a missing PASS line. */
@@ -346,4 +347,67 @@ describe("the way back while a shared item is restricted", () => {
       db.close();
     }
   });
+});
+
+/**
+ * The tests of pruning backups (0.1.78, stand-ins only): `backups prune --keep <n>` and the prune
+ * after an update that passed remove only finished backups this script made, beyond the newest n;
+ * a dry run, a link, an unfinished backup, the way back of an update that has not finished and a
+ * failed update remove nothing. They need no Debian, so they run here too.
+ */
+const PRUNE_TESTS = [
+  "test_backups_prune_arguments_are_checked",
+  "test_backups_prune_dry_run_removes_nothing",
+  "test_backups_prune_removes_only_finished_backups_of_this_app",
+  "test_backups_prune_refuses_a_link",
+  "test_backups_prune_refuses_while_an_update_is_not_finished",
+  "test_backups_prune_never_touches_another_installs_backups",
+  "test_backups_prune_asks_first_and_finishes_a_removal_that_was_cut_off",
+  "test_backups_prune_leaves_a_backup_whose_removing_name_is_taken",
+  "test_backups_of_another_app_folder_are_counted_once_with_a_hint_for_a_moved_install",
+  "test_update_announces_the_prune_before_it_asks",
+  "test_update_prunes_backups_after_it_passed",
+  "test_update_never_prunes_the_backup_it_made_when_another_is_named_newer",
+  "test_a_resumed_update_that_passes_keeps_the_backup_it_goes_back_to",
+  "test_a_resumed_update_keeps_its_way_back_however_the_marker_spells_it",
+  "test_a_failed_update_removes_no_backup",
+];
+
+describe("pruning backups in the cPanel script", () => {
+  it("the Bash file has the tests, and the script removes a backup folder in its prune and nowhere new", () => {
+    const harness = readFileSync(join(ROOT, HARNESS), "utf8");
+    for (const name of PRUNE_TESTS) expect(harness, name).toMatch(new RegExp(`^${name}\\(\\) \\{$`, "m"));
+    const script = readFileSync(join(ROOT, "deploy/cpanel/cpanel.sh"), "utf8");
+    expect(script).toMatch(/^readonly DEFAULT_KEEP=3$/m);
+    // A backup folder is removed in three places only: the half-made one do_backup cleans up, a
+    // .removing folder of this install's that a cut-off prune left, and the prune's own, which
+    // first looks again that the folder is still a finished backup of this install, then renames
+    // it out of the name pattern, then deletes it.
+    const removals = [...script.matchAll(/^.*\brm -rf -- "\$(?:path|PARTIAL_BACKUP)[^"]*".*$/gm)].map((m) => m[0].trim());
+    expect(removals).toEqual([
+      '"$BACKUP_ROOT"/?*.partial) [ ! -d "$PARTIAL_BACKUP" ] || rm -rf -- "$PARTIAL_BACKUP" ;;',
+      'rm -rf -- "$path" || { warn "could not remove $path"; return 1; }',
+      'rm -rf -- "$path.removing" || { warn "could not finish removing $path.removing; the next prune finishes it"; return 1; }',
+    ]);
+    // Never this run's own backup or its way back; renamed only when the .removing name is free,
+    // and never into a folder of that name (mv -T, else a check after the plain mv).
+    expect(script).toContain(
+      '    { is_finished_backup "$path" && is_this_installs "$path"; } || { info "left alone, changed while this ran: $path"; continue; }\n    ! is_protected "$path" || continue\n    # Out of the name pattern first: from here on it is never taken for a finished backup.\n    rc=0\n    rename_for_removal "$path" || rc=$?\n    [ "$rc" != 2 ] || continue\n    [ "$rc" = 0 ] || { warn "could not remove $path"; return 1; }\n    rm -rf -- "$path.removing"',
+    );
+    expect(script).toContain('  if [ -e "$1.removing" ] || [ -L "$1.removing" ]; then info "left alone, $1.removing is already there: $1"; return 2; fi');
+    expect(script).toContain('    mv -T -- "$1" "$1.removing" || return 1');
+    expect(script).toContain('  PRUNE_PROTECT=("$LAST_BACKUP" "$ROLLBACK_BACKUP")\n  plan_prune "$keep" 0 say');
+    // The owner record is written before the settings copy, the part that makes a backup finished.
+    expect(script.indexOf('>"$PARTIAL_BACKUP/$OWNER_NAME"')).toBeLessThan(script.indexOf('cp -- "$SETTINGS" "$PARTIAL_BACKUP/$APP_NAME-config.env"'));
+    expect(script.indexOf('>"$PARTIAL_BACKUP/$OWNER_NAME"')).toBeGreaterThan(0);
+  });
+
+  it.skipIf("reason" in found)(`removes only finished backups beyond the newest n, and nothing on a dry run, a link or a failed update${"reason" in found ? ` (skipped: ${found.reason})` : ""}`, async () => {
+    const r = await runHarness(PRUNE_TESTS, BUDGET_MS.prune);
+    notTimedOut(r);
+    const output = r.output;
+    for (const name of PRUNE_TESTS) expect(output, name).toContain(`PASS  ${name}`);
+    expect(output).toMatch(new RegExp(`^${PRUNE_TESTS.length} passed, 0 failed, 0 skipped$`, "m"));
+    expect(r.status, output).toBe(0);
+  }, BUDGET_MS.prune + 60_000);
 });

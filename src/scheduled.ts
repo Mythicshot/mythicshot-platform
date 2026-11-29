@@ -25,32 +25,51 @@ export type ScheduledOptions = {
   billingSweep: boolean;
 };
 
-/** Runs the three jobs on one meter; answers the calls the whole invocation made. Every line goes to `log`, a failure to `error`. */
-export async function scheduledJobs(deps: Deps, opts: ScheduledOptions, log: (line: string) => void = (l) => console.log(l), error: (line: string) => void = (l) => console.error(l)): Promise<{ calls: number }> {
+/** The three jobs on one meter, each a step of its own that throws what it throws, and the calls made so far. */
+export type ScheduledParts = { monitor(): Promise<void>; billing(): Promise<void>; storage(): Promise<void>; calls(): number };
+
+/**
+ * The three jobs on ONE call meter, as steps the Worker's scheduled handler runs one after the other
+ * (runScheduledSteps, src/cloudflare/entry.ts), each failing on its own: the monitor first, so its
+ * share is always there, then the billing sweep and the storage sweep with what is left. Every line
+ * goes to `log`; a step's own failure is thrown, for the handler to count and say.
+ */
+export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: string) => void = (l) => console.log(l), error: (line: string) => void = (l) => console.error(l)): ScheduledParts {
   const meter = metered(deps);
   const sent = meter.deps.mail;
   const now = () => meter.deps.now();
   const swept: Deps = sent === undefined ? meter.deps : { ...meter.deps, mail: recordingMailer(sent, meter.deps.db, now) };
   const watched: Deps = sent === undefined ? meter.deps : { ...meter.deps, mail: recordingMailer(sent, meter.deps.db, now, { failures: false }) };
-  try {
-    const s = await runMonitor(watched, { operatorTo: opts.operatorTo, store: "r2", interval: "learned", calls: meter.calls });
-    for (const line of monitorLines(s)) log(line);
-  } catch {
-    error("monitor: the scheduled run stopped on an unexpected error");
-  }
-  if (opts.billingSweep) {
-    try {
+  return {
+    async monitor() {
+      const s = await runMonitor(watched, { operatorTo: opts.operatorTo, store: "r2", interval: "learned", calls: meter.calls });
+      for (const line of monitorLines(s)) log(line);
+    },
+    async billing() {
+      if (!opts.billingSweep) {
+        error("billing sweep: a setting cannot be used; nothing was swept");
+        return;
+      }
       for (const line of sweepLines(await billingSweep(swept, { removal: removalSwitchedOn(opts.removalSetting), calls: meter.calls }))) log(line);
+    },
+    async storage() {
+      for (const line of storageSweepLines(await storageSweep(swept, { calls: meter.calls }))) log(line);
+    },
+    calls: () => meter.calls(),
+  };
+}
+
+/** The three jobs on one meter, each failure one fixed line; answers the calls the whole run made. */
+export async function scheduledJobs(deps: Deps, opts: ScheduledOptions, log: (line: string) => void = (l) => console.log(l), error: (line: string) => void = (l) => console.error(l)): Promise<{ calls: number; failed: number }> {
+  const parts = scheduledParts(deps, opts, log, error);
+  let failed = 0;
+  for (const [name, run] of [["monitor", parts.monitor], ["billing sweep", parts.billing], ["storage sweep", parts.storage]] as const) {
+    try {
+      await run();
     } catch {
-      error("billing sweep: the scheduled run stopped on an unexpected error");
+      failed += 1;
+      error(`${name}: the scheduled run stopped on an unexpected error`);
     }
-  } else {
-    error("billing sweep: a setting cannot be used; nothing was swept");
   }
-  try {
-    for (const line of storageSweepLines(await storageSweep(swept, { calls: meter.calls }))) log(line);
-  } catch {
-    error("storage sweep: the scheduled run stopped on an unexpected error");
-  }
-  return { calls: meter.calls() };
+  return { calls: parts.calls(), failed };
 }

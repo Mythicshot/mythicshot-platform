@@ -1,5 +1,7 @@
 // The audit record: what was done, when, and by which account. No platform API and no
-// web framework. This file is the only writer of the `audit` table.
+// web framework. This file is the only writer of the `audit` table, and src/audit-trim.ts
+// (the audit trim, from the admin command and the Worker's scheduled handler only) is the only
+// code that deletes its rows.
 //
 // A row holds the time, the event, the acting account's id, the workspace id, a subject
 // id (a session, an account or a workspace) and, for some events, a few numbers. It never
@@ -67,6 +69,10 @@ export const AUDIT_EVENTS = [
   "storage_mail_sent",
   // The admin cleared a workspace's unconfirmed storage mail claims (storage-sweep --clear-claim).
   "storage_mail_claim_cleared",
+  // 0.1.78: the audit trim deleted old rows, and an operator put a workspace's rows on hold or took them off (src/audit-trim.ts).
+  "audit_trimmed",
+  "audit_hold_on",
+  "audit_hold_off",
   // A mail the person was told was on its way (a sign-in link, an email change's link or notice,
   // a viewer link) that the mail server did not take: which mail, and the client's reason word.
   "mail_not_sent",

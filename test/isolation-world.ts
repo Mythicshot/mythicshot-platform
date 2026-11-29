@@ -527,6 +527,9 @@ export const OWNED: Readonly<Record<string, string>> = {
   api_token: "workspace_id = ?",
   setup: "workspace_id = ?",
   audit: `workspace_id = ? OR ${BY_USER}`,
+  // An operator's hold on a workspace's audit rows (migration 0029, src/audit-trim.ts): no request
+  // reads or writes it, and like the audit rows it outlives the deletion of the workspace.
+  audit_hold: "workspace_id = ?",
   tour: "workspace_id = ?",
   chapter: BY_TOUR,
   step: BY_TOUR,

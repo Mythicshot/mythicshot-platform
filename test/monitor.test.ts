@@ -1313,6 +1313,12 @@ describe("the call budget", () => {
     // With the Worker's mailer the monitor mails the operator, and the run's sends are recorded on the same meter.
     expect(m.subjects()).toContain(NEEDS_LOOK);
     expect((await m.deps.db.first<{ last_ok_at: number | null }>("SELECT last_ok_at FROM mail_outcome"))?.last_ok_at).toBe(m.now());
+    // The audit trim, the handler's last step, takes only what the three left of the one budget, and reads nothing while it is off.
+    const { auditTrimWithinBudget } = await import("../src/audit-trim.ts");
+    const off = await auditTrimWithinBudget(m.deps, { keep: "365", trim: undefined }, () => {}, r.calls);
+    expect(off.calls).toBe(0);
+    const on = await auditTrimWithinBudget(m.deps, { keep: "365", trim: "on" }, () => {}, r.calls);
+    expect(r.calls + on.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
   });
 
   it("the same with the safety group sending two mails (mail 1 and needs a look): still within the budget", async () => {
@@ -1366,13 +1372,14 @@ describe("the monitor on Workers", () => {
     console.log = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
     try {
       expect(await entry.scheduledAll({ ...env, TOURS_HOST: "tours.example.com" })).toBeNull();
-      await entry.default.scheduled({}, env, {});
+      // The monitor's step fails on the database that cannot be used; the others still run, and the invocation fails at the end.
+      await expect(entry.default.scheduled({}, env, {})).rejects.toThrow("scheduled: 1 of 4 steps failed; the lines above name it");
     } finally {
       console.error = error;
       console.log = log;
     }
     expect(errors).toContain("monitor: a setting cannot be used; nothing was checked");
-    expect(errors).toContain("monitor: the scheduled run stopped on an unexpected error");
+    expect(errors).toContain("scheduled: the monitor stopped on an unexpected error");
     expect(logged).toContain("Mail is off, so no storage mail was sent. Nothing was changed.");
     for (const line of [...errors, ...logged]) expect(line).not.toContain("example.test");
     expect(entry.operatorMailFromWorkerEnv({ OPERATOR_MAIL_TO: " Ops@Example.test " })).toBe(OPS);

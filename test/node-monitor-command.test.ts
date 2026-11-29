@@ -256,7 +256,8 @@ describe("migration 0028 on an install of 0.1.73", () => {
     try {
       await db.run("INSERT INTO workspace (id, name, created_at) VALUES (?, 'Old', 1)", ["ws_" + "a".repeat(24)]);
       const before = await db.all("SELECT * FROM workspace");
-      expect(await migrate(db, MIGRATIONS_DIR)).toEqual(["0028_monitor.sql"]);
+      // 0029 (0.1.78, the audit holds) follows it.
+      expect(await migrate(db, MIGRATIONS_DIR)).toEqual(["0028_monitor.sql", "0029_audit_hold.sql"]);
       expect(await db.all("SELECT * FROM workspace")).toEqual(before);
       for (const t of ["monitor_check", "monitor_history", "monitor_alert", "monitor_mail", "monitor_note", "job_run", "mail_outcome"]) expect(await db.all(`SELECT * FROM ${t}`), t).toEqual([]);
       const sql = readFileSync(join(MIGRATIONS_DIR, "0028_monitor.sql"), "utf8");

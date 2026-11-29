@@ -2,6 +2,14 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.79 (2026-11-29)
+
+- The audit record can be trimmed to a set age: `AUDIT_KEEP_DAYS` (365 unless set) and `AUDIT_TRIM` (`on` to delete; without it a run only counts). Off unless switched on. Apply migration 0029 before turning it on.
+- A workspace's audit rows can be put on hold (`audit_hold`, migration 0029) and are then never trimmed.
+- The trim refuses when the record looks wrong: rows dated more than a day after the clock (it says how many, from when to when; `audit-trim --future` shows them), more than half of the unheld rows due on a record of 1,000 rows or more, or every unheld row due at any size. `--allow-large` on Node, or `AUDIT_TRIM_ALLOW_DUE` set to the count the refusal names on Cloudflare, lets the last two through; nothing lets the first through. The trim's own records never count toward these rules.
+- On Cloudflare the trim reads nothing while it is off or the run has too little of its call budget left.
+- `cpanel.sh backups prune --keep <n>` removes older backups of this install, and an update that passed prunes to `--keep-backups` (3 unless set). Only backups that name this app folder in `.backup-of` are removed; the backup a run made and the one its update goes back to are never removed; each removal is a rename to `<name>.removing` first, and a taken name leaves the backup alone. The plan is announced and asked before anything is removed.
+
 ## 0.1.78 (2026-11-29)
 
 - The Cloudflare version can send mail: the same mail settings as the Node version, sent over the platform's TCP sockets (`src/cloudflare/mail.ts`, with the protocol shared in `src/smtp-core.ts`). A second server can be named with `SMTP2_*` and takes over when the first does not take a mail. Port 25 is not available there; the runbook lists what is still to be tried in a rehearsal.
