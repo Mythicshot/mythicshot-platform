@@ -68,8 +68,8 @@ CREATE TABLE monitor_alert (
 ) STRICT;
 
 -- One row per mail to the operator, by a key that names what it is about and never an
--- address: `digest:<day>`, `weekly:<monday>`, `watch:<day>`, `alert:<group>:<opened>:<n>`,
--- `recovered:<group>:<opened>`. A row is written BEFORE the mail is handed to the mail server
+-- address: `digest:<day>`, `weekly:<monday>`, `watch:<day>`, `alert:<group>:<opened>:<n>:<code of its problems>`,
+-- `over:<group>:<closed>`. A row is written BEFORE the mail is handed to the mail server
 -- (a claim), so two runs never send the same mail; it gets `sent_at` once the mail server took
 -- it. A send that failed gives the claim back, counts the failure and is tried again at the
 -- next run.
