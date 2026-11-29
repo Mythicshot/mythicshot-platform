@@ -30,6 +30,14 @@ describe("which failed sends count against the site's mail", () => {
     expect(failureKind(err)).toBe("not_counted");
   });
 
+  it("a temporary refusal at RCPT TO (421, 451, 452) is the server's trouble: it counts", async () => {
+    for (const reply of ["421 4.3.2 shutting down", "451 4.3.0 try later", "452 4.2.2 mailbox full"]) {
+      const err = await failureOf({ rcpt: reply });
+      expect([err.reason, err.failedAt], reply).toEqual(["refused", null]);
+      expect(failureKind(err), reply).toBe("failed");
+    }
+  });
+
   it("RCPT TO never answered: the wait runs out, and it counts", async () => {
     const err = await failureOf({ rcpt: null });
     expect(err.reason).toBe("timeout");

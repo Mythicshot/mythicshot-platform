@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { recordingMailer } from "../src/mail-record.ts";
-import { UNRECORDED_MARK, runAdmin, unrecordedGate } from "../src/node/admin.ts";
+import { BUSY_MARK, UNRECORDED_MARK, busyRuns, runAdmin, unrecordedGate } from "../src/node/admin.ts";
 import { NODE_SETTINGS, OPERATOR_MAIL_PROBLEM, operatorMailFromEnv } from "../src/node/config.ts";
 import { NodeDb } from "../src/node/db.ts";
 import { migrate } from "../src/node/migrate.ts";
@@ -93,8 +93,8 @@ describe("monitor", () => {
     expect(later.lines).toContain("timer-jobs (urgent): failed, The monitor did not run from 23 Nov 2026 09:00 UTC to 23 Nov 2026 12:00 UTC.");
     expect(later.mail.sent.map((m) => [m.to, m.subject])).toEqual([[OPS, "Mythicshot timer jobs: needs a look"]]);
     expect(later.lines.join("\n")).not.toContain("example.test");
-    // The monitor's own send that went is proof that mail works: noted, with times only.
-    expect(rowsOf(s.dir, "SELECT * FROM mail_outcome")).toEqual([{ id: 1, last_tried_at: T0 + 3 * HOUR, last_ok_at: T0 + 3 * HOUR, last_failed_at: null, failed_in_a_row: 0 }]);
+    // The monitor's own send that went is noted as tried, with its time only; with no alarm on record it clears nothing.
+    expect(rowsOf(s.dir, "SELECT * FROM mail_outcome")).toEqual([{ id: 1, last_tried_at: T0 + 3 * HOUR, last_ok_at: null, last_failed_at: null, failed_in_a_row: 0 }]);
   });
 
   it("without OPERATOR_MAIL_TO, or with one that is not an address, records and mails nothing, in one line without the value", async () => {
@@ -233,6 +233,23 @@ describe("monitor --forget-safety-copy", () => {
     const busy = await run(s.env, ["monitor", "--forget-safety-copy"]);
     expect(busy).toMatchObject({ code: 1, lines: ["The monitor is running just now. Nothing was changed; run this again in a minute."] });
     expect(rowsOf(s.dir, "SELECT key FROM monitor_note WHERE key = 'safety:seen'")).toEqual([{ key: "safety:seen" }]);
+  });
+});
+
+describe("the count of busy runs in the data folder", () => {
+  it("one or two busy runs are silent, the third in a row alarms, so do two over two hours apart; a run that got the lock clears it", async () => {
+    const s = await site();
+    const b = busyRuns(s.dir);
+    expect(await b.busy(T0)).toBe(false);
+    expect(await b.busy(T0 + HOUR)).toBe(false);
+    expect(readFileSync(join(s.dir, BUSY_MARK), "utf8")).toBe(`2 ${T0}\n`);
+    expect(await b.busy(T0 + HOUR + 1)).toBe(true);
+    await b.reset();
+    expect(await b.busy(T0 + 5 * HOUR)).toBe(false);
+    expect(await b.busy(T0 + 7 * HOUR)).toBe(true);
+    await b.reset();
+    // A folder the count cannot be written to: it cannot count, so the run alarms rather than stay silent for good.
+    expect(await busyRuns(join(s.dir, "no-such-folder")).busy(T0)).toBe(true);
   });
 });
 
