@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { makeDeps, seedWorkspace } from "#harness";
 import type { Deps } from "../src/ports.ts";
 import { CREDIT_LINE, pageTour, type PageData } from "../src/page.ts";
-import { PLAYER_CSS_PATH, PLAYER_JS_PATH } from "../src/player/assets.ts";
+import { PLAYER_CSS, PLAYER_CSS_PATH, PLAYER_JS_PATH } from "../src/player/assets.ts";
+import { STAMP_WORDMARK_PATH } from "../src/stamp.ts";
 import type { Snapshot } from "../src/publish.ts";
 import { clone, fixtures, send, uploadTour, type Call, type Json } from "./bundle.ts";
 
@@ -140,6 +141,22 @@ describe("the player page", () => {
     expect(unknown.headers.get("cache-control")).toBe("no-store");
     expect(unknown.headers.get("content-security-policy")).toContain("default-src 'none'");
     expect(unknown.text).not.toContain(draftSlug);
+  });
+
+  it("the not-found page is a small neutral panel by CSS alone, the same for a framed request and any other", async () => {
+    const { deps } = await setup();
+    const plain = await page(deps, "abcdefghij");
+    // A request a frame makes carries other headers; the answer is the same, so it needs no Vary.
+    const framed = await page(deps, "abcdefghij", { headers: { "sec-fetch-dest": "iframe", referer: "https://founder.example.org/pricing" } });
+    expect([framed.status, framed.text]).toEqual([404, plain.text]);
+    expect([...framed.headers].sort()).toEqual([...plain.headers].sort());
+    expect(plain.headers.get("vary")).toBeNull();
+    // The mark above the sentence, then the line that is left out where the room is short.
+    expect(plain.text).toMatch(/<div class="fallback gone">\n<svg [^>]*class="gone-mark"[^>]*aria-hidden="true"[^>]*>(?:<(?:polygon|circle) [^>]*\/>){5}<\/svg>\n<h1>This tour is not available<\/h1>\n<p>The link may be mistyped, or the tour may have been taken down\.<\/p>\n<\/div>/);
+    expect(plain.text).not.toMatch(/\sstyle\s*=|<script|<style/i);
+    // Its rules in the player's stylesheet: centred in whatever room there is, and the line dropped below 420 x 360.
+    expect(PLAYER_CSS).toContain(".fallback.gone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; max-width: none; min-height: 100vh; min-height: 100dvh; margin: 0; padding: 16px; }");
+    expect(PLAYER_CSS).toContain("@media (max-height: 420px), (max-width: 360px) {\n  .fallback.gone p { display: none; }\n}");
   });
 
   it("an unpublished tour answers 404 again", async () => {
@@ -333,6 +350,33 @@ describe("the player page", () => {
     const { slug } = await published(deps, a.token, v3);
     expect((await page(deps, slug)).headers.get("set-cookie")).toBeNull();
     expect((await page(deps, "abcdefghij")).headers.get("set-cookie")).toBeNull();
+  });
+
+  it("viewing a public tour sets no cookie on any answer and stores nothing about the viewer (Plan 11's privacy facts)", async () => {
+    const { deps, a } = await setup();
+    const { slug } = await published(deps, a.token, v3);
+    // Every table's rows, as the database holds them.
+    const tables = async () => {
+      const names = (await deps.db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'd1_%' ORDER BY name", [])).map((r) => r.name);
+      const out: Record<string, unknown[]> = {};
+      for (const n of names) out[n] = await deps.db.all(`SELECT * FROM "${n}"`, []);
+      return out;
+    };
+    const before = await tables();
+    expect(Object.keys(before).length).toBeGreaterThan(10);
+    // What a viewer's browser asks for, framed or not (the page cannot tell, and the server is not told):
+    // the page, its two player files, its pictures, the brand's font and wordmark, and a missing tour's page.
+    const viewer = { headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0", "sec-fetch-dest": "iframe", referer: "https://founder.example.org/" } };
+    const pageAnswer = await page(deps, slug, viewer);
+    const pictures = data(pageAnswer).tour.chapters.flatMap((c) => c.steps.map((s) => s.image));
+    expect(pictures.length).toBeGreaterThan(0);
+    const font = /url\("?(\/fonts\/[^")]+)"?\)/.exec(PLAYER_CSS)![1];
+    const answers = [pageAnswer, await page(deps, slug, { ...viewer, headers: { ...viewer.headers, "if-none-match": pageAnswer.headers.get("etag")! } }), await page(deps, "abcdefghij", viewer)];
+    for (const path of [PLAYER_JS_PATH, PLAYER_CSS_PATH, font, STAMP_WORDMARK_PATH, ...pictures.map((k) => "/" + k)]) answers.push(await send(deps, "GET", path, viewer));
+    expect(answers.map((r) => r.status)).toEqual([200, 304, 404, ...Array(4 + pictures.length).fill(200)]);
+    for (const r of answers) expect(r.headers.get("set-cookie")).toBeNull();
+    // No row was written, changed or removed in any table: no view count, no address, no visitor id.
+    expect(await tables()).toEqual(before);
   });
 
   it("no token is needed and a token is ignored", async () => {

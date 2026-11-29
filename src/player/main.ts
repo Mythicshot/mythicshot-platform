@@ -13,7 +13,7 @@
 // block asks for the trial stamp, the brand's wordmark from this same origin, src/stamp.ts).
 import type { PageChapter, PageData, PageStep, PageTour } from "../page.ts";
 import { allSeen, canHit, hashFor, nextUnseen, parseHash, reduce, start, type Action, type Screen, type State } from "./state.ts";
-import { ctaCorner, hotspotBox, stampSide, type Rect } from "./layout.ts";
+import { EMBED_CHROME, EMBED_CHROME_PX, ctaCorner, hotspotBox, stampSide, type Rect } from "./layout.ts";
 import { STAMP_CLASS, STAMP_LABEL, STAMP_MARK, STAMP_SITE, STAMP_WORD, STAMP_WORDMARK_PATH } from "../stamp.ts";
 import TourCore from "./vendor/tour-core.js";
 
@@ -155,7 +155,29 @@ function boot(): void {
   // from its slug (src/restricted.ts), or "." for a page opened from disk (src/export.ts).
   // Anything else is no base, and no picture is asked for.
   const base = data.base === "" || /^https:\/\/[^\s"'<>\\]+$/.test(data.base) || RESTRICTED_BASE.test(data.base) || data.base === OFFLINE_BASE ? data.base : null;
-  player(root, tour, base, data.stamp === true);
+  player(root, tour, base, data.stamp === true, embeddable(data.base) && framed());
+}
+
+/**
+ * Whether the page is shown inside another page. A frame of another origin may refuse even the
+ * comparison; that is a frame too.
+ */
+function framed(): boolean {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Whether a page of this data block may take the embedded look: only the public tour page,
+ * whose base is this origin's ("") or the public image base. The offline copy in the zip of
+ * "Download all my data" (base ".") never does, so it behaves as it always has wherever it is
+ * opened; a restricted tour's page (its own path as base) refuses to be framed in the first place.
+ */
+function embeddable(base: string): boolean {
+  return base === "" || /^https:\/\//.test(base);
 }
 
 // ---- The player ------------------------------------------------------------------------
@@ -186,7 +208,52 @@ function stampEl(): { layer: HTMLElement; link: HTMLAnchorElement } {
   return { layer, link: a };
 }
 
-function player(root: HTMLElement, tour: PageTour, base: string | null, stamped = false): void {
+/** An icon of the embedded header's buttons: strokes only, in the button's text colour. */
+function iconEl(paths: string[]): SVGElement {
+  const svg = svgEl("svg", { viewBox: "0 0 24 24", width: 16, height: 16, "aria-hidden": "true", focusable: "false" });
+  for (const d of paths) svg.append(svgEl("path", { d, fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+  return svg;
+}
+
+/** The embedded header's two buttons' names (approved), which are also their only labels. */
+const OPEN_TAB_LABEL = "Open in a new tab";
+const FULL_SCREEN_LABEL = "Full screen";
+
+/**
+ * The embedded header's end: "Open in a new tab", a real link to this page's own address (no
+ * step, no query), and "Full screen", a button that toggles it, only where the browser and the
+ * frame allow it (the snippet's allowfullscreen). Both after the Chapters button, so Tab goes
+ * title, Chapters, Open in a new tab, Full screen.
+ */
+function embedControls(): HTMLElement[] {
+  const open = el("a", "dp-icon");
+  open.href = location.origin + location.pathname;
+  open.target = "_blank";
+  open.rel = "noopener noreferrer";
+  open.referrerPolicy = "no-referrer";
+  open.title = OPEN_TAB_LABEL;
+  open.setAttribute("aria-label", OPEN_TAB_LABEL);
+  open.append(iconEl(["M14 4h6v6", "M20 4l-9 9", "M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"]));
+  const doc = document.documentElement;
+  if (!document.fullscreenEnabled || typeof doc.requestFullscreen !== "function") return [open];
+  const full = el("button", "dp-icon");
+  full.type = "button";
+  full.title = FULL_SCREEN_LABEL;
+  full.setAttribute("aria-label", FULL_SCREEN_LABEL);
+  full.setAttribute("aria-pressed", "false");
+  full.append(iconEl(["M4 9V4h5", "M20 9V4h-5", "M4 15v5h5", "M20 15v5h-5"]));
+  full.addEventListener("click", () => {
+    const done = document.fullscreenElement ? document.exitFullscreen() : doc.requestFullscreen();
+    // A refusal (no user gesture, a policy) leaves the page as it is.
+    Promise.resolve(done).catch(() => {});
+  });
+  document.addEventListener("fullscreenchange", () => full.setAttribute("aria-pressed", document.fullscreenElement ? "true" : "false"));
+  return [open, full];
+}
+
+function player(root: HTMLElement, tour: PageTour, base: string | null, stamped = false, embedded = false): void {
+  // The embedded look (player.css, html.dp-embed): a class on the document, nothing stored.
+  if (embedded) document.documentElement.classList.add("dp-embed");
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
   const prefersDark = window.matchMedia("(prefers-color-scheme: dark)");
   /** The narrow layout of player.css, where the always-on button sits 9 px from the edges instead of 12. */
@@ -259,7 +326,7 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamped 
   const ctaEl = cta ? linkEl(cta, "dp-cta") : null;
   const chaptersBtn = button("dp-chapters", "Chapters", () => act({ type: "menu" }, "menu"));
   chaptersBtn.setAttribute("aria-label", "Chapters menu");
-  head.append(headText, chaptersBtn);
+  head.append(headText, chaptersBtn, ...(embedded ? embedControls() : []));
 
   const bodyEl = el("div", "dp-body");
 
@@ -466,7 +533,7 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamped 
     const p = pictured();
     const st = p?.step;
     const ar = st && st.width > 0 && st.height > 0 ? st.width / st.height : 1.6;
-    const w = Math.max(160, Math.min(bodyEl.clientWidth - 32, (window.innerHeight - 170) * ar));
+    const w = Math.max(embedded ? 64 : 160, Math.min(bodyEl.clientWidth - (embedded ? 2 * EMBED_CHROME.pad : 32), (window.innerHeight - (embedded ? EMBED_CHROME_PX : 170)) * ar));
     missing.style.width = Math.round(w) + "px";
     missing.style.height = Math.round(w / ar) + "px";
     missing.hidden = false;

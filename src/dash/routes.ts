@@ -23,7 +23,7 @@ import type { Config } from "../ports.ts";
 import { sessionCookiePresent } from "../sessions.ts";
 import { DASH_JS } from "./script.ts";
 import { DASH_CSS } from "./style.ts";
-import { TOURS_HTML, TOURS_JS } from "./tours.ts";
+import { TOURS_HTML, TOURS_JS, toursCsp } from "./tours.ts";
 import { GIFS_HTML, GIFS_JS, IMAGES_HTML, IMAGES_JS } from "./media.ts";
 import { STORAGE_HTML, STORAGE_JS } from "./storage.ts";
 import { ADMIN_HTML, ADMIN_JS } from "./admin.ts";
@@ -144,14 +144,17 @@ function sendTo(path: "/tours" | "/signin"): Response {
  * `config.homeUrl` is the HOME_URL setting as checked at the start: the pages' brand links to it.
  * `config.sourceUrl` is the SOURCE_URL setting: the pages' source line links to it.
  */
-export function dashRoutes(app: Hono, config: Pick<Config, "homeUrl" | "sourceUrl" | "billing">): void {
+export function dashRoutes(app: Hono, config: Pick<Config, "homeUrl" | "sourceUrl" | "billing" | "hosts">): void {
   const serve = (body: string, type: string) => () => new Response(body, { status: 200, headers: { ...ACCOUNT_PAGE_HEADERS, "content-type": type } });
   // A page is made when it is asked for, so a request makes only its own.
   const dressed = (html: string) => withHome(withSource(html, config.sourceUrl), config.homeUrl);
   const page = (html: string) => () => new Response(dressed(html), { status: 200, headers: { ...ACCOUNT_PAGE_HEADERS, "content-type": HTML } });
   app.get("/", (c) => sendTo(sessionCookiePresent(c.req.raw) ? "/tours" : "/signin"));
+  // The Tours page alone may frame the tours address, for the Embed box's preview (toursCsp).
+  const toursHeaders = { ...ACCOUNT_PAGE_HEADERS, "content-security-policy": toursCsp(ACCOUNT_PAGE_HEADERS["content-security-policy"], config.hosts), "content-type": HTML };
   for (const p of [...DASH_PAGES, ...DASH_LINK_PAGES]) {
-    app.get(p.path, page(p.html));
+    if (p.path === "/tours") app.get(p.path, () => new Response(dressed(p.html), { status: 200, headers: toursHeaders }));
+    else app.get(p.path, page(p.html));
     app.get(p.script.path, serve(p.script.body, JS));
   }
   app.get("/dash/dash.css", serve(DASH_CSS, CSS));

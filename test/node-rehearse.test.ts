@@ -34,6 +34,9 @@ import {
   storesSame,
   withFontSrcOf,
   withCreditLineOf,
+  withGonePanelOf,
+  NEW_GONE,
+  OLD_GONE,
   CREDIT_LINE_HTML as REHEARSAL_CREDIT_LINE,
   NEW_FOOT,
   OLD_FOOT,
@@ -151,7 +154,7 @@ describe("answers", () => {
 
   it("the same answers at another moment are identical: only the date header differs", () => {
     const c = compareAnswers(site(), site({ date: "Fri, 20 Nov 2026 11:11:11 GMT" }));
-    expect(c).toEqual({ identical: 6, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, creditLine: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] });
+    expect(c).toEqual({ identical: 6, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, creditLine: 0, gonePanel: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] });
   });
 
   it("a newer version in the workspace answer is the one allowed body difference, and content-length follows it", () => {
@@ -222,7 +225,7 @@ describe("answers that only add fields", () => {
 
   it("an added top-level key is allowed, counted apart and named by its path, and content-length follows it", () => {
     const c = compare(OLD, { ...OLD, images: 3 });
-    expect(c).toEqual({ identical: 0, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, creditLine: 0, addedFields: 1, addedFieldsByRoute: { "GET /api/v1/usage": ["images"] }, added: [], problems: [] });
+    expect(c).toEqual({ identical: 0, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, creditLine: 0, gonePanel: 0, addedFields: 1, addedFieldsByRoute: { "GET /api/v1/usage": ["images"] }, added: [], problems: [] });
   });
 
   it("an added nested key is allowed, named by its full path", () => {
@@ -398,7 +401,7 @@ describe("tour pages that differ only in the player's file names", () => {
 
   it("a page whose script name (or both names) changed is allowed, counted apart, its etag let follow, and no name is printed", () => {
     const c = compareAnswers(page(), page({ js: JS_B }), NEW);
-    expect(c).toEqual({ identical: 0, allowed: 0, playerNames: 1, itemCache: 0, fontSrc: 0, creditLine: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] });
+    expect(c).toEqual({ identical: 0, allowed: 0, playerNames: 1, itemCache: 0, fontSrc: 0, creditLine: 0, gonePanel: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] });
     expect(page()[0].answer.headers.etag).not.toBe(page({ js: JS_B })[0].answer.headers.etag);
     expect(compareAnswers(page(), page({ js: JS_B, css: CSS_B }), NEW).playerNames).toBe(1);
     expect(compareAnswers(page(), page({ css: CSS_B }), NEW).playerNames).toBe(1);
@@ -1806,5 +1809,46 @@ ${foot}
     const plain = compareAnswers([rec("k", "GET /t/:slug", htmlAnswer(pageHtml(TOUR, "")))], [rec("k", "GET /t/:slug", htmlAnswer(newTour()))]);
     expect([plain.creditLine, plain.problems.length]).toEqual([0, 1]);
     expect(identityProblems(plain)).toHaveLength(1);
+  });
+});
+
+describe("the not-found panel, from the old build to the new one (Plan 11)", () => {
+  const OLD_CSS = "/player.fedcba9876543210.css";
+  const html = (body: string) => answer(404, body, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+  /** The not-found page as 0.1.84 and earlier wrote it, with an older build's stylesheet name. */
+  const oldPage = NOT_FOUND_HTML.replace(NEW_GONE, OLD_GONE).replace(PLAYER_CSS_PATH, OLD_CSS);
+  const NEW = { allowAddedFields: true, allowPlayerNames: true, allowFontSrc: true, allowCreditLine: true, allowGonePanel: true };
+
+  it("the rehearsal's two strings are the page's own: the old start, and the new one exactly as src/page.ts writes it", () => {
+    expect(NOT_FOUND_HTML.split(NEW_GONE)).toHaveLength(2);
+    expect(OLD_GONE).toBe('<div class="fallback">\n<h1>This tour isn&#39;t available</h1>\n');
+    expect(NEW_GONE.startsWith('<div class="fallback gone">\n<svg ')).toBe(true);
+    expect(NEW_GONE.endsWith("</svg>\n<h1>This tour is not available</h1>\n")).toBe(true);
+    // The rest of the page is 0.1.84's: the same line under the sentence, the same title.
+    expect(oldPage).toContain("<title>Tour not available</title>");
+    expect(oldPage).toContain("<p>The link may be mistyped, or the tour may have been taken down.</p>");
+  });
+
+  it("lets exactly that change through, with the new stylesheet name, and counts it apart", () => {
+    const c = compareAnswers([rec("token 1: tour 3 page", "GET /t/:slug", html(oldPage))], [rec("token 1: tour 3 page", "GET /t/:slug", html(NOT_FOUND_HTML))], NEW);
+    expect([c.problems, c.gonePanel, c.playerNames]).toEqual([[], 1, 1]);
+    expect(identityProblems(c)).toEqual(["1 answer(s) differ in a way allowed only for a new build"]);
+    // Without the allowance (the way back, two runs of one build) it is a difference.
+    const back = compareAnswers([rec("k", "GET /t/:slug", html(oldPage))], [rec("k", "GET /t/:slug", html(NOT_FOUND_HTML))]);
+    expect([back.problems.length, back.gonePanel]).toEqual([1, 0]);
+  });
+
+  it("refuses anything more: another word, another route, another status, a header changed", () => {
+    for (const [what, before, after, route] of [
+      ["another word too", oldPage, NOT_FOUND_HTML.replace("mistyped", "mistaken"), "GET /t/:slug"],
+      ["the old part twice", oldPage.replace(OLD_GONE, OLD_GONE + OLD_GONE), NOT_FOUND_HTML, "GET /t/:slug"],
+      ["another route", oldPage, NOT_FOUND_HTML, "GET /i/:name"],
+    ] as const) {
+      const c = compareAnswers([rec("k", route, html(before))], [rec("k", route, html(after))], NEW);
+      expect([c.problems.length, c.gonePanel], what).toEqual([1, 0]);
+    }
+    expect(withGonePanelOf("GET /t/:slug", answer(200, oldPage, { "content-type": "text/html; charset=utf-8" }), answer(200, NOT_FOUND_HTML, { "content-type": "text/html; charset=utf-8" }))).toBeNull();
+    const cached = compareAnswers([rec("k", "GET /t/:slug", html(oldPage))], [rec("k", "GET /t/:slug", { ...html(NOT_FOUND_HTML), headers: { ...html(NOT_FOUND_HTML).headers, "cache-control": "public, max-age=60" } })], NEW);
+    expect(cached.problems).toHaveLength(1);
   });
 });

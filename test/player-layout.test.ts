@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { CTA_CARD_GAP, STAMP_GAP, ctaBox, ctaCorner, hotspotBox, stampSide, type Rect } from "../src/player/layout.ts";
+import { CTA_CARD_GAP, EMBED_CHROME, EMBED_CHROME_PX, STAMP_GAP, ctaBox, ctaCorner, embeddedPicture, hotspotBox, stampBox, stampSide, type Rect } from "../src/player/layout.ts";
+import { PLAYER_CSS } from "../src/player/assets.ts";
+import { STAMP_CSS, STAMP_NARROW_PX } from "../src/stamp.ts";
 import TourCoreModule from "../src/player/vendor/tour-core.js";
 
 // The bundler and Vitest hand over the rules file's CommonJS export as the default export.
@@ -146,5 +148,94 @@ describe("the trial stamp and the spotlight", () => {
     expect(stampSide(W, right, [hot, spot])).toBe("left");
     // A spotlight across the whole bottom: no corner is clear, so it is not shown.
     expect(stampSide(W, right, [hot, { x0: 0, y0: 340, x1: 640, y1: 400 }])).toBeNull();
+  });
+});
+
+describe("the embedded look at small sizes (pure geometry)", () => {
+  // The frames of the approved mockup's sizes and the smallest the Plan names.
+  const FRAMES: [number, number][] = [
+    [880, 550],
+    [375, 500],
+    [320, 240],
+  ];
+  const PICTURES: [number, number][] = [
+    [1280, 800],
+    [1920, 1080],
+    [800, 1280],
+    [64, 64],
+  ];
+
+  it("the chrome's numbers are the stylesheet's, and the picture's room is the frame less them", () => {
+    expect(EMBED_CHROME).toEqual({ head: 40, pad: 8, foot: 34, credit: 26 });
+    expect(EMBED_CHROME_PX).toBe(116);
+    expect(PLAYER_CSS).toContain("html.dp-embed .dp-shot { max-width: calc(100vw - 16px); max-height: calc(100vh - 116px); }");
+    expect(PLAYER_CSS).toContain("html.dp-embed .dp-head { min-height: 40px;");
+    expect(PLAYER_CSS).toContain("html.dp-embed .dp-body { padding: 8px; }");
+    expect(PLAYER_CSS).toContain("html.dp-embed .dp-foot { flex: none; min-height: 34px;");
+    expect(PLAYER_CSS).toContain("html.dp-embed .dp-made { flex: none; padding: 2px 12px 8px; font-size: 12px; line-height: 16px; }");
+    // The stamp's own rule, which stampBox follows.
+    expect(STAMP_CSS).toContain("--ms-h: clamp(16px, calc(14px + 0.78cqw), 24px); --ms-in: calc(var(--ms-h) * 0.42);");
+    expect(STAMP_CSS).toContain("max-width: 25cqw;");
+  });
+
+  it("the picture always fits the frame with the chrome, shape kept, never larger than itself", () => {
+    for (const [fw, fh] of FRAMES)
+      for (const [pw, ph] of PICTURES) {
+        const p = embeddedPicture(fw, fh, pw, ph);
+        const what = JSON.stringify({ fw, fh, pw, ph, p });
+        expect(p.w, what).toBeLessThanOrEqual(fw - 16 + 1e-9);
+        expect(p.h + EMBED_CHROME_PX, what).toBeLessThanOrEqual(fh + 1e-9);
+        expect(p.w, what).toBeLessThanOrEqual(pw);
+        expect(Math.abs(p.w / p.h - pw / ph), what).toBeLessThan(1e-9);
+        expect(p.w, what).toBeGreaterThan(0);
+      }
+    // 320 x 240 still leaves a picture to look at: 124 px tall for 16:10, 198 px wide.
+    expect(embeddedPicture(320, 240, 1280, 800)).toEqual({ w: 198.4, h: 124 });
+  });
+
+  it("the stamp stays inside the picture, at most a quarter of its width, the mark alone below the narrow width", () => {
+    for (const [fw, fh] of FRAMES)
+      for (const [pw, ph] of PICTURES) {
+        const { w, h } = embeddedPicture(fw, fh, pw, ph);
+        const s = stampBox(w, h, STAMP_NARROW_PX);
+        const what = JSON.stringify({ fw, fh, pw, ph, s });
+        expect(s.x0, what).toBeGreaterThanOrEqual(0);
+        expect(s.y0, what).toBeGreaterThanOrEqual(0);
+        expect(s.x1 - s.x0, what).toBeLessThanOrEqual(w / 4 + 1e-9);
+      }
+    // Only the widest frame gives a picture wider than STAMP_NARROW_PX, which shows the name; the smaller ones show the mark alone.
+    const wide = embeddedPicture(880, 550, 1280, 800);
+    expect(wide.w).toBeGreaterThan(STAMP_NARROW_PX);
+    expect(embeddedPicture(375, 500, 1280, 800).w).toBeLessThanOrEqual(STAMP_NARROW_PX);
+  });
+
+  it("wherever the hotspot and the always-on button are, the stamp never covers either, with STAMP_GAP to spare", () => {
+    let shown = 0;
+    let hidden = 0;
+    for (const [fw, fh] of FRAMES)
+      for (const [pw, ph] of PICTURES) {
+        const { w, h } = embeddedPicture(fw, fh, pw, ph);
+        const right = stampBox(w, h, STAMP_NARROW_PX);
+        const left: Rect = { x0: w - right.x1, y0: right.y0, x1: w - right.x0, y1: right.y1 };
+        // The button in each corner it can take, at the inset of the frame's width.
+        const inset = fw <= 640 ? 9 : 12;
+        const buttons = [null, ...[false, true].flatMap((l) => [false, true].map((b) => ctaBox(w, h, Math.min(118, w - 2 * inset), 26, inset, { left: l, bottom: b })))];
+        for (let x = 0; x <= 100; x += 5)
+          for (let y = 0; y <= 100; y += 5)
+            for (const cta of buttons) {
+              const keep = [hotspotBox((x / 100) * w, (y / 100) * h), null, cta];
+              const side = stampSide(w, right, keep);
+              if (side === null) {
+                hidden++;
+                continue;
+              }
+              shown++;
+              const box = side === "right" ? right : left;
+              for (const k of keep) if (k !== null) expect(overlap(k, box, STAMP_GAP), JSON.stringify({ fw, fh, pw, ph, x, y, cta, side })).toBe(false);
+            }
+      }
+    // Most places leave a corner free; some (a hotspot in one corner, the button in the other) hide it.
+    expect(shown).toBeGreaterThan(hidden);
+    expect(hidden).toBeGreaterThan(0);
   });
 });

@@ -62,6 +62,12 @@ export type Recorded = { key: string; route: string; answer: Answer };
  *   and the conditional GET (304) of the same item page are let follow only that page's old
  *   ETag to its new one, recorded from the page's own GET earlier in the same comparison, and
  *   nothing else. Such answers are counted apart.
+ * - from the old build to the new one only (never on the way back): the not-found page of a tour
+ *   (GET /t/:slug, a 404 HTML answer), laid out since Plan 11 as a small panel that also fits a
+ *   frame of another site (withGonePanelOf): exactly OLD_GONE, which the old page had once,
+ *   become NEW_GONE (the class, the brand's mark and "is not" for "isn't"). The page has no ETag;
+ *   `content-length` follows the text. Every other byte and header must then be the same, or meet
+ *   another allowance as it is (the player's new stylesheet name). Such answers are counted apart.
  * The API description's ETags would be a further entry, but the rehearsal records no
  * description answer: its text changes with every version by design.
  */
@@ -96,6 +102,12 @@ export const TOUR_DATA_TAG = '<script type="application/json" id="tour">';
 /** A shared item's page footer before the credit line (0.1.83 and earlier) and with it (src/media-page.ts). */
 export const OLD_FOOT = '<footer class="foot">Shared with <a href="https://mythicshot.com/">Mythicshot</a>, a screenshot and recording tool.</footer>';
 export const NEW_FOOT = '<footer class="foot">Made with <a href="https://mythicshot.com/" target="_blank" rel="noopener noreferrer">Mythicshot</a>, a screenshot and recording tool.</footer>';
+/**
+ * The start of a tour's not-found page before Plan 11 (0.1.84 and earlier) and since
+ * (NOT_FOUND_HTML in src/page.ts; test/node-rehearse.test.ts holds NEW_GONE to it).
+ */
+export const OLD_GONE = '<div class="fallback">\n<h1>This tour isn&#39;t available</h1>\n';
+export const NEW_GONE = '<div class="fallback gone">\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" class="gone-mark" width="28" height="28" aria-hidden="true" focusable="false"><polygon points="53.2,19.14 53.2,8.54 87.5,28.35 87.5,67.96 78.32,62.66" fill="#6D4AE8"/><polygon points="46.8,19.14 21.68,62.66 12.5,67.96 12.5,28.35 46.8,8.54" fill="#6D4AE8"/><polygon points="24.88,68.2 75.12,68.2 84.3,73.5 50,93.3 15.7,73.5" fill="#6D4AE8"/><polygon points="50,26.4 70.44,61.8 29.56,61.8" fill="#F5B841"/><circle cx="50" cy="50.8" r="8.2" fill="#16121C"/></svg>\n<h1>This tour is not available</h1>\n';
 /** The item page routes the footer swap applies to, and those that follow its ETag (HEAD, and the 304 of a conditional GET). */
 const ITEM_PAGE_ROUTES: readonly string[] = ["GET /i/:name", "GET /r/:name"];
 const ITEM_PAGE_FOLLOWERS: readonly string[] = ["HEAD /i/:name", "HEAD /r/:name", "GET /i/:name", "GET /r/:name"];
@@ -138,6 +150,8 @@ export type AnswerComparison = {
    * identical or met another allowance.
    */
   creditLine: number;
+  /** Tour not-found pages let through by the panel's swap (withGonePanelOf), when the comparison allows it. */
+  gonePanel: number;
   /**
    * Answers whose newer JSON body only adds object keys (see onlyAddedFields), when the
    * comparison allows it: the count, and per route the added field paths, each once.
@@ -296,7 +310,9 @@ export function identityProblems(c: AnswerComparison): string[] {
   // An answer let through by the font-src swap alone is counted only in fontSrc; one that also
   // met another allowance is counted in both, and once here.
   const fontOnly = c.fontSrc - Math.min(c.fontSrc, c.playerNames + c.itemCache);
-  const allowed = c.allowed + c.playerNames + c.itemCache + c.addedFields + fontOnly + c.creditLine;
+  // The same for the not-found panel's swap, which a new stylesheet name usually comes with.
+  const goneOnly = c.gonePanel - Math.min(c.gonePanel, c.playerNames);
+  const allowed = c.allowed + c.playerNames + c.itemCache + c.addedFields + fontOnly + c.creditLine + goneOnly;
   if (c.allowed > 0) out.push(`${c.allowed} answer(s) differ in the version`);
   if (allowed - c.allowed > 0) out.push(`${allowed - c.allowed} answer(s) differ in a way allowed only for a new build`);
   return out;
@@ -490,6 +506,29 @@ export function withCreditLineOf(route: string, before: Answer, after: Answer, r
   return { status: before.status, headers, body };
 }
 
+/**
+ * The old answer with the not-found panel's change made on it (see the allow-list), or null when
+ * it does not apply: a tour page's 404 HTML on both sides, the old text holding OLD_GONE once and
+ * NEW_GONE not at all, and the swapped text as long as the new one (only the player's stylesheet
+ * name, of the same length, may still differ).
+ */
+export function withGonePanelOf(route: string, before: Answer, after: Answer): Answer | null {
+  if (route !== PAGE_ROUTE || before.status !== 404 || after.status !== 404) return null;
+  if (!HTML_TYPE.test(before.headers["content-type"] ?? "") || !HTML_TYPE.test(after.headers["content-type"] ?? "")) return null;
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(before.body);
+  } catch {
+    return null;
+  }
+  if (countOf(text, OLD_GONE) !== 1 || text.includes(NEW_GONE)) return null;
+  const body = new TextEncoder().encode(text.replace(OLD_GONE, () => NEW_GONE));
+  if (body.length !== after.body.length) return null;
+  const headers = { ...before.headers };
+  if (headers["content-length"] === String(before.body.length)) headers["content-length"] = String(body.length);
+  return { status: before.status, headers, body };
+}
+
 /** Whether `a` is the plain not-found answer every build gives a route it does not have. */
 export function isPlainNotFound(a: Answer): boolean {
   return a.status === 404 && decoder.decode(a.body) === NOT_FOUND_BODY;
@@ -509,8 +548,8 @@ export function isPlainNotFound(a: Answer): boolean {
  * differs only in the player's file names is let through (playerNamesOnly) and counted
  * apart. Without it, such a page is a difference like any other.
  */
-export function compareAnswers(before: Recorded[], after: Recorded[], opts: { allowAddedFields?: boolean; allowPlayerNames?: boolean; allowItemCache?: boolean; allowFontSrc?: boolean; allowCreditLine?: boolean } = {}): AnswerComparison {
-  const result: AnswerComparison = { identical: 0, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, creditLine: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] };
+export function compareAnswers(before: Recorded[], after: Recorded[], opts: { allowAddedFields?: boolean; allowPlayerNames?: boolean; allowItemCache?: boolean; allowFontSrc?: boolean; allowCreditLine?: boolean; allowGonePanel?: boolean } = {}): AnswerComparison {
+  const result: AnswerComparison = { identical: 0, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, creditLine: 0, gonePanel: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] };
   const retag = new Map<string, { etag: string; length: string; was: string }>();
   const later = new Map(after.map((r) => [r.key, r]));
   const earlier = new Set(before.map((r) => r.key));
@@ -538,10 +577,13 @@ export function compareAnswers(before: Recorded[], after: Recorded[], opts: { al
     const fonted = opts.allowFontSrc === true ? withFontSrcOf(b.answer, a.answer) : null;
     // Then the credit line's change, when allowed, on what that left.
     const credited = opts.allowCreditLine === true ? withCreditLineOf(b.route, fonted ?? b.answer, a.answer, retag) : null;
-    const base = credited ?? fonted ?? b.answer;
-    if ((fonted !== null || credited !== null) && answerProblems(base, a.answer).length === 0) {
+    // Then the not-found panel's change, when allowed, on what that left.
+    const gone = opts.allowGonePanel === true ? withGonePanelOf(b.route, credited ?? fonted ?? b.answer, a.answer) : null;
+    const base = gone ?? credited ?? fonted ?? b.answer;
+    if ((fonted !== null || credited !== null || gone !== null) && answerProblems(base, a.answer).length === 0) {
       if (fonted !== null) result.fontSrc++;
       if (credited !== null) result.creditLine++;
+      if (gone !== null) result.gonePanel++;
       continue;
     }
     const swapped = withVersionOf(b.route, base, a.answer);
@@ -553,6 +595,7 @@ export function compareAnswers(before: Recorded[], after: Recorded[], opts: { al
       result.playerNames++;
       if (fonted !== null) result.fontSrc++;
       if (credited !== null) result.creditLine++;
+      if (gone !== null) result.gonePanel++;
       continue;
     }
     if (opts.allowItemCache === true && itemCacheOnly(b.route, base, a.answer)) {

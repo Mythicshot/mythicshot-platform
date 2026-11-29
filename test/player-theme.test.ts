@@ -65,7 +65,11 @@ describe("a tour's theme", () => {
     const rules = stageRules(PLAYER_CSS);
     // The additions, each once and in order, and they set nothing but what the stage inherited in 0.1.53.
     expect(rules.filter((r) => STAGE_ADDITIONS.includes(r))).toEqual(STAGE_ADDITIONS);
-    const kept = rules.filter((r) => !STAGE_ADDITIONS.includes(r));
+    // The embedded look (Plan 11) gives the picture the frame's room less the slim chrome, and
+    // nothing else of the stage: one rule, scoped to html.dp-embed, sizes only, no colour.
+    const EMBED_STAGE = ["html.dp-embed .dp-shot { max-width: calc(100vw - 16px); max-height: calc(100vh - 116px); }"];
+    expect(rules.filter((r) => EMBED_STAGE.includes(r))).toEqual(EMBED_STAGE);
+    const kept = rules.filter((r) => !STAGE_ADDITIONS.includes(r) && !EMBED_STAGE.includes(r));
     // 0.1.53's src/player/player.css, read with the same rule (test/player-stage.ts): 84 rules.
     expect(kept).toHaveLength(84);
     expect(await sha256Hex(new TextEncoder().encode(kept.join(String.fromCharCode(10))))).toBe("568dd7470e77e336fa54976f4522038217d534cf402bad2c4bc2913bb97de9ea");

@@ -7,6 +7,7 @@ import { BILLING_JS, RETURN_HTML, RETURN_JS, SUBSCRIBE_HTML, SUBSCRIBE_JS, SUBSC
 import { BILLING_PAGES, DASH_LINK_PAGES, DASH_PAGES, SUBSCRIBE_CSP, TERMS_PAGE } from "../src/dash/routes.ts";
 import { DASH_JS } from "../src/dash/script.ts";
 import { ACCOUNT_PAGE_HEADERS } from "../src/pages.ts";
+import { toursCsp } from "../src/dash/tours.ts";
 import type { Deps } from "../src/ports.ts";
 import { STRIPE_JS_URL } from "../src/stripe.ts";
 import { send, uploadTour, clone, fixtures, type Json } from "./bundle.ts";
@@ -36,7 +37,8 @@ describe("the billing pages", () => {
     for (const path of [...paths, "/dash/billing.js", "/dash/dash.css", "/dash/dash.js", "/signin", "/invite"]) {
       const r = await send(deps, "GET", path);
       expect(r.status, path).toBe(200);
-      expect(r.headers.get("content-security-policy"), path).toBe(POLICY);
+      // The Tours page frames the tours address for the Embed box's preview (toursCsp), with billing on as off.
+      expect(r.headers.get("content-security-policy"), path).toBe(path === "/tours" ? toursCsp(POLICY, null) : POLICY);
     }
   });
 

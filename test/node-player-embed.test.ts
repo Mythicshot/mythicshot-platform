@@ -1,0 +1,211 @@
+// The embedded look (Plan 11): the player's own bundled script (PLAYER_JS, the file a tour page
+// loads) is run in a fresh Node `vm` context against a stand-in document that records the
+// elements the player makes, their attributes and children, and the classes put on the
+// document element, with the data block taken from the exact HTML the page writes. It holds the
+// player to going compact only inside a frame, only on a public tour page (never the offline copy
+// of the zip export), with the two buttons in the header after Chapters, their names exactly
+// "Open in a new tab" and "Full screen", the first a real link to the tour's own address and the
+// second only where full screen is allowed. Geometry is in test/player-layout.test.ts; the
+// stylesheet's part in test/player-files.test.ts. Node only: the Workers runtime runs no code
+// from a string.
+import vm from "node:vm";
+import { describe, expect, it } from "vitest";
+import { CREDIT_LINE_HTML, pageHtml, type PageTour } from "../src/page.ts";
+import { PLAYER_JS } from "../src/player/assets.ts";
+import { offlinePageHtml } from "../src/export.ts";
+
+const TOURS = "https://tours.example.com";
+
+type Made = { tag: string; attrs: Record<string, string>; props: Record<PropertyKey, unknown>; children: unknown[]; classes: Set<string>; self?: unknown };
+
+type Run = { made: Made[]; rootClasses: Set<string>; head: Made | undefined; fullscreen: string[] };
+
+/**
+ * Runs the player once. `top`: what window.top is ("self" for a page of its own, "other" for a
+ * frame, "throws" for a frame of another origin that refuses the comparison). `fullscreen`:
+ * whether the browser and the frame allow full screen.
+ */
+function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fullscreen: boolean; path?: string }): Run {
+  const block = /<script type="application\/json" id="tour">([\s\S]*?)<\/script>/.exec(html);
+  if (block === null) throw new Error("no data block");
+  const made: Made[] = [];
+  const fullscreen: string[] = [];
+  /** A stand-in for anything not recorded: every property another stand-in, every call one too. */
+  const thing = (store: Record<PropertyKey, unknown> = {}): unknown =>
+    new Proxy(function () {} as unknown as Record<PropertyKey, unknown>, {
+      get(_t, prop) {
+        if (Object.hasOwn(store, prop)) return store[prop];
+        if (prop === Symbol.toPrimitive) return () => 0;
+        if (prop === Symbol.iterator) return function* () {};
+        if (prop === "then" || prop === "toJSON" || typeof prop === "symbol") return undefined;
+        return (store[prop] = thing());
+      },
+      set(_t, prop, value) {
+        store[prop] = value;
+        return true;
+      },
+      apply: () => thing(),
+      construct: () => thing() as object,
+    });
+  const classList = (set: Set<string>) => ({
+    add: (...c: string[]) => c.forEach((x) => set.add(x)),
+    remove: (...c: string[]) => c.forEach((x) => set.delete(x)),
+    toggle: (c: string, on?: boolean) => ((on ?? !set.has(c)) ? set.add(c) : set.delete(c), set.has(c)),
+    contains: (c: string) => set.has(c),
+  });
+  const element = (tag: string): unknown => {
+    const m: Made = { tag, attrs: {}, props: {}, children: [], classes: new Set() };
+    made.push(m);
+    const store: Record<PropertyKey, unknown> = {
+      tagName: tag.toUpperCase(),
+      classList: classList(m.classes),
+      setAttribute: (k: string, v: unknown) => (m.attrs[k] = String(v)),
+      getAttribute: (k: string) => m.attrs[k] ?? null,
+      removeAttribute: (k: string) => delete m.attrs[k],
+      append: (...kids: unknown[]) => m.children.push(...kids),
+      appendChild: (kid: unknown) => m.children.push(kid),
+      replaceChildren: (...kids: unknown[]) => m.children.splice(0, m.children.length, ...kids),
+      style: thing(),
+      dataset: {},
+      children: [],
+    };
+    const proxy = thing(store);
+    m.self = new Proxy(proxy as object, {
+      get: (t, p) => Reflect.get(t, p),
+      set(t, p, v) {
+        m.props[p] = v;
+        return Reflect.set(t, p, v);
+      },
+    });
+    return m.self;
+  };
+  const rootClasses = new Set<string>();
+  const tourBlock = thing({ textContent: block[1] });
+  const root = element("main");
+  const docEl = thing({
+    classList: classList(rootClasses),
+    requestFullscreen: () => (fullscreen.push("enter"), Promise.resolve()),
+  });
+  const document = thing({
+    readyState: "complete",
+    documentElement: docEl,
+    fullscreenEnabled: opts.fullscreen,
+    fullscreenElement: null,
+    exitFullscreen: () => (fullscreen.push("exit"), Promise.resolve()),
+    getElementById: (id: string) => (id === "tour" ? tourBlock : id === "player" ? root : null),
+    createElement: (tag: string) => element(tag),
+    createElementNS: (_ns: string, tag: string) => element(`svg:${tag}`),
+    createTextNode: () => thing(),
+    addEventListener: () => {},
+    activeElement: null,
+    contains: () => false,
+  });
+  const window: Record<string, unknown> = { matchMedia: () => thing({ matches: false, addEventListener: () => {} }), addEventListener: () => {}, setTimeout: () => 0, clearTimeout: () => {} };
+  window.self = window;
+  if (opts.top === "throws")
+    Object.defineProperty(window, "top", {
+      get() {
+        throw new Error("a frame of another origin");
+      },
+    });
+  else window.top = opts.top === "self" ? window : {};
+  const url = new URL(`${TOURS}${opts.path ?? "/t/abcdefghij"}`);
+  const context: Record<string, unknown> = {
+    document,
+    window,
+    location: { origin: url.origin, pathname: url.pathname, hash: "", search: url.search },
+    history: { state: null, replaceState: () => {} },
+    Image: function Image() {
+      return thing();
+    },
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame: () => {},
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    navigator: thing(),
+    getComputedStyle: () => thing(),
+    Promise,
+  };
+  vm.runInContext(PLAYER_JS, vm.createContext(context), { filename: "player.js" });
+  const head = made.find((m) => m.tag === "header");
+  return { made, rootClasses, head, fullscreen };
+}
+
+const step = (i: number) => ({ id: `st_${String(i).padStart(24, "0")}`, image: `p/${"a".repeat(32)}.png`, width: 1280, height: 800, click: { x: 50, y: 50, size: 30 }, caption: null, spotlight: null, notes: [], card: null, advance: "hotspot" as const, zoom: null });
+const TOUR: PageTour = {
+  title: "Invite a raid group",
+  spotlight_dim: null,
+  theme: { card_style: "dark", accent: "#5dcaa5", hotspot: "pulse", progress_bar: true, backdrop: "auto", spotlight_soft: true },
+  zoom: { enabled: false, percent: 118 },
+  cover: null,
+  cta: null,
+  end: null,
+  autoplay: { enabled: false, seconds: 5 },
+  chapters: [
+    { title: "One", description: null, steps: [step(1)] },
+    { title: "Two", description: null, steps: [step(2)] },
+  ],
+};
+
+/** The elements the player made with this accessible name. */
+const labelled = (r: Run, label: string) => r.made.filter((m) => m.attrs["aria-label"] === label);
+
+describe("the embedded look", () => {
+  it("on a page of its own the player is as before: no class on the document, no new button", () => {
+    const r = runPlayer(pageHtml(TOUR, ""), { top: "self", fullscreen: true });
+    expect([...r.rootClasses]).toEqual([]);
+    expect(labelled(r, "Open in a new tab")).toEqual([]);
+    expect(labelled(r, "Full screen")).toEqual([]);
+    expect(r.head?.children).toHaveLength(2);
+  });
+
+  it("inside a frame it goes compact, with Open in a new tab and Full screen after Chapters, in that order", () => {
+    for (const top of ["other", "throws"] as const) {
+      const r = runPlayer(pageHtml(TOUR, "", {}, { line: true, stamp: true }), { top, fullscreen: true });
+      expect([...r.rootClasses], top).toEqual(["dp-embed"]);
+      const [open] = labelled(r, "Open in a new tab");
+      const [full] = labelled(r, "Full screen");
+      expect(open.tag).toBe("a");
+      // A real link to the tour's own address: no step, no query; a new tab with no opener and no referrer.
+      expect(open.props).toMatchObject({ href: `${TOURS}/t/abcdefghij`, target: "_blank", rel: "noopener noreferrer", referrerPolicy: "no-referrer", title: "Open in a new tab" });
+      expect(full.tag).toBe("button");
+      expect(full.props).toMatchObject({ type: "button", title: "Full screen" });
+      expect(full.attrs["aria-pressed"]).toBe("false");
+      // The header: the title's block, Chapters, then the two (keyboard order: title, Chapters, Open, Full screen).
+      const chapters = r.made.find((m) => m.attrs["aria-label"] === "Chapters menu")!;
+      const text = r.made.find((m) => m.props.className === "dp-head-text")!;
+      const want = [text, chapters, open, full];
+      expect(r.head!.children.map((k) => want.findIndex((m) => m.self === k))).toEqual([0, 1, 2, 3]);
+      // Each icon is strokes in the text colour: no colour of its own.
+      const paths = r.made.filter((m) => m.tag === "svg:path" && m.attrs.stroke === "currentColor");
+      expect(paths.length).toBeGreaterThanOrEqual(7);
+    }
+  });
+
+  it("Full screen is left out where the browser or the frame does not allow it", () => {
+    const r = runPlayer(pageHtml(TOUR, ""), { top: "other", fullscreen: false });
+    expect([...r.rootClasses]).toEqual(["dp-embed"]);
+    expect(labelled(r, "Open in a new tab")).toHaveLength(1);
+    expect(labelled(r, "Full screen")).toEqual([]);
+    expect(r.head!.children).toHaveLength(3);
+  });
+
+  it("the offline copy in the zip export never goes compact, framed or not", async () => {
+    const html = await offlinePageHtml(TOUR);
+    for (const top of ["self", "other", "throws"] as const) {
+      const r = runPlayer(html, { top, fullscreen: true, path: "/Users/x/tour/index.html" });
+      expect([...r.rootClasses], top).toEqual([]);
+      expect(labelled(r, "Open in a new tab"), top).toEqual([]);
+      expect(labelled(r, "Full screen"), top).toEqual([]);
+    }
+  });
+
+  it("the credit line and the stamp follow the page's own rules: the embedded look changes neither", () => {
+    const plain = pageHtml(TOUR, "", {}, { line: true, stamp: false });
+    expect(plain).toContain(CREDIT_LINE_HTML);
+    const framed = runPlayer(pageHtml(TOUR, "", {}, { line: false, stamp: true }), { top: "other", fullscreen: true });
+    expect(framed.made.filter((m) => m.props.className === "ms-trial")).toHaveLength(1);
+    const unstamped = runPlayer(plain, { top: "other", fullscreen: true });
+    expect(unstamped.made.filter((m) => m.props.className === "ms-trial")).toEqual([]);
+  });
+});

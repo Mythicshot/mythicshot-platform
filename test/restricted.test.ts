@@ -11,7 +11,7 @@ import { noDisabledAccount } from "../src/accounts.ts";
 import { hashToken, newId } from "../src/auth.ts";
 import { createApp } from "../src/app.ts";
 import type { Hosts } from "../src/hosts.ts";
-import { CREDIT_LINE_HTML, MalformedSnapshot, notFoundPage, pageTour, renderPage } from "../src/page.ts";
+import { CREDIT_LINE_HTML, MalformedSnapshot, NOT_FOUND_HTML, notFoundPage, pageTour, renderPage } from "../src/page.ts";
 import { ACCOUNT_PAGE_HEADERS } from "../src/pages.ts";
 import type { Db, Deps, FileStore } from "../src/ports.ts";
 import { COPY_BATCH } from "../src/publish.ts";
@@ -496,14 +496,20 @@ describe("a database migrations have not reached", () => {
 });
 
 describe("public tours", () => {
-  it("answer the very bytes 0.1.38 answered for a fixed tour, apart from the player's file names (and so the ETag), the policy's font-src 'self' (0.1.54) and the credit line before the data block", SLOW, async () => {
+  it("answer the very bytes 0.1.38 answered for a fixed tour, apart from the player's file names (and so the ETag), the policy's font-src 'self' (0.1.54), the credit line before the data block and the not-found page's panel (Plan 11)", SLOW, async () => {
     const s = await site();
     const { deps, p } = s;
     await deps.db.run("UPDATE snapshot SET data = ? WHERE tour_id = ?", [FROZEN.snapshot, p.id]);
     const listed = await viewerFor(deps, LISTED, s.a.slug);
     // The credit line (src/credit.ts), on by default and with no stamp on a site without billing, stands right before the data block.
     const credited = (body: string) => body.replace('<script type="application/json" id="tour">', () => `${CREDIT_LINE_HTML}<script type="application/json" id="tour">`);
-    const fill = (body: string) => credited(body.split("{{PLAYER_JS}}").join(PLAYER_JS_PATH).split("{{PLAYER_CSS}}").join(PLAYER_CSS_PATH));
+    // The not-found page is laid out as a small panel since Plan 11: the one swap the rehearsal
+    // allows too (OLD_GONE and NEW_GONE in scripts/rehearse-compare.ts, held to these by test/node-rehearse.test.ts).
+    const OLD_GONE = '<div class="fallback">\n<h1>This tour isn&#39;t available</h1>\n';
+    const NEW_GONE = NOT_FOUND_HTML.slice(NOT_FOUND_HTML.indexOf('<div class="fallback gone">'), NOT_FOUND_HTML.indexOf("</h1>\n") + 6);
+    expect(NEW_GONE).toMatch(/^<div class="fallback gone">\n<svg [^\n]*<\/svg>\n<h1>This tour is not available<\/h1>\n$/);
+    const paneled = (body: string) => (body.includes(OLD_GONE) ? body.replace(OLD_GONE, () => NEW_GONE) : body);
+    const fill = (body: string) => paneled(credited(body.split("{{PLAYER_JS}}").join(PLAYER_JS_PATH).split("{{PLAYER_CSS}}").join(PLAYER_CSS_PATH)));
     expect(FROZEN.cases).toHaveLength(4);
     for (const c of FROZEN.cases) {
       deps.config.publicImageBase = c.base;

@@ -258,7 +258,7 @@ export function shareHelpers(others: string[] = []): string {
 /**
  * The More menu of a row: openTheMenu, closeMenu and moreMenu(t, i, items, titleId), whose
  * items are { text, kind, danger }. "delete" asks the page's ask(t), "share" opens the box;
- * on the Tours page "chapters" opens its Chapters box (askChapters) and any other kind is a
+ * on the Tours page "embed" opens its Embed box (askEmbed), "chapters" its Chapters box (askChapters) and any other kind is a
  * change the page runs (change).
  */
 export function shareMenu(p: SharePage): string {
@@ -309,7 +309,8 @@ export function shareMenu(p: SharePage): string {
         closeMenu(true);
         if (item.kind === "delete") ask(t);
         else if (item.kind === "share") askShare(t);
-${M(`        else if (item.kind === "chapters") askChapters(t);
+${M(`        else if (item.kind === "embed") askEmbed(t);
+        else if (item.kind === "chapters") askChapters(t);
         else change(t, item.kind, btn);
 `)}      });
       menu.appendChild(entry);

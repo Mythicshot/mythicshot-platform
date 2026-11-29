@@ -195,3 +195,45 @@ body { background: var(--ground); color: var(--text); font: 15px/1.5 var(--font-
   .dp-ring.pulse::after, .dp-ring.miss::after { animation: none; display: none; }
   .dp-chapter-card:hover { transform: none; }
 }
+
+/* ---- Embedded in another page (src/player/main.ts adds html.dp-embed when the page is framed) ----
+   A slim header with the title alone and two icon buttons, no hint in the footer row, smaller
+   controls, and a page that fills the frame's height exactly, the credit line included, with no
+   scrollbar of the page's own. The heights are EMBED_CHROME's (src/player/layout.ts): header 40,
+   body padding 8 + 8, footer 34, credit line 26; the picture gets the rest (116 px less). */
+html.dp-embed, html.dp-embed body { height: 100%; overflow: hidden; }
+html.dp-embed body { display: flex; flex-direction: column; }
+html.dp-embed #player { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+html.dp-embed .dp { flex: 1 1 auto; min-height: 0; }
+html.dp-embed .dp-head { min-height: 40px; padding: 4px 4px 4px 12px; gap: 4px; }
+html.dp-embed .dp-tour { font-size: 13px; }
+html.dp-embed .dp-chapter { display: none; }
+html.dp-embed .dp-chapters { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+html.dp-embed .dp-body { padding: 8px; }
+html.dp-embed .dp-shot { max-width: calc(100vw - 16px); max-height: calc(100vh - 116px); }
+html.dp-embed .dp-foot { flex: none; min-height: 34px; padding: 4px 12px; gap: 4px 12px; font-size: 12px; }
+html.dp-embed .dp-hint { display: none; }
+html.dp-embed .dp-play { min-height: 26px; padding: 2px 10px; font-size: 12px; }
+html.dp-embed .dp-made { flex: none; padding: 2px 12px 8px; font-size: 12px; line-height: 16px; }
+html.dp-embed .dp-menu-title, html.dp-embed .dp-end-title { font-size: 19px; line-height: 26px; }
+html.dp-embed .dp-list { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.dp .dp-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--muted); transition: background-color .2s var(--ease); }
+.dp .dp-icon:hover, .dp .dp-icon[aria-pressed="true"] { background: var(--selection); color: var(--ink); }
+.dp-icon svg { display: block; }
+
+/* ---- The not-found page, also inside a frame ----
+   A small neutral panel: the mark above the sentence, centred in whatever room there is, so it
+   fits a 320 x 240 frame as well as a whole window. The line under it is left out where the
+   room is short, so the panel never needs a scrollbar. CSS alone: the answer is the same for
+   every request, framed or not. */
+.fallback.gone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; max-width: none; min-height: 100vh; min-height: 100dvh; margin: 0; padding: 16px; }
+.gone-mark { display: block; width: 28px; height: 28px; opacity: .8; }
+.fallback.gone h1 { margin: 0; font-size: 15px; font-weight: 600; line-height: 22px; color: var(--text); }
+.fallback.gone p { max-width: 440px; font-size: 14px; }
+@media (max-height: 420px), (max-width: 360px) {
+  .fallback.gone p { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dp-icon { transition: none !important; }
+}
