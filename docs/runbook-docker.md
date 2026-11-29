@@ -1359,6 +1359,9 @@ It prints the last rows, oldest first: 20 without `--last`, and at most 1000. Ea
 | `mail_not_sent` | A mail the person was told was on its way was not taken by the mail server: the detail names the mail and the mail server's word, such as `{"mail":"signin_link","reason":"timeout"}`. The mail is `signin_link` (the account and subject are the account), `email_change_link` (the account that asked), `email_change_notice` (the account whose address changed; the change stands) or `viewer_link` (the subject is the viewer code); the reason is `connect`, `tls`, `auth`, `refused`, `timeout` or `failed`. No address is recorded, and the mail is not tried again: the person asks again |
 | `data_exported` | The account started a download of all its workspace's data (Account, Download all my data): written when the download's one-use address is first opened, before anything is read |
 | `billing_risk` | On a site with billing: a refund, a dispute or an early fraud warning on this workspace's customer (`{"kind":"refund"}`, `dispute` or `fraud_warning`); the subscription was read back from Stripe after it |
+| `audit_trimmed` | The audit trim (`audit-trim` with `AUDIT_TRIM=on`) deleted rows older than `AUDIT_KEEP_DAYS` days; the detail counts them and gives the days, such as `{"rows":1203,"keep_days":365}`. No workspace is set |
+| `audit_hold_on` | The operator put the workspace's audit rows on hold with `audit-hold --workspace <id> on`: the trim deletes none of them until the hold is taken off |
+| `audit_hold_off` | The operator took the workspace's hold off with `audit-hold --workspace <id> off`; the detail gives how many days it lasted, such as `{"days":40}` |
 
 ## Troubleshooting by symptom
 

@@ -53,7 +53,10 @@
 // RECOVERY_LINKS is read only for the admin command below, and never put in the
 // environment: the command is handed it as an explicit yes or no. BILLING_REMOVAL (`on`
 // lets the admin command's billing-sweep remove what is due; anything else is off) is read
-// by that command only, never by the app, and is passed on like any other line.
+// by that command only, never by the app, and is passed on like any other line. So are
+// AUDIT_KEEP_DAYS (how many days the audit record keeps a row, 30 to 3650, 365 when unset) and
+// AUDIT_TRIM (`on` lets the admin command's audit-trim delete older rows; anything else only
+// counts them), read by that command only.
 //
 // Tests: test/node-cpanel-app.test.ts.
 const fs = require("node:fs");

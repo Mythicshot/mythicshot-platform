@@ -729,7 +729,10 @@ describe("the sweep on Workers", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(await entry.scheduledSweep(env)).toEqual(expect.objectContaining({ billing: false, checked: 0 }));
+    // With AUDIT_TRIM not on the trim reads nothing either, so the handler as a whole uses no binding.
     await entry.default.scheduled({}, env, {});
+    // Switched on, the trim reads the database, which this one refuses: that step fails, the sweeps do not, and the invocation says so.
+    await expect(entry.default.scheduled({}, { ...env, AUDIT_TRIM: "on" }, {})).rejects.toThrow("scheduled: 1 of 3 steps failed");
     expect(await entry.scheduledSweep({ ...env, TOURS_HOST: "tours.example.com" })).toBeNull();
     expect(await entry.scheduledSweep({ ...env, STRIPE_API_KEY: "rk_test_FAKE" })).toBeNull();
     for (const call of err.mock.calls) expect(String(call[0])).not.toContain("rk_test_FAKE");

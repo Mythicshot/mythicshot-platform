@@ -346,6 +346,8 @@ npm run setup:cloudflare -- update
 
 By hand, the same is `npx wrangler d1 migrations apply demo-platform --remote --config wrangler.deploy.jsonc` and then `npx wrangler deploy --config wrangler.deploy.jsonc`.
 
+The audit trim (0.1.78): apply migration 0029 (the update above does) before you set the var `AUDIT_TRIM` to `on`; while it is not on, the scheduled trim reads nothing.
+
 **How to tell it worked:** `/healthz` prints `{"ok":true}` and Mythicshot's Test connection works.
 
 Shared images and clips: from 0.1.47 their pages and files are sent with `Cache-Control: no-cache`, so a cache in front of the site (a tunnel's or a CDN's edge, a proxy) asks the site before it serves one again, and restricting, deleting or disabling an item takes effect at the next request on the site. A copy such a cache stored under 0.1.46 or earlier can still be served for up to an hour after the update (a page for up to a minute); purge the cache after the update if an item must stop being seen at once. A browser that already loaded a file keeps it.

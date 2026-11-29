@@ -4,9 +4,10 @@ import { billingAddressProblem } from "../billing.ts";
 import { billingAfterCheck, checkPrice, priceCheckOf, priceProblem, takePriceWarnings, type PriceCheck } from "../billing.ts";
 import { stripeOverFetch } from "../stripe.ts";
 import { mediaLimitsProblem } from "../limits.ts";
-import { withBudget } from "../budget.ts";
+import { SUBREQUEST_BUDGET, withBudget } from "../budget.ts";
 import { sweepWithinBudget, type SweepSummary } from "../billing-sweep.ts";
 import { storageSweepWithinBudget, type StorageSweepSummary } from "../storage-alert.ts";
+import { auditTrimWithinBudget, type AuditTrimSummary } from "../audit-trim.ts";
 import { setClientAddress } from "../client.ts";
 import { SOURCE_URL_DEFAULT, downloadUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
 import { DEFAULT_LIFETIMES, LIFETIME_SETTINGS, lifetimesSetting, sameLifetimes, type LifetimeSetting } from "../lifetimes.ts";
@@ -34,8 +35,10 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * Nor the mail settings (src/cloudflare/mail.ts): MAIL_MODE, MAIL_FROM, SMTP_HOST, SMTP_PORT and
  * SMTP_USER as vars and SMTP_PASSWORD as a secret, and the optional second server's SMTP2_HOST,
  * SMTP2_PORT and SMTP2_USER as vars and SMTP2_PASSWORD as a secret, only on an install that mails.
+ * Nor the audit trim's three (src/audit-trim.ts), AUDIT_KEEP_DAYS, AUDIT_TRIM and
+ * AUDIT_TRIM_ALLOW_DUE, read by the scheduled handler only.
  */
-type WorkerEnv = WorkerMailEnv & Env & { SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = WorkerMailEnv & Env & { SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -246,7 +249,7 @@ function lifetimeVars(env: Partial<Record<LifetimeSetting, unknown>>): Partial<R
  * mailer (src/cloudflare/mail.ts), and removal follows them as on Node. NOT wired: wrangler.jsonc
  * has no cron trigger, so the handler never runs until an install adds one (README, "The billing sweep").
  */
-export async function scheduledSweep(env: WorkerEnv & { BILLING_REMOVAL?: unknown }): Promise<SweepSummary | null> {
+export async function scheduledSweep(env: WorkerEnv & { BILLING_REMOVAL?: unknown }, used?: { calls: number }): Promise<SweepSummary | null> {
   const hosts = hostsFromWorkerEnv(env);
   const allowance = allowanceFromWorkerEnv(env);
   const billing = billingFromWorkerEnv(env);
@@ -259,7 +262,9 @@ export async function scheduledSweep(env: WorkerEnv & { BILLING_REMOVAL?: unknow
     console.error("billing sweep: a setting cannot be used; nothing was swept");
     return null;
   }
-  return (await sweepWithinBudget(deps, env.BILLING_REMOVAL)).summary;
+  const run = await sweepWithinBudget(deps, env.BILLING_REMOVAL);
+  if (used !== undefined) used.calls += run.calls;
+  return run.summary;
 }
 
 /**
@@ -271,7 +276,7 @@ export async function scheduledSweep(env: WorkerEnv & { BILLING_REMOVAL?: unknow
  * wrangler.jsonc has no cron trigger, so it runs only once an install adds one, beside the
  * billing sweep in the same scheduled handler. Settings that cannot be used make it do nothing.
  */
-export async function scheduledStorageSweep(env: WorkerEnv): Promise<StorageSweepSummary | null> {
+export async function scheduledStorageSweep(env: WorkerEnv, used?: { calls: number }): Promise<StorageSweepSummary | null> {
   const hosts = hostsFromWorkerEnv(env);
   const allowance = allowanceFromWorkerEnv(env);
   const billing = billingFromWorkerEnv(env);
@@ -280,7 +285,75 @@ export async function scheduledStorageSweep(env: WorkerEnv): Promise<StorageSwee
     return null;
   }
   const deps = depsFromEnv(env, hosts.hosts, allowance.bytes, undefined, billing.billing);
-  return (await storageSweepWithinBudget(deps)).summary;
+  const run = await storageSweepWithinBudget(deps);
+  if (used !== undefined) used.calls += run.calls;
+  return run.summary;
+}
+
+/**
+ * The audit trim on Workers (src/audit-trim.ts, 0.1.78): one trim within the call budget of one
+ * invocation, from the vars AUDIT_KEEP_DAYS and AUDIT_TRIM, which only an install that wants them
+ * adds. It deletes only with AUDIT_TRIM=on; otherwise it reads nothing at all (no scan of the
+ * record, and no failed run on a database without migration 0029) and says so in one line, and
+ * null is answered. It needs the database alone, so it runs with or without billing, and no other
+ * setting stops it: the deps are made without addresses or billing, which the trim never reads.
+ * NOT wired: wrangler.jsonc has no cron trigger, so it runs only once an install adds one, beside
+ * the two sweeps in the same scheduled handler, after them: `used` holds the calls they made (or
+ * a failed step's whole budget), and the trim takes only what is left, reading nothing (null)
+ * when that is too little for the probe and one delete. Each line it logs holds counts and times
+ * only.
+ */
+export async function scheduledAuditTrim(env: WorkerEnv, used: { calls: number } = { calls: 0 }): Promise<AuditTrimSummary | null> {
+  const deps = depsFromEnv(env, null);
+  try {
+    return (await auditTrimWithinBudget(deps, { keep: env.AUDIT_KEEP_DAYS, trim: env.AUDIT_TRIM, allowDue: env.AUDIT_TRIM_ALLOW_DUE }, undefined, used.calls)).summary;
+  } catch (err) {
+    // A database the migrations were not applied to: one clear line, and the step fails.
+    if (/no such table: audit_hold\b/.test(String((err as Error)?.message ?? ""))) console.error(HOLD_TABLE_MISSING);
+    throw err;
+  }
+}
+
+/** The line for a database without migration 0029. */
+export const HOLD_TABLE_MISSING = "audit trim: the audit hold table is missing: apply the migrations";
+
+/** The one error a scheduled invocation ends with when steps failed: how many, never what they said. */
+export const SCHEDULED_FAILED = (n: number, of: number): string => `scheduled: ${n} of ${of} steps failed; the lines above name ${n === 1 ? "it" : "them"}`;
+
+type ScheduledStep = { name: string; run: (env: WorkerEnv, used: { calls: number }) => Promise<unknown> };
+
+/** The scheduled handler's steps, in order: the billing sweep, the storage sweep, the audit trim. */
+const SCHEDULED_STEPS: ScheduledStep[] = [
+  { name: "the billing sweep", run: (env, used) => scheduledSweep(env, used) },
+  { name: "the storage sweep", run: (env, used) => scheduledStorageSweep(env, used) },
+  { name: "the audit trim", run: (env, used) => scheduledAuditTrim(env, used) },
+];
+
+/**
+ * Runs every step, also after one failed: each failure is one fixed line naming the step, and a
+ * failed step counts as having spent a whole budget in `used` (it may have made any number of
+ * calls before it stopped). Only the audit trim reads `used`: it takes what is left and reads
+ * nothing when that is too little. The two sweeps do not read it; each meters its own calls
+ * against a whole SUBREQUEST_BUDGET of its own and only adds what it made, so a sweep after a
+ * failed one still runs in full, and the invocation as a whole may make up to two budgets' worth
+ * of calls (the two sweeps' own; the trim only fills what they left of one).
+ * After the last step, one fixed error says how many failed, so the invocation is reported as failed.
+ */
+export async function runScheduledSteps(steps: readonly ScheduledStep[], env: WorkerEnv): Promise<void> {
+  const used = { calls: 0 };
+  let failed = 0;
+  for (const step of steps) {
+    const before = used.calls;
+    try {
+      await step.run(env, used);
+    } catch {
+      failed += 1;
+      used.calls = before + SUBREQUEST_BUDGET;
+      // Fixed text only: the error could carry anything a back end put in its message.
+      console.error(`scheduled: ${step.name} stopped on an unexpected error`);
+    }
+  }
+  if (failed > 0) throw new Error(SCHEDULED_FAILED(failed, steps.length));
 }
 
 /** The answer to every request while a setting cannot be used. */
@@ -289,16 +362,19 @@ function misconfigured(): Response {
 }
 
 export default {
-  // The billing sweep and the storage sweep, for a cron trigger an install may add (scheduledSweep and scheduledStorageSweep above); none is configured.
+  // The billing sweep, the storage sweep and the audit trim, for a cron trigger an install may add
+  // (scheduledSweep, scheduledStorageSweep and scheduledAuditTrim above); none is configured. The
+  // trim takes only the calls the two sweeps left of one budget; the sweeps each run within a
+  // budget of their own and do not look at what the others used. A failure of one step never stops
+  // the next, and the invocation still fails at the end (runScheduledSteps).
   // And the operator's mail check, for the one cron name no schedule has (MAIL_CHECK_CRON).
   async scheduled(controller: ScheduledController, env: WorkerEnv, _ctx: ExecutionContext): Promise<void> {
-    // The operator's mail check, run by hand: it sends nothing and sweeps nothing.
+    // The operator's mail check, run by hand: it sends nothing, sweeps nothing and trims nothing.
     if ((controller as { cron?: unknown } | undefined)?.cron === MAIL_CHECK_CRON) {
       await scheduledMailCheck(env);
       return;
     }
-    await scheduledSweep(env);
-    await scheduledStorageSweep(env);
+    await runScheduledSteps(SCHEDULED_STEPS, env);
   },
   fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response> {
     // A Worker cannot refuse to start, so a pair of addresses that cannot be used closes

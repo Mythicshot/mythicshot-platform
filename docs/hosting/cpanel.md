@@ -266,6 +266,8 @@ The update refuses to start when it does not know the address, because it could 
 
 **How to tell it worked:** the script ends with "Updated to version" and the address. If it says the health check did not pass, it prints the commands to go back; see [step 12](#12-roll-back-an-update).
 
+After an update whose health check passed, the script keeps the newest 3 backups of this install and removes older ones, as in [Old backups](#old-backups), and prints each one it removed. Before it asks to go ahead, the update says how many backups that will remove and names the oldest. `--keep-backups <n>` keeps another number, and `--keep-backups 0` or `--keep-backups keep-all` keeps every one. An update that fails, is cut off or does not pass its health check removes no backup.
+
 ### Rehearse an update on a copy of a backup
 
 Before an update that changes the database, you can try it first on a copy of your own data, on your own computer.
@@ -328,6 +330,7 @@ It writes a new folder, `/home/you/backups/tours-<date>-<time>`, and prints its 
 | `db.sqlite` | A consistent copy of the database, made by SQLite itself while the app keeps running and then checked for damage. The app's own Node.js makes it; the `sqlite3` tool is used only where that Node.js is not found |
 | `drafts` and `public` | The uploaded and the published images |
 | `app.tgz` | The app files as they are now, the licence and the notices included, without the installed packages |
+| `.backup-of` | The app folder the backup was made of, one line: how `backups prune` tells this install's backups from another's (from 0.1.78) |
 | `tours-config.env` | A copy of the settings file, with the setup code in it |
 
 The script finds the data folder through the `DATA_DIR` line of the settings file. If the settings file is missing, has no such line, or there is no database in that folder, the backup stops and writes nothing. The one exception is a platform that has never started, whose first install did not finish: it has no database yet, and the backup says that it holds none.
@@ -337,7 +340,21 @@ The script finds the data folder through the `DATA_DIR` line of the settings fil
 > [!WARNING]
 > A backup that stays on the hosting is lost with the hosting account. Copy every backup somewhere else, and keep it as private as a password: it holds the owner's email, the token hashes, every draft image and the setup code.
 
-The script never removes a backup. Old ones count against your hosting's disk space, so remove the ones you have copied elsewhere and no longer need.
+### Old backups
+
+Every backup holds a copy of the settings file, with the setup code, any mailbox password and any R2 key in it, so the script does not let them pile up: after an update whose health check passed it keeps the newest 3 and removes the older ones. To do the same at any time, or to keep another number:
+
+```sh
+cd ~/apps/tours && ./cpanel.sh backups prune --keep 3 --dry-run
+```
+
+```sh
+cd ~/apps/tours && ./cpanel.sh backups prune --keep 3
+```
+
+The first says what it would remove and removes nothing; the second lists the same, asks before it removes anything (`--yes` does not ask), then says each one it removed. `--keep` is 3 unless given and never less than 1, so the newest backup always stays. It orders the backups by the date and time in their names, as the server's clock gave it when each was made, not by the folders' own dates, and says so before it lists them; it removes only folders directly in `/home/you/backups` that this install made: named `tours-<date>-<time>` (or with `-2`, `-3` after it), finished (holding the copy of the settings file, the last part a backup writes before it gets its name), and holding `.backup-of`, which names the app folder the backup was made of, so a second install under the same account whose folder has the same name, such as `staging/tours`, never loses its backups to this one. A backup being written (`.partial`), one that never finished, another install's or app's, anything else in the folder and any link are left alone. Backups made before 0.1.78 have no `.backup-of`: they are never removed by the script, which says how many there are; remove them by hand once copied elsewhere. Backups whose `.backup-of` names another folder are counted once a run, in an update's plan too: they are another install's, or this one's from before it was moved to another folder, and the script never removes them; after a move, remove the old ones by hand once copied elsewhere. The backup an update just made, and the one it goes back to, are never removed by the prune after it, whatever the time in their names. While an update is not finished (`.cpanel-update` is in the app folder), it removes nothing and says to finish the update first. If `/home/you/backups` itself is a link, it removes nothing and says so. A backup is renamed to `<name>.removing` before it is deleted, so a removal that is cut off never leaves a half backup that looks whole; the next prune lists it before it asks and finishes it. A backup whose `<name>.removing` is already there (another install's leftover, or a link) is left alone, and the prune says so.
+
+A removed backup cannot be brought back from the hosting: copy each one you want to keep somewhere else first, as in step 2 above.
 
 **Unconfirmed:** what backups your hosting provider makes by itself, how long it keeps them and what a restore from them costs. Do not plan on them.
 
@@ -878,6 +895,7 @@ A site can ask everyone to agree to its terms before they use the dashboard (see
 - The database copy made with the `sqlite3` tool, which is used only where the app's Node.js is not found. It was only run against a stand-in.
 - Resuming an update that was cut off, and the commands to go back. Both were run against stand-ins, with the cut made at the points the tests can reach.
 - The second address of [step 14](#14-a-second-address-for-the-app): the `--app-domain` option, the check before an update records it, and the check that each address reports its own role. All of it was run against stand-ins only.
+- Removing old backups: `./cpanel.sh backups prune` and the prune after an update that passed. Run against stand-ins only, on a development computer.
 - The optional third address of [step 14](#an-optional-third-address-for-images-and-clips): only the platform's own tests have run it, and `cpanel.sh` does not check it.
 - `./cpanel.sh admin` of [step 15](#15-make-yourself-the-admin): the script's part was run against stand-ins, and once with a real Node.js and the real `app.cjs` in front of a stand-in command; the command itself was run against a real database on a development computer only. The backup that refuses a `sqlite3` tool older than 3.37 was run against a stand-in.
 - Sending mail, in [step 16](#16-send-sign-in-mail): the mail client and the thread it runs in were run only against a fake mail server on a development computer, and no mail has been sent through this guide's steps on real hosting.
