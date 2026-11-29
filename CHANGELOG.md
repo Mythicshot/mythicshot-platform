@@ -2,6 +2,37 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.77 (2026-11-28)
+
+- The safety copy tests itself once a day on the real buckets: a small file under `r2-check/safety-test/` in each live bucket is copied, read back, deleted and restored by the Worker's ordinary steps. A test not passed within 6 hours is reported as failed. `SAFETY_SELF_TEST` (`on` by default, `off` to disable).
+- After every run the safety copy writes `r2-check/safety-status.json` to the private bucket: the run's outcome, failed runs in a row, held and suspicious sides, the copy counts and each side's test. The runbook lists what to alert on.
+- This changes three statements of 0.1.73. A refused run still writes nothing anywhere, except this status file when the copy's sentinel and the private bucket's own marker were both found right first; a run stopped by a var that cannot be used still makes no call at all. The walk never copies, marks or counts anything under `r2-check/`; only the self-test copies its own file there. Restore on request is the only write to a live bucket outside `r2-check/`.
+- Restore requests under `r2-check/` are accepted only for the self-test's own file of that side with a real date; the install markers and the status file can never be restored or overwritten. The Worker deletes a test file from a live bucket only while it is byte for byte the file it wrote.
+- A run copies about one file fewer by default (the status file costs two calls), and up to four fewer in the few runs a day the test has work in.
+
+## 0.1.76 (2026-11-28)
+
+- Optional `STRIPE_PRICE_ID_YEARLY`: with it, the plan is also sold yearly at $70 a year beside $7 a month. Without it the site sells the monthly price only, as before; the differences that remain are listed in the README.
+- The Subscribe page offers Yearly (2 months free, chosen first) or Monthly above the payment form, and the checkout is made with the chosen plan's own configured price. Switching plans takes the old payment form away at once, and a payment that just completed leads to the Account page.
+- The Account page shows the subscription's own plan, read back from Stripe with every notice (migration 0027). A subscription keeps its plan when the yearly price setting is removed or changed.
+- The trial card and the removal warning mails name both prices when the yearly price is sold.
+- The start-up check also looks at what each configured price is. A price that is not 7.00 USD a month (or 70.00 USD a year), or is archived, never stops the site: a wrong monthly price makes no new checkout, a wrong or missing yearly price sells the monthly price only, each with one line in the log.
+- Reusing the open checkout no longer counts toward the hourly limit of new checkouts.
+
+## 0.1.75 (2026-11-28)
+
+- Download all my data: a download that is stopped, because the browser took nothing for five minutes or the download ran past its longest time, now always ends with an error. Before, a read arriving at that moment could end the download cleanly, so a cut-short file could look whole.
+- Tests: the large files of the data download are compared byte for byte in one loop, so these tests no longer cross their time limit on a busy machine.
+- Tests: the cPanel script's tests end the whole Bash tree and remove its temporary folder on every way out, say plainly when a run went past its budget, and have a budget per group measured on a quiet machine. `DP_CPANEL_TEST_BUDGET_MS` caps each group's budget for a quick local run.
+- Tests: the install.sh FILE_STORE parsing test has a budget for its fifteen Bash starts.
+
+## 0.1.74 (2026-11-28)
+
+- `npm run measure:db` (`scripts/measure-db.ts`) fills fresh test databases with made-up accounts at several sizes and measures each twice: as the app would leave it, which is the headline since the app never runs VACUUM, and after a VACUUM.
+- It reports bytes per workspace, per table and per index, the fixed overhead, and a projection to 50,000 workspaces against a 10 GB database, including what deleted accounts leave in the audit record and the tables that grow with time at 12 and 36 months (extrapolated).
+- Its light, typical and heavy account profiles, or your own JSON file, are written-down assumptions tied to the app's session and billing rules, not measurements of customers. `--churn` deletes and re-adds tours before the count.
+- A local write rate is reported and labelled as not predicting any other database. The script is not part of the cPanel package or the container image.
+
 ## 0.1.73 (2026-11-28)
 
 - A safety copy of the files on Cloudflare: a second, separate Worker in `safety/`, with its own configuration (`safety/wrangler.jsonc`, placeholder names; each install's own copy is `safety/wrangler.deploy.jsonc`, ignored by Git) and an hourly timer. It has no address and answers every request with an empty 404. Each run copies every object of the two live buckets that the copy bucket does not hold yet to `private/<key>` or `public/<key>`, streamed, with its content type and cache line and a record of the source's etag and size. It never overwrites a copy: a source changed under the same key is counted as `changedKept` and the first copy stays. A copy whose live object is gone gets an empty marker `missing/<side>/<key>`, removed when the object is back, and the copy and then its marker are deleted once the marker is as old as `SAFETY_RETENTION_DAYS` (30 by default, at least 1).

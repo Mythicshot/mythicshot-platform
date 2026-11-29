@@ -2,7 +2,7 @@
 // or hold up calls, as test/harness.cloudflare.ts and test/counting.ts do for the app.
 import { env } from "cloudflare:workers";
 import { expect } from "vitest";
-import { SENTINEL_KEY, STATE_KEY, installMarkerKey, installMarkerText, runSafetyCopy, sentinelText, type Bucket, type Buckets, type RunResult, type Settings, type Summary } from "../run.ts";
+import { SENTINEL_KEY, STATE_KEY, STATUS_KEY, installMarkerKey, installMarkerText, runSafetyCopy, sentinelText, type Bucket, type Buckets, type RunResult, type Settings, type Summary } from "../run.ts";
 import type { SafetyEnv } from "../entry.ts";
 
 export const testEnv = env as unknown as SafetyEnv & { TEST_STORAGE_IS_LOCAL?: unknown };
@@ -29,11 +29,39 @@ export async function fresh(opts: { markers?: boolean } = {}): Promise<Buckets> 
   }
   const b = real();
   for (const bucket of [b.livePrivate, b.livePublic, b.copy]) {
-    const keys = await keysOf(bucket);
+    const keys = await keysOf(bucket, "", true);
     for (let i = 0; i < keys.length; i += 1000) await bucket.delete(keys.slice(i, i + 1000));
   }
   if (opts.markers !== false) await markInstall(b);
   return b;
+}
+
+/**
+ * Whether the self-test is on in the suites run both ways (describe.each([false, true])): it
+ * sets DEFAULTS.selfTest, and keysOf and contents then leave the test's own objects out (their
+ * keys hold r2-check/safety-test/), so those suites check the customers' files alike either way.
+ * selftest.test.ts never sets it and sees every key.
+ */
+let selfTestShown = true;
+export function useSelfTest(on: boolean): void {
+  DEFAULTS.selfTest = on;
+  selfTestShown = !on;
+}
+/**
+ * True for the self-test's own objects only, by exact name and in their own bucket: a side's
+ * test file in that side's live bucket, and in the copy bucket its copy, its restore request and
+ * its answer. Never a marker under missing/, a test file in the wrong live bucket, or a customer
+ * key that merely holds the text.
+ */
+function hidden(bucket: Bucket, k: string): boolean {
+  if (selfTestShown) return false;
+  return (["private", "public"] as const).some((side) => {
+    const file = String.raw`r2-check/safety-test/\d{4}-\d{2}-\d{2}-${side}\.txt`;
+    const live = side === "private" ? testEnv.LIVE_PRIVATE : testEnv.LIVE_PUBLIC;
+    if (bucket === live) return new RegExp(`^${file}$`).test(k);
+    if (bucket === testEnv.COPY) return new RegExp(`^(?:${side}|restore/${side}|restored/${side})/${file}$`).test(k);
+    return false;
+  });
 }
 
 /** A live bucket's keys other than the install marker's (r2-check/). */
@@ -46,22 +74,27 @@ export function real(): Buckets {
   return { livePrivate: testEnv.LIVE_PRIVATE, livePublic: testEnv.LIVE_PUBLIC, copy: testEnv.COPY };
 }
 
-/** Every key in a bucket, under a prefix, sorted. */
-export async function keysOf(bucket: Bucket, prefix = ""): Promise<string[]> {
+/** Every key in a bucket, under a prefix, sorted; `all` shows the self-test's too, whatever the suite. */
+export async function keysOf(bucket: Bucket, prefix = "", all = false): Promise<string[]> {
   const out: string[] = [];
   let cursor: string | undefined;
   do {
     const page = await bucket.list({ prefix, cursor });
-    out.push(...page.objects.map((o) => o.key));
+    out.push(...page.objects.map((o) => o.key).filter((k) => all || !hidden(bucket, k)));
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
   return out.sort();
 }
 
-/** Every object of a bucket as key, body text, content type, cache control and etag. */
+/**
+ * Every object of a bucket as key, body text, content type, cache control and etag, but the
+ * status file in the private live bucket, which every run rewrites on purpose (selftest.test.ts
+ * checks it): a status file anywhere else is shown, and fails a comparison.
+ */
 export async function contents(bucket: Bucket, prefix = ""): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const k of await keysOf(bucket, prefix)) {
+    if (k === STATUS_KEY && bucket === testEnv.LIVE_PRIVATE) continue;
     const o = await bucket.get(k);
     out[k] = `${await o!.text()}|${o!.httpMetadata?.contentType ?? ""}|${o!.httpMetadata?.cacheControl ?? ""}|${o!.etag}`;
   }
@@ -108,7 +141,11 @@ export function wrapped(b: Buckets, hooks: Hooks = {}) {
   };
 }
 
-export const DEFAULTS: Settings = { retentionDays: 30, maxNewMissingPercent: 20, minNewMissing: 10, maxMarkedPercent: 25, allowMassMissingOn: null, releaseCount: null, callBudget: 40 };
+/**
+ * The settings the suites run with: the Worker's defaults, but with the self-test off, so the
+ * suites written before it keep their exact keys and calls. selftest.test.ts turns it on.
+ */
+export const DEFAULTS: Settings = { retentionDays: 30, maxNewMissingPercent: 20, minNewMissing: 10, maxMarkedPercent: 25, allowMassMissingOn: null, releaseCount: null, callBudget: 40, selfTest: false };
 export const DAY = 24 * 60 * 60_000;
 
 export type RunOpts = { now?: () => number; settings?: Partial<Settings>; hooks?: Hooks; runId?: string };

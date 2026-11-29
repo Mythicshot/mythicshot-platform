@@ -14,7 +14,7 @@ import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../
 import { parseTerms, publishTerms } from "../src/terms.ts";
 import { zipStream } from "../src/zip.ts";
 import { ORIGIN, clone, fixtures, gif, mp4, png, send, uploadTour, type Call, type Json } from "./bundle.ts";
-import { filesOf } from "./zip-reader.ts";
+import { bytesCompared, filesOf, sameAs } from "./zip-reader.ts";
 
 const T0 = 1_800_000_000_000;
 const JSON_HEADERS = { "content-type": "application/json" };
@@ -274,6 +274,6 @@ describe("Download all my data, after the review", () => {
     const a = await account(deps);
     const file = mp4(PART_BYTES * 2 + 7);
     await shareItem(deps, a.token, { kind: "clip", content_type: "video/mp4", bytes: file.length, width: 8, height: 8, duration_ms: 500, title: "Three" }, file);
-    expect((await zipOf(deps, a.session)).get("clips/three.mp4")).toEqual(file);
+    expect(bytesCompared((await zipOf(deps, a.session)).get("clips/three.mp4"), file)).toEqual(sameAs(file));
   });
 });

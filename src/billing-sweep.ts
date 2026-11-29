@@ -48,7 +48,7 @@ import { CALLS_AT_THE_END, FILES_SQL, aloneIn, filesParams, readTarget, work } f
 import { exportInProgress, exportStreaming } from "./export.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { auditStatement } from "./audit.ts";
-import { BILLING_COLUMNS_SQL, DAY, LAPSED_STATUSES, LIVE_STATUSES, REMOVAL_MS, TRIAL_MS, WORKSPACE_IS_ADMIN_SQL, billingConfigured, isFinal, isLive, type BillingRow } from "./billing-rules.ts";
+import { BILLING_COLUMNS_SQL, DAY, LAPSED_STATUSES, LIVE_STATUSES, REMOVAL_MS, TRIAL_MS, WORKSPACE_IS_ADMIN_SQL, billingConfigured, isFinal, isLive, yearlyOffered, type BillingRow } from "./billing-rules.ts";
 import { checkoutBeforeRemoval, prepareDeletion, repairPaidCheckout, subscriptionBeforeRemoval } from "./billing.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { linkOrigin } from "./mail.ts";
@@ -463,7 +463,7 @@ async function sendWarning(deps: Deps, s: SweepSummary, c: Candidate, clock: Clo
     s.mailOff = true;
     return false;
   }
-  const mail = warningMail(c.email, { kind: clock.kind, stage: due.stage, removalAt: due.namedAt, endedAt: clock.kind === "ended" ? clock.started : null }, origin);
+  const mail = warningMail(c.email, { kind: clock.kind, stage: due.stage, removalAt: due.namedAt, endedAt: clock.kind === "ended" ? clock.started : null }, origin, yearlyOffered(deps.config));
   if (s.dryRun) {
     s.mailsWouldSend += 1;
     return true;

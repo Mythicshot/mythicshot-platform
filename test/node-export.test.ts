@@ -134,10 +134,10 @@ describe("Download all my data on the Node server", () => {
 describe("Download all my data: a reader that stops taking bytes (L1, a fake clock)", () => {
   afterEach(() => void vi.useRealTimers());
 
-  /** A started download, read through the app a chunk at a time, and a way to ask again. */
-  async function started() {
+  /** A started download (of a tour of `steps` pictures), read through the app a chunk at a time, and a way to ask again. */
+  async function started(steps = 60) {
     const s = await signedIn({ exportFileReads: null });
-    await uploadTour(s.deps, s.a.token, manifest(60, "Long"));
+    await uploadTour(s.deps, s.a.token, manifest(steps, "Long"));
     const app = createApp(s.deps);
     const askAgain = async () =>
       (await app.fetch(new Request(ORIGIN + EXPORT_PATH, { method: "POST", headers: { cookie: s.cookie, "x-csrf-token": s.csrf, origin: ORIGIN, "sec-fetch-site": "same-origin" } }))).status;
@@ -158,6 +158,38 @@ describe("Download all my data: a reader that stops taking bytes (L1, a fake clo
     expect(await exportInProgress(s.deps, s.a.workspaceId, s.deps.now())).toBe(true);
     await vi.advanceTimersByTimeAsync(1);
     await expect(reader.read()).rejects.toThrow();
+    expect(await exportInProgress(s.deps, s.a.workspaceId, s.deps.now())).toBe(false);
+    expect(await askAgain()).toBe(200);
+  });
+
+  it("a read that arrives while the idle stop is under way gets the error, never a clean end of a cut-short zip", async () => {
+    const { s, reader, askAgain } = await started(3);
+    // The idle timer fires and its stop begins; the read comes before the zip's cancel is done.
+    vi.advanceTimersByTime(EXPORT_IDLE_MS);
+    const late = expect(reader.read()).rejects.toThrow();
+    // Handled at once, so that should anything below throw first, no rejection goes unhandled; awaited below.
+    late.catch(() => {});
+    await vi.advanceTimersByTimeAsync(1);
+    await late;
+    expect(await exportInProgress(s.deps, s.a.workspaceId, s.deps.now())).toBe(false);
+    expect(await askAgain()).toBe(200);
+  });
+
+  it("a read already waiting when EXPORT_MAX_MS is up gets the error, never a clean end", async () => {
+    const { s, reader, askAgain } = await started();
+    let at = 0;
+    // Four minutes between reads, as in the test above, up to four minutes before the end: the idle timer never fires.
+    for (; at + 4 * 60_000 < EXPORT_MAX_MS; at += 4 * 60_000) {
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      expect((await reader.read()).done, `at ${at}`).toBe(false);
+    }
+    // One more read, asked and not yet answered, then the clock passes EXPORT_MAX_MS at once.
+    const pending = expect(reader.read()).rejects.toThrow();
+    pending.catch(() => {});
+    expect(EXPORT_MAX_MS - at).toBeLessThan(EXPORT_IDLE_MS);
+    vi.advanceTimersByTime(EXPORT_MAX_MS - at);
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
     expect(await exportInProgress(s.deps, s.a.workspaceId, s.deps.now())).toBe(false);
     expect(await askAgain()).toBe(200);
   });

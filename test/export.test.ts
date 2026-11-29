@@ -16,7 +16,7 @@ import { EXPORT_RUNNING_BUCKET, LIMITS_EXPORT } from "../src/rate.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import { ORIGIN, clone, fixtures, gif, logoPng, mp4, png, send, stepImage, uploadTour, type Call, type Json } from "./bundle.ts";
 import { withBilling } from "./fake-stripe.ts";
-import { filesOf, readZip } from "./zip-reader.ts";
+import { bytesCompared, filesOf, readZip, sameAs } from "./zip-reader.ts";
 
 const T0 = 1_800_000_000_000;
 const HOUR = 3_600_000;
@@ -178,7 +178,7 @@ describe("Download all my data: the zip", () => {
     expect(files.get("tours/send-an-invoice/pictures/logo.png")).toEqual(logoPng());
     expect(files.get("images/screen-shot.png")).toEqual(w.imageFile);
     expect(files.get("clips/loop.gif")).toEqual(w.gifFile);
-    expect(files.get("clips/clip.mp4")).toEqual(w.mp4File);
+    expect(bytesCompared(files.get("clips/clip.mp4"), w.mp4File)).toEqual(sameAs(w.mp4File));
 
     // The readable data of the published tour is its draft: five steps in two chapters, the settings, the pictures by name.
     const data = JSON.parse(text(files.get("tours/send-an-invoice/tour.json")));
@@ -323,7 +323,7 @@ describe("Download all my data: the zip", () => {
     await deps.drafts.delete([lost!.image_key, `m/${w.mp4Item.id}/part-001.${part!.claim}`]);
     const files = await zipOf(deps, a.session);
     expect(files.has("tours/draft-one/pictures/step-001.png")).toBe(false);
-    expect(files.get("clips/clip.mp4")).toEqual(w.mp4File.subarray(0, PART_BYTES));
+    expect(bytesCompared(files.get("clips/clip.mp4"), w.mp4File.subarray(0, PART_BYTES))).toEqual(sameAs(w.mp4File.subarray(0, PART_BYTES)));
     expect(listOf(files).not_included).toEqual([
       { path: "tours/draft-one/pictures/step-001.png", reason: "the file could not be read" },
       { path: "clips/clip.mp4", reason: "only part of the file could be read" },
@@ -520,6 +520,21 @@ describe("Download all my data: who may ask, how often, and when", () => {
   });
 });
 
+describe("the byte comparison the large files are checked with", () => {
+  it("is the same only for the same bytes: a missing file, a changed byte, one more or one fewer all differ", () => {
+    const b = mp4(PART_BYTES * 2 + 10);
+    expect(bytesCompared(b.slice(), b)).toEqual(sameAs(b));
+    expect(bytesCompared(undefined, b)).not.toEqual(sameAs(b));
+    const changed = b.slice();
+    changed[PART_BYTES + 3] ^= 1;
+    expect(bytesCompared(changed, b)).toEqual({ length: b.length, firstDifference: PART_BYTES + 3 });
+    expect(bytesCompared(b.subarray(0, b.length - 1), b)).toEqual({ length: b.length - 1, firstDifference: b.length - 1 });
+    const longer = new Uint8Array(b.length + 1);
+    longer.set(b);
+    expect(bytesCompared(longer, b)).toEqual({ length: b.length + 1, firstDifference: b.length });
+  });
+});
+
 describe("Download all my data: the limit within the call budget", () => {
   it("on Workers a download reads at most the files the budget leaves, and the Node server has no limit", () => {
     expect(EXPORT_FIXED_CALLS).toBe(5);
@@ -544,7 +559,7 @@ describe("Download all my data: the limit within the call budget", () => {
     expect(asked.calls).toBeLessThanOrEqual(5);
     expect(file.calls).toBe(EXPORT_FIXED_CALLS - 1 + EXPORT_WORKER_FILES);
     expect(file.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
-    expect(filesOf(file.bytes).get("clips/three-parts.mp4")).toEqual(mp4File);
+    expect(bytesCompared(filesOf(file.bytes).get("clips/three-parts.mp4"), mp4File)).toEqual(sameAs(mp4File));
   });
 
   it("a workspace over the limit is refused before any byte, on asking and on opening, and its row is not kept", async () => {

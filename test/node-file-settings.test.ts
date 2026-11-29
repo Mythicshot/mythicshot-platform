@@ -331,5 +331,8 @@ describe("install.sh and the file settings (0.1.71)", () => {
       const r = spawnSync(bash, [join(dir, "parse.sh"), join(dir, "env")], { encoding: "utf8", windowsHide: true });
       expect(r.stdout, JSON.stringify(text)).toBe(want);
     }
-  });
+    // Fifteen starts of Git Bash: slow work, not a wait. On a busy machine with two other test
+    // runs going the test took 39, 44, 67 and 74 s, past the suite's 20 s at random (spawnSync
+    // blocks, so the limit is only seen once it is over); this is about four times the slowest.
+  }, 300_000);
 });
