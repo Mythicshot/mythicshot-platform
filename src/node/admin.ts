@@ -58,7 +58,7 @@ import { parseUsername } from "../usernames.ts";
 import { configFromEnv, fileStoreFromEnv, mailFromEnv, NODE_SETTINGS, operatorMailFromEnv } from "./config.ts";
 import { NodeDb } from "./db.ts";
 import { makeFileStores, siteDirect, siteFileStores, type FileStoreSettings, type ListableStore } from "./file-stores.ts";
-import { directSweepLines, dueDirect, sweepDirectAll, unreadableLine, unreadablePuts } from "../direct-record.ts";
+import { directSweepLines, dueDirect, resolveUnreadable, sweepDirectAll, unreadableLine } from "../direct-record.ts";
 import { noteJobEnded, noteJobRan } from "../job-runs.ts";
 import { byPrefix, checkMarkers, holdsOtherKind, listFor, mirror, r2Probe, readMarker, reasonWords, writeMarker, type Listing, type MarkerCheck, type MirrorCounts } from "./file-tools.ts";
 import type { R2Options } from "./r2-files.ts";
@@ -853,7 +853,13 @@ async function storageSweepCommand(dryRun: boolean, db: NodeDb, config: Config, 
     } else {
       await noteJobRan(withDirect, "direct-sweep");
       for (const line of directSweepLines(await sweepDirectAll(withDirect))) out(line);
-      const bad = unreadableLine(await unreadablePuts(withDirect));
+      let resolved = 0;
+      for (let page = 0; page < 100; page++) {
+        const n = await resolveUnreadable(withDirect);
+        resolved += n;
+        if (n === 0) break;
+      }
+      const bad = unreadableLine(resolved);
       if (bad !== null) out(bad);
       await noteJobEnded(withDirect, "direct-sweep");
     }

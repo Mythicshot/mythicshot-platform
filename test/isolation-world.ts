@@ -457,7 +457,7 @@ async function side(deps: Deps, name: string, base: number, fill: number, admin:
   const directClaim = randomHex(24);
   await deps.db.run(
     "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'upload', ?, 1, ?, ?, 1000, ?, 'image/png', ?, ?)",
-    ["dp_" + randomHex(24), workspaceId, upload, directClaim, claimedStepKey(upload, 1, directClaim, "png"), randomHex(64), deps.now(), deps.now() + 180_000],
+    ["put_" + randomHex(24), workspaceId, upload, directClaim, claimedStepKey(upload, 1, directClaim, "png"), randomHex(64), deps.now(), deps.now() + 180_000],
   );
   // The workspace's own logo for its shared pages (src/workspace-brand.ts), stored as the Settings
   // page's request stores it (that request takes a plan with a brand, and this world's workspaces

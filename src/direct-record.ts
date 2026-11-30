@@ -26,15 +26,20 @@
 // - On a database migration 0034 has not reached (the code started before its migrations ran) every
 //   reader finds nothing and every writer refuses, as on a site where nothing was handed out.
 //
-// No platform API, and nothing here logs a key or an error's text; the one log line names row ids.
+// No platform API, and nothing here logs a key, an id or an error's text; an unreadable row's stored key
+// goes only into its audit row (resolveUnreadable).
 import { newId } from "./auth.ts";
 import { DIRECT_LIFETIME_SECONDS } from "./direct.ts";
 import { PART_BYTES } from "./limits.ts";
 import { directPartKey, directStepKey, type DirectKey } from "./object-keys.ts";
+import { auditStatement } from "./audit.ts";
 import { directObjectsOf, isUniqueViolation, type Deps, type DirectObjects, type Stmt, type Value } from "./ports.ts";
 
 /** The most addresses one owner may hold that are neither landed nor removed: one per step or part number at most, and this many numbers. */
 export const MAX_OPEN_PUTS = 8;
+
+/** The most addresses one step or part may be given within any LATE_LANDING_MS, whatever became of them: a further one is "busy". */
+export const MAX_PUTS_PER_NUMBER = 3;
 
 /**
  * How long after an address stops working an object may still land, so the clean-up waits this long
@@ -61,8 +66,11 @@ export const SIGN_MARGIN_MS = 60_000;
  */
 export const ADOPT_MARGIN_MS = 60_000;
 
-/** The rows one create's sweep looks at in its own workspace, so a create never gets slow: at most 4 + this many calls (sweepDirect). */
-export const CREATE_SWEEP_PUTS = 2;
+/**
+ * The rows one create's sweep looks at in its own workspace, so a create never gets slow: at most
+ * 3 + this many calls (sweepDirect). One, so the worst upload create stays at 37 of the 40 calls.
+ */
+export const CREATE_SWEEP_PUTS = 1;
 /** The rows one forget handles; any more are claimed with them and left to the clean-up to remove. */
 export const FORGET_LIMIT = 16;
 /** The rows one look of a workspace's removal reads. */
@@ -153,26 +161,34 @@ export async function beforeDirectToo<T>(withTable: () => Promise<T>, without: (
 // The usage rule.
 
 /**
- * The usage rule. A row counts its declared bytes toward its workspace's allowance from the moment it
- * is written until it is landed (the route's own row counts the object from then on) or removed (its
- * object was removed after the row was claimed; a claimed row whose removal has not succeeded still
- * counts), past its expiry too. For a shared item it always counts: the item's declared bytes hold its
- * current parts, so an unfinished part is counted beside them for a while, a conservative over-count
- * of at most one part per part number (direct_put_live). For a tour's upload it counts only once that
- * upload is closing or gone (committed, aborted or swept): while the upload is open its reservation
- * holds every declared step once, and the upload holds at most one such row per step, of exactly that
- * step's declared bytes, and none for a step already landed, so the reservation covers it; from closing
- * on the reservation no longer counts and the rows do. No state of a row counts zero times. The one gap
- * is a write that was still landing after its row was removed: its object is counted by nothing until
- * the second pass removes it (LATE_LANDING_MS).
- * `uploadOpen`: an upload row of that id in the row's workspace whose closing_at is null exists.
+ * The usage rule. A row counts its declared bytes toward its workspace's allowance until it is landed
+ * (the route's own row counts the object from then on), or until its object has been removed AND no
+ * write can land under its key any more: a row removed after its late window ended (expires_at +
+ * LATE_LANDING_MS, the clean-up's first pass) stops counting when it is removed; a row removed earlier
+ * (recordPut clearing an expired address, forget, a workspace's removal) goes on counting until the
+ * second pass removes its object once more and deletes the row, which happens only once its own window
+ * has ended. So a slow write that lands after an early removal is always counted, and a claimed row
+ * whose removal failed counts too. For a shared item every such row counts, beside the item's declared
+ * bytes: an over-count of one part for each address handed out for a part, for as long as it counts.
+ * For a tour's upload that is closing or gone (committed, aborted or swept) every such row counts, as
+ * the reservation no longer does; while the upload is open, its reservation covers one object per step,
+ * so every such row of a step counts except the newest row of that step (by created_at, then id), which
+ * is what the reservation covers. No state of a row counts zero times. At most MAX_PUTS_PER_NUMBER rows
+ * of one step or part are written in any LATE_LANDING_MS (recordPut), so a client retrying can only
+ * raise the count for a while, never hide bytes.
+ * `ctx.uploadOpen`: an upload row of that id in the row's workspace whose closing_at is null exists;
+ * `ctx.newest`: no row of the same owner and number was written after this one.
  * DIRECT_UPLOAD_BYTES_SQL and directMediaBytesSql are this rule in SQL (test/direct-record.test.ts holds them equal).
  */
-export function directCountedBytes(row: { ownerKind: "upload" | "media"; landedAt: number | null; removedAt: number | null; bytes: number }, uploadOpen: boolean): number {
-  if (row.landedAt !== null || row.removedAt !== null) return 0;
-  if (row.ownerKind === "upload" && uploadOpen) return 0;
+export function directCountedBytes(row: { ownerKind: "upload" | "media"; landedAt: number | null; removedAt: number | null; expiresAt: number; bytes: number }, ctx: { uploadOpen: boolean; newest: boolean }): number {
+  if (row.landedAt !== null) return 0;
+  if (row.removedAt !== null && row.removedAt >= row.expiresAt + LATE_LANDING_MS) return 0;
+  if (row.ownerKind === "upload" && ctx.uploadOpen && ctx.newest) return 0;
   return row.bytes;
 }
+
+/** The condition, over the row `d` of direct_put, that it counts whatever its owner (directCountedBytes' first two rules). No parameter. */
+const COUNTING = `d.landed_at IS NULL AND (d.removed_at IS NULL OR d.removed_at < d.expires_at + ${LATE_LANDING_MS})`;
 
 /** The content types of each kind of item (src/media.ts). A part's type is its item's. */
 const KIND_TYPES = { image: ["image/png", "image/jpeg"], clip: ["image/gif", "video/mp4"] } as const;
@@ -183,8 +199,9 @@ const KIND_TYPES = { image: ["image/png", "image/jpeg"], clip: ["image/gif", "vi
  * with the uploads in progress.
  */
 export const DIRECT_UPLOAD_BYTES_SQL =
-  "(SELECT coalesce(sum(d.bytes), 0) FROM direct_put d WHERE d.workspace_id = p.ws AND d.owner_kind = 'upload' AND d.landed_at IS NULL AND d.removed_at IS NULL" +
-  " AND NOT EXISTS (SELECT 1 FROM upload du WHERE du.id = d.owner_id AND du.workspace_id = d.workspace_id AND du.closing_at IS NULL))";
+  `(SELECT coalesce(sum(d.bytes), 0) FROM direct_put d WHERE d.workspace_id = p.ws AND d.owner_kind = 'upload' AND ${COUNTING}` +
+  " AND (NOT EXISTS (SELECT 1 FROM upload du WHERE du.id = d.owner_id AND du.workspace_id = d.workspace_id AND du.closing_at IS NULL)" +
+  " OR EXISTS (SELECT 1 FROM direct_put dn WHERE dn.workspace_id = d.workspace_id AND dn.owner_kind = 'upload' AND dn.owner_id = d.owner_id AND dn.n = d.n AND (dn.created_at > d.created_at OR (dn.created_at = d.created_at AND dn.id > d.id)))))";
 
 /**
  * The bytes of a workspace's rows of shared items that count (directCountedBytes), as a scalar
@@ -193,7 +210,7 @@ export const DIRECT_UPLOAD_BYTES_SQL =
  */
 export function directMediaBytesSql(kind?: "image" | "clip"): string {
   const only = kind === undefined ? "" : ` AND d.content_type IN (${KIND_TYPES[kind].map((t) => `'${t}'`).join(", ")})`;
-  return `(SELECT coalesce(sum(d.bytes), 0) FROM direct_put d WHERE d.workspace_id = p.ws AND d.owner_kind = 'media' AND d.landed_at IS NULL AND d.removed_at IS NULL${only})`;
+  return `(SELECT coalesce(sum(d.bytes), 0) FROM direct_put d WHERE d.workspace_id = p.ws AND d.owner_kind = 'media' AND ${COUNTING}${only})`;
 }
 
 /** Every piece of usage SQL that names the table: on a database migration 0034 has not reached each is made 0 (src/usage.ts, beforeBrandBytes). */
@@ -335,7 +352,7 @@ export type PutRefusal = "owner" | "busy" | "store" | "refused" | "invalid" | "b
 /** A row written: its id, the key to sign (a DirectKey, minted from the row), the latest moment its address may still be used, and what may be signed: the owner's declared bytes and type. */
 export type RecordedPut = { ok: true; id: string; key: DirectKey; expiresAt: number; bytes: number; contentType: string } | { ok: false; reason: PutRefusal };
 
-type Declared = { bytes: number | null; type: string; prev: string | null; landed: number };
+type Declared = { bytes: number | null; type: string; prev: string | null; landed: number; recent: number };
 
 /**
  * Writes the row of one address, BEFORE the address may be handed out. The claim is minted here and
@@ -372,15 +389,17 @@ export async function recordPut(deps: Deps, r: PutRequest): Promise<RecordedPut>
         `SELECT o.bytes AS bytes, o.type AS type,
                 (SELECT json_object('id', d.id, 'claim', d.claim, 'expires_at', d.expires_at, 'deleted_at', d.deleted_at, 'type', d.content_type, 'key', d.key)
                    FROM direct_put d WHERE ${live} AND ${READABLE_SQL} LIMIT 1) AS prev,
-                (SELECT count(*) FROM direct_put d WHERE d.workspace_id = ? AND d.owner_kind = ? AND d.owner_id = ? AND d.n = ? AND d.landed_at IS NOT NULL) AS landed
+                (SELECT count(*) FROM direct_put d WHERE d.workspace_id = ? AND d.owner_kind = ? AND d.owner_id = ? AND d.n = ? AND d.landed_at IS NOT NULL) AS landed,
+                (SELECT count(*) FROM direct_put d WHERE d.workspace_id = ? AND d.owner_kind = ? AND d.owner_id = ? AND d.n = ? AND d.created_at > ?) AS recent
            FROM (${decl.sql}) o`,
-        [...liveParams, ...liveParams, ...decl.params],
+        [...liveParams, ...liveParams, ...liveParams, deps.now() - LATE_LANDING_MS, ...decl.params],
       ),
     async () => "before" as const,
   );
   if (read === "before") return refused("before");
   if (read === null || typeof read.bytes !== "number" || !Number.isInteger(read.bytes) || read.bytes < 1 || read.bytes > PART_BYTES) return refused("owner");
   if (owner.kind === "upload" && read.landed > 0) return refused("busy");
+  if (read.recent >= MAX_PUTS_PER_NUMBER) return refused("busy");
   const now = deps.now();
 
   // An address of this number that is neither landed nor removed: live refuses, expired is cleared first.
@@ -404,7 +423,7 @@ export async function recordPut(deps: Deps, r: PutRequest): Promise<RecordedPut>
   const claim = newClaim();
   const key = keyOf(workspaceId, owner, n, claim, read.type);
   if (key === null) return refused("invalid");
-  const id = newId("dp");
+  const id = newId("put");
   const expiresAt = now + DIRECT_LIFETIME_SECONDS * 1000 + SIGN_MARGIN_MS;
   const unused = unusedKeySql(owner, n, claim, key);
   const extra = r.where === undefined ? "" : ` AND (${r.where.sql})`;
@@ -413,11 +432,12 @@ export async function recordPut(deps: Deps, r: PutRequest): Promise<RecordedPut>
      SELECT ?, o.workspace_id, ?, o.id, ?, ?, ?, o.bytes, ?, o.type, ?, ? FROM (${decl.sql}) o
       WHERE o.type = ? AND o.bytes BETWEEN 1 AND ${PART_BYTES}
         AND NOT EXISTS (SELECT 1 FROM direct_put d WHERE ${live})
+        AND (SELECT count(*) FROM direct_put r WHERE r.workspace_id = ? AND r.owner_kind = ? AND r.owner_id = ? AND r.n = ? AND r.created_at > ?) < ${MAX_PUTS_PER_NUMBER}
         AND (SELECT count(*) FROM direct_put c WHERE c.workspace_id = ? AND c.owner_kind = ? AND c.owner_id = ? AND c.landed_at IS NULL AND c.removed_at IS NULL AND ${READABLE_SQL}) < ${MAX_OPEN_PUTS}
         AND ${unused.sql}${landedStep}${extra}`;
   const params: Value[] = [
     id, owner.kind, n, claim, key, sha256, now, expiresAt, ...decl.params,
-    read.type, ...liveParams, workspaceId, owner.kind, owner.id, ...unused.params,
+    read.type, ...liveParams, ...liveParams, now - LATE_LANDING_MS, workspaceId, owner.kind, owner.id, ...unused.params,
     ...(owner.kind === "upload" ? [workspaceId, owner.id, n] : []), ...(r.where?.params ?? []),
   ];
   let made: boolean;
@@ -555,9 +575,8 @@ function deleteLanded(r: DirectRow): Stmt {
 
 /**
  * Claims rows that are not landed, in one statement (deleted_at, kept when already set), and answers
- * those that are claimed now and may have their object removed: all of them when the statement took
- * every one, else those a read back finds claimed (a row that landed in between is left alone). One
- * call, or two when a row changed in between.
+ * the rows whose object may now be removed: all of them when the statement took every one, else none.
+ * One call.
  */
 async function claimRows(deps: Deps, rows: DirectRow[]): Promise<DirectRow[]> {
   if (rows.length === 0) return [];
@@ -568,13 +587,11 @@ async function claimRows(deps: Deps, rows: DirectRow[]): Promise<DirectRow[]> {
     "UPDATE direct_put SET deleted_at = coalesce(deleted_at, ?) WHERE id IN (SELECT value FROM json_each(?)) AND workspace_id IN (SELECT value FROM json_each(?)) AND landed_at IS NULL AND removed_at IS NULL",
     [at, ids, ws],
   );
-  if (took.changes === rows.length) return rows.map((r) => ({ ...r, deletedAt: r.deletedAt ?? at }));
-  const now = await deps.db.all<{ id: string; deleted_at: number | null }>(
-    "SELECT id, deleted_at FROM direct_put WHERE id IN (SELECT value FROM json_each(?)) AND landed_at IS NULL AND deleted_at IS NOT NULL AND removed_at IS NULL",
-    [ids],
-  );
-  const claimed = new Map(now.map((r) => [r.id, r.deleted_at]));
-  return rows.filter((r) => claimed.has(r.id)).map((r) => ({ ...r, deletedAt: claimed.get(r.id) ?? at }));
+  // A row changed between the read and the claim (it landed, or another run removed it): nothing is
+  // removed this run, without a read to tell which; the rows this statement claimed stay claimed and
+  // counted, and the next run removes them.
+  if (took.changes !== rows.length) return [];
+  return rows.map((r) => ({ ...r, deletedAt: r.deletedAt ?? at }));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -600,10 +617,12 @@ const NOTHING: DirectSweep = { looked: 0, firstPass: 0, secondPass: 0, landed: 0
 
 /**
  * The condition that a row is due, over `direct_put` in scope: readable, past its late window
- * (expires_at + LATE_LANDING_MS), and, once removed, removed at least that long ago too. Two
+ * (expires_at + LATE_LANDING_MS), and, once removed, either removed at least that long ago too (the
+ * first pass removed it after its window) or removed before its window ended (recordPut, forget or a
+ * removal took it early), whose second removal is due as soon as its own window is over. Two
  * parameters, both the floor (now - LATE_LANDING_MS).
  */
-const DUE = `expires_at < ? AND (removed_at IS NULL OR removed_at < ?) AND ${READABLE_SQL}`;
+const DUE = `expires_at < ? AND (removed_at IS NULL OR removed_at < ? OR removed_at < expires_at + ${LATE_LANDING_MS}) AND ${READABLE_SQL}`;
 
 /**
  * One clean-up of the rows that are due (DUE), the oldest first, at most `limit` of them; with
@@ -611,8 +630,8 @@ const DUE = `expires_at < ? AND (removed_at IS NULL OR removed_at < ?) AND ${REA
  * yet removed is claimed first, then its object removed and the row marked removed (the first pass; a
  * row that landed between the read and the claim is left alone). A removed row has its object removed
  * once more, then is deleted (the second pass). A removal that fails leaves its row for the next run.
- * At most 4 + `limit` calls (the read, the claim, a read back only when a row changed in between, a
- * removal per row, one batch); none on a site whose files are on disk or with a limit below 1.
+ * At most 3 + `limit` calls (the read, the claim, a removal per row, one batch); none on a site whose
+ * files are on disk or with a limit below 1.
  */
 export async function sweepDirect(deps: Deps, opts: { workspaceId?: string; limit: number }): Promise<DirectSweep> {
   const objects = directObjectsOf(deps);
@@ -671,23 +690,38 @@ export async function dueDirect(deps: Deps): Promise<{ firstPass: number; second
   return { firstPass: row?.first_pass ?? 0, secondPass: row?.second_pass ?? 0, landed: row?.landed ?? 0 };
 }
 
-/** The ids of rows whose stored key is not the one their fields make (left out of every query), up to UNREADABLE_PAGE; with `workspaceId` that workspace's alone. One call. */
-export async function unreadablePuts(deps: Deps, workspaceId?: string): Promise<string[]> {
+/**
+ * Resolves rows whose stored key is not the one their fields make (only hand-written SQL can make one):
+ * for each, ONE audit row direct_put_unreadable (the row's id, its workspace and the stored key, so an
+ * operator can find the object; a key the audit cannot hold is recorded as "unrecordable") and the row
+ * deleted, in one batch, with no storage call: no file is ever removed for such a row. Up to
+ * UNREADABLE_PAGE rows; with `workspaceId` that workspace's alone. Answers how many it resolved. One call,
+ * two when there are some; none on a database migration 0034 has not reached.
+ */
+export async function resolveUnreadable(deps: Deps, workspaceId?: string): Promise<number> {
   const scope = workspaceId === undefined ? "" : "workspace_id = ? AND ";
-  return beforeDirectToo(
-    async () => (await deps.db.all<{ id: string }>(`SELECT id FROM direct_put WHERE ${scope}NOT coalesce(${READABLE_SQL}, 0) ORDER BY id LIMIT ?`, [...(workspaceId === undefined ? [] : [workspaceId]), UNREADABLE_PAGE])).map((r) => r.id),
+  const rows = await beforeDirectToo(
+    () => deps.db.all<{ id: string; workspace_id: string; key: string }>(`SELECT id, workspace_id, key FROM direct_put WHERE ${scope}NOT coalesce(${READABLE_SQL}, 0) ORDER BY id LIMIT ?`, [...(workspaceId === undefined ? [] : [workspaceId]), UNREADABLE_PAGE]),
     async () => [],
   );
+  if (rows.length === 0) return 0;
+  const stmts: Stmt[] = [];
+  for (const r of rows) {
+    let audit: Stmt;
+    try {
+      audit = auditStatement(deps, { event: "direct_put_unreadable", workspaceId: r.workspace_id, subject: r.id, detail: { storage_key: r.key } });
+    } catch {
+      audit = auditStatement(deps, { event: "direct_put_unreadable", workspaceId: r.workspace_id, subject: r.id, detail: { storage_key: "unrecordable" } });
+    }
+    stmts.push(audit, { sql: `DELETE FROM direct_put WHERE id = ? AND workspace_id = ? AND NOT coalesce(${READABLE_SQL}, 0)`, params: [r.id, r.workspace_id] });
+  }
+  await deps.db.batch(stmts);
+  return rows.length;
 }
 
-/** The unreadable rows already said in this process: each is said once. */
-const said = new Set<string>();
-
-/** The line naming unreadable rows not said before in this process (ids only), or null. */
-export function unreadableLine(ids: string[]): string | null {
-  const fresh = ids.filter((id) => !said.has(id));
-  for (const id of fresh) said.add(id);
-  return fresh.length === 0 ? null : `upload clean-up: ${fresh.length} upload address rows whose key does not match their fields are left alone, and no file is removed for them: ${fresh.join(", ")}`;
+/** The line a run says when it resolved unreadable rows, counts only, or null. */
+export function unreadableLine(n: number): string | null {
+  return n === 0 ? null : `upload clean-up: ${n} upload address rows whose key does not match their fields were deleted without touching storage, each recorded in the audit with its stored key.`;
 }
 
 /** The clean-up a create runs in its own workspace (each create's sweep, src/uploads.ts and src/media.ts): CREATE_SWEEP_PUTS rows at most, and it never throws. */
@@ -709,7 +743,7 @@ export async function sweepDirectOnCreate(deps: Deps, workspaceId: string): Prom
 export async function sweepDirectWithin(deps: Deps, room: (cost: number) => boolean, max: number): Promise<DirectSweep & { stoppedEarly: boolean }> {
   if (directObjectsOf(deps) === undefined) return { ...NOTHING, stoppedEarly: false };
   let limit = 0;
-  while (limit < max && room(4 + limit + 1)) limit += 1;
+  while (limit < max && room(3 + limit + 1)) limit += 1;
   if (limit === 0) return { ...NOTHING, stoppedEarly: true };
   const s = await sweepDirect(deps, { limit });
   return { ...s, stoppedEarly: s.more };
@@ -750,7 +784,7 @@ export function directSweepLines(s: DirectSweep, dry?: { firstPass: number; seco
 /**
  * Removes a workspace's rows as its removal does (src/account-removal.ts, which the billing sweep's
  * removal uses too), within `room`. First the rows whose stored key is not their fields' own are
- * deleted without a storage call (no file is ever removed for them; one log line names their ids).
+ * resolved (resolveUnreadable: an audit row each with the stored key, the row deleted, no storage call).
  * Then, each look: every row of the workspace that is neither landed nor removed is claimed (none can
  * land from then on); a landed row is deleted (its object was the owner's, removed with it before); a
  * claimed row has its object removed, then is marked removed; a removed row whose late window and
@@ -768,10 +802,9 @@ export async function removeWorkspacePuts(deps: Deps, workspaceId: string, room:
   if (objects === undefined) return "done";
   for (;;) {
     if (!room(2)) return "more";
-    const bad = await unreadablePuts(deps, workspaceId);
-    if (bad.length === 0) break;
-    await deps.db.run(`DELETE FROM direct_put WHERE workspace_id = ? AND id IN (SELECT value FROM json_each(?)) AND NOT coalesce(${READABLE_SQL}, 0)`, [workspaceId, JSON.stringify(bad)]);
-    console.error(`account removal: ${bad.length} upload address rows whose key does not match their fields were deleted without touching storage: ${bad.join(", ")}`);
+    const n = await resolveUnreadable(deps, workspaceId);
+    if (n === 0) break;
+    console.error(`account removal: ${n} upload address rows whose key does not match their fields were deleted without touching storage, each recorded in the audit`);
   }
   for (;;) {
     if (!room(4 + REMOVAL_PAGE)) return "more";
@@ -780,7 +813,7 @@ export async function removeWorkspacePuts(deps: Deps, workspaceId: string, room:
       async () => {
         await deps.db.run(`UPDATE direct_put SET deleted_at = coalesce(deleted_at, ?) WHERE workspace_id = ? AND landed_at IS NULL AND removed_at IS NULL AND ${READABLE_SQL}`, [deps.now(), workspaceId]);
         return deps.db.all<Raw>(
-          `SELECT ${COLUMNS} FROM direct_put WHERE workspace_id = ? AND ${READABLE_SQL} AND (landed_at IS NOT NULL OR (deleted_at IS NOT NULL AND removed_at IS NULL) OR (removed_at < ? AND expires_at < ?)) ORDER BY expires_at, id LIMIT ?`,
+          `SELECT ${COLUMNS} FROM direct_put WHERE workspace_id = ? AND ${READABLE_SQL} AND (landed_at IS NOT NULL OR (deleted_at IS NOT NULL AND removed_at IS NULL) OR (expires_at < ? AND (removed_at < ? OR removed_at < expires_at + ${LATE_LANDING_MS}))) ORDER BY expires_at, id LIMIT ?`,
           [workspaceId, floor, floor, REMOVAL_PAGE],
         );
       },

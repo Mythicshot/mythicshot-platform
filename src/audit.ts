@@ -85,6 +85,10 @@ export const AUDIT_EVENTS = [
   "brand_logo_removed",
   // A workspace's own stamp (src/workspace-brand.ts): its choice or its corner changed. Ids only.
   "brand_stamp_changed",
+  // An upload address row whose stored key does not match its own fields (only hand-written SQL can
+  // make one, src/direct-record.ts) was deleted without touching storage: the row's id as the subject,
+  // its workspace, and the stored key, so an operator can find the object. Never a name.
+  "direct_put_unreadable",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 
@@ -167,8 +171,16 @@ function checkWord(s: unknown): asserts s is string {
   if (typeof s !== "string" || !WORD.test(s) || SECRET_PREFIX.test(s) || LONG_HEX.test(s)) refuse();
 }
 
+/**
+ * A storage key in the private store as an upload address row may hold one (migration 0034): `u/` or
+ * `m/`, then lowercase letters, digits, dots, underscores, slashes and hyphens, at most 200 in all.
+ * Taken only as the `storage_key` of a direct_put_unreadable row, and only without a run of 32 hex
+ * characters or a secret's prefix, as every other value.
+ */
+const STORAGE_KEY = /^[um]\/[a-z0-9._\/-]{1,198}$/;
+
 /** The detail as JSON text, or null when there is none. */
-function detailText(detail: unknown): string | null {
+function detailText(detail: unknown, event?: string): string | null {
   if (detail === undefined || detail === null) return null;
   if (typeof detail !== "object" || Array.isArray(detail)) refuse();
   const proto: unknown = Object.getPrototypeOf(detail);
@@ -184,6 +196,9 @@ function detailText(detail: unknown): string | null {
       out[key] = null;
     } else if (typeof value === "number") {
       if (!Number.isSafeInteger(value)) refuse();
+      out[key] = value;
+    } else if (event === "direct_put_unreadable" && key === "storage_key") {
+      if (typeof value !== "string" || !STORAGE_KEY.test(value) || SECRET_PREFIX.test(value) || LONG_HEX.test(value)) refuse();
       out[key] = value;
     } else {
       checkWord(value);
@@ -230,7 +245,7 @@ export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneCh
   const userId = idField(e.userId);
   const workspaceId = idField(e.workspaceId);
   const subject = idField(e.subject);
-  const detail = detailText(e.detail);
+  const detail = detailText(e.detail, e.event);
   const values = [newAuditId(), deps.now(), e.event, userId, workspaceId, subject, detail];
   if (opts.onlyIf !== undefined) {
     return { sql: `INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${opts.onlyIf.sql}`, params: [...values, ...opts.onlyIf.params] };

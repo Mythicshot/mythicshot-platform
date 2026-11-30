@@ -34,7 +34,7 @@
 -- The first statement fails on a database that already has this migration, so a second application
 -- stops before it changes anything.
 CREATE TABLE direct_put (
-  id TEXT PRIMARY KEY NOT NULL CHECK (length(CAST(id AS BLOB)) = 27 AND substr(id, 1, 3) = 'dp_' AND substr(id, 4) NOT GLOB '*[^0-9a-f]*'),
+  id TEXT PRIMARY KEY NOT NULL CHECK (length(CAST(id AS BLOB)) = 28 AND substr(id, 1, 4) = 'put_' AND substr(id, 5) NOT GLOB '*[^0-9a-f]*'),
   workspace_id TEXT NOT NULL CHECK (length(CAST(workspace_id AS BLOB)) = 27 AND substr(workspace_id, 1, 3) = 'ws_' AND substr(workspace_id, 4) NOT GLOB '*[^0-9a-f]*'),
   owner_kind TEXT NOT NULL CHECK (owner_kind IN ('upload', 'media')),
   owner_id TEXT NOT NULL CHECK (

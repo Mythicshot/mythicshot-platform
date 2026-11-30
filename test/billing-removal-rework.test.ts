@@ -772,3 +772,43 @@ describe("round 5", () => {
 });
 
 void removalDayOf;
+
+describe("a removal that only waits for upload addresses still landing (Plan 7a, card U3)", () => {
+  it("is held for the run after one pass: no further Stripe check, no extra audit row, and the other removal in the same run goes on; the next run after the window finishes it", async () => {
+    const s = await site();
+    const removedKeys: string[] = [];
+    s.deps.directObjects = { inspect: async () => null, remove: async (key) => void removedKeys.push(key) };
+    // Both A and B are due for removal on the same day.
+    for (const [side, n] of [[s.a, "A"], [s.b, "B"]] as const) {
+      await ended(s, side, ENDED_AT, n);
+      await s.deps.db.run("UPDATE workspace SET subscription_status = 'unpaid' WHERE id = ?", [side.workspaceId]);
+      s.stripe.subscription(`sub_${n}`, `cus_${n}`, "unpaid", { periodEnd: Math.floor(ENDED_AT / 1000) });
+      await warned(s, side, ENDED_DAY, ENDED_WARNINGS);
+    }
+    s.at(at3(4, 14));
+    // B holds an upload address handed out a moment ago: its file may still land for the next hour.
+    const owner = "med_" + "4".repeat(24);
+    const claim = "5".repeat(24);
+    await s.deps.db.run(
+      "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'media', ?, 0, ?, ?, 10, ?, 'image/png', ?, ?)",
+      ["put_" + claim, s.b.workspaceId, owner, claim, `m/${owner}/part-000.${claim}`, "a".repeat(64), s.now() - 1000, s.now() + 180_000],
+    );
+    const subB = () => s.stripe.calls.filter((c) => c.path.includes("sub_B")).length;
+    await sweep(s);
+    expect(await exists(s.deps, s.a.workspaceId)).toBe(false);
+    expect(await exists(s.deps, s.b.workspaceId)).toBe(true);
+    expect(removedKeys).toEqual([`m/${owner}/part-000.${claim}`]);
+    expect(await audits(s.deps, s.b.workspaceId, "billing_removal_step")).toEqual([]);
+    const afterFirst = subB();
+    // One pass: a second sweep in the same window makes one more pass and no more than one more check.
+    await sweep(s);
+    expect(subB() - afterFirst).toBeLessThanOrEqual(1);
+    expect(await audits(s.deps, s.b.workspaceId, "billing_removal_step")).toEqual([]);
+    expect(await exists(s.deps, s.b.workspaceId)).toBe(true);
+    // A day later the window is long over: the next run finishes it.
+    s.at(at3(4, 15));
+    await sweep(s);
+    expect(await exists(s.deps, s.b.workspaceId)).toBe(false);
+    expect(removedKeys).toEqual([`m/${owner}/part-000.${claim}`, `m/${owner}/part-000.${claim}`]);
+  });
+});

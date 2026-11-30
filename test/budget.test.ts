@@ -24,7 +24,7 @@ const T0 = 1_800_000_000_000;
 const HOUR = 3_600_000;
 
 /** The calls of the worst media create (pinned below). */
-const MEDIA_WORST_CREATE = 33;
+const MEDIA_WORST_CREATE = 32;
 const highest = new Map<string, number>();
 function noted(r: Call, route: string): Call {
   expect(r.calls, route).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
@@ -270,7 +270,7 @@ describe("the call budget, route by route", () => {
   }, 600_000);
 
   /**
-   * The worst refused create. `direct`: on a site that can sign upload addresses, with more of them
+   * The worst refused create. `direct`: on a store that can remove direct objects, with more upload addresses
    * due for the clean-up than a create takes (src/direct-record.ts): that create's sweep takes
    * CREATE_SWEEP_PUTS of them, at 2 + CREATE_SWEEP_PUTS calls more.
    */
@@ -317,7 +317,7 @@ describe("the call budget, route by route", () => {
         const claim = i.toString(16).padStart(24, "0");
         await deps.db.run(
           "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'upload', ?, 1, ?, ?, 10, ?, 'image/png', ?, ?)",
-          ["dp_" + claim, a.workspaceId, owner, claim, claimedStepKey(owner, 1, claim, "png"), "a".repeat(64), due - 180_000, due],
+          ["put_" + claim, a.workspaceId, owner, claim, claimedStepKey(owner, 1, claim, "png"), "a".repeat(64), due - 180_000, due],
         );
       }
     }
@@ -329,18 +329,19 @@ describe("the call budget, route by route", () => {
     return { calls: refused.calls, removed };
   }
 
-  it("the worst refused create: a replace with hashes, five stale uploads to sweep, a second try, and still no room", async () => {
+  it("the worst refused create on a site whose files are on disk (no store to remove direct objects): a replace with hashes, five stale uploads to sweep, a second try, and still no room", async () => {
     // 2 authentication, the chapter, 17 for the sweep, 4 housekeeping, the pictures, and
     // twice: the batch, one look, the cap and the chapter, usage.
     expect((await worstRefusedCreate(false)).calls).toBe(33);
   }, 600_000);
 
-  it("the worst refused create on a site that can sign upload addresses, with more of them due than a create cleans up", async () => {
+  it("the true worst refused create, on a store that can remove direct objects (every Worker, Node on R2), with more of them due than a create cleans up", async () => {
     // The same 33, and the clean-up of the workspace's unused upload addresses: its read, its claim,
-    // a removal for each of CREATE_SWEEP_PUTS of them, and its batch.
+    // a removal for each of CREATE_SWEEP_PUTS of them (one), and its batch: 37, three under the budget.
     const r = await worstRefusedCreate(true);
     expect(r.calls).toBe(33 + 3 + CREATE_SWEEP_PUTS);
-    expect(r.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
+    expect(r.calls).toBe(37);
+    expect(r.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 3);
     expect(r.removed).toHaveLength(CREATE_SWEEP_PUTS);
   }, 600_000);
 
@@ -366,7 +367,7 @@ describe("the call budget, route by route", () => {
       const claim = i.toString(16).padStart(24, "0");
       stmts.push({
         sql: "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'media', ?, 0, ?, ?, 10, ?, 'image/png', ?, ?)",
-        params: ["dp_" + claim, a.workspaceId, owner, claim, `m/${owner}/part-000.${claim}`, "a".repeat(64), due - 180_000, due],
+        params: ["put_" + claim, a.workspaceId, owner, claim, `m/${owner}/part-000.${claim}`, "a".repeat(64), due - 180_000, due],
       });
     }
     await deps.db.batch(stmts);
@@ -374,7 +375,7 @@ describe("the call budget, route by route", () => {
     expect(made.status, made.text).toBe(201);
     expect(removed).toHaveLength(CREATE_SWEEP_PUTS);
     // 2 authentication, the rate limit, 24 for the media sweep, 3 + CREATE_SWEEP_PUTS for the
-    // upload addresses (the read, the claim, the removals, the batch), the insert.
+    // upload addresses (the read, the claim, the removal, the batch), the insert: 32.
     expect(made.calls).toBe(MEDIA_WORST_CREATE);
     expect(made.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 5);
   });

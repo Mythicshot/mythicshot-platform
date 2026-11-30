@@ -11,7 +11,7 @@
 // budget stays as it was. No platform API.
 import { billingSweep, sweepLines } from "./billing-sweep.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
-import { directSweepLines, sweepDirectWithin, unreadableLine, unreadablePuts } from "./direct-record.ts";
+import { directSweepLines, resolveUnreadable, sweepDirectWithin, unreadableLine } from "./direct-record.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { recordingMailer } from "./mail-record.ts";
 import { monitorLines, runMonitor } from "./monitor.ts";
@@ -33,8 +33,8 @@ export type ScheduledParts = { monitor(): Promise<void>; billing(): Promise<void
 
 /**
  * The most rows of unused upload addresses one scheduled run cleans up, fewer when the budget left is
- * smaller: one removal (one call) per row, plus its read, its claim (and a read back when a row changed
- * meanwhile), its batch, the look for unreadable rows and the two notes of the timer job, so at most 17
+ * smaller: one removal (one call) per row, plus its read, its claim, its batch, the look for unreadable
+ * rows and their one batch, and the two notes of the timer job, so at most 17
  * calls, leaving the audit trim after it its share. Rows not reached wait for the next run.
  */
 export const DIRECT_SWEEP_PER_RUN = 10;
@@ -87,7 +87,7 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
       for (const line of directSweepLines(s)) log(line);
       if (s.stoppedEarly) log("upload clean-up: stopped at its share of the call budget; the next run goes on");
       if (room(2)) {
-        const bad = unreadableLine(await unreadablePuts(d));
+        const bad = unreadableLine(await resolveUnreadable(d));
         if (bad !== null) error(bad);
       }
       if (room(1)) await noteJobEnded(d, "direct-sweep");

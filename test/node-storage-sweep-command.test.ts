@@ -140,7 +140,7 @@ describe("storage-sweep with the files on R2: the clean-up of unused upload addr
       const db = new NodeDb(join(s.dir, "db.sqlite"));
       try {
         db.raw.prepare("INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at, landed_at, landed_by, deleted_at, removed_at) VALUES (?, ?, ?, ?, ?, ?, ?, 10, ?, 'image/png', ?, ?, ?, ?, ?, ?)").run(
-          "dp_" + claim, ws, kind, owner, n, claim, key, "f".repeat(64), expires - 180_000, expires, landed, landed === null ? null : "e".repeat(24), removed, removed,
+          "put_" + claim, ws, kind, owner, n, claim, key, "f".repeat(64), expires - 180_000, expires, landed, landed === null ? null : "e".repeat(24), removed, removed,
         );
       } finally {
         db.close();

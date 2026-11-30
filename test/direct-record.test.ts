@@ -13,6 +13,7 @@ import { metered } from "../src/budget.ts";
 import { DIRECT_LIFETIME_SECONDS } from "../src/direct.ts";
 import {
   ADOPT_MARGIN_MS,
+  MAX_PUTS_PER_NUMBER,
   CREATE_SWEEP_PUTS,
   DIRECT_UPLOAD_BYTES_SQL,
   LATE_LANDING_MS,
@@ -54,14 +55,17 @@ afterEach(() => vi.restoreAllMocks());
 function fakeObjects() {
   const removed: string[] = [];
   const failing = new Set<string>();
+  /** What the store holds, by key: its size. A write lands with `land`. */
+  const held = new Map<string, number>();
   const store: DirectObjects = {
     inspect: async () => null,
     remove: async (key: DirectKey) => {
       if (failing.has(key)) throw new Error("the store refused");
       removed.push(key);
+      held.delete(key);
     },
   };
-  return { store, removed, failing };
+  return { store, removed, failing, held, land: (key: string, bytes: number) => void held.set(key, bytes), stored: () => [...held.values()].reduce((a, b) => a + b, 0) };
 }
 
 /** A signer that signs nothing here (no route hands out an address yet). */
@@ -125,10 +129,10 @@ async function unreadableRows(deps: Deps, ws: string, owner: DirectOwner, count:
   const ids: string[] = [];
   for (let i = 1; i <= count; i++) {
     const c = i.toString(16).padStart(24, "0");
-    ids.push("dp_" + c);
+    ids.push("put_" + c);
     await deps.db.run(
       "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'media', ?, ?, ?, ?, 10, ?, 'image/gif', 1, 2)",
-      ["dp_" + c, ws, owner.id, 100 + i, c, partKey(owner.id, 100 + i, "e".repeat(24)), SHA],
+      ["put_" + c, ws, owner.id, 100 + i, c, partKey(owner.id, 100 + i, "e".repeat(24)), SHA],
     );
   }
   return ids;
@@ -280,11 +284,14 @@ describe("the usage rule", () => {
     // Aborted (closing): the reservation stops counting and the rows count in its place.
     await s.deps.db.run("UPDATE upload SET closing_at = ? WHERE id = ?", [T0, up.id]);
     expect((await usageOf(s.deps, ws)).uploads).toBe(STEP_BYTES[0] + STEP_BYTES[1]);
-    // Gone: still counted; claimed but not removed: still counted; removed: not.
+    // Gone: still counted; claimed but not removed: still counted; removed before its window ended:
+    // still counted (a slow write may still land); removed once its window ended: not.
     await s.deps.db.batch([{ sql: "DELETE FROM upload WHERE id = ?", params: [up.id] }]);
     await s.deps.db.run("UPDATE direct_put SET deleted_at = ? WHERE id = ?", [T0, p1.id]);
     expect((await usageOf(s.deps, ws)).uploads).toBe(STEP_BYTES[0] + STEP_BYTES[1]);
     await s.deps.db.run("UPDATE direct_put SET removed_at = ? WHERE id = ?", [T0, p1.id]);
+    expect((await usageOf(s.deps, ws)).uploads).toBe(STEP_BYTES[0] + STEP_BYTES[1]);
+    await s.deps.db.run("UPDATE direct_put SET removed_at = expires_at + ? WHERE id = ?", [LATE_LANDING_MS, p1.id]);
     expect((await usageOf(s.deps, ws)).uploads).toBe(STEP_BYTES[1]);
     await s.deps.db.run("UPDATE direct_put SET landed_at = ?, landed_by = ? WHERE id = ?", [T0, "e".repeat(24), p2.id]);
     expect(await usageOf(s.deps, ws)).toEqual(base);
@@ -295,10 +302,10 @@ describe("the usage rule", () => {
     const ghost = "up_" + "2".repeat(24);
     await s.deps.db.run(
       "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'upload', ?, 1, ?, ?, 777, ?, 'image/png', ?, ?)",
-      ["dp_" + "1".repeat(24), ws, ghost, "3".repeat(24), claimedStepKey(ghost, 1, "3".repeat(24), "png"), SHA, T0, T0 + LIFE],
+      ["put_" + "1".repeat(24), ws, ghost, "3".repeat(24), claimedStepKey(ghost, 1, "3".repeat(24), "png"), SHA, T0, T0 + LIFE],
     );
     expect((await usageOf(s.deps, ws)).used).toBe(committed.used + 777);
-    await s.deps.db.run("DELETE FROM direct_put WHERE id = ?", ["dp_" + "1".repeat(24)]);
+    await s.deps.db.run("DELETE FROM direct_put WHERE id = ?", ["put_" + "1".repeat(24)]);
 
     // An item's rows always count, in its kind's part; past their time too, until the first pass removes them.
     const img = await openItem(s.deps, s.a.token, "image");
@@ -315,64 +322,129 @@ describe("the usage rule", () => {
     expect((await usageOf(s.deps, s.b.workspaceId)).used).toBe(0);
   });
 
-  it("the SQL and the TS rule agree in every state, through the hostile sequence of fresh addresses for one step over an hour", SLOW, async () => {
+  /** The SQL and the TS rule over every row of the workspace, held equal; answers the bytes they count. */
+  async function counted(deps: Deps, ws: string): Promise<number> {
+    const rows = await deps.db.all<Json>(
+      `SELECT d.*, EXISTS (SELECT 1 FROM upload u WHERE u.id = d.owner_id AND u.workspace_id = d.workspace_id AND u.closing_at IS NULL) AS open,
+              NOT EXISTS (SELECT 1 FROM direct_put dn WHERE dn.workspace_id = d.workspace_id AND dn.owner_kind = d.owner_kind AND dn.owner_id = d.owner_id AND dn.n = d.n AND (dn.created_at > d.created_at OR (dn.created_at = d.created_at AND dn.id > d.id))) AS newest
+         FROM direct_put d WHERE d.workspace_id = ?`,
+      [ws],
+    );
+    let up = 0;
+    let image = 0;
+    let clip = 0;
+    for (const r of rows) {
+      const c = directCountedBytes({ ownerKind: r.owner_kind, landedAt: r.landed_at, removedAt: r.removed_at, expiresAt: r.expires_at, bytes: r.bytes }, { uploadOpen: r.open === 1, newest: r.newest === 1 });
+      if (r.owner_kind === "upload") up += c;
+      else if (r.content_type === "image/gif" || r.content_type === "video/mp4") clip += c;
+      else image += c;
+    }
+    const sql = `SELECT ${DIRECT_UPLOAD_BYTES_SQL} AS up, ${directMediaBytesSql()} AS media, ${directMediaBytesSql("image")} AS image, ${directMediaBytesSql("clip")} AS clip FROM (SELECT ? AS ws) p`;
+    const got = (await deps.db.first<{ up: number; media: number; image: number; clip: number }>(sql, [ws]))!;
+    expect([got.up, got.image, got.clip, got.media]).toEqual([up, image, clip, image + clip]);
+    return up + image + clip;
+  }
+
+  it("a slow write that lands after recordPut removed it early is counted until the second pass removes it: no moment leaves stored bytes uncounted", SLOW, async () => {
     const s = await site();
     const ws = s.a.workspaceId;
-    const check = async () => {
-      const rows = await s.deps.db.all<Json>("SELECT d.*, EXISTS (SELECT 1 FROM upload u WHERE u.id = d.owner_id AND u.workspace_id = d.workspace_id AND u.closing_at IS NULL) AS open FROM direct_put d WHERE d.workspace_id = ?", [ws]);
-      let up = 0;
-      let image = 0;
-      let clip = 0;
-      for (const r of rows) {
-        const c = directCountedBytes({ ownerKind: r.owner_kind, landedAt: r.landed_at, removedAt: r.removed_at, bytes: r.bytes }, r.open === 1);
-        if (r.owner_kind === "upload") up += c;
-        else if (r.content_type === "image/gif" || r.content_type === "video/mp4") clip += c;
-        else image += c;
-      }
-      const sql = `SELECT ${DIRECT_UPLOAD_BYTES_SQL} AS up, ${directMediaBytesSql()} AS media, ${directMediaBytesSql("image")} AS image, ${directMediaBytesSql("clip")} AS clip FROM (SELECT ? AS ws) p`;
-      const got = (await s.deps.db.first<{ up: number; media: number; image: number; clip: number }>(sql, [ws]))!;
-      expect([got.up, got.image, got.clip, got.media]).toEqual([up, image, clip, image + clip]);
-      return up + image + clip;
-    };
-    // The hostile sequence: a fresh address for step 1 every time the last one expires, for over an hour.
     const up = await openUpload(s.deps, s.a.token);
     const open = await usageOf(s.deps, ws);
-    for (let i = 0; i < 25; i++) {
-      ok(await put(s.deps, ws, up, 1));
-      expect(await usageOf(s.deps, ws)).toEqual(open);
-      expect(await check()).toBe(0);
-      // At most one row of the step is ever neither landed nor removed.
-      expect((await s.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM direct_put WHERE owner_id = ? AND n = 1 AND landed_at IS NULL AND removed_at IS NULL", [up.id]))!.n).toBe(1);
+    // What step 1 holds in the store is never more than its share of the reservation plus what its rows count.
+    const holds = async () => {
+      const extra = (await usageOf(s.deps, ws)).uploads - open.uploads;
+      expect(extra).toBe(await counted(s.deps, ws));
+      expect(s.fake.stored()).toBeLessThanOrEqual(STEP_BYTES[0] + extra);
+      return extra;
+    };
+    const first = ok(await put(s.deps, ws, up, 1));
+    s.fake.land(first.key, STEP_BYTES[0]);
+    expect(await holds()).toBe(0);
+    s.advance(LIFE + 1);
+    // A retry: the old object is removed at once, so the client need not wait an hour.
+    const second = ok(await put(s.deps, ws, up, 1));
+    expect(s.fake.held.has(first.key)).toBe(false);
+    expect(await holds()).toBe(STEP_BYTES[0]);
+    // The slow write under the first address lands now, after its removal; then the second lands too.
+    s.fake.land(first.key, STEP_BYTES[0]);
+    expect(await holds()).toBe(STEP_BYTES[0]);
+    s.fake.land(second.key, STEP_BYTES[0]);
+    expect(await holds()).toBe(STEP_BYTES[0]);
+    // Past the first's late window it still counts, until the second pass removes it again and forgets it.
+    s.setNow(first.expiresAt + LATE_LANDING_MS + 1);
+    expect(await holds()).toBe(STEP_BYTES[0]);
+    expect(await dueDirect(s.deps)).toEqual({ firstPass: 0, secondPass: 1, landed: 0 });
+    expect(await sweepDirect(s.deps, { workspaceId: ws, limit: 5 })).toMatchObject({ secondPass: 1 });
+    expect(s.fake.held.has(first.key)).toBe(false);
+    expect(await holds()).toBe(0);
+    expect(await rowsOfWs(s.deps, ws)).toHaveLength(1);
+  });
+
+  it("three addresses for one step at once, the fourth within the hour busy; each retry counts exactly one step more, until its window ends and the second pass runs", SLOW, async () => {
+    const s = await site();
+    const ws = s.a.workspaceId;
+    const up = await openUpload(s.deps, s.a.token);
+    const open = await usageOf(s.deps, ws);
+    const extra = async () => (await usageOf(s.deps, ws)).uploads - open.uploads;
+    const made = [];
+    for (let i = 0; i < MAX_PUTS_PER_NUMBER; i++) {
+      made.push(ok(await put(s.deps, ws, up, 1)));
+      expect(await extra()).toBe(i * STEP_BYTES[0]);
+      expect(await extra()).toBe(await counted(s.deps, ws));
       s.advance(LIFE + 1);
     }
-    expect(s.now() - T0).toBeGreaterThan(LATE_LANDING_MS);
-    expect(s.fake.removed).toHaveLength(24);
-    // Closed: exactly the one row not removed counts, the step's declared bytes; the removed ones never count.
-    await s.deps.db.run("UPDATE upload SET closing_at = ? WHERE id = ?", [s.now(), up.id]);
-    expect(await check()).toBe(STEP_BYTES[0]);
-    expect((await usageOf(s.deps, ws)).uploads).toBe(STEP_BYTES[0]);
-    // Every other state, written by hand, for owners open, closing, gone and of another workspace.
+    expect(await put(s.deps, ws, up, 1)).toEqual({ ok: false, reason: "busy" });
+    // Another step is not held back by it.
+    expect((await put(s.deps, ws, up, 2)).ok).toBe(true);
+    // The first two windows end: the second pass removes their objects again and forgets them; the count falls back.
+    s.setNow(made[1].expiresAt + LATE_LANDING_MS + 1);
+    await sweepDirect(s.deps, { workspaceId: ws, limit: 10 });
+    expect(await extra()).toBe(0);
+    // A full hour after the first, a fourth address may be given.
+    s.setNow(T0 + LATE_LANDING_MS + 1);
+    expect((await put(s.deps, ws, up, 1)).ok).toBe(true);
+  });
+
+  it("the SQL and the TS rule agree in every state of every kind of owner", SLOW, async () => {
+    const s = await site();
+    const ws = s.a.workspaceId;
+    const up = await openUpload(s.deps, s.a.token);
+    const closing = await openUpload(s.deps, s.a.token);
+    await s.deps.db.run("UPDATE upload SET closing_at = ? WHERE id = ?", [T0, closing.id]);
     const upB = await openUpload(s.deps, s.b.token);
-    const owners: DirectOwner[] = [await openUpload(s.deps, s.a.token), up, { kind: "upload", id: "up_" + "9".repeat(24) }, upB, { kind: "media", id: "med_" + "8".repeat(24) }];
-    const states: [number | null, string | null, number | null, number | null][] = [[null, null, null, null], [T0, "e".repeat(24), null, null], [null, null, T0, null], [null, null, T0, T0]];
+    const owners: DirectOwner[] = [up, closing, { kind: "upload", id: "up_" + "9".repeat(24) }, upB, { kind: "media", id: "med_" + "8".repeat(24) }];
+    const states: [number | null, string | null, number | null, number | null][] = [
+      [null, null, null, null],
+      [T0, "e".repeat(24), null, null],
+      [null, null, T0, null],
+      [null, null, T0, T0],
+      [null, null, T0, T0 + LIFE + LATE_LANDING_MS],
+    ];
     let n = 100;
     for (const o of owners)
       for (const [landed, by, deleted, removed] of states)
-        for (const type of o.kind === "upload" ? ["image/png", "image/jpeg"] : ["image/png", "image/jpeg", "image/gif", "video/mp4"]) {
-          n += 1;
-          const c = n.toString(16).padStart(24, "0");
-          const key = o.kind === "upload" ? claimedStepKey(o.id, n, c, type === "image/png" ? "png" : "jpg") : partKey(o.id, n, c);
-          await s.deps.db.run(
-            "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at, landed_at, landed_by, deleted_at, removed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ["dp_" + c, ws, o.kind, o.id, n, c, key, n, SHA, type, T0, T0 + LIFE, landed, by, deleted, removed],
-          );
-        }
-    expect(await check()).toBeGreaterThan(STEP_BYTES[0]);
-    expect(directCountedBytes({ ownerKind: "upload", landedAt: null, removedAt: null, bytes: 5 }, true)).toBe(0);
-    expect(directCountedBytes({ ownerKind: "upload", landedAt: null, removedAt: null, bytes: 5 }, false)).toBe(5);
-    expect(directCountedBytes({ ownerKind: "media", landedAt: null, removedAt: null, bytes: 5 }, true)).toBe(5);
-    expect(directCountedBytes({ ownerKind: "media", landedAt: 1, removedAt: null, bytes: 5 }, false)).toBe(0);
-    expect(directCountedBytes({ ownerKind: "upload", landedAt: null, removedAt: 1, bytes: 5 }, false)).toBe(0);
+        for (const type of o.kind === "upload" ? ["image/png", "image/jpeg"] : ["image/png", "image/jpeg", "image/gif", "video/mp4"])
+          for (const age of [0, 1]) {
+            // Two rows of one number, an older and a newer, so "newest" means something.
+            n += age === 0 ? 1 : 0;
+            const c = (n * 2 + age).toString(16).padStart(24, "0");
+            const key = o.kind === "upload" ? claimedStepKey(o.id, n, c, type === "image/png" ? "png" : "jpg") : partKey(o.id, n, c);
+            await s.deps.db.run(
+              "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at, landed_at, landed_by, deleted_at, removed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              // The older row of each pair was cleared early by a retry (claimed and removed at once).
+              ["put_" + c, ws, o.kind, o.id, n, c, key, n, SHA, type, T0 + age, T0 + age + LIFE, age === 0 ? null : landed, age === 0 ? null : by, age === 0 ? T0 : deleted, age === 0 ? T0 : removed],
+            );
+          }
+    expect(await counted(s.deps, ws)).toBeGreaterThan(0);
+    const rule = directCountedBytes;
+    const row = { ownerKind: "upload" as const, landedAt: null, removedAt: null, expiresAt: T0, bytes: 5 };
+    expect(rule(row, { uploadOpen: true, newest: true })).toBe(0);
+    expect(rule(row, { uploadOpen: true, newest: false })).toBe(5);
+    expect(rule(row, { uploadOpen: false, newest: true })).toBe(5);
+    expect(rule({ ...row, ownerKind: "media" }, { uploadOpen: true, newest: true })).toBe(5);
+    expect(rule({ ...row, landedAt: 1 }, { uploadOpen: false, newest: false })).toBe(0);
+    expect(rule({ ...row, removedAt: T0 + LATE_LANDING_MS - 1 }, { uploadOpen: false, newest: false })).toBe(5);
+    expect(rule({ ...row, removedAt: T0 + LATE_LANDING_MS }, { uploadOpen: false, newest: false })).toBe(0);
   });
 });
 
@@ -531,7 +603,7 @@ describe("the clean-up", () => {
     expect((await rowsOfWs(s.deps, ws)).every((r) => r.removed_at !== null)).toBe(true);
   });
 
-  it("rows whose key is not their fields' own never fill a slot, are said once by id, and nothing is removed for them", async () => {
+  it("rows whose key is not their fields' own never fill a slot; the scheduled step records each in the audit with its stored key and deletes it, removing nothing", async () => {
     const s = await site();
     const ws = s.a.workspaceId;
     const clip = await openItem(s.deps, s.a.token, "clip", 20_000_000);
@@ -545,12 +617,18 @@ describe("the clean-up", () => {
     const say = (l: string) => void lines.push(l);
     await scheduledParts(s.deps, NO_OPTS, say, say).direct();
     expect([...s.fake.removed].sort()).toEqual(good.map((p) => p.key).sort());
-    const said = lines.filter((l) => l.includes("whose key does not match"));
-    expect(said).toHaveLength(1);
-    expect(said[0]).toContain(bad.slice(0, 10).join(", "));
+    const audits = () => s.deps.db.all<Json>("SELECT workspace_id, subject, detail FROM audit WHERE event = 'direct_put_unreadable' ORDER BY subject");
+    expect(await audits()).toHaveLength(10);
     await scheduledParts(s.deps, NO_OPTS, say, say).direct();
-    expect(lines.filter((l) => l.includes("whose key does not match"))).toHaveLength(1);
-    expect((await s.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM direct_put WHERE id IN (SELECT value FROM json_each(?))", [JSON.stringify(bad)]))!.n).toBe(12);
+    const all = await audits();
+    expect(all.map((r) => r.subject)).toEqual([...bad].sort());
+    for (const r of all) {
+      expect(r.workspace_id).toBe(ws);
+      expect(JSON.parse(r.detail).storage_key).toMatch(new RegExp(`^m/${clip.id}/part-1[0-9]{2}\\.e{24}$`));
+    }
+    expect(lines.filter((l) => l.includes("whose key does not match"))).toHaveLength(2);
+    expect((await s.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM direct_put WHERE id IN (SELECT value FROM json_each(?))", [JSON.stringify(bad)]))!.n).toBe(0);
+    expect(s.fake.removed.some((k) => k.includes(".eeee"))).toBe(false);
   });
 
   it("each create's sweep cleans at most CREATE_SWEEP_PUTS rows of the caller's own workspace, and none of another", SLOW, async () => {
@@ -607,13 +685,13 @@ describe("the clean-up", () => {
     s.advance(LIFE + LATE_LANDING_MS + 1);
     let m = metered(s.deps);
     let r = await sweepDirectWithin(m.deps, (cost) => cost <= 8, 10);
-    expect([r.firstPass, r.stoppedEarly]).toEqual([4, true]);
+    expect([r.firstPass, r.stoppedEarly]).toEqual([5, true]);
     m = metered(s.deps);
-    r = await sweepDirectWithin(m.deps, (cost) => cost <= 4, 10);
+    r = await sweepDirectWithin(m.deps, (cost) => cost <= 3, 10);
     expect([r.looked, r.stoppedEarly, m.calls()]).toEqual([0, true, 0]);
     m = metered(s.deps);
-    r = await sweepDirectWithin(m.deps, (cost) => cost <= 8, 4);
-    expect([r.firstPass, r.stoppedEarly]).toEqual([4, false]);
+    r = await sweepDirectWithin(m.deps, (cost) => cost <= 8, 3);
+    expect([r.firstPass, r.stoppedEarly]).toEqual([3, false]);
   });
 
   it("on a site whose files are on disk, forget, the clean-up, the removal and the scheduled step make no call", async () => {
@@ -686,7 +764,7 @@ describe("a workspace's removal", () => {
     expect((await rowsOfWs(deps, b.workspaceId)).map((r) => [r.id, r.deleted_at])).toEqual([[b1.id, null]]);
   });
 
-  it("rows whose key is not their fields' own do not hold the removal back: deleted without a storage call, said by id", SLOW, async () => {
+  it("rows whose key is not their fields' own do not hold the removal back: recorded in the audit and deleted without a storage call", SLOW, async () => {
     const w = await removalSite(true);
     const { deps, a, fake } = w;
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -697,6 +775,7 @@ describe("a workspace's removal", () => {
     expect([done.status, done.json], done.text).toEqual([200, { deleted: true }]);
     expect(fake.removed).toEqual([]);
     expect(err.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith("account removal:") && l.includes("without touching storage"))).toHaveLength(2);
+    expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM audit WHERE event = 'direct_put_unreadable' AND workspace_id = ?", [a.workspaceId]))!.n).toBe(12);
   });
 
   it("on a site whose files are on disk the last batch takes the rows with the workspace, and no object is asked about", SLOW, async () => {
@@ -726,7 +805,7 @@ describe("a database migration 0034 has not reached yet", () => {
     const u = await usageOf(deps, a.workspaceId);
     expect(await put(deps, a.workspaceId, up, 1)).toEqual({ ok: false, reason: "before" });
     expect(await openPuts(deps, a.workspaceId, item)).toEqual([]);
-    expect(await adopt(deps, a.workspaceId, item, ["dp_" + "0".repeat(24)])).toEqual([]);
+    expect(await adopt(deps, a.workspaceId, item, ["put_" + "0".repeat(24)])).toEqual([]);
     expect(await forget(deps, a.workspaceId, item)).toEqual({ keys: [], removed: 0 });
     expect(await sweepDirect(deps, { limit: 5 })).toMatchObject({ looked: 0 });
     expect(await dueDirect(deps)).toEqual({ firstPass: 0, secondPass: 0, landed: 0 });

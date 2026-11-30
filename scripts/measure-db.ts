@@ -751,7 +751,7 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
       const claim = `${up.slice(3, 25)}${String(n % 100).padStart(2, "0")}`;
       const made = NOW - 30_000;
       f.put("direct_put", "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'upload', ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
-        `dp_${claim}`, ws, up, n, claim, claimedStepKey(up, n, claim, type), Math.min(2_000_000, Math.max(1, s.bytes)), `${ws.slice(3)}${up.slice(3)}${ws.slice(3)}`.slice(0, 64), type === "png" ? "image/png" : "image/jpeg", made, made + DIRECT_LIFETIME_SECONDS * 1000 + SIGN_MARGIN_MS,
+        `put_${claim}`, ws, up, n, claim, claimedStepKey(up, n, claim, type), Math.min(2_000_000, Math.max(1, s.bytes)), `${ws.slice(3)}${up.slice(3)}${ws.slice(3)}`.slice(0, 64), type === "png" ? "image/png" : "image/jpeg", made, made + DIRECT_LIFETIME_SECONDS * 1000 + SIGN_MARGIN_MS,
       ]);
     }
   }

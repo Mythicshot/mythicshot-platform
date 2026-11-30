@@ -28,7 +28,7 @@ const STEP_KEY = claimedStepKey(UP, 1, CLAIM, "png");
 const INSERT = "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at, landed_at, landed_by, deleted_at, removed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 type Row = (string | number | null)[];
 const good = (over: Partial<Record<number, string | number | null>> = {}): Row => {
-  const row: Row = ["dp_" + "1".repeat(24), WS, "upload", UP, 1, CLAIM, STEP_KEY, 1000, SHA, "image/png", 10, 200, null, null, null, null];
+  const row: Row = ["put_" + "1".repeat(24), WS, "upload", UP, 1, CLAIM, STEP_KEY, 1000, SHA, "image/png", 10, 200, null, null, null, null];
   for (const [i, v] of Object.entries(over)) row[Number(i)] = v ?? null;
   return row;
 };
@@ -71,7 +71,7 @@ describe("migration 0034 on an install at 0033", () => {
       // A row of this version, then the version before goes on: its statements never name the
       // table, and its workspace delete is not held by the row (no reference).
       await db.run(INSERT, good());
-      await db.run(INSERT, good({ 0: "dp_" + "2".repeat(24), 2: "media", 3: MED, 4: 0, 6: partKey(MED, 0, CLAIM), 9: "video/mp4" }));
+      await db.run(INSERT, good({ 0: "put_" + "2".repeat(24), 2: "media", 3: MED, 4: 0, 6: partKey(MED, 0, CLAIM), 9: "video/mp4" }));
       await db.run("UPDATE upload SET closing_at = 9 WHERE id = ? AND workspace_id = ?", [UP, WS]);
       await db.batch([
         { sql: "DELETE FROM upload_step WHERE upload_id IN (SELECT id FROM upload WHERE id = ? AND workspace_id = ?)", params: [UP, WS] },
@@ -109,13 +109,13 @@ describe("migration 0034 on an install at 0033", () => {
       ];
       for (const [what, row] of refused) await expect(db.run(INSERT, row), what).rejects.toThrow(/constraint failed|cannot store/);
       await db.run(INSERT, good());
-      await expect(db.run(INSERT, good({ 0: "dp_" + "3".repeat(24), 14: 30, 15: 31 })), "the same key twice").rejects.toThrow(/UNIQUE constraint failed: direct_put.key/);
+      await expect(db.run(INSERT, good({ 0: "put_" + "3".repeat(24), 14: 30, 15: 31 })), "the same key twice").rejects.toThrow(/UNIQUE constraint failed: direct_put.key/);
       // One row per owner and number neither landed nor removed: a second live one is refused, and
       // once the first is removed another may follow.
       const other = "a".repeat(23) + "b";
-      const second = good({ 0: "dp_" + "4".repeat(24), 5: other, 6: claimedStepKey(UP, 1, other, "png") });
+      const second = good({ 0: "put_" + "4".repeat(24), 5: other, 6: claimedStepKey(UP, 1, other, "png") });
       await expect(db.run(INSERT, second), "two live rows of one step").rejects.toThrow(/UNIQUE constraint failed/);
-      await db.run("UPDATE direct_put SET deleted_at = 30, removed_at = 31 WHERE id = ?", ["dp_" + "1".repeat(24)]);
+      await db.run("UPDATE direct_put SET deleted_at = 30, removed_at = 31 WHERE id = ?", ["put_" + "1".repeat(24)]);
       await db.run(INSERT, second);
 
       const sql = await readFile(join(MIGRATIONS_DIR, NAME), "utf8");
