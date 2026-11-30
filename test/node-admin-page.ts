@@ -208,9 +208,12 @@ export const MOCKUP_USED = 1_288_490_189 + 5_690_831_667 + 96 * MB;
 export const list = (accounts: unknown[], next: string | null = null): Answer => ({ status: 200, json: { accounts, next } });
 export const inviteList = (invites: unknown[]): Answer => ({ status: 200, json: { invites } });
 
-/** The standard page: the admin signed in, mockup 9's accounts, no invites. */
+/** The scheduled jobs on a site whose database does not have the schedule yet (Plan 7c): the card stays hidden. */
+export const NO_JOBS: Answer = { status: 200, json: { ready: false, now: 1, tick_at: null, jobs: [] } };
+
+/** The standard page: the admin signed in, mockup 9's accounts, no invites, and no scheduled jobs card. */
 export function standard(extra: Record<string, Answer | Answer[] | ((req: Fetched) => Answer | Promise<Answer>)> = {}): Responder {
-  return answers({ "GET /api/v1/session": session(true), "GET /api/v1/admin/summary": summary(3, MOCKUP_USED, STANDARD), "GET /api/v1/admin/accounts": list(MOCKUP), "GET /api/v1/admin/invites": inviteList([]), ...extra });
+  return answers({ "GET /api/v1/session": session(true), "GET /api/v1/admin/summary": summary(3, MOCKUP_USED, STANDARD), "GET /api/v1/admin/accounts": list(MOCKUP), "GET /api/v1/admin/invites": inviteList([]), "GET /api/v1/admin/jobs": NO_JOBS, ...extra });
 }
 
 export const rows = (tab: Tab) => tab.$("admin-rows").children.filter((c): c is FakeElement => c instanceof FakeElement);

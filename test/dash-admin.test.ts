@@ -93,6 +93,15 @@ const ADMIN_WORDING = [
   "Actions",
   "Show more",
   "You see totals only. What is in another person's workspace is never shown here.",
+  // Plan 7c's approved mockup: the scheduled jobs card. The intro names the viewer's own time zone after it, as the browser reports it.
+  "Scheduled jobs",
+  "What the service does by itself, and when. Times are in your time zone.",
+  "Job",
+  "Runs",
+  "Last run",
+  "Next run",
+  "Actions",
+  "Every change made here is written to the audit record, with who made it.",
   "Page not found",
   "Back to Tours",
   "Allowance",
@@ -111,6 +120,17 @@ const ADMIN_WORDING = [
   "Storage freed",
   "Keep it",
   "Delete account",
+  // Plan 7c's approved mockup: the Change dialog.
+  "How often",
+  "At",
+  "Jobs start on the quarter hour, so a time is one of :00, :15, :30 or :45.",
+  "Try it",
+  "Trial run",
+  "Run now",
+  "Past runs",
+  "A trial run shows what the job would do and changes nothing.",
+  "Cancel",
+  "Save",
 ];
 
 /** Every text the Admin page's script puts on the page. */
@@ -232,10 +252,128 @@ const ADMIN_TEXT: Record<string, string> = {
   // New (review L5): an agreement to an older version, under "Not yet".
   agreedToBefore: "Agreed to ",
   agreedToMiddle: " on ",
+  // Plan 7c's approved mockup: the scheduled jobs card, its notes, its list and its Change dialog, in parts.
+  jobMonitor: "Monitor",
+  jobBilling: "Billing sweep",
+  jobStorage: "Storage sweep",
+  jobTrim: "Audit trim",
+  jobDirect: "Upload clean-up",
+  theBilling: "The billing sweep",
+  theStorage: "The storage sweep",
+  theTrim: "The audit trim",
+  whatMonitor: "Checks the service and mails you when something is wrong",
+  whatBilling: "Warnings and removals after a subscription ends",
+  whatStorage: "Mails a workspace when its storage is nearly full",
+  whatTrim: "Removes audit records past their keeping time",
+  whatDirect: "Removes parts of uploads that were never finished",
+  offBilling: "While it is off, no warnings go out and nothing is removed.",
+  pausedTrim: ", so old audit records are not being removed.",
+  allRunning: "All running",
+  late: " late",
+  failed: " failed",
+  paused: " paused",
+  lateMiddle: " should have run at ",
+  lateEnd: " and has not. It is tried again every 15 minutes. If it stays late, the next monitor mail says so.",
+  failedMiddle: " stopped with an error at ",
+  failedAgain: ". Nothing was half done. It runs again ",
+  failedEnd: ", or you can run it now.",
+  tomorrowWord: "tomorrow",
+  isPaused: " is paused",
+  pausedEnd: " The monitor mail reminds you once a week while a job is paused.",
+  everyFifteen: "Every 15 minutes",
+  everyHour: "Every hour",
+  everySix: "Every 6 hours",
+  everyTwelve: "Every 12 hours",
+  everyDay: "Every day",
+  dayAt: " at ",
+  pausedTag: "Paused",
+  sinceBefore: "Since ",
+  byMiddle: ", by ",
+  failedTag: "Failed",
+  lateBy: "Late by ",
+  minutesAgo: " minutes ago",
+  inBefore: "In ",
+  inAfter: " minutes",
+  hoursWord: " hours",
+  today: "Today, ",
+  yesterday: "Yesterday, ",
+  tomorrow: "Tomorrow, ",
+  comma: ", ",
+  tryingAgainIn: "Trying again in ",
+  notWhilePaused: "Not while paused",
+  change: "Change",
+  turnOn: "Turn on",
+  runNow: "Run now",
+  hidePast: "Hide past runs",
+  on: "On",
+  allChecksPassed: "All checks passed",
+  nothingToDo: "Nothing to do",
+  warningSent: "1 warning sent",
+  warningsSent: " warnings sent",
+  nothingRemoved: ", nothing removed",
+  filesRemoved: "1 workspace's files removed",
+  recordsRemoved: " records removed",
+  partsRemoved: " parts removed",
+  // Proposed (Plan 7c), not in the mockup: the notes and off sentences of the jobs it shows no example of, the other
+  // choices' names, the run summaries it has no example of, Running and Trial run, and what Run now and a trial run say.
+  theMonitor: "The monitor",
+  theDirect: "The upload clean-up",
+  offStorage: "While it is off, no low storage mails go out.",
+  offTrim: "While it is off, old audit records are not removed.",
+  offDirect: "While it is off, unfinished parts of uploads are not removed.",
+  pausedBilling: ", so no warnings go out and nothing is removed.",
+  pausedStorage: ", so no low storage mails go out.",
+  pausedDirect: ", so unfinished parts of uploads are not being removed.",
+  atWord: "at ",
+  everyThirty: "Every 30 minutes",
+  everyThree: "Every 3 hours",
+  fromTime: " from ",
+  runningTag: "Running",
+  trialTag: "Trial run",
+  minuteAgo: "1 minute ago",
+  inMinute: "In 1 minute",
+  spanOneMinute: "1 minute",
+  minutesWord: " minutes",
+  oneHour: "1 hour",
+  runningNow: "Running now",
+  noRuns: "No runs yet.",
+  off: "Off",
+  asking: "Asking…",
+  queuedRunBefore: "Run now is queued: it starts at the next tick, ",
+  queuedTrialBefore: "The trial run is queued: it runs at the next tick, ",
+  queuedEnd: ", within 15 minutes. Its result shows under Past runs.",
+  checkFailed: "1 check failed",
+  checksFailed: " checks failed",
+  checkWarns: "1 check needs a look",
+  checksWarn: " checks need a look",
+  alreadyRunning: "Already running",
+  filesRemovedMany: " workspaces' files removed",
+  billingOff: "Billing is off",
+  runMailOff: "Mail is off",
+  wouldWarn: "Would send 1 warning",
+  wouldSend: "Would send ",
+  wouldWarnEnd: " warnings",
+  wouldRemoveOne: "1 workspace's files would be removed",
+  wouldRemoveMany: " workspaces' files would be removed",
+  mailSent: "1 mail sent",
+  mailsSent: " mails sent",
+  wouldMail: "Would send 1 mail",
+  wouldMails: " mails",
+  recordRemoved: "1 record removed",
+  wouldRecord: "Would remove 1 record",
+  wouldRecords: " records",
+  trimOff: "Off in the settings, so nothing was removed",
+  trimRefused: "Stopped by a safety limit; see the audit-trim lines in the log",
+  partRemoved: "1 part removed",
+  wouldPart: "Would remove 1 part",
+  wouldParts: " parts",
+  wouldBefore: "Would remove ",
+  moreNext: "; it goes on at the next tick",
+  restJobs: "Too many changes in a short time. Try again in ",
 };
 
 /** The strings with a space in the script that are not words for a person: class names and lists of ids. */
-const CLASS_NAMES = ["accounts", "accounts no-terms", "btn sm quiet", "btn sm danger", "tag warn", "n tours", "n used", "n allowance", "mini over", "allow-warn allow-message", "allow-hint allow-message", "d name", "ws name", "t name", "d narrow-only", "note plain", "delete-text delete-warn"];
+const CLASS_NAMES = ["accounts", "accounts no-terms", "btn sm quiet", "btn sm danger", "tag warn", "tag ok", "btn sm", "two left", "n tours", "n used", "n allowance", "mini over", "allow-warn allow-message", "allow-hint allow-message", "d name", "ws name", "t name", "d narrow-only", "note plain", "delete-text delete-warn"];
 
 /** A script's TEXT object, read from the script's own text. */
 function scriptText(js: string): Record<string, string> {
@@ -414,11 +552,20 @@ describe("the Admin page and its script", () => {
         'POST ACCOUNTS + "/" + encodeURIComponent(a.id',
         'GET ACCOUNTS + "/" + encodeURIComponent(a.id',
         "DELETE path",
+        "GET JOBS",
+        'PATCH JOBS + "/" + encodeURIComponent(j.job',
+        'PATCH JOBS + "/" + encodeURIComponent(j.job',
+        'POST JOBS + "/" + encodeURIComponent(j.job',
+        'GET JOBS + "/" + encodeURIComponent(j.job',
       ].sort(),
     );
     expect(ADMIN_JS).toContain('var ACCOUNTS = "/api/v1/admin/accounts";');
     expect(ADMIN_JS).toContain('var WORKSPACES = "/api/v1/admin/workspaces/";');
     expect(ADMIN_JS).toContain('var INVITES = "/api/v1/admin/invites";');
+    // The scheduled jobs card: a job's name goes into a path only when it is one of the five.
+    expect(ADMIN_JS).toContain('var JOBS = "/api/v1/admin/jobs";');
+    expect(ADMIN_JS).toContain('var JOB_NAMES = ["monitor", "billing-sweep", "storage-sweep", "audit-trim", "direct-sweep"];');
+    expect(ADMIN_JS).toContain("return j !== null && typeof j === \"object\" && JOB_NAMES.indexOf(j.job) !== -1");
     expect(ADMIN_JS).toContain('var path = after === null ? ACCOUNTS : ACCOUNTS + "?after=" + encodeURIComponent(after);');
     // Each request with its whole path and its body, as written.
     for (const line of [
@@ -493,7 +640,7 @@ describe("the Admin page and its script", () => {
     const all = doc.root.all();
     for (const b of all.filter((e) => e.tagName === "button")) expect(b.getAttribute("type"), `#${b.id}`).toBe("button");
     const messages = all.filter((e) => /\b(?:message|load)\b/.test(e.className) && e.parent?.tagName !== "noscript");
-    expect(messages.map((m) => m.id).sort()).toEqual(["admin-message", "allow-message", "cancel-message", "dash-load", "delete-message", "disable-message", "invite-message", "invites-message"]);
+    expect(messages.map((m) => m.id).sort()).toEqual(["admin-message", "allow-message", "cancel-message", "dash-load", "delete-message", "disable-message", "invite-message", "invites-message", "job-message", "jobs-message"]);
     for (const m of messages) expect([m.getAttribute("role"), m.getAttribute("aria-live")], `#${m.id}`).toEqual(["status", "polite"]);
     // A message line takes no room until it has a message; nor does a note.
     for (const m of messages.filter((e) => e.id !== "dash-load")) expect(m.hidden, `#${m.id}`).toBe(true);
@@ -509,6 +656,7 @@ describe("the Admin page and its script", () => {
       ["cancel-box", "alertdialog", "true", "cancel-title", "cancel-text"],
       ["disable-box", "alertdialog", "true", "disable-title", "disable-text disable-warn"],
       ["delete-box", "alertdialog", "true", "delete-title", "delete-text delete-warn"],
+      ["job-box", "dialog", "true", "job-title", "job-what"],
     ]);
     const input = doc.getElementById("allow-input")!;
     expect([input.tagName, input.getAttribute("type"), input.getAttribute("autocomplete"), input.getAttribute("spellcheck"), input.getAttribute("aria-describedby")]).toEqual(["input", "text", "off", "false", "allow-hint allow-message"]);
@@ -518,9 +666,12 @@ describe("the Admin page and its script", () => {
     const typed = doc.getElementById("delete-input")!;
     expect([typed.getAttribute("type"), typed.getAttribute("autocomplete"), typed.getAttribute("autocapitalize"), typed.getAttribute("spellcheck")]).toEqual(["text", "off", "off", "false"]);
     // The empty headers have names a screen reader reads and the eye does not see.
-    expect(all.filter((e) => e.tagName === "th").map((th) => th.textContent)).toEqual(["Address", "Sent", "Works until", "Actions", "Account", "Workspace", "Tours", "Share", "Used", "Allowance", "Joined", "Terms", "Actions"]);
+    expect(all.filter((e) => e.tagName === "th").map((th) => th.textContent)).toEqual(["Address", "Sent", "Works until", "Actions", "Account", "Workspace", "Tours", "Share", "Used", "Allowance", "Joined", "Terms", "Actions", "Job", "Runs", "Last run", "Next run", "Actions"]);
     for (const name of ["Share", "Actions", "Email address"]) for (const e of all.filter((x) => (x.tagName === "span" || x.tagName === "label") && x.textContent === name)) expect(e.className, name).toBe("vh");
-    expect(all.filter((e) => e.tagName === "label").map((l) => l.getAttribute("for"))).toEqual(["invite-email", "allow-input", "delete-input"]);
+    expect(all.filter((e) => e.tagName === "label").map((l) => l.getAttribute("for"))).toEqual(["invite-email", "allow-input", "delete-input", "job-on", "job-often", "job-at"]);
+    // The scheduled job's On and Off: a real checkbox announced as a switch, inside its label.
+    const on = doc.getElementById("job-on")!;
+    expect([on.tagName, on.getAttribute("type"), on.getAttribute("role"), on.parent?.tagName]).toEqual(["input", "checkbox", "switch", "label"]);
     // Every element the script looks up by id is on the page.
     const ids = new Set(all.map((e) => e.id));
     const asked = [...ADMIN_JS.matchAll(/\$\("([a-z-]+)"\)/g)].map((m) => m[1]);
@@ -543,6 +694,9 @@ describe("the Admin page and its script", () => {
     expect(phone).toContain(".invites td.acts-cell { margin-top: 8px; }");
     // A long question scrolls inside the screen.
     expect(own).toContain("#cancel-box, #disable-box, #delete-box { max-height: 100%; overflow-y: auto; }");
+    expect(own).toContain("#job-box { max-height: 100%; overflow-y: auto; }");
+    // The jobs table keeps to the screen on a phone: its Next run column goes, and its buttons wrap.
+    expect(phone).toContain(".jobs th:nth-child(4), .jobs td:nth-child(4) { display: none; }");
     expect(DASH_CSS).not.toMatch(/overflow-x|100vw/);
   });
 });

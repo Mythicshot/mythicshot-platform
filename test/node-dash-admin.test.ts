@@ -223,7 +223,8 @@ describe("the Admin page for the admin", () => {
     const tab = openAdmin(standard());
     await tab.settle();
     // The invites are read once the accounts were shown, never before.
-    expect(tab.fetched.map((f) => `${f.method} ${f.path}`)).toEqual(["GET /api/v1/session", "GET /api/v1/admin/summary", "GET /api/v1/admin/accounts", "GET /api/v1/admin/invites"]);
+    // The scheduled jobs card is read last (Plan 7c); with no schedule it stays hidden.
+    expect(tab.fetched.map((f) => `${f.method} ${f.path}`)).toEqual(["GET /api/v1/session", "GET /api/v1/admin/summary", "GET /api/v1/admin/accounts", "GET /api/v1/admin/invites", "GET /api/v1/admin/jobs"]);
     expect(tab.$("tab-admin").hidden).toBe(false);
     expect(tab.$("admin-summary").textContent).toBe("3 accounts · 6.6 GB used in all · standard allowance 5 GB");
     expect(rows(tab).map(rowOf)).toEqual([
