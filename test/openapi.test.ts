@@ -70,6 +70,10 @@ const ADMIN_ONLY = [
   "GET /api/v1/admin/invites",
   "POST /api/v1/admin/invites/:id/resend",
   "DELETE /api/v1/admin/invites/:id",
+  "GET /api/v1/admin/jobs",
+  "PATCH /api/v1/admin/jobs/:job",
+  "POST /api/v1/admin/jobs/:job/run",
+  "GET /api/v1/admin/jobs/:job/runs",
 ];
 
 /** Every operation of the description, with its key in the form of the route table. */
@@ -148,7 +152,7 @@ describe("the API description", () => {
       expect(declared, key).toEqual(inPath);
       for (const name of inPath) seen.add(name);
     }
-    expect([...seen].sort()).toEqual(["id", "n", "step_id"]);
+    expect([...seen].sort()).toEqual(["id", "job", "n", "step_id"]);
   });
 
   it("the version and every limit come from the code", () => {
@@ -325,6 +329,10 @@ describe("the API description", () => {
       "List the invites",
       "Send an invite again",
       "Cancel an invite",
+      "List the scheduled jobs",
+      "Change a scheduled job",
+      "Run a scheduled job now, or try it",
+      "A scheduled job's past runs",
       "Ask for a link to view a shared tour",
       "Look up a viewer link",
       "Prove the address of a viewer link",

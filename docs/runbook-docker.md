@@ -1374,6 +1374,11 @@ It prints the last rows, oldest first: 20 without `--last`, and at most 1000. Ea
 | `audit_trimmed` | The audit trim (`audit-trim` with `AUDIT_TRIM=on`) deleted rows older than `AUDIT_KEEP_DAYS` days; the detail counts them and gives the days, such as `{"rows":1203,"keep_days":365}`. No workspace is set |
 | `audit_hold_on` | The operator put the workspace's audit rows on hold with `audit-hold --workspace <id> on`: the trim deletes none of them until the hold is taken off |
 | `audit_hold_off` | The operator took the workspace's hold off with `audit-hold --workspace <id> off`; the detail gives how many days it lasted, such as `{"days":40}` |
+| `job_schedule_changed` | The admin changed how often a scheduled job runs, or when, on the Admin page's Scheduled jobs card. The row holds the admin's account and, as the detail, the job and its numbers before and after, such as `{"job":"billing_sweep","on":1,"every_minutes":720,"at_minute":600,"was_every_minutes":1440,"was_at_minute":555}` (minutes; `at_minute` counts from midnight UTC). No workspace is set |
+| `job_paused` | The admin turned a scheduled job off on the Scheduled jobs card; the detail as for `job_schedule_changed`. A paused job does no work until it is turned on: a paused billing sweep sends no warning and removes nothing |
+| `job_resumed` | The admin turned a paused scheduled job on again; the detail as for `job_schedule_changed` |
+| `job_run_queued` | The admin pressed Run now for a scheduled job; the detail names the job, such as `{"job":"storage_sweep"}`. The next tick runs it |
+| `job_trial_queued` | The admin asked for a trial run of a scheduled job, which changes nothing; the detail names the job. The next tick runs it and records what it would do |
 
 ## Troubleshooting by symptom
 

@@ -32,6 +32,7 @@ import { UNDOCUMENTED_ROUTES, openapi } from "../src/docs/openapi.ts";
 import type { Deps } from "../src/ports.ts";
 import { COPY_BATCH } from "../src/publish.ts";
 import { LIMITS_MEDIA, workspaceKey } from "../src/rate.ts";
+import { LIMITS_ADMIN_JOBS } from "../src/jobs-api.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import { parseTerms, publishTerms } from "../src/terms.ts";
 import { DELETE_FILES_PER_CALL } from "../src/tours.ts";
@@ -1049,6 +1050,54 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await api.call("GET", account(other.userId, "/removal"), { token: admin.token }), 404, "not_found");
   });
 
+  it("every answer of the scheduled jobs card is as documented", async () => {
+    const { deps } = await makeDeps({ siteHost: "tours.example.com" });
+    // A fixed clock: the limiter's windows are fixed to the epoch.
+    deps.now = () => 1_800_000_000_000;
+    const api = client(deps);
+    const admin = await seedAccount(deps, { admin: true, username: "boss" });
+    const member = await seedAccount(deps, { username: "member" });
+    const made = await redeemSignInCode(deps, await createSignInCode(deps, admin.userId), null, null);
+    if (made === null) throw new Error("the sign-in was refused");
+    const headers = { cookie: `${SESSION_COOKIE}=${made.secret}`, origin: "https://tours.example.com", "x-csrf-token": await csrfFor(made.secret), "content-type": JSON_TYPE };
+    const patch = (job: string, body: unknown) => api.call("PATCH", `/api/v1/admin/jobs/${job}`, { headers, body: JSON.stringify(body) });
+    const run = (job: string, body: unknown) => api.call("POST", `/api/v1/admin/jobs/${job}/run`, { headers, body: JSON.stringify(body) });
+    // A run of each kind, so the list and the past runs answer one with its counts and one without.
+    for (const [by, outcome, summary] of [["timer", "ok", '{"warned":2}'], ["trial", "trial", '{"would_warn":1}'], ["timer", "failed", null]] as const) {
+      await deps.db.run("INSERT INTO job_history (job, started_at, ended_at, outcome, started_by, summary) VALUES ('billing-sweep', ?, ?, ?, ?, ?)", [deps.now() - 5000, deps.now() - 4000, outcome, by, summary]);
+    }
+    await deps.db.run("INSERT INTO job_history (job, started_at, ended_at, outcome, started_by, summary) VALUES ('monitor', ?, NULL, NULL, 'timer', NULL)", [deps.now() - 1000]);
+    expect((await api.call("GET", "/api/v1/admin/jobs", { headers })).json.jobs).toHaveLength(5);
+    expect((await api.call("GET", "/api/v1/admin/jobs/billing-sweep/runs", { headers })).json.runs).toHaveLength(3);
+    expect((await patch("billing-sweep", { enabled: false, every_minutes: 720, at_minute: 600 })).json.changed).toBe(true);
+    refused(await patch("billing-sweep", { enabled: false }), 400, "bad_request");
+    refused(await patch("monitor", { enabled: false, every_minutes: 60, at_minute: 0 }), 400, "cannot_pause");
+    refused(await patch("monitor", { enabled: true, every_minutes: 1440, at_minute: 0 }), 400, "bad_every");
+    refused(await patch("audit-trim", { enabled: true, every_minutes: 1440, at_minute: 7 }), 400, "bad_at");
+    refused(await patch("backup", { enabled: true, every_minutes: 1440, at_minute: 0 }), 404, "not_found");
+    expect((await run("billing-sweep", { trial: true })).status).toBe(202);
+    refused(await run("monitor", { trial: true }), 400, "no_trial");
+    refused(await run("monitor", { trial: 1 }), 400, "bad_request");
+    refused(await run("backup", { trial: false }), 404, "not_found");
+    refused(await api.call("GET", "/api/v1/admin/jobs/backup/runs", { headers }), 404, "not_found");
+    for (const [method, path] of [["GET", "/api/v1/admin/jobs"], ["PATCH", "/api/v1/admin/jobs/billing-sweep"], ["POST", "/api/v1/admin/jobs/billing-sweep/run"]]) {
+      refused(await api.call(method, path, { token: member.token, body: method === "GET" ? undefined : "{}", headers: JSON_HEADERS }), 404, "not_found");
+    }
+    // The admin's hourly number of changes: 6 were counted so far, the refused ones not.
+    for (let i = 0; i < LIMITS_ADMIN_JOBS.most - 2; i++) expect((await run("audit-trim", { trial: false })).status).toBe(202);
+    refused(await patch("billing-sweep", { enabled: true, every_minutes: 720, at_minute: 600 }), 429, "rate_limited");
+    refused(await run("billing-sweep", { trial: false }), 429, "rate_limited");
+    // A database without the schedule.
+    await deps.db.run("DROP TABLE job_history");
+    await deps.db.run("DROP TABLE job_schedule");
+    await deps.db.run("DROP TABLE job_tick");
+    await deps.db.run("DELETE FROM rate_counter");
+    expect((await api.call("GET", "/api/v1/admin/jobs", { headers })).json).toEqual({ ready: false, now: deps.now(), tick_at: null, jobs: [] });
+    refused(await patch("billing-sweep", { enabled: true, every_minutes: 720, at_minute: 600 }), 409, "not_ready");
+    refused(await run("billing-sweep", { trial: false }), 409, "not_ready");
+    refused(await api.call("GET", "/api/v1/admin/jobs/billing-sweep/runs", { headers }), 409, "not_ready");
+  });
+
   it("every answer of invites is as documented", async () => {
     // One address, with the host name links use.
     const { deps, mail } = await makeDeps({ siteHost: "tours.example.com" });
@@ -1926,6 +1975,15 @@ describe("the error codes in the code", () => {
     expect(invitesPlain.length, "invites.ts: an error answer not built in place").toBe([...invites.matchAll(/\berror: "/g)].length);
     for (const m of invitesPlain) inCode.add(`${m[1]} ${m[2]}`);
     expect([...inCode]).toEqual(expect.arrayContaining(["404 invite_invalid", "409 signed_in", "409 has_account", "409 too_many_invites", "502 mail_failed", "400 bad_username", "400 reserved_username", "409 username_taken"]));
+    // The scheduled jobs card (src/jobs-api.ts) answers with apiError, and with plain JSON for the admin routes' one 404.
+    const jobs = source("jobs-api.ts");
+    const jobsLiteral = [...jobs.matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
+    expect(jobsLiteral.length, "jobs-api.ts: an apiError call without a literal status and code").toBe([...jobs.matchAll(/\bapiError\(/g)].length);
+    for (const m of jobsLiteral) inCode.add(`${m[1]} ${m[2]}`);
+    const jobsPlain = [...jobs.matchAll(/\bjson\((\d{3}), \{ error: "([a-z_]+)"/g)];
+    expect(jobsPlain.length, "jobs-api.ts: an error answer not built in place").toBe([...jobs.matchAll(/\berror: "/g)].length);
+    for (const m of jobsPlain) inCode.add(`${m[1]} ${m[2]}`);
+    expect([...inCode]).toEqual(expect.arrayContaining(["400 cannot_pause", "400 bad_every", "400 bad_at", "400 no_trial", "409 not_ready"]));
     // Shared items answer with apiError, and with plain JSON for the one refusal that carries the limits.
     const media = source("media.ts");
     const mediaLiteral = [...media.matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
@@ -1973,7 +2031,7 @@ describe("the error codes in the code", () => {
     expect(Object.keys(UNDOCUMENTED_ROUTES)).toEqual(expect.arrayContaining(["GET /api/v1/workspace/brand", "PUT /api/v1/workspace/brand", "GET /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/logo", "DELETE /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/stamp"]));
     // These are the only modules that answer with apiError (src/http.ts defines it).
     const callers = Object.keys(SOURCES).filter((path) => /\bapiError\(/.test(SOURCES[path])).sort();
-    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/email-change.ts", "../src/export.ts", "../src/http.ts", "../src/invites.ts", "../src/media-access.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
+    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/email-change.ts", "../src/export.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
 
     // The one refusal that carries numbers is built in src/usage.ts, as plain JSON with its
     // status and code in place; nothing else there answers an error.
