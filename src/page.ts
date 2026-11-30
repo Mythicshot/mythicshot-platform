@@ -15,7 +15,9 @@
 // switched it off, and the data block asks the player for the trial stamp; the same one lookup
 // reads both from the tour's own workspace (creditSql), so neither costs a call. It reads the
 // workspace's brand too (brandSql, src/workspace-brand.ts): its logo in the data block for the
-// header, and its one colour in the place of the tour's accent in the page's copy of the tour.
+// header, and its one colour in the place of the tour's accent in the page's copy of the tour;
+// and its own stamp (src/stamp.ts, Plan 16), in the data block for the player, never beside the
+// trial stamp. A page with the own stamp is cached as any other (PAGE_CACHE).
 //
 // Untrusted text reaches this page in two places, and neither can become markup: the
 // title is HTML-escaped into <title> and the no-script heading, and the snapshot is JSON
@@ -31,9 +33,10 @@ import type { Hono } from "hono";
 import { beforeAccountsToo, noDisabledAccount } from "./accounts.ts";
 import { NO_CREDIT, beforeCreditLineToo, creditOf, creditSql, type Credit } from "./credit.ts";
 import { linksUpSql } from "./removal-rules.ts";
-import { beforeBrandToo, brandLabel, brandLogoPath, brandOf, brandSql, type Brand } from "./workspace-brand.ts";
+import { brandLabel, brandLevels, brandLogoPath, brandOf, brandSql, type Brand } from "./workspace-brand.ts";
+import type { BrandLevel } from "./brand-db.ts";
 import type { Autoplay, Box, Card, EndCard, Link, Note, Point, Theme, Zoom } from "./manifest.ts";
-import { STAMP_MARK } from "./stamp.ts";
+import { STAMP_MARK, pageStamp, type StampCorner } from "./stamp.ts";
 import { PLAYER_CSS, PLAYER_CSS_ETAG, PLAYER_CSS_PATH, PLAYER_JS, PLAYER_JS_ETAG, PLAYER_JS_PATH } from "./player/assets.ts";
 import type { Deps } from "./ports.ts";
 
@@ -69,14 +72,22 @@ export type PageTour = {
  * `stamp` (only when true): the player draws the trial stamp over the picture (src/stamp.ts),
  * written by the server alone from the tour's own workspace (src/credit.ts), never by the export.
  * `brand` (only with a logo to show): the workspace's logo in the header (PageBrand).
+ * `own` (only while the workspace's own stamp shows, and never beside `stamp`): the player draws
+ * the own stamp over the picture (PageOwnStamp).
  */
-export type PageData = { base: string; tour: PageTour; stamp?: true; brand?: PageBrand };
+export type PageData = { base: string; tour: PageTour; stamp?: true; brand?: PageBrand; own?: PageOwnStamp };
 /**
  * The workspace's logo at the start of the tour's header (src/workspace-brand.ts), written by the
  * server alone: its address on this origin, its own size in pixels, its accessible name (the
  * link's host name, or "Logo": never the workspace's name) and, when set, the address it leads to. Absent: no logo, as before.
  */
 export type PageBrand = { logo: string; width: number; height: number; label: string; link?: string };
+/**
+ * The workspace's own stamp (src/workspace-brand.ts, src/stamp.ts), written by the server alone:
+ * the logo as PageBrand has it (a tour with a logo of its own keeps that in its header, and the
+ * stamp still carries the workspace's), and the corner the workspace chose.
+ */
+export type PageOwnStamp = PageBrand & { corner: StampCorner };
 
 /** A snapshot part of the wrong type. Carries no content, so it is safe to log. */
 export class MalformedSnapshot extends Error {
@@ -210,7 +221,7 @@ const PAGE_SQL_BEFORE_ACCOUNTS = `SELECT s.data ${PAGE_FROM}`;
 // own workspace: no call more.
 // The workspace's brand (brandSql, src/workspace-brand.ts) comes after the credit, so a database
 // before 0031 names the credit's column first and is answered in two calls, as before.
-const pageSql = (config: Parameters<typeof creditSql>[0], column = true, brand = column) =>
+const pageSql = (config: Parameters<typeof creditSql>[0], column = true, brand: boolean | BrandLevel = column) =>
   `SELECT s.data, ${creditSql(config, "t.workspace_id", column)} AS credit, ${brandSql(config, "t.workspace_id", brand)} AS brand ${PAGE_FROM} AND t.access = 'public' AND ${noDisabledAccount("t.workspace_id")}`;
 
 const HTML_ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -310,6 +321,19 @@ export function brandedTour(tour: PageTour, brand: Brand | null): { tour: PageTo
 }
 
 /**
+ * The own stamp a tour's page draws (src/stamp.ts, pageStamp): null where the trial stamp applies
+ * (`credit.stamp`, which wins) and where the workspace has none to show (brand.stamp null), else
+ * the workspace's logo, its name and link, and its corner.
+ */
+export function pageOwnStamp(credit: Credit, brand: Brand | null): PageOwnStamp | null {
+  const which = pageStamp(credit.stamp, brand?.stamp ?? null);
+  if (which === null || which === "trial" || brand === null || brand.logo === null) return null;
+  const own: PageOwnStamp = { logo: brandLogoPath(brand.logo, "tours"), width: brand.logo.width, height: brand.logo.height, label: brandLabel(brand), corner: which.own };
+  if (brand.link !== null) own.link = brand.link;
+  return own;
+}
+
+/**
  * The page for a published snapshot. Byte-for-byte the same on both targets. `credit`: the
  * credit line under the tour, and the trial stamp, which only the data block asks the player
  * for; without it (NO_CREDIT) the page is the one of before, byte for byte. `brand`: the
@@ -320,6 +344,8 @@ export function pageHtml(tour: PageTour, base: string, extra: PageExtra = {}, cr
   const branded = brandedTour(tour, brand);
   const data: PageData = credit.stamp ? { base: normaliseBase(base), tour: branded.tour, stamp: true } : { base: normaliseBase(base), tour: branded.tour };
   if (branded.logo !== null) data.brand = branded.logo;
+  const own = pageOwnStamp(credit, brand);
+  if (own !== null) data.own = own;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -404,7 +430,9 @@ export const STAMPED_PAGE_CACHE = "no-cache";
 export async function renderPage(tour: PageTour, base: string, ifNoneMatch: string | null = null, credit: Credit = NO_CREDIT, brand: Brand | null = null): Promise<Response> {
   const html = pageHtml(tour, base, {}, credit, brand);
   const etag = await etagOf(html);
-  const headers = { ...baseHeaders(base, credit.stamp || brandedTour(tour, brand).logo !== null), "cache-control": credit.stamp ? STAMPED_PAGE_CACHE : PAGE_CACHE, etag };
+  // A page with the workspace's own stamp is cached as any other: only the trial stamp must be gone at the next view.
+  const self = credit.stamp || brandedTour(tour, brand).logo !== null || pageOwnStamp(credit, brand) !== null;
+  const headers = { ...baseHeaders(base, self), "cache-control": credit.stamp ? STAMPED_PAGE_CACHE : PAGE_CACHE, etag };
   if (matchesEtag(ifNoneMatch, etag)) return new Response(null, { status: 304, headers });
   return new Response(html, { status: 200, headers });
 }
@@ -467,14 +495,11 @@ export function pageRoutes(app: Hono, deps: Deps, restricted?: RestrictedAnswer)
       // either, in this same statement; without billing it reads no billing column. A database
       // the accounts migration has not reached has no credit column either: the line, no stamp.
       // A database migration 0031 has not reached: the same lookup without the switch (beforeCreditLineToo);
-      // one 0032 has not reached: the same lookup without the brand (beforeBrandToo).
+      // one 0032 has not reached: the same lookup without the brand; one 0033 has not reached:
+      // without the own stamp (brandLevels).
       () =>
         beforeCreditLineToo(
-          () =>
-            beforeBrandToo(
-              () => deps.db.first<Row>(pageSql(deps.config) + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug]),
-              () => deps.db.first<Row>(pageSql(deps.config, true, false) + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug]),
-            ),
+          () => brandLevels((level) => deps.db.first<Row>(pageSql(deps.config, true, level) + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug])),
           () => deps.db.first<Row>(pageSql(deps.config, false) + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug]),
         ),
       () => deps.db.first<{ data: string }>(PAGE_SQL_BEFORE_ACCOUNTS, [slug]),

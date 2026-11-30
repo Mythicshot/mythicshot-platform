@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { CTA_CARD_GAP, EMBED_CHROME, EMBED_CHROME_CSS, EMBED_CHROME_PX, embedChromePx, STAMP_GAP, ctaBox, ctaCorner, embeddedPicture, hotspotBox, stampBox, stampSide, type Rect } from "../src/player/layout.ts";
+import { CTA_CARD_GAP, EMBED_CHROME, EMBED_CHROME_CSS, EMBED_CHROME_PX, embedChromePx, STAMP_GAP, ctaBox, ctaCorner, embeddedPicture, hotspotBox, ownStampBox, stampBox, stampBoxAt, stampCorner, stampOrder, type Rect } from "../src/player/layout.ts";
 import { PLAYER_CSS } from "../src/player/assets.ts";
-import { STAMP_CSS, STAMP_NARROW_PX } from "../src/stamp.ts";
+import { OWN_STAMP, STAMP_CORNERS, STAMP_CSS, STAMP_NARROW_PX, type StampCorner } from "../src/stamp.ts";
 import TourCoreModule from "../src/player/vendor/tour-core.js";
 
 // The bundler and Vitest hand over the rules file's CommonJS export as the default export.
@@ -106,34 +106,153 @@ describe("the trial stamp's corner", () => {
   const right: Rect = { x0: 512, y0: 372, x1: 632, y1: 392 };
   const left: Rect = { x0: 8, y0: 372, x1: 128, y1: 392 };
 
+  const H = 400;
+  const side = (box: Rect, keep: (Rect | null)[]) => stampCorner(W, H, box, "br", keep);
+
   it("stays bottom right when nothing it must keep clear is there", () => {
-    expect(stampSide(W, right, [])).toBe("right");
-    expect(stampSide(W, right, [null, null])).toBe("right");
-    expect(stampSide(W, right, [hotspotBox(320, 200), { x0: 520, y0: 12, x1: 628, y1: 38 }])).toBe("right");
+    expect(side(right, [])).toBe("br");
+    expect(side(right, [null, null])).toBe("br");
+    expect(side(right, [hotspotBox(320, 200), { x0: 520, y0: 12, x1: 628, y1: 38 }])).toBe("br");
   });
 
-  it("takes the bottom left corner when the hotspot's click target or the always-on button is under it, and is not shown when both corners are taken", () => {
+  it("takes the bottom left corner when the hotspot's click target or the always-on button is under it, then the top edge; never over any of them", () => {
     const hot = hotspotBox(600, 380);
     expect(overlap(hot, right)).toBe(true);
-    expect(stampSide(W, right, [hot])).toBe("left");
+    expect(side(right, [hot])).toBe("bl");
     // The always-on button moved to the bottom right corner.
     const cta = { x0: 500, y0: 362, x1: 628, y1: 388 };
-    expect(stampSide(W, right, [null, cta])).toBe("left");
-    // Both bottom corners taken: never over either.
-    expect(stampSide(W, right, [hotspotBox(60, 380), cta])).toBeNull();
+    expect(side(right, [null, cta])).toBe("bl");
+    // Both bottom corners taken: the opposite edge, its right end first.
+    expect(side(right, [hotspotBox(60, 380), cta])).toBe("tr");
     // Whatever it answers, the stamp's box there meets none of them, with STAMP_GAP to spare.
-    for (const keep of [[hot], [null, cta], [hotspotBox(60, 380)], [hotspotBox(320, 380), cta]]) {
-      const side = stampSide(W, right, keep);
-      if (side === null) continue;
-      for (const k of keep) if (k !== null) expect(overlap(k, side === "right" ? right : left, STAMP_GAP), JSON.stringify({ keep, side })).toBe(false);
+    for (const keep of [[hot], [null, cta], [hotspotBox(60, 380)], [hotspotBox(320, 380), cta], [hotspotBox(60, 380), cta]]) {
+      const c = side(right, keep);
+      if (c === null) continue;
+      for (const k of keep) if (k !== null) expect(overlap(k, stampBoxAt(W, H, right, "br", c), STAMP_GAP), JSON.stringify({ keep, c })).toBe(false);
     }
+    expect(stampBoxAt(W, H, right, "br", "bl")).toEqual(left);
   });
 
   it("keeps a gap: a hotspot just clear of the stamp by less than STAMP_GAP moves it", () => {
     const near = { x0: right.x0 - STAMP_GAP + 1 - 10, y0: 380, x1: right.x0 - STAMP_GAP + 1, y1: 390 };
-    expect(stampSide(W, right, [near])).toBe("left");
+    expect(side(right, [near])).toBe("bl");
     const clear = { x0: right.x0 - STAMP_GAP - 10, y0: 380, x1: right.x0 - STAMP_GAP, y1: 390 };
-    expect(stampSide(W, right, [clear])).toBe("right");
+    expect(side(right, [clear])).toBe("br");
+  });
+});
+
+describe("a stamp in any of the four corners (pure geometry)", () => {
+  it("moves along its edge to the other end first, then to the opposite edge, its own side first", () => {
+    expect(stampOrder("br")).toEqual(["br", "bl", "tr", "tl"]);
+    expect(stampOrder("bl")).toEqual(["bl", "br", "tl", "tr"]);
+    expect(stampOrder("tl")).toEqual(["tl", "tr", "bl", "br"]);
+    expect(stampOrder("tr")).toEqual(["tr", "tl", "br", "bl"]);
+    // A box moved to another corner keeps its size and its distance from the edges.
+    const b: Rect = { x0: 10, y0: 12, x1: 110, y1: 40 };
+    expect(stampBoxAt(640, 400, b, "tl", "tr")).toEqual({ x0: 530, y0: 12, x1: 630, y1: 40 });
+    expect(stampBoxAt(640, 400, b, "tl", "bl")).toEqual({ x0: 10, y0: 360, x1: 110, y1: 388 });
+    expect(stampBoxAt(640, 400, b, "tl", "br")).toEqual({ x0: 530, y0: 360, x1: 630, y1: 388 });
+    for (const c of STAMP_CORNERS) expect(stampBoxAt(640, 400, b, "tl", c)).toEqual(stampBoxAt(640, 400, stampBoxAt(640, 400, b, "tl", c), c, c));
+  });
+
+  // The frames the embedded tour is tested at, each with a 16:10 picture as the embedded look shows it.
+  const SIZES: [number, number][] = [
+    [880, 550],
+    [375, 500],
+    [320, 240],
+  ];
+  const LOGO = { width: 400, height: 80 };
+  // What sits in a corner of the picture: the hotspot's ring, the highlighted area, the always-on button.
+  const things = (w: number, h: number, inset: number) => ({
+    ring: (c: StampCorner) => hotspotBox(c.endsWith("l") ? 20 : w - 20, c.startsWith("t") ? 20 : h - 20),
+    highlight: (c: StampCorner) => ({ x0: c.endsWith("l") ? 0 : w * 0.6, y0: c.startsWith("t") ? 0 : h * 0.6, x1: c.endsWith("l") ? w * 0.4 : w, y1: c.startsWith("t") ? h * 0.4 : h }),
+    button: (c: StampCorner) => ctaBox(w, h, Math.min(118, w - 2 * inset), 26, inset, { left: c.endsWith("l"), bottom: c.startsWith("b") }),
+  });
+
+  it("at 880 x 550, 375 x 500 and 320 x 240, for each home corner and the ring, the highlight and the button in each corner: home when it is free, else the next free corner of its order, never over any of them", () => {
+    const results: string[] = [];
+    for (const [fw, fh] of SIZES) {
+      const { w, h } = embeddedPicture(fw, fh, 1280, 800);
+      const inset = fw <= 640 ? 9 : 12;
+      const t = things(w, h, inset);
+      for (const home of STAMP_CORNERS) {
+        const boxes = [ownStampBox(w, h, LOGO, home), stampBoxAt(w, h, stampBox(w, h, STAMP_NARROW_PX), "br", home)];
+        for (const [kind, box] of [["own", boxes[0]], ["trial chip", boxes[1]]] as const) {
+          if (box === null) {
+            results.push(`${fw}x${fh} ${home} ${kind}: left out`);
+            continue;
+          }
+          const seen: string[] = [];
+          for (const what of ["ring", "highlight", "button"] as const)
+            for (const at of STAMP_CORNERS) {
+              const keep = [t[what](at)];
+              const got = stampCorner(w, h, box, home, keep);
+              // Something in another corner never moves it; something in its home moves it along the edge.
+              const want = at === home ? stampOrder(home)[1] : home;
+              expect(got, JSON.stringify({ fw, fh, home, kind, what, at })).toBe(want);
+              for (const k of keep) expect(overlap(k, stampBoxAt(w, h, box, home, got!), STAMP_GAP)).toBe(false);
+              seen.push(`${what}@${at}->${got}`);
+            }
+          // Both ends of its edge taken: the opposite edge, its own side first, then the other end.
+          const across = stampOrder(home)[1];
+          const opposite = stampOrder(home)[2];
+          expect(stampCorner(w, h, box, home, [t.ring(home), t.button(across)])).toBe(opposite);
+          expect(stampCorner(w, h, box, home, [t.ring(home), t.button(across), t.highlight(opposite)])).toBe(stampOrder(home)[3]);
+          // No corner free: not shown for that step.
+          expect(stampCorner(w, h, box, home, [t.ring(home), t.button(across), t.highlight(opposite), t.ring(stampOrder(home)[3])]), JSON.stringify({ fw, fh, home, kind })).toBeNull();
+          results.push(`${fw}x${fh} ${home} ${kind}: ${seen.filter((s) => !s.endsWith(`->${home}`)).length} moved of 12`);
+        }
+      }
+    }
+    // The own stamp is left out under 200 px wide: the 320 x 240 frame's picture is 198.4 px wide.
+    expect(results.filter((r) => r.endsWith("left out"))).toEqual(STAMP_CORNERS.map((c) => `320x240 ${c} own: left out`));
+    expect(results.filter((r) => r.endsWith("moved of 12")).every((r) => r.endsWith(": 3 moved of 12"))).toBe(true);
+  });
+
+  it("keeps clear of the step's card too: a stamp moved to a top corner never sits under a card placed there", () => {
+    for (const [fw, fh] of SIZES) {
+      const { w, h } = embeddedPicture(fw, fh, 1280, 800);
+      const box = stampBoxAt(w, h, stampBox(w, h, STAMP_NARROW_PX), "br", "br");
+      // The hotspot and a button take the bottom edge; a card placed at the top right leaves only the top left.
+      const keep = [hotspotBox(w - 20, h - 20), ctaBox(w, h, Math.min(118, w - 18), 26, 9, { left: true, bottom: true })];
+      expect(stampCorner(w, h, box, "br", keep), `${fw}x${fh}`).toBe("tr");
+      const card: Rect = { x0: w * 0.55, y0: 8, x1: w - 8, y1: h * 0.45 };
+      expect(stampCorner(w, h, box, "br", [...keep, card]), `${fw}x${fh}`).toBe("tl");
+      expect(overlap(card, stampBoxAt(w, h, box, "br", "tl"), STAMP_GAP)).toBe(false);
+      // A card across the whole top: no corner is free.
+      expect(stampCorner(w, h, box, "br", [...keep, { x0: 8, y0: 8, x1: w - 8, y1: h * 0.45 }])).toBeNull();
+    }
+  });
+
+  it("the own stamp is at most 28 px of logo and a third of the picture, shape kept, inside the picture", () => {
+    for (const W of [200, 240, 375, 640, 880, 1280, 2000])
+      for (const logo of [{ width: 400, height: 80 }, { width: 2048, height: 64 }, { width: 64, height: 64 }, { width: 20, height: 10 }, { width: 300, height: 1024 }])
+        for (const c of STAMP_CORNERS) {
+          const H = W * 0.625;
+          const b = ownStampBox(W, H, logo, c)!;
+          const what = JSON.stringify({ W, logo, c, b });
+          const chip = Math.min(24, Math.max(16, 14 + 0.0078 * W));
+          expect(b.x1 - b.x0, what).toBeLessThanOrEqual(W / OWN_STAMP.widthShare + 1e-9);
+          expect(b.y1 - b.y0 - chip * 0.44, what).toBeLessThanOrEqual(OWN_STAMP.logoMaxPx + 1e-9);
+          expect(b.x0, what).toBeGreaterThanOrEqual(0);
+          expect(b.y0, what).toBeGreaterThanOrEqual(0);
+          expect(b.x1, what).toBeLessThanOrEqual(W);
+          expect(b.y1, what).toBeLessThanOrEqual(H);
+          // Shape kept: the logo's part of the box has the logo's ratio.
+          expect(Math.abs((b.x1 - b.x0 - chip * 0.6) / (b.y1 - b.y0 - chip * 0.44) - logo.width / logo.height), what).toBeLessThan(1e-6);
+        }
+    // Narrower pictures get a smaller logo, and under 200 px none.
+    const tall = (W: number) => {
+      const b = ownStampBox(W, W, { width: 100, height: 100 }, "br")!;
+      return b.y1 - b.y0;
+    };
+    expect(tall(1000)).toBeGreaterThan(tall(375));
+    expect(ownStampBox(199.9, 120, LOGO, "br")).toBeNull();
+    expect(ownStampBox(200, 120, LOGO, "br")).not.toBeNull();
+    // The stylesheet's rules, which ownStampBox follows.
+    expect(STAMP_CSS).toContain("max-width: calc(100cqw / 3); padding: 4px 6px; padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.3);");
+    expect(STAMP_CSS).toContain("max-height: clamp(12px, calc(8px + 2cqw), 28px); max-width: calc(100cqw / 3 - 15px);");
+    expect(STAMP_CSS).toContain("@container ms-pic (max-width: 199.98px) { .ms-trial .ms-stamp.ms-own { display: none; } }");
   });
 });
 
@@ -144,10 +263,12 @@ describe("the trial stamp and the spotlight", () => {
     const hot = hotspotBox(120, 80);
     const spot: Rect = { x0: 480, y0: 300, x1: 640, y1: 400 };
     // The keep-clear set the player passes: the hotspot, the spotlight (layout's avoid), then the button.
-    expect(stampSide(W, right, [hot, null])).toBe("right");
-    expect(stampSide(W, right, [hot, spot])).toBe("left");
-    // A spotlight across the whole bottom: no corner is clear, so it is not shown.
-    expect(stampSide(W, right, [hot, { x0: 0, y0: 340, x1: 640, y1: 400 }])).toBeNull();
+    expect(stampCorner(W, 400, right, "br", [hot, null])).toBe("br");
+    expect(stampCorner(W, 400, right, "br", [hot, spot])).toBe("bl");
+    // A spotlight across the whole bottom: the top edge, its right end first.
+    expect(stampCorner(W, 400, right, "br", [hot, { x0: 0, y0: 340, x1: 640, y1: 400 }])).toBe("tr");
+    // The whole picture highlighted: no corner is clear, so it is not shown.
+    expect(stampCorner(W, 400, right, "br", [hot, { x0: 0, y0: 0, x1: 640, y1: 400 }])).toBeNull();
   });
 });
 
@@ -313,7 +434,6 @@ describe("the embedded look at small sizes (pure geometry)", () => {
       for (const [pw, ph] of PICTURES) {
         const { w, h } = embeddedPicture(fw, fh, pw, ph);
         const right = stampBox(w, h, STAMP_NARROW_PX);
-        const left: Rect = { x0: w - right.x1, y0: right.y0, x1: w - right.x0, y1: right.y1 };
         // The button in each corner it can take, at the inset of the frame's width.
         const inset = fw <= 640 ? 9 : 12;
         const buttons = [null, ...[false, true].flatMap((l) => [false, true].map((b) => ctaBox(w, h, Math.min(118, w - 2 * inset), 26, inset, { left: l, bottom: b })))];
@@ -321,17 +441,18 @@ describe("the embedded look at small sizes (pure geometry)", () => {
           for (let y = 0; y <= 100; y += 5)
             for (const cta of buttons) {
               const keep = [hotspotBox((x / 100) * w, (y / 100) * h), null, cta];
-              const side = stampSide(w, right, keep);
+              const side = stampCorner(w, h, right, "br", keep);
               if (side === null) {
                 hidden++;
                 continue;
               }
               shown++;
-              const box = side === "right" ? right : left;
+              const box = stampBoxAt(w, h, right, "br", side);
               for (const k of keep) if (k !== null) expect(overlap(k, box, STAMP_GAP), JSON.stringify({ fw, fh, pw, ph, x, y, cta, side })).toBe(false);
             }
       }
-    // Most places leave a corner free; some (a hotspot in one corner, the button in the other) hide it.
+    // Most places leave a corner free; some (on a narrow picture, a button as wide as half of it on
+    // one edge and a hotspot on the other) hide it.
     expect(shown).toBeGreaterThan(hidden);
     expect(hidden).toBeGreaterThan(0);
   });

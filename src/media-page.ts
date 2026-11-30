@@ -56,6 +56,11 @@
 // address alone, which sets the logo's box and, with one colour, the colour of the page's links
 // in each colour scheme where it is readable.
 // A page without a brand is byte for byte as before.
+//
+// The workspace's own stamp (src/workspace-brand.ts, src/stamp.ts) comes in the same JSON: its
+// logo on the trial stamp's chip in the corner it chose, drawn over the picture with the trial
+// stamp's stylesheet, never on a trial's page (pageStamp: the trial stamp wins), and never in the
+// file, Download or the link preview's picture. Its page is cached as any other page.
 import type { Context, Hono } from "hono";
 import { creditOf, type Credit } from "./credit.ts";
 import { brandCssPath, brandLabel, brandLogoPath, brandOf, shownSize, type Brand } from "./workspace-brand.ts";
@@ -70,7 +75,7 @@ import { RESTRICTED_CACHE, SHARED_LINE, guarded } from "./restricted.ts";
 import { provedMediaEmail } from "./viewers.ts";
 import { capRange, parseRange, partsCovered, rangeStream, type FilePart } from "./media-serve.ts";
 import { escapeHtml, matchesEtag } from "./page.ts";
-import { STAMP_CSS, stampHtml } from "./stamp.ts";
+import { OWN_STAMP, OWN_STAMP_JS, STAMP_CSS, ownStampHtml, pageStamp, stampHtml } from "./stamp.ts";
 import type { Config, Deps } from "./ports.ts";
 import { formatBytes } from "./usage.ts";
 
@@ -249,14 +254,17 @@ const FOOT = `<footer class="foot">${esc(SHARE_TEXT.footBefore)}<a href="${esc(S
 
 /** Where the trial stamp's stylesheet is served: linked only by a page that carries the stamp, so no other page changes. */
 export const STAMP_CSS_PATH = "/s/stamp.css";
+/** Where the own stamp's script is served (src/stamp.ts, OWN_STAMP_JS): linked only by a page with an own stamp. */
+export const STAMP_JS_PATH = "/s/stamp.js";
 /**
  * The stamp's own rules (src/stamp.ts), and the picture's own box inside the stage, so the stamp
  * sits on the picture and never in a letterbox: with the width attribute as its width, a
  * max-height that bites makes the picture's box wider than the picture (object-fit: contain
  * letterboxes it), and a corner of that box is then off the picture. Width auto keeps the box at
- * the picture's ratio.
+ * the picture's ratio. The box clips its stamp's layer, so nothing of a stamp can reach past the
+ * picture, whatever a browser makes of the stamp's sizes.
  */
-export const SHARE_STAMP_CSS = `.ms-pic { position: relative; max-width: 100%; line-height: 0; }
+export const SHARE_STAMP_CSS = `.ms-pic { position: relative; max-width: 100%; line-height: 0; overflow: hidden; }
 .ms-pic > img, .ms-pic > video { width: auto; }
 ${STAMP_CSS}`;
 
@@ -276,6 +284,22 @@ function brandMark(brand: Brand | null): string {
   const img = `<img src="${esc(brandLogoPath(brand.logo, "media"))}" alt="${esc(brandLabel(brand))}" width="${size.width}" height="${size.height}">`;
   if (brand.link === null) return `<span class="brand">${img}</span>`;
   return `<a class="brand" href="${esc(brand.link)}" target="_blank" rel="noopener noreferrer nofollow">${img}</a>`;
+}
+
+/**
+ * The stamp over the picture, as markup: the trial stamp where it applies, else the workspace's
+ * own stamp (its logo from the media address, at most OWN_STAMP.logoMaxPx tall in its attributes,
+ * which the stylesheet holds to the picture's width), else none. `own`: the page loads the stamp's
+ * script (/s/stamp.js), which shows the own stamp's chip once its logo has loaded and takes the stamp away if
+ * the logo cannot be loaded (src/stamp.ts, OWN_STAMP_JS), so no empty or broken chip is ever left.
+ */
+function stampOver(credit: Credit, brand: Brand | null): { html: string; own: boolean } | null {
+  const which = pageStamp(credit.stamp, brand?.stamp ?? null);
+  if (which === null) return null;
+  if (which === "trial") return { html: stampHtml(), own: false };
+  if (brand === null || brand.logo === null) return null;
+  const size = shownSize(brand.logo, OWN_STAMP.logoMaxPx, SHARE_LOGO_SIZE.maxWidth * 2);
+  return { html: ownStampHtml({ src: brandLogoPath(brand.logo, "media"), width: size.width, height: size.height, label: brandLabel(brand), link: brand.link, corner: which.own }), own: true };
 }
 
 /** What a page shows when nothing says otherwise: the credit line, no stamp, as every page did before. */
@@ -304,6 +328,7 @@ export function sharePageHtml(item: ShareItem, origin: string, viewer?: string, 
   const lines = [`<p class="d">${esc(detailsLine(item))}</p>`];
   if (item.kind === "clip") lines.push(`<p class="d">${esc(mp4 ? SHARE_TEXT.loopMp4 : SHARE_TEXT.loopGif)}</p>`);
   const open = item.kind === "image" ? SHARE_TEXT.openFull : SHARE_TEXT.openFile;
+  const stamp = stampOver(credit, brand);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -311,11 +336,11 @@ ${HEAD}
 <title>${esc(title)}</title>
 ${viewer === undefined ? previewTags(item, title, origin) : `<link rel="stylesheet" href="${MEDIA_SHARED_CSS_PATH}">`}
 <link rel="stylesheet" href="${SHARE_CSS_PATH}">
-${brandCss}${credit.stamp ? `<link rel="stylesheet" href="${STAMP_CSS_PATH}">\n` : ""}${mp4 ? `<script src="${SHARE_JS_PATH}" defer></script>\n` : ""}</head>
+${brandCss}${stamp !== null ? `<link rel="stylesheet" href="${STAMP_CSS_PATH}">\n` : ""}${mp4 ? `<script src="${SHARE_JS_PATH}" defer></script>\n` : ""}${stamp?.own === true ? `<script src="${STAMP_JS_PATH}" defer></script>\n` : ""}</head>
 <body>
 <header class="top">${brandMark(brand)}<span class="who">${esc(item.kind === "image" ? SHARE_TEXT.sharedImage : SHARE_TEXT.sharedClip)}</span></header>
 <main>
-<div class="stage">${credit.stamp ? `<div class="ms-pic">${stage}${stampHtml()}</div>` : stage}</div>
+<div class="stage">${stamp !== null ? `<div class="ms-pic">${stage}${stamp.html}</div>` : stage}</div>
 <div class="meta"><div><h1>${esc(title)}</h1>${lines.join("")}</div><div class="acts"><a class="btn" href="${esc(file)}">${esc(open)}</a><a class="btn" href="${esc(pagePath(item) + "/download")}">${esc(SHARE_TEXT.download)}</a></div></div>
 </main>
 ${viewer === undefined ? "" : `<p class="dp-shared">${esc(SHARED_LINE.before)}${esc(viewer)} · <a href="${esc(pagePath(item) + "/signout")}">${esc(SHARED_LINE.notYou)}</a></p>\n`}${credit.line ? `${FOOT}\n` : ""}</body>
@@ -572,4 +597,5 @@ export function sharePageRoutes(app: Hono, deps: Deps): void {
   app.get(SHARE_CSS_PATH, asset(SHARE_CSS, "text/css; charset=utf-8"));
   app.get(SHARE_JS_PATH, asset(SHARE_JS, "text/javascript; charset=utf-8"));
   app.get(STAMP_CSS_PATH, asset(SHARE_STAMP_CSS, "text/css; charset=utf-8"));
+  app.get(STAMP_JS_PATH, asset(OWN_STAMP_JS, "text/javascript; charset=utf-8"));
 }

@@ -2,6 +2,14 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.90 (2026-11-30)
+
+- A third card on the Settings page, "Your own stamp": a workspace's logo on a small dark chip in a corner of the picture, on its tours, images and clips, linked where the logo leads (migration 0033). The page draws it; it is never in a file, a download, a link preview or the zip of Download all my data. It is a mark, not copy protection.
+- The corner is chosen, top or bottom, left or right. On a tour the stamp moves aside when a step's highlighted spot, its button or its text card is in that corner: to the other end of the same edge, then to the opposite edge, and it is left out for a step with no free corner. The Mythicshot stamp on a trial's pages follows the same rule, where it used to be left out when both bottom corners were taken.
+- The stamp scales with the picture, to at most 28 pixels tall and a third of the picture's width, with fixed limits for browsers that cannot scale it, and it is left out on a picture under 200 pixels wide. It appears once its logo has loaded.
+- Who has it: whoever has the brand card, with a logo set. A trial always shows the Mythicshot stamp and never its own; the two can never both show. Switching a stored stamp off is always allowed, whatever the plan; removing the logo keeps the choice and shows nothing.
+- A new audit row, with ids only: `brand_stamp_changed`.
+
 ## 0.1.89 (2026-11-30)
 
 - The first piece of uploads straight to storage: a module that makes a short-lived address for writing exactly one named object of a declared size, type and content into the private store. Nothing uses it yet, so nothing changes for anyone.

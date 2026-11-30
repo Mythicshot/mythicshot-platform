@@ -1,5 +1,6 @@
-// Where the always-on button goes on a step. Pure geometry, so it is tested without a
-// browser (test/player-layout.test.ts).
+// Where the always-on button goes on a step, and where a stamp goes around it. Pure geometry, so
+// it is tested without a browser (test/player-layout.test.ts).
+import { OWN_STAMP, type StampCorner } from "../stamp.ts";
 
 /** A box in the picture's displayed pixels: left, top, right, bottom. */
 export type Rect = { x0: number; y0: number; x1: number; y1: number };
@@ -26,19 +27,40 @@ export function ctaBox(W: number, H: number, w: number, h: number, inset: number
   return { x0, y0, x1: x0 + w, y1: y0 + h };
 }
 
-/** Room kept between the trial stamp and what it must never cover. */
+/** Room kept between a stamp and what it must never cover. */
 export const STAMP_GAP = 4;
 
+const isLeft = (c: StampCorner) => c === "tl" || c === "bl";
+const isTop = (c: StampCorner) => c === "tl" || c === "tr";
+const ACROSS: Readonly<Record<StampCorner, StampCorner>> = { tl: "tr", tr: "tl", bl: "br", br: "bl" };
+const OPPOSITE: Readonly<Record<StampCorner, StampCorner>> = { tl: "bl", tr: "br", bl: "tl", br: "tr" };
+
 /**
- * The bottom corner for the trial stamp (src/stamp.ts), whose box in the bottom right corner of
- * a picture `W` pixels wide is `right`: "right" when that box is clear of every box in
- * `keepClear` (the hotspot's click target, the always-on button) by STAMP_GAP, else "left" when
- * the same box mirrored into the bottom left corner is, else null: the stamp is not shown.
+ * The corners a stamp at home in `home` tries, in order: its home; the other end of the same
+ * edge (top left to top right, bottom right to bottom left, and so on); then the opposite edge,
+ * the corner on its own side first, then the last one.
  */
-export function stampSide(W: number, right: Rect, keepClear: (Rect | null)[]): "right" | "left" | null {
+export function stampOrder(home: StampCorner): StampCorner[] {
+  return [home, ACROSS[home], OPPOSITE[home], ACROSS[OPPOSITE[home]]];
+}
+
+/** A stamp's box `b`, standing in corner `from` of a W x H picture, moved to corner `to` at the same distance from its edges. */
+export function stampBoxAt(W: number, H: number, b: Rect, from: StampCorner, to: StampCorner): Rect {
+  const x = isLeft(from) === isLeft(to) ? { x0: b.x0, x1: b.x1 } : { x0: W - b.x1, x1: W - b.x0 };
+  const y = isTop(from) === isTop(to) ? { y0: b.y0, y1: b.y1 } : { y0: H - b.y1, y1: H - b.y0 };
+  return { x0: x.x0, y0: y.y0, x1: x.x1, y1: y.y1 };
+}
+
+/**
+ * The corner for a stamp (src/stamp.ts: the trial stamp at home bottom right, the own stamp in the
+ * corner the workspace chose) whose box in its home corner of a W x H picture is `box`: the first
+ * corner of stampOrder(home) where the box is clear of every box in `keepClear` (the hotspot's
+ * ring, the highlighted area, the always-on button) by STAMP_GAP, else null: no corner is free,
+ * and the stamp is not shown for that step.
+ */
+export function stampCorner(W: number, H: number, box: Rect, home: StampCorner, keepClear: (Rect | null)[]): StampCorner | null {
   const clear = (b: Rect) => keepClear.every((a) => !hits(a, b, STAMP_GAP));
-  if (clear(right)) return "right";
-  return clear({ x0: W - right.x1, y0: right.y0, x1: W - right.x0, y1: right.y1 }) ? "left" : null;
+  return stampOrder(home).find((c) => clear(stampBoxAt(W, H, box, home, c))) ?? null;
 }
 
 /**
@@ -92,6 +114,25 @@ export function stampBox(W: number, H: number, narrowPx: number): Rect {
   const mark = h * 0.2 + h * 0.7 + h * 0.36;
   const w = Math.min(W / 4, W <= narrowPx ? mark : mark + h * 0.22 + (102 / 16) * h * 0.62);
   return { x0: W - inset - w, y0: H - inset - h, x1: W - inset, y1: H - inset };
+}
+
+/**
+ * The own stamp's box in corner `corner` of a `W` x `H` picture, as STAMP_CSS (src/stamp.ts) draws
+ * it for a `logo` of that size in pixels: the logo at most `clamp(12px, 8px + 2cqw, 28px)` tall
+ * and a third of the picture wide less OWN_STAMP.paddingPx, never larger than itself, shape kept;
+ * the chip's padding 0.22 and 0.3 of the trial chip's height, inset 0.42 of it. Null on a picture
+ * under OWN_STAMP.minPicturePx wide: the stamp is left out. Pure geometry, for the tests.
+ */
+export function ownStampBox(W: number, H: number, logo: { width: number; height: number }, corner: StampCorner): Rect | null {
+  if (W < OWN_STAMP.minPicturePx) return null;
+  const chip = Math.min(24, Math.max(16, 14 + 0.0078 * W));
+  const tall = Math.min(OWN_STAMP.logoMaxPx, Math.max(OWN_STAMP.logoMinPx, 8 + 0.02 * W));
+  const wide = W / OWN_STAMP.widthShare - OWN_STAMP.paddingPx;
+  const k = Math.min(1, tall / logo.height, wide / logo.width);
+  const w = logo.width * k + chip * 0.6;
+  const h = logo.height * k + chip * 0.44;
+  const inset = chip * 0.42;
+  return stampBoxAt(W, H, { x0: W - inset - w, y0: H - inset - h, x1: W - inset, y1: H - inset }, "br", corner);
 }
 
 /** The square kept clear around a hotspot at (x, y) in displayed pixels, `zoom` its scale. */

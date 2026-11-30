@@ -30,6 +30,16 @@
 // stored brand is shown all the same: nothing is lost. The preview's logo is the session's own
 // logo address; its colour is set through the CSSOM, never as markup.
 //
+// The own stamp card, "Your own stamp" (Plan 16): "No stamp" or "Your logo" and one of four
+// corners, read from the brand's answer and saved at once on every change (PUT
+// /api/v1/workspace/brand/stamp), "Saved." after it. Without a logo "Your logo" is disabled with
+// the line that says so; a logo sent or removed in the brand card updates this card at once (every
+// brand answer carries the stamp). A plan without a brand sees its fields inert and a lock line, a
+// trial's saying it shows the Mythicshot stamp; "See the plans" as for the brand card; a stamp stored as
+// on can still be switched off there ("No stamp" stays usable), as the request allows. The preview
+// shows the stamp in the chosen corner with the session's own logo address, and the Mythicshot
+// stamp for a trial.
+//
 // The body is fixed text; the script fills the lock lines and the status lines through textContent,
 // shows or hides the fixed links, and sets only checked values, form values and the preview's
 // logo address (the fixed path with a 32-hex-digit version), so nothing the server answers can
@@ -37,7 +47,8 @@
 // the page loads, and the cards stay hidden.
 import { SUBSCRIBE_PATH } from "../billing-rules.ts";
 import { escapeHtml } from "../signin/invite.ts";
-import { BRAND_LOGO_PATH, BRAND_LOGO_RULE, BRAND_PATH } from "../workspace-brand.ts";
+import { STAMP_CORNERS, STAMP_WORDMARK_PATH } from "../stamp.ts";
+import { BRAND_LOGO_PATH, BRAND_LOGO_RULE, BRAND_PATH, BRAND_STAMP_PATH } from "../workspace-brand.ts";
 import { dashHtml } from "./shell.ts";
 
 /** The switch's words, approved by the owner on 2026-11-29. They are the only words of the switch, set here and nowhere else. */
@@ -121,6 +132,30 @@ export const BRAND_PICTURE_WORDS = {
   storage_full: "Your workspace's storage has no room for this picture. Delete something you no longer need, then try again.",
 } as const;
 
+/** The own stamp card's words, verbatim from the mockup approved by the owner on 2026-11-30 (Plan 16). */
+export const STAMP_WORDS = {
+  card: "Your own stamp",
+  sub: "Your logo in a corner of the picture on your tours, images and clips. The page draws it; your files and downloads stay clean.",
+  stamp: "Stamp",
+  noneName: "No stamp",
+  noneText: "Nothing over the picture.",
+  logoName: "Your logo",
+  logoText: "The logo above, on a small dark chip. It links where the logo leads.",
+  needLogo: "Add a logo above first.",
+  corner: "Corner",
+  corners: { tl: "Top left", tr: "Top right", bl: "Bottom left", br: "Bottom right" },
+  hint: "The stamp moves aside when a step points at that corner.",
+  saved: "Saved.",
+  lock: "Your own stamp comes with Mythicshot Essentials.",
+  trialLock: "A trial shows the Mythicshot stamp. Your own stamp comes with Mythicshot Essentials.",
+} as const;
+
+/**
+ * UNAPPROVED wording: the line under "Your logo" while it is stored as chosen but no logo is set
+ * (removing the logo keeps the choice). Proposed by the builder; the owner has not approved it yet.
+ */
+export const STAMP_KEPT_WORDS = "Your logo stays chosen, and the stamp comes back when you add a logo.";
+
 /** The colour the preview's sketch uses while each tour keeps its own, and the picker's first colour, as the mockup has them. */
 const SKETCH_ACCENT = "#7b5cff";
 const FIRST_COLOUR = "#0f766e";
@@ -153,13 +188,35 @@ const BRAND_CARD = `    <div class="card" id="card-brand">
       <p class="hint lock" id="brand-lock" hidden><span id="brand-lock-text"></span><a href="${w(SUBSCRIBE_PATH)}" id="brand-plans" hidden>${w(SETTINGS_WORDS.plans)}</a></p>
     </div>`;
 
+const STAMP_CARD = `    <div class="card" id="card-stamp">
+      <h2 class="card-title" id="h-stamp" tabindex="-1">${w(STAMP_WORDS.card)}</h2>
+      <p class="sub">${w(STAMP_WORDS.sub)}</p>
+      <div class="lockable" id="stamp-fields">
+        <fieldset class="opts"><legend class="field-label">${w(STAMP_WORDS.stamp)}</legend>
+          <label class="opt"><input type="radio" name="stamp" id="stamp-none" value="none" checked><span class="opt-text"><span class="opt-name">${w(STAMP_WORDS.noneName)}</span><span class="opt-d">${w(STAMP_WORDS.noneText)}</span></span></label>
+          <label class="opt"><input type="radio" name="stamp" id="stamp-logo" value="logo" aria-describedby="need-logo"><span class="opt-text"><span class="opt-name">${w(STAMP_WORDS.logoName)}</span><span class="opt-d">${w(STAMP_WORDS.logoText)}</span><span class="opt-no" id="need-logo" hidden>${w(STAMP_WORDS.needLogo)}</span><span class="opt-d" id="stamp-kept" hidden>${w(STAMP_KEPT_WORDS)}</span></span></label>
+        </fieldset>
+        <fieldset class="opts" aria-describedby="corner-hint"><legend class="field-label">${w(STAMP_WORDS.corner)}</legend>
+        <div class="corners" id="corners">
+${STAMP_CORNERS.map((c) => `          <label><input type="radio" name="corner" id="corner-${c}" value="${c}"${c === "br" ? " checked" : ""}><span>${w(STAMP_WORDS.corners[c])}</span></label>`).join("\n")}
+        </div>
+        </fieldset>
+        <p class="hint" id="corner-hint">${w(STAMP_WORDS.hint)}</p>
+        <p class="message" id="stamp-message" role="status" aria-live="polite" hidden></p>
+      </div>
+      <p class="hint lock" id="stamp-lock" hidden><span id="stamp-lock-text"></span><a href="${w(SUBSCRIBE_PATH)}" id="stamp-plans" hidden>${w(SETTINGS_WORDS.plans)}</a></p>
+    </div>`;
+
+/** The Mythicshot stamp in the preview, for a trial: the small mark and the wordmark, as the trial stamp draws them. */
+const PREVIEW_TRIAL_STAMP = `<span class="pv-ms" id="pv-ms" hidden><img id="pv-ms-mark" src="/favicon.svg" alt="" width="14" height="14"><img id="pv-ms-word" src="${STAMP_WORDMARK_PATH}" alt="" width="77" height="12"></span>`;
+
 const PREVIEW = `  <aside class="set-side" aria-label="${w(BRAND_WORDS.preview)}">
     <div class="card">
       <h2 class="card-title" id="h-preview" tabindex="-1">${w(BRAND_WORDS.preview)}</h2>
       <div class="pv-toggle" role="group" aria-label="${w(BRAND_WORDS.previewGroup)}"><button type="button" id="pv-dark" aria-pressed="true">${w(BRAND_WORDS.dark)}</button><button type="button" id="pv-light" aria-pressed="false">${w(BRAND_WORDS.light)}</button></div>
       <div class="pv dark" id="pv">
         <div class="pv-head"><span class="pv-logo" id="pv-logo" hidden><img id="pv-logo-img" alt=""></span><span class="pv-title">${w(BRAND_WORDS.previewTitle)}</span></div>
-        <div class="pv-shot" aria-hidden="true"><span class="pv-bar"></span><span class="pv-side"></span><span class="pv-block a"></span><span class="pv-block b"></span><span class="pv-block c"></span><span class="pv-hot"></span></div>
+        <div class="pv-shot" aria-hidden="true"><span class="pv-bar"></span><span class="pv-side"></span><span class="pv-block a"></span><span class="pv-block b"></span><span class="pv-block c"></span><span class="pv-hot"></span><span class="pv-stamp br" id="pv-stamp" hidden><img id="pv-own" alt="" hidden>${PREVIEW_TRIAL_STAMP}</span></div>
         <div class="pv-foot" aria-hidden="true"><span class="pv-dots"><i></i><i></i><i></i></span><span class="pv-next">${w(BRAND_WORDS.next)}</span></div>
         <p class="pv-made" id="pv-made">${w(BRAND_WORDS.made)}<span>${w(BRAND_WORDS.madeBrand)}</span></p>
       </div>
@@ -181,6 +238,7 @@ const SETTINGS_MAIN = `  <div id="settings-page">
       <p class="message" id="credit-message" role="status" aria-live="polite" hidden></p>
     </div>
 ${BRAND_CARD}
+${STAMP_CARD}
   </div>
 ${PREVIEW}
   </div>
@@ -208,6 +266,17 @@ export const SETTINGS_JS = `(function () {
   var FIRST_COLOUR = ${JSON.stringify(FIRST_COLOUR)};
   var HEX = /^#[0-9a-fA-F]{6}$/;
   var VERSION = /^[0-9a-f]{32}$/;
+  // The own stamp card's request, its corners, its lock lines and its status line's word.
+  var STAMP_PATH = ${JSON.stringify(BRAND_STAMP_PATH)};
+  var CORNERS = ${JSON.stringify(STAMP_CORNERS)};
+  var STAMP_LOCK = ${JSON.stringify(STAMP_WORDS.lock)};
+  var STAMP_TRIAL_LOCK = ${JSON.stringify(STAMP_WORDS.trialLock)};
+  var STAMP_SAVED = ${JSON.stringify(STAMP_WORDS.saved)};
+  // The own stamp as the server last said: whether the plan allows it, the stored choice and corner, the logo's version, and whether the workspace is on its trial.
+  var stamp = { allowed: false, on: false, corner: "br", version: null, trial: false };
+  var stampBusy = false;
+  // The last brand answer the card was shown from, to put it back after a failed change.
+  var lastStamp = {};
 
   var $ = function (id) { return document.getElementById(id); };
   // Whether the box may be changed: only when the server said so.
@@ -310,6 +379,97 @@ export const SETTINGS_JS = `(function () {
     $("pv-logo").hidden = !(brandOn && hasLogo);
     $("pv-made").hidden = !$("credit-line").checked;
     $("colour-row").hidden = !oneColour();
+    sketchStamp();
+  }
+
+  // The preview's stamp: the Mythicshot stamp bottom right for a trial; the workspace's logo, by the
+  // session's own logo address, in the chosen corner while the plan allows it, a logo is set and
+  // "Your logo" is chosen; else none.
+  function sketchStamp() {
+    var box = $("pv-stamp");
+    var own = $("pv-own");
+    var on = stamp.allowed && stamp.version !== null && $("stamp-logo").checked;
+    if (stamp.trial) {
+      box.className = "pv-stamp br";
+      own.hidden = true;
+      own.src = "";
+      $("pv-ms").hidden = false;
+      box.hidden = false;
+    } else if (on) {
+      var corner = chosenCorner();
+      box.className = "pv-stamp " + corner;
+      own.src = LOGO_PATH + "?v=" + stamp.version;
+      own.hidden = false;
+      $("pv-ms").hidden = true;
+      box.hidden = false;
+    } else {
+      box.hidden = true;
+      own.hidden = true;
+      own.src = "";
+    }
+  }
+
+  function chosenCorner() {
+    for (var i = 0; i < CORNERS.length; i++) if ($("corner-" + CORNERS[i]).checked) return CORNERS[i];
+    return "br";
+  }
+
+  // The own stamp as the answer says (every brand answer carries it): the stored choice and corner
+  // as they are. "Your logo" is disabled while no logo is set (with the line that says why, and
+  // one more while it stays chosen) or while the plan shows no brand; the fields are inert with the
+  // lock line while the plan shows no brand, except that a stamp stored as on can always be
+  // switched off ("No stamp" stays usable); the corners can be changed only while the stamp can show.
+  function showStamp(d) {
+    lastStamp = d;
+    var locked = typeof d.locked === "string" && BRAND_LOCKS.indexOf(d.locked) !== -1 ? d.locked : null;
+    var version = d.logo !== null && typeof d.logo === "object" && typeof d.logo.version === "string" && VERSION.test(d.logo.version) ? d.logo.version : null;
+    stamp = { allowed: d.allowed === true && d.locked === null, on: d.stamp === true, corner: CORNERS.indexOf(d.corner) !== -1 ? d.corner : "br", version: version, trial: locked === "trial" };
+    $("stamp-fields").inert = !stamp.allowed && !stamp.on;
+    $("stamp-lock-text").textContent = stamp.allowed || locked === null ? "" : locked === "trial" ? STAMP_TRIAL_LOCK : STAMP_LOCK;
+    $("stamp-plans").hidden = stamp.allowed || PLAN_LOCKS.indexOf(locked) === -1;
+    $("stamp-lock").hidden = stamp.allowed || locked === null;
+    $("stamp-logo").disabled = version === null || !stamp.allowed;
+    $("need-logo").hidden = version !== null;
+    $("stamp-kept").hidden = !(stamp.on && version === null);
+    if (stamp.on) $("stamp-logo").checked = true;
+    else $("stamp-none").checked = true;
+    for (var i = 0; i < CORNERS.length; i++) $("corner-" + CORNERS[i]).checked = CORNERS[i] === stamp.corner;
+    $("corners").inert = !(stamp.allowed && version !== null && stamp.on);
+    sketchStamp();
+  }
+
+  // A change of either choice is saved at once; a change while one runs is put back by its answer. A failure puts the card
+  // back as the server last said and says the failure sentence; a 409 asks the brand again.
+  // Switching the stamp off is always sent; switching it on only while the plan shows it.
+  function saveStamp() {
+    var on = $("stamp-logo").checked;
+    if (stampBusy || (on && !stamp.allowed)) return;
+    var message = $("stamp-message");
+    sayIn(message, "");
+    $("corners").inert = !(on && stamp.allowed && stamp.version !== null);
+    sketchStamp();
+    stampBusy = true;
+    $("stamp-fields").setAttribute("aria-busy", "true");
+    function done(res) {
+      stampBusy = false;
+      $("stamp-fields").removeAttribute("aria-busy");
+      if (res !== null && res.status === 401) { Dash.signedOut(); return; }
+      if (answered(res)) {
+        showStamp(res.data);
+        sayIn(message, STAMP_SAVED);
+        return;
+      }
+      showStamp(lastStamp);
+      sayIn(message, Dash.failure(res));
+      if (res !== null && res.status === 409) {
+        return Dash.api("GET", BRAND_PATH).then(function (again) {
+          if (again.status === 401) { Dash.signedOut(); return; }
+          if (answered(again)) showBrand(again.data);
+        }, function () {});
+      }
+    }
+    var corner = chosenCorner();
+    Dash.api("PUT", STAMP_PATH, { stamp: on, corner: corner }).then(done, function () { done(null); });
   }
 
   // The brand as the answer says: the stored logo, link and colour choice, whatever the plan; the
@@ -341,6 +501,8 @@ export const SETTINGS_JS = `(function () {
     var colour = typeof d.colour === "string" && HEX.test(d.colour) ? d.colour.toLowerCase() : FIRST_COLOUR;
     $("brand-colour").value = colour;
     $("brand-hex").value = colour;
+    // The own stamp card follows at once: a logo sent or removed enables or disables "Your logo".
+    showStamp(d);
     sketch();
   }
 
@@ -441,6 +603,10 @@ export const SETTINGS_JS = `(function () {
   }
   $("pv-dark").addEventListener("click", function () { ground(true); });
   $("pv-light").addEventListener("click", function () { ground(false); });
+
+  $("stamp-none").addEventListener("change", saveStamp);
+  $("stamp-logo").addEventListener("change", saveStamp);
+  for (var k = 0; k < CORNERS.length; k++) $("corner-" + CORNERS[k]).addEventListener("change", saveStamp);
 
   $("credit-line").addEventListener("change", switchCredit);
   Dash.start(function () {

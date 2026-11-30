@@ -562,6 +562,9 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
     );
     audit(f, rng, ctx, created + 2 * DAY, { event: "brand_logo_set", userId: uid, workspaceId: ws }, true);
     audit(f, rng, ctx, created + 2 * DAY, { event: "brand_changed", userId: uid, workspaceId: ws }, true);
+    // The own stamp (migration 0033): the same workspaces put their logo in the top left corner, with its one audit row.
+    f.exec("UPDATE workspace SET brand_stamp = 1, brand_stamp_corner = 'tl' WHERE id = ?", [ws]);
+    audit(f, rng, ctx, created + 2 * DAY, { event: "brand_stamp_changed", userId: uid, workspaceId: ws }, true);
   }
 
   // Terms: the account agrees to every version, the first at once (src/terms.ts).

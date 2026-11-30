@@ -146,7 +146,7 @@ const TABLE: { standing: string; allowed: boolean; locked: "trial" | "personal" 
   { standing: "lapsed", allowed: false, locked: "lapsed" },
 ];
 
-const STATE = (over: Partial<Json> = {}) => ({ logo: null, link: null, colour_mode: "own", colour: null, allowed: true, locked: null, ...over });
+const STATE = (over: Partial<Json> = {}) => ({ logo: null, link: null, colour_mode: "own", colour: null, allowed: true, locked: null, stamp: false, corner: "br", stamp_shown: false, ...over });
 
 describe("the rule", () => {
   it("the plans that carry a brand are one table, Essentials and not Personal", () => {
@@ -242,9 +242,9 @@ describe("the pieces", () => {
   it("brandOf takes only what brandSql writes: a whole logo, a stored link, a colour as #rrggbb", () => {
     const logo = { name: "a".repeat(32), type: "png", width: 300, height: 60 };
     const json = (o: unknown) => JSON.stringify(o);
-    expect(brandOf(json({ logo: logo.name, type: "png", width: 300, height: 60, link: "https://www.example.com/", colour: "#0f766e" }))).toEqual({ logo, link: "https://www.example.com/", colour: "#0f766e" });
+    expect(brandOf(json({ logo: logo.name, type: "png", width: 300, height: 60, link: "https://www.example.com/", colour: "#0f766e" }))).toEqual({ logo, link: "https://www.example.com/", colour: "#0f766e", stamp: null });
     // A name in the value is never taken: nothing of a page names the workspace.
-    expect(brandOf(json({ name: "Co", logo: logo.name, type: "png", width: 300, height: 60, link: null, colour: null }))).toEqual({ logo, link: null, colour: null });
+    expect(brandOf(json({ name: "Co", logo: logo.name, type: "png", width: 300, height: 60, link: null, colour: null }))).toEqual({ logo, link: null, colour: null, stamp: null });
     expect(brandSql({}, "t.workspace_id")).not.toMatch(/\bname\b/);
     expect(brandSql({ billing: BILLING_ALL }, "t.workspace_id")).not.toContain("workspace.name");
     // The logo's accessible name: the link's host name, at most 120 characters, else "Logo".
@@ -253,7 +253,7 @@ describe("the pieces", () => {
     expect(brandLabel({ link: null })).toBe("Logo");
     expect(brandLabel({ link: `https://${"a".repeat(60)}.${"b".repeat(60)}.example/` })).toHaveLength(BRAND_LABEL_MAX);
     expect(brandOf(json({ logo: logo.name, type: "gif", width: 300, height: 60, link: null, colour: null }))).toBeNull();
-    expect(brandOf(json({ logo: logo.name, type: "png", width: 300, height: 60, link: "http://x.example/", colour: "red" }))).toEqual({ logo, link: null, colour: null });
+    expect(brandOf(json({ logo: logo.name, type: "png", width: 300, height: 60, link: "http://x.example/", colour: "red" }))).toEqual({ logo, link: null, colour: null, stamp: null });
     expect(brandOf(json({ logo: null, colour: "#0F766E" }))).toBeNull();
     for (const v of [null, undefined, 1, "", "not json", "[]", "{}"]) expect(brandOf(v), String(v)).toBeNull();
     expect(shownSize({ width: 300, height: 60 }, 24, 200)).toEqual({ width: 120, height: 24 });
@@ -681,7 +681,7 @@ describe("the Settings page's requests on a database migration 0032 has not reac
       expect([r.status, r.json?.error, typeof r.json?.detail]).toEqual([503, "brand_unavailable", "string"]);
     }
     expect((await send(deps, "GET", BRAND_LOGO_PATH, { headers: sa.headers })).status).toBe(404);
-    expect(await before.migrate()).toEqual(["0032_brand.sql"]);
+    expect(await before.migrate()).toEqual(["0032_brand.sql", "0033_brand_stamp.sql"]);
     expect((await getBrand(deps, sa)).json.locked).toBe(null);
   });
 });
@@ -835,7 +835,7 @@ describe("the pages", () => {
     const { hash } = await rowOf(deps, a.workspaceId);
     const served = await tourForServing(deps, { slug });
     const brand = brandOf(served!.brand) as Brand;
-    expect(brand).toEqual({ logo: { name: hash, type: "png", width: 300, height: 60 }, link: LINK, colour: "#0f766e" });
+    expect(brand).toEqual({ logo: { name: hash, type: "png", width: 300, height: 60 }, link: LINK, colour: "#0f766e", stamp: null });
     const tour = pageTour(JSON.parse(served!.data!));
     const html = restrictedPageHtml(tour, slug, "mara@example.com", undefined, brand);
     const data = JSON.parse(DATA_BLOCK.exec(html)![1]) as PageData;
@@ -877,7 +877,7 @@ describe("a database migration 0032 has not reached yet", () => {
       expect((await tourForServing(deps, { slug }))?.brand, what).toBeNull();
       expect((await usageOf(deps, a.workspaceId)).used, what).toBeGreaterThan(0);
       expect((await send(deps, "GET", `/brand/logo/${"0".repeat(32)}.png`)).status, what).toBe(404);
-      expect(await before.migrate(), what).toEqual(["0032_brand.sql"]);
+      expect(await before.migrate(), what).toEqual(["0032_brand.sql", "0033_brand_stamp.sql"]);
       const after = await pageOf(deps, slug);
       expect([after.status, after.calls, after.text], what).toEqual([200, 1, t.text]);
     }

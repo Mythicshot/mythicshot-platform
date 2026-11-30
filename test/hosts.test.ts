@@ -144,6 +144,7 @@ const ROWS: Record<string, Row> = {
   "GET /api/v1/workspace/brand/logo": session("GET", "/api/v1/workspace/brand/logo", 401),
   "PUT /api/v1/workspace/brand/logo": session("PUT", "/api/v1/workspace/brand/logo", 401, {}),
   "DELETE /api/v1/workspace/brand/logo": session("DELETE", "/api/v1/workspace/brand/logo", 401),
+  "PUT /api/v1/workspace/brand/stamp": session("PUT", "/api/v1/workspace/brand/stamp", 401, { stamp: false, corner: "br" }),
   // The site's terms take a session alone: 401 without one, and on the app address only.
   "GET /api/v1/terms": session("GET", "/api/v1/terms", 401),
   "GET /api/v1/terms/agreed": session("GET", "/api/v1/terms/agreed", 401),
@@ -259,6 +260,7 @@ const ROWS: Record<string, Row> = {
   "GET /s/share.js": media("/s/share.js", 200),
   // The trial stamp's stylesheet, linked only by a page that carries the stamp.
   "GET /s/stamp.css": media("/s/stamp.css", 200),
+  "GET /s/stamp.js": media("/s/stamp.js", 200),
   // The workspace's logo on an image or clip page, and the stylesheet such a page links (src/workspace-brand.ts).
   "GET /s/logo/:file": media(`/s/logo/${"0123456789abcdef".repeat(2)}.png`, 404),
   "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": media("/s/brand/0f766e.css", 200),
@@ -423,16 +425,16 @@ describe("the host-routing matrix", () => {
     // Every dashboard page and its script is in one of the two lists, and nothing is in both.
     for (const p of [...DASH_PAGES, ...DASH_LINK_PAGES, TERMS_PAGE]) for (const key of [`GET ${p.path}`, `GET ${p.script.path}`]) expect([PAGE_KEYS.includes(key), DASH_KEYS.includes(key)].filter(Boolean), key).toEqual([true]);
     for (const key of ["GET /dash/dash.css", "GET /dash/dash.js", "GET /dash/mark.svg"]) expect(DASH_KEYS, key).toContain(key);
-    // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, the two of the credit line's switch, and the five of the workspace's brand.
-    expect(SESSION_KEYS.length).toBe(32);
+    // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, the two of the credit line's switch, the five of the workspace's brand, and the own stamp's one.
+    expect(SESSION_KEYS.length).toBe(33);
     expect(ADMIN_KEYS.length).toBe(12);
     expect(DESCRIPTION_KEYS.length).toBe(2);
     expect(DOCS_FILE_KEYS.length).toBe(2);
     // 15, the eight routes of shared items, the read of who may view one, a tour's chapters read and changed, and a token ending itself.
     expect(API_KEYS.length).toBe(28);
     expect(WIZARD_KEYS.length).toBe(5);
-    // The shared items' routes are the media routes (with the trial stamp's stylesheet, and the brand's logo and stylesheet), and the img address has them and health alone.
-    expect(MEDIA_KEYS.length).toBe(22);
+    // The shared items' routes are the media routes (with the trial stamp's stylesheet, the brand's logo and stylesheet, and the own stamp's script), and the img address has them and health alone.
+    expect(MEDIA_KEYS.length).toBe(23);
     expect(KEYS.filter((k) => HOST_RULES[k] === "media")).toEqual(MEDIA_KEYS);
     for (const key of KEYS) if (key !== "GET /healthz" && !MEDIA_KEYS.includes(key) && !BRAND_EVERY_KEYS.includes(key)) expect(ROWS[key].img, key).toBe(404);
     for (const key of BRAND_EVERY_KEYS) expect([ROWS[key].one, ROWS[key].tours, ROWS[key].app, ROWS[key].img, ROWS[key].unknown], key).toEqual([200, 200, 200, 200, 421]);

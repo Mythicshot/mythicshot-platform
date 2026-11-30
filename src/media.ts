@@ -75,7 +75,8 @@ import { allowanceOfSqlFor, USED_SQL, allowanceParams, beforeBrandBytes, storage
 import { readOnlyRefusal } from "./billing.ts";
 import { storageMailSoon } from "./storage-alert.ts";
 import { beforeCreditLineToo, creditSql } from "./credit.ts";
-import { beforeBrandToo, brandSql } from "./workspace-brand.ts";
+import { brandLevels, brandSql } from "./workspace-brand.ts";
+import type { BrandLevel } from "./brand-db.ts";
 import { linksUpSql } from "./removal-rules.ts";
 import { itemCreationAccess } from "./media-access.ts";
 import { ACCESS_BODY_BYTES, creationAccess, hasAccessFields, type Access } from "./viewing.ts";
@@ -639,14 +640,15 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
   // private_link_id (its link_id is a name nobody was given, and finds nothing here).
   // On a database migration 0031 has not reached, the same call without the switch (src/credit.ts).
   // On one 0032 has not reached, without the brand (src/workspace-brand.ts), which comes after the credit.
-  const lookup = (column: boolean, brand = column) => deps.db.first<ItemRow & { online_at: number | null; workspace_id: string; credit: number | null; brand: unknown }>(
+  // On one 0033 has not reached, without the own stamp (brandLevels, src/brand-db.ts).
+  const lookup = (column: boolean, brand: boolean | BrandLevel = column) => deps.db.first<ItemRow & { online_at: number | null; workspace_id: string; credit: number | null; brand: unknown }>(
     `SELECT ${ITEM_COLUMNS}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id", column)} AS credit, ${brandSql(deps.config, "m.workspace_id", brand)} AS brand FROM media m
       WHERE ((m.link_id = ? AND m.access = 'public') OR (m.private_link_id = ? AND m.access <> 'public')) AND m.state = 'online'
         AND NOT EXISTS (SELECT 1 FROM user u WHERE u.status = 'disabled'
                           AND (u.workspace_id = m.workspace_id OR u.id IN (SELECT ms.user_id FROM membership ms WHERE ms.workspace_id = m.workspace_id)))${linksUpSql(deps.config, "m.workspace_id", deps.now())}`,
     [asked, asked],
   );
-  const item = await beforeCreditLineToo(() => beforeBrandToo(() => lookup(true), () => lookup(true, false)), () => lookup(false));
+  const item = await beforeCreditLineToo(() => brandLevels((level) => lookup(true, level)), () => lookup(false));
   // The second call is made for every input, with "" when there is no item, which finds nothing.
   const parts = await deps.db.all<{ n: number; claim: string }>("SELECT n, claim FROM media_object WHERE media_id = ? AND current = 1 AND n >= 0 ORDER BY n", [item?.id ?? ""]);
   if (item === null) return null;

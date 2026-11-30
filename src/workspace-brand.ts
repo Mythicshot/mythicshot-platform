@@ -37,6 +37,14 @@
 //
 // The dashboard's requests (the Settings page, src/dash/settings.ts) read and change the caller's
 // own workspace only: the workspace is the session's, no body or address names one.
+//
+// "Your own stamp" (Plan 16, migration 0033): the workspace's logo on the trial stamp's dark chip,
+// in a corner of the picture of its tours, images and clips, drawn by the page and never written
+// into any file (src/stamp.ts). Its rule is ownStampOf: the brand is allowed (brandAllowedSql),
+// a logo is set and the stored choice is on. brandSql carries the corner in the same JSON text, so
+// the pages learn it in the lookup they already make. The trial stamp (src/credit.ts) is shown
+// only on a trial, for which the brand is never allowed: the two never both show, and the pages
+// hold that once more (pageStamp, src/stamp.ts).
 import type { Hono } from "hono";
 import { noDisabledAccount } from "./accounts.ts";
 import { auditStatement } from "./audit.ts";
@@ -63,7 +71,8 @@ import { linksUpSql } from "./removal-rules.ts";
 import { ownJsonBody } from "./signin.ts";
 import { checkImage, type ImageType } from "./sniff.ts";
 import { COLOR_TOKENS } from "./brand-tokens.ts";
-import { beforeBrandToo } from "./brand-db.ts";
+import { beforeBrandToo, beforeStampToo, type BrandLevel } from "./brand-db.ts";
+import { STAMP_CORNERS, type StampCorner } from "./stamp.ts";
 import { USED_SQL, allowanceOfSqlFor, allowanceParams, storageFull, usageOf } from "./usage.ts";
 
 // ---- The rule ----
@@ -130,27 +139,49 @@ export type Brand = {
   logo: { name: string; type: ImageType; width: number; height: number } | null;
   link: string | null;
   colour: string | null;
+  /** The own stamp's corner while it shows (ownStampOf), else null. Never without a logo. */
+  stamp: StampCorner | null;
 };
+
+/**
+ * The own stamp's rule over the stored values: its corner when the brand is allowed, a logo is
+ * set and the choice is on (brand_stamp 1), else null. brandSql writes the same rule in SQL;
+ * test/own-stamp.test.ts holds the two together.
+ */
+export function ownStampOf(rule: Pick<BrandRule, "allowed">, stored: { hash: string | null; stamp: number | null; corner: string | null }): StampCorner | null {
+  if (!rule.allowed || stored.hash === null || stored.stamp !== 1) return null;
+  return cornerOf(stored.corner);
+}
+
+/** A stored corner as a page uses it: 'tl', 'tr' or 'bl', and the bottom right one for null (the migration's default) or anything else. */
+export function cornerOf(stored: unknown): StampCorner {
+  return stored === "tl" || stored === "tr" || stored === "bl" ? stored : "br";
+}
 
 /**
  * A scalar expression of the workspace `ws` (a column of the query, such as `t.workspace_id`,
  * never a value from a request) that takes no parameter: the brand as JSON text, read on the
  * workspace's own row in the same statement, or null when its plan does not allow a brand or it
- * has neither a logo nor one colour. `column` false (a database migration 0032 has not reached,
- * beforeBrandToo): NULL, so nothing is read.
+ * has neither a logo nor one colour. At level "stamp" (or true) it carries the own stamp's
+ * corner too, ownStampOf's rule: inside the allowed brand, with a logo and the choice on, else
+ * null; the stamp's columns stand last, so on a database without 0032 a brand column is the one
+ * named missing. "brand" (a database migration 0033 has not reached, brandLevels): the brand
+ * without the stamp. False or "none" (one 0032 has not reached): NULL, so nothing is read.
  */
-export function brandSql(config: { billing?: BillingSettings | null }, ws: string, column = true): string {
+export function brandSql(config: { billing?: BillingSettings | null }, ws: string, column: boolean | BrandLevel = true): string {
   if (!/^[a-z]{1,2}\.workspace_id$/.test(ws)) throw new Error("not a workspace column");
-  if (!column) return "NULL";
+  const level: BrandLevel = column === true ? "stamp" : column === false ? "none" : column;
+  if (level === "none") return "NULL";
+  const stamp = level === "stamp" ? ", 'stamp', CASE WHEN workspace.brand_stamp = 1 AND workspace.brand_logo_hash IS NOT NULL THEN coalesce(workspace.brand_stamp_corner, 'br') END" : "";
   return (
     `(SELECT CASE WHEN ${brandAllowedSql(config)} = 1 AND (workspace.brand_logo_hash IS NOT NULL OR workspace.brand_color_mode = 'one')` +
     " THEN json_object('logo', workspace.brand_logo_hash, 'type', workspace.brand_logo_type, 'width', workspace.brand_logo_width, 'height', workspace.brand_logo_height," +
-    " 'link', workspace.brand_link, 'colour', CASE WHEN workspace.brand_color_mode = 'one' THEN workspace.brand_color END)" +
+    ` 'link', workspace.brand_link, 'colour', CASE WHEN workspace.brand_color_mode = 'one' THEN workspace.brand_color END${stamp})` +
     ` END FROM workspace WHERE workspace.id = ${ws})`
   );
 }
 
-export { beforeBrandToo, isBeforeBrand } from "./brand-db.ts";
+export { beforeBrandToo, beforeStampToo, brandLevels, isBeforeBrand, isBeforeStamp } from "./brand-db.ts";
 
 const HASH = /^[0-9a-f]{32}$/;
 const COLOUR = /^#[0-9a-f]{6}$/;
@@ -159,7 +190,8 @@ const isWhole = (v: unknown, lo: number, hi: number): v is number => typeof v ==
 /**
  * brandSql's value read back field by field: null for no brand, for anything that is not the
  * JSON text brandSql writes, and for a brand with nothing to show. A logo is kept only whole
- * (its name, type and size), a link only as the server stores it, a colour only as #rrggbb.
+ * (its name, type and size), a link only as the server stores it, a colour only as #rrggbb, and
+ * the own stamp's corner only as one of the four and only with a logo.
  */
 export function brandOf(value: unknown): Brand | null {
   if (typeof value !== "string") return null;
@@ -178,7 +210,8 @@ export function brandOf(value: unknown): Brand | null {
   const link = typeof b.link === "string" && normaliseLink(b.link) === b.link ? b.link : null;
   const colour = typeof b.colour === "string" && COLOUR.test(b.colour) ? b.colour : null;
   if (logo === null && colour === null) return null;
-  return { logo, link, colour };
+  const stamp = logo !== null && typeof b.stamp === "string" && (STAMP_CORNERS as readonly string[]).includes(b.stamp) ? (b.stamp as StampCorner) : null;
+  return { logo, link, colour, stamp };
 }
 
 /** The longest accessible name a logo is given, in characters. */
@@ -226,7 +259,7 @@ export function shownSize(logo: { width: number; height: number }, height: numbe
  * product's name keeps its own look) or `logo-<rrggbb>.css` (both).
  */
 export const BRAND_CSS_ROUTE = "/s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}";
-export function brandCssPath(brand: Brand): string {
+export function brandCssPath(brand: Pick<Brand, "logo" | "link" | "colour">): string {
   const parts = [...(brand.logo === null ? [] : ["logo"]), ...(brand.colour === null ? [] : [brand.colour.slice(1)])];
   return `/s/brand/${parts.join("-")}.css`;
 }
@@ -316,14 +349,17 @@ export function normaliseLink(raw: string): string | null {
 
 // ---- The dashboard's requests ----
 
-/** Where the Settings page reads and changes the brand, and sends, shows and removes the logo. */
+/** Where the Settings page reads and changes the brand, sends, shows and removes the logo, and sets the own stamp. */
 export const BRAND_PATH = "/api/v1/workspace/brand";
 export const BRAND_LOGO_PATH = "/api/v1/workspace/brand/logo";
+export const BRAND_STAMP_PATH = "/api/v1/workspace/brand/stamp";
 
 /** Changes of the link and the colour, and sends and removals of the logo, counted per workspace (workspaceKey). */
 export const LIMITS_BRAND = {
   change: { bucket: "brand", windowMs: 3_600_000, most: 30 },
   logo: { bucket: "brand_logo", windowMs: 3_600_000, most: 20 },
+  // The own stamp's card saves at every change of its two choices, so it counts in a bucket of its own.
+  stamp: { bucket: "brand_stamp", windowMs: 3_600_000, most: 60 },
 } as const satisfies Record<string, Limit>;
 
 /** The longest body PUT /api/v1/workspace/brand reads, in bytes. */
@@ -340,42 +376,76 @@ type Stored = {
   link: string | null;
   mode: string | null;
   colour: string | null;
+  /** The own stamp's choice and corner (migration 0033); both null on a database without it. */
+  stamp: number | null;
+  corner: string | null;
 };
-type Own = { stored: Stored; rule: BrandRule };
+/** `stampReady` false: a database migration 0033 has not reached, which cannot store the own stamp yet. */
+type Own = { stored: Stored; rule: BrandRule; stampReady: boolean };
 
 const STORED_SQL =
   "workspace.brand_logo_key AS key, workspace.brand_logo_type AS type, workspace.brand_logo_bytes AS bytes, workspace.brand_logo_width AS width, workspace.brand_logo_height AS height," +
   " workspace.brand_logo_hash AS hash, workspace.brand_link AS link, workspace.brand_color_mode AS mode, workspace.brand_color AS colour";
+const STAMP_STORED_SQL = "workspace.brand_stamp AS stamp, workspace.brand_stamp_corner AS corner";
 
 /**
  * The caller's own workspace's brand and, with billing on, its billing row: one call. "before" on
- * a database migration 0032 has not reached: there is no brand to read or keep yet.
+ * a database migration 0032 has not reached: there is no brand to read or keep yet. On one 0033
+ * has not reached, the same call again without the own stamp's columns: the brand, and no stamp
+ * that can be stored yet (`stampReady` false).
  */
 async function ownOf(deps: Deps, workspaceId: string): Promise<Own | null | "before"> {
   const billing = billingConfigured(deps.config);
-  const sql = billing ? `SELECT ${STORED_SQL}, ${BILLING_COLUMNS_SQL} FROM workspace WHERE workspace.id = ?` : `SELECT ${STORED_SQL} FROM workspace WHERE workspace.id = ?`;
-  const row = await beforeBrandToo<(Stored & Partial<BillingRow>) | null | "before">(() => deps.db.first<Stored & Partial<BillingRow>>(sql, [workspaceId]), async () => "before");
-  if (row === "before") return "before";
-  if (row === null) return null;
-  return { stored: row, rule: brandRuleOf(deps.config, billing ? (row as BillingRow) : null, deps.now()) };
+  const sqlOf = (columns: string) => (billing ? `SELECT ${columns}, ${BILLING_COLUMNS_SQL} FROM workspace WHERE workspace.id = ?` : `SELECT ${columns} FROM workspace WHERE workspace.id = ?`);
+  type Row = Stored & Partial<BillingRow>;
+  const found = await beforeBrandToo<{ row: Row | null; stampReady: boolean } | "before">(
+    () =>
+      beforeStampToo<{ row: Row | null; stampReady: boolean }>(
+        async () => ({ row: await deps.db.first<Row>(sqlOf(`${STORED_SQL}, ${STAMP_STORED_SQL}`), [workspaceId]), stampReady: true }),
+        async () => {
+          const r = await deps.db.first<Row>(sqlOf(STORED_SQL), [workspaceId]);
+          return { row: r === null ? null : { ...r, stamp: null, corner: null }, stampReady: false };
+        },
+      ),
+    async () => "before",
+  );
+  if (found === "before") return "before";
+  if (found.row === null) return null;
+  return { stored: found.row, rule: brandRuleOf(deps.config, billing ? (found.row as BillingRow) : null, deps.now()), stampReady: found.stampReady };
 }
 
 /**
  * The answer of every request: the stored brand (the logo as its type, size and a `version` the
  * page asks the logo again by, never its key), whether the workspace's plan shows it, and why
- * not (null exactly when `allowed`). All of it is the session's own workspace's.
+ * not (null exactly when `allowed`); and the own stamp: the stored choice (`stamp`), its corner,
+ * and whether the pages show it now (`stamp_shown`, ownStampOf: the plan, a logo and the
+ * choice). All of it is the session's own workspace's.
  */
-function stateOf(s: Own) {
+function stateOf(s: Pick<Own, "stored" | "rule">) {
   const st = s.stored;
   const logo = st.key !== null && st.hash !== null ? { type: st.type, width: st.width, height: st.height, bytes: st.bytes, version: st.hash } : null;
-  return { logo, link: st.link, colour_mode: st.mode === "one" ? "one" : "own", colour: st.colour, allowed: s.rule.allowed, locked: s.rule.lock };
+  return {
+    logo,
+    link: st.link,
+    colour_mode: st.mode === "one" ? "one" : "own",
+    colour: st.colour,
+    allowed: s.rule.allowed,
+    locked: s.rule.lock,
+    stamp: st.stamp === 1,
+    corner: cornerOf(st.corner),
+    stamp_shown: ownStampOf(s.rule, { hash: st.hash, stamp: st.stamp, corner: st.corner }) !== null,
+  };
 }
 
 const noWorkspace = () => apiError(404, "not_found", "no such workspace");
 /** A database migration 0032 has not reached: nothing can be stored yet. */
 const notYet = () => apiError(503, "brand_unavailable", "this site's database has no room for a brand yet; its migrations must be applied first");
 /** GET's answer on such a database: no brand, and not available yet. */
-const NOT_YET_STATE = { logo: null, link: null, colour_mode: "own", colour: null, allowed: false, locked: "unavailable" } as const;
+const NOT_YET_STATE = { logo: null, link: null, colour_mode: "own", colour: null, allowed: false, locked: "unavailable", stamp: false, corner: "br", stamp_shown: false } as const;
+/** A database migration 0033 has not reached: the own stamp cannot be stored yet. */
+const stampNotYet = () => apiError(503, "stamp_unavailable", "this site's database has no room for an own stamp yet; its migrations must be applied first");
+const NEEDS_STAMP_BODY = 'the body must be a JSON object with exactly the fields "stamp" (true or false) and "corner" ("tl", "tr", "bl" or "br")';
+const noLogoYet = () => apiError(409, "brand_no_logo", "this workspace has no logo yet; add one before it can be the stamp");
 
 /** Deletes a logo's file the row no longer names; a failure leaves an uncounted orphan, logged with the workspace's id alone. */
 async function dropFile(deps: Deps, key: string, workspaceId: string): Promise<void> {
@@ -534,6 +604,62 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
       }
     }
     return json(200, stateOf({ stored: { ...st, link, mode, colour }, rule: s.rule }));
+  });
+
+  /**
+   * PUT /api/v1/workspace/brand/stamp {"stamp": true|false, "corner": "tl"|"tr"|"bl"|"br"}: the
+   * own stamp's choice and corner of the session's own workspace. A session alone, from the
+   * site's own page (origin and anti-forgery header), counted per workspace. Turning it on
+   * ("stamp": true) is refused for a plan that does not show a brand (409 brand_not_in_plan) and
+   * for a workspace without a logo (409 brand_no_logo); "stamp": false is never refused, for the
+   * plan or the logo, as removing the logo never is. One audit row, ids only, when a stored value
+   * changed. The refusals that change nothing come before the count.
+   */
+  app.put(BRAND_STAMP_PATH, async (c) => {
+    const req = c.req.raw;
+    const auth = await requireAuth(req, deps, { only: "session" });
+    if (auth instanceof Response) return auth;
+    if (auth.session === undefined) return json(401, { error: "unauthorized" });
+    const body = await ownJsonBody(req, deps, NEEDS_STAMP_BODY);
+    if (body instanceof Response) return body;
+    if (Object.keys(body).sort().join(",") !== "corner,stamp" || typeof body.stamp !== "boolean" || typeof body.corner !== "string" || !(STAMP_CORNERS as readonly string[]).includes(body.corner)) {
+      return apiError(400, "bad_request", NEEDS_STAMP_BODY);
+    }
+    const on = body.stamp;
+    // Stored as the migration has it: 1 or null, and the bottom right corner as null.
+    const stampValue = on ? 1 : null;
+    const cornerValue = body.corner === "br" ? null : body.corner;
+    const s = await ownOf(deps, auth.workspaceId);
+    if (s === null) return noWorkspace();
+    if (s === "before") return notYet();
+    if (!s.stampReady) return stampNotYet();
+    if (on && !s.rule.allowed) return notInPlan();
+    if (on && s.stored.hash === null) return noLogoYet();
+    const limit = await hitLimit(deps, LIMITS_BRAND.stamp, await workspaceKey(auth.workspaceId));
+    if (limit.over) return tooOften(limit.retryAfterSeconds);
+    const st = s.stored;
+    if (st.stamp !== stampValue || st.corner !== cornerValue) {
+      try {
+        await deps.db.batch([
+          {
+            // Turned on only while a logo is still set: a removal meanwhile leaves the row as it was.
+            sql: "UPDATE workspace SET brand_stamp = ?, brand_stamp_corner = ? WHERE id = ? AND (brand_stamp IS NOT ? OR brand_stamp_corner IS NOT ?) AND (? IS NULL OR brand_logo_hash IS NOT NULL)",
+            params: [stampValue, cornerValue, auth.workspaceId, stampValue, cornerValue, stampValue],
+          },
+          auditStatement(deps, { event: "brand_stamp_changed", userId: auth.session.userId, workspaceId: auth.workspaceId }, { onlyAfterOneChange: true }),
+        ]);
+      } catch (err) {
+        if (!isNotNullViolation(err)) throw err;
+        // Nothing changed here: another request set the same values, or removed the logo, meanwhile.
+        const again = await ownOf(deps, auth.workspaceId);
+        if (again === null) return noWorkspace();
+        if (again === "before") return notYet();
+        if (on && !again.rule.allowed) return notInPlan();
+        if (on && again.stored.hash === null) return noLogoYet();
+        return json(200, stateOf(again));
+      }
+    }
+    return json(200, stateOf({ stored: { ...st, stamp: stampValue, corner: cornerValue }, rule: s.rule }));
   });
 
   /** GET /api/v1/workspace/brand/logo: the session's own workspace's logo, for the Settings page, whatever its plan. Never kept by a cache. */

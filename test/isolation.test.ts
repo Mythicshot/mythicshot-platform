@@ -440,6 +440,7 @@ const OPEN: Record<string, { reason: string; samples: (w: World) => Sample[]; by
   },
   "GET /s/share.css": { reason: "the shared-item pages' stylesheet, fixed text", samples: () => [{ method: "GET", path: "/s/share.css" }] },
   "GET /s/stamp.css": { reason: "the trial stamp's stylesheet, fixed text", samples: () => [{ method: "GET", path: "/s/stamp.css" }] },
+  "GET /s/stamp.js": { reason: "the own stamp's script on a shared item's page, fixed text", samples: () => [{ method: "GET", path: "/s/stamp.js" }] },
   // A workspace's logo (src/workspace-brand.ts): found by the 128-bit name its own row holds now, never by an id; any other name is the one 404.
   "GET /s/logo/:file": { reason: "a workspace's logo for its shared items' pages, by the random name its row holds now, never by an id", samples: (w) => [{ method: "GET", path: `/s/logo/${w.a.ids.brandLogo}` }, { method: "GET", path: `/s/logo/${w.b.ids.brandLogo}` }, { method: "GET", path: `/s/logo/${"0".repeat(32)}.png` }, { method: "GET", path: `/s/logo/${w.a.workspaceId}` }] },
   "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": { reason: "a shared item's page's brand stylesheet, written from its address alone", samples: () => [{ method: "GET", path: "/s/brand/logo.css" }, { method: "GET", path: "/s/brand/0f766e.css" }] },
@@ -531,6 +532,7 @@ const SELF: Record<string, { path: string; method?: string; ends?: string; chang
   "PUT /api/v1/workspace/brand": { path: "/api/v1/workspace/brand", method: "PUT", changes: "sets where the caller's own workspace's logo leads and its colour: the workspace is the session's, and a body naming anything but its three fields is refused" },
   "PUT /api/v1/workspace/brand/logo": { path: "/api/v1/workspace/brand/logo", method: "PUT", changes: "stores the caller's own workspace's logo under a key the server makes from that workspace's id; the body is the picture and names nothing" },
   "DELETE /api/v1/workspace/brand/logo": { path: "/api/v1/workspace/brand/logo", method: "DELETE", changes: "removes the caller's own workspace's logo, the file its own row names, and nothing else" },
+  "PUT /api/v1/workspace/brand/stamp": { path: "/api/v1/workspace/brand/stamp", method: "PUT", changes: "sets whether the caller's own workspace's logo is its stamp, and the corner: the workspace is the session's, and a body naming anything but `stamp` and `corner` is refused" },
   "POST /api/v1/account/data": { path: "/api/v1/account/data", changes: "asks for a download of all of the caller's own workspace's data: the request names no workspace and no id, and takes only that workspace's one download row and its count" },
   "DELETE /api/v1/token": { path: "/api/v1/token", method: "DELETE", changes: "revokes the token the request is sent with and nothing else: no id or other selector is read from the URL or the body, and a session is refused" },
 };

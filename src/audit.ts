@@ -83,6 +83,8 @@ export const AUDIT_EVENTS = [
   "brand_changed",
   "brand_logo_set",
   "brand_logo_removed",
+  // A workspace's own stamp (src/workspace-brand.ts): its choice or its corner changed. Ids only.
+  "brand_stamp_changed",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 
