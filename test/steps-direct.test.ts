@@ -84,7 +84,7 @@ describe("whether a server takes step pictures straight to storage", () => {
 
     const s = await site();
     expect((await send(s.deps, "GET", "/api/v1/uploads/direct", { token: s.a.token })).json).toEqual({ media: true, steps: true });
-    const off = await site({ directUploads: false });
+    const off = await site({ directUploads: undefined });
     expect((await send(off.deps, "GET", "/api/v1/uploads/direct", { token: off.a.token })).json).toEqual({ media: false, steps: false });
   });
 });
@@ -468,9 +468,9 @@ describe("the upload's life around its addresses", () => {
     expect(got.status).toBe(200);
     expect(got.headers.get("cache-control")).not.toContain("31536000");
     expect(got.headers.get("content-disposition") ?? "").not.toContain("x.html");
-    // Published, the public picture carries no stored label either.
+    // Publishing copies from the draft key as for any step; every place a picture is served sets its own
+    // headers whatever is stored with it (test/stored-labels.test.ts).
     expect((await publish(s, done.json.tour_id)).status).toBe(200);
-    for (const k of await s.publicKeys()) expect(k).not.toContain(id);
   });
 
   it("an old client that sends only the classic way is untouched on a site that can sign", SLOW, async () => {

@@ -95,6 +95,8 @@ const ROWS: Record<string, Row> = {
   "PUT /api/v1/uploads/:id/logo": api("PUT", `/api/v1/uploads/${UPLOAD}/logo`),
   "POST /api/v1/uploads/:id/commit": api("POST", `/api/v1/uploads/${UPLOAD}/commit`),
   "DELETE /api/v1/uploads/:id": api("DELETE", `/api/v1/uploads/${UPLOAD}`),
+  "POST /api/v1/uploads/:id/steps/:n/address": api("POST", `/api/v1/uploads/${UPLOAD}/steps/1/address`),
+  "POST /api/v1/uploads/:id/steps/:n/landed": api("POST", `/api/v1/uploads/${UPLOAD}/steps/1/landed`),
   "POST /api/v1/media": api("POST", "/api/v1/media"),
   "PUT /api/v1/media/:id/parts/:n": api("PUT", `/api/v1/media/${MEDIA}/parts/0`),
   "GET /api/v1/uploads/direct": api("GET", "/api/v1/uploads/direct"),
@@ -434,8 +436,8 @@ describe("the host-routing matrix", () => {
     expect(DESCRIPTION_KEYS.length).toBe(2);
     expect(DOCS_FILE_KEYS.length).toBe(2);
     // 15, the eight routes of shared items, the read of who may view one, a tour's chapters read and changed, and a token ending itself.
-    // 31: the three of a part sent straight to storage (src/media-direct.ts).
-    expect(API_KEYS.length).toBe(31);
+    // 31: the three of a part sent straight to storage (src/media-direct.ts); 33: the two of a step picture sent so (src/steps-direct.ts).
+    expect(API_KEYS.length).toBe(33);
     expect(WIZARD_KEYS.length).toBe(5);
     // The shared items' routes are the media routes (with the trial stamp's stylesheet, the brand's logo and stylesheet, and the own stamp's script), and the img address has them and health alone.
     expect(MEDIA_KEYS.length).toBe(23);
