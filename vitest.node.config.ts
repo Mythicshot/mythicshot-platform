@@ -40,6 +40,8 @@ export default defineConfig({
     // crossed the default five seconds on a busy machine: a timeout, not a failure. A test
     // that needs longer than this still names its own limit.
     testTimeout: 20_000,
+    // One temporary folder for the whole run, removed at its end (test/run-folder.ts).
+    globalSetup: ["./test/run-folder.ts"],
     projects: [
       { extends: true, test: { name: "node", include: ["test/**/*.test.ts"], exclude: ["test/node-r2-isolation.test.ts", "node_modules/**"] } },
       { extends: true, test: { name: "node-r2", include: R2_SUITES, env: { DP_TEST_FILE_STORE: "r2" } } },

@@ -47,6 +47,9 @@ export default defineConfig(async () => {
       // As in the Node config: with the suite this size a slow test crossed the default five
       // seconds on a busy machine, which is a timeout and not a failure.
       testTimeout: 20_000,
+      // One temporary folder for the whole run, removed at its end (test/run-folder.ts); the local
+      // Workers runtime's scratch folder is made in this process, so it lands there too.
+      globalSetup: ["./test/run-folder.ts"],
     },
   };
 });

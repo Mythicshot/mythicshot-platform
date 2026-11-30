@@ -12,6 +12,7 @@ import { spawnSync } from "node:child_process";
 import { createServer, type AddressInfo } from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { realTmpdir } from "./run-folder.ts";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -116,7 +117,7 @@ describe("static samples for a person to look at", () => {
   const wanted = process.env.SOURCE_LINK_SAMPLES === "1";
 
   it.runIf(wanted)("writes the sign-in page and the Tours page with the footer, and what they load, into the temp folder", async () => {
-    const out = join(tmpdir(), "demo-platform-source-link-samples");
+    const out = join(realTmpdir(), "demo-platform-source-link-samples");
     rmSync(out, { recursive: true, force: true });
     mkdirSync(out, { recursive: true });
     const { deps } = await makeDeps();
