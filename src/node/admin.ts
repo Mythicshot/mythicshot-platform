@@ -19,6 +19,7 @@
 //   node dist/node/admin.js r2-check
 //   node dist/node/admin.js monitor
 //   node dist/node/admin.js monitor --forget-safety-copy
+//   node dist/node/admin.js tick
 //   node dist/node/admin.js files-copy --from disk --to r2 --app-is-stopped [--dry-run] [--remove-extra]
 //   node dist/node/admin.js files-copy --from r2 --to disk --app-is-stopped [--dry-run] [--remove-extra]
 //
@@ -60,6 +61,9 @@ import { NodeDb } from "./db.ts";
 import { makeFileStores, siteDirect, siteFileStores, type FileStoreSettings, type ListableStore } from "./file-stores.ts";
 import { directSweepLines, dueDirect, resolveUnreadable, sweepDirectAll, unreadableLine } from "../direct-record.ts";
 import { noteJobEnded, noteJobRan } from "../job-runs.ts";
+import { auditTrimCounts, billingCounts, directCounts, monitorCounts, storageCounts } from "../job-counts.ts";
+import { commandRunEnded, commandRunStarted, type Counts, type ScheduledJob } from "../jobs.ts";
+import { runTick, type JobRunner } from "../tick.ts";
 import { byPrefix, checkMarkers, holdsOtherKind, listFor, mirror, r2Probe, readMarker, reasonWords, writeMarker, type Listing, type MarkerCheck, type MirrorCounts } from "./file-tools.ts";
 import type { R2Options } from "./r2-files.ts";
 import { SmtpError, smtpMailer, type SmtpSettings } from "./smtp.ts";
@@ -201,6 +205,9 @@ const MONITOR_MIGRATION = "0028_monitor.sql";
 /** The migration that made the table of holds, which audit-trim reads and audit-hold writes. */
 const AUDIT_HOLD_MIGRATION = "0029_audit_hold.sql";
 
+/** The migration that made the schedule of the jobs, which tick reads and writes (Plan 7c). */
+const JOBS_MIGRATION = "0035_jobs.sql";
+
 /** How the usage names the command when nothing else is said: run as its own file. */
 const DIRECT_NAME = "node dist/node/admin.js";
 
@@ -256,6 +263,8 @@ const usage = (name: string): string[] => [
   "      Run the monitor's checks once, store their results, and mail the operator (OPERATOR_MAIL_TO) what is due: an urgent problem at once, the daily digest, the weekly all-clear. Prints one line per check. Run it every hour.",
   "  monitor --forget-safety-copy",
   "      After the safety copy was retired on purpose (its Worker, its status file and its install marker removed): forget that it was ever seen, so the monitor says \"not set up\" for it again instead of alarming.",
+  "  tick",
+  "      Run what the schedule says is due: the monitor, the billing sweep, the storage sweep, the audit trim and the upload clean-up, each as often and at the time the Admin page's Scheduled jobs card sets, each at most once per slot. Prints each job's lines and how many ran. Run it every 15 minutes, from one cron line; it takes the place of the separate lines for the four commands above, which still work and count as their slot's run.",
   "  files-copy --from disk --to r2 --app-is-stopped [--dry-run] [--remove-extra --expect-extra <n>]",
   "  files-copy --from r2 --to disk --app-is-stopped [--dry-run] [--remove-extra --expect-extra <n>]",
   "      Copy the files to the side the site does not serve from now: the data folder's private files and the private bucket, its public files and the public bucket, never one into the other. Each file is copied with its type and cache control and read back to compare its size and SHA-256; one already the same is left alone, so it can be run again. A file at the destination that the source does not hold is counted and left in place. Prints counts. It refuses to write to the side FILE_STORE names, and to run before r2-check has marked both buckets. Run it only with the app stopped, and say so with --app-is-stopped: a copy while files are being written can leave a deleted file, or a picture of a tour just made restricted, behind at the destination. With --dry-run, counts what it would do and changes nothing.",
@@ -386,6 +395,7 @@ type Parsed =
   | { kind: "r2-check" }
   | { kind: "monitor" }
   | { kind: "monitor-forget" }
+  | { kind: "tick" }
   | FilesCopy;
 
 type FilesCopy = { kind: "files-copy"; from: "disk" | "r2"; to: "disk" | "r2"; dryRun: boolean; stopped: boolean; removeExtra: boolean; expectExtra: number | null };
@@ -434,6 +444,7 @@ function parseArgs(argv: readonly string[]): Parsed | null {
   if (argv[0] === "r2-check") return argv.length === 1 ? { kind: "r2-check" } : null;
   if (argv[0] === "monitor") return argv.length === 1 ? { kind: "monitor" } : argv.length === 2 && argv[1] === "--forget-safety-copy" ? { kind: "monitor-forget" } : null;
   if (argv[0] === "files-copy") return parseFilesCopy(argv.slice(1));
+  if (argv[0] === "tick") return argv.length === 1 ? { kind: "tick" } : null;
   // The terms commands take words, not options: exactly these shapes and nothing more.
   if (argv[0] === "terms") {
     if (argv.length === 2 && argv[1] === "list") return { kind: "terms-list" };
@@ -634,6 +645,14 @@ export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (lin
     }
     const deps: Deps = { db, drafts: NO_FILES, pub: NO_FILES, config, now: () => Date.now() };
 
+    if (parsed.kind === "tick") {
+      if ((await db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [JOBS_MIGRATION])) === null) {
+        out(SAID.older);
+        return 1;
+      }
+      return await tickCommand(db, config, env, out, opts);
+    }
+
     if (parsed.kind === "billing-sweep" || parsed.kind === "clear-claim") {
       if ((await db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [REMOVAL_MIGRATION])) === null) {
         out(SAID.older);
@@ -644,7 +663,8 @@ export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (lin
         out(clearClaimLine(n, n === 0 ? await youngWarningClaims(deps, parsed.workspaceId) : 0));
         return 0;
       }
-      return await sweepCommand(parsed.dryRun, db, config, env, out, opts);
+      const open = db;
+      return await recorded(open, "billing-sweep", parsed.dryRun, () => billingRun(parsed.dryRun, open, config, env, out, opts));
     }
 
     if (parsed.kind === "storage-sweep" || parsed.kind === "storage-clear-claim") {
@@ -675,7 +695,8 @@ export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (lin
         out("The monitor forgot the safety copy: it says \"not set up\" for it until a status file or its install marker is seen again.");
         return 0;
       }
-      return await monitorCommand(db, config, env, out, opts);
+      const open = db;
+      return await recorded(open, "monitor", false, () => monitorRun(open, config, env, out, opts, "hourly"), opts.now);
     }
 
     if (parsed.kind === "audit-trim" || parsed.kind === "audit-future" || parsed.kind === "audit-hold" || parsed.kind === "audit-hold-list") {
@@ -782,15 +803,15 @@ export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (lin
 /**
  * billing-sweep (src/billing-sweep.ts): with the site's own data folder, its mail (sent directly,
  * as mail-check sends, without the mail thread) and its Stripe client, one sweep; removal only
- * with BILLING_REMOVAL=on in the settings. Prints the sweep's lines, counts only. Exit 0 when the
- * sweep ran (whatever it found), 1 when it could not.
+ * with BILLING_REMOVAL=on in the settings. Prints the sweep's lines, counts only. Code 0 when the
+ * sweep ran (whatever it found), 1 when it could not; and the run's counts for its record (Plan 7c).
  */
-async function sweepCommand(dryRun: boolean, db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
+async function billingRun(dryRun: boolean, db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<RunDone> {
   const root = resolve(env.DATA_DIR as string);
   const mail = mailFromEnv(env, config, opts.makeMailer ?? smtpMailer);
   const billing = config.billing ?? null;
   const fileSettings = fileSettingsOrSay(env, out);
-  if (fileSettings === null) return 1;
+  if (fileSettings === null) return NOT_RUN;
   const files = siteFileStores(fileSettings, root, opts.r2);
   // A sweep that may remove what is due deletes stored files: on R2, only once both buckets are
   // known to carry their own role, so swapped bucket names in an edited settings file cannot make
@@ -800,7 +821,7 @@ async function sweepCommand(dryRun: boolean, db: NodeDb, config: Config, env: No
     const marks = await checkMarkers(files);
     if (!marks.ok) {
       out(FILES_SAID.sweepMarkers(marks));
-      return 1;
+      return NOT_RUN;
     }
   }
   const deps: Deps = {
@@ -818,7 +839,7 @@ async function sweepCommand(dryRun: boolean, db: NodeDb, config: Config, env: No
   if (directObjects !== undefined) deps.directObjects = directObjects;
   const summary = await billingSweep(deps, { dryRun, removal });
   for (const line of sweepLines(summary)) out(line);
-  return 0;
+  return { code: 0, counts: billingCounts(summary) };
 }
 
 /**
@@ -830,10 +851,19 @@ async function sweepCommand(dryRun: boolean, db: NodeDb, config: Config, env: No
  * disk it makes no call and says nothing. Prints the lines, counts only. Exit 0 when the sweep ran.
  */
 async function storageSweepCommand(dryRun: boolean, db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
-  const root = resolve(env.DATA_DIR as string);
-  const mail = mailFromEnv(env, config, opts.makeMailer ?? smtpMailer);
   const fileSettings = fileSettingsOrSay(env, out);
   if (fileSettings === null) return 1;
+  // Each half is recorded as its own scheduled job (Plan 7c): the storage sweep, then the clean-up where there is one.
+  const code = await recorded(db, "storage-sweep", dryRun, () => storageRun(dryRun, db, config, env, fileSettings, opts, out));
+  if (siteDirect(fileSettings, opts.r2) === undefined) return code;
+  await recorded(db, "direct-sweep", dryRun, () => directRun(dryRun, db, config, fileSettings, opts, out));
+  return code;
+}
+
+/** The storage sweep half of storage-sweep: its lines, and its counts. */
+async function storageRun(dryRun: boolean, db: NodeDb, config: Config, env: NodeJS.ProcessEnv, fileSettings: FileStoreSettings, opts: AdminOptions, out: (line: string) => void): Promise<RunDone> {
+  const root = resolve(env.DATA_DIR as string);
+  const mail = mailFromEnv(env, config, opts.makeMailer ?? smtpMailer);
   const files = siteFileStores(fileSettings, root, opts.r2);
   const deps: Deps = {
     db,
@@ -844,27 +874,98 @@ async function storageSweepCommand(dryRun: boolean, db: NodeDb, config: Config, 
     // Every send's outcome is recorded for the monitor's outgoing-mail check (src/mail-record.ts).
     ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, () => Date.now()) } : {}),
   };
-  for (const line of storageSweepLines(await storageSweep(deps, { dryRun }))) out(line);
+  const summary = await storageSweep(deps, { dryRun });
+  for (const line of storageSweepLines(summary)) out(line);
+  return { code: 0, counts: storageCounts(summary) };
+}
+
+/**
+ * The clean-up half of storage-sweep, and the upload clean-up of the tick: with the files on R2 (whose
+ * store can remove direct objects), at most NODE_SWEEP_MAX rows, noted as the timer job "direct-sweep";
+ * a dry run counts what is due and changes nothing. With the files on disk: no call, no line.
+ */
+async function directRun(dryRun: boolean, db: NodeDb, config: Config, fileSettings: FileStoreSettings, opts: AdminOptions, out: (line: string) => void): Promise<RunDone> {
   const directObjects = siteDirect(fileSettings, opts.r2);
-  if (directObjects !== undefined) {
-    const withDirect: Deps = { ...deps, directObjects };
-    if (dryRun) {
-      for (const line of directSweepLines({ looked: 0, firstPass: 0, secondPass: 0, landed: 0, failed: 0, more: false }, await dueDirect(withDirect))) out(line);
-    } else {
-      await noteJobRan(withDirect, "direct-sweep");
-      for (const line of directSweepLines(await sweepDirectAll(withDirect))) out(line);
-      let resolved = 0;
-      for (let page = 0; page < 100; page++) {
-        const n = await resolveUnreadable(withDirect);
-        resolved += n;
-        if (n === 0) break;
-      }
-      const bad = unreadableLine(resolved);
-      if (bad !== null) out(bad);
-      await noteJobEnded(withDirect, "direct-sweep");
-    }
+  if (directObjects === undefined) return { code: 0, counts: {} };
+  const withDirect: Deps = { db, drafts: NO_FILES, pub: NO_FILES, config, now: () => Date.now(), directObjects };
+  if (dryRun) {
+    const due = await dueDirect(withDirect);
+    for (const line of directSweepLines({ looked: 0, firstPass: 0, secondPass: 0, landed: 0, failed: 0, more: false }, due)) out(line);
+    return { code: 0, counts: directCounts({ looked: 0, firstPass: 0, secondPass: 0, landed: 0, failed: 0, more: false, due }) };
   }
-  return 0;
+  await noteJobRan(withDirect, "direct-sweep");
+  const swept = await sweepDirectAll(withDirect);
+  for (const line of directSweepLines(swept)) out(line);
+  let resolved = 0;
+  for (let page = 0; page < 100; page++) {
+    const n = await resolveUnreadable(withDirect);
+    resolved += n;
+    if (n === 0) break;
+  }
+  const bad = unreadableLine(resolved);
+  if (bad !== null) out(bad);
+  await noteJobEnded(withDirect, "direct-sweep");
+  // The Node clean-up stops at its own cap: the next run goes on, never the tick's next one.
+  return { code: 0, counts: directCounts({ ...swept, more: false }) };
+}
+
+/** What one job's run of these commands gave: its exit code, and its counts for the record (null when it could not run). */
+type RunDone = { code: number; counts: Counts | null };
+const NOT_RUN: RunDone = { code: 1, counts: null };
+
+/**
+ * Runs one job of these commands as its slot's run (Plan 7c, src/jobs.ts): unless a dry run, it claims
+ * the slot and starts the record, then ends it with the outcome and the counts. Recording never fails
+ * the command, and changes nothing it prints: on a database without the schedule it records nothing.
+ */
+async function recorded(db: NodeDb, job: ScheduledJob, dryRun: boolean, work: () => Promise<RunDone>, now: () => number = () => Date.now()): Promise<number> {
+  const clock = { db, now };
+  const started = dryRun ? null : await commandRunStarted(clock, job);
+  let done: RunDone;
+  try {
+    done = await work();
+  } catch (err) {
+    await commandRunEnded(clock, job, started, "failed", null);
+    throw err;
+  }
+  await commandRunEnded(clock, job, started, done.code === 0 ? "ok" : "failed", done.code === 0 ? done.counts : null);
+  return done.code;
+}
+
+/** What tick says when it ends. */
+export const TICK_SAID = {
+  nothing: "Tick done. Nothing was due.",
+  ran: (n: number, failed: number) => `Tick done. Jobs run: ${n}. Failed: ${failed}.`,
+} as const;
+
+/**
+ * tick (Plan 7c, src/tick.ts): what the schedule says is due, EVERY job that is due, each at most once
+ * per slot, each with the same code and settings as its own command, the upload clean-up as the half
+ * of storage-sweep it is; a trial run as that command's --dry-run. Each job's lines, then one closing
+ * line. Exit 0 when no run failed, 1 when one did.
+ */
+async function tickCommand(db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
+  const now = opts.now ?? (() => Date.now());
+  const ran = (done: RunDone): Counts => {
+    if (done.code !== 0 || done.counts === null) throw new Error("tick: the job could not run");
+    return done.counts;
+  };
+  const files = (): FileStoreSettings => {
+    const f = fileSettingsOrSay(env, out);
+    if (f === null) throw new Error("tick: the file settings cannot be used");
+    return f;
+  };
+  const runners: Record<ScheduledJob, JobRunner> = {
+    monitor: async () => ran(await monitorRun(db, config, env, out, opts, "learned")),
+    "billing-sweep": async ({ trial }) => ran(await billingRun(trial, db, config, env, out, opts)),
+    "storage-sweep": async ({ trial }) => ran(await storageRun(trial, db, config, env, files(), opts, out)),
+    "audit-trim": async ({ trial }) => ran(await auditRun(trial, false, { db, drafts: NO_FILES, pub: NO_FILES, config, now: () => Date.now() }, env, out, opts)),
+    "direct-sweep": async ({ trial }) => ran(await directRun(trial, db, config, files(), opts, out)),
+  };
+  const r = await runTick({ db, drafts: NO_FILES, pub: NO_FILES, config, now }, runners, { maxJobs: Number.MAX_SAFE_INTEGER, budget: null, log: out, error: out });
+  const failed = r.ran.filter((x) => x.outcome === "failed").length;
+  out(r.ran.length === 0 ? TICK_SAID.nothing : TICK_SAID.ran(r.ran.length, failed));
+  return failed > 0 ? 1 : 0;
 }
 
 /** What audit-hold says: fixed lines, and functions for the lines with a workspace id and a time. */
@@ -892,29 +993,7 @@ async function auditCommand(
   opts: AdminOptions,
 ): Promise<number> {
   if (parsed.kind === "audit-trim") {
-    // Run as its own file, the two settings are process 1's (the app's), never this command's own.
-    // When process 1 cannot be read, what the app uses is not known: the audit record is not read
-    // and nothing is deleted (only the migrations were checked), and the line says so rather than
-    // calling the trim off.
-    const given = opts.auditTrim;
-    if (given?.source === "process-one-unknown") {
-      out(TRIM_SOURCE.unknown);
-      return 1;
-    }
-    const trim = given === undefined ? env[AUDIT_TRIM_SETTING] : given.trim;
-    const keep = given === undefined ? env[AUDIT_KEEP_SETTING] : given.keep;
-    const remove = auditTrimSwitchedOn(trim) && !parsed.dryRun;
-    if (remove) out(given === undefined ? TRIM_SOURCE.settings : TRIM_SOURCE.processOne);
-    const summary = await auditTrim(deps, {
-      keepDays: keepDaysSetting(keep),
-      remove,
-      ...(remove ? {} : { why: parsed.dryRun ? ("dry_run" as const) : ("off" as const) }),
-      maxBatches: NODE_MAX_BATCHES,
-      target: "node",
-      ...(parsed.allowLarge ? { allowLarge: true as const } : {}),
-    });
-    for (const line of auditTrimLines(summary)) out(line);
-    return summary.mode === "refused" || summary.why === "refused" ? 1 : 0;
+    return recorded(deps.db as NodeDb, "audit-trim", parsed.dryRun, () => auditRun(parsed.dryRun, parsed.allowLarge, deps, env, out, opts));
   }
   if (parsed.kind === "audit-future") {
     // Reads only, whatever the settings say: the rows that make the trim refuse, by count and times.
@@ -941,15 +1020,50 @@ async function auditCommand(
 }
 
 /**
+ * The trim of audit-trim and of the tick: it deletes only with AUDIT_TRIM=on and no dry run, otherwise
+ * it counts. Code 1 only for an AUDIT_KEEP_DAYS it cannot use, a refusal, or settings it cannot tell.
+ */
+async function auditRun(dryRun: boolean, allowLarge: boolean, deps: Deps, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<RunDone> {
+  {
+    const parsed = { dryRun, allowLarge };
+    // Run as its own file, the two settings are process 1's (the app's), never this command's own.
+    // When process 1 cannot be read, what the app uses is not known: the audit record is not read
+    // and nothing is deleted (only the migrations were checked), and the line says so rather than
+    // calling the trim off.
+    const given = opts.auditTrim;
+    if (given?.source === "process-one-unknown") {
+      out(TRIM_SOURCE.unknown);
+      return NOT_RUN;
+    }
+    const trim = given === undefined ? env[AUDIT_TRIM_SETTING] : given.trim;
+    const keep = given === undefined ? env[AUDIT_KEEP_SETTING] : given.keep;
+    const remove = auditTrimSwitchedOn(trim) && !parsed.dryRun;
+    if (remove) out(given === undefined ? TRIM_SOURCE.settings : TRIM_SOURCE.processOne);
+    const summary = await auditTrim(deps, {
+      keepDays: keepDaysSetting(keep),
+      remove,
+      ...(remove ? {} : { why: parsed.dryRun ? ("dry_run" as const) : ("off" as const) }),
+      maxBatches: NODE_MAX_BATCHES,
+      target: "node",
+      ...(parsed.allowLarge ? { allowLarge: true as const } : {}),
+    });
+    for (const line of auditTrimLines(summary)) out(line);
+    return summary.mode === "refused" || summary.why === "refused" ? NOT_RUN : { code: 0, counts: auditTrimCounts(summary) };
+  }
+}
+
+/**
  * monitor (src/monitor.ts): with the site's own data folder, its file store, its mail (sent
  * directly, as the sweeps send, and recorded with `failures: false`, src/mail-record.ts: a failure
  * never counts against the site's mail, a success proves mail works only as that file says) and the operator's address from OPERATOR_MAIL_TO, one run of the monitor. Prints the run's lines: one per check, and counts of
- * mails; never the address. Exit 0 when the run was made (whatever the checks found).
+ * mails; never the address. Code 0 when the run was made (whatever the checks found), and its counts.
+ * `interval`: hourly from its own cron line; learned from its own runs from the tick, whose schedule
+ * the Admin page sets (Plan 7c).
  */
-async function monitorCommand(db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
+async function monitorRun(db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions, interval: "hourly" | "learned"): Promise<RunDone> {
   const root = resolve(env.DATA_DIR as string);
   const fileSettings = fileSettingsOrSay(env, out);
-  if (fileSettings === null) return 1;
+  if (fileSettings === null) return NOT_RUN;
   const files = siteFileStores(fileSettings, root, opts.r2);
   const now = opts.now ?? (() => Date.now());
   const mail = mailFromEnv(env, config, opts.makeMailer ?? smtpMailer);
@@ -967,14 +1081,14 @@ async function monitorCommand(db: NodeDb, config: Config, env: NodeJS.ProcessEnv
   };
   let summary;
   try {
-    summary = await runMonitor(deps, { operatorTo: operator.to, store: fileSettings.mode, unrecordedGate: () => unrecordedGate(root, now()), busyRuns: busyRuns(root) });
+    summary = await runMonitor(deps, { operatorTo: operator.to, store: fileSettings.mode, interval, unrecordedGate: () => unrecordedGate(root, now()), busyRuns: busyRuns(root) });
   } catch (err) {
     // A database that refuses writes: the run sent what it could (once, unrecorded) and ends with exit code 1.
     out(isBusy(err) ? SAID.busy : SAID.failed);
-    return 1;
+    return NOT_RUN;
   }
   for (const line of monitorLines(summary)) out(line);
-  return 0;
+  return { code: 0, counts: monitorCounts(summary) };
 }
 
 /** The file beside the database that counts the monitor's runs in a row that found the database busy: a count and a time. */

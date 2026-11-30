@@ -1,0 +1,183 @@
+// The server command's tick (Plan 7c, src/node/admin.ts), run in this process on a database file in
+// a scratch folder, as `cpanel.sh admin tick` runs it from the hosting's one cron line every 15
+// minutes: it runs what the schedule says is due, every due job, once per slot, prints each job's own
+// lines and one closing line, and records each run with counts only. The separate commands keep
+// printing what they printed and record their run as their slot's run, so a hosting that still has
+// the old cron lines neither runs a job twice nor shows it late. Node only. No mail is sent.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { SCHEDULED_JOBS, readSchedule, stateOf } from "../src/jobs.ts";
+import { runAdmin } from "../src/node/admin.ts";
+import { NodeDb } from "../src/node/db.ts";
+import { migrate } from "../src/node/migrate.ts";
+import { FakeMailer } from "./fake-mail.ts";
+import { copyFileSync, mkdirSync, readdirSync } from "node:fs";
+
+const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations/", import.meta.url));
+const BASE_ENV = { SETUP_CODE: "made-up-setup-code-0123456789abcdef", SITE_HOST: "app.example.com" };
+/** Monday 30 Nov 2026 09:00 UTC. */
+const T0 = Date.UTC(2026, 10, 30, 9, 0);
+const MIN = 60_000;
+
+const made: string[] = [];
+afterEach(() => {
+  for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+/** A data folder with a migrated database; with `before`, only the migrations before it. */
+async function site(before?: string) {
+  const dir = mkdtempSync(join(tmpdir(), "demo-platform-test-tick-"));
+  made.push(dir);
+  let from = MIGRATIONS_DIR;
+  if (before !== undefined) {
+    from = join(dir, "migrations");
+    mkdirSync(from);
+    for (const f of readdirSync(MIGRATIONS_DIR)) if (f.endsWith(".sql") && f < before) copyFileSync(join(MIGRATIONS_DIR, f), join(from, f));
+  }
+  const db = new NodeDb(join(dir, "db.sqlite"));
+  await migrate(db, from);
+  db.close();
+  return { dir, env: { DATA_DIR: dir, ...BASE_ENV } as NodeJS.ProcessEnv };
+}
+
+async function run(env: NodeJS.ProcessEnv, argv: string[], now?: number) {
+  const lines: string[] = [];
+  const code = await runAdmin(argv, env, (line) => lines.push(line), { makeMailer: () => new FakeMailer(), ...(now === undefined ? {} : { now: () => now }) });
+  return { code, lines };
+}
+
+function rowsOf<T>(dir: string, sql: string, params: (string | number)[] = []): T[] {
+  const db = new NodeDb(join(dir, "db.sqlite"));
+  try {
+    return db.raw.prepare(sql).all(...params) as T[];
+  } finally {
+    db.close();
+  }
+}
+
+function exec(dir: string, sql: string, params: (string | number | null)[] = []): void {
+  const db = new NodeDb(join(dir, "db.sqlite"));
+  try {
+    db.raw.prepare(sql).run(...params);
+  } finally {
+    db.close();
+  }
+}
+
+async function schedule(dir: string) {
+  const db = new NodeDb(join(dir, "db.sqlite"));
+  try {
+    return await readSchedule(db);
+  } finally {
+    db.close();
+  }
+}
+
+describe("tick", () => {
+  it("is in the usage, takes nothing after it, and on a database before migration 0035 says to update first and runs nothing", async () => {
+    const s = await site();
+    const help = (await run(s.env, ["--help"])).lines.join("\n");
+    expect(help).toContain("  tick\n");
+    expect(help).toContain("Run it every 15 minutes");
+    expect((await run(s.env, ["tick", "now"])).code).toBe(2);
+    const old = await site("0035");
+    expect(await run(old.env, ["tick"])).toEqual({ code: 1, lines: ["The database is from an older version. Update the site first."] });
+  });
+
+  it("runs every job that is due once, prints its lines and one closing line, and records each run with counts only; the same tick again, or another in the same slot, runs nothing", async () => {
+    const s = await site();
+    const first = await run(s.env, ["tick"], T0);
+    expect(first.code).toBe(0);
+    // Mail off, billing off, files on disk: each job's own lines, then the tick's.
+    expect(first.lines).toContain("Billing is off on this site, so there is nothing to sweep. Nothing was changed.");
+    expect(first.lines).toContain("Mail is off, so no storage mail was sent. Nothing was changed.");
+    expect(first.lines).toContain("Monitor run done.");
+    expect(first.lines.at(-1)).toBe("Tick done. Jobs run: 5. Failed: 0.");
+    const runs = rowsOf<{ job: string; outcome: string; started_by: string; summary: string }>(s.dir, "SELECT job, outcome, started_by, summary FROM job_history ORDER BY id");
+    expect(runs.map((r) => [r.job, r.outcome, r.started_by])).toEqual([
+      ["billing-sweep", "ok", "timer"],
+      ["storage-sweep", "ok", "timer"],
+      ["audit-trim", "ok", "timer"],
+      ["monitor", "ok", "timer"],
+      ["direct-sweep", "ok", "timer"],
+    ]);
+    expect(runs.find((r) => r.job === "billing-sweep")!.summary).toBe('{"billing_off":1}');
+    expect(runs.find((r) => r.job === "storage-sweep")!.summary).toBe('{"mail_off":1}');
+    expect(runs.find((r) => r.job === "audit-trim")!.summary).toBe('{"off":1}');
+    for (const r of runs) expect(r.summary).toMatch(/^\{("[a-z_]+":\d+,?)*\}$/);
+    expect(await run(s.env, ["tick"], T0)).toEqual({ code: 0, lines: ["Tick done. Nothing was due."] });
+    expect((await run(s.env, ["tick"], T0 + 14 * MIN)).lines).toEqual(["Tick done. Nothing was due."]);
+    // At 09:15: the billing sweep's own slot. The Monitor's is 10:00, the clean-up's every quarter hour.
+    const next = await run(s.env, ["tick"], T0 + 15 * MIN);
+    expect(next.lines.at(-1)).toBe("Tick done. Jobs run: 2. Failed: 0.");
+    expect(rowsOf<{ job: string }>(s.dir, "SELECT job FROM job_history ORDER BY id").slice(5).map((r) => r.job)).toEqual(["billing-sweep", "direct-sweep"]);
+  });
+
+  it("a job that fails is recorded as failed, the others still run, and the tick ends with exit code 1", async () => {
+    const s = await site();
+    // A file store setting that cannot be used stops the jobs that need the files; the trim needs only the database.
+    const env = { ...s.env, FILE_STORE: "r2" };
+    const r = await run(env, ["tick"], T0);
+    expect(r.code).toBe(1);
+    expect(r.lines.at(-1)).toBe("Tick done. Jobs run: 5. Failed: 4.");
+    const runs = rowsOf<{ job: string; outcome: string }>(s.dir, "SELECT job, outcome FROM job_history ORDER BY id");
+    expect(Object.fromEntries(runs.map((x) => [x.job, x.outcome]))).toEqual({ "billing-sweep": "failed", "storage-sweep": "failed", "audit-trim": "ok", monitor: "failed", "direct-sweep": "failed" });
+    for (const line of r.lines) expect(line).not.toContain(BASE_ENV.SETUP_CODE);
+  });
+
+  it("a trial run queued from the Admin page is the job's dry run: nothing changes, and it is recorded as a trial", async () => {
+    const s = await site();
+    for (const job of SCHEDULED_JOBS) exec(s.dir, "UPDATE job_schedule SET claimed_slot = ? WHERE job = ?", [T0 + 86_400_000, job]);
+    exec(s.dir, "UPDATE job_schedule SET trial_queued_at = ? WHERE job = 'storage-sweep'", [T0 - MIN]);
+    const r = await run(s.env, ["tick"], T0);
+    expect(r.code).toBe(0);
+    expect(rowsOf(s.dir, "SELECT job, outcome, started_by FROM job_history")).toEqual([{ job: "storage-sweep", outcome: "trial", started_by: "trial" }]);
+    expect((await schedule(s.dir)).find((x) => x.job === "storage-sweep")!.trial_queued_at).toBeNull();
+  });
+});
+
+describe("the separate commands, still run by their own cron lines", () => {
+  it("print what they printed, record their run started by the timer, and count as their slot's run: a tick after them does not run them again and none is late", async () => {
+    const s = await site();
+    const storage = await run(s.env, ["storage-sweep"]);
+    expect(storage).toEqual({ code: 0, lines: ["Mail is off, so no storage mail was sent. Nothing was changed."] });
+    const billing = await run(s.env, ["billing-sweep"]);
+    expect(billing).toEqual({ code: 0, lines: ["Billing is off on this site, so there is nothing to sweep. Nothing was changed."] });
+    expect((await run(s.env, ["audit-trim"])).code).toBe(0);
+    expect((await run(s.env, ["monitor"])).code).toBe(0);
+    const runs = rowsOf<{ job: string; outcome: string; started_by: string; ended_at: number | null }>(s.dir, "SELECT job, outcome, started_by, ended_at FROM job_history ORDER BY id");
+    expect(runs.map((r) => [r.job, r.outcome, r.started_by])).toEqual([
+      ["storage-sweep", "ok", "timer"],
+      ["billing-sweep", "ok", "timer"],
+      ["audit-trim", "ok", "timer"],
+      ["monitor", "ok", "timer"],
+    ]);
+    expect(runs.every((r) => r.ended_at !== null)).toBe(true);
+    const rows = await schedule(s.dir);
+    const now = Date.now();
+    for (const job of ["storage-sweep", "billing-sweep", "audit-trim", "monitor"] as const) {
+      const row = rows.find((r) => r.job === job)!;
+      expect(row.claimed_slot!, job).toBeGreaterThan(now);
+      expect(stateOf(row, now), job).toMatchObject({ due: false, late: false, running: false });
+    }
+    // A tick right after: only the upload clean-up, which no separate command ran here (the files are on disk).
+    const tick = await run(s.env, ["tick"]);
+    expect(tick.lines.at(-1)).toBe("Tick done. Jobs run: 1. Failed: 0.");
+  });
+
+  it("a dry run records nothing and claims nothing", async () => {
+    const s = await site();
+    for (const argv of [["billing-sweep", "--dry-run"], ["storage-sweep", "--dry-run"], ["audit-trim", "--dry-run"]]) expect((await run(s.env, argv)).code, argv.join(" ")).toBe(0);
+    expect(rowsOf(s.dir, "SELECT * FROM job_history")).toEqual([]);
+    expect((await schedule(s.dir)).every((r) => r.claimed_slot === null)).toBe(true);
+  });
+
+  it("on a database before migration 0035 they work as before and record nothing", async () => {
+    const s = await site("0035");
+    expect(await run(s.env, ["storage-sweep"])).toEqual({ code: 0, lines: ["Mail is off, so no storage mail was sent. Nothing was changed."] });
+    expect((await run(s.env, ["monitor"])).code).toBe(0);
+  });
+});

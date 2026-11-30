@@ -322,7 +322,7 @@ describe("a separate hosting command counts as its slot's run", () => {
     expect(stateOf(row, s.now()).running).toBe(true);
     s.set(Date.UTC(2026, 10, 30, 3, 2));
     await commandRunEnded(s.deps, "billing-sweep", started, "ok", { warned: 1, more: 1 });
-    expect(await history(s.deps, "billing-sweep")).toEqual([{ job: "billing-sweep", started_at: Date.UTC(2026, 10, 30, 3, 0), ended_at: Date.UTC(2026, 10, 30, 3, 2), outcome: "ok", started_by: "timer", summary: '{"warned":1}' }]);
+    expect(await history(s.deps, "billing-sweep")).toEqual([{ job: "billing-sweep", started_at: Date.UTC(2026, 10, 30, 3, 0), ended_at: Date.UTC(2026, 10, 30, 3, 2), outcome: "ok", started_by: "timer", summary: '{"warned":1,"more":1}' }]);
     row = (await readSchedule(s.deps.db)).find((r) => r.job === "billing-sweep")!;
     // Not queued again by a command's own stop at a cap, and no longer running.
     expect(row).toMatchObject({ running_since: null, run_queued_at: null });

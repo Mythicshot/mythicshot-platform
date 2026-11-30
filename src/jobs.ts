@@ -274,9 +274,9 @@ export function startStatement(job: ScheduledJob, startedAt: number, startedBy: 
  * the job no longer running (only while it is still this run's mark), a run cut off by its budget
  * queued again for the next tick (`more`, a trial never), and the job's records beyond RUNS_KEPT removed.
  */
-export function endStatements(job: ScheduledJob, startedAt: number, end: { outcome: "ok" | "failed" | "trial"; counts: Counts | null; at: number }): Stmt[] {
+export function endStatements(job: ScheduledJob, startedAt: number, end: { outcome: "ok" | "failed" | "trial"; counts: Counts | null; at: number; requeue?: boolean }): Stmt[] {
   const summary = end.counts === null ? null : summaryText(job, end.counts);
-  const more = end.outcome === "ok" && end.counts !== null && (end.counts.more ?? 0) > 0;
+  const more = end.requeue !== false && end.outcome === "ok" && end.counts !== null && (end.counts.more ?? 0) > 0;
   return [
     { sql: "UPDATE job_history SET ended_at = ?, outcome = ?, summary = ? WHERE job = ? AND started_at = ? AND ended_at IS NULL", params: [Math.max(end.at, startedAt), end.outcome, summary, job, startedAt] },
     {
@@ -325,8 +325,7 @@ export async function commandRunEnded(deps: { db: Pick<Db, "batch">; now: () => 
   if (startedAt === null) return;
   try {
     // A command's run is never queued again: the command itself says when it stopped at a cap.
-    const c = counts === null ? null : { ...counts, more: 0 };
-    await deps.db.batch(endStatements(job, startedAt, { outcome, counts: c, at: deps.now() }));
+    await deps.db.batch(endStatements(job, startedAt, { outcome, counts, at: deps.now(), requeue: false }));
   } catch {
     console.error(`${job}: its run could not be recorded for the Admin page`);
   }

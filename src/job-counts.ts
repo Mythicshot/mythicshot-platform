@@ -2,7 +2,6 @@
 // the jobs' own summaries turned into whole numbers, on both runtimes. Never an id, a name, an
 // address or a file key: a summary's lists of workspace ids (a dry run's "would remove", unconfirmed
 // claims) are counted, never copied. No platform API.
-import type { AuditTrimSummary } from "./audit-trim.ts";
 import type { SweepSummary } from "./billing-sweep.ts";
 import type { DirectSweep } from "./direct-record.ts";
 import type { Counts } from "./jobs.ts";
@@ -45,8 +44,14 @@ export function storageCounts(s: StorageSweepSummary): Counts {
   return { looked: s.checked, sent: s.sentLow + s.sentFull, not_sent: s.failed, would_send: s.wouldSend, mail_off: flag(s.mailOff), more: flag(s.stoppedEarly) };
 }
 
+/**
+ * What the audit trim's summary says that its counts need (AuditTrimSummary, src/audit-trim.ts, which
+ * only the admin command and the Worker's scheduled handler import, so no route reaches the trim).
+ */
+type TrimSummary = { mode: "deleted" | "counted" | "refused"; why: "off" | "dry_run" | "refused" | null; deleted: number; wouldDelete: number; stoppedEarly: boolean };
+
 /** The audit trim: null when it read nothing because it is off (AUDIT_TRIM is not on). */
-export function auditTrimCounts(s: AuditTrimSummary | null): Counts {
+export function auditTrimCounts(s: TrimSummary | null): Counts {
   if (s === null) return { off: 1 };
   return {
     removed: s.deleted,
