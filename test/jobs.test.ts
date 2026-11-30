@@ -1,11 +1,11 @@
-// The scheduled jobs (Plan 7c, migration 0035, src/jobs.ts, src/tick.ts) on both configurations:
+// The scheduled jobs (Plan 7c, migration 0037, src/jobs.ts, src/tick.ts) on both configurations:
 // the schedule and the run record as stored, and the tick's rules: a slot never runs twice, a failing
 // job never stops the others, each job keeps to its budget, the per-tick choice, late, a failed job
 // running again at its next slot, and a separate hosting command counting as its slot's run. The jobs
 // here are stand-ins that note their calls; the real jobs' runners are pinned in their own files
 // (test/jobs-worker.test.ts, test/node-tick-command.test.ts).
 import { describe, expect, it } from "vitest";
-import { makeDeps, makeDepsBefore } from "#harness";
+import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
 import { SUBREQUEST_BUDGET } from "../src/budget.ts";
 import {
   JOB_CHOICES,
@@ -19,7 +19,11 @@ import {
   commandRunStarted,
   countsOf,
   jobsView,
+  queueRun,
   readSchedule,
+  setSchedule,
+  startJobs,
+  startStatement,
   slotAfter,
   slotAtOrBefore,
   stateOf,
@@ -35,10 +39,12 @@ const T0 = Date.UTC(2026, 10, 30, 9, 0);
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-async function clocked() {
+/** Deps on a clock the test moves; the scheduled jobs started (as by an admin's Start) unless `started` is false. */
+async function clocked(started = true) {
   const made = await makeDeps();
   let now = T0;
   made.deps.now = () => now;
+  if (started) await made.deps.db.run("INSERT INTO job_tick (id, last_at, started_at) VALUES (1, ?, ?)", [T0 - 1, T0 - 1]);
   return { ...made, set: (t: number) => (now = t), now: () => now };
 }
 
@@ -69,7 +75,7 @@ async function setRow(deps: Deps, job: ScheduledJob, set: string, params: (strin
   await deps.db.run(`UPDATE job_schedule SET ${set} WHERE job = ?`, [...params, job]);
 }
 
-describe("the schedule and the run record (migration 0035)", () => {
+describe("the schedule and the run record (migration 0037)", () => {
   it("seeds one row per job with the defaults of Plan 7c: on, the Monitor hourly, the sweeps and the trim daily, the clean-up every 15 minutes, nothing run", async () => {
     const { deps } = await clocked();
     const rows = await readSchedule(deps.db);
@@ -108,7 +114,7 @@ describe("the schedule and the run record (migration 0035)", () => {
     const { deps } = await clocked();
     const insert = (summary: string) => deps.db.run("INSERT INTO job_history (job, started_at, ended_at, outcome, started_by, summary) VALUES ('billing-sweep', 1, 2, 'ok', 'timer', ?)", [summary]);
     await insert('{"warned":2}');
-    for (const bad of ['{"to":"a@example.com"}', '{"key":"u/up_1/step-001.png"}', '{"name":"Acme Ltd"}', '{"id":"ws-1"}', "[1,2]", '"text"', `{"warned":${"1".repeat(400)}}`]) {
+    for (const bad of ['{"to":"a@example.com"}', '{"key":"u/up_1/step-001.png"}', '{"name":"Acme Ltd"}', '{"id":"ws-1"}', "[1,2]", '"text"', `{"warned":${"1".repeat(700)}}`]) {
       await expect(insert(bad), bad).rejects.toThrow();
     }
     // An outcome of trial only for a trial run, and a trial run is a trial or failed.
@@ -150,9 +156,9 @@ describe("the tick", () => {
     const s = await clocked();
     const { runs, runners } = stand({ monitor: { checks: 4 } });
     const first = await runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet });
-    // At 09:00 the Monitor and the clean-up are due; the daily jobs never ran, so their slot of now (yesterday's) is due too,
-    // and longest overdue: they go first, oldest slot first.
-    expect(first.ran.map((r) => r.job)).toEqual(["billing-sweep", "storage-sweep", "audit-trim", "monitor", "direct-sweep"]);
+    // At 09:00 the Monitor and the clean-up are due; the daily jobs never ran, so their slot of now (yesterday's) is due too.
+    // None ever took a slot: all count as the longest overdue, the Monitor first, then the longest since the slot it missed.
+    expect(first.ran.map((r) => r.job)).toEqual(["monitor", "billing-sweep", "storage-sweep", "audit-trim", "direct-sweep"]);
     expect(runs.length).toBe(5);
     expect((await history(s.deps, "monitor"))).toEqual([{ job: "monitor", started_at: T0, ended_at: T0, outcome: "ok", started_by: "timer", summary: '{"checks":4}' }]);
     // The same tick tried again, and another a few minutes later in the same slots: nothing runs.
@@ -160,9 +166,9 @@ describe("the tick", () => {
     s.set(T0 + 14 * MINUTE_MS);
     expect((await runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet })).ran).toEqual([]);
     expect(runs.length).toBe(5);
-    // The next quarter hour: the clean-up only. At 09:15 the billing sweep's own slot.
+    // The next quarter hour: the clean-up, whose slot ends first, then the billing sweep's own slot of 09:15.
     s.set(T0 + 15 * MINUTE_MS);
-    expect((await runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet })).ran.map((r) => r.job)).toEqual(["billing-sweep", "direct-sweep"]);
+    expect((await runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet })).ran.map((r) => r.job)).toEqual(["direct-sweep", "billing-sweep"]);
     expect((await s.deps.db.first<{ at: number }>("SELECT last_at AS at FROM job_tick"))!.at).toBe(T0 + 15 * MINUTE_MS);
   });
 
@@ -195,7 +201,7 @@ describe("the tick", () => {
     const { runs, runners } = stand({ "billing-sweep": "throw" });
     const errors: string[] = [];
     const r = await runTick(s.deps, runners, { maxJobs: 10, budget: null, log: () => {}, error: (l) => errors.push(l) });
-    expect(r.ran.map((x) => [x.job, x.outcome])).toEqual([["billing-sweep", "failed"], ["storage-sweep", "ok"], ["audit-trim", "ok"], ["monitor", "ok"], ["direct-sweep", "ok"]]);
+    expect(r.ran.map((x) => [x.job, x.outcome])).toEqual([["monitor", "ok"], ["billing-sweep", "failed"], ["storage-sweep", "ok"], ["audit-trim", "ok"], ["direct-sweep", "ok"]]);
     expect(errors).toEqual(["tick: billing-sweep stopped on an unexpected error"]);
     for (const e of errors) expect(e).not.toContain("SECRET");
     expect((await history(s.deps, "billing-sweep"))[0]).toMatchObject({ outcome: "failed", summary: null, ended_at: T0 });
@@ -210,31 +216,55 @@ describe("the tick", () => {
     expect((await readSchedule(s.deps.db)).every((row) => row.running_since === null)).toBe(true);
   });
 
-  it("with one job per tick: the longest overdue first, the Monitor first on a tie; the one left goes first at the next tick, so none waits for ever", async () => {
+  it("the Worker's order, simulated over 300 ticks every 5 minutes, one job each: every job runs in every one of its slots, none is ever late from waiting its turn, and none starves", async () => {
+    // Each case: the Monitor every 15 minutes or every hour, the clean-up every 15 minutes, and the three daily jobs all at 09:15.
+    const numbers: string[] = [];
+    for (const monitorEvery of [15, 60]) {
+      const s = await clocked();
+      await setRow(s.deps, "monitor", "every_minutes = ?", [monitorEvery]);
+      for (const job of ["billing-sweep", "storage-sweep", "audit-trim"] as const) await setRow(s.deps, job, "at_minute = 555");
+      // As Start leaves them: every job's slot in progress taken.
+      for (const row of await readSchedule(s.deps.db)) await setRow(s.deps, row.job, "claimed_slot = ?", [slotAtOrBefore(T0, row.every_minutes, row.at_minute)]);
+      const runs: { job: ScheduledJob; at: number }[] = [];
+      const runners: Partial<Record<ScheduledJob, JobRunner>> = {};
+      for (const job of SCHEDULED_JOBS) runners[job] = async ({ deps }) => (runs.push({ job, at: deps.now() }), {});
+      const TICKS = 300;
+      let lateSeen = 0;
+      for (let i = 1; i <= TICKS; i++) {
+        const t = T0 + i * 5 * MINUTE_MS;
+        s.set(t);
+        await runTick(s.deps, runners, { maxJobs: 1, budget: SUBREQUEST_BUDGET, slotAt: t, ...quiet });
+        for (const row of await readSchedule(s.deps.db)) if (stateOf(row, t).late) lateSeen += 1;
+      }
+      const end = T0 + TICKS * 5 * MINUTE_MS;
+      for (const row of await readSchedule(s.deps.db)) {
+        const mine = runs.filter((r) => r.job === row.job).map((r) => r.at);
+        // Every slot that began after the start and ended by the last tick holds a run.
+        let slots = 0;
+        for (let slot = slotAfter(T0, row.every_minutes, row.at_minute); slotAfter(slot, row.every_minutes, row.at_minute) <= end; slot = slotAfter(slot, row.every_minutes, row.at_minute)) {
+          slots += 1;
+          const next = slotAfter(slot, row.every_minutes, row.at_minute);
+          expect(mine.filter((at) => at >= slot && at < next).length, `${row.job} every ${row.every_minutes} min, the slot at ${new Date(slot).toISOString()}`).toBe(1);
+        }
+        numbers.push(`Monitor every ${monitorEvery}: ${row.job} ${mine.length} runs in ${slots} slots`);
+      }
+      expect(lateSeen, `Monitor every ${monitorEvery}`).toBe(0);
+      // The daily jobs, all due at 09:15, start within LATE_MS of it.
+      for (const job of ["billing-sweep", "storage-sweep", "audit-trim"]) {
+        const at = runs.find((r) => r.job === job)!.at;
+        expect(at - (T0 + 15 * MINUTE_MS), job).toBeLessThan(LATE_MS);
+      }
+    }
+    console.log(numbers.join("\n"));
+  });
+
+  it("a job that never took a slot goes before every other, so it is never starved", async () => {
     const s = await clocked();
-    // The Monitor and the clean-up last ran at 08:45, the billing sweep yesterday; the other two are not in play.
-    const claimed: Record<ScheduledJob, number> = { monitor: T0 - 15 * MINUTE_MS, "direct-sweep": T0 - 15 * MINUTE_MS, "billing-sweep": T0 - 1, "storage-sweep": T0 + DAY, "audit-trim": T0 + DAY };
-    for (const job of SCHEDULED_JOBS) await setRow(s.deps, job, "claimed_slot = ?", [claimed[job]]);
+    for (const job of SCHEDULED_JOBS) await setRow(s.deps, job, "claimed_slot = ?", [job === "audit-trim" ? null : T0 - 15 * MINUTE_MS]);
     await setRow(s.deps, "monitor", "every_minutes = 15");
-    const order: ScheduledJob[] = [];
-    const { runners } = stand();
-    const tickAt = async (t: number) => {
-      s.set(t);
-      const r = await runTick(s.deps, runners, { maxJobs: 1, budget: SUBREQUEST_BUDGET, ...quiet });
-      order.push(...r.ran.map((x) => x.job));
-      return r;
-    };
-    // 09:00: the Monitor and the clean-up both missed 09:00 alone: a tie, the Monitor first.
-    expect((await tickAt(T0)).left).toBe(1);
-    // 09:15: the clean-up has missed 09:00 and 09:15, the Monitor only 09:15; the billing sweep's own slot is 09:15 too.
-    await tickAt(T0 + 15 * MINUTE_MS);
-    await tickAt(T0 + 30 * MINUTE_MS);
-    await tickAt(T0 + 45 * MINUTE_MS);
-    await tickAt(T0 + 60 * MINUTE_MS);
-    await tickAt(T0 + 75 * MINUTE_MS);
-    expect(order).toEqual(["monitor", "direct-sweep", "monitor", "billing-sweep", "direct-sweep", "monitor"]);
-    // The daily job waited for two others, 30 minutes: it started at the second tick after its slot, so it was never late.
-    expect((await history(s.deps, "billing-sweep"))[0].started_at).toBe(T0 + 45 * MINUTE_MS);
+    const { runs, runners } = stand();
+    await runTick(s.deps, runners, { maxJobs: 1, budget: SUBREQUEST_BUDGET, ...quiet });
+    expect(runs.map((r) => r.job)).toEqual(["audit-trim"]);
   });
 
   it("late: due and not started two ticks, and five minutes, after the first slot it missed; never while it runs; never while it is off", async () => {
@@ -300,13 +330,146 @@ describe("the tick", () => {
     expect(r.calls).toBe(SUBREQUEST_BUDGET);
   });
 
-  it("on a database migration 0035 has not reached it runs nothing and says so in one line", async () => {
-    const made = await makeDepsBefore((f) => f < "0035");
+  it("on a database migration 0037 has not reached it runs nothing and says so in one line", async () => {
+    const made = await makeDepsBefore((f) => f < "0037");
     const errors: string[] = [];
     const r = await runTick(made.deps, stand().runners, { maxJobs: 1, budget: SUBREQUEST_BUDGET, log: () => {}, error: (l) => errors.push(l) });
-    expect(r).toEqual({ ready: false, ran: [], left: 0, calls: 1 });
+    expect(r).toEqual({ ready: false, started: false, ran: [], left: 0, calls: 1 });
     expect(errors).toEqual([TICK_NOT_READY]);
     expect(await jobsView(made.deps)).toBeNull();
+  });
+});
+
+describe("a deliberate start", () => {
+  it("until the jobs are started, a tick notes that it ticked and runs nothing, on two calls", async () => {
+    const s = await clocked(false);
+    const { runs, runners } = stand();
+    const r = await runTick(s.deps, runners, { maxJobs: 10, budget: SUBREQUEST_BUDGET, ...quiet });
+    expect(r).toEqual({ ready: true, started: false, ran: [], left: 0, calls: 2 });
+    expect(runs).toEqual([]);
+    expect(await s.deps.db.first("SELECT last_at, started_at, started_by FROM job_tick")).toEqual({ last_at: T0, started_at: null, started_by: null });
+  });
+
+  it("Start is refused unless a tick was noted in the last 20 minutes; it takes every job's slot in progress without running it, so each first runs at its next slot, and is audited", async () => {
+    const s = await clocked(false);
+    const admin = await seedAccount(s.deps, { username: "cowfee", admin: true });
+    expect(await startJobs(s.deps, admin.userId)).toBe("no_tick");
+    await s.deps.db.run("INSERT INTO job_tick (id, last_at) VALUES (1, ?)", [T0 - 21 * MINUTE_MS]);
+    expect(await startJobs(s.deps, admin.userId)).toBe("no_tick");
+    s.set(T0 + 7 * MINUTE_MS);
+    await runTick(s.deps, stand().runners, { maxJobs: 10, budget: null, ...quiet });
+    expect(await startJobs(s.deps, admin.userId)).toBe("started");
+    expect(await startJobs(s.deps, admin.userId)).toBe("already");
+    expect(await s.deps.db.first("SELECT started_at, started_by FROM job_tick")).toEqual({ started_at: T0 + 7 * MINUTE_MS, started_by: admin.userId });
+    expect(await s.deps.db.all("SELECT event, user_id FROM audit WHERE event = 'jobs_started'")).toEqual([{ event: "jobs_started", user_id: admin.userId }]);
+    // 09:07: the Monitor's 09:00 slot, the clean-up's 09:00 slot and the daily jobs' slots of yesterday are taken.
+    const rows = await readSchedule(s.deps.db);
+    expect(Object.fromEntries(rows.map((r) => [r.job, r.claimed_slot]))).toEqual({
+      monitor: T0,
+      "billing-sweep": T0 - DAY + 15 * MINUTE_MS,
+      "storage-sweep": T0 - DAY + 30 * MINUTE_MS,
+      "audit-trim": T0 - DAY + 45 * MINUTE_MS,
+      "direct-sweep": T0,
+    });
+    const { runs, runners } = stand();
+    s.set(T0 + 10 * MINUTE_MS);
+    await runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet });
+    expect(runs).toEqual([]);
+    // The next slots: the clean-up at 09:15 with the billing sweep's daily slot.
+    s.set(T0 + 15 * MINUTE_MS);
+    await runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet });
+    expect(runs.map((r) => r.job)).toEqual(["direct-sweep", "billing-sweep"]);
+  });
+});
+
+describe("a paused job really stops", () => {
+  it("Run now queued, then paused: the next tick runs nothing, and pausing dropped what waited", async () => {
+    const s = await clocked();
+    const admin = await seedAccount(s.deps, { admin: true });
+    for (const job of SCHEDULED_JOBS) await setRow(s.deps, job, "claimed_slot = ?", [T0 + DAY]);
+    expect(await queueRun(s.deps, admin.userId, "billing-sweep", "run")).toBe("queued");
+    expect(await queueRun(s.deps, admin.userId, "billing-sweep", "trial")).toBe("queued");
+    await setSchedule(s.deps, admin.userId, "billing-sweep", { enabled: false, every_minutes: 1440, at_minute: 555 });
+    expect((await readSchedule(s.deps.db)).find((r) => r.job === "billing-sweep")).toMatchObject({ run_queued_at: null, run_queued_by: null, trial_queued_at: null, trial_queued_by: null });
+    const { runs, runners } = stand();
+    s.set(T0 + 15 * MINUTE_MS);
+    await runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet });
+    expect(runs).toEqual([]);
+    // Run now of a paused job is refused; a trial run, which changes nothing, is taken and runs.
+    expect(await queueRun(s.deps, admin.userId, "billing-sweep", "run")).toBe("paused");
+    expect(await queueRun(s.deps, admin.userId, "billing-sweep", "trial")).toBe("queued");
+    s.set(T0 + 30 * MINUTE_MS);
+    await runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet });
+    expect(runs).toEqual([{ job: "billing-sweep", trial: true }]);
+    // A queued run left in the row by hand is not claimed while the job is off.
+    await setRow(s.deps, "billing-sweep", "run_queued_at = ?", [T0]);
+    s.set(T0 + 45 * MINUTE_MS);
+    await runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet });
+    expect(runs.length).toBe(1);
+  });
+
+  it("a run that stops at its budget is not queued again once the job is paused mid-way: it stops at the next tick", async () => {
+    const s = await clocked();
+    const admin = await seedAccount(s.deps, { admin: true });
+    for (const job of SCHEDULED_JOBS) await setRow(s.deps, job, "claimed_slot = ?", [job === "billing-sweep" ? T0 - DAY + 15 * MINUTE_MS : T0 + DAY]);
+    let paused = false;
+    const runs: string[] = [];
+    const runners: Partial<Record<ScheduledJob, JobRunner>> = {
+      "billing-sweep": async ({ deps }) => {
+        runs.push("billing-sweep");
+        // An admin pauses it while it runs.
+        if (!paused) {
+          paused = true;
+          await setSchedule(deps, admin.userId, "billing-sweep", { enabled: false, every_minutes: 1440, at_minute: 555 });
+        }
+        return { warned: 3, more: 1 };
+      },
+    };
+    s.set(T0 + 15 * MINUTE_MS);
+    await runTick(s.deps, runners, { maxJobs: 1, budget: SUBREQUEST_BUDGET, ...quiet });
+    expect((await readSchedule(s.deps.db)).find((r) => r.job === "billing-sweep")!.run_queued_at).toBeNull();
+    s.set(T0 + 20 * MINUTE_MS);
+    await runTick(s.deps, runners, { maxJobs: 1, budget: SUBREQUEST_BUDGET, ...quiet });
+    expect(runs).toEqual(["billing-sweep"]);
+  });
+
+  it("since when a job is paused is kept through a later change of its schedule", async () => {
+    const s = await clocked();
+    const admin = await seedAccount(s.deps, { admin: true });
+    await setSchedule(s.deps, admin.userId, "audit-trim", { enabled: false, every_minutes: 1440, at_minute: 585 });
+    s.set(T0 + DAY);
+    await setSchedule(s.deps, admin.userId, "audit-trim", { enabled: false, every_minutes: 720, at_minute: 585 });
+    expect((await readSchedule(s.deps.db)).find((r) => r.job === "audit-trim")).toMatchObject({ paused_at: T0, paused_by: admin.userId, changed_at: T0 + DAY });
+    await setSchedule(s.deps, admin.userId, "audit-trim", { enabled: true, every_minutes: 720, at_minute: 585 });
+    expect((await readSchedule(s.deps.db)).find((r) => r.job === "audit-trim")).toMatchObject({ paused_at: null, paused_by: null });
+  });
+});
+
+describe("a run that never ended", () => {
+  it("is recorded as failed, as one that did not finish, at the next tick after the lease, and its job runs again", async () => {
+    const s = await clocked();
+    for (const job of SCHEDULED_JOBS) await setRow(s.deps, job, "claimed_slot = ?", [T0 + DAY]);
+    // The clean-up started at 06:00 and its process was stopped.
+    const started = T0 - 3 * 3_600_000;
+    await s.deps.db.run(startStatement("direct-sweep", started, "timer").sql, startStatement("direct-sweep", started, "timer").params);
+    await setRow(s.deps, "direct-sweep", "running_since = ?, claimed_slot = ?", [started, started]);
+    const { runs, runners } = stand();
+    await runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet });
+    expect((await history(s.deps, "direct-sweep"))[0]).toEqual({ job: "direct-sweep", started_at: started, ended_at: T0, outcome: "failed", started_by: "timer", summary: '{"unfinished":1}' });
+    expect(runs.map((r) => r.job)).toEqual(["direct-sweep"]);
+  });
+
+  it("a mark ahead of the clock (the clock went back) never holds a job: it is released at once", async () => {
+    const s = await clocked();
+    for (const job of SCHEDULED_JOBS) await setRow(s.deps, job, "claimed_slot = ?", [T0 + DAY]);
+    const ahead = T0 + 3_600_000;
+    await s.deps.db.run(startStatement("direct-sweep", ahead, "timer").sql, startStatement("direct-sweep", ahead, "timer").params);
+    await setRow(s.deps, "direct-sweep", "running_since = ?, claimed_slot = ?", [ahead, T0 - 15 * MINUTE_MS]);
+    expect(stateOf((await readSchedule(s.deps.db)).find((r) => r.job === "direct-sweep")!, T0).running).toBe(false);
+    const { runs, runners } = stand();
+    await runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet });
+    expect(runs.map((r) => r.job)).toEqual(["direct-sweep"]);
+    expect((await history(s.deps, "direct-sweep")).find((h) => h.started_at === ahead)).toMatchObject({ ended_at: ahead, outcome: "failed", summary: '{"unfinished":1}' });
   });
 });
 
@@ -334,8 +497,8 @@ describe("a separate hosting command counts as its slot's run", () => {
     for (let t = T0; t < T0 + 18 * HOUR; t += HOUR) expect(stateOf(row, t).late).toBe(false);
   });
 
-  it("never fails the command: on a database before migration 0035 it records nothing", async () => {
-    const made = await makeDepsBefore((f) => f < "0035");
+  it("never fails the command: on a database before migration 0037 it records nothing", async () => {
+    const made = await makeDepsBefore((f) => f < "0037");
     const started = await commandRunStarted(made.deps, "monitor");
     expect(started).toBeNull();
     await commandRunEnded(made.deps, "monitor", started, "ok", { checks: 1 });

@@ -9,7 +9,7 @@ import { sweepWithinBudget, type SweepSummary } from "../billing-sweep.ts";
 import { storageSweepWithinBudget, type StorageSweepSummary } from "../storage-alert.ts";
 import { scheduledParts, type ScheduledParts } from "../scheduled.ts";
 import { parseEmail } from "../accounts.ts";
-import { auditTrimWithinBudget, type AuditTrimSummary } from "../audit-trim.ts";
+import { auditTrimSwitchedOn, auditTrimWithinBudget, type AuditTrimSummary } from "../audit-trim.ts";
 import { auditTrimCounts, billingCounts, directCounts, monitorCounts, storageCounts } from "../job-counts.ts";
 import type { ScheduledJob } from "../jobs.ts";
 import { runTick, type JobRunner, type RunnerContext, type TickResult } from "../tick.ts";
@@ -372,39 +372,6 @@ async function workerAuditTrim(deps: Deps, env: WorkerEnv, spent: number, dryRun
 /** The line for a database without migration 0029. */
 export const HOLD_TABLE_MISSING = "audit trim: the audit hold table is missing: apply the migrations";
 
-/** The one error a scheduled invocation ends with when steps failed: how many, never what they said. */
-export const SCHEDULED_FAILED = (n: number, of: number): string => `scheduled: ${n} of ${of} steps failed; the lines above name ${n === 1 ? "it" : "them"}`;
-
-export type ScheduledStep = { name: string; run: (env: WorkerEnv, used: { calls: number }) => Promise<unknown> };
-
-
-/**
- * Runs every step, also after one failed: each failure is one fixed line naming the step, and a
- * failed step counts as having spent a whole budget in `used` (it may have made any number of calls
- * before it stopped). The steps of the scheduled handler (scheduledStepsFor): the monitor, the
- * billing sweep and the storage sweep share ONE call meter, the monitor first, and add what they
- * made to `used`; the audit trim, last, reads `used`, takes what is left of the one budget and
- * reads nothing when that is too little (or while it is off). So the invocation as a whole stays
- * within one SUBREQUEST_BUDGET. After the last step, one fixed error says how many failed, so the
- * invocation is reported as failed.
- */
-export async function runScheduledSteps(steps: readonly ScheduledStep[], env: WorkerEnv): Promise<void> {
-  const used = { calls: 0 };
-  let failed = 0;
-  for (const step of steps) {
-    const before = used.calls;
-    try {
-      await step.run(env, used);
-    } catch {
-      failed += 1;
-      used.calls = before + SUBREQUEST_BUDGET;
-      // Fixed text only: the error could carry anything a back end put in its message.
-      console.error(`scheduled: ${step.name} stopped on an unexpected error`);
-    }
-  }
-  if (failed > 0) throw new Error(SCHEDULED_FAILED(failed, steps.length));
-}
-
 /**
  * The operator's address for the monitor's mails, from the Worker's var OPERATOR_MAIL_TO: the
  * address as parseEmail gives it, or null when it is unset, empty, not text or not an address.
@@ -415,84 +382,13 @@ export function operatorMailFromWorkerEnv(env: { OPERATOR_MAIL_TO?: unknown }): 
 }
 
 /**
- * The monitor and the two sweeps as the scheduled handler runs them (src/scheduled.ts): on ONE call
- * meter, the monitor first, then the billing sweep and the storage sweep with what is left. The files
- * are always on R2. The deps carry the Worker's mailer when its mail settings are on (depsFromEnv):
- * the monitor then mails OPERATOR_MAIL_TO through it, and the sweeps' mails and the monitor's own are
- * recorded for its outgoing-mail check; with mail off it records every result and mails nothing. It
- * learns its interval from its own runs, since the cron trigger is the install's own. Settings that
- * cannot be used: null, and each of the three says so in its line; a billing address that cannot
- * be used leaves the billing sweep out.
- */
-export function scheduledPartsFor(env: WorkerEnv & { BILLING_REMOVAL?: unknown }): ScheduledParts | null {
-  const hosts = hostsFromWorkerEnv(env);
-  const allowance = allowanceFromWorkerEnv(env);
-  const billing = billingFromWorkerEnv(env);
-  if (!hosts.ok || !allowance.ok || !billing.ok) return null;
-  const deps = depsFromEnv(env, hosts.hosts, allowance.bytes, undefined, billing.billing);
-  return scheduledParts(deps, { removalSetting: env.BILLING_REMOVAL, operatorTo: operatorMailFromWorkerEnv(env), billingSweep: billingAddressProblem(deps.config) === null });
-}
-
-/**
- * Every job at once, in order: the monitor, the billing sweep, the storage sweep and the clean-up of
- * unused upload addresses (src/direct-record.ts; nothing without the signing settings) on one meter
- * (scheduledPartsFor), then the audit trim with what they left (`used` follows the meter). With
- * settings that cannot be used, each of the four says so in one line and does nothing. This was the
- * scheduled handler before the tick (Plan 7c), which now runs one job per invocation through the same
- * parts (workerRunners); run with runScheduledSteps, it is the whole of the jobs in one call, as the
- * tests of each job on the Worker use it. No schedule is read and no run is recorded.
- */
-export function scheduledStepsFor(env: WorkerEnv & { BILLING_REMOVAL?: unknown }): ScheduledStep[] {
-  const parts = scheduledPartsFor(env);
-  const step = (name: string, refused: string, run: (p: ScheduledParts) => Promise<unknown>): ScheduledStep => ({
-    name,
-    run: async (_env, used) => {
-      if (parts === null) {
-        console.error(refused);
-        return;
-      }
-      const before = parts.calls();
-      try {
-        await run(parts);
-      } finally {
-        used.calls += parts.calls() - before;
-      }
-    },
-  });
-  return [
-    step("the monitor", "monitor: a setting cannot be used; nothing was checked", (p) => p.monitor()),
-    step("the billing sweep", "billing sweep: a setting cannot be used; nothing was swept", (p) => p.billing()),
-    step("the storage sweep", "storage sweep: a setting cannot be used; nothing was swept", (p) => p.storage()),
-    step("the upload clean-up", "upload clean-up: a setting cannot be used; nothing was cleaned up", (p) => p.direct()),
-    { name: "the audit trim", run: (e, used) => scheduledAuditTrim(e, used) },
-  ];
-}
-
-/** The monitor and the two sweeps alone, on one meter (tests, and a caller without the trim): null when a setting cannot be used. */
-export async function scheduledAll(env: WorkerEnv & { BILLING_REMOVAL?: unknown }): Promise<{ calls: number } | null> {
-  const parts = scheduledPartsFor(env);
-  if (parts === null) {
-    console.error("monitor: a setting cannot be used; nothing was checked");
-    return null;
-  }
-  for (const run of [parts.monitor, parts.billing, parts.storage, parts.direct]) {
-    try {
-      await run();
-    } catch {
-      console.error("scheduled: a step stopped on an unexpected error");
-    }
-  }
-  return { calls: parts.calls() };
-}
-
-/**
  * How many jobs one tick starts on the Worker: ONE. Each job's own budget is already sized to one
  * invocation (SUBREQUEST_BUDGET, 40 of the Free plan's 50 subrequests), and Cloudflare's limits for a
  * scheduled invocation (its CPU time, its subrequests) are not confirmed from Cloudflare's own pages
- * (Plan 7b), so a second job in the same invocation could not have a budget of its own. With 96 ticks a
- * day and five jobs, one per tick is enough: the longest overdue goes first and the Monitor first on a
- * tie (src/jobs.ts, candidatesOf), so a job that lost a tick goes first at the next, 15 minutes later,
- * and none is late for it unless three jobs want the same tick.
+ * (Plan 7b), so a second job in the same invocation could not have a budget of its own. The Cron
+ * Trigger fires every 5 minutes on the 15-minute grid of slots, so three jobs can run inside one slot;
+ * the order (src/jobs.ts, candidatesOf) takes the soonest deadline first, so every job runs in every
+ * one of its slots and none turns late from waiting (test/jobs.test.ts simulates it).
  */
 export const WORKER_JOBS_PER_TICK = 1;
 
@@ -533,7 +429,8 @@ export function workerRunners(env: WorkerEnv & { BILLING_REMOVAL?: unknown }, us
       if (!usable) refusedRun("storage sweep: a setting cannot be used; nothing was swept");
       return storageCounts(await parts(ctx).storage({ dryRun: ctx.trial }));
     },
-    "audit-trim": async (ctx) => auditTrimCounts(await workerAuditTrim(ctx.deps, env, ctx.calls?.() ?? 0, ctx.trial, ctx.log)),
+    // Read nothing: off, or (switched on, or a trial) too little of the budget left, which says so and goes on at the next tick.
+    "audit-trim": async (ctx) => auditTrimCounts(await workerAuditTrim(ctx.deps, env, ctx.calls?.() ?? 0, ctx.trial, ctx.log), ctx.trial || auditTrimSwitchedOn(env.AUDIT_TRIM)),
     "direct-sweep": async (ctx) => {
       if (!usable) refusedRun("upload clean-up: a setting cannot be used; nothing was cleaned up");
       return directCounts(await parts(ctx).direct({ dryRun: ctx.trial }));
@@ -543,15 +440,16 @@ export function workerRunners(env: WorkerEnv & { BILLING_REMOVAL?: unknown }, us
 
 /**
  * One tick on the Worker: the schedule read from the database and what is due run, at most
- * WORKER_JOBS_PER_TICK jobs, within one SUBREQUEST_BUDGET. The deps are the site's own when its
+ * WORKER_JOBS_PER_TICK jobs, within one SUBREQUEST_BUDGET; the slots are read at `slotAt`, the trigger's
+ * scheduled time (the clock when absent). Before an admin started the jobs it only notes that it ticked. The deps are the site's own when its
  * settings can be used, and the database's alone otherwise (workerRunners says what then runs).
  */
-export async function scheduledTick(env: WorkerEnv & { BILLING_REMOVAL?: unknown }): Promise<TickResult> {
+export async function scheduledTick(env: WorkerEnv & { BILLING_REMOVAL?: unknown }, slotAt?: number): Promise<TickResult> {
   const hosts = hostsFromWorkerEnv(env);
   const allowance = allowanceFromWorkerEnv(env);
   const billing = billingFromWorkerEnv(env);
   const deps = hosts.ok && allowance.ok && billing.ok ? depsFromEnv(env, hosts.hosts, allowance.bytes, undefined, billing.billing) : depsFromEnv(env, null);
-  return runTick(deps, workerRunners(env, hosts.ok && allowance.ok && billing.ok), { maxJobs: WORKER_JOBS_PER_TICK, budget: SUBREQUEST_BUDGET });
+  return runTick(deps, workerRunners(env, hosts.ok && allowance.ok && billing.ok), { maxJobs: WORKER_JOBS_PER_TICK, budget: SUBREQUEST_BUDGET, ...(slotAt === undefined ? {} : { slotAt }) });
 }
 
 /** The answer to every request while a setting cannot be used. */
@@ -560,8 +458,9 @@ function misconfigured(): Response {
 }
 
 export default {
-  // The tick (Plan 7c), from the one Cron Trigger in wrangler.jsonc, every 15 minutes: the schedule
-  // in the database says what is due, and one job runs (scheduledTick). A run that failed, or a
+  // The tick (Plan 7c), from the one Cron Trigger in wrangler.jsonc, every 5 minutes: the schedule in
+  // the database says what is due, and one job runs (scheduledTick), its slot read at the trigger's
+  // scheduled time. Until an admin starts the jobs, the tick only notes that it ticked. A run that failed, or a
   // database without the schedule, fails the invocation at the end with one fixed line, so the
   // dashboard shows it. And the operator's mail check, for the one cron name no schedule has
   // (MAIL_CHECK_CRON).
@@ -571,7 +470,8 @@ export default {
       await scheduledMailCheck(env);
       return;
     }
-    const r = await scheduledTick(env);
+    const scheduled = (controller as { scheduledTime?: unknown } | undefined)?.scheduledTime;
+    const r = await scheduledTick(env, typeof scheduled === "number" && Number.isFinite(scheduled) ? scheduled : undefined);
     if (!r.ready || r.ran.some((x) => x.outcome === "failed")) throw new Error(TICK_FAILED);
   },
   fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response> {

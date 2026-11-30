@@ -131,18 +131,3 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
     calls: () => meter.calls(),
   };
 }
-
-/** The jobs on one meter, each failure one fixed line; answers the calls the whole run made. */
-export async function scheduledJobs(deps: Deps, opts: ScheduledOptions, log: (line: string) => void = (l) => console.log(l), error: (line: string) => void = (l) => console.error(l)): Promise<{ calls: number; failed: number }> {
-  const parts = scheduledParts(deps, opts, log, error);
-  let failed = 0;
-  for (const [name, run] of [["monitor", parts.monitor], ["billing sweep", parts.billing], ["storage sweep", parts.storage], ["upload clean-up", parts.direct]] as const) {
-    try {
-      await run();
-    } catch {
-      failed += 1;
-      error(`${name}: the scheduled run stopped on an unexpected error`);
-    }
-  }
-  return { calls: parts.calls(), failed };
-}

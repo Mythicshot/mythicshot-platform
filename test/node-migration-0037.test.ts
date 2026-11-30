@@ -1,4 +1,4 @@
-// Migration 0035 (the scheduled jobs, Plan 7c, src/jobs.ts) on a database at 0034, which has a
+// Migration 0037 (the scheduled jobs, Plan 7c, src/jobs.ts) on a database at 0034, which has a
 // workspace with an account and the monitor's record of the timer jobs (Node only: the shared harness
 // always applies every migration to an empty database). Three new tables and the schedule's five rows
 // of the Plan 7c defaults: every existing row keeps what it had, the version before still runs beside
@@ -14,11 +14,11 @@ import { NodeDb } from "../src/node/db.ts";
 import { migrate } from "../src/node/migrate.ts";
 
 const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations/", import.meta.url));
-const NAME = "0035_jobs.sql";
+const NAME = "0037_jobs.sql";
 const WS = "ws_" + "a".repeat(24);
 const USR = "usr_" + "b".repeat(24);
 
-describe("migration 0035 on an install at 0034", () => {
+describe("migration 0037 on an install at 0034", () => {
   it("adds the three tables and the schedule's five rows, changes no row, and lets the version before run on beside it", async () => {
     const root = await mkdtemp(join(tmpdir(), "demo-platform-migrate-"));
     const before = join(root, "before");
@@ -48,7 +48,7 @@ describe("migration 0035 on an install at 0034", () => {
       expect(await migrate(db, upTo)).toEqual([NAME]);
       const after = await dump();
       expect(after.job_schedule).toEqual(
-        SCHEDULED_JOBS.map((job) => ({ job, enabled: 1, every_minutes: JOB_DEFAULTS[job].every, at_minute: JOB_DEFAULTS[job].at, changed_by: null, changed_at: null, claimed_slot: null, running_since: null, run_queued_at: null, run_queued_by: null, trial_queued_at: null, trial_queued_by: null })),
+        SCHEDULED_JOBS.map((job) => ({ job, enabled: 1, every_minutes: JOB_DEFAULTS[job].every, at_minute: JOB_DEFAULTS[job].at, changed_by: null, changed_at: null, paused_at: null, paused_by: null, claimed_slot: null, running_since: null, run_queued_at: null, run_queued_by: null, trial_queued_at: null, trial_queued_by: null })),
       );
       expect([after.job_history, after.job_tick]).toEqual([[], []]);
       for (const t of ["job_schedule", "job_history", "job_tick"]) delete after[t];

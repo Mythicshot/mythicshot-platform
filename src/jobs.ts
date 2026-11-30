@@ -1,4 +1,4 @@
-// The scheduled jobs (Plan 7c, migration 0035): what the service runs by the clock, its schedule,
+// The scheduled jobs (Plan 7c, migration 0037): what the service runs by the clock, its schedule,
 // and the record of each run, for the tick (src/tick.ts) and the Admin page's "Scheduled jobs"
 // card (src/jobs-api.ts, src/dash/admin-jobs.ts). No platform API.
 //
@@ -34,7 +34,7 @@ export const TICK_MINUTES = 15;
 export const TICK_MS = TICK_MINUTES * MINUTE_MS;
 /** A due job that has not started this long after the first slot it missed is late: two ticks, and five minutes for the second to start. */
 export const LATE_MS = 2 * TICK_MS + 5 * MINUTE_MS;
-/** A run that never said it ended (its process was stopped) stops holding its job after this long. */
+/** The lease of a run's mark: a run that never said it ended (its process was stopped) stops holding its job after this long, and the next tick records it as failed. */
 export const RUNNING_STALE_MS = 2 * 3_600_000;
 /** The runs kept per job, the newest. */
 export const RUNS_KEPT = 50;
@@ -50,7 +50,7 @@ export const JOB_CHOICES: Readonly<Record<ScheduledJob, readonly number[]>> = {
   "direct-sweep": [15, 30, 60],
 };
 
-/** The defaults of Plan 7c, as migration 0035 seeds them. */
+/** The defaults of Plan 7c, as migration 0037 seeds them. */
 export const JOB_DEFAULTS: Readonly<Record<ScheduledJob, { every: number; at: number }>> = {
   monitor: { every: 60, at: 0 },
   "billing-sweep": { every: 1440, at: 555 },
@@ -74,13 +74,16 @@ export function hasTrial(job: ScheduledJob): boolean {
   return job !== "monitor";
 }
 
-/** The counts a run's summary may hold, per job. `more`: it stopped at its budget and goes on at the next tick. */
+/**
+ * The counts a run's summary may hold, per job. `more`: it stopped at its budget and goes on at the next
+ * tick. `unfinished`: it never said it ended within RUNNING_STALE_MS, and the tick recorded it failed.
+ */
 export const SUMMARY_KEYS: Readonly<Record<ScheduledJob, readonly string[]>> = {
-  monitor: ["checks", "failed", "warnings", "mails", "busy"],
-  "billing-sweep": ["looked", "warned", "not_sent", "would_warn", "started", "removed", "would_remove", "held", "billing_off", "mail_off", "busy", "more"],
-  "storage-sweep": ["looked", "sent", "not_sent", "would_send", "mail_off", "more"],
-  "audit-trim": ["removed", "would_remove", "off", "refused", "more"],
-  "direct-sweep": ["removed", "would_remove", "failed", "more"],
+  monitor: ["checks", "failed", "warnings", "mails", "not_sent", "busy", "unfinished"],
+  "billing-sweep": ["looked", "warned", "not_sent", "waiting", "would_warn", "started", "removed", "in_progress", "stopped", "would_remove", "held", "capped", "billing_off", "mail_off", "busy", "more", "unfinished"],
+  "storage-sweep": ["looked", "sent", "not_sent", "waiting", "unconfirmed", "would_send", "mail_off", "more", "unfinished"],
+  "audit-trim": ["removed", "would_remove", "off", "refused", "bad_setting", "no_room", "more", "unfinished"],
+  "direct-sweep": ["removed", "would_remove", "failed", "more", "unfinished"],
 };
 
 /** A run's counts: whole numbers under the job's own keys. */
@@ -162,6 +165,8 @@ export type ScheduleRow = {
   at_minute: number;
   changed_by: string | null;
   changed_at: number | null;
+  paused_at: number | null;
+  paused_by: string | null;
   claimed_slot: number | null;
   running_since: number | null;
   run_queued_at: number | null;
@@ -170,12 +175,36 @@ export type ScheduleRow = {
   trial_queued_by: string | null;
 };
 
-const SCHEDULE_COLUMNS = "job, enabled, every_minutes, at_minute, changed_by, changed_at, claimed_slot, running_since, run_queued_at, run_queued_by, trial_queued_at, trial_queued_by";
+const SCHEDULE_COLUMNS = "job, enabled, every_minutes, at_minute, changed_by, changed_at, paused_at, paused_by, claimed_slot, running_since, run_queued_at, run_queued_by, trial_queued_at, trial_queued_by";
 
-/** Every job's row, in SCHEDULED_JOBS order. One call. Throws on a database migration 0035 has not reached (isBeforeJobs). */
+/** The schedule and the site-wide state: when the tick last ran, and when the jobs were started (null: not yet). */
+export type ScheduleState = { rows: ScheduleRow[]; tickAt: number | null; startedAt: number | null };
+
+/** Every job's row, in SCHEDULED_JOBS order, with the tick's row. One call. Throws on a database migration 0037 has not reached (isBeforeJobs). */
 export async function readSchedule(db: Pick<Db, "all">): Promise<ScheduleRow[]> {
-  const rows = await db.all<ScheduleRow>(`SELECT ${SCHEDULE_COLUMNS} FROM job_schedule`);
-  return byJobOrder(rows.filter((r) => isScheduledJob(r.job)));
+  return (await readState(db)).rows;
+}
+
+/** readSchedule with when the tick last ran and when the jobs were started. One call. */
+export async function readState(db: Pick<Db, "all">): Promise<ScheduleState> {
+  const rows = await db.all<ScheduleRow & { tick_at: number | null; started_at: number | null }>(
+    `SELECT ${SCHEDULE_COLUMNS}, (SELECT t.last_at FROM job_tick t WHERE t.id = 1) AS tick_at, (SELECT t.started_at FROM job_tick t WHERE t.id = 1) AS started_at FROM job_schedule`,
+  );
+  const first = rows[0];
+  return {
+    rows: byJobOrder(rows.filter((r) => isScheduledJob(r.job)).map(({ tick_at: _t, started_at: _s, ...r }) => r)),
+    tickAt: first?.tick_at ?? null,
+    startedAt: first?.started_at ?? null,
+  };
+}
+
+/** Whether the scheduled jobs were started. One call; false on a database without the schedule, or on any error (the separate commands then run as before). */
+export async function jobsStarted(db: Pick<Db, "first">): Promise<boolean> {
+  try {
+    return (await db.first<{ started_at: number | null }>("SELECT started_at FROM job_tick WHERE id = 1"))?.started_at != null;
+  } catch {
+    return false;
+  }
 }
 
 function byJobOrder<T extends { job: ScheduledJob }>(rows: T[]): T[] {
@@ -184,7 +213,7 @@ function byJobOrder<T extends { job: ScheduledJob }>(rows: T[]): T[] {
 
 const BEFORE_JOBS = /(?:^|: )no such table: (?:main\.)?job_(?:schedule|history|tick)(?:$|:| at offset )/;
 
-/** True for the failure of a statement on a database migration 0035 has not reached, as both runtimes write it. */
+/** True for the failure of a statement on a database migration 0037 has not reached, as both runtimes write it. */
 export function isBeforeJobs(err: unknown): boolean {
   for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
     if (BEFORE_JOBS.test(e.message)) return true;
@@ -192,9 +221,17 @@ export function isBeforeJobs(err: unknown): boolean {
   return false;
 }
 
+/**
+ * Whether a run's mark still holds at `now`: set no longer ago than the lease. A mark ahead of the clock
+ * (the clock went back) holds nothing, so it never blocks a job longer than the lease.
+ */
+export function holds(runningSince: number | null, now: number): boolean {
+  return runningSince !== null && runningSince <= now && runningSince > now - RUNNING_STALE_MS;
+}
+
 /** What a job's row means at `now`. */
 export type JobState = {
-  /** Running just now (a run that never ended stops counting after RUNNING_STALE_MS). */
+  /** Running just now (holds). */
   running: boolean;
   /** On, and its slot of now not run yet. */
   due: boolean;
@@ -202,64 +239,79 @@ export type JobState = {
   firstMissed: number | null;
   /** Due, not running, and not started LATE_MS after the first slot it missed. */
   late: boolean;
-  /** When it runs next: the next tick while due or queued, else its next slot; null while off and not queued. */
+  /** When it runs next: the next tick while due or queued, else its next slot; null while off. */
   next: number | null;
 };
 
 export function stateOf(row: ScheduleRow, now: number): JobState {
-  const running = row.running_since !== null && row.running_since > now - RUNNING_STALE_MS;
+  const running = holds(row.running_since, now);
   const current = slotAtOrBefore(now, row.every_minutes, row.at_minute);
   const due = row.enabled === 1 && (row.claimed_slot === null || row.claimed_slot < current);
   const firstMissed = !due ? null : row.claimed_slot === null ? current : slotAfter(row.claimed_slot, row.every_minutes, row.at_minute);
   const late = due && !running && firstMissed !== null && now - firstMissed >= LATE_MS;
-  const queued = row.run_queued_at !== null;
-  const next = due || queued ? nextTick(now) : row.enabled === 1 ? slotAfter(Math.max(row.claimed_slot ?? 0, now), row.every_minutes, row.at_minute) : null;
+  const queued = row.run_queued_at !== null || row.trial_queued_at !== null;
+  const next = row.enabled !== 1 ? (row.trial_queued_at !== null ? nextTick(now) : null) : due || queued ? nextTick(now) : slotAfter(Math.max(row.claimed_slot ?? 0, now), row.every_minutes, row.at_minute);
   return { running, due, firstMissed, late, next };
 }
 
 /** One thing the tick may start: a job's run (by its slot or by Run now), or its trial run. */
-export type Candidate = { job: ScheduledJob; kind: "run" | "trial"; startedBy: "timer" | "manual" | "trial"; overdue: number };
+export type Candidate = { job: ScheduledJob; kind: "run" | "trial"; startedBy: "timer" | "manual" | "trial"; deadline: number; overdue: number };
 
 /**
- * What is due at `now`, in the order the tick takes it: the longest overdue first (from the first slot
- * a job missed, or from when Run now or Trial run was asked), the Monitor first on a tie, then the
- * jobs in SCHEDULED_JOBS order, a run before a trial. Measuring from the first slot missed, not the
- * newest, means a job that lost a tick is ahead at the next one, so no job waits for ever behind another.
- * A job running just now is left out.
+ * What is due at `now`, in the order the tick takes it:
+ * 1. a job that never took a slot, as the longest overdue of all, so it is never starved;
+ * 2. then the soonest deadline: the moment the job would miss its slot (the next slot after the one it
+ *    missed) or turn late (LATE_MS after it), whichever comes first; Run now and a trial run have
+ *    LATE_MS from when they were asked;
+ * 3. on the same deadline the Monitor first, then the longest since its first missed slot, then the jobs
+ *    in SCHEDULED_JOBS order, a run before a trial.
+ * Only a job that is on may run (a trial run changes nothing, so a paused job may have one). A job
+ * running just now is left out.
  */
 export function candidatesOf(rows: readonly ScheduleRow[], now: number): Candidate[] {
   const out: Candidate[] = [];
   for (const row of rows) {
     const st = stateOf(row, now);
     if (st.running) continue;
-    if (st.due || row.run_queued_at !== null) {
-      const fromSlot = st.firstMissed === null ? -Infinity : now - st.firstMissed;
-      const fromAsk = row.run_queued_at === null ? -Infinity : now - row.run_queued_at;
-      out.push({ job: row.job, kind: "run", startedBy: row.run_queued_by !== null ? "manual" : "timer", overdue: Math.max(fromSlot, fromAsk) });
+    if (row.enabled === 1 && (st.due || row.run_queued_at !== null)) {
+      const fromSlot = st.firstMissed === null ? Infinity : Math.min(slotAfter(st.firstMissed, row.every_minutes, row.at_minute), st.firstMissed + LATE_MS);
+      const fromAsk = row.run_queued_at === null ? Infinity : row.run_queued_at + LATE_MS;
+      const never = row.claimed_slot === null && st.due;
+      out.push({
+        job: row.job,
+        kind: "run",
+        startedBy: row.run_queued_by !== null ? "manual" : "timer",
+        deadline: never ? -Infinity : Math.min(fromSlot, fromAsk),
+        overdue: st.firstMissed === null ? 0 : now - st.firstMissed,
+      });
     }
-    if (row.trial_queued_at !== null && hasTrial(row.job)) out.push({ job: row.job, kind: "trial", startedBy: "trial", overdue: now - row.trial_queued_at });
+    if (row.trial_queued_at !== null && hasTrial(row.job)) out.push({ job: row.job, kind: "trial", startedBy: "trial", deadline: row.trial_queued_at + LATE_MS, overdue: now - row.trial_queued_at });
   }
-  return out.sort((a, b) => b.overdue - a.overdue || SCHEDULED_JOBS.indexOf(a.job) - SCHEDULED_JOBS.indexOf(b.job) || (a.kind === "run" ? -1 : 1));
+  const order = (j: ScheduledJob) => (j === "monitor" ? -1 : SCHEDULED_JOBS.indexOf(j));
+  return out.sort((a, b) => (a.deadline === b.deadline ? 0 : a.deadline < b.deadline ? -1 : 1) || (a.job === "monitor" ? -1 : b.job === "monitor" ? 1 : 0) || b.overdue - a.overdue || order(a.job) - order(b.job) || (a.kind === "run" ? -1 : 1));
 }
 
+/** The SQL condition that no run of the job holds its mark at `?` (now - lease) and `?` (now). */
+const FREE_SQL = "(running_since IS NULL OR running_since <= ? OR running_since > ?)";
+
 /**
- * Claims a candidate in ONE statement: the job is marked running (as of `now`) only while no run of it
- * goes on, and a run takes its slot of now only while it is still due or queued. True when this caller
- * claimed it; false when another tick did first, an admin turned it off meanwhile, or it is running.
+ * Claims a candidate in ONE statement: the job is marked running (as of `startedAt`) only while no run
+ * of it holds its mark, and a run takes its slot (the slot of `slotNow`) only while the job is on and
+ * still due or queued. True when this caller claimed it; false when another tick did first, an admin
+ * turned it off or changed it meanwhile, or it is running.
  */
-export async function claimRun(db: Pick<Db, "run">, c: Pick<Candidate, "job" | "kind">, now: number, rows: readonly ScheduleRow[]): Promise<boolean> {
+export async function claimRun(db: Pick<Db, "run">, c: Pick<Candidate, "job" | "kind">, startedAt: number, rows: readonly ScheduleRow[], slotNow: number = startedAt): Promise<boolean> {
   const row = rows.find((r) => r.job === c.job);
   if (row === undefined) return false;
-  const stale = now - RUNNING_STALE_MS;
   if (c.kind === "trial") {
-    const r = await db.run("UPDATE job_schedule SET running_since = ?, trial_queued_at = NULL, trial_queued_by = NULL WHERE job = ? AND trial_queued_at IS NOT NULL AND (running_since IS NULL OR running_since <= ?)", [now, c.job, stale]);
+    const r = await db.run(`UPDATE job_schedule SET running_since = ?, trial_queued_at = NULL, trial_queued_by = NULL WHERE job = ? AND trial_queued_at IS NOT NULL AND ${FREE_SQL}`, [startedAt, c.job, startedAt - RUNNING_STALE_MS, startedAt]);
     return r.changes === 1;
   }
-  const current = slotAtOrBefore(now, row.every_minutes, row.at_minute);
+  const current = slotAtOrBefore(slotNow, row.every_minutes, row.at_minute);
   const r = await db.run(
     "UPDATE job_schedule SET running_since = ?, claimed_slot = CASE WHEN claimed_slot IS NULL OR claimed_slot < ? THEN ? ELSE claimed_slot END, run_queued_at = NULL, run_queued_by = NULL" +
-      " WHERE job = ? AND every_minutes = ? AND at_minute = ? AND (running_since IS NULL OR running_since <= ?) AND ((enabled = 1 AND (claimed_slot IS NULL OR claimed_slot < ?)) OR run_queued_at IS NOT NULL)",
-    [now, current, current, c.job, row.every_minutes, row.at_minute, stale, current],
+      ` WHERE job = ? AND enabled = 1 AND every_minutes = ? AND at_minute = ? AND ${FREE_SQL} AND (claimed_slot IS NULL OR claimed_slot < ? OR run_queued_at IS NOT NULL)`,
+    [startedAt, current, current, c.job, row.every_minutes, row.at_minute, startedAt - RUNNING_STALE_MS, startedAt, current],
   );
   return r.changes === 1;
 }
@@ -272,7 +324,8 @@ export function startStatement(job: ScheduledJob, startedAt: number, startedBy: 
 /**
  * The statements that end a run that started at `startedAt`: its record (the outcome and the counts),
  * the job no longer running (only while it is still this run's mark), a run cut off by its budget
- * queued again for the next tick (`more`, a trial never), and the job's records beyond RUNS_KEPT removed.
+ * queued again for the next tick (`more`; a trial never, nor a job that is off now), and the job's
+ * records beyond RUNS_KEPT removed.
  */
 export function endStatements(job: ScheduledJob, startedAt: number, end: { outcome: "ok" | "failed" | "trial"; counts: Counts | null; at: number; requeue?: boolean }): Stmt[] {
   const summary = end.counts === null ? null : summaryText(job, end.counts);
@@ -280,11 +333,28 @@ export function endStatements(job: ScheduledJob, startedAt: number, end: { outco
   return [
     { sql: "UPDATE job_history SET ended_at = ?, outcome = ?, summary = ? WHERE job = ? AND started_at = ? AND ended_at IS NULL", params: [Math.max(end.at, startedAt), end.outcome, summary, job, startedAt] },
     {
-      sql: "UPDATE job_schedule SET running_since = CASE WHEN running_since = ? THEN NULL ELSE running_since END, run_queued_at = CASE WHEN ? = 1 THEN coalesce(run_queued_at, ?) ELSE run_queued_at END WHERE job = ?",
+      sql: "UPDATE job_schedule SET running_since = CASE WHEN running_since = ? THEN NULL ELSE running_since END, run_queued_at = CASE WHEN ? = 1 AND enabled = 1 THEN coalesce(run_queued_at, ?) ELSE run_queued_at END WHERE job = ?",
       params: [startedAt, more ? 1 : 0, end.at, job],
     },
     { sql: `DELETE FROM job_history WHERE job = ? AND id NOT IN (SELECT id FROM job_history WHERE job = ? ORDER BY started_at DESC, id DESC LIMIT ${RUNS_KEPT})`, params: [job, job] },
   ];
+}
+
+/**
+ * The statements that release the runs whose mark no longer holds (they never said they ended within
+ * the lease, or the clock went back past them): each is recorded as failed, as one that did not finish,
+ * and its job is free again. Empty when there is none.
+ */
+export function releaseStatements(rows: readonly ScheduleRow[], now: number): Stmt[] {
+  const out: Stmt[] = [];
+  for (const r of rows) {
+    if (r.running_since === null || holds(r.running_since, now)) continue;
+    out.push(
+      { sql: "UPDATE job_history SET ended_at = ?, outcome = 'failed', summary = ? WHERE job = ? AND started_at = ? AND ended_at IS NULL", params: [Math.max(now, r.running_since), summaryText(r.job, { unfinished: 1 }), r.job, r.running_since] },
+      { sql: "UPDATE job_schedule SET running_since = NULL WHERE job = ? AND running_since = ?", params: [r.job, r.running_since] },
+    );
+  }
+  return out;
 }
 
 /** Notes that the tick ran now. One call. */
@@ -292,25 +362,53 @@ export function tickStatement(now: number): Stmt {
   return { sql: "INSERT INTO job_tick (id, last_at) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET last_at = max(job_tick.last_at, excluded.last_at)", params: [now] };
 }
 
+/** The slot of `?` (a time) in SQL, under the row's own schedule: the newest slot at or before it. */
+const SLOT_OF_SQL = "(((CAST(? AS INTEGER) / 60000 - at_minute % every_minutes) / every_minutes) * every_minutes + at_minute % every_minutes) * 60000";
+/** The first slot after `?` in SQL. */
+const SLOT_AFTER_SQL = "(((CAST(? AS INTEGER) / 60000 - at_minute % every_minutes) / every_minutes + 1) * every_minutes + at_minute % every_minutes) * 60000";
+
+// ---- Starting the scheduled jobs ----
+
+/** How recent a tick must be for the jobs to be started: a timer must be there to run them. */
+export const START_TICK_MS = 20 * MINUTE_MS;
+/** After the start, the card says the timer stopped when no tick was noted for this long. */
+export const TICK_STOPPED_MS = 45 * MINUTE_MS;
+
+/**
+ * Starts the scheduled jobs (an admin's Start on the card), with its audit row `jobs_started`, in one
+ * batch: refused (`no_tick`) unless a tick was noted within START_TICK_MS. Every job's slot in progress
+ * counts as taken, without running it, so nothing runs out of its schedule: each job first runs at its
+ * next slot. Two calls (the read and the batch); `already` when they were started before (nothing written).
+ */
+export async function startJobs(deps: Deps, adminId: string): Promise<"started" | "already" | "no_tick"> {
+  const now = deps.now();
+  const t = await deps.db.first<{ last_at: number; started_at: number | null }>("SELECT last_at, started_at FROM job_tick WHERE id = 1");
+  if (t !== null && t.started_at !== null) return "already";
+  if (t === null || t.last_at < now - START_TICK_MS || t.last_at > now + START_TICK_MS) return "no_tick";
+  await deps.db.batch([
+    { sql: "UPDATE job_tick SET started_at = ?, started_by = ? WHERE id = 1 AND started_at IS NULL AND last_at >= ?", params: [now, adminId, now - START_TICK_MS] },
+    auditStatement(deps, { event: "jobs_started", userId: adminId }, { onlyAfterOneChange: true }),
+    { sql: `UPDATE job_schedule SET claimed_slot = max(coalesce(claimed_slot, 0), ${SLOT_OF_SQL})`, params: [now] },
+  ]);
+  return "started";
+}
+
 // ---- A run of a hosting's separate command (billing-sweep, storage-sweep, audit-trim, monitor) ----
 
 /**
- * The hosting's separate commands, still run by their own cron lines on a hosting not yet switched to
- * the one tick line, record their runs too and count as their slot's run: such a run claims the first
- * slot after it (so a tick at that slot does not run the job again, and the job is never shown late
- * while its old cron line runs it every day), marks the job running unless a run of it goes on, and
- * starts a record of the run, started by the timer. Two calls. Never throws and never stops the
- * command: on a database migration 0035 has not reached, or on any error, nothing is recorded (null).
+ * Before the scheduled jobs are started, the hosting's separate commands, still run by their own cron
+ * lines, run as before and record their runs: such a run claims the first slot after it, marks the job
+ * running unless a run of it holds its mark, and starts a record started by the timer. Two calls, one
+ * batch. Never throws and never stops the command: on a database migration 0037 has not reached, or on
+ * any error, nothing is recorded (null).
  */
 export async function commandRunStarted(deps: { db: Pick<Db, "run" | "batch">; now: () => number }, job: ScheduledJob): Promise<number | null> {
   const now = deps.now();
   try {
     await deps.db.batch([
       {
-        sql:
-          "UPDATE job_schedule SET claimed_slot = max(coalesce(claimed_slot, 0), (((CAST(? AS INTEGER) / 60000 - at_minute % every_minutes) / every_minutes + 1) * every_minutes + at_minute % every_minutes) * 60000)," +
-          " running_since = CASE WHEN running_since IS NULL OR running_since <= ? THEN ? ELSE running_since END WHERE job = ?",
-        params: [now, now - RUNNING_STALE_MS, now, job],
+        sql: `UPDATE job_schedule SET claimed_slot = max(coalesce(claimed_slot, 0), ${SLOT_AFTER_SQL}), running_since = CASE WHEN ${FREE_SQL} THEN ? ELSE running_since END WHERE job = ?`,
+        params: [now, now - RUNNING_STALE_MS, now, now, job],
       },
       startStatement(job, now, "timer"),
     ]);
@@ -320,7 +418,33 @@ export async function commandRunStarted(deps: { db: Pick<Db, "run" | "batch">; n
   }
 }
 
-/** Ends the record commandRunStarted began (nothing when it began none). One call; never throws. */
+/**
+ * `--force` (an operator at the keyboard, also after the start): claims the job as Run now does, only
+ * while no run of it holds its mark, taking the slot in progress, and starts a record started by hand.
+ * `busy` when a run holds the mark; null when nothing can be recorded (an older database), and the
+ * command runs as before.
+ */
+export async function forcedRunStarted(deps: { db: Pick<Db, "run">; now: () => number }, job: ScheduledJob): Promise<number | "busy" | null> {
+  const now = deps.now();
+  let claimed: number;
+  try {
+    claimed = (
+      await deps.db.run(`UPDATE job_schedule SET running_since = ?, claimed_slot = max(coalesce(claimed_slot, 0), ${SLOT_OF_SQL}) WHERE job = ? AND ${FREE_SQL}`, [now, now, job, now - RUNNING_STALE_MS, now])
+    ).changes;
+  } catch {
+    return null;
+  }
+  if (claimed !== 1) return "busy";
+  try {
+    const s = startStatement(job, now, "manual");
+    await deps.db.run(s.sql, s.params);
+  } catch {
+    // The mark is set: the end clears it whatever happened to the record.
+  }
+  return now;
+}
+
+/** Ends the record commandRunStarted or forcedRunStarted began (nothing when it began none). One call; never throws. */
 export async function commandRunEnded(deps: { db: Pick<Db, "batch">; now: () => number }, job: ScheduledJob, startedAt: number | null, outcome: "ok" | "failed", counts: Counts | null): Promise<void> {
   if (startedAt === null) return;
   try {
@@ -347,24 +471,36 @@ export function changeProblem(job: ScheduledJob, c: ScheduleChange): "cannot_pau
 /**
  * Applies an admin's change of one job, with its audit row, in one batch. The audit event says what
  * changed: job_paused or job_resumed when it was turned off or on, job_schedule_changed otherwise.
- * A change takes effect from the next slot: the slot of now under the new schedule counts as taken, so
- * saving never starts a run by itself (Run now does). Nothing is written when nothing changes.
- * Two calls (the read and the batch), one when the job is unknown.
+ * Pausing notes since when and by whom (kept through later changes) and drops a Run now or a trial run
+ * that waits; turning on clears the note. A change takes effect from the next slot: the slot of now
+ * under the new schedule counts as taken, so saving never starts a run by itself. Nothing is written
+ * when nothing changes. Refused before the jobs are started. Two calls (the read and the batch).
  */
-export async function setSchedule(deps: Deps, adminId: string, job: ScheduledJob, c: ScheduleChange): Promise<{ changed: boolean; event: AuditEvent | null } | null> {
-  const old = await deps.db.first<{ enabled: number; every_minutes: number; at_minute: number }>("SELECT enabled, every_minutes, at_minute FROM job_schedule WHERE job = ?", [job]);
+export async function setSchedule(deps: Deps, adminId: string, job: ScheduledJob, c: ScheduleChange): Promise<{ changed: boolean; event: AuditEvent | null } | "not_started" | null> {
+  const old = await deps.db.first<{ enabled: number; every_minutes: number; at_minute: number; started_at: number | null }>(
+    "SELECT enabled, every_minutes, at_minute, (SELECT t.started_at FROM job_tick t WHERE t.id = 1) AS started_at FROM job_schedule WHERE job = ?",
+    [job],
+  );
   if (old === null) return null;
+  if (old.started_at === null) return "not_started";
   const enabled = c.enabled ? 1 : 0;
   if (old.enabled === enabled && old.every_minutes === c.every_minutes && old.at_minute === c.at_minute) return { changed: false, event: null };
   const now = deps.now();
   const current = slotAtOrBefore(now, c.every_minutes, c.at_minute);
   const event: AuditEvent = old.enabled === enabled ? "job_schedule_changed" : enabled === 1 ? "job_resumed" : "job_paused";
+  const pause =
+    event === "job_paused"
+      ? ", paused_at = ?, paused_by = ?, run_queued_at = NULL, run_queued_by = NULL, trial_queued_at = NULL, trial_queued_by = NULL"
+      : event === "job_resumed"
+        ? ", paused_at = NULL, paused_by = NULL"
+        : "";
+  const pauseParams = event === "job_paused" ? [now, adminId] : [];
   // The write holds only while the row is as just read; otherwise the audit row, which guards the
   // batch, undoes it, and the caller reads again (another admin changed it at the same moment).
   await deps.db.batch([
     {
-      sql: "UPDATE job_schedule SET enabled = ?, every_minutes = ?, at_minute = ?, changed_by = ?, changed_at = ?, claimed_slot = max(coalesce(claimed_slot, 0), ?) WHERE job = ? AND enabled = ? AND every_minutes = ? AND at_minute = ?",
-      params: [enabled, c.every_minutes, c.at_minute, adminId, now, current, job, old.enabled, old.every_minutes, old.at_minute],
+      sql: `UPDATE job_schedule SET enabled = ?, every_minutes = ?, at_minute = ?, changed_by = ?, changed_at = ?, claimed_slot = max(coalesce(claimed_slot, 0), ?)${pause} WHERE job = ? AND enabled = ? AND every_minutes = ? AND at_minute = ?`,
+      params: [enabled, c.every_minutes, c.at_minute, adminId, now, current, ...pauseParams, job, old.enabled, old.every_minutes, old.at_minute],
     },
     auditStatement(deps, { event, userId: adminId, detail: { job: auditWord(job), on: enabled, every_minutes: c.every_minutes, at_minute: c.at_minute, was_every_minutes: old.every_minutes, was_at_minute: old.at_minute } }, { onlyAfterOneChange: true }),
   ]);
@@ -379,18 +515,24 @@ export function auditWord(job: ScheduledJob): string {
 /**
  * Queues Run now or Trial run for the next tick, with its audit row (job_run_queued, job_trial_queued),
  * in one batch: the tick claims it like any other run, so it never runs beside a run of the same job.
- * Asking again while one waits keeps the first time asked. One call.
+ * Asking again while one waits keeps the first time asked. Refused before the jobs are started, Run now
+ * of a job that is off (`paused`), and a job the database has no row of (`missing`). Two calls.
  */
-export async function queueRun(deps: Deps, adminId: string, job: ScheduledJob, kind: "run" | "trial"): Promise<void> {
+export async function queueRun(deps: Deps, adminId: string, job: ScheduledJob, kind: "run" | "trial"): Promise<"queued" | "not_started" | "paused" | "missing"> {
+  const row = await deps.db.first<{ enabled: number; started_at: number | null }>("SELECT enabled, (SELECT t.started_at FROM job_tick t WHERE t.id = 1) AS started_at FROM job_schedule WHERE job = ?", [job]);
+  if (row === null) return "missing";
+  if (row.started_at === null) return "not_started";
+  if (kind === "run" && row.enabled !== 1) return "paused";
   const now = deps.now();
   const sql =
     kind === "run"
-      ? "UPDATE job_schedule SET run_queued_by = ?, run_queued_at = coalesce(run_queued_at, ?) WHERE job = ?"
+      ? "UPDATE job_schedule SET run_queued_by = ?, run_queued_at = coalesce(run_queued_at, ?) WHERE job = ? AND enabled = 1"
       : "UPDATE job_schedule SET trial_queued_by = ?, trial_queued_at = coalesce(trial_queued_at, ?) WHERE job = ?";
   await deps.db.batch([
     { sql, params: [adminId, now, job] },
     auditStatement(deps, { event: kind === "run" ? "job_run_queued" : "job_trial_queued", userId: adminId, detail: { job: auditWord(job) } }, { onlyAfterOneChange: true }),
   ]);
+  return "queued";
 }
 
 // ---- What the card shows ----
@@ -409,6 +551,9 @@ export type JobView = {
   changed_at: number | null;
   /** The username of the admin who changed it last, or null (none, or an account without a username, or gone). */
   changed_by: string | null;
+  /** Since when it is off, and the username of who turned it off. */
+  paused_at: number | null;
+  paused_by: string | null;
   running: boolean;
   late: boolean;
   due_since: number | null;
@@ -425,18 +570,22 @@ function runView(r: HistoryRow): RunView {
   return { started_at: r.started_at, ended_at: r.ended_at, outcome: r.outcome, started_by: r.started_by, summary: countsOf(r.job, r.summary) };
 }
 
+export type JobsView = { now: number; tick_at: number | null; started_at: number | null; jobs: JobView[] };
+
 /**
- * Every job as the card shows it, and when the tick last ran: two calls (the schedule with the
- * usernames and the tick, and each job's newest run and newest trial). Null on a database migration
- * 0035 has not reached, so the page shows no card rather than failing.
+ * Every job as the card shows it, when the tick last ran and when the jobs were started: two calls (the
+ * schedule with the usernames and the tick's row, and each job's newest run and newest trial). Before
+ * the start, no job is late or has a next run. Null on a database migration 0037 has not reached, so the
+ * page shows no card rather than failing.
  */
-export async function jobsView(deps: Deps): Promise<{ now: number; tick_at: number | null; jobs: JobView[] } | null> {
+export async function jobsView(deps: Deps): Promise<JobsView | null> {
   const now = deps.now();
-  let rows: (ScheduleRow & { changed_by_name: string | null; tick_at: number | null })[];
+  let rows: (ScheduleRow & { changed_by_name: string | null; paused_by_name: string | null; tick_at: number | null; started_at: number | null })[];
   let runs: HistoryRow[];
   try {
     rows = await deps.db.all(
-      `SELECT ${SCHEDULE_COLUMNS.split(", ").map((c) => `s.${c}`).join(", ")}, (SELECT u.username FROM user u WHERE u.id = s.changed_by) AS changed_by_name, (SELECT t.last_at FROM job_tick t WHERE t.id = 1) AS tick_at FROM job_schedule s`,
+      `SELECT ${SCHEDULE_COLUMNS.split(", ").map((c) => `s.${c}`).join(", ")}, (SELECT u.username FROM user u WHERE u.id = s.changed_by) AS changed_by_name, (SELECT u.username FROM user u WHERE u.id = s.paused_by) AS paused_by_name,` +
+        " (SELECT t.last_at FROM job_tick t WHERE t.id = 1) AS tick_at, (SELECT t.started_at FROM job_tick t WHERE t.id = 1) AS started_at FROM job_schedule s",
     );
     runs = await deps.db.all<HistoryRow>(
       "SELECT h.job, h.started_at, h.ended_at, h.outcome, h.started_by, h.summary FROM job_history h WHERE h.id IN" +
@@ -447,6 +596,7 @@ export async function jobsView(deps: Deps): Promise<{ now: number; tick_at: numb
     if (isBeforeJobs(err)) return null;
     throw err;
   }
+  const started = rows[0]?.started_at ?? null;
   const jobs = byJobOrder(rows.filter((r) => isScheduledJob(r.job))).map((r): JobView => {
     const st = stateOf(r, now);
     const last = runs.find((x) => x.job === r.job && x.started_by !== "trial");
@@ -462,20 +612,22 @@ export async function jobsView(deps: Deps): Promise<{ now: number; tick_at: numb
       has_trial: hasTrial(r.job),
       changed_at: r.changed_at,
       changed_by: r.changed_by_name,
+      paused_at: r.paused_at,
+      paused_by: r.paused_by_name,
       running: st.running,
-      late: st.late,
-      due_since: st.firstMissed,
-      next_at: st.next,
+      late: started !== null && st.late,
+      due_since: started === null ? null : st.firstMissed,
+      next_at: started === null ? null : st.next,
       run_queued: r.run_queued_at !== null,
       trial_queued: r.trial_queued_at !== null,
       last_run: last === undefined ? null : runView(last),
       last_trial: trial === undefined ? null : runView(trial),
     };
   });
-  return { now, tick_at: rows[0]?.tick_at ?? null, jobs };
+  return { now, tick_at: rows[0]?.tick_at ?? null, started_at: started, jobs };
 }
 
-/** A job's newest runs, trials included, newest first, at most RUNS_LISTED. One call; null before migration 0035. */
+/** A job's newest runs, trials included, newest first, at most RUNS_LISTED. One call; null before migration 0037. */
 export async function pastRuns(deps: Deps, job: ScheduledJob): Promise<RunView[] | null> {
   try {
     const rows = await deps.db.all<HistoryRow>(`SELECT job, started_at, ended_at, outcome, started_by, summary FROM job_history WHERE job = ? ORDER BY started_at DESC, id DESC LIMIT ${RUNS_LISTED}`, [job]);

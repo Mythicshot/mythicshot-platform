@@ -25,7 +25,12 @@
 -- of counts only: a JSON object of whole numbers, never a workspace's name or id, an address or a
 -- file key. The checks below allow only the characters such a summary has.
 --
--- job_tick: one row, when the tick last ran, so the monitor knows the schedule is being followed.
+-- job_tick: one row, when the tick last ran, and when an admin started the scheduled jobs and who.
+-- Until they are started the tick only notes that it ran and runs nothing, and the hosting's separate
+-- commands run their jobs as before; once started, the tick runs them and the separate commands do not.
+--
+-- paused_at and paused_by say since when and by whom a job is off; a later change of how often or
+-- when it runs leaves them as they are.
 --
 -- The first statement fails on a database that already has this migration, so a second
 -- application stops before it changes anything.
@@ -36,6 +41,8 @@ CREATE TABLE job_schedule (
   at_minute INTEGER NOT NULL CHECK (at_minute BETWEEN 0 AND 1425 AND at_minute % 15 = 0),
   changed_by TEXT CHECK (changed_by IS NULL OR (length(CAST(changed_by AS BLOB)) = 28 AND substr(changed_by, 1, 4) = 'usr_' AND substr(changed_by, 5) NOT GLOB '*[^0-9a-f]*')),
   changed_at INTEGER CHECK (changed_at IS NULL OR changed_at > 0),
+  paused_at INTEGER CHECK (paused_at IS NULL OR (paused_at > 0 AND enabled = 0)),
+  paused_by TEXT CHECK (paused_by IS NULL OR (paused_at IS NOT NULL AND (length(CAST(paused_by AS BLOB)) = 28 AND substr(paused_by, 1, 4) = 'usr_' AND substr(paused_by, 5) NOT GLOB '*[^0-9a-f]*'))),
   claimed_slot INTEGER CHECK (claimed_slot IS NULL OR claimed_slot >= 0),
   running_since INTEGER CHECK (running_since IS NULL OR running_since > 0),
   run_queued_at INTEGER CHECK (run_queued_at IS NULL OR run_queued_at > 0),
@@ -58,14 +65,16 @@ CREATE TABLE job_history (
   ended_at INTEGER CHECK (ended_at IS NULL OR ended_at >= started_at),
   outcome TEXT CHECK (outcome IS NULL OR outcome IN ('ok', 'failed', 'trial')),
   started_by TEXT NOT NULL CHECK (started_by IN ('timer', 'manual', 'trial')),
-  summary TEXT CHECK (summary IS NULL OR (length(CAST(summary AS BLOB)) <= 300 AND json_valid(summary) AND json_type(summary) = 'object' AND summary NOT GLOB '*[^a-z0-9_{}":,]*')),
+  summary TEXT CHECK (summary IS NULL OR (length(CAST(summary AS BLOB)) <= 600 AND json_valid(summary) AND json_type(summary) = 'object' AND summary NOT GLOB '*[^a-z0-9_{}":,]*')),
   CHECK ((outcome = 'trial') = (started_by = 'trial') OR outcome IS NULL OR outcome = 'failed')
 ) STRICT;
 CREATE INDEX job_history_by_job ON job_history (job, started_at DESC, id DESC);
 
 CREATE TABLE job_tick (
   id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
-  last_at INTEGER NOT NULL CHECK (last_at > 0)
+  last_at INTEGER NOT NULL CHECK (last_at > 0),
+  started_at INTEGER CHECK (started_at IS NULL OR started_at > 0),
+  started_by TEXT CHECK (started_by IS NULL OR (started_at IS NOT NULL AND (length(CAST(started_by AS BLOB)) = 28 AND substr(started_by, 1, 4) = 'usr_' AND substr(started_by, 5) NOT GLOB '*[^0-9a-f]*')))
 ) STRICT;
 
 -- The defaults of Plan 7c: the Monitor every hour, the two sweeps and the audit trim every day at

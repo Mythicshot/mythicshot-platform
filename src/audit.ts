@@ -97,6 +97,9 @@ export const AUDIT_EVENTS = [
   "job_resumed",
   "job_run_queued",
   "job_trial_queued",
+  // Plan 7c: an admin started the scheduled jobs, after which the tick runs them and the hosting's
+  // separate commands no longer do. The admin's id; no detail.
+  "jobs_started",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 

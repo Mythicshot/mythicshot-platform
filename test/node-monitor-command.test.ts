@@ -66,7 +66,7 @@ describe("monitor", () => {
   it("is in the usage, takes no option, and says the database is older before migration 0028", async () => {
     const s = await site();
     const help = (await run(s.env, ["--help"])).lines.join("\n");
-    expect(help).toContain("  monitor\n      Run the monitor's checks once");
+    expect(help).toContain("  monitor [--force]\n      Run the monitor's checks once");
     expect((await run(s.env, ["monitor", "--now"])).code).toBe(2);
     const old = await site((n) => n < "0028");
     const r = await run(old.env, ["monitor"]);
@@ -274,7 +274,7 @@ describe("migration 0028 on an install of 0.1.73", () => {
       await db.run("INSERT INTO workspace (id, name, created_at) VALUES (?, 'Old', 1)", ["ws_" + "a".repeat(24)]);
       const before = await db.all("SELECT * FROM workspace");
       // 0029 (0.1.78, the audit holds), 0030 (the Personal plan), 0031 (the credit line's switch), 0032 (the brand), 0033 (the own stamp) and 0034 (the record of upload addresses) follow it.
-      expect(await migrate(db, MIGRATIONS_DIR)).toEqual(["0028_monitor.sql", "0029_audit_hold.sql", "0030_personal_plan.sql", "0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_jobs.sql"]);
+      expect(await migrate(db, MIGRATIONS_DIR)).toEqual(["0028_monitor.sql", "0029_audit_hold.sql", "0030_personal_plan.sql", "0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0037_jobs.sql"]);
       // 0030 and 0031 each add one nullable column (the Personal plan's mark, the credit line's switch): every column of before is as it was, the new ones null.
       // The brand's nine columns (migration 0032, src/workspace-brand.ts) are null on every row too.
       const withoutBrand = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).filter(([k, v]) => !(k.startsWith("brand_") && (expect(v, k).toBeNull(), true))));

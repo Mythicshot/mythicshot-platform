@@ -2,7 +2,8 @@
 // Trigger (src/cloudflare/entry.ts) and the hosting from its one cron line (`tick`, src/node/admin.ts).
 // It reads the schedule (src/jobs.ts) and runs what is due. No platform API.
 //
-// The rules:
+// Until an admin starts the scheduled jobs (src/jobs.ts, startJobs), a tick only notes that it ran and
+// runs nothing: the hosting's separate commands still run each job then. Once started, the rules:
 // - A job never runs twice for one slot: each run is claimed in one statement (claimRun) that holds
 //   only while the slot is still due and no run of the job goes on, so two ticks that overlap, or a
 //   tick that is tried again, start it once.
@@ -17,8 +18,11 @@
 // - A run cut off by its budget (its counts say `more`) is queued for the next tick, so a daily
 //   sweep that ran out of calls goes on 15 minutes later rather than the next day.
 // - A failed run keeps its claim: it runs again at its next slot.
+// - A run whose mark no longer holds (it never ended within the lease, or the clock went back past it)
+//   is recorded as failed, as one that did not finish, and its job is free again.
+// - The slot is read from `slotAt` (the Worker's scheduled time), the runs' times from the clock.
 import { metered } from "./budget.ts";
-import { candidatesOf, claimRun, endStatements, isBeforeJobs, readSchedule, startStatement, tickStatement, type Counts, type ScheduledJob } from "./jobs.ts";
+import { candidatesOf, claimRun, endStatements, holds, isBeforeJobs, readState, releaseStatements, startStatement, tickStatement, type Counts, type ScheduledJob } from "./jobs.ts";
 import type { Deps } from "./ports.ts";
 
 /** What a job's runner is given: deps on the tick's meter, whether this is a trial run (it must change nothing), the calls made so far (with a budget), and where its lines go. */
@@ -36,13 +40,17 @@ export type TickOptions = {
   maxJobs: number;
   /** The call budget of one invocation (the Worker), or null for none (the hosting). */
   budget: number | null;
+  /** The time the slots are read at: the Worker's scheduled time. Absent: the clock. */
+  slotAt?: number;
   log?: (line: string) => void;
   error?: (line: string) => void;
 };
 
 export type TickResult = {
-  /** False on a database migration 0035 has not reached: nothing ran. */
+  /** False on a database migration 0037 has not reached: nothing ran. */
   ready: boolean;
+  /** False until an admin started the scheduled jobs: the tick was noted and nothing ran. */
+  started: boolean;
   ran: { job: ScheduledJob; kind: "run" | "trial"; outcome: "ok" | "failed" | "trial" }[];
   /** Jobs that were due and left for a later tick (over maxJobs, or claimed by another tick). */
   left: number;
@@ -59,13 +67,14 @@ export async function runTick(deps: Deps, runners: Partial<Record<ScheduledJob, 
   const meter = metered(deps);
   const d = meter.deps;
   const now = d.now();
-  let rows;
+  const slotNow = opts.slotAt ?? now;
+  let state;
   try {
-    rows = await readSchedule(d.db);
+    state = await readState(d.db);
   } catch (err) {
     if (!isBeforeJobs(err)) throw err;
     error(TICK_NOT_READY);
-    return { ready: false, ran: [], left: 0, calls: meter.calls() };
+    return { ready: false, started: false, ran: [], left: 0, calls: meter.calls() };
   }
   const tick = tickStatement(now);
   try {
@@ -73,8 +82,19 @@ export async function runTick(deps: Deps, runners: Partial<Record<ScheduledJob, 
   } catch {
     error("tick: when it ran could not be noted");
   }
-  const candidates = candidatesOf(rows, now).filter((c) => runners[c.job] !== undefined);
-  const result: TickResult = { ready: true, ran: [], left: 0, calls: 0 };
+  if (state.startedAt === null) return { ready: true, started: false, ran: [], left: 0, calls: meter.calls() };
+  let rows = state.rows;
+  const release = releaseStatements(rows, now);
+  if (release.length > 0) {
+    try {
+      await d.db.batch(release);
+      rows = rows.map((r) => (r.running_since !== null && !holds(r.running_since, now) ? { ...r, running_since: null } : r));
+    } catch {
+      error("tick: a run that did not finish could not be released");
+    }
+  }
+  const candidates = candidatesOf(rows, slotNow).filter((c) => runners[c.job] !== undefined);
+  const result: TickResult = { ready: true, started: true, ran: [], left: 0, calls: 0 };
   let tried = 0;
   for (const c of candidates) {
     if (result.ran.length >= opts.maxJobs || (opts.budget !== null && tried >= CLAIMS_TRIED)) {
@@ -85,7 +105,7 @@ export async function runTick(deps: Deps, runners: Partial<Record<ScheduledJob, 
     const startedAt = d.now();
     let claimed = false;
     try {
-      claimed = await claimRun(d.db, c, startedAt, rows);
+      claimed = await claimRun(d.db, c, startedAt, rows, slotNow);
     } catch {
       error(`tick: ${c.job} could not be claimed`);
     }

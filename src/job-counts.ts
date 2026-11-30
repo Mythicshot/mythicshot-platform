@@ -18,6 +18,7 @@ export function monitorCounts(s: MonitorSummary): Counts {
     failed: s.results.filter((r) => r.result === "failed").length,
     warnings: s.results.filter((r) => r.result === "warning").length,
     mails: s.mailsSent,
+    not_sent: s.mailsFailed,
   };
 }
 
@@ -29,11 +30,15 @@ export function billingCounts(s: SweepSummary): Counts {
     looked: s.checked,
     warned: s.mailsSent,
     not_sent: s.mailsFailed,
+    waiting: s.mailsWaiting,
     would_warn: s.mailsWouldSend,
     started: s.removalsStarted,
     removed: s.removalsFinished,
+    in_progress: s.removalsInProgress,
+    stopped: s.removalsStopped,
     would_remove: s.wouldRemove.length,
     held: s.held,
+    capped: s.capped,
     mail_off: flag(s.mailOff),
     more: flag(s.stoppedEarly),
   };
@@ -41,7 +46,7 @@ export function billingCounts(s: SweepSummary): Counts {
 
 /** The storage sweep. */
 export function storageCounts(s: StorageSweepSummary): Counts {
-  return { looked: s.checked, sent: s.sentLow + s.sentFull, not_sent: s.failed, would_send: s.wouldSend, mail_off: flag(s.mailOff), more: flag(s.stoppedEarly) };
+  return { looked: s.checked, sent: s.sentLow + s.sentFull, not_sent: s.failed, waiting: s.waiting, unconfirmed: s.staleClaims, would_send: s.wouldSend, mail_off: flag(s.mailOff), more: flag(s.stoppedEarly) };
 }
 
 /**
@@ -50,14 +55,19 @@ export function storageCounts(s: StorageSweepSummary): Counts {
  */
 type TrimSummary = { mode: "deleted" | "counted" | "refused"; why: "off" | "dry_run" | "refused" | null; deleted: number; wouldDelete: number; stoppedEarly: boolean };
 
-/** The audit trim: null when it read nothing because it is off (AUDIT_TRIM is not on). */
-export function auditTrimCounts(s: TrimSummary | null): Counts {
-  if (s === null) return { off: 1 };
+/**
+ * The audit trim. Null when it read nothing: off (AUDIT_TRIM is not on), or, when `on`, too little of
+ * the budget left (`no_room`, and it goes on at the next tick). A safety limit is `refused`; an
+ * AUDIT_KEEP_DAYS it cannot use is `bad_setting`.
+ */
+export function auditTrimCounts(s: TrimSummary | null, on = false): Counts {
+  if (s === null) return on ? { no_room: 1, more: 1 } : { off: 1 };
+  if (s.mode === "refused") return { bad_setting: 1 };
   return {
     removed: s.deleted,
     would_remove: s.mode === "counted" ? s.wouldDelete : 0,
     off: flag(s.why === "off"),
-    refused: flag(s.mode === "refused" || s.why === "refused"),
+    refused: flag(s.why === "refused"),
     more: flag(s.stoppedEarly),
   };
 }

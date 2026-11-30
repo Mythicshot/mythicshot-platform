@@ -418,6 +418,13 @@ describe("off, the dry run, overlap and interruption", () => {
   });
 });
 
+/** The scheduled jobs started, with only the audit trim due (its slot long missed), as the Worker's tick then finds them. */
+async function onlyTrimDue(deps: { db: Db }): Promise<void> {
+  const now = Date.now();
+  await deps.db.run("INSERT INTO job_tick (id, last_at, started_at) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET started_at = excluded.started_at", [now, now]);
+  await deps.db.run("UPDATE job_schedule SET running_since = NULL, claimed_slot = CASE WHEN job = 'audit-trim' THEN 0 ELSE ? END", [now + 86_400_000]);
+}
+
 /** A stand-in for a D1 binding over the harness's database: just what src/cloudflare/db.ts asks of one. */
 function d1Over(db: Db) {
   const stmt = (sql: string, params: (string | number | null)[] = []) => ({
@@ -440,11 +447,10 @@ describe("the audit trim on Workers", () => {
     const entry = (await load["../src/cloudflare/entry.ts"]()) as {
       scheduledAuditTrim(env: Record<string, unknown>): Promise<{ mode: string; deleted: number; wouldDelete: number } | null>;
       default: { scheduled(c: unknown, env: Record<string, unknown>, ctx: unknown): Promise<void> };
-      runScheduledSteps(steps: unknown, env: Record<string, unknown>): Promise<void>;
-      scheduledStepsFor(env: Record<string, unknown>): unknown;
     };
     const untouchable = new Proxy({}, { get: () => { throw new Error("a file store was used"); } });
     const env = { DB: d1Over(w.deps.db), DRAFTS: untouchable, PUB: untouchable };
+    await onlyTrimDue(w.deps);
     const logged: string[] = [];
     const errors: string[] = [];
     const log = console.log;
@@ -455,11 +461,9 @@ describe("the audit trim on Workers", () => {
       // Unset: it reads nothing at all, and the invocation does not fail.
       const unread = { ...env, DB: d1Over(untouchableDb()) };
       expect(await entry.scheduledAuditTrim(unread)).toBeNull();
-      // The trim reads nothing; the monitor, the handler's first step, fails on this database, and the invocation says so.
-      await expect(entry.runScheduledSteps(entry.scheduledStepsFor(unread), unread)).rejects.toThrow("scheduled: 2 of 5 steps failed"); // the monitor and the upload clean-up, which reads the table on every Worker (card U3)
       expect(await count(w.deps)).toBe(14);
-      // A setting of the billing sweep that cannot be used stops that sweep, never the trim.
-      await entry.runScheduledSteps(entry.scheduledStepsFor({ ...env, STRIPE_API_KEY: "rk_test_FAKE", AUDIT_TRIM: "on" }), { ...env, STRIPE_API_KEY: "rk_test_FAKE", AUDIT_TRIM: "on" });
+      // The tick runs the trim, which needs the database alone: a setting of billing that cannot be used never stops it.
+      await entry.default.scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() }, { ...env, STRIPE_API_KEY: "rk_test_FAKE", AUDIT_TRIM: "on" }, {});
     } finally {
       console.log = log;
       console.error = error;
@@ -468,15 +472,15 @@ describe("the audit trim on Workers", () => {
     expect(logged).toContain(TRIM_OFF_UNREAD);
     expect(logged).not.toContain("Audit rows that would be deleted: 12.");
     expect(logged).toContain("Audit rows deleted: 12.");
-    expect(errors).toContain("billing sweep: a setting cannot be used; nothing was swept");
     for (const line of [...logged, ...errors]) expect(line).not.toMatch(/rk_test_FAKE|aud_/);
   });
 });
 
-describe("the scheduled handler with the trim off and room left", () => {
-  it("the monitor and both sweeps run on the database without a failure, the trim has room, and with AUDIT_TRIM off it touches nothing", async () => {
+describe("the tick's trim with AUDIT_TRIM off", () => {
+  it("runs without a failure within the budget, and touches nothing of the record or its holds", async () => {
     const w = await world();
     await rows(w.deps, 3, Date.now() - 2 * YEAR, null);
+    await onlyTrimDue(w.deps);
     // Every statement the handler sends, in order.
     const sent: string[] = [];
     const logging: Db = {
@@ -486,7 +490,7 @@ describe("the scheduled handler with the trim off and room left", () => {
       batch: (b) => (b.forEach((x) => sent.push(x.sql)), w.deps.db.batch(b)),
     };
     const load = import.meta.glob("../src/cloudflare/entry.ts");
-    const entry = (await load["../src/cloudflare/entry.ts"]()) as { default: { scheduled(c: unknown, env: Record<string, unknown>, ctx: unknown): Promise<void> }; runScheduledSteps(steps: unknown, env: Record<string, unknown>): Promise<void>; scheduledStepsFor(env: Record<string, unknown>): unknown };
+    const entry = (await load["../src/cloudflare/entry.ts"]()) as { default: { scheduled(c: unknown, env: Record<string, unknown>, ctx: unknown): Promise<void> } };
     const untouchable = new Proxy({}, { get: () => { throw new Error("a file store was used"); } });
     const logged: string[] = [];
     const errors: string[] = [];
@@ -495,16 +499,15 @@ describe("the scheduled handler with the trim off and room left", () => {
     console.log = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
     console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
     try {
-      // No step fails: the invocation resolves.
-      await entry.runScheduledSteps(entry.scheduledStepsFor({ DB: d1Over(logging), DRAFTS: untouchable, PUB: untouchable }), { DB: d1Over(logging), DRAFTS: untouchable, PUB: untouchable });
+      // The run does not fail: the invocation resolves.
+      await entry.default.scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() }, { DB: d1Over(logging), DRAFTS: untouchable, PUB: untouchable }, {});
     } finally {
       console.log = log;
       console.error = error;
     }
-    expect(errors.filter((e) => e.startsWith("scheduled:"))).toEqual([]);
-    // The earlier steps used the database (the monitor stored its results) and left room.
-    expect(sent.some((q) => q.includes("monitor_check"))).toBe(true);
+    expect(errors.filter((e) => e.startsWith("tick:"))).toEqual([]);
     expect(sent.length).toBeLessThan(SUBREQUEST_BUDGET);
+    expect((await w.deps.db.first<{ summary: string }>("SELECT summary FROM job_history WHERE job = 'audit-trim'"))!.summary).toBe('{"off":1}');
     // The trim, off, said so and sent nothing: no statement touched the record or its holds.
     expect(logged).toContain(TRIM_OFF_UNREAD);
     expect(sent.filter((q) => /\baudit_hold\b|DELETE FROM audit\b|FROM audit\b/.test(q))).toEqual([]);
@@ -734,11 +737,9 @@ describe("what the hold says", () => {
   });
 });
 
-describe("the scheduled handler's steps", () => {
+describe("the trim from the Worker's tick", () => {
   type Entry = {
-    runScheduledSteps(steps: { name: string; run: (env: Record<string, unknown>, used: { calls: number }) => Promise<unknown> }[], env: Record<string, unknown>): Promise<void>;
-    scheduledStepsFor(env: Record<string, unknown>): { name: string; run: (env: Record<string, unknown>, used: { calls: number }) => Promise<unknown> }[];
-    SCHEDULED_FAILED: (n: number, of: number) => string;
+    TICK_FAILED: string;
     scheduledAuditTrim(env: Record<string, unknown>, used: { calls: number }): Promise<unknown>;
     default: { scheduled(c: unknown, env: Record<string, unknown>, ctx: unknown): Promise<void> };
   };
@@ -761,54 +762,29 @@ describe("the scheduled handler's steps", () => {
     }
   }
 
-  it("runs every step when one throws, names it, counts its whole share as spent, and rejects with one fixed line", async () => {
-    const entry = await entryOf();
-    const seen: number[] = [];
-    const steps = [
-      { name: "the first step", run: async (_e: unknown, used: { calls: number }) => { seen.push(used.calls); used.calls += 4; } },
-      { name: "the second step", run: async (_e: unknown, used: { calls: number }) => { seen.push(used.calls); throw new Error("rk_test_SECRET in a message"); } },
-      { name: "the third step", run: async (_e: unknown, used: { calls: number }) => { seen.push(used.calls); } },
-    ];
-    const r = await quietly(() => entry.runScheduledSteps(steps, {}));
-    expect(r.result).toBeInstanceOf(Error);
-    expect((r.result as Error).message).toBe(entry.SCHEDULED_FAILED(1, 3));
-    expect(entry.SCHEDULED_FAILED(1, 3)).toBe("scheduled: 1 of 3 steps failed; the lines above name it");
-    expect(seen).toEqual([0, 4, 4 + SUBREQUEST_BUDGET]);
-    expect(r.errors).toEqual(["scheduled: the second step stopped on an unexpected error"]);
-    for (const line of [...r.logged, ...r.errors, (r.result as Error).message]) expect(line).not.toContain("SECRET");
-  });
-
-  it("a database without the hold table: the trim says so in a fixed line, the sweeps still run, and the invocation fails", async () => {
+  it("a database without the hold table: the trim says so in a fixed line, its run fails, and so does the invocation; with AUDIT_TRIM off there is no failed run", async () => {
     const w = await world();
     await w.deps.db.run("DROP TABLE audit_hold");
+    await onlyTrimDue(w.deps);
     const entry = await entryOf();
     const untouchable = new Proxy({}, { get: () => { throw new Error("a file store was used"); } });
     const env = { DB: d1Over(w.deps.db), DRAFTS: untouchable, PUB: untouchable, AUDIT_TRIM: "on" };
-    const r = await quietly(() => entry.runScheduledSteps(entry.scheduledStepsFor(env), env));
-    expect(r.result).toBeInstanceOf(Error);
-    // The monitor, the two sweeps, the upload clean-up (nothing without the signing settings) and the trim: only the trim failed.
-    expect((r.result as Error).message).toBe(entry.SCHEDULED_FAILED(1, 5));
+    const r = await quietly(() => entry.default.scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() }, env, {}));
+    expect((r.result as Error).message).toBe(entry.TICK_FAILED);
     expect(r.errors).toContain("audit trim: the audit hold table is missing: apply the migrations");
-    expect(r.errors).toContain("scheduled: the audit trim stopped on an unexpected error");
-    // The two sweeps before it ran: the storage sweep's line is there.
-    expect(r.logged).toContain("Mail is off, so no storage mail was sent. Nothing was changed.");
+    expect(r.errors).toContain("tick: audit-trim stopped on an unexpected error");
     // With AUDIT_TRIM not on, an install that has not applied migration 0029 has no failed run.
-    const off = await quietly(() => entry.runScheduledSteps(entry.scheduledStepsFor({ ...env, AUDIT_TRIM: undefined }), { ...env, AUDIT_TRIM: undefined }));
+    await onlyTrimDue(w.deps);
+    const off = await quietly(() => entry.default.scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() }, { ...env, AUDIT_TRIM: undefined }, {}));
     expect(off.result).toBeUndefined();
     expect(off.errors).toEqual([]);
     expect(off.logged).toContain("Audit trim is off (AUDIT_TRIM is not on): nothing was read or deleted.");
   });
 
-  it("a step after a failed one: the trim, finding no room left, reads nothing", async () => {
+  it("with no room left of the budget, the trim reads nothing and says so", async () => {
     const entry = await entryOf();
-    const steps = [
-      { name: "the first step", run: async () => { throw new Error("stopped"); } },
-      { name: "the trim", run: async (env: Record<string, unknown>, used: { calls: number }) => entry.scheduledAuditTrim(env, used) },
-    ];
-    const env = { DB: d1Over(untouchableDb()), AUDIT_TRIM: "on" };
-    const r = await quietly(() => entry.runScheduledSteps(steps, env));
-    expect((r.result as Error).message).toBe(entry.SCHEDULED_FAILED(1, 2));
+    const r = await quietly(() => entry.scheduledAuditTrim({ DB: d1Over(untouchableDb()), AUDIT_TRIM: "on" }, { calls: SUBREQUEST_BUDGET }));
+    expect(r.result).toBeNull();
     expect(r.logged).toContain(TRIM_NO_ROOM);
-    expect(r.errors).toEqual(["scheduled: the first step stopped on an unexpected error"]);
   });
 });
