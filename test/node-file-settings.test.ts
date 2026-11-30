@@ -199,7 +199,7 @@ describe("the one factory", () => {
     // them first (its two halves, Plan 7c) and its sweep half makes the stores from what was read; the
     // tick reads them the same way for the jobs that touch a file. Three stores are made in all.
     expect(admin.match(/const fileSettings = fileSettingsOrSay\(env, out\);\n\s+if \(fileSettings === null\) return NOT_RUN;\n\s+const files = siteFileStores\(fileSettings, root, opts\.r2\);/g)?.length).toBe(2);
-    expect(admin).toContain("const fileSettings = fileSettingsOrSay(env, out);\n  if (fileSettings === null) return 1;\n  // Each half is recorded as its own scheduled job");
+    expect(admin).toContain("const fileSettings = fileSettingsOrSay(env, out);\n  if (fileSettings === null) return 1;\n  const dryRun = how === \"dry\";\n  // Each half is recorded as its own scheduled job");
     expect(admin).toContain('const f = fileSettingsOrSay(env, out);\n    if (f === null) throw new Error("tick: the file settings cannot be used");');
     expect(admin.match(/siteFileStores\(/g)?.length).toBe(3);
     expect(admin.match(/fileSettings: FileStoreSettings/g)?.length).toBe(2);
