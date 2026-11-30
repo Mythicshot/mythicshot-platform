@@ -17,7 +17,7 @@ import { PAGE_CACHE } from "../page.ts";
 import { LIMITS } from "../manifest.ts";
 import { CLIP_MAX_DURATION_MS, CLIP_MAX_SIDE, DEFAULT_MEDIA_LIMITS, LIST_PAGE, MAX_LOOSE_CLAIMS, MEDIA_MAX_AGE_MS, PART_BYTES, PREVIEW_RULE, TITLE_MAX } from "../media.ts";
 import { MAX_OPEN_PUTS, MAX_PUTS_PER_NUMBER } from "../direct-record.ts";
-import { LIMITS_CONNECT, LIMITS_INVITE, LIMITS_MEDIA, LIMITS_VIEWER } from "../rate.ts";
+import { LIMITS_CONNECT, LIMITS_INVITE, LIMITS_MEDIA, LIMITS_STEPS, LIMITS_VIEWER } from "../rate.ts";
 import { COPY_BATCH, MAX_PUBLISH_STEPS, MAX_SNAPSHOT_BYTES, PUBLIC_CACHE, STALE_PUBLISH_MS } from "../publish.ts";
 import { LOGO_RULE, STEP_IMAGE_RULE } from "../sniff.ts";
 import { DELETE_FILES_PER_CALL } from "../tours.ts";
@@ -674,11 +674,15 @@ function schemas(): Record<string, Schema> {
     }),
     DirectUploads: object(["media", "steps"], {
       media: { type: "boolean", description: "true when this server takes the parts of images and clips straight to storage: ask for an address for each part (POST /api/v1/media/{id}/parts/{n}/address). false: send every part through the server (PUT /api/v1/media/{id}/parts/{n})." },
-      steps: { type: "boolean", description: "For the pictures of a tour's steps. Always false in this version: send them through the server." },
+      steps: { type: "boolean", description: "true when this server takes the pictures of a tour's steps straight to storage: ask for an address for each step (POST /api/v1/uploads/{id}/steps/{n}/address). false: send every step through the server (PUT /api/v1/uploads/{id}/steps/{n}). The logo always goes through the server." },
     }),
     DirectAddressAsk: input(["bytes", "sha256"], {
       bytes: whole(`The part's length in bytes, exactly the one it must have: ${n(PART_BYTES)} for every part but the last, which holds the rest.`, 1),
       sha256: { type: "string", pattern: "^[0-9a-fA-F]{64}$", description: "The SHA-256 of the part's bytes, as 64 hex characters. The storage takes only these bytes at the address." },
+    }),
+    DirectStepAddressAsk: input(["bytes", "sha256"], {
+      bytes: whole("The step picture's length in bytes, exactly the bytes the manifest gives for the step.", 1),
+      sha256: { type: "string", pattern: "^[0-9a-fA-F]{64}$", description: "The SHA-256 of the picture's bytes, as 64 hex characters. The storage takes only these bytes at the address, and once the step is taken this is the hash a later replace's sha256 list is matched against." },
     }),
     DirectAddress: object(["address_id", "url", "headers", "expires_at"], {
       address_id: { type: "string", pattern: "^put_[0-9a-f]{24}$", description: "Names this address. Send it back when the part is written." },
@@ -1594,6 +1598,72 @@ function paths(): OpenApiDoc["paths"] {
         },
       },
     },
+    "/api/v1/uploads/{id}/steps/{n}/address": {
+      post: {
+        tags: ["Uploads"],
+        summary: "Get an address to send a step's picture straight to storage",
+        description: `Only where GET /api/v1/uploads/direct says steps is true (the server's DIRECT_UPLOADS setting is on). Instead of sending step n's picture to this server, ask for an address, send the picture's bytes there with exactly the four headers given and no other, then say so with POST /api/v1/uploads/{id}/steps/{n}/landed. The same checks hold as for a step sent through the server, and the upload's own reservation holds the picture's room. A step has at most one address that works at a time and gets at most ${MAX_PUTS_PER_NUMBER} in an hour; an upload holds at most ${MAX_OPEN_PUTS} addresses not yet taken or cleaned up; a step the upload already holds (sent, or listed in have) gets none, and while a send of the step through the server is under way the answer is busy. Steps may go either way within one upload, in any order. Past its age (${hours} hours) an upload answers 404 here though a step sent through the server is still taken until the upload is swept: finish such an upload that way. On busy, wait for retry-after, then ask again or send the step through the server then. On any other refusal (address_limit included), and on a 500, send the step through the server (PUT /api/v1/uploads/{id}/steps/{n}) instead.`,
+        operationId: "getStepAddress",
+        security: TOKEN,
+        parameters: [uploadId, { name: "n", in: "path", required: true, description: "The step's number in the manifest, counted from 1.", schema: { type: "integer", minimum: 1, maximum: LIMITS.steps } }],
+        requestBody: { required: true, content: json(ref("DirectStepAddressAsk")) },
+        responses: {
+          "200": { description: "The address. Never kept by a cache.", headers: { "cache-control": { description: "Always `no-store`.", schema: { type: "string", const: "no-store" } } }, content: json(ref("DirectAddress")) },
+          "400": refusal("bad_request: the body is not a JSON object with bytes and sha256. bad_image: bytes is not the length the manifest gives for this step.", "bad_request", "bad_image"),
+          "401": UNAUTHORIZED,
+          "404": noUpload(", past its age, or the manifest has no step of that number"),
+          "409": refusal("part_held: the upload has this step stored already (sent, or listed in have); it needs nothing more. direct_unavailable: this server does not take step pictures straight to storage.", "part_held", "direct_unavailable"),
+          "413": refusal("The body is too long.", "too_large"),
+          "429": {
+            description: `too_many_items: this workspace already asked for ${LIMITS_STEPS.address.most} step addresses in the last hour. busy: this step has an address that still works, or a send of it through the server is under way; retry-after says when the address stops, or when that send has finished or can be taken over (at most a minute): wait for it, then ask again or send the step through the server then. address_limit: this step was given ${MAX_PUTS_PER_NUMBER} addresses in the last hour, or the upload holds ${MAX_OPEN_PUTS} that are not taken or cleaned up yet; retry-after says when one more may be given (at most an hour); send the step through the server instead. Neither busy nor address_limit is counted.`,
+            headers: retryAfter,
+            content: refusal("", "too_many_items", "busy", "address_limit").content,
+          },
+          "503": {
+            description: "The storage did not answer while an older address of this step was cleared. Ask again after retry-after, or send the step through the server.",
+            headers: { "retry-after": { description: "Seconds to wait before asking again: 60.", schema: { type: "integer", minimum: 1 } } },
+            content: refusal("", "try_later").content,
+          },
+        },
+      },
+    },
+    "/api/v1/uploads/{id}/steps/{n}/landed": {
+      post: {
+        tags: ["Uploads"],
+        summary: "Say a step's picture was sent straight to storage",
+        description: `After the PUT to the address succeeded, or answered 412 (it arrived before). The server looks at what arrived: it must be there, of the manifest's length, with the declared SHA-256 and no header but the four given, and pass the same check of its type, width and height as a step sent through the server. Then the step is taken exactly as if it had been sent through the server, with the declared SHA-256 recorded for it; finish the upload with POST /api/v1/uploads/{id}/commit as usual. What does not pass is removed, and the address is used up: ask for a new one or send the step through the server. Sent again after a lost answer, or twice at once, it answers 204 once the step is taken; while another report of the same address is being checked it answers 409 checking with retry-after, so ask again then. On a 500, send it again: the address still works. A workspace reports at most ${LIMITS_STEPS.landed.most} step pictures in an hour, failed lookups included.`,
+        operationId: "putStepLanded",
+        security: TOKEN,
+        parameters: [uploadId, { name: "n", in: "path", required: true, description: "The step's number in the manifest, counted from 1.", schema: { type: "integer", minimum: 1, maximum: LIMITS.steps } }],
+        requestBody: { required: true, content: json(ref("DirectLanded")) },
+        responses: {
+          "204": empty("The step's picture is stored."),
+          "400": refusal(
+            "bad_request: the body is not a JSON object with address_id. bad_image: what arrived is not the picture the manifest describes; the detail says what differs, as for a step sent through the server. bad_checksum: what arrived is not the bytes declared (the storage's checksum of it differs). labelled: it was written with a header the server does not take. On all but bad_request, what arrived was removed.",
+            "bad_request",
+            "bad_image",
+            "bad_checksum",
+            "labelled",
+          ),
+          "401": UNAUTHORIZED,
+          "404": answer("not_found: no such upload in this workspace (unknown, another workspace's, finished, cancelled or past its age; an address it still had is used up; an upload past its age still takes a step sent through the server until it is swept, so finish it that way), or the manifest has no step of that number. no_address: this step has no address of that id.", refusalSchema("not_found", "no_address")),
+          "409": refusal(
+            "part_held: the step is stored already (sent through the server, or listed in have), so what arrived is not needed and was removed; the step needs nothing more. not_landed: nothing arrived at the address; it is used up. superseded: the address was used up already, or it is too old to be taken; the upload is still open: send the step again. checking: another report of this address is being checked; it carries retry-after (a few seconds): ask again then. direct_unavailable: this server does not take step pictures straight to storage, or the storage gave no checksum to confirm what arrived (what arrived was removed): send the step through the server.",
+            "part_held",
+            "not_landed",
+            "superseded",
+            "checking",
+            "direct_unavailable",
+          ),
+          "413": refusal("The body is too long.", "too_large"),
+          "429": {
+            description: `too_many_items: this workspace already reported ${LIMITS_STEPS.landed.most} step pictures in the last hour; the address still works: report it again after retry-after. busy: a send of this step through the server is under way; the address still works: report it again after retry-after, when that send has finished or can be taken over (at most a minute).`,
+            headers: retryAfter,
+            content: refusal("", "too_many_items", "busy").content,
+          },
+        },
+      },
+    },
     "/api/v1/uploads/{id}/logo": {
       put: {
         tags: ["Uploads"],
@@ -1779,7 +1849,7 @@ function paths(): OpenApiDoc["paths"] {
       get: {
         tags: ["Items"],
         summary: "Whether parts can go straight to storage",
-        description: "Says whether this server takes the parts of images and clips straight to storage, so a program can choose how to send them. A server older than this answers 404: send every part through the server. The answer is the same for every workspace.",
+        description: "Says whether this server takes the parts of images and clips, and the pictures of a tour's steps, straight to storage, so a program can choose how to send them. A server older than this answers 404: send every part and every step through the server. The answer is the same for every workspace.",
         operationId: "getDirectUploads",
         security: TOKEN,
         responses: {

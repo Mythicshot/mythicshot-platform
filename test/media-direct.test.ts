@@ -80,7 +80,7 @@ describe("whether a server takes parts straight to storage", () => {
     expect((await commitItem(plain.deps, a.token, item.id)).status).toBe(200);
 
     const s = await site();
-    expect((await send(s.deps, "GET", "/api/v1/uploads/direct", { token: s.a.token })).json).toEqual({ media: true, steps: false });
+    expect((await send(s.deps, "GET", "/api/v1/uploads/direct", { token: s.a.token })).json).toEqual({ media: true, steps: true });
     // Without a credential: nothing.
     expect((await send(s.deps, "GET", "/api/v1/uploads/direct")).status).toBe(401);
   });

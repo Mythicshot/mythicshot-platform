@@ -18,6 +18,7 @@ import { inviteRoutes } from "./invites.ts";
 import { jobsRoutes } from "./jobs-api.ts";
 import { mediaRoutes } from "./media.ts";
 import { mediaDirectRoutes } from "./media-direct.ts";
+import { stepsDirectRoutes } from "./steps-direct.ts";
 import { mediaAccessRoutes } from "./media-access.ts";
 import { sharePageRoutes } from "./media-page.ts";
 import type { Deps } from "./ports.ts";
@@ -54,6 +55,7 @@ export function createApp(deps: Deps): Hono {
   uploadRoutes(app, deps);
   mediaRoutes(app, deps);
   mediaDirectRoutes(app, deps);
+  stepsDirectRoutes(app, deps);
   mediaAccessRoutes(app, deps);
   tourRoutes(app, deps);
   chapterRoutes(app, deps);

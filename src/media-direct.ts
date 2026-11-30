@@ -1,7 +1,8 @@
 // Images and clips sent straight to the private store (Plan 7a, card U4): the client asks for a
 // signed address for one part of an item, writes the part to the store itself, and says when it is
 // done; the server looks at what landed and takes it as if the part had come through
-// PUT /api/v1/media/:id/parts/:n (src/media.ts). Tours are not here (card U5).
+// PUT /api/v1/media/:id/parts/:n (src/media.ts). A tour's step pictures are in src/steps-direct.ts
+// (card U5), which shares the helpers exported here.
 //
 // It is off unless the site sets DIRECT_UPLOADS=on exactly (Config.directUploads, src/direct.ts) on a
 // store that can sign (deps.direct: the Node target with its files on R2, the Worker with its four
@@ -9,9 +10,10 @@
 // a delete's clean-up of addresses, the clean-up runs and the counting go on as ever, for rows left
 // from when it was on.
 //
-// - GET /api/v1/uploads/direct: whether this server hands out such addresses, under a light rate
-//   limit. A client that gets false, or a 404 from a server older than this, sends its parts the
-//   classic way, which is unchanged.
+// - GET /api/v1/uploads/direct: whether this server hands out such addresses, for parts (`media`)
+//   and for tours' step pictures (`steps`, the same switch), under a light rate limit. A client that
+//   gets false, or a 404 from a server older than this, sends its parts the classic way, which is
+//   unchanged.
 // - POST /api/v1/media/:id/parts/:n/address {bytes, sha256}: an address for part n. Every check of
 //   the classic send runs first, in its order (the caller's credential, the item of its own
 //   workspace, open and not past its age, the part number, the part's exact length). Then one read
@@ -52,7 +54,7 @@ import { LIMITS_MEDIA, hitLimit, workspaceKey, type Limit } from "./rate.ts";
 /** The capability's path. */
 export const DIRECT_UPLOADS_PATH = "/api/v1/uploads/direct";
 /** The longest body of the two requests: a short JSON object. */
-const BODY_BYTES = 1024;
+export const BODY_BYTES = 1024;
 /** The bytes looked at of a part other than part 0, whose content is confirmed by its checksum alone. */
 const HEAD_BYTES = 16;
 /** How long one report holds an address while it looks at its file: far above one look and one read of a part. */
@@ -62,30 +64,30 @@ export const CHECKING_RETRY_SECONDS = 2;
 /** How long a client waits after try_later. */
 export const TRY_LATER_SECONDS = 60;
 /** The longest wait an address_limit names: an hour. */
-const MAX_WAIT_SECONDS = 3600;
+export const MAX_WAIT_SECONDS = 3600;
 
 const PART_NUMBER = /^(0|[1-9][0-9]{0,2})$/;
-const ADDRESS_ID = /^put_[0-9a-f]{24}$/;
-const SHA256 = /^[0-9a-fA-F]{64}$/;
+export const ADDRESS_ID = /^put_[0-9a-f]{24}$/;
+export const SHA256 = /^[0-9a-fA-F]{64}$/;
 
 const noItem = () => apiError(404, "not_found", "no such item");
 const noPart = () => apiError(404, "not_found", "no such part");
 const alreadyOnline = () => apiError(409, "already_online", "the item is online and cannot change any more; delete it and start again to change it");
-const unavailable = () => apiError(409, "direct_unavailable", "this server does not take parts straight to storage; send the part through the server");
-const superseded = () => apiError(409, "superseded", "this send did not take its place (it took too long, or a newer send replaced it); check the item and send again what is missing");
-const badBody = (detail: string) => apiError(400, "bad_request", detail);
+export const unavailable = () => apiError(409, "direct_unavailable", "this server does not take parts straight to storage; send the part through the server");
+export const superseded = () => apiError(409, "superseded", "this send did not take its place (it took too long, or a newer send replaced it); check the item and send again what is missing");
+export const badBody = (detail: string) => apiError(400, "bad_request", detail);
 const partHeld = (n: number) => apiError(409, "part_held", `part ${n} is stored already; send it through the server to replace it`);
 
 /** An answer with a retry-after header, in whole seconds from 1. */
-function withRetry(res: Response, seconds: number): Response {
+export function withRetry(res: Response, seconds: number): Response {
   res.headers.set("retry-after", String(Math.max(1, Math.ceil(seconds))));
   return res;
 }
 
-const busy = (seconds: number) => withRetry(apiError(429, "busy", "this part has an address that still works; send it through the server, or ask again after retry-after"), seconds);
-const addressLimit = (seconds: number) =>
-  withRetry(apiError(429, "address_limit", `this part was given ${MAX_PUTS_PER_NUMBER} addresses in the last hour, or the item holds ${MAX_OPEN_PUTS} open ones; send it through the server, or ask again after retry-after`), Math.min(MAX_WAIT_SECONDS, seconds));
-const tooMany = (limit: Limit, what: string, retryAfter: number) => withRetry(apiError(429, "too_many_items", `this workspace ${what} ${limit.most} times in the last hour; try again later`), retryAfter);
+export const busy = (seconds: number, what = "part") => withRetry(apiError(429, "busy", `this ${what} has an address that still works; send it through the server, or ask again after retry-after`), seconds);
+export const addressLimit = (seconds: number, what: { one: string; owner: string } = { one: "part", owner: "item" }) =>
+  withRetry(apiError(429, "address_limit", `this ${what.one} was given ${MAX_PUTS_PER_NUMBER} addresses in the last hour, or the ${what.owner} holds ${MAX_OPEN_PUTS} open ones; send it through the server, or ask again after retry-after`), Math.min(MAX_WAIT_SECONDS, seconds));
+export const tooMany = (limit: Limit, what: string, retryAfter: number) => withRetry(apiError(429, "too_many_items", `this workspace ${what} ${limit.most} times in the last hour; try again later`), retryAfter);
 
 /** Whether this server hands out addresses now: the switch, and a store that can sign. */
 export function directUploadsOn(deps: Deps): boolean {
@@ -93,7 +95,7 @@ export function directUploadsOn(deps: Deps): boolean {
 }
 
 /** The JSON object of a short body, or the refusal. */
-async function bodyOf(req: Request): Promise<Record<string, unknown> | Response> {
+export async function bodyOf(req: Request): Promise<Record<string, unknown> | Response> {
   const raw = await readCapped(req, BODY_BYTES);
   if (raw === "too_large") return apiError(413, "too_large", `the request is over ${BODY_BYTES} bytes`);
   let body: unknown;
@@ -147,8 +149,21 @@ function refusalOf(verdict: Exclude<LandedVerdict, "ok">, n: number, length: num
 /** Whether this process has said that the store gave no checksum. */
 let noChecksumSaid = false;
 
+/** Says once per process that the store kept no checksum for an object written straight to it: an operator's fault. */
+export function sayNoChecksum(): void {
+  if (noChecksumSaid) return;
+  noChecksumSaid = true;
+  console.error("direct uploads: the storage gave no checksum for a part written straight to it, so such parts are sent through the server; check the storage before keeping DIRECT_UPLOADS on");
+}
+
+/** The answer of a report when the try is not taken because the store was busy, with its wait. */
+export const tryLater = (what = "part") => withRetry(apiError(503, "try_later", `the storage did not answer; ask again in a minute, or send the ${what} through the server`), TRY_LATER_SECONDS);
+
+/** Another report of the same address is looking at it. */
+export const checking = (what = "part") => withRetry(apiError(409, "checking", `this ${what} is being checked; ask again in a moment`), CHECKING_RETRY_SECONDS);
+
 /** The JSON answer with an address in it: never kept by a cache on the way. */
-function addressAnswer(body: unknown): Response {
+export function addressAnswer(body: unknown): Response {
   const res = json(200, body);
   res.headers.set("cache-control", "no-store");
   return res;
@@ -184,14 +199,15 @@ export async function readUpTo(body: ReadableStream<Uint8Array>, max: number): P
 }
 
 export function mediaDirectRoutes(app: Hono, deps: Deps): void {
-  // Whether parts of images and clips may be sent straight to storage here. `steps` is for tours'
-  // pictures (card U5), always false in this version.
+  // Whether parts of images and clips, and tours' step pictures (src/steps-direct.ts), may be sent
+  // straight to storage here: one switch for both.
   app.get(DIRECT_UPLOADS_PATH, async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
     const limit = await hitLimit(deps, LIMITS_MEDIA.capability, await workspaceKey(auth.workspaceId));
     if (limit.over) return tooMany(LIMITS_MEDIA.capability, "asked this", limit.retryAfterSeconds);
-    return json(200, { media: directUploadsOn(deps), steps: false });
+    const on = directUploadsOn(deps);
+    return json(200, { media: on, steps: on });
   });
 
   // An address for one part. 200 {address_id, url, headers, expires_at}.
@@ -244,7 +260,7 @@ export function mediaDirectRoutes(app: Hono, deps: Deps): void {
           // Changed since the read above (another ask at the same moment): that address's whole life.
           return busy((DIRECT_LIFETIME_SECONDS * 1000 + SIGN_MARGIN_MS) / 1000 + 1);
         case "store":
-          return withRetry(apiError(503, "try_later", "the storage did not answer; ask again in a minute, or send the part through the server"), TRY_LATER_SECONDS);
+          return tryLater();
         case "before":
           return unavailable();
         case "invalid":
@@ -320,7 +336,7 @@ export function mediaDirectRoutes(app: Hono, deps: Deps): void {
       const now = await putOf(deps, auth.workspaceId, owner, row.id);
       if (now !== null && now.landedAt !== null) return noContent();
       if (now === null || now.deletedAt !== null) return superseded();
-      return withRetry(apiError(409, "checking", "this part is being checked; ask again in a moment"), CHECKING_RETRY_SECONDS);
+      return checking();
     }
     let done = false;
     try {
@@ -329,10 +345,7 @@ export function mediaDirectRoutes(app: Hono, deps: Deps): void {
       if (inspected !== null && inspected.size === row.bytes && inspected.labels.length === 0 && inspected.sha256 === null) {
         // The store kept no checksum the server can read: the content cannot be confirmed. Not taken,
         // and the app sends the part through the server; an operator's fault, said once.
-        if (!noChecksumSaid) {
-          noChecksumSaid = true;
-          console.error("direct uploads: the storage gave no checksum for a part written straight to it, so such parts are sent through the server; check the storage before keeping DIRECT_UPLOADS on");
-        }
+        sayNoChecksum();
         done = true;
         await discardPut(deps, row);
         return unavailable();

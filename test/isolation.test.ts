@@ -172,6 +172,23 @@ const CASES: Record<string, Entry> = {
     { what: "the step their open replace reuses", method: "PUT", path: uploadPath(t.replaceUpload, "/steps/1"), bytes: stepImage(t.pictures.replaceUpload[0], t.fill), expect: NO_UPLOAD },
     { what: "a step of their committed upload", method: "PUT", path: uploadPath(t.draft.committedUpload, "/steps/1"), bytes: stepImage(t.pictures.draft[0], t.fill), expect: NO_UPLOAD },
   ],
+  // A step picture sent straight to storage (src/steps-direct.ts): their uploads answer as no upload,
+  // before anything else is read; their address id named for the caller's own upload finds nothing.
+  "POST /api/v1/uploads/:id/steps/:n/address": (t) => [
+    { what: "an address for the step their open upload still waits for", method: "POST", path: uploadPath(t.upload, "/steps/2/address"), json: { bytes: t.pictures.upload[1].bytes, sha256: "ab".repeat(32) }, expect: NO_UPLOAD },
+    { what: "an address for a step their open upload already has", method: "POST", path: uploadPath(t.upload, "/steps/1/address"), json: { bytes: t.pictures.upload[0].bytes, sha256: "ab".repeat(32) }, expect: NO_UPLOAD },
+    { what: "an address for a step number their open upload does not have", method: "POST", path: uploadPath(t.upload, "/steps/999/address"), json: { bytes: 1, sha256: "ab".repeat(32) }, expect: NO_UPLOAD },
+    { what: "an address for the step their open replace reuses", method: "POST", path: uploadPath(t.replaceUpload, "/steps/1/address"), json: { bytes: t.pictures.replaceUpload[0].bytes, sha256: "ab".repeat(32) }, expect: NO_UPLOAD },
+    { what: "an address for a step of their committed upload", method: "POST", path: uploadPath(t.draft.committedUpload, "/steps/1/address"), json: { bytes: t.pictures.draft[0].bytes, sha256: "ab".repeat(32) }, expect: NO_UPLOAD },
+  ],
+  "POST /api/v1/uploads/:id/steps/:n/landed": (t, m) => [
+    { what: "their open upload's step, with their own address id", method: "POST", path: uploadPath(t.upload, "/steps/2/landed"), json: { address_id: t.stepPut }, expect: NO_UPLOAD },
+    { what: "their committed upload's step, with their address id", method: "POST", path: uploadPath(t.draft.committedUpload, "/steps/1/landed"), json: { address_id: t.stepPut }, expect: NO_UPLOAD },
+    // The caller's own committed upload: gone, at any age, so the answer is the same whoever's the id is
+    // (the caller's own open upload is past its age in one of the cases below; on a site that can sign,
+    // test/steps-direct-isolation.test.ts names their address for the caller's own open upload).
+    { what: "their address id, named for a step of the caller's own committed upload", method: "POST", path: uploadPath(m.draft.committedUpload, "/steps/1/landed"), json: { address_id: t.stepPut }, field: "address_id", expect: NO_UPLOAD },
+  ],
   "PUT /api/v1/uploads/:id/logo": (t) => [
     { what: "the logo their open upload still waits for", method: "PUT", path: uploadPath(t.upload, "/logo"), bytes: logoPng(), expect: NO_UPLOAD },
     { what: "a logo for their open replace, which takes none", method: "PUT", path: uploadPath(t.replaceUpload, "/logo"), bytes: logoPng(), expect: NO_UPLOAD },

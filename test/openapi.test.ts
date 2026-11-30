@@ -279,6 +279,8 @@ describe("the API description", () => {
       "Get a draft step's image",
       "Start an upload",
       "Send one step's image",
+      "Get an address to send a step's picture straight to storage",
+      "Say a step's picture was sent straight to storage",
       "Send the logo",
       "Finish an upload",
       "Cancel an upload",

@@ -2,6 +2,15 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.101 (2026-11-30)
+
+- The step pictures of a tour can go straight to storage too, on a site with `DIRECT_UPLOADS=on` and a store that can sign. It stays off by default, so nothing changes for anyone until a site switches it on. `GET /api/v1/uploads/direct` answers `"steps": true` there, and two new requests give an address for one step and take its picture once it has landed. The logo still goes through the server.
+- A step sent this way is checked like one sent through the server and recorded the same way, with its confirmed SHA-256. Finishing, replacing (with `have`), publishing and showing a tour work the same, and one upload may mix both ways.
+- A step that is stored already answers `part_held` and needs nothing more; a send through the server that is still under way answers `busy` with the wait, and one that died is released so the step can be sent again.
+- Cancelling an upload clears its addresses at once and always answers 204. An upload swept after a day has its addresses marked so none can be taken. An address of a step the upload already holds counts toward the storage allowance until it is cleaned up.
+- On a site where `DIRECT_UPLOADS` is already on, step uploads switch on with this version: let the update finish everywhere, migrations included, before clients use them, or set the setting off for the rollout.
+- Uploads sent only through the server are unchanged, byte for byte.
+
 ## 0.1.100 (2026-11-30)
 
 - The Embed box has a size choice: "Fit the page's width" (as before, and what the box opens on every time) or "Fixed size", a width from 240 to 2400 pixels with the height worked out from the tour's shape.

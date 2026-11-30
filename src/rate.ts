@@ -105,6 +105,19 @@ export const LIMITS_MEDIA = {
 } as const satisfies Record<string, Limit>;
 
 /**
+ * The limits on a tour's step pictures sent straight to storage (src/steps-direct.ts), per
+ * workspace, keyed by `workspaceKey`: each address asked for that passes the checks before it is
+ * charged, and each report that a step was written, a failed lookup of its address included. A step
+ * sent through the server has no limit of its own; these are set far above what an honest client
+ * needs: five open uploads of 200 steps each, twice over in an hour, an address and a report each,
+ * with room for retries.
+ */
+export const LIMITS_STEPS = {
+  address: { bucket: "step_address", windowMs: 3_600_000, most: 4000 },
+  landed: { bucket: "step_landed", windowMs: 3_600_000, most: 8000 },
+} as const satisfies Record<string, Limit>;
+
+/**
  * The limits on billing's requests that ask Stripe (src/billing.ts), counted per workspace,
  * keyed by `workspaceKey`: starting a checkout, opening Stripe's customer page, and asking what
  * Stripe says of a checkout (the return page, which asks only a few times). The plain state,

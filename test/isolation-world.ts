@@ -94,6 +94,8 @@ export type Ids = {
   brandLogo: string;
   /** The id of an upload address handed out for part 0 of the unfinished item (src/media-direct.ts), as the address answer names it. */
   mediaPut: string;
+  /** The id of an upload address handed out for step 2 of the open upload (src/steps-direct.ts), the step it still waits for. */
+  stepPut: string;
   /** The ticket of the download of all its data the side's session asked for last and has not opened (src/export.ts). */
   download: string;
 };
@@ -197,6 +199,7 @@ export function inventedIds(like?: Ids): Ids {
     download: randomHex(76),
     brandLogo: `${randomHex(32)}.png`,
     mediaPut: "put_" + randomHex(24),
+    stepPut: "put_" + randomHex(24),
   };
 }
 
@@ -423,6 +426,7 @@ async function side(deps: Deps, name: string, base: number, fill: number, admin:
     brandLogo: "",
     download: "",
     mediaPut: "put_" + randomHex(24),
+    stepPut: "put_" + randomHex(24),
   };
   ids.session = session.id;
   ids.otherSession = (await signIn(deps, account.userId)).id;
@@ -455,13 +459,14 @@ async function side(deps: Deps, name: string, base: number, fill: number, admin:
   ]);
   // A low storage mail, as a check records it (migration 0026): the same for it.
   await deps.db.run("INSERT INTO storage_mail (workspace_id, stage, email_sha256, claimed_at, sent_at) VALUES (?, 80, ?, ?, ?)", [workspaceId, "cd".repeat(32), deps.now(), deps.now()]);
-  // An upload address handed out for a step of the open upload, as recordPut writes it (migration
-  // 0034, src/direct-record.ts): the same for it. The world's deps have no DirectStore, so no file is
-  // asked about, and deleting the account takes the row with the workspace.
+  // An upload address handed out for the step the open upload still waits for (step 2), as the address
+  // request writes it (migration 0034, src/steps-direct.ts): the same for it. The world's deps have no
+  // DirectStore, so no file is asked about, and deleting the account takes the row with the workspace.
+  // A step the upload holds already gets no address (recordPut), so it is not step 1.
   const directClaim = randomHex(24);
   await deps.db.run(
-    "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'upload', ?, 1, ?, ?, 1000, ?, 'image/png', ?, ?)",
-    ["put_" + randomHex(24), workspaceId, upload, directClaim, claimedStepKey(upload, 1, directClaim, "png"), randomHex(64), deps.now(), deps.now() + 180_000],
+    "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'upload', ?, 2, ?, ?, 1000, ?, 'image/png', ?, ?)",
+    [ids.stepPut, workspaceId, upload, directClaim, claimedStepKey(upload, 2, directClaim, "png"), randomHex(64), deps.now(), deps.now() + 180_000],
   );
   // And one for part 0 of the unfinished item, as the address request writes it (src/media-direct.ts).
   const mediaClaim = randomHex(24);

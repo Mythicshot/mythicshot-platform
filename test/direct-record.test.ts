@@ -338,7 +338,8 @@ describe("the usage rule", () => {
   async function counted(deps: Deps, ws: string): Promise<number> {
     const rows = await deps.db.all<Json>(
       `SELECT d.*, EXISTS (SELECT 1 FROM upload u WHERE u.id = d.owner_id AND u.workspace_id = d.workspace_id AND u.closing_at IS NULL) AS open,
-              NOT EXISTS (SELECT 1 FROM direct_put dn WHERE dn.workspace_id = d.workspace_id AND dn.owner_kind = d.owner_kind AND dn.owner_id = d.owner_id AND dn.n = d.n AND (dn.created_at > d.created_at OR (dn.created_at = d.created_at AND dn.id > d.id))) AS newest
+              NOT EXISTS (SELECT 1 FROM direct_put dn WHERE dn.workspace_id = d.workspace_id AND dn.owner_kind = d.owner_kind AND dn.owner_id = d.owner_id AND dn.n = d.n AND (dn.created_at > d.created_at OR (dn.created_at = d.created_at AND dn.id > d.id))) AS newest,
+              EXISTS (SELECT 1 FROM upload_step us WHERE us.upload_id = d.owner_id AND us.n = d.n) AS held
          FROM direct_put d WHERE d.workspace_id = ?`,
       [ws],
     );
@@ -346,7 +347,7 @@ describe("the usage rule", () => {
     let image = 0;
     let clip = 0;
     for (const r of rows) {
-      const c = directCountedBytes({ ownerKind: r.owner_kind, landedAt: r.landed_at, removedAt: r.removed_at, expiresAt: r.expires_at, bytes: r.bytes }, { uploadOpen: r.open === 1, newest: r.newest === 1 });
+      const c = directCountedBytes({ ownerKind: r.owner_kind, landedAt: r.landed_at, removedAt: r.removed_at, expiresAt: r.expires_at, bytes: r.bytes }, { uploadOpen: r.open === 1, newest: r.newest === 1, stepHeld: r.held === 1 });
       if (r.owner_kind === "upload") up += c;
       else if (r.content_type === "image/gif" || r.content_type === "video/mp4") clip += c;
       else image += c;
@@ -447,16 +448,25 @@ describe("the usage rule", () => {
               ["put_" + c, ws, o.kind, o.id, n, c, key, n, SHA, type, T0 + age, T0 + age + LIFE, age === 0 ? null : landed, age === 0 ? null : by, age === 0 ? T0 : deleted, age === 0 ? T0 : removed],
             );
           }
-    expect(await counted(s.deps, ws)).toBeGreaterThan(0);
+    const without = await counted(s.deps, ws);
+    expect(without).toBeGreaterThan(0);
+    // Steps the open upload holds already (sent the classic way, or reused): their newest rows count too (card U5).
+    const rowsOfUp = await s.deps.db.all<{ n: number }>("SELECT DISTINCT n FROM direct_put WHERE owner_id = ? ORDER BY n", [up.id]);
+    for (const r of rowsOfUp.filter((_, i) => i % 2 === 0)) {
+      await s.deps.db.run("INSERT INTO upload_step (upload_id, n, image_key, bytes, stored_at) VALUES (?, ?, ?, 1, ?)", [up.id, r.n, `u/${up.id}/step-${String(r.n).padStart(3, "0")}.png`, T0]);
+    }
+    expect(await counted(s.deps, ws)).toBeGreaterThan(without);
     const rule = directCountedBytes;
     const row = { ownerKind: "upload" as const, landedAt: null, removedAt: null, expiresAt: T0, bytes: 5 };
-    expect(rule(row, { uploadOpen: true, newest: true })).toBe(0);
-    expect(rule(row, { uploadOpen: true, newest: false })).toBe(5);
-    expect(rule(row, { uploadOpen: false, newest: true })).toBe(5);
-    expect(rule({ ...row, ownerKind: "media" }, { uploadOpen: true, newest: true })).toBe(5);
-    expect(rule({ ...row, landedAt: 1 }, { uploadOpen: false, newest: false })).toBe(0);
-    expect(rule({ ...row, removedAt: T0 + LATE_LANDING_MS - 1 }, { uploadOpen: false, newest: false })).toBe(5);
-    expect(rule({ ...row, removedAt: T0 + LATE_LANDING_MS }, { uploadOpen: false, newest: false })).toBe(0);
+    const plain = { stepHeld: false };
+    expect(rule(row, { uploadOpen: true, newest: true, ...plain })).toBe(0);
+    expect(rule(row, { uploadOpen: true, newest: true, stepHeld: true })).toBe(5);
+    expect(rule(row, { uploadOpen: true, newest: false, ...plain })).toBe(5);
+    expect(rule(row, { uploadOpen: false, newest: true, ...plain })).toBe(5);
+    expect(rule({ ...row, ownerKind: "media" }, { uploadOpen: true, newest: true, ...plain })).toBe(5);
+    expect(rule({ ...row, landedAt: 1 }, { uploadOpen: false, newest: false, stepHeld: true })).toBe(0);
+    expect(rule({ ...row, removedAt: T0 + LATE_LANDING_MS - 1 }, { uploadOpen: false, newest: false, ...plain })).toBe(5);
+    expect(rule({ ...row, removedAt: T0 + LATE_LANDING_MS }, { uploadOpen: false, newest: false, ...plain })).toBe(0);
   });
 });
 

@@ -188,7 +188,7 @@ describe("workspace B and workspace A's items sent straight to storage", () => {
       expect(seen(ofB), who.name).toEqual(seen(ofA[i]!));
       expect(ofB.calls, who.name).toBe(ofA[i]!.calls);
     }
-    expect(ofA[0]!.json).toEqual({ media: true, steps: false });
+    expect(ofA[0]!.json).toEqual({ media: true, steps: true });
   });
 
   it("a disabled account's workspace gets no address and no landing, and its items keep what they had", SLOW, async () => {
