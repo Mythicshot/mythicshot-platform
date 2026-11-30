@@ -23,7 +23,7 @@ import type { Config } from "../ports.ts";
 import { sessionCookiePresent } from "../sessions.ts";
 import { DASH_JS } from "./script.ts";
 import { DASH_CSS } from "./style.ts";
-import { TOURS_HTML, TOURS_JS, toursCsp } from "./tours.ts";
+import { TOURS_HTML, TOURS_HTML_NO_EMBED, TOURS_JS, TOURS_JS_NO_EMBED, toursCsp } from "./tours.ts";
 import { GIFS_HTML, GIFS_JS, IMAGES_HTML, IMAGES_JS } from "./media.ts";
 import { STORAGE_HTML, STORAGE_JS } from "./storage.ts";
 import { ADMIN_HTML, ADMIN_JS } from "./admin.ts";
@@ -54,7 +54,11 @@ import { RETURN_PATH, SUBSCRIBE_PATH, billingConfigured, personalOffered, yearly
 /** One dashboard page: where it is served, its document, and its own script. */
 export type DashPage = { path: string; html: string; script: { path: string; body: string } };
 
-/** The dashboard's pages. A later page adds its line here (see src/dash/shell.ts). */
+/**
+ * The dashboard's pages. A later page adds its line here (see src/dash/shell.ts). The Tours page
+ * here is the one with the Embed box, served on a site with embedding on; dashPagesFor gives the
+ * pages a site serves.
+ */
 export const DASH_PAGES: readonly DashPage[] = [
   { path: "/images", html: IMAGES_HTML, script: { path: "/dash/images.js", body: IMAGES_JS } },
   { path: "/gifs", html: GIFS_HTML, script: { path: "/dash/gifs.js", body: GIFS_JS } },
@@ -65,6 +69,14 @@ export const DASH_PAGES: readonly DashPage[] = [
   { path: "/admin", html: ADMIN_HTML, script: { path: "/dash/admin.js", body: ADMIN_JS } },
   { path: "/account", html: ACCOUNT_HTML, script: { path: "/dash/account.js", body: ACCOUNT_JS } },
 ];
+
+/** The Tours page on a site with embedding off, the default (src/embed.ts): no Embed box. */
+export const TOURS_PAGE_NO_EMBED: DashPage = { path: "/tours", html: TOURS_HTML_NO_EMBED, script: { path: "/dash/tours.js", body: TOURS_JS_NO_EMBED } };
+
+/** The dashboard's pages as a site serves them: DASH_PAGES with embedding on, else the same with TOURS_PAGE_NO_EMBED for the Tours page. */
+export function dashPagesFor(config: Pick<Config, "embedding">): readonly DashPage[] {
+  return config.embedding === true ? DASH_PAGES : DASH_PAGES.map((p) => (p.path === "/tours" ? TOURS_PAGE_NO_EMBED : p));
+}
 
 /**
  * The dashboard's pages that a mailed link opens: served as DASH_PAGES are, and kept apart
@@ -146,15 +158,16 @@ function sendTo(path: "/tours" | "/signin"): Response {
  * `config.homeUrl` is the HOME_URL setting as checked at the start: the pages' brand links to it.
  * `config.sourceUrl` is the SOURCE_URL setting: the pages' source line links to it.
  */
-export function dashRoutes(app: Hono, config: Pick<Config, "homeUrl" | "sourceUrl" | "billing" | "hosts">): void {
+export function dashRoutes(app: Hono, config: Pick<Config, "homeUrl" | "sourceUrl" | "billing" | "hosts" | "embedding">): void {
   const serve = (body: string, type: string) => () => new Response(body, { status: 200, headers: { ...ACCOUNT_PAGE_HEADERS, "content-type": type } });
   // A page is made when it is asked for, so a request makes only its own.
   const dressed = (html: string) => withHome(withSource(html, config.sourceUrl), config.homeUrl);
   const page = (html: string) => () => new Response(dressed(html), { status: 200, headers: { ...ACCOUNT_PAGE_HEADERS, "content-type": HTML } });
   app.get("/", (c) => sendTo(sessionCookiePresent(c.req.raw) ? "/tours" : "/signin"));
-  // The Tours page alone may frame the tours address, for the Embed box's preview (toursCsp).
+  // The Tours page alone may frame the tours address, for the Embed box's preview (toursCsp). Its
+  // policy is the same with embedding off, where the page has no Embed box.
   const toursHeaders = { ...ACCOUNT_PAGE_HEADERS, "content-security-policy": toursCsp(ACCOUNT_PAGE_HEADERS["content-security-policy"], config.hosts), "content-type": HTML };
-  for (const p of [...DASH_PAGES, ...DASH_LINK_PAGES]) {
+  for (const p of [...dashPagesFor(config), ...DASH_LINK_PAGES]) {
     if (p.path === "/tours") app.get(p.path, () => new Response(dressed(p.html), { status: 200, headers: toursHeaders }));
     else app.get(p.path, page(p.html));
     app.get(p.script.path, serve(p.script.body, JS));

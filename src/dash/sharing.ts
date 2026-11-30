@@ -259,9 +259,10 @@ export function shareHelpers(others: string[] = []): string {
  * The More menu of a row: openTheMenu, closeMenu and moreMenu(t, i, items, titleId), whose
  * items are { text, kind, danger }. "delete" asks the page's ask(t), "share" opens the box;
  * on the Tours page "embed" opens its Embed box (askEmbed), "chapters" its Chapters box (askChapters) and any other kind is a
- * change the page runs (change).
+ * change the page runs (change). `embed` false (a site with embedding off, src/embed.ts): the
+ * Tours page has no Embed box, so the menu has no line for it.
  */
-export function shareMenu(p: SharePage): string {
+export function shareMenu(p: SharePage, embed = true): string {
   const M = (tours: string, item = "") => (p.moves ? tours : item);
   return `  // ---- The More menu ----
 
@@ -309,8 +310,8 @@ export function shareMenu(p: SharePage): string {
         closeMenu(true);
         if (item.kind === "delete") ask(t);
         else if (item.kind === "share") askShare(t);
-${M(`        else if (item.kind === "embed") askEmbed(t);
-        else if (item.kind === "chapters") askChapters(t);
+${M(`${embed ? `        else if (item.kind === "embed") askEmbed(t);
+` : ""}        else if (item.kind === "chapters") askChapters(t);
         else change(t, item.kind, btn);
 `)}      });
       menu.appendChild(entry);

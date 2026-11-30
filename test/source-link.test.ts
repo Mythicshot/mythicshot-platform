@@ -151,7 +151,8 @@ describe("the pages that carry the line", () => {
   });
 
   it("served without the setting, each page is the page as built, with no database or storage call", async () => {
-    for (const config of [{}, { hosts: HOSTS }]) {
+    // With EMBEDDING=on, where the Tours page is the one FOOTED holds (test/embedding.test.ts has it off).
+    for (const config of [{ embedding: true as const }, { hosts: HOSTS, embedding: true as const }]) {
       const { deps } = await makeDeps(config);
       for (const p of FOOTED) {
         const r = await send(deps, "GET", p.path, { origin: APP });
@@ -162,8 +163,9 @@ describe("the pages that carry the line", () => {
   });
 
   it("with SOURCE_URL, each page links to that address instead, and nothing else of the page or its headers changes", async () => {
-    const plain = await makeDeps({ hosts: HOSTS });
-    const { deps } = await makeDeps({ hosts: HOSTS, sourceUrl: CUSTOM });
+    // With EMBEDDING=on, as above.
+    const plain = await makeDeps({ hosts: HOSTS, embedding: true });
+    const { deps } = await makeDeps({ hosts: HOSTS, sourceUrl: CUSTOM, embedding: true });
     for (const p of FOOTED) {
       const before = await send(plain.deps, "GET", p.path, { origin: APP });
       const r = await send(deps, "GET", p.path, { origin: APP });

@@ -371,7 +371,8 @@ describe("the wordmark and the policies", () => {
   });
 
   it("a stamped tour page with an image base of another origin takes 'self' for the wordmark, and only while stamped; no page carries an inline style or script", SLOW, async () => {
-    const { deps, a } = await site({ billing: true, config: { publicImageBase: IMAGE_BASE } });
+    // With EMBEDDING=on, the policy of before the switch (test/embedding.test.ts has it off).
+    const { deps, a } = await site({ billing: true, config: { publicImageBase: IMAGE_BASE, embedding: true } });
     const slug = await tourOf(deps, a);
     await stand(deps, a, "trial", false);
     const stamped = await pageOf(deps, slug);

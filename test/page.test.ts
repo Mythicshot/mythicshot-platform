@@ -75,14 +75,15 @@ describe("the player page", () => {
   });
 
   it("with no image base the CSP allows images from 'self' only", async () => {
-    const { deps, a } = await setup();
+    // With EMBEDDING=on, the policy of before the switch (test/embedding.test.ts has it off).
+    const { deps, a } = await setup({ embedding: true });
     const { slug } = await published(deps, a.token, v2);
     const r = await page(deps, slug);
     expect(r.headers.get("content-security-policy")).toBe(
       "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'",
     );
 
-    const other = await setup({ publicImageBase: IMAGE_BASE + "/tours/" });
+    const other = await setup({ publicImageBase: IMAGE_BASE + "/tours/", embedding: true });
     const p = await published(other.deps, other.a.token, v2);
     expect((await page(other.deps, p.slug)).headers.get("content-security-policy")).toBe(
       `default-src 'none'; img-src ${IMAGE_BASE}; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'`,
@@ -96,7 +97,8 @@ describe("the player page", () => {
   });
 
   it("sets the safety headers, allows framing and relaxes nothing else", async () => {
-    const { deps, a } = await setup();
+    // With EMBEDDING=on, where framing is allowed (test/embedding.test.ts has it off).
+    const { deps, a } = await setup({ embedding: true });
     const { slug } = await published(deps, a.token, v3);
     const r = await page(deps, slug);
     expect(r.headers.get("x-content-type-options")).toBe("nosniff");

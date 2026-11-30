@@ -10,7 +10,30 @@
 //
 // The Tours page's script carries its own copy of these two functions (EMBED_JS below is put
 // into it), and test/node-dash-tours-embed.test.ts holds the copy to these.
+//
+// Embedding is off unless the site switches it on with the setting EMBEDDING=on
+// (embeddingSetting below; config.embedding, src/ports.ts). Off, a public tour's page and its
+// not-found page may be framed only by the site's own dashboard (tourFrameAncestors,
+// src/page.ts), and the Tours page has no Embed box (src/dash/tours.ts). On, both are as Plan 11
+// built them, byte for byte.
 import { EMBED_CHROME_PX } from "./player/layout.ts";
+
+/** The site setting that switches embedding on. */
+export const EMBEDDING_SETTING = "EMBEDDING";
+
+/** The one line for an EMBEDDING that is neither `on` nor `off`. It names the setting and never repeats the value. */
+export const EMBEDDING_UNUSABLE = "embedding: off, because EMBEDDING is neither on nor off. The site runs; no tour can be shown inside another website.";
+
+/**
+ * EMBEDDING: only the exact text `on` switches embedding on. Unset, empty and `off` are off and
+ * say nothing; anything else (`On`, `yes`, ` on`, a value that is not text) is off too, never on,
+ * with EMBEDDING_UNUSABLE as the line to write. It never stops the start: off is the safe side.
+ */
+export function embeddingSetting(raw: unknown): { on: boolean; problem: string | null } {
+  if (raw === "on") return { on: true, problem: null };
+  if (raw === undefined || raw === null || raw === "" || raw === "off") return { on: false, problem: null };
+  return { on: false, problem: EMBEDDING_UNUSABLE };
+}
 
 /** The width the shape is worked out at: the approved mockup's wide size. */
 export const EMBED_REFERENCE_WIDTH = 880;

@@ -296,8 +296,9 @@ function scriptStrings(script: string): string[] {
 
 describe("the dashboard's pages and files", () => {
   it("each answers with the sign-in pages' headers and makes no database or storage call", async () => {
-    const one = await makeDeps();
-    const two = await makeDeps({ hosts: HOSTS });
+    // With EMBEDDING=on, where the Tours page is DASH_PAGES's (test/embedding.test.ts has the page with it off).
+    const one = await makeDeps({ embedding: true });
+    const two = await makeDeps({ hosts: HOSTS, embedding: true });
     for (const s of ALL) {
       expectServed(await send(one.deps, "GET", s.path, { origin: "https://any.example.org" }), s, `one address ${s.path}`);
       expectServed(await send(one.deps, "GET", s.path, { origin: "http://localhost:3000" }), s, `localhost ${s.path}`);

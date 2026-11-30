@@ -239,7 +239,8 @@ describe("the mark's file", () => {
 
 describe("the pages with and without HOME_URL", () => {
   it("without it, every branded page is served as built: the mark beside the name, no link, no other site", async () => {
-    const { deps } = await makeDeps({ hosts: HOSTS });
+    // With EMBEDDING=on, where the Tours page is the one BRANDED holds (test/embedding.test.ts has it off).
+    const { deps } = await makeDeps({ hosts: HOSTS, embedding: true });
     for (const p of BRANDED) {
       const r = await send(deps, "GET", p.path, { origin: APP });
       expect([r.status, r.text, r.calls], p.path).toEqual([200, p.body, 0]);
@@ -250,7 +251,8 @@ describe("the pages with and without HOME_URL", () => {
   });
 
   it("with it, every branded page links the brand to the home page; the headers, policy included, are unchanged", async () => {
-    for (const config of [{ homeUrl: HOME }, { hosts: HOSTS, homeUrl: HOME }]) {
+    // With EMBEDDING=on, as above.
+    for (const config of [{ homeUrl: HOME, embedding: true as const }, { hosts: HOSTS, homeUrl: HOME, embedding: true as const }]) {
       const { deps } = await makeDeps(config);
       for (const p of BRANDED) {
         const r = await send(deps, "GET", p.path, { origin: APP });

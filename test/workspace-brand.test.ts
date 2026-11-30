@@ -688,7 +688,8 @@ describe("the Settings page's requests on a database migration 0032 has not reac
 
 describe("the pages", () => {
   it("a tour's page: the logo before the title in the data block, the link and the name; the colour in place of the tour's accent; one call, as before", SLOW, async () => {
-    const { deps, a, sa } = await site();
+    // With EMBEDDING=on, the policy of before the switch (test/embedding.test.ts has it off).
+    const { deps, a, sa } = await site({ config: { embedding: true } });
     const slug = await tourOf(deps, a);
     const plain = await pageOf(deps, slug);
     expect(dataOf(plain).brand).toBeUndefined();
@@ -738,7 +739,8 @@ describe("the pages", () => {
   });
 
   it("with an image base of another origin, a page with the logo takes 'self' for it, and only then", SLOW, async () => {
-    const { deps, a, sa } = await site({ config: { publicImageBase: IMAGE_BASE } });
+    // With EMBEDDING=on, as above.
+    const { deps, a, sa } = await site({ config: { publicImageBase: IMAGE_BASE, embedding: true } });
     const slug = await tourOf(deps, a);
     expect((await pageOf(deps, slug)).headers.get("content-security-policy")).toBe(contentSecurityPolicy(IMAGE_BASE));
     await putLogo(deps, sa, png(300, 60, 3000));
