@@ -435,7 +435,7 @@ function schemas(): Record<string, Schema> {
           object(
             ["width", "height"],
             { width: whole("Its width in pixels.", 1), height: whole("Its height in pixels.", 1) },
-            "The size of the first picture visitors see, for a published tour anyone with the link can view: the dashboard's Embed box works out the frame's shape from it. null for a draft and for a restricted tour.",
+            "The size of the first picture visitors see, for a published tour anyone with the link can view: on a site with embedding switched on, the dashboard works out from it the shape of the frame that shows the tour in another website. null for a draft and for a restricted tour.",
           ),
         ),
       },

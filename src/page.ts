@@ -421,6 +421,15 @@ ${GONE_MARK}
 </html>
 `;
 
+/**
+ * What a tour page's ETag hashes on a site with embedding off: the page, a NUL (which no page
+ * holds), then `frame-ancestors ` and the source tourFrameAncestors gave. scripts/rehearse-compare.ts
+ * (framedPageEtag) follows the same rule.
+ */
+export function framedEtagText(html: string, ancestors: string): string {
+  return `${html}\u0000frame-ancestors ${ancestors}`;
+}
+
 async function etagOf(text: string): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
   let hex = "";
@@ -458,7 +467,10 @@ export const STAMPED_PAGE_CACHE = "no-cache";
  */
 export async function renderPage(tour: PageTour, base: string, ifNoneMatch: string | null = null, credit: Credit = NO_CREDIT, brand: Brand | null = null, ancestors: string | null = null): Promise<Response> {
   const html = pageHtml(tour, base, {}, credit, brand);
-  const etag = await etagOf(html);
+  // With embedding on (no `ancestors`), the page's own hash as always. Off, the framing source is
+  // hashed with it (framedEtagText), so the tag differs between the modes and between one address
+  // and two: a cache that keeps its stored headers on a 304 never keeps another mode's policy.
+  const etag = await etagOf(ancestors === null ? html : framedEtagText(html, ancestors));
   // A page with the workspace's own stamp is cached as any other: only the trial stamp must be gone at the next view.
   const self = credit.stamp || brandedTour(tour, brand).logo !== null || pageOwnStamp(credit, brand) !== null;
   const headers = { ...baseHeaders(base, self, ancestors), "cache-control": credit.stamp ? STAMPED_PAGE_CACHE : PAGE_CACHE, etag };

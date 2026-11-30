@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { TOURS_HTML_NO_EMBED, TOURS_JS_NO_EMBED } from "../src/dash/tours.ts";
 import { NODE_SETTINGS, configFromEnv } from "../src/node/config.ts";
 import { FakeElement } from "./pages-dom.ts";
-import { type Answer, type Tab, ME_ONE, T1, T2, T3, answers, byText, checkTabs, menuItems, openDash, rows, session, tour, toursAnswer, usage, USED } from "./node-tours-page.ts";
+import { type Answer, type Tab, APP, CSRF, ME_ONE, T1, T2, T3, answers, byText, checkTabs, menuItems, openDash, rows, session, tour, toursAnswer, usage, USED } from "./node-tours-page.ts";
 
 afterEach(checkTabs);
 
@@ -82,5 +82,33 @@ describe("the Tours page with embedding off", () => {
     expect(tab.$("chapters-dialog").hidden).toBe(false);
     expect(tab.fetched.map((f) => `${f.method} ${f.path}`)).toContain(`GET /api/v1/tours/${T1}/chapters`);
     expect(tab.$("chapters-list").all().some((e) => e.textContent === "Getting started")).toBe(true);
+  });
+
+  it("Copy link, Publish and Delete work as with it on", async () => {
+    const published = { ...TOURS[2], status: "published", url: "/t/q2zzabcdef", published_at: TOURS[0].published_at };
+    const tab = page({
+      [`POST /api/v1/tours/${T3}/publish`]: { status: 200, json: { slug: "q2zzabcdef", url: "/t/q2zzabcdef", steps: 6 } },
+      [`DELETE /api/v1/tours/${T2}`]: { status: 200, json: { deleted: true } },
+      "GET /api/v1/tours": [toursAnswer(TOURS), toursAnswer([TOURS[0], TOURS[1], published]), toursAnswer([TOURS[0], published])],
+    });
+    await tab.settle();
+    // Copy link: the link, written in the click.
+    byText(rows(tab)[0], "Copy link").click();
+    expect(tab.clipboard.writes).toEqual([`${APP}/t/k3f9abcdef`]);
+    await tab.settle();
+    // Publish the draft: the request, then the list read again, the row now with Copy link.
+    byText(rows(tab)[2], "Publish").click();
+    await tab.settle();
+    expect(tab.fetched.filter((f) => f.method === "POST").map((f) => [f.path, f.headers["X-Csrf-Token"]])).toEqual([[`/api/v1/tours/${T3}/publish`, CSRF]]);
+    expect(rows(tab)[2].all().some((e) => e.tagName === "button" && e.textContent === "Copy link")).toBe(true);
+    // Delete the second tour: More › Delete, the question, then the list without it.
+    byText(rows(tab)[1], "More").click();
+    entry(rows(tab)[1], "Delete").click();
+    expect(tab.$("delete-dialog").hidden).toBe(false);
+    tab.$("delete-go").click();
+    await tab.settle();
+    expect(tab.fetched.filter((f) => f.method === "DELETE").map((f) => f.path)).toEqual([`/api/v1/tours/${T2}`]);
+    expect(tab.$("delete-dialog").hidden).toBe(true);
+    expect(rows(tab)).toHaveLength(2);
   });
 });

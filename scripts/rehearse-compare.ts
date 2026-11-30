@@ -74,7 +74,10 @@ export type Recorded = { key: string; route: string; answer: Answer };
  *   `; frame-ancestors <source>` written at its end, `<source>` being 'self' or one http(s)
  *   origin, and the old one has no frame-ancestors (withFrameAncestorsOf). A site without
  *   EMBEDDING=on lets only its own dashboard frame a tour's page since the switch (src/embed.ts),
- *   and the rehearsal runs the new build without it. Only the header is swapped, before the
+ *   and the rehearsal runs the new build without it. Its `etag` follows too: such a build hashes
+ *   the source with the page (framedPageEtag), so an old `etag` that is the old page's own
+ *   (pageEtag) becomes the framed hash of that same page, and every later check takes a framed
+ *   page's own `etag` by that rule (ownEtag). The header and the tag are swapped before the
  *   font-src swap; the status, every other header and every byte must still be the same, or meet
  *   the other allowances as they are. Such answers are counted apart.
  * The API description's ETags would be a further entry, but the rehearsal records no
@@ -268,6 +271,30 @@ export function pageEtag(body: Uint8Array): string {
 }
 
 /**
+ * A tour page's ETag on a site with embedding off (framedEtagText in src/page.ts): the same
+ * hash over the page's bytes, a NUL, then `frame-ancestors ` and the source.
+ */
+export function framedPageEtag(body: Uint8Array, source: string): string {
+  const tail = new TextEncoder().encode(`\u0000frame-ancestors ${source}`);
+  return `"${createHash("sha256").update(body).update(tail).digest("hex").slice(0, 32)}"`;
+}
+
+/** The frame-ancestors source a policy ends with, as a site with embedding off writes it, or null. */
+function frameSourceOf(csp: string | undefined): string | null {
+  if (csp === undefined) return null;
+  const at = csp.lastIndexOf(FRAME_ANCESTORS);
+  if (at < 0 || csp.indexOf(FRAME_ANCESTORS) !== at) return null;
+  const source = csp.slice(at + FRAME_ANCESTORS.length);
+  return FRAME_SOURCE.test(source) ? source : null;
+}
+
+/** A tour page answer's own ETag by the server's rule: framed by its policy's frame-ancestors source when it has one (framedPageEtag), else pageEtag. */
+export function ownEtag(a: Answer): string {
+  const source = frameSourceOf(a.headers["content-security-policy"]);
+  return source === null ? pageEtag(a.body) : framedPageEtag(a.body, source);
+}
+
+/**
  * Whether two answers of a tour page differ only in the names of the player's files:
  * - the route is GET /t/:slug and both answers are HTML by their content type;
  * - the same status, and every header the same but the ignored ones and `etag`, which is
@@ -284,7 +311,7 @@ export function playerNamesOnly(route: string, before: Answer, after: Answer): b
   const strip = (h: Record<string, string>) => Object.fromEntries(Object.entries(h).filter(([k]) => k !== "etag"));
   if (headerProblems(strip(before.headers), strip(after.headers)).length > 0) return false;
   if (("etag" in before.headers) !== ("etag" in after.headers)) return false;
-  if ("etag" in before.headers && (before.headers.etag !== pageEtag(before.body) || after.headers.etag !== pageEtag(after.body))) return false;
+  if ("etag" in before.headers && (before.headers.etag !== ownEtag(before) || after.headers.etag !== ownEtag(after))) return false;
   if (before.body.length !== after.body.length || sameBytes(before.body, after.body)) return false;
   const b = withPlayerStandIns(before.body);
   const a = withPlayerStandIns(after.body);
@@ -490,9 +517,15 @@ export function withFrameAncestorsOf(route: string, before: Answer, after: Answe
   const was = before.headers["content-security-policy"];
   const now = after.headers["content-security-policy"];
   if (was === undefined || now === undefined || /frame-ancestors/i.test(was)) return null;
-  const at = now.lastIndexOf(FRAME_ANCESTORS);
-  if (at < 0 || now.indexOf(FRAME_ANCESTORS) !== at || !FRAME_SOURCE.test(now.slice(at + FRAME_ANCESTORS.length))) return null;
-  return { ...before, headers: { ...before.headers, "content-security-policy": was + now.slice(at) } };
+  const source = frameSourceOf(now);
+  if (source === null) return null;
+  const headers: Record<string, string> = { ...before.headers, "content-security-policy": `${was}${FRAME_ANCESTORS}${source}` };
+  if ("etag" in before.headers) {
+    // Only an ETag that is the old page's own may follow, to the framed hash of the same page.
+    if (before.status !== 200 || before.headers.etag !== pageEtag(before.body)) return null;
+    headers.etag = framedPageEtag(before.body, source);
+  }
+  return { ...before, headers };
 }
 
 const countOf = (text: string, part: string) => text.split(part).length - 1;
@@ -537,8 +570,8 @@ export function withCreditLineOf(route: string, before: Answer, after: Answer, r
   if (headers["content-length"] === String(before.body.length)) headers["content-length"] = String(body.length);
   if ("etag" in before.headers) {
     // Only an ETag that is the old page's own may follow, to the new text's.
-    if (before.headers.etag !== pageEtag(before.body)) return null;
-    headers.etag = pageEtag(body);
+    if (before.headers.etag !== ownEtag(before)) return null;
+    headers.etag = ownEtag({ ...before, body });
     if (ITEM_PAGE_ROUTES.includes(route)) retag.set(before.headers.etag, { etag: headers.etag, length: String(body.length), was: String(before.body.length) });
   }
   return { status: before.status, headers, body };

@@ -60,7 +60,7 @@ The pages follow the Mythicshot brand (README, "The look"). Check each step in l
 
 ## The More menu
 
-- [ ] "More" on the tour with changes waiting opens a small menu with "Sharing…", "Embed…" (only with `EMBEDDING=on`, see below), "Chapters…", "Publish changes", "Unpublish" and "Delete" (in red); on the other published tour "Sharing…", "Embed…", "Chapters…", "Unpublish" and "Delete"; on the unpublished one "Chapters…" and "Delete".
+- [ ] "More" on the tour with changes waiting opens a small menu with "Sharing…", "Chapters…", "Publish changes", "Unpublish" and "Delete" (in red); on the other published tour "Sharing…", "Chapters…", "Unpublish" and "Delete"; on the unpublished one "Chapters…" and "Delete". With `EMBEDDING=on` (see "Embedding a tour" below), both published tours also have "Embed…" right after "Sharing…".
 - [ ] A click anywhere else closes the menu; opening another row's menu closes the first.
 - [ ] With the keyboard: Tab to "More", Enter opens it with the focus on the first entry, the arrow keys move, Home and End jump, Escape closes it and puts the focus back on "More", and Tab closes it and moves on.
 

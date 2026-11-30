@@ -98,17 +98,57 @@ describe("a public tour's page with embedding off (the default)", () => {
     expect([unknown.status, framing(unknown)]).toEqual([404, { csp: `${PAGE_CSP}; frame-ancestors 'self'`, xfo: null }]);
   });
 
-  it("only the header changes: the page's bytes and every other header are those of the same site with embedding on", async () => {
+  it("only the policy and the ETag change: the page's bytes and every other header are those of the same site with embedding on", async () => {
     const { deps, a } = await world();
     const on: Deps = { ...deps, config: { ...deps.config, embedding: true } };
     const p = await published(deps, a.token);
     for (const slug of [p.slug, "abcdefghij"]) {
       const offPage = await page(deps, slug);
       const onPage = await page(on, slug);
-      const rest = (r: Call) => [...r.headers].filter(([k]) => k !== "content-security-policy" && k !== "date").sort();
+      const rest = (r: Call) => [...r.headers].filter(([k]) => k !== "content-security-policy" && k !== "etag" && k !== "date").sort();
       expect([offPage.status, offPage.text, rest(offPage)]).toEqual([onPage.status, onPage.text, rest(onPage)]);
       expect(offPage.headers.get("content-security-policy")).toBe(`${onPage.headers.get("content-security-policy")}; frame-ancestors 'self'`);
     }
+  });
+
+  it("the ETag: with it on, today's (the page's own hash); with it off another, and another again on two addresses, so a cache that keeps a page's headers on a 304 never keeps a policy of the other mode", async () => {
+    const { deps, a } = await world();
+    const p = await published(deps, a.token);
+    const as = (config: Partial<Config>) => ({ ...deps, config: { ...deps.config, ...config } }) as Deps;
+    const onOne = await page(as({ embedding: true }), p.slug);
+    const offOne = await page(as({}), p.slug);
+    const onTwo = await page(as({ embedding: true, hosts: TWO }), p.slug, TOURS);
+    const offTwo = await page(as({ hosts: TWO }), p.slug, TOURS);
+    // The same page on all four; today's rule: the first 16 bytes of the page's SHA-256, quoted.
+    for (const r of [offOne, onTwo, offTwo]) expect(r.text).toBe(onOne.text);
+    const today = `"${(await sha256Hex(new TextEncoder().encode(onOne.text))).slice(0, 32)}"`;
+    expect([onOne.headers.get("etag"), onTwo.headers.get("etag")]).toEqual([today, today]);
+    const tags = [onOne, offOne, offTwo].map((r) => r.headers.get("etag"));
+    expect(new Set(tags).size).toBe(3);
+    for (const t of tags) expect(t).toMatch(/^"[0-9a-f]{32}"$/);
+    // A tag of the other mode is not a match: the page is sent again, with this mode's policy.
+    const stale = await page(as({}), p.slug, undefined, { "if-none-match": today });
+    expect([stale.status, stale.headers.get("etag"), stale.headers.get("content-security-policy")]).toEqual([200, offOne.headers.get("etag"), `${PAGE_CSP}; frame-ancestors 'self'`]);
+    expect((await page(as({}), p.slug, undefined, { "if-none-match": offOne.headers.get("etag")! })).status).toBe(304);
+    expect((await page(as({ embedding: true }), p.slug, undefined, { "if-none-match": offOne.headers.get("etag")! })).status).toBe(200);
+  });
+
+  it("HEAD of the page and of the not-found page carry the same framing", async () => {
+    const { deps, a } = await world();
+    const p = await published(deps, a.token);
+    for (const slug of [p.slug, "abcdefghij"]) {
+      const head = await send(deps, "HEAD", `/t/${slug}`);
+      expect([head.bytes.length, framing(head)], slug).toEqual([0, { csp: `${PAGE_CSP}; frame-ancestors 'self'`, xfo: null }]);
+    }
+  });
+
+  it("a published snapshot that cannot be read answers the not-found page with the same framing", async () => {
+    const { deps, a } = await world({ hosts: TWO });
+    const p = await published(deps, a.token);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await deps.db.run("UPDATE snapshot SET data = ? WHERE tour_id = ?", ['{"title":1}', p.id]);
+    const r = await page(deps, p.slug, TOURS);
+    expect([r.status, framing(r)]).toEqual([404, { csp: `${PAGE_CSP}; frame-ancestors ${APP}`, xfo: null }]);
   });
 
   it("two addresses: the tours address's pages may be framed by the app address alone, where the Tours page's frame-src names the tours address", async () => {
@@ -285,6 +325,28 @@ describe("EMBEDDING on Workers", () => {
     const config = (env: Record<string, unknown>) => e.depsFromEnv({ DB: {}, DRAFTS: {}, PUB: {}, ...env }, null).config;
     expect(config({ EMBEDDING: "on" }).embedding).toBe(true);
     for (const v of [undefined, "", "off", "On", " on", "yes", "true", 1, true]) expect("embedding" in config({ EMBEDDING: v }), JSON.stringify(v)).toBe(false);
+  });
+
+  // End to end through the Worker's own fetch, on the test database: only under the Workers runtime.
+  it.runIf(typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers")("a tour's page through the Worker: frame-ancestors with the var unset, empty or off, none with it on", async () => {
+    const e = await entry();
+    const { deps, a } = await world();
+    const p = await published(deps, a.token);
+    const name = "cloudflare:workers";
+    const { env } = (await import(/* @vite-ignore */ name)) as { env: Record<string, unknown> };
+    const get = async (extra: Record<string, unknown>, slug: string) => {
+      const r = await e.default.fetch(new Request(`https://tours.example.com/t/${slug}`), { ...env, PUBLIC_IMAGE_BASE: "", ...extra }, {});
+      await r.arrayBuffer();
+      return { status: r.status, csp: r.headers.get("content-security-policy"), xfo: r.headers.get("x-frame-options") };
+    };
+    for (const extra of [{}, { EMBEDDING: "off" }, { EMBEDDING: "" }]) {
+      expect(await get(extra, p.slug), JSON.stringify(extra)).toEqual({ status: 200, csp: `${PAGE_CSP}; frame-ancestors 'self'`, xfo: null });
+      expect(await get(extra, "abcdefghij"), JSON.stringify(extra)).toEqual({ status: 404, csp: `${PAGE_CSP}; frame-ancestors 'self'`, xfo: null });
+    }
+    expect(await get({ EMBEDDING: "on" }, p.slug)).toEqual({ status: 200, csp: PAGE_CSP, xfo: null });
+    expect(await get({ EMBEDDING: "on" }, "abcdefghij")).toEqual({ status: 404, csp: PAGE_CSP, xfo: null });
+    expect(await get({ EMBEDDING: "on", TOURS_HOST: "tours.example.com", APP_HOST: "app.example.com" }, p.slug)).toEqual({ status: 200, csp: PAGE_CSP, xfo: null });
+    expect(await get({ TOURS_HOST: "tours.example.com", APP_HOST: "app.example.com" }, p.slug)).toEqual({ status: 200, csp: `${PAGE_CSP}; frame-ancestors ${APP}`, xfo: null });
   });
 
   it("a value that is neither on nor off never stops the Worker, and its one line is logged once per isolate without the value", async () => {

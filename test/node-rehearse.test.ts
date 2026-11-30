@@ -36,6 +36,7 @@ import {
   withCreditLineOf,
   withGonePanelOf,
   withFrameAncestorsOf,
+  framedPageEtag,
   NEW_GONE,
   OLD_GONE,
   CREDIT_LINE_HTML as REHEARSAL_CREDIT_LINE,
@@ -92,7 +93,7 @@ import {
 } from "../scripts/rehearse-upgrade.ts";
 import { configFromEnv, mailFromEnv, PROXY_HINT } from "../src/node/config.ts";
 import { linkOrigin, NO_MAIL } from "../src/mail.ts";
-import { CREDIT_LINE_HTML, NOT_FOUND_HTML, contentSecurityPolicy, pageHtml, tourFrameAncestors, type PageTour } from "../src/page.ts";
+import { CREDIT_LINE_HTML, NOT_FOUND_HTML, contentSecurityPolicy, framedEtagText, pageHtml, tourFrameAncestors, type PageTour } from "../src/page.ts";
 import { SHARE_TEXT } from "../src/media-page.ts";
 import { PLAYER_CSS_PATH, PLAYER_JS_PATH } from "../src/player/assets.ts";
 import { RESTRICT_SETTINGS, scratchSession } from "../scripts/rehearse-upgrade.ts";
@@ -1906,5 +1907,46 @@ describe("a tour page's policy that gained frame-ancestors, from the old build t
     expect(withFrameAncestorsOf("GET /t/:slug", html(`${OLD}; frame-ancestors 'none'`), html(`${OLD}; frame-ancestors 'none'; frame-ancestors 'self'`))).toBeNull();
     const body = compareAnswers([rec("k", "GET /t/:slug", html(OLD))], [rec("k", "GET /t/:slug", html(`${OLD}; frame-ancestors 'self'`, 200, "<!doctype html><title>Acmf</title>"))], NEW);
     expect([body.frameAncestors, body.problems.length]).toEqual([0, 1]);
+  });
+});
+
+describe("a tour page's ETag with frame-ancestors, from the old build to the new one (EMBEDDING off)", () => {
+  // Off, the server hashes the framing source with the page (framedEtagText, src/page.ts), so the
+  // ETag follows the frame-ancestors swap: from the old page's own hash to the framed hash of it.
+  const OLD = "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'";
+  const NEW = { allowAddedFields: true, allowPlayerNames: true, allowFontSrc: true, allowCreditLine: true, allowGonePanel: true, allowFrameAncestors: true };
+  const enc = (t: string) => new TextEncoder().encode(t);
+  const own = (t: string) => pageEtag(enc(t));
+  const framed = (t: string, s: string) => `"${createHash("sha256").update(framedEtagText(t, s)).digest("hex").slice(0, 32)}"`;
+  const page = (csp: string, body: string, etag: string) => answer(200, body, { "content-type": "text/html; charset=utf-8", "content-security-policy": csp, etag });
+  const tags = (h: string) => `<!doctype html><link rel="stylesheet" href="/player.${h}.css"><script src="/player.${h}.js" defer></script>`;
+
+  it("the rehearsal's rule is the server's", () => {
+    expect(framedPageEtag(enc("<p>x</p>"), "'self'")).toBe(framed("<p>x</p>", "'self'"));
+    expect(framedPageEtag(enc("<p>x</p>"), "https://app.example.com")).not.toBe(framedPageEtag(enc("<p>x</p>"), "'self'"));
+  });
+
+  it("follows to the framed hash of the same page, alone and with the player's new file names, counted apart", () => {
+    const body = "<!doctype html><title>Acme</title>";
+    for (const s of ["'self'", "https://app.example.com"]) {
+      const c = compareAnswers([rec("k", "GET /t/:slug", page(OLD, body, own(body)))], [rec("k", "GET /t/:slug", page(`${OLD}; frame-ancestors ${s}`, body, framed(body, s)))], NEW);
+      expect([c.frameAncestors, c.problems], s).toEqual([1, []]);
+    }
+    const a = tags("0123456789abcdef");
+    const b = tags("fedcba9876543210");
+    const c = compareAnswers([rec("k", "GET /t/:slug", page(OLD, a, own(a)))], [rec("k", "GET /t/:slug", page(`${OLD}; frame-ancestors 'self'`, b, framed(b, "'self'")))], NEW);
+    expect([c.playerNames, c.frameAncestors, c.problems]).toEqual([1, 1, []]);
+  });
+
+  it("refuses a stale or unframed ETag on the new side, and an old ETag that is not the old page's own", () => {
+    const body = "<!doctype html><title>Acme</title>";
+    for (const [what, before, after] of [
+      ["the new tag left as the old page's hash", own(body), own(body)],
+      ["the new tag framed with another source", own(body), framed(body, "https://app.example.com")],
+      ["an old tag that is not its page's own", '"0123"', framed(body, "'self'")],
+    ] as const) {
+      const c = compareAnswers([rec("k", "GET /t/:slug", page(OLD, body, before))], [rec("k", "GET /t/:slug", page(`${OLD}; frame-ancestors 'self'`, body, after))], NEW);
+      expect(c.problems.length, what).toBe(1);
+    }
   });
 });

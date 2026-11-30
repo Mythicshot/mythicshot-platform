@@ -230,6 +230,9 @@ mkdir ~/tours-release
 tar -xzf ~/demo-platform-<version>-cpanel.tgz -C ~/tours-release
 ```
 
+> [!warning] Tours embedded in other websites stop showing unless `EMBEDDING=on` is set first
+> From the version that adds the `EMBEDDING` setting, a tour shown inside another website stops showing there unless `EMBEDDING=on` is in the settings before the update: that site's visitors see their browser's page for a blocked frame in its place, with no message or fallback of ours. Add the line `EMBEDDING=on` to the settings file before step 3 to keep them.
+
 3. Run the update from the new copy. It shows both versions and asks before it starts.
 
 ```sh
