@@ -58,9 +58,18 @@ const ATTR: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '
 /** Text for a double-quoted HTML attribute value. */
 const attr = (s: string) => s.replace(/[&<>"']/g, (c) => ATTR[c]);
 
-/** The one line the founder pastes: the tour's public address, its title, the shape. */
+/** The frame's height in pixels at the reference width, for a website that drops the style. */
+export const embedHeight = (shape: { w: number; h: number }): number => Math.round((EMBED_REFERENCE_WIDTH * shape.h) / shape.w);
+
+/**
+ * The one line the founder pastes: the tour's public address, its title, the shape. The style
+ * sizes the frame by the shape at any width. Many editors drop a style from pasted code, and a
+ * frame with no size is drawn 300 by 150: the plain width and height attributes are what is left
+ * then, the full width and the height the shape has at the reference width. With the style kept,
+ * its "height:auto" lets the shape decide and the height attribute does nothing.
+ */
 export function embedSnippet(src: string, title: string, shape: { w: number; h: number }): string {
-  return `<iframe src="${attr(src)}" title="${attr(title)}" style="width:100%;aspect-ratio:${shape.w}/${shape.h};border:0" loading="lazy" allowfullscreen></iframe>`;
+  return `<iframe src="${attr(src)}" title="${attr(title)}" width="100%" height="${embedHeight(shape)}" style="width:100%;height:auto;aspect-ratio:${shape.w}/${shape.h};border:0" loading="lazy" allowfullscreen></iframe>`;
 }
 
 /** The same two functions for the Tours page's script (plain ES5, no module). */
@@ -93,6 +102,6 @@ export const EMBED_JS = `  // ---- The Embed box's snippet (src/embed.ts) ----
   }
 
   function embedSnippet(src, title, shape) {
-    return "<iframe src=\\"" + embedAttr(src) + "\\" title=\\"" + embedAttr(title) + "\\" style=\\"width:100%;aspect-ratio:" + shape.w + "/" + shape.h + ";border:0\\" loading=\\"lazy\\" allowfullscreen></iframe>";
+    return "<iframe src=\\"" + embedAttr(src) + "\\" title=\\"" + embedAttr(title) + "\\" width=\\"100%\\" height=\\"" + Math.round((EMBED_WIDTH * shape.h) / shape.w) + "\\" style=\\"width:100%;height:auto;aspect-ratio:" + shape.w + "/" + shape.h + ";border:0\\" loading=\\"lazy\\" allowfullscreen></iframe>";
   }
 `;
