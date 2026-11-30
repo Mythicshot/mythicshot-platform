@@ -28,7 +28,7 @@ const MEDIA_WORST_CREATE = 32;
 /** The calls of the worst request of each part sent straight to storage (src/media-direct.ts, pinned below). */
 const DIRECT_WORST = { capability: 3, address: 14, landed: 22, landedTaken: 20, deleteItem: 26, classicDelete: 10 } as const;
 /** The calls of the worst request of each step picture sent straight to storage (src/steps-direct.ts, pinned below), of the worst abort with addresses, and of a create that sweeps five stale uploads holding addresses. */
-const STEPS_WORST = { address: 15, landed: 18, landedTaken: 12, landedRefused: 15, abort: 26, expiryCreate: 23 } as const;
+const STEPS_WORST = { address: 17, landed: 20, landedTaken: 12, landedRefused: 15, abort: 26, expiryCreate: 23 } as const;
 const highest = new Map<string, number>();
 function noted(r: Call, route: string): Call {
   expect(r.calls, route).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
@@ -1058,7 +1058,29 @@ describe("the call budget, route by route", () => {
     const deadClaim = (deps: Deps, id: string, n: number, at: number) =>
       deps.db.run("INSERT INTO upload_step (upload_id, n, image_key, bytes, claim, claimed_at) VALUES (?, ?, ?, 1, ?, ?)", [id, n, `u/${id}/step-${String(n).padStart(3, "0")}.png`, "d".repeat(24), at]);
 
-    it("the worst address: a dead classic claim of the step released, an expired address of the step cleared, and the signing fails, so the new row is resolved again", async () => {
+    /**
+     * Two requests releasing one stale claim at once, at its worst for the one measured: its release finds
+     * the row changed (another request's claim stood there for that moment), it reads the step again,
+     * finds a stale claim once more, and releases that. Installed for the next release only.
+     */
+    function releaseRace(deps: Deps, id: string, staleAt: number) {
+      const realRun = deps.db.run.bind(deps.db);
+      let fired = false;
+      deps.db.run = async (sql, params) => {
+        if (!fired && sql.startsWith("DELETE FROM upload_step WHERE upload_id = ? AND n = ? AND stored_at IS NULL AND (claimed_at IS NULL OR claimed_at <=")) {
+          fired = true;
+          await realRun("UPDATE upload_step SET claimed_at = ? WHERE upload_id = ?", [deps.now(), id]);
+          const r = await realRun(sql, params);
+          await realRun("UPDATE upload_step SET claimed_at = ? WHERE upload_id = ?", [staleAt, id]);
+          deps.db.run = realRun;
+          return r;
+        }
+        return realRun(sql, params);
+      };
+      return { fired: () => fired };
+    }
+
+    it("the worst address: a dead classic claim of the step released (its first release racing another), an expired address of the step cleared, and the signing fails, so the new row is resolved again", async () => {
       const s = await directSite();
       const file = stepImage(v3.steps[0], 3);
       const declared = { bytes: file.byteLength, sha256: await sha256Hex(file) };
@@ -1069,9 +1091,12 @@ describe("the call budget, route by route", () => {
       const signer = s.deps.direct!;
       s.deps.direct = { ...signer, presignPut: async () => { throw new Error("signing failed"); }, inspect: (k, w) => signer.inspect(k, w), remove: (k) => signer.remove(k) };
       vi.spyOn(console, "error").mockImplementation(() => {});
+      const race = releaseRace(s.deps, id, T0);
       const worst = noted(await send(s.deps, "POST", `/api/v1/uploads/${id}/steps/1/address`, jsonOf(s.a.token, declared)), ADDRESS);
+      expect(race.fired()).toBe(true);
       expect(worst.status).toBe(500);
-      // 2 authentication, the upload, the dead claim's release, where the step stands, the rate limit,
+      // 2 authentication, the upload, the dead claim's release (refused: changed), the step read again and
+      // released, where the step stands, the rate limit,
       // recordPut's read, the old row's claim, its removal and its mark, the insert, then the new row
       // read back and resolved (its claim, its removal, its mark).
       expect(worst.calls).toBe(STEPS_WORST.address);
@@ -1127,6 +1152,7 @@ describe("the call budget, route by route", () => {
         expect((await s.sendPut(third.json.url, third.json.headers, file)).status).toBe(200);
         // A classic send of the step died after its claim, long enough ago to be released.
         await deadClaim(s.deps, three, 1, s.deps.now() - 60_000);
+        const race = releaseRace(s.deps, three, s.deps.now() - 60_000);
         s.deps.db.batch = async (stmts) => {
           if (stmts.some((x) => x.sql.startsWith("UPDATE direct_put SET landed_at"))) {
             s.deps.db.batch = realBatch;
@@ -1137,8 +1163,9 @@ describe("the call budget, route by route", () => {
         };
         const worst = noted(await send(s.deps, "POST", `/api/v1/uploads/${three}/steps/1/landed`, jsonOf(s.a.token, { address_id: third.json.address_id })), LANDED);
         s.deps.db.batch = realBatch;
+        expect(race.fired(), meanwhile).toBe(true);
         expect([worst.status, worst.json.error], meanwhile).toEqual([404, "not_found"]);
-        // The dead claim's release, then up to adopt's read back (which finds no mark), the row read again, the address resolved (its
+        // The dead claim's release racing another (refused, the step read again, released), then up to adopt's read back (which finds no mark), the row read again, the address resolved (its
         // claim, its removal, its mark: the claim finds it claimed already after an abort, so no removal
         // and no mark then) and what the upload became.
         expect(worst.calls, meanwhile).toBeLessThanOrEqual(STEPS_WORST.landed);

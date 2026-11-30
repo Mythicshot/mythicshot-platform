@@ -631,10 +631,25 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       // wrote the key after losing it and may have replaced the holder's bytes, so the
       // hash recorded for the key is made unknown: '' until the holder marks the step
       // stored (which turns it into null), null once it has.
+      //
+      // Since card U5 a stale claim may also be released by a step sent straight to storage
+      // (src/steps-direct.ts), whose row then names a key of its own: that row's hash was confirmed
+      // by the storage and is never touched here, and this request's key is no step's. While the
+      // upload is open, what it wrote is left for the commit (which removes the classic key of a step
+      // taken straight to storage) or the abort; when no row holds the step at all, it is removed now.
       const taken = () => apiError(409, "already_sent", `step ${n} was taken over by a later send`);
-      const holder = await deps.db.first("SELECT 1 AS x FROM upload_step WHERE upload_id = ? AND n = ?", [up.id, n]);
-      if (holder !== null) {
-        await deps.db.run("UPDATE upload_step SET sha256 = CASE WHEN stored_at IS NULL THEN '' ELSE NULL END WHERE upload_id = ? AND n = ?", [up.id, n]);
+      const holder = await deps.db.first<{ key: string | null; open: number }>(
+        "SELECT (SELECT image_key FROM upload_step WHERE upload_id = ? AND n = ?) AS key, EXISTS (SELECT 1 FROM upload WHERE id = ? AND workspace_id = ? AND closing_at IS NULL) AS open",
+        [up.id, n, up.id, auth.workspaceId],
+      );
+      if (holder !== null && holder.key !== null) {
+        if (holder.key === key) await deps.db.run("UPDATE upload_step SET sha256 = CASE WHEN stored_at IS NULL THEN '' ELSE NULL END WHERE upload_id = ? AND n = ? AND image_key = ?", [up.id, n, key]);
+        return taken();
+      }
+      if (holder !== null && holder.open === 1) {
+        // Open, and no row holds the step: its stale claim was released for a send straight to
+        // storage, which is taking the step over. What this request wrote is nobody's.
+        await deps.drafts.delete([key]);
         return taken();
       }
       if (up.replaces_chapter_id !== null && up.tour_id !== null) {
@@ -651,7 +666,10 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       } else {
         const prior = await committed(deps, auth, up.id);
         if (prior !== null) {
-          await deps.db.run("UPDATE step SET sha256 = NULL WHERE tour_id = ? AND image_key = ?", [prior.tour_id, key]);
+          const wiped = await deps.db.run("UPDATE step SET sha256 = NULL WHERE tour_id = ? AND image_key = ?", [prior.tour_id, key]);
+          // No step uses the key (the step was taken straight to storage under a key of its own): what
+          // this request wrote after the commit is nobody's, and goes.
+          if (wiped.changes === 0) await deps.drafts.delete([key]);
           return taken();
         }
       }
