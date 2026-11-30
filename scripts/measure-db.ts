@@ -312,6 +312,39 @@ function fillSiteAfter(f: Filler, rng: Rng, ctx: Ctx, site: SiteProfile, adminWo
   }
   siteCounters(f, rng, ctx);
   fillMonitor(f, rng, ctx);
+  fillJobs(f, adminUser);
+}
+
+/**
+ * The scheduled jobs (migration 0035, src/jobs.ts), as a site whose admin has used the card: the five
+ * rows of the schedule (the migration's own, written again here so every column is set somewhere: one
+ * job changed and on trial, one paused, one with Run now waiting, one running), each job's newest 50
+ * runs, the most kept, with a summary of counts as long as a billing sweep's, and the tick's one row.
+ */
+function fillJobs(f: Filler, adminUser: string): void {
+  f.exec("DELETE FROM job_schedule", []);
+  const slot = NOW - (NOW % 900_000);
+  const rows: [string, number, number, number, string | null, number | null, number | null, number | null, string | null, number | null, string | null][] = [
+    ["monitor", 1, 60, 0, null, null, null, null, null, null, null],
+    ["billing-sweep", 1, 720, 555, adminUser, NOW - 3 * DAY, null, null, null, NOW - 60_000, adminUser],
+    ["storage-sweep", 1, 1440, 570, null, null, null, NOW - 120_000, adminUser, null, null],
+    ["audit-trim", 0, 1440, 585, adminUser, NOW - 2 * DAY, null, null, null, null, null],
+    ["direct-sweep", 1, 15, 0, null, null, NOW - 30_000, null, null, null, null],
+  ];
+  for (const [job, enabled, every, at, by, changed, running, runAt, runBy, trialAt, trialBy] of rows) {
+    f.put(
+      "job_schedule",
+      "INSERT INTO job_schedule (job, enabled, every_minutes, at_minute, changed_by, changed_at, claimed_slot, running_since, run_queued_at, run_queued_by, trial_queued_at, trial_queued_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      [job, enabled, every, at, by, changed, slot, running, runAt, runBy, trialAt, trialBy],
+    );
+  }
+  for (const [job] of rows) {
+    for (let i = 0; i < 50; i++) {
+      const started = NOW - (i + 1) * 3_600_000;
+      f.put("job_history", "INSERT INTO job_history (job, started_at, ended_at, outcome, started_by, summary) VALUES (?, ?, ?, 'ok', 'timer', ?)", [job, started, started + 4_000, '{"looked":120,"warned":2,"held":1}'], true);
+    }
+  }
+  f.put("job_tick", "INSERT INTO job_tick (id, last_at) VALUES (1, ?)", [NOW - 600_000]);
 }
 
 /**

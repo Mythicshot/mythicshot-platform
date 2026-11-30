@@ -195,7 +195,14 @@ describe("the one factory", () => {
     // With FILE_STORE=r2 the start checks both role markers: a missing or wrong one stops it, R2 not answering does not.
     expect(entry).toContain("if (marks !== null && \"stop\" in marks) throw new Error(marks.stop);\n    if (marks !== null) console.error(marks.warn);");
     const admin = read("../src/node/admin.ts");
-    expect(admin.match(/const fileSettings = fileSettingsOrSay\(env, out\);\n\s+if \(fileSettings === null\) return 1;\n\s+const files = siteFileStores\(fileSettings, root, opts\.r2\);/g)?.length).toBe(3);
+    // billing-sweep and monitor read the settings and make the stores in one place; storage-sweep reads
+    // them first (its two halves, Plan 7c) and its sweep half makes the stores from what was read; the
+    // tick reads them the same way for the jobs that touch a file. Three stores are made in all.
+    expect(admin.match(/const fileSettings = fileSettingsOrSay\(env, out\);\n\s+if \(fileSettings === null\) return NOT_RUN;\n\s+const files = siteFileStores\(fileSettings, root, opts\.r2\);/g)?.length).toBe(2);
+    expect(admin).toContain("const fileSettings = fileSettingsOrSay(env, out);\n  if (fileSettings === null) return 1;\n  // Each half is recorded as its own scheduled job");
+    expect(admin).toContain('const f = fileSettingsOrSay(env, out);\n    if (f === null) throw new Error("tick: the file settings cannot be used");');
+    expect(admin.match(/siteFileStores\(/g)?.length).toBe(3);
+    expect(admin.match(/fileSettings: FileStoreSettings/g)?.length).toBe(2);
     for (const f of ["../src/node/entry.ts", "../src/node/admin.ts", "../src/node/config.ts"]) {
       expect(read(f), f).not.toMatch(/new NodeFileStore\(|r2Stores\(/);
     }

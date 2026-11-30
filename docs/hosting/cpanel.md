@@ -870,6 +870,20 @@ A site can ask everyone to agree to its terms before they use the dashboard (see
 
 **How to tell it worked:** the command prints `Published version 1 of the terms, "<your version label>" (trm_…).`, and the next time anyone signs in or opens a dashboard page, you included, the dashboard shows the terms with "I agree". A file that breaks a rule is refused with one line that names the line, such as `The terms were not published: line 4: this main point is empty.`, and nothing changes. `./cpanel.sh admin terms list` lists the versions and how many accounts agreed to each; `./cpanel.sh admin terms show <id>` prints one. To change the terms, publish a new file: every version is kept, and everyone is asked again. Connected computers keep working throughout.
 
+### Run the scheduled jobs
+
+The monitor, the billing sweep, the storage sweep, the audit trim and the upload clean-up run by the clock (see [Scheduled jobs](../../README.md#scheduled-jobs) in the README). One cron line runs them all: the site reads its own schedule at each run and runs what is due, and the Admin page's Scheduled jobs card shows and changes that schedule.
+
+1. In cPanel, open **Cron Jobs**, and add one entry that runs every 15 minutes (minute `*/15`, every hour, day, month and weekday), with this command:
+
+```sh
+/home/you/apps/tours/cpanel.sh admin tick >> /home/you/tick-output 2>&1
+```
+
+2. If the account already has cron entries for `admin monitor`, `admin billing-sweep`, `admin storage-sweep` or `admin audit-trim`, remove them once the new entry has run once. They do no harm meanwhile: each of their runs counts as that job's run, so nothing runs twice.
+
+**How to tell it worked:** after the next quarter hour, `tick-output` ends with a line such as `Tick done. Jobs run: 2. Failed: 0.`, and the Admin page's Scheduled jobs card says when each job last ran. A line `Tick done. Nothing was due.` is a tick with nothing to do. `The database is from an older version. Update the site first.` means the site was not updated to this version yet.
+
 ## What has been run where
 
 **Run by hand on real hosting,** on one shared cPanel account at one provider (CloudLinux, with the app run by Passenger):
