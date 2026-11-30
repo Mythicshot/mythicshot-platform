@@ -264,6 +264,8 @@ describe("the Embed box's size choice", () => {
     expect(tab.$("embed-size-fixed").checked).toBe(false);
     expect(tab.$("embed-fixed").shown).toBe(false);
     expect(tab.$("embed-code").value).toBe(FIT);
+    expect(tab.$("embed-hint-fit").shown).toBe(true);
+    expect(tab.$("embed-hint-fit").textContent).toBe("The tour takes the width of the column you put it in. ");
     expect(frameOf(tab).style.width ?? "").toBe("");
     const shows = tab.shows();
     for (const words of ["Fit the page's width", "Fixed size"]) expect(shows).toContain(words);
@@ -276,6 +278,10 @@ describe("the Embed box's size choice", () => {
     tab.$("embed-size-fixed").click();
     expect(tab.$("embed-fixed").shown).toBe(true);
     expect(tab.shows()).toContain("Width in pixels");
+    // The hint no longer says the tour takes the column's width; its second sentence stays.
+    expect(tab.$("embed-hint-fit").shown).toBe(false);
+    expect(tab.$("embed-hint").shown).toBe(true);
+    expect(tab.$("embed-hint").textContent).toContain("Anyone who can see your page can view the tour.");
     expect(tab.$("embed-width").value).toBe("880");
     expect(tab.$("embed-dims").textContent).toBe("880 × 656");
     expect(tab.$("embed-code").value).toBe(AT_880);
@@ -299,6 +305,7 @@ describe("the Embed box's size choice", () => {
     tab.$("embed-size-fit").click();
     expect(tab.$("embed-code").value).toBe(FIT);
     expect(tab.$("embed-fixed").shown).toBe(false);
+    expect(tab.$("embed-hint-fit").shown).toBe(true);
     expect(frameOf(tab).style.width).toBe("");
     // And to "Fixed size" again: the width typed is kept while the box is open.
     tab.$("embed-size-fixed").click();
@@ -352,6 +359,7 @@ describe("the Embed box's size choice", () => {
     await openEmbed(tab, 0);
     expect(tab.$("embed-size-fit").checked).toBe(true);
     expect(tab.$("embed-fixed").shown).toBe(false);
+    expect(tab.$("embed-hint-fit").shown).toBe(true);
     expect(tab.$("embed-width").value).toBe("880");
     expect(tab.$("embed-width-message").textContent).toBe("");
     expect(tab.$("embed-width").hasAttribute("aria-invalid")).toBe(false);

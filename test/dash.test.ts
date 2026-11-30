@@ -134,7 +134,9 @@ const TOURS_WORDING = [
   "Fixed size",
   "Width in pixels",
   "Code",
-  "The tour takes the width of the column you put it in. Anyone who can see your page can view the tour.",
+  // The hint's first sentence is its own part, hidden with "Fixed size" (5j).
+  "The tour takes the width of the column you put it in.",
+  "Anyone who can see your page can view the tour.",
   "How it looks",
   'Only people you chose can view this tour, so it cannot be embedded. To embed it, open Sharing and choose "Anyone with the link".',
   "Done",

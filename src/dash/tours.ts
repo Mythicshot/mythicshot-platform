@@ -152,7 +152,7 @@ ${shareHtml(TOUR_SHARING)}
         </div>
         <label class="field-label" for="embed-code">Code</label>
         <textarea class="field embed-code" id="embed-code" readonly rows="4" spellcheck="false" aria-describedby="embed-hint"></textarea>
-        <p class="hint" id="embed-hint">The tour takes the width of the column you put it in. Anyone who can see your page can view the tour.</p>
+        <p class="hint" id="embed-hint"><span id="embed-hint-fit">The tour takes the width of the column you put it in. </span>Anyone who can see your page can view the tour.</p>
         <p class="field-label" id="embed-look">How it looks</p>
         <div class="embed-pv" id="embed-preview" inert></div>
       </div>
@@ -1006,6 +1006,8 @@ ${E(embed, `${EMBED_JS}
     var field = $("embed-width");
     var line = $("embed-width-message");
     $("embed-fixed").hidden = !fixed;
+    // The column's width is the fitting code's alone: with a fixed size the hint does not say it.
+    $("embed-hint-fit").hidden = fixed;
     var typed = fixed ? embedWidthOf(field.value) : embedding.width;
     if (typed === null) {
       field.setAttribute("aria-invalid", "true");
@@ -1028,6 +1030,7 @@ ${E(embed, `${EMBED_JS}
     sayIn($("embed-width-message"), "");
     $("embed-dims").textContent = "";
     $("embed-fixed").hidden = true;
+    $("embed-hint-fit").hidden = false;
   }
 
   // Embed… in a published tour's More. A public tour with a link gets the code and the preview;

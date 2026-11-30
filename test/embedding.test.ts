@@ -26,9 +26,9 @@ const ON: Partial<Config> = { embedding: true };
 
 /** A tour page's policy before the switch (and with it on): no frame-ancestors. */
 const PAGE_CSP = "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'";
-/** The Tours page's script and document with embedding on, by hash and length. The script's pin was taken again when the snippet gained its width and height attributes, and both pins again when the Embed box gained its size choice (5j). */
-const TOURS_JS_BEFORE = { sha256: "e76ccd8480e61f3686a9522af3c6329a76aa01582442b3e075ced730d62fa980", length: 77135 };
-const TOURS_HTML_BEFORE = { sha256: "b59608edfaacdd36e0533b6124b52d13c13c869ceebae2f0ba86f2a6261242f4", length: 10222 };
+/** The Tours page's script and document with embedding on, by hash and length. The script's pin was taken again when the snippet gained its width and height attributes, and both pins again when the Embed box gained its size choice (5j), with the hint's first sentence hidden for a fixed size. */
+const TOURS_JS_BEFORE = { sha256: "07464eb4a96a81f03fb639f24c9d6af5ec96cd2467e821a0b07ee98ff555cb14", length: 77314 };
+const TOURS_HTML_BEFORE = { sha256: "a5eb8afea1c5ca3020967995d39d7d44308259c00cf6e1dd1ae97511b19c1326", length: 10255 };
 /** The same with embedding off, taken before the Embed box gained its size choice (5j): the choice leaves no trace there. */
 const TOURS_JS_NO_EMBED_PIN = { sha256: "39892967c32699c21d4b6821c8e14d5807d2cbbc77cb83a54c8d260fd9087f00", length: 68744 };
 const TOURS_HTML_NO_EMBED_PIN = { sha256: "3d4fb252ae3d4e13302a665b01ac085f59d9b58618c339aad2b9c6175aad1c4a", length: 7974 };
