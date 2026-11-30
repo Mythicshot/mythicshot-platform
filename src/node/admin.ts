@@ -63,7 +63,7 @@ import { makeFileStores, siteDirect, siteFileStores, type FileStoreSettings, typ
 import { directSweepLines, dueDirect, resolveUnreadable, sweepDirectAll, unreadableLine } from "../direct-record.ts";
 import { noteJobEnded, noteJobRan } from "../job-runs.ts";
 import { auditTrimCounts, billingCounts, directCounts, monitorCounts, storageCounts } from "../job-counts.ts";
-import { LEASE_HOSTING_MS, commandRunEnded, commandRunStarted, commandState, forcedRunStarted, stopJobs, type Counts, type ScheduledJob } from "../jobs.ts";
+import { LEASE_HOSTING_MS, commandRunEnded, commandRunStarted, commandState, fallbackRunStarted, forcedRunStarted, stopJobs, type Counts, type ScheduledJob } from "../jobs.ts";
 import { JOB_WORDS } from "../monitor-mail.ts";
 import { runTick, type JobRunner } from "../tick.ts";
 import { byPrefix, checkMarkers, holdsOtherKind, listFor, mirror, r2Probe, readMarker, reasonWords, writeMarker, type Listing, type MarkerCheck, type MirrorCounts } from "./file-tools.ts";
@@ -878,16 +878,18 @@ async function billingRun(dryRun: boolean, db: NodeDb, config: Config, env: Node
  * the timer job "direct-sweep" (src/job-runs.ts); a dry run counts what is due and changes nothing. With the files on
  * disk it makes no call and says nothing. Prints the lines, counts only. Exit 0 when the sweep ran.
  */
-async function storageSweepCommand(how: How | "fallback", db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
+async function storageSweepCommand(how: How, db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
   // Once the scheduled jobs are started, the tick runs both halves: one line, nothing run (unless the timer stopped).
   if (how === "timer") {
     const state = await commandState(db, Date.now());
+    if (state.unreadable) {
+      out(TICK_SAID.unreadable);
+      return 1;
+    }
     if (state.started && !state.timerStopped) {
       out(TICK_SAID.byTick("storage-sweep"));
       return 0;
     }
-    if (state.timerStopped) out(TICK_SAID.timerStopped("storage-sweep"));
-    how = "fallback";
   }
   const fileSettings = fileSettingsOrSay(env, out);
   if (fileSettings === null) return 1;
@@ -895,7 +897,7 @@ async function storageSweepCommand(how: How | "fallback", db: NodeDb, config: Co
   // Each half is recorded as its own scheduled job (Plan 7c): the storage sweep, then the clean-up where there is one.
   const code = await recorded(db, "storage-sweep", how, out, () => storageRun(dryRun, db, config, env, fileSettings, opts, out));
   if (siteDirect(fileSettings, opts.r2) === undefined) return code;
-  await recorded(db, "direct-sweep", how, out, () => directRun(dryRun, db, config, fileSettings, opts, out));
+  await recorded(db, "direct-sweep", how, out, () => directRun(dryRun, db, config, fileSettings, opts, out), undefined, false);
   return code;
 }
 
@@ -966,21 +968,32 @@ const howOf = (p: { dryRun: boolean; force: boolean }): How => (p.dryRun ? "dry"
  * the tick runs the job, so it runs nothing and says so in one line (exit 0). With --force: by hand,
  * recorded as such, only while no run of the job holds its mark. Recording never fails the command.
  */
-async function recorded(db: NodeDb, job: ScheduledJob, how: How | "fallback", out: (line: string) => void, work: () => Promise<RunDone>, now: () => number = () => Date.now()): Promise<number> {
+async function recorded(db: NodeDb, job: ScheduledJob, how: How, out: (line: string) => void, work: () => Promise<RunDone>, now: () => number = () => Date.now(), say = true): Promise<number> {
   const clock = { db, now };
   let started: number | null = null;
-  if (how === "fallback") {
-    // storage-sweep said its line already: it runs, with the normal claim.
-    started = await commandRunStarted(clock, job);
-  } else if (how === "timer") {
+  if (how === "timer") {
     const state = await commandState(db, now());
+    if (state.unreadable) {
+      if (say) out(TICK_SAID.unreadable);
+      return 1;
+    }
     if (state.started && !state.timerStopped) {
-      out(TICK_SAID.byTick(job));
+      if (say) out(TICK_SAID.byTick(job));
       return 0;
     }
-    // Started, but the timer stopped: this line runs its job after all, and says so.
-    if (state.timerStopped) out(TICK_SAID.timerStopped(job));
-    started = await commandRunStarted(clock, job);
+    if (state.timerStopped) {
+      // Started, but the timer stopped: this line runs its job after all, with the tick's own claim:
+      // never a job paused on the card, never a slot the tick ran meanwhile.
+      const fallback = await fallbackRunStarted(clock, job);
+      if (fallback === "paused" || fallback === "taken") {
+        if (say) out(fallback === "paused" ? TICK_SAID.paused(job) : TICK_SAID.taken(job));
+        return 0;
+      }
+      if (say) out(TICK_SAID.timerStopped(job));
+      started = fallback;
+    } else {
+      started = await commandRunStarted(clock, job);
+    }
   } else if (how === "force") {
     const forced = await forcedRunStarted(clock, job);
     if (forced === "busy") {
@@ -1009,6 +1022,9 @@ export const TICK_SAID = {
   byTick: (job: ScheduledJob) => `${JOB_WORDS[job === "direct-sweep" ? "storage-sweep" : job]} is run by the scheduled jobs now; this line can be removed. Use --force to run it by hand.`,
   busy: (job: ScheduledJob) => `${JOB_WORDS[job]} is running just now. Nothing was done; run this again in a minute.`,
   timerStopped: (job: ScheduledJob) => `${JOB_WORDS[job === "direct-sweep" ? "storage-sweep" : job]}: the timer has not ticked for 45 minutes, so this line ran it.`,
+  paused: (job: ScheduledJob) => `${JOB_WORDS[job === "direct-sweep" ? "storage-sweep" : job]} is paused on the Admin page, so this line did not run it.`,
+  taken: (job: ScheduledJob) => `${JOB_WORDS[job === "direct-sweep" ? "storage-sweep" : job]} ran in its slot already. Nothing was run.`,
+  unreadable: "Could not tell whether the scheduled jobs are started. Nothing was run.",
   stopped: "The scheduled jobs are stopped: the tick only notes that it ran, and the separate commands run their jobs again.",
   notStartedStop: "The scheduled jobs were not started. Nothing was changed.",
   unknown:

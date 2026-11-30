@@ -919,7 +919,9 @@ async function readJobsSchedule(deps: Deps): Promise<CheckContext["schedule"]> {
  * no warning and removes nothing) is never forgotten (Plan 7c).
  */
 async function pausedStep(ctx: CheckContext, send: Send, room: (cost: number) => boolean, s: MonitorSummary): Promise<void> {
-  const paused = (ctx.schedule?.rows ?? []).filter((r) => r.enabled === 0);
+  // Only while the scheduled jobs are started: after jobs-stop the separate commands run a paused job again.
+  if (ctx.schedule?.startedAt == null) return;
+  const paused = (ctx.schedule.rows ?? []).filter((r) => r.enabled === 0);
   if (paused.length === 0) return;
   if (!room(3)) {
     s.stoppedEarly = true;

@@ -36,6 +36,9 @@ describe("the monitor and the scheduled jobs", () => {
     await m.run();
     expect((await m.result())!.text).toBe(`The storage sweep has not run since 27 Nov 2026 10:00 UTC.`);
     await m.deps.db.run("UPDATE job_schedule SET enabled = 0, paused_at = ? WHERE job = 'storage-sweep'", [m.now()]);
+    await m.deps.db.run("INSERT INTO job_tick (id, last_at, started_at) VALUES (1, ?, ?)", [m.now(), m.now()]);
+    // Started; the other jobs took their slots, so none is late by its schedule.
+    await m.deps.db.run("UPDATE job_schedule SET claimed_slot = ? WHERE job <> 'storage-sweep'", [m.now() + 2 * DAY]);
     m.at(m.now() + HOUR);
     await m.run();
     expect(await m.result()).toEqual({ result: "ok", text: "every timer job ran in time" });
@@ -46,6 +49,7 @@ describe("the monitor and the scheduled jobs", () => {
     // The trim was paused on the 28th; its schedule was changed later, on the 30th, which leaves since when it is paused as it was.
     await m.deps.db.run("UPDATE job_schedule SET enabled = 0, paused_at = ?, changed_at = ? WHERE job = 'audit-trim'", [Date.UTC(2026, 10, 28, 14, 0), Date.UTC(2026, 10, 30, 8, 0)]);
     await m.deps.db.run("UPDATE job_schedule SET enabled = 0, paused_at = ? WHERE job = 'billing-sweep'", [Date.UTC(2026, 10, 29, 8, 30)]);
+    await m.deps.db.run("INSERT INTO job_tick (id, last_at, started_at) VALUES (1, ?, ?)", [m.now(), m.now()]);
     await m.run();
     const paused = (all: { subject: string; text: string }[]) => all.filter((x) => x.subject === "Mythicshot timer jobs: paused");
     expect(paused(m.sent())).toEqual([
@@ -94,6 +98,17 @@ describe("the monitor and the scheduled jobs", () => {
     m.at(Date.UTC(2026, 10, 30, 11, 31));
     await m.run();
     expect(await m.result()).toEqual({ result: "ok", text: "every timer job ran in time" });
+  });
+
+  it("after jobs-stop (not started), a job paused earlier is watched again and named in no paused mail; the paused flag stays for a new Start", async () => {
+    const m = await setup();
+    await m.deps.db.run("INSERT INTO job_tick (id, last_at, started_at) VALUES (1, ?, NULL)", [m.now()]);
+    await m.deps.db.run("UPDATE job_schedule SET enabled = 0, paused_at = ? WHERE job = 'storage-sweep'", [m.now() - DAY]);
+    for (const st of [jobRanStatement("storage-sweep", m.now() - 3 * DAY), jobEndedStatement("storage-sweep", m.now() - 3 * DAY)]) await m.deps.db.run(st.sql, st.params);
+    await m.run();
+    expect((await m.result())!.text).toBe("The storage sweep has not run since 27 Nov 2026 10:00 UTC.");
+    expect(m.sent().filter((x) => x.subject === "Mythicshot timer jobs: paused")).toEqual([]);
+    expect((await m.deps.db.first<{ enabled: number }>("SELECT enabled FROM job_schedule WHERE job = 'storage-sweep'"))!.enabled).toBe(0);
   });
 
   it("on a database without the schedule, the monitor runs and says what it said before", async () => {

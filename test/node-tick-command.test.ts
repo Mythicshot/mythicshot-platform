@@ -244,12 +244,50 @@ describe("the separate commands, still run by their own cron lines", () => {
     expect((await run(s.env, ["jobs-stop", "now"])).code).toBe(2);
   });
 
-  it("when the start cannot be read for any reason but a missing table, a separate command fails closed: it does not run its job", async () => {
+  it("when the start cannot be read for any reason but a missing table, a separate command runs nothing, says so and exits 1, never started or started", async () => {
     const { commandState } = await import("../src/jobs.ts");
-    const broken = { first: async () => { throw new Error("database disk image is malformed"); } };
-    expect(await commandState(broken, Date.now())).toEqual({ started: true, timerStopped: false });
+    const broken = { first: async () => { throw new Error("database is locked"); } };
+    expect(await commandState(broken, Date.now())).toEqual({ started: false, timerStopped: false, unreadable: true });
     const missing = { first: async () => { throw new Error("no such table: job_tick"); } };
-    expect(await commandState(missing, Date.now())).toEqual({ started: false, timerStopped: false });
+    expect(await commandState(missing, Date.now())).toEqual({ started: false, timerStopped: false, unreadable: false });
+    for (const started of [false, true]) {
+      const s = await site();
+      if (started) start(s.dir, Date.now() - 60_000);
+      // The read of the start fails (here a column it reads is gone, as any read error but a missing table would).
+      exec(s.dir, "ALTER TABLE job_tick RENAME COLUMN started_at TO started_at_gone");
+      expect(await run(s.env, ["billing-sweep"]), String(started)).toEqual({ code: 1, lines: ["Could not tell whether the scheduled jobs are started. Nothing was run."] });
+      expect(rowsOf(s.dir, "SELECT * FROM job_history")).toEqual([]);
+    }
+  });
+
+  it("after Start, with no tick for 45 minutes, an old line runs nothing for a job paused on the card, and says so", async () => {
+    const s = await site();
+    start(s.dir, Date.now() - 3_600_000);
+    exec(s.dir, "UPDATE job_schedule SET enabled = 0, paused_at = ? WHERE job = 'billing-sweep'", [Date.now() - 3_600_000]);
+    expect(await run(s.env, ["billing-sweep"])).toEqual({ code: 0, lines: ["The billing sweep is paused on the Admin page, so this line did not run it."] });
+    expect(rowsOf(s.dir, "SELECT * FROM job_history")).toEqual([]);
+  });
+
+  it("the 45-minute fallback takes a real claim: when the tick comes back and runs the slot first, the old line runs nothing; and the other way round", async () => {
+    const s = await site();
+    start(s.dir, Date.now() - 3_600_000);
+    // The tick comes back and takes the storage sweep's nearest slot; then the old line runs nothing.
+    const { slotAtOrBefore, slotAfter } = await import("../src/jobs.ts");
+    const now = Date.now();
+    const row = (await schedule(s.dir)).find((r) => r.job === "storage-sweep")!;
+    const after = slotAfter(now, row.every_minutes, row.at_minute);
+    const nearest = after - now < (row.every_minutes * MIN) / 2 ? after : slotAtOrBefore(now, row.every_minutes, row.at_minute);
+    exec(s.dir, "UPDATE job_schedule SET claimed_slot = ? WHERE job = 'storage-sweep'", [nearest]);
+    expect(await run(s.env, ["storage-sweep"])).toEqual({ code: 0, lines: ["The storage sweep ran in its slot already. Nothing was run."] });
+    // A run that holds the mark: nothing either.
+    exec(s.dir, "UPDATE job_schedule SET claimed_slot = NULL, running_since = ? WHERE job = 'storage-sweep'", [Date.now() - 60_000]);
+    expect((await run(s.env, ["storage-sweep"])).lines).toEqual(["The storage sweep ran in its slot already. Nothing was run."]);
+    // The old line first: it takes the slot, and the tick that comes back does not run the job for it.
+    exec(s.dir, "UPDATE job_schedule SET running_since = NULL WHERE job = 'storage-sweep'");
+    expect((await run(s.env, ["storage-sweep"])).lines[0]).toBe("The storage sweep: the timer has not ticked for 45 minutes, so this line ran it.");
+    expect((await schedule(s.dir)).find((r) => r.job === "storage-sweep")!.claimed_slot).toBe(nearest);
+    const tick = await run(s.env, ["tick"]);
+    expect(tick.lines.filter((l) => l.startsWith("Mail is off, so no storage mail"))).toEqual([]);
   });
 
   it("a trim stopped by its safety limit from the tick keeps its record ok with its reason, and the tick exits 1 as the command does", async () => {

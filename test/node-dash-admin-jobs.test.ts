@@ -220,7 +220,7 @@ describe("the scheduled jobs card", () => {
     expect(rows[0][2]).toBe("12 minutes ago | All checks passed");
     tab.$("jobs-start-go").click();
     await drain(tab);
-    expect(tab.$("jobs-message").textContent).toBe("No timer has ticked in the last 20 minutes. Add the timer first, then start.");
+    expect(tab.$("jobs-message").textContent).toBe("The timer has not ticked twice yet. Add the timer, wait for two ticks, then start.");
     tab.$("jobs-start-go").click();
     await drain(tab);
     expect(tab.$("jobs-start").shown).toBe(false);

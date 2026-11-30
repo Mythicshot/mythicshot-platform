@@ -192,7 +192,7 @@ export function jobsRoutes(app: Hono, deps: Deps): void {
       if (isBeforeJobs(err)) return notReady();
       throw err;
     }
-    if (r === "no_tick") return apiError(409, "no_tick", "no timer has ticked in the last 20 minutes; add the timer first, then start");
+    if (r === "no_tick") return apiError(409, "no_tick", "The timer has not ticked twice yet. Add the timer, wait for two ticks, then start.");
     return json(200, { started: true, changed: r === "started" });
   });
 

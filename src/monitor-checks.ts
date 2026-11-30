@@ -473,7 +473,9 @@ export const timerJobsCheck: Check = {
     const keys: string[] = [];
     const expected = expectedJobs(ctx);
     // A job paused on the Admin page (Plan 7c) is no job that failed to run: the weekly mail names it.
-    const paused = new Set((ctx.schedule?.rows ?? []).filter((r) => r.enabled === 0).map((r) => r.job as string));
+    // Only while the scheduled jobs are started: after jobs-stop the separate commands run it again.
+    const started = ctx.schedule?.startedAt != null;
+    const paused = new Set((started ? (ctx.schedule?.rows ?? []) : []).filter((r) => r.enabled === 0).map((r) => r.job as string));
     for (const job of JOBS) {
       const startKey = `job:${job}:expected`;
       const endKey = `job:${job}:expected-end`;

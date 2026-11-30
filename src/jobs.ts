@@ -211,17 +211,17 @@ export async function readState(db: Pick<Db, "all">): Promise<ScheduleState> {
 /**
  * What a separate command needs to know: whether the scheduled jobs were started, and whether the timer
  * stopped since (no tick for TICK_STOPPED_MS, so the command runs its job after all). One call. On a
- * database without the schedule: not started. On any other error it fails closed: started, timer
- * running, so the command never runs a job the tick runs (or that is paused) because a read failed.
+ * database without the schedule: not started. On any other error, `unreadable`: the command runs
+ * nothing and says it could not tell (it never guesses either way).
  */
-export async function commandState(db: Pick<Db, "first">, now: number): Promise<{ started: boolean; timerStopped: boolean }> {
+export async function commandState(db: Pick<Db, "first">, now: number): Promise<{ started: boolean; timerStopped: boolean; unreadable: boolean }> {
   try {
     const t = await db.first<{ started_at: number | null; last_at: number | null }>("SELECT started_at, last_at FROM job_tick WHERE id = 1");
     const started = t !== null && t.started_at !== null;
-    return { started, timerStopped: started && (t!.last_at === null || now - t!.last_at >= TICK_STOPPED_MS) };
+    return { started, timerStopped: started && (t!.last_at === null || now - t!.last_at >= TICK_STOPPED_MS), unreadable: false };
   } catch (err) {
-    if (isBeforeJobs(err)) return { started: false, timerStopped: false };
-    return { started: true, timerStopped: false };
+    if (isBeforeJobs(err)) return { started: false, timerStopped: false, unreadable: false };
+    return { started: false, timerStopped: false, unreadable: true };
   }
 }
 
@@ -498,6 +498,36 @@ export async function forcedRunStarted(deps: { db: Pick<Db, "run">; now: () => n
   if (claimed !== 1) return "busy";
   try {
     const s = startStatement(job, now, "manual");
+    await deps.db.run(s.sql, s.params);
+  } catch {
+    // The mark is set: the end clears it whatever happened to the record.
+  }
+  return now;
+}
+
+/**
+ * After Start, when the timer stopped, a separate command runs its job after all (src/node/admin.ts):
+ * only with a real claim, as the tick's, in ONE statement: the job is on, no run holds its mark, and its
+ * nearest slot is not taken yet; it then takes that slot and marks the job running, and a record started
+ * by the timer begins. `paused` for a job that is off; `taken` when the slot was run already or a run
+ * holds the mark (a tick that came back first); null when nothing can be read or recorded.
+ */
+export async function fallbackRunStarted(deps: { db: Pick<Db, "run" | "first">; now: () => number }, job: ScheduledJob): Promise<number | "paused" | "taken" | null> {
+  const now = deps.now();
+  try {
+    const r = await deps.db.run(
+      `UPDATE job_schedule SET running_since = ?, claimed_slot = ${SLOT_NEAREST_SQL} WHERE job = ? AND enabled = 1 AND ${FREE_SQL} AND (claimed_slot IS NULL OR claimed_slot < ${SLOT_NEAREST_SQL})`,
+      [now, now, now, now, now, job, now - RUNNING_STALE_MS, now + AHEAD_TOLERANCE_MS, now, now, now, now],
+    );
+    if (r.changes !== 1) {
+      const row = await deps.db.first<{ enabled: number }>("SELECT enabled FROM job_schedule WHERE job = ?", [job]);
+      return row !== null && row.enabled !== 1 ? "paused" : "taken";
+    }
+  } catch {
+    return null;
+  }
+  try {
+    const s = startStatement(job, now, "timer");
     await deps.db.run(s.sql, s.params);
   } catch {
     // The mark is set: the end clears it whatever happened to the record.

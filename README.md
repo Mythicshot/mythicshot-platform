@@ -910,9 +910,9 @@ Nothing changes by itself on an update: until an admin presses **Start scheduled
 2. Add the tick's cron line (below), or deploy the Worker with its Cron Trigger.
 3. Wait for one tick: the card's line names no timer problem, and on the hosting `tick-output` says `Tick noted.`
 4. Press **Start scheduled jobs** on the Admin page.
-5. Remove the old cron lines whenever you like. Should the timer stop after Start (no tick for 45 minutes), an old line still in place runs its job after all and says so: `<Job>: the timer has not ticked for 45 minutes, so this line ran it.`
+5. Remove the old cron lines whenever you like. Should the timer stop after Start (no tick for 45 minutes), an old line still in place runs its job after all, with the tick's own claim, and says so: `<Job>: the timer has not ticked for 45 minutes, so this line ran it.` It never runs a job paused on the card (`<Job> is paused on the Admin page, so this line did not run it.`), nor a slot a tick ran meanwhile. When a command cannot read whether the jobs are started it runs nothing, says `Could not tell whether the scheduled jobs are started. Nothing was run.` and exits 1.
 
-The way back is the operator's command `jobs-stop` (`./cpanel.sh admin jobs-stop`): it clears the start (recorded as `jobs_stopped`), the tick only notes itself again, and the separate commands run their jobs again.
+The way back is the operator's command `jobs-stop` (`./cpanel.sh admin jobs-stop`): it clears the start (recorded as `jobs_stopped`), the tick only notes itself again, and the separate commands run their jobs again. A job paused on the card stays marked paused and is paused again after a new Start; meanwhile its old line runs it, and the monitor watches it as before.
 
 Once started, the card shows a caution line when no tick was noted for 45 minutes: nothing runs then. Nothing inside the site can mail about a stopped timer, since the timer is what runs the monitor: let an outside uptime check watch the site (for instance a service that alarms when `/healthz` stops answering, or when a heartbeat from the hosting's cron stops).
 

@@ -401,7 +401,7 @@ const ADMIN_TEXT: Record<string, string> = {
   trimBadSetting: "Could not run: AUDIT_KEEP_DAYS cannot be used",
   trimNoRoom: "Could not run: too little of its call budget was left; it goes on at the next tick",
   didNotFinish: "Did not finish",
-  noTick: "No timer has ticked in the last 20 minutes. Add the timer first, then start.",
+  noTick: "The timer has not ticked twice yet. Add the timer, wait for two ticks, then start.",
   timerBefore: "The timer has not ticked since ",
   timerAfter: ". Nothing runs until it does.",
   starting: "Starting…",
