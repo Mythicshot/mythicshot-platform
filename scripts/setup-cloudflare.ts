@@ -13,10 +13,11 @@
 // secret and prints the setup wizard's address and the code once. status only reads.
 // update applies new migrations, then deploys.
 //
-// Every run that writes wrangler.deploy.jsonc rebuilds it from wrangler.jsonc and keeps what
-// the install's file has that this command does not set itself (readInstall, keptFrom): every
-// var whatever its name, a schedule under "triggers", a binding beside the template's own,
-// and any setting the template does not have. A secret's name (SECRET_NAMES) is never written.
+// Every run that writes wrangler.deploy.jsonc merges it from wrangler.jsonc and the install's
+// own file (deployConfig): every var whatever its name, the install's entries for DB, DRAFTS and
+// PUB as they are, every binding it added (its own wins a name clash), a schedule under
+// "triggers", workers_dev when set, and any setting the template does not have. Comments in
+// the file are not kept. A secret's name (SECRET_NAMES, any case, any vars block) is never written.
 //
 // Safety rules this script keeps:
 // - It never deletes a database, bucket, Worker or secret, and never recreates one that
@@ -193,6 +194,25 @@ export function stripJsonComments(text: string): string {
   return out;
 }
 
+/** Removes commas that stand right before a closing } or ], outside strings: Wrangler accepts them. */
+function stripTrailingCommas(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j;
+    } else if (c === ",") {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] !== "}" && text[j] !== "]") out += c;
+    } else out += c;
+  }
+  return out;
+}
+
 type Json = Record<string, any>;
 
 /**
@@ -213,46 +233,50 @@ export type Install = {
    */
   hostVars?: Record<string, unknown>;
   /**
-   * Every other var the install's file holds, whatever its name (KEPT_VARS lists the ones
-   * the app is known to read), except a secret's name (SECRET_NAMES): set by hand, kept
-   * exactly as found, never checked or shown here.
+   * Every other top-level var the install's file holds, whatever its name, except a secret's
+   * name (SECRET_NAMES, in any case): kept exactly as found, never checked or shown here.
+   * Informational: the file written is merged from the install's file itself (deployConfig).
    */
   keptVars?: Record<string, unknown>;
-  /**
-   * The rest of the install's file that this command does not set itself, kept exactly as
-   * found (keptFrom): a top-level setting wrangler.jsonc does not have (a schedule under
-   * "triggers", "keep_vars", "limits", another kind of binding), a binding beside the
-   * template's own in a list the template has, and a cron beside the template's own.
-   */
-  kept?: Json;
 };
 
 /** The two address vars this command keeps but never sets. */
 const HOST_VARS = ["TOURS_HOST", "APP_HOST"] as const;
 
 /**
- * The top-level settings of wrangler.deploy.jsonc this command sets itself: the name, the
- * address (routes), workers.dev, and the vars (merged on their own). Every other setting
- * either comes from wrangler.jsonc (a setting the template has) or is the install's own.
+ * The top-level settings of wrangler.deploy.jsonc this command sets itself: the name and the
+ * address (routes). workers_dev and the vars are merged on their own (deployConfig). Every
+ * other setting is merged from wrangler.jsonc and the install's file (mergeValue).
  */
 const OWNED_KEYS = ["name", "routes", "workers_dev", "vars"];
 
 /**
- * The names of every Worker secret the app reads. A secret lives on the Worker, set with
- * `wrangler secret put`, never in a Wrangler file: one written as a var in either file is
- * warned about by name and never copied into the file this command writes. A deploy keeps
- * the Worker's secrets, and this command never puts (except SETUP_CODE in setup), deletes
- * or reads a secret's value.
+ * The names of every Worker secret the app reads. A secret is set on the Worker with
+ * `wrangler secret put`. One written as a var, in any case, in any vars block of either
+ * file (top-level or under env.<name>), is warned about by name and place, never by value,
+ * and left out of the file this command writes. This command never puts a secret except
+ * SETUP_CODE in setup, and never deletes or reads one. That a deploy keeps the Worker's
+ * secrets is read from the installed Wrangler, not tried against an account.
  */
 export const SECRET_NAMES = ["SETUP_CODE", "SMTP_PASSWORD", "SMTP2_PASSWORD", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"] as const;
 
+/** The secret a var name stands for, compared without regard to case, or null. */
+function secretOf(name: string): string | null {
+  return SECRET_NAMES.find((s) => s === name.toUpperCase()) ?? null;
+}
+
+/** A var name that looks like a secret's: kept, but warned about (looksSecretLine). */
+const LOOKS_SECRET = /SECRET|PASSWORD|TOKEN|PRIVATE_KEY|API_KEY|ACCESS_KEY/i;
+/** Vars the app reads whose names match LOOKS_SECRET's words but which are not secrets. */
+const NOT_SECRET = ["STRIPE_PUBLISHABLE_KEY", "R2_ACCOUNT_ID", "R2_PRIVATE_BUCKET"];
+
 /**
- * The vars wrangler.jsonc does not carry which the app is known to read, set by hand on an
- * install that wants them. `update` keeps every var the install's file holds, these and any
- * other; the list is what the pinned test in test/node-setup-cloudflare.test.ts checks the
- * app's settings against, so a new setting has to be classified here or in SECRET_NAMES.
- * IMG_HOST, the optional third address, is one of them: an install sets it by hand beside
- * TOURS_HOST and APP_HOST.
+ * A documented list, which controls nothing: `update` keeps every var the install's file
+ * holds, these and any other. It names the vars wrangler.jsonc does not carry which the app
+ * is known to read, and the pinned test in test/node-setup-cloudflare.test.ts checks every
+ * setting the app reads against it and SECRET_NAMES, so a new setting has to be listed in
+ * one of the two. IMG_HOST, the optional third address, is one of them: an install sets it
+ * by hand beside TOURS_HOST and APP_HOST.
  */
 export const KEPT_VARS = [
   "STORAGE_ALLOWANCE_BYTES", "SITE_HOST", "INVITE_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS", "HOME_URL", "SOURCE_URL",
@@ -273,64 +297,147 @@ export const KEPT_VARS = [
   "AUDIT_KEEP_DAYS", "AUDIT_TRIM", "AUDIT_TRIM_ALLOW_DUE",
 ] as const;
 
-/** A binding list: an array whose entries carry a "binding" name, such as d1_databases or r2_buckets. */
-function bindingNames(list: unknown): Set<string> {
-  const names = new Set<string>();
-  if (Array.isArray(list)) for (const x of list) if (x && typeof x === "object" && typeof x.binding === "string") names.add(x.binding);
-  return names;
+/** The bindings wrangler.jsonc carries that this command names: their names come from the install. */
+const OWN_BINDINGS: Record<string, string[]> = { d1_databases: ["DB"], r2_buckets: ["DRAFTS", "PUB"] };
+
+const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** What names an entry of a list: its binding, name, tag or queue, in that order; null for none. */
+function identity(x: unknown): string | null {
+  if (!isObject(x)) return null;
+  for (const k of ["binding", "name", "tag", "queue"]) if (typeof x[k] === "string") return `${k}:${x[k]}`;
+  return null;
 }
 
-function isBindingList(list: unknown): boolean {
-  return Array.isArray(list) && list.length > 0 && bindingNames(list).size > 0;
+/** Every binding name the install's file uses, with the top-level list it is in. */
+function bindingsOf(c: Json): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [key, value] of Object.entries(c)) {
+    if (Array.isArray(value)) for (const x of value) if (isObject(x) && typeof x.binding === "string") out.set(x.binding, key);
+  }
+  return out;
+}
+
+type MergeCtx = { notes: string[]; installBindings: Map<string, string> };
+
+/**
+ * One setting merged from the template (t) and the install's file (f). A setting only one of
+ * them has is taken as it is. Two objects are merged key by key. Two lists are merged entry by
+ * entry (mergeList). Two plain values: the template's, since a setting the template has is the
+ * template's; the vars and workers_dev never come here.
+ */
+function mergeValue(path: string[], t: unknown, f: unknown, ctx: MergeCtx): unknown {
+  if (f === undefined) return t;
+  // A setting only the install's file has is taken as it is, but with each list entry once.
+  if (t === undefined) {
+    if (Array.isArray(f)) return mergeList(path, [], f, ctx);
+    if (isObject(f)) return Object.fromEntries(Object.entries(f).map(([k, v]) => [k, mergeValue([...path, k], undefined, v, ctx)]));
+    return f;
+  }
+  if (Array.isArray(t) && Array.isArray(f)) return mergeList(path, t, f, ctx);
+  if (isObject(t) && isObject(f)) {
+    const out: Json = {};
+    for (const k of new Set([...Object.keys(t), ...Object.keys(f)])) out[k] = mergeValue([...path, k], t[k], f[k], ctx);
+    return out;
+  }
+  return t;
 }
 
 /**
- * What of the install's file `c` this command does not set itself, measured against the
- * template `base`: see Install.kept. Undefined when there is nothing.
+ * Two lists merged: the template's entries in its order, then the install's other entries in
+ * theirs, each listed once. An entry named by binding, name, tag or queue that both have is the
+ * install's: for a binding this command names (DB, DRAFTS, PUB) the template only fills fields
+ * the install's entry lacks; for any other the template's is left out, with a line naming it.
+ * A template binding whose name the install uses in another list is left out the same way.
  */
-function keptFrom(c: Json, base: Json): Json | undefined {
-  const kept: Json = {};
-  for (const [key, value] of Object.entries(c)) {
-    if (OWNED_KEYS.includes(key)) continue;
-    if (!Object.hasOwn(base, key)) {
-      kept[key] = value;
-    } else if (isBindingList(base[key]) && Array.isArray(value)) {
-      const own = bindingNames(base[key]);
-      const extra = value.filter((x) => x && typeof x === "object" && typeof x.binding === "string" && !own.has(x.binding));
-      if (extra.length > 0) kept[key] = extra;
-    } else if (key === "triggers" && value && Array.isArray(value.crons)) {
-      const own: unknown[] = Array.isArray(base.triggers?.crons) ? base.triggers.crons : [];
-      const extra = value.crons.filter((x: unknown) => !own.includes(x));
-      if (extra.length > 0) kept[key] = { crons: extra };
-    }
-    // Any other setting the template has is the template's: it comes from the new wrangler.jsonc.
+function mergeList(path: string[], t: unknown[], f: unknown[], ctx: MergeCtx): unknown[] {
+  const top = path.length === 1 ? path[0] : null;
+  const fById = new Map<string, unknown>();
+  for (const x of f) {
+    const id = identity(x);
+    if (id !== null && !fById.has(id)) fById.set(id, x);
   }
-  return Object.keys(kept).length > 0 ? kept : undefined;
+  const out: unknown[] = [];
+  const push = (x: unknown) => {
+    if (!out.some((y) => same(x, y))) out.push(x);
+  };
+  const taken = new Set<string>();
+  for (const x of t) {
+    const id = identity(x);
+    if (id !== null && fById.has(id)) {
+      const mine = fById.get(id) as Json;
+      const own = top !== null && (OWN_BINDINGS[top] ?? []).includes(String((x as Json).binding));
+      if (own) push({ ...(x as Json), ...mine });
+      else {
+        push(mine);
+        if (!same(x, mine)) ctx.notes.push(`Kept your ${id.split(":")[1]} in ${path.join(".")}; the entry of the same name in wrangler.jsonc was not added.`);
+      }
+      taken.add(id);
+      continue;
+    }
+    const binding = isObject(x) && typeof x.binding === "string" ? x.binding : null;
+    const elsewhere = binding !== null && top !== null ? ctx.installBindings.get(binding) : undefined;
+    if (elsewhere !== undefined && elsewhere !== top) {
+      ctx.notes.push(`Kept your binding ${binding} in ${elsewhere}; the binding of the same name in ${top} in wrangler.jsonc was not added.`);
+      continue;
+    }
+    push(x);
+  }
+  for (const x of f) {
+    const id = identity(x);
+    if (id !== null && taken.has(id)) continue;
+    push(x);
+  }
+  return out;
 }
 
-/** `c` (the template with the install's names) with the kept settings put back in: the reverse of keptFrom. */
-function putBack(c: Json, kept: Json): void {
-  for (const [key, value] of Object.entries(kept)) {
-    if (key === "triggers" && c.triggers && typeof c.triggers === "object" && Array.isArray(value?.crons)) {
-      const own: unknown[] = Array.isArray(c.triggers.crons) ? c.triggers.crons : [];
-      c.triggers = { ...c.triggers, crons: [...own, ...value.crons.filter((x: unknown) => !own.includes(x))] };
-    } else if (Array.isArray(c[key]) && Array.isArray(value)) {
-      const own = bindingNames(c[key]);
-      c[key] = [...c[key], ...value.filter((x: Json) => !own.has(x.binding))];
-    } else {
-      c[key] = value;
-    }
-  }
+/** Every vars block of a Wrangler configuration: the top-level one and each env.<name>.vars, with where it is. */
+function varsBlocks(c: Json): { where: string; vars: Json }[] {
+  const out: { where: string; vars: Json }[] = [];
+  if (isObject(c.vars)) out.push({ where: "", vars: c.vars });
+  if (isObject(c.env)) for (const [name, e] of Object.entries(c.env)) if (isObject(e) && isObject(e.vars)) out.push({ where: `env.${name}.vars`, vars: e.vars });
+  return out;
 }
 
 /** The comment line in wrangler.deploy.jsonc that records a confirmed address not attached yet. */
 const PENDING_LINE = /^\/\/ setup:cloudflare: address (\S+) confirmed, not attached yet; attached before: (\S+)$/m;
 
-/** A wrangler.deploy.jsonc this script cannot use as it stands. */
+/** A wrangler.deploy.jsonc or wrangler.jsonc this script cannot use as it stands. */
 export class InstallConfigError extends Error {}
 
+/** A Wrangler configuration file as JSON: comments and trailing commas are allowed, as Wrangler allows them. */
 function readJsonc(path: string): Json {
-  return JSON.parse(stripJsonComments(readFileSync(path, "utf8"))) as Json;
+  return JSON.parse(stripTrailingCommas(stripJsonComments(readFileSync(path, "utf8")))) as Json;
+}
+
+/**
+ * wrangler.jsonc, or InstallConfigError with a fixed line. The parser's own message is never
+ * shown: it can quote the file, and a value written there by mistake may be a secret.
+ */
+function readTemplate(root: string): Json {
+  let c: unknown;
+  try {
+    c = readJsonc(join(root, BASE_CONFIG));
+  } catch {
+    c = null;
+  }
+  if (!isObject(c)) throw new InstallConfigError(`${BASE_CONFIG} is not valid JSON with comments. Fix it by hand, or put back the repository's copy with \`git checkout -- ${BASE_CONFIG}\`.`);
+  return c;
+}
+
+/** wrangler.deploy.jsonc, or null when there is none; a file that cannot be read throws InstallConfigError with a fixed line. */
+function readInstallFile(root: string): Json | null {
+  const path = join(root, DEPLOY_CONFIG);
+  if (!existsSync(path)) return null;
+  let c: unknown;
+  try {
+    c = readJsonc(path);
+  } catch {
+    c = null;
+  }
+  if (!isObject(c)) throw new InstallConfigError(`${DEPLOY_CONFIG} is not valid JSON with comments. Fix it by hand, or move it aside and run setup again.`);
+  return c;
 }
 
 /**
@@ -339,14 +446,8 @@ function readJsonc(path: string): Json {
  * by hand; a bad value throws InstallConfigError.
  */
 export function readInstall(root: string): Install | null {
-  const path = join(root, DEPLOY_CONFIG);
-  if (!existsSync(path)) return null;
-  let c: Json;
-  try {
-    c = readJsonc(path);
-  } catch {
-    throw new InstallConfigError(`${DEPLOY_CONFIG} is not valid JSON with comments. Fix it by hand, or move it aside and run setup again.`);
-  }
+  const c = readInstallFile(root);
+  if (c === null) return null;
   const name = typeof c.name === "string" ? c.name : "";
   const nameError = checkName(name);
   if (nameError !== null) throw new InstallConfigError(`${DEPLOY_CONFIG} names the install "${name}": ${nameError}`);
@@ -362,7 +463,11 @@ export function readInstall(root: string): Install | null {
     if (checked.host !== domains[0].pattern) throw new InstallConfigError(`${DEPLOY_CONFIG} has the address "${String(domains[0].pattern)}": write it as ${checked.host}.`);
     domain = checked.host;
   }
-  const id = c.d1_databases?.[0]?.database_id;
+  // The id is the one of the entry bound as DB, wherever it stands in the list.
+  const d1: unknown[] = Array.isArray(c.d1_databases) ? c.d1_databases : [];
+  const db = d1.find((d) => isObject(d) && d.binding === "DB") as Json | undefined;
+  if (d1.length > 0 && !db) throw new InstallConfigError(`${DEPLOY_CONFIG} has no D1 database bound as DB in "d1_databases". Put that entry back by hand, or move the file aside and run setup again.`);
+  const id = db?.database_id;
   const install: Install = {
     name,
     domain,
@@ -372,18 +477,13 @@ export function readInstall(root: string): Install | null {
   const hostVars: Record<string, unknown> = {};
   for (const key of HOST_VARS) if (c.vars && Object.hasOwn(c.vars, key)) hostVars[key] = c.vars[key];
   if (Object.values(hostVars).some((v) => v !== "")) install.hostVars = hostVars;
-  // Every other var, whatever its name: a name this command has never heard of is kept too.
   const keptVars: Record<string, unknown> = {};
-  const vars: Json = c.vars && typeof c.vars === "object" && !Array.isArray(c.vars) ? c.vars : {};
-  for (const [key, value] of Object.entries(vars)) {
-    if (key === "PUBLIC_IMAGE_BASE" || (HOST_VARS as readonly string[]).includes(key) || (SECRET_NAMES as readonly string[]).includes(key)) continue;
+  for (const [key, value] of Object.entries(isObject(c.vars) ? c.vars : {})) {
+    if (key === "PUBLIC_IMAGE_BASE" || (HOST_VARS as readonly string[]).includes(key) || secretOf(key) !== null) continue;
     keptVars[key] = value;
   }
   if (Object.keys(keptVars).length > 0) install.keptVars = keptVars;
-  const basePath = join(root, BASE_CONFIG);
-  const kept = keptFrom(c, existsSync(basePath) ? readJsonc(basePath) : {});
-  if (kept) install.kept = kept;
-  const pending = readFileSync(path, "utf8").match(PENDING_LINE);
+  const pending = readFileSync(join(root, DEPLOY_CONFIG), "utf8").match(PENDING_LINE);
   if (pending) {
     const previous = pending[2] === "none" ? null : pending[2];
     if (pending[1] !== domain || (previous !== null && "error" in checkDomain(previous))) {
@@ -398,41 +498,69 @@ export function bucketNames(name: string): { drafts: string; pub: string } {
   return { drafts: `${name}-drafts`, pub: `${name}-public` };
 }
 
-/** This install's Wrangler configuration: wrangler.jsonc with the install's names, id and address. */
-export function deployConfigText(root: string, install: Install & { databaseId: string }): string {
-  const c = readJsonc(join(root, BASE_CONFIG));
-  const b = bucketNames(install.name);
+/**
+ * This install's Wrangler configuration, merged from wrangler.jsonc and the install's own
+ * file (when there is one), with the install's name, database id and address; and the lines
+ * to show about it: the settings kept from the install's file that the template lacks, a
+ * binding of the template left out for one of the install's, and a build command kept.
+ */
+export function deployConfig(root: string, install: Install & { databaseId: string }): { text: string; notes: string[]; warnings: string[] } {
+  const t = readTemplate(root);
+  const f = readInstallFile(root) ?? {};
+  const ctx: MergeCtx = { notes: [], installBindings: bindingsOf(f) };
+  const c: Json = {};
+  for (const k of new Set([...Object.keys(t), ...Object.keys(f)])) {
+    if (OWNED_KEYS.includes(k)) c[k] = t[k] ?? f[k];
+    else c[k] = mergeValue([k], t[k], f[k], ctx);
+  }
   c.name = install.name;
-  c.d1_databases = (c.d1_databases ?? []).map((d: Json) => (d.binding === "DB" ? { ...d, database_name: install.name, database_id: install.databaseId } : d));
-  c.r2_buckets = (c.r2_buckets ?? []).map((r: Json) => (r.binding === "DRAFTS" ? { ...r, bucket_name: b.drafts } : r.binding === "PUB" ? { ...r, bucket_name: b.pub } : r));
-  // Set explicitly: with routes present and workers_dev unset, Wrangler turns workers.dev off.
-  c.workers_dev = true;
+  // The bindings this command names: the install's entry as it is; names only for a new one.
+  const b = bucketNames(install.name);
+  const fHas = (list: string, binding: string) => Array.isArray(f[list]) && f[list].some((x: unknown) => isObject(x) && x.binding === binding);
+  c.d1_databases = (Array.isArray(c.d1_databases) ? c.d1_databases : []).map((d: unknown) =>
+    isObject(d) && d.binding === "DB" ? { ...d, ...(fHas("d1_databases", "DB") ? {} : { database_name: install.name }), database_id: install.databaseId } : d,
+  );
+  c.r2_buckets = (Array.isArray(c.r2_buckets) ? c.r2_buckets : []).map((r: unknown) =>
+    isObject(r) && (r.binding === "DRAFTS" || r.binding === "PUB") && !fHas("r2_buckets", r.binding) ? { ...r, bucket_name: r.binding === "DRAFTS" ? b.drafts : b.pub } : r,
+  );
+  // The install's own choice, when its file has one; else set explicitly: with routes present
+  // and workers_dev unset, Wrangler turns workers.dev off.
+  c.workers_dev = typeof f.workers_dev === "boolean" ? f.workers_dev : true;
   if (install.domain) c.routes = [{ pattern: install.domain, custom_domain: true }];
   else delete c.routes;
-  // The two address vars stay empty, as in wrangler.jsonc, unless the install's own file
-  // had them set by hand: then they are written back exactly as they were. Every other var
-  // the install's file holds (keptVars, whatever its name) is written back as it was, too.
-  c.vars = { ...(c.vars ?? {}), PUBLIC_IMAGE_BASE: install.publicImageBase, ...(install.hostVars ?? {}), ...(install.keptVars ?? {}) };
-  // A secret written as a var in the template is never copied (main warns of it); readInstall
-  // already leaves one out of the install's own vars.
-  for (const name of SECRET_NAMES) delete c.vars[name];
-  // The schedule, other bindings and other settings the install's file had are put back.
-  if (install.kept) putBack(c, install.kept);
+  // Every var of the install's file, whatever its name, over the template's; the two address
+  // vars stay empty, as in wrangler.jsonc, unless the install's own file had them set.
+  c.vars = { ...(isObject(t.vars) ? t.vars : {}), ...(isObject(f.vars) ? f.vars : {}), PUBLIC_IMAGE_BASE: install.publicImageBase };
+  // A secret written as a var, in any case and any vars block, is never written (main warns of it).
+  for (const block of varsBlocks(c)) for (const name of Object.keys(block.vars)) if (secretOf(name) !== null) delete block.vars[name];
+  const keptKeys = Object.keys(f).filter((k) => !OWNED_KEYS.includes(k) && !Object.hasOwn(t, k));
+  const notes = [...(keptKeys.length > 0 ? [`Kept from your ${DEPLOY_CONFIG}, not in ${BASE_CONFIG}: ${keptKeys.join(", ")}.`] : []), ...ctx.notes];
+  const warnings = Object.hasOwn(f, "build") ? [buildLine()] : [];
   const pending =
     install.domain && install.pending
       ? `// setup:cloudflare: address ${install.domain} confirmed, not attached yet; attached before: ${install.pending.previous ?? "none"}\n`
       : "";
-  return (
+  const text =
     "// This install's Wrangler configuration, written by `npm run setup:cloudflare` from\n" +
-    "// wrangler.jsonc. Ignored by Git; holds no secret. `update` rewrites it from the new\n" +
-    "// wrangler.jsonc and keeps every var, binding, schedule (triggers) and other setting\n" +
-    "// in this file that the command does not set itself. Secrets (the setup code, the mail\n" +
-    "// passwords, the Stripe keys, the R2 key pair) are set with `npx wrangler secret put`,\n" +
-    "// never written here.\n" +
+    "// wrangler.jsonc and the settings this file had before. Ignored by Git. Every run that\n" +
+    "// writes it keeps the vars, bindings, schedule (triggers) and other settings in this file\n" +
+    "// that the command does not set itself; comments in this file are not kept. The secrets\n" +
+    "// the command knows (the setup code, the mail passwords, the Stripe keys, the R2 key pair)\n" +
+    "// are never written here; another var whose name looks like a secret is kept and warned of.\n" +
     pending +
     JSON.stringify(c, null, 2) +
-    "\n"
-  );
+    "\n";
+  return { text, notes, warnings };
+}
+
+/** The text of this install's Wrangler configuration (deployConfig without its lines). */
+export function deployConfigText(root: string, install: Install & { databaseId: string }): string {
+  return deployConfig(root, install).text;
+}
+
+/** The warning for a build command kept in the install's file. */
+export function buildLine(): string {
+  return `WARNING: ${DEPLOY_CONFIG} has a "build" setting, kept as it is: Wrangler runs its command on this computer before every deploy. Remove it if you did not put it there.`;
 }
 
 const say = (io: Io, s: string) => io.out(`\n==> ${s}`);
@@ -792,6 +920,13 @@ export function listBuckets(listText: string): Set<string> {
   return new Set([...listText.matchAll(/^name:\s+(\S+)\s*$/gm)].map((m) => m[1]));
 }
 
+/** Shows deployConfig's lines (its warnings as errors) and returns its text. */
+function showLines(io: Io, built: { text: string; notes: string[]; warnings: string[] }): string {
+  for (const l of built.notes) info(io, l);
+  for (const l of built.warnings) io.err(l);
+  return built.text;
+}
+
 /** Writes the deploy config if its text changed; true when it changed (or would, in a dry run). */
 function writeConfig(io: Io, o: Options, text: string, quiet = false): boolean {
   const path = join(io.root, DEPLOY_CONFIG);
@@ -870,7 +1005,7 @@ async function setup(io: Io, o: Options): Promise<void> {
 
   say(io, o.dryRun ? "Dry run: nothing below is changed, every changing command is printed instead" : "Here is what happens next");
   info(io, `Account: ${account ?? "(not signed in)"}`);
-  info(io, `Database ${name}: ${found.databaseId ? "reuse the one that exists" : "create"}`);
+  info(io, `Database ${name}: ${existing?.databaseId ? `keep the one ${DEPLOY_CONFIG} is bound to` : found.databaseId ? "reuse the one that exists" : "create"}`);
   info(io, `Buckets ${b.drafts} and ${b.pub}: ${found.drafts && found.pub ? "reuse the ones that exist" : "create what is missing"} (neither gets public access)`);
   info(io, `Address: ${domain ? `https://${domain} (attached as a custom domain), plus the free workers.dev address` : "the free workers.dev address"}`);
   info(io, "Then: write the settings, apply the migrations, deploy, and set the setup code if it is not set yet.");
@@ -884,8 +1019,11 @@ async function setup(io: Io, o: Options): Promise<void> {
   }
 
   say(io, `Database ${name}`);
-  let databaseId = found.databaseId;
-  if (databaseId) info(io, `Already exists: reused, not recreated (id ${databaseId})`);
+  // The database the install's file is bound to stays its database: a database of the same
+  // name on the account, or none, never repoints the DB binding.
+  let databaseId = existing?.databaseId ?? found.databaseId;
+  if (existing?.databaseId) info(io, `Kept the database ${DEPLOY_CONFIG} is bound to (id ${existing.databaseId})`);
+  else if (databaseId) info(io, `Already exists: reused, not recreated (id ${databaseId})`);
   else {
     await change(io, o, ["d1", "create", name], `create the database ${name}`);
     if (!o.dryRun) {
@@ -910,10 +1048,9 @@ async function setup(io: Io, o: Options): Promise<void> {
     publicImageBase: existing?.publicImageBase ?? "",
     ...(existing?.hostVars ? { hostVars: existing.hostVars } : {}),
     ...(existing?.keptVars ? { keptVars: existing.keptVars } : {}),
-    ...(existing?.kept ? { kept: existing.kept } : {}),
     ...(domain !== null && (newDomain || pendingBefore) ? { pending: { previous: newDomain ? attachedBefore : pendingBefore!.previous } } : {}),
   };
-  const configChanged = writeConfig(io, o, deployConfigText(io.root, install));
+  const configChanged = writeConfig(io, o, showLines(io, deployConfig(io.root, install)));
   for (const [bucket, exists] of [[b.drafts, found.drafts], [b.pub, found.pub]] as const) {
     say(io, `Bucket ${bucket}`);
     if (exists) info(io, "Already exists: reused, not recreated");
@@ -1012,7 +1149,7 @@ async function status(io: Io, o: Options): Promise<void> {
   info(io, `Account: ${account}`);
   info(io, `Name: ${existing.name}`);
   info(io, `Address: ${existing.domain ? `https://${existing.domain} (custom domain), and the workers.dev address` : "the workers.dev address only, https://" + existing.name + ".<your-account-subdomain>.workers.dev"}`);
-  info(io, `Database id in ${DEPLOY_CONFIG}: ${existing.databaseId ?? "none"}${found.databaseId && found.databaseId !== existing.databaseId ? ` (the account has ${found.databaseId}: run setup again)` : ""}`);
+  info(io, `Database id in ${DEPLOY_CONFIG}: ${existing.databaseId ?? "none"}${found.databaseId && found.databaseId !== existing.databaseId ? ` (the database named ${existing.name} on the account has id ${found.databaseId}; the id in the file is the one used)` : ""}`);
   if (found.databaseId) {
     const pending = await read(io, ["d1", "migrations", "list", existing.name, "--remote", "--config", DEPLOY_CONFIG], "list the migrations still to apply");
     info(io, `Migrations: ${/No migrations to apply/i.test(pending) ? "all applied" : "some still to apply (run update)"}`);
@@ -1031,7 +1168,7 @@ async function update(io: Io, o: Options): Promise<void> {
   const account = await checkSignedIn(io, { ...o, dryRun: false });
   info(io, `Updating ${existing.name} on the account ${account}`);
   say(io, `Refreshing ${DEPLOY_CONFIG} from wrangler.jsonc, keeping this install's names, id and address`);
-  writeConfig(io, o, deployConfigText(io.root, { ...existing, databaseId: existing.databaseId }));
+  writeConfig(io, o, showLines(io, deployConfig(io.root, { ...existing, databaseId: existing.databaseId })));
   await migrate(io, o, existing.name, true);
   say(io, "Deploying the new version");
   await change(io, o, ["deploy", "--config", DEPLOY_CONFIG], "deploy the Worker");
@@ -1104,18 +1241,39 @@ function passwordVarLines(root: string): string[] {
   for (const file of [BASE_CONFIG, DEPLOY_CONFIG]) {
     const path = join(root, file);
     if (!existsSync(path)) continue;
-    let vars: unknown;
+    let c: unknown;
     try {
-      vars = readJsonc(path).vars;
+      c = readJsonc(path);
     } catch {
-      continue;
+      continue; // reported, with a fixed line, where the file is read for its settings
     }
-    if (vars === null || typeof vars !== "object") continue;
-    for (const name of PASSWORD_VARS) if (Object.hasOwn(vars as object, name)) lines.push(passwordVarLine(name, file));
-    for (const name of KEY_SECRET_VARS) if (Object.hasOwn(vars as object, name)) lines.push(keyVarLine(name, file));
-    for (const name of OTHER_SECRET_VARS) if (Object.hasOwn(vars as object, name)) lines.push(secretVarLine(name, file));
+    if (!isObject(c)) continue;
+    for (const block of varsBlocks(c)) {
+      const place = [file, ...(block.where ? [`under ${block.where}`] : [])];
+      for (const written of Object.keys(block.vars)) {
+        const secret = secretOf(written);
+        if (secret === null) {
+          if (LOOKS_SECRET.test(written) && !NOT_SECRET.includes(written)) lines.push(looksSecretLine(written, place.join(", ")));
+          continue;
+        }
+        // Where it is: the file, the env block when it is not the top-level one, and the name as written when its case differs.
+        const where = [...place, ...(secret !== written ? [`as ${written}`] : [])].join(", ");
+        if ((PASSWORD_VARS as readonly string[]).includes(secret)) lines.push(passwordVarLine(secret, where));
+        else if ((KEY_SECRET_VARS as readonly string[]).includes(secret)) lines.push(keyVarLine(secret, where));
+        else lines.push(secretVarLine(secret, where));
+      }
+    }
   }
   return lines;
+}
+
+/**
+ * The warning for a var whose name looks like a secret's but is not one this command knows
+ * (LOOKS_SECRET). The var is kept, since dropping a setting could break the install; it is named,
+ * with where it is, never with its value.
+ */
+export function looksSecretLine(name: string, where: string): string {
+  return `WARNING: ${name} in ${where} is a var whose name looks like a secret's, and anyone who sees the file or the dashboard can read a var. If it is a secret, set it with \`npx wrangler secret put ${name} --config ${DEPLOY_CONFIG}\` and delete the line. This command keeps it as it is.`;
 }
 
 /** Runs the command; returns the exit code. */
@@ -1129,9 +1287,11 @@ export async function main(argv: string[], io: Io): Promise<number> {
     io.out(HELP);
     return 0;
   }
-  // A mail password written as a var is readable by anyone who sees the file or the dashboard.
+  // A secret written as a var is readable by anyone who sees the file or the dashboard.
   for (const line of passwordVarLines(io.root)) io.err(line);
   try {
+    // A wrangler.jsonc that cannot be read stops setup and update before any change.
+    if (o.command !== "status") readTemplate(io.root);
     if (o.command === "status") await status(io, o);
     else if (o.command === "update") await update(io, o);
     else await setup(io, o);

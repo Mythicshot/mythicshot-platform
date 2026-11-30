@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkDomain, checkName, DEPLOY_CONFIG, isCustomDomainFailure, KEPT_VARS, keyVarLine, main, parseArgs, passwordVarLine, readInstall, SECRET_NAMES, secretVarLine, stripJsonComments, wranglerError, type Io, type WranglerResult } from "../scripts/setup-cloudflare.ts";
+import { checkDomain, checkName, DEPLOY_CONFIG, isCustomDomainFailure, KEPT_VARS, keyVarLine, main, parseArgs, passwordVarLine, looksSecretLine, readInstall, SECRET_NAMES, secretVarLine, stripJsonComments, wranglerError, type Io, type WranglerResult } from "../scripts/setup-cloudflare.ts";
 import { HOST_ROLES } from "../src/hosts.ts";
 import { LIFETIME_SETTINGS } from "../src/lifetimes.ts";
 import { ADMIN_SETTINGS } from "../src/node/admin.ts";
@@ -13,7 +13,7 @@ import { NODE_SETTINGS } from "../src/node/config.ts";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 /** What the first lines of wrangler.deploy.jsonc say `update` keeps. */
-const KEPT_HEADER = "keeps every var, binding, schedule (triggers) and other setting";
+const KEPT_HEADER = "keeps the vars, bindings, schedule (triggers) and other settings in this file";
 const DB_ID = "11111111-2222-3333-4444-555555555555";
 
 type Call = { args: string[]; input?: string };
@@ -1281,12 +1281,338 @@ describe("secrets in an update", () => {
   });
 });
 
+
+// Card A1, second round: an update never points a binding at different data, never loses an
+// install's setting, and never keeps a secret quietly.
+describe("update keeps the install's bindings as they are", () => {
+  const deployed = (root: string) => JSON.parse(stripJsonComments(readFileSync(join(root, DEPLOY_CONFIG), "utf8")));
+  const OTHER_DB = { binding: "MADE_UP_DB", database_name: "made-up-db", database_id: "99999999-8888-7777-6666-555555555555" };
+
+  async function installThenEdit(edit: (c: Record<string, any>) => void, setupArgs: string[] = ["--yes"]) {
+    const account = fakeAccount();
+    const first = harness(account);
+    expect(await first.run(...setupArgs)).toBe(0);
+    const c = deployed(first.root);
+    edit(c);
+    writeFileSync(join(first.root, DEPLOY_CONFIG), JSON.stringify(c, null, 2) + "\n");
+    return { account, root: first.root };
+  }
+  /** Adds `json` (text) right after the template's compatibility_date line. */
+  function templateGains(root: string, json: string) {
+    const template = join(root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(/"compatibility_date": "[^"]+",/, `$&\n  ${json},`));
+  }
+
+  it("reads the database id from the entry bound as DB, also when another D1 binding is listed first", async () => {
+    const { account, root } = await installThenEdit((c) => c.d1_databases.unshift(OTHER_DB));
+    expect(readInstall(root)?.databaseId).toBe(DB_ID);
+    for (const argv of [["update", "--yes"], ["--yes"], ["update", "--yes"]]) {
+      const h = harness(account, { root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(0);
+      const c = deployed(root);
+      expect(c.d1_databases.find((d: any) => d.binding === "DB").database_id, argv.join(" ")).toBe(DB_ID);
+      expect(c.d1_databases.find((d: any) => d.binding === "MADE_UP_DB"), argv.join(" ")).toEqual(OTHER_DB);
+    }
+  });
+
+  it("stops, changing nothing, when d1_databases has no entry bound as DB", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.d1_databases = [OTHER_DB];
+    });
+    const before = readFileSync(join(root, DEPLOY_CONFIG), "utf8");
+    for (const argv of [["update", "--yes"], ["--yes"]]) {
+      const h = harness(account, { root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(1);
+      expect(text(h.err)).toContain(`${DEPLOY_CONFIG} has no D1 database bound as DB`);
+      expect(text(h.err)).toContain("Nothing was changed.");
+      expect(changing(h.calls)).toEqual([]);
+      expect(readFileSync(join(root, DEPLOY_CONFIG), "utf8")).toBe(before);
+    }
+  });
+
+  it("running setup again keeps the database id the install's file has, and creates no database", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      const db = c.d1_databases.find((d: any) => d.binding === "DB");
+      db.database_name = "made-up-other";
+      db.database_id = OTHER_DB.database_id;
+    });
+    const h = harness(account, { root });
+    expect(await h.run("--yes")).toBe(0);
+    expect(changing(h.calls).filter((l) => l.startsWith("d1 create"))).toEqual([]);
+    expect(deployed(root).d1_databases.find((d: any) => d.binding === "DB")).toMatchObject({ database_name: "made-up-other", database_id: OTHER_DB.database_id });
+  });
+
+  it("keeps DB, DRAFTS and PUB as the install's file has them: own bucket names, jurisdiction, migrations_table, preview ids", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      Object.assign(c.d1_databases.find((d: any) => d.binding === "DB"), { migrations_table: "own_migrations", preview_database_id: "made-up-preview" });
+      Object.assign(c.r2_buckets.find((r: any) => r.binding === "DRAFTS"), { bucket_name: "made-up-drafts-eu", jurisdiction: "eu" });
+      Object.assign(c.r2_buckets.find((r: any) => r.binding === "PUB"), { bucket_name: "made-up-public", preview_bucket_name: "made-up-preview-public" });
+    });
+    for (const argv of [["update", "--yes"], ["--yes"], ["update", "--yes"]]) {
+      const h = harness(account, { root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(0);
+      const c = deployed(root);
+      expect(c.d1_databases.find((d: any) => d.binding === "DB"), argv.join(" ")).toEqual({ binding: "DB", database_name: "demo-platform", database_id: DB_ID, migrations_dir: "migrations", migrations_table: "own_migrations", preview_database_id: "made-up-preview" });
+      expect(c.r2_buckets.find((r: any) => r.binding === "DRAFTS"), argv.join(" ")).toEqual({ binding: "DRAFTS", bucket_name: "made-up-drafts-eu", jurisdiction: "eu" });
+      expect(c.r2_buckets.find((r: any) => r.binding === "PUB"), argv.join(" ")).toEqual({ binding: "PUB", bucket_name: "made-up-public", preview_bucket_name: "made-up-preview-public" });
+      expect((text(h.out) + text(h.err)).toLowerCase(), argv.join(" ")).not.toContain("made-up");
+    }
+  });
+
+  it("takes a field the template gains for DB only when the install's entry lacks it", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.d1_databases.find((d: any) => d.binding === "DB").migrations_dir = "made-up-dir";
+    });
+    const template = join(root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(`"migrations_dir": "migrations"`, `"migrations_dir": "migrations", "migrations_table": "template_table"`));
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    expect(deployed(root).d1_databases.find((d: any) => d.binding === "DB")).toMatchObject({ migrations_dir: "made-up-dir", migrations_table: "template_table" });
+  });
+
+  it("a binding the template gains with the name of one the install added: the install's wins, and a line names it", async () => {
+    const own = { binding: "PRIVATE", bucket_name: "made-up-private" };
+    const { account, root } = await installThenEdit((c) => {
+      c.r2_buckets.push(own);
+      c.kv_namespaces = [{ binding: "CACHE", id: "made-up-kv" }];
+    });
+    const template = join(root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(`{ "binding": "PUB", "bucket_name": "demo-platform-public" }`, `{ "binding": "PUB", "bucket_name": "demo-platform-public" },\n    { "binding": "PRIVATE", "bucket_name": "template-private" },\n    { "binding": "CACHE", "bucket_name": "template-cache" }`));
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    const c = deployed(root);
+    expect(c.r2_buckets.filter((r: any) => r.binding === "PRIVATE")).toEqual([own]);
+    // CACHE is the install's KV namespace: the template's bucket of that name is not added.
+    expect(c.r2_buckets.some((r: any) => r.binding === "CACHE")).toBe(false);
+    expect(c.kv_namespaces).toEqual([{ binding: "CACHE", id: "made-up-kv" }]);
+    const said = text(h.out) + text(h.err);
+    expect(said).toContain("PRIVATE");
+    expect(said).toContain("CACHE");
+    expect(said).not.toContain("made-up");
+    expect(said).not.toContain("template-private");
+  });
+
+  it("merges durable_objects, queues and migrations by name, binding, queue and tag, keeping the install's entries", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.durable_objects = { bindings: [{ name: "ROOMS", class_name: "MadeUpRooms" }, { name: "OWN", class_name: "MadeUpOwn" }] };
+      c.queues = { producers: [{ binding: "JOBS", queue: "made-up-jobs" }], consumers: [{ queue: "made-up-jobs", max_batch_size: 5 }] };
+      c.migrations = [{ tag: "v1", new_classes: ["MadeUpRooms"] }, { tag: "own-v2", new_classes: ["MadeUpOwn"] }];
+    });
+    templateGains(root, `"durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "TemplateRooms" }, { "name": "TPL", "class_name": "Tpl" }] }`);
+    templateGains(root, `"queues": { "producers": [{ "binding": "JOBS", "queue": "template-jobs" }], "consumers": [] }`);
+    templateGains(root, `"migrations": [{ "tag": "v1", "new_classes": ["TemplateRooms"] }, { "tag": "v3", "new_classes": ["Tpl"] }]`);
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    const c = deployed(root);
+    expect(c.durable_objects.bindings).toEqual([{ name: "ROOMS", class_name: "MadeUpRooms" }, { name: "TPL", class_name: "Tpl" }, { name: "OWN", class_name: "MadeUpOwn" }]);
+    expect(c.queues).toEqual({ producers: [{ binding: "JOBS", queue: "made-up-jobs" }], consumers: [{ queue: "made-up-jobs", max_batch_size: 5 }] });
+    expect(c.migrations).toEqual([{ tag: "v1", new_classes: ["MadeUpRooms"] }, { tag: "v3", new_classes: ["Tpl"] }, { tag: "own-v2", new_classes: ["MadeUpOwn"] }]);
+  });
+
+  it("an empty list in the template drops none of the install's entries; entries without a binding and array vars are kept", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.kv_namespaces = [{ binding: "MADE_UP_KV", id: "made-up-id" }];
+      c.r2_buckets.push({ bucket_name: "made-up-no-binding" });
+      c.vars.MADE_UP_LIST = ["a", "b"];
+    });
+    templateGains(root, `"kv_namespaces": []`);
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    const c = deployed(root);
+    expect(c.kv_namespaces).toEqual([{ binding: "MADE_UP_KV", id: "made-up-id" }]);
+    expect(c.r2_buckets).toContainEqual({ bucket_name: "made-up-no-binding" });
+    expect(c.vars.MADE_UP_LIST).toEqual(["a", "b"]);
+  });
+
+  it("keeps workers_dev as the install's file sets it", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.workers_dev = false;
+    }, ["--yes", "--domain", "tours.example.com", "--replace-existing-domain"]);
+    for (const argv of [["update", "--yes"], ["--yes"]]) {
+      const h = harness(account, { root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(0);
+      expect(deployed(root).workers_dev, argv.join(" ")).toBe(false);
+    }
+  });
+
+  it("lists each cron once, also when the install's own file has one twice", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.triggers = { crons: ["*/15 * * * *", "*/15 * * * *", "17 3 * * *"] };
+    });
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    expect(deployed(root).triggers).toEqual({ crons: ["*/15 * * * *", "17 3 * * *"] });
+  });
+
+  it("names the kept settings the template lacks on every run that writes or dry-runs, and warns of a build command", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.triggers = { crons: ["*/15 * * * *"] };
+      c.limits = { cpu_ms: 50 };
+      c.build = { command: "made-up-command" };
+    });
+    for (const argv of [["update", "--dry-run"], ["update", "--yes"], ["--yes"]]) {
+      const h = harness(account, { root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(0);
+      const said = text(h.out) + text(h.err);
+      expect(said, argv.join(" ")).toContain(`Kept from your ${DEPLOY_CONFIG}, not in wrangler.jsonc: triggers, limits, build.`);
+      expect(said, argv.join(" ")).toContain(`WARNING: ${DEPLOY_CONFIG} has a "build" setting, kept as it is`);
+      expect(said, argv.join(" ")).not.toContain("made-up");
+    }
+    expect(deployed(root).build).toEqual({ command: "made-up-command" });
+    const status = harness(account, { root });
+    expect(await status.run("status")).toBe(0);
+    expect(text(status.out)).not.toContain("Kept from your");
+  });
+});
+
+describe("secrets, by any case and in every vars block", () => {
+  const deployed = (root: string) => JSON.parse(stripJsonComments(readFileSync(join(root, DEPLOY_CONFIG), "utf8")));
+  async function installThenEdit(edit: (c: Record<string, any>) => void) {
+    const account = fakeAccount();
+    const first = harness(account);
+    expect(await first.run("--yes")).toBe(0);
+    const c = deployed(first.root);
+    edit(c);
+    writeFileSync(join(first.root, DEPLOY_CONFIG), JSON.stringify(c, null, 2) + "\n");
+    return { account, root: first.root };
+  }
+
+  it("a secret written in another case, or under env.<name>.vars, is warned about by name and place and left out", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.vars.smtp_password = "made-up-password";
+      c.env = { production: { vars: { STRIPE_API_KEY: "made-up-key", KEEP_ME: "x" } } };
+    });
+    for (const argv of [["status"], ["update", "--yes"]]) {
+      const h = harness(account, { root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(0);
+      const said = text(h.out) + text(h.err);
+      expect(said, argv.join(" ")).toContain(`WARNING: SMTP_PASSWORD is written as a var in ${DEPLOY_CONFIG}, as smtp_password,`);
+      expect(said, argv.join(" ")).toContain(`WARNING: STRIPE_API_KEY is written as a var in ${DEPLOY_CONFIG}, under env.production.vars,`);
+      expect(said).not.toContain("made-up");
+    }
+    const c = deployed(root);
+    expect(c.vars).not.toHaveProperty("smtp_password");
+    expect(c.env).toEqual({ production: { vars: { KEEP_ME: "x" } } });
+    expect(readFileSync(join(root, DEPLOY_CONFIG), "utf8")).not.toContain("made-up");
+  });
+
+  it("the same in the checked-in wrangler.jsonc: warned about and never copied", async () => {
+    const account = fakeAccount();
+    const first = harness(account);
+    const template = join(first.root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(/"APP_HOST": ""/, `"APP_HOST": "", "Stripe_Webhook_Secret": "made-up-whsec"`).replace(/"compatibility_date": "[^"]+",/, `$&\n  "env": { "staging": { "vars": { "r2_secret_access_key": "made-up-r2" } } },`));
+    expect(await first.run("--yes")).toBe(0);
+    const said = text(first.out) + text(first.err);
+    expect(said).toContain("WARNING: STRIPE_WEBHOOK_SECRET is written as a var in wrangler.jsonc, as Stripe_Webhook_Secret,");
+    expect(said).toContain("WARNING: R2_SECRET_ACCESS_KEY is written as a var in wrangler.jsonc, under env.staging.vars, as r2_secret_access_key,");
+    expect(said).not.toContain("made-up");
+    expect(readFileSync(join(first.root, DEPLOY_CONFIG), "utf8")).not.toContain("made-up");
+  });
+
+  it("a var whose name looks like a secret is kept, and every run warns of it by name", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      Object.assign(c.vars, { MADE_UP_API_TOKEN: "made-up-token", STRIPE_PUBLISHABLE_KEY: "pk_test_made_up", R2_ACCOUNT_ID: "0123456789abcdef0123456789abcdef", R2_PRIVATE_BUCKET: "made-up-bucket" });
+      c.env = { production: { vars: { db_password: "made-up-pw" } } };
+    });
+    for (const argv of [["status"], ["update", "--yes"], ["update", "--dry-run"]]) {
+      const h = harness(account, { root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(0);
+      const said = text(h.out) + text(h.err);
+      expect(said, argv.join(" ")).toContain(looksSecretLine("MADE_UP_API_TOKEN", DEPLOY_CONFIG));
+      expect(said, argv.join(" ")).toContain(looksSecretLine("db_password", `${DEPLOY_CONFIG}, under env.production.vars`));
+      for (const allowed of ["STRIPE_PUBLISHABLE_KEY", "R2_ACCOUNT_ID", "R2_PRIVATE_BUCKET"]) expect(said, allowed).not.toContain(`WARNING: ${allowed}`);
+      expect(said).not.toContain("made-up");
+    }
+    const c = deployed(root);
+    expect(c.vars.MADE_UP_API_TOKEN).toBe("made-up-token");
+    expect(c.env.production.vars.db_password).toBe("made-up-pw");
+  });
+});
+
+describe("a wrangler.jsonc or install file that cannot be read", () => {
+  it("a template that is not valid JSON stops with a fixed line that quotes none of it, before any change", async () => {
+    const account = fakeAccount();
+    const first = harness(account);
+    expect(await first.run("--yes")).toBe(0);
+    const template = join(first.root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(/"APP_HOST": ""/, `"APP_HOST": "", "MADE_UP_KEY": zqxjvsecretvalue`));
+    for (const argv of [["update", "--yes"], ["--yes"], ["update", "--dry-run"]]) {
+      const h = harness(account, { root: first.root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(1);
+      const said = text(h.out) + text(h.err);
+      expect(said).toContain("ERROR: wrangler.jsonc is not valid JSON with comments.");
+      expect(said).toContain("Nothing was changed.");
+      expect(said).not.toContain("zqxjv");
+      expect(said).not.toContain("MADE_UP_KEY");
+      expect(changing(h.calls)).toEqual([]);
+    }
+    // A fresh checkout fails the same way, before it creates anything.
+    const fresh = harness(fakeAccount());
+    const t2 = join(fresh.root, "wrangler.jsonc");
+    writeFileSync(t2, readFileSync(t2, "utf8").replace(/"APP_HOST": ""/, `"APP_HOST": "", "MADE_UP_KEY": zqxjvsecretvalue`));
+    expect(await fresh.run("--yes")).toBe(1);
+    expect(changing(fresh.calls)).toEqual([]);
+    expect(text(fresh.out) + text(fresh.err)).not.toContain("zqxjv");
+  });
+
+  it("trailing commas are accepted in both files, as Wrangler accepts them", async () => {
+    const account = fakeAccount();
+    const first = harness(account);
+    const template = join(first.root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(/"APP_HOST": ""/, `"APP_HOST": "",`).replace(`"migrations_dir": "migrations"`, `"migrations_dir": "migrations",`));
+    expect(await first.run("--yes")).toBe(0);
+    const path = join(first.root, DEPLOY_CONFIG);
+    writeFileSync(path, readFileSync(path, "utf8").replace(/"APP_HOST": ""/, `"APP_HOST": "", "AUDIT_TRIM": "on",`));
+    const h = harness(account, { root: first.root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    expect(JSON.parse(stripJsonComments(readFileSync(path, "utf8"))).vars.AUDIT_TRIM).toBe("on");
+  });
+});
+
 // Pinned: every setting name the app reads, on the Worker and on Node, is one the setup command
-// knows: a var of the template, a binding of the template, an optional var it keeps (KEPT_VARS),
+// knows: a var of the template, a binding of the template, a documented optional var (KEPT_VARS),
 // or a secret it never writes (SECRET_NAMES). A new setting fails here until it is classified.
+
+/** Source files by path, read as text. */
+type Sources = Record<string, string>;
+
+/**
+ * Every setting name the given sources read from an env: `env.X`, `env["X"]`, `const { X } = env`,
+ * the members of a type named WorkerEnv, every `const ... = ["X_Y", ...]` list of setting-shaped
+ * names (the lists read with `env[name]`), a `const ..._SETTING = "X_Y"`, and `<ROLE>_HOST` for
+ * each role of HOST_ROLES.
+ */
+function settingNamesRead(sources: Sources): Set<string> {
+  const names = new Set<string>();
+  const NAME = /^[A-Z][A-Z0-9_]*$/;
+  for (const text of Object.values(sources)) {
+    for (const m of text.matchAll(/\benv\.([A-Z][A-Z0-9_]*)\b/g)) names.add(m[1]);
+    for (const m of text.matchAll(/\benv\[\s*["'`]([A-Z][A-Z0-9_]*)["'`]\s*\]/g)) names.add(m[1]);
+    for (const m of text.matchAll(/(?:const|let|var)\s*\{([^}]*)\}\s*(?::[^=]*)?=\s*[\w.]*\benv\b/g)) {
+      for (const part of m[1].split(",")) {
+        const key = part.split(/[:=]/)[0].trim().replace(/^\.\.\./, "");
+        if (NAME.test(key)) names.add(key);
+      }
+    }
+    for (const m of text.matchAll(/type WorkerEnv\s*=([\s\S]*?);\s*\n(?=\s*(?:\/\*\*|\/\/|export|type|function|const|interface|$))/g)) {
+      for (const n of m[1].matchAll(/\b([A-Z][A-Z0-9_]+)\??\s*:/g)) names.add(n[1]);
+    }
+    for (const m of text.matchAll(/const\s+\w+\s*(?::[^=]*)?=\s*\[([^\]]*)\]/g)) {
+      const items = [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]);
+      const rest = m[1].replace(/"[^"]*"/g, "").replace(/\/\/[^\n]*/g, "").replace(/[\s,]/g, "");
+      if (items.length > 0 && rest === "" && items.every((s) => /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(s))) for (const s of items) names.add(s);
+    }
+    for (const m of text.matchAll(/const\s+\w*SETTING\w*\s*=\s*"([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)"/g)) names.add(m[1]);
+  }
+  for (const r of HOST_ROLES) names.add(`${r.toUpperCase()}_HOST`);
+  return names;
+}
+
 describe("every setting the app reads is known to setup:cloudflare", () => {
   const read = (p: string) => readFileSync(join(REPO, p), "utf8");
-  const srcFiles = (dir: string) => filesUnder(join(REPO, dir)).filter((p) => p.endsWith(".ts"));
+  const sourcesUnder = (dir: string, keep: (p: string) => boolean = () => true): Sources =>
+    Object.fromEntries(filesUnder(join(REPO, dir)).filter((p) => p.endsWith(".ts") && keep(p)).map((p) => [p, readFileSync(p, "utf8")]));
+  const workerSources = () => sourcesUnder("src", (p) => !/[\\/]src[\\/]node[\\/]/.test(p));
   const base = JSON.parse(stripJsonComments(read("wrangler.jsonc")));
   const bindings = Object.values(base).flatMap((v) => (Array.isArray(v) ? v.filter((x) => x && typeof x.binding === "string").map((x) => x.binding as string) : []));
   const known = new Set<string>([...Object.keys(base.vars), ...bindings, ...KEPT_VARS, ...SECRET_NAMES]);
@@ -1299,29 +1625,49 @@ describe("every setting the app reads is known to setup:cloudflare", () => {
     "RECOVERY_LINKS", // the admin command's recovery links
   ];
 
+  it("the scan sees a name read in each way (a test of the test)", () => {
+    const fixture: Sources = {
+      "a.ts": "const x = env.NEW_DOT;\nconst y = env[\"NEW_BRACKET\"];\nconst { NEW_DESTRUCTURED, other: z } = env;\n",
+      "b.ts": "export const NEW_LIST = [\"NEW_LISTED_A\", \"NEW_LISTED_B\"] as const;\nfor (const n of NEW_LIST) read(env[n]);\nexport const NEW_ONE_SETTING = \"NEW_SINGLE\";\n",
+      "c.ts": "type WorkerEnv = Env & { FIRST?: unknown; NEW_IN_TYPE?: unknown; LAST?: string } & Partial<Record<string, unknown>>;\nexport function f() {}\n",
+    };
+    const got = settingNamesRead(fixture);
+    for (const n of ["NEW_DOT", "NEW_BRACKET", "NEW_DESTRUCTURED", "NEW_LISTED_A", "NEW_LISTED_B", "NEW_SINGLE", "FIRST", "NEW_IN_TYPE", "LAST", "IMG_HOST"]) expect(got, n).toContain(n);
+    expect(got).not.toContain("other");
+  });
+
   it("the Worker's settings", () => {
-    const names = new Set<string>();
-    for (const p of srcFiles("src").filter((p) => !/[\\/]src[\\/]node[\\/]/.test(p))) {
-      for (const m of readFileSync(p, "utf8").matchAll(/\benv\.([A-Z][A-Z0-9_]+)\b/g)) names.add(m[1]);
-    }
-    const workerEnv = read("src/cloudflare/entry.ts").match(/type WorkerEnv = [^;]+;/)?.[0] ?? "";
-    expect(workerEnv).not.toBe("");
-    for (const m of workerEnv.matchAll(/\b([A-Z][A-Z0-9_]+)\?:/g)) names.add(m[1]);
-    // The mail settings, read from src/cloudflare/mail.ts as text: that module needs the Worker runtime.
-    const mailVars = [...(read("src/cloudflare/mail.ts").match(/WORKER_MAIL_VARS = \[([^\]]*)\]/)?.[1] ?? "").matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1]);
-    expect(mailVars).toContain("SMTP2_PASSWORD");
-    for (const n of [...mailVars, ...LIFETIME_SETTINGS, ...HOST_ROLES.map((r) => `${r.toUpperCase()}_HOST`)]) names.add(n);
-    expect(names.size).toBeGreaterThan(30);
+    const names = settingNamesRead(workerSources());
+    // The whole WorkerEnv type is read, not only its first member.
+    for (const n of ["R2_ACCOUNT_ID", "AUDIT_TRIM_ALLOW_DUE", "STRIPE_PRICE_ID_PERSONAL", "SESSION_MAX_DAYS", "SMTP2_PASSWORD"]) expect(names, n).toContain(n);
+    expect(names.size).toBeGreaterThan(40);
     expect([...names].filter((n) => !known.has(n)).sort()).toEqual([]);
   });
 
+  it("no setting kept for Node only is read by the Worker", () => {
+    const names = settingNamesRead(workerSources());
+    expect(NODE_ONLY.filter((n) => names.has(n))).toEqual([]);
+  });
+
   it("the Node version's settings", () => {
-    const names = new Set<string>([...NODE_SETTINGS, ...ADMIN_SETTINGS]);
-    for (const p of srcFiles("src/node")) for (const m of readFileSync(p, "utf8").matchAll(/\benv\.([A-Z][A-Z0-9_]+)\b/g)) names.add(m[1]);
+    const names = new Set<string>([...NODE_SETTINGS, ...ADMIN_SETTINGS, ...settingNamesRead(sourcesUnder("src/node"))]);
     expect([...names].filter((n) => !known.has(n) && !NODE_ONLY.includes(n)).sort()).toEqual([]);
   });
 
-  it("no name is both a secret and a kept var", () => {
+  it("no name is both a secret and a kept var, and the template's vars hold no secret", () => {
     expect(KEPT_VARS.filter((n) => (SECRET_NAMES as readonly string[]).includes(n))).toEqual([]);
+    expect(Object.keys(base.vars).filter((n) => (SECRET_NAMES as readonly string[]).includes(n.toUpperCase()))).toEqual([]);
+  });
+
+  it("every Worker setting its code documents as a secret is in SECRET_NAMES", () => {
+    const documented = new Set<string>();
+    for (const p of ["src/cloudflare/entry.ts", "src/cloudflare/mail.ts", "src/direct.ts", "src/billing-rules.ts"]) {
+      const flat = read(p).replace(/\n\s*\*\s?/g, " ").replace(/\n\s*\/\/\s?/g, " ");
+      for (const m of flat.matchAll(/((?:[A-Z][A-Z0-9_]+(?:,\s*|\s+and\s+))*[A-Z][A-Z0-9_]+)\s+(?:as\s+(?:a\s+)?(?:Worker\s+)?secrets?\b|is a Worker secret\b)/g)) {
+        for (const n of m[1].matchAll(/[A-Z][A-Z0-9_]+/g)) if (n[0].includes("_")) documented.add(n[0]);
+      }
+    }
+    for (const n of ["SETUP_CODE", "STRIPE_API_KEY", "SMTP_PASSWORD", "R2_SECRET_ACCESS_KEY"]) expect(documented, n).toContain(n);
+    expect([...documented].filter((n) => !(SECRET_NAMES as readonly string[]).includes(n)).sort()).toEqual([]);
   });
 });
