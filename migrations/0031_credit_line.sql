@@ -1,0 +1,14 @@
+-- The workspace's switch for the credit line, "Made with Mythicshot" under its tours and on its
+-- shared images' and clips' pages (src/credit.ts). One nullable column, so rows written before
+-- this migration stay valid and the statements of the versions before it, which never name it,
+-- still run: a site rolled back to the version before keeps the column and ignores it, and going
+-- forward again finds every switch as it was left. Nothing is dropped, renamed or rebuilt, and no
+-- row is changed.
+--
+-- Null is the default: the line shows. 1: the workspace switched it off, which the public pages
+-- honour only while the workspace's standing allows it (an Essentials subscription, or an exempt
+-- workspace); on a trial or the Personal plan the line shows whatever this says, and it is kept.
+--
+-- The statement fails on a database that already has this migration, so a second application
+-- stops before it changes anything.
+ALTER TABLE workspace ADD COLUMN credit_line_off INTEGER CHECK (credit_line_off IS NULL OR credit_line_off = 1);

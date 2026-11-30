@@ -141,7 +141,7 @@ describe("the page of an image", () => {
     expect(t).toContain(`<p class="d">1920 × 1080 · PNG · 1.4 MB · shared 19 Nov 2026</p>`);
     expect(t).toContain(`<img src="/i/${item.link}.png" width="1920" height="1080" alt="Loot window, settings tab">`);
     expect(t).toContain(`<a class="btn" href="/i/${item.link}.png">Open full size</a><a class="btn" href="/i/${item.link}/download">Download</a>`);
-    expect(t).toContain(`<footer class="foot">Shared with <a href="https://mythicshot.com/">Mythicshot</a>, a screenshot and recording tool.</footer>`);
+    expect(t).toContain(`<footer class="foot">Made with <a href="https://mythicshot.com/" target="_blank" rel="noopener noreferrer">Mythicshot</a>, a screenshot and recording tool.</footer>`);
     expect(t).toContain(`<link rel="stylesheet" href="/s/share.css">`);
     // An image page has no script, no inline style and no inline handler.
     expect(t).not.toContain("<script");

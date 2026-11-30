@@ -2,6 +2,20 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.84 (2026-11-29)
+
+- Shared pages say "Made with Mythicshot": a small centred line under a tour, and the footer of an image or clip page now reads "Made with Mythicshot, a screenshot and recording tool." Both open the product's site in a new tab.
+- On a site with billing, a trial's pages also carry a small stamp in the bottom right corner of the picture (migration 0031 adds the workspace's switch). The page draws it: it is never in the file, a download or a link preview, and it is gone on the next view after subscribing. It keeps clear of the hotspot, the highlighted area and the buttons, and shows the mark alone on a narrow screen.
+- Who shows what: a trial, running or run out, shows the stamp and the line; Mythicshot Personal and a lapsed subscription show the line; Mythicshot Essentials and workspaces outside billing show the line unless they switch it off under Account, "Your details".
+- A new optional setting, `CREDIT_LINE=off`, removes the line from every page of a site. A site without billing never shows a stamp.
+- A stamped tour page is sent `no-cache` with an ETag instead of being cached for a minute; every other page is cached as before, so a switched line can take up to a minute to show.
+- Changing the switch writes one audit row, `credit_line_changed`, with ids and the new state only.
+- The upgrade rehearsal allows exactly these page changes, from the older version to this one only.
+- The tour pages in the zip of Download all my data change in their bytes, since the offline player now carries the trial stamp's styles and code, which do nothing there: an exported page never asks for the stamp.
+- A site whose database has not had migration 0031 yet keeps serving its tour, image and clip pages, with the line and no stamp, instead of failing; this covers the moment between starting a new version and migrating.
+- `brand` is now a reserved username, since the stamp's picture is served under `/brand`. An account that already has the name keeps it.
+- Tests clean up after themselves: every test run keeps its files in one folder under the temp folder and removes it when the run ends, and a run sweeps folders that killed runs left more than six hours ago. Before this, each run left its working folders behind.
+
 ## 0.1.83 (2026-11-29)
 
 - Dashboard lists: the name of an image, a GIF or a published tour is now a link that opens it in a new tab, to the address the "Open" button used; an image's or a GIF's preview opens it too. The "Open" button is gone from the rows; "Copy link" and "More" stay.

@@ -76,6 +76,8 @@ export const AUDIT_EVENTS = [
   // A mail the person was told was on its way (a sign-in link, an email change's link or notice,
   // a viewer link) that the mail server did not take: which mail, and the client's reason word.
   "mail_not_sent",
+  // A workspace's credit line switched off or on again (src/credit.ts): ids only.
+  "credit_line_changed",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 

@@ -40,11 +40,13 @@ describe("the billing pages", () => {
     }
   });
 
-  it("a tour's page, a missing tour's page and the image pages answer the same headers with billing on as without it", async () => {
-    const headersOf = async (billing: boolean) => {
+  it("a tour's page, a missing tour's page and the image pages answer the same headers with billing on as without it, but for a trial's tour page, which is no-cache for its stamp", async () => {
+    // `trial`: with billing on, the workspace stays on its trial (the stamp, src/credit.ts); else it is made exempt.
+    const headersOf = async (billing: boolean, trial = false) => {
       const { deps } = await makeDeps();
       if (billing) withBilling(deps);
       const a = await seedAccount(deps, { username: "pub" });
+      if (billing && !trial) await deps.db.run("UPDATE workspace SET billing_trial = 0 WHERE id = ?", [a.workspaceId]);
       const m = clone(fixtures.v2 as Json);
       m.steps = [{ ...clone(m.steps[1]), image: "step-001.png", width: 64, height: 64, bytes: 120 }];
       const t = await uploadTour(deps, a.token, m);
@@ -59,7 +61,17 @@ describe("the billing pages", () => {
       }
       return out;
     };
-    expect(await headersOf(true)).toEqual(await headersOf(false));
+    const without = await headersOf(false);
+    // A workspace that is not on a trial (here exempt) answers exactly as without billing.
+    expect(await headersOf(true)).toEqual(without);
+    // A trial's tour page carries the stamp: no-cache in place of its minute, so the stamp is gone
+    // at the next view after subscribing (the policy is the same, the image base being this
+    // origin's). Every other answer, the missing tour's page included, is the same.
+    const trial = (await headersOf(true, true)) as Record<string, { status: number; headers: [string, string][] }>;
+    const plain = without as Record<string, { status: number; headers: [string, string][] }>;
+    expect(trial.tour.headers.find(([k]) => k === "cache-control")).toEqual(["cache-control", "no-cache"]);
+    expect(plain.tour.headers.find(([k]) => k === "cache-control")).toEqual(["cache-control", "public, max-age=60"]);
+    expect({ ...trial, tour: { ...trial.tour, headers: trial.tour.headers.filter(([k]) => k !== "cache-control") } }).toEqual({ ...plain, tour: { ...plain.tour, headers: plain.tour.headers.filter(([k]) => k !== "cache-control") } });
   });
 
   it("the Subscribe page loads Stripe's script before the page's own, with the approved words, and no script holds a key", () => {

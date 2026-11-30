@@ -318,6 +318,7 @@ const LISTS: Record<string, { path: string; holds: string; only?: "token" | "ses
   "GET /api/v1/terms/agreed": { path: "/api/v1/terms/agreed", holds: "the version of the site's terms the caller's own account agreed to last, and when", only: "session" },
   "GET /api/v1/account/data": { path: "/api/v1/account/data", holds: "whether a download of all of the caller's own workspace's data is being prepared or sent", only: "session" },
   "GET /api/v1/billing": { path: "/api/v1/billing", holds: "where the caller's own workspace stands with billing: its state, dates, usage and allowance", only: "session" },
+  "GET /api/v1/workspace/credit-line": { path: "/api/v1/workspace/credit-line", holds: "the caller's own workspace's credit line switch, whether its plan lets it use it, and whether the site shows the line", only: "session" },
 };
 
 /**
@@ -436,6 +437,7 @@ const OPEN: Record<string, { reason: string; samples: (w: World) => Sample[]; by
     samples: (w) => [{ method: "GET", path: `/r/${w.a.ids.media.clipLink}/preview` }, { method: "GET", path: `/r/${inventedIds().media.clipLink}/preview` }],
   },
   "GET /s/share.css": { reason: "the shared-item pages' stylesheet, fixed text", samples: () => [{ method: "GET", path: "/s/share.css" }] },
+  "GET /s/stamp.css": { reason: "the trial stamp's stylesheet, fixed text", samples: () => [{ method: "GET", path: "/s/stamp.css" }] },
   "GET /s/share.js": { reason: "the shared-item pages' script, fixed text", samples: () => [{ method: "GET", path: "/s/share.js" }] },
   "GET /i/:name/signout": { reason: "the page \"Not you?\" under a restricted image leads to, fixed text whatever the name; it signs out only on a press", samples: (w) => [{ method: "GET", path: `/i/${w.a.ids.media.restrictedLink}/signout` }] },
   "GET /r/:name/signout": { reason: "the page \"Not you?\" under a restricted clip leads to, fixed text whatever the name; it signs out only on a press", samples: (w) => [{ method: "GET", path: `/r/${w.a.ids.media.clipLink}/signout` }] },
@@ -470,6 +472,7 @@ const OPEN: Record<string, { reason: string; samples: (w: World) => Sample[]; by
   "GET /favicon.svg": { reason: "the browser tab's icon, the product's small mark, a fixed file", samples: () => [{ method: "GET", path: "/favicon.svg" }] },
   "GET /favicon.ico": { reason: "the browser tab's icon in the older format, a fixed file", samples: () => [{ method: "GET", path: "/favicon.ico" }] },
   "GET /fonts/:file{manrope(?:\\.[0-9a-f]{16})?\\.ttf}": { reason: "the pages' text font, the same file for everyone", samples: () => [{ method: "GET", path: "/fonts/manrope.ttf" }, { method: "GET", path: "/fonts/manrope.0123456789abcdef.ttf" }] },
+  "GET /brand/wordmark-dark.png": { reason: "the product's name as a picture, which the trial stamp shows, a fixed file", samples: () => [{ method: "GET", path: "/brand/wordmark-dark.png" }] },
   "GET /fonts/manrope-OFL.txt": { reason: "the text font's licence, fixed text", samples: () => [{ method: "GET", path: "/fonts/manrope-OFL.txt" }] },
   "GET /images": { reason: "the dashboard's Images page, fixed text the same for everyone; the items it shows its script asks the API for", samples: () => [{ method: "GET", path: "/images" }] },
   "GET /dash/images.js": { reason: "the Images page's script, fixed text", samples: () => [{ method: "GET", path: "/dash/images.js" }] },
@@ -516,6 +519,7 @@ const SELF: Record<string, { path: string; method?: string; ends?: string; chang
   "POST /api/v1/terms/agree": { path: "/api/v1/terms/agree", changes: "records that the caller's own account agrees to the site's current terms; the body names the version and nothing of any account" },
   "POST /api/v1/billing/checkout": { path: "/api/v1/billing/checkout", changes: "starts a checkout for the caller's own workspace and stores its id there; nothing in the request names a workspace" },
   "POST /api/v1/billing/portal": { path: "/api/v1/billing/portal", changes: "opens Stripe's page for the customer on the caller's own workspace's record; nothing in the request names one" },
+  "PUT /api/v1/workspace/credit-line": { path: "/api/v1/workspace/credit-line", method: "PUT", changes: "switches the credit line of the caller's own workspace off or on again: the workspace is the session's, and a body naming anything but `hidden` is refused" },
   "POST /api/v1/account/data": { path: "/api/v1/account/data", changes: "asks for a download of all of the caller's own workspace's data: the request names no workspace and no id, and takes only that workspace's one download row and its count" },
   "DELETE /api/v1/token": { path: "/api/v1/token", method: "DELETE", changes: "revokes the token the request is sent with and nothing else: no id or other selector is read from the URL or the body, and a session is refused" },
 };
@@ -1121,8 +1125,8 @@ describe("one workspace against another", () => {
     expect(mine.a.length).toBeGreaterThan(80);
 
     const first = { a: await answers(w.a), b: await answers(w.b) };
-    // Eight lists take one credential, the others both.
-    expect(Object.keys(first.a)).toHaveLength(Object.keys(LISTS).length * 2 - 8);
+    // Nine lists take one credential, the others both.
+    expect(Object.keys(first.a)).toHaveLength(Object.keys(LISTS).length * 2 - 9);
     for (const key of Object.keys(first.a)) {
       expect(first.a[key].status, key).toBe(200);
       expect(first.b[key].status, key).toBe(200);

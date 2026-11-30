@@ -5,15 +5,19 @@
 //   what people publish (a tour, a shared image or clip, their gates and not-found pages)
 //   keep their markup as it was, and a browser asks /favicon.ico of their address by itself.
 // - Manrope, the text font, and its licence, on every address: each address has pages set in it.
+// - the wordmark for dark grounds, /brand/wordmark-dark.png, on every address: the trial stamp
+//   (src/stamp.ts) of a tour page (tours address) and of a shared item's page (the media address)
+//   shows it, from the page's own origin, under the img-src those pages' policies already give.
 //
 // Each is a fixed file: no database or storage call, no credential read, no cookie. A font's
 // address names its content, so that address may be kept for good; any other answers today's
 // file briefly, as the player's files do (src/page.ts). The licences, the tab icon and the
 // mark have no version in their address, so they are kept for an hour or a day at most.
 import type { Hono } from "hono";
-import { FAVICON_ICO, MANROPE_ETAG, MANROPE_LICENCE, MANROPE_PATH, MANROPE_TTF, MARK_SMALL_SVG } from "./brand-assets.ts";
+import { FAVICON_ICO, MANROPE_ETAG, MANROPE_LICENCE, MANROPE_PATH, MANROPE_TTF, MARK_SMALL_SVG, WORDMARK_DARK_PNG } from "./brand-assets.ts";
 import { FAVICON_ICO_PATH, FAVICON_SVG_PATH } from "./brand.ts";
 import { matchesEtag, PLAYER_FILE_CACHE, PLAYER_FILE_IMMUTABLE } from "./page.ts";
+import { STAMP_WORDMARK_PATH } from "./stamp.ts";
 
 export { FAVICON_ICO_PATH, FAVICON_LINKS, FAVICON_SVG_PATH } from "./brand.ts";
 export const MANROPE_LICENCE_PATH = "/fonts/manrope-OFL.txt";
@@ -42,4 +46,6 @@ export function brandRoutes(app: Hono): void {
   app.get(FAVICON_ICO_PATH, () => new Response(FAVICON_ICO().slice(), { status: 200, headers: { "content-type": "image/x-icon", "cache-control": ICON_CACHE, "content-security-policy": PICTURE_CSP, "x-content-type-options": "nosniff" } }));
   app.get(MANROPE_ROUTE, (c) => font(c.req.path, c.req.header("if-none-match"), MANROPE_PATH, MANROPE_ETAG, MANROPE_TTF));
   app.get(MANROPE_LICENCE_PATH, text(MANROPE_LICENCE));
+  // The stamp's name: fixed bytes, the dashboard's own wordmark for dark grounds, kept an hour like the tab icon.
+  app.get(STAMP_WORDMARK_PATH, () => new Response(WORDMARK_DARK_PNG().slice(), { status: 200, headers: { "content-type": "image/png", "cache-control": ICON_CACHE, "content-security-policy": PICTURE_CSP, "x-content-type-options": "nosniff" } }));
 }

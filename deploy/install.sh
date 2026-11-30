@@ -150,13 +150,15 @@ unset TUNNEL_TOKEN
 # script never takes either from the environment. One left there would be read by
 # Compose before .env, so both are taken out. So is the third address's IMG_HOST, which
 # the tunnel stack file passes on from .env, and the site's home page, HOME_URL, which it
-# passes on the same way, and the address of the copy's source code, SOURCE_URL, likewise:
+# passes on the same way, the address of the copy's source code, SOURCE_URL, and the
+# credit line's site setting, CREDIT_LINE, likewise:
 # only .env supplies any of them.
 unset APP_DOMAIN
 unset DOMAIN
 unset IMG_HOST
 unset HOME_URL
 unset SOURCE_URL
+unset CREDIT_LINE
 # The same for where the files are (0.1.71): FILE_STORE and the five R2 settings are passed on
 # from .env by the tunnel stack file, and one left in the caller's shell would win over .env,
 # so a backup or a start could act on other buckets than .env names.
@@ -2373,6 +2375,9 @@ services:
       # the dashboard and the API documentation links to: an https address. Empty: the product's
       # own repository. A value that is not an https address keeps the app from starting.
       SOURCE_URL: ${SOURCE_URL:-}
+      # The credit line, "Made with Mythicshot" under tours and on image and clip pages: off
+      # turns it off for the whole site. Empty: on.
+      CREDIT_LINE: ${CREDIT_LINE:-}
       # Billing (optional, all four or none): a Stripe restricted key, the listener's signing
       # secret, the plan's price and the publishable key. Without all four there is no billing.
       STRIPE_API_KEY: ${STRIPE_API_KEY:-}

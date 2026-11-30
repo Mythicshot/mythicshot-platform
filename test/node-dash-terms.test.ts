@@ -93,8 +93,9 @@ function openPage(html: string, scripts: string[], url: string, respond: Respond
   return tab;
 }
 
+/** The answers, with the Account page's credit line switch (src/credit.ts) answered as a workspace that may not use it, unless the table answers it. */
 function answers(table: Record<string, Answer | Answer[]>): Responder {
-  const queues = new Map(Object.entries(table).map(([k, v]) => [k, Array.isArray(v) ? [...v] : [v]]));
+  const queues = new Map(Object.entries({ "GET /api/v1/workspace/credit-line": { status: 200, json: { hidden: false, may_hide: false, shown: true, site_off: false } }, ...table }).map(([k, v]) => [k, Array.isArray(v) ? [...v] : [v]]));
   return (req) => {
     const q = queues.get(`${req.method} ${req.path}`);
     if (!q || q.length === 0) throw new Error(`unexpected request ${req.method} ${req.path}`);

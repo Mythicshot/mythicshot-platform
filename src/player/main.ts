@@ -9,10 +9,12 @@
 // Every string reaches the page as a text node; links pass the shared link rule and open
 // in a new tab with no opener and no referrer; colours pass the shared colour rule and
 // are set through the CSSOM, never as markup. Nothing is stored and nothing is sent: no
-// cookie, no storage, no network request but the tour's own images.
+// cookie, no storage, no network request but the tour's own images (and, on a page whose data
+// block asks for the trial stamp, the brand's wordmark from this same origin, src/stamp.ts).
 import type { PageChapter, PageData, PageStep, PageTour } from "../page.ts";
 import { allSeen, canHit, hashFor, nextUnseen, parseHash, reduce, start, type Action, type Screen, type State } from "./state.ts";
-import { ctaCorner, hotspotBox, type Rect } from "./layout.ts";
+import { ctaCorner, hotspotBox, stampSide, type Rect } from "./layout.ts";
+import { STAMP_CLASS, STAMP_LABEL, STAMP_MARK, STAMP_SITE, STAMP_WORD, STAMP_WORDMARK_PATH } from "../stamp.ts";
 import TourCore from "./vendor/tour-core.js";
 
 type Box4 = [number, number, number, number];
@@ -129,7 +131,10 @@ function readData(): PageData | null {
     const o = obj(d);
     const tour = o && obj(o.tour);
     if (!o || !tour || !Array.isArray(tour.chapters)) return null;
-    return { base: typeof o.base === "string" ? o.base : "", tour: tour as unknown as PageTour };
+    const data: PageData = { base: typeof o.base === "string" ? o.base : "", tour: tour as unknown as PageTour };
+    // The trial stamp: only for exactly true, which only the server writes (src/credit.ts).
+    if (o.stamp === true) data.stamp = true;
+    return data;
   } catch {
     return null;
   }
@@ -150,12 +155,38 @@ function boot(): void {
   // from its slug (src/restricted.ts), or "." for a page opened from disk (src/export.ts).
   // Anything else is no base, and no picture is asked for.
   const base = data.base === "" || /^https:\/\/[^\s"'<>\\]+$/.test(data.base) || RESTRICTED_BASE.test(data.base) || data.base === OFFLINE_BASE ? data.base : null;
-  player(root, tour, base);
+  player(root, tour, base, data.stamp === true);
 }
 
 // ---- The player ------------------------------------------------------------------------
 
-function player(root: HTMLElement, tour: PageTour, base: string | null): void {
+/**
+ * The trial stamp (src/stamp.ts): a layer over the picture holding one link, the mark then the
+ * wordmark, built as the tick icon is. It is a child of the frame, not of the view the zoom
+ * moves, so it stays put across steps and zoom, and the stage it is in is hidden on the menu and
+ * the end card.
+ */
+function stampEl(): { layer: HTMLElement; link: HTMLAnchorElement } {
+  const layer = el("div", STAMP_CLASS.layer);
+  const a = el("a", STAMP_CLASS.link);
+  a.href = STAMP_SITE;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  a.referrerPolicy = "no-referrer";
+  a.setAttribute("aria-label", STAMP_LABEL);
+  const mark = svgEl("svg", { viewBox: "0 0 100 100", class: STAMP_CLASS.mark, width: 16, height: 16, "aria-hidden": "true", focusable: "false" });
+  for (const shape of STAMP_MARK) mark.append(svgEl(shape.tag, shape.attrs));
+  const word = el("img", STAMP_CLASS.word);
+  word.src = STAMP_WORDMARK_PATH;
+  word.alt = "";
+  word.width = STAMP_WORD.width;
+  word.height = STAMP_WORD.height;
+  a.append(mark, word);
+  layer.append(a);
+  return { layer, link: a };
+}
+
+function player(root: HTMLElement, tour: PageTour, base: string | null, stamped = false): void {
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
   const prefersDark = window.matchMedia("(prefers-color-scheme: dark)");
   /** The narrow layout of player.css, where the always-on button sits 9 px from the edges instead of 12. */
@@ -322,6 +353,10 @@ function player(root: HTMLElement, tour: PageTour, base: string | null): void {
   // The always-on button sits in the picture's top corner on a step (moving to the other
   // corner when the spotlight is there) and at the top of the chapter menu.
   if (ctaEl) frame.append(ctaEl);
+  // The trial stamp after it, so keyboard focus reaches the owner's button first. render()
+  // moves the button back to the end of the frame from the menu; insertBefore keeps it ahead.
+  const stamp = stamped ? stampEl() : null;
+  if (stamp) frame.append(stamp.layer);
   const card = el("div", "dp-card");
   card.setAttribute("role", "group");
   card.hidden = true;
@@ -822,6 +857,7 @@ function player(root: HTMLElement, tour: PageTour, base: string | null): void {
       ctaEl.classList.toggle("left", corner.left);
       ctaEl.classList.toggle("bottom", corner.bottom);
     }
+    if (stamp) placeStamp(p.step, z, sz, avoid);
     if (!animate) {
       void view.offsetWidth;
       view.style.transition = "";
@@ -836,6 +872,24 @@ function player(root: HTMLElement, tour: PageTour, base: string | null): void {
         enterTimer = window.setTimeout(() => enterCard(false), (moved ? ZOOM_MS : 0) + ENTER_MS);
       }
     }
+  }
+
+  /**
+   * The stamp in the bottom right corner, or the bottom left one when the hotspot's click target,
+   * the spotlight (`avoid`, as the always-on button keeps clear of it) or the always-on button is
+   * under it there; hidden when both corners are taken, so it never covers any of them. Measured
+   * in the frame's pixels, as the hotspot, the spotlight and the button are.
+   */
+  function placeStamp(st: PageStep, z: Zoomed, sz: { w: number; h: number }, avoid: Avoid | null): void {
+    if (!stamp) return;
+    const a = stamp.link;
+    a.classList.remove(STAMP_CLASS.flip, STAMP_CLASS.off);
+    const box = (e: HTMLElement): Rect => ({ x0: e.offsetLeft, y0: e.offsetTop, x1: e.offsetLeft + e.offsetWidth, y1: e.offsetTop + e.offsetHeight });
+    const keepClear: (Rect | null)[] = [hotspotFor(st, z, sz), avoid];
+    if (ctaEl && ctaEl.parentElement === frame && !ctaEl.hidden) keepClear.push(box(ctaEl));
+    const side = stampSide(stamp.layer.clientWidth, box(a), keepClear);
+    a.classList.toggle(STAMP_CLASS.flip, side === "left");
+    a.classList.toggle(STAMP_CLASS.off, side === null);
   }
 
   // ---- Focus and announcements ----
@@ -900,6 +954,7 @@ function player(root: HTMLElement, tour: PageTour, base: string | null): void {
       if (ctaEl.parentElement !== home) {
         ctaEl.classList.remove("left", "bottom");
         if (home === menu) menu.prepend(ctaEl);
+        else if (stamp) frame.insertBefore(ctaEl, stamp.layer);
         else frame.append(ctaEl);
       }
     }

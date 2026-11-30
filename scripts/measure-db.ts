@@ -542,6 +542,13 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
   // Accepting the invite signs the new account in, in the same batch (src/invites.ts).
   audit(f, rng, ctx, created, { event: "invite_accepted", userId: uid, workspaceId: ws, subject: ids.of(rng, "inv") }, false);
   audit(f, rng, ctx, created, { event: "signin", userId: uid, workspaceId: ws, subject: ids.of(rng, "ses") }, false);
+  // The credit line's switch (migration 0031, src/credit.ts): the first workspace (the admin's, exempt) and every fifth
+  // switch the line off a day after they are made, with its one audit row. Chosen by number, not drawn, so the column is
+  // set in every fill; a switch is a rare, one-off change, so the profiles need no rate of their own for it.
+  if (index % 5 === 0) {
+    f.exec("UPDATE workspace SET credit_line_off = 1 WHERE id = ?", [ws]);
+    audit(f, rng, ctx, created + DAY, { event: "credit_line_changed", userId: uid, workspaceId: ws, detail: { hidden: 1 } }, true);
+  }
 
   // Terms: the account agrees to every version, the first at once (src/terms.ts).
   ctx.terms.forEach((t, i) => {

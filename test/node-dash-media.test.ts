@@ -10,7 +10,7 @@
 // rings, a screen reader, and the browser's clipboard.
 import { isBrandMark } from "./dash-checks.ts";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { realTmpdir } from "./run-folder.ts";
 import { dirname, join } from "node:path";
 import vm from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
@@ -1748,7 +1748,7 @@ describe("static samples of selecting and deleting several", () => {
   const wanted = process.env.MULTI_DELETE_SAMPLES === "1";
 
   it.runIf(wanted)("writes the Images page with three of five selected, and with the question for three open", async () => {
-    const out = join(tmpdir(), "demo-platform-multi-delete-samples");
+    const out = join(realTmpdir(), "demo-platform-multi-delete-samples");
     rmSync(out, { recursive: true, force: true });
     mkdirSync(out, { recursive: true });
     const { deps } = await makeDeps();

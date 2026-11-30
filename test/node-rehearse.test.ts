@@ -33,6 +33,11 @@ import {
   playerNamesOnly,
   storesSame,
   withFontSrcOf,
+  withCreditLineOf,
+  CREDIT_LINE_HTML as REHEARSAL_CREDIT_LINE,
+  NEW_FOOT,
+  OLD_FOOT,
+  pageEtag,
   usageFromRows,
   usageProblems,
   type Answer,
@@ -83,7 +88,8 @@ import {
 } from "../scripts/rehearse-upgrade.ts";
 import { configFromEnv, mailFromEnv, PROXY_HINT } from "../src/node/config.ts";
 import { linkOrigin, NO_MAIL } from "../src/mail.ts";
-import { NOT_FOUND_HTML, pageHtml, type PageTour } from "../src/page.ts";
+import { CREDIT_LINE_HTML, NOT_FOUND_HTML, pageHtml, type PageTour } from "../src/page.ts";
+import { SHARE_TEXT } from "../src/media-page.ts";
 import { PLAYER_CSS_PATH, PLAYER_JS_PATH } from "../src/player/assets.ts";
 import { RESTRICT_SETTINGS, scratchSession } from "../scripts/rehearse-upgrade.ts";
 import { createApp } from "../src/app.ts";
@@ -145,7 +151,7 @@ describe("answers", () => {
 
   it("the same answers at another moment are identical: only the date header differs", () => {
     const c = compareAnswers(site(), site({ date: "Fri, 20 Nov 2026 11:11:11 GMT" }));
-    expect(c).toEqual({ identical: 6, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] });
+    expect(c).toEqual({ identical: 6, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, creditLine: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] });
   });
 
   it("a newer version in the workspace answer is the one allowed body difference, and content-length follows it", () => {
@@ -216,7 +222,7 @@ describe("answers that only add fields", () => {
 
   it("an added top-level key is allowed, counted apart and named by its path, and content-length follows it", () => {
     const c = compare(OLD, { ...OLD, images: 3 });
-    expect(c).toEqual({ identical: 0, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, addedFields: 1, addedFieldsByRoute: { "GET /api/v1/usage": ["images"] }, added: [], problems: [] });
+    expect(c).toEqual({ identical: 0, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, creditLine: 0, addedFields: 1, addedFieldsByRoute: { "GET /api/v1/usage": ["images"] }, added: [], problems: [] });
   });
 
   it("an added nested key is allowed, named by its full path", () => {
@@ -392,7 +398,7 @@ describe("tour pages that differ only in the player's file names", () => {
 
   it("a page whose script name (or both names) changed is allowed, counted apart, its etag let follow, and no name is printed", () => {
     const c = compareAnswers(page(), page({ js: JS_B }), NEW);
-    expect(c).toEqual({ identical: 0, allowed: 0, playerNames: 1, itemCache: 0, fontSrc: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] });
+    expect(c).toEqual({ identical: 0, allowed: 0, playerNames: 1, itemCache: 0, fontSrc: 0, creditLine: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] });
     expect(page()[0].answer.headers.etag).not.toBe(page({ js: JS_B })[0].answer.headers.etag);
     expect(compareAnswers(page(), page({ js: JS_B, css: CSS_B }), NEW).playerNames).toBe(1);
     expect(compareAnswers(page(), page({ css: CSS_B }), NEW).playerNames).toBe(1);
@@ -1712,5 +1718,93 @@ describe("pages whose policy only gained font-src 'self' (0.1.54, the brand's fo
     // The way back and the two new builds demand identity: a font-src difference is named.
     const c = compareAnswers([rec("k", "GET /t/:slug", html(OLD.tour))], [rec("k", "GET /t/:slug", html(gained(OLD.tour)))], NEW);
     expect(identityProblems(c)).toEqual(["1 answer(s) differ in a way allowed only for a new build"]);
+  });
+});
+
+describe("the credit line, from the old build to the new one", () => {
+  const NEW = { allowAddedFields: true, allowPlayerNames: true, allowFontSrc: true, allowCreditLine: true };
+  const TOUR = { title: "Send an invoice", chapters: [{ steps: [{ image: "p/" + "a".repeat(32) + ".png", text: "Click New" }] }] } as unknown as PageTour;
+  const OLD_JS = "/player.0123456789abcdef.js";
+  const OLD_CSS = "/player.fedcba9876543210.css";
+  const htmlAnswer = (body: string, extra: Record<string, string> = {}, status = 200) => answer(status, body, { "content-type": "text/html; charset=utf-8", etag: pageEtag(enc.encode(body)), ...extra });
+  /** A tour page as 0.1.83 wrote it (no credit line), with an older build's player names. */
+  const oldTour = (tour = TOUR) => pageHtml(tour, "").split(PLAYER_JS_PATH).join(OLD_JS).split(PLAYER_CSS_PATH).join(OLD_CSS);
+  const newTour = (tour = TOUR, stamp = false) => pageHtml(tour, "", {}, { line: true, stamp });
+  const itemPage = (foot: string, title = "Loot window") => `<!doctype html>
+<title>${title}</title>
+<main>x</main>
+${foot}
+</body>
+</html>
+`;
+
+  it("the rehearsal's strings are the app's own", () => {
+    expect(REHEARSAL_CREDIT_LINE).toBe(CREDIT_LINE_HTML);
+    expect(NEW_FOOT).toBe(`<footer class="foot">${SHARE_TEXT.footBefore}<a href="${SHARE_TEXT.site}" target="_blank" rel="noopener noreferrer">${SHARE_TEXT.brand}</a>${SHARE_TEXT.footAfter}</footer>`);
+    expect(OLD_FOOT).toBe(`<footer class="foot">Shared with <a href="${SHARE_TEXT.site}">${SHARE_TEXT.brand}</a>${SHARE_TEXT.footAfter}</footer>`);
+  });
+
+  it("a tour page that gained exactly the line before its data block, and the new player names, passes, its ETag following", () => {
+    const c = compareAnswers([rec("k", "GET /t/:slug", htmlAnswer(oldTour()))], [rec("k", "GET /t/:slug", htmlAnswer(newTour()))], NEW);
+    expect([c.creditLine, c.playerNames, c.problems]).toEqual([1, 1, []]);
+    // Without the player names changing: the line alone.
+    const same = pageHtml(TOUR, "");
+    const d = compareAnswers([rec("k", "GET /t/:slug", htmlAnswer(same))], [rec("k", "GET /t/:slug", htmlAnswer(newTour()))], NEW);
+    expect([d.creditLine, d.playerNames, d.problems]).toEqual([1, 0, []]);
+  });
+
+  it("an item page whose footer became exactly the new one passes, and so do its HEAD and its 304, which follow the page's ETag alone", () => {
+    const before = itemPage(OLD_FOOT);
+    const after = itemPage(NEW_FOOT);
+    const oldTag = pageEtag(enc.encode(before));
+    const newTag = pageEtag(enc.encode(after));
+    const head = (body: string) => ({ ...htmlAnswer(body), body: new Uint8Array() });
+    const notModified = (tag: string) => ({ status: 304, body: new Uint8Array(), headers: { etag: tag, "cache-control": "no-cache" } });
+    const olds = [rec("page", "GET /i/:name", htmlAnswer(before)), rec("head", "HEAD /i/:name", head(before)), rec("304", "GET /i/:name", notModified(oldTag))];
+    const news = [rec("page", "GET /i/:name", htmlAnswer(after)), rec("head", "HEAD /i/:name", head(after)), rec("304", "GET /i/:name", notModified(newTag))];
+    const c = compareAnswers(olds, news, NEW);
+    expect([c.creditLine, c.problems]).toEqual([3, []]);
+    // A 304 or HEAD whose ETag is not the page's new one fails; so does one without its page's GET first.
+    const wrong = compareAnswers(olds, [news[0], news[1], rec("304", "GET /i/:name", notModified(pageEtag(enc.encode("other"))))], NEW);
+    expect(wrong.problems.map((p) => p.split(":")[0])).toEqual(["304"]);
+    const alone = compareAnswers(olds.slice(2), news.slice(2), NEW);
+    expect(alone.problems).toHaveLength(1);
+    expect(compareAnswers([rec("k", "GET /r/:name", htmlAnswer(before))], [rec("k", "GET /r/:name", htmlAnswer(after))], NEW).problems).toEqual([]);
+  });
+
+  it("any other difference on the same page still fails", () => {
+    const tourCases: [string, string][] = [
+      ["another title", newTour({ ...TOUR, title: "Send a bill" } as PageTour)],
+      ["the stamp asked for too", newTour(TOUR, true)],
+      ["the line elsewhere", oldTour().split(OLD_JS).join(PLAYER_JS_PATH).split(OLD_CSS).join(PLAYER_CSS_PATH).replace("</main>", "</main>" + CREDIT_LINE_HTML)],
+      ["the line twice", newTour().replace(CREDIT_LINE_HTML, CREDIT_LINE_HTML + CREDIT_LINE_HTML)],
+      ["another line", newTour().replace("Made with", "Built with")],
+    ];
+    for (const [what, body] of tourCases) {
+      const c = compareAnswers([rec("k", "GET /t/:slug", htmlAnswer(oldTour()))], [rec("k", "GET /t/:slug", htmlAnswer(body))], NEW);
+      expect([c.creditLine, c.problems.length], what).toEqual([0, 1]);
+    }
+    // The right page with a stale ETag, or another header changed.
+    for (const [what, extra] of [["stale etag", { etag: pageEtag(enc.encode(oldTour())) }], ["another header", { "cache-control": "no-store" }]] as [string, Record<string, string>][]) {
+      const c = compareAnswers([rec("k", "GET /t/:slug", htmlAnswer(oldTour()))], [rec("k", "GET /t/:slug", htmlAnswer(newTour(), extra))], NEW);
+      expect(c.problems.length, what).toBe(1);
+    }
+    const before = itemPage(OLD_FOOT);
+    for (const [what, body] of [["another title", itemPage(NEW_FOOT, "Other")], ["no footer", itemPage("")], ["the old footer kept", itemPage(OLD_FOOT + NEW_FOOT)]] as [string, string][]) {
+      const c = compareAnswers([rec("k", "GET /i/:name", htmlAnswer(before))], [rec("k", "GET /i/:name", htmlAnswer(body))], NEW);
+      expect(c.problems.length, what).toBe(1);
+    }
+    // On a route that is neither a tour page nor an item page: not this case.
+    expect(withCreditLineOf("GET /docs", htmlAnswer(oldTour()), htmlAnswer(newTour()), new Map())).toBeNull();
+  });
+
+  it("is never allowed new to old, nor without the allowance (the way back, the same build twice)", () => {
+    const back = compareAnswers([rec("k", "GET /t/:slug", htmlAnswer(newTour()))], [rec("k", "GET /t/:slug", htmlAnswer(pageHtml(TOUR, "")))], NEW);
+    expect([back.creditLine, back.problems.length]).toEqual([0, 1]);
+    const itemBack = compareAnswers([rec("k", "GET /i/:name", htmlAnswer(itemPage(NEW_FOOT)))], [rec("k", "GET /i/:name", htmlAnswer(itemPage(OLD_FOOT)))], NEW);
+    expect(itemBack.problems.length).toBe(1);
+    const plain = compareAnswers([rec("k", "GET /t/:slug", htmlAnswer(pageHtml(TOUR, "")))], [rec("k", "GET /t/:slug", htmlAnswer(newTour()))]);
+    expect([plain.creditLine, plain.problems.length]).toEqual([0, 1]);
+    expect(identityProblems(plain)).toHaveLength(1);
   });
 });

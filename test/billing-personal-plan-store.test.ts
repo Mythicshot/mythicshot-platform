@@ -241,9 +241,10 @@ describe("migration 0030 on a database with billing rows", () => {
     await before.deps.db.run("INSERT INTO workspace (id, name, created_at, billing_trial, checkout_session_id, checkout_created_at) VALUES (?, 'Trial', 1, 1, ?, 2)", [ws2, cs]);
     await before.deps.db.run("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, plan) VALUES (?, ?, 2, ?, 'monthly')", [cs, ws2, T0 + DAY]);
     const old = await before.deps.db.all<Json>("SELECT * FROM workspace ORDER BY id");
-    expect(await before.migrate()).toEqual(["0030_personal_plan.sql"]);
+    // 0031 (the credit line's switch, one nullable column too) follows it.
+    expect(await before.migrate()).toEqual(["0030_personal_plan.sql", "0031_credit_line.sql"]);
     const after = await before.deps.db.all<Json>("SELECT * FROM workspace ORDER BY id");
-    expect(after.map(({ subscription_plan_personal, ...rest }) => (expect(subscription_plan_personal).toBeNull(), rest))).toEqual(old);
+    expect(after.map(({ subscription_plan_personal, credit_line_off, ...rest }) => (expect(subscription_plan_personal).toBeNull(), expect(credit_line_off).toBeNull(), rest))).toEqual(old);
     before.deps.now = () => T0;
     expect((await usageOf(before.deps, ws)).allowance).toBe(PLAN_BYTES);
     const rows = await before.deps.db.all<Json>(`SELECT ${BILLING_COLUMNS_SQL} FROM workspace ORDER BY workspace.id`);

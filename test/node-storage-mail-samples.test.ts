@@ -6,7 +6,7 @@
 // file (the mail itself carries them by Content-ID), into a folder of the system's temporary
 // folder, never the repository. A normal run writes nothing. Node only; nothing is sent.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { realTmpdir } from "./run-folder.ts";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { PLAN_BYTES } from "../src/billing-rules.ts";
@@ -14,8 +14,8 @@ import type { Mail } from "../src/mail.ts";
 import { buildMessage } from "../src/node/smtp.ts";
 import { storageMail } from "../src/storage-mail.ts";
 
-/** Where the samples go: the same folder every run, so the newest are always there. */
-export const SAMPLES_DIR = join(tmpdir(), "demo-platform-storage-mail-samples");
+/** Where the samples go: the same folder every run, so the newest are always there; in the system's temporary folder, not the run's, which goes at the end of the run. */
+export const SAMPLES_DIR = join(realTmpdir(), "demo-platform-storage-mail-samples");
 /** The setting that asks this test to write the files: exactly "1". */
 export const SAMPLES_SETTING = "STORAGE_MAIL_SAMPLES";
 

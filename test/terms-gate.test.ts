@@ -182,6 +182,9 @@ const GATE: Record<string, Entry> = {
   // settings, which every app of this file has: the dashboard's three requests take a session;
   // Stripe's listener takes none (its signature is its credential); the two pages and three
   // scripts are fixed files.
+  // The credit line's switch (src/credit.ts): the Account page's own, held back like every other session request.
+  "GET /api/v1/workspace/credit-line": held("GET", "/api/v1/workspace/credit-line"),
+  "PUT /api/v1/workspace/credit-line": held("PUT", "/api/v1/workspace/credit-line", { hidden: true }),
   "GET /api/v1/billing": held("GET", "/api/v1/billing"),
   "POST /api/v1/billing/checkout": held("POST", "/api/v1/billing/checkout"),
   "POST /api/v1/billing/portal": held("POST", "/api/v1/billing/portal"),
@@ -212,6 +215,7 @@ const GATE: Record<string, Entry> = {
   "GET /r/:name/download": none("GET", "/r/abcdefghijklmnopqrst/download"),
   "GET /r/:name/preview": none("GET", "/r/abcdefghijklmnopqrst/preview"),
   "GET /s/share.css": none("GET", "/s/share.css"),
+  "GET /s/stamp.css": none("GET", "/s/stamp.css"),
   "GET /s/share.js": none("GET", "/s/share.js"),
   "GET /i/:name/signout": none("GET", "/i/abcdefghijklmnopqrst/signout"),
   "GET /r/:name/signout": none("GET", "/r/abcdefghijklmnopqrst/signout"),
@@ -227,6 +231,7 @@ const GATE: Record<string, Entry> = {
   "GET /favicon.ico": none("GET", "/favicon.ico"),
   "GET /fonts/:file{manrope(?:\\.[0-9a-f]{16})?\\.ttf}": none("GET", "/fonts/manrope.ttf"),
   "GET /fonts/manrope-OFL.txt": none("GET", "/fonts/manrope-OFL.txt"),
+  "GET /brand/wordmark-dark.png": none("GET", "/brand/wordmark-dark.png"),
   "GET /api/v1/openapi.json": none("GET", "/api/v1/openapi.json"),
   "GET /api/v1/openapi.yaml": none("GET", "/api/v1/openapi.yaml"),
 };
@@ -355,7 +360,8 @@ describe("before the account agrees to the site's terms", () => {
     const id = await publish(w.deps);
     const before = await dumpAll(w.deps);
     const heldKeys = Object.keys(GATE).filter((k) => GATE[k].kind === "held");
-    expect(heldKeys.length).toBe(54);
+    // 56: the credit line's switch (src/credit.ts) adds its GET and its PUT.
+    expect(heldKeys.length).toBe(56);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);

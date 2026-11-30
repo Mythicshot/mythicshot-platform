@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CTA_CARD_GAP, ctaBox, ctaCorner, hotspotBox, type Rect } from "../src/player/layout.ts";
+import { CTA_CARD_GAP, STAMP_GAP, ctaBox, ctaCorner, hotspotBox, stampSide, type Rect } from "../src/player/layout.ts";
 import TourCoreModule from "../src/player/vendor/tour-core.js";
 
 // The bundler and Vitest hand over the rules file's CommonJS export as the default export.
@@ -95,5 +95,56 @@ describe("the always-on button's corner", () => {
     // Only the top corners are clear of the card: the spotlight's corner beats the hotspot's.
     const card = { x0: 8, y0: 120, x1: 392, y1: 292 };
     expect(ctaCorner(400, 300, 118, 26, 9, card, [hot, spot])).toEqual({ left: true, bottom: false });
+  });
+});
+
+describe("the trial stamp's corner", () => {
+  // A 640 x 400 picture; the stamp in the bottom right corner is 120 x 20, 8 px from the edges.
+  const W = 640;
+  const right: Rect = { x0: 512, y0: 372, x1: 632, y1: 392 };
+  const left: Rect = { x0: 8, y0: 372, x1: 128, y1: 392 };
+
+  it("stays bottom right when nothing it must keep clear is there", () => {
+    expect(stampSide(W, right, [])).toBe("right");
+    expect(stampSide(W, right, [null, null])).toBe("right");
+    expect(stampSide(W, right, [hotspotBox(320, 200), { x0: 520, y0: 12, x1: 628, y1: 38 }])).toBe("right");
+  });
+
+  it("takes the bottom left corner when the hotspot's click target or the always-on button is under it, and is not shown when both corners are taken", () => {
+    const hot = hotspotBox(600, 380);
+    expect(overlap(hot, right)).toBe(true);
+    expect(stampSide(W, right, [hot])).toBe("left");
+    // The always-on button moved to the bottom right corner.
+    const cta = { x0: 500, y0: 362, x1: 628, y1: 388 };
+    expect(stampSide(W, right, [null, cta])).toBe("left");
+    // Both bottom corners taken: never over either.
+    expect(stampSide(W, right, [hotspotBox(60, 380), cta])).toBeNull();
+    // Whatever it answers, the stamp's box there meets none of them, with STAMP_GAP to spare.
+    for (const keep of [[hot], [null, cta], [hotspotBox(60, 380)], [hotspotBox(320, 380), cta]]) {
+      const side = stampSide(W, right, keep);
+      if (side === null) continue;
+      for (const k of keep) if (k !== null) expect(overlap(k, side === "right" ? right : left, STAMP_GAP), JSON.stringify({ keep, side })).toBe(false);
+    }
+  });
+
+  it("keeps a gap: a hotspot just clear of the stamp by less than STAMP_GAP moves it", () => {
+    const near = { x0: right.x0 - STAMP_GAP + 1 - 10, y0: 380, x1: right.x0 - STAMP_GAP + 1, y1: 390 };
+    expect(stampSide(W, right, [near])).toBe("left");
+    const clear = { x0: right.x0 - STAMP_GAP - 10, y0: 380, x1: right.x0 - STAMP_GAP, y1: 390 };
+    expect(stampSide(W, right, [clear])).toBe("right");
+  });
+});
+
+describe("the trial stamp and the spotlight", () => {
+  it("moves off a spotlight in the bottom right corner, as the always-on button does, with the hotspot elsewhere", () => {
+    const W = 640;
+    const right: Rect = { x0: 512, y0: 372, x1: 632, y1: 392 };
+    const hot = hotspotBox(120, 80);
+    const spot: Rect = { x0: 480, y0: 300, x1: 640, y1: 400 };
+    // The keep-clear set the player passes: the hotspot, the spotlight (layout's avoid), then the button.
+    expect(stampSide(W, right, [hot, null])).toBe("right");
+    expect(stampSide(W, right, [hot, spot])).toBe("left");
+    // A spotlight across the whole bottom: no corner is clear, so it is not shown.
+    expect(stampSide(W, right, [hot, { x0: 0, y0: 340, x1: 640, y1: 400 }])).toBeNull();
   });
 });

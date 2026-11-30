@@ -22,6 +22,8 @@ import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../
 import { VIEW_JS } from "../src/view-page.ts";
 import { MEDIA_VIEWER_COOKIE, MEDIA_VIEWER_SAYS, VIEWER_CODE_MS, VIEWER_COOKIE } from "../src/viewers.ts";
 import { gif, mp4, png, send, sha256Hex, type Call } from "./bundle.ts";
+import { BILLING_ALL, withBilling } from "./fake-stripe.ts";
+import { stampHtml } from "../src/stamp.ts";
 import { FROZEN_MODES, frozenAnswer, frozenRequests, headersFor, seedFrozen, type FrozenAnswer } from "./items-frozen.ts";
 import FROZEN from "./fixtures/public-items-0.1.46.json" with { type: "json" };
 
@@ -599,16 +601,37 @@ describe("public items", () => {
       if (!page) return old;
       return { ...old, headers: old.headers.map(([k, v]) => [k, k === "content-security-policy" ? v.replace("style-src 'self'; ", "style-src 'self'; font-src 'self'; ") : v] as [string, string]) };
     };
+    // And the credit line's (src/credit.ts): an item's page says "Made with" where it said "Shared
+    // with", and its link opens a new tab; a page's ETag is the digest of its text, so it follows,
+    // in the 304s that name it too. (A workspace of a site without billing has no stamp.)
+    const OLD_FOOT = `<footer class="foot">Shared with <a href="https://mythicshot.com/">Mythicshot</a>`;
+    const NEW_FOOT = `<footer class="foot">Made with <a href="https://mythicshot.com/" target="_blank" rel="noopener noreferrer">Mythicshot</a>`;
+    const tagOf = async (text: string) => `"${(await sha256Hex(new TextEncoder().encode(text))).slice(0, 32)}"`;
+    const retagged = new Map<string, string>();
+    for (const answers of Object.values(frozen.modes)) {
+      for (const old of answers) {
+        const tag = old.headers.find(([k]) => k === "etag")?.[1];
+        if (tag !== undefined && old.body.includes(OLD_FOOT)) retagged.set(tag, await tagOf(old.body.replace(OLD_FOOT, NEW_FOOT)));
+      }
+    }
+    expect(retagged.size).toBeGreaterThan(0);
+    const credited = (old: FrozenAnswer): FrozenAnswer => {
+      const tag = old.headers.find(([k]) => k === "etag")?.[1];
+      if (tag === undefined || !retagged.has(tag)) return old;
+      return { ...old, body: old.body.replace(OLD_FOOT, NEW_FOOT), headers: old.headers.map(([k, v]) => [k, k === "etag" ? retagged.get(v)! : v] as [string, string]) };
+    };
     const permitted = (r: { path: string }, old: FrozenAnswer): FrozenAnswer => {
       if (r.path === SHARE_CSS_PATH) return { ...old, body: SHARE_CSS, headers: old.headers.map(([k, v]) => [k, k === "etag" ? SHARE_CSS_ETAG : v] as [string, string]) };
       const cc = old.headers.find(([k]) => k === "cache-control")?.[1];
-      if (!/^\/[ir]\//.test(r.path) || cc === undefined || !OLD_VALUES.includes(cc)) return fonted(old);
-      return fonted({ ...old, headers: old.headers.map(([k, v]) => [k, k === "cache-control" ? "no-cache" : v] as [string, string]) });
+      if (!/^\/[ir]\//.test(r.path) || cc === undefined || !OLD_VALUES.includes(cc)) return credited(fonted(old));
+      return credited(fonted({ ...old, headers: old.headers.map(([k, v]) => [k, k === "cache-control" ? "no-cache" : v] as [string, string]) }));
     };
     for (const mode of FROZEN_MODES) {
       const changed = frozenRequests().filter((r, i) => permitted(r, frozen.modes[mode.name][i]) !== frozen.modes[mode.name][i]);
       // 59 answers with the cache rule, and from 0.1.54 the pages' policy (the not-found and other-kind pages too) and the stylesheet.
       expect(changed.length, mode.name).toBe(79);
+      // Among them the item pages and the 304s that name them, whose credit line changed.
+      expect(frozenRequests().filter((r, i) => credited(frozen.modes[mode.name][i]) !== frozen.modes[mode.name][i]).length, mode.name).toBe(12);
     }
     for (const mode of FROZEN_MODES) {
       const { deps } = await makeDeps({ hosts: mode.hosts, ...(mode.siteHost ? { siteHost: mode.siteHost } : {}) });
@@ -747,5 +770,35 @@ describe("the call budget of the new routes", () => {
       const r = await send(deps, "POST", `/api/v1/media-view/${path}`, { origin: mode.media, headers: page(mode.media), body: JSON.stringify({ code }) });
       expect(r.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
     }
+  });
+});
+
+describe("the credit line and the trial stamp on a restricted item's page", () => {
+  it("the footer stands after the shared line, from the item's own workspace, in the same calls; the stamp for a trial on a site with billing, never in the file", SLOW, async () => {
+    const s = await site(THREE_MODE);
+    const { deps, mode } = s;
+    const listed = await mediaViewerFor(deps, mode, LISTED);
+    const pageOf = () => send(deps, "GET", `/i/${s.image.link}`, { origin: mode.media, headers: { cookie: listed } });
+    const FOOT = '<footer class="foot">Made with <a href="https://mythicshot.com/" target="_blank" rel="noopener noreferrer">Mythicshot</a>, a screenshot and recording tool.</footer>';
+    const first = await pageOf();
+    expect(first.status).toBe(200);
+    expect(first.text).toContain(` · <a href="/i/${s.image.link}/signout">Not you?</a></p>\n${FOOT}\n</body>`);
+    expect(first.text).not.toContain(stampHtml());
+    // The workspace switches it off (no billing: exempt): the shared line stays, the footer goes.
+    await deps.db.run("UPDATE workspace SET credit_line_off = 1 WHERE id = ?", [s.owner.workspaceId]);
+    const off = await pageOf();
+    expect([off.text.includes("<footer"), off.text.includes('<p class="dp-shared">'), off.calls]).toEqual([false, true, first.calls]);
+    // A site with billing, the item's workspace on its trial: the line whatever the switch says, and the stamp.
+    withBilling(deps, BILLING_ALL);
+    await deps.db.run("UPDATE workspace SET billing_trial = 1 WHERE id = ?", [s.owner.workspaceId]);
+    const trial = await pageOf();
+    expect(trial.text).toContain(FOOT);
+    expect(trial.text).toContain(`<div class="ms-pic"><img src="/i/${s.image.link}.png"`);
+    expect(trial.text).toContain(stampHtml());
+    expect(trial.calls).toBe(first.calls);
+    expect(Object.fromEntries(trial.headers.entries())).toMatchObject(RESTRICTED_SHARE_PAGE_HEADERS);
+    // The file itself is the stored bytes: the page draws the stamp, nothing writes it.
+    const file = await send(deps, "GET", `/i/${s.image.link}.png`, { origin: mode.media, headers: { cookie: listed } });
+    expect([file.status, file.bytes]).toEqual([200, s.image.file]);
   });
 });

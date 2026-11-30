@@ -135,6 +135,9 @@ const ROWS: Record<string, Row> = {
   "GET /api/v1/account/data": session("GET", "/api/v1/account/data", 401),
   "POST /api/v1/account/data": session("POST", "/api/v1/account/data", 401),
   "GET /api/v1/account/data/:ticket": session("GET", `/api/v1/account/data/${"0".repeat(76)}`, 401),
+  // The workspace's credit line (src/credit.ts) takes a session alone: 401 without one, and on the app address only.
+  "GET /api/v1/workspace/credit-line": session("GET", "/api/v1/workspace/credit-line", 401),
+  "PUT /api/v1/workspace/credit-line": session("PUT", "/api/v1/workspace/credit-line", 401, { hidden: true }),
   // The site's terms take a session alone: 401 without one, and on the app address only.
   "GET /api/v1/terms": session("GET", "/api/v1/terms", 401),
   "GET /api/v1/terms/agreed": session("GET", "/api/v1/terms/agreed", 401),
@@ -207,6 +210,8 @@ const ROWS: Record<string, Row> = {
   "GET /favicon.ico": everywhere("/favicon.ico"),
   "GET /fonts/:file{manrope(?:\\.[0-9a-f]{16})?\\.ttf}": everywhere("/fonts/manrope.ttf"),
   "GET /fonts/manrope-OFL.txt": everywhere("/fonts/manrope-OFL.txt"),
+  // The trial stamp's wordmark (src/stamp.ts): tour pages and shared items' pages show it from their own origin.
+  "GET /brand/wordmark-dark.png": everywhere("/brand/wordmark-dark.png"),
   "GET /images": page("/images"),
   "GET /dash/images.js": page("/dash/images.js"),
   "GET /gifs": page("/gifs"),
@@ -242,6 +247,8 @@ const ROWS: Record<string, Row> = {
   "GET /r/:name/preview": media(`/r/${LINK}/preview`, 404),
   "GET /s/share.css": media("/s/share.css", 200),
   "GET /s/share.js": media("/s/share.js", 200),
+  // The trial stamp's stylesheet, linked only by a page that carries the stamp.
+  "GET /s/stamp.css": media("/s/stamp.css", 200),
   // The pages around a restricted item: fixed text, where the media viewer cookie lives.
   "GET /i/:name/signout": media(`/i/${LINK}/signout`, 200),
   "GET /r/:name/signout": media(`/r/${LINK}/signout`, 200),
@@ -262,7 +269,7 @@ const KEYS = Object.keys(ROWS);
 const DESCRIPTION_KEYS = KEYS.filter((k) => k.includes(" /api/v1/openapi."));
 /** Signing in, the session, looking up and accepting an invite, typing a short code and the workspace's tokens: the app address's own part of the API. */
 // The change of who may view a tour takes a session alone, so it is one of these too.
-const SESSION_KEYS = KEYS.filter((k) => /^[A-Z]+ \/api\/v1\/(?:signin|signout|sessions?|account|invite|connect\/(?:lookup|confirm|refuse)|tokens|terms)(?:\/|$)/.test(k) || k === "PUT /api/v1/tours/:id/access" || k === "PUT /api/v1/media/:id/access");
+const SESSION_KEYS = KEYS.filter((k) => /^[A-Z]+ \/api\/v1\/(?:signin|signout|sessions?|account|invite|connect\/(?:lookup|confirm|refuse)|tokens|terms|workspace)(?:\/|$)/.test(k) || k === "PUT /api/v1/tours/:id/access" || k === "PUT /api/v1/media/:id/access");
 /** The app's two requests while it connects: no credential, on both addresses. */
 const CONNECT_KEYS = ["POST /api/v1/connect/start", "POST /api/v1/connect/token"];
 /** The site admin's routes. */
@@ -401,16 +408,16 @@ describe("the host-routing matrix", () => {
     // Every dashboard page and its script is in one of the two lists, and nothing is in both.
     for (const p of [...DASH_PAGES, ...DASH_LINK_PAGES, TERMS_PAGE]) for (const key of [`GET ${p.path}`, `GET ${p.script.path}`]) expect([PAGE_KEYS.includes(key), DASH_KEYS.includes(key)].filter(Boolean), key).toEqual([true]);
     for (const key of ["GET /dash/dash.css", "GET /dash/dash.js", "GET /dash/mark.svg"]) expect(DASH_KEYS, key).toContain(key);
-    // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, and the three of the site's terms, and the three of Download all my data.
-    expect(SESSION_KEYS.length).toBe(25);
+    // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, and the two of the credit line's switch.
+    expect(SESSION_KEYS.length).toBe(27);
     expect(ADMIN_KEYS.length).toBe(12);
     expect(DESCRIPTION_KEYS.length).toBe(2);
     expect(DOCS_FILE_KEYS.length).toBe(2);
     // 15, the eight routes of shared items, the read of who may view one, a tour's chapters read and changed, and a token ending itself.
     expect(API_KEYS.length).toBe(28);
     expect(WIZARD_KEYS.length).toBe(5);
-    // The shared items' routes are the media routes, and the img address has them and health alone.
-    expect(MEDIA_KEYS.length).toBe(19);
+    // The shared items' routes are the media routes (with the trial stamp's stylesheet), and the img address has them and health alone.
+    expect(MEDIA_KEYS.length).toBe(20);
     expect(KEYS.filter((k) => HOST_RULES[k] === "media")).toEqual(MEDIA_KEYS);
     for (const key of KEYS) if (key !== "GET /healthz" && !MEDIA_KEYS.includes(key) && !BRAND_EVERY_KEYS.includes(key)) expect(ROWS[key].img, key).toBe(404);
     for (const key of BRAND_EVERY_KEYS) expect([ROWS[key].one, ROWS[key].tours, ROWS[key].app, ROWS[key].img, ROWS[key].unknown], key).toEqual([200, 200, 200, 200, 421]);
@@ -594,8 +601,8 @@ describe("the host-routing matrix", () => {
       expectNotHere(answers[key], key);
       expect(answers[key].headers.get("location"), key).toBeNull();
     }
-    // The tab icon and the text font, which the shared items' pages use, with no call.
-    expect(BRAND_EVERY_KEYS.length).toBe(4);
+    // The tab icon, the text font and the trial stamp's wordmark, which the shared items' pages use, with no call.
+    expect(BRAND_EVERY_KEYS.length).toBe(5);
     for (const key of BRAND_EVERY_KEYS) expect([answers[key].status, answers[key].calls], key).toEqual([200, 0]);
     expect(answers["GET /healthz"].text).toBe('{"ok":true,"address":"img"}');
     expect(answers["GET /healthz"].headers.get("content-type")).toBe("application/json");

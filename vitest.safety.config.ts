@@ -40,6 +40,8 @@ export default defineConfig(() => {
       // The longest tests take about 10 s alone; with the self-test's suite beside them a run
       // of all seven files has taken 40 s for one of them.
       testTimeout: 90_000,
+      // One temporary folder for the whole run, removed at its end (test/run-folder.ts).
+      globalSetup: ["./test/run-folder.ts"],
     },
   };
 });

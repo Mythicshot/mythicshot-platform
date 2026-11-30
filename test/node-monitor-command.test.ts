@@ -273,10 +273,10 @@ describe("migration 0028 on an install of 0.1.73", () => {
     try {
       await db.run("INSERT INTO workspace (id, name, created_at) VALUES (?, 'Old', 1)", ["ws_" + "a".repeat(24)]);
       const before = await db.all("SELECT * FROM workspace");
-      // 0029 (0.1.78, the audit holds) and 0030 (the Personal plan) follow it.
-      expect(await migrate(db, MIGRATIONS_DIR)).toEqual(["0028_monitor.sql", "0029_audit_hold.sql", "0030_personal_plan.sql"]);
-      // 0030 adds one nullable column (the Personal plan's mark): every column of before is as it was, the new one null.
-      expect((await db.all<Record<string, unknown>>("SELECT * FROM workspace")).map(({ subscription_plan_personal, ...rest }) => (expect(subscription_plan_personal).toBeNull(), rest))).toEqual(before);
+      // 0029 (0.1.78, the audit holds), 0030 (the Personal plan) and 0031 (the credit line's switch) follow it.
+      expect(await migrate(db, MIGRATIONS_DIR)).toEqual(["0028_monitor.sql", "0029_audit_hold.sql", "0030_personal_plan.sql", "0031_credit_line.sql"]);
+      // 0030 and 0031 each add one nullable column (the Personal plan's mark, the credit line's switch): every column of before is as it was, the new ones null.
+      expect((await db.all<Record<string, unknown>>("SELECT * FROM workspace")).map(({ subscription_plan_personal, credit_line_off, ...rest }) => (expect(subscription_plan_personal).toBeNull(), expect(credit_line_off).toBeNull(), rest))).toEqual(before);
       for (const t of ["monitor_check", "monitor_history", "monitor_alert", "monitor_mail", "monitor_note", "job_run", "mail_outcome"]) expect(await db.all(`SELECT * FROM ${t}`), t).toEqual([]);
       const sql = readFileSync(join(MIGRATIONS_DIR, "0028_monitor.sql"), "utf8");
       expect(() => db.transaction(() => db.raw.exec(sql))).toThrow(/already exists/);

@@ -6,6 +6,7 @@ import { parseEmail } from "../accounts.ts";
 import { billingFromSettings } from "../billing-rules.ts";
 import { billingAddressProblem } from "../billing.ts";
 import { canonicalAddress } from "../client.ts";
+import { creditLineSetting } from "../credit.ts";
 import { hasNetwork } from "../rate.ts";
 import { misdirected } from "../host-gate.ts";
 import { hostSettingsFrom, normaliseHost, resolveHosts, type Hosts } from "../hosts.ts";
@@ -33,6 +34,7 @@ export const NODE_SETTINGS: readonly string[] = [
   "STRIPE_PRICE_ID_YEARLY",
   "STRIPE_PRICE_ID_PERSONAL",
   "SOURCE_URL",
+  "CREDIT_LINE",
   "FILE_STORE", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_PRIVATE_BUCKET", "R2_PUBLIC_BUCKET",
   "OPERATOR_MAIL_TO",
 ];
@@ -76,6 +78,10 @@ export const NODE_SETTINGS: readonly string[] = [
  * rather than pointing somewhere else. With `forCommands` (the admin command, src/node/admin.ts,
  * which shows no page) such a value is the default instead, so it never closes the recovery
  * commands.
+ *
+ * CREDIT_LINE=off turns the "Made with Mythicshot" line off on every tour, image and clip page
+ * (creditLineSetting, src/credit.ts); unset, empty or anything else is on, and the config then
+ * has no such key. It never stops the start.
  *
  * SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and CONNECTION_MAX_DAYS are the sign-in lifetimes
  * (lifetimesSetting, src/lifetimes.ts): unset or empty is the default (the config then has no
@@ -138,6 +144,8 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
     ...(downloadUrl === null ? {} : { downloadUrl }),
     ...(homeUrl === null ? {} : { homeUrl }),
     ...(source.url === SOURCE_URL_DEFAULT ? {} : { sourceUrl: source.url }),
+    // The credit line (src/credit.ts): off only with CREDIT_LINE=off, never a reason to stop.
+    ...(creditLineSetting(env.CREDIT_LINE) ? {} : { creditLine: false as const }),
     ...(sameLifetimes(lifetimes, DEFAULT_LIFETIMES) ? {} : { lifetimes }),
     ...(billing.billing === null ? {} : { billing: billing.billing }),
   };
