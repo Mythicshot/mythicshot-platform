@@ -35,6 +35,7 @@ import {
   withFontSrcOf,
   withCreditLineOf,
   withGonePanelOf,
+  withFrameAncestorsOf,
   NEW_GONE,
   OLD_GONE,
   CREDIT_LINE_HTML as REHEARSAL_CREDIT_LINE,
@@ -91,7 +92,7 @@ import {
 } from "../scripts/rehearse-upgrade.ts";
 import { configFromEnv, mailFromEnv, PROXY_HINT } from "../src/node/config.ts";
 import { linkOrigin, NO_MAIL } from "../src/mail.ts";
-import { CREDIT_LINE_HTML, NOT_FOUND_HTML, pageHtml, type PageTour } from "../src/page.ts";
+import { CREDIT_LINE_HTML, NOT_FOUND_HTML, contentSecurityPolicy, pageHtml, tourFrameAncestors, type PageTour } from "../src/page.ts";
 import { SHARE_TEXT } from "../src/media-page.ts";
 import { PLAYER_CSS_PATH, PLAYER_JS_PATH } from "../src/player/assets.ts";
 import { RESTRICT_SETTINGS, scratchSession } from "../scripts/rehearse-upgrade.ts";
@@ -154,7 +155,7 @@ describe("answers", () => {
 
   it("the same answers at another moment are identical: only the date header differs", () => {
     const c = compareAnswers(site(), site({ date: "Fri, 20 Nov 2026 11:11:11 GMT" }));
-    expect(c).toEqual({ identical: 6, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, creditLine: 0, gonePanel: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] });
+    expect(c).toEqual({ identical: 6, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, creditLine: 0, gonePanel: 0, frameAncestors: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] });
   });
 
   it("a newer version in the workspace answer is the one allowed body difference, and content-length follows it", () => {
@@ -225,7 +226,7 @@ describe("answers that only add fields", () => {
 
   it("an added top-level key is allowed, counted apart and named by its path, and content-length follows it", () => {
     const c = compare(OLD, { ...OLD, images: 3 });
-    expect(c).toEqual({ identical: 0, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, creditLine: 0, gonePanel: 0, addedFields: 1, addedFieldsByRoute: { "GET /api/v1/usage": ["images"] }, added: [], problems: [] });
+    expect(c).toEqual({ identical: 0, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, creditLine: 0, gonePanel: 0, frameAncestors: 0, addedFields: 1, addedFieldsByRoute: { "GET /api/v1/usage": ["images"] }, added: [], problems: [] });
   });
 
   it("an added nested key is allowed, named by its full path", () => {
@@ -401,7 +402,7 @@ describe("tour pages that differ only in the player's file names", () => {
 
   it("a page whose script name (or both names) changed is allowed, counted apart, its etag let follow, and no name is printed", () => {
     const c = compareAnswers(page(), page({ js: JS_B }), NEW);
-    expect(c).toEqual({ identical: 0, allowed: 0, playerNames: 1, itemCache: 0, fontSrc: 0, creditLine: 0, gonePanel: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] });
+    expect(c).toEqual({ identical: 0, allowed: 0, playerNames: 1, itemCache: 0, fontSrc: 0, creditLine: 0, gonePanel: 0, frameAncestors: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] });
     expect(page()[0].answer.headers.etag).not.toBe(page({ js: JS_B })[0].answer.headers.etag);
     expect(compareAnswers(page(), page({ js: JS_B, css: CSS_B }), NEW).playerNames).toBe(1);
     expect(compareAnswers(page(), page({ css: CSS_B }), NEW).playerNames).toBe(1);
@@ -1850,5 +1851,60 @@ describe("the not-found panel, from the old build to the new one (Plan 11)", () 
     expect(withGonePanelOf("GET /t/:slug", answer(200, oldPage, { "content-type": "text/html; charset=utf-8" }), answer(200, NOT_FOUND_HTML, { "content-type": "text/html; charset=utf-8" }))).toBeNull();
     const cached = compareAnswers([rec("k", "GET /t/:slug", html(oldPage))], [rec("k", "GET /t/:slug", { ...html(NOT_FOUND_HTML), headers: { ...html(NOT_FOUND_HTML).headers, "cache-control": "public, max-age=60" } })], NEW);
     expect(cached.problems).toHaveLength(1);
+  });
+});
+
+describe("a tour page's policy that gained frame-ancestors, from the old build to the new one (EMBEDDING off)", () => {
+  // A site without EMBEDDING=on lets only its own dashboard frame a tour's page (src/embed.ts), so
+  // the tour page, its 304 and its not-found page each gain `; frame-ancestors <source>` at the end of
+  // their policy, and nothing else of it changes; the rehearsal runs the new build without the setting.
+  const OLD = "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'";
+  const NEW = { allowAddedFields: true, allowPlayerNames: true, allowFontSrc: true, allowCreditLine: true, allowGonePanel: true, allowFrameAncestors: true };
+  const html = (csp: string, status = 200, body = "<!doctype html><title>Acme</title>") => answer(status, body, { "content-type": "text/html; charset=utf-8", "content-security-policy": csp });
+  const sources = [tourFrameAncestors({}), tourFrameAncestors({ hosts: { tours: "tours.example.com", app: "app.example.com" } }), tourFrameAncestors({ hosts: { tours: "tours.localhost:8787", app: "app.localhost:8787" } })];
+
+  it("the sources it allows are the ones the app writes, and the policy the app writes is the old one with that ending", () => {
+    expect(sources).toEqual(["'self'", "https://app.example.com", "http://app.localhost:8787"]);
+    for (const s of sources) expect(contentSecurityPolicy("", false, s)).toBe(`${OLD}; frame-ancestors ${s}`);
+    expect(contentSecurityPolicy("", false, tourFrameAncestors({ embedding: true }))).toBe(OLD);
+  });
+
+  it("is allowed on a tour page answer (200, 304 or 404), counted apart, and never on the way back", () => {
+    for (const s of sources) {
+      for (const status of [200, 304, 404]) {
+        const c = compareAnswers([rec("k", "GET /t/:slug", html(OLD, status))], [rec("k", "GET /t/:slug", html(`${OLD}; frame-ancestors ${s}`, status))], NEW);
+        expect([c.frameAncestors, c.problems], `${s} ${status}`).toEqual([1, []]);
+        expect(identityProblems(c)).toEqual(["1 answer(s) differ in a way allowed only for a new build"]);
+        const back = compareAnswers([rec("k", "GET /t/:slug", html(OLD, status))], [rec("k", "GET /t/:slug", html(`${OLD}; frame-ancestors ${s}`, status))]);
+        expect([back.frameAncestors, back.problems.length]).toEqual([0, 1]);
+      }
+    }
+  });
+
+  it("with the font-src swap of an older build as well, both are counted", () => {
+    const older = OLD.replace("font-src 'self'; ", "");
+    const c = compareAnswers([rec("k", "GET /t/:slug", html(older))], [rec("k", "GET /t/:slug", html(`${OLD}; frame-ancestors 'self'`))], NEW);
+    expect([c.frameAncestors, c.fontSrc, c.problems]).toEqual([1, 1, []]);
+  });
+
+  it("refuses anything more: another source, two sources, 'none' or *, another place, another route, a policy that had it, another byte", () => {
+    for (const csp of [
+      `${OLD}; frame-ancestors *`,
+      `${OLD}; frame-ancestors 'self' https://app.example.com`,
+      `${OLD}; frame-ancestors https://app.example.com/path`,
+      `${OLD}; frame-ancestors 'self'; frame-ancestors 'self'`,
+      `frame-ancestors 'self'; ${OLD}`,
+      `${OLD.replace("img-src 'self'", "img-src *")}; frame-ancestors 'self'`,
+    ]) {
+      const c = compareAnswers([rec("k", "GET /t/:slug", html(OLD))], [rec("k", "GET /t/:slug", html(csp))], NEW);
+      expect([c.frameAncestors, c.problems.length], csp).toEqual([0, 1]);
+    }
+    for (const route of ["GET /i/:name", "GET /r/:name", "GET /tours"]) {
+      const c = compareAnswers([rec("k", route, html(OLD))], [rec("k", route, html(`${OLD}; frame-ancestors 'self'`))], NEW);
+      expect([c.frameAncestors, c.problems.length], route).toEqual([0, 1]);
+    }
+    expect(withFrameAncestorsOf("GET /t/:slug", html(`${OLD}; frame-ancestors 'none'`), html(`${OLD}; frame-ancestors 'none'; frame-ancestors 'self'`))).toBeNull();
+    const body = compareAnswers([rec("k", "GET /t/:slug", html(OLD))], [rec("k", "GET /t/:slug", html(`${OLD}; frame-ancestors 'self'`, 200, "<!doctype html><title>Acmf</title>"))], NEW);
+    expect([body.frameAncestors, body.problems.length]).toEqual([0, 1]);
   });
 });
