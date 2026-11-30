@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CTA_CARD_GAP, EMBED_CHROME, EMBED_CHROME_PX, STAMP_GAP, ctaBox, ctaCorner, embeddedPicture, hotspotBox, stampBox, stampSide, type Rect } from "../src/player/layout.ts";
+import { CTA_CARD_GAP, EMBED_CHROME, EMBED_CHROME_CSS, EMBED_CHROME_PX, embedChromePx, STAMP_GAP, ctaBox, ctaCorner, embeddedPicture, hotspotBox, stampBox, stampSide, type Rect } from "../src/player/layout.ts";
 import { PLAYER_CSS } from "../src/player/assets.ts";
 import { STAMP_CSS, STAMP_NARROW_PX } from "../src/stamp.ts";
 import TourCoreModule from "../src/player/vendor/tour-core.js";
@@ -165,17 +165,85 @@ describe("the embedded look at small sizes (pure geometry)", () => {
     [64, 64],
   ];
 
-  it("the chrome's numbers are the stylesheet's, and the picture's room is the frame less them", () => {
+  it("the chrome's heights are set once, and the header, body, footer and credit line add up to what the picture is not given", () => {
     expect(EMBED_CHROME).toEqual({ head: 40, pad: 8, foot: 34, credit: 26 });
     expect(EMBED_CHROME_PX).toBe(116);
-    expect(PLAYER_CSS).toContain("html.dp-embed .dp-shot { max-width: calc(100vw - 16px); max-height: calc(100vh - 116px); }");
-    expect(PLAYER_CSS).toContain("html.dp-embed .dp-head { min-height: 40px;");
-    expect(PLAYER_CSS).toContain("html.dp-embed .dp-body { padding: 8px; }");
-    expect(PLAYER_CSS).toContain("html.dp-embed .dp-foot { flex: none; flex-wrap: nowrap; min-height: 34px;");
-    expect(PLAYER_CSS).toContain("html.dp-embed .dp-made { flex: none; padding: 2px 12px 8px; font-size: 12px; line-height: 16px; }");
+    // The custom properties come from EMBED_CHROME, once, after the player's rules and before the stamp's.
+    expect(PLAYER_CSS.split(EMBED_CHROME_CSS)).toHaveLength(2);
+    expect(PLAYER_CSS.endsWith(EMBED_CHROME_CSS + STAMP_CSS)).toBe(true);
+    // Read the declarations from the stylesheet itself, as a browser would: each row's stated height, the box
+    // it is measured in, its border, and the padding around the picture.
+    const rule = (selector: string) => {
+      const m = new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{ ([^}]*) \\}`).exec(PLAYER_CSS);
+      if (m === null) throw new Error(`no rule ${selector}`);
+      return Object.fromEntries(m[1].split(/;\s*/).filter(Boolean).map((d) => [d.slice(0, d.indexOf(":")).trim(), d.slice(d.indexOf(":") + 1).trim()]));
+    };
+    const vars = rule("html.dp-embed");
+    const px = (v: string) => {
+      const m = /^(\d+)px$/.exec(v);
+      if (m === null) throw new Error(`not px: ${v}`);
+      return Number(m[1]);
+    };
+    expect(vars["--dp-chrome"]).toBe("calc(var(--dp-head-h) + 2 * var(--dp-pad) + var(--dp-foot-h) + var(--dp-credit-h))");
+    const head = rule("html.dp-embed .dp-head");
+    const foot = rule("html.dp-embed .dp-foot");
+    const made = rule("html.dp-embed .dp-made");
+    const body = rule("html.dp-embed .dp-body");
+    // Each row is exactly its stated height: border and padding inside it, no min-height that could grow it.
+    for (const [what, r, h] of [["header", head, "var(--dp-head-h)"], ["footer", foot, "var(--dp-foot-h)"], ["credit line", made, "var(--dp-credit-h)"]] as const) {
+      expect([r["box-sizing"], r.height, r["min-height"] ?? "0", r.overflow], what).toEqual(["border-box", h, "0", "hidden"]);
+    }
+    expect(body.padding).toBe("var(--dp-pad)");
+    // The borders the base rules give the header and the footer are inside those heights (border-box), 1 px each.
+    expect(rule(".dp-head")["border-bottom"]).toBe("1px solid var(--line)");
+    expect(rule(".dp-foot")["border-top"]).toBe("1px solid var(--line)");
+    // The credit line's own content fits its height: 2 + 16 + 8.
+    const [pt, , pb] = made.padding.split(" ").map((v: string) => px(v));
+    expect(pt + px(made["line-height"]) + pb).toBe(px(vars["--dp-credit-h"]));
+    // The sum the picture rule subtracts is the constant the layout code uses.
+    expect(px(vars["--dp-head-h"]) + 2 * px(vars["--dp-pad"]) + px(vars["--dp-foot-h"]) + px(vars["--dp-credit-h"])).toBe(EMBED_CHROME_PX);
+    expect(rule("html.dp-embed .dp-shot")["max-height"]).toBe("calc(100vh - var(--dp-chrome))");
+    expect(rule("html.dp-embed .dp-shot")["max-width"]).toBe("calc(100vw - 2 * var(--dp-pad))");
+    // An empty footer, and a page without the credit line, give their room to the picture.
+    expect(rule("html.dp-embed.dp-nofoot")["--dp-foot-h"]).toBe("0px");
+    expect(rule("html.dp-embed.dp-nocredit")["--dp-credit-h"]).toBe("0px");
+    expect(rule("html.dp-embed.dp-nofoot .dp-foot").display).toBe("none");
+    expect([embedChromePx({ foot: true, credit: true }), embedChromePx({ foot: false, credit: true }), embedChromePx({ foot: true, credit: false }), embedChromePx({ foot: false, credit: false })]).toEqual([116, 82, 90, 56]);
+    // No other embedded rule sets a height of the rows in pixels.
+    expect(PLAYER_CSS).not.toMatch(/html\.dp-embed \.dp-(?:head|foot|made|body) \{[^}]*(?<![-\w])(?:min-)?height: [1-9]/);
     // The stamp's own rule, which stampBox follows.
     expect(STAMP_CSS).toContain("--ms-h: clamp(16px, calc(14px + 0.78cqw), 24px); --ms-in: calc(var(--ms-h) * 0.42);");
     expect(STAMP_CSS).toContain("max-width: 25cqw;");
+  });
+
+  it("at 880 x 550, 375 x 500 and 320 x 240, with and without the footer and the credit line, the rows and the picture fill the frame exactly or less", () => {
+    const sums: string[] = [];
+    for (const [fw, fh] of FRAMES)
+      for (const foot of [true, false])
+        for (const credit of [true, false]) {
+          const rows = { foot, credit };
+          const chrome = EMBED_CHROME.head + 2 * EMBED_CHROME.pad + (foot ? EMBED_CHROME.foot : 0) + (credit ? EMBED_CHROME.credit : 0);
+          expect(embedChromePx(rows)).toBe(chrome);
+          // A picture taller than the frame is held to the room exactly: no pixel over, so no scrollbar.
+          const p = embeddedPicture(fw, fh, 1000, 4000, rows);
+          expect(p.h + chrome, JSON.stringify({ fw, fh, rows })).toBe(fh);
+          for (const [pw, ph] of PICTURES) expect(embeddedPicture(fw, fh, pw, ph, rows).h + chrome).toBeLessThanOrEqual(fh + 1e-9);
+          sums.push(`${fw}x${fh} ${foot ? "foot" : "nofoot"} ${credit ? "credit" : "nocredit"}: ${EMBED_CHROME.head} + ${2 * EMBED_CHROME.pad} + ${foot ? EMBED_CHROME.foot : 0} + ${credit ? EMBED_CHROME.credit : 0} + ${fh - chrome} = ${fh}`);
+        }
+    expect(sums).toEqual([
+      "880x550 foot credit: 40 + 16 + 34 + 26 + 434 = 550",
+      "880x550 foot nocredit: 40 + 16 + 34 + 0 + 460 = 550",
+      "880x550 nofoot credit: 40 + 16 + 0 + 26 + 468 = 550",
+      "880x550 nofoot nocredit: 40 + 16 + 0 + 0 + 494 = 550",
+      "375x500 foot credit: 40 + 16 + 34 + 26 + 384 = 500",
+      "375x500 foot nocredit: 40 + 16 + 34 + 0 + 410 = 500",
+      "375x500 nofoot credit: 40 + 16 + 0 + 26 + 418 = 500",
+      "375x500 nofoot nocredit: 40 + 16 + 0 + 0 + 444 = 500",
+      "320x240 foot credit: 40 + 16 + 34 + 26 + 124 = 240",
+      "320x240 foot nocredit: 40 + 16 + 34 + 0 + 150 = 240",
+      "320x240 nofoot credit: 40 + 16 + 0 + 26 + 158 = 240",
+      "320x240 nofoot nocredit: 40 + 16 + 0 + 0 + 184 = 240",
+    ]);
   });
 
   it("the picture always fits the frame with the chrome, shape kept, never larger than itself", () => {

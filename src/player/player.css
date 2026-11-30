@@ -199,25 +199,28 @@ body { background: var(--ground); color: var(--text); font: 15px/1.5 var(--font-
 /* ---- Embedded in another page (src/player/main.ts adds html.dp-embed when the page is framed) ----
    A slim header with the title alone and two icon buttons, no hint in the footer row, smaller
    controls, and a page that fills the frame's height exactly, the credit line included, with no
-   scrollbar of the page's own. The heights are EMBED_CHROME's (src/player/layout.ts): header 40,
-   body padding 8 + 8, footer 34, credit line 26; the picture gets the rest (116 px less). */
+   scrollbar of the page's own. The heights are the custom properties EMBED_CHROME_CSS sets
+   (src/player/layout.ts, after this file in the bundle): each row a fixed height with its border
+   and padding inside it, and the picture gets the rest, var(--dp-chrome) less. An empty footer
+   (html.dp-nofoot) and a page without the credit line (html.dp-nocredit) take no room. */
 html.dp-embed, html.dp-embed body { height: 100%; overflow: hidden; }
 html.dp-embed body { display: flex; flex-direction: column; }
 html.dp-embed #player { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 html.dp-embed .dp { flex: 1 1 auto; min-height: 0; }
-html.dp-embed .dp-head { min-height: 40px; padding: 4px 4px 4px 12px; gap: 4px; }
+html.dp-embed .dp-head { box-sizing: border-box; height: var(--dp-head-h); min-height: 0; padding: 0 4px 0 12px; gap: 4px; overflow: hidden; }
 html.dp-embed .dp-tour { font-size: 13px; }
 html.dp-embed .dp-chapter { display: none; }
 html.dp-embed .dp-chapters { min-height: 30px; padding: 4px 10px; font-size: 12px; }
-html.dp-embed .dp-body { padding: 8px; }
-html.dp-embed .dp-shot { max-width: calc(100vw - 16px); max-height: calc(100vh - 116px); }
-html.dp-embed .dp-foot { flex: none; flex-wrap: nowrap; min-height: 34px; padding: 4px 12px; gap: 4px 12px; overflow: hidden; font-size: 12px; white-space: nowrap; }
+html.dp-embed .dp-body { padding: var(--dp-pad); }
+html.dp-embed .dp-shot { max-width: calc(100vw - 2 * var(--dp-pad)); max-height: calc(100vh - var(--dp-chrome)); }
+html.dp-embed .dp-foot { box-sizing: border-box; flex: none; flex-wrap: nowrap; height: var(--dp-foot-h); min-height: 0; padding: 0 12px; gap: 4px 12px; overflow: hidden; font-size: 12px; white-space: nowrap; }
+html.dp-embed.dp-nofoot .dp-foot { display: none; }
 html.dp-embed .dp-where { min-width: 0; }
 html.dp-embed .dp-where-text, html.dp-embed .dp-play { flex: none; }
 html.dp-embed .dp-dots { min-width: 0; overflow: hidden; }
 html.dp-embed .dp-hint { display: none; }
 html.dp-embed .dp-play { min-height: 26px; padding: 2px 10px; font-size: 12px; }
-html.dp-embed .dp-made { flex: none; padding: 2px 12px 8px; font-size: 12px; line-height: 16px; }
+html.dp-embed .dp-made { box-sizing: border-box; flex: none; height: var(--dp-credit-h); padding: 2px 12px 8px; overflow: hidden; font-size: 12px; line-height: 16px; white-space: nowrap; text-overflow: ellipsis; }
 html.dp-embed .dp-menu-title, html.dp-embed .dp-end-title { font-size: 19px; line-height: 26px; }
 html.dp-embed .dp-list { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 .dp .dp-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--muted); transition: background-color .2s var(--ease); }

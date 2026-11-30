@@ -67,7 +67,7 @@ describe("a tour's theme", () => {
     expect(rules.filter((r) => STAGE_ADDITIONS.includes(r))).toEqual(STAGE_ADDITIONS);
     // The embedded look (Plan 11) gives the picture the frame's room less the slim chrome, and
     // nothing else of the stage: one rule, scoped to html.dp-embed, sizes only, no colour.
-    const EMBED_STAGE = ["html.dp-embed .dp-shot { max-width: calc(100vw - 16px); max-height: calc(100vh - 116px); }"];
+    const EMBED_STAGE = ["html.dp-embed .dp-shot { max-width: calc(100vw - 2 * var(--dp-pad)); max-height: calc(100vh - var(--dp-chrome)); }"];
     expect(rules.filter((r) => EMBED_STAGE.includes(r))).toEqual(EMBED_STAGE);
     const kept = rules.filter((r) => !STAGE_ADDITIONS.includes(r) && !EMBED_STAGE.includes(r));
     // 0.1.53's src/player/player.css, read with the same rule (test/player-stage.ts): 84 rules.
@@ -77,7 +77,9 @@ describe("a tour's theme", () => {
     expect(kept).toContain(".dp-frame { position: relative; overflow: hidden; border-radius: 16px; isolation: isolate; box-shadow: 0 16px 46px var(--shade), 0 0 0 1px var(--line); }");
     expect(kept).toContain(".dp-missing { display: flex; align-items: center; justify-content: center; padding: 16px; background: #1b1f27 repeating-linear-gradient(135deg, rgba(255, 255, 255, .03) 0 14px, transparent 14px 28px); color: #8e97a8; font-size: 13px; line-height: 1.4; text-align: center; }");
     // The stage's rules use no variable of the chrome's but --line and --shade, which the stage sets itself.
-    const vars = new Set(rules.flatMap((r) => [...r.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1])));
+    // (The embedded look's one rule uses only its own heights, set once in src/player/layout.ts.)
+    expect([...new Set(EMBED_STAGE.flatMap((r) => [...r.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1])))].sort()).toEqual(["--dp-chrome", "--dp-pad"]);
+    const vars = new Set(rules.filter((r) => !EMBED_STAGE.includes(r)).flatMap((r) => [...r.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1])));
     expect([...vars].sort()).toEqual(["--accent", "--accent-soft", "--ease", "--line", "--on-accent", "--shade"]);
     for (const name of ["--ease", "--accent", "--on-accent", "--accent-soft"]) {
       const setters = rulesOf(PLAYER_CSS).filter((r) => !isStageRule(r) && new RegExp(`(^|; )${name}:`).test(r.body));

@@ -13,7 +13,7 @@
 // block asks for the trial stamp, the brand's wordmark from this same origin, src/stamp.ts).
 import type { PageChapter, PageData, PageStep, PageTour } from "../page.ts";
 import { allSeen, canHit, hashFor, nextUnseen, parseHash, reduce, start, type Action, type Screen, type State } from "./state.ts";
-import { EMBED_CHROME, EMBED_CHROME_PX, ctaCorner, hotspotBox, stampSide, type Rect } from "./layout.ts";
+import { EMBED_CHROME, embedChromePx, ctaCorner, hotspotBox, stampSide, type Rect } from "./layout.ts";
 import { STAMP_CLASS, STAMP_LABEL, STAMP_MARK, STAMP_SITE, STAMP_WORD, STAMP_WORDMARK_PATH } from "../stamp.ts";
 import TourCore from "./vendor/tour-core.js";
 
@@ -255,8 +255,12 @@ function embedControls(): HTMLElement[] {
 }
 
 function player(root: HTMLElement, tour: PageTour, base: string | null, stamped = false, embedded = false): void {
-  // The embedded look (player.css, html.dp-embed): a class on the document, nothing stored.
-  if (embedded) document.documentElement.classList.add("dp-embed");
+  // The embedded look (player.css, html.dp-embed): a class on the document, nothing stored. A page
+  // without the credit line gives its room to the picture (html.dp-nocredit).
+  if (embedded) {
+    document.documentElement.classList.add("dp-embed");
+    if (document.querySelector(".dp-made") === null) document.documentElement.classList.add("dp-nocredit");
+  }
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
   const prefersDark = window.matchMedia("(prefers-color-scheme: dark)");
   /** The narrow layout of player.css, where the always-on button sits 9 px from the edges instead of 12. */
@@ -445,6 +449,8 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamped 
   const playBtn = button("dp-play", "Pause", () => togglePlay());
   playBtn.hidden = true;
   foot.append(hint, where, playBtn);
+  /** The embedded rows shown now: the footer while its place or Play is shown (the hint never is), and the credit line. */
+  const rows = () => ({ foot: !where.hidden || !playBtn.hidden, credit: !document.documentElement.classList.contains("dp-nocredit") });
 
   const status = el("div", "dp-sr");
   status.setAttribute("aria-live", "polite");
@@ -536,7 +542,7 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamped 
     const p = pictured();
     const st = p?.step;
     const ar = st && st.width > 0 && st.height > 0 ? st.width / st.height : 1.6;
-    const w = Math.max(embedded ? 64 : 160, Math.min(bodyEl.clientWidth - (embedded ? 2 * EMBED_CHROME.pad : 32), (window.innerHeight - (embedded ? EMBED_CHROME_PX : 170)) * ar));
+    const w = Math.max(embedded ? 64 : 160, Math.min(bodyEl.clientWidth - (embedded ? 2 * EMBED_CHROME.pad : 32), (window.innerHeight - (embedded ? embedChromePx(rows()) : 170)) * ar));
     missing.style.width = Math.round(w) + "px";
     missing.style.height = Math.round(w / ar) + "px";
     missing.hidden = false;
@@ -1233,6 +1239,15 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamped 
   function showPlay(): void {
     const running = state.autoplay === "running";
     playBtn.hidden = !playEnabled || state.autoplay === "off" || !onStep() || reduced.matches;
+    if (embedded) {
+      // An embedded footer with nothing shown in it takes no room (html.dp-nofoot): the picture gets it.
+      const was = document.documentElement.classList.contains("dp-nofoot");
+      const empty = !rows().foot;
+      if (was !== empty) {
+        document.documentElement.classList.toggle("dp-nofoot", empty);
+        requestAnimationFrame(() => layout(false));
+      }
+    }
     playBtn.textContent = running ? "Pause" : "Play";
     playBtn.setAttribute("aria-label", running ? "Pause autoplay" : "Play autoplay");
     root.classList.toggle("holding", running && (hoverHold || focusHold));

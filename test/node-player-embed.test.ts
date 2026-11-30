@@ -25,7 +25,7 @@ type Run = { made: Made[]; rootClasses: Set<string>; head: Made | undefined; ful
  * frame, "throws" for a frame of another origin that refuses the comparison). `fullscreen`:
  * whether the browser and the frame allow full screen.
  */
-function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fullscreen: boolean; path?: string }): Run {
+function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fullscreen: boolean; path?: string; hash?: string }): Run {
   const block = /<script type="application\/json" id="tour">([\s\S]*?)<\/script>/.exec(html);
   if (block === null) throw new Error("no data block");
   const made: Made[] = [];
@@ -96,6 +96,8 @@ function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fulls
     createElement: (tag: string) => element(tag),
     createElementNS: (_ns: string, tag: string) => element(`svg:${tag}`),
     createTextNode: () => thing(),
+    // The credit line is in the page's own markup, after the player's element.
+    querySelector: (sel: string) => (sel === ".dp-made" ? (html.includes('<p class="dp-made">') ? thing() : null) : thing()),
     addEventListener: () => {},
     activeElement: null,
     contains: () => false,
@@ -114,7 +116,7 @@ function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fulls
     document,
     window,
     // A sandboxed frame (the dashboard's preview) reads its origin as "null"; the player builds its link from the parts.
-    location: { origin: opts.top === "throws" ? "null" : url.origin, protocol: url.protocol, host: url.host, pathname: url.pathname, hash: "", search: url.search },
+    location: { origin: opts.top === "throws" ? "null" : url.origin, protocol: url.protocol, host: url.host, pathname: url.pathname, hash: opts.hash ?? "", search: url.search },
     history: { state: null, replaceState: () => {} },
     Image: function Image() {
       return thing();
@@ -163,7 +165,7 @@ describe("the embedded look", () => {
   it("inside a frame it goes compact, with Open in a new tab and Full screen after Chapters, in that order", () => {
     for (const top of ["other", "throws"] as const) {
       const r = runPlayer(pageHtml(TOUR, "", {}, { line: true, stamp: true }), { top, fullscreen: true });
-      expect([...r.rootClasses], top).toEqual(["dp-embed"]);
+      expect([...r.rootClasses].filter((c) => c !== "dp-nofoot"), top).toEqual(["dp-embed"]);
       const [open] = labelled(r, "Open in a new tab");
       const [full] = labelled(r, "Full screen");
       expect(open.tag).toBe("a");
@@ -183,9 +185,27 @@ describe("the embedded look", () => {
     }
   });
 
+  it("an embedded footer with nothing in it takes no room, and a page without the credit line gives its room too (html.dp-nofoot, html.dp-nocredit)", () => {
+    // Two chapters, on a step: the footer shows where the viewer is, so it keeps its room.
+    const two = runPlayer(pageHtml(TOUR, "", {}, { line: true, stamp: false }), { top: "other", fullscreen: true, hash: "#chapter-1-step-1" });
+    expect([...two.rootClasses].sort()).toEqual(["dp-embed"]);
+    // One chapter, no autoplay: nothing is in the footer, so it goes.
+    const one = { ...TOUR, chapters: [TOUR.chapters[0]] };
+    const single = runPlayer(pageHtml(one, "", {}, { line: true, stamp: false }), { top: "other", fullscreen: true, hash: "#chapter-1-step-1" });
+    expect([...single.rootClasses].sort()).toEqual(["dp-embed", "dp-nofoot"]);
+    // One chapter with autoplay: Play is in the footer, so it stays.
+    const playing = runPlayer(pageHtml({ ...one, autoplay: { enabled: true, seconds: 5 } }, "", {}, { line: true, stamp: false }), { top: "other", fullscreen: true, hash: "#chapter-1-step-1" });
+    expect([...playing.rootClasses].sort()).toEqual(["dp-embed"]);
+    // Without the credit line.
+    const bare = runPlayer(pageHtml(one, "", {}, { line: false, stamp: false }), { top: "other", fullscreen: true, hash: "#chapter-1-step-1" });
+    expect([...bare.rootClasses].sort()).toEqual(["dp-embed", "dp-nocredit", "dp-nofoot"]);
+    // Unframed: none of these classes.
+    expect([...runPlayer(pageHtml(one, "", {}, { line: false, stamp: false }), { top: "self", fullscreen: true }).rootClasses]).toEqual([]);
+  });
+
   it("Full screen is left out where the browser or the frame does not allow it", () => {
     const r = runPlayer(pageHtml(TOUR, ""), { top: "other", fullscreen: false });
-    expect([...r.rootClasses]).toEqual(["dp-embed"]);
+    expect([...r.rootClasses].filter((c) => c !== "dp-nofoot" && c !== "dp-nocredit")).toEqual(["dp-embed"]);
     expect(labelled(r, "Open in a new tab")).toHaveLength(1);
     expect(labelled(r, "Full screen")).toEqual([]);
     expect(r.head!.children).toHaveLength(3);
@@ -207,7 +227,7 @@ describe("the embedded look", () => {
   });
 
   it("the embedded footer stays one row, as the picture's room assumes: no wrapping, the dots clip, and go below 361 px", () => {
-    expect(PLAYER_CSS).toContain("html.dp-embed .dp-foot { flex: none; flex-wrap: nowrap; min-height: 34px; padding: 4px 12px; gap: 4px 12px; overflow: hidden; font-size: 12px; white-space: nowrap; }");
+    expect(PLAYER_CSS).toContain("html.dp-embed .dp-foot { box-sizing: border-box; flex: none; flex-wrap: nowrap; height: var(--dp-foot-h); min-height: 0; padding: 0 12px; gap: 4px 12px; overflow: hidden; font-size: 12px; white-space: nowrap; }");
     expect(PLAYER_CSS).toContain("html.dp-embed .dp-where { min-width: 0; }");
     expect(PLAYER_CSS).toContain("html.dp-embed .dp-where-text, html.dp-embed .dp-play { flex: none; }");
     expect(PLAYER_CSS).toContain("html.dp-embed .dp-dots { min-width: 0; overflow: hidden; }");

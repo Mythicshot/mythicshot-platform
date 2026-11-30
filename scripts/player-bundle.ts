@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { PLAYER_BASE_CSS } from "../src/brand-css.ts";
 import { STAMP_CSS } from "../src/stamp.ts";
+import { EMBED_CHROME_CSS } from "../src/player/layout.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 export const ASSETS_MODULE = fileURLToPath(new URL("../src/player/assets.ts", import.meta.url));
@@ -33,7 +34,8 @@ export async function bundlePlayer(): Promise<{ js: string; css: string }> {
   const js = out.outputFiles[0].text;
   // The brand's tokens and font first (src/brand-css.ts), then the player's own rules, then the
   // trial stamp's (src/stamp.ts), which the shared items' pages use too.
-  const css = PLAYER_BASE_CSS + readFileSync(fileURLToPath(new URL("../src/player/player.css", import.meta.url)), "utf8") + STAMP_CSS;
+  // The embedded look's heights (src/player/layout.ts) right after the player's rules that use them.
+  const css = PLAYER_BASE_CSS + readFileSync(fileURLToPath(new URL("../src/player/player.css", import.meta.url)), "utf8") + EMBED_CHROME_CSS + STAMP_CSS;
   return { js, css };
 }
 
