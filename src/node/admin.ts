@@ -892,11 +892,10 @@ async function storageSweepCommand(how: How | "fallback", db: NodeDb, config: Co
   const fileSettings = fileSettingsOrSay(env, out);
   if (fileSettings === null) return 1;
   const dryRun = how === "dry";
-  const recordAs: How | "fallback" = how;
   // Each half is recorded as its own scheduled job (Plan 7c): the storage sweep, then the clean-up where there is one.
-  const code = await recorded(db, "storage-sweep", recordAs, out, () => storageRun(dryRun, db, config, env, fileSettings, opts, out));
+  const code = await recorded(db, "storage-sweep", how, out, () => storageRun(dryRun, db, config, env, fileSettings, opts, out));
   if (siteDirect(fileSettings, opts.r2) === undefined) return code;
-  await recorded(db, "direct-sweep", recordAs, out, () => directRun(dryRun, db, config, fileSettings, opts, out));
+  await recorded(db, "direct-sweep", how, out, () => directRun(dryRun, db, config, fileSettings, opts, out));
   return code;
 }
 
