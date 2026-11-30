@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { MANROPE_FACE, PAGE_BASE_CSS, PLAYER_BASE_CSS } from "../src/brand-css.ts";
 import { COLOR_TOKENS, FIXED_TOKENS, schemeTokensCss, tokensCss } from "../src/brand-tokens.ts";
-import { DASH_CSS } from "../src/dash/style.ts";
+import { DASH_CSS, SETTINGS_SKETCH_CSS } from "../src/dash/style.ts";
 import { DOCS_CSS } from "../src/docs/site-assets.ts";
 import { SHARE_CSS } from "../src/media-assets.ts";
 import { MEDIA_SHARED_CSS, MEDIA_VIEW_CSS } from "../src/media-view-page.ts";
@@ -48,7 +48,8 @@ const BRAND: Record<string, [string, string]> = {
 
 /** Every stylesheet of the pages named in the restyle, as served. */
 const PAGE_SHEETS: [string, string][] = [
-  ["/dash/dash.css (dashboard, terms screen)", DASH_CSS],
+  // Less the Settings page's preview, a sketch of a tour page in a tour's own colours (checked on its own below).
+  ["/dash/dash.css (dashboard, terms screen)", DASH_CSS.replace(SETTINGS_SKETCH_CSS, "")],
   ["/signin/signin.css (sign-in, link, invite)", SIGNIN_CSS],
   ["/view/view.css (a restricted tour's gate)", VIEW_CSS],
   ["/s/view.css (a restricted item's gate)", MEDIA_VIEW_CSS],
@@ -123,6 +124,13 @@ describe("every stylesheet uses the one token set", () => {
     for (const [what, css] of PAGE_SHEETS) expect(literalsAfter(css, PAGE_BASE_CSS), what).toEqual([]);
   });
 
+  it("the Settings page's preview is one block of the dashboard's stylesheet, the only one with colours of its own, each in a rule of the sketch", () => {
+    expect(DASH_CSS.split(SETTINGS_SKETCH_CSS)).toHaveLength(2);
+    const selectors = [...SETTINGS_SKETCH_CSS.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/(?:^|\n)([^\n{]+)\{/g)].map((m) => m[1].trim());
+    expect(selectors.length).toBeGreaterThan(10);
+    for (const sel of selectors) expect(sel, sel).toMatch(/^\.pv[a-z-]*\b/);
+  });
+
   it("the line under restricted content uses the tokens its page's other stylesheet declares, and writes no colour", () => {
     for (const css of [SHARED_CSS, MEDIA_SHARED_CSS]) {
       expect(literalsAfter(css, ""), css).toEqual([]);
@@ -185,7 +193,8 @@ describe("the brand's components", () => {
       for (const m of css.matchAll(/\n([^\n{]*)\{([^}]*border-radius: ([^;]+);[^}]*)\}/g)) {
         const [selector, , radius] = [m[1], m[2], m[3].trim()];
         expect(["var(--radius-sm)", "var(--radius-md)", "var(--radius-lg)", "var(--radius-pill)", "inherit", "50%", "0"], `${what}: ${selector}`).toContain(radius);
-        if (radius === "var(--radius-pill)") expect(selector, what).toMatch(/\.(tag|chip|badge|dot)\b|progress|meter|mini|\.dp-tick|\.dp-dots/);
+        // The Settings page's preview toggle and its sketch's button are pills, as the approved mockup (Plan 15) has them.
+        if (radius === "var(--radius-pill)") expect(selector, what).toMatch(/\.(tag|chip|badge|dot)\b|progress|meter|mini|\.dp-tick|\.dp-dots|^\.pv-toggle |^\.pv-next /);
       }
     }
   });

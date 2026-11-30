@@ -71,10 +71,11 @@ import { apiError, json, noContent, readCapped } from "./http.ts";
 import { isNotNullViolation, isUniqueViolation, type Config, type Deps, type Stmt } from "./ports.ts";
 import { LIMITS_MEDIA, hitLimit, workspaceKey, type Limit } from "./rate.ts";
 import { checkImage, mediaInfo, type ImageType, type MediaType } from "./sniff.ts";
-import { allowanceOfSqlFor, USED_SQL, allowanceParams, storageFull, usageOf } from "./usage.ts";
+import { allowanceOfSqlFor, USED_SQL, allowanceParams, beforeBrandBytes, storageFull, usageOf } from "./usage.ts";
 import { readOnlyRefusal } from "./billing.ts";
 import { storageMailSoon } from "./storage-alert.ts";
 import { beforeCreditLineToo, creditSql } from "./credit.ts";
+import { beforeBrandToo, brandSql } from "./workspace-brand.ts";
 import { linksUpSql } from "./removal-rules.ts";
 import { itemCreationAccess } from "./media-access.ts";
 import { ACCESS_BODY_BYTES, creationAccess, hasAccessFields, type Access } from "./viewing.ts";
@@ -408,7 +409,8 @@ async function storeClaim(
   const key = objectKey(item.id, { n: o.n, claim: token, ext: o.ext });
   const insert = async () => {
     const stmt = claim(token, deps.now());
-    return (await deps.db.run(stmt.sql, stmt.params)).changes === 1;
+    // A claim held against the allowance (USED_SQL) is made again without the workspace's own logo on a database migration 0032 has not reached (beforeBrandBytes); any other is unchanged.
+    return beforeBrandBytes(stmt.sql, async (sql) => (await deps.db.run(sql, stmt.params)).changes === 1);
   };
   const loose = () =>
     deps.db.first<{ held: number; oldest: number | null }>(
@@ -615,6 +617,8 @@ export type OnlineItemFiles = {
   preview: { key: string; type: ImageType } | null;
   /** What its page shows of the credit, creditSql's value (src/credit.ts) of its own workspace, read in the same call; creditOf reads it. Never answered. */
   credit: number;
+  /** Its workspace's brand, brandSql's value (src/workspace-brand.ts), read in the same call; brandOf reads it. Never answered. */
+  brand: unknown;
 };
 
 /**
@@ -634,14 +638,15 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
   // A public item by its link id; a restricted one by its real link id alone, which is in
   // private_link_id (its link_id is a name nobody was given, and finds nothing here).
   // On a database migration 0031 has not reached, the same call without the switch (src/credit.ts).
-  const lookup = (column: boolean) => deps.db.first<ItemRow & { online_at: number | null; workspace_id: string; credit: number | null }>(
-    `SELECT ${ITEM_COLUMNS}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id", column)} AS credit FROM media m
+  // On one 0032 has not reached, without the brand (src/workspace-brand.ts), which comes after the credit.
+  const lookup = (column: boolean, brand = column) => deps.db.first<ItemRow & { online_at: number | null; workspace_id: string; credit: number | null; brand: unknown }>(
+    `SELECT ${ITEM_COLUMNS}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id", column)} AS credit, ${brandSql(deps.config, "m.workspace_id", brand)} AS brand FROM media m
       WHERE ((m.link_id = ? AND m.access = 'public') OR (m.private_link_id = ? AND m.access <> 'public')) AND m.state = 'online'
         AND NOT EXISTS (SELECT 1 FROM user u WHERE u.status = 'disabled'
                           AND (u.workspace_id = m.workspace_id OR u.id IN (SELECT ms.user_id FROM membership ms WHERE ms.workspace_id = m.workspace_id)))${linksUpSql(deps.config, "m.workspace_id", deps.now())}`,
     [asked, asked],
   );
-  const item = await beforeCreditLineToo(() => lookup(true), () => lookup(false));
+  const item = await beforeCreditLineToo(() => beforeBrandToo(() => lookup(true), () => lookup(true, false)), () => lookup(false));
   // The second call is made for every input, with "" when there is no item, which finds nothing.
   const parts = await deps.db.all<{ n: number; claim: string }>("SELECT n, claim FROM media_object WHERE media_id = ? AND current = 1 AND n >= 0 ORDER BY n", [item?.id ?? ""]);
   if (item === null) return null;
@@ -661,6 +666,7 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
     parts: parts.map((p) => objectKey(item.id, { n: p.n, claim: p.claim, ext: null })),
     preview: item.preview_claim === null || item.preview_type === null ? null : { key: objectKey(item.id, { n: PREVIEW, claim: item.preview_claim, ext: item.preview_type }), type: item.preview_type },
     credit: typeof item.credit === "number" ? item.credit : 0,
+    brand: item.brand ?? null,
   };
 }
 
@@ -732,12 +738,12 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
       };
       let made: boolean;
       try {
-        if (access === null) {
-          made = (await deps.db.run(insert.sql, insert.params)).changes === 1;
-        } else {
-          await deps.db.batch([insert, ...access.after(deps, auth, id, now)]);
-          made = true;
-        }
+        // On a database migration 0032 has not reached, the same statement without the workspace's own logo (beforeBrandBytes).
+        made = await beforeBrandBytes(insert.sql, async (sql) => {
+          if (access === null) return (await deps.db.run(sql, insert.params)).changes === 1;
+          await deps.db.batch([{ sql, params: insert.params }, ...access.after(deps, auth, id, now)]);
+          return true;
+        });
       } catch (err) {
         // A link id (or, far less likely, an id) another item has: try again with fresh ones.
         if (isUniqueViolation(err) && attempt < LINK_ATTEMPTS) continue;

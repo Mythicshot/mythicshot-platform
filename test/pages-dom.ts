@@ -56,7 +56,10 @@ export class FakeElement {
   constructor(
     public readonly tagName: string,
     public readonly doc: FakeDocument,
-  ) {}
+  ) {
+    // A custom property set through the CSSOM (`el.style.setProperty("--x", …)`) lands in the same record, under its own name.
+    Object.defineProperty(this.style, "setProperty", { enumerable: false, value: (name: string, value: string) => void (this.style[String(name)] = String(value)) });
+  }
 
   get id(): string {
     return this.attrs.get("id") ?? "";

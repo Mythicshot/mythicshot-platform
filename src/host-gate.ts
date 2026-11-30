@@ -108,6 +108,13 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   // The workspace's credit line (src/credit.ts): read and switched with a session alone, where the cookie lives.
   "GET /api/v1/workspace/credit-line": "app",
   "PUT /api/v1/workspace/credit-line": "app",
+  // The workspace's brand (src/workspace-brand.ts): read, changed, its logo sent, shown and removed
+  // with a session alone, where the cookie lives.
+  "GET /api/v1/workspace/brand": "app",
+  "PUT /api/v1/workspace/brand": "app",
+  "GET /api/v1/workspace/brand/logo": "app",
+  "PUT /api/v1/workspace/brand/logo": "app",
+  "DELETE /api/v1/workspace/brand/logo": "app",
   // The site's terms (src/terms.ts): the screen's three requests take a session alone, so they
   // live where the cookie does.
   "GET /api/v1/terms": "app",
@@ -225,6 +232,9 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "GET /p/:name": "tours-redirect",
   "GET /:file{player(?:\\.[0-9a-f]{16})?\\.(?:js|css)}": "tours",
   "GET /t/:slug": "tours-redirect",
+  // The workspace's logo in a tour's header (src/workspace-brand.ts), checked on every request:
+  // where tour pages are, and 404 elsewhere (never a redirect).
+  "GET /brand/logo/:file": "tours",
   // A restricted tour's pictures (src/restricted.ts) and the pages around it: they read the
   // viewer cookie, which belongs to the tours address alone, so they answer there only, and
   // 404 on the app and img addresses (never a redirect, which would carry nothing useful).
@@ -248,6 +258,10 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "GET /s/share.js": "media",
   // The trial stamp's stylesheet (src/stamp.ts), linked only by a page that carries the stamp.
   "GET /s/stamp.css": "media",
+  // The workspace's logo on an image or clip page, checked on every request, and the brand's
+  // stylesheet such a page links (src/workspace-brand.ts): where the pages are.
+  "GET /s/logo/:file": "media",
+  "GET /s/brand/:file{(?:plain|[0-9a-f]{6})\\.css}": "media",
   // A restricted item's pages around it (src/media-view-page.ts): they read the media viewer
   // cookie, so they live where it does.
   "GET /i/:name/signout": "media",

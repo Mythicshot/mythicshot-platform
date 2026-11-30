@@ -31,7 +31,7 @@ async function bytesOf(file: StoredFile): Promise<Uint8Array> {
 
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
-/** The prefix of r2-check's own objects: no file the app stores starts with it (its keys start u/, v/, m/ or p/). */
+/** The prefix of r2-check's own objects: no file the app stores starts with it (its keys start u/, v/, m/, brand/ or p/). */
 export const PROBE_PREFIX = "r2-check/";
 
 /** The key of a bucket's role marker. */

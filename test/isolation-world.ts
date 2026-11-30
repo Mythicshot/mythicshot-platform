@@ -89,6 +89,8 @@ export type Ids = {
   tokens: { live: string; revoked: string; connected: string };
   /** The short codes of the side's requests to connect: confirmed by it and not collected, confirmed and collected, refused by it. */
   connect: { confirmed: string; collected: string; refused: string };
+  /** The name in the address of the side's workspace's own logo (src/workspace-brand.ts), `<32 hex>.png`. */
+  brandLogo: string;
   /** The ticket of the download of all its data the side's session asked for last and has not opened (src/export.ts). */
   download: string;
 };
@@ -190,6 +192,7 @@ export function inventedIds(like?: Ids): Ids {
     tokens: { live: newId("tok"), revoked: newId("tok"), connected: newId("tok") },
     connect: { confirmed: formatUserCode(newUserCode()), collected: formatUserCode(newUserCode()), refused: formatUserCode(newUserCode()) },
     download: randomHex(76),
+    brandLogo: `${randomHex(32)}.png`,
   };
 }
 
@@ -413,6 +416,7 @@ async function side(deps: Deps, name: string, base: number, fill: number, admin:
     otherSession: "",
     tokens: { live: tokenId, revoked: revokedTokenId, connected: "" },
     connect: { confirmed: "", collected: "", refused: "" },
+    brandLogo: "",
     download: "",
   };
   ids.session = session.id;
@@ -446,6 +450,18 @@ async function side(deps: Deps, name: string, base: number, fill: number, admin:
   ]);
   // A low storage mail, as a check records it (migration 0026): the same for it.
   await deps.db.run("INSERT INTO storage_mail (workspace_id, stage, email_sha256, claimed_at, sent_at) VALUES (?, 80, ?, ?, ?)", [workspaceId, "cd".repeat(32), deps.now(), deps.now()]);
+  // The workspace's own logo for its shared pages (src/workspace-brand.ts), stored as the Settings
+  // page's request stores it (that request takes a plan with a brand, and this world's workspaces
+  // are on their trial, whose pages show none): its file in the private store, its row's columns.
+  const logoName = randomHex(32);
+  const logoKey = `brand/${workspaceId}/${logoName}.png`;
+  const logoBytes = logoPng(900 + fill);
+  await deps.drafts.put(logoKey, logoBytes, { contentType: "image/png", cacheControl: "no-store" });
+  await deps.db.run(
+    "UPDATE workspace SET brand_logo_key = ?, brand_logo_type = 'png', brand_logo_bytes = ?, brand_logo_width = 64, brand_logo_height = 64, brand_logo_hash = ?, brand_link = ?, brand_color_mode = 'one', brand_color = '#0f766e' WHERE id = ?",
+    [logoKey, logoBytes.length, logoName, `https://www.${name.toLowerCase()}.example/`, workspaceId],
+  );
+  ids.brandLogo = `${logoName}.png`;
   return { name, workspaceId, workspaceName, userId: account.userId, email: account.email, token, tokenId, connectedToken, revokedToken, revokedTokenId, session, emailCode, ids };
 }
 

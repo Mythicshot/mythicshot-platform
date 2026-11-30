@@ -319,6 +319,8 @@ const LISTS: Record<string, { path: string; holds: string; only?: "token" | "ses
   "GET /api/v1/account/data": { path: "/api/v1/account/data", holds: "whether a download of all of the caller's own workspace's data is being prepared or sent", only: "session" },
   "GET /api/v1/billing": { path: "/api/v1/billing", holds: "where the caller's own workspace stands with billing: its state, dates, usage and allowance", only: "session" },
   "GET /api/v1/workspace/credit-line": { path: "/api/v1/workspace/credit-line", holds: "the caller's own workspace's credit line switch, whether its plan lets it use it, whether the site shows the line, and why the switch is locked (its plan or the site's setting)", only: "session" },
+  "GET /api/v1/workspace/brand": { path: "/api/v1/workspace/brand", holds: "the caller's own workspace's brand on its shared pages (its logo's size and version, where it leads, its colour) and whether its plan shows it", only: "session" },
+  "GET /api/v1/workspace/brand/logo": { path: "/api/v1/workspace/brand/logo", holds: "the caller's own workspace's logo, read from the private store under the key its own row names", only: "session" },
 };
 
 /**
@@ -438,6 +440,9 @@ const OPEN: Record<string, { reason: string; samples: (w: World) => Sample[]; by
   },
   "GET /s/share.css": { reason: "the shared-item pages' stylesheet, fixed text", samples: () => [{ method: "GET", path: "/s/share.css" }] },
   "GET /s/stamp.css": { reason: "the trial stamp's stylesheet, fixed text", samples: () => [{ method: "GET", path: "/s/stamp.css" }] },
+  // A workspace's logo (src/workspace-brand.ts): found by the 128-bit name its own row holds now, never by an id; any other name is the one 404.
+  "GET /s/logo/:file": { reason: "a workspace's logo for its shared items' pages, by the random name its row holds now, never by an id", samples: (w) => [{ method: "GET", path: `/s/logo/${w.a.ids.brandLogo}` }, { method: "GET", path: `/s/logo/${w.b.ids.brandLogo}` }, { method: "GET", path: `/s/logo/${"0".repeat(32)}.png` }, { method: "GET", path: `/s/logo/${w.a.workspaceId}` }] },
+  "GET /s/brand/:file{(?:plain|[0-9a-f]{6})\\.css}": { reason: "a shared item's page's brand stylesheet, written from its address alone", samples: () => [{ method: "GET", path: "/s/brand/plain.css" }, { method: "GET", path: "/s/brand/0f766e.css" }] },
   "GET /s/share.js": { reason: "the shared-item pages' script, fixed text", samples: () => [{ method: "GET", path: "/s/share.js" }] },
   "GET /i/:name/signout": { reason: "the page \"Not you?\" under a restricted image leads to, fixed text whatever the name; it signs out only on a press", samples: (w) => [{ method: "GET", path: `/i/${w.a.ids.media.restrictedLink}/signout` }] },
   "GET /r/:name/signout": { reason: "the page \"Not you?\" under a restricted clip leads to, fixed text whatever the name; it signs out only on a press", samples: (w) => [{ method: "GET", path: `/r/${w.a.ids.media.clipLink}/signout` }] },
@@ -472,6 +477,7 @@ const OPEN: Record<string, { reason: string; samples: (w: World) => Sample[]; by
   "GET /favicon.svg": { reason: "the browser tab's icon, the product's small mark, a fixed file", samples: () => [{ method: "GET", path: "/favicon.svg" }] },
   "GET /favicon.ico": { reason: "the browser tab's icon in the older format, a fixed file", samples: () => [{ method: "GET", path: "/favicon.ico" }] },
   "GET /fonts/:file{manrope(?:\\.[0-9a-f]{16})?\\.ttf}": { reason: "the pages' text font, the same file for everyone", samples: () => [{ method: "GET", path: "/fonts/manrope.ttf" }, { method: "GET", path: "/fonts/manrope.0123456789abcdef.ttf" }] },
+  "GET /brand/logo/:file": { reason: "a workspace's logo for its tours' header, by the random name its row holds now, never by an id", samples: (w) => [{ method: "GET", path: `/brand/logo/${w.a.ids.brandLogo}` }, { method: "GET", path: `/brand/logo/${"0".repeat(32)}.png` }, { method: "GET", path: `/brand/logo/${w.b.workspaceId}.png` }] },
   "GET /brand/wordmark-dark.png": { reason: "the product's name as a picture, which the trial stamp shows, a fixed file", samples: () => [{ method: "GET", path: "/brand/wordmark-dark.png" }] },
   "GET /fonts/manrope-OFL.txt": { reason: "the text font's licence, fixed text", samples: () => [{ method: "GET", path: "/fonts/manrope-OFL.txt" }] },
   "GET /images": { reason: "the dashboard's Images page, fixed text the same for everyone; the items it shows its script asks the API for", samples: () => [{ method: "GET", path: "/images" }] },
@@ -522,6 +528,9 @@ const SELF: Record<string, { path: string; method?: string; ends?: string; chang
   "POST /api/v1/billing/checkout": { path: "/api/v1/billing/checkout", changes: "starts a checkout for the caller's own workspace and stores its id there; nothing in the request names a workspace" },
   "POST /api/v1/billing/portal": { path: "/api/v1/billing/portal", changes: "opens Stripe's page for the customer on the caller's own workspace's record; nothing in the request names one" },
   "PUT /api/v1/workspace/credit-line": { path: "/api/v1/workspace/credit-line", method: "PUT", changes: "switches the credit line of the caller's own workspace off or on again: the workspace is the session's, and a body naming anything but `hidden` is refused" },
+  "PUT /api/v1/workspace/brand": { path: "/api/v1/workspace/brand", method: "PUT", changes: "sets where the caller's own workspace's logo leads and its colour: the workspace is the session's, and a body naming anything but its three fields is refused" },
+  "PUT /api/v1/workspace/brand/logo": { path: "/api/v1/workspace/brand/logo", method: "PUT", changes: "stores the caller's own workspace's logo under a key the server makes from that workspace's id; the body is the picture and names nothing" },
+  "DELETE /api/v1/workspace/brand/logo": { path: "/api/v1/workspace/brand/logo", method: "DELETE", changes: "removes the caller's own workspace's logo, the file its own row names, and nothing else" },
   "POST /api/v1/account/data": { path: "/api/v1/account/data", changes: "asks for a download of all of the caller's own workspace's data: the request names no workspace and no id, and takes only that workspace's one download row and its count" },
   "DELETE /api/v1/token": { path: "/api/v1/token", method: "DELETE", changes: "revokes the token the request is sent with and nothing else: no id or other selector is read from the URL or the body, and a session is refused" },
 };
@@ -1127,8 +1136,8 @@ describe("one workspace against another", () => {
     expect(mine.a.length).toBeGreaterThan(80);
 
     const first = { a: await answers(w.a), b: await answers(w.b) };
-    // Nine lists take one credential, the others both.
-    expect(Object.keys(first.a)).toHaveLength(Object.keys(LISTS).length * 2 - 9);
+    // Eleven lists take one credential (the workspace's brand and its logo, src/workspace-brand.ts, a session alone), the others both.
+    expect(Object.keys(first.a)).toHaveLength(Object.keys(LISTS).length * 2 - 11);
     for (const key of Object.keys(first.a)) {
       expect(first.a[key].status, key).toBe(200);
       expect(first.b[key].status, key).toBe(200);
@@ -1174,7 +1183,8 @@ describe("one workspace against another", () => {
       const s = await snapshotOf(deps, side, w.keys);
       const sum = (rows: Json[], column: string) => rows.reduce((n, r) => n + ((r[column] as number | null) ?? 0), 0);
       const pictures = sum(s.rows.step, "bytes");
-      const logos = sum(s.rows.tour, "logo_bytes");
+      // The tours' logos and the workspace's own (src/workspace-brand.ts), as the usage counts them.
+      const logos = sum(s.rows.tour, "logo_bytes") + sum(s.rows.workspace, "brand_logo_bytes");
       const uploads = sum(s.rows.upload.filter((u) => u.closing_at === null), "reserved_bytes");
       // Every item in every state with its counted claim rows (the current preview, every claim that is not current), split by kind.
       const counts = (o: Json) => o.current === 0 || o.n === -1;
@@ -1755,7 +1765,8 @@ describe("one workspace against another", () => {
     for (const [key, list] of Object.entries(LISTS)) {
       if (list.only === "token") continue;
       const r = await fire(deps, { method: "GET", path: list.path }, newcomer);
-      expect(r.status, key).toBe(200);
+      // A new workspace has no logo of its own: its logo is the one 404, which tells nothing of either side's.
+      expect(r.status, key).toBe(key === "GET /api/v1/workspace/brand/logo" ? 404 : 200);
       for (const n of needles) expect(r.text.includes(n), `${key} told the new account ${n}`).toBe(false);
     }
     for (const [key, entry] of Object.entries(ADMIN)) expect((await fire(deps, entry.request(w), newcomer)).text, key).toBe('{"error":"not_found"}');
@@ -2020,7 +2031,10 @@ describe("routes with no owner", () => {
     expect(statuses["GET /r/:name"]).toEqual([200, 200, 404, 404, 404]);
     expect(statuses["GET /r/:name/download"]).toEqual([200, 404]);
     expect(statuses["GET /r/:name/preview"]).toEqual([404, 404]);
-    for (const key of Object.keys(OPEN).filter((k) => !k.includes(" /setup") && !k.includes(":slug") && !k.includes(":name") && !k.endsWith("/signin/complete") && k !== "GET /" && k !== "POST /api/v1/billing/webhook")) for (const s of statuses[key]) expect(s, key).toBe(200);
+    // A workspace's logo answers only for a plan that shows a brand: the first side is the admin's (exempt), the second on its trial, and any other name is the one 404.
+    expect(statuses["GET /s/logo/:file"]).toEqual([200, 404, 404, 404]);
+    expect(statuses["GET /brand/logo/:file"]).toEqual([200, 404, 404]);
+    for (const key of Object.keys(OPEN).filter((k) => !k.includes(" /setup") && !k.includes(":slug") && !k.includes(":name") && !k.endsWith("/signin/complete") && k !== "GET /" && k !== "POST /api/v1/billing/webhook" && !k.includes("/logo/"))) for (const s of statuses[key]) expect(s, key).toBe(200);
     // Stripe's listener refuses a notice without a valid signature, whoever sends it.
     expect(statuses["POST /api/v1/billing/webhook"]).toEqual([400]);
 

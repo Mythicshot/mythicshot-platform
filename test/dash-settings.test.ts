@@ -9,9 +9,9 @@ import { makeDeps, seedAccount } from "#harness";
 import { SUBSCRIBE_PATH } from "../src/billing-rules.ts";
 import { ACCOUNT_HTML, ACCOUNT_JS } from "../src/dash/account.ts";
 import { DASH_PAGES } from "../src/dash/routes.ts";
-import { CREDIT_LOCK_MORE_WORDS, CREDIT_LOCK_WORDS, CREDIT_SWITCH_WORDS, SETTINGS_HTML, SETTINGS_JS, SETTINGS_WORDS } from "../src/dash/settings.ts";
+import { BRAND_PICTURE_WORDS, BRAND_WORDS, CREDIT_LOCK_MORE_WORDS, CREDIT_LOCK_WORDS, CREDIT_SWITCH_WORDS, SETTINGS_HTML, SETTINGS_JS, SETTINGS_WORDS } from "../src/dash/settings.ts";
 import { DASH_TABS } from "../src/dash/shell.ts";
-import { DASH_CSS } from "../src/dash/style.ts";
+import { DASH_CSS, SETTINGS_SKETCH_CSS } from "../src/dash/style.ts";
 import { UNDOCUMENTED_ROUTES } from "../src/docs/openapi.ts";
 import { HOST_RULES } from "../src/host-gate.ts";
 import type { Hosts } from "../src/hosts.ts";
@@ -83,6 +83,37 @@ const SETTINGS_WORDING = [
   SWITCH_HELP,
   // The lock line's link, hidden unless a plan locks the switch; its sentence is filled by the script.
   "See the plans",
+  // The brand card (Plan 15), the approved mockup's words, its lock line's link, and the preview beside the cards.
+  "Your brand on shared pages",
+  "Your own logo, and one colour if you want it, on the pages your viewers see.",
+  "Logo",
+  "Choose a picture",
+  "Remove",
+  "PNG or JPG, up to 200 KB. A PNG can have a transparent background; a JPG shows its own background colour. Check it on light and dark in the preview.",
+  "Where the logo leads",
+  "Your own website. It opens in a new tab.",
+  "Colour",
+  "Leave each tour's colour as it is",
+  "Each tour keeps the colour chosen for it in Mythicshot for Windows.",
+  "One colour for every tour",
+  "Used for the hotspot, the buttons and the progress dots of all your tours, and the links on image and clip pages.",
+  "Save",
+  "See the plans",
+  "Preview",
+  "Dark tour",
+  "Light tour",
+  "Setting up your first board",
+  "Next",
+  "Made with",
+  "Mythicshot",
+  "A sketch of a tour page as a viewer sees it.",
+];
+/** The names the brand card and the preview give controls that have no text of their own, as the approved mockup has them. */
+const BRAND_NAMES = [
+  ["input", "brand-colour", "aria-label", "Colour"],
+  ["input", "brand-hex", "aria-label", "Colour as a code"],
+  ["aside", "", "aria-label", "Preview"],
+  ["div", "", "aria-label", "Preview background"],
 ];
 
 describe("the Settings page", () => {
@@ -148,10 +179,19 @@ describe("the Settings page", () => {
     const doc = new FakeDocument(SETTINGS_HTML);
     expect(textNodes(doc.body)).toEqual(SETTINGS_WORDING);
     expect(textNodes(doc.head)).toEqual(["Settings"]);
-    for (const e of doc.body.all()) for (const name of ["aria-label", "title", "alt", "placeholder"]) expect(e.hasAttribute(name) && !isBrandMarkAlt(e, name), `<${e.tagName} ${name}>`).toBe(false);
+    const named: string[][] = [];
+    for (const e of doc.body.all()) {
+      for (const name of ["aria-label", "title", "alt", "placeholder"]) {
+        if (!e.hasAttribute(name) || isBrandMarkAlt(e, name)) continue;
+        // The logo's two pictures carry an empty alt: the box and the preview say nothing more than the card does.
+        if (name === "alt" && (e.id === "logo-img" || e.id === "pv-logo-img")) expect(e.getAttribute("alt")).toBe("");
+        else named.push([e.tagName, e.id, name, e.getAttribute(name)!]);
+      }
+    }
+    expect(named).toEqual(BRAND_NAMES);
     const current = doc.body.all().filter((e) => e.tagName === "a" && e.getAttribute("aria-current") === "page");
     expect(current.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([["Settings", "/settings"]]);
-    expect(doc.body.all().filter((e) => e.tagName === "a" && !inSourceLine(e)).map((a) => a.getAttribute("href"))).toEqual(["/images", "/gifs", "/tours", "/storage", "/connections", "/settings", "/account", "/admin", SUBSCRIBE_PATH]);
+    expect(doc.body.all().filter((e) => e.tagName === "a" && !inSourceLine(e)).map((a) => a.getAttribute("href"))).toEqual(["/images", "/gifs", "/tours", "/storage", "/connections", "/settings", "/account", "/admin", SUBSCRIBE_PATH, SUBSCRIBE_PATH]);
     expect(SUBSCRIBE_PATH).toBe("/billing/subscribe");
     // The approved words, each where it belongs.
     expect(SETTINGS_WORDS).toEqual({ title: "Settings", sub: "How your workspace's shared pages look to the people you send them to.", card: "Shared pages", plans: "See the plans" });
@@ -191,9 +231,15 @@ describe("the Settings page", () => {
     }
     expect(withoutSourceLine(SETTINGS_HTML)).not.toMatch(/https?:|\/\//i);
     expect(SETTINGS_JS).not.toMatch(/setAttribute\("(?:style|on[a-z]+|src|srcdoc|href)"/);
-    expect(SETTINGS_JS).not.toMatch(/\.on[a-z]+\s*=|\.href\s*=|\.style\b/);
+    // The one style the script sets: the preview's accent through the CSSOM (test/dash.test.ts holds it to its one statement).
+    expect(SETTINGS_JS.replace('$("pv").style.setProperty("--pv-accent", accent);', "")).not.toMatch(/\.on[a-z]+\s*=|\.href\s*=|\.style\b/);
+    // The only addresses it sets: the logo's two pictures, to the session's own logo address with a version of 32 hex digits.
+    expect([...SETTINGS_JS.matchAll(/\.src = ([^;]+);/g)].map((m) => m[1])).toEqual(['LOGO_PATH + "?v=" + logo.version', 'LOGO_PATH + "?v=" + logo.version']);
+    expect(SETTINGS_JS).toContain("var VERSION = /^[0-9a-f]{32}$/;");
+    expect(SETTINGS_JS).toContain("VERSION.test(d.logo.version)");
     // The page's own part of the stylesheet, after the shared rules, with no colour of its own.
-    const own = DASH_CSS.slice(DASH_CSS.indexOf("/* The Settings page"));
+    // Less the preview's sketch of a tour page, in a tour's own colours (test/brand-tokens.test.ts).
+    const own = DASH_CSS.slice(DASH_CSS.indexOf("/* The Settings page")).replace(SETTINGS_SKETCH_CSS, "");
     expect(DASH_CSS.indexOf("/* The Settings page")).toBeGreaterThan(DASH_CSS.indexOf(".row {"));
     expect(own).toContain(".lock { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; padding: 10px 12px; margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--ground); color: var(--text); }");
     expect(own.replace(/#card-credit\b/g, "")).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
@@ -201,15 +247,42 @@ describe("the Settings page", () => {
 
   it("keeps to this site: two requests (the switch read, also again after a 409, and changed), all through Dash.api, and leaving only for /signin", () => {
     expect(SETTINGS_JS).not.toMatch(/\bfetch\(|csrf/i);
-    expect([...SETTINGS_JS.matchAll(/Dash\.api\(([^)]*)\)/g)].map((m) => m[1]).sort()).toEqual(['"GET", CREDIT_PATH', '"GET", CREDIT_PATH', '"PUT", CREDIT_PATH, { hidden: !wanted }']);
+    // The switch read (again after a 409) and changed; the brand read (first through ask, again after a 409), changed, its logo sent and removed.
+    expect([...SETTINGS_JS.matchAll(/Dash\.api\(([^)]*)\)/g)].map((m) => m[1]).sort()).toEqual([
+      '"DELETE", LOGO_PATH',
+      '"GET", BRAND_PATH',
+      '"GET", CREDIT_PATH',
+      '"GET", path',
+      '"PUT", BRAND_PATH, { link: link === "" ? null : link, colour_mode: one ? "one" : "own", colour: colour }',
+      '"PUT", CREDIT_PATH, { hidden: !wanted }',
+      '"PUT", LOGO_PATH, file',
+    ]);
+    expect(SETTINGS_JS).toContain("return Promise.all([ask(CREDIT_PATH), ask(BRAND_PATH)])");
+    expect(SETTINGS_JS).toContain('var BRAND_PATH = "/api/v1/workspace/brand";');
+    expect(SETTINGS_JS).toContain('var LOGO_PATH = "/api/v1/workspace/brand/logo";');
     expect(SETTINGS_JS).toContain('var CREDIT_PATH = "/api/v1/workspace/credit-line";');
     const forbidden = ["localStorage", "sessionStorage", "indexedDB", "cookie", "cookieStore", "caches", "postMessage", "window.name", "pushState", "replaceState", "location", "sendBeacon", "XMLHttpRequest", "WebSocket", "EventSource", "import(", "eval(", "Function(", "console.", "window.open", "setInterval(", "setTimeout(", "document.referrer", "navigator"];
     for (const api of forbidden) expect(SETTINGS_JS, api).not.toContain(api);
     expect(SETTINGS_JS).toContain("Dash.signedOut()");
-    // Text reaches the page through textContent only: a status line, the lock line (emptied, or one of the script's own sentences) and the load line's failure.
-    expect(SETTINGS_JS.match(/\.textContent = /g)).toHaveLength(4);
+    // Text reaches the page through textContent only: a status line, the two lock lines (emptied, or one of the script's own sentences) and the load line's failure (for either read).
+    expect(SETTINGS_JS.match(/\.textContent = /g)).toHaveLength(6);
+    expect(SETTINGS_JS).toContain('$("brand-lock-text").textContent = brandOn || locked === null ? "" : BRAND_LOCK;');
     expect(SETTINGS_JS).toContain('$("credit-lock-text").textContent = locked === null ? "" : LOCKS[locked];');
     expect(SETTINGS_JS).toContain("Object.prototype.hasOwnProperty.call(LOCKS, d.locked)");
+  });
+
+  it("the brand card: its lock line's one sentence, the three sentences for a refused picture in one constant (marked UNAPPROVED wording in src/dash/settings.ts), and a real file input for PNG and JPG", () => {
+    expect(BRAND_WORDS.lock).toBe("Your own logo and colour come with Mythicshot Essentials.");
+    expect(Object.keys(BRAND_PICTURE_WORDS).sort()).toEqual(["bad_image", "storage_full", "too_large"]);
+    expect(SETTINGS_JS).toContain(`var PICTURE = ${JSON.stringify(BRAND_PICTURE_WORDS)};`);
+    const doc = new FakeDocument(SETTINGS_HTML);
+    const file = doc.getElementById("logo-file")!;
+    expect([file.tagName, file.getAttribute("type"), file.getAttribute("accept"), file.hidden]).toEqual(["input", "file", "image/png,image/jpeg", true]);
+    expect(doc.getElementById("logo-choose")!.getAttribute("aria-describedby")).toBe("logo-hint brand-message");
+    expect(doc.getElementById("brand-link")!.getAttribute("aria-describedby")).toBe("link-hint");
+    expect(doc.body.all().filter((e) => e.tagName === "label" && e.getAttribute("for") === "brand-link")).toHaveLength(1);
+    expect(doc.getElementById("brand-message")!.getAttribute("role")).toBe("status");
+    expect([doc.getElementById("brand-lock")!.hidden, doc.getElementById("brand-plans")!.getAttribute("href")]).toEqual([true, SUBSCRIBE_PATH]);
   });
 
   it("is usable with the keyboard and a screen reader: the box is labelled, reachable, and described by its hint, its lock line and its status line", () => {
@@ -224,7 +297,7 @@ describe("the Settings page", () => {
     expect([lock.tagName, lock.className, lock.hidden]).toEqual(["p", "hint lock", true]);
     expect(doc.getElementById("credit-plans")!.hidden).toBe(true);
     const messages = all.filter((e) => /\b(?:message|load)\b/.test(e.className) && e.parent?.tagName !== "noscript");
-    expect(messages.map((m) => m.id).sort()).toEqual(["credit-message", "dash-load"]);
+    expect(messages.map((m) => m.id).sort()).toEqual(["brand-message", "credit-message", "dash-load"]);
     for (const m of messages) expect([m.getAttribute("role"), m.getAttribute("aria-live")], `#${m.id}`).toEqual(["status", "polite"]);
     expect(doc.getElementById("credit-message")!.hidden).toBe(true);
     for (const h of all.filter((e) => e.tagName === "h1" || e.tagName === "h2")) expect(h.getAttribute("tabindex"), `#${h.id}`).toBe("-1");

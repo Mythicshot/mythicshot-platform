@@ -7,6 +7,7 @@ import { brandRoutes } from "./brand-routes.ts";
 import { chapterRoutes } from "./chapters.ts";
 import { connectRoutes } from "./connect.ts";
 import { creditRoutes } from "./credit.ts";
+import { workspaceBrandRoutes } from "./workspace-brand.ts";
 import { dashRoutes } from "./dash/routes.ts";
 import { docsRoutes } from "./docs/page.ts";
 import { emailChangeRoutes } from "./email-change.ts";
@@ -59,6 +60,8 @@ export function createApp(deps: Deps): Hono {
   emailChangeRoutes(app, deps);
   exportRoutes(app, deps);
   creditRoutes(app, deps);
+  // The workspace's brand (src/workspace-brand.ts): the Settings page's requests, and the logo and stylesheet viewers load.
+  workspaceBrandRoutes(app, deps);
   connectRoutes(app, deps);
   tokenRoutes(app, deps);
   adminRoutes(app, deps);

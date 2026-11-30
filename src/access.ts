@@ -97,6 +97,7 @@ import type { Hono } from "hono";
 import { accessNarrows, readOnlyRefusal } from "./billing.ts";
 import { noDisabledAccount } from "./accounts.ts";
 import { beforeCreditLineToo, creditSql } from "./credit.ts";
+import { beforeBrandToo, brandSql } from "./workspace-brand.ts";
 import { linksUpSql } from "./removal-rules.ts";
 import { requireAuth, type Auth } from "./auth.ts";
 import { metered, SUBREQUEST_BUDGET } from "./budget.ts";
@@ -184,17 +185,21 @@ export type ServedTour = {
   pictures: ReadonlyMap<string, ServedPicture> | null;
   /** What its page shows of the credit, creditSql's value (src/credit.ts), read in the same call; creditOf reads it. */
   credit: number;
+  /** Its workspace's brand, brandSql's value (src/workspace-brand.ts), read in the same call; brandOf reads it. */
+  brand: unknown;
 };
 
 // `linksUp` is linksUpSql's condition (src/removal-rules.ts): "" without billing, so the
 // statement is the one before; with billing a workspace whose links are down is not enabled.
-// `credit` is creditSql's value (src/credit.ts) of the tour's own workspace.
-const servedSql = (by: "slug" | "id", linksUp: string, credit: string) => `
+// `credit` is creditSql's value (src/credit.ts) of the tour's own workspace, `brand` brandSql's
+// (src/workspace-brand.ts), after it.
+const servedSql = (by: "slug" | "id", linksUp: string, credit: string, brand: string) => `
   SELECT t.id, t.slug, t.workspace_id, t.access, t.status, coalesce(s.private_data, s.data) AS data,
          EXISTS (SELECT 1 FROM access_switch w WHERE w.tour_id = t.id) AS switching,
          CASE WHEN ${noDisabledAccount("t.workspace_id")}${linksUp} THEN 1 ELSE 0 END AS enabled,
          (SELECT json_group_array(o.image_key) FROM snapshot_object o WHERE o.tour_id = t.id) AS live_keys,
-         ${credit} AS credit
+         ${credit} AS credit,
+         ${brand} AS brand
     FROM tour t LEFT JOIN snapshot s ON s.tour_id = t.id
    WHERE t.${by} = ?`;
 
@@ -208,10 +213,15 @@ export async function tourForServing(deps: Deps, ref: { slug: string } | { id: s
   const bySlug = "slug" in ref;
   const value = bySlug ? ref.slug : ref.id;
   if (typeof value !== "string" || !(bySlug ? SLUG : TOUR_ID).test(value)) return null;
-  type Row = { id: string; slug: string; workspace_id: string; access: Access; status: string; data: string | null; switching: number; enabled: number; live_keys: string; credit: number | null };
-  const sql = (column: boolean) => servedSql(bySlug ? "slug" : "id", linksUpSql(deps.config, "t.workspace_id", deps.now()), creditSql(deps.config, "t.workspace_id", column));
-  // On a database migration 0031 has not reached, the same call without the switch (src/credit.ts).
-  const row = await beforeCreditLineToo(() => deps.db.first<Row>(sql(true), [value]), () => deps.db.first<Row>(sql(false), [value]));
+  type Row = { id: string; slug: string; workspace_id: string; access: Access; status: string; data: string | null; switching: number; enabled: number; live_keys: string; credit: number | null; brand: unknown };
+  const sql = (column: boolean, brand = column) =>
+    servedSql(bySlug ? "slug" : "id", linksUpSql(deps.config, "t.workspace_id", deps.now()), creditSql(deps.config, "t.workspace_id", column), brandSql(deps.config, "t.workspace_id", brand));
+  // On a database migration 0031 has not reached, the same call without the switch (src/credit.ts);
+  // on one 0032 has not reached, without the brand (src/workspace-brand.ts).
+  const row = await beforeCreditLineToo(
+    () => beforeBrandToo(() => deps.db.first<Row>(sql(true), [value]), () => deps.db.first<Row>(sql(true, false), [value])),
+    () => deps.db.first<Row>(sql(false), [value]),
+  );
   if (row === null) return null;
   const published = row.status === "published" && row.data !== null;
   let pictures: Map<string, ServedPicture> | null = null;
@@ -238,6 +248,7 @@ export async function tourForServing(deps: Deps, ref: { slug: string } | { id: s
     data: !published ? null : isRestricted(row.access) ? (pictures === null ? null : row.data) : row.data,
     pictures,
     credit: typeof row.credit === "number" ? row.credit : 0,
+    brand: row.brand ?? null,
   };
 }
 

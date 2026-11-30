@@ -58,7 +58,11 @@ export const DASH_JS = `var Dash = (function () {
     if (typeof path !== "string" || !/^\\/(?![\\/\\\\])/.test(path)) throw new TypeError("path");
     var headers = {};
     var init = { method: method, headers: headers, credentials: "same-origin", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer" };
-    if (body !== undefined) {
+    // A file a person chose (the Settings page's logo) is sent as its own bytes; anything else as JSON.
+    if (body !== undefined && typeof Blob === "function" && body instanceof Blob) {
+      headers["content-type"] = "application/octet-stream";
+      init.body = body;
+    } else if (body !== undefined) {
       headers["content-type"] = "application/json";
       init.body = JSON.stringify(body);
     }

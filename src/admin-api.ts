@@ -33,7 +33,7 @@ import { apiError, json, readCapped } from "./http.ts";
 import { isNotNullViolation, type Deps } from "./ports.ts";
 import { isBeforeTerms } from "./sessions.ts";
 import { storageMailSoon } from "./storage-alert.ts";
-import { allowanceSqlFor, USAGE_COLUMNS, usageFromRow, usageOf, type Usage } from "./usage.ts";
+import { allowanceSqlFor, beforeBrandBytes, USAGE_COLUMNS, usageFromRow, usageOf, type Usage } from "./usage.ts";
 
 /** The most accounts one page of the list holds. */
 export const ADMIN_PAGE = 100;
@@ -119,9 +119,11 @@ export function adminRoutes(app: Hono, deps: Deps): void {
   app.get("/api/v1/admin/summary", async (c) => {
     const auth = await requireAuth(c.req.raw, deps, { admin: true });
     if (auth instanceof Response) return auth;
-    const row = await deps.db.first<{ accounts: number; used: number }>(
+    // On a database migration 0032 has not reached, without the workspaces' own logos (beforeBrandBytes).
+    const row = await beforeBrandBytes(
       `SELECT (SELECT count(*) FROM user) AS accounts,
               (SELECT coalesce(sum(w.pictures + w.logos + w.uploads + w.image_bytes + w.gif_bytes), 0) FROM (SELECT ${USAGE_COLUMNS} FROM (SELECT id AS ws FROM workspace) p) w) AS used`,
+      (sql) => deps.db.first<{ accounts: number; used: number }>(sql),
     );
     // On a site with billing: the billing problems for the admin to look at (a paid checkout no
     // workspace stored, a second paid subscription of one workspace), as the audit has them.
@@ -176,8 +178,9 @@ export function adminRoutes(app: Hono, deps: Deps): void {
     //
     // The page starts after the cursor's own (created_at, id) values, never by looking its
     // account up, so a cursor whose account was deleted since still gives the rest.
+    // On a database migration 0032 has not reached, without the workspaces' own logos (beforeBrandBytes).
     const list = (agreements: string) =>
-      deps.db.all<Row>(
+      beforeBrandBytes(
       `SELECT p.id, p.username, p.email, p.status, p.is_admin, p.created_at, p.deleting, p.ws AS workspace_id, p.ws_name AS workspace_name, p.own, p.allowance, ${USAGE_COLUMNS}, ${agreements}
          FROM (SELECT u.id, u.username, u.email, u.status, u.is_admin, u.created_at, m.workspace_id AS ws, workspace.name AS ws_name,
                       EXISTS (SELECT 1 FROM account_removal r WHERE r.user_id = u.id) AS deleting,
@@ -190,7 +193,7 @@ export function adminRoutes(app: Hono, deps: Deps): void {
                 LIMIT ?) p
         ORDER BY p.created_at, p.id`,
       // In the order the placeholders stand in the text: the site's default, the cursor (whether there is one, its time, its id), the page.
-      [deps.config.storageAllowanceBytes ?? null, after === null ? null : 1, after?.createdAt ?? null, after?.id ?? null, ADMIN_PAGE + 1],
+      (sql) => deps.db.all<Row>(sql, [deps.config.storageAllowanceBytes ?? null, after === null ? null : 1, after?.createdAt ?? null, after?.id ?? null, ADMIN_PAGE + 1]),
     );
     let rows: Row[];
     try {

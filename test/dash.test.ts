@@ -11,6 +11,7 @@ import { DASH_LINK_PAGES, DASH_PAGES } from "../src/dash/routes.ts";
 import { CONNECTIONS_JS } from "../src/dash/connections.ts";
 import { DASH_JS } from "../src/dash/script.ts";
 import { DASH_TABS, dashHtml } from "../src/dash/shell.ts";
+import { SETTINGS_JS } from "../src/dash/settings.ts";
 import { DASH_CSS } from "../src/dash/style.ts";
 import { TOURS_HTML, TOURS_JS } from "../src/dash/tours.ts";
 import { UNDOCUMENTED_ROUTES } from "../src/docs/openapi.ts";
@@ -536,8 +537,13 @@ describe("the dashboard's pages and files", () => {
     expect(TOURS_JS).not.toContain("allow-same-origin");
     expect(TOURS_JS.split(PREVIEW_SHAPE)).toHaveLength(2);
     expect(TOURS_JS).toContain("    var link = linkOf(t);\n    var open = t.access === \"public\" && link !== null;");
+    // The Settings page alone sets one custom property through the CSSOM, its preview's accent,
+    // from a colour the script checked as #rrggbb or its own fixed one (src/dash/settings.ts).
+    const SKETCH_ACCENT = '$("pv").style.setProperty("--pv-accent", accent);';
+    expect(SETTINGS_JS.split(SKETCH_ACCENT)).toHaveLength(2);
+    expect(SETTINGS_JS).toContain("var accent = brandOn && oneColour() && colour !== null ? colour : SKETCH_ACCENT;");
     for (const [path, whole] of [["/dash/dash.js", DASH_JS], ...DASH_PAGES.map((p) => [p.path, p.script.body])]) {
-      const js = path === "/tours" ? whole.replace(PREVIEW_SRC, "").replace(PREVIEW_SHAPE, "") : whole;
+      const js = path === "/tours" ? whole.replace(PREVIEW_SRC, "").replace(PREVIEW_SHAPE, "") : path === "/settings" ? whole.replace(SKETCH_ACCENT, "") : whole;
       expect(js, path).not.toMatch(/setAttribute\(\s*["'](?:style|on[a-z]+|src|srcdoc)["']/);
       expect(js, path).not.toMatch(/cssText|setProperty\(|\[\s*["']style["']\s*\]/);
       const widths = path === "/storage" || path === "/admin" ? js.replace(/\.style\.width = /g, "") : js;

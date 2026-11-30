@@ -40,7 +40,7 @@ import { NO_MAIL, linkOrigin } from "./mail.ts";
 import { deferOf, mailOf, type Deps } from "./ports.ts";
 import { emailSha256 } from "./removal-store.ts";
 import { stageOf, storageMail, type StorageStage } from "./storage-mail.ts";
-import { USAGE_COLUMNS, allowanceSqlFor, usageFromRow, type UsageRow } from "./usage.ts";
+import { USAGE_COLUMNS, allowanceSqlFor, beforeBrandBytes, usageFromRow, type UsageRow } from "./usage.ts";
 
 /**
  * How old a claim must be before a re-arm takes it away too, and before the admin may clear it:
@@ -128,7 +128,8 @@ export type CheckOutcome = { did: "mail_off" | "gone" | "none" | "rearmed" | "sk
  */
 export async function checkStorage(deps: Deps, workspaceId: string, opts: { dryRun?: boolean } = {}): Promise<CheckOutcome> {
   if (mailOf(deps) === NO_MAIL) return { did: "mail_off" };
-  const row = await deps.db.first<Row>(checkSql(deps), [deps.config.storageAllowanceBytes ?? null, workspaceId]);
+  // On a database migration 0032 has not reached, without the workspace's own logo (beforeBrandBytes).
+  const row = await beforeBrandBytes(checkSql(deps), (sql) => deps.db.first<Row>(sql, [deps.config.storageAllowanceBytes ?? null, workspaceId]));
   if (row === null || row.id !== workspaceId) return { did: "gone" };
   const usage = usageFromRow(row);
   const stage = stageOf(usage.used, usage.allowance);
@@ -283,7 +284,7 @@ async function storageSweepBody(deps: Deps, opts: { dryRun?: boolean; calls?: ()
       s.stoppedEarly = true;
       return s;
     }
-    const page = await deps.db.all<UsageRow & { id: string; mails: string }>(pageSql(deps), [deps.config.storageAllowanceBytes ?? null, after]);
+    const page = await beforeBrandBytes(pageSql(deps), (sql) => deps.db.all<UsageRow & { id: string; mails: string }>(sql, [deps.config.storageAllowanceBytes ?? null, after]));
     for (const row of page) {
       after = row.id;
       s.checked += 1;

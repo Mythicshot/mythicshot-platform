@@ -549,6 +549,20 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
     f.exec("UPDATE workspace SET credit_line_off = 1 WHERE id = ?", [ws]);
     audit(f, rng, ctx, created + DAY, { event: "credit_line_changed", userId: uid, workspaceId: ws, detail: { hidden: 1 } }, true);
   }
+  // The workspace's brand (migration 0032, src/workspace-brand.ts): the same workspaces send a logo
+  // and set a link and one colour two days after they are made, with their two audit rows (only
+  // the rows are measured, not the logo's file). Chosen by number, its values made from the
+  // workspace's id and nothing drawn, so every column is set in every fill and the draws after it
+  // are as before; a brand is a one-off change too, so the profiles need no rate of their own.
+  if (index % 5 === 0) {
+    const name = `${ws.slice(3, 27)}${"0".repeat(8)}`;
+    f.exec(
+      "UPDATE workspace SET brand_logo_key = ?, brand_logo_type = 'png', brand_logo_bytes = 24000, brand_logo_width = 400, brand_logo_height = 80, brand_logo_hash = ?, brand_link = ?, brand_color_mode = 'one', brand_color = '#0f766e' WHERE id = ?",
+      [`brand/${ws}/${name}.png`, name, `https://www.w${index}.example/`, ws],
+    );
+    audit(f, rng, ctx, created + 2 * DAY, { event: "brand_logo_set", userId: uid, workspaceId: ws }, true);
+    audit(f, rng, ctx, created + 2 * DAY, { event: "brand_changed", userId: uid, workspaceId: ws }, true);
+  }
 
   // Terms: the account agrees to every version, the first at once (src/terms.ts).
   ctx.terms.forEach((t, i) => {

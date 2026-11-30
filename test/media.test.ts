@@ -1033,6 +1033,7 @@ describe("the serving lookup", () => {
       id, workspaceId: expect.stringMatching(/^ws_/), kind: "clip", contentType: "video/mp4", bytes: CLIP.bytes, width: 1280, height: 720, durationMs: 12_000, title: null, sharedAt: expect.any(Number), access: "public",
       // What its page shows of the credit (src/credit.ts): a site without billing, the switch untouched.
       credit: 0,
+      brand: null,
       parts: [expect.stringMatching(new RegExp(`^m/${id}/part-000\\.[0-9a-f]{24}$`)), expect.stringMatching(/part-001\./), expect.stringMatching(/part-002\./)],
       preview: { key: expect.stringMatching(new RegExp(`^m/${id}/preview\\.[0-9a-f]{24}\\.png$`)), type: "png" },
     });
