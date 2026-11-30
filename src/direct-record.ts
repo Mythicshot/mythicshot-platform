@@ -1,7 +1,7 @@
 // The record of handed-out upload addresses (Plan 7a, card U3, migration 0034, `direct_put`): the
 // statements and pure rules for writing straight to the private store, with no route of its own. Card
-// U4 hands out the addresses for the parts of images and clips (src/media-direct.ts); card U5 will for
-// tours' steps, so until then no row of an upload is ever written.
+// U4 hands out the addresses for the parts of images and clips (src/media-direct.ts), card U5 those for
+// the step pictures of a tour's upload (src/steps-direct.ts).
 //
 // A row moves one way only, each move by one statement that holds its own conditions:
 // - live: written by recordPut BEFORE its address may be handed out, with a claim the server mints;
@@ -176,8 +176,11 @@ export async function beforeDirectToo<T>(withTable: () => Promise<T>, without: (
  * bytes: an over-count of one part for each address handed out for a part, for as long as it counts.
  * For a tour's upload that is closing or gone (committed, aborted or swept) every such row counts, as
  * the reservation no longer does; while the upload is open, every such row of a step counts except the
- * newest row of that step (by created_at, then id), which its reservation is taken to cover, and no step
- * the server holds sent the classic way gets a row at all (recordPut). For a new tour or a new chapter
+ * newest row of that step (by created_at, then id), which its reservation is taken to cover, unless the
+ * upload holds that step already (an upload_step row: sent the classic way, under way, or reused by a
+ * replace), whose reservation the held step spends: then the newest row counts too. No step the server
+ * holds gets a new row (recordPut); this covers a row handed out before the step was sent the classic
+ * way, whose write may still land. For a new tour or a new chapter
  * the reservation holds every declared step, so that is exact. For a replace it is NOT: its reservation
  * holds only what the chapter grows by (src/uploads.ts, reservedFor less replacedBytes), so the newest
  * row of each step it sends straight to the store goes uncounted while the replace is open, as a step
@@ -187,13 +190,14 @@ export async function beforeDirectToo<T>(withTable: () => Promise<T>, without: (
  * of one step or part are written in any LATE_LANDING_MS (recordPut), so a client retrying can only
  * raise the count for a while, never hide bytes.
  * `ctx.uploadOpen`: an upload row of that id in the row's workspace whose closing_at is null exists;
- * `ctx.newest`: no row of the same owner and number was written after this one.
+ * `ctx.newest`: no row of the same owner and number was written after this one;
+ * `ctx.stepHeld`: the upload holds an upload_step row of that number.
  * DIRECT_UPLOAD_BYTES_SQL and directMediaBytesSql are this rule in SQL (test/direct-record.test.ts holds them equal).
  */
-export function directCountedBytes(row: { ownerKind: "upload" | "media"; landedAt: number | null; removedAt: number | null; expiresAt: number; bytes: number }, ctx: { uploadOpen: boolean; newest: boolean }): number {
+export function directCountedBytes(row: { ownerKind: "upload" | "media"; landedAt: number | null; removedAt: number | null; expiresAt: number; bytes: number }, ctx: { uploadOpen: boolean; newest: boolean; stepHeld: boolean }): number {
   if (row.landedAt !== null) return 0;
   if (row.removedAt !== null && row.removedAt >= row.expiresAt + LATE_LANDING_MS) return 0;
-  if (row.ownerKind === "upload" && ctx.uploadOpen && ctx.newest) return 0;
+  if (row.ownerKind === "upload" && ctx.uploadOpen && ctx.newest && !ctx.stepHeld) return 0;
   return row.bytes;
 }
 
@@ -211,7 +215,8 @@ const KIND_TYPES = { image: ["image/png", "image/jpeg"], clip: ["image/gif", "vi
 export const DIRECT_UPLOAD_BYTES_SQL =
   `(SELECT coalesce(sum(d.bytes), 0) FROM direct_put d WHERE d.workspace_id = p.ws AND d.owner_kind = 'upload' AND ${COUNTING}` +
   " AND (NOT EXISTS (SELECT 1 FROM upload du WHERE du.id = d.owner_id AND du.workspace_id = d.workspace_id AND du.closing_at IS NULL)" +
-  " OR EXISTS (SELECT 1 FROM direct_put dn WHERE dn.workspace_id = d.workspace_id AND dn.owner_kind = 'upload' AND dn.owner_id = d.owner_id AND dn.n = d.n AND (dn.created_at > d.created_at OR (dn.created_at = d.created_at AND dn.id > d.id)))))";
+  " OR EXISTS (SELECT 1 FROM direct_put dn WHERE dn.workspace_id = d.workspace_id AND dn.owner_kind = 'upload' AND dn.owner_id = d.owner_id AND dn.n = d.n AND (dn.created_at > d.created_at OR (dn.created_at = d.created_at AND dn.id > d.id)))" +
+  " OR EXISTS (SELECT 1 FROM upload_step dh WHERE dh.upload_id = d.owner_id AND dh.n = d.n)))";
 
 /**
  * The bytes of a workspace's rows of shared items that count (directCountedBytes), as a scalar
@@ -697,6 +702,20 @@ export async function forget(deps: Deps, workspaceId: string, owner: DirectOwner
     },
     async () => ({ keys: [], removed: 0 }),
   );
+}
+
+/**
+ * For a route's own batch that closes or removes the owner (an upload's removal, src/uploads.ts): the
+ * statement that claims every row of the owner in this workspace that is neither landed nor removed, so
+ * none can land from then on. It removes no object and changes nothing else: the claimed rows go on
+ * counting and the clean-up removes their objects (sweepDirect), or forget does at once where the route
+ * has the room. Fails on a database migration 0034 has not reached (isBeforeDirect).
+ */
+export function claimOwnerStatement(workspaceId: string, owner: DirectOwner, at: number): Stmt {
+  return {
+    sql: `UPDATE direct_put SET deleted_at = coalesce(deleted_at, ?) WHERE workspace_id = ? AND owner_kind = ? AND owner_id = ? AND landed_at IS NULL AND removed_at IS NULL AND ${READABLE_SQL}`,
+    params: [at, workspaceId, owner.kind, owner.id],
+  };
 }
 
 /** Removes the objects of claimed rows (each claimed, so none can land); answers the rows whose removal succeeded. */

@@ -26,12 +26,17 @@
 // - An upload that replaces a chapter (src/replace.ts) may hold steps marked reused, whose
 //   key is a picture the chapter already has, under another upload's id. An abort leaves
 //   those out: it deletes only the keys under the upload's own id.
+// - A step may also come straight to storage (src/steps-direct.ts): its upload_step row is
+//   written stored when the server takes the object, under the key of its address
+//   (`u/<upload_id>/step-NNN.<claim>.<ext>`) with the SHA-256 declared and confirmed for it.
+//   So commit takes each step's key from its upload_step row, and an abort deletes it with
+//   the others; an upload's removal also claims its addresses not yet taken (direct-record).
 import type { Hono } from "hono";
 import { newId, newSlug, requireAuth, type Auth } from "./auth.ts";
 import { apiError, json, noContent, readCapped } from "./http.ts";
 import { UPLOAD_MAX_AGE_MS } from "./limits.ts";
 import { stepKey } from "./object-keys.ts";
-import { LIMITS, parseManifest, type Manifest } from "./manifest.ts";
+import { LIMITS, parseManifest, type Manifest, type ManifestStep } from "./manifest.ts";
 import { isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
 import { MAX_PUBLISH_STEPS, housekeeping } from "./publish.ts";
 import { chapterPictures, chapterTimesMissing, clearReplaced, findChapter, firstChapterSql, parseHashes, replaceAnswer, replaceStatements, replacedBytes, reusedStatement, reusedSteps, type Reused } from "./replace.ts";
@@ -39,7 +44,7 @@ import { LOGO_RULE, STEP_IMAGE_RULE, checkImage, type ImageType } from "./sniff.
 import { allowanceOfSqlFor, USED_SQL, allowanceParams, beforeBrandBytes, reservedFor, storageFull, usageOf } from "./usage.ts";
 import { readOnlyRefusal } from "./billing.ts";
 import { storageMailSoon } from "./storage-alert.ts";
-import { sweepDirectOnCreate } from "./direct-record.ts";
+import { beforeDirectToo, claimOwnerStatement, forget, sweepDirectOnCreate } from "./direct-record.ts";
 
 /** An upload older than this is swept by the workspace's next create. It lives in src/limits.ts; the name stays here for the files that import it from this one. */
 export { UPLOAD_MAX_AGE_MS };
@@ -148,8 +153,11 @@ type Closing = { id: string; manifest: string; logo_key: string | null };
 
 /**
  * Removes an upload of this workspace that is already marked closing: exactly its own
- * objects, then its rows. Three calls. Only for a row whose closing_at is set: from then
- * on no commit can take it, so what it stored is nobody else's.
+ * objects, then its rows. Three calls (four only on a database migration 0034 has not
+ * reached). Only for a row whose closing_at is set: from then on no commit can take it, so
+ * what it stored is nobody else's. Its upload addresses not yet taken are claimed in the
+ * same batch (claimOwnerStatement), so none can land from then on; their objects are
+ * removed by the abort's forget, or by the clean-up (src/direct-record.ts).
  */
 async function removeClosing(deps: Deps, workspaceId: string, row: Closing): Promise<void> {
   const id = row.id;
@@ -161,10 +169,14 @@ async function removeClosing(deps: Deps, workspaceId: string, row: Closing): Pro
   for (const r of recorded) keys.add(r.image_key);
   if (row.logo_key !== null) keys.add(row.logo_key);
   await deps.drafts.delete([...keys]);
-  await deps.db.batch([
+  const rows: Stmt[] = [
     { sql: "DELETE FROM upload_step WHERE upload_id IN (SELECT id FROM upload WHERE id = ? AND workspace_id = ?)", params: [id, workspaceId] },
     { sql: "DELETE FROM upload WHERE id = ? AND workspace_id = ?", params: [id, workspaceId] },
-  ]);
+  ];
+  await beforeDirectToo(
+    () => deps.db.batch([claimOwnerStatement(workspaceId, { kind: "upload", id }, deps.now()), ...rows]),
+    () => deps.db.batch(rows),
+  );
 }
 
 /**
@@ -289,11 +301,13 @@ function commitStatements(deps: Deps, auth: Auth, up: UploadRow, m: Manifest, to
   }
   m.steps.forEach((s, i) => {
     stmts.push({
-      // The hash is the one recorded when the step's bytes were stored ('' never reaches a step).
+      // The key and the hash are the step's own, as recorded when its bytes were stored: the
+      // classic key, or the key of its address for a step sent straight to storage ('' never
+      // reaches a step's hash).
       sql: `INSERT INTO step (id, tour_id, chapter_id, position, image_key, image_type, width, height, bytes, click_x, click_y, spotlight, notes, card, advance, zoom, sha256)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT nullif(sha256, '') FROM upload_step WHERE upload_id = ? AND n = ?))`,
+            VALUES (?, ?, ?, ?, (SELECT image_key FROM upload_step WHERE upload_id = ? AND n = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT nullif(sha256, '') FROM upload_step WHERE upload_id = ? AND n = ?))`,
       params: [
-        newId("st"), tourId, chapterId, i, stepKey(up.id, i + 1, extOf(s.image)), extOf(s.image), s.width, s.height, s.bytes,
+        newId("st"), tourId, chapterId, i, up.id, i + 1, extOf(s.image), s.width, s.height, s.bytes,
         s.click?.x ?? null, s.click?.y ?? null, json01(s.spotlight), JSON.stringify(s.notes), json01(s.card), s.advance,
         s.zoom === null ? null : s.zoom ? 1 : 0, up.id, i + 1,
       ],
@@ -316,6 +330,17 @@ async function stampedBatch(deps: Deps, make: (stamped: boolean) => Stmt[]): Pro
     if (!chapterTimesMissing(err)) throw err;
     await deps.db.batch(make(false));
   }
+}
+
+/**
+ * The picture check of one step against its manifest step, shared by a step sent through the
+ * server and one sent straight to storage (src/steps-direct.ts): the header's type, width and
+ * height, the 2 MB and 4096-pixel limits, and with `whole` (the bytes are the whole picture)
+ * its length. The refusal, or null.
+ */
+export function stepImageProblem(n: number, declared: ManifestStep, data: Uint8Array, whole = true): Response | null {
+  const checked = checkImage(data, { ...STEP_IMAGE_RULE, type: extOf(declared.image), width: declared.width, height: declared.height, ...(whole ? { bytes: declared.bytes } : {}) });
+  return checked.ok ? null : apiError(400, "bad_image", `step ${n}: ${checked.error}`);
 }
 
 /** Reads an image body for an upload: 413 over the cap, else the bytes. */
@@ -539,8 +564,8 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
     }
     const data = await readImage(c.req.raw, STEP_IMAGE_RULE.maxBytes);
     if (data instanceof Response) return data;
-    const checked = checkImage(data, { ...STEP_IMAGE_RULE, type, width: declared.width, height: declared.height, bytes: declared.bytes });
-    if (!checked.ok) return apiError(400, "bad_image", `step ${n}: ${checked.error}`);
+    const problem = stepImageProblem(n, declared, data);
+    if (problem !== null) return problem;
 
     const key = stepKey(up.id, n, type);
     const hash = await sha256Hex(data);
@@ -766,7 +791,13 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
     const id = c.req.param("id");
-    if (UPLOAD_ID.test(id)) await abortUpload(deps, auth.workspaceId, id);
+    if (UPLOAD_ID.test(id)) {
+      await abortUpload(deps, auth.workspaceId, id);
+      // Its upload addresses (src/steps-direct.ts), as an item's delete clears its own: claimed, so
+      // none can land, and up to FORGET_LIMIT objects removed now, the rest by the clean-up. At most
+      // 3 + FORGET_LIMIT calls; none on a site whose files are on disk. Only this workspace's rows.
+      await forget(deps, auth.workspaceId, { kind: "upload", id });
+    }
     return noContent();
   });
 }

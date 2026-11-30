@@ -60,6 +60,9 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "PUT /api/v1/uploads/:id/logo": "both",
   "POST /api/v1/uploads/:id/commit": "both",
   "DELETE /api/v1/uploads/:id": "both",
+  // A step picture sent straight to storage (src/steps-direct.ts): the same rule as the step it stands for.
+  "POST /api/v1/uploads/:id/steps/:n/address": "both",
+  "POST /api/v1/uploads/:id/steps/:n/landed": "both",
   // Shared items: the same rule as the uploads, whose credentials they take.
   "POST /api/v1/media": "both",
   "PUT /api/v1/media/:id/parts/:n": "both",
