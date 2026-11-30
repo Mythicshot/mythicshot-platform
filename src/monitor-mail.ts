@@ -169,7 +169,7 @@ export const SAFETY_LINES = {
 export const NOT_REPORTED = (check: string, at: number) => `The monitor could not run its ${check} check since ${timeWords(at)} UTC.`;
 
 /** The timer jobs' names in the lines below. */
-export const JOB_WORDS = { "billing-sweep": "The billing sweep", "storage-sweep": "The storage sweep", monitor: "The monitor" } as const;
+export const JOB_WORDS = { "billing-sweep": "The billing sweep", "storage-sweep": "The storage sweep", monitor: "The monitor", "direct-sweep": "The upload clean-up" } as const;
 /** The timer-jobs check's lines. */
 export const TIMER_LINES = {
   late: (job: keyof typeof JOB_WORDS, at: number) => `${JOB_WORDS[job]} has not run since ${timeWords(at)} UTC.`,

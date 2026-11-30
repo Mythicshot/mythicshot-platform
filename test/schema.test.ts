@@ -44,6 +44,8 @@ const TABLES = [
   "connect_key",
   "connect_request",
   "deleted_object",
+  // The record of handed-out upload addresses (migration 0034, src/direct-record.ts).
+  "direct_put",
   "email_change",
   "invite",
   // The monitor's own (migration 0028): operator-only, no route reads them.

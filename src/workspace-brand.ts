@@ -74,6 +74,7 @@ import { COLOR_TOKENS } from "./brand-tokens.ts";
 import { beforeBrandToo, beforeStampToo, type BrandLevel } from "./brand-db.ts";
 import { STAMP_CORNERS, type StampCorner } from "./stamp.ts";
 import { USED_SQL, allowanceOfSqlFor, allowanceParams, storageFull, usageOf } from "./usage.ts";
+import { beforeDirectToo, withoutDirectBytes } from "./direct-record.ts";
 
 // ---- The rule ----
 
@@ -727,18 +728,23 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
     const name = await logoName(data);
     const key = brandLogoKey(auth.workspaceId, name, type);
     await deps.drafts.put(key, data, { contentType: MIME[type], cacheControl: "no-store" });
-    try {
-      await deps.db.batch([
-        {
-          // Only while the row still names the logo read above, and only while the workspace has
-          // room for this one in place of it (the same sum the usage answers).
-          sql: `UPDATE workspace SET brand_logo_key = ?, brand_logo_type = ?, brand_logo_bytes = ?, brand_logo_width = ?, brand_logo_height = ?, brand_logo_hash = ?
+    // Only while the row still names the logo read above, and only while the workspace has
+    // room for this one in place of it (the same sum the usage answers).
+    const setSql = `UPDATE workspace SET brand_logo_key = ?, brand_logo_type = ?, brand_logo_bytes = ?, brand_logo_width = ?, brand_logo_height = ?, brand_logo_hash = ?
                  WHERE id = ? AND brand_logo_key IS ?
-                   AND (SELECT r.allowance IS NULL OR r.used - ? + ? <= r.allowance FROM (SELECT ${USED_SQL} AS used, ${allowanceOfSqlFor(deps)} AS allowance) r)`,
-          params: [key, type, data.length, width, height, name, auth.workspaceId, old.key, oldBytes, data.length, auth.workspaceId, ...allowanceParams(deps, auth.workspaceId)],
-        },
-        auditStatement(deps, { event: "brand_logo_set", userId: auth.session.userId, workspaceId: auth.workspaceId }, { onlyAfterOneChange: true }),
+                   AND (SELECT r.allowance IS NULL OR r.used - ? + ? <= r.allowance FROM (SELECT ${USED_SQL} AS used, ${allowanceOfSqlFor(deps)} AS allowance) r)`;
+    const userId = auth.session.userId;
+    const setBatch = (sql: string) =>
+      deps.db.batch([
+        { sql, params: [key, type, data.length, width, height, name, auth.workspaceId, old.key, oldBytes, data.length, auth.workspaceId, ...allowanceParams(deps, auth.workspaceId)] },
+        auditStatement(deps, { event: "brand_logo_set", userId, workspaceId: auth.workspaceId }, { onlyAfterOneChange: true }),
       ]);
+    try {
+      // On a database migration 0034 has not reached, the same batch without the upload addresses in the sum (src/direct-record.ts).
+      await beforeDirectToo(
+        () => setBatch(setSql),
+        () => setBatch(withoutDirectBytes(setSql)),
+      );
     } catch (err) {
       if (!isNotNullViolation(err)) {
         await deps.drafts.delete([key]).catch(() => {});

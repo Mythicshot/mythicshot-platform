@@ -1,9 +1,10 @@
 // When each timer job last started and last ended without an error (migration 0028, `job_run`):
-// the billing sweep, the storage sweep and the monitor note both, and the monitor's timer-jobs
+// the billing sweep, the storage sweep, the clean-up of unused upload addresses (src/direct-record.ts)
+// and the monitor note both, and the monitor's timer-jobs
 // check reads them (src/monitor-checks.ts). A job that starts but throws every run never notes
 // an end, so it alarms. No platform API.
 
-export const JOBS = ["billing-sweep", "storage-sweep", "monitor"] as const;
+export const JOBS = ["billing-sweep", "storage-sweep", "monitor", "direct-sweep"] as const;
 export type Job = (typeof JOBS)[number];
 
 type Run = { run(sql: string, params?: (string | number | null)[]): Promise<unknown> };

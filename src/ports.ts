@@ -81,9 +81,19 @@ export type DirectPut = { url: string; headers: Readonly<Record<string, string>>
  * Every key is checked against the claimed step and part patterns (src/object-keys.ts) before
  * anything is signed or sent; the bucket is always the private one.
  */
-export interface DirectStore {
+export interface DirectStore extends DirectObjects {
   /** An address for one write of one object. Throws PresignError for anything it refuses. */
   presignPut(args: DirectPutArgs): Promise<DirectPut>;
+}
+
+/**
+ * Looking at and removing objects under a direct key (Plan 7a, card U3): needs only the private store
+ * itself, never a signing key, so it is present wherever that store is object storage (the Worker's
+ * binding, always; the Node target with its files on R2), whether or not the site can sign. Every
+ * clean-up and removal of a handed-out address uses this; only handing out an address needs a
+ * DirectStore. Absent only where the files are on disk, where no direct key can name an object.
+ */
+export interface DirectObjects {
   /** One request to the store: the object's size, stored checksum, first `wantBytes` (1 to 65,536) bytes and labels; null when it is not there. */
   inspect(key: DirectKey, wantBytes: number): Promise<Inspected | null>;
   /** Deletes the object. One that is already gone is not an error. */
@@ -272,7 +282,18 @@ export type Deps = {
    * upload addresses. No route uses it yet.
    */
   direct?: DirectStore;
+  /**
+   * Looking at and removing objects under a direct key (DirectObjects): present wherever the private
+   * store is object storage, signing settings or not. Absent only on a site whose files are on disk.
+   * Read it through directObjectsOf, which falls back to `direct` (a signer can always remove).
+   */
+  directObjects?: DirectObjects;
 };
+
+/** The deps' remover of direct objects: `directObjects`, else the signer, else none (files on disk). */
+export function directObjectsOf(deps: Pick<Deps, "direct" | "directObjects">): DirectObjects | undefined {
+  return deps.directObjects ?? deps.direct;
+}
 
 /** The mailer of these deps: the one they carry, or the one that is off and sends nothing. */
 export function mailOf(deps: Deps): Mailer {

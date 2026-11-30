@@ -116,7 +116,11 @@ async function main(): Promise<void> {
   };
   // With the files on R2: signed upload addresses for the private bucket (Plan 7a). No route uses them yet.
   const direct = siteDirect(fileSettings);
-  if (direct !== undefined) deps.direct = direct;
+  if (direct !== undefined) {
+    deps.direct = direct;
+    // The same store looks at and removes direct objects (its key can do both): every clean-up uses it.
+    deps.directObjects = direct;
+  }
 
   // With billing on: Stripe is asked once for the configured price with the configured key. A
   // definite "no such price" stops the start; a key that may not read prices, or no answer, does

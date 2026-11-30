@@ -472,6 +472,7 @@ export const TABLE_PLAN: Record<string, TablePlan> = {
   billing_warning: { kind: "share", why: "removal warnings for workspaces whose payment lapsed" },
   upload: { kind: "share", why: "uploads open at the moment of the count (each holds its whole manifest); deleted at commit or abort" },
   upload_step: { kind: "share", why: "the step pictures of the open uploads" },
+  direct_put: { kind: "share", why: "upload addresses handed out for writes straight to storage: at most 8 open per upload or item, each kept about two hours after it stops working, then cleaned up" },
   audit_hold: { kind: "site", why: "the workspaces an operator put on hold for the audit trim: a few rows at most" },
   setup: { kind: "site", why: "one row: the site's setup was completed" },
   connect_key: { kind: "site", why: "one row, written by migration 0011: the key user codes are digested with" },
@@ -491,7 +492,7 @@ export const TABLE_PLAN: Record<string, TablePlan> = {
   monitor_alert: { kind: "site", why: "one row per group of urgent checks: its last incident, replaced by the next" },
   monitor_mail: { kind: "window", windowDays: 90, why: "one row per mail to the operator (a digest a day, a weekly mail, alerts); deleted 90 days after it was sent or tried" },
   monitor_note: { kind: "site", why: "the monitor's facts between runs: a few, plus two passed-test days per day for 30 days" },
-  job_run: { kind: "site", why: "one row per timer job (three)" },
+  job_run: { kind: "site", why: "one row per timer job (four)" },
   mail_outcome: { kind: "site", why: "one row: how the site's last mails went" },
 };
 

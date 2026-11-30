@@ -57,7 +57,9 @@ import { listTerms, parseTerms, publishTerms, showTerms, TERMS_LIMITS } from "..
 import { parseUsername } from "../usernames.ts";
 import { configFromEnv, fileStoreFromEnv, mailFromEnv, NODE_SETTINGS, operatorMailFromEnv } from "./config.ts";
 import { NodeDb } from "./db.ts";
-import { makeFileStores, siteFileStores, type FileStoreSettings, type ListableStore } from "./file-stores.ts";
+import { makeFileStores, siteDirect, siteFileStores, type FileStoreSettings, type ListableStore } from "./file-stores.ts";
+import { directSweepLines, dueDirect, resolveUnreadable, sweepDirectAll, unreadableLine } from "../direct-record.ts";
+import { noteJobEnded, noteJobRan } from "../job-runs.ts";
 import { byPrefix, checkMarkers, holdsOtherKind, listFor, mirror, r2Probe, readMarker, reasonWords, writeMarker, type Listing, type MarkerCheck, type MirrorCounts } from "./file-tools.ts";
 import type { R2Options } from "./r2-files.ts";
 import { SmtpError, smtpMailer, type SmtpSettings } from "./smtp.ts";
@@ -236,7 +238,7 @@ const usage = (name: string): string[] => [
   "  billing-sweep --clear-claim <workspace id>",
   "      Clear a workspace's warning mail whose sending was never confirmed, so the next sweep sends it again.",
   "  storage-sweep [--dry-run]",
-  "      Send the low storage mails that are due and were not sent when the storage filled up (mail was off, or the mail server refused), with or without billing. Prints counts. With --dry-run, says what it would send and changes nothing. Run it once a day.",
+  "      Send the low storage mails that are due and were not sent when the storage filled up (mail was off, or the mail server refused), with or without billing. Prints counts. With --dry-run, says what it would send and changes nothing. Run it once a day. With the files on R2 it also cleans up upload addresses that were handed out and never used (with --dry-run: counts only).",
   "  storage-sweep --clear-claim <workspace id>",
   "      Clear a workspace's low storage mail whose sending was never confirmed, so the next check or sweep sends it again if it is still due.",
   "  audit-trim [--dry-run] [--allow-large]",
@@ -811,6 +813,9 @@ async function sweepCommand(dryRun: boolean, db: NodeDb, config: Config, env: No
     ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, () => Date.now()) } : {}),
     ...(billing === null ? {} : { stripe: (opts.makeStripe ?? ((key: string) => stripeOverFetch(key)))(billing.apiKey) }),
   };
+  // With the files on R2, a workspace's removal removes the objects of its upload addresses too (src/direct-record.ts).
+  const directObjects = siteDirect(fileSettings, opts.r2);
+  if (directObjects !== undefined) deps.directObjects = directObjects;
   const summary = await billingSweep(deps, { dryRun, removal });
   for (const line of sweepLines(summary)) out(line);
   return 0;
@@ -819,7 +824,10 @@ async function sweepCommand(dryRun: boolean, db: NodeDb, config: Config, env: No
 /**
  * storage-sweep (src/storage-alert.ts): with the site's own data folder and its mail (sent
  * directly, as mail-check and billing-sweep send, without the mail thread), one storage sweep,
- * with or without billing. Prints the sweep's lines, counts only. Exit 0 when the sweep ran.
+ * with or without billing. Then, with the files on R2 (whose store can remove direct objects), the
+ * clean-up of unused upload addresses (src/direct-record.ts): at most NODE_SWEEP_MAX rows, noted as
+ * the timer job "direct-sweep" (src/job-runs.ts); a dry run counts what is due and changes nothing. With the files on
+ * disk it makes no call and says nothing. Prints the lines, counts only. Exit 0 when the sweep ran.
  */
 async function storageSweepCommand(dryRun: boolean, db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
   const root = resolve(env.DATA_DIR as string);
@@ -837,6 +845,25 @@ async function storageSweepCommand(dryRun: boolean, db: NodeDb, config: Config, 
     ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, () => Date.now()) } : {}),
   };
   for (const line of storageSweepLines(await storageSweep(deps, { dryRun }))) out(line);
+  const directObjects = siteDirect(fileSettings, opts.r2);
+  if (directObjects !== undefined) {
+    const withDirect: Deps = { ...deps, directObjects };
+    if (dryRun) {
+      for (const line of directSweepLines({ looked: 0, firstPass: 0, secondPass: 0, landed: 0, failed: 0, more: false }, await dueDirect(withDirect))) out(line);
+    } else {
+      await noteJobRan(withDirect, "direct-sweep");
+      for (const line of directSweepLines(await sweepDirectAll(withDirect))) out(line);
+      let resolved = 0;
+      for (let page = 0; page < 100; page++) {
+        const n = await resolveUnreadable(withDirect);
+        resolved += n;
+        if (n === 0) break;
+      }
+      const bad = unreadableLine(resolved);
+      if (bad !== null) out(bad);
+      await noteJobEnded(withDirect, "direct-sweep");
+    }
+  }
   return 0;
 }
 
