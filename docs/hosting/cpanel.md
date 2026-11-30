@@ -880,9 +880,13 @@ The monitor, the billing sweep, the storage sweep, the audit trim and the upload
 /home/you/apps/tours/cpanel.sh admin tick >> /home/you/tick-output 2>&1
 ```
 
-2. If the account already has cron entries for `admin monitor`, `admin billing-sweep`, `admin storage-sweep` or `admin audit-trim`, remove them once the new entry has run once. They do no harm meanwhile: each of their runs counts as that job's run, so nothing runs twice.
+2. After the next quarter hour, check that `tick-output` ends with `Tick noted. The scheduled jobs are not started yet: start them on the Admin page.` Until you start them, the tick runs nothing and your existing cron entries keep running each job.
 
-**How to tell it worked:** after the next quarter hour, `tick-output` ends with a line such as `Tick done. Jobs run: 2. Failed: 0.`, and the Admin page's Scheduled jobs card says when each job last ran. A line `Tick done. Nothing was due.` is a tick with nothing to do. `The database is from an older version. Update the site first.` means the site was not updated to this version yet.
+3. On the Admin page, press **Start scheduled jobs** on the Scheduled jobs card. Each job first runs at its next slot.
+
+4. Remove the cron entries for `admin monitor`, `admin billing-sweep`, `admin storage-sweep` and `admin audit-trim` whenever you like: once the jobs are started they run nothing and print one line saying so (`--force` still runs one by hand).
+
+**How to tell it worked:** after the next quarter hour, `tick-output` ends with a line such as `Tick done. Jobs run: 2. Failed: 0.` or `Tick done. Nothing was due.`, and the card says when each job last ran. `No timer has ticked in the last 20 minutes. Add the timer first, then start.` on the card means the cron entry has not run yet. `The database is from an older version. Update the site first.` means the site was not updated to this version yet. The file grows by some 100 short lines a day: rotate it, or keep only the problems with `> /dev/null 2>> /home/you/tick-errors`. Nothing inside the site can mail about a stopped timer: let an outside uptime check watch the site.
 
 ## What has been run where
 

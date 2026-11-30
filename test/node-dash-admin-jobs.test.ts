@@ -32,6 +32,8 @@ const job = (name: string, over: Job): Job => ({
   has_trial: true,
   changed_at: null,
   changed_by: null,
+  paused_at: null,
+  paused_by: null,
   running: false,
   late: false,
   due_since: null,
@@ -54,7 +56,7 @@ function allWell(): Job[] {
   ];
 }
 
-const jobsAnswer = (jobs: Job[]): Answer => ({ status: 200, json: { ready: true, now: NOW, tick_at: NOW - 12 * MIN, jobs } });
+const jobsAnswer = (jobs: Job[], over: Record<string, unknown> = {}): Answer => ({ status: 200, json: { ready: true, now: NOW, tick_at: NOW - 2 * MIN, started_at: NOW - DAY, jobs, ...over } });
 
 function page(jobs: Job[] | Answer[], extra: Record<string, Answer | Answer[] | ((req: Fetched) => Answer)> = {}) {
   const given = (jobs as unknown[])[0];
@@ -106,7 +108,7 @@ describe("the scheduled jobs card", () => {
     const tab = page(jobs, { "POST /api/v1/admin/jobs/storage-sweep/run": { status: 202, json: { job: "storage-sweep", queued: "run", runs_at: NOW + 3 * MIN } } });
     await drain(tab);
     expect(tags(tab)).toEqual([["tag warn", "1 failed"]]);
-    expect(notes(tab)).toEqual([`The storage sweep stopped with an error at ${clock(NOW - 30 * MIN)}. Nothing was half done. It runs again tomorrow, or you can run it now.`]);
+    expect(notes(tab)).toEqual([`The storage sweep stopped with an error at ${clock(NOW - 30 * MIN)}. It runs again tomorrow, or you can run it now.`]);
     const row = rowsOf(tab)[2];
     expect(cellsOf(row)[2]).toBe("30 minutes ago | Failed");
     button(row, "Run now").click();
@@ -118,7 +120,7 @@ describe("the scheduled jobs card", () => {
 
   it("a job paused: its tag, its note, Paused since and by whom, Not while paused, and Turn on, which sends the same schedule switched on", async () => {
     const jobs = allWell();
-    jobs[3] = job("audit-trim", { at_minute: 585, enabled: false, changed_at: Date.UTC(2026, 10, 28, 14), changed_by: "cowfee", last_run: run(at(585) - DAY, { removed: 312 }) });
+    jobs[3] = job("audit-trim", { at_minute: 585, enabled: false, paused_at: Date.UTC(2026, 10, 28, 14), paused_by: "cowfee", changed_at: NOW - HOUR, changed_by: "someone", last_run: run(at(585) - DAY, { removed: 312 }) });
     const tab = page(jobs, { "PATCH /api/v1/admin/jobs/audit-trim": { status: 200, json: { job: "audit-trim", enabled: true, every_minutes: 1440, at_minute: 585, changed: true } } });
     await drain(tab);
     expect(tags(tab)).toEqual([["tag", "1 paused"]]);
@@ -151,8 +153,12 @@ describe("the scheduled jobs card", () => {
     const times = elements(tab.$("job-at"));
     expect(times.length).toBe(96);
     expect(tab.$("job-at").value).toBe("555");
-    // The option that sends 09:15 UTC reads as that moment's time in the viewer's zone; every value is a quarter hour of the UTC day.
-    expect(times.find((o) => o.value === "555")!.textContent).toBe(clock(at(555)));
+    // Each option is labelled with its own UTC quarter hour of today read in the viewer's zone (so right on a
+    // day the clocks change), in the order of the viewer's day; every value is a quarter hour of the UTC day.
+    const today = Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate());
+    for (const o of times) expect(o.textContent, o.value).toBe(clock(today + Number(o.value) * MIN));
+    const localOf = (o: FakeElement) => new Date(today + Number(o.value) * MIN).getHours() * 60 + new Date(today + Number(o.value) * MIN).getMinutes();
+    for (let i = 1; i < times.length; i++) expect(localOf(times[i])).toBeGreaterThanOrEqual(localOf(times[i - 1]));
     for (const o of times) expect(Number(o.value) % 15).toBe(0);
     expect(new Set(times.map((o) => o.value)).size).toBe(96);
     expect([tab.$("job-trial").shown, tab.$("job-run").shown, tab.$("job-past").shown, tab.$("job-at-box").shown]).toEqual([true, true, true, true]);
@@ -196,6 +202,53 @@ describe("the scheduled jobs card", () => {
     expect(items[2][0]).toBe(`Yesterday, ${clock(at(555) - DAY)}`);
     button(hist, "Hide past runs").click();
     expect(rowsOf(tab).length).toBe(5);
+  });
+
+  it("not started: the jobs with their last runs, no next run, no state, no controls, and the line with Start; Start refused without a tick says so, and once started the list is read again", async () => {
+    const jobs = allWell();
+    jobs[3] = job("audit-trim", { at_minute: 585, enabled: false, last_run: run(at(585) - DAY, { removed: 312 }) });
+    const tab = page([jobsAnswer(jobs, { started_at: null }), jobsAnswer(allWell())], {
+      "POST /api/v1/admin/jobs/start": [{ status: 409, json: { error: "no_tick", detail: "x" } }, { status: 200, json: { started: true, changed: true } }],
+    });
+    await drain(tab);
+    expect(tab.$("jobs-start").shown).toBe(true);
+    expect(tab.$("jobs-start").textContent).toContain("The scheduled jobs are not started yet. Until you start them, your existing cron lines keep running each job.");
+    expect([tags(tab), notes(tab)]).toEqual([[], []]);
+    const rows = rowsOf(tab).map(cellsOf);
+    expect(rows.map((r) => r[3])).toEqual(["", "", "", "", ""]);
+    expect(rowsOf(tab).every((r) => !r.all().some((e) => e.tagName === "button"))).toBe(true);
+    expect(rows[0][2]).toBe("12 minutes ago | All checks passed");
+    tab.$("jobs-start-go").click();
+    await drain(tab);
+    expect(tab.$("jobs-message").textContent).toBe("No timer has ticked in the last 20 minutes. Add the timer first, then start.");
+    tab.$("jobs-start-go").click();
+    await drain(tab);
+    expect(tab.$("jobs-start").shown).toBe(false);
+    expect(tags(tab)).toEqual([["tag ok", "All running"]]);
+  });
+
+  it("started, but no tick for 45 minutes: a caution line says since when, and All running is not shown", async () => {
+    const tab = page([jobsAnswer(allWell(), { tick_at: NOW - 50 * MIN })]);
+    await drain(tab);
+    expect(notes(tab)).toEqual([`The timer has not ticked since ${clock(NOW - 50 * MIN)}. Nothing runs until it does.`]);
+    expect(tags(tab)).toEqual([]);
+  });
+
+  it("truthful summaries: mails not sent, removals waiting or held, and failed removals are named, never Nothing to do; a run that did not finish says so; a paused job has no Run now in its dialog", async () => {
+    const jobs = allWell();
+    jobs[1] = job("billing-sweep", { at_minute: 555, last_run: run(at(555) - DAY, { not_sent: 2, held: 1, in_progress: 1 }), next_at: at(555) });
+    jobs[2] = job("storage-sweep", { at_minute: 570, enabled: false, last_run: run(at(570) - DAY, { waiting: 3 }) });
+    jobs[4] = job("direct-sweep", { every_minutes: 15, choices: [15, 30, 60], has_at: false, last_run: run(NOW - 4 * MIN, { failed: 2 }), next_at: NOW + 3 * MIN });
+    jobs[3] = job("audit-trim", { at_minute: 585, last_run: run(at(585) - DAY, { unfinished: 1 }, "failed"), next_at: at(585) });
+    const tab = page(jobs);
+    await drain(tab);
+    const rows = rowsOf(tab).map(cellsOf);
+    expect(rows[1][2]).toMatch(/ \| 2 warnings not sent, tried again next time, 1 removal still in progress, 1 removal held back$/);
+    expect(rows[2][2]).toMatch(/ \| 3 mails wait for the next run$/);
+    expect(rows[3][2]).toMatch(/ \| Failed \|  Did not finish$/);
+    expect(rows[4][2]).toBe("4 minutes ago | 2 parts could not be removed, tried again next time");
+    button(rowsOf(tab)[2], "Change").click();
+    expect([tab.$("job-run").shown, tab.$("job-trial").shown]).toEqual([false, true]);
   });
 
   it("stays hidden on a site whose database does not have the schedule yet, and when the list cannot be read", async () => {

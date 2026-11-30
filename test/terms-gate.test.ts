@@ -134,6 +134,7 @@ const GATE: Record<string, Entry> = {
   "PATCH /api/v1/admin/jobs/:job": heldAdmin("PATCH", "/api/v1/admin/jobs/billing-sweep", { enabled: true, every_minutes: 1440, at_minute: 555 }),
   "POST /api/v1/admin/jobs/:job/run": heldAdmin("POST", "/api/v1/admin/jobs/billing-sweep/run", { trial: false }),
   "GET /api/v1/admin/jobs/:job/runs": heldAdmin("GET", "/api/v1/admin/jobs/billing-sweep/runs"),
+  "POST /api/v1/admin/jobs/start": heldAdmin("POST", "/api/v1/admin/jobs/start"),
   "POST /api/v1/admin/accounts/:id/disable": heldAdmin("POST", `/api/v1/admin/accounts/${ACCOUNT}/disable`),
   "POST /api/v1/admin/accounts/:id/enable": heldAdmin("POST", `/api/v1/admin/accounts/${ACCOUNT}/enable`),
   "GET /api/v1/admin/accounts/:id/removal": heldAdmin("GET", `/api/v1/admin/accounts/${ACCOUNT}/removal`),
@@ -378,8 +379,8 @@ describe("before the account agrees to the site's terms", () => {
     const id = await publish(w.deps);
     const before = await dumpAll(w.deps);
     const heldKeys = Object.keys(GATE).filter((k) => GATE[k].kind === "held");
-    // 56: the credit line's switch (src/credit.ts) adds its GET and its PUT; 61: the workspace's brand (src/workspace-brand.ts) its five; 62: the own stamp's PUT; 66: the scheduled jobs card's four (src/jobs-api.ts).
-    expect(heldKeys.length).toBe(66);
+    // 56: the credit line's switch (src/credit.ts) adds its GET and its PUT; 61: the workspace's brand (src/workspace-brand.ts) its five; 62: the own stamp's PUT; 67: the scheduled jobs card's five (src/jobs-api.ts).
+    expect(heldKeys.length).toBe(67);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);

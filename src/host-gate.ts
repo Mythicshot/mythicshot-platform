@@ -160,6 +160,7 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "PATCH /api/v1/admin/jobs/:job": "app",
   "POST /api/v1/admin/jobs/:job/run": "app",
   "GET /api/v1/admin/jobs/:job/runs": "app",
+  "POST /api/v1/admin/jobs/start": "app",
   // Looking up and accepting an invite (src/invites.ts): no credential, but accepting signs
   // the new account in, so both live where the session cookie does, as signing in does.
   "POST /api/v1/invite/check": "app",

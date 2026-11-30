@@ -35,7 +35,7 @@ describe("the monitor and the scheduled jobs", () => {
     for (const st of [jobRanStatement("storage-sweep", m.now() - 3 * DAY), jobEndedStatement("storage-sweep", m.now() - 3 * DAY)]) await m.deps.db.run(st.sql, st.params);
     await m.run();
     expect((await m.result())!.text).toBe(`The storage sweep has not run since 27 Nov 2026 10:00 UTC.`);
-    await m.deps.db.run("UPDATE job_schedule SET enabled = 0, changed_at = ? WHERE job = 'storage-sweep'", [m.now()]);
+    await m.deps.db.run("UPDATE job_schedule SET enabled = 0, paused_at = ? WHERE job = 'storage-sweep'", [m.now()]);
     m.at(m.now() + HOUR);
     await m.run();
     expect(await m.result()).toEqual({ result: "ok", text: "every timer job ran in time" });
@@ -43,8 +43,9 @@ describe("the monitor and the scheduled jobs", () => {
 
   it("the monitor mail names a paused job once a week while it stays paused, in one sentence each", async () => {
     const m = await setup();
-    await m.deps.db.run("UPDATE job_schedule SET enabled = 0, changed_at = ? WHERE job = 'audit-trim'", [Date.UTC(2026, 10, 28, 14, 0)]);
-    await m.deps.db.run("UPDATE job_schedule SET enabled = 0, changed_at = ? WHERE job = 'billing-sweep'", [Date.UTC(2026, 10, 29, 8, 30)]);
+    // The trim was paused on the 28th; its schedule was changed later, on the 30th, which leaves since when it is paused as it was.
+    await m.deps.db.run("UPDATE job_schedule SET enabled = 0, paused_at = ?, changed_at = ? WHERE job = 'audit-trim'", [Date.UTC(2026, 10, 28, 14, 0), Date.UTC(2026, 10, 30, 8, 0)]);
+    await m.deps.db.run("UPDATE job_schedule SET enabled = 0, paused_at = ? WHERE job = 'billing-sweep'", [Date.UTC(2026, 10, 29, 8, 30)]);
     await m.run();
     const paused = (all: { subject: string; text: string }[]) => all.filter((x) => x.subject === "Mythicshot timer jobs: paused");
     expect(paused(m.sent())).toEqual([
@@ -57,18 +58,18 @@ describe("the monitor and the scheduled jobs", () => {
     }
     expect(paused(m.sent()).length).toBe(1);
     // The next Monday: again, while one is still paused.
-    await m.deps.db.run("UPDATE job_schedule SET enabled = 1 WHERE job = 'billing-sweep'");
+    await m.deps.db.run("UPDATE job_schedule SET enabled = 1, paused_at = NULL WHERE job = 'billing-sweep'");
     m.at(MONDAY + 7 * DAY);
     await m.run();
     expect(paused(m.sent()).map((x) => x.text)).toEqual([expect.any(String), "The audit trim is paused since 28 Nov 2026 14:00 UTC.\n"]);
     // Nothing paused: no mail.
-    await m.deps.db.run("UPDATE job_schedule SET enabled = 1");
+    await m.deps.db.run("UPDATE job_schedule SET enabled = 1, paused_at = NULL");
     m.at(MONDAY + 14 * DAY);
     await m.run();
     expect(paused(m.sent()).length).toBe(2);
   });
 
-  it("once the tick runs, a job late by its schedule is named in the timer jobs' mail; before the tick has ever run, nothing changes", async () => {
+  it("once the jobs are started and the tick runs, a job late by its schedule is named in the timer jobs' mail; before that, nothing changes", async () => {
     const m = await setup();
     // The audit trim last took yesterday's 09:45 slot; today's was due at 09:45.
     await m.deps.db.run("UPDATE job_schedule SET claimed_slot = ? WHERE job = 'audit-trim'", [Date.UTC(2026, 10, 29, 9, 45)]);
@@ -78,8 +79,12 @@ describe("the monitor and the scheduled jobs", () => {
     m.at(Date.UTC(2026, 10, 30, 10, 30));
     await m.run();
     expect(await m.result()).toEqual({ result: "ok", text: "every timer job ran in time" });
-    // The tick ran a few minutes ago: the trim is late.
+    // The tick ran a few minutes ago, but the jobs are not started: still the old rules alone.
     await m.deps.db.run("INSERT INTO job_tick (id, last_at) VALUES (1, ?)", [m.now() - 5 * 60_000]);
+    await m.run();
+    expect(await m.result()).toEqual({ result: "ok", text: "every timer job ran in time" });
+    // Started: the trim is late.
+    await m.deps.db.run("UPDATE job_tick SET started_at = ?", [m.now() - 4 * 60_000]);
     m.at(Date.UTC(2026, 10, 30, 10, 31));
     await m.run();
     expect(await m.result()).toEqual({ result: "failed", text: "The audit trim should have run at 30 Nov 2026 09:45 UTC and has not." });
@@ -92,7 +97,7 @@ describe("the monitor and the scheduled jobs", () => {
   });
 
   it("on a database without the schedule, the monitor runs and says what it said before", async () => {
-    const m = await setup(() => makeDepsBefore((f) => f < "0035"));
+    const m = await setup(() => makeDepsBefore((f) => f < "0037"));
     const s = await m.run();
     expect(s.errors).toEqual([]);
     expect(await m.result()).toEqual({ result: "ok", text: "every timer job ran in time" });

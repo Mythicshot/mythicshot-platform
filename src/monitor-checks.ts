@@ -507,10 +507,11 @@ export const timerJobsCheck: Check = {
         keys.push(`not-finished-${job}`);
       }
     }
-    // Once the tick runs (it ran within a day), a job late by its schedule (src/jobs.ts: due, and not
-    // started two ticks after the first slot it missed), unless a line above names it already.
+    // Once an admin started the scheduled jobs and the tick runs (it ran within a day), a job late by its
+    // schedule (src/jobs.ts: due, and not started two ticks after the first slot it missed), unless a
+    // line above names it already.
     const schedule = ctx.schedule;
-    if (schedule !== null && schedule !== undefined && schedule.tickAt !== null && ctx.now - schedule.tickAt <= DAY) {
+    if (schedule !== null && schedule !== undefined && schedule.startedAt !== null && schedule.tickAt !== null && ctx.now - schedule.tickAt <= DAY) {
       for (const row of schedule.rows) {
         if (row.job === "monitor" || keys.includes(`not-run-${row.job}`)) continue;
         const st = stateOf(row, ctx.now);

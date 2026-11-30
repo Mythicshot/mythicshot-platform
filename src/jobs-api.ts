@@ -4,6 +4,12 @@
 //   PATCH /api/v1/admin/jobs/:job          on or off, how often, at (UTC minute of the day)
 //   POST  /api/v1/admin/jobs/:job/run      Run now ({"trial": false}) or Trial run ({"trial": true})
 //   GET   /api/v1/admin/jobs/:job/runs     the job's newest runs
+//   POST  /api/v1/admin/jobs/start         start the scheduled jobs (once a timer ticks)
+//
+// Until an admin starts the scheduled jobs, the card shows them with their last runs and a Start button,
+// and the changes and Run now are refused (409 not_started): the hosting's separate commands still run
+// each job then. Start is refused (409 no_tick) unless a tick was noted in the last 20 minutes, so
+// nobody can start jobs that no timer will run.
 //
 // What holds for every route here is what holds for every admin route (src/admin-api.ts): the caller
 // is learnt from `requireAuth(..., { admin: true })` alone, so only the session of a site admin
@@ -22,7 +28,7 @@
 import type { Hono } from "hono";
 import { requireAuth } from "./auth.ts";
 import { apiError, json, readCapped } from "./http.ts";
-import { changeProblem, hasTrial, isBeforeJobs, isScheduledJob, jobsView, nextTick, pastRuns, queueRun, setSchedule, type ScheduledJob } from "./jobs.ts";
+import { changeProblem, hasTrial, isBeforeJobs, isScheduledJob, jobsView, nextTick, pastRuns, queueRun, setSchedule, startJobs, type ScheduledJob } from "./jobs.ts";
 import { isNotNullViolation, type Deps } from "./ports.ts";
 import { accountKey, hitLimit, type Limit } from "./rate.ts";
 
@@ -32,9 +38,11 @@ export const LIMITS_ADMIN_JOBS = { bucket: "admin_jobs", windowMs: 3_600_000, mo
 /**
  * The worst case of each route's database calls (test/jobs-api.test.ts): the session (one read and
  * its touch, as every admin route), then the list's two reads; a change's limit, its read and its
- * batch; Run now's limit and its batch; the runs' one read.
+ * batch, and when other admins' changes land between them twice, two reads and batches more
+ * (`changeContended`); Run now's limit, its read and its batch; the runs' one read; Start's limit, its
+ * read and its batch.
  */
-export const JOBS_CALLS = { list: 4, change: 5, run: 4, runs: 3 } as const;
+export const JOBS_CALLS = { list: 4, change: 5, changeContended: 9, run: 5, runs: 3, start: 5 } as const;
 
 /** The longest body a change reads: the three fields fit in 100 bytes. */
 const MAX_BODY_BYTES = 1024;
@@ -44,6 +52,10 @@ const NEEDS_RUN = 'the body must be JSON such as {"trial": false}, with that one
 
 function notFound(): Response {
   return json(404, { error: "not_found" });
+}
+
+function notStarted(): Response {
+  return apiError(409, "not_started", "the scheduled jobs are not started yet; start them first");
 }
 
 function notReady(): Response {
@@ -78,12 +90,12 @@ function jobOf(name: string): ScheduledJob | null {
 }
 
 export function jobsRoutes(app: Hono, deps: Deps): void {
-  /** Every job as the card shows it, and when the tick last ran. On a database before migration 0035: no jobs, `ready: false`. It only reads. */
+  /** Every job as the card shows it, and when the tick last ran. On a database before migration 0037: no jobs, `ready: false`. It only reads. */
   app.get("/api/v1/admin/jobs", async (c) => {
     const auth = await requireAuth(c.req.raw, deps, { admin: true });
     if (auth instanceof Response) return auth;
     const view = await jobsView(deps);
-    if (view === null) return json(200, { ready: false, now: deps.now(), tick_at: null, jobs: [] });
+    if (view === null) return json(200, { ready: false, now: deps.now(), tick_at: null, started_at: null, jobs: [] });
     return json(200, { ready: true, ...view });
   });
 
@@ -119,7 +131,8 @@ export function jobsRoutes(app: Hono, deps: Deps): void {
       for (let attempt = 1; ; attempt++) {
         try {
           const r = await setSchedule(deps, adminId, job, change);
-          if (r === null) return notFound();
+          if (r === null) return notReady();
+          if (r === "not_started") return notStarted();
           return json(200, { job, ...change, changed: r.changed });
         } catch (err) {
           if (!isNotNullViolation(err) || attempt >= 3) throw err;
@@ -146,13 +159,41 @@ export function jobsRoutes(app: Hono, deps: Deps): void {
     const limit = await hitLimit(deps, LIMITS_ADMIN_JOBS, await accountKey(adminId));
     if (limit.over) return tooMany(limit.retryAfterSeconds);
     const kind = body.trial ? "trial" : "run";
+    let r;
     try {
-      await queueRun(deps, adminId, job, kind);
+      r = await queueRun(deps, adminId, job, kind);
     } catch (err) {
       if (isBeforeJobs(err)) return notReady();
       throw err;
     }
+    if (r === "missing") return notReady();
+    if (r === "not_started") return notStarted();
+    if (r === "paused") return apiError(409, "paused", "the job is off; turn it on first, or ask for a trial run, which changes nothing");
     return json(202, { job, queued: kind, runs_at: nextTick(deps.now()) });
+  });
+
+  /**
+   * Starts the scheduled jobs: from now on the tick runs them and the hosting's separate commands do not.
+   * Refused (409 no_tick) unless a tick was noted in the last 20 minutes. Every job's slot in progress
+   * counts as taken, so each first runs at its next slot. Audited as jobs_started. Already started: 200,
+   * nothing written. It reads no body.
+   */
+  app.post("/api/v1/admin/jobs/start", async (c) => {
+    const auth = await requireAuth(c.req.raw, deps, { admin: true });
+    if (auth instanceof Response) return auth;
+    if (auth.session === undefined) return notFound();
+    const adminId = auth.session.userId;
+    const limit = await hitLimit(deps, LIMITS_ADMIN_JOBS, await accountKey(adminId));
+    if (limit.over) return tooMany(limit.retryAfterSeconds);
+    let r;
+    try {
+      r = await startJobs(deps, adminId);
+    } catch (err) {
+      if (isBeforeJobs(err)) return notReady();
+      throw err;
+    }
+    if (r === "no_tick") return apiError(409, "no_tick", "no timer has ticked in the last 20 minutes; add the timer first, then start");
+    return json(200, { started: true, changed: r === "started" });
   });
 
   /** The job's newest runs, trials included, newest first. It only reads. */

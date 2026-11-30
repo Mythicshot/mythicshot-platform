@@ -493,7 +493,7 @@ export const TABLE_PLAN: Record<string, TablePlan> = {
   monitor_mail: { kind: "window", windowDays: 90, why: "one row per mail to the operator (a digest a day, a weekly mail, alerts); deleted 90 days after it was sent or tried" },
   monitor_note: { kind: "site", why: "the monitor's facts between runs: a few, plus two passed-test days per day for 30 days" },
   job_run: { kind: "site", why: "one row per timer job (four)" },
-  // The scheduled jobs (migration 0035, src/jobs.ts): the site's own, bounded whatever the site's size.
+  // The scheduled jobs (migration 0037, src/jobs.ts): the site's own, bounded whatever the site's size.
   job_schedule: { kind: "site", why: "one row per scheduled job (five): how often it runs and the slot it last took" },
   job_history: { kind: "site", why: "each scheduled job's runs, the newest 50 per job kept: times and counts only" },
   job_tick: { kind: "site", why: "one row: when the tick last ran" },

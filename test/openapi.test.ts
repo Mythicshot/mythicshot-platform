@@ -74,6 +74,7 @@ const ADMIN_ONLY = [
   "PATCH /api/v1/admin/jobs/:job",
   "POST /api/v1/admin/jobs/:job/run",
   "GET /api/v1/admin/jobs/:job/runs",
+  "POST /api/v1/admin/jobs/start",
 ];
 
 /** Every operation of the description, with its key in the form of the route table. */
@@ -333,6 +334,7 @@ describe("the API description", () => {
       "Change a scheduled job",
       "Run a scheduled job now, or try it",
       "A scheduled job's past runs",
+      "Start the scheduled jobs",
       "Ask for a link to view a shared tour",
       "Look up a viewer link",
       "Prove the address of a viewer link",

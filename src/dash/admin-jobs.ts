@@ -22,6 +22,10 @@
 export const JOBS_CARD_HTML = `    <div class="card" id="jobs" hidden>
       <h2 class="card-title" id="h-jobs" tabindex="-1">Scheduled jobs<span id="jobs-tags"></span></h2>
       <p class="sub"><span>What the service does by itself, and when. Times are in your time zone.</span> <span class="zone" id="jobs-zone"></span></p>
+      <div id="jobs-start" hidden>
+        <p class="sub">The scheduled jobs are not started yet. Until you start them, your existing cron lines keep running each job.</p>
+        <button type="button" class="btn sm" id="jobs-start-go">Start scheduled jobs</button>
+      </div>
       <div id="jobs-notes"></div>
       <p class="message" id="jobs-message" role="status" aria-live="polite" hidden></p>
       <table class="jobs" id="jobs-table">
@@ -93,7 +97,7 @@ export const JOBS_TEXT = `    jobMonitor: "Monitor",
     lateMiddle: " should have run at ",
     lateEnd: " and has not. It is tried again every 15 minutes. If it stays late, the next monitor mail says so.",
     failedMiddle: " stopped with an error at ",
-    failedAgain: ". Nothing was half done. It runs again ",
+    failedAgain: ". It runs again ",
     failedEnd: ", or you can run it now.",
     tomorrowWord: "tomorrow",
     atWord: "at ",
@@ -157,25 +161,54 @@ export const JOBS_TEXT = `    jobMonitor: "Monitor",
     billingOff: "Billing is off",
     runMailOff: "Mail is off",
     wouldWarn: "Would send 1 warning",
-    wouldSend: "Would send ",
-    wouldWarnEnd: " warnings",
+    wouldWarnMany: " warnings would be sent",
     wouldRemoveOne: "1 workspace's files would be removed",
     wouldRemoveMany: " workspaces' files would be removed",
     mailSent: "1 mail sent",
     mailsSent: " mails sent",
     wouldMail: "Would send 1 mail",
-    wouldMails: " mails",
+    wouldMails: " mails would be sent",
     recordRemoved: "1 record removed",
     recordsRemoved: " records removed",
     wouldRecord: "Would remove 1 record",
-    wouldRecords: " records",
+    wouldRecords: " records would be removed",
     trimOff: "Off in the settings, so nothing was removed",
     trimRefused: "Stopped by a safety limit; see the audit-trim lines in the log",
     partRemoved: "1 part removed",
     partsRemoved: " parts removed",
     wouldPart: "Would remove 1 part",
-    wouldParts: " parts",
-    wouldBefore: "Would remove ",
+    wouldParts: " parts would be removed",
+    notSentWarnOne: "1 warning not sent, tried again next time",
+    notSentWarnMany: " warnings not sent, tried again next time",
+    waitWarnOne: "1 warning waits for the next run",
+    waitWarnMany: " warnings wait for the next run",
+    removalStartedOne: "1 removal started",
+    removalStartedMany: " removals started",
+    inProgressOne: "1 removal still in progress",
+    inProgressMany: " removals still in progress",
+    stoppedOne: "1 removal stopped for you to look at",
+    stoppedMany: " removals stopped for you to look at",
+    heldOne: "1 removal held back",
+    heldMany: " removals held back",
+    cappedOne: "1 left over this run's cap",
+    cappedMany: " left over this run's cap",
+    mailNotSentOne: "1 mail not sent, tried again next time",
+    mailNotSentMany: " mails not sent, tried again next time",
+    mailWaitOne: "1 mail waits for the next run",
+    mailWaitMany: " mails wait for the next run",
+    unconfirmedOne: "1 mail never confirmed",
+    unconfirmedMany: " mails never confirmed",
+    partFailedOne: "1 part could not be removed, tried again next time",
+    partFailedMany: " parts could not be removed, tried again next time",
+    monitorNotSentOne: "1 monitor mail not sent",
+    monitorNotSentMany: " monitor mails not sent",
+    trimBadSetting: "Could not run: AUDIT_KEEP_DAYS cannot be used",
+    trimNoRoom: "Could not run: too little of its call budget was left; it goes on at the next tick",
+    didNotFinish: "Did not finish",
+    noTick: "No timer has ticked in the last 20 minutes. Add the timer first, then start.",
+    timerBefore: "The timer has not ticked since ",
+    timerAfter: ". Nothing runs until it does.",
+    starting: "Starting…",
     moreNext: "; it goes on at the next tick",
     restJobs: "Too many changes in a short time. Try again in ",`;
 
@@ -189,6 +222,9 @@ export const JOBS_JS = `
   var JOB_NAMES = ["monitor", "billing-sweep", "storage-sweep", "audit-trim", "direct-sweep"];
   var JOB_KEY = { "monitor": "Monitor", "billing-sweep": "Billing", "storage-sweep": "Storage", "audit-trim": "Trim", "direct-sweep": "Direct" };
   var MINUTE = 60000;
+  // A run's mark holds for two hours (src/jobs.ts, RUNNING_STALE_MS); the timer counts as stopped after 45 minutes without a tick (TICK_STOPPED_MS).
+  var LEASE_MS = 2 * 3600000;
+  var STOPPED_MS = 45 * MINUTE;
   var MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   var jobQ = Dash.question({ backdrop: "job-dialog", box: "job-box", role: "dialog", title: "job-title", message: "job-message", behind: BEHIND, fields: ["job-on", "job-often", "job-at"], buttons: ["job-trial", "job-run", "job-past", "job-cancel", "job-save"], lock: "disabled" });
   // The list as last read, the job the dialog is about, the job whose past runs are open, and one request at a time.
@@ -246,9 +282,6 @@ export const JOBS_JS = `
     return h === 1 ? TEXT.oneHour : h + TEXT.hoursWord;
   }
 
-  // The viewer's offset from UTC now, in minutes to add to a local time to get UTC.
-  function offset() { return new Date().getTimezoneOffset(); }
-  function mod(a, n) { return ((a % n) + n) % n; }
 
   // Today's moment of a UTC minute of the day, for its clock time in the viewer's zone.
   function atMoment(utcMinute) {
@@ -269,47 +302,63 @@ export const JOBS_JS = `
   function plural(n, one, many) { return n === 1 ? one : n + many; }
   function jobCount(c, k) { return c !== null && typeof c === "object" && typeof c[k] === "number" ? c[k] : 0; }
 
-  // What a run did, in words, from its counts.
-  function summaryWords(job, run) {
-    if (run.outcome === null) return TEXT.runningTag;
+  // The words of the counts present, each [key, one, many]: "1 x" or "N" + many.
+  function parts(c, list) {
+    var out = [];
+    list.forEach(function (e) {
+      var n = jobCount(c, e[0]);
+      if (n > 0) out.push(n === 1 ? e[1] : n + e[2]);
+    });
+    return out;
+  }
+
+  // What a run did, in words, from its counts; a run with nothing to say says Nothing to do.
+  function summaryWords(job, run, now) {
     var c = run.summary;
+    if (run.outcome === null) return now - run.started_at > LEASE_MS ? TEXT.didNotFinish : TEXT.runningTag;
+    if (jobCount(c, "unfinished") > 0) return TEXT.didNotFinish;
     var trial = run.outcome === "trial";
-    var out;
+    var out = [];
     if (job === "monitor") {
-      if (jobCount(c, "busy") > 0) out = TEXT.alreadyRunning;
-      else if (jobCount(c, "failed") > 0) out = plural(jobCount(c, "failed"), TEXT.checkFailed, TEXT.checksFailed);
-      else if (jobCount(c, "warnings") > 0) out = plural(jobCount(c, "warnings"), TEXT.checkWarns, TEXT.checksWarn);
-      else out = TEXT.allChecksPassed;
+      if (jobCount(c, "busy") > 0) return TEXT.alreadyRunning;
+      out = parts(c, [["failed", TEXT.checkFailed, TEXT.checksFailed], ["warnings", TEXT.checkWarns, TEXT.checksWarn], ["not_sent", TEXT.monitorNotSentOne, TEXT.monitorNotSentMany]]);
+      if (jobCount(c, "failed") + jobCount(c, "warnings") === 0) out.unshift(TEXT.allChecksPassed);
     } else if (job === "billing-sweep") {
-      if (jobCount(c, "billing_off") > 0) out = TEXT.billingOff;
-      else if (jobCount(c, "busy") > 0) out = TEXT.alreadyRunning;
-      else if (trial) {
-        var ww = jobCount(c, "would_warn");
-        var wr = jobCount(c, "would_remove");
-        var parts = [];
-        if (ww > 0) parts.push(ww === 1 ? TEXT.wouldWarn : TEXT.wouldSend + ww + TEXT.wouldWarnEnd);
-        if (wr > 0) parts.push(wr === 1 ? TEXT.wouldRemoveOne : wr + TEXT.wouldRemoveMany);
-        out = parts.length === 0 ? TEXT.nothingToDo : parts.join(TEXT.comma);
+      if (jobCount(c, "billing_off") > 0) return TEXT.billingOff;
+      if (jobCount(c, "busy") > 0) return TEXT.alreadyRunning;
+      if (trial) {
+        out = parts(c, [["would_warn", TEXT.wouldWarn, TEXT.wouldWarnMany], ["would_remove", TEXT.wouldRemoveOne, TEXT.wouldRemoveMany]]);
       } else {
-        var w = jobCount(c, "warned");
-        var r = jobCount(c, "removed");
-        if (w === 0 && r === 0) out = jobCount(c, "mail_off") > 0 ? TEXT.runMailOff : TEXT.nothingToDo;
-        else out = (w > 0 ? plural(w, TEXT.warningSent, TEXT.warningsSent) : "") + (w > 0 && r === 0 ? TEXT.nothingRemoved : "") + (w > 0 && r > 0 ? TEXT.comma : "") + (r > 0 ? plural(r, TEXT.filesRemoved, TEXT.filesRemovedMany) : "");
+        out = parts(c, [
+          ["warned", TEXT.warningSent, TEXT.warningsSent],
+          ["not_sent", TEXT.notSentWarnOne, TEXT.notSentWarnMany],
+          ["waiting", TEXT.waitWarnOne, TEXT.waitWarnMany],
+          ["started", TEXT.removalStartedOne, TEXT.removalStartedMany],
+          ["removed", TEXT.filesRemoved, TEXT.filesRemovedMany],
+          ["in_progress", TEXT.inProgressOne, TEXT.inProgressMany],
+          ["stopped", TEXT.stoppedOne, TEXT.stoppedMany],
+          ["held", TEXT.heldOne, TEXT.heldMany],
+          ["capped", TEXT.cappedOne, TEXT.cappedMany],
+        ]);
+        if (out.length === 1 && jobCount(c, "warned") > 0) out[0] += TEXT.nothingRemoved;
       }
+      if (out.length === 0 && jobCount(c, "mail_off") > 0) return TEXT.runMailOff;
     } else if (job === "storage-sweep") {
-      if (jobCount(c, "mail_off") > 0) out = TEXT.runMailOff;
-      else if (trial) out = jobCount(c, "would_send") === 0 ? TEXT.nothingToDo : jobCount(c, "would_send") === 1 ? TEXT.wouldMail : TEXT.wouldSend + jobCount(c, "would_send") + TEXT.wouldMails;
-      else out = jobCount(c, "sent") === 0 ? TEXT.nothingToDo : plural(jobCount(c, "sent"), TEXT.mailSent, TEXT.mailsSent);
+      if (jobCount(c, "mail_off") > 0) return TEXT.runMailOff;
+      out = trial
+        ? parts(c, [["would_send", TEXT.wouldMail, TEXT.wouldMails]])
+        : parts(c, [["sent", TEXT.mailSent, TEXT.mailsSent], ["not_sent", TEXT.mailNotSentOne, TEXT.mailNotSentMany], ["waiting", TEXT.mailWaitOne, TEXT.mailWaitMany], ["unconfirmed", TEXT.unconfirmedOne, TEXT.unconfirmedMany]]);
     } else if (job === "audit-trim") {
-      if (jobCount(c, "refused") > 0) out = TEXT.trimRefused;
-      else if (trial) out = jobCount(c, "would_remove") === 0 ? TEXT.nothingToDo : jobCount(c, "would_remove") === 1 ? TEXT.wouldRecord : TEXT.wouldBefore + jobCount(c, "would_remove") + TEXT.wouldRecords;
-      else if (jobCount(c, "off") > 0) out = TEXT.trimOff;
-      else out = jobCount(c, "removed") === 0 ? TEXT.nothingToDo : plural(jobCount(c, "removed"), TEXT.recordRemoved, TEXT.recordsRemoved);
+      if (jobCount(c, "bad_setting") > 0) return TEXT.trimBadSetting;
+      if (jobCount(c, "no_room") > 0) return TEXT.trimNoRoom;
+      if (jobCount(c, "refused") > 0) return TEXT.trimRefused;
+      if (!trial && jobCount(c, "off") > 0) return TEXT.trimOff;
+      out = trial ? parts(c, [["would_remove", TEXT.wouldRecord, TEXT.wouldRecords]]) : parts(c, [["removed", TEXT.recordRemoved, TEXT.recordsRemoved]]);
     } else {
-      if (trial) out = jobCount(c, "would_remove") === 0 ? TEXT.nothingToDo : jobCount(c, "would_remove") === 1 ? TEXT.wouldPart : TEXT.wouldBefore + jobCount(c, "would_remove") + TEXT.wouldParts;
-      else out = jobCount(c, "removed") === 0 ? TEXT.nothingToDo : plural(jobCount(c, "removed"), TEXT.partRemoved, TEXT.partsRemoved);
+      out = trial ? parts(c, [["would_remove", TEXT.wouldPart, TEXT.wouldParts]]) : parts(c, [["removed", TEXT.partRemoved, TEXT.partsRemoved], ["failed", TEXT.partFailedOne, TEXT.partFailedMany]]);
     }
-    return jobCount(c, "more") > 0 && !trial ? out + TEXT.moreNext : out;
+    var words = out.length === 0 ? TEXT.nothingToDo : out.join(TEXT.comma);
+    return jobCount(c, "more") > 0 && !trial ? words + TEXT.moreNext : words;
   }
 
   function failedLast(j) { return j.enabled === true && j.last_run !== null && j.last_run.outcome === "failed"; }
@@ -321,10 +370,52 @@ export const JOBS_JS = `
     return j.every_minutes === 1440 && days === 1 ? TEXT.tomorrowWord : TEXT.atWord + clock(j.next_at);
   }
 
+  // When the timer last ticked: its time today, else its day and time.
+  function sinceWords(ms, now) {
+    return jobDayStartSame(ms, now) ? clock(ms) : MONTH_NAMES[new Date(ms).getMonth()] + " " + new Date(ms).getDate() + TEXT.comma + clock(ms);
+  }
+  function jobDayStartSame(a, b) { return dayStart(a) === dayStart(b); }
+
+  function startScheduled() {
+    if (jobsBusy || !free()) return;
+    jobsBusy = true;
+    var go = $("jobs-start-go");
+    go.disabled = true;
+    go.setAttribute("data-label", go.textContent);
+    go.textContent = TEXT.starting;
+    sayIn($("jobs-message"), "");
+    var done = function () {
+      jobsBusy = false;
+      go.disabled = false;
+      go.textContent = go.getAttribute("data-label");
+      go.removeAttribute("data-label");
+    };
+    Dash.api("POST", JOBS + "/start").then(function (res) {
+      done();
+      if (res.status === 409 && Dash.errorOf(res) === "no_tick") {
+        sayIn($("jobs-message"), TEXT.noTick);
+        return;
+      }
+      if (res.status !== 200) {
+        sayIn($("jobs-message"), refusal(res));
+        return;
+      }
+      return readJobs();
+    }, function () {
+      done();
+      sayIn($("jobs-message"), Dash.failure(null));
+    });
+  }
+
   function readJobs() {
     return Dash.api("GET", JOBS).then(function (res) {
       if (res.status !== 200 || res.data === null || typeof res.data !== "object" || res.data.ready !== true || !Array.isArray(res.data.jobs)) return false;
-      jobsView = { now: typeof res.data.now === "number" ? res.data.now : Date.now(), jobs: res.data.jobs.filter(jobOk) };
+      jobsView = {
+        now: typeof res.data.now === "number" ? res.data.now : Date.now(),
+        started: typeof res.data.started_at === "number",
+        tickAt: typeof res.data.tick_at === "number" ? res.data.tick_at : null,
+        jobs: res.data.jobs.filter(jobOk),
+      };
       showJobs();
       return true;
     }, function () { return false; });
@@ -335,15 +426,20 @@ export const JOBS_JS = `
     if (v === null) return;
     var now = v.now;
     var late = 0, failed = 0, paused = 0;
+    var started = v.started === true;
     var notes = $("jobs-notes");
     notes.textContent = "";
+    $("jobs-start").hidden = started;
+    // Started, but no tick for a while: the timer stopped, and nothing runs.
+    var stopped = started && (v.tickAt === null || now - v.tickAt >= STOPPED_MS);
+    if (stopped) notes.appendChild(el("p", "warn-box", TEXT.timerBefore + (v.tickAt === null ? "" : sinceWords(v.tickAt, now)) + TEXT.timerAfter));
     var rows = $("jobs-rows");
     rows.textContent = "";
     changeButtons = {};
     v.jobs.forEach(function (j) {
-      var isPaused = j.enabled !== true;
-      var isLate = !isPaused && j.late === true;
-      var isFailed = !isPaused && !isLate && failedLast(j);
+      var isPaused = started && j.enabled !== true;
+      var isLate = started && !isPaused && j.late === true;
+      var isFailed = started && !isPaused && !isLate && failedLast(j);
       if (isPaused) {
         paused++;
         notes.appendChild(el("p", "warn-box", jobThe(j.job) + TEXT.isPaused + TEXT["paused" + JOB_KEY[j.job]] + TEXT.pausedEnd));
@@ -362,13 +458,13 @@ export const JOBS_JS = `
       var runs = el("td");
       if (isPaused) {
         runs.appendChild(el("span", "tag", TEXT.pausedTag));
-        if (typeof j.changed_at === "number") {
+        if (typeof j.paused_at === "number") {
           var since = el("span", "sm-muted", "");
-          var d = new Date(j.changed_at);
+          var d = new Date(j.paused_at);
           since.appendChild(el("span", "", TEXT.sinceBefore + MONTH_NAMES[d.getMonth()] + " " + d.getDate()));
-          if (typeof j.changed_by === "string") {
+          if (typeof j.paused_by === "string") {
             since.appendChild(el("span", "", TEXT.byMiddle));
-            since.appendChild(el("span", "name", j.changed_by));
+            since.appendChild(el("span", "name", j.paused_by));
           }
           runs.appendChild(since);
         }
@@ -384,13 +480,15 @@ export const JOBS_JS = `
         last.appendChild(el("span", "", agoWords(run.started_at, now)));
         var what = el("span", "sm-muted");
         if (isLate) what.appendChild(el("span", "tag warn", TEXT.lateBy + spanWords(now - j.due_since)));
-        else if (run.outcome === "failed") what.appendChild(el("span", "tag warn", TEXT.failedTag));
-        else what.textContent = summaryWords(j.job, run);
+        else if (run.outcome === "failed") {
+          what.appendChild(el("span", "tag warn", TEXT.failedTag));
+          if (jobCount(run.summary, "unfinished") > 0) what.appendChild(el("span", "", " " + TEXT.didNotFinish));
+        } else what.textContent = summaryWords(j.job, run, now);
         last.appendChild(what);
       }
       tr.appendChild(last);
       var next = el("td");
-      next.textContent = isPaused && j.run_queued !== true ? TEXT.notWhilePaused : j.running === true ? TEXT.runningNow : typeof j.next_at !== "number" ? "" : isLate ? TEXT.tryingAgainIn + spanWords(j.next_at - now) : inWords(j.next_at, now);
+      next.textContent = !started ? "" : isPaused && j.trial_queued !== true ? TEXT.notWhilePaused : j.running === true ? TEXT.runningNow : typeof j.next_at !== "number" ? "" : isLate ? TEXT.tryingAgainIn + spanWords(j.next_at - now) : inWords(j.next_at, now);
       tr.appendChild(next);
       var acts = el("td");
       if (isFailed) {
@@ -409,19 +507,22 @@ export const JOBS_JS = `
         acts.appendChild(on);
         acts.appendChild(document.createTextNode(" "));
       }
-      var change = el("button", "btn sm quiet", TEXT.change);
-      change.type = "button";
-      changeButtons[j.job] = change;
-      change.addEventListener("click", function () { openJob(j.job); });
-      noRepeat(change);
-      acts.appendChild(change);
+      // Before the start the card only shows: nothing can be changed or run from it.
+      if (started) {
+        var change = el("button", "btn sm quiet", TEXT.change);
+        change.type = "button";
+        changeButtons[j.job] = change;
+        change.addEventListener("click", function () { openJob(j.job); });
+        noRepeat(change);
+        acts.appendChild(change);
+      }
       tr.appendChild(acts);
       rows.appendChild(tr);
       if (pastOpen !== null && pastOpen.job === j.job) rows.appendChild(pastRow(j.job, pastOpen.runs));
     });
     var tags = $("jobs-tags");
     tags.textContent = "";
-    if (late + failed + paused === 0) tags.appendChild(el("span", "tag ok", TEXT.allRunning));
+    if (started && !stopped && late + failed + paused === 0) tags.appendChild(el("span", "tag ok", TEXT.allRunning));
     if (late > 0) tags.appendChild(el("span", "tag warn", late + TEXT.late));
     if (failed > 0) tags.appendChild(el("span", "tag warn", failed + TEXT.failed));
     if (paused > 0) tags.appendChild(el("span", "tag", paused + TEXT.paused));
@@ -443,8 +544,8 @@ export const JOBS_JS = `
       else if (r.outcome === "trial") {
         what.appendChild(el("span", "tag", TEXT.trialTag));
         what.appendChild(document.createTextNode(" "));
-        what.appendChild(el("span", "", summaryWords(job, r)));
-      } else what.textContent = summaryWords(job, r);
+        what.appendChild(el("span", "", summaryWords(job, r, now)));
+      } else what.textContent = summaryWords(job, r, now);
       li.appendChild(what);
       list.appendChild(li);
     });
@@ -498,14 +599,21 @@ export const JOBS_JS = `
     $("job-at-box").hidden = j.has_at !== true;
     $("job-at-hint").hidden = j.has_at !== true;
     if (j.has_at === true) {
-      // The viewer's quarter hours, from midnight; each sends the UTC minute of the day it is now.
-      var off = offset();
-      var midnight = new Date();
-      midnight.setHours(0, 0, 0, 0);
-      for (var local = 0; local < 1440; local += 15) at.appendChild(option(mod(local + off, 1440), clock(midnight.getTime() + local * MINUTE)));
+      // Each UTC quarter hour of today, labelled with its time in the viewer's zone (right on a day the
+      // clocks change too), in the order of the viewer's day; each sends its UTC minute of the day.
+      var times = [];
+      for (var u = 0; u < 1440; u += 15) {
+        var moment = atMoment(u);
+        var d = new Date(moment);
+        times.push({ u: u, local: d.getHours() * 60 + d.getMinutes(), label: clock(moment) });
+      }
+      times.sort(function (x, y) { return x.local - y.local || x.u - y.u; });
+      times.forEach(function (t) { at.appendChild(option(t.u, t.label)); });
       at.value = String(j.at_minute);
     }
     $("job-trial").hidden = j.has_trial !== true;
+    // Run now of a job that is off is refused: turn it on first. A trial run changes nothing.
+    $("job-run").hidden = j.enabled !== true;
     $("job-trial-hint").hidden = j.has_trial !== true;
     jobQ.open({ title: jobName(j.job), back: function () { return changeButtons[name] || null; }, fallback: "h-jobs" });
   }
@@ -610,6 +718,8 @@ export const JOBS_JS = `
       try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) { return ""; }
     })();
     $("job-on").addEventListener("change", syncSwitch);
+    $("jobs-start-go").addEventListener("click", startScheduled);
+    noRepeat($("jobs-start-go"));
     $("job-cancel").addEventListener("click", function () { jobQ.dismiss(); });
     $("job-save").addEventListener("click", saveJob);
     $("job-trial").addEventListener("click", function () { var j = jobOf(jobOpen); if (j !== null) askRun(j, true, "job-trial"); });

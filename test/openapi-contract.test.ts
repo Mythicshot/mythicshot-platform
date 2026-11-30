@@ -1062,6 +1062,13 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const headers = { cookie: `${SESSION_COOKIE}=${made.secret}`, origin: "https://tours.example.com", "x-csrf-token": await csrfFor(made.secret), "content-type": JSON_TYPE };
     const patch = (job: string, body: unknown) => api.call("PATCH", `/api/v1/admin/jobs/${job}`, { headers, body: JSON.stringify(body) });
     const run = (job: string, body: unknown) => api.call("POST", `/api/v1/admin/jobs/${job}/run`, { headers, body: JSON.stringify(body) });
+    const start = () => api.call("POST", "/api/v1/admin/jobs/start", { headers });
+    // Before the start: the changes are refused; Start without a tick is refused; with one, it starts.
+    refused(await patch("billing-sweep", { enabled: true, every_minutes: 720, at_minute: 600 }), 409, "not_started");
+    refused(await run("billing-sweep", { trial: false }), 409, "not_started");
+    refused(await start(), 409, "no_tick");
+    await deps.db.run("INSERT INTO job_tick (id, last_at) VALUES (1, ?)", [deps.now() - 60_000]);
+    expect((await start()).json).toEqual({ started: true, changed: true });
     // A run of each kind, so the list and the past runs answer one with its counts and one without.
     for (const [by, outcome, summary] of [["timer", "ok", '{"warned":2}'], ["trial", "trial", '{"would_warn":1}'], ["timer", "failed", null]] as const) {
       await deps.db.run("INSERT INTO job_history (job, started_at, ended_at, outcome, started_by, summary) VALUES ('billing-sweep', ?, ?, ?, ?, ?)", [deps.now() - 5000, deps.now() - 4000, outcome, by, summary]);
@@ -1076,6 +1083,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await patch("audit-trim", { enabled: true, every_minutes: 1440, at_minute: 7 }), 400, "bad_at");
     refused(await patch("backup", { enabled: true, every_minutes: 1440, at_minute: 0 }), 404, "not_found");
     expect((await run("billing-sweep", { trial: true })).status).toBe(202);
+    refused(await run("billing-sweep", { trial: false }), 409, "paused");
     refused(await run("monitor", { trial: true }), 400, "no_trial");
     refused(await run("monitor", { trial: 1 }), 400, "bad_request");
     refused(await run("backup", { trial: false }), 404, "not_found");
@@ -1083,19 +1091,22 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     for (const [method, path] of [["GET", "/api/v1/admin/jobs"], ["PATCH", "/api/v1/admin/jobs/billing-sweep"], ["POST", "/api/v1/admin/jobs/billing-sweep/run"]]) {
       refused(await api.call(method, path, { token: member.token, body: method === "GET" ? undefined : "{}", headers: JSON_HEADERS }), 404, "not_found");
     }
-    // The admin's hourly number of changes: 6 were counted so far, the refused ones not.
-    for (let i = 0; i < LIMITS_ADMIN_JOBS.most - 2; i++) expect((await run("audit-trim", { trial: false })).status).toBe(202);
+    // The admin's hourly number of changes: the counted ones so far, the refused ones before the limit not.
+    const counted = Number((await deps.db.first<{ n: number }>("SELECT max(count) AS n FROM rate_counter WHERE bucket = 'admin_jobs'"))!.n);
+    for (let i = counted; i < LIMITS_ADMIN_JOBS.most; i++) expect((await run("audit-trim", { trial: false })).status).toBe(202);
     refused(await patch("billing-sweep", { enabled: true, every_minutes: 720, at_minute: 600 }), 429, "rate_limited");
     refused(await run("billing-sweep", { trial: false }), 429, "rate_limited");
+    refused(await start(), 429, "rate_limited");
     // A database without the schedule.
     await deps.db.run("DROP TABLE job_history");
     await deps.db.run("DROP TABLE job_schedule");
     await deps.db.run("DROP TABLE job_tick");
     await deps.db.run("DELETE FROM rate_counter");
-    expect((await api.call("GET", "/api/v1/admin/jobs", { headers })).json).toEqual({ ready: false, now: deps.now(), tick_at: null, jobs: [] });
+    expect((await api.call("GET", "/api/v1/admin/jobs", { headers })).json).toEqual({ ready: false, now: deps.now(), tick_at: null, started_at: null, jobs: [] });
     refused(await patch("billing-sweep", { enabled: true, every_minutes: 720, at_minute: 600 }), 409, "not_ready");
     refused(await run("billing-sweep", { trial: false }), 409, "not_ready");
     refused(await api.call("GET", "/api/v1/admin/jobs/billing-sweep/runs", { headers }), 409, "not_ready");
+    refused(await start(), 409, "not_ready");
   });
 
   it("every answer of invites is as documented", async () => {
@@ -1983,7 +1994,7 @@ describe("the error codes in the code", () => {
     const jobsPlain = [...jobs.matchAll(/\bjson\((\d{3}), \{ error: "([a-z_]+)"/g)];
     expect(jobsPlain.length, "jobs-api.ts: an error answer not built in place").toBe([...jobs.matchAll(/\berror: "/g)].length);
     for (const m of jobsPlain) inCode.add(`${m[1]} ${m[2]}`);
-    expect([...inCode]).toEqual(expect.arrayContaining(["400 cannot_pause", "400 bad_every", "400 bad_at", "400 no_trial", "409 not_ready"]));
+    expect([...inCode]).toEqual(expect.arrayContaining(["400 cannot_pause", "400 bad_every", "400 bad_at", "400 no_trial", "409 not_ready", "409 not_started", "409 paused", "409 no_tick"]));
     // Shared items answer with apiError, and with plain JSON for the one refusal that carries the limits.
     const media = source("media.ts");
     const mediaLiteral = [...media.matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];

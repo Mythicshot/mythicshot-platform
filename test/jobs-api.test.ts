@@ -3,7 +3,7 @@
 // with nothing changed), the anti-forgery header and the origin on every change, strict validation of
 // every field, the Monitor that cannot be turned off, every change, pause, Run now and trial run in
 // the audit record with who did it, the admin's rate limit, Run now and Trial run queued for the next
-// tick and claimed like any other run, a database before migration 0035, and the worst case of each
+// tick and claimed like any other run, a database before migration 0037, and the worst case of each
 // request's database calls, pinned.
 import { describe, expect, it } from "vitest";
 import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
@@ -28,10 +28,12 @@ async function signInAs(deps: Deps, userId: string): Promise<{ cookie: string; c
 /** The headers the site's own page sends with a session. */
 const page = (s: { cookie: string; csrf: string }, origin = ORIGIN) => ({ cookie: s.cookie, "x-csrf-token": s.csrf, origin, "sec-fetch-site": "same-origin" });
 
-async function site(make: () => Promise<{ deps: Deps }> = () => makeDeps()) {
+async function site(make: () => Promise<{ deps: Deps }> = () => makeDeps(), started = true) {
   const { deps } = await make();
   let now = T0;
   deps.now = () => now;
+  // The scheduled jobs started, as by an admin's Start (unless the test is about the start).
+  if (started) await deps.db.run("INSERT INTO job_tick (id, last_at, started_at) VALUES (1, ?, ?)", [T0 - 1, T0 - 1]).catch(() => {});
   const admin = await seedAccount(deps, { username: "cowfee", admin: true });
   const member = await seedAccount(deps, { username: "member" });
   const a = await signInAs(deps, admin.userId);
@@ -48,7 +50,7 @@ async function site(make: () => Promise<{ deps: Deps }> = () => makeDeps()) {
 /** Everything a client can see of an answer. */
 const seen = (c: Call) => ({ status: c.status, headers: [...c.headers.entries()].sort(), body: c.text });
 
-const audits = (deps: Deps) => deps.db.all<{ event: string; user_id: string | null; workspace_id: string | null; detail: string | null }>("SELECT event, user_id, workspace_id, detail FROM audit WHERE event LIKE 'job_%' ORDER BY rowid");
+const audits = (deps: Deps) => deps.db.all<{ event: string; user_id: string | null; workspace_id: string | null; detail: string | null }>("SELECT event, user_id, workspace_id, detail FROM audit WHERE event LIKE 'job%' ORDER BY rowid");
 
 const CHANGE = { enabled: true, every_minutes: 720, at_minute: 600 };
 
@@ -56,7 +58,7 @@ describe("who may use the card's routes", () => {
   it("a signed-out caller, a member's session, a token (the admin's own too), and a change without the anti-forgery header or from another origin get exactly what GET /api/v1/admin/summary gives them, and nothing changes", async () => {
     const s = await site();
     const before = await readSchedule(s.deps.db);
-    const asks: [string, string, unknown?][] = [["GET", JOBS], ["PATCH", `${JOBS}/billing-sweep`, CHANGE], ["POST", `${JOBS}/billing-sweep/run`, { trial: false }], ["GET", `${JOBS}/billing-sweep/runs`]];
+    const asks: [string, string, unknown?][] = [["GET", JOBS], ["PATCH", `${JOBS}/billing-sweep`, CHANGE], ["POST", `${JOBS}/billing-sweep/run`, { trial: false }], ["GET", `${JOBS}/billing-sweep/runs`], ["POST", `${JOBS}/start`]];
     for (const [method, path, json] of asks) {
       for (const [name, opts, summary] of [
         ["signed out", { as: null }, { as: null }],
@@ -88,17 +90,17 @@ describe("GET /api/v1/admin/jobs", () => {
     const r = await s.ask("GET", JOBS);
     expect(r.status).toBe(200);
     expect(r.headers.get("cache-control")).toBe("no-store");
-    expect(Object.keys(r.json).sort()).toEqual(["jobs", "now", "ready", "tick_at"]);
+    expect(Object.keys(r.json).sort()).toEqual(["jobs", "now", "ready", "started_at", "tick_at"]);
     expect(r.json.ready).toBe(true);
     expect(r.json.now).toBe(T0);
     expect(r.json.jobs.map((j: { job: string }) => j.job)).toEqual([...SCHEDULED_JOBS]);
-    const keys = ["at_minute", "can_pause", "changed_at", "changed_by", "choices", "due_since", "enabled", "every_minutes", "has_at", "has_trial", "job", "last_run", "last_trial", "late", "next_at", "run_queued", "running", "trial_queued"];
+    const keys = ["at_minute", "can_pause", "changed_at", "changed_by", "choices", "due_since", "enabled", "every_minutes", "has_at", "has_trial", "job", "last_run", "last_trial", "late", "next_at", "paused_at", "paused_by", "run_queued", "running", "trial_queued"];
     for (const j of r.json.jobs) expect(Object.keys(j).sort()).toEqual(keys);
     const [monitor, billing, storage, trim, direct] = r.json.jobs;
     expect(monitor).toMatchObject({ can_pause: false, has_trial: false, has_at: false, choices: JOB_CHOICES.monitor, enabled: true });
     expect(billing).toMatchObject({ last_run: { outcome: "ok", started_by: "timer", summary: { warned: 2 } }, every_minutes: 1440, at_minute: 555, has_at: true });
     expect(storage.last_run).toMatchObject({ outcome: "failed", summary: null });
-    expect(trim).toMatchObject({ enabled: false, changed_by: "cowfee", changed_at: T0, next_at: null, late: false });
+    expect(trim).toMatchObject({ enabled: false, changed_by: "cowfee", changed_at: T0, paused_by: "cowfee", paused_at: T0, next_at: null, late: false });
     expect(direct).toMatchObject({ has_at: false, choices: [15, 30, 60] });
     // Nothing of any workspace, account or address.
     expect(r.text).not.toMatch(/ws_|usr_|@/);
@@ -233,12 +235,12 @@ describe("the admin's rate limit on changes", () => {
   });
 });
 
-describe("a database migration 0035 has not reached", () => {
+describe("a database migration 0037 has not reached", () => {
   it("the list answers that there are no jobs yet, the changes answer 409 not_ready, and nothing fails", async () => {
-    const s = await site(() => makeDepsBefore((f) => f < "0035"));
+    const s = await site(() => makeDepsBefore((f) => f < "0037"));
     const r = await s.ask("GET", JOBS);
-    expect([r.status, r.json]).toEqual([200, { ready: false, now: T0, tick_at: null, jobs: [] }]);
-    for (const [method, path, json] of [["PATCH", `${JOBS}/billing-sweep`, CHANGE], ["POST", `${JOBS}/billing-sweep/run`, { trial: false }], ["GET", `${JOBS}/billing-sweep/runs`, undefined]] as const) {
+    expect([r.status, r.json]).toEqual([200, { ready: false, now: T0, tick_at: null, started_at: null, jobs: [] }]);
+    for (const [method, path, json] of [["PATCH", `${JOBS}/billing-sweep`, CHANGE], ["POST", `${JOBS}/billing-sweep/run`, { trial: false }], ["GET", `${JOBS}/billing-sweep/runs`, undefined], ["POST", `${JOBS}/start`, undefined]] as const) {
       const x = await s.ask(method, path, { json });
       expect([x.status, x.json.error], `${method} ${path}`).toEqual([409, "not_ready"]);
     }
@@ -264,8 +266,69 @@ describe("the worst case of each request's database calls", () => {
       run: (await later(() => s.ask("POST", `${JOBS}/billing-sweep/run`, { json: { trial: true } }))).calls,
       runs: (await later(() => s.ask("GET", `${JOBS}/billing-sweep/runs`))).calls,
     };
+    // Contended: another admin's change lands between the read and the batch twice; the third try holds.
+    const realBatch = s.deps.db.batch.bind(s.deps.db);
+    let contended = 0;
+    s.deps.db.batch = async (stmts) => {
+      if (contended < 2 && stmts.some((x) => x.sql.startsWith("UPDATE job_schedule SET enabled"))) {
+        contended += 1;
+        await s.deps.db.run("UPDATE job_schedule SET every_minutes = ? WHERE job = 'billing-sweep'", [contended === 1 ? 360 : 720]);
+      }
+      return realBatch(stmts);
+    };
+    const hard = await later(() => s.ask("PATCH", `${JOBS}/billing-sweep`, { json: { enabled: true, every_minutes: 1440, at_minute: 600 } }));
+    s.deps.db.batch = realBatch;
+    expect([hard.status, contended]).toEqual([200, 2]);
+    // Start, with a tick a minute ago on a site not started yet.
+    await s.deps.db.run("UPDATE job_tick SET started_at = NULL, last_at = ?", [at + SESSION_TOUCH_MS - 60_000]);
+    const start = await later(() => s.ask("POST", `${JOBS}/start`));
+    expect(start.status).toBe(200);
     expect(calls).toEqual({ list: JOBS_CALLS.list, change: JOBS_CALLS.change, unchanged: JOBS_CALLS.change - 1, run: JOBS_CALLS.run, runs: JOBS_CALLS.runs });
-    expect(JOBS_CALLS).toEqual({ list: 4, change: 5, run: 4, runs: 3 });
+    expect([hard.calls, start.calls]).toEqual([JOBS_CALLS.changeContended, JOBS_CALLS.start]);
+    expect(JOBS_CALLS).toEqual({ list: 4, change: 5, changeContended: 9, run: 5, runs: 3, start: 5 });
     for (const n of Object.values(JOBS_CALLS)) expect(n).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 30);
+  });
+});
+
+describe("before the scheduled jobs are started", () => {
+  it("the list has no next run, no late job and no start time; a change and Run now are refused with 409 not_started", async () => {
+    const s = await site(undefined, false);
+    const r = await s.ask("GET", JOBS);
+    expect(r.json.started_at).toBeNull();
+    for (const j of r.json.jobs) expect([j.next_at, j.late, j.due_since], j.job).toEqual([null, false, null]);
+    for (const [method, path, json] of [["PATCH", `${JOBS}/billing-sweep`, CHANGE], ["POST", `${JOBS}/billing-sweep/run`, { trial: false }], ["POST", `${JOBS}/billing-sweep/run`, { trial: true }]] as const) {
+      const x = await s.ask(method, path, { json });
+      expect([x.status, x.json.error], `${method} ${path}`).toEqual([409, "not_started"]);
+    }
+    expect(await audits(s.deps)).toEqual([]);
+  });
+
+  it("POST /api/v1/admin/jobs/start is refused with 409 no_tick unless a tick was noted in the last 20 minutes; then it starts them once, audited with who", async () => {
+    const s = await site(undefined, false);
+    const none = await s.ask("POST", `${JOBS}/start`);
+    expect([none.status, none.json.error]).toEqual([409, "no_tick"]);
+    await s.deps.db.run("INSERT INTO job_tick (id, last_at) VALUES (1, ?)", [T0 - 25 * 60_000]);
+    expect((await s.ask("POST", `${JOBS}/start`)).json.error).toBe("no_tick");
+    await s.deps.db.run("UPDATE job_tick SET last_at = ?", [T0 - 5 * 60_000]);
+    const ok = await s.ask("POST", `${JOBS}/start`);
+    expect([ok.status, ok.json]).toEqual([200, { started: true, changed: true }]);
+    expect((await s.ask("POST", `${JOBS}/start`)).json).toEqual({ started: true, changed: false });
+    expect((await s.ask("GET", JOBS)).json.started_at).toBe(T0);
+    expect((await audits(s.deps)).map((x) => [x.event, x.user_id, x.detail])).toEqual([["jobs_started", s.admin.userId, null]]);
+  });
+});
+
+describe("a paused job and a missing row", () => {
+  it("Run now of a paused job is 409 paused; its trial run is taken; a job the database has no row of is 409 not_ready", async () => {
+    const s = await site();
+    expect((await s.ask("PATCH", `${JOBS}/storage-sweep`, { json: { enabled: false, every_minutes: 1440, at_minute: 570 } })).status).toBe(200);
+    const run = await s.ask("POST", `${JOBS}/storage-sweep/run`, { json: { trial: false } });
+    expect([run.status, run.json.error]).toEqual([409, "paused"]);
+    expect((await s.ask("POST", `${JOBS}/storage-sweep/run`, { json: { trial: true } })).status).toBe(202);
+    await s.deps.db.run("DELETE FROM job_schedule WHERE job = 'direct-sweep'");
+    for (const [method, path, json] of [["POST", `${JOBS}/direct-sweep/run`, { trial: false }], ["PATCH", `${JOBS}/direct-sweep`, { enabled: true, every_minutes: 15, at_minute: 0 }]] as const) {
+      const x = await s.ask(method, path, { json });
+      expect([x.status, x.json.error], `${method} ${path}`).toEqual([409, "not_ready"]);
+    }
   });
 });

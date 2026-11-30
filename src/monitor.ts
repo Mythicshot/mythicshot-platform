@@ -51,7 +51,7 @@
 import { billingConfigured } from "./billing-rules.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { JOBS, jobEndedStatement, jobRanStatement, type Job } from "./job-runs.ts";
-import { isBeforeJobs, isScheduledJob, type ScheduleRow } from "./jobs.ts";
+import { isBeforeJobs, readState, type ScheduleState } from "./jobs.ts";
 import { NO_MAIL } from "./mail.ts";
 import { DAY, HOUR, ROUND_ONE_CHECKS, SIDES, dayStart, passedOn, safetyFacts, utcDay } from "./monitor-checks.ts";
 import { digestHasLines, digestLines } from "./monitor-digest.ts";
@@ -147,11 +147,11 @@ export type CheckContext = {
   billing: boolean;
   cache: Map<string, unknown>;
   /**
-   * The scheduled jobs (Plan 7c, src/jobs.ts) as read before the checks: each job's row with when it
-   * last started (a trial run left out), and when the tick last ran. Null on a database without the
-   * schedule: then the checks say what they said before it.
+   * The scheduled jobs (Plan 7c, src/jobs.ts) as read before the checks: each job's row, when the tick
+   * last ran and when an admin started the jobs. Null on a database without the schedule: then the
+   * checks say what they said before it.
    */
-  schedule?: { tickAt: number | null; rows: (ScheduleRow & { last_start: number | null })[] } | null;
+  schedule?: ScheduleState | null;
 };
 
 export type Check = {
@@ -901,16 +901,12 @@ async function weeklyStep(ctx: CheckContext, send: Send, room: (cost: number) =>
 }
 
 /**
- * The scheduled jobs (Plan 7c): every job's row with when it last started, and when the tick last ran,
- * in one call. Null on a database without the schedule (migration 0035).
+ * The scheduled jobs (Plan 7c): every job's row, when the tick last ran and when the jobs were started,
+ * in one call. Null on a database without the schedule (migration 0037).
  */
 async function readJobsSchedule(deps: Deps): Promise<CheckContext["schedule"]> {
   try {
-    const rows = await deps.db.all<ScheduleRow & { last_start: number | null; tick_at: number | null }>(
-      "SELECT s.job, s.enabled, s.every_minutes, s.at_minute, s.changed_by, s.changed_at, s.claimed_slot, s.running_since, s.run_queued_at, s.run_queued_by, s.trial_queued_at, s.trial_queued_by," +
-        " (SELECT max(h.started_at) FROM job_history h WHERE h.job = s.job AND h.started_by <> 'trial') AS last_start, (SELECT t.last_at FROM job_tick t WHERE t.id = 1) AS tick_at FROM job_schedule s",
-    );
-    return { tickAt: rows[0]?.tick_at ?? null, rows: rows.filter((r) => isScheduledJob(r.job)) };
+    return await readState(deps.db);
   } catch (err) {
     if (isBeforeJobs(err)) return null;
     throw err;
@@ -931,7 +927,7 @@ async function pausedStep(ctx: CheckContext, send: Send, room: (cost: number) =>
   }
   const today = dayStart(ctx.now);
   const monday = utcDay(today - ((new Date(today).getUTCDay() + 6) % 7) * DAY);
-  await send(`paused:${monday}`, pausedJobsMail(paused.map((r) => ({ job: r.job, since: r.changed_at }))), { once: true });
+  await send(`paused:${monday}`, pausedJobsMail(paused.map((r) => ({ job: r.job, since: r.paused_at }))), { once: true });
 }
 
 /** What a run says, one line each. No line holds an address. The admin command prints these; the Worker logs them. */
