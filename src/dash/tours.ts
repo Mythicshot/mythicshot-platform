@@ -84,7 +84,11 @@ const TOUR_SHARING: SharePage = {
   },
 };
 
-const TOURS_MAIN = `  <div id="tours-page">
+/** A part of the Tours page that is there only with embedding on (config.embedding, src/embed.ts). */
+const E = (embed: boolean, part: string) => (embed ? part : "");
+
+/** The Tours page's body: with `embed`, the Embed box and its word in the hint; without, neither. */
+const toursMain = (embed: boolean) => `  <div id="tours-page">
   <h1 id="h-page" tabindex="-1">Tours</h1>
   <section id="tours" aria-labelledby="h-page" hidden>
     <p class="sub"><span id="tours-count"></span><span class="wide-only" id="tours-in"></span><span id="tours-used"></span></p>
@@ -101,7 +105,7 @@ const TOURS_MAIN = `  <div id="tours-page">
         <p>Record a tour in Mythicshot and choose Publish. It shows up here with a link to share.</p>
       </div>
     </div>
-    <p class="hint" id="tours-hint" hidden>"Changes waiting" means Mythicshot uploaded a newer version that visitors do not see yet. "More" holds: Sharing, Embed, Chapters, Publish changes, Unpublish, Delete.</p>
+    <p class="hint" id="tours-hint" hidden>"Changes waiting" means Mythicshot uploaded a newer version that visitors do not see yet. "More" holds: Sharing, ${E(embed, "Embed, ")}Chapters, Publish changes, Unpublish, Delete.</p>
     <p class="hint" id="tours-gate" hidden>Opening a restricted tour asks you for your email address too: the dashboard's sign-in does not carry over to the tour's address.</p>
   </section>
   </div>
@@ -129,7 +133,7 @@ ${shareHtml(TOUR_SHARING)}
         <button type="button" class="btn" id="chapters-save">Save changes</button>
       </div>
     </div>
-  </div>
+  </div>${E(embed, `
   <div class="backdrop" id="embed-dialog" hidden>
     <div class="dialog embed-box" id="embed-box" role="dialog" aria-modal="true" aria-labelledby="embed-title">
       <h2 id="embed-title" tabindex="-1">Embed this tour</h2>
@@ -148,7 +152,7 @@ ${shareHtml(TOUR_SHARING)}
         <button type="button" class="btn" id="embed-copy">Copy the code</button>
       </div>
     </div>
-  </div>`;
+  </div>`)}`;
 
 /**
  * The Tours page's policy: the dashboard pages' own (ACCOUNT_PAGE_HEADERS, src/pages.ts) with one
@@ -163,10 +167,8 @@ export function toursCsp(base: string, hosts: Hosts | null | undefined): string 
   return base.replace("; base-uri ", `; frame-src ${origin}; base-uri `);
 }
 
-/** The Tours page: the shell with the page's body and its own script. */
-export const TOURS_HTML = dashHtml({ title: "Tours", active: "tours", main: TOURS_MAIN, script: "/dash/tours.js" });
-
-export const TOURS_JS = `(function () {
+/** The Tours page's script: with `embed`, the Embed box's parts; without, none of them. */
+const toursJs = (embed: boolean) => `(function () {
   "use strict";
   var TEXT = {
     oneTour: "1 tour",
@@ -217,10 +219,10 @@ export const TOURS_JS = `(function () {
     pictures: " pictures",
     forGood: " for good. Visitors keep seeing the tour as it is until you publish.",
     chaptersStale: "This tour changed while the box was open. The chapters were loaded again; nothing was saved.",
-    embed: "Embed…",
+${E(embed, `    embed: "Embed…",
     codeCopied: "Copied.",
     preview: "How it looks",
-${shareText(TOUR_SHARING)}  };
+`)}${shareText(TOUR_SHARING)}  };
   // A publish, unpublish or delete is driven by at most this many requests.
   var MAX_ROUNDS = 1000;
 ${shareConstants(TOUR_SHARING)}  // How long Copy link reads Copied.
@@ -246,7 +248,7 @@ ${shareQuestion(TOUR_SHARING)}  // The Chapters box: its rows are made again on 
     lock: "disabled",
     order: chaptersOrder,
   });
-  // The Embed box: the code, the preview, Done and Copy the code (only for a public tour).
+${E(embed, `  // The Embed box: the code, the preview, Done and Copy the code (only for a public tour).
   var embedQ = Dash.question({
     backdrop: "embed-dialog",
     box: "embed-box",
@@ -257,7 +259,7 @@ ${shareQuestion(TOUR_SHARING)}  // The Chapters box: its rows are made again on 
     buttons: ["embed-done", "embed-copy"],
     order: embedOrder,
   });
-
+`)}
   var $ = function (id) { return document.getElementById(id); };
   var workspace = "";
   // The tours address's origin, from GET /api/v1/me; null until it is known, or when it cannot be used.
@@ -295,7 +297,7 @@ ${shareState(TOUR_SHARING)}  // The Chapters box's subject while it is open: { i
     sayIn($("tours-message"), text);
   }
 
-${shareHelpers(["chaptersQ", "embedQ"])}
+${shareHelpers(embed ? ["chaptersQ", "embedQ"] : ["chaptersQ"])}
   function busy(btn, on, label) {
     if (on) {
       btn.setAttribute("data-label", btn.textContent);
@@ -357,7 +359,7 @@ ${shareHelpers(["chaptersQ", "embedQ"])}
     return Dash.failure(res);
   }
 
-${shareMenu(TOUR_SHARING)}
+${shareMenu(TOUR_SHARING, embed)}
   // ---- Copy link ----
 
   // Inside the click: the clipboard, and "Copied" for a moment. When the browser refuses,
@@ -461,8 +463,8 @@ ${shareViewOf(TOUR_SHARING)}
     var items = [];
     // Only a published tour has something to share.
     if (published) items.push({ text: TEXT.sharing, kind: "share" });
-    if (published) items.push({ text: TEXT.embed, kind: "embed" });
-    items.push({ text: TEXT.chapters, kind: "chapters" });
+${E(embed, `    if (published) items.push({ text: TEXT.embed, kind: "embed" });
+`)}    items.push({ text: TEXT.chapters, kind: "chapters" });
     if (waiting) items.push({ text: TEXT.publishChanges, kind: "publish" });
     if (published) items.push({ text: TEXT.unpublish, kind: "unpublish" });
     items.push({ text: TEXT.remove, kind: "delete", danger: true });
@@ -963,7 +965,7 @@ ${shareScript(TOUR_SHARING)}
     });
   }
 
-${EMBED_JS}
+${E(embed, `${EMBED_JS}
   // ---- The Embed box ----
 
   // The tour the box was opened for, while it is open: { id, link (null when it cannot be embedded) }.
@@ -1037,12 +1039,12 @@ ${EMBED_JS}
     }, showField);
   }
 
-  function startPage() {
-    $("embed-done").addEventListener("click", function () { embedQ.dismiss(); });
+`)}  function startPage() {
+${E(embed, `    $("embed-done").addEventListener("click", function () { embedQ.dismiss(); });
     $("embed-copy").addEventListener("click", copyCode);
-${shareListeners(TOUR_SHARING)}    $("chapters-cancel").addEventListener("click", function () { if (chap !== null) chaptersQ.dismiss(); });
+`)}${shareListeners(TOUR_SHARING)}    $("chapters-cancel").addEventListener("click", function () { if (chap !== null) chaptersQ.dismiss(); });
     $("chapters-save").addEventListener("click", saveChapters);
-    [${shareRepeatIds(TOUR_SHARING)}, "chapters-cancel", "chapters-save", "embed-done", "embed-copy", "delete-keep", "delete-go"].forEach(function (id) { noRepeat($(id)); });
+    [${shareRepeatIds(TOUR_SHARING)}, "chapters-cancel", "chapters-save", ${E(embed, `"embed-done", "embed-copy", `)}"delete-keep", "delete-go"].forEach(function (id) { noRepeat($(id)); });
     $("delete-keep").addEventListener("click", function () { question.dismiss(); });
     $("delete-go").addEventListener("click", function () {
       if (asking === null || working) return;
@@ -1085,3 +1087,10 @@ ${shareListeners(TOUR_SHARING)}    $("chapters-cancel").addEventListener("click"
   });
 })();
 `;
+
+/** The Tours page with embedding on (EMBEDDING=on): the Embed box, as Plan 11 built it. */
+export const TOURS_HTML = dashHtml({ title: "Tours", active: "tours", main: toursMain(true), script: "/dash/tours.js" });
+export const TOURS_JS = toursJs(true);
+/** The Tours page with embedding off, the default: no Embed box, no word of it, none of its script. */
+export const TOURS_HTML_NO_EMBED = dashHtml({ title: "Tours", active: "tours", main: toursMain(false), script: "/dash/tours.js" });
+export const TOURS_JS_NO_EMBED = toursJs(false);

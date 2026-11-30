@@ -388,6 +388,9 @@ The app image is loaded by hand, so `update` does not pull it: load the new imag
 sudo docker load -i demo-platform.tar
 ```
 
+> [!warning] Tours embedded in other websites stop showing unless `EMBEDDING=on` is set first
+> From the version that adds the `EMBEDDING` setting, a tour shown inside another website stops showing there unless `EMBEDDING=on` is in the settings before the update: that site's visitors see their browser's page for a blocked frame in its place, with no message or fallback of ours. Add `EMBEDDING=on` to `.env` before step 3 to keep them; on a tunnel install set up before that version, run `sudo bash install.sh install` once instead of `update`, since `update` does not rewrite the stack file and the setting would not reach the app.
+
 3. Run the update. It pulls a newer Caddy image if the stack file names one, writes a backup, then restarts on the new images and waits for the app to report healthy. It changes no file. The app applies any new database migrations as it starts.
 
 ```sh

@@ -60,7 +60,7 @@ The pages follow the Mythicshot brand (README, "The look"). Check each step in l
 
 ## The More menu
 
-- [ ] "More" on the tour with changes waiting opens a small menu with "Sharing…", "Embed…", "Chapters…", "Publish changes", "Unpublish" and "Delete" (in red); on the other published tour "Sharing…", "Embed…", "Chapters…", "Unpublish" and "Delete"; on the unpublished one "Chapters…" and "Delete".
+- [ ] "More" on the tour with changes waiting opens a small menu with "Sharing…", "Chapters…", "Publish changes", "Unpublish" and "Delete" (in red); on the other published tour "Sharing…", "Chapters…", "Unpublish" and "Delete"; on the unpublished one "Chapters…" and "Delete". With `EMBEDDING=on` (see "Embedding a tour" below), both published tours also have "Embed…" right after "Sharing…".
 - [ ] A click anywhere else closes the menu; opening another row's menu closes the first.
 - [ ] With the keyboard: Tab to "More", Enter opens it with the focus on the first entry, the arrow keys move, Home and End jump, Escape closes it and puts the focus back on "More", and Tab closes it and moves on.
 
@@ -94,6 +94,13 @@ Do this with a published tour of three chapters (upload two more chapters into i
 - [ ] At phone width the box fits the screen, each row's buttons go under its words, and nothing scrolls sideways.
 
 ## Embedding a tour (Plan 11)
+
+First, with the scratch site as set up (no `EMBEDDING` setting, so embedding is off):
+
+- [ ] No row's "More" holds "Embed…", and the Tours page shows no word about embedding.
+- [ ] A tour page's answer carries `frame-ancestors 'self'` at the end of its policy (with two addresses `frame-ancestors https://<app address>`) and no `X-Frame-Options`; the file `embed-test.html` below, served from another port, shows the browser's refusal in the frame instead of the tour.
+
+Then restart the server with `EMBEDDING=on` for the rest of this section.
 
 Use a published tour set to "Anyone with the link", and one set to "Only people I choose" if the test site has mail (else note that the second was held by the tests).
 

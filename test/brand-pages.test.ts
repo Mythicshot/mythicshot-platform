@@ -92,7 +92,8 @@ describe("the pages' policies", () => {
   });
 
   it("the pages answer with them: the dashboard, sign-in, invite, gate, setup, tour, share and documentation pages", async () => {
-    const { deps } = await makeDeps({ hosts: THREE, publicImageBase: "" });
+    // With EMBEDDING=on, the tour page's policy of before the switch (test/embedding.test.ts has it off).
+    const { deps } = await makeDeps({ hosts: THREE, publicImageBase: "", embedding: true });
     const cases: [string, string, string][] = [
       // The Tours page frames the tours address for the Embed box's preview (toursCsp, src/dash/tours.ts).
       [APP, "/tours", POLICY.account.replace("; base-uri ", `; frame-src ${TOURS}; base-uri `)],

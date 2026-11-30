@@ -229,6 +229,14 @@ export type Config = {
    */
   creditLine?: false;
   /**
+   * Embedding tours in other websites, from the EMBEDDING setting (embeddingSetting,
+   * src/embed.ts): true only with EMBEDDING=on, and then a public tour's page may be framed by any
+   * site and the Tours page offers the Embed box. Absent: off, the default; a tour's page may then
+   * be framed by the site's own dashboard only (tourFrameAncestors, src/page.ts) and the Tours
+   * page has no Embed box.
+   */
+  embedding?: true;
+  /**
    * The sign-in lifetimes in whole days, from SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and
    * CONNECTION_MAX_DAYS (lifetimesSetting, src/lifetimes.ts). A key that is absent is its
    * default (90, 90 and off); null is off. Read it through lifetimesOf.

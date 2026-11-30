@@ -38,7 +38,8 @@ import type { BrandLevel } from "./brand-db.ts";
 import type { Autoplay, Box, Card, EndCard, Link, Note, Point, Theme, Zoom } from "./manifest.ts";
 import { STAMP_MARK, pageStamp, type StampCorner } from "./stamp.ts";
 import { PLAYER_CSS, PLAYER_CSS_ETAG, PLAYER_CSS_PATH, PLAYER_JS, PLAYER_JS_ETAG, PLAYER_JS_PATH } from "./player/assets.ts";
-import type { Deps } from "./ports.ts";
+import { originOf } from "./hosts.ts";
+import type { Config, Deps } from "./ports.ts";
 
 export type PageStep = {
   id: string;
@@ -266,22 +267,45 @@ export function imageSource(base: string): string {
  * 'none', see imageSource) stays 'none' with the stamp too: the page then loads no picture at
  * all, the wordmark included, and the stamp shows the mark alone (an inline SVG, not a picture).
  */
-export function contentSecurityPolicy(base: string, stamp = false): string {
+export function contentSecurityPolicy(base: string, stamp = false, ancestors: string | null = null): string {
   // `stamp` stands for any picture of this origin the page shows beside the tour's own: the
   // stamp's wordmark, and the workspace's logo (src/workspace-brand.ts).
   const source = imageSource(base);
   const img = !stamp || source === "'self'" || source === "'none'" ? source : `${source} 'self'`;
-  return `default-src 'none'; img-src ${img}; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'`;
+  // `ancestors` (tourFrameAncestors): who may frame the page, written last; null writes none.
+  const framing = ancestors === null ? "" : `; frame-ancestors ${ancestors}`;
+  return `default-src 'none'; img-src ${img}; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'${framing}`;
 }
 
 /**
- * Headers both the page and the 404 carry. Framing is allowed on purpose, since tours are
- * meant to be embedded, so there is no X-Frame-Options and no frame-ancestors.
+ * Who may frame a public tour's page and its not-found page, as the frame-ancestors source, or
+ * null for no frame-ancestors at all.
+ *
+ * With embedding on (EMBEDDING=on, src/embed.ts) null: tours are meant to be embedded, so the
+ * page sends no frame-ancestors and no X-Frame-Options, as Plan 11 built it. With embedding off,
+ * the default, only the site's own dashboard: the app address's origin with two addresses (the
+ * Tours page frames the tours address from there, toursCsp in src/dash/tours.ts), and 'self' with
+ * one, where the dashboard and the tours share the address. Every other site's frame is refused by
+ * the browser before the page runs, so the page needs no script check.
+ *
+ * No X-Frame-Options beside it: SAMEORIGIN would refuse the dashboard's frame with two addresses
+ * (the app and the tours are different origins), and a browser that knows frame-ancestors obeys
+ * it over X-Frame-Options anyway.
  */
-function baseHeaders(base: string, stamp = false): Record<string, string> {
+export function tourFrameAncestors(config: Pick<Config, "embedding" | "hosts">): string | null {
+  if (config.embedding === true) return null;
+  return config.hosts === null || config.hosts === undefined ? "'self'" : originOf(config.hosts.app);
+}
+
+/**
+ * Headers both the page and the 404 carry. `ancestors` is tourFrameAncestors's answer: null (a
+ * site with embedding on) allows framing on purpose, since tours are then meant to be embedded,
+ * so there is no X-Frame-Options and no frame-ancestors.
+ */
+function baseHeaders(base: string, stamp = false, ancestors: string | null = null): Record<string, string> {
   return {
     "content-type": "text/html; charset=utf-8",
-    "content-security-policy": contentSecurityPolicy(base, stamp),
+    "content-security-policy": contentSecurityPolicy(base, stamp, ancestors),
     "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff",
   };
@@ -397,6 +421,15 @@ ${GONE_MARK}
 </html>
 `;
 
+/**
+ * What a tour page's ETag hashes on a site with embedding off: the page, a NUL (which no page
+ * holds), then `frame-ancestors ` and the source tourFrameAncestors gave. scripts/rehearse-compare.ts
+ * (framedPageEtag) follows the same rule.
+ */
+export function framedEtagText(html: string, ancestors: string): string {
+  return `${html}\u0000frame-ancestors ${ancestors}`;
+}
+
 async function etagOf(text: string): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
   let hex = "";
@@ -428,19 +461,26 @@ export const PAGE_CACHE = "public, max-age=60";
  */
 export const STAMPED_PAGE_CACHE = "no-cache";
 
-/** The page's response, with its ETag; a matching If-None-Match answers 304. */
-export async function renderPage(tour: PageTour, base: string, ifNoneMatch: string | null = null, credit: Credit = NO_CREDIT, brand: Brand | null = null): Promise<Response> {
+/**
+ * The page's response, with its ETag; a matching If-None-Match answers 304. `ancestors`:
+ * tourFrameAncestors's answer for the site (null: no frame-ancestors).
+ */
+export async function renderPage(tour: PageTour, base: string, ifNoneMatch: string | null = null, credit: Credit = NO_CREDIT, brand: Brand | null = null, ancestors: string | null = null): Promise<Response> {
   const html = pageHtml(tour, base, {}, credit, brand);
-  const etag = await etagOf(html);
+  // With embedding on (no `ancestors`), the page's own hash as always. Off, the framing source is
+  // hashed with it (framedEtagText), so the tag differs between the modes and between one address
+  // and two: a cache that keeps its stored headers on a 304 never keeps another mode's policy.
+  const etag = await etagOf(ancestors === null ? html : framedEtagText(html, ancestors));
   // A page with the workspace's own stamp is cached as any other: only the trial stamp must be gone at the next view.
   const self = credit.stamp || brandedTour(tour, brand).logo !== null || pageOwnStamp(credit, brand) !== null;
-  const headers = { ...baseHeaders(base, self), "cache-control": credit.stamp ? STAMPED_PAGE_CACHE : PAGE_CACHE, etag };
+  const headers = { ...baseHeaders(base, self, ancestors), "cache-control": credit.stamp ? STAMPED_PAGE_CACHE : PAGE_CACHE, etag };
   if (matchesEtag(ifNoneMatch, etag)) return new Response(null, { status: 304, headers });
   return new Response(html, { status: 200, headers });
 }
 
-export function notFoundPage(base: string): Response {
-  return new Response(NOT_FOUND_HTML, { status: 404, headers: { ...baseHeaders(base), "cache-control": "no-store" } });
+/** The tour's not-found page. `ancestors`: as renderPage's. */
+export function notFoundPage(base: string, ancestors: string | null = null): Response {
+  return new Response(NOT_FOUND_HTML, { status: 404, headers: { ...baseHeaders(base, false, ancestors), "cache-control": "no-store" } });
 }
 
 /** A hashed address names one build of the file, so it never changes. */
@@ -489,6 +529,8 @@ export function pageRoutes(app: Hono, deps: Deps, restricted?: RestrictedAnswer)
 
   app.get("/t/:slug", async (c) => {
     const base = deps.config.publicImageBase;
+    // Who may frame this page and its not-found page: anyone with embedding on, else the dashboard alone.
+    const ancestors = tourFrameAncestors(deps.config);
     const raw = c.req.param("slug");
     const slug = SLUG.test(raw) ? raw : "";
     type Row = { data: string; credit: unknown; brand: unknown };
@@ -507,7 +549,7 @@ export function pageRoutes(app: Hono, deps: Deps, restricted?: RestrictedAnswer)
       () => deps.db.first<{ data: string }>(PAGE_SQL_BEFORE_ACCOUNTS, [slug]),
     );
     // Not a public tour: perhaps a restricted one, which only src/restricted.ts may serve.
-    if (row === null) return (restricted === undefined ? null : await restricted(c.req.raw, deps, slug)) ?? notFoundPage(base);
+    if (row === null) return (restricted === undefined ? null : await restricted(c.req.raw, deps, slug)) ?? notFoundPage(base, ancestors);
     let tour: PageTour;
     try {
       tour = parseTour(row.data);
@@ -515,8 +557,8 @@ export function pageRoutes(app: Hono, deps: Deps, restricted?: RestrictedAnswer)
       if (!(err instanceof MalformedSnapshot)) throw err;
       // Fixed text only: neither the slug nor anything from the row.
       console.error("page: a published snapshot is malformed; answering 404");
-      return notFoundPage(base);
+      return notFoundPage(base, ancestors);
     }
-    return renderPage(tour, base, c.req.header("if-none-match") ?? null, creditOf(deps.config, row.credit), brandOf(row.brand));
+    return renderPage(tour, base, c.req.header("if-none-match") ?? null, creditOf(deps.config, row.credit), brandOf(row.brand), ancestors);
   });
 }

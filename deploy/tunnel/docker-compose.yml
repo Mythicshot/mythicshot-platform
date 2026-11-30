@@ -47,6 +47,7 @@ services:
       # The credit line, "Made with Mythicshot" under tours and on image and clip pages: off
       # turns it off for the whole site. Empty: on.
       CREDIT_LINE: ${CREDIT_LINE:-}
+      EMBEDDING: ${EMBEDDING:-}
       # Billing (optional, all four or none): a Stripe restricted key, the listener's signing
       # secret, the plan's price and the publishable key. Without all four there is no billing.
       STRIPE_API_KEY: ${STRIPE_API_KEY:-}

@@ -12,6 +12,7 @@ import { parseEmail } from "../accounts.ts";
 import { auditTrimWithinBudget, type AuditTrimSummary } from "../audit-trim.ts";
 import { setClientAddress } from "../client.ts";
 import { creditLineSetting } from "../credit.ts";
+import { embeddingSetting } from "../embed.ts";
 import { SOURCE_URL_DEFAULT, downloadUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
 import { DEFAULT_LIFETIMES, LIFETIME_SETTINGS, lifetimesSetting, sameLifetimes, type LifetimeSetting } from "../lifetimes.ts";
 import { HOST_ROLES, hostSettingsFrom, normaliseHost, resolveHosts, settingOf, type Hosts, type HostsResult } from "../hosts.ts";
@@ -32,6 +33,7 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * HOME_URL, the site's home page the brand links to, which an install may add, or
  * SOURCE_URL, the address of the copy's source code the pages' source line links to, or
  * CREDIT_LINE, which an install sets to off to show no "Made with Mythicshot" line, or
+ * EMBEDDING, which an install sets to on to let tours be shown inside other websites, or
  * the three sign-in lifetimes, SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and
  * CONNECTION_MAX_DAYS (src/lifetimes.ts), which an install may add to change a default, nor
  * the four billing settings (src/billing-rules.ts): STRIPE_API_KEY and STRIPE_WEBHOOK_SECRET
@@ -48,7 +50,7 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * R2_PRIVATE_BUCKET as vars, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY as secrets, only on an
  * install that has made the second key; without them nothing changes.
  */
-type WorkerEnv = WorkerMailEnv & Env & { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown; OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = WorkerMailEnv & Env & { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown; OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; EMBEDDING?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -161,6 +163,8 @@ export function depsFromEnv(
     ...(sourceUrl === null ? {} : { sourceUrl }),
     // The credit line (src/credit.ts): off only with CREDIT_LINE=off.
     ...(creditLineSetting(env.CREDIT_LINE) ? {} : { creditLine: false as const }),
+    // Embedding (src/embed.ts): on only with EMBEDDING=on; a var that is not that text is off.
+    ...(embeddingSetting(env.EMBEDDING).on ? { embedding: true as const } : {}),
     ...(sameLifetimes(lifetimes, DEFAULT_LIFETIMES) ? {} : { lifetimes }),
     ...(billing === null ? {} : { billing }),
   };
@@ -247,6 +251,8 @@ function checkedPrice(deps: Deps): Promise<PriceCheck> {
 let downloadSaid = false;
 /** Whether this isolate has said the line for a HOME_URL that cannot be used. */
 let homeSaid = false;
+/** Whether this isolate has said the line for an EMBEDDING that is neither on nor off. */
+let embeddingSaid = false;
 /** Whether this isolate has said the lines for the sign-in lifetimes that cannot be used. */
 let lifetimesSaid = false;
 /** Whether this isolate has said the lines for mail settings that cannot be used. */
@@ -541,6 +547,15 @@ export default {
       if (home.problem !== null) {
         homeSaid = true;
         console.error(home.problem);
+      }
+    }
+    // Nor does an EMBEDDING that is neither on nor off: embedding is off, never on, and its one
+    // fixed line, which holds no value, is written once for the life of the isolate.
+    if (!embeddingSaid) {
+      const embedding = embeddingSetting(env.EMBEDDING);
+      if (embedding.problem !== null) {
+        embeddingSaid = true;
+        console.error(embedding.problem);
       }
     }
     // Nor do sign-in lifetimes that cannot be used: each is its default, and its one fixed

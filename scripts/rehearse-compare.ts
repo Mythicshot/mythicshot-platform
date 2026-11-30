@@ -68,6 +68,18 @@ export type Recorded = { key: string; route: string; answer: Answer };
  *   become NEW_GONE (the class, the brand's mark and "is not" for "isn't"). The page has no ETag;
  *   `content-length` follows the text. Every other byte and header must then be the same, or meet
  *   another allowance as it is (the player's new stylesheet name). Such answers are counted apart.
+ * - from the old build to the new one only (never on the way back): in a tour page answer (route
+ *   `GET /t/:slug`, HTML by its content type: the page, its 304 and its not-found page), the
+ *   `content-security-policy` header, when the new value is exactly the old one with
+ *   `; frame-ancestors <source>` written at its end, `<source>` being 'self' or one http(s)
+ *   origin, and the old one has no frame-ancestors (withFrameAncestorsOf). A site without
+ *   EMBEDDING=on lets only its own dashboard frame a tour's page since the switch (src/embed.ts),
+ *   and the rehearsal runs the new build without it. Its `etag` follows too: such a build hashes
+ *   the source with the page (framedPageEtag), so an old `etag` that is the old page's own
+ *   (pageEtag) becomes the framed hash of that same page, and every later check takes a framed
+ *   page's own `etag` by that rule (ownEtag). The header and the tag are swapped before the
+ *   font-src swap; the status, every other header and every byte must still be the same, or meet
+ *   the other allowances as they are. Such answers are counted apart.
  * The API description's ETags would be a further entry, but the rehearsal records no
  * description answer: its text changes with every version by design.
  */
@@ -112,6 +124,10 @@ export const NEW_GONE = '<div class="fallback gone">\n<svg xmlns="http://www.w3.
 const ITEM_PAGE_ROUTES: readonly string[] = ["GET /i/:name", "GET /r/:name"];
 const ITEM_PAGE_FOLLOWERS: readonly string[] = ["HEAD /i/:name", "HEAD /r/:name", "GET /i/:name", "GET /r/:name"];
 
+/** The directive a tour page's policy gains at its end on a site without EMBEDDING=on, and the source it may name: 'self', or one origin. */
+export const FRAME_ANCESTORS = "; frame-ancestors ";
+const FRAME_SOURCE = /^(?:'self'|https?:\/\/[a-z0-9.-]+(?::[0-9]{1,5})?)$/;
+
 /** The one directive 0.1.54 added to every page's policy, and where: right after this one. */
 export const FONT_SRC_AFTER = "style-src 'self'; ";
 export const FONT_SRC = "font-src 'self'; ";
@@ -152,6 +168,11 @@ export type AnswerComparison = {
   creditLine: number;
   /** Tour not-found pages let through by the panel's swap (withGonePanelOf), when the comparison allows it. */
   gonePanel: number;
+  /**
+   * Tour page answers whose policy gained frame-ancestors at its end (withFrameAncestorsOf), when
+   * the comparison allows it: counted here whether the rest was then identical or met another allowance.
+   */
+  frameAncestors: number;
   /**
    * Answers whose newer JSON body only adds object keys (see onlyAddedFields), when the
    * comparison allows it: the count, and per route the added field paths, each once.
@@ -250,6 +271,30 @@ export function pageEtag(body: Uint8Array): string {
 }
 
 /**
+ * A tour page's ETag on a site with embedding off (framedEtagText in src/page.ts): the same
+ * hash over the page's bytes, a NUL, then `frame-ancestors ` and the source.
+ */
+export function framedPageEtag(body: Uint8Array, source: string): string {
+  const tail = new TextEncoder().encode(`\u0000frame-ancestors ${source}`);
+  return `"${createHash("sha256").update(body).update(tail).digest("hex").slice(0, 32)}"`;
+}
+
+/** The frame-ancestors source a policy ends with, as a site with embedding off writes it, or null. */
+function frameSourceOf(csp: string | undefined): string | null {
+  if (csp === undefined) return null;
+  const at = csp.lastIndexOf(FRAME_ANCESTORS);
+  if (at < 0 || csp.indexOf(FRAME_ANCESTORS) !== at) return null;
+  const source = csp.slice(at + FRAME_ANCESTORS.length);
+  return FRAME_SOURCE.test(source) ? source : null;
+}
+
+/** A tour page answer's own ETag by the server's rule: framed by its policy's frame-ancestors source when it has one (framedPageEtag), else pageEtag. */
+export function ownEtag(a: Answer): string {
+  const source = frameSourceOf(a.headers["content-security-policy"]);
+  return source === null ? pageEtag(a.body) : framedPageEtag(a.body, source);
+}
+
+/**
  * Whether two answers of a tour page differ only in the names of the player's files:
  * - the route is GET /t/:slug and both answers are HTML by their content type;
  * - the same status, and every header the same but the ignored ones and `etag`, which is
@@ -266,7 +311,7 @@ export function playerNamesOnly(route: string, before: Answer, after: Answer): b
   const strip = (h: Record<string, string>) => Object.fromEntries(Object.entries(h).filter(([k]) => k !== "etag"));
   if (headerProblems(strip(before.headers), strip(after.headers)).length > 0) return false;
   if (("etag" in before.headers) !== ("etag" in after.headers)) return false;
-  if ("etag" in before.headers && (before.headers.etag !== pageEtag(before.body) || after.headers.etag !== pageEtag(after.body))) return false;
+  if ("etag" in before.headers && (before.headers.etag !== ownEtag(before) || after.headers.etag !== ownEtag(after))) return false;
   if (before.body.length !== after.body.length || sameBytes(before.body, after.body)) return false;
   const b = withPlayerStandIns(before.body);
   const a = withPlayerStandIns(after.body);
@@ -312,7 +357,9 @@ export function identityProblems(c: AnswerComparison): string[] {
   const fontOnly = c.fontSrc - Math.min(c.fontSrc, c.playerNames + c.itemCache);
   // The same for the not-found panel's swap, which a new stylesheet name usually comes with.
   const goneOnly = c.gonePanel - Math.min(c.gonePanel, c.playerNames);
-  const allowed = c.allowed + c.playerNames + c.itemCache + c.addedFields + fontOnly + c.creditLine + goneOnly;
+  // And for frame-ancestors, which may come with any of a tour page's other allowances.
+  const frameOnly = c.frameAncestors - Math.min(c.frameAncestors, c.playerNames + c.fontSrc + c.creditLine + c.gonePanel);
+  const allowed = c.allowed + c.playerNames + c.itemCache + c.addedFields + fontOnly + c.creditLine + goneOnly + frameOnly;
   if (c.allowed > 0) out.push(`${c.allowed} answer(s) differ in the version`);
   if (allowed - c.allowed > 0) out.push(`${allowed - c.allowed} answer(s) differ in a way allowed only for a new build`);
   return out;
@@ -457,6 +504,30 @@ export function withFontSrcOf(before: Answer, after: Answer): Answer | null {
   return { ...before, headers: { ...before.headers, "content-security-policy": now } };
 }
 
+/**
+ * The older answer with its policy given the newer one's ending, or null when the swap does not
+ * apply: a tour page answer (PAGE_ROUTE) on both sides, HTML by its content type, the older
+ * policy without any frame-ancestors, and the newer policy ending in FRAME_ANCESTORS and one
+ * source (FRAME_SOURCE), written once. Nothing else of the answer is touched, so whatever else
+ * differs (the policy before that ending included) still differs.
+ */
+export function withFrameAncestorsOf(route: string, before: Answer, after: Answer): Answer | null {
+  if (route !== PAGE_ROUTE) return null;
+  if (!HTML_TYPE.test(before.headers["content-type"] ?? "") || !HTML_TYPE.test(after.headers["content-type"] ?? "")) return null;
+  const was = before.headers["content-security-policy"];
+  const now = after.headers["content-security-policy"];
+  if (was === undefined || now === undefined || /frame-ancestors/i.test(was)) return null;
+  const source = frameSourceOf(now);
+  if (source === null) return null;
+  const headers: Record<string, string> = { ...before.headers, "content-security-policy": `${was}${FRAME_ANCESTORS}${source}` };
+  if ("etag" in before.headers) {
+    // Only an ETag that is the old page's own may follow, to the framed hash of the same page.
+    if (before.status !== 200 || before.headers.etag !== pageEtag(before.body)) return null;
+    headers.etag = framedPageEtag(before.body, source);
+  }
+  return { ...before, headers };
+}
+
 const countOf = (text: string, part: string) => text.split(part).length - 1;
 
 /**
@@ -499,8 +570,8 @@ export function withCreditLineOf(route: string, before: Answer, after: Answer, r
   if (headers["content-length"] === String(before.body.length)) headers["content-length"] = String(body.length);
   if ("etag" in before.headers) {
     // Only an ETag that is the old page's own may follow, to the new text's.
-    if (before.headers.etag !== pageEtag(before.body)) return null;
-    headers.etag = pageEtag(body);
+    if (before.headers.etag !== ownEtag(before)) return null;
+    headers.etag = ownEtag({ ...before, body });
     if (ITEM_PAGE_ROUTES.includes(route)) retag.set(before.headers.etag, { etag: headers.etag, length: String(body.length), was: String(before.body.length) });
   }
   return { status: before.status, headers, body };
@@ -548,8 +619,12 @@ export function isPlainNotFound(a: Answer): boolean {
  * differs only in the player's file names is let through (playerNamesOnly) and counted
  * apart. Without it, such a page is a difference like any other.
  */
-export function compareAnswers(before: Recorded[], after: Recorded[], opts: { allowAddedFields?: boolean; allowPlayerNames?: boolean; allowItemCache?: boolean; allowFontSrc?: boolean; allowCreditLine?: boolean; allowGonePanel?: boolean } = {}): AnswerComparison {
-  const result: AnswerComparison = { identical: 0, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, creditLine: 0, gonePanel: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] };
+export function compareAnswers(
+  before: Recorded[],
+  after: Recorded[],
+  opts: { allowAddedFields?: boolean; allowPlayerNames?: boolean; allowItemCache?: boolean; allowFontSrc?: boolean; allowCreditLine?: boolean; allowGonePanel?: boolean; allowFrameAncestors?: boolean } = {},
+): AnswerComparison {
+  const result: AnswerComparison = { identical: 0, allowed: 0, playerNames: 0, itemCache: 0, fontSrc: 0, creditLine: 0, gonePanel: 0, frameAncestors: 0, addedFields: 0, addedFieldsByRoute: {}, added: [], problems: [] };
   const retag = new Map<string, { etag: string; length: string; was: string }>();
   const later = new Map(after.map((r) => [r.key, r]));
   const earlier = new Set(before.map((r) => r.key));
@@ -572,16 +647,20 @@ export function compareAnswers(before: Recorded[], after: Recorded[], opts: { al
       result.identical++;
       continue;
     }
-    // The policy's added font-src, when allowed, is swapped in first; every check below then
-    // looks at the rest of the answer as it is.
-    const fonted = opts.allowFontSrc === true ? withFontSrcOf(b.answer, a.answer) : null;
+    // A tour page's added frame-ancestors, when allowed, is swapped in first, then the policy's
+    // added font-src; every check below then looks at the rest of the answer as it is.
+    const framed = opts.allowFrameAncestors === true ? withFrameAncestorsOf(b.route, b.answer, a.answer) : null;
+    const fontedOnly = opts.allowFontSrc === true ? withFontSrcOf(framed ?? b.answer, a.answer) : null;
+    // What the two policy swaps left; each is counted only when it applied.
+    const fonted = fontedOnly ?? framed;
     // Then the credit line's change, when allowed, on what that left.
     const credited = opts.allowCreditLine === true ? withCreditLineOf(b.route, fonted ?? b.answer, a.answer, retag) : null;
     // Then the not-found panel's change, when allowed, on what that left.
     const gone = opts.allowGonePanel === true ? withGonePanelOf(b.route, credited ?? fonted ?? b.answer, a.answer) : null;
     const base = gone ?? credited ?? fonted ?? b.answer;
     if ((fonted !== null || credited !== null || gone !== null) && answerProblems(base, a.answer).length === 0) {
-      if (fonted !== null) result.fontSrc++;
+      if (fontedOnly !== null) result.fontSrc++;
+      if (framed !== null) result.frameAncestors++;
       if (credited !== null) result.creditLine++;
       if (gone !== null) result.gonePanel++;
       continue;
@@ -593,14 +672,15 @@ export function compareAnswers(before: Recorded[], after: Recorded[], opts: { al
     }
     if (opts.allowPlayerNames === true && playerNamesOnly(b.route, base, a.answer)) {
       result.playerNames++;
-      if (fonted !== null) result.fontSrc++;
+      if (fontedOnly !== null) result.fontSrc++;
+      if (framed !== null) result.frameAncestors++;
       if (credited !== null) result.creditLine++;
       if (gone !== null) result.gonePanel++;
       continue;
     }
     if (opts.allowItemCache === true && itemCacheOnly(b.route, base, a.answer)) {
       result.itemCache++;
-      if (fonted !== null) result.fontSrc++;
+      if (fontedOnly !== null) result.fontSrc++;
       if (credited !== null) result.creditLine++;
       continue;
     }

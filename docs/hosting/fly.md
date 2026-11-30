@@ -271,6 +271,9 @@ fly ssh console -C "rm /data/backup-copy.sqlite"
 
 1. Take a snapshot first, as in [step 6](#6-backups).
 2. Put your `fly.toml` into the top folder of the newer copy. Keep your own `app` and `primary_region` lines.
+> [!warning] Tours embedded in other websites stop showing unless `EMBEDDING=on` is set first
+> From the version that adds the `EMBEDDING` setting, a tour shown inside another website stops showing there unless `EMBEDDING=on` is in the settings before the update: that site's visitors see their browser's page for a blocked frame in its place, with no message or fallback of ours. Add the line `EMBEDDING = "on"` under `[env]` in your `fly.toml` before step 3 to keep them.
+
 3. Deploy. The volume and its data stay; the app applies any database changes as it starts.
 
 ```sh

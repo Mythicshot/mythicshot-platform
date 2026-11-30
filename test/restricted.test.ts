@@ -13,7 +13,7 @@ import { createApp } from "../src/app.ts";
 import type { Hosts } from "../src/hosts.ts";
 import { CREDIT_LINE_HTML, MalformedSnapshot, NOT_FOUND_HTML, notFoundPage, pageTour, renderPage } from "../src/page.ts";
 import { ACCOUNT_PAGE_HEADERS } from "../src/pages.ts";
-import type { Db, Deps, FileStore } from "../src/ports.ts";
+import type { Config, Db, Deps, FileStore } from "../src/ports.ts";
 import { COPY_BATCH } from "../src/publish.ts";
 import { PLAYER_CSS_PATH, PLAYER_JS_PATH } from "../src/player/assets.ts";
 import { LIMITS_VIEWER } from "../src/rate.ts";
@@ -149,8 +149,8 @@ function recordKinds(deps: Deps, statements?: string[]): string[] {
  * public names are retired names now, and a public tour P; workspace B with its restricted tour
  * B (1 step and a logo, `people` with B_LISTED).
  */
-async function site() {
-  const made = await makeDeps({ hosts: TWO });
+async function site(config: Partial<Config> = {}) {
+  const made = await makeDeps({ hosts: TWO, ...config });
   const { deps } = made;
   const owner = await seedAccount(deps, { admin: true, username: "owner" });
   const second = await seedAccount(deps, { username: "second" });
@@ -497,7 +497,8 @@ describe("a database migrations have not reached", () => {
 
 describe("public tours", () => {
   it("answer the very bytes 0.1.38 answered for a fixed tour, apart from the player's file names (and so the ETag), the policy's font-src 'self' (0.1.54), the credit line before the data block and the not-found page's panel (Plan 11)", SLOW, async () => {
-    const s = await site();
+    // With EMBEDDING=on, where the page's headers are those of before the switch (test/embedding.test.ts has it off).
+    const s = await site({ embedding: true });
     const { deps, p } = s;
     await deps.db.run("UPDATE snapshot SET data = ? WHERE tour_id = ?", [FROZEN.snapshot, p.id]);
     const listed = await viewerFor(deps, LISTED, s.a.slug);
@@ -540,7 +541,8 @@ describe("public tours", () => {
   });
 
   it("answer byte for byte as before, with one database call, also with a viewer cookie, an account cookie or both", SLOW, async () => {
-    const s = await site();
+    // With EMBEDDING=on, as above.
+    const s = await site({ embedding: true });
     const { deps, p } = s;
     const listed = await viewerFor(deps, LISTED, s.a.slug);
     const account = await accountSession(deps, s.owner.userId);

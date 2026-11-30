@@ -2,6 +2,15 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.96 (2026-11-30)
+
+- Embedding a tour in another website is now off unless the site sets `EMBEDDING=on` (on Cloudflare, a var in `wrangler.deploy.jsonc`).
+- **Before updating,** add `EMBEDDING=on` to the settings to keep embedded tours showing. Without it, visitors of the other website see their browser's page for a blocked frame in place of the tour.
+- With it off (the default), a public tour's page and its not-found page may be framed by the site's own dashboard alone, and the dashboard shows no "Embed…" and no Embed box. The page's ETag differs from the one with embedding on, so caches fetch it again after a change.
+- With it on, everything is as before, byte for byte.
+- Restricted tours, images and clips refuse every frame, as before.
+- A Docker tunnel install set up before this version needs `sudo bash install.sh install` once for the setting to reach the app.
+
 ## 0.1.95 (2026-11-30)
 
 - Cloudflare: `npm run setup:cloudflare -- update` (and running setup again) no longer drops, repoints or prints anything it should not. Nothing changes on the hosting or Docker versions.
