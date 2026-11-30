@@ -119,7 +119,7 @@ export function stampBox(W: number, H: number, narrowPx: number): Rect {
 /**
  * The own stamp's box in corner `corner` of a `W` x `H` picture, as STAMP_CSS (src/stamp.ts) draws
  * it for a `logo` of that size in pixels: the logo at most `clamp(12px, 8px + 2cqw, 28px)` tall
- * and a third of the picture wide less the chip's padding, never larger than itself, shape kept;
+ * and a third of the picture wide less OWN_STAMP.paddingPx, never larger than itself, shape kept;
  * the chip's padding 0.22 and 0.3 of the trial chip's height, inset 0.42 of it. Null on a picture
  * under OWN_STAMP.minPicturePx wide: the stamp is left out. Pure geometry, for the tests.
  */
@@ -127,7 +127,7 @@ export function ownStampBox(W: number, H: number, logo: { width: number; height:
   if (W < OWN_STAMP.minPicturePx) return null;
   const chip = Math.min(24, Math.max(16, 14 + 0.0078 * W));
   const tall = Math.min(OWN_STAMP.logoMaxPx, Math.max(OWN_STAMP.logoMinPx, 8 + 0.02 * W));
-  const wide = W / OWN_STAMP.widthShare - chip * 0.6;
+  const wide = W / OWN_STAMP.widthShare - OWN_STAMP.paddingPx;
   const k = Math.min(1, tall / logo.height, wide / logo.width);
   const w = logo.width * k + chip * 0.6;
   const h = logo.height * k + chip * 0.44;

@@ -15,12 +15,14 @@ import { newId, newLinkId } from "../src/auth.ts";
 import { BILLING_COLUMNS_SQL, DAY, TRIAL_MS, type BillingRow } from "../src/billing-rules.ts";
 import { STAMP_COLUMNS, isBeforeStamp } from "../src/brand-db.ts";
 import { creditOf, creditSql } from "../src/credit.ts";
-import { STAMP_CSS_PATH, sharePageHtml, type ShareItem } from "../src/media-page.ts";
+import { SHARE_STAMP_CSS, STAMP_CSS_PATH, sharePageHtml, type ShareItem } from "../src/media-page.ts";
+import { EXPORT_PATH } from "../src/export.ts";
+import { filesOf } from "./zip-reader.ts";
 import { onlineItemFiles } from "../src/media.ts";
-import { PAGE_CACHE, contentSecurityPolicy, pageHtml, pageTour, type PageData } from "../src/page.ts";
+import { PAGE_CACHE, contentSecurityPolicy, pageHtml, pageTour, renderPage, type PageData } from "../src/page.ts";
 import type { Deps } from "../src/ports.ts";
 import { restrictedPageHtml } from "../src/restricted.ts";
-import { OWN_STAMP, STAMP_CORNERS, STAMP_LABEL, STAMP_NEW_TAB, ownStampHtml, pageStamp, stampHtml } from "../src/stamp.ts";
+import { OWN_STAMP, OWN_STAMP_JS, STAMP_CORNERS, STAMP_CSS, STAMP_LABEL, STAMP_NEW_TAB, ownStampHtml, pageStamp, stampHtml } from "../src/stamp.ts";
 import { BRAND_LOGO_PATH, BRAND_PATH, BRAND_STAMP_PATH, LIMITS_BRAND, brandOf, brandRuleOf, brandSql, cornerOf, ownStampOf, type Brand } from "../src/workspace-brand.ts";
 import { fixtures, gif, png, send, uploadTour, type Call, type Json } from "./bundle.ts";
 import { BILLING_ALL, sessionOf, withBilling } from "./fake-stripe.ts";
@@ -108,14 +110,15 @@ describe("the rule", () => {
     const ids: string[] = [];
     const stmts: { sql: string; params: (string | number | null)[] }[] = [];
     let n = 0;
-    for (const status of [null, "active", "trialing", "canceled", "unpaid"])
+    // Every status the column takes ("paused" among them, which neither rule names; a string the column does not take cannot be stored); billing_trial 0 and 1 (the column is NOT NULL); the corner turns with the row.
+    for (const status of [null, "active", "trialing", "past_due", "canceled", "unpaid", "incomplete", "incomplete_expired", "paused"])
       for (const plan of [null, "monthly", "personal"])
         for (const trial of [0, 1])
           for (const allowance of [null, 5000])
             for (const created of [T0, T0 - TRIAL_MS - DAY])
               for (const logo of [false, true])
-                for (const stamp of [null, 1])
-                  for (const corner of [null, "tl", "tr", "bl"]) {
+                for (const stamp of [null, 1]) {
+                    const corner = [null, "tl", "tr", "bl"][Math.floor(n / 4) % 4];
                     const id = "ws_" + (++n).toString(16).padStart(24, "0");
                     const hash = n.toString(16).padStart(32, "0");
                     ids.push(id);
@@ -127,6 +130,13 @@ describe("the rule", () => {
                       params: [id, created, trial, allowance, status === null ? null : `sub_${n}`, status, T0 + DAY, status === "canceled" || status === "unpaid" ? T0 - DAY : null, plan === "personal" ? null : plan, plan === "personal" ? 1 : null, ...logoColumns, stamp, corner],
                     });
                   }
+    // One workspace owned by the site's admin: on a trial by its columns, exempt by its owner.
+    const adminWs = (await seedAccount(deps, { admin: true })).workspaceId;
+    stmts.push({
+      sql: "UPDATE workspace SET billing_trial = 1, created_at = ?, brand_logo_key = ?, brand_logo_type = 'png', brand_logo_bytes = 100, brand_logo_width = 40, brand_logo_height = 20, brand_logo_hash = ?, brand_stamp = 1, brand_stamp_corner = 'tr' WHERE id = ?",
+      params: [T0, `brand/${adminWs.toLowerCase()}/${"ad".repeat(16)}.png`, "ad".repeat(16), adminWs],
+    });
+    ids.push(adminWs);
     for (let i = 0; i < stmts.length; i += 100) await deps.db.batch(stmts.slice(i, i + 100));
     const brand = brandSql(deps.config, "m.workspace_id");
     const credit = creditSql(deps.config, "m.workspace_id");
@@ -143,6 +153,7 @@ describe("the rule", () => {
       for (const row of rows) {
         const page = pages.get(row.id)!;
         const sqlStamp = brandOf(page.brand)?.stamp ?? null;
+        if (row.id === adminWs) expect(sqlStamp, "the admin's workspace").toBe("tr");
         const tsStamp = ownStampOf(brandRuleOf(deps.config, row, T0), row);
         expect(sqlStamp, JSON.stringify(row)).toBe(tsStamp);
         const trial = creditOf(deps.config, page.credit).stamp;
@@ -200,22 +211,29 @@ describe("the Settings page's request", () => {
     expect((await getBrand(deps, sa)).json).toMatchObject({ logo: null, stamp: true, corner: "br", stamp_shown: false });
   });
 
-  it("is refused for a plan that does not show a brand, which keeps its choice; counts per workspace and refuses past the hour's limit, a refusal that changes nothing counting nothing", SLOW, async () => {
+  it("turning it on is refused for a plan that does not show a brand, which keeps its choice, and turning it off never is; counts per workspace and refuses past the hour's limit, a refusal that changes nothing counting nothing", SLOW, async () => {
     const { deps, a, sa } = await site({ billing: true });
     await deps.db.run(MONTHLY, [T0 + 30 * DAY, a.workspaceId]);
     await putLogo(deps, sa, png(300, 60, 3000));
     expect((await putStamp(deps, sa, { stamp: true, corner: "tr" })).json.stamp_shown).toBe(true);
-    for (const [what, sql, params] of [["trial", TRIAL, [a.workspaceId]], ["personal", PERSONAL, [T0 + 30 * DAY, a.workspaceId]]] as const) {
+    for (const [what, sql, params] of [["trial", TRIAL, [a.workspaceId]], ["personal", PERSONAL, [T0 + 30 * DAY, a.workspaceId]], ["lapsed", "UPDATE workspace SET subscription_status = 'canceled', subscription_ended_at = ? WHERE id = ?", [T0 - DAY, a.workspaceId]]] as const) {
       await deps.db.run(sql, [...params]);
-      expect([(await putStamp(deps, sa, { stamp: false, corner: "tr" })).json.error], what).toEqual(["brand_not_in_plan"]);
+      await deps.db.run("UPDATE workspace SET brand_stamp = 1, brand_stamp_corner = 'tr' WHERE id = ?", [a.workspaceId]);
+      expect([(await putStamp(deps, sa, { stamp: true, corner: "bl" })).json.error], what).toEqual(["brand_not_in_plan"]);
       expect((await getBrand(deps, sa)).json, what).toMatchObject({ allowed: false, stamp: true, corner: "tr", stamp_shown: false });
+      // Switching it off: always, as removing the logo is.
+      const off = await putStamp(deps, sa, { stamp: false, corner: "tr" });
+      expect([off.status, off.json.stamp, off.json.allowed], what).toEqual([200, false, false]);
+      expect(await deps.db.first("SELECT brand_stamp, brand_stamp_corner FROM workspace WHERE id = ?", [a.workspaceId]), what).toEqual({ brand_stamp: null, brand_stamp_corner: "tr" });
     }
     await deps.db.run(MONTHLY, [T0 + 30 * DAY, a.workspaceId]);
+    await deps.db.run("UPDATE workspace SET subscription_ended_at = NULL WHERE id = ?", [a.workspaceId]);
+    await deps.db.run("DELETE FROM rate_counter WHERE bucket = ?", [LIMITS_BRAND.stamp.bucket]);
     const counted = async () => (await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM rate_counter WHERE bucket = ?", [LIMITS_BRAND.stamp.bucket]))!.n;
     const before = await counted();
     await putStamp(deps, sa, { stamp: true, corner: "nowhere" });
     expect(await counted()).toBe(before);
-    for (let i = 1; i < LIMITS_BRAND.stamp.most; i++) expect((await putStamp(deps, sa, { stamp: true, corner: STAMP_CORNERS[i % 4] })).status, String(i)).toBe(200);
+    for (let i = 0; i < LIMITS_BRAND.stamp.most; i++) expect((await putStamp(deps, sa, { stamp: true, corner: STAMP_CORNERS[i % 4] })).status, String(i)).toBe(200);
     const over = await putStamp(deps, sa, { stamp: true, corner: "tl" });
     expect([over.status, over.json.error, Number(over.headers.get("retry-after")) > 0]).toEqual([429, "rate_limited", true]);
   });
@@ -302,6 +320,7 @@ describe("the pages", () => {
       await putStamp(deps, sa, { stamp: true, corner: "bl" });
       const after = await send(deps, "GET", link);
       const markup = ownStampHtml({ src: `/s/logo/${hash}.png`, width: 140, height: 28, label: "www.example.com", link: LINK, corner: "bl" });
+      expect(after.text, kind).toContain(`<script src="/s/stamp.js" defer></script>`);
       expect(markup).toBe(`<div class="ms-trial"><a class="ms-stamp ms-own ms-bl" href="${LINK}" target="_blank" rel="noopener noreferrer nofollow" aria-label="www.example.com (opens in a new tab)"><img class="ms-logo" src="/s/logo/${hash}.png" alt="" width="140" height="28"></a></div>`);
       expect(after.text, kind).toContain(`<div class="ms-pic">`);
       expect(after.text, kind).toContain(markup);
@@ -326,19 +345,92 @@ describe("the pages", () => {
     expect(ownStampHtml(s)).toBe('<div class="ms-trial"><span class="ms-stamp ms-own ms-tr"><img class="ms-logo" src="/s/logo/x&quot;.png" alt="&lt;b&gt;a&lt;/b&gt;" width="10" height="5"></span></div>');
     expect(ownStampHtml({ ...s, link: 'https://x.example/"><script>' })).toContain('href="https://x.example/&quot;&gt;&lt;script&gt;"');
     expect(ownStampHtml(s)).not.toMatch(/style=|<script/);
-    expect(OWN_STAMP).toEqual({ logoMaxPx: 28, logoMinPx: 12, widthShare: 3, minPicturePx: 200 });
+    expect(OWN_STAMP).toEqual({ logoMaxPx: 28, logoMinPx: 12, widthShare: 3, minPicturePx: 200, paddingPx: 15, fallbackLogoPx: 120, fallbackChipPx: 140 });
   });
 
-  it("the not-found pages, the export and the restricted media page never know of it", SLOW, async () => {
+  it("the not-found pages and the zip of Download all my data never carry it; the restricted media page does", SLOW, async () => {
     const { deps, a, sa } = await site();
+    const slug = await tourOf(deps, a);
     const link = await itemOf(deps, a.workspaceId, "image");
     await putLogo(deps, sa, png(300, 60, 3000));
     await putStamp(deps, sa, { stamp: true, corner: "tl" });
+    const hash = await hashOf(deps, a.workspaceId);
+    expect(dataOf(await pageOf(deps, slug)).own?.corner).toBe("tl");
     expect((await send(deps, "GET", "/t/aaaaaaaaaa")).text).not.toMatch(/ms-own|ms-logo/);
     expect((await send(deps, "GET", `/i/${"a".repeat(20)}`)).text).not.toMatch(/ms-own|ms-logo/);
+    // The zip: the tour's offline page and every other file hold nothing of the stamp or the logo.
+    const asked = await send(deps, "POST", EXPORT_PATH, { headers: sa.headers });
+    expect(asked.status).toBe(200);
+    const zip = await send(deps, "GET", asked.json.url as string, { headers: { cookie: sa.headers.cookie } });
+    expect([zip.status, zip.headers.get("content-type")]).toEqual([200, "application/zip"]);
+    const files = filesOf(zip.bytes);
+    const pages = [...files.keys()].filter((n) => n.endsWith(".html"));
+    expect(pages.length).toBeGreaterThan(0);
+    for (const [name, bytes] of files) {
+      const t = new TextDecoder().decode(bytes);
+      // The player bundled into an offline page knows the class names; its data block and every file hold no stamp and no logo.
+      const block = DATA_BLOCK.exec(t)?.[1] ?? "";
+      for (const gone of ['"own":', '"stamp":', '"brand":']) expect(block.includes(gone), `${name} ${gone}`).toBe(false);
+      expect(t.includes(hash), name).toBe(false);
+    }
     const item = await onlineItemFiles(deps, link);
     const page = sharePageHtml({ ...item!, link } as ShareItem, "", "a viewer", undefined, brandOf(item!.brand));
     expect(page).toContain('class="ms-stamp ms-own ms-tl"');
+    expect(page).toContain('<script src="/s/stamp.js" defer></script>');
+  });
+
+  it("a tour whose cover has its own logo: no logo in the header, the own stamp still drawn, and with an image base of another origin only 'self' is added to img-src", async () => {
+    const tour = pageTour({ title: "T", spotlight_dim: null, theme: { card_style: "dark", accent: "#5dcaa5", hotspot: "pulse", progress_bar: true, backdrop: "auto", spotlight_soft: true }, zoom: { enabled: true, percent: 118 }, cover: { title: "C", body: "", button: "Start", logo: `p/${"b".repeat(32)}.png` }, cta: null, end: null, autoplay: { enabled: false, seconds: 5 }, chapters: [] });
+    const base = "https://images.example.net";
+    const brand: Brand = { logo: { name: "a".repeat(32), type: "png", width: 300, height: 60 }, link: null, colour: null, stamp: "br" };
+    const plain = await renderPage(tour, base, null, { line: true, stamp: false }, { ...brand, stamp: null });
+    const stamped = await renderPage(tour, base, null, { line: true, stamp: false }, brand);
+    const data = dataOf(await stamped.text());
+    expect([data.brand, data.own?.corner]).toEqual([undefined, "br"]);
+    expect(plain.headers.get("content-security-policy")).toBe(contentSecurityPolicy(base));
+    expect(stamped.headers.get("content-security-policy")).toBe(contentSecurityPolicy(base).replace(`img-src ${base};`, `img-src ${base} 'self';`));
+    expect(stamped.headers.get("cache-control")).toBe(PAGE_CACHE);
+  });
+});
+
+describe("the stamp's stylesheet and the share pages' stamp script", () => {
+  it("the own stamp's logo has fixed sizes first and the sizes by the picture after, never through a custom property, and fixed sizes where container units are unknown; never unbounded", () => {
+    const own = STAMP_CSS.slice(STAMP_CSS.indexOf("/* The own stamp"));
+    const logoRule = /\.ms-stamp\.ms-own \.ms-logo \{ ([^}]*) \}/.exec(own)![1];
+    expect(logoRule).toBe("display: block; flex: none; width: auto; height: auto; max-height: 28px; max-width: 120px; max-height: clamp(12px, calc(8px + 2cqw), 28px); max-width: calc(100cqw / 3 - 15px);");
+    expect(logoRule.indexOf("max-height: 28px")).toBeLessThan(logoRule.indexOf("max-height: clamp("));
+    expect(logoRule.indexOf("max-width: 120px")).toBeLessThan(logoRule.indexOf("max-width: calc("));
+    expect(logoRule).not.toContain("var(");
+    expect(own).toContain(".ms-trial .ms-stamp.ms-own { height: auto; max-width: 140px; max-width: calc(100cqw / 3); padding: 4px 6px; padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.3); }");
+    expect(own).toContain("@supports not (container-type: size) { .ms-trial .ms-stamp.ms-own { max-width: 140px; padding: 4px 6px; } .ms-stamp.ms-own .ms-logo { max-height: 28px; max-width: 120px; } }");
+    // Hidden until its logo has loaded.
+    expect(own).toContain(".ms-trial .ms-stamp.ms-own:not(.ms-ready) { visibility: hidden; }");
+    // On image and clip pages the picture's box clips the stamp's layer.
+    expect(SHARE_STAMP_CSS.startsWith(".ms-pic { position: relative; max-width: 100%; line-height: 0; overflow: hidden; }")).toBe(true);
+  });
+
+  it("the stamp script (/s/stamp.js) shows a chip once its logo has loaded and takes the stamp away when the logo cannot be loaded", () => {
+    type El = { classList: Set<string> & { contains?: (c: string) => boolean }; parentNode: El | null; removed?: boolean; complete?: boolean; naturalWidth?: number; listeners?: Record<string, () => void> };
+    const run = (logo: Partial<El>) => {
+      const stage: El = { classList: new Set(), parentNode: null };
+      const layer: El = { classList: new Set(["ms-trial"]), parentNode: stage };
+      const chip: El = { classList: new Set(["ms-stamp", "ms-own"]), parentNode: layer };
+      const img = { classList: new Set(["ms-logo"]), parentNode: chip, listeners: {} as Record<string, () => void>, ...logo, addEventListener(t: string, f: () => void) { this.listeners[t] = f; } };
+      for (const e of [stage, layer, chip, img]) (e.classList as unknown as { contains: (c: string) => boolean }).contains = (c: string) => e.classList.has(c);
+      (stage as unknown as { removeChild: (c: El) => void }).removeChild = (c: El) => (c.removed = true);
+      const document = { getElementsByClassName: (c: string) => (c === "ms-logo" ? [img] : []), getElementById: () => null };
+      new Function("document", OWN_STAMP_JS)(document);
+      return { chip, layer, img };
+    };
+    expect(run({ complete: true, naturalWidth: 300 }).chip.classList.has("ms-ready")).toBe(true);
+    expect(run({ complete: true, naturalWidth: 0 }).layer.removed).toBe(true);
+    const later = run({ complete: false });
+    expect(later.chip.classList.has("ms-ready")).toBe(false);
+    later.img.listeners.load();
+    expect(later.chip.classList.has("ms-ready")).toBe(true);
+    const broken = run({ complete: false });
+    broken.img.listeners.error();
+    expect([broken.layer.removed, broken.chip.classList.has("ms-ready")]).toEqual([true, false]);
   });
 });
 

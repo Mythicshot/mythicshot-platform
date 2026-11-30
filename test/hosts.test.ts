@@ -260,6 +260,7 @@ const ROWS: Record<string, Row> = {
   "GET /s/share.js": media("/s/share.js", 200),
   // The trial stamp's stylesheet, linked only by a page that carries the stamp.
   "GET /s/stamp.css": media("/s/stamp.css", 200),
+  "GET /s/stamp.js": media("/s/stamp.js", 200),
   // The workspace's logo on an image or clip page, and the stylesheet such a page links (src/workspace-brand.ts).
   "GET /s/logo/:file": media(`/s/logo/${"0123456789abcdef".repeat(2)}.png`, 404),
   "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": media("/s/brand/0f766e.css", 200),
@@ -432,8 +433,8 @@ describe("the host-routing matrix", () => {
     // 15, the eight routes of shared items, the read of who may view one, a tour's chapters read and changed, and a token ending itself.
     expect(API_KEYS.length).toBe(28);
     expect(WIZARD_KEYS.length).toBe(5);
-    // The shared items' routes are the media routes (with the trial stamp's stylesheet, and the brand's logo and stylesheet), and the img address has them and health alone.
-    expect(MEDIA_KEYS.length).toBe(22);
+    // The shared items' routes are the media routes (with the trial stamp's stylesheet, the brand's logo and stylesheet, and the own stamp's script), and the img address has them and health alone.
+    expect(MEDIA_KEYS.length).toBe(23);
     expect(KEYS.filter((k) => HOST_RULES[k] === "media")).toEqual(MEDIA_KEYS);
     for (const key of KEYS) if (key !== "GET /healthz" && !MEDIA_KEYS.includes(key) && !BRAND_EVERY_KEYS.includes(key)) expect(ROWS[key].img, key).toBe(404);
     for (const key of BRAND_EVERY_KEYS) expect([ROWS[key].one, ROWS[key].tours, ROWS[key].app, ROWS[key].img, ROWS[key].unknown], key).toEqual([200, 200, 200, 200, 421]);

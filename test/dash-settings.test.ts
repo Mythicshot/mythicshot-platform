@@ -108,6 +108,8 @@ const SETTINGS_WORDING = [
   "Your logo",
   "The logo above, on a small dark chip. It links where the logo leads.",
   "Add a logo above first.",
+  // UNAPPROVED wording (STAMP_KEPT_WORDS), shown only while "Your logo" stays chosen with no logo.
+  "Your logo stays chosen, and the stamp comes back when you add a logo.",
   "Corner",
   "Top left",
   "Top right",

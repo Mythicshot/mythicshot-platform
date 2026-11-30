@@ -259,6 +259,8 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "GET /s/share.js": "media",
   // The trial stamp's stylesheet (src/stamp.ts), linked only by a page that carries the stamp.
   "GET /s/stamp.css": "media",
+  // The own stamp's script (src/stamp.ts), linked only by a page with an own stamp.
+  "GET /s/stamp.js": "media",
   // The workspace's logo on an image or clip page, checked on every request, and the brand's
   // stylesheet such a page links (src/workspace-brand.ts): where the pages are.
   "GET /s/logo/:file": "media",

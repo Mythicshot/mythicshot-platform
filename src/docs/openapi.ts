@@ -151,6 +151,7 @@ export const UNDOCUMENTED_ROUTES: Readonly<Record<string, string>> = {
   "GET /s/logo/:file": "a workspace's logo in the header of its shared items' pages, checked on every request and gone at once when it is removed or replaced",
   "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": "the stylesheet a shared item's page with its workspace's brand links: the logo's box and the colour of its links, written from its address alone",
   "GET /s/stamp.css": "the stylesheet of the trial stamp a shared item's page draws over its picture, fixed text",
+  "GET /s/stamp.js": "the script a shared item's page with its workspace's own stamp loads, which shows the stamp once its logo has loaded, fixed text",
   "GET /i/:name/signout": "the page \"Not you?\" under a restricted image leads to, for people in a browser; it calls the media viewer sign-out request described here",
   "GET /r/:name/signout": "the page \"Not you?\" under a restricted clip leads to, for people in a browser; it calls the media viewer sign-out request described here",
   "GET /s/view": "the page a viewer link for an image or clip opens, for people in a browser; it calls the media viewer check and complete requests described here",

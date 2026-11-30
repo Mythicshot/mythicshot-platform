@@ -355,7 +355,8 @@ describe("the brand card", () => {
       "Your own stamp",
       "Your logo in a corner of the picture on your tours, images and clips. The page draws it; your files and downloads stay clean.",
       "No stampNothing over the picture.",
-      "Your logoThe logo above, on a small dark chip. It links where the logo leads.Add a logo above first.",
+      // The stand-in document reads a label's whole text, its hidden lines too (the kept line is hidden here).
+      "Your logoThe logo above, on a small dark chip. It links where the logo leads.Add a logo above first.Your logo stays chosen, and the stamp comes back when you add a logo.",
       "Top left",
       "Top right",
       "Bottom left",
@@ -512,13 +513,22 @@ describe("the own stamp card", () => {
   });
   const preview = (tab: Tab) => ({ shown: tab.$("pv-stamp").shown, className: tab.$("pv-stamp").className, own: tab.$("pv-own").shown ? srcOf(tab, "pv-own") : null, ours: tab.$("pv-ms").shown });
 
-  it("without a logo: \"Your logo\" disabled with the line that says why, the corners inert, no stamp in the preview", async () => {
-    const tab = settings({ [`GET ${BRAND}`]: brand({ stamp: true, corner: "tl" }) });
+  it("without a logo: \"Your logo\" disabled with the line that says why, the corners inert, no stamp in the preview; a choice kept from before shows as chosen with one line more, and \"No stamp\" switches it off", async () => {
+    const plain = settings({ [`GET ${BRAND}`]: brand() });
+    await plain.settle();
+    expect(stampOf(plain)).toEqual({ none: true, logo: false, logoDisabled: true, needLogo: true, corners: true, corner: ["br"] });
+    expect(plain.$("stamp-kept").shown).toBe(false);
+    const tab = settings({ [`GET ${BRAND}`]: brand({ stamp: true, corner: "tl" }), [`PUT ${STAMP}`]: brand({ stamp: false, corner: "tl" }) });
     await tab.settle();
-    // The stored choice is kept, and nothing shows without a logo.
-    expect(stampOf(tab)).toEqual({ none: true, logo: false, logoDisabled: true, needLogo: true, corners: true, corner: ["tl"] });
+    // The stored choice is shown as it is, and nothing shows without a logo.
+    expect(stampOf(tab)).toEqual({ none: false, logo: true, logoDisabled: true, needLogo: true, corners: true, corner: ["tl"] });
+    expect([tab.$("stamp-kept").shown, tab.$("stamp-kept").textContent]).toEqual([true, "Your logo stays chosen, and the stamp comes back when you add a logo."]);
     expect(preview(tab)).toEqual({ shown: false, className: "pv-stamp br", own: null, ours: false });
     expect(tab.$("stamp-lock").shown).toBe(false);
+    tab.$("stamp-none").click();
+    await tab.settle();
+    expect(tab.fetched.filter((f) => f.method === "PUT").map((f) => f.body)).toEqual(['{"stamp":false,"corner":"tl"}']);
+    expect([stampOf(tab).none, tab.$("stamp-kept").shown, tab.$("stamp-message").textContent]).toEqual([true, false, SAVED]);
   });
 
   it("with a logo: choosing it and a corner saves each at once with the anti-forgery header, says Saved., and the preview follows; a failure puts the card back", async () => {
@@ -563,7 +573,8 @@ describe("the own stamp card", () => {
     expect(preview(tab)).toEqual({ shown: true, className: "pv-stamp bl", own: `${LOGO}?v=${VERSION}`, ours: false });
     tab.$("logo-remove").click();
     await tab.settle();
-    expect(stampOf(tab)).toMatchObject({ none: true, logoDisabled: true, needLogo: true });
+    expect(stampOf(tab)).toMatchObject({ logo: true, logoDisabled: true, needLogo: true });
+    expect(tab.$("stamp-kept").shown).toBe(true);
     expect(preview(tab)).toMatchObject({ shown: false, own: null });
   });
 
@@ -574,11 +585,23 @@ describe("the own stamp card", () => {
       lapsed: ["Your own stamp comes with Mythicshot Essentials.", true],
     } as const;
     for (const [locked, [text, plans]] of Object.entries(want)) {
-      const tab = settings({ [`GET ${BRAND}`]: brand({ logo: STORED, stamp: true, allowed: false, locked }) });
+      const tab = settings({ [`GET ${BRAND}`]: brand({ logo: STORED, stamp: false, allowed: false, locked }) });
       await tab.settle();
       expect([(tab.$("stamp-fields") as unknown as { inert?: boolean }).inert, tab.$("stamp-lock").shown, tab.$("stamp-lock-text").textContent, tab.$("stamp-plans").shown], locked).toEqual([true, true, text, plans]);
       expect(preview(tab), locked).toEqual(locked === "trial" ? { shown: true, className: "pv-stamp br", own: null, ours: true } : { shown: false, className: "pv-stamp br", own: null, ours: false });
     }
+  });
+
+  it("a plan without it and a stamp stored as on: the stored state, \"Your logo\" disabled, the corners inert, and \"No stamp\" the one choice that works", async () => {
+    const tab = settings({ [`GET ${BRAND}`]: brand({ logo: STORED, stamp: true, corner: "tr", allowed: false, locked: "personal" }), [`PUT ${STAMP}`]: brand({ logo: STORED, stamp: false, corner: "tr", allowed: false, locked: "personal" }) });
+    await tab.settle();
+    expect([(tab.$("stamp-fields") as unknown as { inert?: boolean }).inert, tab.$("stamp-lock").shown, tab.$("stamp-none").disabled]).toEqual([false, true, false]);
+    expect(stampOf(tab)).toEqual({ none: false, logo: true, logoDisabled: true, needLogo: false, corners: true, corner: ["tr"] });
+    tab.$("stamp-none").click();
+    await tab.settle();
+    expect(tab.fetched.filter((f) => f.method === "PUT").map((f) => [f.path, f.body])).toEqual([[STAMP, '{"stamp":false,"corner":"tr"}']]);
+    // Off now: the card is locked as for any plan without it.
+    expect([(tab.$("stamp-fields") as unknown as { inert?: boolean }).inert, stampOf(tab).none, tab.$("stamp-message").textContent]).toEqual([true, true, SAVED]);
   });
 });
 

@@ -433,7 +433,7 @@ function stateOf(s: Pick<Own, "stored" | "rule">) {
     locked: s.rule.lock,
     stamp: st.stamp === 1,
     corner: cornerOf(st.corner),
-    stamp_shown: ownStampOf(s.rule, { hash: logo === null ? null : st.hash, stamp: st.stamp, corner: st.corner }) !== null,
+    stamp_shown: ownStampOf(s.rule, { hash: st.hash, stamp: st.stamp, corner: st.corner }) !== null,
   };
 }
 
@@ -609,10 +609,11 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
   /**
    * PUT /api/v1/workspace/brand/stamp {"stamp": true|false, "corner": "tl"|"tr"|"bl"|"br"}: the
    * own stamp's choice and corner of the session's own workspace. A session alone, from the
-   * site's own page (origin and anti-forgery header), counted per workspace. Refused for a plan
-   * that does not show a brand, and "stamp": true for a workspace without a logo (409
-   * brand_no_logo); "stamp": false is never refused for the logo. One audit row, ids only, when a
-   * stored value changed. The refusals that change nothing come before the count.
+   * site's own page (origin and anti-forgery header), counted per workspace. Turning it on
+   * ("stamp": true) is refused for a plan that does not show a brand (409 brand_not_in_plan) and
+   * for a workspace without a logo (409 brand_no_logo); "stamp": false is never refused, for the
+   * plan or the logo, as removing the logo never is. One audit row, ids only, when a stored value
+   * changed. The refusals that change nothing come before the count.
    */
   app.put(BRAND_STAMP_PATH, async (c) => {
     const req = c.req.raw;
@@ -632,8 +633,8 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
     if (s === null) return noWorkspace();
     if (s === "before") return notYet();
     if (!s.stampReady) return stampNotYet();
-    if (!s.rule.allowed) return notInPlan();
-    if (on && s.stored.key === null) return noLogoYet();
+    if (on && !s.rule.allowed) return notInPlan();
+    if (on && s.stored.hash === null) return noLogoYet();
     const limit = await hitLimit(deps, LIMITS_BRAND.stamp, await workspaceKey(auth.workspaceId));
     if (limit.over) return tooOften(limit.retryAfterSeconds);
     const st = s.stored;
@@ -642,7 +643,7 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
         await deps.db.batch([
           {
             // Turned on only while a logo is still set: a removal meanwhile leaves the row as it was.
-            sql: "UPDATE workspace SET brand_stamp = ?, brand_stamp_corner = ? WHERE id = ? AND (brand_stamp IS NOT ? OR brand_stamp_corner IS NOT ?) AND (? IS NULL OR brand_logo_key IS NOT NULL)",
+            sql: "UPDATE workspace SET brand_stamp = ?, brand_stamp_corner = ? WHERE id = ? AND (brand_stamp IS NOT ? OR brand_stamp_corner IS NOT ?) AND (? IS NULL OR brand_logo_hash IS NOT NULL)",
             params: [stampValue, cornerValue, auth.workspaceId, stampValue, cornerValue, stampValue],
           },
           auditStatement(deps, { event: "brand_stamp_changed", userId: auth.session.userId, workspaceId: auth.workspaceId }, { onlyAfterOneChange: true }),
@@ -653,7 +654,8 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
         const again = await ownOf(deps, auth.workspaceId);
         if (again === null) return noWorkspace();
         if (again === "before") return notYet();
-        if (on && again.stored.key === null) return noLogoYet();
+        if (on && !again.rule.allowed) return notInPlan();
+        if (on && again.stored.hash === null) return noLogoYet();
         return json(200, stateOf(again));
       }
     }

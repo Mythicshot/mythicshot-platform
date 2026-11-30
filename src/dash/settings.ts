@@ -35,7 +35,8 @@
 // /api/v1/workspace/brand/stamp), "Saved." after it. Without a logo "Your logo" is disabled with
 // the line that says so; a logo sent or removed in the brand card updates this card at once (every
 // brand answer carries the stamp). A plan without a brand sees its fields inert and a lock line, a
-// trial's saying it shows the Mythicshot stamp; "See the plans" as for the brand card. The preview
+// trial's saying it shows the Mythicshot stamp; "See the plans" as for the brand card; a stamp stored as
+// on can still be switched off there ("No stamp" stays usable), as the request allows. The preview
 // shows the stamp in the chosen corner with the session's own logo address, and the Mythicshot
 // stamp for a trial.
 //
@@ -149,6 +150,12 @@ export const STAMP_WORDS = {
   trialLock: "A trial shows the Mythicshot stamp. Your own stamp comes with Mythicshot Essentials.",
 } as const;
 
+/**
+ * UNAPPROVED wording: the line under "Your logo" while it is stored as chosen but no logo is set
+ * (removing the logo keeps the choice). Proposed by the builder; the owner has not approved it yet.
+ */
+export const STAMP_KEPT_WORDS = "Your logo stays chosen, and the stamp comes back when you add a logo.";
+
 /** The colour the preview's sketch uses while each tour keeps its own, and the picker's first colour, as the mockup has them. */
 const SKETCH_ACCENT = "#7b5cff";
 const FIRST_COLOUR = "#0f766e";
@@ -187,12 +194,13 @@ const STAMP_CARD = `    <div class="card" id="card-stamp">
       <div class="lockable" id="stamp-fields">
         <fieldset class="opts"><legend class="field-label">${w(STAMP_WORDS.stamp)}</legend>
           <label class="opt"><input type="radio" name="stamp" id="stamp-none" value="none" checked><span class="opt-text"><span class="opt-name">${w(STAMP_WORDS.noneName)}</span><span class="opt-d">${w(STAMP_WORDS.noneText)}</span></span></label>
-          <label class="opt"><input type="radio" name="stamp" id="stamp-logo" value="logo" aria-describedby="need-logo"><span class="opt-text"><span class="opt-name">${w(STAMP_WORDS.logoName)}</span><span class="opt-d">${w(STAMP_WORDS.logoText)}</span><span class="opt-no" id="need-logo" hidden>${w(STAMP_WORDS.needLogo)}</span></span></label>
+          <label class="opt"><input type="radio" name="stamp" id="stamp-logo" value="logo" aria-describedby="need-logo"><span class="opt-text"><span class="opt-name">${w(STAMP_WORDS.logoName)}</span><span class="opt-d">${w(STAMP_WORDS.logoText)}</span><span class="opt-no" id="need-logo" hidden>${w(STAMP_WORDS.needLogo)}</span><span class="opt-d" id="stamp-kept" hidden>${w(STAMP_KEPT_WORDS)}</span></span></label>
         </fieldset>
-        <span class="field-label" id="corner-label">${w(STAMP_WORDS.corner)}</span>
-        <div class="corners" id="corners" role="radiogroup" aria-labelledby="corner-label" aria-describedby="corner-hint">
+        <fieldset class="opts" aria-describedby="corner-hint"><legend class="field-label">${w(STAMP_WORDS.corner)}</legend>
+        <div class="corners" id="corners">
 ${STAMP_CORNERS.map((c) => `          <label><input type="radio" name="corner" id="corner-${c}" value="${c}"${c === "br" ? " checked" : ""}><span>${w(STAMP_WORDS.corners[c])}</span></label>`).join("\n")}
         </div>
+        </fieldset>
         <p class="hint" id="corner-hint">${w(STAMP_WORDS.hint)}</p>
         <p class="message" id="stamp-message" role="status" aria-live="polite" hidden></p>
       </div>
@@ -406,35 +414,39 @@ export const SETTINGS_JS = `(function () {
     return "br";
   }
 
-  // The own stamp as the answer says (every brand answer carries it): the choice and the corner,
-  // "Your logo" disabled with the line that says why while no logo is set, the fields inert with
-  // the lock line while the plan shows no brand, and the corners inert while no stamp is chosen.
+  // The own stamp as the answer says (every brand answer carries it): the stored choice and corner
+  // as they are. "Your logo" is disabled while no logo is set (with the line that says why, and
+  // one more while it stays chosen) or while the plan shows no brand; the fields are inert with the
+  // lock line while the plan shows no brand, except that a stamp stored as on can always be
+  // switched off ("No stamp" stays usable); the corners can be changed only while the stamp can show.
   function showStamp(d) {
     lastStamp = d;
     var locked = typeof d.locked === "string" && BRAND_LOCKS.indexOf(d.locked) !== -1 ? d.locked : null;
     var version = d.logo !== null && typeof d.logo === "object" && typeof d.logo.version === "string" && VERSION.test(d.logo.version) ? d.logo.version : null;
     stamp = { allowed: d.allowed === true && d.locked === null, on: d.stamp === true, corner: CORNERS.indexOf(d.corner) !== -1 ? d.corner : "br", version: version, trial: locked === "trial" };
-    $("stamp-fields").inert = !stamp.allowed;
+    $("stamp-fields").inert = !stamp.allowed && !stamp.on;
     $("stamp-lock-text").textContent = stamp.allowed || locked === null ? "" : locked === "trial" ? STAMP_TRIAL_LOCK : STAMP_LOCK;
     $("stamp-plans").hidden = stamp.allowed || PLAN_LOCKS.indexOf(locked) === -1;
     $("stamp-lock").hidden = stamp.allowed || locked === null;
-    $("stamp-logo").disabled = version === null;
+    $("stamp-logo").disabled = version === null || !stamp.allowed;
     $("need-logo").hidden = version !== null;
-    if (stamp.on && version !== null) $("stamp-logo").checked = true;
+    $("stamp-kept").hidden = !(stamp.on && version === null);
+    if (stamp.on) $("stamp-logo").checked = true;
     else $("stamp-none").checked = true;
     for (var i = 0; i < CORNERS.length; i++) $("corner-" + CORNERS[i]).checked = CORNERS[i] === stamp.corner;
-    $("corners").inert = !$("stamp-logo").checked;
+    $("corners").inert = !(stamp.allowed && version !== null && stamp.on);
     sketchStamp();
   }
 
   // A change of either choice is saved at once; a change while one runs is put back by its answer. A failure puts the card
   // back as the server last said and says the failure sentence; a 409 asks the brand again.
+  // Switching the stamp off is always sent; switching it on only while the plan shows it.
   function saveStamp() {
-    if (!stamp.allowed || stampBusy) return;
     var on = $("stamp-logo").checked;
+    if (stampBusy || (on && !stamp.allowed)) return;
     var message = $("stamp-message");
     sayIn(message, "");
-    $("corners").inert = !on;
+    $("corners").inert = !(on && stamp.allowed && stamp.version !== null);
     sketchStamp();
     stampBusy = true;
     $("stamp-fields").setAttribute("aria-busy", "true");

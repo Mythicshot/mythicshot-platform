@@ -440,6 +440,7 @@ const OPEN: Record<string, { reason: string; samples: (w: World) => Sample[]; by
   },
   "GET /s/share.css": { reason: "the shared-item pages' stylesheet, fixed text", samples: () => [{ method: "GET", path: "/s/share.css" }] },
   "GET /s/stamp.css": { reason: "the trial stamp's stylesheet, fixed text", samples: () => [{ method: "GET", path: "/s/stamp.css" }] },
+  "GET /s/stamp.js": { reason: "the own stamp's script on a shared item's page, fixed text", samples: () => [{ method: "GET", path: "/s/stamp.js" }] },
   // A workspace's logo (src/workspace-brand.ts): found by the 128-bit name its own row holds now, never by an id; any other name is the one 404.
   "GET /s/logo/:file": { reason: "a workspace's logo for its shared items' pages, by the random name its row holds now, never by an id", samples: (w) => [{ method: "GET", path: `/s/logo/${w.a.ids.brandLogo}` }, { method: "GET", path: `/s/logo/${w.b.ids.brandLogo}` }, { method: "GET", path: `/s/logo/${"0".repeat(32)}.png` }, { method: "GET", path: `/s/logo/${w.a.workspaceId}` }] },
   "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": { reason: "a shared item's page's brand stylesheet, written from its address alone", samples: () => [{ method: "GET", path: "/s/brand/logo.css" }, { method: "GET", path: "/s/brand/0f766e.css" }] },

@@ -494,7 +494,7 @@ h1 { font-size: 20px; line-height: 28px; font-weight: 700; margin: 0 0 4px; }
 .colour-hex { max-width: 120px; font-variant-numeric: tabular-nums; }
 /* The own stamp card (Plan 16, its approved mockup): the line under "Your logo" while no logo is set, and the four corners as a two by two grid of choices, inert and faded while no stamp is chosen. */
 .opt-no { display: block; margin-top: 4px; color: var(--caution-text); font-size: 13px; }
-.opt-no[hidden] { display: none; }
+.opt-no[hidden], .opt-d[hidden] { display: none; }
 .corners { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-width: 320px; }
 .corners[inert] { opacity: .5; }
 .corners label { position: relative; display: block; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); font-size: 14px; cursor: pointer; text-align: center; }

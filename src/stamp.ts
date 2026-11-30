@@ -63,7 +63,7 @@ export const STAMP_MARK: readonly { tag: "polygon" | "circle"; attrs: Readonly<R
  * and `logo` its picture. A corner class moves the chip from the bottom right corner (no class)
  * to that corner; `off` hides it.
  */
-export const STAMP_CLASS = { layer: "ms-trial", link: "ms-stamp", mark: "ms-mark", word: "ms-word", own: "ms-own", logo: "ms-logo", off: "ms-off" } as const;
+export const STAMP_CLASS = { layer: "ms-trial", link: "ms-stamp", mark: "ms-mark", word: "ms-word", own: "ms-own", logo: "ms-logo", ready: "ms-ready", off: "ms-off" } as const;
 /** The class of each corner; the bottom right one is where the chip stands without a class. */
 export const STAMP_CORNER_CLASS: Readonly<Record<StampCorner, string>> = { tl: "ms-tl", tr: "ms-tr", bl: "ms-bl", br: "ms-br" };
 
@@ -77,9 +77,11 @@ export function stampHtml(): string {
 
 /**
  * The own stamp's size rules: the logo at most 28 px tall and the chip at most a third of the
- * picture's width, smaller on a narrower picture, and left out on a picture under 200 px wide.
+ * picture's width, smaller on a narrower picture, and left out on a picture under 200 px wide. The logo's room is a third of the
+ * picture less paddingPx (more than the chip's padding at any size); a browser without container units keeps 28 px by fallbackLogoPx
+ * for the logo and fallbackChipPx for the chip.
  */
-export const OWN_STAMP = { logoMaxPx: 28, logoMinPx: 12, widthShare: 3, minPicturePx: 200 } as const;
+export const OWN_STAMP = { logoMaxPx: 28, logoMinPx: 12, widthShare: 3, minPicturePx: 200, paddingPx: 15, fallbackLogoPx: 120, fallbackChipPx: 140 } as const;
 
 /** What the own stamp shows: the logo's address on this page's own origin, its size in pixels, its accessible name (brandLabel), the brand's link or null, and the corner. */
 export type OwnStamp = { src: string; width: number; height: number; label: string; link: string | null; corner: StampCorner };
@@ -129,8 +131,38 @@ export const STAMP_CSS = `/* The trial stamp (src/stamp.ts): a layer over the pi
 .${STAMP_CLASS.link} .${STAMP_CLASS.mark} { display: block; flex: none; width: calc(var(--ms-h) * 0.7); height: calc(var(--ms-h) * 0.7); }
 .${STAMP_CLASS.link} .${STAMP_CLASS.word} { display: block; flex: none; width: auto; height: calc(var(--ms-h) * 0.62); max-width: none; max-height: none; }
 @container ms-pic (max-width: ${STAMP_NARROW_PX}px) { .${STAMP_CLASS.link} .${STAMP_CLASS.word} { display: none; } }
-/* The own stamp (src/workspace-brand.ts): the same chip around the workspace's logo. */
-.${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own} { --ms-logo: clamp(${OWN_STAMP.logoMinPx}px, calc(8px + 2cqw), ${OWN_STAMP.logoMaxPx}px); height: auto; max-width: calc(100cqw / ${OWN_STAMP.widthShare}); padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.3); }
-.${STAMP_CLASS.link}.${STAMP_CLASS.own} .${STAMP_CLASS.logo} { display: block; flex: none; width: auto; height: auto; max-width: calc(100cqw / ${OWN_STAMP.widthShare} - var(--ms-h) * 0.6); max-height: var(--ms-logo); }
+/* The own stamp (src/workspace-brand.ts): the same chip around the workspace's logo. Fixed sizes first, which a browser without container units keeps; then the sizes by the picture, written out with no custom property, so a browser that cannot read them drops them whole. Hidden until its logo has loaded (ms-ready). */
+.${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own} { height: auto; max-width: ${OWN_STAMP.fallbackChipPx}px; max-width: calc(100cqw / ${OWN_STAMP.widthShare}); padding: 4px 6px; padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.3); }
+.${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own}:not(.${STAMP_CLASS.ready}) { visibility: hidden; }
+.${STAMP_CLASS.link}.${STAMP_CLASS.own} .${STAMP_CLASS.logo} { display: block; flex: none; width: auto; height: auto; max-height: ${OWN_STAMP.logoMaxPx}px; max-width: ${OWN_STAMP.fallbackLogoPx}px; max-height: clamp(${OWN_STAMP.logoMinPx}px, calc(8px + 2cqw), ${OWN_STAMP.logoMaxPx}px); max-width: calc(100cqw / ${OWN_STAMP.widthShare} - ${OWN_STAMP.paddingPx}px); }
 @container ms-pic (max-width: ${OWN_STAMP.minPicturePx - 0.02}px) { .${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own} { display: none; } }
+@supports not (container-type: size) { .${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own} { max-width: ${OWN_STAMP.fallbackChipPx}px; padding: 4px 6px; } .${STAMP_CLASS.link}.${STAMP_CLASS.own} .${STAMP_CLASS.logo} { max-height: ${OWN_STAMP.logoMaxPx}px; max-width: ${OWN_STAMP.fallbackLogoPx}px; } }
+`;
+
+/**
+ * The own stamp's script on an image or clip page (src/media-page.ts, served as /s/stamp.js and
+ * linked only by a page with an own stamp; the page's script-src 'self' takes it): it shows the
+ * chip once its logo has loaded (ms-ready; the stylesheet hides it until then, so no empty chip),
+ * and a logo that cannot be loaded takes its stamp with it, so no broken one is left. Fixed text.
+ */
+export const OWN_STAMP_JS = `(function () {
+  "use strict";
+  var logos = document.getElementsByClassName("${STAMP_CLASS.logo}");
+  for (var i = logos.length - 1; i >= 0; i--) {
+    (function (logo) {
+      var chip = logo.parentNode;
+      var layer = chip && chip.parentNode;
+      if (!chip || !layer || !chip.classList || !chip.classList.contains("${STAMP_CLASS.own}")) return;
+      function ready() { chip.classList.add("${STAMP_CLASS.ready}"); }
+      function gone() { if (layer.parentNode) layer.parentNode.removeChild(layer); }
+      if (logo.complete) {
+        if (logo.naturalWidth > 0) ready();
+        else gone();
+        return;
+      }
+      logo.addEventListener("load", ready);
+      logo.addEventListener("error", gone);
+    })(logos[i]);
+  }
+})();
 `;

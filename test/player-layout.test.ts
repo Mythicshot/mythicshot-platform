@@ -209,6 +209,21 @@ describe("a stamp in any of the four corners (pure geometry)", () => {
     expect(results.filter((r) => r.endsWith("moved of 12")).every((r) => r.endsWith(": 3 moved of 12"))).toBe(true);
   });
 
+  it("keeps clear of the step's card too: a stamp moved to a top corner never sits under a card placed there", () => {
+    for (const [fw, fh] of SIZES) {
+      const { w, h } = embeddedPicture(fw, fh, 1280, 800);
+      const box = stampBoxAt(w, h, stampBox(w, h, STAMP_NARROW_PX), "br", "br");
+      // The hotspot and a button take the bottom edge; a card placed at the top right leaves only the top left.
+      const keep = [hotspotBox(w - 20, h - 20), ctaBox(w, h, Math.min(118, w - 18), 26, 9, { left: true, bottom: true })];
+      expect(stampCorner(w, h, box, "br", keep), `${fw}x${fh}`).toBe("tr");
+      const card: Rect = { x0: w * 0.55, y0: 8, x1: w - 8, y1: h * 0.45 };
+      expect(stampCorner(w, h, box, "br", [...keep, card]), `${fw}x${fh}`).toBe("tl");
+      expect(overlap(card, stampBoxAt(w, h, box, "br", "tl"), STAMP_GAP)).toBe(false);
+      // A card across the whole top: no corner is free.
+      expect(stampCorner(w, h, box, "br", [...keep, { x0: 8, y0: 8, x1: w - 8, y1: h * 0.45 }])).toBeNull();
+    }
+  });
+
   it("the own stamp is at most 28 px of logo and a third of the picture, shape kept, inside the picture", () => {
     for (const W of [200, 240, 375, 640, 880, 1280, 2000])
       for (const logo of [{ width: 400, height: 80 }, { width: 2048, height: 64 }, { width: 64, height: 64 }, { width: 20, height: 10 }, { width: 300, height: 1024 }])
@@ -235,8 +250,8 @@ describe("a stamp in any of the four corners (pure geometry)", () => {
     expect(ownStampBox(199.9, 120, LOGO, "br")).toBeNull();
     expect(ownStampBox(200, 120, LOGO, "br")).not.toBeNull();
     // The stylesheet's rules, which ownStampBox follows.
-    expect(STAMP_CSS).toContain("--ms-logo: clamp(12px, calc(8px + 2cqw), 28px); height: auto; max-width: calc(100cqw / 3); padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.3);");
-    expect(STAMP_CSS).toContain("max-width: calc(100cqw / 3 - var(--ms-h) * 0.6); max-height: var(--ms-logo);");
+    expect(STAMP_CSS).toContain("max-width: calc(100cqw / 3); padding: 4px 6px; padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.3);");
+    expect(STAMP_CSS).toContain("max-height: clamp(12px, calc(8px + 2cqw), 28px); max-width: calc(100cqw / 3 - 15px);");
     expect(STAMP_CSS).toContain("@container ms-pic (max-width: 199.98px) { .ms-trial .ms-stamp.ms-own { display: none; } }");
   });
 });

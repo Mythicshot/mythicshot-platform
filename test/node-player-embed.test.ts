@@ -16,7 +16,7 @@ import { offlinePageHtml } from "../src/export.ts";
 
 const TOURS = "https://tours.example.com";
 
-type Made = { tag: string; attrs: Record<string, string>; props: Record<PropertyKey, unknown>; children: unknown[]; classes: Set<string>; self?: unknown };
+type Made = { tag: string; attrs: Record<string, string>; props: Record<PropertyKey, unknown>; children: unknown[]; classes: Set<string>; listeners: Record<string, () => void>; self?: unknown };
 
 type Run = { made: Made[]; rootClasses: Set<string>; head: Made | undefined; fullscreen: string[] };
 
@@ -54,12 +54,13 @@ function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fulls
     contains: (c: string) => set.has(c),
   });
   const element = (tag: string): unknown => {
-    const m: Made = { tag, attrs: {}, props: {}, children: [], classes: new Set() };
+    const m: Made = { tag, attrs: {}, props: {}, children: [], classes: new Set(), listeners: {} };
     made.push(m);
     const store: Record<PropertyKey, unknown> = {
       tagName: tag.toUpperCase(),
       classList: classList(m.classes),
       setAttribute: (k: string, v: unknown) => (m.attrs[k] = String(v)),
+      addEventListener: (t: string, f: () => void) => (m.listeners[t] = f),
       getAttribute: (k: string) => m.attrs[k] ?? null,
       removeAttribute: (k: string) => delete m.attrs[k],
       append: (...kids: unknown[]) => m.children.push(...kids),
@@ -280,6 +281,25 @@ describe("the workspace's own stamp in the player", () => {
     const alone = runPlayer(pageHtml(TOUR, "", {}, { line: true, stamp: false }, { ...BRAND, link: null }), { top: "self", fullscreen: true });
     expect(chips(alone).map((m) => m.tag)).toEqual(["span"]);
     expect(alone.made.find((m) => m.props.className === "ms-logo")!.props.alt).toBe("Logo");
+  });
+
+  it("stays hidden until its logo has loaded, then shows; the load places the stamp again and lays out nothing else; a logo that fails takes the stamp away", () => {
+    const r = runPlayer(pageHtml(TOUR, "", {}, { line: true, stamp: false }, BRAND), { top: "self", fullscreen: true, hash: "#chapter-1-step-1" });
+    const [chip] = chips(r);
+    const img = r.made.find((m) => m.props.className === "ms-logo")!;
+    expect(chip.classes.has("ms-ready")).toBe(false);
+    const view = r.made.find((m) => m.props.className === "dp-view");
+    const before = JSON.stringify(view?.props ?? null);
+    expect(typeof img.listeners.load).toBe("function");
+    img.listeners.load();
+    expect(chip.classes.has("ms-ready")).toBe(true);
+    // Only the stamp moved: the view (the zoom) was not touched by the load.
+    expect(JSON.stringify(view?.props ?? null)).toBe(before);
+    expect(typeof img.listeners.error).toBe("function");
+    // The player's own source: the load runs placeStamp with the last geometry, never layout.
+    const src = PLAYER_JS.slice(PLAYER_JS.indexOf("own.logo?.addEventListener"), PLAYER_JS.indexOf("own.logo?.addEventListener") + 200);
+    expect(src).toContain("placeStamp(...lastStamp)");
+    expect(src).not.toContain("layout(");
   });
 
   it("never beside the trial stamp, never on the offline copy, and never from a data block the server did not write", async () => {

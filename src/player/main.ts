@@ -273,7 +273,7 @@ function stampEl(): StampEl {
 }
 
 /** A stamp over the picture: its layer, its chip (a link, or the own stamp's chip alone) and the corner it stands in when nothing is in the way. */
-type StampEl = { layer: HTMLElement; link: HTMLElement; home: StampCorner };
+type StampEl = { layer: HTMLElement; link: HTMLElement; home: StampCorner; logo?: HTMLImageElement };
 
 /**
  * The workspace's own stamp (src/stamp.ts, src/workspace-brand.ts), as the server writes it in the
@@ -315,7 +315,7 @@ function ownStampEl(v: unknown): StampEl | null {
   img.addEventListener("error", () => layer.remove());
   chip.append(img);
   layer.append(chip);
-  return { layer, link: chip, home };
+  return { layer, link: chip, home, logo: img };
 }
 
 /** An icon of the embedded header's buttons: strokes only, in the button's text colour. */
@@ -538,11 +538,18 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
   if (ctaEl) frame.append(ctaEl);
   // The stamp (the trial stamp, or the workspace's own) after it, so keyboard focus reaches the
   // owner's button first. render() moves the button back to the end of the frame from the menu;
-  // insertBefore keeps it ahead. An own stamp's logo takes its size once it has loaded, and the
-  // step is laid out again then, so its corner is chosen with its real box.
+  // insertBefore keeps it ahead. An own stamp's chip stays hidden (src/stamp.ts, until ms-ready)
+  // while its logo loads; once it has, only the stamp's corner is chosen again, with its real box
+  // and the step's last geometry (never a layout, which would snap a running zoom), and the chip
+  // shows already in its corner.
+  let lastStamp: Parameters<typeof placeStamp> | null = null;
   if (stamp) {
     frame.append(stamp.layer);
-    stamp.link.querySelector("img")?.addEventListener("load", () => layout(false));
+    const own = stamp;
+    own.logo?.addEventListener("load", () => {
+      if (lastStamp) placeStamp(...lastStamp);
+      own.link.classList.add(STAMP_CLASS.ready);
+    });
   }
   const card = el("div", "dp-card");
   card.setAttribute("role", "group");
@@ -1031,6 +1038,8 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
     const avoid = onStep() ? avoidFor(p.step, z, sz, cardData) : null;
     const aim = avoid && cardKind === "guide" ? aimFor(z, sz, cardData) : null;
     const cardBox = placeCard(sz, avoid, aim);
+    // The card's box over the picture, for the stamp to keep clear of; null once it docks under the picture.
+    let cardOver = cardBox;
     if (ctaEl && ctaEl.parentElement === frame && !ctaEl.hidden) {
       // Top right, unless the hotspot, the spotlight or the card is there: then another
       // corner. The button never covers the card or the card the button: if every corner
@@ -1041,12 +1050,16 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
       let corner = ctaCorner(sz.w, sz.h, ctaEl.offsetWidth, ctaEl.offsetHeight, inset, cardBox, keepClear);
       if (corner === null) {
         placeCard(sz, avoid, aim, true);
+        cardOver = null;
         corner = ctaCorner(sz.w, sz.h, ctaEl.offsetWidth, ctaEl.offsetHeight, inset, null, keepClear) ?? { left: false, bottom: false };
       }
       ctaEl.classList.toggle("left", corner.left);
       ctaEl.classList.toggle("bottom", corner.bottom);
     }
-    if (stamp) placeStamp(p.step, z, sz, avoid);
+    if (stamp) {
+      lastStamp = [p.step, z, sz, avoid, cardOver];
+      placeStamp(...lastStamp);
+    }
     if (!animate) {
       void view.offsetWidth;
       view.style.transition = "";
@@ -1069,17 +1082,18 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
    * of it) or the always-on button is under it there, the next free corner of stampCorner's
    * order (along its edge, then the opposite edge); hidden when no corner is free, so it never
    * covers any of them. Measured in the frame's pixels, as the hotspot, the spotlight and the
-   * button are. A chip the stylesheet leaves out (an own stamp on a picture under 200 px wide) has
-   * no box and stays as it is.
+   * button are, and the step's card over the picture (`card`), so a stamp moved to a top corner is
+   * never under a card placed there. A chip the stylesheet leaves out (an own stamp on a picture
+   * under 200 px wide) has no box and stays as it is.
    */
-  function placeStamp(st: PageStep, z: Zoomed, sz: { w: number; h: number }, avoid: Avoid | null): void {
+  function placeStamp(st: PageStep, z: Zoomed, sz: { w: number; h: number }, avoid: Avoid | null, cardAt: Rect | null): void {
     if (!stamp) return;
     const a = stamp.link;
     a.classList.remove(STAMP_CLASS.off, ...STAMP_CORNERS.map((c) => STAMP_CORNER_CLASS[c]));
     a.classList.add(STAMP_CORNER_CLASS[stamp.home]);
     if (a.offsetWidth === 0) return;
     const box = (e: HTMLElement): Rect => ({ x0: e.offsetLeft, y0: e.offsetTop, x1: e.offsetLeft + e.offsetWidth, y1: e.offsetTop + e.offsetHeight });
-    const keepClear: (Rect | null)[] = [hotspotFor(st, z, sz), avoid];
+    const keepClear: (Rect | null)[] = [hotspotFor(st, z, sz), avoid, cardAt];
     if (ctaEl && ctaEl.parentElement === frame && !ctaEl.hidden) keepClear.push(box(ctaEl));
     const corner = stampCorner(stamp.layer.clientWidth, stamp.layer.clientHeight, box(a), stamp.home, keepClear);
     if (corner !== stamp.home) a.classList.remove(STAMP_CORNER_CLASS[stamp.home]);
