@@ -18,6 +18,9 @@
 // PUB as they are, every binding it added (its own wins a name clash), a schedule under
 // "triggers", workers_dev when set, and any setting the template does not have. Comments in
 // the file are not kept. A secret's name (SECRET_NAMES, any case, any vars block) is never written.
+// A template entry the install lacks gets the install's name in its resource names, or stops
+// the run. Migrations name the binding DB, never a database name. Wrangler's list of bindings,
+// which prints every var's value, is left out of the output shown (bindingsFilter).
 //
 // Safety rules this script keeps:
 // - It never deletes a database, bucket, Worker or secret, and never recreates one that
@@ -68,9 +71,10 @@ const DOCS = {
 export type WranglerResult = { code: number; stdout: string; stderr: string };
 /**
  * Runs Wrangler with these arguments. `input` goes to its standard input (the only way a
- * secret is ever handed over); `show` echoes its output to the person as it runs.
+ * secret is ever handed over); `echo`, when given, gets its output as it comes (liveEcho
+ * shows it without the list of bindings).
  */
-export type Wrangler = (args: string[], opts?: { input?: string; show?: boolean }) => Promise<WranglerResult>;
+export type Wrangler = (args: string[], opts?: { input?: string; echo?: (chunk: string) => void }) => Promise<WranglerResult>;
 
 export type Io = {
   /** The repository checkout: wrangler.jsonc is read and wrangler.deploy.jsonc written here. */
@@ -238,7 +242,14 @@ export type Install = {
    * Informational: the file written is merged from the install's file itself (deployConfig).
    */
   keptVars?: Record<string, unknown>;
+  /** The database_name of the entry bound as DB, when it is not the install's name. */
+  databaseName?: string;
+  /** The buckets DRAFTS and PUB are bound to, when either is not the default name or has a jurisdiction. */
+  buckets?: { drafts?: Bucket; pub?: Bucket };
 };
+
+/** An R2 bucket by name, and its jurisdiction when it has one. */
+export type Bucket = { name: string; jurisdiction?: string };
 
 /** The two address vars this command keeps but never sets. */
 const HOST_VARS = ["TOURS_HOST", "APP_HOST"] as const;
@@ -299,6 +310,13 @@ export const KEPT_VARS = [
 
 /** The bindings wrangler.jsonc carries that this command names: their names come from the install. */
 const OWN_BINDINGS: Record<string, string[]> = { d1_databases: ["DB"], r2_buckets: ["DRAFTS", "PUB"] };
+/** The fields of those bindings that hold the install's own names and id: never a difference worth a line. */
+const OWN_FIELDS = ["database_name", "database_id", "bucket_name"];
+
+/** Fields of a binding entry that name a resource on the account (a bucket, a database, a queue, another Worker). */
+const RESOURCE_FIELDS = ["bucket_name", "preview_bucket_name", "database_name", "queue", "queue_name", "script_name", "service", "index_name", "dataset"];
+/** Fields of a binding entry that hold an id of a resource, which this command cannot know for an install. */
+const ID_FIELDS = ["database_id", "preview_database_id", "id", "preview_id", "namespace_id"];
 
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -310,29 +328,65 @@ function identity(x: unknown): string | null {
   return null;
 }
 
-/** Every binding name the install's file uses, with the top-level list it is in. */
-function bindingsOf(c: Json): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const [key, value] of Object.entries(c)) {
-    if (Array.isArray(value)) for (const x of value) if (isObject(x) && typeof x.binding === "string") out.set(x.binding, key);
-  }
+/** The binding name an entry at `path` gives the Worker: its "binding", or "name" in durable_objects.bindings. */
+function bindingName(x: unknown, path: string[]): string | null {
+  if (!isObject(x)) return null;
+  if (typeof x.binding === "string") return x.binding;
+  if (path.join(".") === "durable_objects.bindings" && typeof x.name === "string") return x.name;
+  return null;
+}
+
+/** Every binding name in a configuration, with each place it is (outside the vars blocks). */
+function bindingPlaces(c: Json): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const walk = (v: unknown, path: string[]) => {
+    if (Array.isArray(v)) {
+      for (const x of v) walk(x, path);
+      return;
+    }
+    if (!isObject(v)) return;
+    const n = bindingName(v, path);
+    if (n !== null) out.set(n, [...(out.get(n) ?? []), path.join(".")]);
+    for (const [k, x] of Object.entries(v)) if (k !== "vars") walk(x, [...path, k]);
+  };
+  for (const [k, v] of Object.entries(c)) if (k !== "vars") walk(v, [k]);
   return out;
 }
 
-type MergeCtx = { notes: string[]; installBindings: Map<string, string> };
+type MergeCtx = { notes: string[]; installBindings: Map<string, string[]>; templateName: string; installName: string };
+
+/** The kind of a value, for telling a changed setting from a setting of another shape. */
+const shape = (v: unknown) => (v === null ? "null" : Array.isArray(v) ? "list" : typeof v === "object" ? "object" : "plain");
 
 /**
- * One setting merged from the template (t) and the install's file (f). A setting only one of
- * them has is taken as it is. Two objects are merged key by key. Two lists are merged entry by
- * entry (mergeList). Two plain values: the template's, since a setting the template has is the
- * template's; the vars and workers_dev never come here.
+ * One setting merged from the template (t) and the install's file (f). A setting only the
+ * install has is taken as it is, each list entry once. A setting only the template has is
+ * taken with its new entries checked (mergeList). Two objects are merged key by key, two lists
+ * entry by entry. Two plain values: the install's inside a vars block, else the template's,
+ * since a setting the template has is the template's. Two values of different kinds, or a
+ * template null: the install's, with a line naming the setting.
  */
 function mergeValue(path: string[], t: unknown, f: unknown, ctx: MergeCtx): unknown {
-  if (f === undefined) return t;
-  // A setting only the install's file has is taken as it is, but with each list entry once.
   if (t === undefined) {
     if (Array.isArray(f)) return mergeList(path, [], f, ctx);
     if (isObject(f)) return Object.fromEntries(Object.entries(f).map(([k, v]) => [k, mergeValue([...path, k], undefined, v, ctx)]));
+    return f;
+  }
+  if (f === undefined) {
+    if (Array.isArray(t)) return mergeList(path, t, [], ctx);
+    if (isObject(t)) {
+      // An object-shaped binding (such as "ai") whose name the install already uses elsewhere is left out.
+      const n = bindingName(t, path);
+      if (n !== null && ctx.installBindings.has(n)) {
+        ctx.notes.push(`Kept your binding ${n} in ${ctx.installBindings.get(n)!.join(", ")}; the binding of the same name in ${path.join(".")} in ${BASE_CONFIG} was not added.`);
+        return undefined;
+      }
+      return Object.fromEntries(Object.entries(t).map(([k, v]) => [k, mergeValue([...path, k], v, undefined, ctx)]));
+    }
+    return t;
+  }
+  if (t === null || shape(t) !== shape(f)) {
+    ctx.notes.push(`Kept your ${path.join(".")} as it is: ${BASE_CONFIG} has a different kind of value there.`);
     return f;
   }
   if (Array.isArray(t) && Array.isArray(f)) return mergeList(path, t, f, ctx);
@@ -341,18 +395,40 @@ function mergeValue(path: string[], t: unknown, f: unknown, ctx: MergeCtx): unkn
     for (const k of new Set([...Object.keys(t), ...Object.keys(f)])) out[k] = mergeValue([...path, k], t[k], f[k], ctx);
     return out;
   }
-  return t;
+  return path.includes("vars") ? f : t;
+}
+
+/**
+ * A template entry the install lacks, with the install's names: every resource name that is the
+ * template's worker name or starts with it and a hyphen gets the install's name in its place.
+ * Null when the entry names a resource that does not follow that rule, or holds an id: such an
+ * entry cannot be added for the install by this command.
+ */
+function forInstall(x: unknown, ctx: MergeCtx): unknown | null {
+  if (!isObject(x)) return x;
+  const out: Json = { ...x };
+  for (const k of ID_FIELDS) if (Object.hasOwn(x, k)) return null;
+  for (const k of RESOURCE_FIELDS) {
+    if (typeof x[k] !== "string") continue;
+    const v: string = x[k];
+    if (v === ctx.templateName || v.startsWith(`${ctx.templateName}-`)) out[k] = ctx.installName + v.slice(ctx.templateName.length);
+    else return null;
+  }
+  return out;
 }
 
 /**
  * Two lists merged: the template's entries in its order, then the install's other entries in
- * theirs, each listed once. An entry named by binding, name, tag or queue that both have is the
- * install's: for a binding this command names (DB, DRAFTS, PUB) the template only fills fields
- * the install's entry lacks; for any other the template's is left out, with a line naming it.
- * A template binding whose name the install uses in another list is left out the same way.
+ * theirs, each listed once. A template entry gets the install's names first (forInstall). An
+ * entry named by binding, name, tag or queue that both have is the install's: for a binding
+ * this command names (DB, DRAFTS, PUB) the template only fills fields the install's entry
+ * lacks; a line names every field where the two differ. A template entry the install lacks is
+ * left out, with a line, when the install uses its binding name anywhere; it stops the run when
+ * it cannot be given the install's names.
  */
 function mergeList(path: string[], t: unknown[], f: unknown[], ctx: MergeCtx): unknown[] {
   const top = path.length === 1 ? path[0] : null;
+  const where = path.join(".");
   const fById = new Map<string, unknown>();
   for (const x of f) {
     const id = identity(x);
@@ -363,26 +439,29 @@ function mergeList(path: string[], t: unknown[], f: unknown[], ctx: MergeCtx): u
     if (!out.some((y) => same(x, y))) out.push(x);
   };
   const taken = new Set<string>();
-  for (const x of t) {
-    const id = identity(x);
+  for (const raw of t) {
+    const own = top !== null && isObject(raw) && (OWN_BINDINGS[top] ?? []).includes(String(raw.binding));
+    const adapted = own ? raw : forInstall(raw, ctx);
+    const id = identity(adapted ?? raw);
     if (id !== null && fById.has(id)) {
       const mine = fById.get(id) as Json;
-      const own = top !== null && (OWN_BINDINGS[top] ?? []).includes(String((x as Json).binding));
-      if (own) push({ ...(x as Json), ...mine });
-      else {
-        push(mine);
-        if (!same(x, mine)) ctx.notes.push(`Kept your ${id.split(":")[1]} in ${path.join(".")}; the entry of the same name in wrangler.jsonc was not added.`);
-      }
+      const tpl = (adapted ?? raw) as Json;
+      push(own ? { ...tpl, ...mine } : mine);
+      const differs = isObject(tpl) ? Object.keys(tpl).filter((k) => Object.hasOwn(mine, k) || !own).filter((k) => !(own && OWN_FIELDS.includes(k)) && !same(tpl[k], mine[k])) : [];
+      if (differs.length > 0) ctx.notes.push(`Your ${id.slice(id.indexOf(":") + 1)} in ${where} differs from the entry in ${BASE_CONFIG} in: ${differs.join(", ")}. Yours is kept; change it by hand to take the template's.`);
       taken.add(id);
       continue;
     }
-    const binding = isObject(x) && typeof x.binding === "string" ? x.binding : null;
-    const elsewhere = binding !== null && top !== null ? ctx.installBindings.get(binding) : undefined;
-    if (elsewhere !== undefined && elsewhere !== top) {
-      ctx.notes.push(`Kept your binding ${binding} in ${elsewhere}; the binding of the same name in ${top} in wrangler.jsonc was not added.`);
+    const n = bindingName(raw, path);
+    if (n !== null && ctx.installBindings.has(n)) {
+      ctx.notes.push(`Kept your binding ${n} in ${ctx.installBindings.get(n)!.join(", ")}; the binding of the same name in ${where} in ${BASE_CONFIG} was not added.`);
       continue;
     }
-    push(x);
+    if (adapted === null) {
+      const label = n ?? (id === null ? where : id.slice(id.indexOf(":") + 1));
+      throw new InstallConfigError(`${BASE_CONFIG} has the binding ${label}, which this install does not have yet, in ${where}. It names a resource of another install or an id this command cannot know. Add it to ${DEPLOY_CONFIG} by hand, with this install's own resource, then run the same command again.`);
+    }
+    push(adapted);
   }
   for (const x of f) {
     const id = identity(x);
@@ -406,9 +485,9 @@ const PENDING_LINE = /^\/\/ setup:cloudflare: address (\S+) confirmed, not attac
 /** A wrangler.deploy.jsonc or wrangler.jsonc this script cannot use as it stands. */
 export class InstallConfigError extends Error {}
 
-/** A Wrangler configuration file as JSON: comments and trailing commas are allowed, as Wrangler allows them. */
+/** A Wrangler configuration file as JSON: comments, trailing commas and a byte-order mark are allowed, as Wrangler allows them. */
 function readJsonc(path: string): Json {
-  return JSON.parse(stripTrailingCommas(stripJsonComments(readFileSync(path, "utf8")))) as Json;
+  return JSON.parse(stripTrailingCommas(stripJsonComments(readFileSync(path, "utf8").replace(/^﻿/, "")))) as Json;
 }
 
 /**
@@ -467,6 +546,17 @@ export function readInstall(root: string): Install | null {
   const d1: unknown[] = Array.isArray(c.d1_databases) ? c.d1_databases : [];
   const db = d1.find((d) => isObject(d) && d.binding === "DB") as Json | undefined;
   if (d1.length > 0 && !db) throw new InstallConfigError(`${DEPLOY_CONFIG} has no D1 database bound as DB in "d1_databases". Put that entry back by hand, or move the file aside and run setup again.`);
+  // DB, DRAFTS and PUB are the platform's own: the same name for another kind of binding cannot work.
+  for (const [n, places] of bindingPlaces(c)) {
+    const list = Object.keys(OWN_BINDINGS).find((k) => OWN_BINDINGS[k].includes(n));
+    const elsewhere = places.filter((pl) => pl !== list);
+    if (list !== undefined && elsewhere.length > 0) {
+      throw new InstallConfigError(`${DEPLOY_CONFIG} uses the name ${n} for a binding in ${elsewhere.join(", ")}; the platform needs ${n} for its ${list === "d1_databases" ? "D1 database" : "R2 bucket"}. Rename that binding by hand.`);
+    }
+  }
+  if (Object.hasOwn(c, "workers_dev") && typeof c.workers_dev !== "boolean") {
+    throw new InstallConfigError(`${DEPLOY_CONFIG} sets "workers_dev" to something other than true or false. Set it to true or false by hand.`);
+  }
   const id = db?.database_id;
   const install: Install = {
     name,
@@ -474,6 +564,17 @@ export function readInstall(root: string): Install | null {
     databaseId: typeof id === "string" && !/^0{8}-/.test(id) ? id : null,
     publicImageBase: typeof c.vars?.PUBLIC_IMAGE_BASE === "string" ? c.vars.PUBLIC_IMAGE_BASE : "",
   };
+  // The database and buckets the file is bound to, when they are not the default names.
+  if (typeof db?.database_name === "string" && db.database_name !== name) install.databaseName = db.database_name;
+  const defaults = bucketNames(name);
+  const buckets: Install["buckets"] = {};
+  for (const [binding, key] of [["DRAFTS", "drafts"], ["PUB", "pub"]] as const) {
+    const r = (Array.isArray(c.r2_buckets) ? c.r2_buckets : []).find((x: unknown) => isObject(x) && x.binding === binding) as Json | undefined;
+    if (!r || typeof r.bucket_name !== "string") continue;
+    const jurisdiction = typeof r.jurisdiction === "string" ? r.jurisdiction : undefined;
+    if (r.bucket_name !== defaults[key] || jurisdiction) buckets[key] = { name: r.bucket_name, ...(jurisdiction ? { jurisdiction } : {}) };
+  }
+  if (Object.keys(buckets).length > 0) install.buckets = buckets;
   const hostVars: Record<string, unknown> = {};
   for (const key of HOST_VARS) if (c.vars && Object.hasOwn(c.vars, key)) hostVars[key] = c.vars[key];
   if (Object.values(hostVars).some((v) => v !== "")) install.hostVars = hostVars;
@@ -507,7 +608,7 @@ export function bucketNames(name: string): { drafts: string; pub: string } {
 export function deployConfig(root: string, install: Install & { databaseId: string }): { text: string; notes: string[]; warnings: string[] } {
   const t = readTemplate(root);
   const f = readInstallFile(root) ?? {};
-  const ctx: MergeCtx = { notes: [], installBindings: bindingsOf(f) };
+  const ctx: MergeCtx = { notes: [], installBindings: bindingPlaces(f), templateName: typeof t.name === "string" ? t.name : DEFAULT_NAME, installName: install.name };
   const c: Json = {};
   for (const k of new Set([...Object.keys(t), ...Object.keys(f)])) {
     if (OWNED_KEYS.includes(k)) c[k] = t[k] ?? f[k];
@@ -533,6 +634,11 @@ export function deployConfig(root: string, install: Install & { databaseId: stri
   c.vars = { ...(isObject(t.vars) ? t.vars : {}), ...(isObject(f.vars) ? f.vars : {}), PUBLIC_IMAGE_BASE: install.publicImageBase };
   // A secret written as a var, in any case and any vars block, is never written (main warns of it).
   for (const block of varsBlocks(c)) for (const name of Object.keys(block.vars)) if (secretOf(name) !== null) delete block.vars[name];
+  // No binding name twice: a clash between the template and the install was settled above, so
+  // one left is in the install's own file (or the template's), for a person to settle.
+  for (const [n, places] of bindingPlaces(c)) {
+    if (places.length > 1) throw new InstallConfigError(`The binding ${n} would be in ${DEPLOY_CONFIG} more than once (in ${places.join(", ")}). Keep one by hand, then run the same command again.`);
+  }
   const keptKeys = Object.keys(f).filter((k) => !OWNED_KEYS.includes(k) && !Object.hasOwn(t, k));
   const notes = [...(keptKeys.length > 0 ? [`Kept from your ${DEPLOY_CONFIG}, not in ${BASE_CONFIG}: ${keptKeys.join(", ")}.`] : []), ...ctx.notes];
   const warnings = Object.hasOwn(f, "build") ? [buildLine()] : [];
@@ -571,13 +677,86 @@ export function shown(args: string[]): string {
   return "npx wrangler " + args.join(" ");
 }
 
+/** The line shown in place of Wrangler's list of bindings. */
+export const BINDINGS_HIDDEN = "(Wrangler's list of bindings is not shown here: it prints the value of every var.)";
+
+const ANSI = new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g");
+
+/**
+ * Where Wrangler's deploy output stops being safe to show. Read from the installed Wrangler's
+ * source (printBundleSize and printBindings in wrangler-dist/cli.js): "Total Upload: …" comes
+ * just before the list; the list starts with one of the two titles, then a heading line, then a
+ * line per binding, "env." then its name and its value in brackets, with the value of every plain var in quotes, a long value
+ * on its own indented line, and ends with a blank line.
+ */
+const HIDE_FROM = /^(?:Total Upload:|Your Worker has access to the following bindings:|The following bindings need to be provisioned:|.* has access to the following bindings:|env\.)/;
+/**
+ * Where it is safe again: the lines Wrangler prints after the list (the upload and deploy
+ * lines, the version id, a dry run's last line) or an error. Everything between HIDE_FROM and
+ * one of these is left out, whatever it is, so a format this command does not know shows
+ * nothing rather than a var's value; a blank line alone does not end it, since a value can hold one.
+ */
+const SHOW_FROM = /^(?:Uploaded \S|Deployed \S|Current Version ID|--dry-run: exiting)|\[ERROR\]/;
+
+/** A line filter over Wrangler's output: each line in, the lines to show out (BINDINGS_HIDDEN once in place of the list). */
+export function bindingsFilter(): (line: string) => string[] {
+  let hiding = false;
+  return (line) => {
+    const plain = line.replace(ANSI, "").trimStart();
+    if (hiding) {
+      if (!SHOW_FROM.test(plain)) return [];
+      hiding = false;
+      return [line];
+    }
+    if (HIDE_FROM.test(plain)) {
+      hiding = true;
+      // The bundle size line itself holds no value: it stays.
+      return /^Total Upload:/.test(plain) ? [line, BINDINGS_HIDDEN] : [BINDINGS_HIDDEN];
+    }
+    return [line];
+  };
+}
+
+/** Wrangler's output without its list of bindings (bindingsFilter). */
+export function withoutBindings(text: string): string {
+  const filter = bindingsFilter();
+  return text
+    .split("\n")
+    .flatMap((l) => filter(l))
+    .join("\n");
+}
+
+/**
+ * Shows Wrangler's output to the person as it comes, a line at a time, each with "    | " in
+ * front, without its list of bindings. Returns the function to hand Wrangler, and one to call
+ * at the end for a last line without a newline.
+ */
+function liveEcho(io: Io): { echo: (chunk: string) => void; end: () => void } {
+  const filter = bindingsFilter();
+  let rest = "";
+  const show = (line: string) => {
+    for (const l of filter(line.replace(/\r$/, ""))) io.out(l === "" ? "" : `    | ${l}`);
+  };
+  return {
+    echo: (chunk) => {
+      const lines = (rest + chunk).split("\n");
+      rest = lines.pop() ?? "";
+      for (const l of lines) show(l);
+    },
+    end: () => {
+      if (rest !== "") show(rest);
+      rest = "";
+    },
+  };
+}
+
 /**
  * What to show of a failed Wrangler call: its own message without colour codes or the
  * generic lines about logs and bug reports, and a plain next step for the failures a
  * new account meets.
  */
 export function wranglerError(r: WranglerResult): string[] {
-  const text = (r.stderr + "\n" + r.stdout).replace(new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g"), "");
+  const text = (withoutBindings(r.stderr) + "\n" + withoutBindings(r.stdout)).replace(new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g"), "");
   const lines = text
     .split("\n")
     .map((l) => l.trim())
@@ -619,7 +798,9 @@ async function change(io: Io, o: Options, args: string[], what: string, input?: 
     return "";
   }
   info(io, `running: ${shown(args)}`);
-  const r = await io.wrangler(args, input === undefined ? { show: true } : { input, show: true });
+  const live = liveEcho(io);
+  const r = await io.wrangler(args, input === undefined ? { echo: live.echo } : { input, echo: live.echo });
+  live.end();
   if (r.code !== 0) {
     io.err(`ERROR: could not ${what}.`);
     for (const l of wranglerError(r)) io.err(`    ${l}`);
@@ -889,20 +1070,37 @@ async function findWorker(io: Io, name: string): Promise<WorkerFound> {
   }
 }
 
-async function lookUp(io: Io, name: string, signedIn: boolean): Promise<Found> {
+/**
+ * The database and the two buckets this install is bound to: the names in its file when it has
+ * them (a database or bucket of its own, a bucket in a jurisdiction), else the default names.
+ */
+export function boundNames(name: string, existing: Install | null): { db: string; drafts: Bucket; pub: Bucket } {
+  const b = bucketNames(name);
+  return { db: existing?.databaseName ?? name, drafts: existing?.buckets?.drafts ?? { name: b.drafts }, pub: existing?.buckets?.pub ?? { name: b.pub } };
+}
+
+/** The Wrangler arguments that name a bucket's jurisdiction, when it has one. */
+const inJurisdiction = (b: Bucket) => (b.jurisdiction ? ["--jurisdiction", b.jurisdiction] : []);
+
+async function lookUp(io: Io, name: string, signedIn: boolean, bound = boundNames(name, null)): Promise<Found> {
   say(io, "Looking for what already exists on the account");
   if (!signedIn) {
     info(io, "Skipped: not signed in.");
     return { databaseId: null, drafts: false, pub: false, worker: null };
   }
-  const databaseId = findDatabase(await read(io, ["d1", "list", "--json"], "list the D1 databases"), name);
-  const buckets = listBuckets(await read(io, ["r2", "bucket", "list"], "list the R2 buckets"));
+  const databaseId = findDatabase(await read(io, ["d1", "list", "--json"], "list the D1 databases"), bound.db);
+  // Each jurisdiction lists its own buckets: one list for every jurisdiction the two buckets are in.
+  const lists = new Map<string, Set<string>>();
+  for (const b of [bound.drafts, bound.pub]) {
+    const key = b.jurisdiction ?? "";
+    if (!lists.has(key)) lists.set(key, listBuckets(await read(io, ["r2", "bucket", "list", ...inJurisdiction(b)], "list the R2 buckets")));
+  }
+  const has = (b: Bucket) => lists.get(b.jurisdiction ?? "")!.has(b.name);
   const worker = await findWorker(io, name);
-  const b = bucketNames(name);
-  const found = { databaseId, drafts: buckets.has(b.drafts), pub: buckets.has(b.pub), worker };
-  info(io, `Database ${name}: ${found.databaseId ? "exists" : "not there yet"}`);
-  info(io, `Bucket ${b.drafts}: ${found.drafts ? "exists" : "not there yet"}`);
-  info(io, `Bucket ${b.pub}: ${found.pub ? "exists" : "not there yet"}`);
+  const found = { databaseId, drafts: has(bound.drafts), pub: has(bound.pub), worker };
+  info(io, `Database ${bound.db}: ${found.databaseId ? "exists" : "not there yet"}`);
+  info(io, `Bucket ${bound.drafts.name}: ${found.drafts ? "exists" : "not there yet"}`);
+  info(io, `Bucket ${bound.pub.name}: ${found.pub ? "exists" : "not there yet"}`);
   info(io, `Worker ${name}: ${found.worker ? "exists" : "not there yet"}`);
   return found;
 }
@@ -946,21 +1144,27 @@ function writeConfig(io: Io, o: Options, text: string, quiet = false): boolean {
 }
 
 /** True when migrations were applied (or would be, in a dry run). */
-async function migrate(io: Io, o: Options, name: string, canRead: boolean): Promise<boolean> {
+/**
+ * Applies the migrations to the database bound as DB. Wrangler finds a database by its name or
+ * its binding, the first match in the list, so the binding is named: a database_name of the
+ * install's own, or another entry carrying the install's name, never sends them elsewhere.
+ */
+async function migrate(io: Io, o: Options, canRead: boolean): Promise<boolean> {
   say(io, "Applying the database migrations to the remote database");
   if (canRead) {
-    const pending = await read(io, ["d1", "migrations", "list", name, "--remote", "--config", DEPLOY_CONFIG], "list the migrations still to apply");
+    const pending = await read(io, ["d1", "migrations", "list", "DB", "--remote", "--config", DEPLOY_CONFIG], "list the migrations still to apply");
     if (/No migrations to apply/i.test(pending)) {
       info(io, "Every migration is already applied: skipped");
       return false;
     }
   }
-  await change(io, o, ["d1", "migrations", "apply", name, "--remote", "--config", DEPLOY_CONFIG], "apply the migrations");
+  await change(io, o, ["d1", "migrations", "apply", "DB", "--remote", "--config", DEPLOY_CONFIG], "apply the migrations");
   return true;
 }
 
 function workersDevAddress(deployOutput: string): string | null {
-  return deployOutput.match(/https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev\b/)?.[0] ?? null;
+  // Read after the list of bindings is taken out: a var's value could hold such an address.
+  return withoutBindings(deployOutput).match(/https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev\b/)?.[0] ?? null;
 }
 
 async function setup(io: Io, o: Options): Promise<void> {
@@ -969,15 +1173,18 @@ async function setup(io: Io, o: Options): Promise<void> {
   const signedIn = account !== null;
   const existing = readInstall(io.root);
   const { name, domain } = await decide(io, o, existing);
-  const found = await lookUp(io, name, signedIn);
-  const b = bucketNames(name);
+  // A merge that cannot be done (a template entry this command cannot give the install's names,
+  // a binding name twice) stops here, before anything is looked up or changed.
+  deployConfig(io.root, { name, domain, databaseId: existing?.databaseId ?? "00000000-0000-0000-0000-000000000000", publicImageBase: existing?.publicImageBase ?? "" });
+  const bound = boundNames(name, existing);
+  const found = await lookUp(io, name, signedIn, bound);
 
   // Gate 1: same-named resources in a checkout that has not installed before.
   if (!existing) {
     const there = [
-      found.databaseId ? `the database ${name}` : null,
-      found.drafts ? `the bucket ${b.drafts}` : null,
-      found.pub ? `the bucket ${b.pub}` : null,
+      found.databaseId ? `the database ${bound.db}` : null,
+      found.drafts ? `the bucket ${bound.drafts.name}` : null,
+      found.pub ? `the bucket ${bound.pub.name}` : null,
       found.worker ? `the Worker ${name}` : null,
     ].filter((s): s is string => s !== null);
     if (there.length > 0) {
@@ -1005,8 +1212,8 @@ async function setup(io: Io, o: Options): Promise<void> {
 
   say(io, o.dryRun ? "Dry run: nothing below is changed, every changing command is printed instead" : "Here is what happens next");
   info(io, `Account: ${account ?? "(not signed in)"}`);
-  info(io, `Database ${name}: ${existing?.databaseId ? `keep the one ${DEPLOY_CONFIG} is bound to` : found.databaseId ? "reuse the one that exists" : "create"}`);
-  info(io, `Buckets ${b.drafts} and ${b.pub}: ${found.drafts && found.pub ? "reuse the ones that exist" : "create what is missing"} (neither gets public access)`);
+  info(io, `Database ${bound.db}: ${existing?.databaseId ? `keep the one ${DEPLOY_CONFIG} is bound to` : found.databaseId ? "reuse the one that exists" : "create"}`);
+  info(io, `Buckets ${bound.drafts.name} and ${bound.pub.name}: ${found.drafts && found.pub ? "reuse the ones that exist" : "create what is missing"} (neither gets public access)`);
   info(io, `Address: ${domain ? `https://${domain} (attached as a custom domain), plus the free workers.dev address` : "the free workers.dev address"}`);
   info(io, "Then: write the settings, apply the migrations, deploy, and set the setup code if it is not set yet.");
   if (!o.dryRun && !o.yes && io.ask === null) {
@@ -1018,18 +1225,18 @@ async function setup(io: Io, o: Options): Promise<void> {
     return;
   }
 
-  say(io, `Database ${name}`);
+  say(io, `Database ${bound.db}`);
   // The database the install's file is bound to stays its database: a database of the same
   // name on the account, or none, never repoints the DB binding.
   let databaseId = existing?.databaseId ?? found.databaseId;
   if (existing?.databaseId) info(io, `Kept the database ${DEPLOY_CONFIG} is bound to (id ${existing.databaseId})`);
   else if (databaseId) info(io, `Already exists: reused, not recreated (id ${databaseId})`);
   else {
-    await change(io, o, ["d1", "create", name], `create the database ${name}`);
+    await change(io, o, ["d1", "create", bound.db], `create the database ${bound.db}`);
     if (!o.dryRun) {
-      databaseId = findDatabase(await read(io, ["d1", "list", "--json"], "list the D1 databases"), name);
+      databaseId = findDatabase(await read(io, ["d1", "list", "--json"], "list the D1 databases"), bound.db);
       if (!databaseId) {
-        io.err(`ERROR: the database ${name} was created but does not show in the list yet. Run the same command again in a minute.`);
+        io.err(`ERROR: the database ${bound.db} was created but does not show in the list yet. Run the same command again in a minute.`);
         throw new Stop();
       }
       info(io, `Created (id ${databaseId})`);
@@ -1051,15 +1258,15 @@ async function setup(io: Io, o: Options): Promise<void> {
     ...(domain !== null && (newDomain || pendingBefore) ? { pending: { previous: newDomain ? attachedBefore : pendingBefore!.previous } } : {}),
   };
   const configChanged = writeConfig(io, o, showLines(io, deployConfig(io.root, install)));
-  for (const [bucket, exists] of [[b.drafts, found.drafts], [b.pub, found.pub]] as const) {
-    say(io, `Bucket ${bucket}`);
+  for (const [bucket, exists] of [[bound.drafts, found.drafts], [bound.pub, found.pub]] as const) {
+    say(io, `Bucket ${bucket.name}`);
     if (exists) info(io, "Already exists: reused, not recreated");
-    else await change(io, o, ["r2", "bucket", "create", bucket], `create the bucket ${bucket}`);
+    else await change(io, o, ["r2", "bucket", "create", bucket.name, ...inJurisdiction(bucket)], `create the bucket ${bucket.name}`);
   }
 
   const canRead = signedIn && !o.dryRun ? true : signedIn && existsSync(join(io.root, DEPLOY_CONFIG)) && found.databaseId !== null;
 
-  const migrated = await migrate(io, o, name, canRead);
+  const migrated = await migrate(io, o, canRead);
 
   const codeBefore = found.worker?.setupCode ?? false;
   say(io, "Deploying the Worker");
@@ -1144,14 +1351,14 @@ async function status(io: Io, o: Options): Promise<void> {
     return;
   }
   const account = await checkSignedIn(io, { ...o, dryRun: false });
-  const found = await lookUp(io, existing.name, true);
+  const found = await lookUp(io, existing.name, true, boundNames(existing.name, existing));
   say(io, "This install");
   info(io, `Account: ${account}`);
   info(io, `Name: ${existing.name}`);
   info(io, `Address: ${existing.domain ? `https://${existing.domain} (custom domain), and the workers.dev address` : "the workers.dev address only, https://" + existing.name + ".<your-account-subdomain>.workers.dev"}`);
-  info(io, `Database id in ${DEPLOY_CONFIG}: ${existing.databaseId ?? "none"}${found.databaseId && found.databaseId !== existing.databaseId ? ` (the database named ${existing.name} on the account has id ${found.databaseId}; the id in the file is the one used)` : ""}`);
-  if (found.databaseId) {
-    const pending = await read(io, ["d1", "migrations", "list", existing.name, "--remote", "--config", DEPLOY_CONFIG], "list the migrations still to apply");
+  info(io, `Database id in ${DEPLOY_CONFIG}: ${existing.databaseId ?? "none"}${found.databaseId && found.databaseId !== existing.databaseId ? ` (the database named ${boundNames(existing.name, existing).db} on the account has id ${found.databaseId}; the id in the file is the one used)` : ""}`);
+  if (existing.databaseId || found.databaseId) {
+    const pending = await read(io, ["d1", "migrations", "list", "DB", "--remote", "--config", DEPLOY_CONFIG], "list the migrations still to apply");
     info(io, `Migrations: ${/No migrations to apply/i.test(pending) ? "all applied" : "some still to apply (run update)"}`);
   }
   info(io, `Setup code: ${!found.worker ? "unknown: the Worker is not deployed yet (run setup again)" : found.worker.setupCode ? "set" : "not set (run setup again)"}`);
@@ -1169,7 +1376,7 @@ async function update(io: Io, o: Options): Promise<void> {
   info(io, `Updating ${existing.name} on the account ${account}`);
   say(io, `Refreshing ${DEPLOY_CONFIG} from wrangler.jsonc, keeping this install's names, id and address`);
   writeConfig(io, o, showLines(io, deployConfig(io.root, { ...existing, databaseId: existing.databaseId })));
-  await migrate(io, o, existing.name, true);
+  await migrate(io, o, true);
   say(io, "Deploying the new version");
   await change(io, o, ["deploy", "--config", DEPLOY_CONFIG], "deploy the Worker");
   if (existing.pending && !o.dryRun) {
@@ -1318,9 +1525,7 @@ export function realWrangler(root: string): Wrangler {
       });
       let stdout = "";
       let stderr = "";
-      const echo = (s: string) => {
-        if (opts.show) process.stdout.write(s.replace(/^(?=.)/gm, "    | "));
-      };
+      const echo = (s: string) => opts.echo?.(s);
       child.stdout!.on("data", (d: Buffer) => {
         stdout += d.toString();
         echo(d.toString());

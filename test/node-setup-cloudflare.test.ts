@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkDomain, checkName, DEPLOY_CONFIG, isCustomDomainFailure, KEPT_VARS, keyVarLine, main, parseArgs, passwordVarLine, looksSecretLine, readInstall, SECRET_NAMES, secretVarLine, stripJsonComments, wranglerError, type Io, type WranglerResult } from "../scripts/setup-cloudflare.ts";
+import { checkDomain, checkName, DEPLOY_CONFIG, isCustomDomainFailure, KEPT_VARS, keyVarLine, main, parseArgs, passwordVarLine, looksSecretLine, readInstall, BINDINGS_HIDDEN, withoutBindings, SECRET_NAMES, secretVarLine, stripJsonComments, wranglerError, type Io, type WranglerResult } from "../scripts/setup-cloudflare.ts";
 import { HOST_ROLES } from "../src/hosts.ts";
 import { LIFETIME_SETTINGS } from "../src/lifetimes.ts";
 import { ADMIN_SETTINGS } from "../src/node/admin.ts";
@@ -23,16 +23,21 @@ type Account = {
   signedIn: boolean;
   accounts: { id: string; name: string }[];
   databases: { name: string; uuid: string }[];
+  /** Bucket names; one in a jurisdiction is written "<jurisdiction>/<name>". */
   buckets: string[];
   /** Worker names. */
   workers: Set<string>;
   /** SETUP_CODE and other secrets (of any Worker; tests use one at a time). */
   secrets: Map<string, string>;
   pendingMigrations: boolean;
+  /** The database ids migrations were applied to, in order. */
+  migrated: string[];
   /** Custom domains the deploy cannot attach (their domain is not on the account). */
   unattachable: Set<string>;
   /** Fail the first call whose shown command contains this text. */
   failOnce?: string;
+  /** Fail every deploy after printing its bindings, as a deploy that fails on upload does. */
+  deployFailsAfterBindings?: boolean;
 };
 
 const CHANGING = /^(d1 create|d1 migrations apply|r2 bucket create|deploy|secret put|secret delete|d1 delete|r2 bucket delete|delete)/;
@@ -46,17 +51,37 @@ function fakeAccount(over: Partial<Account> = {}): Account {
     workers: new Set(),
     secrets: new Map(),
     pendingMigrations: true,
+    migrated: [],
     unattachable: new Set(),
     ...over,
   };
 }
 
+/**
+ * What Wrangler's deploy prints for a configuration, in the format of the installed Wrangler's
+ * printBindings: the bundle size, the bindings list with every plain var's value in quotes and
+ * every JSON var as JSON, a blank line, then the upload and deploy lines.
+ */
+function deployOutput(c: any, tail: string): string {
+  const rows: string[] = [];
+  for (const d of c.d1_databases ?? []) rows.push(`env.${d.binding} (${d.database_name})      D1 Database      `);
+  for (const r of c.r2_buckets ?? []) rows.push(`env.${r.binding} (${r.bucket_name})      R2 Bucket      `);
+  for (const [k, v] of Object.entries(c.vars ?? {})) rows.push(`env.${k} (${typeof v === "string" ? `"${v}"` : JSON.stringify(v)})      ${typeof v === "string" ? "Environment Variable" : "JSON"}      `);
+  return `Total Upload: 412.50 KiB / gzip: 98.20 KiB\nYour Worker has access to the following bindings:\nBinding      Resource      Mode\n${rows.join("\n")}\n\n${tail}`;
+}
+
 function stub(account: Account, calls: Call[], root: string) {
-  return async (args: string[], opts: { input?: string } = {}): Promise<WranglerResult> => {
+  return async (args: string[], opts: { input?: string; echo?: (chunk: string) => void } = {}): Promise<WranglerResult> => {
     calls.push(opts.input === undefined ? { args: [...args] } : { args: [...args], input: opts.input });
     const line = args.join(" ");
-    const ok = (stdout = ""): WranglerResult => ({ code: 0, stdout, stderr: "" });
-    const fail = (stderr: string): WranglerResult => ({ code: 1, stdout: "", stderr });
+    const ok = (stdout = ""): WranglerResult => {
+      opts.echo?.(stdout);
+      return { code: 0, stdout, stderr: "" };
+    };
+    const fail = (stderr: string, stdout = ""): WranglerResult => {
+      opts.echo?.(stdout + stderr);
+      return { code: 1, stdout, stderr };
+    };
     if (account.failOnce && line.includes(account.failOnce)) {
       account.failOnce = undefined;
       return fail("A request to the Cloudflare API failed (simulated).");
@@ -66,32 +91,43 @@ function stub(account: Account, calls: Call[], root: string) {
     /** The Worker a call is about: --name, or the name in the --config file. */
     const config = () => JSON.parse(stripJsonComments(readFileSync(join(root, args[args.indexOf("--config") + 1]), "utf8")));
     const worker = () => (args.includes("--name") ? args[args.indexOf("--name") + 1] : config().name);
+    const jurisdiction = args.includes("--jurisdiction") ? args[args.indexOf("--jurisdiction") + 1] : null;
     if (line === "d1 list --json") return ok(JSON.stringify(account.databases.map((d) => ({ uuid: d.uuid, name: d.name }))));
     if (args[0] === "d1" && args[1] === "create") {
       account.databases.push({ name: args[2], uuid: DB_ID });
       return ok("Created");
     }
-    if (line === "r2 bucket list") return ok("Listing buckets...\n" + account.buckets.map((b) => `name:           ${b}\ncreation_date:  2026-11-17T00:00:00.000Z`).join("\n\n"));
+    if (args[0] === "r2" && args[1] === "bucket" && args[2] === "list") {
+      const names = account.buckets.filter((b) => (jurisdiction === null ? !b.includes("/") : b.startsWith(`${jurisdiction}/`))).map((b) => b.replace(/^[^/]*\//, ""));
+      return ok("Listing buckets...\n" + names.map((b) => `name:           ${b}\ncreation_date:  2026-11-17T00:00:00.000Z`).join("\n\n"));
+    }
     if (args[0] === "r2" && args[2] === "create") {
-      account.buckets.push(args[3]);
+      account.buckets.push(jurisdiction === null ? args[3] : `${jurisdiction}/${args[3]}`);
       return ok("Created bucket");
     }
-    if (args[0] === "d1" && args[1] === "migrations" && args[2] === "list") return ok(account.pendingMigrations ? "Migrations to be applied:\n0001_init.sql" : "✅ No migrations to apply!");
-    if (args[0] === "d1" && args[1] === "migrations" && args[2] === "apply") {
-      account.pendingMigrations = false;
-      return ok("applied");
+    if (args[0] === "d1" && args[1] === "migrations") {
+      // As Wrangler finds the database: the first entry whose database_name or binding is the argument.
+      const db = (config().d1_databases ?? []).find((d: any) => d.database_name === args[3] || d.binding === args[3]);
+      if (!db) return fail(`X [ERROR] Couldn't find a D1 DB with the name or binding '${args[3]}' in your wrangler.toml file.`);
+      if (args[2] === "list") return ok(account.pendingMigrations ? "Migrations to be applied:\n0001_init.sql" : "✅ No migrations to apply!");
+      if (args[2] === "apply") {
+        account.pendingMigrations = false;
+        account.migrated.push(db.database_id);
+        return ok("applied");
+      }
     }
     if (args[0] === "deploy") {
       const c = config();
+      if (account.deployFailsAfterBindings) return fail("X [ERROR] A request to the Cloudflare API (/accounts/0123/workers/scripts) failed. (simulated)", deployOutput(c, ""));
       account.workers.add(c.name); // the script is uploaded before its domains are attached
       // Wrangler's own wording for a failed call to the Worker's domains endpoint; the API's
       // message on the second line is made up for the stub.
       for (const r of c.routes ?? []) {
         if (account.unattachable.has(r.pattern)) {
-          return fail(`X [ERROR] A request to the Cloudflare API (/accounts/0123/workers/scripts/${c.name}/domains/records) failed.\n\n  The zone for ${r.pattern} was not found on this account. [code: 100117]`);
+          return fail(`X [ERROR] A request to the Cloudflare API (/accounts/0123/workers/scripts/${c.name}/domains/records) failed.\n\n  The zone for ${r.pattern} was not found on this account. [code: 100117]`, deployOutput(c, `Uploaded ${c.name} (1.20 sec)\n`));
         }
       }
-      return ok(`Uploaded ${c.name}\nDeployed ${c.name} triggers\n  https://${c.name}.example-account.workers.dev\n`);
+      return ok(deployOutput(c, `Uploaded ${c.name} (1.20 sec)\nDeployed ${c.name} triggers (0.31 sec)\n  https://${c.name}.example-account.workers.dev\nCurrent Version ID: 0f0f0f0f-1111-2222-3333-444444444444\n`));
     }
     if (args[0] === "secret" && args[1] === "list") {
       const w = worker();
@@ -170,7 +206,7 @@ describe("setup:cloudflare from nothing", () => {
       "d1 create demo-platform",
       "r2 bucket create demo-platform-drafts",
       "r2 bucket create demo-platform-public",
-      `d1 migrations apply demo-platform --remote --config ${DEPLOY_CONFIG}`,
+      `d1 migrations apply DB --remote --config ${DEPLOY_CONFIG}`,
       `deploy --config ${DEPLOY_CONFIG}`,
       `secret put SETUP_CODE --config ${DEPLOY_CONFIG}`,
     ]);
@@ -297,7 +333,7 @@ describe("setup:cloudflare --dry-run", () => {
       "would run: npx wrangler r2 bucket create demo-platform-drafts",
       "would run: npx wrangler r2 bucket create demo-platform-public",
       `would write ${DEPLOY_CONFIG}`,
-      `would run: npx wrangler d1 migrations apply demo-platform --remote --config ${DEPLOY_CONFIG}`,
+      `would run: npx wrangler d1 migrations apply DB --remote --config ${DEPLOY_CONFIG}`,
       `would run: npx wrangler deploy --config ${DEPLOY_CONFIG}`,
       `would run: npx wrangler secret put SETUP_CODE --config ${DEPLOY_CONFIG}`,
     ])
@@ -323,7 +359,7 @@ describe("setup:cloudflare --dry-run", () => {
     const h = harness(account, { root: first.root });
     expect(await h.run("update", "--dry-run")).toBe(0);
     expect(changing(h.calls)).toEqual([]);
-    expect(text(h.out)).toContain(`would run: npx wrangler d1 migrations apply demo-platform --remote --config ${DEPLOY_CONFIG}`);
+    expect(text(h.out)).toContain(`would run: npx wrangler d1 migrations apply DB --remote --config ${DEPLOY_CONFIG}`);
   });
 });
 
@@ -478,7 +514,7 @@ describe("update", () => {
     account.pendingMigrations = true;
     const h = harness(account, { root: first.root });
     expect(await h.run("update")).toBe(0);
-    expect(changing(h.calls)).toEqual([`d1 migrations apply demo-platform --remote --config ${DEPLOY_CONFIG}`, `deploy --config ${DEPLOY_CONFIG}`]);
+    expect(changing(h.calls)).toEqual([`d1 migrations apply DB --remote --config ${DEPLOY_CONFIG}`, `deploy --config ${DEPLOY_CONFIG}`]);
   });
 
   it("refuses to run in a checkout that is not set up", async () => {
@@ -1345,16 +1381,16 @@ describe("update keeps the install's bindings as they are", () => {
   it("keeps DB, DRAFTS and PUB as the install's file has them: own bucket names, jurisdiction, migrations_table, preview ids", async () => {
     const { account, root } = await installThenEdit((c) => {
       Object.assign(c.d1_databases.find((d: any) => d.binding === "DB"), { migrations_table: "own_migrations", preview_database_id: "made-up-preview" });
-      Object.assign(c.r2_buckets.find((r: any) => r.binding === "DRAFTS"), { bucket_name: "made-up-drafts-eu", jurisdiction: "eu" });
-      Object.assign(c.r2_buckets.find((r: any) => r.binding === "PUB"), { bucket_name: "made-up-public", preview_bucket_name: "made-up-preview-public" });
+      Object.assign(c.r2_buckets.find((r: any) => r.binding === "DRAFTS"), { bucket_name: "own-drafts-eu", jurisdiction: "eu" });
+      Object.assign(c.r2_buckets.find((r: any) => r.binding === "PUB"), { bucket_name: "own-public", preview_bucket_name: "made-up-preview-public" });
     });
     for (const argv of [["update", "--yes"], ["--yes"], ["update", "--yes"]]) {
       const h = harness(account, { root });
       expect(await h.run(...argv), argv.join(" ")).toBe(0);
       const c = deployed(root);
       expect(c.d1_databases.find((d: any) => d.binding === "DB"), argv.join(" ")).toEqual({ binding: "DB", database_name: "demo-platform", database_id: DB_ID, migrations_dir: "migrations", migrations_table: "own_migrations", preview_database_id: "made-up-preview" });
-      expect(c.r2_buckets.find((r: any) => r.binding === "DRAFTS"), argv.join(" ")).toEqual({ binding: "DRAFTS", bucket_name: "made-up-drafts-eu", jurisdiction: "eu" });
-      expect(c.r2_buckets.find((r: any) => r.binding === "PUB"), argv.join(" ")).toEqual({ binding: "PUB", bucket_name: "made-up-public", preview_bucket_name: "made-up-preview-public" });
+      expect(c.r2_buckets.find((r: any) => r.binding === "DRAFTS"), argv.join(" ")).toEqual({ binding: "DRAFTS", bucket_name: "own-drafts-eu", jurisdiction: "eu" });
+      expect(c.r2_buckets.find((r: any) => r.binding === "PUB"), argv.join(" ")).toEqual({ binding: "PUB", bucket_name: "own-public", preview_bucket_name: "made-up-preview-public" });
       expect((text(h.out) + text(h.err)).toLowerCase(), argv.join(" ")).not.toContain("made-up");
     }
   });
@@ -1577,26 +1613,75 @@ describe("a wrangler.jsonc or install file that cannot be read", () => {
 type Sources = Record<string, string>;
 
 /**
- * Every setting name the given sources read from an env: `env.X`, `env["X"]`, `const { X } = env`,
- * the members of a type named WorkerEnv, every `const ... = ["X_Y", ...]` list of setting-shaped
- * names (the lists read with `env[name]`), a `const ..._SETTING = "X_Y"`, and `<ROLE>_HOST` for
- * each role of HOST_ROLES.
+ * The text of a type or interface named `name` in `text`, without its comments: for a type, up
+ * to the `;` that ends it; for an interface, its braces. Strings and comments are skipped while
+ * counting brackets, so a comment or a `;` inside a member's comment does not end it.
+ */
+function typeBody(text: string, name: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(new RegExp(`\\b(type|interface)\\s+${name}\\b`, "g"))) {
+    const isInterface = m[1] === "interface";
+    let depth = 0;
+    let body = "";
+    let started = !isInterface;
+    for (let i = m.index! + m[0].length; i < text.length; i++) {
+      const c = text[i];
+      if (c === "/" && text[i + 1] === "/") {
+        while (i < text.length && text[i] !== "\n") i++;
+        continue;
+      }
+      if (c === "/" && text[i + 1] === "*") {
+        const end = text.indexOf("*/", i + 2);
+        i = end < 0 ? text.length : end + 1;
+        continue;
+      }
+      if (c === '"' || c === "'" || c === "`") {
+        let j = i + 1;
+        while (j < text.length && text[j] !== c) j += text[j] === "\\" ? 2 : 1;
+        body += text.slice(i, j + 1);
+        i = j;
+        continue;
+      }
+      if ("{(<[".includes(c)) {
+        depth++;
+        started = true;
+      } else if ("})>]".includes(c) && !(c === ">" && text[i - 1] === "=")) depth--;
+      body += c;
+      if (isInterface && started && depth === 0 && c === "}") break;
+      if (!isInterface && depth === 0 && c === ";") break;
+    }
+    out.push(body);
+  }
+  return out;
+}
+
+/**
+ * Every setting name the given sources read, in the forms this scan knows:
+ * - `env.X`, `env?.X`, `vars.X` and `vars?.X` (src/mail-settings.ts reads its settings from a parameter named vars);
+ * - `env["X"]`, `env['X']`, and `const { X } = env` (or `= something.env`);
+ * - the members of a type or interface named WorkerEnv, over any number of lines and comments;
+ * - every `const ... = ["X_Y", ...]` list of setting-shaped names (the lists read with `env[name]`,
+ *   such as DIRECT_SETTING_NAMES, LIFETIME_SETTINGS and WORKER_MAIL_VARS) and every
+ *   `const ..._SETTING = "X_Y"`;
+ * - `<ROLE>_HOST` for each role of HOST_ROLES (src/hosts.ts builds those names with settingOf).
+ * Forms it cannot see: a name built at run time (a template string other than the host roles,
+ * string concatenation), a computed key whose names come from anything but such a list, a name
+ * passed as a plain string to a helper (as serverFrom's `names`), an env copied to another
+ * variable or spread, and a list whose names have no underscore.
  */
 function settingNamesRead(sources: Sources): Set<string> {
   const names = new Set<string>();
   const NAME = /^[A-Z][A-Z0-9_]*$/;
   for (const text of Object.values(sources)) {
-    for (const m of text.matchAll(/\benv\.([A-Z][A-Z0-9_]*)\b/g)) names.add(m[1]);
-    for (const m of text.matchAll(/\benv\[\s*["'`]([A-Z][A-Z0-9_]*)["'`]\s*\]/g)) names.add(m[1]);
-    for (const m of text.matchAll(/(?:const|let|var)\s*\{([^}]*)\}\s*(?::[^=]*)?=\s*[\w.]*\benv\b/g)) {
+    for (const m of text.matchAll(/\b(?:env|vars)\??\.([A-Z][A-Z0-9_]*)\b/g)) names.add(m[1]);
+    for (const m of text.matchAll(/\benv\??\.?\[\s*["'`]([A-Z][A-Z0-9_]*)["'`]\s*\]/g)) names.add(m[1]);
+    for (const m of text.matchAll(/(?:const|let|var)\s*\{([^}]*)\}\s*(?::[^=]*)?=\s*[\w.?]*\benv\b/g)) {
       for (const part of m[1].split(",")) {
         const key = part.split(/[:=]/)[0].trim().replace(/^\.\.\./, "");
         if (NAME.test(key)) names.add(key);
       }
     }
-    for (const m of text.matchAll(/type WorkerEnv\s*=([\s\S]*?);\s*\n(?=\s*(?:\/\*\*|\/\/|export|type|function|const|interface|$))/g)) {
-      for (const n of m[1].matchAll(/\b([A-Z][A-Z0-9_]+)\??\s*:/g)) names.add(n[1]);
-    }
+    for (const body of typeBody(text, "WorkerEnv")) for (const n of body.matchAll(/\b([A-Z][A-Z0-9_]+)\??\s*:/g)) names.add(n[1]);
     for (const m of text.matchAll(/const\s+\w+\s*(?::[^=]*)?=\s*\[([^\]]*)\]/g)) {
       const items = [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]);
       const rest = m[1].replace(/"[^"]*"/g, "").replace(/\/\/[^\n]*/g, "").replace(/[\s,]/g, "");
@@ -1627,12 +1712,27 @@ describe("every setting the app reads is known to setup:cloudflare", () => {
 
   it("the scan sees a name read in each way (a test of the test)", () => {
     const fixture: Sources = {
-      "a.ts": "const x = env.NEW_DOT;\nconst y = env[\"NEW_BRACKET\"];\nconst { NEW_DESTRUCTURED, other: z } = env;\n",
-      "b.ts": "export const NEW_LIST = [\"NEW_LISTED_A\", \"NEW_LISTED_B\"] as const;\nfor (const n of NEW_LIST) read(env[n]);\nexport const NEW_ONE_SETTING = \"NEW_SINGLE\";\n",
-      "c.ts": "type WorkerEnv = Env & { FIRST?: unknown; NEW_IN_TYPE?: unknown; LAST?: string } & Partial<Record<string, unknown>>;\nexport function f() {}\n",
+      "a.ts": ["const x = env.NEW_DOT;", "const y = env[\"NEW_BRACKET\"];", "const { NEW_DESTRUCTURED, other: z } = env;", "const w = env?.NEW_OPTIONAL;"].join("\n"),
+      "b.ts": ["export const NEW_LIST = [\"NEW_LISTED_A\", \"NEW_LISTED_B\"] as const;", "for (const n of NEW_LIST) read(env[n]);", "export const NEW_ONE_SETTING = \"NEW_SINGLE\";"].join("\n"),
+      "c.ts": [
+        "type WorkerEnv = Env & {",
+        "  FIRST?: unknown; // a comment; with a semicolon",
+        "  /** A doc comment; also with one. */",
+        "  NEW_IN_TYPE?: unknown;",
+        "  // a line comment between members, after a member's semicolon",
+        "  CALLBACK?: () => void;",
+        "  LAST?: string;",
+        "} & Partial<Record<string, unknown>>;",
+        "export function f() {}",
+        "interface WorkerEnv {",
+        "  // between members",
+        "  NEW_IN_INTERFACE: string;",
+        "}",
+      ].join("\n"),
+      "d.ts": "export function from(vars: MailVars) { return text(vars.NEW_FROM_PARAMETER) + text(vars?.NEW_OPTIONAL_PARAMETER); }\n",
     };
     const got = settingNamesRead(fixture);
-    for (const n of ["NEW_DOT", "NEW_BRACKET", "NEW_DESTRUCTURED", "NEW_LISTED_A", "NEW_LISTED_B", "NEW_SINGLE", "FIRST", "NEW_IN_TYPE", "LAST", "IMG_HOST"]) expect(got, n).toContain(n);
+    for (const n of ["NEW_DOT", "NEW_BRACKET", "NEW_DESTRUCTURED", "NEW_OPTIONAL", "NEW_LISTED_A", "NEW_LISTED_B", "NEW_SINGLE", "FIRST", "NEW_IN_TYPE", "CALLBACK", "LAST", "NEW_IN_INTERFACE", "NEW_FROM_PARAMETER", "NEW_OPTIONAL_PARAMETER", "IMG_HOST"]) expect(got, n).toContain(n);
     expect(got).not.toContain("other");
   });
 
@@ -1669,5 +1769,322 @@ describe("every setting the app reads is known to setup:cloudflare", () => {
     }
     for (const n of ["SETUP_CODE", "STRIPE_API_KEY", "SMTP_PASSWORD", "R2_SECRET_ACCESS_KEY"]) expect(documented, n).toContain(n);
     expect([...documented].filter((n) => !(SECRET_NAMES as readonly string[]).includes(n)).sort()).toEqual([]);
+  });
+});
+
+// Card A1, third round.
+describe("the database, the buckets and the template's new entries", () => {
+  const deployed = (root: string) => JSON.parse(stripJsonComments(readFileSync(join(root, DEPLOY_CONFIG), "utf8")));
+  const OLD_ID = "77777777-6666-5555-4444-333333333333";
+  async function installThenEdit(edit: (c: Record<string, any>) => void, setupArgs: string[] = ["--yes"], account = fakeAccount()) {
+    const first = harness(account);
+    expect(await first.run(...setupArgs)).toBe(0);
+    const c = deployed(first.root);
+    edit(c);
+    writeFileSync(join(first.root, DEPLOY_CONFIG), JSON.stringify(c, null, 2) + "\n");
+    return { account, root: first.root };
+  }
+  function templateGains(root: string, json: string) {
+    const template = join(root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(/"compatibility_date": "[^"]+",/, `$&\n  ${json},`));
+  }
+  const dbOf = (c: any) => c.d1_databases.find((d: any) => d.binding === "DB");
+
+  it("migrations go to the database bound as DB, also when another entry carries the install's name", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      dbOf(c).database_name = "demo-platform-v2";
+      c.d1_databases.unshift({ binding: "OLD", database_name: "demo-platform", database_id: OLD_ID });
+    });
+    account.pendingMigrations = true;
+    account.migrated = [];
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    expect(account.migrated).toEqual([DB_ID]);
+    expect(changing(h.calls)).toContain(`d1 migrations apply DB --remote --config ${DEPLOY_CONFIG}`);
+    const s = harness(account, { root });
+    expect(await s.run("status")).toBe(0);
+    expect(shown(s.calls)).toContain(`d1 migrations list DB --remote --config ${DEPLOY_CONFIG}`);
+  });
+
+  it("an update works when DB's database has a name of its own", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      dbOf(c).database_name = "made-up-own-name";
+    });
+    account.pendingMigrations = true;
+    account.migrated = [];
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    expect(account.migrated).toEqual([DB_ID]);
+  });
+
+  it("a half-finished install (placeholder id, a database name of its own) creates and binds that database, not one of the install's name", async () => {
+    const account = fakeAccount();
+    const { root } = await installThenEdit((c) => {
+      Object.assign(dbOf(c), { database_name: "own-db", database_id: "00000000-0000-0000-0000-000000000000" });
+    }, ["--yes"], account);
+    account.databases = [];
+    const h = harness(account, { root });
+    expect(await h.run("--yes")).toBe(0);
+    const creates = changing(h.calls).filter((l) => l.startsWith("d1 create"));
+    expect(creates).toEqual(["d1 create own-db"]);
+    expect(dbOf(deployed(root))).toMatchObject({ database_name: "own-db", database_id: DB_ID });
+  });
+
+  it("setup again creates no unused bucket: it looks for the buckets the file is bound to, in their jurisdiction", async () => {
+    const account = fakeAccount();
+    const { root } = await installThenEdit((c) => {
+      Object.assign(c.r2_buckets.find((r: any) => r.binding === "DRAFTS"), { bucket_name: "eu-drafts", jurisdiction: "eu" });
+    }, ["--yes"], account);
+    account.buckets = ["eu/eu-drafts", "demo-platform-public"];
+    const h = harness(account, { root });
+    expect(await h.run("--yes")).toBe(0);
+    expect(changing(h.calls).filter((l) => l.startsWith("r2 bucket create"))).toEqual([]);
+    expect(shown(h.calls)).toContain("r2 bucket list --jurisdiction eu");
+    // A bound bucket that is missing is created where the file says.
+    account.buckets = ["demo-platform-public"];
+    const again = harness(account, { root });
+    expect(await again.run("--yes")).toBe(0);
+    expect(changing(again.calls).filter((l) => l.startsWith("r2 bucket create"))).toEqual(["r2 bucket create eu-drafts --jurisdiction eu"]);
+  });
+
+  it("a template entry the install lacks gets the install's name in place of the template's", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.queues = { producers: [{ binding: "JOBS", queue: "tours-jobs" }], consumers: [{ queue: "tours-jobs", max_batch_size: 5 }] };
+    }, ["--yes", "--name", "tours"]);
+    templateGains(root, `"queues": { "producers": [{ "binding": "JOBS", "queue": "demo-platform-jobs" }], "consumers": [{ "queue": "demo-platform-jobs" }] }`);
+    const template = join(root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(`{ "binding": "PUB", "bucket_name": "demo-platform-public" }`, `{ "binding": "PUB", "bucket_name": "demo-platform-public" },\n    { "binding": "EXPORTS", "bucket_name": "demo-platform-exports" }`));
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    const c = deployed(root);
+    expect(c.r2_buckets.find((r: any) => r.binding === "EXPORTS")).toEqual({ binding: "EXPORTS", bucket_name: "tours-exports" });
+    expect(c.queues).toEqual({ producers: [{ binding: "JOBS", queue: "tours-jobs" }], consumers: [{ queue: "tours-jobs", max_batch_size: 5 }] });
+    expect(JSON.stringify(c)).not.toContain("demo-platform-");
+  });
+
+  for (const [label, entry, binding] of [
+    ["a resource of another name", `{ "binding": "SHARED", "bucket_name": "someone-elses-bucket" }`, "SHARED"],
+    ["an id the command cannot know", `{ "binding": "MADE_UP_KV", "id": "abcdef0123456789abcdef0123456789" }`, "MADE_UP_KV"],
+  ] as const) {
+    it(`a template entry with ${label} stops the run before any change, naming the binding`, async () => {
+      const { account, root } = await installThenEdit(() => {}, ["--yes", "--name", "tours"]);
+      if (binding === "SHARED") {
+        const template = join(root, "wrangler.jsonc");
+        writeFileSync(template, readFileSync(template, "utf8").replace(`{ "binding": "PUB", "bucket_name": "demo-platform-public" }`, `{ "binding": "PUB", "bucket_name": "demo-platform-public" },\n    ${entry}`));
+      } else templateGains(root, `"kv_namespaces": [${entry}]`);
+      const before = readFileSync(join(root, DEPLOY_CONFIG), "utf8");
+      for (const argv of [["update", "--yes"], ["--yes"], ["update", "--dry-run"]]) {
+        const h = harness(account, { root });
+        expect(await h.run(...argv), argv.join(" ")).toBe(1);
+        expect(text(h.err)).toContain(`wrangler.jsonc has the binding ${binding}, which this install does not have yet`);
+        expect(text(h.err)).toContain("Nothing was changed.");
+        expect(changing(h.calls)).toEqual([]);
+        expect(readFileSync(join(root, DEPLOY_CONFIG), "utf8")).toBe(before);
+      }
+    });
+  }
+
+  it("a template d1 entry the install lacks, with an id, stops the run", async () => {
+    const { account, root } = await installThenEdit(() => {}, ["--yes", "--name", "tours"]);
+    const template = join(root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(`"migrations_dir": "migrations"\n    }`, `"migrations_dir": "migrations"\n    },\n    { "binding": "ANALYTICS", "database_name": "demo-platform-analytics", "database_id": "00000000-0000-0000-0000-000000000000" }`));
+    expect(readFileSync(template, "utf8")).toContain("ANALYTICS");
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(1);
+    expect(text(h.err)).toContain("wrangler.jsonc has the binding ANALYTICS, which this install does not have yet");
+  });
+});
+
+describe("no binding name twice", () => {
+  const deployed = (root: string) => JSON.parse(stripJsonComments(readFileSync(join(root, DEPLOY_CONFIG), "utf8")));
+  async function installThenEdit(edit: (c: Record<string, any>) => void) {
+    const account = fakeAccount();
+    const first = harness(account);
+    expect(await first.run("--yes")).toBe(0);
+    const c = deployed(first.root);
+    edit(c);
+    writeFileSync(join(first.root, DEPLOY_CONFIG), JSON.stringify(c, null, 2) + "\n");
+    return { account, root: first.root };
+  }
+  const names = (c: any): string[] => {
+    const out: string[] = [];
+    const walk = (v: any, path: string[]) => {
+      if (Array.isArray(v)) v.forEach((x) => walk(x, path));
+      else if (v && typeof v === "object") {
+        if (typeof v.binding === "string") out.push(v.binding);
+        if (path.join(".") === "durable_objects.bindings" && typeof v.name === "string") out.push(v.name);
+        for (const [k, x] of Object.entries(v)) if (k !== "vars") walk(x, [...path, k]);
+      }
+    };
+    walk(c, []);
+    return out;
+  };
+
+  it("install r2 PRIVATE beside a template kv PRIVATE, with no kv list in the install: the install's wins", async () => {
+    const { account, root } = await installThenEdit((c) => c.r2_buckets.push({ binding: "PRIVATE", bucket_name: "made-up-private" }));
+    const template = join(root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(/"compatibility_date": "[^"]+",/, `$&\n  "kv_namespaces": [{ "binding": "PRIVATE", "id": "abcdef0123456789abcdef0123456789" }],`));
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    const c = deployed(root);
+    expect(names(c).filter((n) => n === "PRIVATE")).toHaveLength(1);
+    expect(c.r2_buckets).toContainEqual({ binding: "PRIVATE", bucket_name: "made-up-private" });
+    expect(text(h.out)).toContain("Kept your binding PRIVATE in r2_buckets");
+  });
+
+  it("a template durable object binding with the name of an install's service binding is left out", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.services = [{ binding: "ROOMS", service: "made-up-rooms" }];
+    });
+    const template = join(root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(/"compatibility_date": "[^"]+",/, `$&\n  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Rooms" }] },`));
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    expect(names(deployed(root)).filter((n) => n === "ROOMS")).toHaveLength(1);
+    expect(text(h.out)).toContain("Kept your binding ROOMS in services");
+  });
+
+  it("an install that uses the name DB for another kind of binding stops, naming it", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      delete c.d1_databases;
+      c.kv_namespaces = [{ binding: "DB", id: "abcdef0123456789abcdef0123456789" }];
+    });
+    for (const argv of [["--yes"], ["update", "--yes"]]) {
+      const h = harness(account, { root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(1);
+      expect(text(h.err), argv.join(" ")).toMatch(/kv_namespaces/);
+      expect(text(h.err), argv.join(" ")).toContain("DB");
+      expect(changing(h.calls)).toEqual([]);
+    }
+  });
+});
+
+describe("Wrangler's list of bindings is never shown", () => {
+  const deployed = (root: string) => JSON.parse(stripJsonComments(readFileSync(join(root, DEPLOY_CONFIG), "utf8")));
+  async function installWithVars() {
+    const account = fakeAccount();
+    const first = harness(account);
+    expect(await first.run("--yes")).toBe(0);
+    const c = deployed(first.root);
+    Object.assign(c.vars, { AUDIT_TRIM: "made-up-value-one", MADE_UP_API_TOKEN: "made-up-token-value", A_JSON: { made: "up-json" } });
+    writeFileSync(join(first.root, DEPLOY_CONFIG), JSON.stringify(c, null, 2) + "\n");
+    return { account, root: first.root };
+  }
+
+  it("on update and on setup, no var's value reaches the command's output", async () => {
+    const { account, root } = await installWithVars();
+    for (const argv of [["update", "--yes"], ["--yes"]]) {
+      account.pendingMigrations = true; // so that setup deploys again
+      const h = harness(account, { root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(0);
+      const said = text(h.out) + text(h.err);
+      expect(said, argv.join(" ")).not.toContain("made-up-value");
+      expect(said, argv.join(" ")).not.toContain("made-up-token");
+      expect(said, argv.join(" ")).not.toContain("up-json");
+      expect(said, argv.join(" ")).toContain("| Uploaded demo-platform");
+      expect(said, argv.join(" ")).toContain(BINDINGS_HIDDEN);
+    }
+  });
+
+  it("a deploy that fails after printing the list shows its error, not the list", async () => {
+    const { account, root } = await installWithVars();
+    account.deployFailsAfterBindings = true;
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(1);
+    const said = text(h.out) + text(h.err);
+    expect(said).not.toContain("made-up");
+    expect(said).toContain("[ERROR] A request to the Cloudflare API");
+  });
+
+  it("the filter hides the list in the installed Wrangler's format, wrapped values too, and hides everything it does not recognise", () => {
+    const lines = (s: string) => withoutBindings(s).split("\n");
+    const known = "Total Upload: 1.00 KiB / gzip: 0.50 KiB\nYour Worker has access to the following bindings:\nBinding    Resource    Mode\nenv.X (\"secret-one\")    Environment Variable\nenv.LONG\n  \"secret-two\"\n\nUploaded w (1.00 sec)\nDeployed w triggers (0.10 sec)\nCurrent Version ID: 1";
+    expect(lines(known).join("\n")).not.toMatch(/secret-|env\./);
+    expect(lines(known)).toContain("Uploaded w (1.00 sec)");
+    expect(lines(known)).toContain("Current Version ID: 1");
+    // A value with a blank line in it does not end the hiding early.
+    expect(withoutBindings("Your Worker has access to the following bindings:\nenv.X (\"a\n\nsecret-three\")\n\nUploaded w (1.00 sec)")).not.toContain("secret-three");
+    // An unknown format after the upload line: nothing until a result line.
+    const unknown = "Total Upload: 1.00 KiB / gzip: 0.50 KiB\nSome new heading\nX = secret-four\n\nUploaded w (1.00 sec)";
+    expect(withoutBindings(unknown)).not.toContain("secret-four");
+    expect(withoutBindings(unknown)).toContain("Uploaded w (1.00 sec)");
+    // A binding row without any heading at all is hidden too.
+    expect(withoutBindings("env.X (\"secret-five\")")).not.toContain("secret-five");
+  });
+});
+
+describe("shapes, env vars, workers_dev and a byte-order mark", () => {
+  const deployed = (root: string) => JSON.parse(stripJsonComments(readFileSync(join(root, DEPLOY_CONFIG), "utf8")));
+  async function installThenEdit(edit: (c: Record<string, any>) => void) {
+    const account = fakeAccount();
+    const first = harness(account);
+    expect(await first.run("--yes")).toBe(0);
+    const c = deployed(first.root);
+    edit(c);
+    writeFileSync(join(first.root, DEPLOY_CONFIG), JSON.stringify(c, null, 2) + "\n");
+    return { account, root: first.root };
+  }
+  function templateGains(root: string, json: string) {
+    const template = join(root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(/"compatibility_date": "[^"]+",/, `$&\n  ${json},`));
+  }
+
+  it("the install's value wins in env.<name>.vars, as at the top level", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.env = { staging: { vars: { SITE_HOST: "mine.example.com" } } };
+    });
+    templateGains(root, `"env": { "staging": { "vars": { "SITE_HOST": "template.example.com", "OTHER": "t" } } }`);
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    expect(deployed(root).env).toEqual({ staging: { vars: { SITE_HOST: "mine.example.com", OTHER: "t" } } });
+  });
+
+  it("a shape mismatch or a template null never drops the install's value, and a line names it", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.made_up_setting = { a: 1 };
+      c.tail_consumers = [{ service: "made-up-tail" }];
+    });
+    templateGains(root, `"made_up_setting": [1]`);
+    templateGains(root, `"tail_consumers": null`);
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    const c = deployed(root);
+    expect(c.made_up_setting).toEqual({ a: 1 });
+    expect(c.tail_consumers).toEqual([{ service: "made-up-tail" }]);
+    for (const n of ["made_up_setting", "tail_consumers"]) expect(text(h.out)).toContain(`Kept your ${n} as it is: wrangler.jsonc has a different kind of value there.`);
+  });
+
+  it("a workers_dev that is not true or false stops the run", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.workers_dev = "yes";
+    });
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(1);
+    expect(text(h.err)).toContain(`${DEPLOY_CONFIG} sets "workers_dev" to something other than true or false`);
+    expect(changing(h.calls)).toEqual([]);
+  });
+
+  it("a byte-order mark at the start of either file is accepted", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.vars.AUDIT_TRIM = "on";
+    });
+    for (const f of [DEPLOY_CONFIG, "wrangler.jsonc"]) writeFileSync(join(root, f), "﻿" + readFileSync(join(root, f), "utf8"));
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    expect(deployed(root).vars.AUDIT_TRIM).toBe("on");
+  });
+
+  it("names each field where the install's entry differs from the template's entry of the same name, never a value", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.d1_databases.find((d: any) => d.binding === "DB").migrations_dir = "made-up-dir";
+    });
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    expect(text(h.out)).toContain("Your DB in d1_databases differs from the entry in wrangler.jsonc in: migrations_dir. Yours is kept; change it by hand to take the template's.");
+    expect(text(h.out)).not.toContain("made-up");
+    // A run with nothing different says nothing.
+    const fresh = harness(fakeAccount());
+    expect(await fresh.run("--yes")).toBe(0);
+    expect(text(fresh.out)).not.toContain("differs from the entry");
   });
 });
