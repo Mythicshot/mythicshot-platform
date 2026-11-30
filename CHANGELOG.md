@@ -2,6 +2,11 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.87 (2026-11-30)
+
+- An embedded tour no longer shows a scrollbar inside its frame. The compact header was one pixel taller than the picture's room allowed for; the heights of the header, the footer and the "Made with Mythicshot" line are now stated once and a test holds them to their sum.
+- An embedded tour with nothing to show in its footer (one chapter, not playing) gives that room to the picture instead of leaving an empty band.
+
 ## 0.1.86 (2026-11-30)
 
 - A tour can be embedded in another website. A published tour that anyone with the link can view has a new item in its More menu, "Embed…", with one line of code to paste, a Copy button and a preview. A tour only chosen people can view says why it cannot be embedded.

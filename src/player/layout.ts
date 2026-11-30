@@ -42,23 +42,41 @@ export function stampSide(W: number, right: Rect, keepClear: (Rect | null)[]): "
 }
 
 /**
- * The embedded look (src/player/main.ts, `html.dp-embed` in src/player/player.css): what the
- * page's chrome takes of the frame's height, as the stylesheet draws it. The slim header (40),
- * the body's padding above and below the picture (8 + 8), the footer row (34) and the credit
- * line (2 + 16 + 8). The stylesheet's picture rule and the Embed box's shape (src/embed.ts) use
- * the same numbers, and test/player-layout.test.ts holds the three together.
+ * The embedded look (src/player/main.ts, `html.dp-embed` in src/player/player.css): the heights
+ * of the page's chrome, the one place they are written. The slim header, the body's padding
+ * above and below the picture, the footer row and the credit line, each a fixed height with its
+ * border and padding inside it (box-sizing: border-box). EMBED_CHROME_CSS writes them into the
+ * player's stylesheet as custom properties (scripts/player-bundle.ts), and the stylesheet's
+ * rules use only those properties, so the picture's room there and here cannot drift apart;
+ * test/player-layout.test.ts holds the rules to the properties.
  */
 export const EMBED_CHROME = { head: 40, pad: 8, foot: 34, credit: 26 } as const;
-/** All of the chrome's height together: the room the picture is not given. */
-export const EMBED_CHROME_PX = EMBED_CHROME.head + 2 * EMBED_CHROME.pad + EMBED_CHROME.foot + EMBED_CHROME.credit;
+
+/** Which of the optional rows the embedded page shows: the footer row (html.dp-nofoot when not) and the credit line (html.dp-nocredit when not). */
+export type EmbedRows = { foot: boolean; credit: boolean };
+const ALL_ROWS: EmbedRows = { foot: true, credit: true };
+
+/** The chrome's height together, for the rows shown: the room the picture is not given. */
+export function embedChromePx(rows: EmbedRows = ALL_ROWS): number {
+  return EMBED_CHROME.head + 2 * EMBED_CHROME.pad + (rows.foot ? EMBED_CHROME.foot : 0) + (rows.credit ? EMBED_CHROME.credit : 0);
+}
+/** With every row shown: what the Embed box's shape reserves (src/embed.ts). */
+export const EMBED_CHROME_PX = embedChromePx();
+
+/** The custom properties the embedded rules of src/player/player.css use, written from EMBED_CHROME. */
+export const EMBED_CHROME_CSS = `/* The embedded look's heights (src/player/layout.ts, EMBED_CHROME): the one place they are set. */
+html.dp-embed { --dp-head-h: ${EMBED_CHROME.head}px; --dp-pad: ${EMBED_CHROME.pad}px; --dp-foot-h: ${EMBED_CHROME.foot}px; --dp-credit-h: ${EMBED_CHROME.credit}px; --dp-chrome: calc(var(--dp-head-h) + 2 * var(--dp-pad) + var(--dp-foot-h) + var(--dp-credit-h)); }
+html.dp-embed.dp-nofoot { --dp-foot-h: 0px; }
+html.dp-embed.dp-nocredit { --dp-credit-h: 0px; }
+`;
 
 /**
  * The picture's displayed size inside a `frameW` x `frameH` frame in the embedded look: the
  * picture's own size at most, else scaled down, shape kept, to the frame's width less the body's
- * padding and to its height less the chrome (the stylesheet's max-width and max-height).
+ * padding and to its height less the chrome of the rows shown (the stylesheet's max-width and max-height).
  */
-export function embeddedPicture(frameW: number, frameH: number, picW: number, picH: number): { w: number; h: number } {
-  const k = Math.min(1, Math.max(0, frameW - 2 * EMBED_CHROME.pad) / picW, Math.max(0, frameH - EMBED_CHROME_PX) / picH);
+export function embeddedPicture(frameW: number, frameH: number, picW: number, picH: number, rows: EmbedRows = ALL_ROWS): { w: number; h: number } {
+  const k = Math.min(1, Math.max(0, frameW - 2 * EMBED_CHROME.pad) / picW, Math.max(0, frameH - embedChromePx(rows)) / picH);
   return { w: picW * k, h: picH * k };
 }
 
