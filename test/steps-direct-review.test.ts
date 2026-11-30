@@ -187,3 +187,80 @@ describe("the cases the security review named", () => {
     expect(await s.deps.db.all("SELECT id FROM upload WHERE id = ?", [old])).toEqual([]);
   });
 });
+
+describe("a classic send whose storage write outlives its released claim", () => {
+  /**
+   * An upload with steps 2 and 3 sent, and a classic send of step 1 whose storage write is held: its
+   * claim is written, then the write waits until `release()`. The send's answer is `answer`.
+   */
+  async function heldClassicSend(s: Awaited<ReturnType<typeof site>>, fill: number) {
+    const id = (await startUpload(s.deps, s.a.token)).upload_id as string;
+    for (const n of [2, 3]) expect((await putStep(s.deps, s.a.token, id, n, pictureOf(MANIFEST, n, 1))).status).toBe(204);
+    const classicKey = `u/${id}/${MANIFEST.steps[0].image}`;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let reached!: () => void;
+    const waiting = new Promise<void>((r) => (reached = r));
+    const put = s.deps.drafts.put.bind(s.deps.drafts);
+    s.deps.drafts.put = async (k, b, m) => {
+      if (k === classicKey) {
+        reached();
+        await gate;
+      }
+      return put(k, b, m);
+    };
+    const answer = putStep(s.deps, s.a.token, id, 1, pictureOf(MANIFEST, 1, fill));
+    await waiting;
+    // The claim goes stale while the write is held.
+    s.setNow(s.start + STALE_CLAIM_MS + 1000);
+    return { id, classicKey, release, answer };
+  }
+
+  it("after a release and a direct adoption, the late writer leaves the direct step's confirmed hash alone, and the commit removes what it wrote", SLOW, async () => {
+    const s = await site();
+    const h = await heldClassicSend(s, 4);
+    const picture = pictureOf(MANIFEST, 1, 9);
+    expect((await sendStepDirect(s, s.a.token, h.id, 1, picture)).landed.status).toBe(204);
+    h.release();
+    const late = await h.answer;
+    expect([late.status, late.json.error]).toEqual([409, "already_sent"]);
+    const step = await s.deps.db.first<{ sha256: string | null; image_key: string }>("SELECT sha256, image_key FROM upload_step WHERE upload_id = ? AND n = 1", [h.id]);
+    expect(step?.sha256).toBe(await sha256Hex(picture));
+    expect(step?.image_key).not.toBe(h.classicKey);
+    expect((await putLogo(s.deps, s.a.token, h.id, logoPng())).status).toBe(204);
+    expect((await commitOf(s.deps, s.a.token, h.id)).status).toBe(201);
+    expect(await s.stored(h.classicKey)).toBeNull();
+  });
+
+  it("a late write that lands after the commit, whose key no step uses, is removed", SLOW, async () => {
+    const s = await site();
+    const h = await heldClassicSend(s, 4);
+    expect((await sendStepDirect(s, s.a.token, h.id, 1, pictureOf(MANIFEST, 1, 9))).landed.status).toBe(204);
+    expect((await putLogo(s.deps, s.a.token, h.id, logoPng())).status).toBe(204);
+    const done = await commitOf(s.deps, s.a.token, h.id);
+    expect(done.status).toBe(201);
+    h.release();
+    const late = await h.answer;
+    expect([late.status, late.json.error]).toEqual([409, "already_sent"]);
+    expect(await s.stored(h.classicKey)).toBeNull();
+    expect((await s.deps.db.first<{ sha256: string | null }>("SELECT sha256 FROM step WHERE tour_id = ? AND position = 0", [done.json.tour_id]))?.sha256).toBe(await sha256Hex(pictureOf(MANIFEST, 1, 9)));
+  });
+
+  it("a late write into an open upload whose step has no row any more: what it wrote is removed, the answer is already_sent (not no such upload), and the step can still be sent and the upload committed", SLOW, async () => {
+    const s = await site();
+    const h = await heldClassicSend(s, 4);
+    // The address request releases the stale claim; the direct write is not made yet.
+    const picture = pictureOf(MANIFEST, 1, 9);
+    const asked = await stepAddress(s.deps, s.a.token, h.id, 1, picture);
+    expect(asked.status, asked.text).toBe(200);
+    h.release();
+    const late = await h.answer;
+    expect([late.status, late.json.error]).toEqual([409, "already_sent"]);
+    expect(await s.stored(h.classicKey)).toBeNull();
+    expect(await s.deps.db.first("SELECT id FROM upload WHERE id = ? AND closing_at IS NULL", [h.id])).not.toBeNull();
+    expect((await s.sendPut(asked.json.url, asked.json.headers, picture)).status).toBe(200);
+    expect((await stepLanded(s.deps, s.a.token, h.id, 1, asked.json.address_id)).status).toBe(204);
+    expect((await putLogo(s.deps, s.a.token, h.id, logoPng())).status).toBe(204);
+    expect((await commitOf(s.deps, s.a.token, h.id)).status).toBe(201);
+  });
+});
