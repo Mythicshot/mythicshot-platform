@@ -268,6 +268,9 @@ sudo bash install.sh backup
 sudo docker load -i demo-platform.tar
 ```
 
+> [!warning] Tours embedded in other websites stop showing unless `EMBEDDING=on` is set first
+> From the version that adds the `EMBEDDING` setting, a tour shown inside another website stops showing there unless `EMBEDDING=on` is in the settings before the update: that site's visitors see their browser's page for a blocked frame in its place, with no message or fallback of ours. Add `EMBEDDING=on` to the settings file `.env` before step 3 to keep them.
+
 3. Run the update. It writes a backup first, then restarts on the new image.
 
 ```sh
