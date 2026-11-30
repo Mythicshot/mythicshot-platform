@@ -20,7 +20,7 @@ import { setupCodeFromEnv } from "../setup.ts";
 import { allowanceFromSetting } from "../usage.ts";
 import { D1Db } from "./db.ts";
 import { R2DirectObjects, R2DirectStore, R2FileStore } from "./files.ts";
-import { directSettings, type DirectSigning } from "../direct.ts";
+import { directSettings, directUploadsFromWorkerEnv, type DirectSigning } from "../direct.ts";
 import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, workerMailSettings, type WorkerMailEnv, type WorkerMailOptions } from "./mail.ts";
 
 /**
@@ -46,9 +46,11 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * for the monitor's mails, a var only the scheduled handler reads. Nor the four optional signing
  * settings of uploads straight to the private bucket (Plan 7a, src/direct.ts): R2_ACCOUNT_ID and
  * R2_PRIVATE_BUCKET as vars, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY as secrets, only on an
- * install that has made the second key; without them nothing changes.
+ * install that has made the second key; without them nothing changes. Nor DIRECT_UPLOADS, a var:
+ * exactly `on` lets an install with the four hand out those addresses (src/media-direct.ts); unset,
+ * empty or off is off, and any other value is off with its one line, said once per isolate.
  */
-type WorkerEnv = WorkerMailEnv & Env & { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown; OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = WorkerMailEnv & Env & { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown; OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; DIRECT_UPLOADS?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -161,6 +163,8 @@ export function depsFromEnv(
     ...(sourceUrl === null ? {} : { sourceUrl }),
     // The credit line (src/credit.ts): off only with CREDIT_LINE=off.
     ...(creditLineSetting(env.CREDIT_LINE) ? {} : { creditLine: false as const }),
+    // Uploads straight to storage (src/media-direct.ts): on only with DIRECT_UPLOADS=on exactly.
+    ...(directUploadsFromWorkerEnv(env) ? { directUploads: true as const } : {}),
     ...(sameLifetimes(lifetimes, DEFAULT_LIFETIMES) ? {} : { lifetimes }),
     ...(billing === null ? {} : { billing }),
   };
@@ -197,6 +201,7 @@ export function depsFromEnv(
 
 /** Whether this isolate has said the line for signing settings that cannot be used. */
 let directSaid = false;
+
 
 /**
  * The signing settings of uploads straight to the private bucket (directSettings, src/direct.ts):

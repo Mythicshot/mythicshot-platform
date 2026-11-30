@@ -203,20 +203,19 @@ describe("workspace B and workspace A's items sent straight to storage", () => {
     expect(await snapshotOfA(w)).toEqual(before);
   });
 
-  it("a workspace made read-only by billing gets no address and no landing; the other workspace still does", SLOW, async () => {
+  it("a workspace made read-only by billing may still finish its open item straight to storage, as the classic way, and nothing of the other workspace changes", SLOW, async () => {
     const w = await world();
     withBilling(w.deps);
     const day = 86_400_000;
     await w.deps.db.run("UPDATE workspace SET billing_trial = 1, stripe_customer_id = 'cus_A', stripe_subscription_id = 'sub_A', subscription_status = 'canceled', subscription_ended_at = ? WHERE id = ?", [w.deps.now() - day, w.a.workspaceId]);
     const made = await send(w.deps, "POST", "/api/v1/media", { token: w.a.token, body: JSON.stringify(IMAGE), headers: JSON_HEADERS });
     expect(made.json.error).toBe("subscription_ended");
-    const before = await snapshotOfA(w);
-    const asked = await addressFor(w.deps, w.a.token, w.clip.id, 2, partOf(w.file, 2));
-    const landed = await sayLanded(w.deps, w.a.token, w.clip.id, 1, w.live.json.address_id);
-    for (const r of [asked, landed]) expect([r.status, r.json.error]).toEqual([402, "subscription_ended"]);
-    expect(await snapshotOfA(w)).toEqual(before);
-    const theirs = await addressFor(w.deps, w.b.token, w.own.id, 0, partOf(fileOf(CLIP, 1), 0));
-    expect(theirs.status, theirs.text).toBe(200);
+    const ofB = await itemsOf(w.deps, w.b.workspaceId);
+    expect((await w.site.sendPut(w.live.json.url, w.live.json.headers, partOf(w.file, 1))).status).toBe(200);
+    expect((await sayLanded(w.deps, w.a.token, w.clip.id, 1, w.live.json.address_id)).status).toBe(204);
+    expect((await sendDirect(w.site, w.a.token, w.clip.id, 2, partOf(w.file, 2))).landed.status).toBe(204);
+    expect((await commitItem(w.deps, w.a.token, w.clip.id)).status).toBe(200);
+    expect(await itemsOf(w.deps, w.b.workspaceId)).toEqual(ofB);
   });
 
   it("A's own finished, deleted and unknown parts: finished is already_online, deleted and out of range are not found, and the deleted item's address was cleared at its delete", SLOW, async () => {

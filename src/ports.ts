@@ -256,6 +256,12 @@ export type Config = {
    * there by default, since others run the platform too.
    */
   mailFooter?: string | null;
+  /**
+   * Uploads straight to storage (Plan 7a, src/media-direct.ts), from the DIRECT_UPLOADS setting:
+   * true only with DIRECT_UPLOADS=on exactly (directUploadsSetting, src/direct.ts). Absent: off,
+   * and no address is handed out even where the store can sign.
+   */
+  directUploads?: true;
 };
 
 export type Deps = {

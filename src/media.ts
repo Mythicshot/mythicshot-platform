@@ -546,9 +546,10 @@ export function partZeroProblem(item: Pick<ItemRow, "content_type" | "width" | "
  * After a part was stored under `claim` (src/media-direct.ts, as storeClaim does for a part sent
  * through the server): the claims of the item that are loose now (the one it replaced, and any
  * of a request that is gone) are removed, objects first. Housekeeping: never throws, and a
- * failure leaves them to the next send, the commit or the sweep. Three calls at most.
+ * failure leaves them to the next send, the commit or the sweep. Three calls at most. Answers how
+ * many it removed (0 when it could not).
  */
-export async function removeLooseAfterStore(deps: Deps, itemId: string, n: number, claim: string): Promise<void> {
+export async function removeLooseAfterStore(deps: Deps, itemId: string, n: number, claim: string): Promise<number> {
   try {
     const rows = await deps.db.all<ClaimRow & { current: number }>("SELECT n, claim, ext, stored_at, claimed_at, current FROM media_object WHERE media_id = ? AND (n = ? OR current = 0)", [itemId, n]);
     const gone = looseClaims(rows.filter((r) => r.claim !== claim), deps.now() - CLAIM_LIFETIME_MS);
@@ -556,8 +557,10 @@ export async function removeLooseAfterStore(deps: Deps, itemId: string, n: numbe
       await deps.drafts.delete(gone.map((r) => objectKey(itemId, r)));
       await deps.db.run("DELETE FROM media_object WHERE media_id = ? AND current = 0 AND claim IN (SELECT value FROM json_each(?))", [itemId, JSON.stringify(gone.map((r) => r.claim))]);
     }
+    return gone.length;
   } catch {
     console.error("media: could not remove replaced files; a later send, commit or sweep removes them");
+    return 0;
   }
 }
 

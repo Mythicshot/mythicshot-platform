@@ -49,7 +49,9 @@
 // sold). Where the files are kept is passed on the same way:
 // FILE_STORE (disk, the default, or r2) and the five R2 settings, all five or none:
 // R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_PRIVATE_BUCKET and
-// R2_PUBLIC_BUCKET. R2_SECRET_ACCESS_KEY is a secret like SETUP_CODE; the app refuses a
+// R2_PUBLIC_BUCKET, and DIRECT_UPLOADS (exactly on lets a site with its files on R2 hand out
+// addresses for sending parts of images and clips straight to the private bucket; anything else,
+// or nothing, keeps every part going through the app). R2_SECRET_ACCESS_KEY is a secret like SETUP_CODE; the app refuses a
 // half-filled set or a value of the wrong shape, with a line that names the setting and never
 // its value. PORT and PUBLIC_IMAGE_BASE are read by the app too
 // and passed on like any other line; the install writes neither.

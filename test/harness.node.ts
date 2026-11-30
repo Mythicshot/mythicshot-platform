@@ -254,7 +254,7 @@ export async function storedMeta(made: { deps: Deps; r2: { standIn: StandIn; pri
 /**
  * Deps of a site that can hand out upload addresses (Plan 7a, card U4): the files in two buckets
  * of a stand-in of their own (test/node-r2-standin.ts), on every run, and `deps.direct` the site's
- * DirectStore on the same private bucket, so what a client writes with an address is what the
+ * DirectStore on the same private bucket, and DIRECT_UPLOADS on (`config` may switch it off), so what a client writes with an address is what the
  * routes look at and serve. One clock for the server, the signer and the storage: the real time,
  * until `setNow` fixes it. `sendPut` makes one request with an address as it reaches the storage;
  * `plant` puts an object straight into the private bucket (labels and all, no checksum kept);
@@ -271,7 +271,7 @@ export async function makeDirectDeps(config?: Partial<Config>, opts: MakeOptions
   st.createBucket(publicBucket);
   const settings = fileStoreFromEnv({ FILE_STORE: "r2", R2_ACCOUNT_ID: st.accountId, R2_ACCESS_KEY_ID: st.accessKeyId, R2_SECRET_ACCESS_KEY: st.secret, R2_PRIVATE_BUCKET: privateBucket, R2_PUBLIC_BUCKET: publicBucket });
   const r2opts = { endpoint: st.url, now: clock, retryPausesMs: [] as number[] };
-  const made = await depsWith(config, opts, undefined, async (root) => ({ ...siteFileStores(settings, root, r2opts), r2: { standIn: st, privateBucket, publicBucket } }));
+  const made = await depsWith({ directUploads: true, ...config }, opts, undefined, async (root) => ({ ...siteFileStores(settings, root, r2opts), r2: { standIn: st, privateBucket, publicBucket } }));
   const direct = siteDirect(settings, r2opts);
   if (direct === undefined) throw new Error("makeDirectDeps: no DirectStore");
   made.deps.direct = direct;

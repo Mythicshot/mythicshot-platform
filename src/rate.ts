@@ -97,6 +97,11 @@ export const LIMITS_MEDIA = {
   create: { bucket: "media_create", windowMs: 3_600_000, most: 60 },
   part: { bucket: "media_part", windowMs: 3_600_000, most: 2000 },
   preview: { bucket: "media_preview", windowMs: 3_600_000, most: 240 },
+  // A part sent straight to storage (src/media-direct.ts): each report that a part was written,
+  // a failed lookup of its address included, and each ask whether this server takes them. An
+  // address itself counts as a part, above. Twice the parts, so an honest client never meets it.
+  landed: { bucket: "media_landed", windowMs: 3_600_000, most: 4000 },
+  capability: { bucket: "media_direct_check", windowMs: 3_600_000, most: 600 },
 } as const satisfies Record<string, Limit>;
 
 /**

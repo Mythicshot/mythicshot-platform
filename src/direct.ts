@@ -189,3 +189,36 @@ export function directSettings(env: Partial<Record<DirectSettingName, unknown>>)
     },
   };
 }
+
+// ---------------------------------------------------------------------------------------------
+// The switch.
+
+/** The site setting that lets a site hand out upload addresses at all: exactly `on`. */
+export const DIRECT_UPLOADS_SETTING = "DIRECT_UPLOADS";
+
+/** The one line for a DIRECT_UPLOADS that is neither on nor off. It never repeats the value. */
+export const DIRECT_UPLOADS_PROBLEM = `direct uploads: ${DIRECT_UPLOADS_SETTING} is neither on nor off, so they stay off and every part goes through the server.`;
+
+/**
+ * DIRECT_UPLOADS: on only when it is exactly `on`. Unset, empty or `off` is off and says nothing;
+ * anything else is off too, with the one fixed line (`problem`), never on. It never stops a site.
+ * On also needs a store that can sign (deps.direct): directUploadsOn.
+ */
+export function directUploadsSetting(raw: unknown): { on: boolean; problem: string | null } {
+  if (raw === undefined || raw === null || raw === "" || raw === "off") return { on: false, problem: null };
+  if (raw === "on") return { on: true, problem: null };
+  return { on: false, problem: DIRECT_UPLOADS_PROBLEM };
+}
+
+/** Whether this isolate has said the line for a DIRECT_UPLOADS that is neither on nor off. */
+let switchSaid = false;
+
+/** The Worker's DIRECT_UPLOADS var (directUploadsSetting): true only for exactly `on`; any other value but unset, empty or off says its one line, once per isolate. */
+export function directUploadsFromWorkerEnv(env: { DIRECT_UPLOADS?: unknown }): boolean {
+  const read = directUploadsSetting(env.DIRECT_UPLOADS);
+  if (read.problem !== null && !switchSaid) {
+    switchSaid = true;
+    console.error(read.problem);
+  }
+  return read.on;
+}

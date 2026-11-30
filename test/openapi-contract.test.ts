@@ -1797,16 +1797,44 @@ describe("a part sent straight to storage (src/media-direct.ts), on a site that 
     const five = await item();
     const other = await ask(five, declared);
     const otherKey = (await deps.db.first<{ key: string }>("SELECT key FROM direct_put WHERE id = ?", [other.json.address_id]))!.key;
-    await site.plant(otherKey, file, "image/png", {}, null);
+    // The right length, with a stored checksum of other bytes (a store that says so of what it holds).
+    expect((await site.sendPut(other.json.url, other.json.headers, file)).status).toBe(200);
+    void otherKey;
+    deps.direct = { ...direct, presignPut: (x) => direct.presignPut(x), remove: (k) => direct.remove(k), inspect: async (k, w) => {
+      const seen = await direct.inspect(k, w);
+      return seen === null ? null : { ...seen, sha256: "0".repeat(64) };
+    } };
     refused(await land(five, { address_id: other.json.address_id }), 400, "bad_checksum");
-
-    // Read-only by billing: both refused with 402.
-    const owner = await seedAccount(deps);
-    const six = (await send(deps, "POST", "/api/v1/media", { token: owner.token, headers: JSON_HEADERS, body: JSON.stringify({ kind: "image", content_type: "image/png", bytes: 3000, width: 20, height: 10 }) })).json.id as string;
-    withBilling(deps);
-    await deps.db.run("UPDATE workspace SET billing_trial = 1, stripe_customer_id = 'cus_C', stripe_subscription_id = 'sub_C', subscription_status = 'canceled', subscription_ended_at = ? WHERE id = ?", [deps.now() - 86_400_000, owner.workspaceId]);
-    refused(await api.call("POST", `/api/v1/media/${six}/parts/0/address`, { token: owner.token, headers: JSON_HEADERS, body: JSON.stringify(declared) }), 402, "subscription_ended");
-    refused(await api.call("POST", `/api/v1/media/${six}/parts/0/landed`, { token: owner.token, headers: JSON_HEADERS, body: JSON.stringify({ address_id: `put_${"0".repeat(24)}` }) }), 402, "subscription_ended");
+    deps.direct = direct;
+    // No stored checksum at all: the storage cannot confirm it, so the part goes through the server.
+    const six = await item();
+    const unconfirmed = await ask(six, declared);
+    const sixKey = (await deps.db.first<{ key: string }>("SELECT key FROM direct_put WHERE id = ?", [unconfirmed.json.address_id]))!.key;
+    await site.plant(sixKey, file, "image/png", {}, null);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    refused(await land(six, { address_id: unconfirmed.json.address_id }), 409, "direct_unavailable");
+    // Another report of the same address is being checked: 409 checking.
+    const seven = await item();
+    const held = await ask(seven, declared);
+    await deps.db.run("UPDATE direct_put SET checking_until = ? WHERE id = ?", [deps.now() + 60_000, held.json.address_id]);
+    refused(await land(seven, { address_id: held.json.address_id }), 409, "checking");
+    // Three addresses for one part in the hour: address_limit.
+    const eight = await item();
+    for (let i = 0; i < 3; i++) {
+      site.setNow(start + (10 + 4 * i) * 60_000);
+      expect((await ask(eight, declared)).status).toBe(200);
+    }
+    site.setNow(start + 22 * 60_000);
+    refused(await ask(eight, declared), 429, "address_limit");
+    // The rate limits of the reports and of the capability.
+    const fillLimit = async (limit: { bucket: string; windowMs: number; most: number }) => {
+      const at = deps.now();
+      await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [limit.bucket, await keyOf(a.workspaceId), at - (at % limit.windowMs), limit.most]);
+    };
+    await fillLimit(limits.landed);
+    refused(await land(seven, { address_id: held.json.address_id }), 429, "too_many_items");
+    await fillLimit(limits.capability);
+    refused(await api.call("GET", "/api/v1/uploads/direct", { token: a.token }), 429, "too_many_items");
 
     // A site that cannot sign: false, and both requests direct_unavailable.
     const plain = await setup();

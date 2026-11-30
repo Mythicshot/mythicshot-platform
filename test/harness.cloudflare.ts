@@ -255,7 +255,7 @@ function signingShim(clock: () => number) {
 
 /** As in test/harness.node.ts: deps of a site that can hand out upload addresses, on the local DRAFTS binding. */
 export async function makeDirectDeps(config?: Partial<Config>, opts: MakeOptions = {}) {
-  const made = await makeDeps(config, opts);
+  const made = await makeDeps({ directUploads: true, ...config }, opts);
   let fixed: number | null = null;
   const clock = () => fixed ?? Date.now();
   const w = signingShim(clock);

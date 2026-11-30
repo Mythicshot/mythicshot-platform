@@ -26,7 +26,7 @@
 // content-encoding label (fetch would decode its body); no route passes on any stored label.
 import { createHash } from "node:crypto";
 import { inspect } from "node:util";
-import { checkDirectKey, checkWantBytes, directPresign, labelsOf, sha256HexOfBase64 } from "../direct.ts";
+import { STORED_LABELS, checkDirectKey, checkWantBytes, directPresign, labelsOf, sha256HexOfBase64 } from "../direct.ts";
 import { checkKey, type DirectStore, type FileStore, type Inspected, type StoredFile } from "../ports.ts";
 import { amzDate, canonicalQuery, sha256Hex, sign, uriEncode } from "./sigv4.ts";
 
@@ -187,7 +187,7 @@ class R2Client {
    * body is read later by the caller, so only its headers are bound by the short deadline,
    * and the whole body by the long one. Throws R2Error only.
    */
-  async send(method: "GET" | "PUT" | "POST", bucket: string, key: string | null, query: Query, body: Uint8Array | null, headers: Record<string, string>, streamed = false): Promise<Response> {
+  async send(method: "GET" | "HEAD" | "PUT" | "POST", bucket: string, key: string | null, query: Query, body: Uint8Array | null, headers: Record<string, string>, streamed = false): Promise<Response> {
     const path = `/${bucket}${key === null ? "" : `/${key}`}`;
     // The query as the server will read it back: the canonical form, a name without a value written bare.
     const search = canonicalQuery(query)
@@ -405,16 +405,27 @@ class R2BucketStore implements R2Store {
   }
 
   /**
-   * One ranged GET of the first `want` bytes with the stored checksum asked for (DirectStore.
-   * inspect, through r2Direct, which has checked the key and the length): null for a missing
-   * key. The size is the total of Content-Range (206), or of a 416's `bytes *\/0` for an empty
-   * object, or Content-Length when the range was ignored (200). With a content-encoding label
-   * the body is not read (fetch would decode it): the head is then empty, and the label decides.
+   * One HEAD with the stored checksum asked for (x-amz-checksum-mode: ENABLED), the way the trial
+   * against R2 of 2026-11-30 confirmed it is given back, then one ranged GET of the first `want`
+   * bytes (DirectStore.inspect, through r2Direct, which has checked the key and the length): null
+   * for a missing key. Whether a ranged GET also gives the checksum was not tried, so it is not
+   * relied on. The size is the total of Content-Range (206), or of a 416's `bytes *\/0` for an empty
+   * object, or Content-Length when the range was ignored (200), and must be the HEAD's length. The
+   * labels are those either answer carries. With a content-encoding label the body is not read
+   * (fetch would decode it): the head is then empty, and the label decides. Two requests, as
+   * DIRECT_INSPECT_CALLS counts a look.
    */
   async inspect(key: string, want: number): Promise<Inspected | null> {
     checkKey(key);
     this.#checkRole(key);
-    const res = await this.#client.send("GET", this.#bucket, key, [], null, { range: `bytes=0-${want - 1}`, "x-amz-checksum-mode": "ENABLED" });
+    const look = await this.#client.send("HEAD", this.#bucket, key, [], null, { "x-amz-checksum-mode": "ENABLED" });
+    await discard(look);
+    if (look.status === 404) return null;
+    if (look.status !== 200) throw new R2Error(reasonOf(look.status, null));
+    const length = look.headers.get("content-length");
+    const sha256 = sha256HexOfBase64(look.headers.get("x-amz-checksum-sha256"));
+    const headLabels = labelsOf((name) => look.headers.get(name), look.headers.keys());
+    const res = await this.#client.send("GET", this.#bucket, key, [], null, { range: `bytes=0-${want - 1}` });
     if (res.status === 404) {
       const code = errorCode(await textOf(res));
       if (code === "NoSuchKey") return null;
@@ -422,12 +433,12 @@ class R2BucketStore implements R2Store {
     }
     if (res.status !== 200 && res.status !== 206 && res.status !== 416) throw await failed(res);
     const size = sizeOfLook(res.status, res.headers.get("content-range"), res.headers.get("content-length"), want);
-    if (size === null) {
+    if (size === null || length === null || !/^[0-9]{1,15}$/.test(length) || Number(length) !== size) {
       await discard(res);
       throw new R2Error("badAnswer");
     }
-    const labels = labelsOf((name) => res.headers.get(name), res.headers.keys());
-    const sha256 = sha256HexOfBase64(res.headers.get("x-amz-checksum-sha256"));
+    const found = new Set([...headLabels, ...labelsOf((name) => res.headers.get(name), res.headers.keys())]);
+    const labels = STORED_LABELS.filter((l) => found.has(l));
     let head: Uint8Array;
     if (res.status === 416 || labels.includes("content-encoding")) {
       await res.body?.cancel().catch(() => {});

@@ -1,0 +1,12 @@
+-- A short lease on an upload address while the site looks at what landed for it (Plan 7a, card U4,
+-- src/media-direct.ts): `checking_until`, the moment the lease of the one request that is looking
+-- at the address's file ends. A request takes it in one statement, only while the row is live and no
+-- lease is running, so concurrent reports of one address make one look at the store between them;
+-- the others answer at once. NULL: nobody is looking. It decides nothing else: the counting, the
+-- clean-up and every other statement of direct_put ignore it.
+--
+-- One column, added: nothing is dropped, renamed or rebuilt, and no existing row is changed, so the
+-- version before it, which never names the column, still runs on a database that has it, and going
+-- forward again finds every row as it was left. The statement fails on a database that already has
+-- the column, so a second application stops before it changes anything.
+ALTER TABLE direct_put ADD COLUMN checking_until INTEGER CHECK (checking_until IS NULL OR checking_until > 0);

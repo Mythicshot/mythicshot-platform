@@ -70,7 +70,7 @@ import {
   weeklyMail,
   type MailText,
 } from "./monitor-mail.ts";
-import { mailOf, type Deps, type Stmt } from "./ports.ts";
+import { directObjectsOf, mailOf, type Deps, type Stmt } from "./ports.ts";
 
 export type Level = "urgent" | "watch" | "info";
 export type Result = "ok" | "warning" | "failed";
@@ -143,6 +143,8 @@ export type CheckContext = {
   mailOn: boolean;
   /** The site has billing switched on. */
   billing: boolean;
+  /** The site hands out upload addresses (DIRECT_UPLOADS=on) where its files are object storage, so the clean-up of them is expected. Absent: no. */
+  directUploads?: boolean;
   cache: Map<string, unknown>;
 };
 
@@ -454,6 +456,7 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
     monitorIntervalMs: monitorInterval(notes, opts, jobs.get("monitor")?.ran, now),
     mailOn: mailOf(deps) !== NO_MAIL,
     billing: billingConfigured(deps.config),
+    directUploads: deps.config.directUploads === true && directObjectsOf(deps) !== undefined,
     cache: new Map(),
   };
   const checks = opts.checks ?? ROUND_ONE_CHECKS;

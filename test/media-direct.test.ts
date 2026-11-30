@@ -7,9 +7,8 @@
 // logged, audited, cached or public. The cross-workspace cases are in test/media-direct-isolation.test.ts.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, makeDirectDeps, seedAccount, seedWorkspace, HOSTILE_LABELS } from "#harness";
-import { BUSY_RETRY_SECONDS } from "../src/media-direct.ts";
 import { DIRECT_LIFETIME_SECONDS } from "../src/direct.ts";
-import { LATE_LANDING_MS, MAX_PUTS_PER_NUMBER, sweepDirect } from "../src/direct-record.ts";
+import { LATE_LANDING_MS, MAX_PUTS_PER_NUMBER, SIGN_MARGIN_MS, sweepDirect } from "../src/direct-record.ts";
 import { PART_BYTES } from "../src/media.ts";
 import type { Deps } from "../src/ports.ts";
 import { usageOf } from "../src/usage.ts";
@@ -217,7 +216,8 @@ describe("the checks before an address", () => {
     const first = await addressFor(s.deps, s.a.token, item.id, 2, partOf(file, 2));
     expect(first.status).toBe(200);
     const again = await addressFor(s.deps, s.a.token, item.id, 2, partOf(file, 2));
-    expect([again.status, again.json.error, again.headers.get("retry-after")]).toEqual([429, "busy", String(BUSY_RETRY_SECONDS)]);
+    // The address's row lives its two minutes and the minute to sign it: then a new one may be asked for.
+    expect([again.status, again.json.error, again.headers.get("retry-after")]).toEqual([429, "busy", String((DIRECT_LIFETIME_SECONDS * 1000 + SIGN_MARGIN_MS) / 1000 + 1)]);
     // A write landed with the first, but it is never reported; once the address has stopped
     // working, the next ask clears it (its object removed first) and gives a new one.
     expect((await s.sendPut(first.json.url, first.json.headers, partOf(file, 2))).status).toBe(200);
@@ -234,7 +234,7 @@ describe("the checks before an address", () => {
     expect((await commitItem(s.deps, s.a.token, item.id)).status).toBe(200);
   });
 
-  it(`a part gets at most ${MAX_PUTS_PER_NUMBER} addresses an hour (busy), whatever became of them, and each one counts until the clean-up`, SLOW, async () => {
+  it(`a part gets at most ${MAX_PUTS_PER_NUMBER} addresses an hour (address_limit), whatever became of them, and each one counts until the clean-up`, SLOW, async () => {
     const s = await site();
     const start = s.deps.now();
     s.setNow(start);
@@ -249,7 +249,7 @@ describe("the checks before an address", () => {
     }
     s.setNow(start + MAX_PUTS_PER_NUMBER * 4 * 60_000);
     const refused = await addressFor(s.deps, s.a.token, item.id, 0, file);
-    expect([refused.status, refused.json.error]).toEqual([429, "busy"]);
+    expect([refused.status, refused.json.error]).toEqual([429, "address_limit"]);
     // The part goes the classic way meanwhile, as the client falls back.
     expect((await putPart(s.deps, s.a.token, item.id, 0, file)).status).toBe(204);
     expect((await commitItem(s.deps, s.a.token, item.id)).status).toBe(200);
@@ -320,10 +320,11 @@ describe("what landed is looked at before it is taken", () => {
     const r2 = await sayLanded(s.deps, s.a.token, other.item.id, 0, other.id);
     expect([r2.status, r2.json.error]).toEqual([400, "bad_checksum"]);
     await expectResolved(s, other.id, other.key);
-    // The right bytes with no checksum kept: not confirmed, so not taken.
+    // The right bytes with no checksum kept: not confirmed, so not taken; the store is at fault, so the app is told to send it through the server.
     const none = await asked(s);
     await s.plant(none.key, none.file, "image/png", {}, null);
-    expect((await sayLanded(s.deps, s.a.token, none.item.id, 0, none.id)).json.error).toBe("bad_checksum");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await sayLanded(s.deps, s.a.token, none.item.id, 0, none.id)).json.error).toBe("direct_unavailable");
     await expectResolved(s, none.id, none.key);
   });
 
