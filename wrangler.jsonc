@@ -11,6 +11,11 @@
     "enabled": true,
     "logs": { "enabled": true, "persist": true, "invocation_logs": false }
   },
+  // The tick (Plan 7c, src/tick.ts): ONE Cron Trigger, every 15 minutes, on the quarter hour. The
+  // scheduled handler reads the schedule from the database and runs what is due, one job per tick;
+  // the Admin page changes how often each job runs, so no other trigger is ever added here. Times
+  // are UTC.
+  "triggers": { "crons": ["*/15 * * * *"] },
   // Placeholders: an install sets its own database id and bucket names (in wrangler.deploy.jsonc).
   // SETUP_CODE is a secret (`wrangler secret put SETUP_CODE`, or .dev.vars locally), never a var.
   "d1_databases": [

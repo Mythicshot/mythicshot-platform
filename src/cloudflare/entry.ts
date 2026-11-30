@@ -10,6 +10,9 @@ import { storageSweepWithinBudget, type StorageSweepSummary } from "../storage-a
 import { scheduledParts, type ScheduledParts } from "../scheduled.ts";
 import { parseEmail } from "../accounts.ts";
 import { auditTrimWithinBudget, type AuditTrimSummary } from "../audit-trim.ts";
+import { auditTrimCounts, billingCounts, directCounts, monitorCounts, storageCounts } from "../job-counts.ts";
+import type { ScheduledJob } from "../jobs.ts";
+import { runTick, type JobRunner, type RunnerContext, type TickResult } from "../tick.ts";
 import { setClientAddress } from "../client.ts";
 import { creditLineSetting } from "../credit.ts";
 import { SOURCE_URL_DEFAULT, downloadUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
@@ -290,8 +293,9 @@ function lifetimeVars(env: Partial<Record<LifetimeSetting, unknown>>): Partial<R
  * without billing. Each summary line is logged; none holds a value of the settings. With mail off
  * (no mail settings, or settings that cannot be used) no warning is ever recorded here and nothing
  * is ever removed, as on the Node target; with mail on, the warnings go out through the Worker's
- * mailer (src/cloudflare/mail.ts), and removal follows them as on Node. NOT wired: wrangler.jsonc
- * has no cron trigger, so the handler never runs until an install adds one (README, "The billing sweep").
+ * mailer (src/cloudflare/mail.ts), and removal follows them as on Node. The scheduled handler runs
+ * the sweep through the tick (workerRunners, Plan 7c); this form, on a meter of its own, is the
+ * sweep alone.
  */
 export async function scheduledSweep(env: WorkerEnv & { BILLING_REMOVAL?: unknown }, used?: { calls: number }): Promise<SweepSummary | null> {
   const hosts = hostsFromWorkerEnv(env);
@@ -316,9 +320,9 @@ export async function scheduledSweep(env: WorkerEnv & { BILLING_REMOVAL?: unknow
  * own check did not send, and the re-arming of workspaces seen below 70%, within the call budget
  * of one invocation, with or without billing. With mail off the deps carry no mailer and the
  * sweep reads and sends nothing (it says mail is off); with mail on it sends through the Worker's
- * mailer (src/cloudflare/mail.ts), one mail at a time, as on the Node target. NOT wired:
- * wrangler.jsonc has no cron trigger, so it runs only once an install adds one, beside the
- * billing sweep in the same scheduled handler. Settings that cannot be used make it do nothing.
+ * mailer (src/cloudflare/mail.ts), one mail at a time, as on the Node target. The scheduled
+ * handler runs it through the tick (workerRunners, Plan 7c); this form is the sweep alone.
+ * Settings that cannot be used make it do nothing.
  */
 export async function scheduledStorageSweep(env: WorkerEnv, used?: { calls: number }): Promise<StorageSweepSummary | null> {
   const hosts = hostsFromWorkerEnv(env);
@@ -341,16 +345,23 @@ export async function scheduledStorageSweep(env: WorkerEnv, used?: { calls: numb
  * record, and no failed run on a database without migration 0029) and says so in one line, and
  * null is answered. It needs the database alone, so it runs with or without billing, and no other
  * setting stops it: the deps are made without addresses or billing, which the trim never reads.
- * NOT wired: wrangler.jsonc has no cron trigger, so it runs only once an install adds one, beside
- * the two sweeps in the same scheduled handler, after them: `used` holds the calls they made (or
- * a failed step's whole budget), and the trim takes only what is left, reading nothing (null)
- * when that is too little for the probe and one delete. Each line it logs holds counts and times
- * only.
+ * The scheduled handler runs it through the tick (workerRunners, Plan 7c); in the steps of
+ * scheduledStepsFor it comes after the two sweeps: `used` holds the calls they made (or a failed
+ * step's whole budget), and the trim takes only what is left, reading nothing (null) when that is
+ * too little for the probe and one delete. Each line it logs holds counts and times only.
  */
 export async function scheduledAuditTrim(env: WorkerEnv, used: { calls: number } = { calls: 0 }): Promise<AuditTrimSummary | null> {
-  const deps = depsFromEnv(env, null);
+  return workerAuditTrim(depsFromEnv(env, null), env, used.calls, false);
+}
+
+/**
+ * The audit trim from the Worker's vars on `deps`, after `spent` calls of the same invocation, as a
+ * dry run with `dryRun` (a trial run of the tick: it counts, whatever AUDIT_TRIM says). A database
+ * without migration 0029: its one clear line, and it throws.
+ */
+async function workerAuditTrim(deps: Deps, env: WorkerEnv, spent: number, dryRun: boolean, log?: (line: string) => void): Promise<AuditTrimSummary | null> {
   try {
-    return (await auditTrimWithinBudget(deps, { keep: env.AUDIT_KEEP_DAYS, trim: env.AUDIT_TRIM, allowDue: env.AUDIT_TRIM_ALLOW_DUE }, undefined, used.calls)).summary;
+    return (await auditTrimWithinBudget(deps, { keep: env.AUDIT_KEEP_DAYS, trim: env.AUDIT_TRIM, allowDue: env.AUDIT_TRIM_ALLOW_DUE }, log, spent, dryRun)).summary;
   } catch (err) {
     // A database the migrations were not applied to: one clear line, and the step fails.
     if (/no such table: audit_hold\b/.test(String((err as Error)?.message ?? ""))) console.error(HOLD_TABLE_MISSING);
@@ -423,14 +434,17 @@ export function scheduledPartsFor(env: WorkerEnv & { BILLING_REMOVAL?: unknown }
 }
 
 /**
- * The scheduled handler's steps, in order: the monitor, the billing sweep, the storage sweep and the
- * clean-up of unused upload addresses (src/direct-record.ts; nothing without the signing settings) on
- * one meter (scheduledPartsFor), then the audit trim with what they left (`used` follows the
- * meter). With settings that cannot be used, each of the four says so in one line and does nothing.
+ * Every job at once, in order: the monitor, the billing sweep, the storage sweep and the clean-up of
+ * unused upload addresses (src/direct-record.ts; nothing without the signing settings) on one meter
+ * (scheduledPartsFor), then the audit trim with what they left (`used` follows the meter). With
+ * settings that cannot be used, each of the four says so in one line and does nothing. This was the
+ * scheduled handler before the tick (Plan 7c), which now runs one job per invocation through the same
+ * parts (workerRunners); run with runScheduledSteps, it is the whole of the jobs in one call, as the
+ * tests of each job on the Worker use it. No schedule is read and no run is recorded.
  */
 export function scheduledStepsFor(env: WorkerEnv & { BILLING_REMOVAL?: unknown }): ScheduledStep[] {
   const parts = scheduledPartsFor(env);
-  const step = (name: string, refused: string, run: (p: ScheduledParts) => Promise<void>): ScheduledStep => ({
+  const step = (name: string, refused: string, run: (p: ScheduledParts) => Promise<unknown>): ScheduledStep => ({
     name,
     run: async (_env, used) => {
       if (parts === null) {
@@ -471,25 +485,94 @@ export async function scheduledAll(env: WorkerEnv & { BILLING_REMOVAL?: unknown 
   return { calls: parts.calls() };
 }
 
+/**
+ * How many jobs one tick starts on the Worker: ONE. Each job's own budget is already sized to one
+ * invocation (SUBREQUEST_BUDGET, 40 of the Free plan's 50 subrequests), and Cloudflare's limits for a
+ * scheduled invocation (its CPU time, its subrequests) are not confirmed from Cloudflare's own pages
+ * (Plan 7b), so a second job in the same invocation could not have a budget of its own. With 96 ticks a
+ * day and five jobs, one per tick is enough: the longest overdue goes first and the Monitor first on a
+ * tie (src/jobs.ts, candidatesOf), so a job that lost a tick goes first at the next, 15 minutes later,
+ * and none is late for it unless three jobs want the same tick.
+ */
+export const WORKER_JOBS_PER_TICK = 1;
+
+/** The one error a tick ends with when its run failed, or when the schedule is missing, so the invocation is reported as failed. Fixed text. */
+export const TICK_FAILED = "tick: a run failed or the schedule is missing; the line above says which";
+
+/** Thrown by a runner whose settings cannot be used, after its own fixed line: the run is recorded as failed. */
+function refusedRun(line: string): never {
+  console.error(line);
+  throw new Error(line);
+}
+
+/**
+ * Each job's runner on the Worker (src/tick.ts): the parts of src/scheduled.ts and the audit trim, on
+ * the tick's meter, each counting the tick's calls before it (`spent`), each a dry run in a trial run,
+ * each answering its counts (src/job-counts.ts). `usable` is false when a setting of the site cannot be
+ * used: then the Monitor, the two sweeps and the clean-up fail with their one line each, and the trim,
+ * which needs the database alone, still runs.
+ */
+export function workerRunners(env: WorkerEnv & { BILLING_REMOVAL?: unknown }, usable: boolean): Record<ScheduledJob, JobRunner> {
+  const parts = (ctx: RunnerContext): ScheduledParts => {
+    const spent = ctx.calls?.() ?? 0;
+    return scheduledParts(ctx.deps, { removalSetting: env.BILLING_REMOVAL, operatorTo: operatorMailFromWorkerEnv(env), billingSweep: billingAddressProblem(ctx.deps.config) === null, spent: () => spent }, ctx.log);
+  };
+  return {
+    monitor: async (ctx) => {
+      if (!usable) refusedRun("monitor: a setting cannot be used; nothing was checked");
+      return monitorCounts(await parts(ctx).monitor());
+    },
+    "billing-sweep": async (ctx) => {
+      if (!usable) refusedRun("billing sweep: a setting cannot be used; nothing was swept");
+      const s = await parts(ctx).billing({ dryRun: ctx.trial });
+      // Left out, after its line: a billing address that cannot be used.
+      if (s === null) throw new Error("billing sweep: left out");
+      return billingCounts(s);
+    },
+    "storage-sweep": async (ctx) => {
+      if (!usable) refusedRun("storage sweep: a setting cannot be used; nothing was swept");
+      return storageCounts(await parts(ctx).storage({ dryRun: ctx.trial }));
+    },
+    "audit-trim": async (ctx) => auditTrimCounts(await workerAuditTrim(ctx.deps, env, ctx.calls?.() ?? 0, ctx.trial, ctx.log)),
+    "direct-sweep": async (ctx) => {
+      if (!usable) refusedRun("upload clean-up: a setting cannot be used; nothing was cleaned up");
+      return directCounts(await parts(ctx).direct({ dryRun: ctx.trial }));
+    },
+  };
+}
+
+/**
+ * One tick on the Worker: the schedule read from the database and what is due run, at most
+ * WORKER_JOBS_PER_TICK jobs, within one SUBREQUEST_BUDGET. The deps are the site's own when its
+ * settings can be used, and the database's alone otherwise (workerRunners says what then runs).
+ */
+export async function scheduledTick(env: WorkerEnv & { BILLING_REMOVAL?: unknown }): Promise<TickResult> {
+  const hosts = hostsFromWorkerEnv(env);
+  const allowance = allowanceFromWorkerEnv(env);
+  const billing = billingFromWorkerEnv(env);
+  const deps = hosts.ok && allowance.ok && billing.ok ? depsFromEnv(env, hosts.hosts, allowance.bytes, undefined, billing.billing) : depsFromEnv(env, null);
+  return runTick(deps, workerRunners(env, hosts.ok && allowance.ok && billing.ok), { maxJobs: WORKER_JOBS_PER_TICK, budget: SUBREQUEST_BUDGET });
+}
+
 /** The answer to every request while a setting cannot be used. */
 function misconfigured(): Response {
   return new Response('{"error":"misconfigured"}', { status: 500, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 }
 
 export default {
-  // The monitor, the billing sweep, the storage sweep and the audit trim, for a cron trigger an
-  // install may add (scheduledStepsFor above); none is configured. The monitor and the two sweeps
-  // share one call meter, the monitor first; the trim takes only what they left of the one budget,
-  // reading nothing while it is off. A failure of one step never stops the next, and the invocation
-  // still fails at the end (runScheduledSteps). And the operator's mail check, for the one cron
-  // name no schedule has (MAIL_CHECK_CRON).
+  // The tick (Plan 7c), from the one Cron Trigger in wrangler.jsonc, every 15 minutes: the schedule
+  // in the database says what is due, and one job runs (scheduledTick). A run that failed, or a
+  // database without the schedule, fails the invocation at the end with one fixed line, so the
+  // dashboard shows it. And the operator's mail check, for the one cron name no schedule has
+  // (MAIL_CHECK_CRON).
   async scheduled(controller: ScheduledController, env: WorkerEnv & { BILLING_REMOVAL?: unknown }, _ctx: ExecutionContext): Promise<void> {
     // The operator's mail check, run by hand: it sends nothing, sweeps nothing and trims nothing.
     if ((controller as { cron?: unknown } | undefined)?.cron === MAIL_CHECK_CRON) {
       await scheduledMailCheck(env);
       return;
     }
-    await runScheduledSteps(scheduledStepsFor(env), env);
+    const r = await scheduledTick(env);
+    if (!r.ready || r.ran.some((x) => x.outcome === "failed")) throw new Error(TICK_FAILED);
   },
   fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response> {
     // A Worker cannot refuse to start, so a pair of addresses that cannot be used closes

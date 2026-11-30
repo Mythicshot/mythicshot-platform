@@ -76,7 +76,7 @@ export function hasTrial(job: ScheduledJob): boolean {
 
 /** The counts a run's summary may hold, per job. `more`: it stopped at its budget and goes on at the next tick. */
 export const SUMMARY_KEYS: Readonly<Record<ScheduledJob, readonly string[]>> = {
-  monitor: ["checks", "failed", "warnings", "mails", "busy", "more"],
+  monitor: ["checks", "failed", "warnings", "mails", "busy"],
   "billing-sweep": ["looked", "warned", "not_sent", "would_warn", "started", "removed", "would_remove", "held", "billing_off", "mail_off", "busy", "more"],
   "storage-sweep": ["looked", "sent", "not_sent", "would_send", "mail_off", "more"],
   "audit-trim": ["removed", "would_remove", "off", "refused", "more"],

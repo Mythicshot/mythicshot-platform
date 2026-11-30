@@ -9,15 +9,19 @@
 // the same meter: the sweeps' mails as the site's mail, the monitor's own as proof that mail works
 // when they go and never against it. A request's mail on the Worker is not recorded: its call
 // budget stays as it was. No platform API.
-import { billingSweep, sweepLines } from "./billing-sweep.ts";
+//
+// The tick (src/tick.ts, Plan 7c) runs these parts one job at a time on the Worker: each part takes a
+// dry run for a trial run, answers its summary for the run's record, and with `spent` counts the
+// tick's own calls before it against the same budget.
+import { billingSweep, sweepLines, type SweepSummary } from "./billing-sweep.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
-import { directSweepLines, resolveUnreadable, sweepDirectWithin, unreadableLine } from "./direct-record.ts";
+import { directSweepLines, dueDirect, resolveUnreadable, sweepDirectWithin, unreadableLine, type DirectSweep } from "./direct-record.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { recordingMailer } from "./mail-record.ts";
-import { monitorLines, runMonitor } from "./monitor.ts";
+import { monitorLines, runMonitor, type MonitorSummary } from "./monitor.ts";
 import { directObjectsOf, type Deps } from "./ports.ts";
 import { removalSwitchedOn } from "./removal-rules.ts";
-import { storageSweep, storageSweepLines } from "./storage-alert.ts";
+import { storageSweep, storageSweepLines, type StorageSweepSummary } from "./storage-alert.ts";
 
 export type ScheduledOptions = {
   /** BILLING_REMOVAL as the Worker's vars hold it (removalSwitchedOn). */
@@ -26,10 +30,28 @@ export type ScheduledOptions = {
   operatorTo: string | null;
   /** False when billing's own address check refused the settings: the billing sweep is then left out, with its line. */
   billingSweep: boolean;
+  /** The calls the invocation made before these parts (the tick's own), counted against the same budget. Absent: none. */
+  spent?: () => number;
 };
 
-/** The jobs on one meter, each a step of its own that throws what it throws, and the calls made so far. */
-export type ScheduledParts = { monitor(): Promise<void>; billing(): Promise<void>; storage(): Promise<void>; direct(): Promise<void>; calls(): number };
+/** What the upload clean-up did: its counts, whether it stopped at its budget, and in a dry run what is due. */
+export type DirectRun = DirectSweep & { stoppedEarly: boolean; due: { firstPass: number; secondPass: number; landed: number } | null };
+
+/** A part's own option: a dry run (a trial run of the tick) changes nothing and counts what it would do. */
+export type PartOptions = { dryRun?: boolean };
+
+/**
+ * The jobs on one meter, each a step of its own that throws what it throws and answers its summary
+ * (null for a billing sweep left out, or an upload clean-up with nothing to do on this site), and the
+ * calls made so far.
+ */
+export type ScheduledParts = {
+  monitor(): Promise<MonitorSummary>;
+  billing(o?: PartOptions): Promise<SweepSummary | null>;
+  storage(o?: PartOptions): Promise<StorageSweepSummary>;
+  direct(o?: PartOptions): Promise<DirectRun | null>;
+  calls(): number;
+};
 
 /**
  * The most rows of unused upload addresses one scheduled run cleans up, fewer when the budget left is
@@ -49,38 +71,51 @@ const CALLS_KEPT = 2;
  */
 export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: string) => void = (l) => console.log(l), error: (line: string) => void = (l) => console.error(l)): ScheduledParts {
   const meter = metered(deps);
+  // Every budget check sees the invocation's calls before these parts too.
+  const used = () => meter.calls() + (opts.spent?.() ?? 0);
   const sent = meter.deps.mail;
   const now = () => meter.deps.now();
   const swept: Deps = sent === undefined ? meter.deps : { ...meter.deps, mail: recordingMailer(sent, meter.deps.db, now) };
   const watched: Deps = sent === undefined ? meter.deps : { ...meter.deps, mail: recordingMailer(sent, meter.deps.db, now, { failures: false }) };
   return {
     async monitor() {
-      const s = await runMonitor(watched, { operatorTo: opts.operatorTo, store: "r2", interval: "learned", calls: meter.calls });
+      const s = await runMonitor(watched, { operatorTo: opts.operatorTo, store: "r2", interval: "learned", calls: used });
       for (const line of monitorLines(s)) log(line);
+      return s;
     },
-    async billing() {
+    async billing(o = {}) {
       if (!opts.billingSweep) {
         error("billing sweep: a setting cannot be used; nothing was swept");
-        return;
+        return null;
       }
-      for (const line of sweepLines(await billingSweep(swept, { removal: removalSwitchedOn(opts.removalSetting), calls: meter.calls }))) log(line);
+      const s = await billingSweep(swept, { removal: removalSwitchedOn(opts.removalSetting), calls: used, ...(o.dryRun === true ? { dryRun: true } : {}) });
+      for (const line of sweepLines(s)) log(line);
+      return s;
     },
-    async storage() {
-      for (const line of storageSweepLines(await storageSweep(swept, { calls: meter.calls }))) log(line);
+    async storage(o = {}) {
+      const s = await storageSweep(swept, { calls: used, ...(o.dryRun === true ? { dryRun: true } : {}) });
+      for (const line of storageSweepLines(s)) log(line);
+      return s;
     },
     // The clean-up of unused upload addresses, last, with what the others left: wherever the private
     // store is object storage (the Worker's binding, always), whether or not the Worker can sign, so a
     // signing setting broken later never stops it; on a site whose files are on disk, no call and no
     // line. Noted as the timer job "direct-sweep" (src/job-runs.ts).
-    async direct() {
+    async direct(o = {}) {
       const d = meter.deps;
-      if (directObjectsOf(d) === undefined) return;
-      const room = (cost: number) => meter.calls() + cost + CALLS_KEPT <= SUBREQUEST_BUDGET;
+      if (directObjectsOf(d) === undefined) return null;
+      // A dry run: what is due, counted in one call; nothing is claimed, removed or noted.
+      if (o.dryRun === true) {
+        const due = await dueDirect(d);
+        for (const line of directSweepLines({ looked: 0, firstPass: 0, secondPass: 0, landed: 0, failed: 0, more: false }, due)) log(line);
+        return { looked: 0, firstPass: 0, secondPass: 0, landed: 0, failed: 0, more: false, stoppedEarly: false, due };
+      }
+      const room = (cost: number) => used() + cost + CALLS_KEPT <= SUBREQUEST_BUDGET;
       // When it started, the read, the claim, one row, the batch, the look for unreadable rows and
       // their batch, and when it ended.
       if (!room(8)) {
         log("upload clean-up: no calls were left in this run; the next run goes on");
-        return;
+        return { looked: 0, firstPass: 0, secondPass: 0, landed: 0, failed: 0, more: true, stoppedEarly: true, due: null };
       }
       await noteJobRan(d, "direct-sweep");
       const s = await sweepDirectWithin(d, (cost) => room(cost + 2), DIRECT_SWEEP_PER_RUN);
@@ -91,6 +126,7 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
         if (bad !== null) error(bad);
       }
       if (room(1)) await noteJobEnded(d, "direct-sweep");
+      return { ...s, due: null };
     },
     calls: () => meter.calls(),
   };

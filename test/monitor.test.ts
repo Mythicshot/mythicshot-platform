@@ -1409,6 +1409,8 @@ describe("the monitor on Workers", () => {
       scheduledAll(env: Record<string, unknown>): Promise<unknown>;
       operatorMailFromWorkerEnv(env: Record<string, unknown>): string | null;
       default: { scheduled(c: unknown, env: Record<string, unknown>, ctx: unknown): Promise<void> };
+      runScheduledSteps(steps: unknown, env: Record<string, unknown>): Promise<void>;
+      scheduledStepsFor(env: Record<string, unknown>): unknown;
     };
     const untouchable = new Proxy({}, { get: () => {
       throw new Error("the database was used");
@@ -1423,7 +1425,7 @@ describe("the monitor on Workers", () => {
     try {
       expect(await entry.scheduledAll({ ...env, TOURS_HOST: "tours.example.com" })).toBeNull();
       // The monitor's step fails on the database that cannot be used; the others still run, and the invocation fails at the end.
-      await expect(entry.default.scheduled({}, env, {})).rejects.toThrow("scheduled: 2 of 5 steps failed; the lines above name them"); // the monitor and the upload clean-up, which reads the table on every Worker (card U3)
+      await expect(entry.runScheduledSteps(entry.scheduledStepsFor(env), env)).rejects.toThrow("scheduled: 2 of 5 steps failed; the lines above name them"); // the monitor and the upload clean-up, which reads the table on every Worker (card U3)
     } finally {
       console.error = error;
       console.log = log;

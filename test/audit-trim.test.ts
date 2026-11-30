@@ -440,6 +440,8 @@ describe("the audit trim on Workers", () => {
     const entry = (await load["../src/cloudflare/entry.ts"]()) as {
       scheduledAuditTrim(env: Record<string, unknown>): Promise<{ mode: string; deleted: number; wouldDelete: number } | null>;
       default: { scheduled(c: unknown, env: Record<string, unknown>, ctx: unknown): Promise<void> };
+      runScheduledSteps(steps: unknown, env: Record<string, unknown>): Promise<void>;
+      scheduledStepsFor(env: Record<string, unknown>): unknown;
     };
     const untouchable = new Proxy({}, { get: () => { throw new Error("a file store was used"); } });
     const env = { DB: d1Over(w.deps.db), DRAFTS: untouchable, PUB: untouchable };
@@ -454,10 +456,10 @@ describe("the audit trim on Workers", () => {
       const unread = { ...env, DB: d1Over(untouchableDb()) };
       expect(await entry.scheduledAuditTrim(unread)).toBeNull();
       // The trim reads nothing; the monitor, the handler's first step, fails on this database, and the invocation says so.
-      await expect(entry.default.scheduled({}, unread, {})).rejects.toThrow("scheduled: 2 of 5 steps failed"); // the monitor and the upload clean-up, which reads the table on every Worker (card U3)
+      await expect(entry.runScheduledSteps(entry.scheduledStepsFor(unread), unread)).rejects.toThrow("scheduled: 2 of 5 steps failed"); // the monitor and the upload clean-up, which reads the table on every Worker (card U3)
       expect(await count(w.deps)).toBe(14);
       // A setting of the billing sweep that cannot be used stops that sweep, never the trim.
-      await entry.default.scheduled({}, { ...env, STRIPE_API_KEY: "rk_test_FAKE", AUDIT_TRIM: "on" }, {});
+      await entry.runScheduledSteps(entry.scheduledStepsFor({ ...env, STRIPE_API_KEY: "rk_test_FAKE", AUDIT_TRIM: "on" }), { ...env, STRIPE_API_KEY: "rk_test_FAKE", AUDIT_TRIM: "on" });
     } finally {
       console.log = log;
       console.error = error;
@@ -484,7 +486,7 @@ describe("the scheduled handler with the trim off and room left", () => {
       batch: (b) => (b.forEach((x) => sent.push(x.sql)), w.deps.db.batch(b)),
     };
     const load = import.meta.glob("../src/cloudflare/entry.ts");
-    const entry = (await load["../src/cloudflare/entry.ts"]()) as { default: { scheduled(c: unknown, env: Record<string, unknown>, ctx: unknown): Promise<void> } };
+    const entry = (await load["../src/cloudflare/entry.ts"]()) as { default: { scheduled(c: unknown, env: Record<string, unknown>, ctx: unknown): Promise<void> }; runScheduledSteps(steps: unknown, env: Record<string, unknown>): Promise<void>; scheduledStepsFor(env: Record<string, unknown>): unknown };
     const untouchable = new Proxy({}, { get: () => { throw new Error("a file store was used"); } });
     const logged: string[] = [];
     const errors: string[] = [];
@@ -494,7 +496,7 @@ describe("the scheduled handler with the trim off and room left", () => {
     console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
     try {
       // No step fails: the invocation resolves.
-      await entry.default.scheduled({}, { DB: d1Over(logging), DRAFTS: untouchable, PUB: untouchable }, {});
+      await entry.runScheduledSteps(entry.scheduledStepsFor({ DB: d1Over(logging), DRAFTS: untouchable, PUB: untouchable }), { DB: d1Over(logging), DRAFTS: untouchable, PUB: untouchable });
     } finally {
       console.log = log;
       console.error = error;
@@ -735,6 +737,7 @@ describe("what the hold says", () => {
 describe("the scheduled handler's steps", () => {
   type Entry = {
     runScheduledSteps(steps: { name: string; run: (env: Record<string, unknown>, used: { calls: number }) => Promise<unknown> }[], env: Record<string, unknown>): Promise<void>;
+    scheduledStepsFor(env: Record<string, unknown>): { name: string; run: (env: Record<string, unknown>, used: { calls: number }) => Promise<unknown> }[];
     SCHEDULED_FAILED: (n: number, of: number) => string;
     scheduledAuditTrim(env: Record<string, unknown>, used: { calls: number }): Promise<unknown>;
     default: { scheduled(c: unknown, env: Record<string, unknown>, ctx: unknown): Promise<void> };
@@ -781,7 +784,7 @@ describe("the scheduled handler's steps", () => {
     const entry = await entryOf();
     const untouchable = new Proxy({}, { get: () => { throw new Error("a file store was used"); } });
     const env = { DB: d1Over(w.deps.db), DRAFTS: untouchable, PUB: untouchable, AUDIT_TRIM: "on" };
-    const r = await quietly(() => entry.default.scheduled({}, env, {}));
+    const r = await quietly(() => entry.runScheduledSteps(entry.scheduledStepsFor(env), env));
     expect(r.result).toBeInstanceOf(Error);
     // The monitor, the two sweeps, the upload clean-up (nothing without the signing settings) and the trim: only the trim failed.
     expect((r.result as Error).message).toBe(entry.SCHEDULED_FAILED(1, 5));
@@ -790,7 +793,7 @@ describe("the scheduled handler's steps", () => {
     // The two sweeps before it ran: the storage sweep's line is there.
     expect(r.logged).toContain("Mail is off, so no storage mail was sent. Nothing was changed.");
     // With AUDIT_TRIM not on, an install that has not applied migration 0029 has no failed run.
-    const off = await quietly(() => entry.default.scheduled({}, { ...env, AUDIT_TRIM: undefined }, {}));
+    const off = await quietly(() => entry.runScheduledSteps(entry.scheduledStepsFor({ ...env, AUDIT_TRIM: undefined }), { ...env, AUDIT_TRIM: undefined }));
     expect(off.result).toBeUndefined();
     expect(off.errors).toEqual([]);
     expect(off.logged).toContain("Audit trim is off (AUDIT_TRIM is not on): nothing was read or deleted.");
