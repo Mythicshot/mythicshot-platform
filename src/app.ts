@@ -86,7 +86,16 @@ export function createApp(deps: Deps): Hono {
   app.notFound((c) => c.json({ error: "not_found" }, 404));
 
   // Never echo the error: it could carry a request header or a stored value.
-  app.onError((_err, c) => c.json({ error: "internal" }, 500));
+  // It carries the protective headers every file route sets, so an object a store refuses to
+  // read (such as one carrying a planted content-encoding label, src/node/r2-files.ts) is answered
+  // as strictly as its picture would have been: no sniffing, nothing run or framed, never kept.
+  app.onError((_err, c) =>
+    c.json({ error: "internal" }, 500, {
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox; frame-ancestors 'none'",
+      "cache-control": "no-store",
+    }),
+  );
 
   return app;
 }

@@ -845,6 +845,8 @@ The Node site with `FILE_STORE=r2` will sign those addresses with the key it alr
 
 The Cloudflare version reaches its buckets through bindings, which cannot sign, so it takes four optional settings of its own, all four or none: `R2_ACCOUNT_ID` (the Cloudflare account id) and `R2_PRIVATE_BUCKET` (the name of the bucket the `DRAFTS` binding is bound to) as vars, and `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` as Worker secrets, the key pair of a second R2 API token limited to that one bucket with "Object Read & Write". Without them nothing changes. Some but not all, or one that cannot be used, is said in one line of the Worker's log that names the setting and never a value, and nothing changes either. `npm run setup:cloudflare -- update` keeps the two vars and never touches a secret; it warns of either half of the key pair written as a var, and leaves it out of the file it writes.
 
+Not yet tried on Cloudflare: whether the binding gives back the checksum of a file written with a signed address. The site takes no such file whose checksum it cannot read, so this must be tried at Cloudflare before uploads straight to storage are switched on there.
+
 ### A safety copy of the files
 
 R2 has no bin, and the update backups hold the database only. On Cloudflare, a small separate Worker in `safety/` can keep a copy of both buckets in a third bucket that the app's key cannot reach, and bring a deleted file back for 30 days on the operator's request. It runs on a timer, serves nothing, and never writes to a live bucket except to restore a file that is missing there. How to set it up, read its runs and restore a file is in [A safety copy of the files](docs/runbook-cloudflare.md#a-safety-copy-of-the-files) in the Cloudflare runbook.

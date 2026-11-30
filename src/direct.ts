@@ -25,6 +25,12 @@ export const DIRECT_MAX_BYTES = PART_BYTES;
 export const DIRECT_CONTENT_TYPES: readonly string[] = ["image/png", "image/jpeg", "image/gif", "video/mp4"];
 /** The only keys a direct write, look or removal may name. */
 export const DIRECT_KEY_PATTERNS: readonly RegExp[] = [CLAIMED_STEP_KEY, PART_KEY];
+/**
+ * The storage calls one look is counted as in the call budget: one ranged read, and on the Worker
+ * one look at the head more when that read fails, which only an empty object should make it do
+ * (src/cloudflare/files.ts). Counted at the most, so the budget never underestimates it.
+ */
+export const DIRECT_INSPECT_CALLS = 2;
 /** The most first bytes one look reads. */
 export const MAX_INSPECT_BYTES = 65_536;
 /** Every label, in the order Inspected.labels lists them. */
@@ -86,6 +92,8 @@ export type LandedVerdict = "ok" | "missing" | "wrong_size" | "checksum" | "labe
  * "checksum": the content is then not confirmed, so it is not taken. The picture check of the
  * first bytes is the route's, not this.
  */
+// The checksum is compared plainly, not in constant time: neither the declared SHA-256 (the
+// client's own) nor the stored one is a secret, so its timing tells nobody anything.
 export function landedVerdict(inspected: Inspected | null, declared: { bytes: number; sha256: string }): LandedVerdict {
   if (inspected === null) return "missing";
   if (inspected.size !== declared.bytes) return "wrong_size";

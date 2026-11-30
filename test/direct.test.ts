@@ -7,10 +7,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { newId } from "../src/auth.ts";
 import { metered } from "../src/budget.ts";
-import { DIRECT_CONTENT_TYPES, DIRECT_KEY_PATTERNS, DIRECT_LIFETIME_SECONDS, DIRECT_MAX_BYTES, MAX_INSPECT_BYTES, checkDirectKey, checkWantBytes, directPresign, directSettings, labelsOf, landedVerdict, sha256HexOfBase64, type DirectSigning } from "../src/direct.ts";
+import { DIRECT_CONTENT_TYPES, DIRECT_INSPECT_CALLS, DIRECT_KEY_PATTERNS, DIRECT_LIFETIME_SECONDS, DIRECT_MAX_BYTES, MAX_INSPECT_BYTES, checkDirectKey, checkWantBytes, directPresign, directSettings, labelsOf, landedVerdict, sha256HexOfBase64, type DirectSigning } from "../src/direct.ts";
 import { PART_BYTES } from "../src/limits.ts";
 import { objectKey } from "../src/media.ts";
-import { CLAIMED_STEP_KEY, PART_KEY, claimedStepKey, claimedStepType, partKey, stepKey } from "../src/object-keys.ts";
+import { CLAIMED_STEP_KEY, PART_KEY, claimedStepKey, claimedStepType, directPartKey, directStepKey, partKey, stepKey, type DirectKey } from "../src/object-keys.ts";
 import type { Deps, DirectStore, Inspected } from "../src/ports.ts";
 import { PresignError } from "../src/presign.ts";
 import { STEP_IMAGE_RULE } from "../src/sniff.ts";
@@ -34,8 +34,11 @@ const NOW = Date.UTC(2026, 10, 30, 12, 0, 0);
 const UPLOAD = "up_0123456789abcdef01234567";
 const ITEM = "med_0123456789abcdef01234567";
 const CLAIM = "89abcdef0123456789abcdef";
-const STEP = claimedStepKey(UPLOAD, 1, CLAIM, "png");
-const PART = partKey(ITEM, 0, CLAIM);
+const WS = "ws_0123456789abcdef01234567";
+const STEP = directStepKey({ workspaceId: WS, uploadId: UPLOAD, n: 1, claim: CLAIM, type: "png" });
+const PART = directPartKey({ workspaceId: WS, mediaId: ITEM, n: 0, claim: CLAIM });
+/** Past the brand, as only a test may: a route cannot make a DirectKey but through the two minting functions. */
+const raw = (k: string) => k as DirectKey;
 const HELLO_SHA256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 const HELLO_SHA256_B64 = "LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=";
 
@@ -101,6 +104,25 @@ describe("the keys a direct write may name (src/object-keys.ts)", () => {
   });
 });
 
+describe("the only way to a DirectKey", () => {
+  it("is directStepKey or directPartKey, from a record of a workspace, and gives the claimed names", () => {
+    expect(STEP).toBe(claimedStepKey(UPLOAD, 1, CLAIM, "png"));
+    expect(PART).toBe(partKey(ITEM, 0, CLAIM));
+    expect(directStepKey({ workspaceId: WS, uploadId: UPLOAD, n: 400, claim: CLAIM, type: "jpg" })).toBe(`u/${UPLOAD}/step-400.${CLAIM}.jpg`);
+  });
+
+  it("refuses a record that would not make one: no workspace, another id, number or claim", () => {
+    const step = { workspaceId: WS, uploadId: UPLOAD, n: 1, claim: CLAIM, type: "png" as const };
+    const part = { workspaceId: WS, mediaId: ITEM, n: 0, claim: CLAIM };
+    for (const bad of [{ workspaceId: "" }, { workspaceId: "ws_x" }, { uploadId: ITEM }, { uploadId: "up_../x" }, { n: -1 }, { n: 1000 }, { n: 1.5 }, { claim: CLAIM.toUpperCase() }, { claim: "x" }, { type: "gif" }]) {
+      expect(() => directStepKey({ ...step, ...bad } as typeof step), JSON.stringify(bad)).toThrow("direct: bad key");
+    }
+    for (const bad of [{ workspaceId: "" }, { mediaId: UPLOAD }, { mediaId: "med_0" }, { n: -1 }, { n: 1000 }, { claim: "" }]) {
+      expect(() => directPartKey({ ...part, ...bad } as typeof part), JSON.stringify(bad)).toThrow("direct: bad key");
+    }
+  });
+});
+
 describe("a signed upload address (directPresign)", () => {
   const args = { key: PART, bytes: 5, sha256: HELLO_SHA256, contentType: "video/mp4" };
 
@@ -138,7 +160,7 @@ describe("a signed upload address (directPresign)", () => {
     for (const t of ["text/html", "image/svg+xml", "application/octet-stream", "image/png; charset=utf-8", "IMAGE/PNG"]) expect(await reasonOf(directPresign(SIGNING, { ...args, contentType: t }, NOW)), t).toBe("contentType");
     expect(await reasonOf(directPresign(SIGNING, { ...args, key: STEP, contentType: "image/png" }, NOW))).toBe("signed");
     expect(await reasonOf(directPresign(SIGNING, { ...args, key: STEP, contentType: "image/jpeg" }, NOW))).toBe("contentType");
-    expect(await reasonOf(directPresign(SIGNING, { ...args, key: claimedStepKey(UPLOAD, 1, CLAIM, "jpg"), contentType: "image/png" }, NOW))).toBe("contentType");
+    expect(await reasonOf(directPresign(SIGNING, { ...args, key: raw(claimedStepKey(UPLOAD, 1, CLAIM, "jpg")), contentType: "image/png" }, NOW))).toBe("contentType");
     expect(await reasonOf(directPresign(SIGNING, { ...args, key: STEP, contentType: "video/mp4" }, NOW))).toBe("contentType");
   });
 
@@ -146,7 +168,7 @@ describe("a signed upload address (directPresign)", () => {
     const reveal = vi.fn(() => SECRET);
     const watched: DirectSigning = { ...SIGNING, credentials: { accessKeyId: KEY_ID, secret: { reveal } } };
     for (const key of [stepKey(UPLOAD, 1, "png"), `u/${UPLOAD}/logo.png`, objectKey(ITEM, { n: -1, claim: CLAIM, ext: "png" }), "p/abcdefghij-0123456789abcdef.png", "r2-check/role.txt"]) {
-      expect(await reasonOf(directPresign(watched, { ...args, key }, NOW)), key).toBe("key");
+      expect(await reasonOf(directPresign(watched, { ...args, key: raw(key) }, NOW)), key).toBe("key");
     }
     expect(reveal).not.toHaveBeenCalled();
     await directPresign(watched, args, NOW);
@@ -163,7 +185,7 @@ describe("a signed upload address (directPresign)", () => {
     const seen: string[] = [];
     const put = await directPresign(SIGNING, args, NOW);
     seen.push(JSON.stringify(put));
-    for (const bad of [{ ...args, key: "nope" }, { ...args, bytes: -1 }, { ...args, contentType: "text/html" }]) {
+    for (const bad of [{ ...args, key: raw("nope") }, { ...args, bytes: -1 }, { ...args, contentType: "text/html" }]) {
       try {
         await directPresign(SIGNING, bad, NOW);
       } catch (err) {
@@ -302,7 +324,7 @@ describe("the Worker's signing settings", () => {
 });
 
 describe("the call meter", () => {
-  it("counts a look and a removal as one storage call each, and signing as none", async () => {
+  it("counts a look as two storage calls (the Worker's look at the head of an empty object), a removal as one, and signing as none", async () => {
     const calls: string[] = [];
     const direct: DirectStore = {
       presignPut: async () => (calls.push("presign"), { url: "https://x.example/", headers: {}, expiresAt: 0 }),
@@ -316,7 +338,41 @@ describe("the call meter", () => {
     expect(m.calls()).toBe(0);
     await m.deps.direct!.inspect(PART, 16);
     await m.deps.direct!.remove(PART);
-    expect(m.calls()).toBe(2);
+    expect(m.calls()).toBe(DIRECT_INSPECT_CALLS + 1);
+    expect(DIRECT_INSPECT_CALLS).toBe(2);
     expect(calls).toEqual(["presign", "inspect", "remove"]);
+  });
+});
+
+describe("the Worker's look when the binding's ranged get fails", () => {
+  type Files = { R2DirectStore: new (bucket: unknown, signing: DirectSigning, now?: () => number) => DirectStore };
+  const FILES_PATH = "../src/cloudflare/files.ts";
+  const files = import.meta.glob("../src/cloudflare/files.ts");
+  /** A binding whose ranged get throws, and whose head answers `head`. */
+  const failing = (head: { size: number } | null) => {
+    const asked: string[] = [];
+    const bucket = {
+      get: async () => {
+        asked.push("get");
+        throw new Error("binding: the range cannot be read");
+      },
+      head: async () => (asked.push("head"), head === null ? null : { size: head.size, httpMetadata: {}, customMetadata: {}, checksums: {} }),
+    };
+    return { bucket, asked };
+  };
+
+  it("an empty object: its head, with no bytes, after one second request", async () => {
+    const { R2DirectStore } = (await files[FILES_PATH]()) as Files;
+    const { bucket, asked } = failing({ size: 0 });
+    expect(await new R2DirectStore(bucket, SIGNING).inspect(PART, 16)).toEqual({ size: 0, sha256: null, head: new Uint8Array(0), labels: [] });
+    expect(asked).toEqual(["get", "head"]);
+  });
+
+  it("an object of some bytes, or one that is gone: the get's own error, never an empty head", async () => {
+    const { R2DirectStore } = (await files[FILES_PATH]()) as Files;
+    for (const head of [{ size: 1 }, { size: 5000 }, null]) {
+      const { bucket } = failing(head);
+      await expect(new R2DirectStore(bucket, SIGNING).inspect(PART, 16), JSON.stringify(head)).rejects.toThrow("binding: the range cannot be read");
+    }
   });
 });

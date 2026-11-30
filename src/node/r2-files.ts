@@ -420,10 +420,8 @@ class R2BucketStore implements R2Store {
       if (code === "NoSuchKey") return null;
       throw new R2Error(reasonOf(404, code));
     }
-    let size: number | null;
-    if (res.status === 206 || res.status === 416) size = totalOfRange(res.headers.get("content-range"));
-    else if (res.status === 200) size = /^[0-9]{1,15}$/.test(res.headers.get("content-length") ?? "") ? Number(res.headers.get("content-length")) : null;
-    else throw await failed(res);
+    if (res.status !== 200 && res.status !== 206 && res.status !== 416) throw await failed(res);
+    const size = sizeOfLook(res.status, res.headers.get("content-range"), res.headers.get("content-length"), want);
     if (size === null) {
       await discard(res);
       throw new R2Error("badAnswer");
@@ -519,10 +517,23 @@ export function r2Direct(settings: R2Settings, opts: R2Options = {}): DirectStor
   });
 }
 
-/** `bytes A-B/T` of a 206, or `bytes *\/T` of a 416: T, or null. */
-function totalOfRange(value: string | null): number | null {
-  const m = value === null ? null : /^bytes (?:[0-9]{1,15}-[0-9]{1,15}|\*)\/([0-9]{1,15})$/.exec(value.trim());
-  return m === null ? null : Number(m[1]);
+/**
+ * The object's size from the answer to a look asking for bytes 0 to want - 1, or null when the
+ * answer cannot be read as one: a 206 must say `bytes 0-E/T` with E below both T and want, a 416
+ * only `bytes *\/0` (an empty object, the one no such range can fit), and a 200 (the range
+ * ignored) its Content-Length. Never a size the answer does not plainly give.
+ */
+function sizeOfLook(status: number, contentRange: string | null, contentLength: string | null, want: number): number | null {
+  if (status === 206) {
+    const m = contentRange === null ? null : /^bytes 0-([0-9]{1,15})\/([0-9]{1,15})$/.exec(contentRange.trim());
+    if (m === null) return null;
+    const end = Number(m[1]);
+    const total = Number(m[2]);
+    return end < total && end < want ? total : null;
+  }
+  if (status === 416) return contentRange !== null && /^bytes \*\/0$/.test(contentRange.trim()) ? 0 : null;
+  if (status === 200) return contentLength !== null && /^[0-9]{1,15}$/.test(contentLength) ? Number(contentLength) : null;
+  return null;
 }
 
 /** At most `want` bytes from the start of a body, the rest cancelled unread. */

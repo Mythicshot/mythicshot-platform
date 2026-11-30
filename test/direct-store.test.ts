@@ -7,7 +7,7 @@
 import { directWorld, type DirectWorld } from "#harness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { landedVerdict } from "../src/direct.ts";
-import { claimedStepKey, partKey, stepKey } from "../src/object-keys.ts";
+import { directPartKey, directStepKey, stepKey, type DirectKey } from "../src/object-keys.ts";
 import type { DirectPut, DirectPutArgs } from "../src/ports.ts";
 import { PresignError } from "../src/presign.ts";
 
@@ -17,8 +17,10 @@ const HOSTILE = { "cache-control": "public, max-age=31536000", "content-encoding
 function hex(n: number): string {
   return [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
-const newPart = (n = 0) => partKey(`med_${hex(12)}`, n, hex(12));
-const newStep = (n = 1) => claimedStepKey(`up_${hex(12)}`, n, hex(12), "png");
+/** The workspace whose records the keys are minted from (a test has no query to read them from). */
+const WS = `ws_${hex(12)}`;
+const newPart = (n = 0) => directPartKey({ workspaceId: WS, mediaId: `med_${hex(12)}`, n, claim: hex(12) });
+const newStep = (n = 1) => directStepKey({ workspaceId: WS, uploadId: `up_${hex(12)}`, n, claim: hex(12), type: "png" });
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes)))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -49,7 +51,7 @@ afterEach(() => {
 });
 
 /** An address for `body` at `key`, and the declared values. */
-async function address(key: string, body: Uint8Array, contentType = "video/mp4"): Promise<{ put: DirectPut; args: DirectPutArgs }> {
+async function address(key: DirectKey, body: Uint8Array, contentType = "video/mp4"): Promise<{ put: DirectPut; args: DirectPutArgs }> {
   const args = { key, bytes: body.byteLength, sha256: await sha256Hex(body), contentType };
   return { put: await w.direct.presignPut(args), args };
 }
@@ -125,6 +127,26 @@ describe("a direct write, end to end", () => {
     }
   });
 
+  it("a planted content-language or expires (which the trials did not try): stored, and labelled", async () => {
+    for (const [name, value, label] of [["content-language", "en", "content-language"], ["expires", "Thu, 01 Jan 2037 00:00:00 GMT", "expires"]] as const) {
+      const key = newPart();
+      const body = bytesOf(50);
+      const { put, args } = await address(key, body);
+      expect((await w.send(put.url, { ...put.headers, [name]: value }, body)).status, name).toBe(200);
+      const seen = await w.direct.inspect(key, 16);
+      expect(seen?.labels, name).toEqual([label]);
+      expect(landedVerdict(seen, args), name).toBe("labelled");
+    }
+  });
+
+  it("an empty object: size 0, no bytes, and a wrong size for anything declared", async () => {
+    const key = newPart();
+    await w.plant(key, new Uint8Array(0), "video/mp4", {});
+    const seen = await w.direct.inspect(key, 16);
+    expect(seen).toEqual({ size: 0, sha256: null, head: new Uint8Array(0), labels: [] });
+    expect(landedVerdict(seen, { bytes: 1, sha256: "0".repeat(64) })).toBe("wrong_size");
+  });
+
   it("an expired address: works to its last millisecond, refused (403) one after, nothing stored", async () => {
     const body = bytesOf(10);
     const late = await address(newPart(), body);
@@ -153,7 +175,8 @@ describe("a direct write, end to end", () => {
 
   it("a key outside the patterns: refused before anything is signed, and inspect and remove refuse it before anything is sent", async () => {
     const body = bytesOf(10);
-    for (const key of [stepKey(`up_${hex(12)}`, 1, "png"), `m/med_${hex(12)}/preview.${hex(12)}.png`, "p/abcdefghij-0123456789abcdef.png", `u/up_${hex(12)}/logo.png`, "r2-check/role.txt", `${newPart()}/x`]) {
+    // Cast past the brand, as only a test may: a route cannot make these at all.
+    for (const key of [stepKey(`up_${hex(12)}`, 1, "png"), `m/med_${hex(12)}/preview.${hex(12)}.png`, "p/abcdefghij-0123456789abcdef.png", `u/up_${hex(12)}/logo.png`, "r2-check/role.txt", `${newPart()}/x`] as DirectKey[]) {
       const err = await thrown(w.direct.presignPut({ key, bytes: 10, sha256: await sha256Hex(body), contentType: "video/mp4" }));
       expect(err instanceof PresignError && err.reason, key).toBe("key");
       expect(((await thrown(w.direct.inspect(key, 16))) as Error).message).toBe("direct: bad key");

@@ -4,6 +4,7 @@
 import type { BillingSettings } from "./billing-rules.ts";
 import type { Hosts } from "./hosts.ts";
 import type { Lifetimes } from "./lifetimes.ts";
+import type { DirectKey } from "./object-keys.ts";
 import { NO_MAIL, linkOrigin, type Mailer } from "./mail.ts";
 import type { Stripe } from "./stripe.ts";
 
@@ -61,8 +62,8 @@ export type Inspected = {
 
 /** What a route may decide about a signed upload address; the adapter fixes everything else. */
 export type DirectPutArgs = {
-  /** A claimed step key or a part key (src/object-keys.ts). */
-  key: string;
+  /** A claimed step key or a part key, minted by directStepKey or directPartKey (src/object-keys.ts). */
+  key: DirectKey;
   /** The declared byte count. */
   bytes: number;
   /** The declared SHA-256 of the content: 64 hex characters. */
@@ -84,9 +85,9 @@ export interface DirectStore {
   /** An address for one write of one object. Throws PresignError for anything it refuses. */
   presignPut(args: DirectPutArgs): Promise<DirectPut>;
   /** One request to the store: the object's size, stored checksum, first `wantBytes` (1 to 65,536) bytes and labels; null when it is not there. */
-  inspect(key: string, wantBytes: number): Promise<Inspected | null>;
+  inspect(key: DirectKey, wantBytes: number): Promise<Inspected | null>;
   /** Deletes the object. One that is already gone is not an error. */
-  remove(key: string): Promise<void>;
+  remove(key: DirectKey): Promise<void>;
 }
 
 /**

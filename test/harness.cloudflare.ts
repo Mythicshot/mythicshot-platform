@@ -217,6 +217,8 @@ export async function directWorld(now: number): Promise<DirectWorld> {
       if (w.cacheControl !== null) httpMetadata.cacheControl = w.cacheControl;
       if (w.contentEncoding !== null) httpMetadata.contentEncoding = w.contentEncoding;
       if (w.contentDisposition !== null) httpMetadata.contentDisposition = w.contentDisposition;
+      if (w.contentLanguage !== null) httpMetadata.contentLanguage = w.contentLanguage;
+      if (w.expires !== null) httpMetadata.cacheExpiry = new Date(w.expires);
       const sum = Uint8Array.from(atob(w.checksumSha256), (c) => c.charCodeAt(0));
       await bucketOf(w.bucket)!.put(w.key, body, { httpMetadata, sha256: sum.buffer });
       return { status: 200, code: null };
@@ -235,4 +237,14 @@ export async function directWorld(now: number): Promise<DirectWorld> {
       await testEnv.DRAFTS.put(key, bytes, { httpMetadata: { contentType, cacheControl: labels["cache-control"], contentEncoding: labels["content-encoding"], contentDisposition: labels["content-disposition"] } });
     },
   };
+}
+
+/** What the local binding holds with an object besides its bytes: its type, its cache line and the other labels. */
+export async function storedMeta(_made: unknown, which: "drafts" | "pub", key: string): Promise<{ contentType: string; cacheControl: string | null; others: string[] } | null> {
+  const obj = await (which === "drafts" ? testEnv.DRAFTS : testEnv.PUB).head(key);
+  if (obj === null) return null;
+  const m = obj.httpMetadata ?? {};
+  const others = [m.contentEncoding, m.contentDisposition, m.contentLanguage, m.cacheExpiry === undefined ? undefined : String(m.cacheExpiry)].filter((v): v is string => typeof v === "string");
+  if (obj.customMetadata !== undefined && Object.keys(obj.customMetadata).length > 0) others.push("metadata");
+  return { contentType: m.contentType ?? "", cacheControl: m.cacheControl ?? null, others };
 }

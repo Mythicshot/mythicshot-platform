@@ -1,4 +1,5 @@
 import { checkDirectKey, checkWantBytes, directPresign, hexOf, STORED_LABELS, type DirectSigning } from "../direct.ts";
+import type { DirectKey } from "../object-keys.ts";
 import { checkKey, type DirectPut, type DirectPutArgs, type DirectStore, type FileStore, type Inspected, type StoredFile, type StoredLabel } from "../ports.ts";
 
 /** R2 deletes at most 1,000 keys per call. */
@@ -64,15 +65,19 @@ export class R2DirectStore implements DirectStore {
     return directPresign(this.#signing, args, this.#now());
   }
 
-  async inspect(key: string, wantBytes: number): Promise<Inspected | null> {
+  async inspect(key: DirectKey, wantBytes: number): Promise<Inspected | null> {
     checkDirectKey(key);
     checkWantBytes(wantBytes);
     let obj: R2ObjectBody | R2Object | null;
     try {
       obj = await this.#bucket.get(key, { range: { offset: 0, length: wantBytes } });
-    } catch {
-      // A range an empty object cannot satisfy: what there is to know comes from its head, with no bytes.
-      obj = await this.#bucket.head(key);
+    } catch (err) {
+      // Only an empty object, which no range can satisfy, is looked at again, by its head (a
+      // second request, which DIRECT_INSPECT_CALLS counts). Any other failure of the get is passed
+      // on as it was, so a passing error can never look like an object with no first bytes.
+      const found = await this.#bucket.head(key);
+      if (found === null || found.size !== 0) throw err;
+      obj = found;
     }
     if (obj === null) return null;
     const head = "body" in obj ? await headOf(obj.body, Math.min(wantBytes, obj.size)) : new Uint8Array(0);
@@ -80,7 +85,7 @@ export class R2DirectStore implements DirectStore {
     return { size: obj.size, sha256: sum instanceof ArrayBuffer && sum.byteLength === 32 ? hexOf(new Uint8Array(sum)) : null, head, labels: labelsOfObject(obj) };
   }
 
-  async remove(key: string): Promise<void> {
+  async remove(key: DirectKey): Promise<void> {
     checkDirectKey(key);
     await this.#bucket.delete(key);
   }

@@ -25,6 +25,9 @@ export type TakenWrite = {
   cacheControl: string | null;
   contentEncoding: string | null;
   contentDisposition: string | null;
+  /** Kept as well when sent unsigned. The trials did not try these two; the storage is taken to keep them as S3 does, so a look finds them labelled. */
+  contentLanguage: string | null;
+  expires: string | null;
 };
 
 export type PutDecision = { ok: true; write: TakenWrite } | { ok: false; status: number; code: string };
@@ -93,6 +96,8 @@ export async function decidePresigned(req: { method: string; url: string; header
       cacheControl: lower.get("cache-control") ?? null,
       contentEncoding: lower.get("content-encoding") ?? null,
       contentDisposition: lower.get("content-disposition") ?? null,
+      contentLanguage: lower.get("content-language") ?? null,
+      expires: lower.get("expires") ?? null,
     },
   };
 }

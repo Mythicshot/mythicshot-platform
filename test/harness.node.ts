@@ -230,3 +230,17 @@ export async function directWorld(now: number): Promise<DirectWorld> {
     },
   };
 }
+
+/** What a store holds with an object besides its bytes, read past the app's stores where it can be: its type, its cache line and the other labels. */
+export async function storedMeta(made: { deps: Deps; r2: { standIn: StandIn; privateBucket: string; publicBucket: string } | null }, which: "drafts" | "pub", key: string): Promise<{ contentType: string; cacheControl: string | null; others: string[] } | null> {
+  if (made.r2 !== null) {
+    const obj = made.r2.standIn.buckets.get(which === "drafts" ? made.r2.privateBucket : made.r2.publicBucket)?.get(key);
+    if (obj === undefined) return null;
+    const others = [obj.contentEncoding, obj.contentDisposition, obj.contentLanguage, obj.expires].filter((v): v is string => typeof v === "string");
+    return { contentType: obj.contentType, cacheControl: obj.cacheControl, others };
+  }
+  const file = await made.deps[which].get(key);
+  if (file === null) return null;
+  await file.body.cancel().catch(() => {});
+  return { contentType: file.contentType, cacheControl: file.cacheControl, others: [] };
+}

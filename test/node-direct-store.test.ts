@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { fileStoreFromEnv } from "../src/node/config.ts";
 import { siteDirect } from "../src/node/file-stores.ts";
 import { R2Error, R2Secret, r2Direct, r2Stores, type R2Settings } from "../src/node/r2-files.ts";
-import { partKey } from "../src/object-keys.ts";
+import { directPartKey } from "../src/object-keys.ts";
 import { putPresigned, startStandIn, type StandIn } from "./node-r2-standin.ts";
 
 let st: StandIn;
@@ -31,7 +31,7 @@ function settings(): R2Settings {
 }
 
 const hex = (k: number) => [...crypto.getRandomValues(new Uint8Array(k))].map((b) => b.toString(16).padStart(2, "0")).join("");
-const newPart = () => partKey(`med_${hex(12)}`, 0, hex(12));
+const newPart = () => directPartKey({ workspaceId: `ws_${hex(12)}`, mediaId: `med_${hex(12)}`, n: 0, claim: hex(12) });
 const sha256Hex = async (b: Uint8Array) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(b)))].map((x) => x.toString(16).padStart(2, "0")).join("");
 
 describe("a DirectStore of the Node target", () => {
@@ -113,16 +113,129 @@ describe("serving from R2 never passes a stored label on", () => {
   });
 });
 
-describe("the fence around stored labels", () => {
-  it("only the stores themselves and the operator's copy and check tools read a label stored with an object; no route does", () => {
-    const SRC = fileURLToPath(new URL("../src/", import.meta.url));
-    const filesUnder = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? filesUnder(join(dir, e.name)) : e.name.endsWith(".ts") ? [join(dir, e.name)] : []));
-    const readers = filesUnder(SRC)
+/** Every .ts file under src/ but the generated docs, by its path from src/ with forward slashes, and its text. */
+function sources(): Map<string, string> {
+  const SRC = fileURLToPath(new URL("../src/", import.meta.url));
+  const filesUnder = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? filesUnder(join(dir, e.name)) : e.name.endsWith(".ts") ? [join(dir, e.name)] : []));
+  return new Map(
+    filesUnder(SRC)
       .filter((f) => !f.includes(`${sep}docs${sep}`))
-      .filter((f) => /\.cacheControl\b|\.httpMetadata\b|contentEncoding|contentDisposition|headers\.get\("(?:cache-control|content-encoding|content-disposition)"\)/.test(readFileSync(f, "utf8")))
-      .map((f) => relative(SRC, f).split(sep).join("/"))
-      .sort();
-    // The three stores, and r2-check and files-copy (src/node/file-tools.ts), which copy an object between stores with its type and cache control and never serve it.
-    expect(readers).toEqual(["cloudflare/files.ts", "node/file-tools.ts", "node/files.ts", "node/r2-files.ts"]);
+      .map((f) => [relative(SRC, f).split(sep).join("/"), readFileSync(f, "utf8")] as const),
+  );
+}
+
+describe("the fence around stored labels", () => {
+  // Each rule: what would read or pass on a label stored with an object, and the only files that
+  // may hold it today. A new file that does must be looked at, and added here only if it never
+  // puts a stored value into an answer.
+  const RULES: { what: string; pattern: RegExp; allowed: string[] }[] = [
+    // The Worker's store, the only one with R2 HTTP metadata.
+    { what: "R2 HTTP metadata, read, destructured or written (writeHttpMetadata)", pattern: /\bhttpMetadata\b|\bwriteHttpMetadata\b/, allowed: ["cloudflare/files.ts"] },
+    // The stores; the port's type; the writers that give each object its own line (media, publish,
+    // uploads, the workspace logo); and r2-check and files-copy, which copy an object between stores
+    // with its line and never serve it.
+    {
+      what: "a cache line (cacheControl), read, destructured or written",
+      pattern: /\bcacheControl\b/,
+      allowed: ["cloudflare/files.ts", "media.ts", "node/file-tools.ts", "node/files.ts", "node/r2-files.ts", "ports.ts", "publish.ts", "uploads.ts", "workspace-brand.ts"],
+    },
+    // The Node R2 store, which refuses an object carrying content-encoding.
+    { what: "a label read from an answer's headers", pattern: /headers\.get\(\s*["'`](?:cache-control|content-encoding|content-disposition|content-language|expires)["'`]/i, allowed: ["node/r2-files.ts"] },
+    { what: "an answer built with another answer's headers", pattern: /headers:\s*\w+(?:\.\w+)*\.headers\b/, allowed: [] },
+    // A type read from a value: the stores, the files tools, and the routes that read it from a
+    // row (an item's or a restricted picture's), never from a stored object; mail and presign read their own.
+    {
+      what: "a content type read from a value (such as StoredFile.contentType)",
+      pattern: /\.contentType\b/,
+      allowed: ["cloudflare/files.ts", "media-page.ts", "media.ts", "node/file-tools.ts", "node/files.ts", "node/mail-thread.ts", "node/r2-files.ts", "presign.ts", "restricted.ts", "smtp-core.ts"],
+    },
+  ];
+
+  for (const rule of RULES) {
+    it(`no file but the known ones holds ${rule.what}`, () => {
+      const holders = [...sources()].filter(([, text]) => rule.pattern.test(text)).map(([path]) => path).sort();
+      expect(holders).toEqual([...rule.allowed].sort());
+    });
+  }
+
+  it("the routes that hold a content type read it from a row, never from what a store gave back", () => {
+    for (const path of ["media-page.ts", "media.ts", "restricted.ts"]) {
+      const text = sources().get(path)!;
+      expect(text, path).not.toMatch(/\b(?:file|stored|first|got|obj|object|part)\.contentType\b/);
+    }
+  });
+});
+
+describe("the fence around DirectKey", () => {
+  it("only src/object-keys.ts makes one: no other file casts to it or names its brand", () => {
+    const all = sources();
+    const casts = [...all].filter(([, text]) => /\bas\s+(?:unknown\s+as\s+)?DirectKey\b|<DirectKey>/.test(text)).map(([p]) => p);
+    expect(casts).toEqual(["object-keys.ts"]);
+    const brand = [...all].filter(([, text]) => /DIRECT_KEY_BRAND/.test(text)).map(([p]) => p);
+    expect(brand).toEqual(["object-keys.ts"]);
+    // In object-keys.ts itself: one cast, in mint, which only the two minting functions call; the brand is never exported.
+    const keys = all.get("object-keys.ts")!;
+    expect(keys.match(/as DirectKey/g)?.length).toBe(1);
+    expect(keys.match(/\bmint\(/g)?.length).toBe(3);
+    expect(keys).not.toMatch(/export\s+(?:declare\s+)?const\s+DIRECT_KEY_BRAND/);
+    expect(keys).toMatch(/export function directStepKey\(r: WorkspaceStep\): DirectKey/);
+    expect(keys).toMatch(/export function directPartKey\(r: WorkspacePart\): DirectKey/);
+  });
+});
+
+describe("the size a look reads from the storage's answer", () => {
+  /** A look whose answer is exactly this, from a stand-in told so. */
+  async function lookWith(answer: { status: number; headers: Record<string, string>; body: string } | null) {
+    const s = settings();
+    const direct = r2Direct(s, { endpoint: st.url, retryPausesMs: [] });
+    st.fault = answer === null ? null : () => ({ kind: "answer", ...answer });
+    try {
+      return await direct.inspect(newPart(), 16).then(
+        (v) => v,
+        (e: unknown) => e,
+      );
+    } finally {
+      st.fault = null;
+    }
+  }
+  const unreadable = (got: unknown) => {
+    expect(got).toBeInstanceOf(R2Error);
+    expect((got as Error).message).toBe("r2: R2's answer could not be read");
+  };
+
+  it("an empty object: the stand-in's 416 with bytes */0 is size 0, no bytes", async () => {
+    const s = settings();
+    const direct = r2Direct(s, { endpoint: st.url, retryPausesMs: [] });
+    const key = newPart();
+    st.buckets.get(s.privateBucket)!.set(key, { body: Buffer.alloc(0), contentType: "video/mp4", cacheControl: null, etag: '"e"' });
+    expect(await direct.inspect(key, 16)).toEqual({ size: 0, sha256: null, head: new Uint8Array(0), labels: [] });
+    expect(await lookWith({ status: 416, headers: { "content-range": "bytes */0" }, body: "" })).toEqual({ size: 0, sha256: null, head: new Uint8Array(0), labels: [] });
+  });
+
+  it("a 200 that ignored the range: its Content-Length, and only the first bytes kept", async () => {
+    const got = await lookWith({ status: 200, headers: { "content-length": "40" }, body: "a".repeat(40) });
+    expect(got).toEqual({ size: 40, sha256: null, head: new TextEncoder().encode("a".repeat(16)), labels: [] });
+  });
+
+  it("a 206 from 0: the total", async () => {
+    expect(await lookWith({ status: 206, headers: { "content-range": "bytes 0-15/5000", "content-length": "16" }, body: "b".repeat(16) })).toMatchObject({ size: 5000 });
+  });
+
+  it("a malformed Content-Range, a * total, a 206 not from 0, an end past the total or the range, and a 416 of a non-empty object: could not read the answer, never a size", async () => {
+    for (const [status, range] of [
+      [206, "bytes 0-15"],
+      [206, "0-15/5000"],
+      [206, "bytes 0-15/*"],
+      [206, "bytes 1-16/5000"],
+      [206, "bytes 0-15/10"],
+      [206, "bytes 0-99/5000"],
+      [206, "bytes 0-15/50x"],
+      [416, "bytes */5000"],
+      [416, "bytes */*"],
+    ] as const) {
+      unreadable(await lookWith({ status, headers: { "content-range": range, "content-length": "16" }, body: "c".repeat(16) }));
+    }
+    unreadable(await lookWith({ status: 206, headers: { "content-length": "16" }, body: "c".repeat(16) }));
+    unreadable(await lookWith({ status: 200, headers: {}, body: "" }));
   });
 });

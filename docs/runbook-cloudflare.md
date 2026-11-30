@@ -231,6 +231,10 @@ Optional, and unused until a later version lets Mythicshot send its files straig
 - `R2_ACCOUNT_ID` and `R2_PRIVATE_BUCKET` as vars in `wrangler.deploy.jsonc`: the account id, and the name of the bucket the `DRAFTS` binding is bound to (`demo-platform-drafts` unless you chose another name). `update` keeps both.
 - `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` as Worker secrets, never vars: `npx wrangler secret put R2_ACCESS_KEY_ID --config wrangler.deploy.jsonc`, and the same for `R2_SECRET_ACCESS_KEY`. A run of the command warns of either one written as a var.
 
+`R2_PRIVATE_BUCKET` must name the bucket bound as `DRAFTS`, the drafts store. The site cannot check it: with another bucket's name, every upload straight to storage would land where the site never looks, and be refused as missing.
+
+Not yet tried on Cloudflare: whether the binding gives back the checksum of a file written with a signed address. The site takes no such file whose checksum it cannot read, so this must be tried at Cloudflare before uploads straight to storage are switched on there.
+
 **How to tell it worked:** nothing shows yet. Some of the four without the rest, or one that cannot be used, is one line in the Worker's log naming the setting, and nothing changes.
 
 ## The setup wizard and Mythicshot

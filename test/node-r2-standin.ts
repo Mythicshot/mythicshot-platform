@@ -35,6 +35,9 @@ export type StandInObject = {
   /** The two other labels a write can store; absent is none. */
   contentEncoding?: string | null;
   contentDisposition?: string | null;
+  /** Two more a write can store, kept as S3 keeps them (the trials did not try these); absent is none. */
+  contentLanguage?: string | null;
+  expires?: string | null;
   /** The checksum kept for the object (base64), when its write sent one; absent is none. */
   checksumSha256?: string | null;
 };
@@ -50,7 +53,9 @@ export type Fault =
   | { kind: "redirect" }
   /** An answer of this status whose body is `bytes` long, with its Content-Length or (chunked) without one. */
   | { kind: "big"; status: number; bytes: number; chunked: boolean }
-  | { kind: "delete-error"; key: string; code: string };
+  | { kind: "delete-error"; key: string; code: string }
+  /** An answer of exactly this status, these headers and this body, whatever was asked. */
+  | { kind: "answer"; status: number; headers: Record<string, string>; body: string };
 
 export type SeenRequest = { method: string; path: string; query: string; headers: Record<string, string | string[] | undefined>; body: Buffer };
 
@@ -233,6 +238,11 @@ function handle(st: StandIn, req: IncomingMessage, res: ServerResponse, body: Bu
       res.end(body);
       return;
     }
+    if (fault.kind === "answer") {
+      res.writeHead(fault.status, fault.headers);
+      res.end(fault.body);
+      return;
+    }
     if (fault.kind === "status") {
       sendError(res, fault.status, fault.code, "A fault the test asked for.");
       return;
@@ -343,6 +353,8 @@ function handle(st: StandIn, req: IncomingMessage, res: ServerResponse, body: Bu
     if (obj.cacheControl !== null) headers["cache-control"] = obj.cacheControl;
     if (typeof obj.contentEncoding === "string") headers["content-encoding"] = obj.contentEncoding;
     if (typeof obj.contentDisposition === "string") headers["content-disposition"] = obj.contentDisposition;
+    if (typeof obj.contentLanguage === "string") headers["content-language"] = obj.contentLanguage;
+    if (typeof obj.expires === "string") headers.expires = obj.expires;
     if (typeof obj.checksumSha256 === "string" && req.headers["x-amz-checksum-mode"] === "ENABLED") headers["x-amz-checksum-sha256"] = obj.checksumSha256;
     // One byte range, as S3 answers it: 206 with Content-Range, or 416 past the end.
     const range = req.method === "GET" ? req.headers.range : undefined;
@@ -351,7 +363,9 @@ function handle(st: StandIn, req: IncomingMessage, res: ServerResponse, body: Bu
       const size = obj.body.byteLength;
       const start = Number(ranged[1]);
       if (start >= size) {
-        sendError(res, 416, "InvalidRange", "The requested range is not satisfiable");
+        const body = '<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>InvalidRange</Code><Message>The requested range is not satisfiable</Message></Error>';
+        res.writeHead(416, { "content-type": "application/xml", "content-length": Buffer.byteLength(body), "content-range": `bytes */${size}` });
+        res.end(body);
         return;
       }
       const end = Math.min(ranged[2] === "" ? size - 1 : Number(ranged[2]), size - 1);
@@ -406,6 +420,8 @@ async function presigned(st: StandIn, req: IncomingMessage, res: ServerResponse,
     etag,
     contentEncoding: w.contentEncoding,
     contentDisposition: w.contentDisposition,
+    contentLanguage: w.contentLanguage,
+    expires: w.expires,
     checksumSha256: w.checksumSha256,
   });
   res.writeHead(200, { etag, "content-length": 0 });
