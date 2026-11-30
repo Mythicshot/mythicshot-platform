@@ -318,4 +318,23 @@ describe("the workspace's own stamp in the player", () => {
       expect(chips(runPlayer(bad, { top: "self", fullscreen: true }))).toEqual([]);
     }
   });
+
+  it("takes its shape as a class on the chip, on its own page and embedded: a rectangle adds ms-rect, a pill or a shape it does not know adds nothing; the trial stamp never takes it", () => {
+    for (const top of ["self", "other"] as const) {
+      const r = runPlayer(pageHtml(TOUR, "", {}, { line: true, stamp: false }, { ...BRAND, shape: "rectangle" }), { top, fullscreen: true });
+      const [chip] = chips(r);
+      expect([chip.props.className, [...chip.classes].sort()], top).toEqual(["ms-stamp", ["ms-own", "ms-rect"]]);
+      expect(chip.attrs.style, top).toBeUndefined();
+    }
+    const pill = runPlayer(pageHtml(TOUR, "", {}, { line: true, stamp: false }, { ...BRAND, shape: "pill" }), { top: "other", fullscreen: true });
+    expect([...chips(pill)[0].classes]).toEqual(["ms-own"]);
+    const page = pageHtml(TOUR, "", {}, { line: true, stamp: false }, { ...BRAND, shape: "rectangle" });
+    expect(page).toContain('"corner":"tl","link":"https://www.example.com/","shape":"rectangle"');
+    const odd = page.replace('"shape":"rectangle"', '"shape":"round"');
+    expect(odd).not.toBe(page);
+    expect([...chips(runPlayer(odd, { top: "self", fullscreen: true }))[0].classes]).toEqual(["ms-own"]);
+    // The trial stamp: no own chip and nothing with the class.
+    const trial = runPlayer(pageHtml(TOUR, "", {}, { line: true, stamp: true }, { ...BRAND, shape: "rectangle" }), { top: "self", fullscreen: true });
+    expect(trial.made.filter((m) => m.classes.has("ms-rect") || String(m.props.className ?? "").includes("ms-rect"))).toEqual([]);
+  });
 });

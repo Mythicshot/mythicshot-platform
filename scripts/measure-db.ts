@@ -565,8 +565,9 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
     );
     audit(f, rng, ctx, created + 2 * DAY, { event: "brand_logo_set", userId: uid, workspaceId: ws }, true);
     audit(f, rng, ctx, created + 2 * DAY, { event: "brand_changed", userId: uid, workspaceId: ws }, true);
-    // The own stamp (migration 0033): the same workspaces put their logo in the top left corner, with its one audit row.
-    f.exec("UPDATE workspace SET brand_stamp = 1, brand_stamp_corner = 'tl' WHERE id = ?", [ws]);
+    // The own stamp (migration 0033): the same workspaces put their logo in the top left corner, with its one audit row;
+    // every other one of them as a rectangle (migration 0035), the rest keeping the default pill.
+    f.exec("UPDATE workspace SET brand_stamp = 1, brand_stamp_corner = 'tl', brand_stamp_shape = ? WHERE id = ?", [index % 10 === 0 ? "rectangle" : "pill", ws]);
     audit(f, rng, ctx, created + 2 * DAY, { event: "brand_stamp_changed", userId: uid, workspaceId: ws }, true);
   }
 

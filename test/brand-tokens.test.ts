@@ -199,6 +199,25 @@ describe("the brand's components", () => {
     }
   });
 
+  it("the stamp's two shapes use the brand's tokens only: the pill var(--radius-pill), the rectangle var(--radius-md) (8px), its sketch in the Settings preview var(--radius-sm); the trial stamp is a pill always", () => {
+    const radii = (css: string) => [...css.matchAll(/\n([^\n{]*)\{([^}]*border-radius: ([^;]+);[^}]*)\}/g)].map((m) => [m[1].trim(), m[3].trim()]);
+    // The player's stylesheet (the tour page) and the shared pages' stamp stylesheet carry the same rules.
+    for (const [what, css] of [["stamp", STAMP_CSS], ["player", PLAYER_CSS]] as const) {
+      const stamp = radii(css).filter(([s]) => s.includes(".ms-stamp"));
+      expect(stamp, what).toEqual([
+        [".ms-trial .ms-stamp", "var(--radius-pill)"],
+        [".ms-trial .ms-stamp.ms-own.ms-rect", "var(--radius-md)"],
+      ]);
+    }
+    expect(Object.fromEntries(FIXED_TOKENS)["radius-md"]).toBe("8px");
+    const sketch = radii(SETTINGS_SKETCH_CSS).filter(([s]) => s.startsWith(".pv-stamp"));
+    expect(sketch).toEqual([
+      [".pv-stamp", "var(--radius-pill)"],
+      [".pv-stamp.rect", "var(--radius-sm)"],
+    ]);
+    expect(DASH_CSS).toContain(SETTINGS_SKETCH_CSS);
+  });
+
   it("table headers are in sentence case: no stylesheet makes text upper case but the kicker of the tour's own cover card", () => {
     for (const [what, css] of sheets) {
       const upper = [...css.matchAll(/\n([^\n{]*)\{[^}]*text-transform: uppercase/g)].map((m) => m[1].trim());

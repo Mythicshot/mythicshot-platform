@@ -282,7 +282,7 @@ type StampEl = { layer: HTMLElement; link: HTMLElement; home: StampCorner; logo?
  * opener, no referrer, not followed by search engines) named by the server's label (the link's
  * host name, never the workspace's name) and the words for a new tab; without a link the chip
  * alone, its picture named by the label. A picture that cannot be loaded takes the stamp with it.
- * Null for anything else.
+ * A rectangle (the workspace's shape) is a class on the chip. Null for anything else.
  */
 function ownStampEl(v: unknown): StampEl | null {
   const o = obj(v);
@@ -312,6 +312,8 @@ function ownStampEl(v: unknown): StampEl | null {
     img.alt = label;
   }
   chip.classList.add(STAMP_CLASS.own);
+  // The shape the workspace chose: a class for a rectangle, never a style; anything else is a pill.
+  if (o.shape === "rectangle") chip.classList.add(STAMP_CLASS.rect);
   img.addEventListener("error", () => layer.remove());
   chip.append(img);
   layer.append(chip);

@@ -292,6 +292,8 @@ function brandMark(brand: Brand | null): string {
  * which the stylesheet holds to the picture's width), else none. `own`: the page loads the stamp's
  * script (/s/stamp.js), which shows the own stamp's chip once its logo has loaded and takes the stamp away if
  * the logo cannot be loaded (src/stamp.ts, OWN_STAMP_JS), so no empty or broken chip is ever left.
+ * The own stamp's shape is a class on its chip (a rectangle's; none for a pill); the trial stamp
+ * takes none.
  */
 function stampOver(credit: Credit, brand: Brand | null): { html: string; own: boolean } | null {
   const which = pageStamp(credit.stamp, brand?.stamp ?? null);
@@ -299,7 +301,7 @@ function stampOver(credit: Credit, brand: Brand | null): { html: string; own: bo
   if (which === "trial") return { html: stampHtml(), own: false };
   if (brand === null || brand.logo === null) return null;
   const size = shownSize(brand.logo, OWN_STAMP.logoMaxPx, SHARE_LOGO_SIZE.maxWidth * 2);
-  return { html: ownStampHtml({ src: brandLogoPath(brand.logo, "media"), width: size.width, height: size.height, label: brandLabel(brand), link: brand.link, corner: which.own }), own: true };
+  return { html: ownStampHtml({ src: brandLogoPath(brand.logo, "media"), width: size.width, height: size.height, label: brandLabel(brand), link: brand.link, corner: which.own, shape: brand.shape }), own: true };
 }
 
 /** What a page shows when nothing says otherwise: the credit line, no stamp, as every page did before. */

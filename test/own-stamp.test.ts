@@ -13,7 +13,7 @@ import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
 import { tourForServing } from "../src/access.ts";
 import { newId, newLinkId } from "../src/auth.ts";
 import { BILLING_COLUMNS_SQL, DAY, TRIAL_MS, type BillingRow } from "../src/billing-rules.ts";
-import { STAMP_COLUMNS, isBeforeStamp } from "../src/brand-db.ts";
+import { SHAPE_COLUMNS, STAMP_COLUMNS, isBeforeShape, isBeforeStamp } from "../src/brand-db.ts";
 import { creditOf, creditSql } from "../src/credit.ts";
 import { SHARE_STAMP_CSS, STAMP_CSS_PATH, sharePageHtml, type ShareItem } from "../src/media-page.ts";
 import { EXPORT_PATH } from "../src/export.ts";
@@ -22,8 +22,8 @@ import { onlineItemFiles } from "../src/media.ts";
 import { PAGE_CACHE, contentSecurityPolicy, pageHtml, pageTour, renderPage, type PageData } from "../src/page.ts";
 import type { Deps } from "../src/ports.ts";
 import { restrictedPageHtml } from "../src/restricted.ts";
-import { OWN_STAMP, OWN_STAMP_JS, STAMP_CORNERS, STAMP_CSS, STAMP_LABEL, STAMP_NEW_TAB, ownStampHtml, pageStamp, stampHtml } from "../src/stamp.ts";
-import { BRAND_LOGO_PATH, BRAND_PATH, BRAND_STAMP_PATH, LIMITS_BRAND, brandOf, brandRuleOf, brandSql, cornerOf, ownStampOf, type Brand } from "../src/workspace-brand.ts";
+import { OWN_STAMP, OWN_STAMP_JS, OWN_STAMP_RECT, STAMP_CLASS, STAMP_CORNERS, STAMP_CSS, STAMP_LABEL, STAMP_NEW_TAB, STAMP_SHAPES, ownStampHtml, pageStamp, stampHtml } from "../src/stamp.ts";
+import { BRAND_LOGO_PATH, BRAND_PATH, BRAND_STAMP_PATH, LIMITS_BRAND, brandOf, brandRuleOf, brandSql, cornerOf, ownStampOf, shapeOf, type Brand } from "../src/workspace-brand.ts";
 import { fixtures, gif, png, send, uploadTour, type Call, type Json } from "./bundle.ts";
 import { BILLING_ALL, sessionOf, withBilling } from "./fake-stripe.ts";
 
@@ -452,10 +452,225 @@ describe("a database migration 0033 has not reached yet", () => {
     expect((await getBrand(deps, sa)).json).toMatchObject({ allowed: true, stamp: false, corner: "br", stamp_shown: false });
     const r = await putStamp(deps, sa, { stamp: true, corner: "tl" });
     expect([r.status, r.json?.error, typeof r.json?.detail]).toEqual([503, "stamp_unavailable", "string"]);
-    expect(await before.migrate()).toEqual(["0033_brand_stamp.sql", "0034_direct_put.sql"]);
+    expect(await before.migrate()).toEqual(["0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql"]);
     const after = await pageOf(deps, slug);
     expect([after.status, after.calls, after.text]).toEqual([200, 1, t.text]);
     expect((await putStamp(deps, sa, { stamp: true, corner: "tl" })).status).toBe(200);
     expect(dataOf(await pageOf(deps, slug)).own?.corner).toBe("tl");
+  });
+});
+
+// ---- The stamp's shape (migration 0035): "Pill" (the default) or "Rectangle" ----
+
+const shapeRow = async (deps: Deps, ws: string) => (await deps.db.first<{ s: string }>("SELECT brand_stamp_shape AS s FROM workspace WHERE id = ?", [ws]))!.s;
+
+describe("the stamp's shape", () => {
+  it("the rule: two shapes, 'pill' for anything else; carried in the brand's JSON only while the stamp shows and only as 'rectangle'; the column named last", async () => {
+    expect(STAMP_SHAPES).toEqual(["pill", "rectangle"]);
+    expect([shapeOf(null), shapeOf("pill"), shapeOf("rectangle"), shapeOf("Rectangle"), shapeOf(1)]).toEqual(["pill", "pill", "rectangle", "pill", "pill"]);
+    expect(SHAPE_COLUMNS).toEqual(["brand_stamp_shape"]);
+    expect(STAMP_CLASS.rect).toBe("ms-rect");
+    // Level "stamp" (a database without 0035) reads no shape; the default level reads it after the stamp's columns.
+    expect(brandSql({}, "t.workspace_id", "stamp")).not.toContain("brand_stamp_shape");
+    expect(brandSql({}, "t.workspace_id", "brand")).not.toContain("brand_stamp");
+    const sql = brandSql({ billing: BILLING_ALL }, "t.workspace_id");
+    expect(sql.indexOf("brand_stamp_corner")).toBeLessThan(sql.indexOf("brand_stamp_shape"));
+    expect(sql).toBe(brandSql({ billing: BILLING_ALL }, "t.workspace_id", "shape"));
+    for (const m of ["no such column: workspace.brand_stamp_shape", "D1_ERROR: no such column: brand_stamp_shape at offset 9"]) {
+      expect(isBeforeShape(new Error(m)), m).toBe(true);
+      expect(isBeforeStamp(new Error(m)), m).toBe(false);
+    }
+    for (const m of ["no such column: workspace.brand_stamp", "no such column: workspace.brand_stamp_shapes", "no such column: workspace.brand_logo_hash"]) expect(isBeforeShape(new Error(m)), m).toBe(false);
+    const logo = { name: "a".repeat(32), type: "png" as const, width: 300, height: 60 };
+    const text = (o: Record<string, unknown>) => JSON.stringify({ logo: logo.name, type: "png", width: 300, height: 60, link: null, colour: null, ...o });
+    expect(brandOf(text({ stamp: "tl", shape: "rectangle" }))).toEqual({ logo, link: null, colour: null, stamp: "tl", shape: "rectangle" });
+    // A pill, a shape it does not know, or a shape without a stamp: no shape at all, the brand as before.
+    for (const o of [{ stamp: "tl", shape: null }, { stamp: "tl", shape: "pill" }, { stamp: "tl", shape: "round" }, { stamp: null, shape: "rectangle" }]) {
+      expect(brandOf(text(o)), JSON.stringify(o)).toStrictEqual({ logo, link: null, colour: null, stamp: o.stamp });
+    }
+    // In SQL: each stored combination, through the pages' own expression.
+    const { deps } = await makeDeps();
+    let n = 0;
+    for (const hasLogo of [false, true])
+      for (const stamp of [null, 1])
+        for (const shape of ["pill", "rectangle"]) {
+          const id = "ws_" + (++n).toString(16).padStart(24, "0");
+          const hash = n.toString(16).padStart(32, "0");
+          await deps.db.run(
+            "INSERT INTO workspace (id, name, created_at, brand_logo_key, brand_logo_type, brand_logo_bytes, brand_logo_width, brand_logo_height, brand_logo_hash, brand_color_mode, brand_color, brand_stamp, brand_stamp_corner, brand_stamp_shape) VALUES (?, 'W', 1, ?, ?, ?, ?, ?, ?, 'one', '#0f766e', ?, 'bl', ?)",
+            [id, hasLogo ? `brand/${id}/${hash}.png` : null, hasLogo ? "png" : null, hasLogo ? 100 : null, hasLogo ? 40 : null, hasLogo ? 20 : null, hasLogo ? hash : null, stamp, shape],
+          );
+          const got = brandOf((await deps.db.first<{ b: unknown }>(`SELECT ${brandSql(deps.config, "m.workspace_id")} AS b FROM (SELECT ? AS workspace_id) m`, [id]))!.b);
+          const what = JSON.stringify({ hasLogo, stamp, shape });
+          expect(got?.stamp ?? null, what).toBe(hasLogo && stamp === 1 ? "bl" : null);
+          expect(got?.shape, what).toBe(hasLogo && stamp === 1 && shape === "rectangle" ? "rectangle" : undefined);
+        }
+  });
+
+  it("the request stores the shape with strict checks, one audit row per change, keeps it when the body leaves it out, and never reads or sets another workspace's", SLOW, async () => {
+    const { deps, a, b, sa, sb } = await site();
+    await putLogo(deps, sa, png(300, 60, 3000));
+    expect((await getBrand(deps, sa)).json).toMatchObject({ stamp: false, corner: "br", shape: "pill" });
+    for (const bad of ["round", "", null, 1, true, "Pill", "RECTANGLE", "rect", ["pill"], { shape: "pill" }]) {
+      const r = await putStamp(deps, sa, { stamp: true, corner: "tl", shape: bad });
+      expect([r.status, r.json?.error], JSON.stringify(bad)).toEqual([400, "bad_request"]);
+    }
+    for (const body of [{ stamp: true, corner: "tl", shape: "pill", workspace_id: b.workspaceId }, { stamp: true, shape: "rectangle" }, { corner: "tl", shape: "rectangle" }]) {
+      expect((await putStamp(deps, sa, body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect([(await stampAudits(deps)).length, await shapeRow(deps, a.workspaceId)]).toEqual([0, "pill"]);
+    const set = await putStamp(deps, sa, { stamp: true, corner: "tl", shape: "rectangle" });
+    expect([set.status, set.json.stamp, set.json.corner, set.json.shape, set.json.stamp_shown]).toEqual([200, true, "tl", "rectangle", true]);
+    expect(await deps.db.first("SELECT brand_stamp, brand_stamp_corner, brand_stamp_shape FROM workspace WHERE id = ?", [a.workspaceId])).toEqual({ brand_stamp: 1, brand_stamp_corner: "tl", brand_stamp_shape: "rectangle" });
+    expect((await stampAudits(deps)).length).toBe(1);
+    // The same again writes nothing; a body without the shape (a page of before) keeps it.
+    await putStamp(deps, sa, { stamp: true, corner: "tl", shape: "rectangle" });
+    expect((await putStamp(deps, sa, { stamp: true, corner: "tr" })).json).toMatchObject({ corner: "tr", shape: "rectangle" });
+    expect([(await stampAudits(deps)).length, await shapeRow(deps, a.workspaceId)]).toEqual([2, "rectangle"]);
+    // Back to a pill: one row more, ids only.
+    expect((await putStamp(deps, sa, { stamp: true, corner: "tr", shape: "pill" })).json.shape).toBe("pill");
+    expect(await stampAudits(deps)).toEqual([0, 1, 2].map(() => ({ event: "brand_stamp_changed", user_id: a.userId, workspace_id: a.workspaceId, subject: null, detail: null })));
+    // B (no logo, stamp off) may set its own shape: never refused with "stamp": false; A's stays as it is, and each reads its own.
+    await putStamp(deps, sa, { stamp: true, corner: "tr", shape: "rectangle" });
+    expect((await getBrand(deps, sb)).json).toMatchObject({ stamp: false, corner: "br", shape: "pill" });
+    expect((await putStamp(deps, sb, { stamp: false, corner: "br", shape: "pill" })).json.shape).toBe("pill");
+    expect([await shapeRow(deps, a.workspaceId), await shapeRow(deps, b.workspaceId)]).toEqual(["rectangle", "pill"]);
+    expect((await putStamp(deps, sb, { stamp: false, corner: "br", shape: "rectangle" })).json).toMatchObject({ stamp: false, shape: "rectangle", stamp_shown: false });
+    await putStamp(deps, sa, { stamp: true, corner: "tr", shape: "pill" });
+    expect([await shapeRow(deps, a.workspaceId), await shapeRow(deps, b.workspaceId)]).toEqual(["pill", "rectangle"]);
+    expect((await getBrand(deps, sa)).json.shape).toBe("pill");
+    expect((await getBrand(deps, sb)).json.shape).toBe("rectangle");
+    // A plan that does not show a brand cannot turn the stamp on in any shape; "stamp": false is still taken.
+    const billed = await site({ billing: true });
+    await billed.deps.db.run(MONTHLY, [T0 + 30 * DAY, billed.a.workspaceId]);
+    await putLogo(billed.deps, billed.sa, png(300, 60, 3000));
+    await billed.deps.db.run(PERSONAL, [T0 + 30 * DAY, billed.a.workspaceId]);
+    expect((await putStamp(billed.deps, billed.sa, { stamp: true, corner: "br", shape: "rectangle" })).json.error).toBe("brand_not_in_plan");
+    expect((await putStamp(billed.deps, billed.sa, { stamp: false, corner: "br", shape: "rectangle" })).status).toBe(200);
+  });
+
+  it("the pages draw it with a class, never a style: tours (public and restricted), image and clip pages; a pill page is the page of before byte for byte; one workspace's choice never reaches another's pages; the trial stamp never takes it", SLOW, async () => {
+    const { deps, a, b, sa, sb } = await site();
+    const slugA = await tourOf(deps, a);
+    const slugB = await tourOf(deps, b);
+    const image = await itemOf(deps, a.workspaceId, "image");
+    const clip = await itemOf(deps, a.workspaceId, "clip");
+    const imageB = await itemOf(deps, b.workspaceId, "image");
+    await putLogo(deps, sa, png(300, 60, 3000));
+    await putLogo(deps, sb, png(300, 60, 3000));
+    await putStamp(deps, sa, { stamp: true, corner: "bl", shape: "pill" });
+    await putStamp(deps, sb, { stamp: true, corner: "bl", shape: "pill" });
+    const links = [`/t/${slugA}`, `/i/${image}`, `/r/${clip}`, `/t/${slugB}`, `/i/${imageB}`];
+    const getAll = async () => {
+      const out: Call[] = [];
+      for (const l of links) out.push(await send(deps, "GET", l));
+      return out;
+    };
+    const pills = await getAll();
+    for (const p of pills) expect(p.text).not.toContain("ms-rect");
+    expect(dataOf(pills[0]).own).not.toHaveProperty("shape");
+    // A chooses the rectangle: A's pages carry the class, B's stay as they were, byte for byte.
+    await putStamp(deps, sa, { stamp: true, corner: "bl", shape: "rectangle" });
+    const rects = await getAll();
+    expect(dataOf(rects[0]).own).toMatchObject({ corner: "bl", shape: "rectangle" });
+    expect([rects[0].calls, rects[0].headers.get("cache-control"), rects[0].headers.get("content-security-policy")]).toEqual([pills[0].calls, pills[0].headers.get("cache-control"), pills[0].headers.get("content-security-policy")]);
+    expect(rects[0].text.replace(DATA_BLOCK, "")).toBe(pills[0].text.replace(DATA_BLOCK, ""));
+    const hash = await hashOf(deps, a.workspaceId);
+    for (const i of [1, 2]) {
+      expect(rects[i].text, links[i]).toContain('class="ms-stamp ms-own ms-bl ms-rect"');
+      expect(rects[i].text, links[i]).toContain(`<img class="ms-logo" src="/s/logo/${hash}.png"`);
+      expect(rects[i].text.replace(' ms-rect"', '"'), links[i]).toBe(pills[i].text);
+      expect([rects[i].calls, rects[i].headers.get("content-security-policy")], links[i]).toEqual([pills[i].calls, pills[i].headers.get("content-security-policy")]);
+      expect(rects[i].text, links[i]).not.toMatch(/style=/);
+    }
+    for (const i of [3, 4]) expect(rects[i].text, links[i]).toBe(pills[i].text);
+    for (const r of rects) expect(r.text).not.toContain("zq-private-workspace-name");
+    // The restricted tour's lookup and the restricted media page carry it the same way.
+    const served = await tourForServing(deps, { slug: slugA });
+    const brand = brandOf(served!.brand)!;
+    expect([brand.stamp, brand.shape]).toEqual(["bl", "rectangle"]);
+    expect(dataOf(restrictedPageHtml(pageTour(JSON.parse(served!.data!)), slugA, "a viewer", undefined, brand)).own).toMatchObject({ corner: "bl", shape: "rectangle" });
+    const item = await onlineItemFiles(deps, image);
+    expect(sharePageHtml({ ...item!, link: image } as ShareItem, "", "a viewer", undefined, brandOf(item!.brand))).toContain('class="ms-stamp ms-own ms-bl ms-rect"');
+    // Back to a pill: every page of before, byte for byte.
+    await putStamp(deps, sa, { stamp: true, corner: "bl", shape: "pill" });
+    const back = await getAll();
+    for (let i = 0; i < links.length; i++) expect([back[i].text, back[i].headers.get("etag")], links[i]).toEqual([pills[i].text, pills[i].headers.get("etag")]);
+    // The trial stamp is a pill always: a brand that says rectangle is not drawn beside it, and no class reaches the trial's page.
+    const tour = pageTour(JSON.parse(served!.data!));
+    const both = pageHtml(tour, "", {}, { line: true, stamp: true }, brand);
+    expect([dataOf(both).stamp, dataOf(both).own, both.includes("rectangle")]).toEqual([true, undefined, false]);
+    const trialShare = sharePageHtml({ ...item!, link: image } as ShareItem, "", undefined, { line: true, stamp: true }, brand);
+    expect([trialShare.includes(stampHtml()), trialShare.includes("ms-rect"), trialShare.includes("ms-own")]).toEqual([true, false, false]);
+  });
+
+  it("a trial's pages show the Mythicshot stamp as a pill whatever shape is stored", SLOW, async () => {
+    const { deps, a, sa } = await site({ billing: true });
+    await deps.db.run(MONTHLY, [T0 + 30 * DAY, a.workspaceId]);
+    const slug = await tourOf(deps, a);
+    const image = await itemOf(deps, a.workspaceId, "image");
+    await putLogo(deps, sa, png(300, 60, 3000));
+    await putStamp(deps, sa, { stamp: true, corner: "tr", shape: "rectangle" });
+    expect(dataOf(await pageOf(deps, slug)).own).toMatchObject({ shape: "rectangle" });
+    await deps.db.run(TRIAL, [a.workspaceId]);
+    const t = await pageOf(deps, slug);
+    expect([dataOf(t).stamp, dataOf(t).own, t.text.includes("rectangle")]).toEqual([true, undefined, false]);
+    const i = await send(deps, "GET", `/i/${image}`);
+    expect([i.text.includes(stampHtml()), i.text.includes("ms-rect")]).toEqual([true, false]);
+  });
+
+  it("markup: the class after the corner's, only for a rectangle; a pill's markup is the one of before", () => {
+    const s = { src: "/s/logo/x.png", width: 10, height: 5, label: "Logo", link: null, corner: "tr" as const };
+    const before = '<div class="ms-trial"><span class="ms-stamp ms-own ms-tr"><img class="ms-logo" src="/s/logo/x.png" alt="Logo" width="10" height="5"></span></div>';
+    expect(ownStampHtml(s)).toBe(before);
+    expect(ownStampHtml({ ...s, shape: "pill" })).toBe(before);
+    expect(ownStampHtml({ ...s, shape: "rectangle" })).toBe(before.replace("ms-own ms-tr", "ms-own ms-tr ms-rect"));
+    expect(ownStampHtml({ ...s, shape: "rectangle", link: LINK })).toContain(`<a class="ms-stamp ms-own ms-tr ms-rect" href="${LINK}"`);
+    expect(ownStampHtml({ ...s, shape: "rectangle" })).not.toMatch(/style=/);
+  });
+
+  it("the stylesheet: a rectangle has 8px corners and the side padding and logo budget of before 0.1.92, with fixed sizes where container units are unknown; a pill's rules are unchanged", () => {
+    const own = STAMP_CSS.slice(STAMP_CSS.indexOf("/* The own stamp"));
+    expect(OWN_STAMP_RECT).toEqual({ paddingPx: 15 });
+    expect(own).toContain(".ms-trial .ms-stamp.ms-own.ms-rect { border-radius: var(--radius-md); padding: 4px 6px; padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.3); }");
+    expect(own).toContain(".ms-stamp.ms-own.ms-rect .ms-logo { max-width: 120px; max-width: calc(100cqw / 3 - 15px); }");
+    expect(own).toContain("@supports not (container-type: size) { .ms-trial .ms-stamp.ms-own.ms-rect { padding: 4px 6px; } .ms-stamp.ms-own.ms-rect .ms-logo { max-width: 120px; } }");
+    // The rectangle's rules come after the pill's, so they win only where the class is.
+    expect(own.indexOf(".ms-trial .ms-stamp.ms-own.ms-rect {")).toBeGreaterThan(own.indexOf("@supports not (container-type: size) { .ms-trial .ms-stamp.ms-own {"));
+    // The trial stamp's chip and the pill keep their round ends: no other rule names the class.
+    expect([...STAMP_CSS.matchAll(/ms-rect/g)]).toHaveLength(4);
+    expect(STAMP_CSS).toContain("border-radius: var(--radius-pill); background: rgba(22, 18, 28, 0.72);");
+    expect(SHARE_STAMP_CSS).toContain(".ms-trial .ms-stamp.ms-own.ms-rect { border-radius: var(--radius-md);");
+  });
+});
+
+describe("a database migration 0035 has not reached yet", () => {
+  it("serves every page with the stamp as a pill, reads no shape, stores the stamp and a pill but refuses a rectangle with a plain 503; the migration then finds everything as it was", SLOW, async () => {
+    const before = await makeDepsBefore((n) => n < "0035");
+    const { deps } = before;
+    deps.now = () => T0;
+    await seedAccount(deps, { admin: true });
+    const a = await seedAccount(deps);
+    const sa = await sessionOf(deps, a.userId);
+    const slug = await tourOf(deps, a);
+    const link = await itemOf(deps, a.workspaceId, "image");
+    expect(await putLogo(deps, sa, png(300, 60, 3000))).toMatchObject({ status: 200 });
+    expect((await getBrand(deps, sa)).json).toMatchObject({ allowed: true, stamp: false, corner: "br", shape: "pill" });
+    // The stamp and its corner can be stored, with or without the default shape; a rectangle cannot yet.
+    expect((await putStamp(deps, sa, { stamp: true, corner: "tr" })).status).toBe(200);
+    expect((await putStamp(deps, sa, { stamp: true, corner: "tl", shape: "pill" })).json).toMatchObject({ stamp: true, corner: "tl", shape: "pill" });
+    const r = await putStamp(deps, sa, { stamp: true, corner: "bl", shape: "rectangle" });
+    expect([r.status, r.json?.error, typeof r.json?.detail]).toEqual([503, "stamp_unavailable", "string"]);
+    expect((await stampAudits(deps)).length).toBe(2);
+    const t = await pageOf(deps, slug);
+    expect([t.status, dataOf(t).own?.corner, "shape" in (dataOf(t).own ?? {}), t.calls]).toEqual([200, "tl", false, 2]);
+    const i = await send(deps, "GET", `/i/${link}`);
+    expect([i.status, i.text.includes('class="ms-stamp ms-own ms-tl"'), i.text.includes("ms-rect")]).toEqual([200, true, false]);
+    expect(await before.migrate()).toEqual(["0035_stamp_shape.sql"]);
+    const after = await pageOf(deps, slug);
+    expect([after.status, after.calls, after.text]).toEqual([200, 1, t.text]);
+    expect((await send(deps, "GET", `/i/${link}`)).text).toBe(i.text);
+    expect((await putStamp(deps, sa, { stamp: true, corner: "tl", shape: "rectangle" })).status).toBe(200);
+    expect(dataOf(await pageOf(deps, slug)).own).toMatchObject({ corner: "tl", shape: "rectangle" });
   });
 });

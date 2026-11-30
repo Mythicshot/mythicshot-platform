@@ -117,7 +117,7 @@ export const UNDOCUMENTED_ROUTES: Readonly<Record<string, string>> = {
   "GET /api/v1/workspace/brand/logo": "the workspace's own logo, for the Settings page to show; a session alone, never a token, never kept by a cache",
   "PUT /api/v1/workspace/brand/logo": "the Settings page's own request sending the workspace's logo, a PNG or JPG of at most 200,000 bytes; a session alone, from the site's own page, never a token",
   "DELETE /api/v1/workspace/brand/logo": "the Settings page's own request removing the workspace's logo; a session alone, from the site's own page, never a token",
-  "PUT /api/v1/workspace/brand/stamp": "the Settings page's own request choosing whether the workspace's logo is drawn as a stamp in a corner of its shared pictures, and which corner; a session alone, from the site's own page, never a token",
+  "PUT /api/v1/workspace/brand/stamp": "the Settings page's own request choosing whether the workspace's logo is drawn as a stamp in a corner of its shared pictures, which corner, and its shape (\"pill\" or \"rectangle\", kept as stored when left out); a session alone, from the site's own page, never a token",
   "GET /api/v1/account/data/:ticket": "the address of the zip that request answers, opened once by the same browser session as a download; never a token",
   "GET /dash/account-email.js": "the email-change link page's own script",
   "GET /terms": "the page that asks a signed-in person to agree to the site's terms, and with ?read shows the terms they agreed to, for people in a browser; it calls the terms requests described here",
