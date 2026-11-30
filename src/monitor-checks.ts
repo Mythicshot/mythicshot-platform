@@ -22,6 +22,7 @@
 // A single read that fails or finds no file is no alarm by itself (a warning): only a second bad
 // read in a row, or one more than 2 hours after the last good read, is.
 import { JOBS, type Job } from "./job-runs.ts";
+import { stateOf } from "./jobs.ts";
 import { ALARM_AT, readMailOutcome } from "./mail-record.ts";
 import {
   MAIL_LINES,
@@ -471,10 +472,12 @@ export const timerJobsCheck: Check = {
     const problems: string[] = [];
     const keys: string[] = [];
     const expected = expectedJobs(ctx);
+    // A job paused on the Admin page (Plan 7c) is no job that failed to run: the weekly mail names it.
+    const paused = new Set((ctx.schedule?.rows ?? []).filter((r) => r.enabled === 0).map((r) => r.job as string));
     for (const job of JOBS) {
       const startKey = `job:${job}:expected`;
       const endKey = `job:${job}:expected-end`;
-      if (!expected.includes(job) || job === "monitor") {
+      if (!expected.includes(job) || job === "monitor" || paused.has(job)) {
         ctx.notes.delete(startKey);
         ctx.notes.delete(endKey);
         continue;
@@ -502,6 +505,18 @@ export const timerJobsCheck: Check = {
       if (ctx.now - ended > limit) {
         problems.push(TIMER_LINES.notFinished(job, ended));
         keys.push(`not-finished-${job}`);
+      }
+    }
+    // Once the tick runs (it ran within a day), a job late by its schedule (src/jobs.ts: due, and not
+    // started two ticks after the first slot it missed), unless a line above names it already.
+    const schedule = ctx.schedule;
+    if (schedule !== null && schedule !== undefined && schedule.tickAt !== null && ctx.now - schedule.tickAt <= DAY) {
+      for (const row of schedule.rows) {
+        if (row.job === "monitor" || keys.includes(`not-run-${row.job}`)) continue;
+        const st = stateOf(row, ctx.now);
+        if (!st.late || st.firstMissed === null) continue;
+        problems.push(TIMER_LINES.scheduleLate(row.job, st.firstMissed));
+        keys.push(`late-${row.job}`);
       }
     }
     // The monitor itself, on its own interval (null while it is not known yet, see monitorIntervalMs).
