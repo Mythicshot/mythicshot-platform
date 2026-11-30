@@ -1,6 +1,6 @@
 import { checkDirectKey, checkWantBytes, directPresign, hexOf, STORED_LABELS, type DirectSigning } from "../direct.ts";
 import type { DirectKey } from "../object-keys.ts";
-import { checkKey, type DirectPut, type DirectPutArgs, type DirectStore, type FileStore, type Inspected, type StoredFile, type StoredLabel } from "../ports.ts";
+import { checkKey, type DirectPut, type DirectObjects, type DirectPutArgs, type DirectStore, type FileStore, type Inspected, type StoredFile, type StoredLabel } from "../ports.ts";
 
 /** R2 deletes at most 1,000 keys per call. */
 const DELETE_CHUNK = 1000;
@@ -46,23 +46,20 @@ export class R2FileStore implements FileStore {
  * (its size, checksums and HTTP metadata come with it); remove is the binding's delete. Every key
  * must be a claimed step or part key, checked before anything is signed or read.
  */
-export class R2DirectStore implements DirectStore {
+/**
+ * Looking at and removing objects under a direct key through the private bucket's binding (Plan 7a,
+ * card U3): needs no signing setting, so the Worker always has one, and every clean-up and removal of
+ * a handed-out address goes on even when the signing settings are missing or cannot be used.
+ */
+export class R2DirectObjects implements DirectObjects {
   readonly #bucket: R2Bucket;
-  readonly #signing: DirectSigning;
-  readonly #now: () => number;
 
-  constructor(bucket: R2Bucket, signing: DirectSigning, now: () => number = () => Date.now()) {
+  constructor(bucket: R2Bucket) {
     this.#bucket = bucket;
-    this.#signing = signing;
-    this.#now = now;
   }
 
   toJSON(): string {
-    return "[R2 direct store]";
-  }
-
-  presignPut(args: DirectPutArgs): Promise<DirectPut> {
-    return directPresign(this.#signing, args, this.#now());
+    return "[R2 direct objects]";
   }
 
   async inspect(key: DirectKey, wantBytes: number): Promise<Inspected | null> {
@@ -88,6 +85,26 @@ export class R2DirectStore implements DirectStore {
   async remove(key: DirectKey): Promise<void> {
     checkDirectKey(key);
     await this.#bucket.delete(key);
+  }
+}
+
+/** The binding's objects, and signing on top (only with the four signing settings). */
+export class R2DirectStore extends R2DirectObjects implements DirectStore {
+  readonly #signing: DirectSigning;
+  readonly #now: () => number;
+
+  constructor(bucket: R2Bucket, signing: DirectSigning, now: () => number = () => Date.now()) {
+    super(bucket);
+    this.#signing = signing;
+    this.#now = now;
+  }
+
+  override toJSON(): string {
+    return "[R2 direct store]";
+  }
+
+  presignPut(args: DirectPutArgs): Promise<DirectPut> {
+    return directPresign(this.#signing, args, this.#now());
   }
 }
 

@@ -668,7 +668,7 @@ async function continueRemoval(
     const d = meter?.deps ?? deps;
     const used = meter?.calls ?? calls!;
     const fits = (cost: number) => used() + cost + CALLS_AT_THE_END <= SUBREQUEST_BUDGET;
-    let outcome: "deleted" | "more" | "undone";
+    let outcome: "deleted" | "more" | "waiting" | "undone";
     try {
       const prepared = await prepareDeletion(d, ws, SWEEP_ACTOR, fits, false);
       if (prepared === "failed") return "held";

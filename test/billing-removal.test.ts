@@ -731,9 +731,9 @@ describe("the sweep on Workers", () => {
     expect(await entry.scheduledSweep(env)).toEqual(expect.objectContaining({ billing: false, checked: 0 }));
     // With AUDIT_TRIM not on the trim reads nothing either; the monitor, the handler's first step, reads the
     // database, which this one refuses: that step fails, the sweeps do not, and the invocation says so.
-    await expect(entry.default.scheduled({}, env, {})).rejects.toThrow("scheduled: 1 of 5 steps failed");
+    await expect(entry.default.scheduled({}, env, {})).rejects.toThrow("scheduled: 2 of 5 steps failed"); // the monitor and the upload clean-up, which reads the table on every Worker (card U3)
     // Switched on, the trim has nothing left after the failed step's whole share, so it reads nothing. With the earlier steps succeeding and the trim off, it touches nothing: test/audit-trim.test.ts, "the scheduled handler with the trim off and room left".
-    await expect(entry.default.scheduled({}, { ...env, AUDIT_TRIM: "on" }, {})).rejects.toThrow("scheduled: 1 of 5 steps failed");
+    await expect(entry.default.scheduled({}, { ...env, AUDIT_TRIM: "on" }, {})).rejects.toThrow("scheduled: 2 of 5 steps failed"); // the monitor and the upload clean-up, which reads the table on every Worker (card U3)
     expect(await entry.scheduledSweep({ ...env, TOURS_HOST: "tours.example.com" })).toBeNull();
     expect(await entry.scheduledSweep({ ...env, STRIPE_API_KEY: "rk_test_FAKE" })).toBeNull();
     for (const call of err.mock.calls) expect(String(call[0])).not.toContain("rk_test_FAKE");

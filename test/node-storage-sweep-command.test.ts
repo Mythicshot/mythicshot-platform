@@ -132,15 +132,15 @@ describe("storage-sweep with the files on R2: the clean-up of unused upload addr
     const old = now - LATE_LANDING_MS - 3 * 60_000;
     const up = "up_" + "1".repeat(24);
     const med = "med_" + "2".repeat(24);
-    const rows: [string, string, string, string, number, string, number | null, number | null][] = [];
-    const add = (ws: string, kind: "upload" | "media", owner: string, n: number, expires: number, landed: number | null, deleted: number | null) => {
+    const rows: string[] = [];
+    const add = (ws: string, kind: "upload" | "media", owner: string, n: number, expires: number, landed: number | null, removed: number | null) => {
       const claim = String(rows.length + 1).padStart(24, "a");
       const key = kind === "upload" ? claimedStepKey(owner, n, claim, "png") : partKey(owner, n, claim);
-      rows.push(["dp_" + claim, ws, kind, owner, n, key, landed, deleted]);
+      rows.push(key);
       const db = new NodeDb(join(s.dir, "db.sqlite"));
       try {
-        db.raw.prepare("INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at, landed_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, 10, ?, 'image/png', ?, ?, ?, ?)").run(
-          "dp_" + claim, ws, kind, owner, n, claim, key, "f".repeat(64), expires - 180_000, expires, landed, deleted,
+        db.raw.prepare("INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at, landed_at, landed_by, deleted_at, removed_at) VALUES (?, ?, ?, ?, ?, ?, ?, 10, ?, 'image/png', ?, ?, ?, ?, ?, ?)").run(
+          "dp_" + claim, ws, kind, owner, n, claim, key, "f".repeat(64), expires - 180_000, expires, landed, landed === null ? null : "e".repeat(24), removed, removed,
         );
       } finally {
         db.close();
@@ -157,7 +157,7 @@ describe("storage-sweep with the files on R2: the clean-up of unused upload addr
     expect(dry.code).toBe(0);
     expect(dry.lines).toEqual(["Mail is off, so no storage mail was sent. Nothing was changed.", "Unused upload addresses due for clean-up: 1 for a first removal, 1 for the second, 1 used ones to forget."]);
     expect([...st.buckets.get(privateBucket)!.keys()].sort()).toEqual([first, second, used, young].sort());
-    expect(rowsOf(s.dir, "SELECT count(*) AS n FROM direct_put WHERE deleted_at IS NOT NULL")).toEqual([{ n: 1 }]);
+    expect(rowsOf(s.dir, "SELECT count(*) AS n FROM direct_put WHERE removed_at IS NOT NULL")).toEqual([{ n: 1 }]);
     expect(rowsOf(s.dir, "SELECT job FROM job_run WHERE job = 'direct-sweep'")).toEqual([]);
 
     const done = await runR2(["storage-sweep"]);
@@ -165,8 +165,8 @@ describe("storage-sweep with the files on R2: the clean-up of unused upload addr
     expect(done.lines).toEqual(["Mail is off, so no storage mail was sent. Nothing was changed.", "Unused upload addresses cleaned up: 1 removed, 1 removed again and forgotten, 1 used ones forgotten."]);
     // The used one's file stays (it is its upload's now), and so does the young one's.
     expect([...st.buckets.get(privateBucket)!.keys()].sort()).toEqual([used, young].sort());
-    expect(rowsOf(s.dir, "SELECT key, landed_at IS NOT NULL AS landed, deleted_at IS NOT NULL AS deleted FROM direct_put ORDER BY key")).toEqual(
-      [{ key: first, landed: 0, deleted: 1 }, { key: young, landed: 0, deleted: 0 }].sort((x, y) => (x.key < y.key ? -1 : 1)),
+    expect(rowsOf(s.dir, "SELECT key, landed_at IS NOT NULL AS landed, removed_at IS NOT NULL AS removed FROM direct_put ORDER BY key")).toEqual(
+      [{ key: first, landed: 0, removed: 1 }, { key: young, landed: 0, removed: 0 }].sort((x, y) => (x.key < y.key ? -1 : 1)),
     );
     expect(rowsOf(s.dir, "SELECT count(*) AS n FROM job_run WHERE job = 'direct-sweep' AND last_ended_at IS NOT NULL")).toEqual([{ n: 1 }]);
   });

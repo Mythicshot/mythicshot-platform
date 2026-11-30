@@ -249,7 +249,7 @@ describe("the fill", () => {
     "workspace.checkout_session_id", "workspace.checkout_created_at", // cleared once the checkout is linked
     "upload.tour_id", "upload.logo_key", "upload.logo_bytes", "upload.closing_at", "upload.replaces_chapter_id", "upload.base_revision", "upload.logo_declared_bytes", // an open upload of a new tour without a logo
     "billing_warning.export_hold_since", // a download that held a removal back
-    "direct_put.landed_at", "direct_put.deleted_at", // the upload addresses of an open upload's steps still to come: neither used nor cleaned yet
+    "direct_put.landed_at", "direct_put.landed_by", "direct_put.deleted_at", "direct_put.removed_at", // the upload addresses of an open upload's steps still to come: live, neither used nor cleaned yet
   ]);
 
   it("sets the Personal plan's columns (migration 0030) in every fill of four workspaces, whatever the seed", async () => {

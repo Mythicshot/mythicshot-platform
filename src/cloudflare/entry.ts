@@ -19,7 +19,7 @@ import { DEFER_FAILED, type Config, type Deps } from "../ports.ts";
 import { setupCodeFromEnv } from "../setup.ts";
 import { allowanceFromSetting } from "../usage.ts";
 import { D1Db } from "./db.ts";
-import { R2DirectStore, R2FileStore } from "./files.ts";
+import { R2DirectObjects, R2DirectStore, R2FileStore } from "./files.ts";
 import { directSettings, type DirectSigning } from "../direct.ts";
 import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, workerMailSettings, type WorkerMailEnv, type WorkerMailOptions } from "./mail.ts";
 
@@ -179,8 +179,11 @@ export function depsFromEnv(
     now: () => Date.now(),
     ...(mail === null ? {} : { mail }),
     ...(billing === null ? {} : { stripe: stripeOverFetch(billing.apiKey) }),
-    // Uploads straight to the private bucket (Plan 7a): only with all four signing settings. No route uses it yet.
+    // Uploads straight to the private bucket (Plan 7a): signing only with all four signing settings. No route uses it yet.
     ...(signing === null ? {} : { direct: new R2DirectStore(env.DRAFTS, signing) }),
+    // Looking at and removing objects under a direct key needs only the binding: always there, so the
+    // clean-up and every removal of a handed-out address go on whatever the signing settings say.
+    directObjects: new R2DirectObjects(env.DRAFTS),
     ...(ctx === undefined
       ? {}
       : {

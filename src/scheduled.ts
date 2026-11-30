@@ -11,11 +11,11 @@
 // budget stays as it was. No platform API.
 import { billingSweep, sweepLines } from "./billing-sweep.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
-import { directSweepLines, sweepDirectWithin } from "./direct-record.ts";
+import { directSweepLines, sweepDirectWithin, unreadableLine, unreadablePuts } from "./direct-record.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { recordingMailer } from "./mail-record.ts";
 import { monitorLines, runMonitor } from "./monitor.ts";
-import type { Deps } from "./ports.ts";
+import { directObjectsOf, type Deps } from "./ports.ts";
 import { removalSwitchedOn } from "./removal-rules.ts";
 import { storageSweep, storageSweepLines } from "./storage-alert.ts";
 
@@ -33,8 +33,9 @@ export type ScheduledParts = { monitor(): Promise<void>; billing(): Promise<void
 
 /**
  * The most rows of unused upload addresses one scheduled run cleans up, fewer when the budget left is
- * smaller: one removal (one call) per row, plus its read, its batch and the two notes of the timer job, so at
- * most 14 calls, leaving the audit trim after it its share. Rows not reached wait for the next run.
+ * smaller: one removal (one call) per row, plus its read, its claim (and a read back when a row changed
+ * meanwhile), its batch, the look for unreadable rows and the two notes of the timer job, so at most 17
+ * calls, leaving the audit trim after it its share. Rows not reached wait for the next run.
  */
 export const DIRECT_SWEEP_PER_RUN = 10;
 /** The calls the clean-up keeps in hand under the budget, as the other sweeps do. */
@@ -67,21 +68,28 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
     async storage() {
       for (const line of storageSweepLines(await storageSweep(swept, { calls: meter.calls }))) log(line);
     },
-    // The clean-up of unused upload addresses, last, with what the others left: only where the Worker
-    // can sign (it has a DirectStore), else no call and no line. Noted as the timer job "direct-sweep" (src/job-runs.ts).
+    // The clean-up of unused upload addresses, last, with what the others left: wherever the private
+    // store is object storage (the Worker's binding, always), whether or not the Worker can sign, so a
+    // signing setting broken later never stops it; on a site whose files are on disk, no call and no
+    // line. Noted as the timer job "direct-sweep" (src/job-runs.ts).
     async direct() {
       const d = meter.deps;
-      if (d.direct === undefined) return;
+      if (directObjectsOf(d) === undefined) return;
       const room = (cost: number) => meter.calls() + cost + CALLS_KEPT <= SUBREQUEST_BUDGET;
-      // When it started, the read and the batch, one row, and when it ended.
-      if (!room(5)) {
+      // When it started, the read, the claim and its read back, one row, the batch, the look for
+      // unreadable rows, and when it ended.
+      if (!room(8)) {
         log("upload clean-up: no calls were left in this run; the next run goes on");
         return;
       }
       await noteJobRan(d, "direct-sweep");
-      const s = await sweepDirectWithin(d, (cost) => room(cost + 1), DIRECT_SWEEP_PER_RUN);
+      const s = await sweepDirectWithin(d, (cost) => room(cost + 2), DIRECT_SWEEP_PER_RUN);
       for (const line of directSweepLines(s)) log(line);
       if (s.stoppedEarly) log("upload clean-up: stopped at its share of the call budget; the next run goes on");
+      if (room(2)) {
+        const bad = unreadableLine(await unreadablePuts(d));
+        if (bad !== null) error(bad);
+      }
       if (room(1)) await noteJobEnded(d, "direct-sweep");
     },
     calls: () => meter.calls(),

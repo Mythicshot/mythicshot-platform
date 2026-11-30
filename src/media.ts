@@ -715,8 +715,8 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     } catch {
       console.error("sweep: could not look for unfinished items; will retry later");
     }
-    // And the workspace's unused upload addresses (src/direct-record.ts): at most 2 + CREATE_SWEEP_PUTS
-    // calls, none on a site without a DirectStore; it never throws.
+    // And the workspace's unused upload addresses (src/direct-record.ts): at most 4 + CREATE_SWEEP_PUTS
+    // calls, none on a site whose files are on disk; it never throws.
     await sweepDirectOnCreate(deps, auth.workspaceId);
 
     // One statement checks the allowance and writes the row, whose bytes are then counted

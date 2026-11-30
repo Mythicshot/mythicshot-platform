@@ -454,7 +454,7 @@ describe("the audit trim on Workers", () => {
       const unread = { ...env, DB: d1Over(untouchableDb()) };
       expect(await entry.scheduledAuditTrim(unread)).toBeNull();
       // The trim reads nothing; the monitor, the handler's first step, fails on this database, and the invocation says so.
-      await expect(entry.default.scheduled({}, unread, {})).rejects.toThrow("scheduled: 1 of 5 steps failed");
+      await expect(entry.default.scheduled({}, unread, {})).rejects.toThrow("scheduled: 2 of 5 steps failed"); // the monitor and the upload clean-up, which reads the table on every Worker (card U3)
       expect(await count(w.deps)).toBe(14);
       // A setting of the billing sweep that cannot be used stops that sweep, never the trim.
       await entry.default.scheduled({}, { ...env, STRIPE_API_KEY: "rk_test_FAKE", AUDIT_TRIM: "on" }, {});

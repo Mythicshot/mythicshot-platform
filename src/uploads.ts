@@ -402,8 +402,8 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
     }
     // And the publish housekeeping of the workspace (at most 4 calls; it never throws).
     await housekeeping(deps, auth.workspaceId, null, 1);
-    // And the workspace's unused upload addresses (src/direct-record.ts): at most 2 + CREATE_SWEEP_PUTS
-    // calls, none on a site without a DirectStore; it never throws.
+    // And the workspace's unused upload addresses (src/direct-record.ts): at most 4 + CREATE_SWEEP_PUTS
+    // calls, none on a site whose files are on disk; it never throws.
     await sweepDirectOnCreate(deps, auth.workspaceId);
 
     // A replace with hashes: which of the new steps the chapter already has a picture for.

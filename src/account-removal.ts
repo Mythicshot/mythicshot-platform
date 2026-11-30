@@ -34,7 +34,7 @@ import { requireAuth } from "./auth.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { apiError, json, noContent, readCapped } from "./http.ts";
 import { CLAIM_LIFETIME_MS, removeClosing } from "./media.ts";
-import { isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
+import { directObjectsOf, isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
 import { accountKey, pairKey, workspaceKey } from "./rate.ts";
 import { clearDeletionPage, removeTourStatements } from "./tours.ts";
 import { abortUpload } from "./uploads.ts";
@@ -192,12 +192,13 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
     { sql: "DELETE FROM invite WHERE email = ?", params: [t.email] },
     { sql: "UPDATE invite SET invited_by = NULL WHERE invited_by = ?", params: [uid] },
   ];
-  // With a DirectStore, the rows of upload addresses (migration 0034) are left too: each is removed with
-  // its file before (removeWorkspacePuts), so none may be left. Without one (a site whose files are on
-  // disk) nothing can name a file of this site's: any row left names a key of a bucket the site no
-  // longer uses, and goes with the workspace below. `direct` false: a database 0034 has not reached.
+  // Wherever the private store is object storage (directObjectsOf: the Worker always, Node with its files
+  // on R2, signing settings or not), the rows of upload addresses (migration 0034) are left too: each is
+  // removed with its file before (removeWorkspacePuts), so none may be left. Only on a site whose files
+  // are on disk, where no row can name a file of this site's, does a row left go with the workspace
+  // below without a storage call. `direct` false: a database 0034 has not reached.
   return (direct) => {
-    const tables = ["tour", "tour_deletion", "upload", "media", ...(direct && deps.direct !== undefined ? ["direct_put"] : [])];
+    const tables = ["tour", "tour_deletion", "upload", "media", ...(direct && directObjectsOf(deps) !== undefined ? ["direct_put"] : [])];
     const nothingLeft = tables.map((table) => `NOT EXISTS (SELECT 1 FROM ${table} WHERE workspace_id = ?)`).join(" AND ");
     return [
       {
@@ -250,7 +251,7 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
  *    src/media.ts): its files, then its rows. An item that a send still holds a young claim
  *    on waits for it, at most CLAIM_LIFETIME_MS. Three calls each.
  * 5. The upload addresses handed out (removeWorkspacePuts in src/direct-record.ts, only with a
- *    DirectStore): each file first, then its row, as the workspace's own logo is removed, so a
+ *    store of objects, signing or not, directObjectsOf): each file first, then its row, as the workspace's own logo is removed, so a
  *    failure leaves the row naming the file, counted as before, and the next request finishes it.
  *    A row whose file could still land late waits for its late window (LATE_LANDING_MS), as an
  *    item a send holds waits. At most twelve calls a look.
@@ -263,7 +264,7 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
  * took effect, "more" otherwise, and "undone" when the removal's record is gone (an undo):
  * then nothing was removed.
  */
-export async function work(d: Deps, calls: () => number, t: Target, adminId: string): Promise<"deleted" | "more" | "undone"> {
+export async function work(d: Deps, calls: () => number, t: Target, adminId: string): Promise<"deleted" | "more" | "waiting" | "undone"> {
   const ws = t.workspace_id;
   const room = (cost: number) => calls() + cost + CALLS_AT_THE_END <= SUBREQUEST_BUDGET;
 
@@ -316,7 +317,9 @@ export async function work(d: Deps, calls: () => number, t: Target, adminId: str
     }
   }
 
-  if ((await removeWorkspacePuts(d, ws, room)) === "more") return "more";
+  // "waiting": only upload addresses whose files may still be landing are left; the last batch could not take effect yet.
+  const puts = await removeWorkspacePuts(d, ws, room);
+  if (puts !== "done") return puts;
 
   // The rate-counter keys need the open email change's address: one read, kept out of the
   // calls at the end, so it needs room of its own.
@@ -522,7 +525,8 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
    * account with no username, `{"username": "<its email address>"}`, exactly as stored;
    * sent again until done. Answers 202 {status: "in_progress", done, total} (files removed
    * so far, of how many the workspace held when the delete started) while anything is
-   * left, and 200 {deleted: true} once the account is gone; after that the id is unknown
+   * left, with `waiting: "late_uploads"` and a `detail` sentence when only upload addresses
+   * whose files may still land are left (up to an hour), and 200 {deleted: true} once the account is gone; after that the id is unknown
    * (404). Refused, before anything is changed: 400 bad_request for another body, 409
    * own_account, 409 not_disabled, 400 username_mismatch, 409 last_admin for the site's last
    * admin, 409 shared_workspace when another account belongs to its workspace, and 409
@@ -580,7 +584,7 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
       return apiError(500, "cleanup_pending", "the account is being deleted, but some of its files could not be removed yet; delete it again to retry");
     }
 
-    let outcome: "deleted" | "more" | "undone";
+    let outcome: "deleted" | "more" | "waiting" | "undone";
     try {
       outcome = prepared === "more" ? "more" : await work(d, meter.calls, t, adminId);
     } catch {
@@ -597,6 +601,10 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     ]);
     // The record is gone only with the account: another delete request finished it meanwhile.
     if (progress === null) return notFound();
-    return json(202, { status: "in_progress", done: Math.min(progress.total, Math.max(0, progress.total - progress.left)), total: progress.total });
+    const shown = { status: "in_progress", done: Math.min(progress.total, Math.max(0, progress.total - progress.left)), total: progress.total };
+    // Only waiting for the late window of upload addresses (src/direct-record.ts): said, so nobody sends it again every few seconds for an hour.
+    // UNAPPROVED wording: the `detail` sentence below.
+    if (outcome === "waiting") return json(202, { ...shown, waiting: "late_uploads", detail: "Everything else is removed. Files sent straight to storage may still arrive for up to an hour; send the delete again after that to finish it." });
+    return json(202, shown);
   });
 }

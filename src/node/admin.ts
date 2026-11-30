@@ -58,7 +58,7 @@ import { parseUsername } from "../usernames.ts";
 import { configFromEnv, fileStoreFromEnv, mailFromEnv, NODE_SETTINGS, operatorMailFromEnv } from "./config.ts";
 import { NodeDb } from "./db.ts";
 import { makeFileStores, siteDirect, siteFileStores, type FileStoreSettings, type ListableStore } from "./file-stores.ts";
-import { directSweepLines, dueDirect, sweepDirectAll } from "../direct-record.ts";
+import { directSweepLines, dueDirect, sweepDirectAll, unreadableLine, unreadablePuts } from "../direct-record.ts";
 import { noteJobEnded, noteJobRan } from "../job-runs.ts";
 import { byPrefix, checkMarkers, holdsOtherKind, listFor, mirror, r2Probe, readMarker, reasonWords, writeMarker, type Listing, type MarkerCheck, type MirrorCounts } from "./file-tools.ts";
 import type { R2Options } from "./r2-files.ts";
@@ -813,6 +813,9 @@ async function sweepCommand(dryRun: boolean, db: NodeDb, config: Config, env: No
     ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, () => Date.now()) } : {}),
     ...(billing === null ? {} : { stripe: (opts.makeStripe ?? ((key: string) => stripeOverFetch(key)))(billing.apiKey) }),
   };
+  // With the files on R2, a workspace's removal removes the objects of its upload addresses too (src/direct-record.ts).
+  const directObjects = siteDirect(fileSettings, opts.r2);
+  if (directObjects !== undefined) deps.directObjects = directObjects;
   const summary = await billingSweep(deps, { dryRun, removal });
   for (const line of sweepLines(summary)) out(line);
   return 0;
@@ -821,7 +824,7 @@ async function sweepCommand(dryRun: boolean, db: NodeDb, config: Config, env: No
 /**
  * storage-sweep (src/storage-alert.ts): with the site's own data folder and its mail (sent
  * directly, as mail-check and billing-sweep send, without the mail thread), one storage sweep,
- * with or without billing. Then, with the files on R2 (a store that can sign upload addresses), the
+ * with or without billing. Then, with the files on R2 (whose store can remove direct objects), the
  * clean-up of unused upload addresses (src/direct-record.ts): at most NODE_SWEEP_MAX rows, noted as
  * the timer job "direct-sweep" (src/job-runs.ts); a dry run counts what is due and changes nothing. With the files on
  * disk it makes no call and says nothing. Prints the lines, counts only. Exit 0 when the sweep ran.
@@ -842,14 +845,16 @@ async function storageSweepCommand(dryRun: boolean, db: NodeDb, config: Config, 
     ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, () => Date.now()) } : {}),
   };
   for (const line of storageSweepLines(await storageSweep(deps, { dryRun }))) out(line);
-  const direct = siteDirect(fileSettings, opts.r2);
-  if (direct !== undefined) {
-    const withDirect: Deps = { ...deps, direct };
+  const directObjects = siteDirect(fileSettings, opts.r2);
+  if (directObjects !== undefined) {
+    const withDirect: Deps = { ...deps, directObjects };
     if (dryRun) {
-      for (const line of directSweepLines({ looked: 0, firstPass: 0, secondPass: 0, landed: 0, failed: 0 }, await dueDirect(withDirect))) out(line);
+      for (const line of directSweepLines({ looked: 0, firstPass: 0, secondPass: 0, landed: 0, failed: 0, more: false }, await dueDirect(withDirect))) out(line);
     } else {
       await noteJobRan(withDirect, "direct-sweep");
       for (const line of directSweepLines(await sweepDirectAll(withDirect))) out(line);
+      const bad = unreadableLine(await unreadablePuts(withDirect));
+      if (bad !== null) out(bad);
       await noteJobEnded(withDirect, "direct-sweep");
     }
   }

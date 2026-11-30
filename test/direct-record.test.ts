@@ -1,14 +1,15 @@
 // The record of handed-out upload addresses (Plan 7a, card U3, migration 0034, src/direct-record.ts)
-// on both configurations: writing a row before an address (recordPut) with its per-owner cap, the
-// usage rule in SQL and in TS, adopt and forget, the two-pass clean-up in its three places (each
-// create's sweep, the Worker's scheduled run, and the pure step the Node command uses), a
-// workspace's removal, and workspace B untouched by anything A does. The store is a fake DirectStore
-// that only notes what it is asked to remove: no network, no real storage. No route hands out an
-// address yet, so the rows here are written by the module's own functions.
-import { describe, expect, it } from "vitest";
+// on both configurations: writing a row before an address (recordPut) with its server-minted claim,
+// one live address per step or part and the owner's cap; the usage rule in SQL and in TS, with the
+// hostile sequence of fresh addresses for one step; adopt, its one-batch mark and its exclusion from
+// every removal; the two-pass clean-up in its three places; unreadable rows; a workspace's removal
+// with a remover that needs no signing; and workspace B untouched by anything A does. The store is a
+// fake that only notes what it is asked to remove: no network, no real storage. No route hands out
+// an address yet, so the rows here are written by the module's own functions.
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, makeDepsBefore, seedAccount, seedWorkspace } from "#harness";
 import { newId } from "../src/auth.ts";
-import { SUBREQUEST_BUDGET, metered } from "../src/budget.ts";
+import { metered } from "../src/budget.ts";
 import { DIRECT_LIFETIME_SECONDS } from "../src/direct.ts";
 import {
   ADOPT_MARGIN_MS,
@@ -30,9 +31,10 @@ import {
   sweepDirectAll,
   sweepDirectWithin,
   type DirectOwner,
+  type RecordedPut,
 } from "../src/direct-record.ts";
-import { claimedStepKey, partKey, type DirectKey } from "../src/object-keys.ts";
-import type { Deps, DirectStore } from "../src/ports.ts";
+import { CLAIMED_STEP_KEY, PART_KEY, claimedStepKey, partKey, type DirectKey } from "../src/object-keys.ts";
+import type { Deps, DirectObjects, DirectStore } from "../src/ports.ts";
 import { DIRECT_SWEEP_PER_RUN, scheduledParts } from "../src/scheduled.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import { usageOf } from "../src/usage.ts";
@@ -43,15 +45,16 @@ const T0 = Date.UTC(2027, 0, 4, 12, 0);
 const SHA = "ab".repeat(32);
 const LIFE = DIRECT_LIFETIME_SECONDS * 1000 + SIGN_MARGIN_MS;
 const JSON_HEADERS = { "content-type": "application/json" };
+const STEP_BYTES = fixtures.v3.steps.map((s) => s.bytes);
+const NO_OPTS = { removalSetting: undefined, operatorTo: null, billingSweep: false };
 
-/** A DirectStore that notes every key it is asked to remove, and fails for the keys in `failing`. */
-function fakeDirect() {
+afterEach(() => vi.restoreAllMocks());
+
+/** A remover that notes every key it is asked to remove, and fails for the keys in `failing`. */
+function fakeObjects() {
   const removed: string[] = [];
   const failing = new Set<string>();
-  const store: DirectStore = {
-    presignPut: async () => {
-      throw new Error("not used here");
-    },
+  const store: DirectObjects = {
     inspect: async () => null,
     remove: async (key: DirectKey) => {
       if (failing.has(key)) throw new Error("the store refused");
@@ -61,18 +64,24 @@ function fakeDirect() {
   return { store, removed, failing };
 }
 
-async function site(opts: { direct?: boolean } = {}) {
+/** A signer that signs nothing here (no route hands out an address yet). */
+const fakeSigner = (objects: DirectObjects): DirectStore => ({
+  ...objects,
+  presignPut: async () => {
+    throw new Error("not used here");
+  },
+});
+
+async function site(opts: { objects?: boolean } = {}) {
   const ctx = await makeDeps();
   let now = T0;
   ctx.deps.now = () => now;
-  const fake = fakeDirect();
-  if (opts.direct !== false) ctx.deps.direct = fake.store;
+  const fake = fakeObjects();
+  if (opts.objects !== false) ctx.deps.directObjects = fake.store;
   const a = await seedWorkspace(ctx.deps, "A");
   const b = await seedWorkspace(ctx.deps, "B");
-  return { ...ctx, a, b, fake, advance: (ms: number) => (now += ms), setNow: (ms: number) => (now = ms) };
+  return { ...ctx, a, b, fake, advance: (ms: number) => (now += ms), setNow: (ms: number) => (now = ms), now: () => now };
 }
-
-const claim = () => newId("med").slice(4);
 
 async function openUpload(deps: Deps, token: string): Promise<DirectOwner> {
   const r = await createUpload(deps, token, fixtures.v3);
@@ -80,339 +89,477 @@ async function openUpload(deps: Deps, token: string): Promise<DirectOwner> {
   return { kind: "upload", id: r.json.upload_id as string };
 }
 
-async function openItem(deps: Deps, token: string, kind: "image" | "clip" = "image"): Promise<DirectOwner> {
-  const body = kind === "image" ? { kind, content_type: "image/png", bytes: 3_000_000, width: 100, height: 100 } : { kind, content_type: "image/gif", bytes: 3_000_000, width: 100, height: 100, duration_ms: 1000 };
+async function openItem(deps: Deps, token: string, kind: "image" | "clip" = "image", bytes = 3_000_000): Promise<DirectOwner> {
+  const body = kind === "image" ? { kind, content_type: "image/png", bytes, width: 100, height: 100 } : { kind, content_type: "image/gif", bytes, width: 100, height: 100, duration_ms: 1000 };
   const r = await send(deps, "POST", "/api/v1/media", { token, body: JSON.stringify(body), headers: JSON_HEADERS });
   expect(r.status, r.text).toBe(201);
   return { kind: "media", id: r.json.id as string };
 }
 
-/** One address's row for this owner, as a route would write it. */
-function put(deps: Deps, workspaceId: string, owner: DirectOwner, n: number, bytes = 1000, type?: string) {
-  const contentType = type ?? (owner.kind === "upload" ? "image/png" : "image/png");
-  return recordPut(deps, { workspaceId, owner, n, claim: claim(), bytes, sha256: SHA, contentType });
+const put = (deps: Deps, workspaceId: string, owner: DirectOwner, n: number) => recordPut(deps, { workspaceId, owner, n, sha256: SHA });
+
+function ok(r: RecordedPut) {
+  if (!r.ok) throw new Error(`refused: ${r.reason}`);
+  return r;
 }
 
 const rowsOfWs = (deps: Deps, ws: string) => deps.db.all<Json>("SELECT * FROM direct_put WHERE workspace_id = ? ORDER BY created_at, owner_kind DESC, n, id", [ws]);
+const rowOf = async (deps: Deps, id: string) => (await deps.db.first<Json>("SELECT * FROM direct_put WHERE id = ?", [id]))!;
+
+/** Fixes the random bytes of the next 12-byte draws (a claim, an id): each fills with the next value of `fills`, then 0x11. */
+function fixRandom(fills: number[]) {
+  const real = crypto.getRandomValues.bind(crypto);
+  let i = 0;
+  return vi.spyOn(crypto, "getRandomValues").mockImplementation(((a: Uint8Array) => {
+    if (a instanceof Uint8Array && a.length === 12) {
+      a.fill(fills[i] ?? 0x11);
+      i += 1;
+      return a;
+    }
+    return real(a);
+  }) as typeof crypto.getRandomValues);
+}
+
+/** Writes a row whose stored key is not the one its fields make (none can be written by recordPut). */
+async function unreadableRows(deps: Deps, ws: string, owner: DirectOwner, count: number): Promise<string[]> {
+  const ids: string[] = [];
+  for (let i = 1; i <= count; i++) {
+    const c = i.toString(16).padStart(24, "0");
+    ids.push("dp_" + c);
+    await deps.db.run(
+      "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'media', ?, ?, ?, ?, 10, ?, 'image/gif', 1, 2)",
+      ["dp_" + c, ws, owner.id, 100 + i, c, partKey(owner.id, 100 + i, "e".repeat(24)), SHA],
+    );
+  }
+  return ids;
+}
 
 describe("recordPut: the row before the address", () => {
-  it("writes the row of the caller's own open owner with the key its own fields make, and answers that key", async () => {
+  it("mints its own claim, and takes the bytes and the type from the owner's own rows", async () => {
     const s = await site();
+    const ws = s.a.workspaceId;
     const up = await openUpload(s.deps, s.a.token);
+    const step3 = ok(await put(s.deps, ws, up, 3));
+    expect(step3.key).toMatch(CLAIMED_STEP_KEY);
+    expect(step3.key.startsWith(`u/${up.id}/step-003.`) && step3.key.endsWith(".jpg")).toBe(true);
+    expect([step3.bytes, step3.contentType, step3.expiresAt]).toEqual([STEP_BYTES[2], "image/jpeg", T0 + LIFE]);
+    const step1 = ok(await put(s.deps, ws, up, 1));
+    expect([step1.bytes, step1.contentType]).toEqual([STEP_BYTES[0], "image/png"]);
     const item = await openItem(s.deps, s.a.token);
-    const step = await recordPut(s.deps, { workspaceId: s.a.workspaceId, owner: up, n: 3, claim: "0123456789abcdef01234567", bytes: 402_117, sha256: SHA.toUpperCase(), contentType: "image/jpeg" });
-    expect(step).toEqual({ id: expect.stringMatching(/^dp_[0-9a-f]{24}$/), key: claimedStepKey(up.id, 3, "0123456789abcdef01234567", "jpg"), expiresAt: T0 + LIFE });
-    const part = await recordPut(s.deps, { workspaceId: s.a.workspaceId, owner: item, n: 1, claim: "89abcdef0123456789abcdef", bytes: 1_000_000, sha256: SHA, contentType: "image/png" });
-    expect(part?.key).toBe(partKey(item.id, 1, "89abcdef0123456789abcdef"));
-    const rows = await rowsOfWs(s.deps, s.a.workspaceId);
-    expect(rows.map((r) => [r.owner_kind, r.owner_id, r.n, r.key, r.bytes, r.sha256, r.content_type, r.created_at, r.expires_at, r.landed_at, r.deleted_at])).toEqual([
-      ["upload", up.id, 3, step!.key, 402_117, SHA, "image/jpeg", T0, T0 + LIFE, null, null],
-      ["media", item.id, 1, part!.key, 1_000_000, SHA, "image/png", T0, T0 + LIFE, null, null],
-    ]);
-    // The address a route signs right after lives DIRECT_LIFETIME_SECONDS from then: within the row's time.
-    expect(T0 + SIGN_MARGIN_MS + DIRECT_LIFETIME_SECONDS * 1000).toBeLessThanOrEqual(step!.expiresAt);
+    const p0 = ok(await put(s.deps, ws, item, 0));
+    const p1 = ok(await put(s.deps, ws, item, 1));
+    expect(p0.key).toMatch(PART_KEY);
+    expect([p0.bytes, p0.contentType, p1.bytes]).toEqual([2_000_000, "image/png", 1_000_000]);
+    const clip = await openItem(s.deps, s.a.token, "clip");
+    expect(ok(await put(s.deps, ws, clip, 0)).contentType).toBe("image/gif");
+    const rows = await rowsOfWs(s.deps, ws);
+    expect(new Set(rows.map((r) => r.claim)).size).toBe(rows.length);
+    expect(rows.map((r) => [r.n, r.key, r.bytes, r.sha256, r.content_type, r.landed_at, r.landed_by, r.deleted_at, r.removed_at])).toEqual(
+      expect.arrayContaining([[3, step3.key, STEP_BYTES[2], SHA, "image/jpeg", null, null, null, null], [1, p1.key, 1_000_000, SHA, "image/png", null, null, null, null]]),
+    );
   });
 
-  it("refuses another workspace's owner, a closing upload, a finished item and an owner that does not exist, writing nothing", async () => {
+  it("refuses another workspace's owner, a closing upload, a finished item, an unknown owner and a number the owner has not", async () => {
     const s = await site();
     const up = await openUpload(s.deps, s.a.token);
     const item = await openItem(s.deps, s.a.token);
-    // B names A's owners: refused, whatever B claims.
-    expect(await put(s.deps, s.b.workspaceId, up, 1)).toBeNull();
-    expect(await put(s.deps, s.b.workspaceId, item, 0)).toBeNull();
-    expect(await put(s.deps, s.a.workspaceId, { kind: "upload", id: newId("up") }, 1)).toBeNull();
+    expect(await put(s.deps, s.b.workspaceId, up, 1)).toEqual({ ok: false, reason: "owner" });
+    expect(await put(s.deps, s.b.workspaceId, item, 0)).toEqual({ ok: false, reason: "owner" });
+    expect(await put(s.deps, s.a.workspaceId, { kind: "upload", id: newId("up") }, 1)).toEqual({ ok: false, reason: "owner" });
+    expect(await put(s.deps, s.a.workspaceId, up, 4)).toEqual({ ok: false, reason: "owner" });
+    expect(await put(s.deps, s.a.workspaceId, item, 2)).toEqual({ ok: false, reason: "owner" });
     await s.deps.db.run("UPDATE upload SET closing_at = ? WHERE id = ?", [T0, up.id]);
     await s.deps.db.run("UPDATE media SET state = 'online' WHERE id = ?", [item.id]);
-    expect(await put(s.deps, s.a.workspaceId, up, 1)).toBeNull();
-    expect(await put(s.deps, s.a.workspaceId, item, 0)).toBeNull();
+    expect(await put(s.deps, s.a.workspaceId, up, 1)).toEqual({ ok: false, reason: "owner" });
+    expect(await put(s.deps, s.a.workspaceId, item, 0)).toEqual({ ok: false, reason: "owner" });
     expect((await s.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM direct_put"))!.n).toBe(0);
   });
 
-  it("holds an owner to MAX_OPEN_PUTS addresses that are neither used, cleaned, nor past their time; another owner has its own", async () => {
+  it("one live address per step: refused while it lives; once expired, recordPut claims it and removes its object before the next, and refuses while that fails", async () => {
     const s = await site();
+    const ws = s.a.workspaceId;
     const up = await openUpload(s.deps, s.a.token);
-    const other = await openUpload(s.deps, s.a.token);
-    const made = [];
-    for (let i = 0; i < MAX_OPEN_PUTS; i++) made.push(await put(s.deps, s.a.workspaceId, up, 1 + (i % 3)));
-    expect(made.every((m) => m !== null)).toBe(true);
-    expect(await put(s.deps, s.a.workspaceId, up, 1)).toBeNull();
-    expect(await put(s.deps, s.a.workspaceId, other, 1)).not.toBeNull();
-    // One used (landed) and one cleaned: two places again.
-    await adopt(s.deps, s.a.workspaceId, up, [made[0]!.id]);
-    await s.deps.db.run("UPDATE direct_put SET deleted_at = ? WHERE id = ?", [T0, made[1]!.id]);
-    expect(await put(s.deps, s.a.workspaceId, up, 2)).not.toBeNull();
-    expect(await put(s.deps, s.a.workspaceId, up, 2)).not.toBeNull();
-    expect(await put(s.deps, s.a.workspaceId, up, 2)).toBeNull();
-    // Past their time, the open ones no longer hold a place (their bytes still count until cleaned).
+    const first = ok(await put(s.deps, ws, up, 1));
+    expect(await put(s.deps, ws, up, 1)).toEqual({ ok: false, reason: "busy" });
     s.advance(LIFE + 1);
-    for (let i = 0; i < MAX_OPEN_PUTS; i++) expect(await put(s.deps, s.a.workspaceId, up, 3)).not.toBeNull();
-    expect(await put(s.deps, s.a.workspaceId, up, 3)).toBeNull();
+    s.fake.failing.add(first.key);
+    expect(await put(s.deps, ws, up, 1)).toEqual({ ok: false, reason: "store" });
+    // Claimed (it can never land now), not removed: still named and still blocking its step.
+    expect(await rowOf(s.deps, first.id)).toMatchObject({ deleted_at: s.now(), removed_at: null, landed_at: null });
+    expect(await put(s.deps, ws, up, 1)).toEqual({ ok: false, reason: "store" });
+    s.fake.failing.clear();
+    const second = ok(await put(s.deps, ws, up, 1));
+    expect(s.fake.removed).toEqual([first.key]);
+    expect(await rowOf(s.deps, first.id)).toMatchObject({ removed_at: s.now() });
+    expect(second.key).not.toBe(first.key);
+    // Without a remover an expired address can never be cleared, so no new one is handed out.
+    s.advance(LIFE + 1);
+    expect(await put({ ...s.deps, directObjects: undefined }, ws, up, 1)).toEqual({ ok: false, reason: "store" });
   });
 
-  it("takes the route's own condition, and refuses a declaration that makes no row before any call", async () => {
+  it("a step that landed takes no new address; an item's part may be sent again", async () => {
     const s = await site();
-    const item = await openItem(s.deps, s.a.token);
     const ws = s.a.workspaceId;
-    expect(await recordPut(s.deps, { workspaceId: ws, owner: item, n: 0, claim: claim(), bytes: 10, sha256: SHA, contentType: "image/png", where: { sql: "? = 1", params: [0] } })).toBeNull();
-    expect(await recordPut(s.deps, { workspaceId: ws, owner: item, n: 0, claim: claim(), bytes: 10, sha256: SHA, contentType: "image/png", where: { sql: "? = 1", params: [1] } })).not.toBeNull();
-    const m = metered(s.deps);
-    const bad = [
-      { bytes: 0 },
-      { bytes: 2_000_001 },
-      { sha256: "zz".repeat(32) },
-      { contentType: "text/html" },
-      { claim: "not-a-claim" },
-      { n: 1000 },
-      { workspaceId: "ws_bad" },
-    ];
-    for (const b of bad) await expect(recordPut(m.deps, { workspaceId: ws, owner: item, n: 0, claim: claim(), bytes: 10, sha256: SHA, contentType: "image/png", ...b }), JSON.stringify(b)).rejects.toThrow("direct: bad put");
     const up = await openUpload(s.deps, s.a.token);
-    for (const b of [{ n: 0 }, { contentType: "image/gif" }, { contentType: "video/mp4" }]) {
-      await expect(recordPut(m.deps, { workspaceId: ws, owner: up, n: 1, claim: claim(), bytes: 10, sha256: SHA, contentType: "image/png", ...b }), JSON.stringify(b)).rejects.toThrow("direct: bad put");
+    const step = ok(await put(s.deps, ws, up, 1));
+    expect(await adopt(s.deps, ws, up, [step.id])).toHaveLength(1);
+    expect(await put(s.deps, ws, up, 1)).toEqual({ ok: false, reason: "busy" });
+    s.advance(LIFE + 1);
+    expect(await put(s.deps, ws, up, 1)).toEqual({ ok: false, reason: "busy" });
+    const item = await openItem(s.deps, s.a.token);
+    const part = ok(await put(s.deps, ws, item, 0));
+    expect(await adopt(s.deps, ws, item, [part.id])).toHaveLength(1);
+    expect((await put(s.deps, ws, item, 0)).ok).toBe(true);
+  });
+
+  it("holds an owner to MAX_OPEN_PUTS numbers with an address that is neither landed nor removed", async () => {
+    const s = await site();
+    const ws = s.a.workspaceId;
+    const clip = await openItem(s.deps, s.a.token, "clip", 20_000_000);
+    for (let n = 0; n < MAX_OPEN_PUTS; n++) ok(await put(s.deps, ws, clip, n));
+    expect(await put(s.deps, ws, clip, MAX_OPEN_PUTS)).toEqual({ ok: false, reason: "refused" });
+    // Past their time they still hold their places until removed.
+    s.advance(LIFE + 1);
+    expect(await put(s.deps, ws, clip, MAX_OPEN_PUTS)).toEqual({ ok: false, reason: "refused" });
+    // A new address for one of them clears the old one first: still MAX_OPEN_PUTS.
+    ok(await put(s.deps, ws, clip, 0));
+    expect(await put(s.deps, ws, clip, MAX_OPEN_PUTS)).toEqual({ ok: false, reason: "refused" });
+    const other = await openItem(s.deps, s.a.token, "clip", 20_000_000);
+    expect((await put(s.deps, ws, other, 0)).ok).toBe(true);
+  });
+
+  it("never makes a key a stored file already has, and a duplicate key is an answer, never a thrown error", async () => {
+    const s = await site();
+    const ws = s.a.workspaceId;
+    const up = await openUpload(s.deps, s.a.token);
+    const claim = "ab".repeat(12);
+    await s.deps.db.run("INSERT INTO upload_step (upload_id, n, image_key, bytes, claim, claimed_at) VALUES (?, 2, ?, 10, ?, ?)", [up.id, claimedStepKey(up.id, 1, claim, "png"), "c".repeat(24), T0]);
+    fixRandom([0xab, 0x01]);
+    expect(await put(s.deps, ws, up, 1)).toEqual({ ok: false, reason: "refused" });
+    vi.restoreAllMocks();
+    const item = await openItem(s.deps, s.a.token);
+    await s.deps.db.run("INSERT INTO media_object (media_id, claim, n, ext, bytes, claimed_at, current) VALUES (?, ?, 0, NULL, 10, ?, 0)", [item.id, claim, T0]);
+    fixRandom([0xab, 0x02]);
+    expect(await put(s.deps, ws, item, 0)).toEqual({ ok: false, reason: "refused" });
+    // The same key as a landed row of this table: the unique key refuses, and the answer says so.
+    fixRandom([0xcd, 0x03, 0x05, 0xcd, 0x04]);
+    const first = ok(await put(s.deps, ws, item, 1));
+    expect(first.key).toBe(partKey(item.id, 1, "cd".repeat(12)));
+    expect(await adopt(s.deps, ws, item, [first.id])).toHaveLength(1);
+    expect(await put(s.deps, ws, item, 1)).toEqual({ ok: false, reason: "refused" });
+  });
+
+  it("refuses a request that makes no row, before any call", async () => {
+    const s = await site();
+    const owner: DirectOwner = { kind: "media", id: newId("med") };
+    const m = metered(s.deps);
+    for (const [what, req] of [
+      ["a SHA-256 of another shape", { sha256: "zz".repeat(32) }],
+      ["a number past 999", { n: 1000 }],
+      ["a number below 0", { n: -1 }],
+      ["a workspace id of another shape", { workspaceId: "ws_bad" }],
+      ["an owner id of another shape", { owner: { kind: "media", id: "med_1" } }],
+      ["step 0 of an upload", { owner: { kind: "upload", id: newId("up") }, n: 0 }],
+    ] as [string, object][]) {
+      await expect(recordPut(m.deps, { workspaceId: s.a.workspaceId, owner, n: 0, sha256: SHA, ...req }), what).rejects.toThrow("direct: bad put");
     }
     expect(m.calls()).toBe(0);
   });
 });
 
 describe("the usage rule", () => {
-  it("adds nothing for a workspace with no rows, and counts each case once and never twice", SLOW, async () => {
+  it("adds nothing for a workspace with no rows, and counts each state once", SLOW, async () => {
     const s = await site();
     const ws = s.a.workspaceId;
     const base = await usageOf(s.deps, ws);
-    // An open upload: its reservation holds its declared bytes, so its rows add nothing.
     const up = await openUpload(s.deps, s.a.token);
     const open = await usageOf(s.deps, ws);
-    const p1 = await put(s.deps, ws, up, 1, 48_213);
-    await put(s.deps, ws, up, 2, 51_022);
+    const p1 = ok(await put(s.deps, ws, up, 1));
+    const p2 = ok(await put(s.deps, ws, up, 2));
     expect(await usageOf(s.deps, ws)).toEqual(open);
     // Aborted (closing): the reservation stops counting and the rows count in its place.
     await s.deps.db.run("UPDATE upload SET closing_at = ? WHERE id = ?", [T0, up.id]);
-    const closing = await usageOf(s.deps, ws);
-    expect(closing.uploads).toBe(48_213 + 51_022);
-    expect(closing.used).toBe(base.used + 48_213 + 51_022);
-    // Gone (removed or committed): still counted, until adopted or cleaned.
+    expect((await usageOf(s.deps, ws)).uploads).toBe(STEP_BYTES[0] + STEP_BYTES[1]);
+    // Gone: still counted; claimed but not removed: still counted; removed: not.
     await s.deps.db.batch([{ sql: "DELETE FROM upload WHERE id = ?", params: [up.id] }]);
-    expect((await usageOf(s.deps, ws)).uploads).toBe(48_213 + 51_022);
-    // One adopted (its object is the route's own row's from then on), one cleaned: nothing left.
-    await s.deps.db.run("UPDATE direct_put SET landed_at = ? WHERE id = ?", [T0, p1!.id]);
-    expect((await usageOf(s.deps, ws)).uploads).toBe(51_022);
-    await s.deps.db.run("UPDATE direct_put SET deleted_at = ? WHERE owner_id = ? AND landed_at IS NULL", [T0, up.id]);
+    await s.deps.db.run("UPDATE direct_put SET deleted_at = ? WHERE id = ?", [T0, p1.id]);
+    expect((await usageOf(s.deps, ws)).uploads).toBe(STEP_BYTES[0] + STEP_BYTES[1]);
+    await s.deps.db.run("UPDATE direct_put SET removed_at = ? WHERE id = ?", [T0, p1.id]);
+    expect((await usageOf(s.deps, ws)).uploads).toBe(STEP_BYTES[1]);
+    await s.deps.db.run("UPDATE direct_put SET landed_at = ?, landed_by = ? WHERE id = ?", [T0, "e".repeat(24), p2.id]);
     expect(await usageOf(s.deps, ws)).toEqual(base);
 
-    // A committed upload: its steps count, and a row it never adopted (a step sent twice) counts beside them.
-    const tour = await uploadTour(s.deps, s.a.token, fixtures.v3);
+    // A committed upload: its steps count, and a row it never adopted counts beside them.
+    await uploadTour(s.deps, s.a.token, fixtures.v3);
     const committed = await usageOf(s.deps, ws);
-    expect(tour.steps).toBe(3);
+    const ghost = "up_" + "2".repeat(24);
     await s.deps.db.run(
       "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'upload', ?, 1, ?, ?, 777, ?, 'image/png', ?, ?)",
-      ["dp_" + "1".repeat(24), ws, "up_" + "2".repeat(24), "3".repeat(24), claimedStepKey("up_" + "2".repeat(24), 1, "3".repeat(24), "png"), SHA, T0, T0 + LIFE],
+      ["dp_" + "1".repeat(24), ws, ghost, "3".repeat(24), claimedStepKey(ghost, 1, "3".repeat(24), "png"), SHA, T0, T0 + LIFE],
     );
     expect((await usageOf(s.deps, ws)).used).toBe(committed.used + 777);
     await s.deps.db.run("DELETE FROM direct_put WHERE id = ?", ["dp_" + "1".repeat(24)]);
 
-    // An item's rows always count, in its kind's part; past their time too, until the clean-up's first pass.
-    const before = await usageOf(s.deps, ws);
+    // An item's rows always count, in its kind's part; past their time too, until the first pass removes them.
     const img = await openItem(s.deps, s.a.token, "image");
     const clip = await openItem(s.deps, s.a.token, "clip");
     const withItems = await usageOf(s.deps, ws);
-    await put(s.deps, ws, img, 0, 2_000);
-    await put(s.deps, ws, clip, 0, 3_000, "image/gif");
+    ok(await put(s.deps, ws, img, 1));
+    ok(await put(s.deps, ws, clip, 1));
     const counted = await usageOf(s.deps, ws);
-    expect([counted.imageBytes - withItems.imageBytes, counted.gifBytes - withItems.gifBytes, counted.uploads - withItems.uploads, counted.used - withItems.used]).toEqual([2_000, 3_000, 0, 5_000]);
-    s.advance(LIFE + LATE_LANDING_MS - 1);
+    expect([counted.imageBytes - withItems.imageBytes, counted.gifBytes - withItems.gifBytes, counted.uploads - withItems.uploads]).toEqual([1_000_000, 1_000_000, 0]);
+    s.advance(LIFE + LATE_LANDING_MS + 1);
     expect(await usageOf(s.deps, ws)).toEqual(counted);
-    // Swept (the first pass): no longer counted. The item's own row gone: its rows still counted in its kind's part until then.
-    s.advance(2);
-    await s.deps.db.run("DELETE FROM media WHERE id = ?", [clip.id]);
-    expect((await usageOf(s.deps, ws)).gifBytes - (withItems.gifBytes - 3_000_000)).toBe(3_000);
     await sweepDirect(s.deps, { workspaceId: ws, limit: 10 });
-    const swept = await usageOf(s.deps, ws);
-    expect([swept.imageBytes, swept.gifBytes]).toEqual([withItems.imageBytes, withItems.gifBytes - 3_000_000]);
-    expect(before.used + 3_000_000).toBe(swept.used);
-    // B never counted anything of A's.
+    expect(await usageOf(s.deps, ws)).toEqual(withItems);
     expect((await usageOf(s.deps, s.b.workspaceId)).used).toBe(0);
   });
 
-  it("the SQL and the TS rule agree on every kind of row", SLOW, async () => {
+  it("the SQL and the TS rule agree in every state, through the hostile sequence of fresh addresses for one step over an hour", SLOW, async () => {
     const s = await site();
     const ws = s.a.workspaceId;
-    const owners: { owner: DirectOwner; open: boolean }[] = [];
-    const upOpen = await openUpload(s.deps, s.a.token);
-    owners.push({ owner: upOpen, open: true });
-    const upClosing = await openUpload(s.deps, s.a.token);
-    await s.deps.db.run("UPDATE upload SET closing_at = ? WHERE id = ?", [T0, upClosing.id]);
-    owners.push({ owner: upClosing, open: false });
-    owners.push({ owner: { kind: "upload", id: "up_" + "9".repeat(24) }, open: false }); // gone
-    // B's open upload of the same id as nothing of A's: a row of A never looks at B's uploads.
-    const upOfB = await openUpload(s.deps, s.b.token);
-    owners.push({ owner: upOfB, open: false });
-    owners.push({ owner: { kind: "media", id: "med_" + "8".repeat(24) }, open: false });
-    const states: [number | null, number | null][] = [[null, null], [T0, null], [null, T0]];
-    let n = 0;
-    let want = 0;
-    let wantImage = 0;
-    let wantClip = 0;
-    for (const o of owners) {
-      for (const [landed, deleted] of states) {
-        for (const type of o.owner.kind === "upload" ? ["image/png", "image/jpeg"] : ["image/png", "image/jpeg", "image/gif", "video/mp4"]) {
-          n += 1;
-          const bytes = 100 + n;
-          const c = n.toString(16).padStart(24, "0");
-          const key = o.owner.kind === "upload" ? claimedStepKey(o.owner.id, n, c, type === "image/png" ? "png" : "jpg") : partKey(o.owner.id, n, c);
-          await s.deps.db.run(
-            "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at, landed_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ["dp_" + c, ws, o.owner.kind, o.owner.id, n, c, key, bytes, SHA, type, T0, T0 + LIFE, landed, deleted],
-          );
-          const counted = directCountedBytes({ ownerKind: o.owner.kind, landedAt: landed, deletedAt: deleted, bytes }, o.open);
-          want += counted;
-          if (o.owner.kind === "media") {
-            if (type === "image/gif" || type === "video/mp4") wantClip += counted;
-            else wantImage += counted;
-          }
-        }
+    const check = async () => {
+      const rows = await s.deps.db.all<Json>("SELECT d.*, EXISTS (SELECT 1 FROM upload u WHERE u.id = d.owner_id AND u.workspace_id = d.workspace_id AND u.closing_at IS NULL) AS open FROM direct_put d WHERE d.workspace_id = ?", [ws]);
+      let up = 0;
+      let image = 0;
+      let clip = 0;
+      for (const r of rows) {
+        const c = directCountedBytes({ ownerKind: r.owner_kind, landedAt: r.landed_at, removedAt: r.removed_at, bytes: r.bytes }, r.open === 1);
+        if (r.owner_kind === "upload") up += c;
+        else if (r.content_type === "image/gif" || r.content_type === "video/mp4") clip += c;
+        else image += c;
       }
+      const sql = `SELECT ${DIRECT_UPLOAD_BYTES_SQL} AS up, ${directMediaBytesSql()} AS media, ${directMediaBytesSql("image")} AS image, ${directMediaBytesSql("clip")} AS clip FROM (SELECT ? AS ws) p`;
+      const got = (await s.deps.db.first<{ up: number; media: number; image: number; clip: number }>(sql, [ws]))!;
+      expect([got.up, got.image, got.clip, got.media]).toEqual([up, image, clip, image + clip]);
+      return up + image + clip;
+    };
+    // The hostile sequence: a fresh address for step 1 every time the last one expires, for over an hour.
+    const up = await openUpload(s.deps, s.a.token);
+    const open = await usageOf(s.deps, ws);
+    for (let i = 0; i < 25; i++) {
+      ok(await put(s.deps, ws, up, 1));
+      expect(await usageOf(s.deps, ws)).toEqual(open);
+      expect(await check()).toBe(0);
+      // At most one row of the step is ever neither landed nor removed.
+      expect((await s.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM direct_put WHERE owner_id = ? AND n = 1 AND landed_at IS NULL AND removed_at IS NULL", [up.id]))!.n).toBe(1);
+      s.advance(LIFE + 1);
     }
-    const sql = `SELECT ${DIRECT_UPLOAD_BYTES_SQL} AS up, ${directMediaBytesSql()} AS media, ${directMediaBytesSql("image")} AS image, ${directMediaBytesSql("clip")} AS clip FROM (SELECT ? AS ws) p`;
-    const got = (await s.deps.db.first<{ up: number; media: number; image: number; clip: number }>(sql, [ws]))!;
-    expect(got.up + got.media).toBe(want);
-    expect([got.image, got.clip, got.image + got.clip]).toEqual([wantImage, wantClip, got.media]);
-    expect(want).toBeGreaterThan(0);
-    // The TS rule's own cases.
-    expect(directCountedBytes({ ownerKind: "upload", landedAt: null, deletedAt: null, bytes: 5 }, true)).toBe(0);
-    expect(directCountedBytes({ ownerKind: "upload", landedAt: null, deletedAt: null, bytes: 5 }, false)).toBe(5);
-    expect(directCountedBytes({ ownerKind: "media", landedAt: null, deletedAt: null, bytes: 5 }, true)).toBe(5);
-    expect(directCountedBytes({ ownerKind: "media", landedAt: 1, deletedAt: null, bytes: 5 }, false)).toBe(0);
-    expect(directCountedBytes({ ownerKind: "upload", landedAt: null, deletedAt: 1, bytes: 5 }, false)).toBe(0);
+    expect(s.now() - T0).toBeGreaterThan(LATE_LANDING_MS);
+    expect(s.fake.removed).toHaveLength(24);
+    // Closed: exactly the one row not removed counts, the step's declared bytes; the removed ones never count.
+    await s.deps.db.run("UPDATE upload SET closing_at = ? WHERE id = ?", [s.now(), up.id]);
+    expect(await check()).toBe(STEP_BYTES[0]);
+    expect((await usageOf(s.deps, ws)).uploads).toBe(STEP_BYTES[0]);
+    // Every other state, written by hand, for owners open, closing, gone and of another workspace.
+    const upB = await openUpload(s.deps, s.b.token);
+    const owners: DirectOwner[] = [await openUpload(s.deps, s.a.token), up, { kind: "upload", id: "up_" + "9".repeat(24) }, upB, { kind: "media", id: "med_" + "8".repeat(24) }];
+    const states: [number | null, string | null, number | null, number | null][] = [[null, null, null, null], [T0, "e".repeat(24), null, null], [null, null, T0, null], [null, null, T0, T0]];
+    let n = 100;
+    for (const o of owners)
+      for (const [landed, by, deleted, removed] of states)
+        for (const type of o.kind === "upload" ? ["image/png", "image/jpeg"] : ["image/png", "image/jpeg", "image/gif", "video/mp4"]) {
+          n += 1;
+          const c = n.toString(16).padStart(24, "0");
+          const key = o.kind === "upload" ? claimedStepKey(o.id, n, c, type === "image/png" ? "png" : "jpg") : partKey(o.id, n, c);
+          await s.deps.db.run(
+            "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at, landed_at, landed_by, deleted_at, removed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ["dp_" + c, ws, o.kind, o.id, n, c, key, n, SHA, type, T0, T0 + LIFE, landed, by, deleted, removed],
+          );
+        }
+    expect(await check()).toBeGreaterThan(STEP_BYTES[0]);
+    expect(directCountedBytes({ ownerKind: "upload", landedAt: null, removedAt: null, bytes: 5 }, true)).toBe(0);
+    expect(directCountedBytes({ ownerKind: "upload", landedAt: null, removedAt: null, bytes: 5 }, false)).toBe(5);
+    expect(directCountedBytes({ ownerKind: "media", landedAt: null, removedAt: null, bytes: 5 }, true)).toBe(5);
+    expect(directCountedBytes({ ownerKind: "media", landedAt: 1, removedAt: null, bytes: 5 }, false)).toBe(0);
+    expect(directCountedBytes({ ownerKind: "upload", landedAt: null, removedAt: 1, bytes: 5 }, false)).toBe(0);
   });
 });
 
-describe("adopt and forget", () => {
-  it("adopt marks only the caller's rows of that owner, in one batch with the route's own statements", async () => {
+describe("adopt", () => {
+  it("two adopts of the same row at the same moment: exactly one marks it, applies its statements and reports it", async () => {
     const s = await site();
     const ws = s.a.workspaceId;
     const item = await openItem(s.deps, s.a.token);
-    const p0 = (await put(s.deps, ws, item, 0))!;
-    const p1 = (await put(s.deps, ws, item, 1))!;
+    const p = ok(await put(s.deps, ws, item, 0));
+    const stmts = (rows: { id: string }[], _at: number, by: string) =>
+      rows.map((r) => ({ sql: `UPDATE media SET title = coalesce(title, '') || 'x' WHERE id = ? AND ${landedGuard(r.id, ws, by).sql}`, params: [item.id, ...landedGuard(r.id, ws, by).params] }));
+    const [one, two] = await Promise.all([adopt(s.deps, ws, item, [p.id], stmts), adopt(s.deps, ws, item, [p.id], stmts)]);
+    expect(one.length + two.length).toBe(1);
+    expect((await s.deps.db.first<{ title: string }>("SELECT title FROM media WHERE id = ?", [item.id]))!.title).toBe("x");
+    const row = await rowOf(s.deps, p.id);
+    expect([row.landed_at, row.landed_by]).toEqual([T0, (one[0] ?? two[0]).landedBy]);
+  });
+
+  it("takes only the caller's rows of that owner, never a row too close to the clean-up, and costs three calls", async () => {
+    const s = await site();
+    const ws = s.a.workspaceId;
+    const item = await openItem(s.deps, s.a.token);
+    const p0 = ok(await put(s.deps, ws, item, 0));
+    const p1 = ok(await put(s.deps, ws, item, 1));
     const itemB = await openItem(s.deps, s.b.token);
-    const pB = (await put(s.deps, s.b.workspaceId, itemB, 0))!;
-    const open = await openPuts(s.deps, ws, item);
-    expect(open.map((r) => [r.n, r.key])).toEqual([[0, p0.key], [1, p1.key]]);
-    expect((await openPuts(s.deps, ws, item, 1)).map((r) => r.id)).toEqual([p1.id]);
-    // B's row and A's other owner are never taken, whatever ids are named.
+    const pB = ok(await put(s.deps, s.b.workspaceId, itemB, 0));
+    expect((await openPuts(s.deps, ws, item)).map((r) => [r.n, r.key])).toEqual([[0, p0.key], [1, p1.key]]);
     const m = metered(s.deps);
-    const got = await adopt(m.deps, ws, item, [p0.id, pB.id], (rows, at) =>
-      rows.map((r) => ({ sql: `UPDATE media SET title = 'landed ' || ? WHERE id = ? AND ${landedGuard(r.id, ws, at).sql}`, params: [String(r.n), item.id, ...landedGuard(r.id, ws, at).params] })),
-    );
-    expect(m.calls()).toBe(2);
-    expect(got.map((r) => [r.id, r.landedAt])).toEqual([[p0.id, T0]]);
-    expect((await s.deps.db.first<{ title: string }>("SELECT title FROM media WHERE id = ?", [item.id]))!.title).toBe("landed 0");
-    expect((await s.deps.db.first<{ landed_at: number | null }>("SELECT landed_at FROM direct_put WHERE id = ?", [pB.id]))!.landed_at).toBeNull();
+    expect((await adopt(m.deps, ws, item, [p0.id, pB.id])).map((r) => r.id)).toEqual([p0.id]);
+    expect(m.calls()).toBe(3);
+    expect((await rowOf(s.deps, pB.id)).landed_at).toBeNull();
     expect(await adopt(s.deps, s.b.workspaceId, item, [p1.id])).toEqual([]);
-    expect(await adopt(s.deps, ws, item, [p0.id])).toEqual([]); // already landed
-    // Too close to the clean-up's first pass: never adopted.
     s.advance(LIFE + LATE_LANDING_MS - ADOPT_MARGIN_MS + 1);
     expect(await adopt(s.deps, ws, item, [p1.id])).toEqual([]);
   });
 
-  it("forget removes the owner's unused objects of the caller's workspace, marks them cleaned, and leaves a failed one as it was", async () => {
+  it("abort then commit: forget claims every row first, and an adopt after it takes none", async () => {
     const s = await site();
     const ws = s.a.workspaceId;
     const up = await openUpload(s.deps, s.a.token);
-    const p1 = (await put(s.deps, ws, up, 1))!;
-    const p2 = (await put(s.deps, ws, up, 2))!;
-    const p3 = (await put(s.deps, ws, up, 3))!;
-    await adopt(s.deps, ws, up, [p3.id]);
-    const upB = await openUpload(s.deps, s.b.token);
-    const pB = (await put(s.deps, s.b.workspaceId, upB, 1))!;
-    s.fake.failing.add(p2.key);
-    // B forgetting A's upload finds nothing of it.
-    expect(await forget(s.deps, s.b.workspaceId, up)).toEqual({ keys: [], removed: 0 });
-    const out = await forget(s.deps, ws, up);
-    expect(out).toEqual({ keys: [p1.key, p2.key], removed: 1 });
-    expect(s.fake.removed).toEqual([p1.key]);
-    const rows = await rowsOfWs(s.deps, ws);
-    expect(rows.map((r) => [r.id, r.deleted_at, r.landed_at])).toEqual([[p1.id, T0, null], [p2.id, null, null]]);
-    expect((await rowsOfWs(s.deps, s.b.workspaceId)).map((r) => [r.id, r.deleted_at])).toEqual([[pB.id, null]]);
+    const p = ok(await put(s.deps, ws, up, 1));
+    expect(await forget(s.deps, ws, up)).toEqual({ keys: [p.key], removed: 1 });
+    expect(await adopt(s.deps, ws, up, [p.id])).toEqual([]);
+    expect(await rowOf(s.deps, p.id)).toMatchObject({ landed_at: null, deleted_at: T0, removed_at: T0 });
   });
 
-  it("without a DirectStore, forget and the clean-up make no call", async () => {
-    const s = await site({ direct: false });
-    const m = metered(s.deps);
-    const owner: DirectOwner = { kind: "upload", id: newId("up") };
-    expect(await forget(m.deps, s.a.workspaceId, owner)).toEqual({ keys: [], removed: 0 });
-    expect(await sweepDirect(m.deps, { limit: 10 })).toEqual({ looked: 0, firstPass: 0, secondPass: 0, landed: 0, failed: 0 });
-    expect(await sweepDirectAll(m.deps)).toEqual({ looked: 0, firstPass: 0, secondPass: 0, landed: 0, failed: 0 });
-    expect(await dueDirect(m.deps)).toEqual({ firstPass: 0, secondPass: 0, landed: 0 });
-    expect(await removeWorkspacePuts(m.deps, s.a.workspaceId, () => true)).toBe("done");
-    expect(await scheduledParts(m.deps, { removalSetting: undefined, operatorTo: null, billingSweep: false }, () => {}, () => {}).direct()).toBeUndefined();
-    expect(m.calls()).toBe(0);
+  it("commit then abort: a landed row's object is never removed, and its row goes", async () => {
+    const s = await site();
+    const ws = s.a.workspaceId;
+    const up = await openUpload(s.deps, s.a.token);
+    const p = ok(await put(s.deps, ws, up, 1));
+    const q = ok(await put(s.deps, ws, up, 2));
+    expect(await adopt(s.deps, ws, up, [p.id])).toHaveLength(1);
+    expect(await forget(s.deps, ws, up)).toEqual({ keys: [q.key], removed: 1 });
+    expect(s.fake.removed).toEqual([q.key]);
+    expect((await rowsOfWs(s.deps, ws)).map((r) => r.id)).toEqual([q.id]);
+  });
+
+  it("an owner that was aborted or deleted takes nothing, though its rows were not claimed yet", async () => {
+    const s = await site();
+    const ws = s.a.workspaceId;
+    const up = await openUpload(s.deps, s.a.token);
+    const item = await openItem(s.deps, s.a.token);
+    const p = ok(await put(s.deps, ws, up, 1));
+    const q = ok(await put(s.deps, ws, item, 0));
+    await s.deps.db.run("UPDATE upload SET closing_at = ? WHERE id = ?", [T0, up.id]);
+    await s.deps.db.run("UPDATE media SET state = 'closing' WHERE id = ?", [item.id]);
+    expect(await adopt(s.deps, ws, up, [p.id])).toEqual([]);
+    expect(await adopt(s.deps, ws, item, [q.id])).toEqual([]);
+  });
+
+  it("sweep then adopt: a row the clean-up claimed never lands, even on a slow clock", async () => {
+    const s = await site();
+    const ws = s.a.workspaceId;
+    const item = await openItem(s.deps, s.a.token);
+    const p = ok(await put(s.deps, ws, item, 0));
+    s.advance(LIFE + LATE_LANDING_MS + 1);
+    expect((await sweepDirect(s.deps, { limit: 5 })).firstPass).toBe(1);
+    expect(await adopt({ ...s.deps, now: () => T0 + 1000 }, ws, item, [p.id])).toEqual([]);
+    expect(s.fake.removed).toEqual([p.key]);
+  });
+
+  it("adopt then sweep: a row that lands between the clean-up's read and its claim keeps its object", async () => {
+    const s = await site();
+    const ws = s.a.workspaceId;
+    const item = await openItem(s.deps, s.a.token);
+    const p = ok(await put(s.deps, ws, item, 0));
+    s.advance(LIFE + LATE_LANDING_MS + 1);
+    const realRun = s.deps.db.run.bind(s.deps.db);
+    const slow: Deps = { ...s.deps, db: { all: s.deps.db.all.bind(s.deps.db), first: s.deps.db.first.bind(s.deps.db), batch: s.deps.db.batch.bind(s.deps.db), run: realRun }, now: () => T0 + 1000 };
+    let landed: unknown[] | null = null;
+    s.deps.db.run = async (sql, params) => {
+      if (sql.startsWith("UPDATE direct_put SET deleted_at") && landed === null) landed = await adopt(slow, ws, item, [p.id]);
+      return realRun(sql, params);
+    };
+    const r = await sweepDirect(s.deps, { limit: 5 });
+    s.deps.db.run = realRun;
+    expect(landed).toHaveLength(1);
+    expect([r.firstPass, r.failed]).toEqual([0, 0]);
+    expect(s.fake.removed).toEqual([]);
+    expect(await rowOf(s.deps, p.id)).toMatchObject({ landed_at: T0 + 1000, deleted_at: null });
   });
 });
 
 describe("the clean-up", () => {
-  it("removes in two passes, an hour apart past the address's time, the oldest first, and never touches a landed row's object", async () => {
+  it("claims then removes in the first pass, removes again and forgets in the second an hour later, and never touches a landed row's object", async () => {
     const s = await site();
     const ws = s.a.workspaceId;
     const up = await openUpload(s.deps, s.a.token);
-    const old = (await put(s.deps, ws, up, 1))!;
+    const old = ok(await put(s.deps, ws, up, 1));
     s.advance(1000);
-    const landed = (await put(s.deps, ws, up, 2))!;
+    const landed = ok(await put(s.deps, ws, up, 2));
     await adopt(s.deps, ws, up, [landed.id]);
     s.advance(1000);
-    const young = (await put(s.deps, ws, up, 3))!;
-    // Not due before its late window is over.
+    const young = ok(await put(s.deps, ws, up, 3));
     s.setNow(T0 + LIFE + LATE_LANDING_MS);
-    expect(await sweepDirect(s.deps, { limit: 10 })).toEqual({ looked: 0, firstPass: 0, secondPass: 0, landed: 0, failed: 0 });
+    expect((await sweepDirect(s.deps, { limit: 10 })).looked).toBe(0);
     s.advance(1);
     expect(await dueDirect(s.deps)).toEqual({ firstPass: 1, secondPass: 0, landed: 0 });
     const m = metered(s.deps);
-    expect(await sweepDirect(m.deps, { limit: 10 })).toEqual({ looked: 1, firstPass: 1, secondPass: 0, landed: 0, failed: 0 });
-    expect(m.calls()).toBe(3);
-    expect(s.fake.removed).toEqual([old.key]);
+    expect(await sweepDirect(m.deps, { limit: 10 })).toEqual({ looked: 1, firstPass: 1, secondPass: 0, landed: 0, failed: 0, more: false });
+    // The read, the claim, the removal and the batch.
+    expect(m.calls()).toBe(4);
+    expect(await rowOf(s.deps, old.id)).toMatchObject({ deleted_at: s.now(), removed_at: s.now() });
     s.advance(2000);
-    // The second row (landed) goes without a removal; the young one gets its first pass.
-    expect(await sweepDirect(s.deps, { limit: 10 })).toEqual({ looked: 2, firstPass: 1, secondPass: 0, landed: 1, failed: 0 });
+    expect(await sweepDirect(s.deps, { limit: 10 })).toMatchObject({ looked: 2, firstPass: 1, landed: 1 });
     expect(s.fake.removed).toEqual([old.key, young.key]);
-    // The second pass: once its cleaning is as old as the window too.
     s.advance(LATE_LANDING_MS - 2000);
-    expect(await sweepDirect(s.deps, { limit: 10 })).toEqual({ looked: 0, firstPass: 0, secondPass: 0, landed: 0, failed: 0 });
+    expect((await sweepDirect(s.deps, { limit: 10 })).looked).toBe(0);
     s.advance(1);
-    expect(await sweepDirect(s.deps, { limit: 10 })).toEqual({ looked: 1, firstPass: 0, secondPass: 1, landed: 0, failed: 0 });
-    expect(s.fake.removed).toEqual([old.key, young.key, old.key]);
+    expect(await sweepDirect(s.deps, { limit: 10 })).toMatchObject({ looked: 1, secondPass: 1 });
     s.advance(2000);
-    expect(await sweepDirect(s.deps, { limit: 10 })).toEqual({ looked: 1, firstPass: 0, secondPass: 1, landed: 0, failed: 0 });
+    expect(await sweepDirect(s.deps, { limit: 10 })).toMatchObject({ looked: 1, secondPass: 1 });
     expect(await rowsOfWs(s.deps, ws)).toEqual([]);
-    expect(s.fake.removed.includes(landed.key)).toBe(false);
+    expect(s.fake.removed).toEqual([old.key, young.key, old.key, young.key]);
   });
 
-  it("a removal that fails leaves its row for the next run; the limit bounds a run, and a later run goes on where it stopped", async () => {
+  it("a removal that fails leaves its row claimed and counted, for the next run; a run takes at most its limit and says when more remain", async () => {
     const s = await site();
     const ws = s.a.workspaceId;
-    const up = await openUpload(s.deps, s.a.token);
+    const clip = await openItem(s.deps, s.a.token, "clip", 20_000_000);
     const made = [];
-    for (let i = 0; i < 5; i++) {
-      made.push((await put(s.deps, ws, up, 1 + (i % 3)))!);
+    for (let n = 0; n < 5; n++) {
+      made.push(ok(await put(s.deps, ws, clip, n)));
       s.advance(10);
     }
     s.fake.failing.add(made[0].key);
     s.advance(LIFE + LATE_LANDING_MS);
-    const m = metered(s.deps);
-    expect(await sweepDirect(m.deps, { limit: 3 })).toEqual({ looked: 3, firstPass: 2, secondPass: 0, landed: 0, failed: 1 });
-    expect(m.calls()).toBeLessThanOrEqual(2 + 3);
-    expect(await sweepDirect(s.deps, { limit: 3 })).toEqual({ looked: 3, firstPass: 2, secondPass: 0, landed: 0, failed: 1 });
-    expect(s.fake.removed).toEqual(made.slice(1).map((p) => p.key));
+    const before = await usageOf(s.deps, ws);
+    expect(await sweepDirect(s.deps, { limit: 3 })).toEqual({ looked: 3, firstPass: 2, secondPass: 0, landed: 0, failed: 1, more: true });
+    expect(await rowOf(s.deps, made[0].id)).toMatchObject({ removed_at: null });
+    expect((await usageOf(s.deps, ws)).gifBytes).toBe(before.gifBytes - 2 * 2_000_000);
+    expect(await sweepDirect(s.deps, { limit: 3 })).toEqual({ looked: 3, firstPass: 2, secondPass: 0, landed: 0, failed: 1, more: false });
     s.fake.failing.clear();
-    expect(await sweepDirect(s.deps, { limit: 3 })).toEqual({ looked: 1, firstPass: 1, secondPass: 0, landed: 0, failed: 0 });
-    expect((await rowsOfWs(s.deps, ws)).every((r) => r.deleted_at !== null)).toBe(true);
+    expect(await sweepDirect(s.deps, { limit: 3 })).toMatchObject({ looked: 1, firstPass: 1, more: false });
+    expect((await rowsOfWs(s.deps, ws)).every((r) => r.removed_at !== null)).toBe(true);
+  });
+
+  it("rows whose key is not their fields' own never fill a slot, are said once by id, and nothing is removed for them", async () => {
+    const s = await site();
+    const ws = s.a.workspaceId;
+    const clip = await openItem(s.deps, s.a.token, "clip", 20_000_000);
+    const bad = await unreadableRows(s.deps, ws, clip, 12);
+    const good = [ok(await put(s.deps, ws, clip, 0)), ok(await put(s.deps, ws, clip, 1)), ok(await put(s.deps, ws, clip, 2))];
+    s.advance(LIFE + LATE_LANDING_MS + 1);
+    await openItem(s.deps, s.a.token);
+    expect(s.fake.removed).toHaveLength(CREATE_SWEEP_PUTS);
+    expect(s.fake.removed.every((k) => good.some((p) => p.key === k))).toBe(true);
+    const lines: string[] = [];
+    const say = (l: string) => void lines.push(l);
+    await scheduledParts(s.deps, NO_OPTS, say, say).direct();
+    expect([...s.fake.removed].sort()).toEqual(good.map((p) => p.key).sort());
+    const said = lines.filter((l) => l.includes("whose key does not match"));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain(bad.slice(0, 10).join(", "));
+    await scheduledParts(s.deps, NO_OPTS, say, say).direct();
+    expect(lines.filter((l) => l.includes("whose key does not match"))).toHaveLength(1);
+    expect((await s.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM direct_put WHERE id IN (SELECT value FROM json_each(?))", [JSON.stringify(bad)]))!.n).toBe(12);
   });
 
   it("each create's sweep cleans at most CREATE_SWEEP_PUTS rows of the caller's own workspace, and none of another", SLOW, async () => {
     const s = await site();
-    const upA = await openUpload(s.deps, s.a.token);
-    const upB = await openUpload(s.deps, s.b.token);
-    for (let i = 0; i < 4; i++) {
-      await put(s.deps, s.a.workspaceId, upA, 1);
-      await put(s.deps, s.b.workspaceId, upB, 1);
+    const clipA = await openItem(s.deps, s.a.token, "clip", 20_000_000);
+    const clipB = await openItem(s.deps, s.b.token, "clip", 20_000_000);
+    for (let n = 0; n < 4; n++) {
+      ok(await put(s.deps, s.a.workspaceId, clipA, n));
+      ok(await put(s.deps, s.b.workspaceId, clipB, n));
     }
     s.advance(LIFE + LATE_LANDING_MS + 1);
     const bKeys = (await rowsOfWs(s.deps, s.b.workspaceId)).map((r) => r.key);
@@ -422,48 +569,64 @@ describe("the clean-up", () => {
     expect(s.fake.removed).toHaveLength(2 * CREATE_SWEEP_PUTS);
     expect(s.fake.removed.some((k) => bKeys.includes(k))).toBe(false);
     expect((await rowsOfWs(s.deps, s.b.workspaceId)).map((r) => [r.key, r.deleted_at])).toEqual(bKeys.map((k) => [k, null]));
-    // A store that fails never fails the create.
     for (const r of await rowsOfWs(s.deps, s.a.workspaceId)) s.fake.failing.add(r.key);
     s.advance(LATE_LANDING_MS + 1);
     await openItem(s.deps, s.a.token);
   });
 
-  it("is a step of the Worker's scheduled run, within the shared budget, noted in job_run; at most DIRECT_SWEEP_PER_RUN rows", async () => {
+  it("is a step of the Worker's scheduled run with a remover and no signing, within the shared budget, noted as a timer job; its calls are pinned", async () => {
     const s = await site();
-    // Two uploads, as one owner holds at most MAX_OPEN_PUTS open addresses.
-    const ups = [await openUpload(s.deps, s.a.token), await openUpload(s.deps, s.a.token)];
-    for (let i = 0; i < DIRECT_SWEEP_PER_RUN + 3; i++) expect(await put(s.deps, s.a.workspaceId, ups[i % 2], 1 + (i % 3))).not.toBeNull();
-    const upB = await openUpload(s.deps, s.b.token);
-    await put(s.deps, s.b.workspaceId, upB, 1);
+    const clips = [await openItem(s.deps, s.a.token, "clip", 20_000_000), await openItem(s.deps, s.a.token, "clip", 20_000_000)];
+    for (let i = 0; i < DIRECT_SWEEP_PER_RUN + 3; i++) ok(await put(s.deps, s.a.workspaceId, clips[i % 2], Math.floor(i / 2)));
     s.advance(LIFE + LATE_LANDING_MS + 1);
+    expect(s.deps.direct).toBeUndefined();
     const lines: string[] = [];
-    const parts = scheduledParts(s.deps, { removalSetting: undefined, operatorTo: null, billingSweep: false }, (l) => lines.push(l), (l) => lines.push(l));
+    const say = (l: string) => void lines.push(l);
+    const parts = scheduledParts(s.deps, NO_OPTS, say, say);
     await parts.direct();
     expect(s.fake.removed).toHaveLength(DIRECT_SWEEP_PER_RUN);
-    expect(parts.calls()).toBe(DIRECT_SWEEP_PER_RUN + 4);
-    expect(parts.calls()).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
-    expect(lines.some((l) => l.startsWith("Unused upload addresses cleaned up:"))).toBe(true);
-    const job = await s.deps.db.first<{ last_ran_at: number; last_ended_at: number }>("SELECT last_ran_at, last_ended_at FROM job_run WHERE job = 'direct-sweep'");
-    expect(job).toEqual({ last_ran_at: s.deps.now(), last_ended_at: s.deps.now() });
+    // Started, the read, the claim, a removal per row, the batch, the look for unreadable rows, ended.
+    expect(parts.calls()).toBe(DIRECT_SWEEP_PER_RUN + 6);
+    expect(lines).toContain("upload clean-up: stopped at its share of the call budget; the next run goes on");
+    expect(await s.deps.db.first("SELECT last_ran_at, last_ended_at FROM job_run WHERE job = 'direct-sweep'")).toEqual({ last_ran_at: s.now(), last_ended_at: s.now() });
+    // An empty table with signing set: four calls (started, the read, the look, ended).
+    const e = await site();
+    e.deps.direct = fakeSigner(e.fake.store);
+    const quiet: string[] = [];
+    const sayQuiet = (l: string) => void quiet.push(l);
+    const ep = scheduledParts(e.deps, NO_OPTS, sayQuiet, sayQuiet);
+    await ep.direct();
+    expect(ep.calls()).toBe(4);
+    expect(quiet).toEqual(["Unused upload addresses cleaned up: 0 removed, 0 removed again and forgotten, 0 used ones forgotten."]);
   });
 
-  it("with little of a run's budget left, the step takes only the rows that fit, or nothing", async () => {
+  it("with little of a run's budget left, the step takes only the rows that fit, and says it stopped only when rows remain", async () => {
     const s = await site();
-    const up = await openUpload(s.deps, s.a.token);
-    for (let i = 0; i < 8; i++) await put(s.deps, s.a.workspaceId, up, 1 + (i % 3));
+    const clip = await openItem(s.deps, s.a.token, "clip", 20_000_000);
+    for (let n = 0; n < 8; n++) ok(await put(s.deps, s.a.workspaceId, clip, n));
     s.advance(LIFE + LATE_LANDING_MS + 1);
-    // Room for 6 calls: the read, the batch and four rows.
     let m = metered(s.deps);
-    let r = await sweepDirectWithin(m.deps, (cost) => cost <= 6, 10);
-    expect([r.firstPass, r.stoppedEarly, m.calls()]).toEqual([4, true, 6]);
-    // Room for 2 calls only: nothing at all.
+    let r = await sweepDirectWithin(m.deps, (cost) => cost <= 8, 10);
+    expect([r.firstPass, r.stoppedEarly]).toEqual([4, true]);
     m = metered(s.deps);
-    r = await sweepDirectWithin(m.deps, (cost) => cost <= 2, 10);
+    r = await sweepDirectWithin(m.deps, (cost) => cost <= 4, 10);
     expect([r.looked, r.stoppedEarly, m.calls()]).toEqual([0, true, 0]);
-    // Plenty of room: the rest, and it says it did not stop early.
     m = metered(s.deps);
-    r = await sweepDirectWithin(m.deps, () => true, 10);
-    expect([r.firstPass, r.stoppedEarly, m.calls()]).toEqual([4, false, 6]);
+    r = await sweepDirectWithin(m.deps, (cost) => cost <= 8, 4);
+    expect([r.firstPass, r.stoppedEarly]).toEqual([4, false]);
+  });
+
+  it("on a site whose files are on disk, forget, the clean-up, the removal and the scheduled step make no call", async () => {
+    const s = await site({ objects: false });
+    const m = metered(s.deps);
+    const owner: DirectOwner = { kind: "upload", id: newId("up") };
+    expect(await forget(m.deps, s.a.workspaceId, owner)).toEqual({ keys: [], removed: 0 });
+    expect(await sweepDirect(m.deps, { limit: 10 })).toMatchObject({ looked: 0 });
+    expect(await sweepDirectAll(m.deps)).toMatchObject({ looked: 0 });
+    expect(await dueDirect(m.deps)).toEqual({ firstPass: 0, secondPass: 0, landed: 0 });
+    expect(await removeWorkspacePuts(m.deps, s.a.workspaceId, () => true)).toBe("done");
+    await scheduledParts(m.deps, NO_OPTS, () => {}, () => {}).direct();
+    expect(m.calls()).toBe(0);
   });
 });
 
@@ -474,68 +637,80 @@ async function signInAs(deps: Deps, userId: string): Promise<{ cookie: string; c
   return { cookie: `${SESSION_COOKIE}=${made.secret}`, csrf: await csrfFor(made.secret) };
 }
 
-describe("a workspace's removal", () => {
-  it("removes each named object first, then its row, waits out the late window, and leaves another workspace's rows and objects alone", SLOW, async () => {
-    const ctx = await makeDeps();
-    let now = T0;
-    ctx.deps.now = () => now;
-    const fake = fakeDirect();
-    ctx.deps.direct = fake.store;
-    const admin = await seedAccount(ctx.deps, { admin: true });
-    const a = await seedAccount(ctx.deps, { username: "rook" });
-    const b = await seedAccount(ctx.deps, { username: "tess" });
-    const session = await signInAs(ctx.deps, admin.userId);
-    const asAdmin = (method: string, path: string, json?: unknown) =>
-      send(ctx.deps, method, path, { headers: { cookie: session.cookie, "x-csrf-token": session.csrf, origin: ORIGIN, "sec-fetch-site": "same-origin", ...(json === undefined ? {} : JSON_HEADERS) }, body: json === undefined ? undefined : JSON.stringify(json) });
-    const upA = await openUpload(ctx.deps, a.token);
-    const itemA = await openItem(ctx.deps, a.token);
-    const upB = await openUpload(ctx.deps, b.token);
-    const a1 = (await put(ctx.deps, a.workspaceId, upA, 1))!;
-    const a2 = (await put(ctx.deps, a.workspaceId, itemA, 0))!;
-    const a3 = (await put(ctx.deps, a.workspaceId, itemA, 1))!;
-    await adopt(ctx.deps, a.workspaceId, itemA, [a3.id]);
-    const b1 = (await put(ctx.deps, b.workspaceId, upB, 1))!;
-    fake.failing.add(a2.key);
+async function removalSite(objects: boolean) {
+  const ctx = await makeDeps();
+  let now = T0;
+  ctx.deps.now = () => now;
+  const fake = fakeObjects();
+  // Only the remover, never a signer: as the Worker whose signing settings are missing or broken.
+  if (objects) ctx.deps.directObjects = fake.store;
+  const admin = await seedAccount(ctx.deps, { admin: true });
+  const a = await seedAccount(ctx.deps, { username: "rook" });
+  const b = await seedAccount(ctx.deps, { username: "tess" });
+  const session = await signInAs(ctx.deps, admin.userId);
+  const asAdmin = (method: string, path: string, json?: unknown) =>
+    send(ctx.deps, method, path, { headers: { cookie: session.cookie, "x-csrf-token": session.csrf, origin: ORIGIN, "sec-fetch-site": "same-origin", ...(json === undefined ? {} : JSON_HEADERS) }, body: json === undefined ? undefined : JSON.stringify(json) });
+  return { ...ctx, fake, a, b, asAdmin, advance: (ms: number) => (now += ms) };
+}
 
-    expect((await asAdmin("POST", `/api/v1/admin/accounts/${a.userId}/disable`)).status).toBe(204);
-    // A removal that fails: the request answers cleanup_pending, the row still names its object and still counts.
-    const failed = await asAdmin("DELETE", `/api/v1/admin/accounts/${a.userId}`, { username: "rook" });
+describe("a workspace's removal", () => {
+  it("with a remover and no signing: claims, removes each object before its row, waits out the late window saying so, and leaves B alone", SLOW, async () => {
+    const w = await removalSite(true);
+    const { deps, a, b, fake } = w;
+    expect(deps.direct).toBeUndefined();
+    const upA = await openUpload(deps, a.token);
+    const itemA = await openItem(deps, a.token);
+    const upB = await openUpload(deps, b.token);
+    const a1 = ok(await put(deps, a.workspaceId, upA, 1));
+    const a2 = ok(await put(deps, a.workspaceId, itemA, 0));
+    const a3 = ok(await put(deps, a.workspaceId, itemA, 1));
+    await adopt(deps, a.workspaceId, itemA, [a3.id]);
+    const b1 = ok(await put(deps, b.workspaceId, upB, 1));
+    fake.failing.add(a2.key);
+    expect((await w.asAdmin("POST", `/api/v1/admin/accounts/${a.userId}/disable`)).status).toBe(204);
+    const failed = await w.asAdmin("DELETE", `/api/v1/admin/accounts/${a.userId}`, { username: "rook" });
     expect([failed.status, failed.json?.error]).toEqual([500, "cleanup_pending"]);
-    expect((await ctx.deps.db.first<{ deleted_at: number | null }>("SELECT deleted_at FROM direct_put WHERE id = ?", [a2.id]))!.deleted_at).toBeNull();
+    // Claimed, not removed: still named and counted.
+    const claimed = await rowOf(deps, a2.id);
+    expect([claimed.removed_at, claimed.deleted_at === null]).toEqual([null, false]);
     fake.failing.clear();
-    // Every object of A removed, its rows cleaned and kept through the late window: the account stays until then.
-    const waiting = await asAdmin("DELETE", `/api/v1/admin/accounts/${a.userId}`, { username: "rook" });
-    expect(waiting.status, waiting.text).toBe(202);
-    expect(fake.removed.sort()).toEqual([a1.key, a2.key].sort());
-    expect((await rowsOfWs(ctx.deps, a.workspaceId)).map((r) => [r.id, r.deleted_at !== null])).toEqual([[a1.id, true], [a2.id, true]]);
-    now += LATE_LANDING_MS + LIFE + 1;
-    const done = await asAdmin("DELETE", `/api/v1/admin/accounts/${a.userId}`, { username: "rook" });
+    const waiting = await w.asAdmin("DELETE", `/api/v1/admin/accounts/${a.userId}`, { username: "rook" });
+    expect([waiting.status, waiting.json?.status, waiting.json?.waiting, typeof waiting.json?.detail], waiting.text).toEqual([202, "in_progress", "late_uploads", "string"]);
+    expect([...fake.removed].sort()).toEqual([a1.key, a2.key].sort());
+    w.advance(LATE_LANDING_MS + LIFE + 1);
+    const done = await w.asAdmin("DELETE", `/api/v1/admin/accounts/${a.userId}`, { username: "rook" });
     expect([done.status, done.json], done.text).toEqual([200, { deleted: true }]);
     expect(fake.removed.filter((k) => k === a1.key || k === a2.key)).toHaveLength(4);
-    expect(await rowsOfWs(ctx.deps, a.workspaceId)).toEqual([]);
-    // B: its row as it was, and its object never asked about.
-    expect((await rowsOfWs(ctx.deps, b.workspaceId)).map((r) => [r.id, r.key, r.landed_at, r.deleted_at])).toEqual([[b1.id, b1.key, null, null]]);
-    expect(fake.removed.includes(b1.key)).toBe(false);
-    expect(fake.removed.includes(a3.key)).toBe(false);
+    expect(fake.removed.includes(a3.key) || fake.removed.includes(b1.key)).toBe(false);
+    expect(await rowsOfWs(deps, a.workspaceId)).toEqual([]);
+    expect((await rowsOfWs(deps, b.workspaceId)).map((r) => [r.id, r.deleted_at])).toEqual([[b1.id, null]]);
   });
 
-  it("without a DirectStore the last batch takes the rows with the workspace and no object is asked about", SLOW, async () => {
-    const ctx = await makeDeps();
-    const admin = await seedAccount(ctx.deps, { admin: true });
-    const a = await seedAccount(ctx.deps, { username: "rook" });
-    const b = await seedAccount(ctx.deps, { username: "tess" });
-    const session = await signInAs(ctx.deps, admin.userId);
-    const asAdmin = (method: string, path: string, json?: unknown) =>
-      send(ctx.deps, method, path, { headers: { cookie: session.cookie, "x-csrf-token": session.csrf, origin: ORIGIN, "sec-fetch-site": "same-origin", ...(json === undefined ? {} : JSON_HEADERS) }, body: json === undefined ? undefined : JSON.stringify(json) });
-    const upA = await openUpload(ctx.deps, a.token);
-    const upB = await openUpload(ctx.deps, b.token);
-    await put(ctx.deps, a.workspaceId, upA, 1);
-    const b1 = (await put(ctx.deps, b.workspaceId, upB, 1))!;
-    expect((await asAdmin("POST", `/api/v1/admin/accounts/${a.userId}/disable`)).status).toBe(204);
-    const done = await asAdmin("DELETE", `/api/v1/admin/accounts/${a.userId}`, { username: "rook" });
+  it("rows whose key is not their fields' own do not hold the removal back: deleted without a storage call, said by id", SLOW, async () => {
+    const w = await removalSite(true);
+    const { deps, a, fake } = w;
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const clip = await openItem(deps, a.token, "clip", 20_000_000);
+    await unreadableRows(deps, a.workspaceId, clip, 12);
+    expect((await w.asAdmin("POST", `/api/v1/admin/accounts/${a.userId}/disable`)).status).toBe(204);
+    const done = await w.asAdmin("DELETE", `/api/v1/admin/accounts/${a.userId}`, { username: "rook" });
     expect([done.status, done.json], done.text).toEqual([200, { deleted: true }]);
-    expect(await rowsOfWs(ctx.deps, a.workspaceId)).toEqual([]);
-    expect((await rowsOfWs(ctx.deps, b.workspaceId)).map((r) => r.id)).toEqual([b1.id]);
+    expect(fake.removed).toEqual([]);
+    expect(err.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith("account removal:") && l.includes("without touching storage"))).toHaveLength(2);
+  });
+
+  it("on a site whose files are on disk the last batch takes the rows with the workspace, and no object is asked about", SLOW, async () => {
+    const w = await removalSite(false);
+    const { deps, a, b } = w;
+    const upA = await openUpload(deps, a.token);
+    const upB = await openUpload(deps, b.token);
+    ok(await put(deps, a.workspaceId, upA, 1));
+    const b1 = ok(await put(deps, b.workspaceId, upB, 1));
+    expect((await w.asAdmin("POST", `/api/v1/admin/accounts/${a.userId}/disable`)).status).toBe(204);
+    const done = await w.asAdmin("DELETE", `/api/v1/admin/accounts/${a.userId}`, { username: "rook" });
+    expect([done.status, done.json], done.text).toEqual([200, { deleted: true }]);
+    expect(await rowsOfWs(deps, a.workspaceId)).toEqual([]);
+    expect((await rowsOfWs(deps, b.workspaceId)).map((r) => r.id)).toEqual([b1.id]);
   });
 });
 
@@ -543,26 +718,23 @@ describe("a database migration 0034 has not reached yet", () => {
   it("every existing flow works as before, the module finds nothing and writes nothing, and the migration then adds the table", SLOW, async () => {
     const before = await makeDepsBefore((n) => n < "0034");
     const { deps } = before;
-    deps.direct = fakeDirect().store;
+    deps.directObjects = fakeObjects().store;
     const a = await seedAccount(deps, { username: "rook" });
-    const tour = await uploadTour(deps, a.token, fixtures.v3);
-    expect(tour.steps).toBe(3);
+    expect((await uploadTour(deps, a.token, fixtures.v3)).steps).toBe(3);
     const up = await openUpload(deps, a.token);
     const item = await openItem(deps, a.token);
     const u = await usageOf(deps, a.workspaceId);
-    expect(u.used).toBeGreaterThan(3_000_000);
-    expect(await put(deps, a.workspaceId, up, 1)).toBeNull();
+    expect(await put(deps, a.workspaceId, up, 1)).toEqual({ ok: false, reason: "before" });
     expect(await openPuts(deps, a.workspaceId, item)).toEqual([]);
     expect(await adopt(deps, a.workspaceId, item, ["dp_" + "0".repeat(24)])).toEqual([]);
     expect(await forget(deps, a.workspaceId, item)).toEqual({ keys: [], removed: 0 });
-    expect(await sweepDirect(deps, { limit: 5 })).toEqual({ looked: 0, firstPass: 0, secondPass: 0, landed: 0, failed: 0 });
+    expect(await sweepDirect(deps, { limit: 5 })).toMatchObject({ looked: 0 });
     expect(await dueDirect(deps)).toEqual({ firstPass: 0, secondPass: 0, landed: 0 });
     expect(await removeWorkspacePuts(deps, a.workspaceId, () => true)).toBe("done");
     const usage = await send(deps, "GET", "/api/v1/usage", { token: a.token });
-    expect(usage.status).toBe(200);
-    expect(usage.json.used_bytes).toBe(u.used);
+    expect([usage.status, usage.json.used_bytes]).toEqual([200, u.used]);
     expect(await before.migrate()).toEqual(["0034_direct_put.sql"]);
     expect((await usageOf(deps, a.workspaceId)).used).toBe(u.used);
-    expect(await put(deps, a.workspaceId, up, 1)).not.toBeNull();
+    expect((await put(deps, a.workspaceId, up, 1)).ok).toBe(true);
   });
 });

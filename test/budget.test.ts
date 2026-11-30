@@ -23,6 +23,8 @@ const v3 = fixtures.v3 as Json;
 const T0 = 1_800_000_000_000;
 const HOUR = 3_600_000;
 
+/** The calls of the worst media create (pinned below). */
+const MEDIA_WORST_CREATE = 33;
 const highest = new Map<string, number>();
 function noted(r: Call, route: string): Call {
   expect(r.calls, route).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
@@ -334,13 +336,48 @@ describe("the call budget, route by route", () => {
   }, 600_000);
 
   it("the worst refused create on a site that can sign upload addresses, with more of them due than a create cleans up", async () => {
-    // The same 33, and the clean-up of the workspace's unused upload addresses: its read, a removal
-    // for each of CREATE_SWEEP_PUTS of them, and its batch.
+    // The same 33, and the clean-up of the workspace's unused upload addresses: its read, its claim,
+    // a removal for each of CREATE_SWEEP_PUTS of them, and its batch.
     const r = await worstRefusedCreate(true);
-    expect(r.calls).toBe(33 + 2 + CREATE_SWEEP_PUTS);
+    expect(r.calls).toBe(33 + 3 + CREATE_SWEEP_PUTS);
     expect(r.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
     expect(r.removed).toHaveLength(CREATE_SWEEP_PUTS);
   }, 600_000);
+
+  it("the worst media create on a store that can remove direct objects: every sweep full, and more upload addresses due than a create cleans up", async () => {
+    const ctx = await clocked();
+    const { deps, a } = ctx;
+    const removed: string[] = [];
+    deps.directObjects = { inspect: async () => null, remove: async (key) => void removed.push(key) };
+    const old = deps.now() - 2 * 86_400_000;
+    const stmts: { sql: string; params: (string | number | null)[] }[] = [];
+    // Five items left closing and two online items with a loose claim each, all old: the media sweep's most.
+    for (let i = 1; i <= 7; i++) {
+      const id = "med_" + i.toString(16).padStart(24, "a");
+      const closing = i <= 5;
+      stmts.push({ sql: `INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, state, created_at${closing ? "" : ", online_at"}) VALUES (?, ?, ?, 'image', 'image/png', 10, 1, 1, 1, ?, ?${closing ? "" : ", ?"})`, params: [id, a.workspaceId, String(i).repeat(20).slice(0, 20).replace(/[0-9]/g, (d) => "abcdefghij"[Number(d)]), closing ? "closing" : "online", old, ...(closing ? [] : [old])] });
+      stmts.push({ sql: "INSERT INTO media_object (media_id, claim, n, ext, bytes, claimed_at, stored_at, current) VALUES (?, ?, 0, NULL, 10, ?, ?, ?)", params: [id, "1".repeat(24), old, old, closing ? 0 : 1] });
+      if (!closing) stmts.push({ sql: "INSERT INTO media_object (media_id, claim, n, ext, bytes, claimed_at, stored_at, current) VALUES (?, ?, 0, NULL, 10, ?, ?, 0)", params: [id, "2".repeat(24), old, old] });
+    }
+    // Upload addresses past their late window, more than one create takes.
+    const due = deps.now() - LATE_LANDING_MS - 3 * 60_000;
+    for (let i = 1; i <= CREATE_SWEEP_PUTS + 3; i++) {
+      const owner = "med_" + i.toString(16).padStart(24, "f");
+      const claim = i.toString(16).padStart(24, "0");
+      stmts.push({
+        sql: "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'media', ?, 0, ?, ?, 10, ?, 'image/png', ?, ?)",
+        params: ["dp_" + claim, a.workspaceId, owner, claim, `m/${owner}/part-000.${claim}`, "a".repeat(64), due - 180_000, due],
+      });
+    }
+    await deps.db.batch(stmts);
+    const made = await call(deps, "POST", "/api/v1/media", { token: a.token, headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "image", content_type: "image/png", bytes: 300, width: 8, height: 8 }) });
+    expect(made.status, made.text).toBe(201);
+    expect(removed).toHaveLength(CREATE_SWEEP_PUTS);
+    // 2 authentication, the rate limit, 24 for the media sweep, 3 + CREATE_SWEEP_PUTS for the
+    // upload addresses (the read, the claim, the removals, the batch), the insert.
+    expect(made.calls).toBe(MEDIA_WORST_CREATE);
+    expect(made.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 5);
+  });
 
   it("publish: every call of a 400-step tour of 20 notes per step, with plenty to sweep, then a re-publish and unpublish", async () => {
     const { deps, a, now, advance } = await clocked();

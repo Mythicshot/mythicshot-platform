@@ -10,15 +10,18 @@
 -- shared item (`media`, the item's id), and names the step or part number, the claim, and the exact
 -- key in the private store (src/object-keys.ts: `u/<upload id>/step-NNN.<claim>.<png|jpg>` or
 -- `m/<item id>/part-NNN.<claim>`), with what was declared for it: its bytes, its SHA-256 and its
--- content type. expires_at is the latest moment the address can still be used; landed_at is set when
--- a route took the object as landed (adopt), and from then on the object is named by that route's own
--- row; deleted_at is set by the first pass of the clean-up (or a delete of the owner), once the
--- object was removed, and the second pass removes it once more and then the row. A row is never both
--- landed and deleted.
+-- content type. expires_at is the latest moment the address can still be used.
 --
--- Bytes of rows neither landed nor deleted count toward the workspace's storage allowance
+-- A row moves one way only: live, then either landed (landed_at and landed_by: a route took the object,
+-- in the batch whose random landed_by its own statements check, and from then on the object is named
+-- by that route's own row), or claimed for removal (deleted_at: from then on it can never land), then
+-- removed (removed_at: its object was removed at least once), then deleted, once the object has been
+-- removed once more a late-landing window after that. A row is never both landed and claimed.
+--
+-- Bytes of rows neither landed nor removed count toward the workspace's storage allowance
 -- (src/usage.ts; a tour upload's only once it is closing or gone, as its reservation holds them
--- before that).
+-- before that). At most one row per owner and number is neither landed nor removed
+-- (direct_put_live), so an open upload can never hold more objects than its reservation counts.
 --
 -- workspace_id names no foreign key, as storage_mail's (0026) does not: the version before deletes a
 -- workspace without knowing this table, and a row left by a later version must not stop that delete.
@@ -50,11 +53,18 @@ CREATE TABLE direct_put (
   created_at INTEGER NOT NULL CHECK (created_at > 0),
   expires_at INTEGER NOT NULL CHECK (expires_at > created_at),
   landed_at INTEGER CHECK (landed_at IS NULL OR landed_at > 0),
+  landed_by TEXT CHECK (landed_by IS NULL OR (length(CAST(landed_by AS BLOB)) = 24 AND landed_by NOT GLOB '*[^0-9a-f]*')),
   deleted_at INTEGER CHECK (deleted_at IS NULL OR deleted_at > 0),
-  CHECK (landed_at IS NULL OR deleted_at IS NULL)
+  removed_at INTEGER CHECK (removed_at IS NULL OR removed_at > 0),
+  CHECK ((landed_at IS NULL) = (landed_by IS NULL)),
+  CHECK (landed_at IS NULL OR deleted_at IS NULL),
+  CHECK (removed_at IS NULL OR deleted_at IS NOT NULL)
 ) STRICT;
 -- No two rows name one object.
 CREATE UNIQUE INDEX direct_put_key ON direct_put (key);
+-- At most one address per owner and number that is neither landed nor removed: a new one for the same
+-- step or part waits until the last one's object has been removed.
+CREATE UNIQUE INDEX direct_put_live ON direct_put (workspace_id, owner_kind, owner_id, n) WHERE landed_at IS NULL AND removed_at IS NULL;
 -- An owner's rows (the cap of open addresses, adopt, forget), always with its workspace.
 CREATE INDEX direct_put_owner ON direct_put (workspace_id, owner_kind, owner_id, n);
 -- The clean-up across the site (the Worker's scheduled run, the Node storage-sweep), oldest first.

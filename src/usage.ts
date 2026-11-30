@@ -21,14 +21,18 @@
 //   sent counts in its kind's part, never in uploads_in_progress, which stays the tours'
 //   uploads alone.
 // - every handed-out upload address (Plan 7a, migration 0034, src/direct-record.ts) that is neither
-//   landed nor cleaned (directCountedBytes): an item's always, beside its declared bytes, in its
-//   kind's part; a tour upload's only once that upload is closing or gone, in uploads_in_progress,
-//   since an open upload's reservation already holds its declared bytes. A workspace with no such
-//   row counts exactly what it counted before.
+//   landed nor removed (directCountedBytes, which states the rule in full): an item's always,
+//   beside its declared bytes, in its kind's part, so an item's unfinished part is counted beside
+//   the item's declared bytes for a while (a conservative over-count of at most one part per part
+//   number); a tour upload's only once that upload is closing or gone, in uploads_in_progress,
+//   since an open upload's reservation already holds each declared step once and the upload holds
+//   at most one such address per step. A workspace with no such row counts exactly what it counted
+//   before.
 // Not counted: published copies (no size is recorded for them), pictures a replace took
-// out and files of a deleted tour that still wait to be cleaned up, uploads that are
-// closing, and upload_step.bytes (the reservation already holds the declared bytes). Two
-// steps that reuse one stored picture count twice.
+// out and files of a deleted tour that still wait to be cleaned up, the reservation of an
+// upload that is closing (its upload addresses that are not removed count in its place), and
+// upload_step.bytes (the reservation already holds the declared bytes). Two steps that reuse
+// one stored picture count twice.
 //
 // Nothing here deletes anything. The refusals are made by the statements that create an
 // upload (src/uploads.ts) or an item (src/media.ts), or claim an item's preview, built
