@@ -498,6 +498,8 @@ export async function world(deps: Deps, keys: StoreKeys): Promise<World> {
   const a = await side(deps, "Alpha", 300, 0xa1, true);
   now += 1000;
   const b = await side(deps, "Bravo", 500, 0xb2, false);
+  // The site's scheduled jobs started by its admin (Plan 7c), so the admin's changes to them answer as on a running site.
+  await deps.db.run("INSERT INTO job_tick (id, last_at, started_at, started_by) VALUES (1, ?, ?, ?)", [now, now, a.userId]);
   const invite = { id: newId("inv"), email: "invited-newcomer@example.com", code: "dpi_" + randomHex(40) };
   await deps.db.run("INSERT INTO invite (id, email, code_hash, invited_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)", [
     invite.id, invite.email, await hashToken(invite.code), a.userId, now, now + 7 * 86_400_000,
@@ -625,6 +627,10 @@ export const SHARED: Readonly<Record<string, string>> = {
   monitor_note: "the monitor's own facts between runs (its lock, days a restore test passed); no workspace, account or address",
   job_run: "when each of the site's timer jobs last started; no workspace or account",
   mail_outcome: "one row of times and a count: how the site's last mails went; no recipient, subject or text",
+  // The scheduled jobs (migration 0037, src/jobs.ts): the site's own, which only the admin's routes read and change.
+  job_schedule: "how often each of the site's scheduled jobs runs, the slot it last took and what waits for the next tick, with the admin account that changed or asked for it; no workspace",
+  job_history: "each scheduled job's runs: times, how it ended, how it was started and counts only; no workspace, account or address",
+  job_tick: "one row: when the site's tick last ran",
 };
 
 /**

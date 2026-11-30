@@ -58,7 +58,12 @@
 // on every call, so the page keeps the name it was given in memory (never in storage) for
 // the life of the page, and opening Delete again on that row goes straight on. After a
 // reload it asks for the name again.
+//
+// The "Scheduled jobs" card (Plan 7c) and its Change dialog are src/dash/admin-jobs.ts, put in here:
+// its markup in the page, its words in the one TEXT object, its functions in the script. It is read
+// after the invites, and only for the admin.
 import { MAX_INVITES } from "../invites.ts";
+import { JOBS_CARD_HTML, JOBS_DIALOG_HTML, JOBS_JS, JOBS_TEXT } from "./admin-jobs.ts";
 import { dashHtml } from "./shell.ts";
 
 const ADMIN_MAIN = `  <section id="admin" aria-labelledby="h-page" hidden>
@@ -96,7 +101,7 @@ const ADMIN_MAIN = `  <section id="admin" aria-labelledby="h-page" hidden>
     </div>
     <div class="show-more"><button type="button" class="btn quiet" id="admin-more" hidden>Show more</button></div>
     <p class="hint">You see totals only. What is in another person's workspace is never shown here.</p>
-  </section>
+${JOBS_CARD_HTML}  </section>
   <section id="missing" aria-labelledby="missing-title" hidden>
     <h1 id="missing-title" tabindex="-1">Page not found</h1>
     <p><a href="/tours">Back to Tours</a></p>
@@ -159,7 +164,8 @@ const ADMIN_MAIN = `  <section id="admin" aria-labelledby="h-page" hidden>
         <button type="button" class="btn danger" id="delete-go">Delete account</button>
       </div>
     </div>
-  </div>`;
+  </div>
+${JOBS_DIALOG_HTML.replace(/\n$/, "")}`;
 
 /** The Admin page: the shell with the page's body and its own script. */
 export const ADMIN_HTML = dashHtml({ title: "Admin", active: "admin", main: ADMIN_MAIN, script: "/dash/admin.js" });
@@ -302,6 +308,7 @@ export const ADMIN_JS = `(function () {
     notYet: "Not yet",
     agreedToBefore: "Agreed to ",
     agreedToMiddle: " on ",
+${JOBS_TEXT}
   };
   var ACCOUNTS = "/api/v1/admin/accounts";
   var WORKSPACES = "/api/v1/admin/workspaces/";
@@ -421,7 +428,7 @@ ${SIZE_JS}
   }
 
   function anyOpen() {
-    return question.isOpen() || cancelQ.isOpen() || disableQ.isOpen() || deleteQ.isOpen();
+    return question.isOpen() || cancelQ.isOpen() || disableQ.isOpen() || deleteQ.isOpen() || jobQ.isOpen();
   }
 
   // Whether something may start: nothing running, no question open, the page still here.
@@ -1486,6 +1493,7 @@ ${SIZE_JS}
     send();
   }
 
+${JOBS_JS}
   function startPage() {
     // The page's own window: leaving the page stops a delete that is running.
     addEventListener("pagehide", function () { pageLeft = true; });
@@ -1541,9 +1549,14 @@ ${SIZE_JS}
       if (r !== true) return;
       // The invites only once the accounts were shown: finding out costs nothing more.
       return readInvites().then(function (v) {
-        if (v === false || gotInvites(v)) return;
-        $("invites").hidden = false;
-        sayIn($("invites-message"), v === null ? Dash.TEXT.failed : Dash.failure(v));
+        // An invites route that answers 404: this session is no admin, and the card is not read either.
+        if (v === false) return;
+        if (!gotInvites(v)) {
+          $("invites").hidden = false;
+          sayIn($("invites-message"), v === null ? Dash.TEXT.failed : Dash.failure(v));
+        }
+        // The scheduled jobs card, last: finding out costs nothing more.
+        return startJobs();
       });
     });
   });

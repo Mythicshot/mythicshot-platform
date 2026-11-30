@@ -12,6 +12,8 @@ import { ADMIN_SETTINGS } from "../src/node/admin.ts";
 import { NODE_SETTINGS } from "../src/node/config.ts";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
+/** The template's own schedule: every merged file has these crons first, then the install's others. */
+const TEMPLATE_CRONS: string[] = JSON.parse(stripJsonComments(readFileSync(join(REPO, "wrangler.jsonc"), "utf8"))).triggers?.crons ?? [];
 /** What the first lines of wrangler.deploy.jsonc say `update` keeps. */
 const KEPT_HEADER = "keeps the vars, bindings, schedule (triggers) and other settings in this file";
 const DB_ID = "11111111-2222-3333-4444-555555555555";
@@ -1201,7 +1203,9 @@ describe("update keeps every setting it does not own", () => {
       const h = harness(account, { root });
       expect(await h.run(...argv), argv.join(" ")).toBe(0);
       const c = deployed(root);
-      for (const [k, v] of Object.entries(extras)) expect(c[k], `${argv.join(" ")}: ${k}`).toEqual(v);
+      for (const [k, v] of Object.entries(extras)) if (k !== "triggers") expect(c[k], `${argv.join(" ")}: ${k}`).toEqual(v);
+      // The install's crons are kept after the template's own, each once.
+      expect(c.triggers, argv.join(" ")).toEqual({ crons: [...TEMPLATE_CRONS, ...extras.triggers.crons] });
       expect(c.r2_buckets, argv.join(" ")).toEqual([
         { binding: "DRAFTS", bucket_name: "demo-platform-drafts" },
         { binding: "PUB", bucket_name: "demo-platform-public" },
@@ -1224,15 +1228,17 @@ describe("update keeps every setting it does not own", () => {
       c.compatibility_date = "2000-01-01";
       c.main = "made-up/entry.ts";
     });
-    // A later version of the template brings a schedule of its own, one cron shared with the install's.
+    // A later version of the template brings more crons beside its own, one shared with the install's.
     const template = join(root, "wrangler.jsonc");
-    writeFileSync(template, readFileSync(template, "utf8").replace(/"compatibility_date": "[^"]+",/, `$&\n  "triggers": { "crons": ["*/15 * * * *", "0 * * * *"] },`));
+    const later = [...TEMPLATE_CRONS, "*/15 * * * *", "0 * * * *"];
+    writeFileSync(template, readFileSync(template, "utf8").replace(/"triggers": \{[^}]*\}/, `"triggers": { "crons": ${JSON.stringify(later)} }`));
     const base = JSON.parse(stripJsonComments(readFileSync(template, "utf8")));
-    expect(base.triggers.crons).toHaveLength(2);
+    expect(base.triggers.crons).toEqual(later);
     const h = harness(account, { root });
     expect(await h.run("update", "--yes")).toBe(0);
     const c = deployed(root);
-    expect(c.triggers).toEqual({ crons: ["*/15 * * * *", "0 * * * *", "17 3 * * *"] });
+    // The template's crons in its order, then the install's others, each once.
+    expect(c.triggers).toEqual({ crons: [...later, "17 3 * * *"] });
     expect(c.main).toBe(base.main);
     expect(c.compatibility_date).toBe(base.compatibility_date);
   });
@@ -1473,7 +1479,21 @@ describe("update keeps the install's bindings as they are", () => {
     });
     const h = harness(account, { root });
     expect(await h.run("update", "--yes")).toBe(0);
-    expect(deployed(root).triggers).toEqual({ crons: ["*/15 * * * *", "17 3 * * *"] });
+    expect(deployed(root).triggers).toEqual({ crons: [...TEMPLATE_CRONS, "*/15 * * * *", "17 3 * * *"] });
+  });
+
+  it("a first setup writes the template's schedule, and an install whose file has none gains it on update", async () => {
+    expect(TEMPLATE_CRONS.length).toBeGreaterThan(0);
+    const account = fakeAccount();
+    const first = harness(account);
+    expect(await first.run("--yes")).toBe(0);
+    expect(deployed(first.root).triggers).toEqual({ crons: TEMPLATE_CRONS });
+    const c = deployed(first.root);
+    delete c.triggers;
+    writeFileSync(join(first.root, DEPLOY_CONFIG), JSON.stringify(c, null, 2) + "\n");
+    const h = harness(account, { root: first.root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    expect(deployed(first.root).triggers).toEqual({ crons: TEMPLATE_CRONS });
   });
 
   it("names the kept settings the template lacks on every run that writes or dry-runs, and warns of a build command", async () => {
@@ -1486,11 +1506,13 @@ describe("update keeps the install's bindings as they are", () => {
       const h = harness(account, { root });
       expect(await h.run(...argv), argv.join(" ")).toBe(0);
       const said = text(h.out) + text(h.err);
-      expect(said, argv.join(" ")).toContain(`Kept from your ${DEPLOY_CONFIG}, not in wrangler.jsonc: triggers, limits, build.`);
+      expect(said, argv.join(" ")).toContain(`Kept from your ${DEPLOY_CONFIG}, not in wrangler.jsonc: limits, build.`);
       expect(said, argv.join(" ")).toContain(`WARNING: ${DEPLOY_CONFIG} has a "build" setting, kept as it is`);
       expect(said, argv.join(" ")).not.toContain("made-up");
     }
     expect(deployed(root).build).toEqual({ command: "made-up-command" });
+    // The template has a schedule of its own, so triggers is merged (the install's cron kept), not named as kept.
+    expect(deployed(root).triggers).toEqual({ crons: [...TEMPLATE_CRONS, "*/15 * * * *"] });
     const status = harness(account, { root });
     expect(await status.run("status")).toBe(0);
     expect(text(status.out)).not.toContain("Kept from your");

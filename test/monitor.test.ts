@@ -12,7 +12,25 @@ import { FLIPS_PER_DAY, LOCK_MS, LOCK_SKEW_MS, OVER_HOLD_MS, monitorLines, monit
 import { MARKER_KEY, STATUS_KEY, STATUS_MAX_BYTES, forgetSafetyCopy, parseSafetyStatus, restoreTestCheck, safetyCopyCheck, timerJobsCheck } from "../src/monitor-checks.ts";
 import { planName } from "../src/monitor-digest.ts";
 import type { Db, Deps } from "../src/ports.ts";
-import { scheduledJobs } from "../src/scheduled.ts";
+import { scheduledParts, type ScheduledOptions } from "../src/scheduled.ts";
+
+/**
+ * The monitor and the sweeps as the Worker's tick runs them (Plan 7c): each on a tick, and so on a
+ * meter, of its own (src/scheduled.ts, scheduledParts). Answers the most calls one of them made, and
+ * the most the harness counted for one of them.
+ */
+async function eachOnItsOwnTick(deps: Deps, counted: () => number, opts: ScheduledOptions, log: (l: string) => void, error: (l: string) => void): Promise<{ calls: number; counted: number }> {
+  let calls = 0;
+  let most = 0;
+  for (const part of ["monitor", "billing", "storage", "direct"] as const) {
+    const before = counted();
+    const parts = scheduledParts(deps, opts, log, error);
+    await parts[part]();
+    calls = Math.max(calls, parts.calls());
+    most = Math.max(most, counted() - before);
+  }
+  return { calls, counted: most };
+}
 import { workspaceStatements } from "../src/workspaces.ts";
 
 const HOUR = 3_600_000;
@@ -1353,22 +1371,23 @@ describe("the call budget", () => {
     const before = m.calls();
     const lines: string[] = [];
     const errors: string[] = [];
-    const r = await scheduledJobs(m.deps, { removalSetting: undefined, operatorTo: OPS, billingSweep: true }, (l) => lines.push(l), (l) => errors.push(l));
+    const r = await eachOnItsOwnTick(m.deps, m.calls, { removalSetting: undefined, operatorTo: OPS, billingSweep: true }, (l) => lines.push(l), (l) => errors.push(l));
     expect(r.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
-    // The storage and database calls the harness itself counted for the whole invocation, too.
-    expect(m.calls() - before).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
+    // The storage and database calls the harness itself counted for each tick, too.
+    expect(r.counted).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
+    expect(m.calls() - before).toBeGreaterThan(0);
     expect(errors).toEqual([]);
     expect(lines[0]).toBe("Monitor run done.");
     expect(lines, lines.join(" | ")).toContain("The sweep stopped at its call budget; the next sweep goes on.");
     // With the Worker's mailer the monitor mails the operator, and the run's sends are recorded on the same meter.
     expect(m.subjects()).toContain(NEEDS_LOOK);
     expect((await m.deps.db.first<{ last_tried_at: number | null }>("SELECT last_tried_at FROM mail_outcome"))?.last_tried_at).toBe(m.now());
-    // The audit trim, the handler's last step, takes only what the three left of the one budget, and reads nothing while it is off.
+    // The audit trim, on a tick of its own too, reads nothing while it is off and stays within the budget when on.
     const { auditTrimWithinBudget } = await import("../src/audit-trim.ts");
-    const off = await auditTrimWithinBudget(m.deps, { keep: "365", trim: undefined }, () => {}, r.calls);
+    const off = await auditTrimWithinBudget(m.deps, { keep: "365", trim: undefined }, () => {}, 0);
     expect(off.calls).toBe(0);
-    const on = await auditTrimWithinBudget(m.deps, { keep: "365", trim: "on" }, () => {}, r.calls);
-    expect(r.calls + on.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
+    const on = await auditTrimWithinBudget(m.deps, { keep: "365", trim: "on" }, () => {}, 0);
+    expect(on.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
   });
 
   it("the same with the safety group sending two mails (mail 1 and needs a look): still within the budget", async () => {
@@ -1388,10 +1407,11 @@ describe("the call budget", () => {
     const before = m.calls();
     const lines: string[] = [];
     const errors: string[] = [];
-    const r = await scheduledJobs(m.deps, { removalSetting: undefined, operatorTo: OPS, billingSweep: true }, (l) => lines.push(l), (l) => errors.push(l));
+    const r = await eachOnItsOwnTick(m.deps, m.calls, { removalSetting: undefined, operatorTo: OPS, billingSweep: true }, (l) => lines.push(l), (l) => errors.push(l));
     expect(r.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
-    // The storage and database calls the harness itself counted for the whole invocation, too.
-    expect(m.calls() - before).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
+    // The storage and database calls the harness itself counted for each tick, too.
+    expect(r.counted).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
+    expect(m.calls() - before).toBeGreaterThan(0);
     expect(errors).toEqual([]);
     expect(lines[0]).toBe("Monitor run done.");
     expect(lines, lines.join(" | ")).toContain("The sweep stopped at its call budget; the next sweep goes on.");
@@ -1403,12 +1423,11 @@ describe("the call budget", () => {
 });
 
 describe("the monitor on Workers", () => {
-  it("the scheduled handler runs all three on one meter; settings it cannot use make it do nothing", async () => {
+  it("the tick's runner of the monitor refuses settings it cannot use with its one line; the operator's address is read strictly", async () => {
     const load = import.meta.glob("../src/cloudflare/entry.ts");
     const entry = (await load["../src/cloudflare/entry.ts"]()) as {
-      scheduledAll(env: Record<string, unknown>): Promise<unknown>;
       operatorMailFromWorkerEnv(env: Record<string, unknown>): string | null;
-      default: { scheduled(c: unknown, env: Record<string, unknown>, ctx: unknown): Promise<void> };
+      workerRunners(env: Record<string, unknown>, usable: boolean): Record<string, (ctx: { deps: never; trial: boolean; calls: undefined; log: (l: string) => void }) => Promise<unknown>>;
     };
     const untouchable = new Proxy({}, { get: () => {
       throw new Error("the database was used");
@@ -1421,16 +1440,12 @@ describe("the monitor on Workers", () => {
     console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
     console.log = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
     try {
-      expect(await entry.scheduledAll({ ...env, TOURS_HOST: "tours.example.com" })).toBeNull();
-      // The monitor's step fails on the database that cannot be used; the others still run, and the invocation fails at the end.
-      await expect(entry.default.scheduled({}, env, {})).rejects.toThrow("scheduled: 2 of 5 steps failed; the lines above name them"); // the monitor and the upload clean-up, which reads the table on every Worker (card U3)
+      await expect(entry.workerRunners({ ...env, TOURS_HOST: "tours.example.com" }, false).monitor({ deps: env as never, trial: false, calls: undefined, log: () => {} })).rejects.toThrow("monitor: a setting cannot be used; nothing was checked");
     } finally {
       console.error = error;
       console.log = log;
     }
-    expect(errors).toContain("monitor: a setting cannot be used; nothing was checked");
-    expect(errors).toContain("scheduled: the monitor stopped on an unexpected error");
-    expect(logged).toContain("Mail is off, so no storage mail was sent. Nothing was changed.");
+    expect(errors).toEqual(["monitor: a setting cannot be used; nothing was checked"]);
     for (const line of [...errors, ...logged]) expect(line).not.toContain("example.test");
     expect(entry.operatorMailFromWorkerEnv({ OPERATOR_MAIL_TO: " Ops@Example.test " })).toBe(OPS);
     expect(entry.operatorMailFromWorkerEnv({ OPERATOR_MAIL_TO: "not an address" })).toBeNull();

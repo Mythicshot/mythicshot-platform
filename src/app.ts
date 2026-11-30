@@ -15,6 +15,7 @@ import { exportRoutes } from "./export.ts";
 import { hostGate } from "./host-gate.ts";
 import { requestHost, roleOf } from "./hosts.ts";
 import { inviteRoutes } from "./invites.ts";
+import { jobsRoutes } from "./jobs-api.ts";
 import { mediaRoutes } from "./media.ts";
 import { mediaDirectRoutes } from "./media-direct.ts";
 import { mediaAccessRoutes } from "./media-access.ts";
@@ -67,6 +68,8 @@ export function createApp(deps: Deps): Hono {
   connectRoutes(app, deps);
   tokenRoutes(app, deps);
   adminRoutes(app, deps);
+  // The Admin page's scheduled jobs (Plan 7c, src/jobs-api.ts).
+  jobsRoutes(app, deps);
   inviteRoutes(app, deps);
   viewerRoutes(app, deps);
   mediaViewerRoutes(app, deps);

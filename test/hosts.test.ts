@@ -178,6 +178,12 @@ const ROWS: Record<string, Row> = {
   "GET /api/v1/admin/invites": admin("GET", "/api/v1/admin/invites"),
   "POST /api/v1/admin/invites/:id/resend": admin("POST", `/api/v1/admin/invites/${INVITE}/resend`),
   "DELETE /api/v1/admin/invites/:id": admin("DELETE", `/api/v1/admin/invites/${INVITE}`),
+  // The scheduled jobs card (Plan 7c).
+  "GET /api/v1/admin/jobs": admin("GET", "/api/v1/admin/jobs"),
+  "PATCH /api/v1/admin/jobs/:job": admin("PATCH", "/api/v1/admin/jobs/billing-sweep", { enabled: true, every_minutes: 1440, at_minute: 555 }),
+  "POST /api/v1/admin/jobs/:job/run": admin("POST", "/api/v1/admin/jobs/billing-sweep/run", { trial: false }),
+  "GET /api/v1/admin/jobs/:job/runs": admin("GET", "/api/v1/admin/jobs/billing-sweep/runs"),
+  "POST /api/v1/admin/jobs/start": admin("POST", "/api/v1/admin/jobs/start"),
   // Looking up and accepting an invite: no credential, on the app address only, where the
   // accept's session cookie belongs. A code nobody was given is the one 404.
   "POST /api/v1/invite/check": session("POST", "/api/v1/invite/check", 404, { code: "dpi_" + "0".repeat(40) }),
@@ -430,7 +436,8 @@ describe("the host-routing matrix", () => {
     for (const key of ["GET /dash/dash.css", "GET /dash/dash.js", "GET /dash/mark.svg"]) expect(DASH_KEYS, key).toContain(key);
     // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, the two of the credit line's switch, the five of the workspace's brand, and the own stamp's one.
     expect(SESSION_KEYS.length).toBe(33);
-    expect(ADMIN_KEYS.length).toBe(12);
+    // 17: the scheduled jobs card's five (src/jobs-api.ts) joined the 12.
+    expect(ADMIN_KEYS.length).toBe(17);
     expect(DESCRIPTION_KEYS.length).toBe(2);
     expect(DOCS_FILE_KEYS.length).toBe(2);
     // 15, the eight routes of shared items, the read of who may view one, a tour's chapters read and changed, and a token ending itself.

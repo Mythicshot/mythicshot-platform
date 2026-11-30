@@ -81,7 +81,7 @@ describe("audit-trim", () => {
   it("is in the usage, takes --dry-run alone, and refuses anything else", async () => {
     const s = await site();
     const help = (await run(s.env, ["--help"])).lines.join("\n");
-    for (const t of ["audit-trim [--dry-run]", "audit-hold --workspace <workspace id> on|off", "audit-hold list"]) expect(help).toContain(t);
+    for (const t of ["audit-trim [--dry-run | --force]", "audit-hold --workspace <workspace id> on|off", "audit-hold list"]) expect(help).toContain(t);
     for (const argv of [["audit-trim", "--dry-run", "--dry-run"], ["audit-trim", "now"], ["audit-hold"], ["audit-hold", "--workspace", "ws_1", "on"], ["audit-hold", "--workspace", s.a], ["audit-hold", "--workspace", s.a, "yes"], ["audit-hold", "list", "all"], ["audit-hold", s.a, "on"]]) {
       expect((await run(s.env, argv)).code, argv.join(" ")).toBe(2);
     }
@@ -215,7 +215,7 @@ describe("audit-trim's guards", () => {
     expect(ok.code).toBe(0);
     expect(ok.lines).toContain("Audit rows deleted: 1260.");
     expect(signins(s.dir)).toBe(5);
-    expect((await run(env, ["--help"])).lines.join("\n")).toContain("audit-trim [--dry-run] [--allow-large]");
+    expect((await run(env, ["--help"])).lines.join("\n")).toContain("audit-trim [--dry-run | --force] [--allow-large]");
   });
 
   it("--future shows the rows dated more than a day after the clock, counts and times only, changes nothing, and goes with no other flag", async () => {

@@ -359,16 +359,19 @@ export function auditTrimLines(s: AuditTrimSummary): string[] {
  * - when what is left of the budget after `spent` is less than TRIM_MIN_CALLS: the probe alone
  *   would only take calls from the closing record and the last count.
  * An AUDIT_KEEP_DAYS it cannot use says its line in either case, reading nothing either.
+ * With `dryRun` (a trial run of the tick, Plan 7c) it deletes nothing and counts what it would delete,
+ * whatever AUDIT_TRIM says, as the admin command's --dry-run does.
  */
 export async function auditTrimWithinBudget(
   deps: Deps,
   vars: { keep: unknown; trim: unknown; allowDue?: unknown },
   log: (line: string) => void = (line) => console.log(line),
   spent = 0,
+  dryRun = false,
 ): Promise<{ summary: AuditTrimSummary | null; calls: number }> {
-  const remove = auditTrimSwitchedOn(vars.trim);
+  const remove = !dryRun && auditTrimSwitchedOn(vars.trim);
   if (keepDaysSetting(vars.keep) !== null) {
-    if (!remove) {
+    if (!remove && !dryRun) {
       log(TRIM_OFF_UNREAD);
       return { summary: null, calls: 0 };
     }
@@ -384,7 +387,7 @@ export async function auditTrimWithinBudget(
   const summary = await auditTrim(meter.deps, {
     keepDays: keepDaysSetting(vars.keep),
     remove,
-    ...(remove ? {} : { why: "off" as const }),
+    ...(remove ? {} : { why: dryRun ? ("dry_run" as const) : ("off" as const) }),
     calls: () => spent + meter.calls(),
     target: "worker",
     allowLarge: allowDue,

@@ -168,16 +168,29 @@ export const SAFETY_LINES = {
 /** A check that has not reported within twice its interval. */
 export const NOT_REPORTED = (check: string, at: number) => `The monitor could not run its ${check} check since ${timeWords(at)} UTC.`;
 
-/** The timer jobs' names in the lines below. */
-export const JOB_WORDS = { "billing-sweep": "The billing sweep", "storage-sweep": "The storage sweep", monitor: "The monitor", "direct-sweep": "The upload clean-up" } as const;
+/** The timer jobs' names in the lines below; the audit trim is a scheduled job too (Plan 7c). */
+export const JOB_WORDS = { "billing-sweep": "The billing sweep", "storage-sweep": "The storage sweep", monitor: "The monitor", "direct-sweep": "The upload clean-up", "audit-trim": "The audit trim" } as const;
 /** The timer-jobs check's lines. */
 export const TIMER_LINES = {
   late: (job: keyof typeof JOB_WORDS, at: number) => `${JOB_WORDS[job]} has not run since ${timeWords(at)} UTC.`,
   never: (job: keyof typeof JOB_WORDS, since: number) => `${JOB_WORDS[job]} has not run since the monitor began watching it on ${timeWords(since)} UTC.`,
   notFinished: (job: keyof typeof JOB_WORDS, at: number) => `${JOB_WORDS[job]} has not finished since ${timeWords(at)} UTC.`,
   gap: (from: number, to: number) => `The monitor did not run from ${timeWords(from)} UTC to ${timeWords(to)} UTC.`,
+  /** Plan 7c, proposed: a scheduled job due and not started two ticks after its slot, once the tick runs. */
+  scheduleLate: (job: keyof typeof JOB_WORDS, due: number) => `${JOB_WORDS[job]} should have run at ${timeWords(due)} UTC and has not.`,
   ok: "every timer job ran in time",
 } as const;
+
+/**
+ * Plan 7c, proposed: the weekly mail while a scheduled job is paused on the Admin page, one sentence per
+ * paused job, with since when.
+ */
+export function pausedJobsMail(paused: { job: keyof typeof JOB_WORDS; since: number | null }[]): MailText {
+  return {
+    subject: `${productName()} timer jobs: paused`,
+    text: lines(...paused.map((p) => (p.since === null ? `${JOB_WORDS[p.job]} is paused.` : `${JOB_WORDS[p.job]} is paused since ${timeWords(p.since)} UTC.`))),
+  };
+}
 
 /** The outgoing-mail check's lines. */
 export const MAIL_LINES = {

@@ -2,6 +2,16 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.98 (2026-11-30)
+
+- Scheduled jobs on the Admin page. Once two ticks show that a timer is running and an admin presses "Start scheduled jobs", one timer runs the monitor, the two sweeps, the audit trim and the upload clean-up as the schedule in the database says: the Worker's Cron Trigger every 5 minutes, or one `tick` cron line every 15 minutes on the hosting.
+- The new card shows each job's last run and what it did, warns when the timer stops, and lets an admin change how often and when a job runs, pause it, try it or run it now. Every change is in the audit record. The monitor cannot be switched off.
+- **Until Start, nothing changes:** the separate cron lines keep running each job as before. A first deploy on Cloudflare starts nothing by itself.
+- After Start the separate cron lines stand aside (`--force` runs one by hand), and take over again if the timer has not ticked for 45 minutes. `jobs-stop` is the way back.
+- The switch loses or doubles no run. A paused job really stops, also one that was queued or part-way through its passes.
+- The monitor names a late job, and a paused one once a week.
+- Migration 0037 adds the schedule, the run record and the tick.
+
 ## 0.1.97 (2026-11-30)
 
 - Images and clips can be sent straight to storage, on a server whose files are on R2 and whose setting `DIRECT_UPLOADS` is exactly `on`. It is off by default, so nothing changes for anyone until a site switches it on. Tours are not included yet.

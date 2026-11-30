@@ -51,6 +51,7 @@
 import { billingConfigured } from "./billing-rules.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { JOBS, jobEndedStatement, jobRanStatement, type Job } from "./job-runs.ts";
+import { isBeforeJobs, readState, type ScheduleState } from "./jobs.ts";
 import { NO_MAIL } from "./mail.ts";
 import { DAY, HOUR, ROUND_ONE_CHECKS, SIDES, dayStart, passedOn, safetyFacts, utcDay } from "./monitor-checks.ts";
 import { digestHasLines, digestLines } from "./monitor-digest.ts";
@@ -68,6 +69,7 @@ import {
   wasDownMail,
   watchSummaryMail,
   weeklyMail,
+  pausedJobsMail,
   type MailText,
 } from "./monitor-mail.ts";
 import { directObjectsOf, mailOf, type Deps, type Stmt } from "./ports.ts";
@@ -146,6 +148,12 @@ export type CheckContext = {
   /** The site hands out upload addresses (DIRECT_UPLOADS=on) where its files are object storage, so the clean-up of them is expected. Absent: no. */
   directUploads?: boolean;
   cache: Map<string, unknown>;
+  /**
+   * The scheduled jobs (Plan 7c, src/jobs.ts) as read before the checks: each job's row, when the tick
+   * last ran and when an admin started the jobs. Null on a database without the schedule: then the
+   * checks say what they said before it.
+   */
+  schedule?: ScheduleState | null;
 };
 
 export type Check = {
@@ -442,6 +450,7 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
   for (const r of await deps.db.all<{ job: string; last_ran_at: number; last_ended_at: number | null }>("SELECT job, last_ran_at, last_ended_at FROM job_run")) {
     if ((JOBS as readonly string[]).includes(r.job)) jobs.set(r.job as Job, { ran: r.last_ran_at, ended: r.last_ended_at });
   }
+  const schedule = await readJobsSchedule(deps);
   const ran = jobRanStatement("monitor", now);
   await deps.db.run(ran.sql, ran.params);
   if (notes.get("first-run") === undefined) notes.set("first-run", "1", now);
@@ -458,6 +467,7 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
     billing: billingConfigured(deps.config),
     directUploads: deps.config.directUploads === true && directObjectsOf(deps) !== undefined,
     cache: new Map(),
+    schedule,
   };
   const checks = opts.checks ?? ROUND_ONE_CHECKS;
   const groups = opts.groups ?? ALERT_GROUPS;
@@ -526,6 +536,7 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
   });
   if (send !== null) await step(s, "watch", () => watchStep(ctx, checks, send, room, s));
   if (send !== null) await step(s, "weekly", () => weeklyStep(ctx, send, room, s));
+  if (send !== null) await step(s, "paused", () => pausedStep(ctx, send, room, s));
 
   for (const check of [...checks, MONITOR_CHECK, DIGEST_CHECK]) {
     const r = reports.get(check.name);
@@ -890,6 +901,38 @@ async function weeklyStep(ctx: CheckContext, send: Send, room: (cost: number) =>
   // A side whose first pass has not finished has no count yet (null): it adds nothing.
   const files = (facts.status.run.copies.private ?? 0) + (facts.status.run.copies.public ?? 0);
   await send(`weekly:${monday}`, weeklyMail(monday, files), { once: true });
+}
+
+/**
+ * The scheduled jobs (Plan 7c): every job's row, when the tick last ran and when the jobs were started,
+ * in one call. Null on a database without the schedule (migration 0037).
+ */
+async function readJobsSchedule(deps: Deps): Promise<CheckContext["schedule"]> {
+  try {
+    return await readState(deps.db);
+  } catch (err) {
+    if (isBeforeJobs(err)) return null;
+    throw err;
+  }
+}
+
+/**
+ * Once a week (the UTC week from Monday), while a scheduled job is paused on the Admin page: one mail
+ * naming each paused job and since when, so a pause that stops real work (a paused billing sweep sends
+ * no warning and removes nothing) is never forgotten (Plan 7c).
+ */
+async function pausedStep(ctx: CheckContext, send: Send, room: (cost: number) => boolean, s: MonitorSummary): Promise<void> {
+  // Only while the scheduled jobs are started: after jobs-stop the separate commands run a paused job again.
+  if (ctx.schedule?.startedAt == null) return;
+  const paused = (ctx.schedule.rows ?? []).filter((r) => r.enabled === 0);
+  if (paused.length === 0) return;
+  if (!room(3)) {
+    s.stoppedEarly = true;
+    return;
+  }
+  const today = dayStart(ctx.now);
+  const monday = utcDay(today - ((new Date(today).getUTCDay() + 6) % 7) * DAY);
+  await send(`paused:${monday}`, pausedJobsMail(paused.map((r) => ({ job: r.job, since: r.paused_at }))), { once: true });
 }
 
 /** What a run says, one line each. No line holds an address. The admin command prints these; the Worker logs them. */

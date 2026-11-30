@@ -80,7 +80,7 @@ describe("billing-sweep", () => {
   it("is in the usage, takes --dry-run alone, and refuses anything else", async () => {
     const s = await site();
     const help = await run(s.env, ["--help"]);
-    expect(help.lines.join("\n")).toContain("billing-sweep [--dry-run]");
+    expect(help.lines.join("\n")).toContain("billing-sweep [--dry-run | --force]");
     for (const argv of [["billing-sweep", "--dry-run", "--dry-run"], ["billing-sweep", "now"], ["billing-sweep", "--dry-run=yes"]]) {
       expect((await run(s.env, argv)).code, argv.join(" ")).toBe(2);
     }

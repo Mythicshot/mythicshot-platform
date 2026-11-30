@@ -26,6 +26,8 @@ import { DOWNLOAD_URL_MAX } from "../https-address.ts";
 import { MAX_LIMIT_DAYS } from "../lifetimes.ts";
 import { CONNECT_MS, DEVICE_NAME_MAX, OPEN_PER_NETWORK, POLL_INTERVAL_S, USER_CODE_ALPHABET, VERIFY_PATH } from "../connect.ts";
 import { INVITE_KEPT_MS, INVITE_MS, MAX_INVITES } from "../invites.ts";
+import { JOB_CHOICES, RUNS_KEPT, RUNS_LISTED, SCHEDULED_JOBS, SUMMARY_KEYS, TICK_MINUTES } from "../jobs.ts";
+import { LIMITS_ADMIN_JOBS } from "../jobs-api.ts";
 import { MAX_TOKENS_LISTED } from "../tokens.ts";
 import { SESSION_COOKIE, SESSION_MS, SIGNIN_CODE_MS } from "../sessions.ts";
 import { DEFAULT_MAX_OPEN_UPLOADS, UPLOAD_MAX_AGE_MS } from "../uploads.ts";
@@ -289,6 +291,7 @@ const workspaceId: OpenApiParameter = { name: "id", in: "path", required: true, 
 const mediaId: OpenApiParameter = { name: "id", in: "path", required: true, description: "The item's id, from the answer that started it.", schema: { type: "string", pattern: "^med_[0-9a-f]{24}$" } };
 const tokenIdParam: OpenApiParameter = { name: "id", in: "path", required: true, description: "The token's id, as the list of tokens gives it.", schema: { type: "string", pattern: "^tok_[0-9a-f]{24}$" } };
 const inviteId: OpenApiParameter = { name: "id", in: "path", required: true, description: "The invite's id, as the list of invites gives it.", schema: { type: "string", pattern: "^inv_[0-9a-f]{24}$" } };
+const jobName: OpenApiParameter = { name: "job", in: "path", required: true, description: "The job's name, as the list of jobs gives it.", schema: { type: "string", enum: [...SCHEDULED_JOBS] } };
 const sessionId: OpenApiParameter = { name: "id", in: "path", required: true, description: "The session's id, as the list of sessions gives it.", schema: { type: "string", pattern: "^ses_[0-9a-f]{24}$" } };
 
 function introduction(): string {
@@ -1042,6 +1045,82 @@ function schemas(): Record<string, Schema> {
       current_terms: orNull(object(["version"], { version: { type: "string", description: "Its label. Show it as text." } }, "The site's current terms: the newest version published.")),
       accounts: { type: "array", maxItems: ADMIN_PAGE, description: `The accounts, in the order they were made, at most ${ADMIN_PAGE}.`, items: ref("AdminAccount") },
       next: { type: ["string", "null"], pattern: "^[A-Za-z0-9_-]{20,100}$", description: "The cursor to ask for the next page with, as ?after=<cursor>: opaque text, to be sent back as it is. An account deleted since does not cut the list short. null on the last page." },
+    }),
+    AdminJobs: object(
+      ["ready", "now", "tick_at", "started_at", "jobs"],
+      {
+        ready: { type: "boolean", description: "false on a site whose database does not have the schedule yet: then jobs is empty." },
+        started_at: { type: ["integer", "null"], description: "When an admin started the scheduled jobs, in milliseconds since 1970. null: not yet, and then no job is late or has a next run, and the separate commands still run each job." },
+        now: whole("The server's clock as it answered, in milliseconds since 1970: every time below is read against it."),
+        tick_at: { type: ["integer", "null"], description: "When the tick last ran, in milliseconds since 1970. null when it never has: the jobs then run only from the separate commands, if at all." },
+        jobs: { type: "array", maxItems: SCHEDULED_JOBS.length, description: "Every job, in this order: " + SCHEDULED_JOBS.join(", ") + ".", items: ref("AdminJob") },
+      },
+    ),
+    AdminJob: object(
+      ["job", "enabled", "every_minutes", "at_minute", "choices", "can_pause", "has_at", "has_trial", "changed_at", "changed_by", "paused_at", "paused_by", "running", "late", "due_since", "next_at", "run_queued", "trial_queued", "last_run", "last_trial"],
+      {
+        job: { type: "string", enum: [...SCHEDULED_JOBS] },
+        enabled: { type: "boolean", description: "false while it is off: it does not run by the clock. The monitor is always on." },
+        every_minutes: { type: "integer", enum: [...new Set(Object.values(JOB_CHOICES).flat())].sort((a, b) => a - b), description: "How often it runs, in minutes." },
+        at_minute: { type: "integer", minimum: 0, maximum: 1425, description: "The minute of the UTC day its runs are counted from, a quarter hour (a multiple of 15); 0 for the jobs without a time of day." },
+        choices: { type: "array", items: { type: "integer" }, description: "The values every_minutes may take for this job." },
+        can_pause: { type: "boolean", description: "false for the monitor, which cannot be turned off." },
+        has_at: { type: "boolean", description: "true for the jobs that have a time of day: the two sweeps and the audit trim." },
+        has_trial: { type: "boolean", description: "false for the monitor, which has no trial run." },
+        changed_at: { type: ["integer", "null"], description: "When an admin last changed it, in milliseconds since 1970. null: never." },
+        changed_by: { type: ["string", "null"], description: "The username of the admin who changed it last. null: never changed, or that account has no username or is gone." },
+        paused_at: { type: ["integer", "null"], description: "Since when it is off, in milliseconds since 1970; a later change of its schedule leaves it as it is. null while it is on." },
+        paused_by: { type: ["string", "null"], description: "The username of the admin who turned it off, or null." },
+        running: { type: "boolean", description: "A run of it goes on just now." },
+        late: { type: "boolean", description: "It is due and has not started two ticks after the first slot it missed." },
+        due_since: { type: ["integer", "null"], description: "The first slot it missed, while it is due, in milliseconds since 1970. null when it is not due." },
+        next_at: { type: ["integer", "null"], description: "When it runs next, in milliseconds since 1970: the next tick while it is due or queued, else its next slot. null while it is off and nothing is queued." },
+        run_queued: { type: "boolean", description: "Run now, or the rest of a run that stopped at its budget, waits for the next tick." },
+        trial_queued: { type: "boolean", description: "A trial run waits for the next tick." },
+        last_run: { oneOf: [ref("JobRun"), { type: "null" }], description: "Its newest run that is no trial run, or null." },
+        last_trial: { oneOf: [ref("JobRun"), { type: "null" }], description: "Its newest trial run, or null." },
+      },
+    ),
+    JobRun: object(
+      ["started_at", "ended_at", "outcome", "started_by", "summary"],
+      {
+        started_at: whole("When it started, in milliseconds since 1970."),
+        ended_at: { type: ["integer", "null"], description: "When it ended. null while it goes on, or when it never said it ended." },
+        outcome: { type: ["string", "null"], enum: ["ok", "failed", "trial", null], description: "ok, failed, or trial for a trial run that changed nothing. null while it goes on." },
+        started_by: { type: "string", enum: ["timer", "manual", "trial"], description: "timer: the tick or a separate command run by the hosting's cron; manual: Run now; trial: a trial run." },
+        summary: { oneOf: [ref("JobCounts"), { type: "null" }], description: "What it did, as counts. null for a run that failed or goes on." },
+      },
+    ),
+    JobCounts: object(
+      [],
+      Object.fromEntries([...new Set(Object.values(SUMMARY_KEYS).flat())].map((k) => [k, whole(k === "more" ? "1: it stopped at its budget and goes on at the next tick." : "A count.", 1)])),
+      "What a run did, as whole numbers, a zero left out, never a workspace's name or id, an address or a file key. The keys each job uses: " + SCHEDULED_JOBS.map((j) => `${j}: ${SUMMARY_KEYS[j].join(", ")}`).join("; ") + ".",
+    ),
+    JobChange: input(["enabled", "every_minutes", "at_minute"], {
+      enabled: { type: "boolean", description: "On or off. The monitor cannot be turned off." },
+      every_minutes: { type: "integer", description: "How often, in minutes: one of the job's choices (" + SCHEDULED_JOBS.map((j) => `${j}: ${JOB_CHOICES[j].join(", ")}`).join("; ") + ")." },
+      at_minute: { type: "integer", minimum: 0, maximum: 1425, description: "The minute of the UTC day its runs are counted from, a quarter hour (a multiple of 15); 0 for the monitor and the upload clean-up." },
+    }),
+    JobChanged: object(["job", "enabled", "every_minutes", "at_minute", "changed"], {
+      job: { type: "string", enum: [...SCHEDULED_JOBS] },
+      enabled: { type: "boolean" },
+      every_minutes: { type: "integer" },
+      at_minute: { type: "integer" },
+      changed: { type: "boolean", description: "false when the values were the job's own already: nothing was written or recorded." },
+    }),
+    JobsStarted: object(["started", "changed"], {
+      started: { type: "boolean", const: true },
+      changed: { type: "boolean", description: "false when they were started already: nothing was written or recorded." },
+    }),
+    JobRunAsk: input(["trial"], { trial: { type: "boolean", description: "true for a trial run, which changes nothing; false for Run now." } }),
+    JobQueued: object(["job", "queued", "runs_at"], {
+      job: { type: "string", enum: [...SCHEDULED_JOBS] },
+      queued: { type: "string", enum: ["run", "trial"] },
+      runs_at: whole("When the next tick is, in milliseconds since 1970: the run starts then, or at a later tick while a run of the same job goes on."),
+    }),
+    JobRuns: object(["job", "runs"], {
+      job: { type: "string", enum: [...SCHEDULED_JOBS] },
+      runs: { type: "array", maxItems: RUNS_LISTED, items: ref("JobRun") },
     }),
     AllowanceChange: object(["storage_allowance_bytes"], {
       storage_allowance_bytes: { type: ["integer", "null"], minimum: 0, maximum: MAX_ALLOWANCE_BYTES, description: "The workspace's allowance in bytes, or null to go back to the site's default." },
@@ -2349,6 +2428,85 @@ function paths(): OpenApiDoc["paths"] {
         security: SESSION,
         parameters: [inviteId],
         responses: { "204": empty("Cancelled."), "404": answer("No such invite, or anything other than the site's admin, signed in on this address, with a correct request. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")) },
+      },
+    },
+    "/api/v1/admin/jobs": {
+      get: {
+        tags: ["Admin"],
+        summary: "List the scheduled jobs",
+        description: `For the site's admin: every job the service runs by the clock (the monitor, the billing sweep, the storage sweep, the audit trim and the upload clean-up), how often each runs and when (times in UTC), whether it is late, failed or off, when it runs next, and its last run and its last trial run with their counts. Nothing of any workspace is in it. A tick every ${TICK_MINUTES} minutes runs what is due. On a site whose database does not have the schedule yet: ready is false and there are no jobs. Every refusal is the one 404. ${NOT_FROM_THE_PAGE}`,
+        operationId: "adminListJobs",
+        security: SESSION,
+        responses: {
+          "200": answer("The jobs.", ref("AdminJobs")),
+          "404": answer("Anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, or a session on the tours address. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
+        },
+      },
+    },
+    "/api/v1/admin/jobs/{job}": {
+      patch: {
+        tags: ["Admin"],
+        summary: "Change a scheduled job",
+        description: `For the site's admin: turns the job on or off and sets how often it runs and, for the two sweeps and the audit trim, the minute of the UTC day its runs are counted from (a quarter hour). The monitor cannot be turned off. The change takes effect from the next slot: saving never starts a run. Nothing changes and nothing is recorded when the values are the job's own already. In the audit record as job_schedule_changed, job_paused or job_resumed, with the admin's id. One admin may make ${LIMITS_ADMIN_JOBS.most} changes, runs and trial runs in ${LIMITS_ADMIN_JOBS.windowMs / 60_000} minutes. ${NOT_FROM_THE_PAGE}`,
+        operationId: "adminChangeJob",
+        security: SESSION,
+        parameters: [jobName],
+        requestBody: { required: true, content: json(ref("JobChange")) },
+        responses: {
+          "200": answer("The job's values now.", ref("JobChanged")),
+          "400": refusal("bad_request: the body is not a JSON object holding enabled, every_minutes and at_minute, of their types, and nothing else. cannot_pause: the monitor cannot be turned off. bad_every: every_minutes is not one of this job's choices. bad_at: at_minute is not a quarter hour of the UTC day from 0 to 1425, or not 0 for the monitor or the upload clean-up.", "bad_request", "cannot_pause", "bad_every", "bad_at"),
+          "404": answer("An unknown job, or anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, a session on the tours address, a change from another origin or without the anti-forgery header. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
+          "409": refusal("not_ready: the site's database does not have the schedule yet, or not this job: update the site first. not_started: the scheduled jobs are not started yet (POST /api/v1/admin/jobs/start).", "not_ready", "not_started"),
+          "429": { description: "Too many changes by this admin in a short time. Nothing was changed.", headers: retryAfter, content: json(someDetail("rate_limited")) },
+        },
+      },
+    },
+    "/api/v1/admin/jobs/{job}/run": {
+      post: {
+        tags: ["Admin"],
+        summary: "Run a scheduled job now, or try it",
+        description: `For the site's admin: with trial false, Run now; with trial true, a trial run, which changes nothing and records what the job would do, as counts. Neither runs inside this request: it is queued for the next tick, at most ${TICK_MINUTES} minutes away, which starts it like any other run, never beside a run of the same job. The monitor has no trial run. In the audit record as job_run_queued or job_trial_queued, with the admin's id. ${NOT_FROM_THE_PAGE}`,
+        operationId: "adminRunJob",
+        security: SESSION,
+        parameters: [jobName],
+        requestBody: { required: true, content: json(ref("JobRunAsk")) },
+        responses: {
+          "202": answer("Queued for the next tick.", ref("JobQueued")),
+          "400": refusal("bad_request: the body is not a JSON object holding trial, true or false, and nothing else. no_trial: the monitor has no trial run.", "bad_request", "no_trial"),
+          "404": answer("An unknown job, or anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, a session on the tours address, a change from another origin or without the anti-forgery header. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
+          "409": refusal("not_ready: the site's database does not have the schedule yet, or not this job: update the site first. not_started: the scheduled jobs are not started yet. paused: Run now of a job that is off; turn it on first, or ask for a trial run, which a job that is off may have.", "not_ready", "not_started", "paused"),
+          "429": { description: "Too many changes by this admin in a short time. Nothing was queued.", headers: retryAfter, content: json(someDetail("rate_limited")) },
+        },
+      },
+    },
+    "/api/v1/admin/jobs/{job}/runs": {
+      get: {
+        tags: ["Admin"],
+        summary: "A scheduled job's past runs",
+        description: `For the site's admin: the job's newest runs, trial runs included, newest first, at most ${RUNS_LISTED} (the site keeps the newest ${RUNS_KEPT}), each with its counts. ${NOT_FROM_THE_PAGE}`,
+        operationId: "adminJobRuns",
+        security: SESSION,
+        parameters: [jobName],
+        responses: {
+          "200": answer("The runs.", ref("JobRuns")),
+          "404": answer("An unknown job, or anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, a session on the tours address, a change from another origin or without the anti-forgery header. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
+          "409": refusal("The site's database does not have the schedule yet: update the site first.", "not_ready"),
+        },
+      },
+    },
+    "/api/v1/admin/jobs/start": {
+      post: {
+        tags: ["Admin"],
+        summary: "Start the scheduled jobs",
+        description: `For the site's admin: from now on the tick runs the scheduled jobs, and the hosting's separate commands (monitor, billing-sweep, storage-sweep, audit-trim) no longer run their job without --force. Until then the tick only notes that it ran. Refused unless the last two ticks were both noted within the last 40 minutes and at least 4 minutes apart, so jobs no timer would run cannot be started. A job's slot in progress counts as taken once half its period has passed; before that, a slot nothing ran in is run by the next tick, so no slot is lost and none runs twice across the switch. In the audit record as jobs_started, with the admin's id. Already started: 200, and nothing changes. The body is not read. ${NOT_FROM_THE_PAGE}`,
+        operationId: "adminStartJobs",
+        security: SESSION,
+        responses: {
+          "200": answer("They are started.", ref("JobsStarted")),
+          "404": answer("Anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, a session on the tours address, a change from another origin or without the anti-forgery header. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
+          "409": refusal("no_tick: no timer is ticking: the last two ticks must both be within the last 40 minutes and at least 4 minutes apart. Add the timer first, then start. not_ready: the site's database does not have the schedule yet.", "no_tick", "not_ready"),
+          "429": { description: "Too many changes by this admin in a short time. Nothing was started.", headers: retryAfter, content: json(someDetail("rate_limited")) },
+        },
       },
     },
     "/api/v1/view/request": {

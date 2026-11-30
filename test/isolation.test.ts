@@ -645,6 +645,34 @@ const ADMIN: Record<string, { reason: string; request: (w: World) => Sample; fie
     fields: [],
     status: 204,
   },
+  // The scheduled jobs card (Plan 7c): the site's own jobs, their times and counts, never anything of a workspace.
+  "GET /api/v1/admin/jobs": {
+    reason: "the admin's list of the site's scheduled jobs: how often each runs, when it ran and runs next, and its last run's counts; nothing of any workspace",
+    request: () => ({ method: "GET", path: "/api/v1/admin/jobs" }),
+    fields: ["ready", "now", "tick_at", "started_at", "jobs", "jobs[].job", "jobs[].enabled", "jobs[].every_minutes", "jobs[].at_minute", "jobs[].choices", "jobs[].can_pause", "jobs[].has_at", "jobs[].has_trial", "jobs[].changed_at", "jobs[].changed_by", "jobs[].paused_at", "jobs[].paused_by", "jobs[].running", "jobs[].late", "jobs[].due_since", "jobs[].next_at", "jobs[].run_queued", "jobs[].trial_queued", "jobs[].last_run", "jobs[].last_trial"],
+  },
+  "PATCH /api/v1/admin/jobs/:job": {
+    reason: "the admin changes how often a scheduled job runs, when, or turns it off or on; it answers the job's new values",
+    request: () => ({ method: "PATCH", path: "/api/v1/admin/jobs/billing-sweep", json: { enabled: true, every_minutes: 720, at_minute: 555 } }),
+    fields: ["job", "enabled", "every_minutes", "at_minute", "changed"],
+  },
+  "POST /api/v1/admin/jobs/:job/run": {
+    reason: "the admin queues Run now or a trial run of a scheduled job for the next tick; it answers when that is",
+    request: () => ({ method: "POST", path: "/api/v1/admin/jobs/billing-sweep/run", json: { trial: true } }),
+    fields: ["job", "queued", "runs_at"],
+    status: 202,
+  },
+  "GET /api/v1/admin/jobs/:job/runs": {
+    reason: "the admin's list of a scheduled job's newest runs: times and counts only",
+    request: () => ({ method: "GET", path: "/api/v1/admin/jobs/billing-sweep/runs" }),
+    fields: ["job", "runs"],
+  },
+  // The jobs of this world are started already: Start answers so and changes nothing of either workspace.
+  "POST /api/v1/admin/jobs/start": {
+    reason: "the admin starts the site's scheduled jobs once a timer ticks; it answers whether they are started",
+    request: () => ({ method: "POST", path: "/api/v1/admin/jobs/start" }),
+    fields: ["started", "changed"],
+  },
 };
 
 /**

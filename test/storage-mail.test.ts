@@ -927,6 +927,7 @@ describe("the storage sweep on Workers", () => {
     const entry = (await load["../src/cloudflare/entry.ts"]()) as {
       scheduledStorageSweep(env: Record<string, unknown>): Promise<unknown>;
       default: { scheduled(c: unknown, env: Record<string, unknown>, ctx: unknown): Promise<void> };
+      workerRunners(env: Record<string, unknown>, usable: boolean): Record<string, (ctx: { deps: never; trial: boolean; calls: undefined; log: (l: string) => void }) => Promise<unknown>>;
     };
     const untouchable = new Proxy(
       {},
@@ -945,11 +946,8 @@ describe("the storage sweep on Workers", () => {
     console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
     try {
       expect(await entry.scheduledStorageSweep(env)).toEqual(expect.objectContaining({ mailOff: true, checked: 0 }));
-      // With AUDIT_TRIM not on the trim reads nothing either; the monitor, the handler's first step, reads the
-      // database, which this one refuses: that step fails, the sweeps do not, and the invocation says so.
-      await expect(entry.default.scheduled({}, env, {})).rejects.toThrow("scheduled: 2 of 5 steps failed"); // the monitor and the upload clean-up, which reads the table on every Worker (card U3)
-      // Switched on, the trim has nothing left after the failed step's whole share, so it reads nothing. With the earlier steps succeeding and the trim off, it touches nothing: test/audit-trim.test.ts, "the scheduled handler with the trim off and room left".
-      await expect(entry.default.scheduled({}, { ...env, AUDIT_TRIM: "on" }, {})).rejects.toThrow("scheduled: 2 of 5 steps failed"); // the monitor and the upload clean-up, which reads the table on every Worker (card U3)
+      // The tick's runner of this sweep refuses settings it cannot use with its one line, and its run fails.
+      await expect(entry.workerRunners({ ...env, TOURS_HOST: "tours.example.com" }, false)["storage-sweep"]({ deps: env as never, trial: false, calls: undefined, log: () => {} })).rejects.toThrow("storage sweep: a setting cannot be used; nothing was swept");
       expect(await entry.scheduledStorageSweep({ ...env, TOURS_HOST: "tours.example.com" })).toBeNull();
       expect(await entry.scheduledStorageSweep({ ...env, STORAGE_ALLOWANCE_BYTES: "lots" })).toBeNull();
       expect(await entry.scheduledStorageSweep({ ...env, STRIPE_API_KEY: "rk_test_FAKE" })).toBeNull();

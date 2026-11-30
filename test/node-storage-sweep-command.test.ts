@@ -72,7 +72,7 @@ describe("storage-sweep", () => {
   it("is in the usage, takes --dry-run or --clear-claim <workspace id> alone, and refuses anything else", async () => {
     const s = await site();
     const help = (await run(s.env, ["--help"])).lines.join("\n");
-    expect(help).toContain("storage-sweep [--dry-run]");
+    expect(help).toContain("storage-sweep [--dry-run | --force]");
     expect(help).toContain("storage-sweep --clear-claim <workspace id>");
     for (const argv of [["storage-sweep", "--dry-run", "--dry-run"], ["storage-sweep", "now"], ["storage-sweep", "--clear-claim"], ["storage-sweep", "--clear-claim", "ws_1"]]) {
       expect((await run(s.env, argv)).code, argv.join(" ")).toBe(2);

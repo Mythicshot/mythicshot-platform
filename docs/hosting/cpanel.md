@@ -873,6 +873,24 @@ A site can ask everyone to agree to its terms before they use the dashboard (see
 
 **How to tell it worked:** the command prints `Published version 1 of the terms, "<your version label>" (trm_…).`, and the next time anyone signs in or opens a dashboard page, you included, the dashboard shows the terms with "I agree". A file that breaks a rule is refused with one line that names the line, such as `The terms were not published: line 4: this main point is empty.`, and nothing changes. `./cpanel.sh admin terms list` lists the versions and how many accounts agreed to each; `./cpanel.sh admin terms show <id>` prints one. To change the terms, publish a new file: every version is kept, and everyone is asked again. Connected computers keep working throughout.
 
+### Run the scheduled jobs
+
+The monitor, the billing sweep, the storage sweep, the audit trim and the upload clean-up run by the clock (see [Scheduled jobs](../../README.md#scheduled-jobs) in the README). One cron line runs them all: the site reads its own schedule at each run and runs what is due, and the Admin page's Scheduled jobs card shows and changes that schedule.
+
+1. In cPanel, open **Cron Jobs**, and add one entry that runs every 15 minutes (minute `*/15`, every hour, day, month and weekday), with this command:
+
+```sh
+/home/you/apps/tours/cpanel.sh admin tick >> /home/you/tick-output 2>&1
+```
+
+2. After the next quarter hour, check that `tick-output` ends with `Tick noted. The scheduled jobs are not started yet: start them on the Admin page.` Until you start them, the tick runs nothing and your existing cron entries keep running each job.
+
+3. On the Admin page, press **Start scheduled jobs** on the Scheduled jobs card. Each job first runs at its next slot.
+
+4. Remove the cron entries for `admin monitor`, `admin billing-sweep`, `admin storage-sweep` and `admin audit-trim` whenever you like: once the jobs are started they run nothing and print one line saying so (`--force` still runs one by hand).
+
+**How to tell it worked:** after the next quarter hour, `tick-output` ends with a line such as `Tick done. Jobs run: 2. Failed: 0.` or `Tick done. Nothing was due.`, and the card says when each job last ran. `The timer has not ticked twice yet. Add the timer, wait for two ticks, then start.` on the card means the cron entry has not run twice yet: wait for the next quarter hour. To go back to the separate cron entries, run `./cpanel.sh admin jobs-stop`. `The database is from an older version. Update the site first.` means the site was not updated to this version yet. The file grows by some 100 short lines a day: rotate it, or keep only the problems with `> /dev/null 2>> /home/you/tick-errors`. Nothing inside the site can mail about a stopped timer: let an outside uptime check watch the site.
+
 ## What has been run where
 
 **Run by hand on real hosting,** on one shared cPanel account at one provider (CloudLinux, with the app run by Passenger):
