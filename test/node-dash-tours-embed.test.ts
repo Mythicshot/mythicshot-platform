@@ -8,13 +8,13 @@
 import vm from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeDeps } from "#harness";
-import { EMBED_FALLBACK, EMBED_JS, EMBED_REFERENCE_WIDTH, embedShape, embedSnippet } from "../src/embed.ts";
-import { toursCsp } from "../src/dash/tours.ts";
+import { EMBED_FALLBACK, EMBED_JS, EMBED_REFERENCE_WIDTH, EMBED_WIDTH_MAX, EMBED_WIDTH_MIN, embedFixedHeight, embedFixedSnippet, embedShape, embedSnippet, embedWidthOf } from "../src/embed.ts";
+import { TOURS_HTML, TOURS_JS, toursCsp } from "../src/dash/tours.ts";
 import type { Hosts } from "../src/hosts.ts";
 import { ACCOUNT_PAGE_HEADERS } from "../src/pages.ts";
 import { EMBED_CHROME_PX } from "../src/player/layout.ts";
 import { send } from "./bundle.ts";
-import { FakeElement } from "./pages-dom.ts";
+import { FakeDocument, FakeElement } from "./pages-dom.ts";
 import { APP, T1, T2, T3, type Tab, answers, checkTabs, ME_ONE, meTwo, menuItems, openTours, rows, session, tour, toursAnswer, usage, USED } from "./node-tours-page.ts";
 
 afterEach(checkTabs);
@@ -170,17 +170,27 @@ describe("the Embed box as a box", () => {
     expect(tab.doc.activeElement).toBe(more(rows(tab)[0]));
   });
 
-  it("Tab goes round the code, Done and Copy the code; for a tour that is not public round Done alone", async () => {
+  it("Tab goes round the size choice, the code, Done and Copy the code; for a tour that is not public round Done alone", async () => {
     const tab = page();
     await openEmbed(tab, 0);
     const order: string[] = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       key(tab.doc.activeElement as FakeElement, "Tab");
       order.push((tab.doc.activeElement as FakeElement).id);
     }
-    expect(order).toEqual(["embed-code", "embed-done", "embed-copy", "embed-code"]);
+    // As a browser does with a radio group: the checked option alone takes a stop.
+    expect(order).toEqual(["embed-size-fit", "embed-code", "embed-done", "embed-copy", "embed-size-fit"]);
     key(tab.doc.activeElement as FakeElement, "Tab", true);
     expect((tab.doc.activeElement as FakeElement).id).toBe("embed-copy");
+    // With "Fixed size" the width field comes after the choice.
+    tab.$("embed-size-fixed").click();
+    tab.$("embed-size-fixed").focus();
+    const fixed: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      key(tab.doc.activeElement as FakeElement, "Tab");
+      fixed.push((tab.doc.activeElement as FakeElement).id);
+    }
+    expect(fixed).toEqual(["embed-width", "embed-code", "embed-done", "embed-copy", "embed-size-fixed", "embed-width"]);
     key(tab.$("embed-copy"), "Escape");
 
     await openEmbed(tab, 1);
@@ -204,6 +214,174 @@ describe("the Embed box as a box", () => {
   });
 });
 
+describe("the Embed box's size choice", () => {
+  const LINK = `${APP}/t/k3f9abcdef`;
+  const ESCAPED = "Raid &quot;night&quot; &lt;b&gt;loot&lt;/b&gt; &amp; &#39;more&#39;";
+  const FIT = `<iframe src="${LINK}" title="${ESCAPED}" width="100%" height="656" style="width:100%;height:auto;aspect-ratio:55/41;border:0" loading="lazy" allowfullscreen></iframe>`;
+  const AT_880 = `<iframe src="${LINK}" title="${ESCAPED}" width="880" height="656" style="width:880px;max-width:100%;height:auto;aspect-ratio:55/41;border:0" loading="lazy" allowfullscreen></iframe>`;
+  const AT_600 = `<iframe src="${LINK}" title="${ESCAPED}" width="600" height="447" style="width:600px;max-width:100%;height:auto;aspect-ratio:55/41;border:0" loading="lazy" allowfullscreen></iframe>`;
+  // Proposed for the owner's approval: the line under a width the box cannot use.
+  const BAD = "Enter a width from 240 to 2400.";
+  const frameOf = (tab: Tab) => tab.$("embed-preview").all().find((e) => e.tagName === "iframe")!;
+  const type = (tab: Tab, text: string) => {
+    tab.$("embed-width").value = text;
+    tab.$("embed-width").dispatch("input");
+  };
+  const ASKED = ["GET /api/v1/me", "GET /api/v1/session", "GET /api/v1/tours", "GET /api/v1/usage"];
+
+  it("is a fieldset with its legend and two radio buttons in the dashboard's two-way pattern, labels tied to the inputs, the error line polite", () => {
+    const doc = new FakeDocument(TOURS_HTML);
+    const box = doc.getElementById("embed-ok")!;
+    const set = box.all().find((e) => e.tagName === "fieldset")!;
+    expect(set.className).toBe("opts");
+    const legend = set.all().find((e) => e.tagName === "legend")!;
+    expect([legend.className, legend.textContent]).toEqual(["field-label", "Size"]);
+    const grid = set.all().find((e) => e.className === "corners")!;
+    expect(grid.id).toBe("embed-sizes");
+    const radios = grid.all().filter((e) => e.tagName === "input");
+    expect(radios.map((r) => [r.id, r.getAttribute("type"), r.getAttribute("name"), r.getAttribute("value"), r.hasAttribute("checked"), r.parent!.tagName, r.parent!.textContent])).toEqual([
+      ["embed-size-fit", "radio", "embed-size", "fit", true, "label", "Fit the page's width"],
+      ["embed-size-fixed", "radio", "embed-size", "fixed", false, "label", "Fixed size"],
+    ]);
+    // Above the code, and the width's part between the choice and the code.
+    const order = box.all().map((e) => e.id).filter((id) => ["embed-sizes", "embed-fixed", "embed-code"].includes(id));
+    expect(order).toEqual(["embed-sizes", "embed-fixed", "embed-code"]);
+    const fixed = doc.getElementById("embed-fixed")!;
+    expect(fixed.hidden).toBe(true);
+    const label = fixed.all().find((e) => e.tagName === "label")!;
+    expect([label.getAttribute("for"), label.textContent]).toEqual(["embed-width", "Width in pixels"]);
+    const width = doc.getElementById("embed-width")!;
+    expect([width.tagName, width.getAttribute("type"), width.getAttribute("inputmode"), width.getAttribute("value"), width.getAttribute("aria-describedby")]).toEqual(["input", "text", "numeric", "880", "embed-dims embed-width-message"]);
+    const line = doc.getElementById("embed-width-message")!;
+    expect([line.tagName, line.className, line.getAttribute("role"), line.getAttribute("aria-live"), line.hidden, line.textContent]).toEqual(["p", "message", "status", "polite", true, ""]);
+    expect(doc.getElementById("embed-dims")!.textContent).toBe("");
+  });
+
+  it('opens on "Fit the page\'s width" with today\'s code, byte for byte', async () => {
+    const tab = page();
+    await openEmbed(tab, 0);
+    expect(tab.$("embed-size-fit").checked).toBe(true);
+    expect(tab.$("embed-size-fixed").checked).toBe(false);
+    expect(tab.$("embed-fixed").shown).toBe(false);
+    expect(tab.$("embed-code").value).toBe(FIT);
+    expect(tab.$("embed-hint-fit").shown).toBe(true);
+    expect(tab.$("embed-hint-fit").textContent).toBe("The tour takes the width of the column you put it in. ");
+    expect(frameOf(tab).style.width ?? "").toBe("");
+    const shows = tab.shows();
+    for (const words of ["Fit the page's width", "Fixed size"]) expect(shows).toContain(words);
+    expect(shows).not.toContain("Width in pixels");
+  });
+
+  it('"Fixed size" shows the width at 880 and the height it gives, and the code and the preview follow the width as it is typed', async () => {
+    const tab = page();
+    await openEmbed(tab, 0);
+    tab.$("embed-size-fixed").click();
+    expect(tab.$("embed-fixed").shown).toBe(true);
+    expect(tab.shows()).toContain("Width in pixels");
+    // The hint no longer says the tour takes the column's width; its second sentence stays.
+    expect(tab.$("embed-hint-fit").shown).toBe(false);
+    expect(tab.$("embed-hint").shown).toBe(true);
+    expect(tab.$("embed-hint").textContent).toContain("Anyone who can see your page can view the tour.");
+    expect(tab.$("embed-width").value).toBe("880");
+    expect(tab.$("embed-dims").textContent).toBe("880 × 656");
+    expect(tab.$("embed-code").value).toBe(AT_880);
+    expect(frameOf(tab).style.width).toBe("880px");
+    expect(frameOf(tab).style.aspectRatio).toBe("55 / 41");
+
+    type(tab, "600");
+    expect(tab.$("embed-code").value).toBe(AT_600);
+    expect(tab.$("embed-dims").textContent).toBe("600 × 447");
+    expect(frameOf(tab).style.width).toBe("600px");
+    expect(tab.$("embed-width-message").shown).toBe(false);
+    // The same frame, not a new one: the preview is not loaded again.
+    expect(tab.$("embed-preview").all().filter((e) => e.tagName === "iframe")).toHaveLength(1);
+
+    // Copy the code copies what the field shows.
+    tab.$("embed-copy").click();
+    await tab.settle();
+    expect(tab.clipboard.writes).toEqual([AT_600]);
+
+    // Back to "Fit the page's width": today's code again, the width's part hidden, the preview the column's width.
+    tab.$("embed-size-fit").click();
+    expect(tab.$("embed-code").value).toBe(FIT);
+    expect(tab.$("embed-fixed").shown).toBe(false);
+    expect(tab.$("embed-hint-fit").shown).toBe(true);
+    expect(frameOf(tab).style.width).toBe("");
+    // And to "Fixed size" again: the width typed is kept while the box is open.
+    tab.$("embed-size-fixed").click();
+    expect(tab.$("embed-code").value).toBe(AT_600);
+    // Nothing was asked of the server.
+    expect(tab.fetched.map((f) => `${f.method} ${f.path}`).sort()).toEqual(ASKED);
+  });
+
+  it("a width that is empty, not a whole number or outside 240 to 2400 says so under the field and leaves the last good code", async () => {
+    const tab = page();
+    await openEmbed(tab, 0);
+    tab.$("embed-size-fixed").click();
+    type(tab, "600");
+    for (const bad of ["", "   ", "abc", "239", "2401", "600.5", "6e2", "-600", "0", "60 0", "99999"]) {
+      type(tab, bad);
+      expect(tab.$("embed-width-message").shown, JSON.stringify(bad)).toBe(true);
+      expect(tab.$("embed-width-message").textContent, JSON.stringify(bad)).toBe(BAD);
+      expect(tab.$("embed-width").getAttribute("aria-invalid"), JSON.stringify(bad)).toBe("true");
+      expect(tab.$("embed-code").value, JSON.stringify(bad)).toBe(AT_600);
+      expect(tab.$("embed-dims").textContent, JSON.stringify(bad)).toBe("600 × 447");
+      expect(frameOf(tab).style.width, JSON.stringify(bad)).toBe("600px");
+    }
+    // Copy the code still copies what the field shows.
+    tab.$("embed-copy").click();
+    await tab.settle();
+    expect(tab.clipboard.writes).toEqual([AT_600]);
+    // The limits themselves are good, and the line goes.
+    type(tab, "240");
+    expect(tab.$("embed-width-message").shown).toBe(false);
+    expect(tab.$("embed-width-message").textContent).toBe("");
+    expect(tab.$("embed-width").hasAttribute("aria-invalid")).toBe(false);
+    expect(tab.$("embed-dims").textContent).toBe(`240 × ${Math.round((240 * 41) / 55)}`);
+    type(tab, "2400");
+    expect(tab.$("embed-code").value).toBe(embedFixedSnippet(LINK, HOSTILE, { w: 55, h: 41 }, 2400));
+    // A bad width, then "Fit the page's width": the line goes with the field; back to "Fixed size", it is there again.
+    type(tab, "12");
+    tab.$("embed-size-fit").click();
+    expect(tab.$("embed-width-message").shown).toBe(false);
+    expect(tab.$("embed-code").value).toBe(FIT);
+    tab.$("embed-size-fixed").click();
+    expect(tab.$("embed-width-message").shown).toBe(true);
+    expect(tab.$("embed-code").value).toBe(embedFixedSnippet(LINK, HOSTILE, { w: 55, h: 41 }, 2400));
+  });
+
+  it('is not kept: each time the box opens it is on "Fit the page\'s width", at 880, with no line', async () => {
+    const tab = page();
+    await openEmbed(tab, 0);
+    tab.$("embed-size-fixed").click();
+    type(tab, "abc");
+    tab.$("embed-done").click();
+    await openEmbed(tab, 0);
+    expect(tab.$("embed-size-fit").checked).toBe(true);
+    expect(tab.$("embed-fixed").shown).toBe(false);
+    expect(tab.$("embed-hint-fit").shown).toBe(true);
+    expect(tab.$("embed-width").value).toBe("880");
+    expect(tab.$("embed-width-message").textContent).toBe("");
+    expect(tab.$("embed-width").hasAttribute("aria-invalid")).toBe(false);
+    expect(tab.$("embed-code").value).toBe(FIT);
+    tab.$("embed-size-fixed").click();
+    expect(tab.$("embed-code").value).toBe(AT_880);
+    tab.$("embed-done").click();
+    // The script keeps nothing in the browser (the stand-in page throws on any storage) and asks nothing of the server.
+    expect(TOURS_JS).not.toMatch(/localStorage|sessionStorage|indexedDB|cookie/i);
+    expect(tab.fetched.map((f) => `${f.method} ${f.path}`).sort()).toEqual(ASKED);
+  });
+
+  it("in two-address mode and without a picture size the fixed code names the tours address and the 16/10 shape", async () => {
+    const tab = page({ me: meTwo("tours.example.com"), tours: [tour(T1, { title: "A tour", picture: null })] });
+    await openEmbed(tab, 0);
+    tab.$("embed-size-fixed").click();
+    type(tab, "640");
+    expect(tab.$("embed-code").value).toBe('<iframe src="https://tours.example.com/t/k3f9abcdef" title="A tour" width="640" height="400" style="width:640px;max-width:100%;height:auto;aspect-ratio:16/10;border:0" loading="lazy" allowfullscreen></iframe>');
+    expect(tab.$("embed-dims").textContent).toBe("640 × 400");
+  });
+});
+
 describe("the snippet's shape and text", () => {
   it("is worked out at the reference width from the picture plus the compact chrome", () => {
     expect(EMBED_REFERENCE_WIDTH).toBe(880);
@@ -216,7 +394,15 @@ describe("the snippet's shape and text", () => {
       expect(embedShape(bad as never), JSON.stringify(bad)).toEqual(EMBED_FALLBACK);
   });
 
-  it("the Tours page's copy of the two functions answers exactly as src/embed.ts", () => {
+  it("the fixed size: a whole number from 240 to 2400, the height from the shape, the frame that size where there is room", () => {
+    expect([EMBED_WIDTH_MIN, EMBED_WIDTH_MAX]).toEqual([240, 2400]);
+    expect([embedWidthOf("880"), embedWidthOf(" 600 "), embedWidthOf("240"), embedWidthOf("2400")]).toEqual([880, 600, 240, 2400]);
+    for (const bad of ["", "abc", "239", "2401", "600.5", "6e2", "-600", "0x300", "60 0", "１２００"]) expect(embedWidthOf(bad), bad).toBeNull();
+    expect([embedFixedHeight({ w: 55, h: 41 }, 880), embedFixedHeight({ w: 55, h: 41 }, 600), embedFixedHeight({ w: 16, h: 10 }, 880)]).toEqual([656, 447, 550]);
+    expect(embedFixedSnippet("https://t.example/t/abc", "A", { w: 55, h: 41 }, 600)).toBe('<iframe src="https://t.example/t/abc" title="A" width="600" height="447" style="width:600px;max-width:100%;height:auto;aspect-ratio:55/41;border:0" loading="lazy" allowfullscreen></iframe>');
+  });
+
+  it("the Tours page's copy of the functions answers exactly as src/embed.ts", () => {
     const ctx = vm.createContext({});
     vm.runInContext(`${EMBED_JS}\nthis.embedShape = embedShape; this.embedSnippet = embedSnippet;`, ctx);
     const js = ctx as unknown as { embedShape: typeof embedShape; embedSnippet: typeof embedSnippet };
@@ -224,6 +410,23 @@ describe("the snippet's shape and text", () => {
       expect(js.embedShape(p), JSON.stringify(p)).toEqual(embedShape(p));
     for (const title of [HOSTILE, "", "a&amp;b", "‮ evil", '"><script>alert(1)</script>'])
       expect(js.embedSnippet("https://t.example/t/abc", title, { w: 16, h: 10 })).toBe(embedSnippet("https://t.example/t/abc", title, { w: 16, h: 10 }));
+    // The fixed size's two functions too, at every width that matters, and for hostile titles.
+    vm.runInContext("this.embedWidthOf = embedWidthOf; this.embedFixedSnippet = embedFixedSnippet;", ctx);
+    const fjs = ctx as unknown as { embedWidthOf: typeof embedWidthOf; embedFixedSnippet: typeof embedFixedSnippet };
+    for (const raw of ["880", " 600 ", "240", "2400", "239", "2401", "", " ", "abc", "6e2", "600.5", "-600", "0", "0880", "60 0", "99999", "１２００", null, undefined, 880, {}])
+      expect(fjs.embedWidthOf(raw as never), JSON.stringify(raw)).toBe(embedWidthOf(raw as never));
+    for (const title of [HOSTILE, "", "a&amp;b", "‮ evil", '"><script>alert(1)</script>'])
+      for (const shape of [{ w: 16, h: 10 }, { w: 55, h: 41 }, { w: 440, h: 301 }, { w: 9, h: 16 }])
+        for (const width of [240, 600, 880, 1234, 2400])
+          expect(fjs.embedFixedSnippet("https://t.example/t/abc", title, shape, width), `${title} ${JSON.stringify(shape)} ${width}`).toBe(embedFixedSnippet("https://t.example/t/abc", title, shape, width));
+    // Both refuse a width the box would never pass.
+    for (const width of [239, 2401, 600.5, Number.NaN]) {
+      expect(() => embedFixedSnippet("https://t.example/t/abc", "A", { w: 16, h: 10 }, width), String(width)).toThrow(RangeError);
+      expect(() => fjs.embedFixedSnippet("https://t.example/t/abc", "A", { w: 16, h: 10 }, width), String(width)).toThrow();
+    }
+    const f = embedFixedSnippet("https://t.example/t/abc", '"><script>alert(1)</script>', { w: 16, h: 10 }, 600);
+    expect(f.match(/</g)).toHaveLength(2);
+    expect(f.match(/"/g)).toHaveLength(12);
     // The title can never end the attribute or open a tag.
     const s = embedSnippet("https://t.example/t/abc", '"><script>alert(1)</script>', { w: 16, h: 10 });
     expect(s.match(/</g)).toHaveLength(2);

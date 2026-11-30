@@ -181,6 +181,8 @@ A public tour ("Anyone with the link") can be shown inside another website. In t
 
 The frame takes the width of the column it is put in. Its shape is worked out from the tour's first picture plus the slim header and footer of the embedded look, at 880 pixels wide, and is 16/10 when the size is not known; at other widths the tour fits its picture into the frame. The title is the tour's own, escaped for the attribute. On a one-address site the snippet uses the address the dashboard was opened on, as Copy link does. `GET /api/v1/tours` gives the first picture's size as `picture` for this.
 
+The box's "Size" choice is "Fit the page's width" (the default, the line above) or "Fixed size": a width from 240 to 2400 pixels, the height following from the same shape, giving `width="<W>" height="<H>" style="width:<W>px;max-width:100%;height:auto;aspect-ratio:<w>/<h>;border:0"`, so the frame is that size where there is room, never wider than its column, and exactly W by H where a website drops the style. The choice is not stored: the box opens on "Fit the page's width" every time.
+
 What may be framed, and what may not:
 
 | Page | Framed by another site |

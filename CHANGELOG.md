@@ -2,6 +2,12 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.100 (2026-11-30)
+
+- The Embed box has a size choice: "Fit the page's width" (as before, and what the box opens on every time) or "Fixed size", a width from 240 to 2400 pixels with the height worked out from the tour's shape.
+- The code and the small preview follow the width as it is typed. A fixed-size frame is that size where there is room, never wider than its column, and exactly that size where a website drops the style.
+- The choice is not stored anywhere, and nothing changes on a site with embedding off.
+
 ## 0.1.99 (2026-11-30)
 
 - The embed code keeps a size where a website drops its style. Many editors strip the style from pasted code, which left the tour's frame 300 by 150 pixels. The code from the Embed box now also carries plain `width` and `height` attributes: the full width, and the height the tour's shape has at 880 pixels wide.
