@@ -681,7 +681,8 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
     // Billing (src/billing.ts): a read-only workspace cannot start this; no call without billing.
-    const ended = await readOnlyRefusal(deps, auth.workspaceId);
+    let healed = false;
+    const ended = await readOnlyRefusal(deps, auth.workspaceId, undefined, () => (healed = true));
     if (ended !== null) return ended;
     // A body that states who may view the item may carry up to MAX_VIEWERS addresses, so it
     // may be longer than CREATE_BODY_BYTES by up to ACCESS_BODY_BYTES; every other body is
@@ -715,9 +716,10 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     } catch {
       console.error("sweep: could not look for unfinished items; will retry later");
     }
-    // And the workspace's unused upload addresses (src/direct-record.ts): at most 4 + CREATE_SWEEP_PUTS
-    // calls, none on a site whose files are on disk; it never throws.
-    await sweepDirectOnCreate(deps, auth.workspaceId);
+    // And the workspace's unused upload addresses (src/direct-record.ts): at most 3 + CREATE_SWEEP_PUTS
+    // calls, none on a site whose files are on disk, and none on a request whose billing check had to
+    // ask Stripe; it never throws.
+    if (!healed) await sweepDirectOnCreate(deps, auth.workspaceId);
 
     // One statement checks the allowance and writes the row, whose bytes are then counted
     // as used: a create at the same moment sees this one's, so two can never pass together.

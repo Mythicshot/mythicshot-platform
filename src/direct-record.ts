@@ -10,8 +10,11 @@
 //   clean-up's first pass and a workspace's removal, only while the row is not landed; from then on it
 //   can never land, and only now may its object be removed;
 // - removed: removed_at, once its object was removed after the claim;
-// - deleted: the row goes, once its object was removed once more a late window after removed_at (or,
-//   for a landed row, once its own window is over).
+// - deleted: the row goes once its own late window (expires_at + LATE_LANDING_MS) is over and its
+//   object has been removed once more after that: at once when it was removed early (by recordPut,
+//   forget or a removal), or a further LATE_LANDING_MS after removed_at when the first pass removed it;
+//   a landed row goes, with no storage call, once its own window is over (or with its owner's forget or
+//   its workspace's removal).
 // So an object is never removed for a row that is, or can still become, landed, and every object
 // that could land under a direct key is named by a row until it has been removed.
 //
@@ -171,9 +174,15 @@ export async function beforeDirectToo<T>(withTable: () => Promise<T>, without: (
  * whose removal failed counts too. For a shared item every such row counts, beside the item's declared
  * bytes: an over-count of one part for each address handed out for a part, for as long as it counts.
  * For a tour's upload that is closing or gone (committed, aborted or swept) every such row counts, as
- * the reservation no longer does; while the upload is open, its reservation covers one object per step,
- * so every such row of a step counts except the newest row of that step (by created_at, then id), which
- * is what the reservation covers. No state of a row counts zero times. At most MAX_PUTS_PER_NUMBER rows
+ * the reservation no longer does; while the upload is open, every such row of a step counts except the
+ * newest row of that step (by created_at, then id), which its reservation is taken to cover, and no step
+ * the server holds sent the classic way gets a row at all (recordPut). For a new tour or a new chapter
+ * the reservation holds every declared step, so that is exact. For a replace it is NOT: its reservation
+ * holds only what the chapter grows by (src/uploads.ts, reservedFor less replacedBytes), so the newest
+ * row of each step it sends straight to the store goes uncounted while the replace is open, as a step
+ * sent the classic way does today; a known follow-up, bounded by MAX_OPEN_PUTS steps of PART_BYTES per
+ * open replace, times the open uploads a workspace may have (5 by default), until the upload is swept
+ * after UPLOAD_MAX_AGE_MS. Every other state of a row counts. At most MAX_PUTS_PER_NUMBER rows
  * of one step or part are written in any LATE_LANDING_MS (recordPut), so a client retrying can only
  * raise the count for a while, never hide bytes.
  * `ctx.uploadOpen`: an upload row of that id in the row's workspace whose closing_at is null exists;
@@ -338,8 +347,10 @@ export type PutRequest = {
 /**
  * Why an address was not recorded:
  * - "owner": the owner is not open in this workspace, or has no such step or part;
- * - "busy": that step or part already has a live address (one that has not expired), or, for a step,
- *   has landed already;
+ * - "busy": that step or part already has a live address (one that has not expired), or has been
+ *   given MAX_PUTS_PER_NUMBER addresses within the last LATE_LANDING_MS, or, for a step, has landed
+ *   already or is held by the server sent the classic way (an upload_step row: stored, under way, or
+ *   reused by a replace);
  * - "store": an expired address of that step or part has an object that could not be removed yet (or
  *   no store to remove it with), so no new one may be handed out;
  * - "refused": the statement's own conditions refused it at that moment (the owner's cap, a key some
@@ -352,7 +363,7 @@ export type PutRefusal = "owner" | "busy" | "store" | "refused" | "invalid" | "b
 /** A row written: its id, the key to sign (a DirectKey, minted from the row), the latest moment its address may still be used, and what may be signed: the owner's declared bytes and type. */
 export type RecordedPut = { ok: true; id: string; key: DirectKey; expiresAt: number; bytes: number; contentType: string } | { ok: false; reason: PutRefusal };
 
-type Declared = { bytes: number | null; type: string; prev: string | null; landed: number; recent: number };
+type Declared = { bytes: number | null; type: string; prev: string | null; landed: number; recent: number; classic: number };
 
 /**
  * Writes the row of one address, BEFORE the address may be handed out. The claim is minted here and
@@ -362,13 +373,16 @@ type Declared = { bytes: number | null; type: string; prev: string | null; lande
  * At most one address per step or part is neither landed nor removed (the index direct_put_live): one
  * that is still live refuses a new one ("busy"); one that has expired is claimed, its object removed
  * and the row marked removed here, first, and only then is the new row written; a removal that fails
- * refuses ("store") and leaves the claimed row for the clean-up. A step that has landed refuses a new
- * address for it. The insert holds every condition again in one statement: the owner open in the
- * caller's workspace, the declared bytes and type, no live row of that number, fewer than
- * MAX_OPEN_PUTS live rows of the owner, a key no table names, and the route's own `where`.
+ * refuses ("store") and leaves the claimed row for the clean-up. A step or part given
+ * MAX_PUTS_PER_NUMBER addresses within LATE_LANDING_MS refuses another ("busy"), and so does a step that
+ * has landed or that the server holds sent the classic way (an upload_step row, reused ones included).
+ * The insert holds every condition again in one statement: the owner open in the caller's workspace,
+ * the declared bytes and type, no live row of that number, fewer than MAX_PUTS_PER_NUMBER rows of it
+ * in the window, fewer than MAX_OPEN_PUTS live rows of the owner, a key no table names, no landed or
+ * classic step, and the route's own `where`.
  *
- * Two calls (the read, the insert); four more and one per removal when an expired address is cleared
- * first. A database refusal is an answer ("busy", "refused", "invalid"), never thrown. Throws
+ * Two calls (the read, the insert); three more and one removal when an expired address is cleared
+ * first (the claim, the removal, the mark). A database refusal is an answer ("busy", "refused", "invalid"), never thrown. Throws
  * Error("direct: bad put") for a request that makes no row, before any call.
  */
 export async function recordPut(deps: Deps, r: PutRequest): Promise<RecordedPut> {
@@ -390,15 +404,16 @@ export async function recordPut(deps: Deps, r: PutRequest): Promise<RecordedPut>
                 (SELECT json_object('id', d.id, 'claim', d.claim, 'expires_at', d.expires_at, 'deleted_at', d.deleted_at, 'type', d.content_type, 'key', d.key)
                    FROM direct_put d WHERE ${live} AND ${READABLE_SQL} LIMIT 1) AS prev,
                 (SELECT count(*) FROM direct_put d WHERE d.workspace_id = ? AND d.owner_kind = ? AND d.owner_id = ? AND d.n = ? AND d.landed_at IS NOT NULL) AS landed,
-                (SELECT count(*) FROM direct_put d WHERE d.workspace_id = ? AND d.owner_kind = ? AND d.owner_id = ? AND d.n = ? AND d.created_at > ?) AS recent
+                (SELECT count(*) FROM direct_put d WHERE d.workspace_id = ? AND d.owner_kind = ? AND d.owner_id = ? AND d.n = ? AND d.created_at > ?) AS recent,
+                ${owner.kind === "upload" ? "(SELECT count(*) FROM upload_step us WHERE us.upload_id = ? AND us.n = ?)" : "0"} AS classic
            FROM (${decl.sql}) o`,
-        [...liveParams, ...liveParams, ...liveParams, deps.now() - LATE_LANDING_MS, ...decl.params],
+        [...liveParams, ...liveParams, ...liveParams, deps.now() - LATE_LANDING_MS, ...(owner.kind === "upload" ? [owner.id, n] : []), ...decl.params],
       ),
     async () => "before" as const,
   );
   if (read === "before") return refused("before");
   if (read === null || typeof read.bytes !== "number" || !Number.isInteger(read.bytes) || read.bytes < 1 || read.bytes > PART_BYTES) return refused("owner");
-  if (owner.kind === "upload" && read.landed > 0) return refused("busy");
+  if (owner.kind === "upload" && (read.landed > 0 || read.classic > 0)) return refused("busy");
   if (read.recent >= MAX_PUTS_PER_NUMBER) return refused("busy");
   const now = deps.now();
 
@@ -427,7 +442,11 @@ export async function recordPut(deps: Deps, r: PutRequest): Promise<RecordedPut>
   const expiresAt = now + DIRECT_LIFETIME_SECONDS * 1000 + SIGN_MARGIN_MS;
   const unused = unusedKeySql(owner, n, claim, key);
   const extra = r.where === undefined ? "" : ` AND (${r.where.sql})`;
-  const landedStep = owner.kind === "upload" ? ` AND NOT EXISTS (SELECT 1 FROM direct_put l WHERE l.workspace_id = ? AND l.owner_kind = 'upload' AND l.owner_id = ? AND l.n = ? AND l.landed_at IS NOT NULL)` : "";
+  // A step already landed, or one the server holds a claim for sent the classic way (src/uploads.ts:
+  // stored, under way, or reused by a replace), takes no direct address: its reservation is spoken for.
+  const landedStep = owner.kind === "upload"
+    ? ` AND NOT EXISTS (SELECT 1 FROM direct_put l WHERE l.workspace_id = ? AND l.owner_kind = 'upload' AND l.owner_id = ? AND l.n = ? AND l.landed_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM upload_step us WHERE us.upload_id = ? AND us.n = ?)`
+    : "";
   const sql = `INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at)
      SELECT ?, o.workspace_id, ?, o.id, ?, ?, ?, o.bytes, ?, o.type, ?, ? FROM (${decl.sql}) o
       WHERE o.type = ? AND o.bytes BETWEEN 1 AND ${PART_BYTES}
@@ -438,7 +457,7 @@ export async function recordPut(deps: Deps, r: PutRequest): Promise<RecordedPut>
   const params: Value[] = [
     id, owner.kind, n, claim, key, sha256, now, expiresAt, ...decl.params,
     read.type, ...liveParams, ...liveParams, now - LATE_LANDING_MS, workspaceId, owner.kind, owner.id, ...unused.params,
-    ...(owner.kind === "upload" ? [workspaceId, owner.id, n] : []), ...(r.where?.params ?? []),
+    ...(owner.kind === "upload" ? [workspaceId, owner.id, n, owner.id, n] : []), ...(r.where?.params ?? []),
   ];
   let made: boolean;
   try {
@@ -693,7 +712,7 @@ export async function dueDirect(deps: Deps): Promise<{ firstPass: number; second
 /**
  * Resolves rows whose stored key is not the one their fields make (only hand-written SQL can make one):
  * for each, ONE audit row direct_put_unreadable (the row's id, its workspace and the stored key, so an
- * operator can find the object; a key the audit cannot hold is recorded as "unrecordable") and the row
+ * operator can find the object; a key the audit cannot hold is left out, the id and workspace kept) and the row
  * deleted, in one batch, with no storage call: no file is ever removed for such a row. Up to
  * UNREADABLE_PAGE rows; with `workspaceId` that workspace's alone. Answers how many it resolved. One call,
  * two when there are some; none on a database migration 0034 has not reached.
@@ -707,13 +726,17 @@ export async function resolveUnreadable(deps: Deps, workspaceId?: string): Promi
   if (rows.length === 0) return 0;
   const stmts: Stmt[] = [];
   for (const r of rows) {
-    let audit: Stmt;
-    try {
-      audit = auditStatement(deps, { event: "direct_put_unreadable", workspaceId: r.workspace_id, subject: r.id, detail: { storage_key: r.key } });
-    } catch {
-      audit = auditStatement(deps, { event: "direct_put_unreadable", workspaceId: r.workspace_id, subject: r.id, detail: { storage_key: "unrecordable" } });
+    // The stored key when the audit takes it; else the row's id and workspace alone (no detail), which
+    // it always takes; and should even that be refused, the row still goes, so one row never stops a run.
+    for (const detail of [{ storage_key: r.key }, undefined]) {
+      try {
+        stmts.push(auditStatement(deps, { event: "direct_put_unreadable", workspaceId: r.workspace_id, subject: r.id, ...(detail === undefined ? {} : { detail }) }));
+        break;
+      } catch {
+        // The next, plainer form.
+      }
     }
-    stmts.push(audit, { sql: `DELETE FROM direct_put WHERE id = ? AND workspace_id = ? AND NOT coalesce(${READABLE_SQL}, 0)`, params: [r.id, r.workspace_id] });
+    stmts.push({ sql: `DELETE FROM direct_put WHERE id = ? AND workspace_id = ? AND NOT coalesce(${READABLE_SQL}, 0)`, params: [r.id, r.workspace_id] });
   }
   await deps.db.batch(stmts);
   return rows.length;
@@ -721,7 +744,7 @@ export async function resolveUnreadable(deps: Deps, workspaceId?: string): Promi
 
 /** The line a run says when it resolved unreadable rows, counts only, or null. */
 export function unreadableLine(n: number): string | null {
-  return n === 0 ? null : `upload clean-up: ${n} upload address rows whose key does not match their fields were deleted without touching storage, each recorded in the audit with its stored key.`;
+  return n === 0 ? null : `upload clean-up: ${n} upload address rows whose key does not match their fields were deleted without touching storage, each recorded in the audit (with its stored key where the audit can hold it).`;
 }
 
 /** The clean-up a create runs in its own workspace (each create's sweep, src/uploads.ts and src/media.ts): CREATE_SWEEP_PUTS rows at most, and it never throws. */

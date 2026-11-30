@@ -76,8 +76,8 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
       const d = meter.deps;
       if (directObjectsOf(d) === undefined) return;
       const room = (cost: number) => meter.calls() + cost + CALLS_KEPT <= SUBREQUEST_BUDGET;
-      // When it started, the read, the claim and its read back, one row, the batch, the look for
-      // unreadable rows, and when it ended.
+      // When it started, the read, the claim, one row, the batch, the look for unreadable rows and
+      // their batch, and when it ended.
       if (!room(8)) {
         log("upload clean-up: no calls were left in this run; the next run goes on");
         return;

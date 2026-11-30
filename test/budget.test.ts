@@ -274,7 +274,7 @@ describe("the call budget, route by route", () => {
    * due for the clean-up than a create takes (src/direct-record.ts): that create's sweep takes
    * CREATE_SWEEP_PUTS of them, at 2 + CREATE_SWEEP_PUTS calls more.
    */
-  async function worstRefusedCreate(direct: boolean): Promise<{ calls: number; removed: string[] }> {
+  async function worstRefusedCreate(direct: boolean, billing: "none" | "fresh" | "stale" = "none"): Promise<{ calls: number; removed: string[] }> {
     const ctx = await clocked({ maxOpenUploads: 6 });
     const { deps, a, advance } = ctx;
     const big = heavyManifest(200);
@@ -321,6 +321,14 @@ describe("the call budget, route by route", () => {
         );
       }
     }
+    if (billing !== "none") {
+      // A live subscription: confirmed lately ("fresh", the one read billing adds), or not confirmed for
+      // too long ("stale"), so the create asks Stripe and writes the answer first (two calls more).
+      const stripe = withBilling(deps);
+      const periodEnd = billing === "fresh" ? deps.now() + 20 * 24 * HOUR : deps.now() - 4 * 24 * HOUR;
+      await deps.db.run("UPDATE workspace SET stripe_customer_id = 'cus_W', stripe_subscription_id = 'sub_W', subscription_status = 'active', subscription_period_end = ?, billing_trial = 0 WHERE id = ?", [periodEnd, a.workspaceId]);
+      stripe.subscription("sub_W", "cus_W", "active", { periodEnd: Math.floor(deps.now() / 1000) + 86_400 });
+    }
     const refused = await call(deps, "POST", "/api/v1/uploads", jsonBody({ manifest: grown, target, sha256: hashes, logo_bytes: 1000 }));
     deps.db.batch = realBatch;
     expect(creates).toBe(2);
@@ -344,6 +352,17 @@ describe("the call budget, route by route", () => {
     expect(r.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 3);
     expect(r.removed).toHaveLength(CREATE_SWEEP_PUTS);
   }, 600_000);
+
+  it("the true worst gated create: billing on, a store that can remove direct objects, upload addresses due; confirmed lately it sweeps them, not confirmed for too long it asks Stripe and leaves them", async () => {
+    // Billing's one read more, and the clean-up: 38, two under the budget.
+    const fresh = await worstRefusedCreate(true, "fresh");
+    expect([fresh.calls, fresh.removed.length]).toEqual([38, CREATE_SWEEP_PUTS]);
+    // Billing's read and its heal (four calls: Stripe and what it writes and reads back), and no
+    // clean-up on this request: 38, two under the budget (it was 42 with the clean-up).
+    const stale = await worstRefusedCreate(true, "stale");
+    expect([stale.calls, stale.removed.length]).toEqual([38, 0]);
+    expect(Math.max(fresh.calls, stale.calls)).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 2);
+  }, 900_000);
 
   it("the worst media create on a store that can remove direct objects: every sweep full, and more upload addresses due than a create cleans up", async () => {
     const ctx = await clocked();

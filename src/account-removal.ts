@@ -603,8 +603,8 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     if (progress === null) return notFound();
     const shown = { status: "in_progress", done: Math.min(progress.total, Math.max(0, progress.total - progress.left)), total: progress.total };
     // Only waiting for the late window of upload addresses (src/direct-record.ts): said, so nobody sends it again every few seconds for an hour.
-    // UNAPPROVED wording: the `detail` sentence below.
-    if (outcome === "waiting") return json(202, { ...shown, waiting: "late_uploads", detail: "Everything else is removed. Files sent straight to storage may still arrive for up to an hour; send the delete again after that to finish it." });
+    // Approved wording (2026-11-30).
+    if (outcome === "waiting") return json(202, { ...shown, waiting: "late_uploads", detail: "Almost done. A few files may still arrive for up to an hour, so delete this account once more after that to finish." });
     return json(202, shown);
   });
 }

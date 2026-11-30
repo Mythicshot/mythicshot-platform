@@ -573,11 +573,12 @@ async function heal(deps: Deps, row: BillingRow): Promise<BillingRow | null> {
  * HEAL_EVERY_MS per workspace. In between, the last try's outcome stands: unconfirmed is
  * read-only for writes, confirmed is trusted.
  */
-async function trusted(deps: Deps, row: BillingRow): Promise<{ row: BillingRow; standing: Standing }> {
+async function trusted(deps: Deps, row: BillingRow, onHeal?: () => void): Promise<{ row: BillingRow; standing: Standing }> {
   const now = deps.now();
   const standing = standingOf(row, now);
   if (standing.kind !== "subscribed" || !standing.stale) return { row, standing };
   if (row.checked_at !== null && row.checked_at > now - HEAL_EVERY_MS) return { row, standing: row.check_ok === 1 ? { ...standing, stale: false } : standing };
+  onHeal?.();
   const healed = await heal(deps, row);
   return healed === null ? { row, standing } : { row: healed, standing: standingOf(healed, now) };
 }
@@ -589,13 +590,14 @@ async function trusted(deps: Deps, row: BillingRow): Promise<{ row: BillingRow; 
  * once and makes no call, so a site without the settings is as before; with billing it makes
  * one database call, and two more (Stripe and a write) only for a stale live status. `narrows`
  * is asked only when the workspace is read-only, for a change that may still go ahead (one that
- * does not widen who may view). The answer is 402 `subscription_ended`.
+ * does not widen who may view). The answer is 402 `subscription_ended`. `onHeal` is told before
+ * Stripe is asked (the two calls more), so a heavy request can leave out work of its own.
  */
-export async function readOnlyRefusal(deps: Deps, workspaceId: string, narrows?: () => Promise<boolean>): Promise<Response | null> {
+export async function readOnlyRefusal(deps: Deps, workspaceId: string, narrows?: () => Promise<boolean>, onHeal?: () => void): Promise<Response | null> {
   if (!billingConfigured(deps.config)) return null;
   const row = await billingRowOf(deps, workspaceId);
   if (row === null) return null;
-  const { standing } = await trusted(deps, row);
+  const { standing } = await trusted(deps, row, onHeal);
   if (!isReadOnly(standing)) return null;
   if (narrows !== undefined && (await narrows())) return null;
   return apiError(SUBSCRIPTION_ENDED.status, SUBSCRIPTION_ENDED.error, SUBSCRIPTION_ENDED.detail);

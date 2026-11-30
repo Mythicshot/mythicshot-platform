@@ -330,7 +330,9 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
     // Billing (src/billing.ts): a read-only workspace cannot start this; no call without billing.
-    const ended = await readOnlyRefusal(deps, auth.workspaceId);
+    // A billing check that had to ask Stripe costs two calls more: the clean-up of upload addresses is left out then.
+    let healed = false;
+    const ended = await readOnlyRefusal(deps, auth.workspaceId, undefined, () => (healed = true));
     if (ended !== null) return ended;
     const raw = await readCapped(c.req.raw, CREATE_BODY_WITH_HASHES_BYTES);
     if (raw === "too_large") return apiError(413, "too_large", `the request is over ${CREATE_BODY_WITH_HASHES_BYTES} bytes`);
@@ -402,9 +404,10 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
     }
     // And the publish housekeeping of the workspace (at most 4 calls; it never throws).
     await housekeeping(deps, auth.workspaceId, null, 1);
-    // And the workspace's unused upload addresses (src/direct-record.ts): at most 4 + CREATE_SWEEP_PUTS
-    // calls, none on a site whose files are on disk; it never throws.
-    await sweepDirectOnCreate(deps, auth.workspaceId);
+    // And the workspace's unused upload addresses (src/direct-record.ts): at most 3 + CREATE_SWEEP_PUTS
+    // calls, none on a site whose files are on disk, and none on a request whose billing check had to
+    // ask Stripe (that request is near the call budget already); it never throws.
+    if (!healed) await sweepDirectOnCreate(deps, auth.workspaceId);
 
     // A replace with hashes: which of the new steps the chapter already has a picture for.
     // The chapter's revision was read before its pictures, so if another replace lands in

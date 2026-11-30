@@ -216,6 +216,18 @@ describe("recordPut: the row before the address", () => {
     expect((await put(s.deps, ws, item, 0)).ok).toBe(true);
   });
 
+  it("a step the server already holds a file or a claim for, sent the classic way or reused by a replace, takes no direct address", async () => {
+    const s = await site();
+    const ws = s.a.workspaceId;
+    const up = await openUpload(s.deps, s.a.token);
+    // Step 1 sent the classic way (its claim row, stored); step 2 reused from the chapter a replace changes.
+    await s.deps.db.run("INSERT INTO upload_step (upload_id, n, image_key, bytes, stored_at, claim, claimed_at) VALUES (?, 1, ?, ?, ?, ?, ?)", [up.id, `u/${up.id}/step-001.png`, STEP_BYTES[0], T0, "c".repeat(24), T0]);
+    await s.deps.db.run("INSERT INTO upload_step (upload_id, n, image_key, bytes, stored_at, claim, claimed_at, reused) VALUES (?, 2, ?, ?, ?, ?, ?, 1)", [up.id, `u/up_${"d".repeat(24)}/step-002.png`, STEP_BYTES[1], T0, "d".repeat(24), T0]);
+    expect(await put(s.deps, ws, up, 1)).toEqual({ ok: false, reason: "busy" });
+    expect(await put(s.deps, ws, up, 2)).toEqual({ ok: false, reason: "busy" });
+    expect((await put(s.deps, ws, up, 3)).ok).toBe(true);
+  });
+
   it("holds an owner to MAX_OPEN_PUTS numbers with an address that is neither landed nor removed", async () => {
     const s = await site();
     const ws = s.a.workspaceId;
@@ -631,6 +643,67 @@ describe("the clean-up", () => {
     expect(s.fake.removed.some((k) => k.includes(".eeee"))).toBe(false);
   });
 
+  it("a stored key the audit cannot hold is recorded without it, deleted, and stops neither the scheduled step nor a removal", SLOW, async () => {
+    const w = await removalSite(true);
+    const { deps, a } = w;
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const up = await openUpload(deps, a.token);
+    const claim = "6".repeat(24);
+    // A run of 32 hex characters: the audit refuses it as a value, as it would a digest.
+    const refusedKey = `u/up_${"a".repeat(32)}/step-001.${claim}.png`;
+    await deps.db.run(
+      "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'upload', ?, 1, ?, ?, 10, ?, 'image/png', 1, 2)",
+      ["put_" + claim, a.workspaceId, up.id, claim, refusedKey, SHA],
+    );
+    await unreadableRows(deps, a.workspaceId, { kind: "media", id: "med_" + "7".repeat(24) }, 2);
+    // The scheduled step resolves all three and notes that it ended.
+    const lines: string[] = [];
+    const say = (l: string) => void lines.push(l);
+    await scheduledParts(deps, NO_OPTS, say, say).direct();
+    const rows = await deps.db.all<Json>("SELECT subject, detail FROM audit WHERE event = 'direct_put_unreadable' ORDER BY subject");
+    expect(rows.map((r) => r.subject)).toEqual(["put_" + "0".repeat(23) + "1", "put_" + "0".repeat(23) + "2", "put_" + claim]);
+    expect(rows.find((r) => r.subject === "put_" + claim)!.detail).toBeNull();
+    expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM direct_put WHERE workspace_id = ?", [a.workspaceId]))!.n).toBe(0);
+    expect((await deps.db.first<{ ended: number | null }>("SELECT last_ended_at AS ended FROM job_run WHERE job = 'direct-sweep'"))!.ended).not.toBeNull();
+    // And a removal that meets one completes.
+    await deps.db.run(
+      "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'upload', ?, 1, ?, ?, 10, ?, 'image/png', 1, 2)",
+      ["put_" + "8".repeat(24), a.workspaceId, up.id, "8".repeat(24), refusedKey.replace(claim, "8".repeat(24)), SHA],
+    );
+    expect((await w.asAdmin("POST", `/api/v1/admin/accounts/${a.userId}/disable`)).status).toBe(204);
+    const done = await w.asAdmin("DELETE", `/api/v1/admin/accounts/${a.userId}`, { username: "rook" });
+    expect([done.status, done.json], done.text).toEqual([200, { deleted: true }]);
+    expect(w.fake.removed).toEqual([]);
+    err.mockRestore();
+  });
+
+  it("several rows read by the clean-up while one lands in between: nothing is removed that run, the others stay claimed and counted, and the next run removes them", async () => {
+    const s = await site();
+    const ws = s.a.workspaceId;
+    const clip = await openItem(s.deps, s.a.token, "clip", 20_000_000);
+    const made = [ok(await put(s.deps, ws, clip, 0)), ok(await put(s.deps, ws, clip, 1)), ok(await put(s.deps, ws, clip, 2))];
+    s.advance(LIFE + LATE_LANDING_MS + 1);
+    const before = await usageOf(s.deps, ws);
+    const realRun = s.deps.db.run.bind(s.deps.db);
+    const slow: Deps = { ...s.deps, db: { all: s.deps.db.all.bind(s.deps.db), first: s.deps.db.first.bind(s.deps.db), batch: s.deps.db.batch.bind(s.deps.db), run: realRun }, now: () => T0 + 1000 };
+    let landed: unknown[] | null = null;
+    s.deps.db.run = async (sql, params) => {
+      if (sql.startsWith("UPDATE direct_put SET deleted_at") && landed === null) landed = await adopt(slow, ws, clip, [made[1].id]);
+      return realRun(sql, params);
+    };
+    const r = await sweepDirect(s.deps, { limit: 10 });
+    s.deps.db.run = realRun;
+    expect(landed).toHaveLength(1);
+    expect([r.firstPass, r.failed]).toEqual([0, 0]);
+    expect(s.fake.removed).toEqual([]);
+    expect(await rowOf(s.deps, made[0].id)).toMatchObject({ removed_at: null, landed_at: null });
+    expect((await rowOf(s.deps, made[0].id)).deleted_at).not.toBeNull();
+    // Still counted: the two claimed rows, less the landed one (its object is its item's own row's now).
+    expect((await usageOf(s.deps, ws)).gifBytes).toBe(before.gifBytes - 2_000_000);
+    expect(await sweepDirect(s.deps, { limit: 10 })).toMatchObject({ firstPass: 2 });
+    expect([...s.fake.removed].sort()).toEqual([made[0].key, made[2].key].sort());
+  });
+
   it("each create's sweep cleans at most CREATE_SWEEP_PUTS rows of the caller's own workspace, and none of another", SLOW, async () => {
     const s = await site();
     const clipA = await openItem(s.deps, s.a.token, "clip", 20_000_000);
@@ -753,7 +826,7 @@ describe("a workspace's removal", () => {
     expect([claimed.removed_at, claimed.deleted_at === null]).toEqual([null, false]);
     fake.failing.clear();
     const waiting = await w.asAdmin("DELETE", `/api/v1/admin/accounts/${a.userId}`, { username: "rook" });
-    expect([waiting.status, waiting.json?.status, waiting.json?.waiting, typeof waiting.json?.detail], waiting.text).toEqual([202, "in_progress", "late_uploads", "string"]);
+    expect([waiting.status, waiting.json?.status, waiting.json?.waiting, waiting.json?.detail], waiting.text).toEqual([202, "in_progress", "late_uploads", "Almost done. A few files may still arrive for up to an hour, so delete this account once more after that to finish."]);
     expect([...fake.removed].sort()).toEqual([a1.key, a2.key].sort());
     w.advance(LATE_LANDING_MS + LIFE + 1);
     const done = await w.asAdmin("DELETE", `/api/v1/admin/accounts/${a.userId}`, { username: "rook" });
