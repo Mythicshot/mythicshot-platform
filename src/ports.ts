@@ -4,6 +4,7 @@
 import type { BillingSettings } from "./billing-rules.ts";
 import type { Hosts } from "./hosts.ts";
 import type { Lifetimes } from "./lifetimes.ts";
+import type { DirectKey } from "./object-keys.ts";
 import { NO_MAIL, linkOrigin, type Mailer } from "./mail.ts";
 import type { Stripe } from "./stripe.ts";
 
@@ -36,6 +37,57 @@ export interface FileStore {
   get(key: string): Promise<StoredFile | null>;
   /** Deletes exactly these keys. A key that is already gone is not an error. */
   delete(keys: string[]): Promise<void>;
+}
+
+/**
+ * A label a client writing straight to the store could have stored with an object without it
+ * being signed (Plan 7a, the second trial: the storage takes cache-control, content-encoding and
+ * content-disposition unsigned on a signed write). content-language, expires and metadata are
+ * listed too, as a precaution: the trial did not try them. No object the app writes itself has
+ * any of them but cache-control, and serving never passes one on.
+ */
+export type StoredLabel = "cache-control" | "content-encoding" | "content-disposition" | "content-language" | "expires" | "metadata";
+
+/** What one look at an object that exists found (DirectStore.inspect). */
+export type Inspected = {
+  /** The object's real size, in bytes. */
+  size: number;
+  /** The SHA-256 the store holds for it, 64 lower-case hex characters, or null when it gave none. */
+  sha256: string | null;
+  /** Its first bytes: as many as asked for, or the whole object when it is shorter. */
+  head: Uint8Array;
+  /** The labels stored with it, each once, in the order of StoredLabel. */
+  labels: StoredLabel[];
+};
+
+/** What a route may decide about a signed upload address; the adapter fixes everything else. */
+export type DirectPutArgs = {
+  /** A claimed step key or a part key, minted by directStepKey or directPartKey (src/object-keys.ts). */
+  key: DirectKey;
+  /** The declared byte count. */
+  bytes: number;
+  /** The declared SHA-256 of the content: 64 hex characters. */
+  sha256: string;
+  contentType: string;
+};
+
+/** A signed upload address: the URL, exactly the headers to send with the PUT, and when it stops working. */
+export type DirectPut = { url: string; headers: Readonly<Record<string, string>>; expiresAt: number };
+
+/**
+ * Writing straight to the private store (Plan 7a, card U2): present only on a store that can
+ * sign upload addresses (the Node target with its files on R2, the Worker with its signing
+ * settings); absent on the folders, and wherever it is absent nothing may offer such an upload.
+ * Every key is checked against the claimed step and part patterns (src/object-keys.ts) before
+ * anything is signed or sent; the bucket is always the private one.
+ */
+export interface DirectStore {
+  /** An address for one write of one object. Throws PresignError for anything it refuses. */
+  presignPut(args: DirectPutArgs): Promise<DirectPut>;
+  /** One request to the store: the object's size, stored checksum, first `wantBytes` (1 to 65,536) bytes and labels; null when it is not there. */
+  inspect(key: DirectKey, wantBytes: number): Promise<Inspected | null>;
+  /** Deletes the object. One that is already gone is not an error. */
+  remove(key: DirectKey): Promise<void>;
 }
 
 /**
@@ -215,6 +267,11 @@ export type Deps = {
    * route that needs it answers that the payment service is unavailable.
    */
   stripe?: Stripe;
+  /**
+   * Writing straight to the private store (DirectStore). Absent on a store that cannot sign
+   * upload addresses. No route uses it yet.
+   */
+  direct?: DirectStore;
 };
 
 /** The mailer of these deps: the one they carry, or the one that is off and sends nothing. */

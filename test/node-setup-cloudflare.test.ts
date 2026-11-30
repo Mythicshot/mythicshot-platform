@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkDomain, checkName, DEPLOY_CONFIG, isCustomDomainFailure, main, parseArgs, passwordVarLine, readInstall, stripJsonComments, wranglerError, type Io, type WranglerResult } from "../scripts/setup-cloudflare.ts";
+import { checkDomain, checkName, DEPLOY_CONFIG, isCustomDomainFailure, keyVarLine, main, parseArgs, passwordVarLine, readInstall, stripJsonComments, wranglerError, type Io, type WranglerResult } from "../scripts/setup-cloudflare.ts";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const DB_ID = "11111111-2222-3333-4444-555555555555";
@@ -1039,5 +1039,62 @@ describe("a mail password written as a var", () => {
     expect(said).not.toContain("made-up");
     expect(readFileSync(join(first.root, DEPLOY_CONFIG), "utf8")).not.toContain("PASSWORD");
     expect(JSON.parse(stripJsonComments(readFileSync(join(first.root, DEPLOY_CONFIG), "utf8"))).vars).not.toHaveProperty("SMTP_PASSWORD");
+  });
+});
+
+describe("the signing settings of uploads straight to storage (Plan 7a)", () => {
+  const VARS = { PUBLIC_IMAGE_BASE: "", TOURS_HOST: "", APP_HOST: "" };
+  const deployed = (root: string) => JSON.parse(stripJsonComments(readFileSync(join(root, DEPLOY_CONFIG), "utf8")));
+
+  it("update keeps R2_ACCOUNT_ID and R2_PRIVATE_BUCKET written by hand, and never touches a secret", async () => {
+    const account = fakeAccount();
+    const first = harness(account);
+    expect(await first.run("--yes")).toBe(0);
+    const path = join(first.root, DEPLOY_CONFIG);
+    // wrangler.jsonc carries neither, so a new install's file has none, and nothing works differently without them.
+    expect(readFileSync(path, "utf8")).not.toContain('"R2_');
+    const values = { R2_ACCOUNT_ID: "0123456789abcdef0123456789abcdef", R2_PRIVATE_BUCKET: "made-up-drafts" };
+    writeFileSync(path, readFileSync(path, "utf8").replace(/"APP_HOST": ""/, `"APP_HOST": "", "R2_ACCOUNT_ID": "${values.R2_ACCOUNT_ID}", "R2_PRIVATE_BUCKET": "${values.R2_PRIVATE_BUCKET}"`));
+    for (const argv of [["update", "--yes"], ["--yes"], ["status"], ["update", "--yes"]]) {
+      const h = harness(account, { root: first.root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(0);
+      expect(deployed(first.root).vars, argv.join(" ")).toEqual({ ...VARS, ...values });
+      expect((text(h.out) + text(h.err)).toLowerCase(), argv.join(" ")).not.toContain("made-up");
+      // The key pair is two secrets, which no run of the command puts, deletes or lists by value.
+      for (const c of h.calls) expect(c.args.join(" "), argv.join(" ")).not.toMatch(/secret (?:put|delete) R2_/);
+    }
+    expect(readInstall(first.root)?.keptVars).toEqual(values);
+    // The file's own first lines say they are kept.
+    expect(readFileSync(path, "utf8").split("\n").slice(0, 10).join("\n")).toContain("R2_ACCOUNT_ID and R2_PRIVATE_BUCKET");
+  });
+
+  it("either half of the key pair written as a var is warned about, by name only, and not written back", async () => {
+    const account = fakeAccount();
+    const first = harness(account);
+    expect(await first.run("--yes")).toBe(0);
+    const path = join(first.root, DEPLOY_CONFIG);
+    writeFileSync(path, readFileSync(path, "utf8").replace(/"APP_HOST": ""/, `"APP_HOST": "", "R2_ACCESS_KEY_ID": "madeupkeyid0123456789", "R2_SECRET_ACCESS_KEY": "made-up-secret"`));
+    expect(readInstall(first.root)?.keptVars).toBe(undefined);
+    for (const argv of [["status"], ["update", "--yes"]]) {
+      const h = harness(account, { root: first.root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(0);
+      const said = text(h.out) + text(h.err);
+      for (const name of ["R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"]) expect(said, argv.join(" ")).toContain(keyVarLine(name, DEPLOY_CONFIG));
+      expect(said.toLowerCase()).not.toContain("made");
+    }
+    expect(readFileSync(path, "utf8")).not.toMatch(/"R2_(?:ACCESS_KEY_ID|SECRET_ACCESS_KEY)"/);
+    expect(keyVarLine("R2_SECRET_ACCESS_KEY", DEPLOY_CONFIG)).toContain("npx wrangler secret put R2_SECRET_ACCESS_KEY --config wrangler.deploy.jsonc");
+  });
+
+  it("a key pair var in the checked-in wrangler.jsonc is warned about and never copied into the install's file", async () => {
+    const account = fakeAccount();
+    const first = harness(account);
+    const template = join(first.root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(/"APP_HOST": ""/, `"APP_HOST": "", "R2_SECRET_ACCESS_KEY": "made-up-secret"`));
+    expect(await first.run("--yes")).toBe(0);
+    const said = text(first.out) + text(first.err);
+    expect(said).toContain(keyVarLine("R2_SECRET_ACCESS_KEY", "wrangler.jsonc"));
+    expect(said).not.toContain("made-up");
+    expect(deployed(first.root).vars).not.toHaveProperty("R2_SECRET_ACCESS_KEY");
   });
 });

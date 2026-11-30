@@ -24,6 +24,8 @@ export const R2_SUITES = [
   "test/replace.test.ts",
   "test/account-removal.test.ts",
   "test/node-r2-isolation.test.ts",
+  // Serving never passes on a label stored with an object (Plan 7a): the stand-in holds two of them.
+  "test/stored-labels.test.ts",
 ];
 
 export default defineConfig({

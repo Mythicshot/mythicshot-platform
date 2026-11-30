@@ -591,6 +591,8 @@ From version 0.1.71 the files can be kept in two Cloudflare R2 buckets instead o
 
 The way back: `docker compose stop app`, then `docker compose run --rm --no-deps app node dist/node/admin.js files-copy --from r2 --to disk --app-is-stopped` while `.env` still says `FILE_STORE='r2'`, then `FILE_STORE='disk'` (or no such line) and `docker compose up -d --force-recreate --wait`. `sudo bash install.sh status` says `files: on R2 (FILE_STORE=r2 in .env), not in the data folder; a backup does not hold them` while they are, and `files: may be on R2 (.env's FILE_STORE is not plainly disk or r2); a backup holds the data folder's drafts and public folders all the same` for a value it cannot read plainly.
 
+A later version will let Mythicshot send its files straight to the private bucket with short-lived addresses the site signs with this same key: no setting to add here. The Cloudflare version's four optional signing settings, `R2_ACCOUNT_ID`, `R2_PRIVATE_BUCKET`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`, are in [the Cloudflare runbook](runbook-cloudflare.md#signing-settings-for-uploads-straight-to-storage); unused until that version.
+
 `install.sh` takes `FILE_STORE` and the five R2 settings out of its own environment before it runs Compose, because Compose prefers the shell's variables over `.env`. A `docker compose` command you type yourself does not: if your shell has any of the six exported, unset them first, or the app would start on those values instead of the ones in `.env`.
 
 **Before giving the public bucket its own address:**

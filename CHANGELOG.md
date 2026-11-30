@@ -2,6 +2,15 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.91 (2026-11-30)
+
+- The second piece of uploads straight to storage: the file store can, where it is able to, make an address for one upload and look at what landed (its real size, the checksum the storage kept, its first bytes, and any label an uploader attached). No route uses it yet, so nothing changes for anyone.
+- A key for such an upload can only be made from a record of the caller's own workspace; a test fails if other code builds one.
+- The Cloudflare version gains four optional settings for this, `R2_ACCOUNT_ID`, `R2_PRIVATE_BUCKET`, and as secrets `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`. Without them nothing changes. Whether its storage access shows the kept checksum must be tried at Cloudflare before the direct flow is switched on there.
+- Serving a file never passes on a label stored with it. This was already so; tests now hold it, on every place a file is served and when a tour is published, and a guard fails if new code reads such a label.
+- The hosting version's storage refuses to read an object that says its content is compressed. Nothing the service writes says so.
+- Every "something went wrong" answer of the site now carries the same protective headers and is never kept by a browser.
+
 ## 0.1.90 (2026-11-30)
 
 - A third card on the Settings page, "Your own stamp": a workspace's logo on a small dark chip in a corner of the picture, on its tours, images and clips, linked where the logo leads (migration 0033). The page draws it; it is never in a file, a download, a link preview or the zip of Download all my data. It is a mark, not copy protection.

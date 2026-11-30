@@ -14,9 +14,9 @@
 // setting and never repeats a value, for the start to stop with, as billing's settings do.
 // The secret is handed to the R2 store only, inside an R2Secret that never prints.
 import { join } from "node:path";
-import type { FileStore } from "../ports.ts";
+import type { DirectStore, FileStore } from "../ports.ts";
 import { NodeFileStore } from "./files.ts";
-import { R2Secret, r2Stores, type R2Options, type R2Settings } from "./r2-files.ts";
+import { R2Secret, r2Direct, r2Stores, type R2Options, type R2Settings } from "./r2-files.ts";
 
 /** The five R2 settings, in the order they are checked. */
 export const R2_SETTING_NAMES = ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_PRIVATE_BUCKET", "R2_PUBLIC_BUCKET"] as const;
@@ -104,4 +104,14 @@ export function makeFileStores(mode: "disk" | "r2", settings: FileStoreSettings,
 /** The site's own stores: those of the mode the settings name. */
 export function siteFileStores(settings: FileStoreSettings, dataRoot: string, r2: R2Options = {}): { drafts: ListableStore; pub: ListableStore } {
   return makeFileStores(settings.mode, settings, dataRoot, r2);
+}
+
+/**
+ * Writing straight to the private bucket (Plan 7a, card U2): the site's DirectStore with its files
+ * on R2, signed with the same key pair, account and private bucket; none with its files on disk,
+ * even when R2 settings are written. `r2` as for siteFileStores (tests only).
+ */
+export function siteDirect(settings: FileStoreSettings, r2: R2Options = {}): DirectStore | undefined {
+  if (settings.mode !== "r2" || settings.r2 === null) return undefined;
+  return r2Direct(settings.r2, r2);
 }

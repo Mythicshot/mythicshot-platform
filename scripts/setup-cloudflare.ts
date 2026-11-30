@@ -230,6 +230,9 @@ const KEPT_VARS = [
   "MAIL_MODE", "MAIL_FROM", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP2_HOST", "SMTP2_PORT", "SMTP2_USER",
   // The operator's address for the monitor's mails (src/monitor.ts).
   "OPERATOR_MAIL_TO",
+  // The account and the private bucket of uploads straight to storage (src/direct.ts), beside
+  // the key pair, which is two secrets, never vars.
+  "R2_ACCOUNT_ID", "R2_PRIVATE_BUCKET",
 ] as const;
 
 /** The comment line in wrangler.deploy.jsonc that records a confirmed address not attached yet. */
@@ -321,6 +324,8 @@ export function deployConfigText(root: string, install: Install & { databaseId: 
   c.vars = { ...(c.vars ?? {}), PUBLIC_IMAGE_BASE: install.publicImageBase, ...(install.hostVars ?? {}), ...(install.keptVars ?? {}) };
   // A mail password is a secret: one written as a var in the template is never copied (main warns of it).
   for (const name of PASSWORD_VARS) delete c.vars[name];
+  // The signing key pair of uploads straight to storage likewise: secrets, never copied as vars.
+  for (const name of KEY_SECRET_VARS) delete c.vars[name];
   const pending =
     install.domain && install.pending
       ? `// setup:cloudflare: address ${install.domain} confirmed, not attached yet; attached before: ${install.pending.previous ?? "none"}\n`
@@ -333,7 +338,8 @@ export function deployConfigText(root: string, install: Install & { databaseId: 
     "// lifetimes SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and CONNECTION_MAX_DAYS, and\n" +
     "// HOME_URL, SOURCE_URL and CREDIT_LINE, and the mail vars MAIL_MODE, MAIL_FROM, SMTP_HOST,\n" +
     "// SMTP_PORT, SMTP_USER, SMTP2_HOST, SMTP2_PORT and SMTP2_USER (the mail passwords\n" +
-    "// are secrets), and OPERATOR_MAIL_TO.\n" +
+    "// are secrets), OPERATOR_MAIL_TO, and R2_ACCOUNT_ID and R2_PRIVATE_BUCKET (the\n" +
+    "// signing key pair beside them, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY, is secrets).\n" +
     pending +
     JSON.stringify(c, null, 2) +
     "\n"
@@ -981,7 +987,15 @@ export function passwordVarLine(name: string, file: string): string {
   return `WARNING: ${name} is written as a var in ${file}, where anyone who sees the file or the dashboard can read it. Change the mailbox password at your mail provider, set the new one with \`npx wrangler secret put ${name} --config ${DEPLOY_CONFIG}\`, and delete the line. A run that writes the file (setup or update, without --dry-run) leaves it out of it.`;
 }
 
-/** The mail passwords each of the two files holds as vars, as warnings; none for a file that holds none or cannot be read. */
+/** The signing key pair of uploads straight to storage (src/direct.ts), which is Worker secrets and never vars. */
+const KEY_SECRET_VARS = ["R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"] as const;
+
+/** The warning for a half of the signing key pair written as a var in `file`, by name only, as passwordVarLine words it for a password. */
+export function keyVarLine(name: string, file: string): string {
+  return `WARNING: ${name} is written as a var in ${file}, where anyone who sees the file or the dashboard can read it. Make a new key in the Cloudflare dashboard and delete this one, set the new one with \`npx wrangler secret put ${name} --config ${DEPLOY_CONFIG}\`, and delete the line. A run that writes the file (setup or update, without --dry-run) leaves it out of it.`;
+}
+
+/** The mail passwords and the signing key pair each of the two files holds as vars, as warnings; none for a file that holds none or cannot be read. */
 function passwordVarLines(root: string): string[] {
   const lines: string[] = [];
   for (const file of [BASE_CONFIG, DEPLOY_CONFIG]) {
@@ -995,6 +1009,7 @@ function passwordVarLines(root: string): string[] {
     }
     if (vars === null || typeof vars !== "object") continue;
     for (const name of PASSWORD_VARS) if (Object.hasOwn(vars as object, name)) lines.push(passwordVarLine(name, file));
+    for (const name of KEY_SECRET_VARS) if (Object.hasOwn(vars as object, name)) lines.push(keyVarLine(name, file));
   }
   return lines;
 }

@@ -13,7 +13,7 @@ import { recordingMailer } from "../mail-record.ts";
 import { clientAddressReader, configFromEnv, fileStoreFromEnv, guardTarget, mailFromEnv, proxyHint, type Incoming } from "./config.ts";
 import { APP_UID, prepareDataDir } from "./datadir.ts";
 import { NodeDb } from "./db.ts";
-import { diskModeR2Line, makeFileStores, siteFileStores } from "./file-stores.ts";
+import { diskModeR2Line, makeFileStores, siteDirect, siteFileStores } from "./file-stores.ts";
 import { startMarkerCheck } from "./file-tools.ts";
 import type { ClosableMailer } from "./mail-thread.ts";
 import { migrate } from "./migrate.ts";
@@ -114,6 +114,9 @@ async function main(): Promise<void> {
     // Only with billing on: the client that reaches Stripe, made from the key, which goes nowhere else.
     ...(config.billing ? { stripe: stripeOverFetch(config.billing.apiKey) } : {}),
   };
+  // With the files on R2: signed upload addresses for the private bucket (Plan 7a). No route uses them yet.
+  const direct = siteDirect(fileSettings);
+  if (direct !== undefined) deps.direct = direct;
 
   // With billing on: Stripe is asked once for the configured price with the configured key. A
   // definite "no such price" stops the start; a key that may not read prices, or no answer, does

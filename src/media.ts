@@ -68,6 +68,7 @@ import { newId, newLinkId, requireAuth, type Auth } from "./auth.ts";
 import { mediaOrigin } from "./hosts.ts";
 import { MAX_PARTS, PART_BYTES, mediaLimitsProblem } from "./limits.ts";
 import { apiError, json, noContent, readCapped } from "./http.ts";
+import { partKey } from "./object-keys.ts";
 import { isNotNullViolation, isUniqueViolation, type Config, type Deps, type Stmt } from "./ports.ts";
 import { LIMITS_MEDIA, hitLimit, workspaceKey, type Limit } from "./rate.ts";
 import { checkImage, mediaInfo, type ImageType, type MediaType } from "./sniff.ts";
@@ -162,7 +163,7 @@ function partLength(bytes: number, parts: number, n: number): number {
 
 /** The key of one claim's object: a part's, or (n = -1) the preview's of type `ext`. */
 export function objectKey(id: string, o: { n: number; claim: string; ext: ImageType | null }): string {
-  return o.n === PREVIEW ? `m/${id}/preview.${o.claim}.${o.ext ?? "png"}` : `m/${id}/part-${String(o.n).padStart(3, "0")}.${o.claim}`;
+  return o.n === PREVIEW ? `m/${id}/preview.${o.claim}.${o.ext ?? "png"}` : partKey(id, o.n, o.claim);
 }
 
 /** The path of an item's public page: /i/<link id> for an image, /r/<link id> for a clip. */

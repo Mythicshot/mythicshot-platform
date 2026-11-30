@@ -19,7 +19,8 @@ import { DEFER_FAILED, type Config, type Deps } from "../ports.ts";
 import { setupCodeFromEnv } from "../setup.ts";
 import { allowanceFromSetting } from "../usage.ts";
 import { D1Db } from "./db.ts";
-import { R2FileStore } from "./files.ts";
+import { R2DirectStore, R2FileStore } from "./files.ts";
+import { directSettings, type DirectSigning } from "../direct.ts";
 import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, workerMailSettings, type WorkerMailEnv, type WorkerMailOptions } from "./mail.ts";
 
 /**
@@ -42,9 +43,12 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * SMTP2_PORT and SMTP2_USER as vars and SMTP2_PASSWORD as a secret, only on an install that mails.
  * Nor the audit trim's three (src/audit-trim.ts), AUDIT_KEEP_DAYS, AUDIT_TRIM and
  * AUDIT_TRIM_ALLOW_DUE, read by the scheduled handler only. Nor OPERATOR_MAIL_TO, the operator's address
- * for the monitor's mails, a var only the scheduled handler reads.
+ * for the monitor's mails, a var only the scheduled handler reads. Nor the four optional signing
+ * settings of uploads straight to the private bucket (Plan 7a, src/direct.ts): R2_ACCOUNT_ID and
+ * R2_PRIVATE_BUCKET as vars, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY as secrets, only on an
+ * install that has made the second key; without them nothing changes.
  */
-type WorkerEnv = WorkerMailEnv & Env & { OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = WorkerMailEnv & Env & { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown; OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -166,6 +170,7 @@ export function depsFromEnv(
   const limits = mailOptions.limits ?? WORKER_SMTP_LIMITS;
   const options = ctx === undefined || mailOptions.boundMs !== undefined ? mailOptions : { ...mailOptions, boundMs: requestMailBound(limits) };
   const mail = mailFromWorkerEnv(env, config, options).mailer;
+  const signing = directSigningFromWorkerEnv(env);
   return {
     db: new D1Db(env.DB),
     drafts: new R2FileStore(env.DRAFTS),
@@ -174,6 +179,8 @@ export function depsFromEnv(
     now: () => Date.now(),
     ...(mail === null ? {} : { mail }),
     ...(billing === null ? {} : { stripe: stripeOverFetch(billing.apiKey) }),
+    // Uploads straight to the private bucket (Plan 7a): only with all four signing settings. No route uses it yet.
+    ...(signing === null ? {} : { direct: new R2DirectStore(env.DRAFTS, signing) }),
     ...(ctx === undefined
       ? {}
       : {
@@ -183,6 +190,25 @@ export function depsFromEnv(
           },
         }),
   };
+}
+
+/** Whether this isolate has said the line for signing settings that cannot be used. */
+let directSaid = false;
+
+/**
+ * The signing settings of uploads straight to the private bucket (directSettings, src/direct.ts):
+ * all four, or null. None is the default and says nothing; some, or one of the wrong shape, is
+ * null too, with its fixed line said once per isolate (it names settings, never a value), so
+ * nothing breaks and uploads keep going through the Worker.
+ */
+export function directSigningFromWorkerEnv(env: { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown }): DirectSigning | null {
+  const checked = directSettings(env);
+  if (checked.ok) return checked.signing;
+  if (!directSaid) {
+    directSaid = true;
+    console.error(checked.problem);
+  }
+  return null;
 }
 
 /**

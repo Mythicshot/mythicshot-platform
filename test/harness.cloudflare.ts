@@ -1,8 +1,10 @@
 import { applyD1Migrations, type D1Migration } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { D1Db } from "../src/cloudflare/db.ts";
-import { R2FileStore } from "../src/cloudflare/files.ts";
-import type { Config, Deps } from "../src/ports.ts";
+import { R2DirectStore, R2FileStore } from "../src/cloudflare/files.ts";
+import { directSettings } from "../src/direct.ts";
+import type { Config, Deps, DirectStore } from "../src/ports.ts";
+import { decidePresigned } from "./presigned-put-check.ts";
 import { newId } from "../src/auth.ts";
 import { createWorkspace, workspaceStatements } from "../src/workspaces.ts";
 import { background as trackBackground, checkAtEndOfTest } from "./background.ts";
@@ -143,4 +145,106 @@ export async function seedAccount(
     { sql: "UPDATE user SET username = ?, is_admin = ? WHERE id = ?", params: [opts.username ?? null, opts.admin === true ? 1 : 0, userId] },
   ]);
   return { workspaceId, userId, token, email };
+}
+
+/** The three labels the storage takes unsigned on a signed write (Plan 7a), as hostile as they come. */
+export const HOSTILE_LABELS = { "cache-control": "public, max-age=31536000", "content-encoding": "gzip", "content-disposition": 'attachment; filename="x.html"' } as const;
+export type HostileLabel = keyof typeof HOSTILE_LABELS;
+
+/** Stores all three hostile labels with an object that is already there in the local binding, its bytes and type unchanged, and answers them. */
+export async function plantLabels(_made: unknown, which: "drafts" | "pub", key: string): Promise<HostileLabel[]> {
+  const bucket = which === "drafts" ? testEnv.DRAFTS : testEnv.PUB;
+  const obj = await bucket.get(key);
+  if (obj === null) throw new Error("plantLabels: no such object");
+  const bytes = new Uint8Array(await obj.arrayBuffer());
+  await bucket.put(key, bytes, {
+    httpMetadata: { contentType: obj.httpMetadata?.contentType, cacheControl: HOSTILE_LABELS["cache-control"], contentEncoding: HOSTILE_LABELS["content-encoding"], contentDisposition: HOSTILE_LABELS["content-disposition"] },
+  });
+  return ["cache-control", "content-encoding", "content-disposition"];
+}
+
+/** As in test/harness.node.ts: a DirectStore, the storage it writes to, and the two clocks set as one. */
+export type DirectWorld = {
+  target: "node" | "worker";
+  direct: DirectStore;
+  secret: string;
+  privateBucket: string;
+  publicBucket: string;
+  setNow(ms: number): void;
+  send(url: string, headers: Readonly<Record<string, string>>, body: Uint8Array, method?: string): Promise<{ status: number; code: string | null }>;
+  stored(bucket: string, key: string): Promise<{ bytes: Uint8Array; contentType: string; labels: Partial<Record<HostileLabel, string>> } | null>;
+  plant(key: string, bytes: Uint8Array, contentType: string, labels: Partial<Record<HostileLabel, string>>): Promise<void>;
+};
+
+/** The local bindings' bucket names (wrangler.jsonc). */
+const PRIVATE_BUCKET = "demo-platform-drafts";
+const PUBLIC_BUCKET = "demo-platform-public";
+
+/**
+ * The Worker's DirectStore on the local DRAFTS binding, with made-up signing settings, and a thin
+ * shim in front of the binding for the signed write itself, which the binding cannot take: it
+ * decides as the real storage does (test/presigned-put-check.ts) and stores what it takes in the
+ * binding, the signed checksum with it (the binding's sha256 option). No network.
+ */
+export async function directWorld(now: number): Promise<DirectWorld> {
+  assertLocalStorage();
+  const hex = (n: number) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const accountId = hex(16);
+  const accessKeyId = hex(16);
+  const secret = hex(32);
+  let clock = now;
+  const checked = directSettings({ R2_ACCOUNT_ID: accountId, R2_PRIVATE_BUCKET: PRIVATE_BUCKET, R2_ACCESS_KEY_ID: accessKeyId, R2_SECRET_ACCESS_KEY: secret });
+  if (!checked.ok || checked.signing === null) throw new Error("directWorld: the made-up settings were refused");
+  const direct = new R2DirectStore(testEnv.DRAFTS, checked.signing, () => clock);
+  const bucketOf = (name: string) => (name === PRIVATE_BUCKET ? testEnv.DRAFTS : name === PUBLIC_BUCKET ? testEnv.PUB : null);
+  return {
+    target: "worker",
+    direct,
+    secret,
+    privateBucket: PRIVATE_BUCKET,
+    publicBucket: PUBLIC_BUCKET,
+    setNow: (ms) => {
+      clock = ms;
+    },
+    send: async (url, headers, body, method = "PUT") => {
+      const decision = await decidePresigned(
+        { method, url, headers, body },
+        { accountId, accessKeyId, secret, now: clock, hasBucket: (b) => bucketOf(b) !== null, hasObject: async (b, k) => (await bucketOf(b)!.head(k)) !== null },
+      );
+      if (!decision.ok) return { status: decision.status, code: decision.code };
+      const w = decision.write;
+      const httpMetadata: R2HTTPMetadata = { contentType: w.contentType };
+      if (w.cacheControl !== null) httpMetadata.cacheControl = w.cacheControl;
+      if (w.contentEncoding !== null) httpMetadata.contentEncoding = w.contentEncoding;
+      if (w.contentDisposition !== null) httpMetadata.contentDisposition = w.contentDisposition;
+      if (w.contentLanguage !== null) httpMetadata.contentLanguage = w.contentLanguage;
+      if (w.expires !== null) httpMetadata.cacheExpiry = new Date(w.expires);
+      const sum = Uint8Array.from(atob(w.checksumSha256), (c) => c.charCodeAt(0));
+      await bucketOf(w.bucket)!.put(w.key, body, { httpMetadata, sha256: sum.buffer });
+      return { status: 200, code: null };
+    },
+    stored: async (bucket, key) => {
+      const obj = await bucketOf(bucket)?.get(key);
+      if (obj === null || obj === undefined) return null;
+      const m = obj.httpMetadata ?? {};
+      const labels: Partial<Record<HostileLabel, string>> = {};
+      if (m.cacheControl !== undefined) labels["cache-control"] = m.cacheControl;
+      if (m.contentEncoding !== undefined) labels["content-encoding"] = m.contentEncoding;
+      if (m.contentDisposition !== undefined) labels["content-disposition"] = m.contentDisposition;
+      return { bytes: new Uint8Array(await obj.arrayBuffer()), contentType: m.contentType ?? "", labels };
+    },
+    plant: async (key, bytes, contentType, labels) => {
+      await testEnv.DRAFTS.put(key, bytes, { httpMetadata: { contentType, cacheControl: labels["cache-control"], contentEncoding: labels["content-encoding"], contentDisposition: labels["content-disposition"] } });
+    },
+  };
+}
+
+/** What the local binding holds with an object besides its bytes: its type, its cache line and the other labels. */
+export async function storedMeta(_made: unknown, which: "drafts" | "pub", key: string): Promise<{ contentType: string; cacheControl: string | null; others: string[] } | null> {
+  const obj = await (which === "drafts" ? testEnv.DRAFTS : testEnv.PUB).head(key);
+  if (obj === null) return null;
+  const m = obj.httpMetadata ?? {};
+  const others = [m.contentEncoding, m.contentDisposition, m.contentLanguage, m.cacheExpiry === undefined ? undefined : String(m.cacheExpiry)].filter((v): v is string => typeof v === "string");
+  if (obj.customMetadata !== undefined && Object.keys(obj.customMetadata).length > 0) others.push("metadata");
+  return { contentType: m.contentType ?? "", cacheControl: m.cacheControl ?? null, others };
 }
