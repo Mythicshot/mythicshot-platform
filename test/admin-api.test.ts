@@ -146,8 +146,16 @@ describe("the admin's list of accounts", () => {
         [side.workspaceId],
       );
       expect(items.map((x) => x.kind)).toEqual(["clip", "image"]);
+      // And the upload addresses handed out for its items' parts and not yet taken (src/direct-record.ts),
+      // counted by design beside the item's own bytes: the world seeds one for part 0 of the side's
+      // unfinished image (test/isolation-world.ts), of that image's 342 bytes for Alpha and 542 for Bravo.
+      const addresses = await w.deps.db.all<{ kind: string; n: number }>(
+        "SELECT CASE WHEN d.content_type IN ('image/png', 'image/jpeg') THEN 'image' ELSE 'clip' END AS kind, sum(d.bytes) AS n FROM direct_put d WHERE d.workspace_id = ? AND d.owner_kind = 'media' AND d.landed_at IS NULL AND d.removed_at IS NULL GROUP BY kind",
+        [side.workspaceId],
+      );
+      expect(addresses).toEqual([{ kind: "image", n: side === w.a ? 342 : 542 }]);
       const account = r.json.accounts[i] as Json;
-      expect([account.counted.gifs, account.counted.images]).toEqual(items.map((x) => x.n));
+      expect([account.counted.gifs, account.counted.images]).toEqual(items.map((x) => x.n + (addresses.find((d) => d.kind === x.kind)?.n ?? 0)));
       expect(sumCounted(account)).toBe(account.used_bytes);
       for (const k of ["images", "gifs", "largest", "items", "media"]) expect(k in account, k).toBe(false);
     }
@@ -260,7 +268,11 @@ describe("the admin's summary", () => {
     const items = await w.deps.db.first<{ n: number }>("SELECT sum(m.bytes + (SELECT coalesce(sum(o.bytes), 0) FROM media_object o WHERE o.media_id = m.id AND (o.current = 0 OR o.n = -1))) AS n FROM media m");
     expect(items!.n).toBeGreaterThan(0);
     expect(r.json.used_bytes).toBe(own.reduce((n, u) => n + sumCounted(u), 0));
-    expect(own.reduce((n, u) => n + (u.counted.images as number) + (u.counted.gifs as number), 0)).toBe(items!.n);
+    // With the upload addresses of the items' parts not yet taken, counted by design: the world seeds one
+    // per side, for part 0 of its unfinished image, 342 bytes for Alpha and 542 for Bravo (884 in all).
+    const addresses = await w.deps.db.first<{ n: number }>("SELECT coalesce(sum(bytes), 0) AS n FROM direct_put WHERE owner_kind = 'media' AND landed_at IS NULL AND removed_at IS NULL");
+    expect(addresses!.n).toBe(884);
+    expect(own.reduce((n, u) => n + (u.counted.images as number) + (u.counted.gifs as number), 0)).toBe(items!.n + addresses!.n);
     // A workspace's own allowance is not the standard one.
     expect((await setAllowance(w, w.b.workspaceId, 5000)).status).toBe(200);
     expect((await ask(w.deps, "GET", SUMMARY, { headers: page(w.a.session) })).json.standard_allowance_bytes).toBeNull();
