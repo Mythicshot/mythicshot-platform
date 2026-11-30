@@ -13,6 +13,11 @@
 // secret and prints the setup wizard's address and the code once. status only reads.
 // update applies new migrations, then deploys.
 //
+// Every run that writes wrangler.deploy.jsonc rebuilds it from wrangler.jsonc and keeps what
+// the install's file has that this command does not set itself (readInstall, keptFrom): every
+// var whatever its name, a schedule under "triggers", a binding beside the template's own,
+// and any setting the template does not have. A secret's name (SECRET_NAMES) is never written.
+//
 // Safety rules this script keeps:
 // - It never deletes a database, bucket, Worker or secret, and never recreates one that
 //   exists: it looks first and reuses what it finds, saying so.
@@ -208,21 +213,48 @@ export type Install = {
    */
   hostVars?: Record<string, unknown>;
   /**
-   * The other vars this command never sets (KEPT_VARS), when the install's file holds
-   * them: set by hand, kept exactly as found, never checked or shown here.
+   * Every other var the install's file holds, whatever its name (KEPT_VARS lists the ones
+   * the app is known to read), except a secret's name (SECRET_NAMES): set by hand, kept
+   * exactly as found, never checked or shown here.
    */
   keptVars?: Record<string, unknown>;
+  /**
+   * The rest of the install's file that this command does not set itself, kept exactly as
+   * found (keptFrom): a top-level setting wrangler.jsonc does not have (a schedule under
+   * "triggers", "keep_vars", "limits", another kind of binding), a binding beside the
+   * template's own in a list the template has, and a cron beside the template's own.
+   */
+  kept?: Json;
 };
 
 /** The two address vars this command keeps but never sets. */
 const HOST_VARS = ["TOURS_HOST", "APP_HOST"] as const;
 
 /**
- * Vars wrangler.jsonc does not carry, which an install may set by hand and `update` must
- * not drop. IMG_HOST, the optional third address, is one of them: an install sets it by
- * hand beside TOURS_HOST and APP_HOST.
+ * The top-level settings of wrangler.deploy.jsonc this command sets itself: the name, the
+ * address (routes), workers.dev, and the vars (merged on their own). Every other setting
+ * either comes from wrangler.jsonc (a setting the template has) or is the install's own.
  */
-const KEPT_VARS = [
+const OWNED_KEYS = ["name", "routes", "workers_dev", "vars"];
+
+/**
+ * The names of every Worker secret the app reads. A secret lives on the Worker, set with
+ * `wrangler secret put`, never in a Wrangler file: one written as a var in either file is
+ * warned about by name and never copied into the file this command writes. A deploy keeps
+ * the Worker's secrets, and this command never puts (except SETUP_CODE in setup), deletes
+ * or reads a secret's value.
+ */
+export const SECRET_NAMES = ["SETUP_CODE", "SMTP_PASSWORD", "SMTP2_PASSWORD", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"] as const;
+
+/**
+ * The vars wrangler.jsonc does not carry which the app is known to read, set by hand on an
+ * install that wants them. `update` keeps every var the install's file holds, these and any
+ * other; the list is what the pinned test in test/node-setup-cloudflare.test.ts checks the
+ * app's settings against, so a new setting has to be classified here or in SECRET_NAMES.
+ * IMG_HOST, the optional third address, is one of them: an install sets it by hand beside
+ * TOURS_HOST and APP_HOST.
+ */
+export const KEPT_VARS = [
   "STORAGE_ALLOWANCE_BYTES", "SITE_HOST", "INVITE_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS", "HOME_URL", "SOURCE_URL",
   // The credit line (src/credit.ts): CREDIT_LINE=off shows no "Made with Mythicshot" line.
   "CREDIT_LINE",
@@ -233,7 +265,63 @@ const KEPT_VARS = [
   // The account and the private bucket of uploads straight to storage (src/direct.ts), beside
   // the key pair, which is two secrets, never vars.
   "R2_ACCOUNT_ID", "R2_PRIVATE_BUCKET",
+  // The billing vars (src/billing-rules.ts), beside the two Stripe keys, which are secrets.
+  "STRIPE_PRICE_ID", "STRIPE_PUBLISHABLE_KEY", "STRIPE_PRICE_ID_YEARLY", "STRIPE_PRICE_ID_PERSONAL",
+  // The removal switch of the billing sweep (src/removal-rules.ts).
+  "BILLING_REMOVAL",
+  // The audit trim (src/audit-trim.ts).
+  "AUDIT_KEEP_DAYS", "AUDIT_TRIM", "AUDIT_TRIM_ALLOW_DUE",
 ] as const;
+
+/** A binding list: an array whose entries carry a "binding" name, such as d1_databases or r2_buckets. */
+function bindingNames(list: unknown): Set<string> {
+  const names = new Set<string>();
+  if (Array.isArray(list)) for (const x of list) if (x && typeof x === "object" && typeof x.binding === "string") names.add(x.binding);
+  return names;
+}
+
+function isBindingList(list: unknown): boolean {
+  return Array.isArray(list) && list.length > 0 && bindingNames(list).size > 0;
+}
+
+/**
+ * What of the install's file `c` this command does not set itself, measured against the
+ * template `base`: see Install.kept. Undefined when there is nothing.
+ */
+function keptFrom(c: Json, base: Json): Json | undefined {
+  const kept: Json = {};
+  for (const [key, value] of Object.entries(c)) {
+    if (OWNED_KEYS.includes(key)) continue;
+    if (!Object.hasOwn(base, key)) {
+      kept[key] = value;
+    } else if (isBindingList(base[key]) && Array.isArray(value)) {
+      const own = bindingNames(base[key]);
+      const extra = value.filter((x) => x && typeof x === "object" && typeof x.binding === "string" && !own.has(x.binding));
+      if (extra.length > 0) kept[key] = extra;
+    } else if (key === "triggers" && value && Array.isArray(value.crons)) {
+      const own: unknown[] = Array.isArray(base.triggers?.crons) ? base.triggers.crons : [];
+      const extra = value.crons.filter((x: unknown) => !own.includes(x));
+      if (extra.length > 0) kept[key] = { crons: extra };
+    }
+    // Any other setting the template has is the template's: it comes from the new wrangler.jsonc.
+  }
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+/** `c` (the template with the install's names) with the kept settings put back in: the reverse of keptFrom. */
+function putBack(c: Json, kept: Json): void {
+  for (const [key, value] of Object.entries(kept)) {
+    if (key === "triggers" && c.triggers && typeof c.triggers === "object" && Array.isArray(value?.crons)) {
+      const own: unknown[] = Array.isArray(c.triggers.crons) ? c.triggers.crons : [];
+      c.triggers = { ...c.triggers, crons: [...own, ...value.crons.filter((x: unknown) => !own.includes(x))] };
+    } else if (Array.isArray(c[key]) && Array.isArray(value)) {
+      const own = bindingNames(c[key]);
+      c[key] = [...c[key], ...value.filter((x: Json) => !own.has(x.binding))];
+    } else {
+      c[key] = value;
+    }
+  }
+}
 
 /** The comment line in wrangler.deploy.jsonc that records a confirmed address not attached yet. */
 const PENDING_LINE = /^\/\/ setup:cloudflare: address (\S+) confirmed, not attached yet; attached before: (\S+)$/m;
@@ -284,9 +372,17 @@ export function readInstall(root: string): Install | null {
   const hostVars: Record<string, unknown> = {};
   for (const key of HOST_VARS) if (c.vars && Object.hasOwn(c.vars, key)) hostVars[key] = c.vars[key];
   if (Object.values(hostVars).some((v) => v !== "")) install.hostVars = hostVars;
+  // Every other var, whatever its name: a name this command has never heard of is kept too.
   const keptVars: Record<string, unknown> = {};
-  for (const key of KEPT_VARS) if (c.vars && Object.hasOwn(c.vars, key)) keptVars[key] = c.vars[key];
+  const vars: Json = c.vars && typeof c.vars === "object" && !Array.isArray(c.vars) ? c.vars : {};
+  for (const [key, value] of Object.entries(vars)) {
+    if (key === "PUBLIC_IMAGE_BASE" || (HOST_VARS as readonly string[]).includes(key) || (SECRET_NAMES as readonly string[]).includes(key)) continue;
+    keptVars[key] = value;
+  }
   if (Object.keys(keptVars).length > 0) install.keptVars = keptVars;
+  const basePath = join(root, BASE_CONFIG);
+  const kept = keptFrom(c, existsSync(basePath) ? readJsonc(basePath) : {});
+  if (kept) install.kept = kept;
   const pending = readFileSync(path, "utf8").match(PENDING_LINE);
   if (pending) {
     const previous = pending[2] === "none" ? null : pending[2];
@@ -314,32 +410,25 @@ export function deployConfigText(root: string, install: Install & { databaseId: 
   if (install.domain) c.routes = [{ pattern: install.domain, custom_domain: true }];
   else delete c.routes;
   // The two address vars stay empty, as in wrangler.jsonc, unless the install's own file
-  // had them set by hand: then they are written back exactly as they were.
-  // A storage allowance, a link host (SITE_HOST), who to ask for an invite
-  // (INVITE_CONTACT), the app's download page (DOWNLOAD_URL), a sign-in lifetime
-  // (SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS, CONNECTION_MAX_DAYS), the site's home page
-  // (HOME_URL), the address of the copy's source code (SOURCE_URL), the credit line (CREDIT_LINE), a mail var or the operator's
-  // address for the monitor's mails (OPERATOR_MAIL_TO) set by hand in the install's file is written
-  // back as it was, too.
+  // had them set by hand: then they are written back exactly as they were. Every other var
+  // the install's file holds (keptVars, whatever its name) is written back as it was, too.
   c.vars = { ...(c.vars ?? {}), PUBLIC_IMAGE_BASE: install.publicImageBase, ...(install.hostVars ?? {}), ...(install.keptVars ?? {}) };
-  // A mail password is a secret: one written as a var in the template is never copied (main warns of it).
-  for (const name of PASSWORD_VARS) delete c.vars[name];
-  // The signing key pair of uploads straight to storage likewise: secrets, never copied as vars.
-  for (const name of KEY_SECRET_VARS) delete c.vars[name];
+  // A secret written as a var in the template is never copied (main warns of it); readInstall
+  // already leaves one out of the install's own vars.
+  for (const name of SECRET_NAMES) delete c.vars[name];
+  // The schedule, other bindings and other settings the install's file had are put back.
+  if (install.kept) putBack(c, install.kept);
   const pending =
     install.domain && install.pending
       ? `// setup:cloudflare: address ${install.domain} confirmed, not attached yet; attached before: ${install.pending.previous ?? "none"}\n`
       : "";
   return (
     "// This install's Wrangler configuration, written by `npm run setup:cloudflare` from\n" +
-    "// wrangler.jsonc. Ignored by Git; holds no secret. `update` rewrites it, keeping the\n" +
-    "// name, database id, address, PUBLIC_IMAGE_BASE, TOURS_HOST, APP_HOST, IMG_HOST,\n" +
-    "// STORAGE_ALLOWANCE_BYTES, SITE_HOST, INVITE_CONTACT, DOWNLOAD_URL, the sign-in\n" +
-    "// lifetimes SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and CONNECTION_MAX_DAYS, and\n" +
-    "// HOME_URL, SOURCE_URL and CREDIT_LINE, and the mail vars MAIL_MODE, MAIL_FROM, SMTP_HOST,\n" +
-    "// SMTP_PORT, SMTP_USER, SMTP2_HOST, SMTP2_PORT and SMTP2_USER (the mail passwords\n" +
-    "// are secrets), OPERATOR_MAIL_TO, and R2_ACCOUNT_ID and R2_PRIVATE_BUCKET (the\n" +
-    "// signing key pair beside them, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY, is secrets).\n" +
+    "// wrangler.jsonc. Ignored by Git; holds no secret. `update` rewrites it from the new\n" +
+    "// wrangler.jsonc and keeps every var, binding, schedule (triggers) and other setting\n" +
+    "// in this file that the command does not set itself. Secrets (the setup code, the mail\n" +
+    "// passwords, the Stripe keys, the R2 key pair) are set with `npx wrangler secret put`,\n" +
+    "// never written here.\n" +
     pending +
     JSON.stringify(c, null, 2) +
     "\n"
@@ -821,6 +910,7 @@ async function setup(io: Io, o: Options): Promise<void> {
     publicImageBase: existing?.publicImageBase ?? "",
     ...(existing?.hostVars ? { hostVars: existing.hostVars } : {}),
     ...(existing?.keptVars ? { keptVars: existing.keptVars } : {}),
+    ...(existing?.kept ? { kept: existing.kept } : {}),
     ...(domain !== null && (newDomain || pendingBefore) ? { pending: { previous: newDomain ? attachedBefore : pendingBefore!.previous } } : {}),
   };
   const configChanged = writeConfig(io, o, deployConfigText(io.root, install));
@@ -995,7 +1085,20 @@ export function keyVarLine(name: string, file: string): string {
   return `WARNING: ${name} is written as a var in ${file}, where anyone who sees the file or the dashboard can read it. Make a new key in the Cloudflare dashboard and delete this one, set the new one with \`npx wrangler secret put ${name} --config ${DEPLOY_CONFIG}\`, and delete the line. A run that writes the file (setup or update, without --dry-run) leaves it out of it.`;
 }
 
-/** The mail passwords and the signing key pair each of the two files holds as vars, as warnings; none for a file that holds none or cannot be read. */
+/**
+ * The warning for any other secret (SECRET_NAMES: the Stripe keys, the setup code) written as a
+ * var in `file`, by name only, as passwordVarLine words it for a password.
+ */
+export function secretVarLine(name: string, file: string): string {
+  const renew = name === "SETUP_CODE" ? "If setup is not finished yet, make a new code with `npm run setup:cloudflare -- --new-setup-code`" : "Roll it in the Stripe dashboard, set the new one";
+  const how = name === "SETUP_CODE" ? "" : ` with \`npx wrangler secret put ${name} --config ${DEPLOY_CONFIG}\``;
+  return `WARNING: ${name} is written as a var in ${file}, where anyone who sees the file or the dashboard can read it. ${renew}${how}, and delete the line. A run that writes the file (setup or update, without --dry-run) leaves it out of it.`;
+}
+
+/** The secrets that are neither a mail password nor half of the signing key pair. */
+const OTHER_SECRET_VARS = SECRET_NAMES.filter((n) => !(PASSWORD_VARS as readonly string[]).includes(n) && !(KEY_SECRET_VARS as readonly string[]).includes(n));
+
+/** The secrets (mail passwords, the signing key pair, the others) each of the two files holds as vars, as warnings; none for a file that holds none or cannot be read. */
 function passwordVarLines(root: string): string[] {
   const lines: string[] = [];
   for (const file of [BASE_CONFIG, DEPLOY_CONFIG]) {
@@ -1010,6 +1113,7 @@ function passwordVarLines(root: string): string[] {
     if (vars === null || typeof vars !== "object") continue;
     for (const name of PASSWORD_VARS) if (Object.hasOwn(vars as object, name)) lines.push(passwordVarLine(name, file));
     for (const name of KEY_SECRET_VARS) if (Object.hasOwn(vars as object, name)) lines.push(keyVarLine(name, file));
+    for (const name of OTHER_SECRET_VARS) if (Object.hasOwn(vars as object, name)) lines.push(secretVarLine(name, file));
   }
   return lines;
 }

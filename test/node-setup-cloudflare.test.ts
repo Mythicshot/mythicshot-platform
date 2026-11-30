@@ -5,9 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkDomain, checkName, DEPLOY_CONFIG, isCustomDomainFailure, keyVarLine, main, parseArgs, passwordVarLine, readInstall, stripJsonComments, wranglerError, type Io, type WranglerResult } from "../scripts/setup-cloudflare.ts";
+import { checkDomain, checkName, DEPLOY_CONFIG, isCustomDomainFailure, KEPT_VARS, keyVarLine, main, parseArgs, passwordVarLine, readInstall, SECRET_NAMES, secretVarLine, stripJsonComments, wranglerError, type Io, type WranglerResult } from "../scripts/setup-cloudflare.ts";
+import { HOST_ROLES } from "../src/hosts.ts";
+import { LIFETIME_SETTINGS } from "../src/lifetimes.ts";
+import { ADMIN_SETTINGS } from "../src/node/admin.ts";
+import { NODE_SETTINGS } from "../src/node/config.ts";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
+/** What the first lines of wrangler.deploy.jsonc say `update` keeps. */
+const KEPT_HEADER = "keeps every var, binding, schedule (triggers) and other setting";
 const DB_ID = "11111111-2222-3333-4444-555555555555";
 
 type Call = { args: string[]; input?: string };
@@ -858,7 +864,7 @@ describe("the two address settings (TOURS_HOST and APP_HOST)", () => {
       expect(readInstall(first.root)).toEqual({ name: "demo-platform", domain: null, databaseId: DB_ID, publicImageBase: "", keptVars: { STORAGE_ALLOWANCE_BYTES: value } });
     }
     // The file's own first lines say it is kept.
-    expect(readFileSync(path, "utf8").split("\n").slice(0, 4).join("\n")).toContain("STORAGE_ALLOWANCE_BYTES");
+    expect(readFileSync(path, "utf8").split("\n").slice(0, 4).join(" ")).toContain(KEPT_HEADER);
   });
 
   it("update keeps a hand-set SITE_HOST, alone and beside a storage allowance", async () => {
@@ -887,7 +893,7 @@ describe("the two address settings (TOURS_HOST and APP_HOST)", () => {
       expect(readInstall(first.root)?.keptVars, written).toEqual(values);
     }
     // The file's own first lines say it is kept.
-    expect(readFileSync(path, "utf8").split("\n").slice(0, 4).join("\n")).toContain("SITE_HOST");
+    expect(readFileSync(path, "utf8").split("\n").slice(0, 4).join(" ")).toContain(KEPT_HEADER);
   });
 
   it("update keeps a hand-set INVITE_CONTACT, DOWNLOAD_URL or HOME_URL, alone and beside the other kept vars", async () => {
@@ -933,10 +939,7 @@ describe("the two address settings (TOURS_HOST and APP_HOST)", () => {
       expect(readInstall(first.root)?.keptVars, written).toEqual(values);
     }
     // The file's own first lines say it is kept.
-    expect(readFileSync(path, "utf8").split("\n").slice(0, 4).join("\n")).toContain("INVITE_CONTACT");
-    expect(readFileSync(path, "utf8").split("\n").slice(0, 4).join("\n")).toContain("DOWNLOAD_URL");
-    expect(readFileSync(path, "utf8").split("\n").slice(0, 5).join("\n")).toContain("CONNECTION_MAX_DAYS");
-    expect(readFileSync(path, "utf8").split("\n").slice(0, 6).join("\n")).toContain("HOME_URL");
+    expect(readFileSync(path, "utf8").split("\n").slice(0, 4).join(" ")).toContain(KEPT_HEADER);
   });
 
   it("update keeps a hand-set IMG_HOST beside the two addresses", async () => {
@@ -957,7 +960,7 @@ describe("the two address settings (TOURS_HOST and APP_HOST)", () => {
       expect((text(h.out) + text(h.err)).toLowerCase(), argv.join(" ")).not.toContain("made-up");
     }
     expect(readInstall(first.root)?.keptVars).toEqual({ IMG_HOST: "made-up-img.example.com" });
-    expect(readFileSync(path, "utf8").split("\n").slice(0, 4).join("\n")).toContain("IMG_HOST");
+    expect(readFileSync(path, "utf8").split("\n").slice(0, 4).join(" ")).toContain(KEPT_HEADER);
   });
 
   it("update keeps both empty when they were empty", async () => {
@@ -1065,7 +1068,7 @@ describe("the signing settings of uploads straight to storage (Plan 7a)", () => 
     }
     expect(readInstall(first.root)?.keptVars).toEqual(values);
     // The file's own first lines say they are kept.
-    expect(readFileSync(path, "utf8").split("\n").slice(0, 10).join("\n")).toContain("R2_ACCOUNT_ID and R2_PRIVATE_BUCKET");
+    expect(readFileSync(path, "utf8").split("\n").slice(0, 4).join(" ")).toContain(KEPT_HEADER);
   });
 
   it("either half of the key pair written as a var is warned about, by name only, and not written back", async () => {
@@ -1096,5 +1099,229 @@ describe("the signing settings of uploads straight to storage (Plan 7a)", () => 
     expect(said).toContain(keyVarLine("R2_SECRET_ACCESS_KEY", "wrangler.jsonc"));
     expect(said).not.toContain("made-up");
     expect(deployed(first.root).vars).not.toHaveProperty("R2_SECRET_ACCESS_KEY");
+  });
+});
+
+// Card A1: an update keeps every setting, binding and trigger the install's file has and the
+// command does not own itself, read from the file and merged, never from a list of names.
+describe("update keeps every setting it does not own", () => {
+  const deployed = (root: string) => JSON.parse(stripJsonComments(readFileSync(join(root, DEPLOY_CONFIG), "utf8")));
+  const BASE_VARS = { PUBLIC_IMAGE_BASE: "", TOURS_HOST: "", APP_HOST: "" };
+
+  /** An install whose file then gets `edit` applied to its parsed form, written back as plain JSON. */
+  async function installThenEdit(edit: (c: Record<string, any>) => void, setupArgs: string[] = ["--yes"]) {
+    const account = fakeAccount();
+    const first = harness(account);
+    expect(await first.run(...setupArgs)).toBe(0);
+    const c = deployed(first.root);
+    edit(c);
+    writeFileSync(join(first.root, DEPLOY_CONFIG), JSON.stringify(c, null, 2) + "\n");
+    return { account, root: first.root };
+  }
+
+  it("keeps the vars the old list of names left out: the removal switch, the audit settings, the Stripe vars, and a name it has never heard of", async () => {
+    const hand = {
+      BILLING_REMOVAL: "on",
+      AUDIT_KEEP_DAYS: "400",
+      AUDIT_TRIM: "on",
+      AUDIT_TRIM_ALLOW_DUE: "5000",
+      STRIPE_PRICE_ID: "price_made_up_monthly",
+      STRIPE_PUBLISHABLE_KEY: "pk_test_made_up",
+      STRIPE_PRICE_ID_YEARLY: "price_made_up_yearly",
+      STRIPE_PRICE_ID_PERSONAL: "price_made_up_personal",
+      R2_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+      R2_PRIVATE_BUCKET: "made-up-private",
+      A_SETTING_ADDED_LATER: "made-up-later",
+      A_JSON_SETTING: { made: "up", n: 3 },
+    };
+    const { account, root } = await installThenEdit((c) => Object.assign(c.vars, hand));
+    for (const argv of [["update", "--yes"], ["--yes"], ["status"], ["update", "--yes"]]) {
+      const h = harness(account, { root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(0);
+      expect(deployed(root).vars, argv.join(" ")).toEqual({ ...BASE_VARS, ...hand });
+      expect((text(h.out) + text(h.err)).toLowerCase(), argv.join(" ")).not.toContain("made");
+    }
+  });
+
+  it("keeps the schedule, extra bindings and other Wrangler settings the template does not have", async () => {
+    const extras = {
+      triggers: { crons: ["*/15 * * * *", "17 3 * * *"] },
+      keep_vars: true,
+      limits: { cpu_ms: 50 },
+      kv_namespaces: [{ binding: "MADE_UP_KV", id: "abcdef0123456789abcdef0123456789" }],
+    };
+    const extraBucket = { binding: "PRIVATE", bucket_name: "made-up-private" };
+    const extraDb = { binding: "MADE_UP_DB", database_name: "made-up-db", database_id: "99999999-8888-7777-6666-555555555555" };
+    const { account, root } = await installThenEdit(
+      (c) => {
+        Object.assign(c, extras);
+        c.r2_buckets.push(extraBucket);
+        c.d1_databases.push(extraDb);
+      },
+      ["--yes", "--domain", "tours.example.com", "--replace-existing-domain"],
+    );
+    for (const argv of [["update", "--yes"], ["--yes"], ["update", "--yes"]]) {
+      const h = harness(account, { root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(0);
+      const c = deployed(root);
+      for (const [k, v] of Object.entries(extras)) expect(c[k], `${argv.join(" ")}: ${k}`).toEqual(v);
+      expect(c.r2_buckets, argv.join(" ")).toEqual([
+        { binding: "DRAFTS", bucket_name: "demo-platform-drafts" },
+        { binding: "PUB", bucket_name: "demo-platform-public" },
+        extraBucket,
+      ]);
+      expect(c.d1_databases.map((d: { binding: string }) => d.binding), argv.join(" ")).toEqual(["DB", "MADE_UP_DB"]);
+      expect(c.d1_databases[0].database_id).toBe(DB_ID);
+      expect(c.d1_databases[1]).toEqual(extraDb);
+      // What the command owns is still its own: the name, the address and workers.dev.
+      expect(c.name).toBe("demo-platform");
+      expect(c.routes).toEqual([{ pattern: "tours.example.com", custom_domain: true }]);
+      expect(c.workers_dev).toBe(true);
+      expect((text(h.out) + text(h.err)).toLowerCase(), argv.join(" ")).not.toContain("made-up");
+    }
+  });
+
+  it("takes what the template owns from the new template, and keeps the install's own schedule beside a schedule the template brings", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.triggers = { crons: ["17 3 * * *", "*/15 * * * *"] };
+      c.compatibility_date = "2000-01-01";
+      c.main = "made-up/entry.ts";
+    });
+    // A later version of the template brings a schedule of its own, one cron shared with the install's.
+    const template = join(root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(/"compatibility_date": "[^"]+",/, `$&\n  "triggers": { "crons": ["*/15 * * * *", "0 * * * *"] },`));
+    const base = JSON.parse(stripJsonComments(readFileSync(template, "utf8")));
+    expect(base.triggers.crons).toHaveLength(2);
+    const h = harness(account, { root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    const c = deployed(root);
+    expect(c.triggers).toEqual({ crons: ["*/15 * * * *", "0 * * * *", "17 3 * * *"] });
+    expect(c.main).toBe(base.main);
+    expect(c.compatibility_date).toBe(base.compatibility_date);
+  });
+
+  it("writes the same file on a second update", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.triggers = { crons: ["*/15 * * * *"] };
+      c.vars.BILLING_REMOVAL = "on";
+    });
+    const h1 = harness(account, { root });
+    expect(await h1.run("update", "--yes")).toBe(0);
+    const once = readFileSync(join(root, DEPLOY_CONFIG), "utf8");
+    const h2 = harness(account, { root });
+    expect(await h2.run("update", "--yes")).toBe(0);
+    expect(readFileSync(join(root, DEPLOY_CONFIG), "utf8")).toBe(once);
+    expect(text(h2.out)).toContain(`${DEPLOY_CONFIG} is already up to date: skipped`);
+  });
+
+  it("a dry run of update leaves the file as it was", async () => {
+    const { account, root } = await installThenEdit((c) => {
+      c.triggers = { crons: ["*/15 * * * *"] };
+    });
+    const before = readFileSync(join(root, DEPLOY_CONFIG), "utf8");
+    const h = harness(account, { root });
+    expect(await h.run("update", "--dry-run")).toBe(0);
+    expect(readFileSync(join(root, DEPLOY_CONFIG), "utf8")).toBe(before);
+    expect(changing(h.calls)).toEqual([]);
+  });
+});
+
+describe("secrets in an update", () => {
+  const deployed = (root: string) => JSON.parse(stripJsonComments(readFileSync(join(root, DEPLOY_CONFIG), "utf8")));
+
+  it("an update never puts, deletes or reads a secret's value, and the account's secrets are as they were", async () => {
+    const account = fakeAccount();
+    const first = harness(account);
+    expect(await first.run("--yes")).toBe(0);
+    for (const name of ["STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "SMTP_PASSWORD", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"]) account.secrets.set(name, `made-up-${name}`);
+    const before = new Map(account.secrets);
+    account.pendingMigrations = true;
+    const h = harness(account, { root: first.root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    expect(account.secrets).toEqual(before);
+    for (const c of h.calls) {
+      expect(c.args[0], c.args.join(" ")).not.toBe("secret");
+      expect(c.input, c.args.join(" ")).toBeUndefined();
+    }
+    expect(text(h.out) + text(h.err)).not.toContain("made-up");
+    expect(readFileSync(join(first.root, DEPLOY_CONFIG), "utf8")).not.toContain("made-up");
+  });
+
+  it("every secret name is warned about, by name only, when written as a var, and never written back", async () => {
+    const account = fakeAccount();
+    const first = harness(account);
+    expect(await first.run("--yes")).toBe(0);
+    const path = join(first.root, DEPLOY_CONFIG);
+    const c = deployed(first.root);
+    for (const name of SECRET_NAMES) c.vars[name] = `made-up-${name.toLowerCase()}`;
+    writeFileSync(path, JSON.stringify(c, null, 2));
+    for (const argv of [["status"], ["update", "--yes"]]) {
+      const h = harness(account, { root: first.root });
+      expect(await h.run(...argv), argv.join(" ")).toBe(0);
+      const said = text(h.out) + text(h.err);
+      for (const name of SECRET_NAMES) expect(said, `${argv.join(" ")}: ${name}`).toContain(`WARNING: ${name} is written as a var in ${DEPLOY_CONFIG}`);
+      expect(said.toLowerCase()).not.toContain("made-up");
+    }
+    for (const name of SECRET_NAMES) expect(deployed(first.root).vars, name).not.toHaveProperty(name);
+    expect(readFileSync(path, "utf8")).not.toContain("made-up");
+    expect(secretVarLine("STRIPE_API_KEY", DEPLOY_CONFIG)).toContain("npx wrangler secret put STRIPE_API_KEY --config wrangler.deploy.jsonc");
+  });
+
+  it("a secret written as a var in the checked-in wrangler.jsonc is never copied into the install's file", async () => {
+    const account = fakeAccount();
+    const first = harness(account);
+    const template = join(first.root, "wrangler.jsonc");
+    writeFileSync(template, readFileSync(template, "utf8").replace(/"APP_HOST": ""/, `"APP_HOST": "", "STRIPE_API_KEY": "made-up-key", "SETUP_CODE": "made-up-code"`));
+    expect(await first.run("--yes")).toBe(0);
+    const said = text(first.out) + text(first.err);
+    expect(said).toContain(secretVarLine("STRIPE_API_KEY", "wrangler.jsonc"));
+    expect(said).toContain(secretVarLine("SETUP_CODE", "wrangler.jsonc"));
+    expect(said).not.toContain("made-up");
+    expect(readFileSync(join(first.root, DEPLOY_CONFIG), "utf8")).not.toContain("made-up");
+  });
+});
+
+// Pinned: every setting name the app reads, on the Worker and on Node, is one the setup command
+// knows: a var of the template, a binding of the template, an optional var it keeps (KEPT_VARS),
+// or a secret it never writes (SECRET_NAMES). A new setting fails here until it is classified.
+describe("every setting the app reads is known to setup:cloudflare", () => {
+  const read = (p: string) => readFileSync(join(REPO, p), "utf8");
+  const srcFiles = (dir: string) => filesUnder(join(REPO, dir)).filter((p) => p.endsWith(".ts"));
+  const base = JSON.parse(stripJsonComments(read("wrangler.jsonc")));
+  const bindings = Object.values(base).flatMap((v) => (Array.isArray(v) ? v.filter((x) => x && typeof x.binding === "string").map((x) => x.binding as string) : []));
+  const known = new Set<string>([...Object.keys(base.vars), ...bindings, ...KEPT_VARS, ...SECRET_NAMES]);
+  /** Settings only the Node version reads: it has no Wrangler file, and the Worker never sees them. */
+  const NODE_ONLY = [
+    "CLIENT_ADDRESS_HEADER", // the Worker takes the connecting address Cloudflare gives
+    "DATA_DIR", "PORT", "FILE_STORE", "R2_PUBLIC_BUCKET", // where Node keeps its data and how it listens
+    "MAIL_FOOTER",
+    "DEMO_PLATFORM_ADMIN_FROM", "DEMO_PLATFORM_ADMIN_NAME", // the admin command on the server
+    "RECOVERY_LINKS", // the admin command's recovery links
+  ];
+
+  it("the Worker's settings", () => {
+    const names = new Set<string>();
+    for (const p of srcFiles("src").filter((p) => !/[\\/]src[\\/]node[\\/]/.test(p))) {
+      for (const m of readFileSync(p, "utf8").matchAll(/\benv\.([A-Z][A-Z0-9_]+)\b/g)) names.add(m[1]);
+    }
+    const workerEnv = read("src/cloudflare/entry.ts").match(/type WorkerEnv = [^;]+;/)?.[0] ?? "";
+    expect(workerEnv).not.toBe("");
+    for (const m of workerEnv.matchAll(/\b([A-Z][A-Z0-9_]+)\?:/g)) names.add(m[1]);
+    // The mail settings, read from src/cloudflare/mail.ts as text: that module needs the Worker runtime.
+    const mailVars = [...(read("src/cloudflare/mail.ts").match(/WORKER_MAIL_VARS = \[([^\]]*)\]/)?.[1] ?? "").matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1]);
+    expect(mailVars).toContain("SMTP2_PASSWORD");
+    for (const n of [...mailVars, ...LIFETIME_SETTINGS, ...HOST_ROLES.map((r) => `${r.toUpperCase()}_HOST`)]) names.add(n);
+    expect(names.size).toBeGreaterThan(30);
+    expect([...names].filter((n) => !known.has(n)).sort()).toEqual([]);
+  });
+
+  it("the Node version's settings", () => {
+    const names = new Set<string>([...NODE_SETTINGS, ...ADMIN_SETTINGS]);
+    for (const p of srcFiles("src/node")) for (const m of readFileSync(p, "utf8").matchAll(/\benv\.([A-Z][A-Z0-9_]+)\b/g)) names.add(m[1]);
+    expect([...names].filter((n) => !known.has(n) && !NODE_ONLY.includes(n)).sort()).toEqual([]);
+  });
+
+  it("no name is both a secret and a kept var", () => {
+    expect(KEPT_VARS.filter((n) => (SECRET_NAMES as readonly string[]).includes(n))).toEqual([]);
   });
 });

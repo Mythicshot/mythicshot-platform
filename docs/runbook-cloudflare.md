@@ -95,7 +95,7 @@ Run them as `npm run setup:cloudflare -- <mode> <options>`; the `--` passes the 
 |---|---|
 | `npm run setup:cloudflare` | Sets up, or completes a setup that stopped half-way |
 | `npm run setup:cloudflare -- status` | Shows what exists on the account, whether migrations are pending and whether the setup code is set. Changes nothing |
-| `npm run setup:cloudflare -- update` | Refreshes `wrangler.deploy.jsonc` from the repository's `wrangler.jsonc`, applies new migrations, then deploys. Never touches the setup code or the data |
+| `npm run setup:cloudflare -- update` | Refreshes `wrangler.deploy.jsonc` from the repository's `wrangler.jsonc`, keeping every var, schedule, binding and other setting the install added (see [Update](#update)), applies new migrations, then deploys. Never touches the setup code, another secret or the data |
 | `npm run setup:cloudflare -- --dry-run` | Makes only reading calls and prints every changing command instead. Works with `update` too |
 | `npm run setup:cloudflare -- --yes` | Takes the defaults instead of asking; needed when there is no terminal to ask in |
 | `npm run setup:cloudflare -- --name tours` | Names the install `tours` instead of `demo-platform` (lowercase letters, digits and hyphens, 3 to 56 characters) |
@@ -352,7 +352,9 @@ Keep the code only until you finish the wizard. Neither Wrangler nor the dashboa
 npm ci
 ```
 
-3. Run the update. It refreshes `wrangler.deploy.jsonc` from the new `wrangler.jsonc` (keeping your name, database id, address and `PUBLIC_IMAGE_BASE`, and the vars `TOURS_HOST`, `APP_HOST`, `STORAGE_ALLOWANCE_BYTES`, `SITE_HOST`, `INVITE_CONTACT`, `DOWNLOAD_URL`, `HOME_URL`, `SOURCE_URL`, `CREDIT_LINE`, `SESSION_MAX_DAYS`, `CONNECTION_IDLE_DAYS`, `CONNECTION_MAX_DAYS`, `OPERATOR_MAIL_TO`, `R2_ACCOUNT_ID` and `R2_PRIVATE_BUCKET` when they were set by hand), applies any new migrations, then deploys. Add `--dry-run` to see the commands first. **Unconfirmed:** migrating before deploying assumes each migration only adds to the schema, which holds for the migrations so far.
+3. Run the update. It refreshes `wrangler.deploy.jsonc` from the new `wrangler.jsonc`, applies any new migrations, then deploys. Add `--dry-run` to see the commands first. **Unconfirmed:** migrating before deploying assumes each migration only adds to the schema, which holds for the migrations so far.
+
+What the refresh keeps: your name, database id and address, every var in `wrangler.deploy.jsonc` whatever its name (such as `PUBLIC_IMAGE_BASE`, `TOURS_HOST`, `STORAGE_ALLOWANCE_BYTES`, the mail vars, the Stripe vars, `BILLING_REMOVAL` and the audit trim's vars), a schedule under `triggers` (a cron the new `wrangler.jsonc` also has is listed once), a binding you added beside the template's own, and any other setting the template does not have, such as `keep_vars` or `limits`. What it takes from the new `wrangler.jsonc`: the settings the template has, such as `main`, `compatibility_date` and `observability`, and the template's own bindings `DB`, `DRAFTS` and `PUB` with your names. It never puts, deletes or reads a secret, and a deploy keeps the Worker's secrets. A secret written as a var in either file is named in a warning, never with its value, and left out of the file it writes. A var set only in the Cloudflare dashboard, and not in `wrangler.deploy.jsonc`, is removed by every deploy unless the file has `"keep_vars": true`, so write such a var into the file.
 
 ```sh
 npm run setup:cloudflare -- update
