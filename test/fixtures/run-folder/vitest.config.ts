@@ -6,6 +6,8 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     globalSetup: ["./test/run-folder.ts"],
+    // The probe starts Node and Bash; under the full suite's load that took more than 5 s.
+    testTimeout: 60_000,
     projects: [
       { extends: true, test: { name: "forks", include: ["test/fixtures/run-folder/*.fixture.ts"], pool: "forks" } },
       { extends: true, test: { name: "threads", include: ["test/fixtures/run-folder/*.fixture.ts"], pool: "threads" } },

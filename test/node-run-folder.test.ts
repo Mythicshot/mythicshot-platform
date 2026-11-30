@@ -32,6 +32,12 @@ function outsideWithFile(): string {
   return d;
 }
 
+/** How long the child run may take: two probes of up to 60 s each (their own limit) and vitest's start. */
+const PROBE_BUDGET_MS = 200_000;
+
+/** The last lines of a run's output, for a failure message. */
+const tail = (output: string) => output.trimEnd().split("\n").slice(-40).join("\n");
+
 /** Runs vitest with the probe's config and TEMP, TMP and TMPDIR set to `parent`. */
 function runProbe(parent: string, outside: string): Promise<{ code: number | null; output: string }> {
   const env: NodeJS.ProcessEnv = {};
@@ -42,9 +48,14 @@ function runProbe(parent: string, outside: string): Promise<{ code: number | nul
   let output = "";
   child.stdout.setEncoding("utf8").on("data", (d: string) => (output += d));
   child.stderr.setEncoding("utf8").on("data", (d: string) => (output += d));
+  // Ended before this test's own limit, so a hung run still fails with its output.
+  const budget = setTimeout(() => child.kill(), PROBE_BUDGET_MS);
   return new Promise((done) => {
     child.on("error", (err) => done({ code: null, output: output + err.message }));
-    child.on("close", (code) => done({ code, output }));
+    child.on("close", (code) => {
+      clearTimeout(budget);
+      done({ code, output });
+    });
   });
 }
 
@@ -66,11 +77,11 @@ describe("the run folder", () => {
     const parent = ownParent();
     const outside = outsideWithFile();
     const r = await runProbe(parent, outside);
-    expect(r.code, r.output).toBe(0);
-    expect(r.output).toMatch(/2 passed/);
+    expect(r.code, `the child run failed; its output ends:\n${tail(r.output)}`).toBe(0);
+    expect(r.output, tail(r.output)).toMatch(/2 passed/);
     expect(readdirSync(parent)).toEqual([]);
     expect(existsSync(join(outside, "keep"))).toBe(true);
-  }, 180_000);
+  }, PROBE_BUDGET_MS + 30_000);
 
   it("goes in an absolute folder even when TEMP is relative or empty", () => {
     expect(resolveParent("some-relative-temp")).toBe(resolve("some-relative-temp"));
