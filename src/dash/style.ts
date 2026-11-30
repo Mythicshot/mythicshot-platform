@@ -509,5 +509,9 @@ ${SETTINGS_SKETCH_CSS}/* The Embed box on the Tours page (Plan 11, its approved 
 .embed-box { max-width: 560px; max-height: 100%; overflow-y: auto; }
 .embed-code { display: block; font: 12px/18px var(--font-mono); resize: none; word-break: break-all; }
 .embed-pv { border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: var(--ground); }
-.embed-frame { display: block; width: 100%; aspect-ratio: 16 / 10; border: 0; pointer-events: none; }
+.embed-frame { display: block; width: 100%; max-width: 100%; aspect-ratio: 16 / 10; border: 0; pointer-events: none; }
+/* Its size choice (5j): the two options in the own stamp card's grid of choices, one row, without the dialog's label spacing; the width field narrow, the size it gives beside it; with "Fixed size" the script sets the preview's width through the CSSOM, never wider than the box. */
+.embed-box .corners label { margin: 0; font-weight: 400; }
+.inline .embed-width { flex: 0 1 120px; }
+.embed-dims { color: var(--text-muted); font-size: 14px; font-variant-numeric: tabular-nums; }
 `;

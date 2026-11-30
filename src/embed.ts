@@ -8,8 +8,11 @@
 // picture fills the frame; at any other width the player fits the picture into the frame.
 // Without a usable picture size the shape is 16/10.
 //
-// The Tours page's script carries its own copy of these two functions (EMBED_JS below is put
-// into it), and test/node-dash-tours-embed.test.ts holds the copy to these.
+// The Embed box also offers a fixed size (embedFixedSnippet): a width the founder types, the
+// height following from the same shape. The box keeps that choice only while it is open.
+//
+// The Tours page's script carries its own copy of these functions (EMBED_JS below is put into
+// it), and test/node-dash-tours-embed.test.ts holds the copy to these.
 //
 // Embedding is off unless the site switches it on with the setting EMBEDDING=on
 // (embeddingSetting below; config.embedding, src/ports.ts). Off, a public tour's page and its
@@ -72,7 +75,34 @@ export function embedSnippet(src: string, title: string, shape: { w: number; h: 
   return `<iframe src="${attr(src)}" title="${attr(title)}" width="100%" height="${embedHeight(shape)}" style="width:100%;height:auto;aspect-ratio:${shape.w}/${shape.h};border:0" loading="lazy" allowfullscreen></iframe>`;
 }
 
-/** The same two functions for the Tours page's script (plain ES5, no module). */
+/** The narrowest and the widest fixed size the Embed box takes, in pixels. */
+export const EMBED_WIDTH_MIN = 240;
+export const EMBED_WIDTH_MAX = 2400;
+
+/** A typed width: a whole number from EMBED_WIDTH_MIN to EMBED_WIDTH_MAX in plain digits, spaces around it allowed; anything else is null. */
+export function embedWidthOf(raw: unknown): number | null {
+  if (typeof raw !== "string") return null;
+  const t = raw.trim();
+  if (!/^[0-9]{1,5}$/.test(t)) return null;
+  const n = Number(t);
+  return n >= EMBED_WIDTH_MIN && n <= EMBED_WIDTH_MAX ? n : null;
+}
+
+/** The height a fixed `width` gives the frame in the tour's shape. */
+export const embedFixedHeight = (shape: { w: number; h: number }, width: number): number => Math.round((width * shape.h) / shape.w);
+
+/**
+ * The line for a fixed size: the frame is `width` wide where there is room and never wider than
+ * its container (max-width) where the style is kept, its height following from the shape; where
+ * a website drops the style, the width and height attributes keep it exactly that size. A width
+ * embedWidthOf would refuse is a RangeError: the box never passes one.
+ */
+export function embedFixedSnippet(src: string, title: string, shape: { w: number; h: number }, width: number): string {
+  if (!Number.isInteger(width) || width < EMBED_WIDTH_MIN || width > EMBED_WIDTH_MAX) throw new RangeError("embedFixedSnippet: width");
+  return `<iframe src="${attr(src)}" title="${attr(title)}" width="${width}" height="${embedFixedHeight(shape, width)}" style="width:${width}px;max-width:100%;height:auto;aspect-ratio:${shape.w}/${shape.h};border:0" loading="lazy" allowfullscreen></iframe>`;
+}
+
+/** The same functions for the Tours page's script (plain ES5, no module). */
 export const EMBED_JS = `  // ---- The Embed box's snippet (src/embed.ts) ----
   var EMBED_WIDTH = ${EMBED_REFERENCE_WIDTH};
   var EMBED_CHROME = ${EMBED_CHROME_PX};
@@ -103,5 +133,25 @@ export const EMBED_JS = `  // ---- The Embed box's snippet (src/embed.ts) ----
 
   function embedSnippet(src, title, shape) {
     return "<iframe src=\\"" + embedAttr(src) + "\\" title=\\"" + embedAttr(title) + "\\" width=\\"100%\\" height=\\"" + Math.round((EMBED_WIDTH * shape.h) / shape.w) + "\\" style=\\"width:100%;height:auto;aspect-ratio:" + shape.w + "/" + shape.h + ";border:0\\" loading=\\"lazy\\" allowfullscreen></iframe>";
+  }
+
+  var EMBED_WIDTH_MIN = ${EMBED_WIDTH_MIN};
+  var EMBED_WIDTH_MAX = ${EMBED_WIDTH_MAX};
+
+  function embedWidthOf(raw) {
+    if (typeof raw !== "string") return null;
+    var t = raw.trim();
+    if (!/^[0-9]{1,5}$/.test(t)) return null;
+    var n = Number(t);
+    return n >= EMBED_WIDTH_MIN && n <= EMBED_WIDTH_MAX ? n : null;
+  }
+
+  function embedFixedHeight(shape, width) {
+    return Math.round((width * shape.h) / shape.w);
+  }
+
+  function embedFixedSnippet(src, title, shape, width) {
+    if (typeof width !== "number" || Math.floor(width) !== width || width < EMBED_WIDTH_MIN || width > EMBED_WIDTH_MAX) throw new RangeError("width");
+    return "<iframe src=\\"" + embedAttr(src) + "\\" title=\\"" + embedAttr(title) + "\\" width=\\"" + width + "\\" height=\\"" + embedFixedHeight(shape, width) + "\\" style=\\"width:" + width + "px;max-width:100%;height:auto;aspect-ratio:" + shape.w + "/" + shape.h + ";border:0\\" loading=\\"lazy\\" allowfullscreen></iframe>";
   }
 `;

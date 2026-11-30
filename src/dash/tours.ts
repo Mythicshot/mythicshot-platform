@@ -139,6 +139,17 @@ ${shareHtml(TOUR_SHARING)}
       <h2 id="embed-title" tabindex="-1">Embed this tour</h2>
       <div id="embed-ok" hidden>
         <p class="sub">Paste this code where the tour should appear on your website.</p>
+        <fieldset class="opts"><legend class="field-label">Size</legend>
+        <div class="corners" id="embed-sizes">
+          <label><input type="radio" name="embed-size" id="embed-size-fit" value="fit" checked><span>Fit the page's width</span></label>
+          <label><input type="radio" name="embed-size" id="embed-size-fixed" value="fixed"><span>Fixed size</span></label>
+        </div>
+        </fieldset>
+        <div id="embed-fixed" hidden>
+          <label class="field-label" for="embed-width">Width in pixels</label>
+          <div class="inline"><input class="field embed-width" id="embed-width" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="5" value="880" aria-describedby="embed-dims embed-width-message"><span class="embed-dims" id="embed-dims"></span></div>
+          <p class="message" id="embed-width-message" role="status" aria-live="polite" hidden></p>
+        </div>
         <label class="field-label" for="embed-code">Code</label>
         <textarea class="field embed-code" id="embed-code" readonly rows="4" spellcheck="false" aria-describedby="embed-hint"></textarea>
         <p class="hint" id="embed-hint">The tour takes the width of the column you put it in. Anyone who can see your page can view the tour.</p>
@@ -222,6 +233,8 @@ const toursJs = (embed: boolean) => `(function () {
 ${E(embed, `    embed: "Embed…",
     codeCopied: "Copied.",
     preview: "How it looks",
+    widthBad: "Enter a width from 240 to 2400.",
+    times: " × ",
 `)}${shareText(TOUR_SHARING)}  };
   // A publish, unpublish or delete is driven by at most this many requests.
   var MAX_ROUNDS = 1000;
@@ -968,13 +981,53 @@ ${shareScript(TOUR_SHARING)}
 ${E(embed, `${EMBED_JS}
   // ---- The Embed box ----
 
-  // The tour the box was opened for, while it is open: { id, link (null when it cannot be embedded) }.
+  // The tour the box was opened for, while it is open: { id, link (null when it cannot be
+  // embedded), title, shape, frame (the preview's), width (the last good fixed width) }. The size
+  // chosen lives here and in the box's controls only, and goes with the box.
   var embedding = null;
 
-  // Tab goes round the code, Done and, for a public tour, Copy the code.
+  // Tab goes round the size choice (the checked option alone, as a browser does with a radio
+  // group), the width while "Fixed size" is chosen, the code, Done and Copy the code; for a tour
+  // that cannot be embedded, Done alone.
   function embedOrder() {
     if (embedding === null) return [];
-    return embedding.link !== null ? [$("embed-code"), $("embed-done"), $("embed-copy")] : [$("embed-done")];
+    if (embedding.link === null) return [$("embed-done")];
+    var fixed = $("embed-size-fixed").checked;
+    var list = [fixed ? $("embed-size-fixed") : $("embed-size-fit")];
+    if (fixed) list.push($("embed-width"));
+    return list.concat([$("embed-code"), $("embed-done"), $("embed-copy")]);
+  }
+
+  // The code, the preview's width and the size shown, for the choice and the width as they are
+  // now. A width that cannot be used says so under its field and leaves the last good one.
+  function embedShow() {
+    if (embedding === null || embedding.link === null) return;
+    var fixed = $("embed-size-fixed").checked;
+    var field = $("embed-width");
+    var line = $("embed-width-message");
+    $("embed-fixed").hidden = !fixed;
+    var typed = fixed ? embedWidthOf(field.value) : embedding.width;
+    if (typed === null) {
+      field.setAttribute("aria-invalid", "true");
+      sayIn(line, TEXT.widthBad);
+    } else {
+      field.removeAttribute("aria-invalid");
+      sayIn(line, "");
+      embedding.width = typed;
+    }
+    $("embed-dims").textContent = embedding.width + TEXT.times + embedFixedHeight(embedding.shape, embedding.width);
+    $("embed-code").value = fixed ? embedFixedSnippet(embedding.link, embedding.title, embedding.shape, embedding.width) : embedSnippet(embedding.link, embedding.title, embedding.shape);
+    embedding.frame.style.width = fixed ? embedding.width + "px" : "";
+  }
+
+  // The box's size as it opens: "Fit the page's width", at the reference width, no line.
+  function embedSizeReset() {
+    $("embed-size-fit").checked = true;
+    $("embed-width").value = String(EMBED_WIDTH);
+    $("embed-width").removeAttribute("aria-invalid");
+    sayIn($("embed-width-message"), "");
+    $("embed-dims").textContent = "";
+    $("embed-fixed").hidden = true;
   }
 
   // Embed… in a published tour's More. A public tour with a link gets the code and the preview;
@@ -984,7 +1037,8 @@ ${E(embed, `${EMBED_JS}
     if (working || anyOpen() || !TOUR_ID.test(t.id)) return;
     var link = linkOf(t);
     var open = t.access === "public" && link !== null;
-    embedding = { id: t.id, link: open ? link : null };
+    embedding = { id: t.id, link: open ? link : null, title: String(t.title), shape: null, frame: null, width: EMBED_WIDTH };
+    embedSizeReset();
     $("embed-ok").hidden = !open;
     $("embed-no").hidden = open;
     $("embed-copy").hidden = !open;
@@ -992,7 +1046,6 @@ ${E(embed, `${EMBED_JS}
     pv.textContent = "";
     if (open) {
       var shape = embedShape(t.picture === undefined ? null : t.picture);
-      $("embed-code").value = embedSnippet(link, String(t.title), shape);
       var frame = el("iframe", "embed-frame");
       frame.setAttribute("title", TEXT.preview);
       frame.setAttribute("tabindex", "-1");
@@ -1002,6 +1055,9 @@ ${E(embed, `${EMBED_JS}
       frame.style.aspectRatio = shape.w + " / " + shape.h;
       frame.setAttribute("src", link);
       pv.appendChild(frame);
+      embedding.shape = shape;
+      embedding.frame = frame;
+      embedShow();
     } else $("embed-code").value = "";
     var id = t.id;
     var opened = embedQ.open({
@@ -1013,6 +1069,7 @@ ${E(embed, `${EMBED_JS}
         // The preview stops with the box: its frame goes.
         $("embed-preview").textContent = "";
         $("embed-code").value = "";
+        embedSizeReset();
       },
     });
     if (!opened) embedding = null;
@@ -1042,6 +1099,9 @@ ${E(embed, `${EMBED_JS}
 `)}  function startPage() {
 ${E(embed, `    $("embed-done").addEventListener("click", function () { embedQ.dismiss(); });
     $("embed-copy").addEventListener("click", copyCode);
+    $("embed-size-fit").addEventListener("change", embedShow);
+    $("embed-size-fixed").addEventListener("change", embedShow);
+    $("embed-width").addEventListener("input", embedShow);
 `)}${shareListeners(TOUR_SHARING)}    $("chapters-cancel").addEventListener("click", function () { if (chap !== null) chaptersQ.dismiss(); });
     $("chapters-save").addEventListener("click", saveChapters);
     [${shareRepeatIds(TOUR_SHARING)}, "chapters-cancel", "chapters-save", ${E(embed, `"embed-done", "embed-copy", `)}"delete-keep", "delete-go"].forEach(function (id) { noRepeat($(id)); });

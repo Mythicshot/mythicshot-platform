@@ -128,6 +128,11 @@ const TOURS_WORDING = [
   // The Embed box (Plan 11, its approved mockup).
   "Embed this tour",
   "Paste this code where the tour should appear on your website.",
+  // Its size choice (5j): the legend, the two options and the width's label, proposed for the owner's approval.
+  "Size",
+  "Fit the page's width",
+  "Fixed size",
+  "Width in pixels",
   "Code",
   "The tour takes the width of the column you put it in. Anyone who can see your page can view the tour.",
   "How it looks",
@@ -201,6 +206,9 @@ const TOURS_TEXT: Record<string, string> = {
   embed: "Embed…",
   codeCopied: "Copied.",
   preview: "How it looks",
+  // The Embed box's size choice (5j, proposed for the owner's approval): the line under a width it cannot use, and the mark between the width and the height.
+  widthBad: "Enter a width from 240 to 2400.",
+  times: " × ",
   // Who can view a tour: the mockups' words, and (marked) those proposed for the owner's approval.
   anyone: "Anyone with the link",
   onePerson: "1 person",
@@ -268,6 +276,10 @@ const CLASS_NAMES = [
   '" width="100%" height="',
   '" style="width:100%;height:auto;aspect-ratio:',
   ';border:0" loading="lazy" allowfullscreen></iframe>',
+  // And its fixed size (5j): the width and height as numbers, the style's width in pixels.
+  '" width="',
+  '" height="',
+  '" style="width:',
 ];
 
 /** A script's TEXT object, read from the script's own text. */
@@ -532,6 +544,9 @@ describe("the dashboard's pages and files", () => {
     // through the CSSOM, that frame's aspectRatio, from embedShape's two whole numbers.
     const PREVIEW_SRC = 'frame.setAttribute("src", link);';
     const PREVIEW_SHAPE = 'frame.style.aspectRatio = shape.w + " / " + shape.h;';
+    // And, for the box's "Fixed size" (5j), that frame's width in pixels, from a width embedWidthOf checked as a whole number from 240 to 2400, or none.
+    const PREVIEW_WIDTH = 'embedding.frame.style.width = fixed ? embedding.width + "px" : "";';
+    expect(TOURS_JS.split(PREVIEW_WIDTH)).toHaveLength(2);
     expect(TOURS_JS.split(PREVIEW_SRC)).toHaveLength(2);
     // And sandboxes that one frame, once: scripts in an opaque origin, never allow-same-origin.
     expect(TOURS_JS.split('frame.setAttribute("sandbox", "allow-scripts");')).toHaveLength(2);
@@ -545,7 +560,7 @@ describe("the dashboard's pages and files", () => {
     expect(SETTINGS_JS.split(SKETCH_ACCENT)).toHaveLength(2);
     expect(SETTINGS_JS).toContain("var accent = brandOn && oneColour() && colour !== null ? colour : SKETCH_ACCENT;");
     for (const [path, whole] of [["/dash/dash.js", DASH_JS], ...DASH_PAGES.map((p) => [p.path, p.script.body])]) {
-      const js = path === "/tours" ? whole.replace(PREVIEW_SRC, "").replace(PREVIEW_SHAPE, "") : path === "/settings" ? whole.replace(SKETCH_ACCENT, "") : whole;
+      const js = path === "/tours" ? whole.replace(PREVIEW_SRC, "").replace(PREVIEW_SHAPE, "").replace(PREVIEW_WIDTH, "") : path === "/settings" ? whole.replace(SKETCH_ACCENT, "") : whole;
       expect(js, path).not.toMatch(/setAttribute\(\s*["'](?:style|on[a-z]+|src|srcdoc)["']/);
       expect(js, path).not.toMatch(/cssText|setProperty\(|\[\s*["']style["']\s*\]/);
       const widths = path === "/storage" || path === "/admin" ? js.replace(/\.style\.width = /g, "") : js;
@@ -661,7 +676,7 @@ describe("the dashboard's pages and files", () => {
       for (const m of messages.filter((e) => e.id !== "dash-load")) expect(m.hidden, `${s.path} #${m.id}`).toBe(true);
       for (const h of all.filter((e) => e.tagName === "h1" || e.tagName === "h2")) expect(h.getAttribute("tabindex"), `${s.path} #${h.id}`).toBe("-1");
     }
-    expect(new FakeDocument(TOURS_HTML).root.all().filter((e) => /\bmessage\b/.test(e.className) && e.parent?.tagName !== "noscript").map((m) => m.id).sort()).toEqual(["chapters-message", "delete-message", "embed-message", "share-add-message", "share-message", "tours-message"]);
+    expect(new FakeDocument(TOURS_HTML).root.all().filter((e) => /\bmessage\b/.test(e.className) && e.parent?.tagName !== "noscript").map((m) => m.id).sort()).toEqual(["chapters-message", "delete-message", "embed-message", "embed-width-message", "share-add-message", "share-message", "tours-message"]);
     expect(DASH_CSS).not.toMatch(/\.message \{[^}]*min-height/);
     // The last column's header has a name a screen reader reads and the eye does not see.
     expect(DASH_CSS).toMatch(/\.vh \{[^}]*position: absolute;[^}]*clip: rect\(0 0 0 0\);/);

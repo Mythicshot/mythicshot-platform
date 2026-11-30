@@ -61,6 +61,9 @@ describe("the Tours page with embedding off", () => {
     ]);
     expect(() => tab.$("embed-dialog")).toThrow();
     expect(tab.shows().join(" ")).not.toMatch(/embed/i);
+    // Nor the box's size choice (5j): no radio button, field or line of it.
+    for (const id of ["embed-sizes", "embed-size-fit", "embed-size-fixed", "embed-fixed", "embed-width", "embed-dims", "embed-width-message"]) expect(() => tab.$(id), id).toThrow();
+    expect(tab.doc.root.all().filter((e) => e.tagName === "input" && e.getAttribute("name") === "embed-size")).toEqual([]);
   });
 
   it("opens Sharing… and Chapters… as with it on", async () => {
