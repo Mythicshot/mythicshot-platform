@@ -233,8 +233,8 @@ describe("the Settings page", () => {
     expect(SETTINGS_JS).not.toMatch(/setAttribute\("(?:style|on[a-z]+|src|srcdoc|href)"/);
     // The one style the script sets: the preview's accent through the CSSOM (test/dash.test.ts holds it to its one statement).
     expect(SETTINGS_JS.replace('$("pv").style.setProperty("--pv-accent", accent);', "")).not.toMatch(/\.on[a-z]+\s*=|\.href\s*=|\.style\b/);
-    // The only addresses it sets: the logo's two pictures, to the session's own logo address with a version of 32 hex digits.
-    expect([...SETTINGS_JS.matchAll(/\.src = ([^;]+);/g)].map((m) => m[1])).toEqual(['LOGO_PATH + "?v=" + logo.version', 'LOGO_PATH + "?v=" + logo.version']);
+    // The only addresses it sets: the logo's two pictures, to the session's own logo address with a version of 32 hex digits, or none.
+    expect([...SETTINGS_JS.matchAll(/\.src = ([^;]+);/g)].map((m) => m[1])).toEqual(['LOGO_PATH + "?v=" + logo.version', 'LOGO_PATH + "?v=" + logo.version', '""', '""']);
     expect(SETTINGS_JS).toContain("var VERSION = /^[0-9a-f]{32}$/;");
     expect(SETTINGS_JS).toContain("VERSION.test(d.logo.version)");
     // The page's own part of the stylesheet, after the shared rules, with no colour of its own.

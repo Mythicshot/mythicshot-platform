@@ -16,6 +16,7 @@ import { tourForServing } from "../src/access.ts";
 import { newId, newLinkId } from "../src/auth.ts";
 import { BILLING_COLUMNS_SQL, DAY, TRIAL_MS, type BillingRow } from "../src/billing-rules.ts";
 import { isBeforeBrand } from "../src/brand-db.ts";
+import { COLOR_TOKENS } from "../src/brand-tokens.ts";
 import { SHARE_LOOKUP_CALLS, SHARE_PAGE_CSP, sharePageHtml, type ShareItem } from "../src/media-page.ts";
 import { onlineItemFiles } from "../src/media.ts";
 import { NOT_FOUND_HTML, contentSecurityPolicy, pageHtml, pageTour, type PageData } from "../src/page.ts";
@@ -29,8 +30,14 @@ import {
   BRAND_PATH,
   LIMITS_BRAND,
   brandAllowedSql,
+  BRAND_LABEL_MAX,
+  BRAND_LOGO_CSS,
   brandCss,
+  brandCssPath,
+  brandLabel,
   brandOf,
+  contrastOf,
+  linkSchemes,
   brandRuleOf,
   brandSql,
   normaliseLink,
@@ -235,22 +242,53 @@ describe("the pieces", () => {
   it("brandOf takes only what brandSql writes: a whole logo, a stored link, a colour as #rrggbb", () => {
     const logo = { name: "a".repeat(32), type: "png", width: 300, height: 60 };
     const json = (o: unknown) => JSON.stringify(o);
-    expect(brandOf(json({ name: "Co", logo: logo.name, type: "png", width: 300, height: 60, link: "https://www.example.com/", colour: "#0f766e" }))).toEqual({ name: "Co", logo, link: "https://www.example.com/", colour: "#0f766e" });
-    expect(brandOf(json({ name: "Co", logo: logo.name, type: "gif", width: 300, height: 60, link: null, colour: null }))).toBeNull();
-    expect(brandOf(json({ name: "Co", logo: logo.name, type: "png", width: 300, height: 60, link: "http://x.example/", colour: "red" }))).toEqual({ name: "Co", logo, link: null, colour: null });
-    expect(brandOf(json({ name: "Co", logo: null, colour: "#0F766E" }))).toBeNull();
+    expect(brandOf(json({ logo: logo.name, type: "png", width: 300, height: 60, link: "https://www.example.com/", colour: "#0f766e" }))).toEqual({ logo, link: "https://www.example.com/", colour: "#0f766e" });
+    // A name in the value is never taken: nothing of a page names the workspace.
+    expect(brandOf(json({ name: "Co", logo: logo.name, type: "png", width: 300, height: 60, link: null, colour: null }))).toEqual({ logo, link: null, colour: null });
+    expect(brandSql({}, "t.workspace_id")).not.toMatch(/\bname\b/);
+    expect(brandSql({ billing: BILLING_ALL }, "t.workspace_id")).not.toContain("workspace.name");
+    // The logo's accessible name: the link's host name, at most 120 characters, else "Logo".
+    expect(brandLabel({ link: "https://cowfee.com/about" })).toBe("cowfee.com");
+    expect(brandLabel({ link: "https://WWW.Cowfee.com/" })).toBe("www.cowfee.com");
+    expect(brandLabel({ link: null })).toBe("Logo");
+    expect(brandLabel({ link: `https://${"a".repeat(60)}.${"b".repeat(60)}.example/` })).toHaveLength(BRAND_LABEL_MAX);
+    expect(brandOf(json({ logo: logo.name, type: "gif", width: 300, height: 60, link: null, colour: null }))).toBeNull();
+    expect(brandOf(json({ logo: logo.name, type: "png", width: 300, height: 60, link: "http://x.example/", colour: "red" }))).toEqual({ logo, link: null, colour: null });
+    expect(brandOf(json({ logo: null, colour: "#0F766E" }))).toBeNull();
     for (const v of [null, undefined, 1, "", "not json", "[]", "{}"]) expect(brandOf(v), String(v)).toBeNull();
     expect(shownSize({ width: 300, height: 60 }, 24, 200)).toEqual({ width: 120, height: 24 });
     expect(shownSize({ width: 2000, height: 100 }, 24, 200)).toEqual({ width: 200, height: 10 });
     expect(shownSize({ width: 2048, height: 1 }, 24, 200)).toEqual({ width: 200, height: 1 });
   });
 
-  it("an image page's stylesheet is written from its address alone: the logo's box, and a colour for the links", async () => {
-    expect(brandCss("plain.css")).toBe(".top .brand { display: inline-flex; align-items: center; }\n.top .brand img { display: block; }\n");
-    expect(brandCss("0f766e.css")).toBe(`${brandCss("plain.css")}:root { --accent-text: #0f766e; }\n`);
-    for (const bad of ["0F766E.css", "0f766.css", "x.css", "0f766e.css;", "plain.js"]) expect(brandCss(bad), bad).toBeNull();
+  it("an image page's stylesheet is written from its address alone: the logo's box with a logo, and the links' colour only in the schemes where it is readable", async () => {
+    const LIGHT = (c: string) => `@media not all and (prefers-color-scheme: dark) { :root { --accent-text: ${c}; } }\n`;
+    const DARK = (c: string) => `@media (prefers-color-scheme: dark) { :root { --accent-text: ${c}; } }\n`;
+    expect(BRAND_LOGO_CSS).toBe(".top .brand { display: inline-flex; align-items: center; min-width: 0; }\n.top .brand img { display: block; max-width: 100%; height: auto; }\n");
+    expect(brandCss("logo.css")).toBe(BRAND_LOGO_CSS);
+    // The page's own tokens, as both schemes have them.
+    const token = (n: string) => COLOR_TOKENS.find((t) => t.name === n)!;
+    const passes = (c: string, scheme: "light" | "dark") => ["ground", "surface"].every((n) => contrastOf(c, token(n)[scheme]) >= 4.5);
+    // Near-white: dark only. Near-black: light only. A mid teal: light only (3.3:1 on the dark ground). The brand's own purple: light only.
+    const cases: [string, boolean, boolean][] = [["#fafafa", false, true], ["#050505", true, false], ["#0f766e", true, false], ["#6d4ae8", true, false], ["#f5b841", false, true]];
+    for (const [c, light, dark] of cases) {
+      expect([passes(c, "light"), passes(c, "dark")], c).toEqual([light, dark]);
+      expect(linkSchemes(c), c).toEqual({ light, dark });
+      const rules = (light ? LIGHT(c) : "") + (dark ? DARK(c) : "");
+      expect(brandCss(`${c.slice(1)}.css`), c).toBe(rules);
+      expect(brandCss(`logo-${c.slice(1)}.css`), c).toBe(BRAND_LOGO_CSS + rules);
+    }
+    // A colour readable in neither keeps the default link colour in both.
+    expect(linkSchemes("#808080")).toEqual({ light: false, dark: false });
+    expect(brandCss("808080.css")).toBe("");
+    expect(contrastOf("#000000", "#ffffff")).toBeCloseTo(21, 5);
+    // A brand with no logo never gets the logo's rule (the product's name keeps its look).
+    expect(brandCssPath({ logo: null, link: null, colour: "#0f766e" })).toBe("/s/brand/0f766e.css");
+    expect(brandCssPath({ logo: { name: "a".repeat(32), type: "png", width: 1, height: 1 }, link: null, colour: null })).toBe("/s/brand/logo.css");
+    expect(brandCssPath({ logo: { name: "a".repeat(32), type: "png", width: 1, height: 1 }, link: null, colour: "#0f766e" })).toBe("/s/brand/logo-0f766e.css");
+    for (const bad of ["0F766E.css", "0f766.css", "x.css", "0f766e.css;", "logo.js", "plain.css", "0f766e-logo.css", "logo-.css"]) expect(brandCss(bad), bad).toBeNull();
     const { deps } = await makeDeps();
-    for (const [path, status] of [["/s/brand/plain.css", 200], ["/s/brand/0f766e.css", 200], ["/s/brand/0F766E.css", 404], ["/s/brand/red.css", 404]] as const) {
+    for (const [path, status] of [["/s/brand/logo.css", 200], ["/s/brand/0f766e.css", 200], ["/s/brand/logo-0f766e.css", 200], ["/s/brand/plain.css", 404], ["/s/brand/0F766E.css", 404], ["/s/brand/red.css", 404]] as const) {
       const r = await send(deps, "GET", path);
       expect([r.status, r.calls], path).toEqual([status, 0]);
       if (status === 200) expect(Object.fromEntries(r.headers.entries()), path).toMatchObject({ "content-type": "text/css; charset=utf-8", "x-content-type-options": "nosniff" });
@@ -447,9 +485,9 @@ describe("the logo for viewers", () => {
         "cache-control": "no-cache",
         etag: `"${hash}"`,
       });
-      // The cheap 304, after the check, never before it.
+      // The 304, after the check of the row and of the file, never before them.
       const again = await send(deps, "GET", `${prefix}${hash}.png`, { headers: { "if-none-match": `"${hash}"` } });
-      expect([again.status, again.bytes.length, again.calls], prefix).toEqual([304, 0, 1]);
+      expect([again.status, again.bytes.length, again.calls], prefix).toEqual([304, 0, 2]);
       // Every other name answers the same 404, for one call: a wrong extension, a malformed name, a made-up one.
       for (const name of [`${hash}.jpg`, `${hash}`, `${String(hash).toUpperCase()}.png`, `${"0".repeat(32)}.png`, "..%2F..%2Fsecret", "x"]) {
         const n = await send(deps, "GET", `${prefix}${name}`);
@@ -492,6 +530,159 @@ describe("the logo for viewers", () => {
     const { hash, key } = await rowOf(deps, a.workspaceId);
     await deps.drafts.delete([key as string]);
     expect((await send(deps, "GET", `/brand/logo/${hash}.png`)).status).toBe(404);
+    // Its own validator gets the 404 too, not a 304: the file is looked for before any 304.
+    expect((await send(deps, "GET", `/brand/logo/${hash}.png`, { headers: { "if-none-match": `"${hash}"` } })).status).toBe(404);
+  });
+});
+
+/** The keys put into and deleted from the private store, from now on; `hold` makes every put wait until `release`. */
+function watchStore(deps: Deps) {
+  const real = deps.drafts;
+  const puts: string[] = [];
+  const deleted: string[] = [];
+  let gate: Promise<void> | null = null;
+  let open = () => {};
+  let failDeletes = false;
+  deps.drafts = {
+    put: async (k, b, m) => {
+      puts.push(k);
+      if (gate !== null) await gate;
+      return real.put(k, b, m);
+    },
+    get: (k) => real.get(k),
+    delete: async (k) => {
+      if (failDeletes) throw new Error("store down");
+      deleted.push(...k);
+      return real.delete(k);
+    },
+  };
+  return {
+    puts,
+    deleted,
+    hold: () => (gate = new Promise((r) => (open = r))),
+    release: () => {
+      gate = null;
+      open();
+    },
+    failDeletes: (on: boolean) => (failDeletes = on),
+  };
+}
+
+describe("the logo's order and its races", () => {
+  it("a removal clears the row first, then deletes the file; a failed delete is an uncounted orphan, never a live address or an error", SLOW, async () => {
+    const { deps, a, sa } = await site();
+    await putLogo(deps, sa, png(300, 60, 3000));
+    const first = await rowOf(deps, a.workspaceId);
+    const store = watchStore(deps);
+    const log = console.error;
+    const logged: string[] = [];
+    console.error = (m: string) => logged.push(m);
+    try {
+      store.failDeletes(true);
+      const gone = await deleteLogo(deps, sa);
+      expect([gone.status, gone.json]).toEqual([200, STATE()]);
+      // A replacement whose old file cannot be deleted is answered the same.
+      store.failDeletes(false);
+      await putLogo(deps, sa, png(300, 60, 3001));
+      const second = await rowOf(deps, a.workspaceId);
+      store.failDeletes(true);
+      const replaced = await putLogo(deps, sa, png(300, 60, 3002));
+      expect(replaced.status).toBe(200);
+      store.failDeletes(false);
+      // Both files are still stored, named by no row and counted by nothing; neither address answers.
+      expect((await deps.drafts.get(first.key as string))?.size).toBe(3000);
+      expect((await deps.drafts.get(second.key as string))?.size).toBe(3001);
+      for (const h of [first.hash, second.hash]) expect((await send(deps, "GET", `/brand/logo/${h}.png`)).status).toBe(404);
+      expect((await usageOf(deps, a.workspaceId)).logos).toBe(3002);
+      expect((await auditsOf(deps)).map((x) => x.event).sort()).toEqual(["brand_logo_removed", "brand_logo_set", "brand_logo_set", "brand_logo_set"]);
+    } finally {
+      console.error = log;
+    }
+    // Logged with the workspace's id alone.
+    expect(logged).toEqual([0, 1].map(() => `brand: a logo's file of workspace ${a.workspaceId} could not be deleted; it is left as an orphan`));
+  });
+
+  it("two sends at once: one is named, the other's new file is deleted, nothing is left unnamed", SLOW, async () => {
+    const { deps, a, sa } = await site();
+    const store = watchStore(deps);
+    store.hold();
+    const both = Promise.all([putLogo(deps, sa, png(300, 60, 4000)), putLogo(deps, sa, png(300, 60, 4001))]);
+    for (let i = 0; i < 100 && store.puts.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(store.puts).toHaveLength(2);
+    store.release();
+    const answers = await both;
+    expect(answers.map((x) => x.status).sort()).toEqual([200, 409]);
+    expect(answers.find((x) => x.status === 409)!.json.error).toBe("brand_changed");
+    const row = await rowOf(deps, a.workspaceId);
+    const lost = store.puts.find((k) => k !== row.key)!;
+    expect(store.deleted).toEqual([lost]);
+    expect(await deps.drafts.get(lost)).toBeNull();
+    expect(await deps.drafts.get(row.key as string)).not.toBeNull();
+    expect((await auditsOf(deps)).map((x) => x.event)).toEqual(["brand_logo_set"]);
+  });
+
+  it("a removal racing a send: whichever lands first, the row names a stored file or nothing, and no file it names is gone", SLOW, async () => {
+    for (const order of ["delete first", "send first"] as const) {
+      const { deps, a, sa } = await site();
+      await putLogo(deps, sa, png(300, 60, 3000));
+      const old = await rowOf(deps, a.workspaceId);
+      const store = watchStore(deps);
+      store.hold();
+      const send1 = putLogo(deps, sa, png(300, 60, 5000));
+      for (let i = 0; i < 100 && store.puts.length < 1; i++) await new Promise((r) => setTimeout(r, 5));
+      let del: Call;
+      if (order === "delete first") {
+        del = await deleteLogo(deps, sa);
+        store.release();
+      } else {
+        store.release();
+        await send1;
+        del = await deleteLogo(deps, sa);
+      }
+      const put = await send1;
+      const row = await rowOf(deps, a.workspaceId);
+      if (order === "delete first") {
+        // The removal cleared the row; the send then found it changed, and took its own file back.
+        expect([del.status, put.status, put.json.error], order).toEqual([200, 409, "brand_changed"]);
+        expect(row.key, order).toBeNull();
+        expect(await deps.drafts.get(store.puts[0]), order).toBeNull();
+      } else {
+        // The send replaced the logo, the removal then removed the new one.
+        expect([put.status, del.status, row.key], order).toEqual([200, 200, null]);
+      }
+      expect(await deps.drafts.get(old.key as string), order).toBeNull();
+      expect((await usageOf(deps, a.workspaceId)).logos, order).toBe(0);
+    }
+  });
+
+  it("a read-only workspace whose plan shows a brand may not send a logo, and may still remove one", SLOW, async () => {
+    const { deps, a, sa } = await site({ billing: true });
+    await stand(deps, a, "monthly");
+    expect((await putLogo(deps, sa, png(300, 60, 3000))).status).toBe(200);
+    // A live subscription not confirmed for too long is read-only (src/billing-rules.ts, isReadOnly).
+    await deps.db.run("UPDATE workspace SET subscription_period_end = ? WHERE id = ?", [T0 - 10 * DAY, a.workspaceId]);
+    const r = await putLogo(deps, sa, png(300, 60, 3001));
+    expect([r.status, r.json.error]).toEqual([402, "subscription_ended"]);
+    expect((await rowOf(deps, a.workspaceId)).bytes).toBe(3000);
+    expect((await deleteLogo(deps, sa)).status).toBe(200);
+  });
+});
+
+describe("the Settings page's requests on a database migration 0032 has not reached", () => {
+  it("read as no brand, not available yet; every change is a plain 503 with the dashboard's error shape, never a missing column's 500", SLOW, async () => {
+    const before = await makeDepsBefore((n) => n < "0032");
+    const { deps } = before;
+    deps.now = () => T0;
+    await seedAccount(deps, { admin: true });
+    const a = await seedAccount(deps);
+    const sa = await sessionOf(deps, a.userId);
+    expect(await getBrand(deps, sa)).toMatchObject({ status: 200, json: { logo: null, link: null, colour_mode: "own", colour: null, allowed: false, locked: "unavailable" } });
+    for (const r of [await putBrand(deps, sa, { link: null, colour_mode: "own", colour: null }), await putLogo(deps, sa, png(300, 60, 3000)), await deleteLogo(deps, sa)]) {
+      expect([r.status, r.json?.error, typeof r.json?.detail]).toEqual([503, "brand_unavailable", "string"]);
+    }
+    expect((await send(deps, "GET", BRAND_LOGO_PATH, { headers: sa.headers })).status).toBe(404);
+    expect(await before.migrate()).toEqual(["0032_brand.sql"]);
+    expect((await getBrand(deps, sa)).json.locked).toBe(null);
   });
 });
 
@@ -506,11 +697,11 @@ describe("the pages", () => {
     const { hash } = await rowOf(deps, a.workspaceId);
     const logo = await pageOf(deps, slug);
     expect([logo.status, logo.calls]).toEqual([200, 1]);
-    expect(dataOf(logo).brand).toEqual({ logo: `/brand/logo/${hash}.png`, width: 300, height: 60, name: "Cowfee" });
+    expect(dataOf(logo).brand).toEqual({ logo: `/brand/logo/${hash}.png`, width: 300, height: 60, label: "Logo" });
     expect(dataOf(logo).tour.theme.accent).toBe(accent);
     await putBrand(deps, sa, { link: LINK, colour_mode: "one", colour: "#0f766e" });
     const both = await pageOf(deps, slug);
-    expect(dataOf(both).brand).toEqual({ logo: `/brand/logo/${hash}.png`, width: 300, height: 60, name: "Cowfee", link: LINK });
+    expect(dataOf(both).brand).toEqual({ logo: `/brand/logo/${hash}.png`, width: 300, height: 60, label: "www.example.com", link: LINK });
     expect(dataOf(both).tour.theme.accent).toBe("#0f766e");
     // The tour's stored theme is not changed.
     const stored = await deps.db.first<{ data: string }>("SELECT s.data FROM snapshot s JOIN tour t ON t.id = s.tour_id WHERE t.slug = ?", [slug]);
@@ -518,11 +709,11 @@ describe("the pages", () => {
     // No inline style or script: the page's markup is the page of before with its data block.
     expect(both.text.replace(DATA_BLOCK, "")).toBe(plain.text.replace(DATA_BLOCK, ""));
     expect(both.headers.get("content-security-policy")).toBe(contentSecurityPolicy(""));
-    // A name that could be markup reaches the page as JSON text only.
-    await deps.db.run("UPDATE workspace SET name = ? WHERE id = ?", ["</script><b>x", a.workspaceId]);
-    const tricky = await pageOf(deps, slug);
-    expect(tricky.text).not.toContain("</script><b>");
-    expect(dataOf(tricky).brand?.name).toBe("</script><b>x");
+    // The workspace's name (for an invited account, its username) reaches no public page.
+    await deps.db.run("UPDATE workspace SET name = ? WHERE id = ?", ["zq-private-workspace-name", a.workspaceId]);
+    const named = await pageOf(deps, slug);
+    expect(named.text).not.toContain("zq-private-workspace-name");
+    expect(JSON.stringify(dataOf(named))).not.toContain("zq-private-workspace-name");
     // Colour only: no logo in the header, the colour still.
     await deleteLogo(deps, sa);
     const colourOnly = await pageOf(deps, slug);
@@ -581,33 +772,58 @@ describe("the pages", () => {
     const { hash } = await rowOf(deps, a.workspaceId);
     const alone = await imagePage(deps, link);
     expect(alone.calls).toBe(SHARE_LOOKUP_CALLS);
-    expect(alone.text).toContain(`<header class="top"><span class="brand"><img src="/s/logo/${hash}.png" alt="Cowfee" width="120" height="24"></span><span class="who">`);
-    expect(alone.text).toContain('<link rel="stylesheet" href="/s/share.css">\n<link rel="stylesheet" href="/s/brand/plain.css">\n');
+    expect(alone.text).toContain(`<header class="top"><span class="brand"><img src="/s/logo/${hash}.png" alt="Logo" width="120" height="24"></span><span class="who">`);
+    expect(alone.text).toContain('<link rel="stylesheet" href="/s/share.css">\n<link rel="stylesheet" href="/s/brand/logo.css">\n');
     await putBrand(deps, sa, { link: LINK, colour_mode: "one", colour: "#0f766e" });
     const linked = await imagePage(deps, link);
-    expect(linked.text).toContain(`<header class="top"><a class="brand" href="${LINK}" target="_blank" rel="noopener noreferrer nofollow"><img src="/s/logo/${hash}.png" alt="Cowfee" width="120" height="24"></a><span class="who">`);
-    expect(linked.text).toContain('<link rel="stylesheet" href="/s/brand/0f766e.css">');
+    expect(linked.text).toContain(`<header class="top"><a class="brand" href="${LINK}" target="_blank" rel="noopener noreferrer nofollow"><img src="/s/logo/${hash}.png" alt="www.example.com" width="120" height="24"></a><span class="who">`);
+    expect(linked.text).toContain('<link rel="stylesheet" href="/s/brand/logo-0f766e.css">');
     expect(linked.headers.get("content-security-policy")).toBe(SHARE_PAGE_CSP);
     expect(linked.text).not.toMatch(/\sstyle\s*=|\son[a-z]+\s*=|<script(?! src="\/s\/share\.js")/i);
     // The link preview still names the item's own picture.
     const og = (t: string) => [...t.matchAll(/<meta property="og:image" content="([^"]*)">/g)].map((m) => m[1]);
     expect(og(linked.text)).toEqual(og(before.text));
     // Every other line of the page is as before.
-    const strip = (t: string) => t.replace(/<header class="top">.*<\/header>/, "").replace(/<link rel="stylesheet" href="\/s\/brand\/[a-z0-9]+\.css">\n/, "");
+    const strip = (t: string) => t.replace(/<header class="top">.*<\/header>/, "").replace(/<link rel="stylesheet" href="\/s\/brand\/[a-z0-9-]+\.css">\n/, "");
     expect(strip(linked.text)).toBe(strip(before.text));
     // An item that does not exist answers the one not-found page, with no brand.
     const missing = await imagePage(deps, "aaaaaaaaaaaaaaaaaaaa");
     expect(missing.status).toBe(404);
     expect(missing.text).not.toContain("/s/logo/");
-    // A workspace name that could be markup is escaped.
-    await deps.db.run("UPDATE workspace SET name = ? WHERE id = ?", ['"><script>', a.workspaceId]);
-    expect((await imagePage(deps, link)).text).toContain('alt="&quot;&gt;&lt;script&gt;"');
-    // Nothing left: byte for byte as before.
+    // The workspace's name reaches neither the page nor the logo's answer.
+    await deps.db.run("UPDATE workspace SET name = ? WHERE id = ?", ["zq-private-workspace-name", a.workspaceId]);
+    expect((await imagePage(deps, link)).text).not.toContain("zq-private-workspace-name");
+    expect(new TextDecoder().decode((await send(deps, "GET", `/s/logo/${hash}.png`)).bytes)).not.toContain("zq-private-workspace-name");
+    // A colour without a logo: the page of before, but for the one stylesheet of the links' colour; the product's name keeps its own look.
     await deleteLogo(deps, sa);
+    const colourOnly = await imagePage(deps, link);
+    expect(colourOnly.text.replace('<link rel="stylesheet" href="/s/brand/0f766e.css">\n', "")).toBe(before.text);
+    // Nothing left: byte for byte as before.
     await putBrand(deps, sa, { link: null, colour_mode: "own", colour: null });
     await deps.db.run("UPDATE workspace SET name = 'Cowfee' WHERE id = ?", [a.workspaceId]);
     const back = await imagePage(deps, link);
     expect([back.text, back.headers.get("etag")]).toEqual([before.text, before.headers.get("etag")]);
+  });
+
+  it("an image page's header at 320 px: the logo's box may shrink and its picture with it, so a 200 px logo cannot widen the page", async () => {
+    const { SHARE_CSS } = await import("../src/media-assets.ts");
+    const decl = (css: string, selector: string) => {
+      const m = new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{ ([^}]*) \\}`).exec(css);
+      if (m === null) throw new Error(`no rule ${selector}`);
+      return Object.fromEntries(m[1].split(/;\s*/).filter(Boolean).map((d) => [d.slice(0, d.indexOf(":")).trim(), d.slice(d.indexOf(":") + 1).trim()]));
+    };
+    const box = decl(BRAND_LOGO_CSS, ".top .brand");
+    const img = decl(BRAND_LOGO_CSS, ".top .brand img");
+    expect([box["min-width"], img["max-width"], img.height]).toEqual(["0", "100%", "auto"]);
+    // The header row: 18 px of padding a side, a 10 px gap, and "Shared image" at 14 px (about 0.62 em a letter).
+    const top = decl(SHARE_CSS, ".top");
+    expect([top.padding, top.gap]).toEqual(["12px 18px", "10px"]);
+    const who = Math.ceil("Shared image".length * 14 * 0.62);
+    const room = 320 - 2 * 18 - 10 - who;
+    // The widest logo a page writes is SHARE_LOGO_SIZE.maxWidth; more than the room, so the box must give way, and does.
+    expect(shownSize({ width: 2048, height: 60 }, 24, 200).width).toBe(200);
+    expect(room).toBeLessThan(200);
+    expect(room).toBeGreaterThan(64);
   });
 
   it("the restricted pages read the brand in their own one lookup and show it as the public pages do", SLOW, async () => {
@@ -619,17 +835,19 @@ describe("the pages", () => {
     const { hash } = await rowOf(deps, a.workspaceId);
     const served = await tourForServing(deps, { slug });
     const brand = brandOf(served!.brand) as Brand;
-    expect(brand).toEqual({ name: "Cowfee", logo: { name: hash, type: "png", width: 300, height: 60 }, link: LINK, colour: "#0f766e" });
+    expect(brand).toEqual({ logo: { name: hash, type: "png", width: 300, height: 60 }, link: LINK, colour: "#0f766e" });
     const tour = pageTour(JSON.parse(served!.data!));
     const html = restrictedPageHtml(tour, slug, "mara@example.com", undefined, brand);
     const data = JSON.parse(DATA_BLOCK.exec(html)![1]) as PageData;
     expect(data.base).toBe(`/t/${slug}`);
-    expect(data.brand).toEqual({ logo: `/brand/logo/${hash}.png`, width: 300, height: 60, name: "Cowfee", link: LINK });
+    expect(data.brand).toEqual({ logo: `/brand/logo/${hash}.png`, width: 300, height: 60, label: "www.example.com", link: LINK });
+    expect(html).not.toContain("Cowfee");
     expect(data.tour.theme.accent).toBe("#0f766e");
     expect(restrictedPageHtml(tour, slug, "mara@example.com").replace(DATA_BLOCK, "")).toBe(html.replace(DATA_BLOCK, ""));
     const item = await onlineItemFiles(deps, link);
     const page = sharePageHtml({ ...item!, link } as ShareItem, "", "mara@example.com", undefined, brandOf(item!.brand));
-    expect(page).toContain(`<a class="brand" href="${LINK}" target="_blank" rel="noopener noreferrer nofollow"><img src="/s/logo/${hash}.png" alt="Cowfee" width="120" height="24"></a>`);
+    expect(page).toContain(`<a class="brand" href="${LINK}" target="_blank" rel="noopener noreferrer nofollow"><img src="/s/logo/${hash}.png" alt="www.example.com" width="120" height="24"></a>`);
+    expect(page).not.toContain("Cowfee");
     expect(page).toContain('<p class="dp-shared">Shared with you, mara@example.com');
   });
 

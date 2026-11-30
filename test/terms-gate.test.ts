@@ -227,7 +227,7 @@ const GATE: Record<string, Entry> = {
   // The workspace's logo for viewers and an image or clip page's brand stylesheet (src/workspace-brand.ts): no session.
   "GET /brand/logo/:file": none("GET", `/brand/logo/${"0".repeat(32)}.png`),
   "GET /s/logo/:file": none("GET", `/s/logo/${"0".repeat(32)}.png`),
-  "GET /s/brand/:file{(?:plain|[0-9a-f]{6})\\.css}": none("GET", "/s/brand/plain.css"),
+  "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": none("GET", "/s/brand/logo.css"),
   "GET /s/share.js": none("GET", "/s/share.js"),
   "GET /i/:name/signout": none("GET", "/i/abcdefghijklmnopqrst/signout"),
   "GET /r/:name/signout": none("GET", "/r/abcdefghijklmnopqrst/signout"),

@@ -22,8 +22,8 @@
 // name and an unknown one all answer the same 404 page, byte for byte, with the same headers.
 //
 // No cookie is read or set and no Authorization header is read: nothing here calls
-// requireAuth. No page names the sharer or the account; a page whose workspace shows its brand
-// (src/workspace-brand.ts) names the workspace as its logo's accessible name, and only then. Every value from
+// requireAuth. No page names the sharer, the workspace or the account (a logo's accessible name is
+// its link's host name, or "Logo", src/workspace-brand.ts). Every value from
 // the database reaches the HTML through `esc`, attribute values and the <title> included.
 // A file is answered with the type stored in the item's row (the one sniffed from its
 // bytes at upload), never one stored with the object, with nosniff and a sandbox policy,
@@ -52,12 +52,13 @@
 //
 // The same lookup reads the workspace's brand (src/workspace-brand.ts): its logo takes the place
 // of the product's name in the header (/s/logo/<name>, checked on every request), and a page with
-// a brand links one more stylesheet, /s/brand/<rrggbb>.css (or plain.css), written from its
-// address alone, which sets the logo's box and, with one colour, the colour of the page's links.
+// a brand links one more stylesheet, /s/brand/<logo|logo-rrggbb|rrggbb>.css, written from its
+// address alone, which sets the logo's box and, with one colour, the colour of the page's links
+// in each colour scheme where it is readable.
 // A page without a brand is byte for byte as before.
 import type { Context, Hono } from "hono";
 import { creditOf, type Credit } from "./credit.ts";
-import { brandCssPath, brandLogoPath, brandOf, shownSize, type Brand } from "./workspace-brand.ts";
+import { brandCssPath, brandLabel, brandLogoPath, brandOf, shownSize, type Brand } from "./workspace-brand.ts";
 import { mediaOrigin } from "./hosts.ts";
 import { MAX_SERVED_PARTS, RESTRICTED_SERVED_PARTS, SERVE_LOOKUP_CALLS } from "./limits.ts";
 import { PART_BYTES, onlineItemFiles, type OnlineItemFiles } from "./media.ts";
@@ -266,12 +267,13 @@ export const SHARE_LOGO_SIZE = { height: 24, maxWidth: 200 } as const;
  * The start of the page's header: the product's name, or with the workspace's brand
  * (src/workspace-brand.ts) its logo in that place, from this same origin, at SHARE_LOGO_SIZE, the
  * workspace's name as its accessible name; a link to the brand's address in a new tab when one is
- * set (marked so search engines do not follow it), the logo alone otherwise.
+ * set (marked so search engines do not follow it), the logo alone otherwise. Its alt is the
+ * link's host name, or "Logo" (brandLabel), never the workspace's name.
  */
 function brandMark(brand: Brand | null): string {
   if (brand === null || brand.logo === null) return `<span class="brand">${esc(SHARE_TEXT.brand)}</span>`;
   const size = shownSize(brand.logo, SHARE_LOGO_SIZE.height, SHARE_LOGO_SIZE.maxWidth);
-  const img = `<img src="${esc(brandLogoPath(brand.logo, "media"))}" alt="${esc(brand.name)}" width="${size.width}" height="${size.height}">`;
+  const img = `<img src="${esc(brandLogoPath(brand.logo, "media"))}" alt="${esc(brandLabel(brand))}" width="${size.width}" height="${size.height}">`;
   if (brand.link === null) return `<span class="brand">${img}</span>`;
   return `<a class="brand" href="${esc(brand.link)}" target="_blank" rel="noopener noreferrer nofollow">${img}</a>`;
 }

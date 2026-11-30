@@ -31,7 +31,7 @@ import type { Hono } from "hono";
 import { beforeAccountsToo, noDisabledAccount } from "./accounts.ts";
 import { NO_CREDIT, beforeCreditLineToo, creditOf, creditSql, type Credit } from "./credit.ts";
 import { linksUpSql } from "./removal-rules.ts";
-import { beforeBrandToo, brandLogoPath, brandOf, brandSql, type Brand } from "./workspace-brand.ts";
+import { beforeBrandToo, brandLabel, brandLogoPath, brandOf, brandSql, type Brand } from "./workspace-brand.ts";
 import type { Autoplay, Box, Card, EndCard, Link, Note, Point, Theme, Zoom } from "./manifest.ts";
 import { STAMP_MARK } from "./stamp.ts";
 import { PLAYER_CSS, PLAYER_CSS_ETAG, PLAYER_CSS_PATH, PLAYER_JS, PLAYER_JS_ETAG, PLAYER_JS_PATH } from "./player/assets.ts";
@@ -73,10 +73,10 @@ export type PageTour = {
 export type PageData = { base: string; tour: PageTour; stamp?: true; brand?: PageBrand };
 /**
  * The workspace's logo at the start of the tour's header (src/workspace-brand.ts), written by the
- * server alone: its address on this origin, its own size in pixels, the workspace's name (its
- * accessible name) and, when set, the address it leads to. Absent: no logo, as before.
+ * server alone: its address on this origin, its own size in pixels, its accessible name (the
+ * link's host name, or "Logo": never the workspace's name) and, when set, the address it leads to. Absent: no logo, as before.
  */
-export type PageBrand = { logo: string; width: number; height: number; name: string; link?: string };
+export type PageBrand = { logo: string; width: number; height: number; label: string; link?: string };
 
 /** A snapshot part of the wrong type. Carries no content, so it is safe to log. */
 export class MalformedSnapshot extends Error {
@@ -304,7 +304,7 @@ export function brandedTour(tour: PageTour, brand: Brand | null): { tour: PageTo
   const shown = brand.colour === null ? tour : { ...tour, theme: { ...tour.theme, accent: brand.colour } };
   const own = tour.cover !== null && tour.cover.logo !== null;
   if (brand.logo === null || own) return { tour: shown, logo: null };
-  const logo: PageBrand = { logo: brandLogoPath(brand.logo, "tours"), width: brand.logo.width, height: brand.logo.height, name: brand.name };
+  const logo: PageBrand = { logo: brandLogoPath(brand.logo, "tours"), width: brand.logo.width, height: brand.logo.height, label: brandLabel(brand) };
   if (brand.link !== null) logo.link = brand.link;
   return { tour: shown, logo };
 }

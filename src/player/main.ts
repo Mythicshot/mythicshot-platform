@@ -185,7 +185,7 @@ function brandLink(v: unknown): string | null {
 
 /**
  * The workspace's logo at the start of the header (src/workspace-brand.ts): a picture of this
- * origin with the workspace's name as its text, inside a link to the brand's own address in a
+ * origin with the server's label as its text (the link's host name, or "Logo"), inside a link to the brand's own address in a
  * new tab (no opener, no referrer, not followed by search engines), or alone without one. A
  * picture that cannot be loaded takes its box with it. Null for anything else.
  */
@@ -194,7 +194,8 @@ function brandEl(v: unknown): HTMLElement | null {
   if (!b || typeof b.logo !== "string" || !BRAND_LOGO.test(b.logo)) return null;
   const img = el("img");
   img.src = b.logo;
-  img.alt = line(b.name, 120) || "Logo";
+  // The server's label: the link's host name, or "Logo"; never the workspace's name.
+  img.alt = line(b.label, 120) || "Logo";
   img.width = TourCore.num(b.width, 1, 2048, 1);
   img.height = TourCore.num(b.height, 1, 1024, 1);
   img.decoding = "async";

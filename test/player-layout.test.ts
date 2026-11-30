@@ -216,6 +216,35 @@ describe("the embedded look at small sizes (pure geometry)", () => {
     expect(STAMP_CSS).toContain("max-width: 25cqw;");
   });
 
+  it("the workspace's logo in the 40 px bar gives way before the title and the buttons, and at 300 px wide everything stays inside the bar", () => {
+    const rule = (selector: string) => {
+      const m = new RegExp(`(?:^|\\n\\s*)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{ ([^}]*) \\}`).exec(PLAYER_CSS);
+      if (m === null) throw new Error(`no rule ${selector}`);
+      return Object.fromEntries(m[1].split(/;\s*/).filter(Boolean).map((d) => [d.slice(0, d.indexOf(":")).trim(), d.slice(d.indexOf(":") + 1).trim()]));
+    };
+    const px = (v: string) => Number(/^(\d+)px$/.exec(v)![1]);
+    const brand = rule("html.dp-embed .dp-brand");
+    const img = rule("html.dp-embed .dp-brand img");
+    expect([brand.flex, brand["min-width"], brand["max-width"], img["max-width"], img.height]).toEqual(["0 1 auto", "0", "120px", "100%", "18px"]);
+    expect(PLAYER_CSS).toContain("@media (max-width: 480px) { html.dp-embed .dp-brand { max-width: 64px; } }");
+    // The 18 px picture fits the bar, which is EMBED_CHROME.head high with its border inside it.
+    expect(px(img.height)).toBeLessThan(EMBED_CHROME.head - 1);
+    // At 300 px wide: the bar's padding, the logo at most 64 px with its margin, its own padding and line,
+    // the Chapters button at its widest ("Chapters" at 12 px, about 0.62 em a letter, its padding and border),
+    // the two 32 px icon buttons, and the gaps between the five, leave the title room to show.
+    const head = rule("html.dp-embed .dp-head");
+    expect(head.padding).toBe("0 4px 0 12px");
+    const chapters = rule("html.dp-embed .dp-chapters");
+    expect([chapters.padding, chapters["font-size"]]).toEqual(["4px 10px", "12px"]);
+    const chaptersWide = Math.ceil("Chapters".length * 12 * 0.62) + 2 * 10 + 2;
+    const icon = px(rule(".dp .dp-icon").width);
+    const used = 12 + 4 + Math.min(64, 64) + px(brand["margin-right"]) + 2 * icon + chaptersWide + 4 * px(head.gap);
+    expect(used).toBeLessThanOrEqual(300 - 40);
+    // The title's box may shrink to nothing without pushing the buttons out; the bar clips what is left.
+    expect(rule(".dp-head-text")["min-width"]).toBe("0");
+    expect(head.overflow).toBe("hidden");
+  });
+
   it("at 880 x 550, 375 x 500 and 320 x 240, with and without the footer and the credit line, the rows and the picture fill the frame exactly or less", () => {
     const sums: string[] = [];
     for (const [fw, fh] of FRAMES)

@@ -326,6 +326,10 @@ export const SETTINGS_JS = `(function () {
     if (logo !== null) {
       $("logo-img").src = LOGO_PATH + "?v=" + logo.version;
       $("pv-logo-img").src = LOGO_PATH + "?v=" + logo.version;
+    } else {
+      // No logo (also just removed): neither picture keeps the old one's address.
+      $("logo-img").src = "";
+      $("pv-logo-img").src = "";
     }
     $("logo-img").hidden = !hasLogo;
     $("logo-box").className = hasLogo ? "logo-box" : "logo-box empty";

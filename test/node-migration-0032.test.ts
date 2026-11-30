@@ -1,8 +1,8 @@
 // Migration 0032 (the workspace's brand on its shared pages, src/workspace-brand.ts) on a database
-// at 0.1.84, which has 0031 and a few workspaces (Node only: the shared harness always applies
+// at 0.1.87, which has 0031 and a few workspaces (Node only: the shared harness always applies
 // every migration to an empty database). Nine nullable columns and one unique index: every row
-// keeps what it had and the new columns are null (no brand), the statements of 0.1.84 still run
-// beside it, which is the roll back to 0.1.84 (it never names the columns, so it ignores them,
+// keeps what it had and the new columns are null (no brand), the statements of 0.1.87 still run
+// beside it, which is the roll back to 0.1.87 (it never names the columns, so it ignores them,
 // and a brand set before the roll back is still there going forward again), each column takes
 // only what its check allows, two workspaces cannot share a logo's name, and a second
 // application stops at its first statement.
@@ -24,8 +24,8 @@ const HASH = "0123456789abcdef".repeat(2);
 const BRAND = [`brand/${WS3}/${HASH}.png`, "png", 1234, 300, 60, HASH, "https://www.example.com/", "one", "#0f766e"];
 const SET_BRAND = `UPDATE workspace SET ${BRAND_COLUMNS.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`;
 
-describe("migration 0032 on an install of 0.1.84", () => {
-  it("adds the nine columns and the index, null on every row, changes no row, and lets 0.1.84 run on beside it", async () => {
+describe("migration 0032 on an install of 0.1.87", () => {
+  it("adds the nine columns and the index, null on every row, changes no row, and lets 0.1.87 run on beside it", async () => {
     const root = await mkdtemp(join(tmpdir(), "demo-platform-migrate-"));
     const before = join(root, "before");
     const upTo = join(root, "upto");
@@ -44,7 +44,7 @@ describe("migration 0032 on an install of 0.1.84", () => {
         [WS],
       );
       await db.run("INSERT INTO workspace (id, name, created_at, billing_trial) VALUES (?, 'Trial', 1, 1)", [WS2]);
-      // 0.1.84's own statement for a workspace of a site without billing.
+      // 0.1.87's own statement for a workspace of a site without billing.
       await db.run("INSERT INTO workspace (id, name, created_at) VALUES (?, ?, ?)", [WS3, "Exempt", 2]);
       const dump = () => db.all<Record<string, unknown>>("SELECT * FROM workspace ORDER BY id");
       const old = await dump();
@@ -63,10 +63,10 @@ describe("migration 0032 on an install of 0.1.84", () => {
       const index = await db.all<{ name: string; unique: number }>("SELECT name, \"unique\" FROM pragma_index_list('workspace') WHERE name = 'workspace_brand_logo_hash'");
       expect(index).toEqual([{ name: "workspace_brand_logo_hash", unique: 1 }]);
 
-      // A workspace sets its brand (this build's statement), then the site goes back to 0.1.84,
+      // A workspace sets its brand (this build's statement), then the site goes back to 0.1.87,
       // whose statements never name the columns: they still run, and change nothing of them.
       await db.run(SET_BRAND, [...BRAND, WS3]);
-      await db.run("INSERT INTO workspace (id, name, created_at, billing_trial) VALUES (?, ?, ?, 1)", ["ws_" + "f".repeat(24), "Made by 0.1.84", 3]);
+      await db.run("INSERT INTO workspace (id, name, created_at, billing_trial) VALUES (?, ?, ?, 1)", ["ws_" + "f".repeat(24), "Made by 0.1.87", 3]);
       await db.run("UPDATE workspace SET credit_line_off = ? WHERE id = ? AND credit_line_off IS NOT ?", [null, WS, null]);
       await db.run("UPDATE workspace SET name = ? WHERE id = ?", ["Renamed", WS3]);
       // Forward again: nothing more to apply, and the brand is as it was left.

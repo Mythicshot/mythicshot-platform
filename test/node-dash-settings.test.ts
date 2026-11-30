@@ -374,7 +374,7 @@ describe("the brand card", () => {
     // A version that is not 32 hex digits is no logo, and no address is made of it.
     const odd = settings({ [`GET ${BRAND}`]: brand({ logo: { ...STORED, version: "../x" } }) });
     await odd.settle();
-    expect([odd.$("logo-img").hidden, srcOf(odd, "logo-img")]).toEqual([true, undefined]);
+    expect([odd.$("logo-img").hidden, srcOf(odd, "logo-img")]).toEqual([true, ""]);
   });
 
   it("a plan without a brand: the fields inert, the stored brand shown, one lock line, the link to the plans for a trial and a lapsed subscription", async () => {
@@ -472,9 +472,12 @@ describe("the brand card", () => {
   it("Remove removes the logo at once; when the brand cannot be read the page says the failure sentence and shows no card", async () => {
     const tab = settings({ [`GET ${BRAND}`]: brand({ logo: STORED }), [`DELETE ${LOGO}`]: brand() });
     await tab.settle();
+    expect(srcOf(tab, "logo-img")).toBe(`${LOGO}?v=${VERSION}`);
     tab.$("logo-remove").click();
     await tab.settle();
     expect(tab.fetched.filter((f) => f.method === "DELETE").map((f) => [f.path, f.headers])).toEqual([[LOGO, { "X-Csrf-Token": CSRF }]]);
+    // Neither picture keeps the removed logo's address.
+    expect([srcOf(tab, "logo-img"), srcOf(tab, "pv-logo-img")]).toEqual(["", ""]);
     expect([tab.$("logo-img").hidden, tab.$("logo-remove").disabled, tab.$("brand-message").textContent]).toEqual([true, true, SAVED]);
     for (const answer of [{ status: 500, json: {} }, "network"] as Answer[]) {
       const t = settings({ [`GET ${BRAND}`]: answer });

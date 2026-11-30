@@ -2,7 +2,7 @@
 -- leads, and whether one colour replaces each tour's own. Nullable columns and one index, so rows
 -- written before this migration stay valid and the statements of the versions before it, which
 -- never name them, still run: a site rolled back to the version before keeps the columns and
--- ignores them (no page shows a brand), and going forward again finds every brand as it was left.
+-- ignores them (no page shows a brand; an account it deletes leaves its logo file behind), and going forward again finds every brand as it was left.
 -- Nothing is dropped, renamed or rebuilt, and no row is changed.
 --
 -- The logo: its key in the private store (chosen by the server), its type as read from its bytes,

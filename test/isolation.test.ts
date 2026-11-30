@@ -442,7 +442,7 @@ const OPEN: Record<string, { reason: string; samples: (w: World) => Sample[]; by
   "GET /s/stamp.css": { reason: "the trial stamp's stylesheet, fixed text", samples: () => [{ method: "GET", path: "/s/stamp.css" }] },
   // A workspace's logo (src/workspace-brand.ts): found by the 128-bit name its own row holds now, never by an id; any other name is the one 404.
   "GET /s/logo/:file": { reason: "a workspace's logo for its shared items' pages, by the random name its row holds now, never by an id", samples: (w) => [{ method: "GET", path: `/s/logo/${w.a.ids.brandLogo}` }, { method: "GET", path: `/s/logo/${w.b.ids.brandLogo}` }, { method: "GET", path: `/s/logo/${"0".repeat(32)}.png` }, { method: "GET", path: `/s/logo/${w.a.workspaceId}` }] },
-  "GET /s/brand/:file{(?:plain|[0-9a-f]{6})\\.css}": { reason: "a shared item's page's brand stylesheet, written from its address alone", samples: () => [{ method: "GET", path: "/s/brand/plain.css" }, { method: "GET", path: "/s/brand/0f766e.css" }] },
+  "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": { reason: "a shared item's page's brand stylesheet, written from its address alone", samples: () => [{ method: "GET", path: "/s/brand/logo.css" }, { method: "GET", path: "/s/brand/0f766e.css" }] },
   "GET /s/share.js": { reason: "the shared-item pages' script, fixed text", samples: () => [{ method: "GET", path: "/s/share.js" }] },
   "GET /i/:name/signout": { reason: "the page \"Not you?\" under a restricted image leads to, fixed text whatever the name; it signs out only on a press", samples: (w) => [{ method: "GET", path: `/i/${w.a.ids.media.restrictedLink}/signout` }] },
   "GET /r/:name/signout": { reason: "the page \"Not you?\" under a restricted clip leads to, fixed text whatever the name; it signs out only on a press", samples: (w) => [{ method: "GET", path: `/r/${w.a.ids.media.clipLink}/signout` }] },
@@ -477,7 +477,7 @@ const OPEN: Record<string, { reason: string; samples: (w: World) => Sample[]; by
   "GET /favicon.svg": { reason: "the browser tab's icon, the product's small mark, a fixed file", samples: () => [{ method: "GET", path: "/favicon.svg" }] },
   "GET /favicon.ico": { reason: "the browser tab's icon in the older format, a fixed file", samples: () => [{ method: "GET", path: "/favicon.ico" }] },
   "GET /fonts/:file{manrope(?:\\.[0-9a-f]{16})?\\.ttf}": { reason: "the pages' text font, the same file for everyone", samples: () => [{ method: "GET", path: "/fonts/manrope.ttf" }, { method: "GET", path: "/fonts/manrope.0123456789abcdef.ttf" }] },
-  "GET /brand/logo/:file": { reason: "a workspace's logo for its tours' header, by the random name its row holds now, never by an id", samples: (w) => [{ method: "GET", path: `/brand/logo/${w.a.ids.brandLogo}` }, { method: "GET", path: `/brand/logo/${"0".repeat(32)}.png` }, { method: "GET", path: `/brand/logo/${w.b.workspaceId}.png` }] },
+  "GET /brand/logo/:file": { reason: "a workspace's logo for its tours' header, by the random name its row holds now, never by an id", samples: (w) => [{ method: "GET", path: `/brand/logo/${w.a.ids.brandLogo}` }, { method: "GET", path: `/brand/logo/${w.b.ids.brandLogo}` }, { method: "GET", path: `/brand/logo/${"0".repeat(32)}.png` }, { method: "GET", path: `/brand/logo/${w.b.workspaceId}.png` }] },
   "GET /brand/wordmark-dark.png": { reason: "the product's name as a picture, which the trial stamp shows, a fixed file", samples: () => [{ method: "GET", path: "/brand/wordmark-dark.png" }] },
   "GET /fonts/manrope-OFL.txt": { reason: "the text font's licence, fixed text", samples: () => [{ method: "GET", path: "/fonts/manrope-OFL.txt" }] },
   "GET /images": { reason: "the dashboard's Images page, fixed text the same for everyone; the items it shows its script asks the API for", samples: () => [{ method: "GET", path: "/images" }] },
@@ -2033,7 +2033,21 @@ describe("routes with no owner", () => {
     expect(statuses["GET /r/:name/preview"]).toEqual([404, 404]);
     // A workspace's logo answers only for a plan that shows a brand: the first side is the admin's (exempt), the second on its trial, and any other name is the one 404.
     expect(statuses["GET /s/logo/:file"]).toEqual([200, 404, 404, 404]);
-    expect(statuses["GET /brand/logo/:file"]).toEqual([200, 404, 404]);
+    expect(statuses["GET /brand/logo/:file"]).toEqual([200, 404, 404, 404]);
+    // With the second side on a plan that shows a brand too, its own name answers its own file alone, and a
+    // name or id that is neither side's is still the one 404: the name decides, not the plan.
+    await w.deps.db.run("UPDATE workspace SET billing_trial = 0 WHERE id = ?", [w.b.workspaceId]);
+    try {
+      for (const prefix of ["/brand/logo/", "/s/logo/"]) {
+        const own = await send(w.deps, "GET", `${prefix}${w.b.ids.brandLogo}`);
+        expect([own.status, own.bytes.length], prefix).toEqual([200, (await w.deps.db.first<{ n: number }>("SELECT brand_logo_bytes AS n FROM workspace WHERE id = ?", [w.b.workspaceId]))!.n]);
+        const theirs = await send(w.deps, "GET", `${prefix}${w.a.ids.brandLogo}`);
+        expect(theirs.bytes.length, prefix).not.toBe(own.bytes.length);
+        for (const other of [`${"0".repeat(32)}.png`, `${w.b.workspaceId}.png`, `${w.b.ids.brandLogo.replace(".png", ".jpg")}`]) expect((await send(w.deps, "GET", `${prefix}${other}`)).status, `${prefix}${other}`).toBe(404);
+      }
+    } finally {
+      await w.deps.db.run("UPDATE workspace SET billing_trial = 1 WHERE id = ?", [w.b.workspaceId]);
+    }
     for (const key of Object.keys(OPEN).filter((k) => !k.includes(" /setup") && !k.includes(":slug") && !k.includes(":name") && !k.endsWith("/signin/complete") && k !== "GET /" && k !== "POST /api/v1/billing/webhook" && !k.includes("/logo/"))) for (const s of statuses[key]) expect(s, key).toBe(200);
     // Stripe's listener refuses a notice without a valid signature, whoever sends it.
     expect(statuses["POST /api/v1/billing/webhook"]).toEqual([400]);

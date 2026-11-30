@@ -261,7 +261,7 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   // The workspace's logo on an image or clip page, checked on every request, and the brand's
   // stylesheet such a page links (src/workspace-brand.ts): where the pages are.
   "GET /s/logo/:file": "media",
-  "GET /s/brand/:file{(?:plain|[0-9a-f]{6})\\.css}": "media",
+  "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": "media",
   // A restricted item's pages around it (src/media-view-page.ts): they read the media viewer
   // cookie, so they live where it does.
   "GET /i/:name/signout": "media",

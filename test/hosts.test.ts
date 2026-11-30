@@ -261,7 +261,7 @@ const ROWS: Record<string, Row> = {
   "GET /s/stamp.css": media("/s/stamp.css", 200),
   // The workspace's logo on an image or clip page, and the stylesheet such a page links (src/workspace-brand.ts).
   "GET /s/logo/:file": media(`/s/logo/${"0123456789abcdef".repeat(2)}.png`, 404),
-  "GET /s/brand/:file{(?:plain|[0-9a-f]{6})\\.css}": media("/s/brand/0f766e.css", 200),
+  "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": media("/s/brand/0f766e.css", 200),
   // The pages around a restricted item: fixed text, where the media viewer cookie lives.
   "GET /i/:name/signout": media(`/i/${LINK}/signout`, 200),
   "GET /r/:name/signout": media(`/r/${LINK}/signout`, 200),

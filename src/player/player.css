@@ -215,8 +215,10 @@ html.dp-embed #player { flex: 1 1 auto; min-height: 0; display: flex; flex-direc
 html.dp-embed .dp { flex: 1 1 auto; min-height: 0; }
 html.dp-embed .dp-head { box-sizing: border-box; height: var(--dp-head-h); min-height: 0; padding: 0 4px 0 12px; gap: 4px; overflow: hidden; }
 html.dp-embed .dp-tour { font-size: 13px; }
-html.dp-embed .dp-brand { margin-right: 6px; padding-right: 10px; }
-html.dp-embed .dp-brand img { height: 18px; max-width: 120px; }
+/* The workspace's logo in the 40 px bar: a box that gives way before the title and the buttons do, at most 120 px wide, 64 px in a frame of 480 px or less. */
+html.dp-embed .dp-brand { flex: 0 1 auto; min-width: 0; max-width: 120px; margin-right: 6px; padding-right: 10px; }
+html.dp-embed .dp-brand img { height: 18px; max-width: 100%; }
+@media (max-width: 480px) { html.dp-embed .dp-brand { max-width: 64px; } }
 html.dp-embed .dp-chapter { display: none; }
 html.dp-embed .dp-chapters { min-height: 30px; padding: 4px 10px; font-size: 12px; }
 html.dp-embed .dp-body { padding: var(--dp-pad); }

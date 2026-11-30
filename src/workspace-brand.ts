@@ -62,6 +62,7 @@ import { hitLimit, workspaceKey, type Limit } from "./rate.ts";
 import { linksUpSql } from "./removal-rules.ts";
 import { ownJsonBody } from "./signin.ts";
 import { checkImage, type ImageType } from "./sniff.ts";
+import { COLOR_TOKENS } from "./brand-tokens.ts";
 import { beforeBrandToo } from "./brand-db.ts";
 import { USED_SQL, allowanceOfSqlFor, allowanceParams, storageFull, usageOf } from "./usage.ts";
 
@@ -120,9 +121,12 @@ export const BRAND_LOGO_RULE = { maxBytes: 200_000, maxWidth: 2048, maxHeight: 1
 /** The longest link, in characters, as given and as stored. */
 export const BRAND_LINK_MAX = 2000;
 
-/** The workspace's brand as a page shows it: its name (the logo's accessible name), the logo, the link, the colour. */
+/**
+ * The workspace's brand as a page shows it: the logo, the link, the colour. Nothing names the
+ * workspace: the logo's accessible name is brandLabel's (the link's host name, or "Logo"), never
+ * the workspace's name, which for an invited account is its username.
+ */
 export type Brand = {
-  name: string;
   logo: { name: string; type: ImageType; width: number; height: number } | null;
   link: string | null;
   colour: string | null;
@@ -140,7 +144,7 @@ export function brandSql(config: { billing?: BillingSettings | null }, ws: strin
   if (!column) return "NULL";
   return (
     `(SELECT CASE WHEN ${brandAllowedSql(config)} = 1 AND (workspace.brand_logo_hash IS NOT NULL OR workspace.brand_color_mode = 'one')` +
-    " THEN json_object('name', workspace.name, 'logo', workspace.brand_logo_hash, 'type', workspace.brand_logo_type, 'width', workspace.brand_logo_width, 'height', workspace.brand_logo_height," +
+    " THEN json_object('logo', workspace.brand_logo_hash, 'type', workspace.brand_logo_type, 'width', workspace.brand_logo_width, 'height', workspace.brand_logo_height," +
     " 'link', workspace.brand_link, 'colour', CASE WHEN workspace.brand_color_mode = 'one' THEN workspace.brand_color END)" +
     ` END FROM workspace WHERE workspace.id = ${ws})`
   );
@@ -174,7 +178,27 @@ export function brandOf(value: unknown): Brand | null {
   const link = typeof b.link === "string" && normaliseLink(b.link) === b.link ? b.link : null;
   const colour = typeof b.colour === "string" && COLOUR.test(b.colour) ? b.colour : null;
   if (logo === null && colour === null) return null;
-  return { name: typeof b.name === "string" ? b.name : "", logo, link, colour };
+  return { logo, link, colour };
+}
+
+/** The longest accessible name a logo is given, in characters. */
+export const BRAND_LABEL_MAX = 120;
+/** The logo's accessible name without a link. */
+export const BRAND_LABEL_DEFAULT = "Logo";
+
+/**
+ * The logo's accessible name on a page: the host name of the brand's link (such as
+ * `cowfee.com`), at most BRAND_LABEL_MAX characters, or "Logo" without a link. Never the
+ * workspace's name.
+ */
+export function brandLabel(brand: Pick<Brand, "link">): string {
+  if (brand.link === null) return BRAND_LABEL_DEFAULT;
+  try {
+    const host = new URL(brand.link).hostname;
+    return host === "" ? BRAND_LABEL_DEFAULT : host.slice(0, BRAND_LABEL_MAX);
+  } catch {
+    return BRAND_LABEL_DEFAULT;
+  }
 }
 
 /** The logo's address on the tours address (tour pages) and on the media address (image and clip pages). */
@@ -196,15 +220,67 @@ export function shownSize(logo: { width: number; height: number }, height: numbe
   return { width: Math.max(1, w), height: h };
 }
 
-/** The stylesheet an image or clip page with a brand links: the logo's rules, and with one colour the links' colour. */
-export const BRAND_CSS_ROUTE = "/s/brand/:file{(?:plain|[0-9a-f]{6})\\.css}";
-export const brandCssPath = (brand: Brand) => `/s/brand/${brand.colour === null ? "plain" : brand.colour.slice(1)}.css`;
-/** The rules of that stylesheet: fixed text and, for a colour, the colour written from the address's six hex digits alone. */
+/**
+ * The stylesheet an image or clip page with a brand links: `logo.css` (the logo's rules alone),
+ * `<rrggbb>.css` (the links' colour alone, for a brand with one colour and no logo, so the
+ * product's name keeps its own look) or `logo-<rrggbb>.css` (both).
+ */
+export const BRAND_CSS_ROUTE = "/s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}";
+export function brandCssPath(brand: Brand): string {
+  const parts = [...(brand.logo === null ? [] : ["logo"]), ...(brand.colour === null ? [] : [brand.colour.slice(1)])];
+  return `/s/brand/${parts.join("-")}.css`;
+}
+
+/** The logo's rules on an image or clip page: a box that may shrink in a narrow header, and a picture never wider than it. */
+export const BRAND_LOGO_CSS = ".top .brand { display: inline-flex; align-items: center; min-width: 0; }\n.top .brand img { display: block; max-width: 100%; height: auto; }\n";
+
+/** The share pages' link colour must reach this contrast against the page's ground and surface, per scheme. */
+export const LINK_CONTRAST_MIN = 4.5;
+
+const relLuminance = (hex: string) => {
+  const c = [1, 3, 5].map((i) => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+};
+/** The contrast ratio of two #rrggbb colours. */
+export function contrastOf(a: string, b: string): number {
+  const [x, y] = [relLuminance(a), relLuminance(b)];
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
+const tokenOf = (name: string) => {
+  const t = COLOR_TOKENS.find((c) => c.name === name);
+  if (t === undefined) throw new Error(`no token ${name}`);
+  return t;
+};
+/**
+ * The schemes a link colour may be used in: each where it reaches LINK_CONTRAST_MIN against both
+ * the page's ground (the body, where its links stand) and its surface, with the tokens' own values.
+ */
+export function linkSchemes(colour: string): { light: boolean; dark: boolean } {
+  const ok = (scheme: "light" | "dark") => ["ground", "surface"].every((n) => contrastOf(colour, tokenOf(n)[scheme]) >= LINK_CONTRAST_MIN);
+  return { light: ok("light"), dark: ok("dark") };
+}
+
+/**
+ * The rules of that stylesheet, written from its address alone: the logo's rules with a logo, and
+ * with a colour the links' colour, only inside each colour scheme where it is readable on the
+ * page's ground and surface (linkSchemes); a scheme where it is not keeps the default link colour.
+ */
 export function brandCss(file: string): string | null {
-  const m = /^(plain|[0-9a-f]{6})\.css$/.exec(file);
+  const m = /^(?:(logo)|logo-([0-9a-f]{6})|([0-9a-f]{6}))\.css$/.exec(file);
   if (m === null) return null;
-  const logo = ".top .brand { display: inline-flex; align-items: center; }\n.top .brand img { display: block; }\n";
-  return m[1] === "plain" ? logo : `${logo}:root { --accent-text: #${m[1]}; }\n`;
+  const hex = m[2] ?? m[3];
+  let css = m[1] !== undefined || m[2] !== undefined ? BRAND_LOGO_CSS : "";
+  if (hex !== undefined) {
+    const colour = `#${hex}`;
+    const at = linkSchemes(colour);
+    if (at.light) css += `@media not all and (prefers-color-scheme: dark) { :root { --accent-text: ${colour}; } }\n`;
+    if (at.dark) css += `@media (prefers-color-scheme: dark) { :root { --accent-text: ${colour}; } }\n`;
+  }
+  return css;
 }
 
 // ---- The link ----
@@ -271,11 +347,15 @@ const STORED_SQL =
   "workspace.brand_logo_key AS key, workspace.brand_logo_type AS type, workspace.brand_logo_bytes AS bytes, workspace.brand_logo_width AS width, workspace.brand_logo_height AS height," +
   " workspace.brand_logo_hash AS hash, workspace.brand_link AS link, workspace.brand_color_mode AS mode, workspace.brand_color AS colour";
 
-/** The caller's own workspace's brand and, with billing on, its billing row: one call. */
-async function ownOf(deps: Deps, workspaceId: string): Promise<Own | null> {
+/**
+ * The caller's own workspace's brand and, with billing on, its billing row: one call. "before" on
+ * a database migration 0032 has not reached: there is no brand to read or keep yet.
+ */
+async function ownOf(deps: Deps, workspaceId: string): Promise<Own | null | "before"> {
   const billing = billingConfigured(deps.config);
   const sql = billing ? `SELECT ${STORED_SQL}, ${BILLING_COLUMNS_SQL} FROM workspace WHERE workspace.id = ?` : `SELECT ${STORED_SQL} FROM workspace WHERE workspace.id = ?`;
-  const row = await deps.db.first<Stored & Partial<BillingRow>>(sql, [workspaceId]);
+  const row = await beforeBrandToo<(Stored & Partial<BillingRow>) | null | "before">(() => deps.db.first<Stored & Partial<BillingRow>>(sql, [workspaceId]), async () => "before");
+  if (row === "before") return "before";
   if (row === null) return null;
   return { stored: row, rule: brandRuleOf(deps.config, billing ? (row as BillingRow) : null, deps.now()) };
 }
@@ -292,6 +372,19 @@ function stateOf(s: Own) {
 }
 
 const noWorkspace = () => apiError(404, "not_found", "no such workspace");
+/** A database migration 0032 has not reached: nothing can be stored yet. */
+const notYet = () => apiError(503, "brand_unavailable", "this site's database has no room for a brand yet; its migrations must be applied first");
+/** GET's answer on such a database: no brand, and not available yet. */
+const NOT_YET_STATE = { logo: null, link: null, colour_mode: "own", colour: null, allowed: false, locked: "unavailable" } as const;
+
+/** Deletes a logo's file the row no longer names; a failure leaves an uncounted orphan, logged with the workspace's id alone. */
+async function dropFile(deps: Deps, key: string, workspaceId: string): Promise<void> {
+  try {
+    await deps.drafts.delete([key]);
+  } catch {
+    console.error(`brand: a logo's file of workspace ${workspaceId} could not be deleted; it is left as an orphan`);
+  }
+}
 const notInPlan = () => apiError(409, "brand_not_in_plan", "this workspace's plan does not show a brand; Mythicshot Essentials does");
 const tooOften = (retryAfter: number) => {
   const res = apiError(429, "rate_limited", "this workspace changed its brand too often in the last hour; try again later");
@@ -364,11 +457,16 @@ async function serveLogo(deps: Deps, file: string, ifNoneMatch: string | null): 
   const type = row.type as ImageType;
   const etag = `"${asked}"`;
   const headers = logoHeaders(type, { "cache-control": "no-cache", etag });
-  if (matchesEtag(ifNoneMatch, etag)) return new Response(null, { status: 304, headers });
+  // The file is looked for before any 304: a row that still names a file that is gone (a delete
+  // whose file went and whose row did not, which the removal's order never leaves) is the 404.
   const stored = await deps.drafts.get(row.key);
   if (stored === null || stored.size !== row.bytes) {
     await stored?.body.cancel().catch(() => {});
     return noLogo();
+  }
+  if (matchesEtag(ifNoneMatch, etag)) {
+    await stored.body.cancel().catch(() => {});
+    return new Response(null, { status: 304, headers });
   }
   return new Response(stored.body, { status: 200, headers: { ...headers, "content-length": String(stored.size) } });
 }
@@ -380,6 +478,7 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
     if (auth instanceof Response) return auth;
     const s = await ownOf(deps, auth.workspaceId);
     if (s === null) return noWorkspace();
+    if (s === "before") return json(200, NOT_YET_STATE);
     return json(200, stateOf(s));
   });
 
@@ -394,7 +493,7 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
     const auth = await requireAuth(req, deps, { only: "session" });
     if (auth instanceof Response) return auth;
     if (auth.session === undefined) return json(401, { error: "unauthorized" });
-    // A link may be 2,000 characters long, and each may take six as JSON: room for that and the other two fields.
+    // A link may be 2,000 printable ASCII characters long, and each takes at most two as JSON (a backslash or a quote): room for that and the other two fields.
     const body = await ownJsonBody(req, deps, NEEDS_BODY, undefined, BRAND_BODY_MAX);
     if (body instanceof Response) return body;
     const keys = Object.keys(body).sort();
@@ -415,6 +514,7 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
     if (mode === "one" && colour === null) return apiError(400, "bad_colour", 'colour_mode "one" needs a colour, #rrggbb');
     const s = await ownOf(deps, auth.workspaceId);
     if (s === null) return noWorkspace();
+    if (s === "before") return notYet();
     if (!s.rule.allowed) return notInPlan();
     const limit = await hitLimit(deps, LIMITS_BRAND.change, await workspaceKey(auth.workspaceId));
     if (limit.over) return tooOften(limit.retryAfterSeconds);
@@ -442,6 +542,7 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
     if (auth instanceof Response) return auth;
     const s = await ownOf(deps, auth.workspaceId);
     if (s === null) return noWorkspace();
+    if (s === "before") return apiError(404, "not_found", "this workspace has no logo");
     const st = s.stored;
     if (st.key === null || (st.type !== "png" && st.type !== "jpg")) return apiError(404, "not_found", "this workspace has no logo");
     const stored = await deps.drafts.get(st.key);
@@ -470,6 +571,10 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
     if (s === null) {
       await req.body?.cancel().catch(() => {});
       return noWorkspace();
+    }
+    if (s === "before") {
+      await req.body?.cancel().catch(() => {});
+      return notYet();
     }
     if (!s.rule.allowed) {
       await req.body?.cancel().catch(() => {});
@@ -519,7 +624,9 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
       if (now.allowance !== null && now.used - oldBytes + data.length > now.allowance) return storageFull(now, data.length, "logo");
       return apiError(409, "brand_changed", "the logo was changed by another request meanwhile; ask again");
     }
-    if (old.key !== null) await deps.drafts.delete([old.key]);
+    // The row names the new logo now: the old file is no address any more, and a failed delete leaves it
+    // as an uncounted orphan, never an error for this answer.
+    if (old.key !== null) await dropFile(deps, old.key, auth.workspaceId);
     return json(200, stateOf({ stored: { ...old, key, type, bytes: data.length, width, height, hash: name }, rule: s.rule }));
   });
 
@@ -535,19 +642,23 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
     if (auth.session === undefined) return json(401, { error: "unauthorized" });
     const s = await ownOf(deps, auth.workspaceId);
     if (s === null) return noWorkspace();
+    if (s === "before") return notYet();
     const old = s.stored;
     if (old.key === null) return json(200, stateOf(s));
     const limit = await hitLimit(deps, LIMITS_BRAND.logo, await workspaceKey(auth.workspaceId));
     if (limit.over) return tooOften(limit.retryAfterSeconds);
-    await deps.drafts.delete([old.key]);
+    // The row first, with its audit row: from then on the logo's address finds nothing. Then the
+    // file, whose failed delete leaves an uncounted orphan, never a live address or an error.
     try {
       await deps.db.batch([clearLogo(auth.workspaceId, old.key), auditStatement(deps, { event: "brand_logo_removed", userId: auth.session.userId, workspaceId: auth.workspaceId }, { onlyAfterOneChange: true })]);
     } catch (err) {
-      // Another request replaced or removed it meanwhile: the row names something else now.
+      // Another request replaced or removed it meanwhile: the row names something else now, and
+      // that request deletes the file it replaced.
       if (!isNotNullViolation(err)) throw err;
       const again = await ownOf(deps, auth.workspaceId);
-      return again === null ? noWorkspace() : json(200, stateOf(again));
+      return again === null ? noWorkspace() : again === "before" ? notYet() : json(200, stateOf(again));
     }
+    await dropFile(deps, old.key, auth.workspaceId);
     return json(200, stateOf({ stored: { ...old, key: null, type: null, bytes: null, width: null, height: null, hash: null }, rule: s.rule }));
   });
 
