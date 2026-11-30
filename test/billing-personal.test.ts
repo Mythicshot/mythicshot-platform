@@ -524,12 +524,18 @@ describe("without the setting", () => {
       returnPage: "00f8f7e30f7e12d55e1e995e2fc31cc14de64cfcace02ee5d540b811aba6f2d8",
       returnScript: "3797bbaf7a6929f61955001fd510ad77ab392361b95c8367abff045958718d3d",
     };
+    // Every page's bar gained the Settings tab later (src/dash/settings.ts): exactly one, left out before comparing.
+    const settingsTab = '<a href="/settings">Settings</a>';
+    const withoutSettingsTab = (html: string) => {
+      expect(html.split(settingsTab)).toHaveLength(2);
+      return html.replace(settingsTab, "");
+    };
     for (const [billing, page, script] of [[BILLING, PINNED.page, PINNED.script], [BILLING_YEARLY, PINNED.yearlyPage, PINNED.yearlyScript]] as const) {
       const { deps } = await makeDeps();
       withBilling(deps, billing);
-      expect(await sha(withoutSourceLine((await send(deps, "GET", "/billing/subscribe")).text))).toBe(page);
+      expect(await sha(withoutSettingsTab(withoutSourceLine((await send(deps, "GET", "/billing/subscribe")).text)))).toBe(page);
       expect(await sha((await send(deps, "GET", "/dash/billing-subscribe.js")).text)).toBe(script);
-      expect(await sha(withoutSourceLine((await send(deps, "GET", "/billing/return")).text))).toBe(PINNED.returnPage);
+      expect(await sha(withoutSettingsTab(withoutSourceLine((await send(deps, "GET", "/billing/return")).text)))).toBe(PINNED.returnPage);
       expect(await sha((await send(deps, "GET", "/dash/billing-return.js")).text)).toBe(PINNED.returnScript);
     }
   });
