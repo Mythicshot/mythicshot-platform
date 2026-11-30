@@ -2,6 +2,11 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.89 (2026-11-30)
+
+- The first piece of uploads straight to storage: a module that makes a short-lived address for writing exactly one named object of a declared size, type and content into the private store. Nothing uses it yet, so nothing changes for anyone.
+- It refuses to sign for an object name outside plain characters or outside the patterns its caller allows, for a bucket not on its caller's list, for a lifetime over five minutes, and it reads the secret only after every check has passed. Its inner signing functions cannot be imported by other code; a test holds that.
+
 ## 0.1.88 (2026-11-30)
 
 - A second card on the Settings page, "Your brand on shared pages": a workspace's own logo, where it leads, and a choice between leaving each tour's colour as it is and one colour for every tour (migration 0032).
