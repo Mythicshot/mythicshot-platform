@@ -22,7 +22,7 @@
 // counted like anything else, also when it happens after the answer was given.
 import type { Mailer } from "./mail.ts";
 import type { Stripe } from "./stripe.ts";
-import { deferOf, mailOf, type Db, type Deps, type FileStore } from "./ports.ts";
+import { deferOf, mailOf, type Db, type Deps, type DirectStore, type FileStore } from "./ports.ts";
 
 /** The real limit on Cloudflare's free plan: subrequests per request. */
 export const FREE_PLAN_SUBREQUESTS = 50;
@@ -92,6 +92,18 @@ export function metered(deps: Deps, onIdle?: () => void): Meter {
       // The same for Stripe: a site without billing has no client here either.
       get stripe() {
         return deps.stripe === undefined ? undefined : stripe;
+      },
+      // Writing straight to the store: a look and a removal are one storage call each; signing
+      // an address calls nothing. A site that cannot sign has none here either.
+      get direct() {
+        const d = deps.direct;
+        if (d === undefined) return undefined;
+        const counted: DirectStore = {
+          presignPut: (args) => d.presignPut(args),
+          inspect: (key, want) => (n++, d.inspect(key, want)),
+          remove: (key) => (n++, d.remove(key)),
+        };
+        return counted;
       },
       defer: (work) => {
         open += 1;

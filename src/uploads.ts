@@ -30,6 +30,7 @@ import type { Hono } from "hono";
 import { newId, newSlug, requireAuth, type Auth } from "./auth.ts";
 import { apiError, json, noContent, readCapped } from "./http.ts";
 import { UPLOAD_MAX_AGE_MS } from "./limits.ts";
+import { stepKey } from "./object-keys.ts";
 import { LIMITS, parseManifest, type Manifest } from "./manifest.ts";
 import { isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
 import { MAX_PUBLISH_STEPS, housekeeping } from "./publish.ts";
@@ -94,10 +95,6 @@ const takesLogo = (up: UploadRow) => up.tour_id === null || up.settings;
 
 function extOf(name: string): ImageType {
   return name.endsWith(".png") ? "png" : "jpg";
-}
-
-function stepKey(uploadId: string, n: number, type: ImageType): string {
-  return `u/${uploadId.toLowerCase()}/step-${String(n).padStart(3, "0")}.${type}`;
 }
 
 function logoKey(uploadId: string, type: ImageType): string {

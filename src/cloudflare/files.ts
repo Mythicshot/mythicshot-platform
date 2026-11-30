@@ -1,4 +1,5 @@
-import { checkKey, type FileStore, type StoredFile } from "../ports.ts";
+import { checkDirectKey, checkWantBytes, directPresign, hexOf, STORED_LABELS, type DirectSigning } from "../direct.ts";
+import { checkKey, type DirectPut, type DirectPutArgs, type DirectStore, type FileStore, type Inspected, type StoredFile, type StoredLabel } from "../ports.ts";
 
 /** R2 deletes at most 1,000 keys per call. */
 const DELETE_CHUNK = 1000;
@@ -33,4 +34,86 @@ export class R2FileStore implements FileStore {
       await this.bucket.delete(keys.slice(i, i + DELETE_CHUNK));
     }
   }
+}
+
+/**
+ * Writing straight to the private bucket on the Worker (Plan 7a, card U2), made only when the
+ * Worker's four signing settings are present (directSettings, src/direct.ts). The binding cannot
+ * sign, so addresses are signed with that key pair, for the bucket R2_PRIVATE_BUCKET names, which
+ * must be the one the DRAFTS binding is bound to: an address for another bucket lands where
+ * inspect never finds it, so its upload fails as missing. inspect is the binding's one ranged get
+ * (its size, checksums and HTTP metadata come with it); remove is the binding's delete. Every key
+ * must be a claimed step or part key, checked before anything is signed or read.
+ */
+export class R2DirectStore implements DirectStore {
+  readonly #bucket: R2Bucket;
+  readonly #signing: DirectSigning;
+  readonly #now: () => number;
+
+  constructor(bucket: R2Bucket, signing: DirectSigning, now: () => number = () => Date.now()) {
+    this.#bucket = bucket;
+    this.#signing = signing;
+    this.#now = now;
+  }
+
+  toJSON(): string {
+    return "[R2 direct store]";
+  }
+
+  presignPut(args: DirectPutArgs): Promise<DirectPut> {
+    return directPresign(this.#signing, args, this.#now());
+  }
+
+  async inspect(key: string, wantBytes: number): Promise<Inspected | null> {
+    checkDirectKey(key);
+    checkWantBytes(wantBytes);
+    let obj: R2ObjectBody | R2Object | null;
+    try {
+      obj = await this.#bucket.get(key, { range: { offset: 0, length: wantBytes } });
+    } catch {
+      // A range an empty object cannot satisfy: what there is to know comes from its head, with no bytes.
+      obj = await this.#bucket.head(key);
+    }
+    if (obj === null) return null;
+    const head = "body" in obj ? await headOf(obj.body, Math.min(wantBytes, obj.size)) : new Uint8Array(0);
+    const sum = obj.checksums?.sha256;
+    return { size: obj.size, sha256: sum instanceof ArrayBuffer && sum.byteLength === 32 ? hexOf(new Uint8Array(sum)) : null, head, labels: labelsOfObject(obj) };
+  }
+
+  async remove(key: string): Promise<void> {
+    checkDirectKey(key);
+    await this.#bucket.delete(key);
+  }
+}
+
+/** The labels an object's HTTP and custom metadata carry. */
+function labelsOfObject(obj: R2Object): StoredLabel[] {
+  const m = obj.httpMetadata ?? {};
+  const found = new Set<StoredLabel>();
+  if (m.cacheControl !== undefined) found.add("cache-control");
+  if (m.contentEncoding !== undefined) found.add("content-encoding");
+  if (m.contentDisposition !== undefined) found.add("content-disposition");
+  if (m.contentLanguage !== undefined) found.add("content-language");
+  if (m.cacheExpiry !== undefined) found.add("expires");
+  if (obj.customMetadata !== undefined && Object.keys(obj.customMetadata).length > 0) found.add("metadata");
+  return STORED_LABELS.filter((l) => found.has(l));
+}
+
+/** At most `want` bytes from the start of a body, the rest cancelled unread. */
+async function headOf(body: ReadableStream<Uint8Array>, want: number): Promise<Uint8Array> {
+  const reader = body.getReader();
+  const out = new Uint8Array(want);
+  let at = 0;
+  try {
+    while (at < want) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const take = Math.min(value.byteLength, want - at);
+      out.set(value.subarray(0, take), at);
+      at += take;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return out.slice(0, at);
 }

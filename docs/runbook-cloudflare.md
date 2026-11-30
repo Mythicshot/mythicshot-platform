@@ -15,6 +15,7 @@ Examples use `tours.example.com` for your own address, `images.example.com` for 
 - [Your address](#your-address)
 - [Two addresses](#two-addresses)
 - [Published images](#published-images)
+- [Signing settings for uploads straight to storage](#signing-settings-for-uploads-straight-to-storage)
 - [The setup wizard and Mythicshot](#the-setup-wizard-and-mythicshot)
 - [Manual setup, step by step](#manual-setup-step-by-step)
 - [Update](#update)
@@ -223,6 +224,15 @@ The published-tour page builds each image address as `PUBLIC_IMAGE_BASE` plus `/
 
 **Unconfirmed:** the dashboard path for the transform rule, and whether the zone's cache keeps serving an image after unpublish deletes it (images are sent with `Cache-Control: public, max-age=31536000, immutable`). This step can only be checked on a real deploy.
 
+## Signing settings for uploads straight to storage
+
+Optional, and unused until a later version lets Mythicshot send its files straight to the drafts bucket; [Signing settings for uploads straight to storage](../README.md#signing-settings-for-uploads-straight-to-storage) in the README says what they are for. Until then they change nothing, set or not. They need a second R2 API token, limited to the drafts bucket alone with "Object Read & Write". The four go together or not at all:
+
+- `R2_ACCOUNT_ID` and `R2_PRIVATE_BUCKET` as vars in `wrangler.deploy.jsonc`: the account id, and the name of the bucket the `DRAFTS` binding is bound to (`demo-platform-drafts` unless you chose another name). `update` keeps both.
+- `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` as Worker secrets, never vars: `npx wrangler secret put R2_ACCESS_KEY_ID --config wrangler.deploy.jsonc`, and the same for `R2_SECRET_ACCESS_KEY`. A run of the command warns of either one written as a var.
+
+**How to tell it worked:** nothing shows yet. Some of the four without the rest, or one that cannot be used, is one line in the Worker's log naming the setting, and nothing changes.
+
 ## The setup wizard and Mythicshot
 
 1. Open the setup wizard at the address the command printed, such as `https://tours.example.com/setup`. Open it on the address Mythicshot will use: the wizard shows the address it was opened on as the server address.
@@ -338,7 +348,7 @@ Keep the code only until you finish the wizard. Neither Wrangler nor the dashboa
 npm ci
 ```
 
-3. Run the update. It refreshes `wrangler.deploy.jsonc` from the new `wrangler.jsonc` (keeping your name, database id, address and `PUBLIC_IMAGE_BASE`, and the vars `TOURS_HOST`, `APP_HOST`, `STORAGE_ALLOWANCE_BYTES`, `SITE_HOST`, `INVITE_CONTACT`, `DOWNLOAD_URL`, `HOME_URL`, `SOURCE_URL`, `CREDIT_LINE`, `SESSION_MAX_DAYS`, `CONNECTION_IDLE_DAYS`, `CONNECTION_MAX_DAYS` and `OPERATOR_MAIL_TO` when they were set by hand), applies any new migrations, then deploys. Add `--dry-run` to see the commands first. **Unconfirmed:** migrating before deploying assumes each migration only adds to the schema, which holds for the migrations so far.
+3. Run the update. It refreshes `wrangler.deploy.jsonc` from the new `wrangler.jsonc` (keeping your name, database id, address and `PUBLIC_IMAGE_BASE`, and the vars `TOURS_HOST`, `APP_HOST`, `STORAGE_ALLOWANCE_BYTES`, `SITE_HOST`, `INVITE_CONTACT`, `DOWNLOAD_URL`, `HOME_URL`, `SOURCE_URL`, `CREDIT_LINE`, `SESSION_MAX_DAYS`, `CONNECTION_IDLE_DAYS`, `CONNECTION_MAX_DAYS`, `OPERATOR_MAIL_TO`, `R2_ACCOUNT_ID` and `R2_PRIVATE_BUCKET` when they were set by hand), applies any new migrations, then deploys. Add `--dry-run` to see the commands first. **Unconfirmed:** migrating before deploying assumes each migration only adds to the schema, which holds for the migrations so far.
 
 ```sh
 npm run setup:cloudflare -- update

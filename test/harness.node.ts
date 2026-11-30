@@ -4,15 +4,15 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodeDb } from "../src/node/db.ts";
 import { fileStoreFromEnv } from "../src/node/config.ts";
-import { siteFileStores } from "../src/node/file-stores.ts";
+import { siteDirect, siteFileStores } from "../src/node/file-stores.ts";
 import { migrate } from "../src/node/migrate.ts";
-import type { Config, Deps } from "../src/ports.ts";
+import type { Config, Deps, DirectStore } from "../src/ports.ts";
 import { newId } from "../src/auth.ts";
 import { createWorkspace, workspaceStatements } from "../src/workspaces.ts";
 import { background as trackBackground, checkAtEndOfTest } from "./background.ts";
 import { counted } from "./counting.ts";
 import { FakeMailer } from "./fake-mail.ts";
-import { startStandIn, type StandIn } from "./node-r2-standin.ts";
+import { putPresigned, startStandIn, type StandIn } from "./node-r2-standin.ts";
 
 const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations/", import.meta.url));
 
@@ -139,4 +139,94 @@ export async function seedAccount(
     { sql: "UPDATE user SET username = ?, is_admin = ? WHERE id = ?", params: [opts.username ?? null, opts.admin === true ? 1 : 0, userId] },
   ]);
   return { workspaceId, userId, token, email };
+}
+
+/** The three labels the storage takes unsigned on a signed write (Plan 7a), as hostile as they come. */
+export const HOSTILE_LABELS = { "cache-control": "public, max-age=31536000", "content-encoding": "gzip", "content-disposition": 'attachment; filename="x.html"' } as const;
+export type HostileLabel = keyof typeof HOSTILE_LABELS;
+
+/**
+ * Stores the hostile labels with an object that is already there, its bytes and type unchanged,
+ * as a client writing straight to the store could have planted them, and answers which ones this
+ * store can hold. On R2 (the stand-in): cache-control and content-disposition. content-encoding is
+ * left out there: the Node R2 store refuses an object that has one before reading it (fetch would
+ * decode its body), which test/node-direct-store.test.ts checks on its own. On disk: cache-control
+ * only, the one label the folder store keeps.
+ */
+export async function plantLabels(made: { deps: Deps; r2: { standIn: StandIn; privateBucket: string; publicBucket: string } | null }, which: "drafts" | "pub", key: string): Promise<HostileLabel[]> {
+  if (made.r2 !== null) {
+    const obj = made.r2.standIn.buckets.get(which === "drafts" ? made.r2.privateBucket : made.r2.publicBucket)?.get(key);
+    if (obj === undefined) throw new Error("plantLabels: no such object");
+    obj.cacheControl = HOSTILE_LABELS["cache-control"];
+    obj.contentDisposition = HOSTILE_LABELS["content-disposition"];
+    return ["cache-control", "content-disposition"];
+  }
+  const store = made.deps[which];
+  const file = await store.get(key);
+  if (file === null) throw new Error("plantLabels: no such object");
+  const bytes = new Uint8Array(await new Response(file.body).arrayBuffer());
+  await store.put(key, bytes, { contentType: file.contentType, cacheControl: HOSTILE_LABELS["cache-control"] });
+  return ["cache-control"];
+}
+
+/** A DirectStore on the stand-in, the stand-in itself, and the two clocks set as one (test/direct-store.test.ts). */
+export type DirectWorld = {
+  target: "node" | "worker";
+  direct: DirectStore;
+  secret: string;
+  privateBucket: string;
+  publicBucket: string;
+  /** Sets the server's clock and the storage's to the same moment. */
+  setNow(ms: number): void;
+  /** One request made with a signed address, as it reaches the storage. */
+  send(url: string, headers: Readonly<Record<string, string>>, body: Uint8Array, method?: string): Promise<{ status: number; code: string | null }>;
+  /** What the storage holds at a key of either bucket, read past the adapter: its bytes and labels, or null. */
+  stored(bucket: string, key: string): Promise<{ bytes: Uint8Array; contentType: string; labels: Partial<Record<HostileLabel, string>> } | null>;
+  /** Stores an object straight into the private bucket, with labels (no checksum kept). */
+  plant(key: string, bytes: Uint8Array, contentType: string, labels: Partial<Record<HostileLabel, string>>): Promise<void>;
+};
+
+/** A DirectStore of the Node target on a stand-in of its own, with both clocks at `now`. */
+export async function directWorld(now: number): Promise<DirectWorld> {
+  // A stand-in of its own, since its clock is set here.
+  const st = await startStandIn();
+  const privateBucket = "direct-private";
+  const publicBucket = "direct-public";
+  st.createBucket(privateBucket);
+  st.createBucket(publicBucket);
+  let clock = now;
+  st.now = () => clock;
+  const settings = fileStoreFromEnv({ FILE_STORE: "r2", R2_ACCOUNT_ID: st.accountId, R2_ACCESS_KEY_ID: st.accessKeyId, R2_SECRET_ACCESS_KEY: st.secret, R2_PRIVATE_BUCKET: privateBucket, R2_PUBLIC_BUCKET: publicBucket });
+  const direct = siteDirect(settings, { endpoint: st.url, now: () => clock, retryPausesMs: [] });
+  if (direct === undefined) throw new Error("directWorld: no DirectStore");
+  return {
+    target: "node",
+    direct,
+    secret: st.secret,
+    privateBucket,
+    publicBucket,
+    setNow: (ms) => {
+      clock = ms;
+    },
+    send: (url, headers, body, method) => putPresigned(st, url, headers, body, method),
+    stored: async (bucket, key) => {
+      const obj = st.buckets.get(bucket)?.get(key);
+      if (obj === undefined) return null;
+      const labels: Partial<Record<HostileLabel, string>> = {};
+      if (obj.cacheControl !== null) labels["cache-control"] = obj.cacheControl;
+      if (typeof obj.contentEncoding === "string") labels["content-encoding"] = obj.contentEncoding;
+      if (typeof obj.contentDisposition === "string") labels["content-disposition"] = obj.contentDisposition;
+      return { bytes: new Uint8Array(obj.body), contentType: obj.contentType, labels };
+    },
+    plant: async (key, bytes, contentType, labels) => {
+      st.buckets.get(privateBucket)!.set(key, {
+        body: Buffer.from(bytes),
+        contentType,
+        cacheControl: labels["cache-control"] ?? null,
+        etag: '"planted"',
+        contentEncoding: labels["content-encoding"] ?? null,
+        contentDisposition: labels["content-disposition"] ?? null,
+      });
+    },
+  };
 }

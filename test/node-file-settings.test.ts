@@ -291,7 +291,9 @@ describe("the settings reach the app on every install path", () => {
 
   it("the README's settings table has a row for each", () => {
     const readme = read("../README.md");
-    for (const name of ALL_SIX) expect(readme, name).toMatch(new RegExp(`^\\| \`${name}\` \\| Node \\| `, "m"));
+    // Four of them are also the Worker's optional signing settings of uploads straight to storage (Plan 7a, src/direct.ts).
+    const SIGNING = ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_PRIVATE_BUCKET"];
+    for (const name of ALL_SIX) expect(readme, name).toMatch(new RegExp(`^\\| \`${name}\` \\| ${SIGNING.includes(name) ? "Node, Cloudflare" : "Node"} \\| `, "m"));
   });
 });
 

@@ -7,15 +7,37 @@
 // header, a clock off by more than 15 minutes, a DeleteObjects without its Content-MD5 or with a
 // wrong one, an unknown bucket or key, answering in S3's XML error format.
 //
-// It implements PutObject, GetObject, HeadObject, DeleteObjects and ListObjectsV2 (with pages
-// of a size a test may lower), path-style only. What it does not model of the real service is
+// It implements PutObject, GetObject (with one byte range), HeadObject, DeleteObjects and
+// ListObjectsV2 (with pages of a size a test may lower), path-style only.
+//
+// Writes made with a signed upload address (Plan 7a, card U2) it takes or refuses as the real
+// storage did in the two trials of 2026-11-30, through test/presigned-put-check.ts: a bad or
+// expired signature, a signed header left out, an unsigned x-amz-* header, a body of another
+// length than signed (403); a body whose SHA-256 is not the signed one (400); a second write to a
+// key under if-none-match: * (412); a GET, HEAD or DELETE made with the address (403). It takes and
+// stores the three labels the storage takes unsigned (cache-control, content-encoding,
+// content-disposition), keeps the signed checksum, and gives it back on a GET or HEAD that asks
+// for it (x-amz-checksum-mode: ENABLED). Such a request reaches it with the Host header of the
+// real address (<account>.r2.cloudflarestorage.com), as a test sends it (putPresigned), and is
+// checked against that address. What it does not model of the real service is
 // listed in the report of this step and in test/node-r2-files.test.ts. `fault` lets a test make
 // one request fail in a chosen way. Nothing here reaches any other host.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { decidePresigned, isPresignedUrl } from "./presigned-put-check.ts";
 
-export type StandInObject = { body: Buffer; contentType: string; cacheControl: string | null; etag: string };
+export type StandInObject = {
+  body: Buffer;
+  contentType: string;
+  cacheControl: string | null;
+  etag: string;
+  /** The two other labels a write can store; absent is none. */
+  contentEncoding?: string | null;
+  contentDisposition?: string | null;
+  /** The checksum kept for the object (base64), when its write sent one; absent is none. */
+  checksumSha256?: string | null;
+};
 
 /** What a fault does to the one request it is returned for. */
 export type Fault =
@@ -216,6 +238,10 @@ function handle(st: StandIn, req: IncomingMessage, res: ServerResponse, body: Bu
       return;
     }
   }
+  if (isPresignedUrl(raw)) {
+    void presigned(st, req, res, raw, body);
+    return;
+  }
   if (!verify(st, req, res, rawPath, rawQuery, body)) return;
 
   const declared = req.headers["content-length"];
@@ -289,8 +315,17 @@ function handle(st: StandIn, req: IncomingMessage, res: ServerResponse, body: Bu
     const etag = `"${createHash("md5").update(body).digest("hex")}"`;
     const ct = req.headers["content-type"];
     const cc = req.headers["cache-control"];
+    const ce = req.headers["content-encoding"];
+    const cd = req.headers["content-disposition"];
     // A PUT replaces the object and all of its metadata.
-    bucket.set(key, { body: Buffer.from(body), contentType: typeof ct === "string" ? ct : "application/octet-stream", cacheControl: typeof cc === "string" ? cc : null, etag });
+    bucket.set(key, {
+      body: Buffer.from(body),
+      contentType: typeof ct === "string" ? ct : "application/octet-stream",
+      cacheControl: typeof cc === "string" ? cc : null,
+      etag,
+      ...(typeof ce === "string" ? { contentEncoding: ce } : {}),
+      ...(typeof cd === "string" ? { contentDisposition: cd } : {}),
+    });
     res.writeHead(200, { etag, "content-length": 0 });
     res.end();
     return;
@@ -306,6 +341,25 @@ function handle(st: StandIn, req: IncomingMessage, res: ServerResponse, body: Bu
     const headers: Record<string, string | number> = { "content-length": obj.body.byteLength, etag: obj.etag };
     if (obj.contentType !== "") headers["content-type"] = obj.contentType;
     if (obj.cacheControl !== null) headers["cache-control"] = obj.cacheControl;
+    if (typeof obj.contentEncoding === "string") headers["content-encoding"] = obj.contentEncoding;
+    if (typeof obj.contentDisposition === "string") headers["content-disposition"] = obj.contentDisposition;
+    if (typeof obj.checksumSha256 === "string" && req.headers["x-amz-checksum-mode"] === "ENABLED") headers["x-amz-checksum-sha256"] = obj.checksumSha256;
+    // One byte range, as S3 answers it: 206 with Content-Range, or 416 past the end.
+    const range = req.method === "GET" ? req.headers.range : undefined;
+    const ranged = typeof range === "string" ? /^bytes=(\d+)-(\d*)$/.exec(range) : null;
+    if (ranged !== null) {
+      const size = obj.body.byteLength;
+      const start = Number(ranged[1]);
+      if (start >= size) {
+        sendError(res, 416, "InvalidRange", "The requested range is not satisfiable");
+        return;
+      }
+      const end = Math.min(ranged[2] === "" ? size - 1 : Number(ranged[2]), size - 1);
+      const part = obj.body.subarray(start, end + 1);
+      res.writeHead(206, { ...headers, "content-length": part.byteLength, "content-range": `bytes ${start}-${end}/${size}` });
+      res.end(part);
+      return;
+    }
     if (fault?.kind === "stall") {
       res.writeHead(200, headers);
       res.write(obj.body.subarray(0, fault.send));
@@ -322,6 +376,64 @@ function handle(st: StandIn, req: IncomingMessage, res: ServerResponse, body: Bu
   }
 
   sendError(res, 501, "NotImplemented", "A header you provided implies functionality that is not implemented.");
+}
+
+/** A request made with a signed upload address, decided as the real storage decides it. */
+async function presigned(st: StandIn, req: IncomingMessage, res: ServerResponse, raw: string, body: Buffer): Promise<void> {
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers[k] = v;
+  const decision = await decidePresigned(
+    { method: req.method ?? "", url: `https://${String(req.headers.host)}${raw}`, headers, body: new Uint8Array(body) },
+    {
+      accountId: st.accountId,
+      accessKeyId: st.accessKeyId,
+      secret: st.secret,
+      now: st.now(),
+      hasBucket: (b) => st.buckets.has(b),
+      hasObject: (b, k) => st.buckets.get(b)?.has(k) ?? false,
+    },
+  );
+  if (!decision.ok) {
+    sendError(res, decision.status, decision.code, "Refused, as the storage refuses it.");
+    return;
+  }
+  const w = decision.write;
+  const etag = `"${createHash("md5").update(body).digest("hex")}"`;
+  st.buckets.get(w.bucket)!.set(w.key, {
+    body: Buffer.from(body),
+    contentType: w.contentType,
+    cacheControl: w.cacheControl,
+    etag,
+    contentEncoding: w.contentEncoding,
+    contentDisposition: w.contentDisposition,
+    checksumSha256: w.checksumSha256,
+  });
+  res.writeHead(200, { etag, "content-length": 0 });
+  res.end();
+}
+
+/**
+ * Sends one request made with a signed address to the stand-in as it would reach the real
+ * storage: to the stand-in's port, with the Host header of the address itself, the method, the
+ * headers exactly as given (`content-length` among them) and the body. Answers the status and the
+ * S3 error code, if any.
+ */
+export function putPresigned(st: StandIn, url: string, headers: Readonly<Record<string, string>>, body: Uint8Array, method = "PUT"): Promise<{ status: number; code: string | null }> {
+  const target = new URL(url);
+  const port = Number(new URL(st.url).port);
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, method, path: target.pathname + target.search, headers: { ...headers, host: target.host } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        resolve({ status: res.statusCode ?? 0, code: /<Code>([^<]+)<\/Code>/.exec(text)?.[1] ?? null });
+      });
+      res.on("error", reject);
+    });
+    req.on("error", reject);
+    req.end(body.byteLength === 0 ? undefined : Buffer.from(body));
+  });
 }
 
 /** Starts a stand-in with fresh credentials and no bucket. */

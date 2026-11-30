@@ -20,9 +20,14 @@
 // file"). Nothing here logs.
 //
 // The two buckets are made as a pair only, by r2Stores, which refuses one bucket for both.
+//
+// r2Direct (Plan 7a, card U2) is the private bucket's DirectStore: signed upload addresses, one
+// ranged look at what landed, and its removal. get never serves an object that carries a
+// content-encoding label (fetch would decode its body); no route passes on any stored label.
 import { createHash } from "node:crypto";
 import { inspect } from "node:util";
-import { checkKey, type FileStore, type StoredFile } from "../ports.ts";
+import { checkDirectKey, checkWantBytes, directPresign, labelsOf, sha256HexOfBase64 } from "../direct.ts";
+import { checkKey, type DirectStore, type FileStore, type Inspected, type StoredFile } from "../ports.ts";
 import { amzDate, canonicalQuery, sha256Hex, sign, uriEncode } from "./sigv4.ts";
 
 /** R2 deletes at most 1,000 keys per DeleteObjects call. */
@@ -378,6 +383,13 @@ class R2BucketStore implements R2Store {
       throw new R2Error(reasonOf(404, code));
     }
     if (res.status !== 200) throw await failed(res);
+    // An object stored with a content-encoding label (none the app writes has one; a client
+    // writing straight to the bucket could plant one) is refused unread: fetch would decode its
+    // body, so its bytes would not be the stored ones. Never passed on, never served.
+    if (res.headers.get("content-encoding") !== null) {
+      await res.body?.cancel().catch(() => {});
+      throw new R2Error("badAnswer");
+    }
     const length = res.headers.get("content-length");
     if (length === null || !/^[0-9]{1,15}$/.test(length) || res.body === null) {
       await discard(res);
@@ -390,6 +402,42 @@ class R2BucketStore implements R2Store {
       contentType: res.headers.get("content-type") ?? "application/octet-stream",
       cacheControl: res.headers.get("cache-control"),
     };
+  }
+
+  /**
+   * One ranged GET of the first `want` bytes with the stored checksum asked for (DirectStore.
+   * inspect, through r2Direct, which has checked the key and the length): null for a missing
+   * key. The size is the total of Content-Range (206), or of a 416's `bytes *\/0` for an empty
+   * object, or Content-Length when the range was ignored (200). With a content-encoding label
+   * the body is not read (fetch would decode it): the head is then empty, and the label decides.
+   */
+  async inspect(key: string, want: number): Promise<Inspected | null> {
+    checkKey(key);
+    this.#checkRole(key);
+    const res = await this.#client.send("GET", this.#bucket, key, [], null, { range: `bytes=0-${want - 1}`, "x-amz-checksum-mode": "ENABLED" });
+    if (res.status === 404) {
+      const code = errorCode(await textOf(res));
+      if (code === "NoSuchKey") return null;
+      throw new R2Error(reasonOf(404, code));
+    }
+    let size: number | null;
+    if (res.status === 206 || res.status === 416) size = totalOfRange(res.headers.get("content-range"));
+    else if (res.status === 200) size = /^[0-9]{1,15}$/.test(res.headers.get("content-length") ?? "") ? Number(res.headers.get("content-length")) : null;
+    else throw await failed(res);
+    if (size === null) {
+      await discard(res);
+      throw new R2Error("badAnswer");
+    }
+    const labels = labelsOf((name) => res.headers.get(name), res.headers.keys());
+    const sha256 = sha256HexOfBase64(res.headers.get("x-amz-checksum-sha256"));
+    let head: Uint8Array;
+    if (res.status === 416 || labels.includes("content-encoding")) {
+      await res.body?.cancel().catch(() => {});
+      head = new Uint8Array(0);
+    } else {
+      head = await headOf(res.body, Math.min(want, size));
+    }
+    return { size, sha256, head, labels };
   }
 
   async delete(keys: string[]): Promise<void> {
@@ -436,6 +484,67 @@ class R2BucketStore implements R2Store {
     }
     throw new R2Error("badAnswer");
   }
+}
+
+/**
+ * Writing straight to the private bucket (Plan 7a, card U2): the DirectStore of the R2 settings.
+ * Addresses are signed with the same key pair, account and private bucket, from the settings
+ * object (never read again from the environment), by presignPut (src/presign.ts) through
+ * directPresign (src/direct.ts), dated by the store's own clock. inspect is one ranged GET with
+ * the stored checksum asked for (x-amz-checksum-mode: ENABLED), its size read from
+ * Content-Range; remove is the private store's delete of the one key. Every key must be a claimed
+ * step or part key, checked before anything is signed or sent. `opts` are the store's own test
+ * options (the stand-in's endpoint, a clock): no setting reaches them.
+ */
+export function r2Direct(settings: R2Settings, opts: R2Options = {}): DirectStore {
+  const client = new R2Client(settings, opts);
+  const store = new R2BucketStore(client, settings.privateBucket, "private", true);
+  const now = opts.now ?? (() => Date.now());
+  const signing = { credentials: { accessKeyId: settings.accessKeyId, secret: settings.secret }, accountId: settings.accountId, bucket: settings.privateBucket };
+  const direct: DirectStore = {
+    presignPut: (args) => directPresign(signing, args, now()),
+    inspect: async (key, wantBytes) => {
+      checkDirectKey(key);
+      checkWantBytes(wantBytes);
+      return store.inspect(key, wantBytes);
+    },
+    remove: async (key) => {
+      checkDirectKey(key);
+      await store.delete([key]);
+    },
+  };
+  return Object.assign(direct, {
+    toJSON: () => "[R2 direct store]",
+    [inspect.custom]: () => "[R2 direct store]",
+  });
+}
+
+/** `bytes A-B/T` of a 206, or `bytes *\/T` of a 416: T, or null. */
+function totalOfRange(value: string | null): number | null {
+  const m = value === null ? null : /^bytes (?:[0-9]{1,15}-[0-9]{1,15}|\*)\/([0-9]{1,15})$/.exec(value.trim());
+  return m === null ? null : Number(m[1]);
+}
+
+/** At most `want` bytes from the start of a body, the rest cancelled unread. */
+async function headOf(body: ReadableStream<Uint8Array> | null, want: number): Promise<Uint8Array> {
+  if (body === null) return new Uint8Array(0);
+  const reader = body.getReader();
+  const out = new Uint8Array(want);
+  let at = 0;
+  try {
+    while (at < want) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const take = Math.min(value.byteLength, want - at);
+      out.set(value.subarray(0, take), at);
+      at += take;
+    }
+  } catch (err) {
+    throw new R2Error(isTimeout(err) ? "timedOut" : "truncated");
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return out.slice(0, at);
 }
 
 /**
