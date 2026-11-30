@@ -115,11 +115,22 @@ describe("the tour list", { timeout: 60_000 }, () => {
     const slugOf = async (id: string) => (await tourRow(deps, id))!.slug as string;
     // A tour's size: its steps' pictures, and its logo (1000 bytes, recorded at commit).
     const bytesOf = (m: Json) => (m.steps as Json[]).reduce((n, st) => n + (st.bytes as number), 0);
+    // The size of the first picture visitors see (the Embed box's shape, src/embed.ts): a published public tour's only.
+    const firstPicture = (m: Json) => ({ width: (m.steps as Json[])[0].width, height: (m.steps as Json[])[0].height });
     expect(await list(deps, a.token)).toEqual([
-      { id: live.tour_id, title: "Send an invoice", status: "published", slug: await slugOf(live.tour_id), url: published.json.url, chapters: 1, steps: 3, bytes: bytesOf(v3) + 1000, updated_at: T0 + 1000, published_at: T0 + 2000, unpublished_changes: false, access: "public", viewers: 0 },
-      { id: draft.tour_id, title: "Send an invoice", status: "draft", slug: await slugOf(draft.tour_id), url: null, chapters: 1, steps: 3, bytes: bytesOf(v2), updated_at: T0, published_at: null, unpublished_changes: false, access: "public", viewers: 0 },
+      { id: live.tour_id, title: "Send an invoice", status: "published", slug: await slugOf(live.tour_id), url: published.json.url, chapters: 1, steps: 3, bytes: bytesOf(v3) + 1000, updated_at: T0 + 1000, published_at: T0 + 2000, unpublished_changes: false, access: "public", viewers: 0, picture: firstPicture(v3) },
+      { id: draft.tour_id, title: "Send an invoice", status: "draft", slug: await slugOf(draft.tour_id), url: null, chapters: 1, steps: 3, bytes: bytesOf(v2), updated_at: T0, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null },
     ]);
     expect(published.json.url).toBe(`/t/${await slugOf(live.tour_id)}`);
+    // A restricted tour gives no picture size: it cannot be embedded. (Set by hand here; src/access.ts makes the real change.)
+    await deps.db.run("UPDATE tour SET access = 'people' WHERE id = ?", [live.tour_id]);
+    expect((await list(deps, a.token)).find((t) => t.id === live.tour_id)!.picture).toBeNull();
+    await deps.db.run("UPDATE tour SET access = 'public' WHERE id = ?", [live.tour_id]);
+    // A snapshot whose first picture size is not a whole number gives none either.
+    await deps.db.run("UPDATE snapshot SET data = json_set(data, '$.chapters[0].steps[0].width', 1.5) WHERE tour_id = ?", [live.tour_id]);
+    expect((await list(deps, a.token)).find((t) => t.id === live.tour_id)!.picture).toBeNull();
+    await deps.db.run("UPDATE snapshot SET data = 'not json' WHERE tour_id = ?", [live.tour_id]);
+    expect((await list(deps, a.token)).find((t) => t.id === live.tour_id)!.picture).toBeNull();
     // Unpublished again: a draft, with no link.
     expect((await send(deps, "POST", `/api/v1/tours/${live.tour_id}/unpublish`, { token: a.token })).status).toBe(204);
     const again = (await list(deps, a.token)).find((t) => t.id === live.tour_id)!;

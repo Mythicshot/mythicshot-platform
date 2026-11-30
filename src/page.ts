@@ -30,6 +30,7 @@ import { beforeAccountsToo, noDisabledAccount } from "./accounts.ts";
 import { NO_CREDIT, beforeCreditLineToo, creditOf, creditSql, type Credit } from "./credit.ts";
 import { linksUpSql } from "./removal-rules.ts";
 import type { Autoplay, Box, Card, EndCard, Link, Note, Point, Theme, Zoom } from "./manifest.ts";
+import { STAMP_MARK } from "./stamp.ts";
 import { PLAYER_CSS, PLAYER_CSS_ETAG, PLAYER_CSS_PATH, PLAYER_JS, PLAYER_JS_ETAG, PLAYER_JS_PATH } from "./player/assets.ts";
 import type { Deps } from "./ports.ts";
 
@@ -307,7 +308,15 @@ ${extra.afterMain ?? ""}${credit.line ? CREDIT_LINE_HTML : ""}<script type="appl
 `;
 }
 
-/** One body for every slug that has no published tour. */
+/** The brand's small mark above the not-found page's sentence: shapes with presentation attributes only, hidden from screen readers. */
+const GONE_MARK = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" class="gone-mark" width="28" height="28" aria-hidden="true" focusable="false">${STAMP_MARK.map((s) => `<${s.tag} ${Object.entries(s.attrs).map(([k, v]) => `${k}="${v}"`).join(" ")}/>`).join("")}</svg>`;
+
+/**
+ * One body for every slug that has no published tour. Laid out as a small neutral panel (the
+ * mark above the sentence, centred) by CSS alone, so it reads well in a whole window and inside a
+ * 320 x 240 frame of another site alike, and the answer never depends on a request header
+ * (player.css, ".fallback.gone"; the line under the sentence is left out where room is short).
+ */
 export const NOT_FOUND_HTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -317,8 +326,9 @@ ${HEAD}
 </head>
 <body>
 <main id="player">
-<div class="fallback">
-<h1>This tour isn&#39;t available</h1>
+<div class="fallback gone">
+${GONE_MARK}
+<h1>This tour is not available</h1>
 <p>The link may be mistyped, or the tour may have been taken down.</p>
 </div>
 </main>

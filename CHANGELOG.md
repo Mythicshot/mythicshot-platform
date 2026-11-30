@@ -2,6 +2,15 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.86 (2026-11-30)
+
+- A tour can be embedded in another website. A published tour that anyone with the link can view has a new item in its More menu, "Embed…", with one line of code to paste, a Copy button and a preview. A tour only chosen people can view says why it cannot be embedded.
+- Inside another page a tour goes compact: a slim header with the title, "Open in a new tab" and "Full screen", no hint text, and it fills its frame with no scrollbar. The "Made with Mythicshot" line and the trial stamp follow the same rules as on the tour's own page.
+- The page for a tour that is not available shows the mark above its sentence and lays itself out small in a small frame; in a full window it looks as before.
+- `GET /api/v1/tours` also answers `picture`, the size of a published public tour's first picture, which gives the code its shape.
+- The Tours page of the dashboard may now show the tours address in a frame, for the preview only; the preview is sealed off from the dashboard.
+- Restricted tours, images and clips still refuse to be framed. A public tour and its files set no cookie and store nothing about a viewer; a test now proves it.
+
 ## 0.1.85 (2026-11-30)
 
 - A new dashboard page, Settings, between Connections and Account: how a workspace's shared pages look to the people they are sent to.

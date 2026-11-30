@@ -67,6 +67,8 @@
 // textContent only, each in its own bidi-isolated element.
 import { shareConstants, shareHelpers, shareHtml, shareListeners, shareMenu, shareQuestion, shareRepeatIds, shareScript, shareState, shareText, shareViewOf, type SharePage } from "./sharing.ts";
 import { dashHtml } from "./shell.ts";
+import { EMBED_JS } from "../embed.ts";
+import { originOf, type Hosts } from "../hosts.ts";
 
 /** Who can view a tour: a change moves its pictures. */
 const TOUR_SHARING: SharePage = {
@@ -99,7 +101,7 @@ const TOURS_MAIN = `  <div id="tours-page">
         <p>Record a tour in Mythicshot and choose Publish. It shows up here with a link to share.</p>
       </div>
     </div>
-    <p class="hint" id="tours-hint" hidden>"Changes waiting" means Mythicshot uploaded a newer version that visitors do not see yet. "More" holds: Sharing, Chapters, Publish changes, Unpublish, Delete.</p>
+    <p class="hint" id="tours-hint" hidden>"Changes waiting" means Mythicshot uploaded a newer version that visitors do not see yet. "More" holds: Sharing, Embed, Chapters, Publish changes, Unpublish, Delete.</p>
     <p class="hint" id="tours-gate" hidden>Opening a restricted tour asks you for your email address too: the dashboard's sign-in does not carry over to the tour's address.</p>
   </section>
   </div>
@@ -127,7 +129,39 @@ ${shareHtml(TOUR_SHARING)}
         <button type="button" class="btn" id="chapters-save">Save changes</button>
       </div>
     </div>
+  </div>
+  <div class="backdrop" id="embed-dialog" hidden>
+    <div class="dialog embed-box" id="embed-box" role="dialog" aria-modal="true" aria-labelledby="embed-title">
+      <h2 id="embed-title" tabindex="-1">Embed this tour</h2>
+      <div id="embed-ok" hidden>
+        <p class="sub">Paste this code where the tour should appear on your website.</p>
+        <label class="field-label" for="embed-code">Code</label>
+        <textarea class="field embed-code" id="embed-code" readonly rows="4" spellcheck="false" aria-describedby="embed-hint"></textarea>
+        <p class="hint" id="embed-hint">The tour takes the width of the column you put it in. Anyone who can see your page can view the tour.</p>
+        <p class="field-label" id="embed-look">How it looks</p>
+        <div class="embed-pv" id="embed-preview" inert></div>
+      </div>
+      <p class="sub" id="embed-no" hidden>Only people you chose can view this tour, so it cannot be embedded. To embed it, open Sharing and choose "Anyone with the link".</p>
+      <p class="message" id="embed-message" role="status" aria-live="polite" hidden></p>
+      <div class="two">
+        <button type="button" class="btn quiet" id="embed-done">Done</button>
+        <button type="button" class="btn" id="embed-copy">Copy the code</button>
+      </div>
+    </div>
   </div>`;
+
+/**
+ * The Tours page's policy: the dashboard pages' own (ACCOUNT_PAGE_HEADERS, src/pages.ts) with one
+ * directive added, frame-src naming the one origin tours are served on, so the Embed box's
+ * preview can show the tour. In two-address mode that is the tours address's origin (originOf,
+ * src/hosts.ts, as the page's own links are made); in one-address mode it is this page's own
+ * ('self'). Nothing else changes, and no other page has it.
+ */
+export function toursCsp(base: string, hosts: Hosts | null | undefined): string {
+  const origin = hosts === null || hosts === undefined ? "'self'" : originOf(hosts.tours);
+  if (!base.includes("; base-uri ") || base.includes("frame-src")) throw new Error("toursCsp: unexpected policy");
+  return base.replace("; base-uri ", `; frame-src ${origin}; base-uri `);
+}
 
 /** The Tours page: the shell with the page's body and its own script. */
 export const TOURS_HTML = dashHtml({ title: "Tours", active: "tours", main: TOURS_MAIN, script: "/dash/tours.js" });
@@ -183,6 +217,9 @@ export const TOURS_JS = `(function () {
     pictures: " pictures",
     forGood: " for good. Visitors keep seeing the tour as it is until you publish.",
     chaptersStale: "This tour changed while the box was open. The chapters were loaded again; nothing was saved.",
+    embed: "Embed…",
+    codeCopied: "Copied.",
+    preview: "How it looks",
 ${shareText(TOUR_SHARING)}  };
   // A publish, unpublish or delete is driven by at most this many requests.
   var MAX_ROUNDS = 1000;
@@ -208,6 +245,17 @@ ${shareQuestion(TOUR_SHARING)}  // The Chapters box: its rows are made again on 
     buttons: ["chapters-cancel", "chapters-save"],
     lock: "disabled",
     order: chaptersOrder,
+  });
+  // The Embed box: the code, the preview, Done and Copy the code (only for a public tour).
+  var embedQ = Dash.question({
+    backdrop: "embed-dialog",
+    box: "embed-box",
+    role: "dialog",
+    title: "embed-title",
+    message: "embed-message",
+    behind: BEHIND,
+    buttons: ["embed-done", "embed-copy"],
+    order: embedOrder,
   });
 
   var $ = function (id) { return document.getElementById(id); };
@@ -247,7 +295,7 @@ ${shareState(TOUR_SHARING)}  // The Chapters box's subject while it is open: { i
     sayIn($("tours-message"), text);
   }
 
-${shareHelpers(["chaptersQ"])}
+${shareHelpers(["chaptersQ", "embedQ"])}
   function busy(btn, on, label) {
     if (on) {
       btn.setAttribute("data-label", btn.textContent);
@@ -413,6 +461,7 @@ ${shareViewOf(TOUR_SHARING)}
     var items = [];
     // Only a published tour has something to share.
     if (published) items.push({ text: TEXT.sharing, kind: "share" });
+    if (published) items.push({ text: TEXT.embed, kind: "embed" });
     items.push({ text: TEXT.chapters, kind: "chapters" });
     if (waiting) items.push({ text: TEXT.publishChanges, kind: "publish" });
     if (published) items.push({ text: TEXT.unpublish, kind: "unpublish" });
@@ -914,10 +963,86 @@ ${shareScript(TOUR_SHARING)}
     });
   }
 
+${EMBED_JS}
+  // ---- The Embed box ----
+
+  // The tour the box was opened for, while it is open: { id, link (null when it cannot be embedded) }.
+  var embedding = null;
+
+  // Tab goes round the code, Done and, for a public tour, Copy the code.
+  function embedOrder() {
+    if (embedding === null) return [];
+    return embedding.link !== null ? [$("embed-code"), $("embed-done"), $("embed-copy")] : [$("embed-done")];
+  }
+
+  // Embed… in a published tour's More. A public tour with a link gets the code and the preview;
+  // any other only the sentence that points to Sharing. The code reaches the page as the field's
+  // value only, and the preview is a frame of the tour's own address, which takes no input.
+  function askEmbed(t) {
+    if (working || anyOpen() || !TOUR_ID.test(t.id)) return;
+    var link = linkOf(t);
+    var open = t.access === "public" && link !== null;
+    embedding = { id: t.id, link: open ? link : null };
+    $("embed-ok").hidden = !open;
+    $("embed-no").hidden = open;
+    $("embed-copy").hidden = !open;
+    var pv = $("embed-preview");
+    pv.textContent = "";
+    if (open) {
+      var shape = embedShape(t.picture === undefined ? null : t.picture);
+      $("embed-code").value = embedSnippet(link, String(t.title), shape);
+      var frame = el("iframe", "embed-frame");
+      frame.setAttribute("title", TEXT.preview);
+      frame.setAttribute("tabindex", "-1");
+      // Scripts run, but in an opaque origin of its own: on a one-address site the tour cannot
+      // reach this signed-in page through window.parent, nor anything this origin keeps.
+      frame.setAttribute("sandbox", "allow-scripts");
+      frame.style.aspectRatio = shape.w + " / " + shape.h;
+      frame.setAttribute("src", link);
+      pv.appendChild(frame);
+    } else $("embed-code").value = "";
+    var id = t.id;
+    var opened = embedQ.open({
+      focus: open ? "embed-copy" : "embed-done",
+      back: function () { return moreOf[id]; },
+      fallback: "h-page",
+      onClose: function () {
+        embedding = null;
+        // The preview stops with the box: its frame goes.
+        $("embed-preview").textContent = "";
+        $("embed-code").value = "";
+      },
+    });
+    if (!opened) embedding = null;
+  }
+
+  // Copy the code: the clipboard and "Copied."; when the browser refuses, the code is selected
+  // in its field for the person to copy.
+  function copyCode() {
+    if (embedding === null || embedding.link === null) return;
+    var code = $("embed-code");
+    var text = code.value;
+    var at = embedding;
+    function showField() {
+      if (embedding !== at) return;
+      code.focus();
+      code.select();
+    }
+    var clip = typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function" ? navigator.clipboard : null;
+    if (clip === null) { showField(); return; }
+    var written;
+    try { written = clip.writeText(text); } catch (e) { showField(); return; }
+    Promise.resolve(written).then(function () {
+      if (embedding === at) embedQ.say(TEXT.codeCopied);
+    }, showField);
+  }
+
   function startPage() {
+    $("embed-done").addEventListener("click", function () { embedQ.dismiss(); });
+    $("embed-copy").addEventListener("click", copyCode);
 ${shareListeners(TOUR_SHARING)}    $("chapters-cancel").addEventListener("click", function () { if (chap !== null) chaptersQ.dismiss(); });
     $("chapters-save").addEventListener("click", saveChapters);
-    [${shareRepeatIds(TOUR_SHARING)}, "chapters-cancel", "chapters-save", "delete-keep", "delete-go"].forEach(function (id) { noRepeat($(id)); });
+    [${shareRepeatIds(TOUR_SHARING)}, "chapters-cancel", "chapters-save", "embed-done", "embed-copy", "delete-keep", "delete-go"].forEach(function (id) { noRepeat($(id)); });
     $("delete-keep").addEventListener("click", function () { question.dismiss(); });
     $("delete-go").addEventListener("click", function () {
       if (asking === null || working) return;

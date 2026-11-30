@@ -54,10 +54,17 @@ const MEMBER_PAGES = DASH_PAGES.filter((p) => p.path !== "/admin");
 
 const seen = (c: Call) => ({ status: c.status, headers: [...c.headers.entries()].sort(), body: c.text });
 
-function expectServed(r: Call, s: Served, what: string): void {
+/**
+ * The policy a page is served with: every page's own, but the Tours page's, which frames the one
+ * origin tours are served on for the Embed box's preview (toursCsp in src/dash/tours.ts): this
+ * page's own in one-address mode, the tours address's in two-address mode. Nothing else differs.
+ */
+const policyOf = (path: string, two: boolean) => (path === "/tours" ? POLICY.replace("; base-uri ", `; frame-src ${two ? TOURS : "'self'"}; base-uri `) : POLICY);
+
+function expectServed(r: Call, s: Served, what: string, two = false): void {
   expect(r.status, what).toBe(200);
   expect(r.text, what).toBe(s.body);
-  expect(Object.fromEntries(r.headers.entries()), what).toEqual({ ...SECURITY, "content-type": s.type });
+  expect(Object.fromEntries(r.headers.entries()), what).toEqual({ ...SECURITY, "content-security-policy": policyOf(s.path, two), "content-type": s.type });
   expect(r.calls, `${what}: database and storage calls`).toBe(0);
 }
 
@@ -89,7 +96,7 @@ const TOURS_WORDING = [
   "Actions",
   "No tours yet",
   "Record a tour in Mythicshot and choose Publish. It shows up here with a link to share.",
-  '"Changes waiting" means Mythicshot uploaded a newer version that visitors do not see yet. "More" holds: Sharing, Chapters, Publish changes, Unpublish, Delete.',
+  '"Changes waiting" means Mythicshot uploaded a newer version that visitors do not see yet. "More" holds: Sharing, Embed, Chapters, Publish changes, Unpublish, Delete.',
   // Proposed for the owner's approval (Plan 2h, task 4): the line under the table when a tour is restricted.
   "Opening a restricted tour asks you for your email address too: the dashboard's sign-in does not carry over to the tour's address.",
   "Its link stops working for everyone and its pictures are removed. This cannot be undone. The recording on your computer is not touched.",
@@ -117,6 +124,15 @@ const TOURS_WORDING = [
   "Visitors see the chapters in this order.",
   "Cancel",
   "Save changes",
+  // The Embed box (Plan 11, its approved mockup).
+  "Embed this tour",
+  "Paste this code where the tour should appear on your website.",
+  "Code",
+  "The tour takes the width of the column you put it in. Anyone who can see your page can view the tour.",
+  "How it looks",
+  'Only people you chose can view this tour, so it cannot be embedded. To embed it, open Sharing and choose "Anyone with the link".',
+  "Done",
+  "Copy the code",
 ];
 
 /** Every text the shared script puts on a page. */
@@ -180,6 +196,10 @@ const TOURS_TEXT: Record<string, string> = {
   pictures: " pictures",
   forGood: " for good. Visitors keep seeing the tour as it is until you publish.",
   chaptersStale: "This tour changed while the box was open. The chapters were loaded again; nothing was saved.",
+  // The Embed box (Plan 11): its More entry, the status line after copying, and the preview frame's title.
+  embed: "Embed…",
+  codeCopied: "Copied.",
+  preview: "How it looks",
   // Who can view a tour: the mockups' words, and (marked) those proposed for the owner's approval.
   anyone: "Anyone with the link",
   onePerson: "1 person",
@@ -230,7 +250,23 @@ const TOURS_TEXT: Record<string, string> = {
 };
 
 /** The strings with a space in the scripts that are not words for a person: class names and a link's rel. */
-const CLASS_NAMES = ["btn sm", "btn sm quiet", "tag ok", "tag warn", "n size", "n when", "noopener noreferrer", "ch gone", "tag ch-moved", "btn sm quiet ch-move"];
+const CLASS_NAMES = [
+  "btn sm",
+  "btn sm quiet",
+  "tag ok",
+  "tag warn",
+  "n size",
+  "n when",
+  "noopener noreferrer",
+  "ch gone",
+  "tag ch-moved",
+  "btn sm quiet ch-move",
+  // The Embed box's snippet, assembled in the field's value (src/embed.ts): markup a person pastes, not words.
+  '<iframe src="',
+  '" title="',
+  '" style="width:100%;aspect-ratio:',
+  ';border:0" loading="lazy" allowfullscreen></iframe>',
+];
 
 /** A script's TEXT object, read from the script's own text. */
 function scriptText(js: string): Record<string, string> {
@@ -264,9 +300,9 @@ describe("the dashboard's pages and files", () => {
     for (const s of ALL) {
       expectServed(await send(one.deps, "GET", s.path, { origin: "https://any.example.org" }), s, `one address ${s.path}`);
       expectServed(await send(one.deps, "GET", s.path, { origin: "http://localhost:3000" }), s, `localhost ${s.path}`);
-      expectServed(await send(two.deps, "GET", s.path, { origin: APP }), s, `app address ${s.path}`);
+      expectServed(await send(two.deps, "GET", s.path, { origin: APP }), s, `app address ${s.path}`, true);
       const head = await send(two.deps, "HEAD", s.path, { origin: APP });
-      expect([head.status, head.bytes.length, head.headers.get("content-security-policy"), head.calls], s.path).toEqual([200, 0, POLICY, 0]);
+      expect([head.status, head.bytes.length, head.headers.get("content-security-policy"), head.calls], s.path).toEqual([200, 0, policyOf(s.path, true), 0]);
     }
     // The Tours page is among them, and every page's script is its own file under /dash/.
     expect(DASH_PAGES.find((p) => p.path === "/tours")).toEqual({ path: "/tours", html: TOURS_HTML, script: { path: "/dash/tours.js", body: TOURS_JS } });
@@ -488,7 +524,20 @@ describe("the dashboard's pages and files", () => {
     // allows (the account page sizes its bar the same way); only the Storage and Admin pages
     // have bars, so every other script may touch no style at all. Any other .style use, a style attribute,
     // cssText, setProperty or style["..."] fails.
-    for (const [path, js] of [["/dash/dash.js", DASH_JS], ...DASH_PAGES.map((p) => [p.path, p.script.body])]) {
+    // The Tours page alone sets one src: the Embed box's preview frame, to the tour's own link as
+    // linkOf checked it (the strict path on the checked tours address), and one more style
+    // through the CSSOM, that frame's aspectRatio, from embedShape's two whole numbers.
+    const PREVIEW_SRC = 'frame.setAttribute("src", link);';
+    const PREVIEW_SHAPE = 'frame.style.aspectRatio = shape.w + " / " + shape.h;';
+    expect(TOURS_JS.split(PREVIEW_SRC)).toHaveLength(2);
+    // And sandboxes that one frame, once: scripts in an opaque origin, never allow-same-origin.
+    expect(TOURS_JS.split('frame.setAttribute("sandbox", "allow-scripts");')).toHaveLength(2);
+    expect(TOURS_JS.match(/setAttribute\(\s*["']sandbox["']/g)).toHaveLength(1);
+    expect(TOURS_JS).not.toContain("allow-same-origin");
+    expect(TOURS_JS.split(PREVIEW_SHAPE)).toHaveLength(2);
+    expect(TOURS_JS).toContain("    var link = linkOf(t);\n    var open = t.access === \"public\" && link !== null;");
+    for (const [path, whole] of [["/dash/dash.js", DASH_JS], ...DASH_PAGES.map((p) => [p.path, p.script.body])]) {
+      const js = path === "/tours" ? whole.replace(PREVIEW_SRC, "").replace(PREVIEW_SHAPE, "") : whole;
       expect(js, path).not.toMatch(/setAttribute\(\s*["'](?:style|on[a-z]+|src|srcdoc)["']/);
       expect(js, path).not.toMatch(/cssText|setProperty\(|\[\s*["']style["']\s*\]/);
       const widths = path === "/storage" || path === "/admin" ? js.replace(/\.style\.width = /g, "") : js;
@@ -547,7 +596,8 @@ describe("the dashboard's pages and files", () => {
     expect(TOURS_JS.match(/setTimeout\(/g)).toHaveLength(2);
     expect([...TOURS_JS.matchAll(/(?<![.\w])addEventListener\("([a-z]+)"/g)].map((m) => m[1])).toEqual(["pagehide"]);
     expect(DASH_JS).not.toContain("setTimeout(");
-    expect([...TOURS_JS.matchAll(/navigator\.[a-zA-Z]+/g)].map((m) => m[0])).toEqual(["navigator.clipboard", "navigator.clipboard", "navigator.clipboard"]);
+    // Copy link and the Embed box's Copy the code, three each.
+    expect([...TOURS_JS.matchAll(/navigator\.[a-zA-Z]+/g)].map((m) => m[0])).toEqual(Array(6).fill("navigator.clipboard"));
   });
 
   it("a link goes into an href only from the API's strict path and a checked tours address", () => {
@@ -603,7 +653,7 @@ describe("the dashboard's pages and files", () => {
       for (const m of messages.filter((e) => e.id !== "dash-load")) expect(m.hidden, `${s.path} #${m.id}`).toBe(true);
       for (const h of all.filter((e) => e.tagName === "h1" || e.tagName === "h2")) expect(h.getAttribute("tabindex"), `${s.path} #${h.id}`).toBe("-1");
     }
-    expect(new FakeDocument(TOURS_HTML).root.all().filter((e) => /\bmessage\b/.test(e.className) && e.parent?.tagName !== "noscript").map((m) => m.id).sort()).toEqual(["chapters-message", "delete-message", "share-add-message", "share-message", "tours-message"]);
+    expect(new FakeDocument(TOURS_HTML).root.all().filter((e) => /\bmessage\b/.test(e.className) && e.parent?.tagName !== "noscript").map((m) => m.id).sort()).toEqual(["chapters-message", "delete-message", "embed-message", "share-add-message", "share-message", "tours-message"]);
     expect(DASH_CSS).not.toMatch(/\.message \{[^}]*min-height/);
     // The last column's header has a name a screen reader reads and the eye does not see.
     expect(DASH_CSS).toMatch(/\.vh \{[^}]*position: absolute;[^}]*clip: rect\(0 0 0 0\);/);

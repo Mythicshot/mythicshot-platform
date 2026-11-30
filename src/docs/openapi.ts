@@ -402,7 +402,7 @@ function schemas(): Record<string, Schema> {
       "The tour is unpublished, but some of its public images are still to be removed. Send the same request again.",
     ),
     Tour: object(
-      ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers"],
+      ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture"],
       {
         id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" },
         title: { type: "string" },
@@ -421,6 +421,13 @@ function schemas(): Record<string, Schema> {
         },
         access: ACCESS_FIELD,
         viewers: VIEWERS_FIELD,
+        picture: orNull(
+          object(
+            ["width", "height"],
+            { width: whole("Its width in pixels.", 1), height: whole("Its height in pixels.", 1) },
+            "The size of the first picture visitors see, for a published tour anyone with the link can view: the dashboard's Embed box works out the frame's shape from it. null for a draft and for a restricted tour.",
+          ),
+        ),
       },
     ),
     TourList: object(["tours"], { tours: { type: "array", items: ref("Tour"), description: "Most recently changed first." } }),

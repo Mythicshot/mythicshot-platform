@@ -41,6 +41,41 @@ export function stampSide(W: number, right: Rect, keepClear: (Rect | null)[]): "
   return clear({ x0: W - right.x1, y0: right.y0, x1: W - right.x0, y1: right.y1 }) ? "left" : null;
 }
 
+/**
+ * The embedded look (src/player/main.ts, `html.dp-embed` in src/player/player.css): what the
+ * page's chrome takes of the frame's height, as the stylesheet draws it. The slim header (40),
+ * the body's padding above and below the picture (8 + 8), the footer row (34) and the credit
+ * line (2 + 16 + 8). The stylesheet's picture rule and the Embed box's shape (src/embed.ts) use
+ * the same numbers, and test/player-layout.test.ts holds the three together.
+ */
+export const EMBED_CHROME = { head: 40, pad: 8, foot: 34, credit: 26 } as const;
+/** All of the chrome's height together: the room the picture is not given. */
+export const EMBED_CHROME_PX = EMBED_CHROME.head + 2 * EMBED_CHROME.pad + EMBED_CHROME.foot + EMBED_CHROME.credit;
+
+/**
+ * The picture's displayed size inside a `frameW` x `frameH` frame in the embedded look: the
+ * picture's own size at most, else scaled down, shape kept, to the frame's width less the body's
+ * padding and to its height less the chrome (the stylesheet's max-width and max-height).
+ */
+export function embeddedPicture(frameW: number, frameH: number, picW: number, picH: number): { w: number; h: number } {
+  const k = Math.min(1, Math.max(0, frameW - 2 * EMBED_CHROME.pad) / picW, Math.max(0, frameH - EMBED_CHROME_PX) / picH);
+  return { w: picW * k, h: picH * k };
+}
+
+/**
+ * The trial stamp's box in the bottom right corner of a `W` x `H` picture, as STAMP_CSS
+ * (src/stamp.ts) draws it: a chip `clamp(16px, 14px + 0.78cqw, 24px)` tall, inset 0.42 of that,
+ * the mark alone on a picture at most `narrowPx` wide, else the mark and the 102 x 16 wordmark,
+ * never wider than a quarter of the picture. Pure geometry, for the tests at small sizes.
+ */
+export function stampBox(W: number, H: number, narrowPx: number): Rect {
+  const h = Math.min(24, Math.max(16, 14 + 0.0078 * W));
+  const inset = h * 0.42;
+  const mark = h * 0.2 + h * 0.7 + h * 0.36;
+  const w = Math.min(W / 4, W <= narrowPx ? mark : mark + h * 0.22 + (102 / 16) * h * 0.62);
+  return { x0: W - inset - w, y0: H - inset - h, x1: W - inset, y1: H - inset };
+}
+
 /** The square kept clear around a hotspot at (x, y) in displayed pixels, `zoom` its scale. */
 export function hotspotBox(x: number, y: number, zoom = 1): Rect {
   const half = Math.max(HOTSPOT_HALF, 15 * zoom + 7);

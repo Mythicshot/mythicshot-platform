@@ -328,7 +328,7 @@ function refused(r: Call, status: number, code: string): void {
   expect([r.status, r.json?.error], r.text).toEqual([status, code]);
 }
 
-const TOUR_FIELDS = ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers"];
+const TOUR_FIELDS = ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture"];
 const NO_TOUR = "tour_" + "0".repeat(24);
 const NO_UPLOAD = "up_" + "0".repeat(24);
 const NO_STEP = "st_" + "0".repeat(24);
@@ -1794,7 +1794,7 @@ describe("the description is checked in full", () => {
 
   it("the schema checker itself refuses a missing field, an extra field and a wrong type, and a keyword it does not know", () => {
     const tour = { $ref: "#/components/schemas/Tour" };
-    const good: Json = { id: NO_TOUR, title: "A tour", status: "draft", slug: "abcdefghij", url: null, chapters: 1, steps: 3, bytes: 0, updated_at: 1, published_at: null, unpublished_changes: false, access: "public", viewers: 0 };
+    const good: Json = { id: NO_TOUR, title: "A tour", status: "draft", slug: "abcdefghij", url: null, chapters: 1, steps: 3, bytes: 0, updated_at: 1, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null };
     expect(check(DOC, tour, good)).toEqual([]);
     const { unpublished_changes: _gone, ...lacking } = good;
     expect(check(DOC, tour, lacking)).toEqual(['$: the required field "unpublished_changes" is missing']);

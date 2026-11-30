@@ -1,4 +1,4 @@
-# Browser check of the dashboard: the bar, the Images, GIFs, Tours, Storage, Connections, Settings, Admin and Account pages, sharing a tour, sharing an image or a GIF, deleting several images or GIFs, invites and account actions, changing an email address, restricted tours, and restricted images and GIFs
+# Browser check of the dashboard: the bar, the Images, GIFs, Tours, Storage, Connections, Settings, Admin and Account pages, sharing a tour, embedding a tour, sharing an image or a GIF, deleting several images or GIFs, invites and account actions, changing an email address, restricted tours, and restricted images and GIFs
 
 The tests run the dashboard's scripts against a stand-in document, and against the real app in the same process, but they cannot open a browser. This list is what a person goes through by hand before a dashboard page is called done: once in Chrome and once in Firefox, each with the developer tools open. Write down for each step whether it passed, and for anything that did not, what the page showed.
 
@@ -60,7 +60,7 @@ The pages follow the Mythicshot brand (README, "The look"). Check each step in l
 
 ## The More menu
 
-- [ ] "More" on the tour with changes waiting opens a small menu with "Sharing…", "Chapters…", "Publish changes", "Unpublish" and "Delete" (in red); on the other published tour "Sharing…", "Chapters…", "Unpublish" and "Delete"; on the unpublished one "Chapters…" and "Delete".
+- [ ] "More" on the tour with changes waiting opens a small menu with "Sharing…", "Embed…", "Chapters…", "Publish changes", "Unpublish" and "Delete" (in red); on the other published tour "Sharing…", "Embed…", "Chapters…", "Unpublish" and "Delete"; on the unpublished one "Chapters…" and "Delete".
 - [ ] A click anywhere else closes the menu; opening another row's menu closes the first.
 - [ ] With the keyboard: Tab to "More", Enter opens it with the focus on the first entry, the arrow keys move, Home and End jump, Escape closes it and puts the focus back on "More", and Tab closes it and moves on.
 
@@ -92,6 +92,23 @@ Do this with a published tour of three chapters (upload two more chapters into i
 - [ ] "Save changes" reads "Saving…", sends one `PUT /api/v1/tours/tour_…/chapters` with `{"revision":…,"chapters":[…]}`, an `X-Csrf-Token` header and the page's Origin, closes the box, and the row has "Changes waiting". The public link still shows the old chapters until "Publish changes".
 - [ ] Open the box in two tabs, save in one, then save in the other: it says "This tour changed while the box was open. The chapters were loaded again; nothing was saved." and shows the chapters as saved in the first tab.
 - [ ] At phone width the box fits the screen, each row's buttons go under its words, and nothing scrolls sideways.
+
+## Embedding a tour (Plan 11)
+
+Use a published tour set to "Anyone with the link", and one set to "Only people I choose" if the test site has mail (else note that the second was held by the tests).
+
+- [ ] "More" › "Embed…" on the public tour opens the box without any request: "Embed this tour", "Paste this code where the tour should appear on your website.", "Code" over a read-only field with one line `<iframe src="http://localhost:3000/t/<slug>" title="<title>" style="width:100%;aspect-ratio:<w>/<h>;border:0" loading="lazy" allowfullscreen></iframe>`, "The tour takes the width of the column you put it in. Anyone who can see your page can view the tour.", "How it looks" over a preview of the tour, and "Done" and "Copy the code". The focus is on "Copy the code".
+- [ ] The preview shows the compact look (see below) and takes no click, no scroll and no Tab. In the console the page has no Content-Security-Policy error; its policy has `frame-src 'self'` (with two addresses `frame-src https://<tours address>`), and no other page's policy has a `frame-src`.
+- [ ] "Copy the code" shows "Copied." under the preview; pasted into a text editor it is exactly the field's line. With the clipboard blocked for the site, the press selects the whole line in the field instead and says nothing. "Done", Escape and the dimmed area close the box, the preview stops, and the focus is back on "More".
+- [ ] Rename a tour in the app to `Raid "night" <b>loot</b> & more` and publish it: the title in the code reads `Raid &quot;night&quot; &lt;b&gt;loot&lt;/b&gt; &amp; more`, and nothing in the box is bold.
+- [ ] "Embed…" on the restricted tour shows only "Only people you chose can view this tour, so it cannot be embedded. To embed it, open Sharing and choose "Anyone with the link"." and "Done": no code, no preview, no "Copy the code".
+- [ ] Save the code into a file `embed-test.html` between two paragraphs (`<p>Before</p>`, the code, `<p>After</p>`), serve that folder from another port with any static file server and open it. The tour shows in the column, compact: a slim header with the title alone, "Chapters" (with two chapters or more), then two small icon buttons, "Open in a new tab" and "Full screen" (a screen reader reads their names, and they show as tooltips); no "Click the highlighted spot" hint; the "Made with Mythicshot" line at the foot, inside the frame; and no scrollbar inside the frame at any step, nor on the chapter menu or the end card.
+- [ ] Tab from the first paragraph goes into the frame: "Chapters", "Open in a new tab", "Full screen", then the tour's own controls. "Open in a new tab" opens `http://localhost:3000/t/<slug>` in a new tab, which shows the full page, not the compact one. "Full screen" fills the screen with the compact tour and, pressed again (or Escape), goes back; a screen reader reads it as a toggle button, pressed while full screen.
+- [ ] Remove `allowfullscreen` from the file and reload: "Full screen" is gone, "Open in a new tab" stays.
+- [ ] Change the frame's style to `width:375px;height:500px;border:0`, then to `width:320px;height:240px;border:0`: the picture shrinks to fit, the header, footer and line stay whole, and nothing scrolls inside the frame. On a trial workspace's tour (a site with billing) the stamp stays in the picture's bottom corner, the mark alone, never over the hotspot or the always-on button (it moves to the other corner, or hides).
+- [ ] Unpublish the tour and reload the file: the frame shows the brand's mark above "This tour is not available", centred, at 880 by 550, at 375 by 500 and at 320 by 240 (at the smallest without the line under it), in light and dark colours. Opened on its own in a wide window, the same address shows the page as before (the large sentence, "The link may be mistyped, or the tour may have been taken down." under it), with the mark above.
+- [ ] With reduced motion switched on, the two icon buttons change colour on hover without a fade.
+- [ ] Put one tour page of the zip of "Download all my data" in a frame of a local file: it plays as before, with no compact look and no new button.
 
 ## Sharing a tour
 
@@ -357,7 +374,7 @@ Two browsers: the owner's (signed in, as above) and a visitor's (Firefox, or a p
 - [ ] Reload the `/view` page: "This link no longer works", "A link works once and for 15 minutes. Open the tour's own link again and ask for a new one." and "If you reloaded this page, open the link in your mail again.", with no request. The mailed link opened again shows the same after its check.
 - [ ] "Not you?" goes to `/view/signout/<slug>`: "Not you?", "Sign this browser out of tours shared with you, then enter your own address on the tour's page." and "Use another address". Nothing is signed out until the press: then one `POST /api/v1/view/signout`, the viewer cookie is gone, and the browser is back on the tour's link with "This tour is shared with specific people".
 - [ ] Sign the visitor in again with the listed mailbox. In the owner's browser, send the same request with `{"access":"people","viewers":["<unlisted mailbox>"]}`. In the visitor's browser, a picture's `/t/<slug>/v/…` address opened in a new tab answers `{"error":"not_found"}`, and reloading the tour's link shows "This tour is not shared with you", "You are viewing as <listed address>, and this tour is shared with other people. If you were given this link, ask the person who sent it to add your address." and "Use another address", which signs out and shows the request for an address. Pictures the page had already loaded stay on the screen until the page is left: that cannot be taken back.
-- [ ] Put the listed mailbox back on the list, sign in again, then in the owner's browser unpublish the tour: the visitor's reload shows "This tour isn't available", exactly as a mistyped link. Publish it again and it opens again without a new link.
+- [ ] Put the listed mailbox back on the list, sign in again, then in the owner's browser unpublish the tour: the visitor's reload shows "This tour is not available", exactly as a mistyped link. Publish it again and it opens again without a new link.
 - [ ] Two addresses (if set up): `/view`, `/view/signout/<slug>` and a picture's `/t/<slug>/v/…` address on the app address answer `{"error":"not_found"}`, and the mailed link uses the tours address.
 - [ ] At 380 pixels wide and at 320 the gate, the link's page and the not-shared page fit without a sideways scroll and a long address wraps; in dark mode they are readable, and so is the line under the tour.
 

@@ -82,11 +82,11 @@ describe("the Chapters box", () => {
     const tab = openTours(standard());
     await tab.settle();
     expect(rows(tab).map((r) => menuItems(r).map((m) => m.textContent))).toEqual([
-      ["Sharing…", "Chapters…", "Unpublish", "Delete"],
-      ["Sharing…", "Chapters…", "Publish changes", "Unpublish", "Delete"],
+      ["Sharing…", "Embed…", "Chapters…", "Unpublish", "Delete"],
+      ["Sharing…", "Embed…", "Chapters…", "Publish changes", "Unpublish", "Delete"],
       ["Chapters…", "Delete"],
     ]);
-    expect(tab.$("tours-hint").textContent).toBe('"Changes waiting" means Mythicshot uploaded a newer version that visitors do not see yet. "More" holds: Sharing, Chapters, Publish changes, Unpublish, Delete.');
+    expect(tab.$("tours-hint").textContent).toBe('"Changes waiting" means Mythicshot uploaded a newer version that visitors do not see yet. "More" holds: Sharing, Embed, Chapters, Publish changes, Unpublish, Delete.');
   });
 
   it("reads the chapters first, then opens as the mockup: the heading, the line, one row per chapter with its buttons, Save changes off", async () => {

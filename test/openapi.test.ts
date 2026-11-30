@@ -469,7 +469,7 @@ describe("the API description", () => {
 
   it("the tour list's items carry the fields the list answers, unpublished_changes included", () => {
     const tour = (openapi().components.schemas as Json).Tour;
-    const fields = ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers"];
+    const fields = ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture"];
     expect(Object.keys(tour.properties)).toEqual(fields);
     expect(tour.required).toEqual(fields);
     expect(tour.additionalProperties).toBe(false);

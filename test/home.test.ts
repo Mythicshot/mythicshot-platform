@@ -256,7 +256,9 @@ describe("the pages with and without HOME_URL", () => {
         const r = await send(deps, "GET", p.path, { origin: APP });
         expect([r.status, r.calls], p.path).toEqual([200, 0]);
         expect(r.text, p.path).toBe(p.body.replace(PLAIN, LINKED));
-        expect(Object.fromEntries(r.headers.entries()), p.path).toEqual({ ...SECURITY, "content-type": HTML });
+        // The Tours page alone frames the tours address for the Embed box's preview (toursCsp, src/dash/tours.ts).
+        const csp = p.path === "/tours" ? { "content-security-policy": SECURITY["content-security-policy"].replace("; base-uri ", `; frame-src ${"hosts" in config ? TOURS : "'self'"}; base-uri `) } : {};
+        expect(Object.fromEntries(r.headers.entries()), p.path).toEqual({ ...SECURITY, ...csp, "content-type": HTML });
         // The addresses of other sites in the page are the home page's, in the link, and the source line's.
         expect(r.text.match(/https?:\/\/[^"\s<]*/g), p.path).toEqual([HOME, SOURCE_URL_DEFAULT]);
       }

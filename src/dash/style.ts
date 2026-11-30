@@ -433,4 +433,9 @@ h1 { font-size: 20px; line-height: 28px; font-weight: 700; margin: 0 0 4px; }
 #card-credit .row:has(input:disabled) label { cursor: default; }
 .lock { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; padding: 10px 12px; margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--ground); color: var(--text); }
 .lock a { font-weight: 600; white-space: nowrap; }
+/* The Embed box on the Tours page (Plan 11, its approved mockup): wider than the other boxes, scrolling inside the window when it is short; the code in the mono face; the preview a frame of the tour that takes no input, its shape set by the script through the CSSOM. */
+.embed-box { max-width: 560px; max-height: 100%; overflow-y: auto; }
+.embed-code { display: block; font: 12px/18px var(--font-mono); resize: none; word-break: break-all; }
+.embed-pv { border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: var(--ground); }
+.embed-frame { display: block; width: 100%; aspect-ratio: 16 / 10; border: 0; pointer-events: none; }
 `;
