@@ -1,9 +1,10 @@
 // Run by test/fixtures/run-folder/vitest.config.ts only. Checks that this worker's temporary folder
 // is the run folder, then leaves things behind in it on purpose, as a test that fails before its
 // clean-up would: a folder, a SQLite database left open, and what a Node child and a Bash child
-// (where there is one) make in their own temporary folders.
+// (where there is one) make in their own temporary folders, and a junction (a link elsewhere) to a
+// folder outside, whose file must survive the removal of the run folder.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -21,6 +22,7 @@ it("works in the run folder and leaves files there", () => {
   const db = new DatabaseSync(join(dir, "db.sqlite"));
   db.exec("CREATE TABLE t (a); INSERT INTO t VALUES (1)");
   // Left open: the worker ends with the file held.
+  symlinkSync(process.env.DP_PROBE_OUTSIDE!, join(dir, "link-out"), "junction");
 
   const node = spawnSync(process.execPath, ["-e", "const fs=require('node:fs'),os=require('node:os'),p=require('node:path');const d=fs.mkdtempSync(p.join(os.tmpdir(),'dp-probe-child-'));fs.writeFileSync(p.join(d,'f'),'x');console.log(os.tmpdir())"], { encoding: "utf8" });
   expect(node.stdout.trim()).toBe(here);

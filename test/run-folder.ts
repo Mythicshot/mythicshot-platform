@@ -17,7 +17,7 @@
 // run answers the system's folder as before.
 import { lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 /** Every run folder's name starts with this, and the sweep removes nothing else. */
 export const RUN_PREFIX = "demo-platform-run-";
@@ -25,6 +25,8 @@ export const RUN_PREFIX = "demo-platform-run-";
 export const RUN_NAME = /^demo-platform-run-(\d{14})-(\d+)$/;
 /** How old a run folder must be before another run removes it: a run may well be going on that long. */
 export const STALE_AFTER_MS = 6 * 60 * 60 * 1000;
+/** A name more than this far in the future is taken for a clock that was wrong, so as old. */
+export const FUTURE_SLACK_MS = 24 * 60 * 60 * 1000;
 /** The system's temporary folder as it was before the run changed TEMP, TMP and TMPDIR (set by setup). */
 export const REAL_TMP_SETTING = "DP_TEST_REAL_TMPDIR";
 
@@ -60,12 +62,35 @@ export function removeFolder(dir: string): boolean {
   return false;
 }
 
+/** True while the process of that id runs (or runs as someone this process may not signal). */
+export function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** The pid in a run folder's name, or null. */
+function namePid(name: string): number | null {
+  const m = RUN_NAME.exec(name);
+  return m === null ? null : Number(m[2]);
+}
+
+/** The folder a run folder goes in: absolute, so a relative or empty TEMP cannot tie it to the working directory. */
+export function resolveParent(parent: string): string {
+  return resolve(parent === "" ? tmpdir() : parent);
+}
+
 /**
  * Removes the run folders of earlier runs that never ended (killed, crashed) from `parent`, and
  * gives the names removed. Only entries directly in `parent`, named exactly as a run folder is
  * (RUN_NAME), that are real folders (never a link or junction, which is not followed and is left
- * alone), and only when both the time in the name and the folder's last change are more than
- * `maxAgeMs` ago, so a run still going on keeps its folder. rmSync does not follow links inside.
+ * alone), whose process (the pid in the name) no longer runs, and only when both the time in the
+ * name and the folder's last change are more than `maxAgeMs` ago, so a run still going on keeps
+ * its folder. A time in the name more than a day ahead counts as old. rmSync does not follow
+ * links inside: a junction or link in the folder is removed, never what it points to.
  */
 export function sweepStaleRuns(parent: string, now = Date.now(), maxAgeMs = STALE_AFTER_MS): string[] {
   const removed: string[] = [];
@@ -77,7 +102,10 @@ export function sweepStaleRuns(parent: string, now = Date.now(), maxAgeMs = STAL
   }
   for (const name of names) {
     const t = stampTime(name);
-    if (t === null || now - t <= maxAgeMs) continue;
+    if (t === null) continue;
+    if (t <= now + FUTURE_SLACK_MS && now - t <= maxAgeMs) continue;
+    const pid = namePid(name);
+    if (pid === null || processAlive(pid)) continue;
     const path = join(parent, name);
     try {
       const st = lstatSync(path);
@@ -106,19 +134,12 @@ export function startRun(parent = tmpdir()): RunState {
     existing.users += 1;
     return existing;
   }
+  parent = resolveParent(parent);
   sweepStaleRuns(parent);
   // Short on purpose: Windows paths have a length limit, and every test folder goes under this one.
-  const base = join(parent, `${RUN_PREFIX}${stamp(Date.now())}-${process.pid}`);
-  let dir = base;
-  for (let i = 1; ; i++) {
-    try {
-      mkdirSync(dir);
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST" || i > 20) throw err;
-      dir = `${base}${i}`;
-    }
-  }
+  // One process makes one (see holder), so the time and the pid make the name unique.
+  const dir = join(parent, `${RUN_PREFIX}${stamp(Date.now())}-${process.pid}`);
+  mkdirSync(dir);
   const saved: Record<string, string | undefined> = { [REAL_TMP_SETTING]: process.env[REAL_TMP_SETTING] };
   for (const v of VARS) saved[v] = process.env[v];
   process.env.TEMP = dir;
@@ -126,8 +147,9 @@ export function startRun(parent = tmpdir()): RunState {
   // Forward slashes: Bash on Windows (Git's) reads it as well as Node does; elsewhere it is the same path.
   process.env.TMPDIR = process.platform === "win32" ? dir.replace(/\\/g, "/") : dir;
   process.env[REAL_TMP_SETTING] = parent;
+  // One bounded attempt (about a second at most), so a Ctrl-C is not held up.
   const onExit = () => {
-    if (!removeFolder(dir)) console.warn(`The test run's temporary folder could not be removed: ${dir} (the next run removes it once it is 6 hours old).`);
+    if (!tryRemove(dir, 3)) console.warn(`The test run's temporary folder could not be removed: ${dir} (the next run removes it once it is 6 hours old).`);
   };
   // A run stopped before its teardown (Ctrl-C, an uncaught error) still removes its folder, and so
   // does a run whose teardown could not remove it (endRun).
@@ -150,13 +172,13 @@ export function endRun(): void {
   }
   // vitest runs this before it closes its pools: the local Workers runtime may still hold its
   // scratch folder. What cannot go now goes when this process ends, after the pools have closed.
-  if (tryRemove(state.dir)) process.removeListener("exit", state.onExit);
+  if (tryRemove(state.dir, 0)) process.removeListener("exit", state.onExit);
 }
 
-/** One quick attempt, without waiting. */
-function tryRemove(dir: string): boolean {
+/** One rmSync with `retries` short retries of its own. */
+function tryRemove(dir: string, retries: number): boolean {
   try {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: retries, retryDelay: 100 });
     return true;
   } catch {
     return false;

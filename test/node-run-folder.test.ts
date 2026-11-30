@@ -5,10 +5,10 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { REAL_TMP_SETTING, RUN_NAME, RUN_PREFIX, STALE_AFTER_MS, stamp, stampTime, sweepStaleRuns } from "./run-folder.ts";
+import { FUTURE_SLACK_MS, REAL_TMP_SETTING, RUN_NAME, RUN_PREFIX, STALE_AFTER_MS, resolveParent, stamp, stampTime, sweepStaleRuns } from "./run-folder.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const made: string[] = [];
@@ -22,12 +22,22 @@ function ownParent(): string {
   return d;
 }
 
+/** A process id no system hands out. */
+const DEAD_PID = 2147483646;
+
+/** A folder outside the folders a run or a sweep removes, with one file in it. */
+function outsideWithFile(): string {
+  const d = ownParent();
+  writeFileSync(join(d, "keep"), "x");
+  return d;
+}
+
 /** Runs vitest with the probe's config and TEMP, TMP and TMPDIR set to `parent`. */
-function runProbe(parent: string): Promise<{ code: number | null; output: string }> {
+function runProbe(parent: string, outside: string): Promise<{ code: number | null; output: string }> {
   const env: NodeJS.ProcessEnv = {};
   // This test's own worker settings must not reach the run inside.
   for (const [k, v] of Object.entries(process.env)) if (!/^VITEST|^TEST$/i.test(k)) env[k] = v;
-  Object.assign(env, { TEMP: parent, TMP: parent, TMPDIR: parent, DP_PROBE_PARENT: parent });
+  Object.assign(env, { TEMP: parent, TMP: parent, TMPDIR: parent, DP_PROBE_PARENT: parent, DP_PROBE_OUTSIDE: outside });
   const child = spawn(process.execPath, [join(ROOT, "node_modules/vitest/vitest.mjs"), "run", "-c", "test/fixtures/run-folder/vitest.config.ts"], { cwd: ROOT, env, windowsHide: true });
   let output = "";
   child.stdout.setEncoding("utf8").on("data", (d: string) => (output += d));
@@ -52,17 +62,26 @@ describe("the run folder", () => {
     }
   });
 
-  it("a run in forked workers and threads that leaves files, an open database and its children's folders behind leaves nothing in its temporary folder", async () => {
+  it("a run in forked workers and threads that leaves files, an open database, its children's folders and a junction out behind leaves nothing in its temporary folder, and nothing the junction points to goes", async () => {
     const parent = ownParent();
-    const r = await runProbe(parent);
+    const outside = outsideWithFile();
+    const r = await runProbe(parent, outside);
     expect(r.code, r.output).toBe(0);
     expect(r.output).toMatch(/2 passed/);
     expect(readdirSync(parent)).toEqual([]);
+    expect(existsSync(join(outside, "keep"))).toBe(true);
   }, 180_000);
+
+  it("goes in an absolute folder even when TEMP is relative or empty", () => {
+    expect(resolveParent("some-relative-temp")).toBe(resolve("some-relative-temp"));
+    expect(isAbsolute(resolveParent("some-relative-temp"))).toBe(true);
+    expect(resolveParent("")).toBe(resolve(tmpdir()));
+    expect(isAbsolute(resolveParent(""))).toBe(true);
+  });
 });
 
 describe("the sweep at the start of a run", () => {
-  it("removes only run folders more than 6 hours old, and follows no link", () => {
+  it("removes only run folders more than 6 hours old of processes that have ended, and follows no link", () => {
     const parent = ownParent();
     const now = Date.now();
     const old = now - STALE_AFTER_MS - 60_000;
@@ -74,29 +93,45 @@ describe("the sweep at the start of a run", () => {
       utimesSync(d, at / 1000, at / 1000);
       return d;
     };
-    const stale = `${RUN_PREFIX}${stamp(old)}-1234`;
+    const stale = `${RUN_PREFIX}${stamp(old)}-${DEAD_PID}`;
     folder(stale, old);
+    // A junction (a link elsewhere) inside the stale folder: it goes, what it points to stays.
+    const pointedAt = outsideWithFile();
+    symlinkSync(pointedAt, join(parent, stale, "link-out"), "junction");
+    utimesSync(join(parent, stale), old / 1000, old / 1000);
+    // Old, but its process (this one) still runs.
+    const alive = `${RUN_PREFIX}${stamp(old)}-${process.pid}`;
+    folder(alive, old);
+    // Named more than a day ahead: a clock that was wrong, so old; and the same with a live process.
+    const ahead = now + FUTURE_SLACK_MS + 60 * 60_000;
+    const future = `${RUN_PREFIX}${stamp(ahead)}-${DEAD_PID - 4}`;
+    folder(future, old);
+    const futureAlive = `${RUN_PREFIX}${stamp(ahead)}-${process.pid}`;
+    folder(futureAlive, old);
+    // Ahead by less than a day: a run of a clock a little fast, kept.
+    const nearFuture = `${RUN_PREFIX}${stamp(now + 60 * 60_000)}-${DEAD_PID - 5}`;
+    folder(nearFuture, old);
     // Named as old, but changed just now: a run still going on.
-    const busy = `${RUN_PREFIX}${stamp(old)}-1235`;
+    const busy = `${RUN_PREFIX}${stamp(old)}-${DEAD_PID + 1}`;
     folder(busy, now);
-    const fresh = `${RUN_PREFIX}${stamp(now)}-1236`;
+    const fresh = `${RUN_PREFIX}${stamp(now)}-${DEAD_PID - 1}`;
     folder(fresh, now);
     const unrelated = "something-else";
     folder(unrelated, old);
     const similar = [`demo-platform-runner-${stamp(old)}-1`, `demo-platform-run-${stamp(old)}`, `demo-platform-run-${stamp(old)}-12x`, `xdemo-platform-run-${stamp(old)}-1`];
     for (const s of similar) folder(s, old);
     // A link named as an old run folder, to a folder outside: neither it nor what it points to goes.
-    const outside = ownParent();
-    writeFileSync(join(outside, "keep"), "x");
-    const link = `${RUN_PREFIX}${stamp(old)}-1237`;
+    const outside = outsideWithFile();
+    const link = `${RUN_PREFIX}${stamp(old)}-${DEAD_PID - 2}`;
     symlinkSync(outside, join(parent, link), "junction");
     // A run folder deeper down is not directly in the folder swept.
-    const deeper = join(parent, unrelated, `${RUN_PREFIX}${stamp(old)}-1238`);
+    const deeper = join(parent, unrelated, `${RUN_PREFIX}${stamp(old)}-${DEAD_PID - 3}`);
     mkdirSync(deeper);
     utimesSync(deeper, old / 1000, old / 1000);
 
-    expect(sweepStaleRuns(parent, now)).toEqual([stale]);
-    expect(readdirSync(parent).sort()).toEqual([busy, fresh, unrelated, ...similar, link].sort());
+    expect(sweepStaleRuns(parent, now).sort()).toEqual([stale, future].sort());
+    expect(readdirSync(parent).sort()).toEqual([busy, fresh, unrelated, ...similar, link, alive, futureAlive, nearFuture].sort());
+    expect(existsSync(join(pointedAt, "keep"))).toBe(true);
     expect(existsSync(join(outside, "keep"))).toBe(true);
     expect(existsSync(deeper)).toBe(true);
   });
