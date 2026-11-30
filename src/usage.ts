@@ -3,7 +3,8 @@
 // Counted, from sizes the site records, in one statement for one workspace:
 // - the bytes of every step of its tours (a draft picture a step uses, published or not);
 // - the recorded size of each tour's logo (null, counted as nothing, for a logo stored
-//   before the size was recorded);
+//   before the size was recorded), and of the workspace's own logo for its shared pages
+//   (src/workspace-brand.ts), counted with them in `logos`;
 // - what each open upload reserved at create: every upload that is not closing, whatever
 //   its age. An upload can be committed until it is swept, so it holds its room until
 //   then; otherwise one that outlived the day could land on top of a newer one, past the
@@ -39,6 +40,7 @@ import type { Manifest } from "./manifest.ts";
 import type { Deps, Value } from "./ports.ts";
 import { LOGO_RULE } from "./sniff.ts";
 import { allowanceSqlOf } from "./billing-rules.ts";
+import { beforeBrandToo } from "./brand-db.ts";
 
 /** The line shown when STORAGE_ALLOWANCE_BYTES cannot be used. It never repeats the value. */
 const BAD_SETTING = "STORAGE_ALLOWANCE_BYTES is not a number of bytes. Write digits only, such as 1073741824, or leave it out for no limit.";
@@ -68,7 +70,25 @@ export function allowanceFromSetting(raw: string | undefined): { ok: true; bytes
 // or clip and nothing else (migrations/0010_media.sql), the two parts add up to MEDIA, and
 // test/usage.test.ts holds them to that.
 const PICTURES = "(SELECT coalesce(sum(s.bytes), 0) FROM tour t JOIN step s ON s.tour_id = t.id WHERE t.workspace_id = p.ws)";
-const LOGOS = "(SELECT coalesce(sum(t.logo_bytes), 0) FROM tour t WHERE t.workspace_id = p.ws)";
+// The tours' logos, and the workspace's own logo on its shared pages (migration 0032, src/workspace-brand.ts).
+/**
+ * The workspace's own logo's bytes (migration 0032): one distinct piece of text, so that on a
+ * database 0032 has not reached a statement can be made again with it as 0 (beforeBrandBytes).
+ */
+export const BRAND_BYTES_SQL = "(SELECT coalesce(sum(bw.brand_logo_bytes), 0) FROM workspace bw WHERE bw.id = p.ws)";
+const LOGOS = `((SELECT coalesce(sum(t.logo_bytes), 0) FROM tour t WHERE t.workspace_id = p.ws) + ${BRAND_BYTES_SQL})`;
+
+/**
+ * Runs a statement built with USED_SQL or USAGE_COLUMNS, and on a database migration 0032 has not
+ * reached (there is no logo to count) the same statement with the workspace's logo counted as
+ * nothing (isBeforeBrand, src/brand-db.ts). One call, or two only on such a database.
+ */
+export function beforeBrandBytes<T>(sql: string, run: (sql: string) => Promise<T>): Promise<T> {
+  return beforeBrandToo(
+    () => run(sql),
+    () => run(sql.split(BRAND_BYTES_SQL).join("0")),
+  );
+}
 const UPLOADS = "(SELECT coalesce(sum(u.reserved_bytes), 0) FROM upload u WHERE u.workspace_id = p.ws AND u.closing_at IS NULL)";
 /**
  * Which of an item's claim rows (`o`, of media_object) count beside its declared bytes:
@@ -94,7 +114,8 @@ const mediaCountOf = (kind: "image" | "clip") => `(SELECT count(*) FROM media m 
  * The size of one tour in bytes, as a scalar expression over the row `t` of `tour` in
  * scope: the bytes of its steps and the recorded size of its logo (null counts as
  * nothing). It is PICTURES and LOGOS for one tour, so over a workspace's tours these sizes
- * add up to exactly the usage's pictures plus logos; the usage's used_bytes is that plus
+ * add up to exactly the usage's pictures plus logos (less the workspace's own logo, which
+ * belongs to no tour); the usage's used_bytes is that plus
  * the room open uploads hold, which belongs to no tour yet, plus the shared images and GIFs
  * (MEDIA). Like the usage, it counts no
  * published copy and no file that waits to be cleaned up. It takes no parameter.
@@ -204,13 +225,13 @@ export function usageFromRow(row: UsageRow): Usage {
 /** The usage of one workspace and the allowance it is held against, in one database call. */
 export async function usageOf(deps: Deps, workspaceId: string): Promise<Usage> {
   const site = deps.config.storageAllowanceBytes ?? null;
-  const row = await deps.db.first<UsageRow>(
+  const row = await beforeBrandBytes(
     `SELECT ${USAGE_COLUMNS},
             coalesce((SELECT ${allowanceSqlFor(deps)} FROM workspace WHERE workspace.id = p.ws), ?) AS allowance
        FROM ${PARAMS}`,
     // In the order the placeholders stand in the text: the site's default twice (for a
     // workspace without a number of its own, and for an id no workspace has), then the row p.
-    [site, site, workspaceId],
+    (sql) => deps.db.first<UsageRow>(sql, [site, site, workspaceId]),
   );
   return usageFromRow(row!);
 }
@@ -219,7 +240,7 @@ export async function usageOf(deps: Deps, workspaceId: string): Promise<Usage> {
 export type LargestKind = "tour" | "image" | "gif";
 
 /** What a storage-full answer is about: a tour's upload, a shared image, a shared clip, or an item's preview picture. */
-export type StorageFullOf = "tour" | "image" | "clip" | "preview";
+export type StorageFullOf = "tour" | "image" | "clip" | "preview" | "logo";
 
 /**
  * The answer to a create that would take the workspace over its allowance: 413 with the
@@ -232,7 +253,8 @@ export type StorageFullOf = "tour" | "image" | "clip" | "preview";
  *
  * `of` names what needs the room: a tour by default (that sentence is unchanged since it
  * was first written), "this image" or "this GIF" for a shared item of either kind (a clip
- * is a GIF or an MP4; people call both a GIF), "this preview" for an item's preview.
+ * is a GIF or an MP4; people call both a GIF), "this preview" for an item's preview, "this
+ * logo" for the workspace's own logo (src/workspace-brand.ts).
  */
 export function storageFull(u: Usage, needed: number, of: StorageFullOf = "tour"): Response {
   const allowance = u.allowance ?? 0;
@@ -242,7 +264,7 @@ export function storageFull(u: Usage, needed: number, of: StorageFullOf = "tour"
   const detail =
     of === "tour"
       ? `this tour ${room} Delete tours you no longer need, or ask the site's admin for more room`
-      : `this ${of === "image" ? "image" : of === "clip" ? "GIF" : "preview"} ${room} Delete what you no longer need, or ask the site's admin for more room`;
+      : `this ${of === "image" ? "image" : of === "clip" ? "GIF" : of === "logo" ? "logo" : "preview"} ${room} Delete what you no longer need, or ask the site's admin for more room`;
   return json(413, { error: "storage_full", detail, used_bytes: u.used, allowance_bytes: allowance, needed_bytes: needed });
 }
 

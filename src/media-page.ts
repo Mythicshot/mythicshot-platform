@@ -22,7 +22,8 @@
 // name and an unknown one all answer the same 404 page, byte for byte, with the same headers.
 //
 // No cookie is read or set and no Authorization header is read: nothing here calls
-// requireAuth. No page names the sharer, the workspace or the account. Every value from
+// requireAuth. No page names the sharer, the workspace or the account (a logo's accessible name is
+// its link's host name, or "Logo", src/workspace-brand.ts). Every value from
 // the database reaches the HTML through `esc`, attribute values and the <title> included.
 // A file is answered with the type stored in the item's row (the one sniffed from its
 // bytes at upload), never one stored with the object, with nosniff and a sandbox policy,
@@ -48,8 +49,16 @@
 // over the picture too (src/credit.ts, src/stamp.ts), with its own stylesheet, /s/stamp.css. Both
 // come from the item's own workspace in onlineItemFiles' lookup: no call more. The page's ETag is
 // over its text, so the stamp is gone at the very next view after the workspace subscribes.
+//
+// The same lookup reads the workspace's brand (src/workspace-brand.ts): its logo takes the place
+// of the product's name in the header (/s/logo/<name>, checked on every request), and a page with
+// a brand links one more stylesheet, /s/brand/<logo|logo-rrggbb|rrggbb>.css, written from its
+// address alone, which sets the logo's box and, with one colour, the colour of the page's links
+// in each colour scheme where it is readable.
+// A page without a brand is byte for byte as before.
 import type { Context, Hono } from "hono";
 import { creditOf, type Credit } from "./credit.ts";
+import { brandCssPath, brandLabel, brandLogoPath, brandOf, shownSize, type Brand } from "./workspace-brand.ts";
 import { mediaOrigin } from "./hosts.ts";
 import { MAX_SERVED_PARTS, RESTRICTED_SERVED_PARTS, SERVE_LOOKUP_CALLS } from "./limits.ts";
 import { PART_BYTES, onlineItemFiles, type OnlineItemFiles } from "./media.ts";
@@ -251,6 +260,24 @@ export const SHARE_STAMP_CSS = `.ms-pic { position: relative; max-width: 100%; l
 .ms-pic > img, .ms-pic > video { width: auto; }
 ${STAMP_CSS}`;
 
+/** The logo's height on an image or clip page, in CSS pixels, and the widest it may be. */
+export const SHARE_LOGO_SIZE = { height: 24, maxWidth: 200 } as const;
+
+/**
+ * The start of the page's header: the product's name, or with the workspace's brand
+ * (src/workspace-brand.ts) its logo in that place, from this same origin, at SHARE_LOGO_SIZE, the
+ * workspace's name as its accessible name; a link to the brand's address in a new tab when one is
+ * set (marked so search engines do not follow it), the logo alone otherwise. Its alt is the
+ * link's host name, or "Logo" (brandLabel), never the workspace's name.
+ */
+function brandMark(brand: Brand | null): string {
+  if (brand === null || brand.logo === null) return `<span class="brand">${esc(SHARE_TEXT.brand)}</span>`;
+  const size = shownSize(brand.logo, SHARE_LOGO_SIZE.height, SHARE_LOGO_SIZE.maxWidth);
+  const img = `<img src="${esc(brandLogoPath(brand.logo, "media"))}" alt="${esc(brandLabel(brand))}" width="${size.width}" height="${size.height}">`;
+  if (brand.link === null) return `<span class="brand">${img}</span>`;
+  return `<a class="brand" href="${esc(brand.link)}" target="_blank" rel="noopener noreferrer nofollow">${img}</a>`;
+}
+
 /** What a page shows when nothing says otherwise: the credit line, no stamp, as every page did before. */
 const LINE_ONLY: Credit = { line: true, stamp: false };
 
@@ -261,8 +288,9 @@ const LINE_ONLY: Credit = { line: true, stamp: false };
  * `credit` (src/credit.ts, from the item's own workspace): the footer, which is the credit line,
  * and the trial stamp over the picture, drawn by the page and never written into any file.
  */
-export function sharePageHtml(item: ShareItem, origin: string, viewer?: string, credit: Credit = LINE_ONLY): string {
+export function sharePageHtml(item: ShareItem, origin: string, viewer?: string, credit: Credit = LINE_ONLY, brand: Brand | null = null): string {
   const title = titleOf(item);
+  const brandCss = brand === null ? "" : `<link rel="stylesheet" href="${esc(brandCssPath(brand))}">\n`;
   const type = FILE_TYPES[item.contentType];
   const file = filePath(item);
   const mp4 = type.ext === "mp4";
@@ -283,9 +311,9 @@ ${HEAD}
 <title>${esc(title)}</title>
 ${viewer === undefined ? previewTags(item, title, origin) : `<link rel="stylesheet" href="${MEDIA_SHARED_CSS_PATH}">`}
 <link rel="stylesheet" href="${SHARE_CSS_PATH}">
-${credit.stamp ? `<link rel="stylesheet" href="${STAMP_CSS_PATH}">\n` : ""}${mp4 ? `<script src="${SHARE_JS_PATH}" defer></script>\n` : ""}</head>
+${brandCss}${credit.stamp ? `<link rel="stylesheet" href="${STAMP_CSS_PATH}">\n` : ""}${mp4 ? `<script src="${SHARE_JS_PATH}" defer></script>\n` : ""}</head>
 <body>
-<header class="top"><span class="brand">${esc(SHARE_TEXT.brand)}</span><span class="who">${esc(item.kind === "image" ? SHARE_TEXT.sharedImage : SHARE_TEXT.sharedClip)}</span></header>
+<header class="top">${brandMark(brand)}<span class="who">${esc(item.kind === "image" ? SHARE_TEXT.sharedImage : SHARE_TEXT.sharedClip)}</span></header>
 <main>
 <div class="stage">${credit.stamp ? `<div class="ms-pic">${stage}${stampHtml()}</div>` : stage}</div>
 <div class="meta"><div><h1>${esc(title)}</h1>${lines.join("")}</div><div class="acts"><a class="btn" href="${esc(file)}">${esc(open)}</a><a class="btn" href="${esc(pagePath(item) + "/download")}">${esc(SHARE_TEXT.download)}</a></div></div>
@@ -472,8 +500,9 @@ async function servePage(c: Context, deps: Deps, item: ShareItem, viewer?: strin
   // Read with the item in onlineItemFiles' one lookup: no call more. The ETag is over the page,
   // stamp included, so the stamp is gone at the very next view after the workspace subscribes.
   const credit = creditOf(deps.config, item.credit);
-  if (viewer !== undefined) return new Response(sharePageHtml(item, originOf(deps.config), viewer, credit), { status: 200, headers: RESTRICTED_SHARE_PAGE_HEADERS });
-  const html = sharePageHtml(item, originOf(deps.config), undefined, credit);
+  const brand = brandOf(item.brand);
+  if (viewer !== undefined) return new Response(sharePageHtml(item, originOf(deps.config), viewer, credit, brand), { status: 200, headers: RESTRICTED_SHARE_PAGE_HEADERS });
+  const html = sharePageHtml(item, originOf(deps.config), undefined, credit, brand);
   const etag = await digestTag(html);
   const headers = { ...PAGE_HEADERS, "cache-control": SHARE_ITEM_CACHE, etag };
   if (matchesEtag(c.req.header("if-none-match") ?? null, etag)) return new Response(null, { status: 304, headers });

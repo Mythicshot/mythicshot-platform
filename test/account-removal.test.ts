@@ -329,6 +329,8 @@ async function smallWorld(): Promise<{ deps: Deps; keys: { draftKeys: () => Prom
   await send(deps, "PUT", `/api/v1/media/${id}/parts/0`, { token, body: gif(32, 32, 306, 1) as NonNullable<RequestInit["body"]> });
   await send(deps, "PUT", `/api/v1/media/${id}/preview`, { token, body: logoPng(1000) as NonNullable<RequestInit["body"]> });
   if ((await send(deps, "POST", `/api/v1/media/${id}/commit`, { token })).status !== 200) throw new Error("commit");
+  // The workspace's own logo for its shared pages (src/workspace-brand.ts), named by its row.
+  if ((await send(deps, "PUT", "/api/v1/workspace/brand/logo", { headers: { ...page(memberSession), "content-type": "application/octet-stream" }, body: logoPng(1200) as NonNullable<RequestInit["body"]> })).status !== 200) throw new Error("brand logo");
   const s = await signInAs(deps, admin.userId);
   await signInAs(deps, member.userId);
   now += 1000;

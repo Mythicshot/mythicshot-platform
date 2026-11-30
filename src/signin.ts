@@ -103,12 +103,15 @@ export function withHeader(res: Response, name: string, value: string): Response
  *
  * `onHost` says which address takes the request: the address that takes sessions unless
  * given. The viewer routes (src/viewers.ts) pass the one that takes the viewer cookie.
+ * `maxBytes` is MAX_BODY_BYTES unless given (the brand's link may be 2,000 characters long,
+ * src/workspace-brand.ts).
  */
 export async function ownJsonBody(
   req: Request,
   deps: Deps,
   needs: string,
   onHost: (req: Request, deps: Deps) => boolean = sessionHost,
+  maxBytes: number = MAX_BODY_BYTES,
 ): Promise<Record<string, unknown> | Response> {
   // The host gate answers this for the other address already. Checked again here: no
   // link is asked for, and nobody signed in, on an address that does not take the cookie.
@@ -116,7 +119,7 @@ export async function ownJsonBody(
   if (!sameOriginChange(req)) return apiError(403, "bad_origin", "this request must come from the site's own pages");
   const type = (req.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
   if (type !== "application/json") return apiError(400, "bad_request", needs);
-  const bytes = await readCapped(req, MAX_BODY_BYTES);
+  const bytes = await readCapped(req, maxBytes);
   if (bytes === "too_large") return apiError(400, "bad_request", needs);
   let body: unknown;
   try {

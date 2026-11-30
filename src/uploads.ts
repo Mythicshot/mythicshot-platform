@@ -35,7 +35,7 @@ import { isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./p
 import { MAX_PUBLISH_STEPS, housekeeping } from "./publish.ts";
 import { chapterPictures, chapterTimesMissing, clearReplaced, findChapter, firstChapterSql, parseHashes, replaceAnswer, replaceStatements, replacedBytes, reusedStatement, reusedSteps, type Reused } from "./replace.ts";
 import { LOGO_RULE, STEP_IMAGE_RULE, checkImage, type ImageType } from "./sniff.ts";
-import { allowanceOfSqlFor, USED_SQL, allowanceParams, reservedFor, storageFull, usageOf } from "./usage.ts";
+import { allowanceOfSqlFor, USED_SQL, allowanceParams, beforeBrandBytes, reservedFor, storageFull, usageOf } from "./usage.ts";
 import { readOnlyRefusal } from "./billing.ts";
 import { storageMailSoon } from "./storage-alert.ts";
 
@@ -455,13 +455,16 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
         auth.workspaceId, floor, cap, ...(stillAsRead?.params ?? []),
       ],
     };
-    const attempt = async (): Promise<boolean> => {
-      if (reused.length === 0) return (await deps.db.run(insert.sql, insert.params)).changes === 1;
-      // The upload and its reused steps in one batch, so an upload never exists without
-      // them; the batch tells no row count, so one look says whether it was let in.
-      await deps.db.batch([insert, reusedStatement(auth.workspaceId, id, reused, now)]);
-      return (await deps.db.first("SELECT 1 AS x FROM upload WHERE id = ? AND workspace_id = ?", [id, auth.workspaceId])) !== null;
-    };
+    // On a database migration 0032 has not reached, the same statement without the workspace's own logo (beforeBrandBytes).
+    const attempt = (): Promise<boolean> =>
+      beforeBrandBytes(insert.sql, async (sql) => {
+        const stmt: Stmt = { sql, params: insert.params };
+        if (reused.length === 0) return (await deps.db.run(stmt.sql, stmt.params)).changes === 1;
+        // The upload and its reused steps in one batch, so an upload never exists without
+        // them; the batch tells no row count, so one look says whether it was let in.
+        await deps.db.batch([stmt, reusedStatement(auth.workspaceId, id, reused, now)]);
+        return (await deps.db.first("SELECT 1 AS x FROM upload WHERE id = ? AND workspace_id = ?", [id, auth.workspaceId])) !== null;
+      });
     // A refused statement does not say why, so the reason is read afterwards: the open
     // uploads and, for a replace, what the chapter holds now, then usage. When the upload
     // does not fit the allowance the answer is the storage one, also when the cap is full

@@ -78,6 +78,11 @@ export const AUDIT_EVENTS = [
   "mail_not_sent",
   // A workspace's credit line switched off or on again (src/credit.ts): ids only.
   "credit_line_changed",
+  // A workspace's brand on its shared pages (src/workspace-brand.ts): its link or colour changed,
+  // its logo sent or replaced, its logo removed. Ids only.
+  "brand_changed",
+  "brand_logo_set",
+  "brand_logo_removed",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 

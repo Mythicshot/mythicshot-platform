@@ -138,6 +138,12 @@ const ROWS: Record<string, Row> = {
   // The workspace's credit line (src/credit.ts) takes a session alone: 401 without one, and on the app address only.
   "GET /api/v1/workspace/credit-line": session("GET", "/api/v1/workspace/credit-line", 401),
   "PUT /api/v1/workspace/credit-line": session("PUT", "/api/v1/workspace/credit-line", 401, { hidden: true }),
+  // The workspace's brand (src/workspace-brand.ts): the same, its logo too.
+  "GET /api/v1/workspace/brand": session("GET", "/api/v1/workspace/brand", 401),
+  "PUT /api/v1/workspace/brand": session("PUT", "/api/v1/workspace/brand", 401, { link: null, colour_mode: "own", colour: null }),
+  "GET /api/v1/workspace/brand/logo": session("GET", "/api/v1/workspace/brand/logo", 401),
+  "PUT /api/v1/workspace/brand/logo": session("PUT", "/api/v1/workspace/brand/logo", 401, {}),
+  "DELETE /api/v1/workspace/brand/logo": session("DELETE", "/api/v1/workspace/brand/logo", 401),
   // The site's terms take a session alone: 401 without one, and on the app address only.
   "GET /api/v1/terms": session("GET", "/api/v1/terms", 401),
   "GET /api/v1/terms/agreed": session("GET", "/api/v1/terms/agreed", 401),
@@ -234,6 +240,8 @@ const ROWS: Record<string, Row> = {
   "GET /t/:slug": { method: "GET", path: "/t/no-such-tour", one: 404, tours: 404, app: 308, unknown: 421, img: 404 },
   // A restricted tour's pictures and the pages around it (src/restricted.ts): on the tours
   // address only, like the viewer cookie they read; 404 on the app and img addresses.
+  // The workspace's logo in a tour's header (src/workspace-brand.ts): on the tours address only, never a redirect.
+  "GET /brand/logo/:file": viewer("GET", `/brand/logo/${"0123456789abcdef".repeat(2)}.png`, 404),
   "GET /t/:slug/v/:name": viewer("GET", `/t/nosuchtour/v/${"0123456789abcdef".repeat(2)}.png`, 404),
   "GET /view": viewer("GET", "/view", 200),
   "GET /view/signout/:slug": viewer("GET", "/view/signout/nosuchtour", 200),
@@ -251,6 +259,9 @@ const ROWS: Record<string, Row> = {
   "GET /s/share.js": media("/s/share.js", 200),
   // The trial stamp's stylesheet, linked only by a page that carries the stamp.
   "GET /s/stamp.css": media("/s/stamp.css", 200),
+  // The workspace's logo on an image or clip page, and the stylesheet such a page links (src/workspace-brand.ts).
+  "GET /s/logo/:file": media(`/s/logo/${"0123456789abcdef".repeat(2)}.png`, 404),
+  "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": media("/s/brand/0f766e.css", 200),
   // The pages around a restricted item: fixed text, where the media viewer cookie lives.
   "GET /i/:name/signout": media(`/i/${LINK}/signout`, 200),
   "GET /r/:name/signout": media(`/r/${LINK}/signout`, 200),
@@ -400,6 +411,7 @@ describe("the host-routing matrix", () => {
     for (const key of DOCS_FILE_KEYS) expect(HOST_RULES[key], key).toBe("app");
     for (const key of SESSION_KEYS) expect(HOST_RULES[key], key).toBe("app");
     for (const key of VIEWER_KEYS) expect(HOST_RULES[key], key).toBe("tours");
+    expect(HOST_RULES["GET /brand/logo/:file"]).toBe("tours");
     expect(VIEWER_KEYS.length).toBe(5);
     for (const key of ADMIN_KEYS) expect(HOST_RULES[key], key).toBe("app");
     for (const key of PAGE_KEYS) expect(HOST_RULES[key], key).toBe("app");
@@ -411,16 +423,16 @@ describe("the host-routing matrix", () => {
     // Every dashboard page and its script is in one of the two lists, and nothing is in both.
     for (const p of [...DASH_PAGES, ...DASH_LINK_PAGES, TERMS_PAGE]) for (const key of [`GET ${p.path}`, `GET ${p.script.path}`]) expect([PAGE_KEYS.includes(key), DASH_KEYS.includes(key)].filter(Boolean), key).toEqual([true]);
     for (const key of ["GET /dash/dash.css", "GET /dash/dash.js", "GET /dash/mark.svg"]) expect(DASH_KEYS, key).toContain(key);
-    // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, and the two of the credit line's switch.
-    expect(SESSION_KEYS.length).toBe(27);
+    // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, the two of the credit line's switch, and the five of the workspace's brand.
+    expect(SESSION_KEYS.length).toBe(32);
     expect(ADMIN_KEYS.length).toBe(12);
     expect(DESCRIPTION_KEYS.length).toBe(2);
     expect(DOCS_FILE_KEYS.length).toBe(2);
     // 15, the eight routes of shared items, the read of who may view one, a tour's chapters read and changed, and a token ending itself.
     expect(API_KEYS.length).toBe(28);
     expect(WIZARD_KEYS.length).toBe(5);
-    // The shared items' routes are the media routes (with the trial stamp's stylesheet), and the img address has them and health alone.
-    expect(MEDIA_KEYS.length).toBe(20);
+    // The shared items' routes are the media routes (with the trial stamp's stylesheet, and the brand's logo and stylesheet), and the img address has them and health alone.
+    expect(MEDIA_KEYS.length).toBe(22);
     expect(KEYS.filter((k) => HOST_RULES[k] === "media")).toEqual(MEDIA_KEYS);
     for (const key of KEYS) if (key !== "GET /healthz" && !MEDIA_KEYS.includes(key) && !BRAND_EVERY_KEYS.includes(key)) expect(ROWS[key].img, key).toBe(404);
     for (const key of BRAND_EVERY_KEYS) expect([ROWS[key].one, ROWS[key].tours, ROWS[key].app, ROWS[key].img, ROWS[key].unknown], key).toEqual([200, 200, 200, 200, 421]);
@@ -612,7 +624,9 @@ describe("the host-routing matrix", () => {
     // The media viewer's requests make their own calls (asking for a link counts and sweeps); every other route here makes none.
     const viewerCalls = MEDIA_VIEWER_KEYS.reduce((n, key) => n + answers[key].calls, 0);
     expect(viewerCalls).toBeGreaterThan(0);
-    expect(calls() - before).toBe(1 + 2 * ITEM_KEYS.length + viewerCalls);
+    // The workspace's logo for an image or clip page (src/workspace-brand.ts) makes its one lookup, for a name nobody has too.
+    expect(answers["GET /s/logo/:file"].calls).toBe(1);
+    expect(calls() - before).toBe(1 + 2 * ITEM_KEYS.length + viewerCalls + 1);
     // Its name matches in capitals, with a trailing dot and with a default port; another port is unknown.
     for (const origin of ["https://IMG.Example.com", "https://img.example.com.", "http://img.example.com:80"]) {
       expect((await send(deps, "GET", "/healthz", { origin })).text, origin).toBe('{"ok":true,"address":"img"}');

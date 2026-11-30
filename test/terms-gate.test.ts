@@ -187,6 +187,12 @@ const GATE: Record<string, Entry> = {
   // The credit line's switch (src/credit.ts): the Account page's own, held back like every other session request.
   "GET /api/v1/workspace/credit-line": held("GET", "/api/v1/workspace/credit-line"),
   "PUT /api/v1/workspace/credit-line": held("PUT", "/api/v1/workspace/credit-line", { hidden: true }),
+  // The workspace's brand (src/workspace-brand.ts): the Settings page's own, held back the same way.
+  "GET /api/v1/workspace/brand": held("GET", "/api/v1/workspace/brand"),
+  "PUT /api/v1/workspace/brand": held("PUT", "/api/v1/workspace/brand", { link: null, colour_mode: "own", colour: null }),
+  "GET /api/v1/workspace/brand/logo": held("GET", "/api/v1/workspace/brand/logo"),
+  "PUT /api/v1/workspace/brand/logo": held("PUT", "/api/v1/workspace/brand/logo"),
+  "DELETE /api/v1/workspace/brand/logo": held("DELETE", "/api/v1/workspace/brand/logo"),
   "GET /api/v1/billing": held("GET", "/api/v1/billing"),
   "POST /api/v1/billing/checkout": held("POST", "/api/v1/billing/checkout"),
   "POST /api/v1/billing/portal": held("POST", "/api/v1/billing/portal"),
@@ -218,6 +224,10 @@ const GATE: Record<string, Entry> = {
   "GET /r/:name/preview": none("GET", "/r/abcdefghijklmnopqrst/preview"),
   "GET /s/share.css": none("GET", "/s/share.css"),
   "GET /s/stamp.css": none("GET", "/s/stamp.css"),
+  // The workspace's logo for viewers and an image or clip page's brand stylesheet (src/workspace-brand.ts): no session.
+  "GET /brand/logo/:file": none("GET", `/brand/logo/${"0".repeat(32)}.png`),
+  "GET /s/logo/:file": none("GET", `/s/logo/${"0".repeat(32)}.png`),
+  "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": none("GET", "/s/brand/logo.css"),
   "GET /s/share.js": none("GET", "/s/share.js"),
   "GET /i/:name/signout": none("GET", "/i/abcdefghijklmnopqrst/signout"),
   "GET /r/:name/signout": none("GET", "/r/abcdefghijklmnopqrst/signout"),
@@ -362,8 +372,8 @@ describe("before the account agrees to the site's terms", () => {
     const id = await publish(w.deps);
     const before = await dumpAll(w.deps);
     const heldKeys = Object.keys(GATE).filter((k) => GATE[k].kind === "held");
-    // 56: the credit line's switch (src/credit.ts) adds its GET and its PUT.
-    expect(heldKeys.length).toBe(56);
+    // 56: the credit line's switch (src/credit.ts) adds its GET and its PUT; 61: the workspace's brand (src/workspace-brand.ts) its five.
+    expect(heldKeys.length).toBe(61);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);

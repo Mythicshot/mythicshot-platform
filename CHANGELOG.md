@@ -2,6 +2,17 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.88 (2026-11-30)
+
+- A second card on the Settings page, "Your brand on shared pages": a workspace's own logo, where it leads, and a choice between leaving each tour's colour as it is and one colour for every tour (migration 0032).
+- The logo is a PNG or a JPG of at most 200 KB, checked by its bytes. It is stored privately, counts toward the storage allowance, and gets a new address at every upload. Each request for it is checked, so a logo that was removed or replaced, or that belongs to a disabled account, is gone at the next request.
+- Where it shows: at the start of a tour's header, also when the tour is embedded; in place of the product's name in the header of an image or clip page; and on the restricted versions of those. A tour that has a cover logo of its own keeps that one. The not-found page, link previews and the zip of Download all my data are unchanged.
+- The logo's name for screen readers is the host name of its link, or "Logo". A workspace's name never appears on a public page.
+- "One colour for every tour" replaces each tour's accent on its pages without changing the tour, and colours the links on image and clip pages where that colour is readable.
+- Who has it: Mythicshot Essentials, workspaces outside billing, and every workspace on a site without billing. A trial, Mythicshot Personal and an ended subscription see the card locked; a stored brand is kept and shows again after moving up.
+- New audit rows, with ids only: `brand_changed`, `brand_logo_set`, `brand_logo_removed`.
+- Going back to 0.1.87 or earlier and deleting an account there leaves that account's logo file behind.
+
 ## 0.1.87 (2026-11-30)
 
 - An embedded tour no longer shows a scrollbar inside its frame. The compact header was one pixel taller than the picture's room allowed for; the heights of the header, the footer and the "Made with Mythicshot" line are now stated once and a test holds them to their sum.

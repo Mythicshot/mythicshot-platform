@@ -42,6 +42,10 @@ body { background: var(--ground); color: var(--text); font: 15px/1.5 var(--font-
 .dp-tour { margin: 0; font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dp-chapter { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dp-chapter:empty { display: none; }
+/* The workspace's logo before the title (src/workspace-brand.ts), set apart by a thin line, at about a line of text high. */
+.dp-brand { flex: none; display: inline-flex; align-items: center; padding-right: 12px; border-right: 1px solid var(--line); text-decoration: none; }
+.dp-brand img { display: block; width: auto; height: 22px; max-width: 160px; object-fit: contain; }
+.dp a.dp-brand:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: var(--radius-sm); }
 .dp-chapters, .dp-play { flex: none; min-height: 36px; padding: 6px 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); color: var(--text); font-size: 13px; font-weight: 600; transition: background-color .2s var(--ease); }
 .dp-chapters:hover, .dp-play:hover { background: var(--ground); border-color: var(--text-muted); }
 /* The always-on button: in the picture's top corner on a step, as in the recorder's preview; at the top of the menu. */
@@ -184,6 +188,8 @@ body { background: var(--ground); color: var(--text); font: 15px/1.5 var(--font-
   .dp-frame > .dp-cta.left { left: 9px; }
   .dp-frame > .dp-cta.bottom { bottom: 9px; }
   .dp-chapters { padding: 6px 11px; }
+  .dp-brand { padding-right: 10px; }
+  .dp-brand img { height: 20px; max-width: 96px; }
   .dp-list { grid-template-columns: 1fr; }
   .dp-endcard { padding: 24px 18px 20px; }
   .dp-menu-title, .dp-end-title { font-size: 1.35rem; }
@@ -209,6 +215,10 @@ html.dp-embed #player { flex: 1 1 auto; min-height: 0; display: flex; flex-direc
 html.dp-embed .dp { flex: 1 1 auto; min-height: 0; }
 html.dp-embed .dp-head { box-sizing: border-box; height: var(--dp-head-h); min-height: 0; padding: 0 4px 0 12px; gap: 4px; overflow: hidden; }
 html.dp-embed .dp-tour { font-size: 13px; }
+/* The workspace's logo in the 40 px bar: a box that gives way before the title and the buttons do, at most 120 px wide, 64 px in a frame of 480 px or less. */
+html.dp-embed .dp-brand { flex: 0 1 auto; min-width: 0; max-width: 120px; margin-right: 6px; padding-right: 10px; }
+html.dp-embed .dp-brand img { height: 18px; max-width: 100%; }
+@media (max-width: 480px) { html.dp-embed .dp-brand { max-width: 64px; } }
 html.dp-embed .dp-chapter { display: none; }
 html.dp-embed .dp-chapters { min-height: 30px; padding: 4px 10px; font-size: 12px; }
 html.dp-embed .dp-body { padding: var(--dp-pad); }

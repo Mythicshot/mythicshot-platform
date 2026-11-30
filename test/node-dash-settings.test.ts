@@ -17,7 +17,7 @@ import { makeDeps, seedAccount } from "#harness";
 import { createApp } from "../src/app.ts";
 import { SUBSCRIBE_PATH } from "../src/billing-rules.ts";
 import { DASH_JS } from "../src/dash/script.ts";
-import { CREDIT_LOCK_MORE_WORDS, CREDIT_LOCK_WORDS, SETTINGS_HTML, SETTINGS_JS } from "../src/dash/settings.ts";
+import { BRAND_PICTURE_WORDS, CREDIT_LOCK_MORE_WORDS, CREDIT_LOCK_WORDS, SETTINGS_HTML, SETTINGS_JS } from "../src/dash/settings.ts";
 import type { Deps } from "../src/ports.ts";
 import { SESSION_COOKIE, createSignInCode, redeemSignInCode } from "../src/sessions.ts";
 import { BILLING_ALL, withBilling } from "./fake-stripe.ts";
@@ -78,7 +78,8 @@ function openSettings(respond: Responder): Tab {
     pending.push(p.catch(() => {}));
     return p;
   };
-  const context: Record<string, unknown> = { document: doc, location, fetch };
+  // Blob: the logo a person chose is one (src/dash/script.ts sends it as its own bytes).
+  const context: Record<string, unknown> = { document: doc, location, fetch, Blob };
   for (const name of ["localStorage", "sessionStorage", "indexedDB", "caches", "cookieStore", "XMLHttpRequest", "WebSocket", "EventSource", "window", "self", "top", "parent", "opener", "open", "postMessage", "setInterval", "setTimeout", "console", "alert", "confirm", "prompt", "history", "navigator"]) {
     Object.defineProperty(context, name, {
       get() {
@@ -134,8 +135,13 @@ const credit = (hidden: boolean, locked: Locked): Answer => ({
 });
 const MAY = credit(false, null);
 
+/** The brand card's answer (src/workspace-brand.ts): nothing stored, shown. */
+const BRAND = "/api/v1/workspace/brand";
+const LOGO = "/api/v1/workspace/brand/logo";
+const brand = (over: Record<string, unknown> = {}): Answer => ({ status: 200, json: { logo: null, link: null, colour_mode: "own", colour: null, allowed: true, locked: null, ...over } });
+
 function settings(more: Record<string, Answer | Answer[]> = {}): Tab {
-  return openSettings(answers({ "GET /api/v1/session": SESSION, [`GET ${CREDIT}`]: MAY, ...more }));
+  return openSettings(answers({ "GET /api/v1/session": SESSION, [`GET ${CREDIT}`]: MAY, [`GET ${BRAND}`]: brand(), ...more }));
 }
 
 /** What the card shows: the box's state, whether the lock line and its link show, and the lock line's text. */
@@ -161,9 +167,10 @@ describe("the Settings page", () => {
     expect(tab.$("settings").hidden).toBe(true);
     await tab.settle();
     expect(tab.left()).toBeNull();
-    expect(tab.shows()).toEqual(["Mythicshot", "morgan", "Settings", "How your workspace's shared pages look to the people you send them to.", "Shared pages", LABEL, HELP]);
+    expect(tab.shows().slice(0, 7)).toEqual(["Mythicshot", "morgan", "Settings", "How your workspace's shared pages look to the people you send them to.", "Shared pages", LABEL, HELP]);
+    expect(tab.shows()[7]).toBe("Your brand on shared pages");
     expect(cardOf(tab)).toEqual({ checked: true, disabled: false, lock: false, plans: false, text: "" });
-    expect(tab.fetched.map((f) => `${f.method} ${f.path}`)).toEqual(["GET /api/v1/session", `GET ${CREDIT}`]);
+    expect(tab.fetched.map((f) => `${f.method} ${f.path}`)).toEqual(["GET /api/v1/session", `GET ${CREDIT}`, `GET ${BRAND}`]);
     for (const f of tab.fetched) expect([f.init.credentials, f.headers], f.path).toEqual(["same-origin", {}]);
     const off = settings({ [`GET ${CREDIT}`]: credit(true, null) });
     await off.settle();
@@ -175,7 +182,7 @@ describe("the Settings page", () => {
     const later = new Promise<Answer>((r) => (release = r));
     const tab = openSettings((req) => {
       if (req.method === "PUT") return later;
-      return answers({ "GET /api/v1/session": SESSION, [`GET ${CREDIT}`]: MAY })(req);
+      return answers({ "GET /api/v1/session": SESSION, [`GET ${CREDIT}`]: MAY, [`GET ${BRAND}`]: brand() })(req);
     });
     await tab.settle();
     const box = tab.$("credit-line");
@@ -232,8 +239,8 @@ describe("the Settings page", () => {
       expect(cardOf(tab), String(locked)).toEqual({ checked, disabled: true, lock: true, plans, text });
       expect(tab.$("credit-plans").getAttribute("href"), String(locked)).toBe(SUBSCRIBE_PATH);
       // One lock line, under the hint, read with the box.
-      expect(tab.shows().at(-2), String(locked)).toBe(HELP);
-      expect(tab.shows().at(-1)!.startsWith(text), String(locked)).toBe(true);
+      const shown = tab.shows();
+      expect(shown[shown.indexOf(HELP) + 1].startsWith(text), String(locked)).toBe(true);
       expect(tab.$("credit-line").getAttribute("aria-describedby")).toBe("credit-hint credit-lock credit-message");
       // A disabled box cannot be changed, so nothing is sent.
       tab.$("credit-line").click();
@@ -255,7 +262,7 @@ describe("the Settings page", () => {
       await tab.settle();
       tab.$("credit-line").click();
       await tab.settle();
-      expect(tab.fetched.map((f) => `${f.method} ${f.path}`), what).toEqual(["GET /api/v1/session", `GET ${CREDIT}`, `PUT ${CREDIT}`, `GET ${CREDIT}`]);
+      expect(tab.fetched.map((f) => `${f.method} ${f.path}`), what).toEqual(["GET /api/v1/session", `GET ${CREDIT}`, `GET ${BRAND}`, `PUT ${CREDIT}`, `GET ${CREDIT}`]);
       expect(cardOf(tab), what).toEqual(card);
       expect(tab.$("credit-message").textContent, what).toBe(FAILED);
       expect(tab.doc.activeElement, what).toBe(tab.$("h-shared"));
@@ -309,6 +316,180 @@ describe("the Settings page", () => {
   });
 });
 
+// ---- The brand card (Plan 15) ----
+
+const VERSION = "0123456789abcdef".repeat(2);
+const STORED = { type: "png", width: 300, height: 60, bytes: 3000, version: VERSION };
+const SAVED = "Saved.";
+
+/** A file as a browser's file input hands it over: a Blob of the bytes. */
+function choose(tab: Tab, bytes: Uint8Array): void {
+  const input = tab.$("logo-file") as FakeElement & { files?: unknown[] };
+  tab.$("logo-choose").click();
+  input.files = [new Blob([bytes])];
+  input.dispatch("change");
+}
+
+const inertOf = (tab: Tab) => (tab.$("brand-fields") as unknown as { inert?: boolean }).inert;
+const srcOf = (tab: Tab, id: string) => (tab.$(id) as unknown as { src?: string }).src;
+
+describe("the brand card", () => {
+  it("shows the approved mockup's words, the stored brand and the preview; the colour row only for one colour", async () => {
+    const tab = settings({ [`PUT ${CREDIT}`]: credit(true, null) });
+    await tab.settle();
+    const shown = tab.shows();
+    const at = shown.indexOf("Your brand on shared pages");
+    // The visible blocks (test/pages-dom.ts): "Logo" and "Colour" are a span and a legend, the preview's title and button spans, each checked in test/dash-settings.test.ts.
+    expect(shown.slice(at)).toEqual([
+      "Your brand on shared pages",
+      "Your own logo, and one colour if you want it, on the pages your viewers see.",
+      "Choose a picture",
+      "Remove",
+      "PNG or JPG, up to 200 KB. A PNG can have a transparent background; a JPG shows its own background colour. Check it on light and dark in the preview.",
+      "Where the logo leads",
+      "Your own website. It opens in a new tab.",
+      "Leave each tour's colour as it isEach tour keeps the colour chosen for it in Mythicshot for Windows.",
+      "One colour for every tourUsed for the hotspot, the buttons and the progress dots of all your tours, and the links on image and clip pages.",
+      "Save",
+      "Preview",
+      "Dark tour",
+      "Light tour",
+      "Made with Mythicshot",
+      "A sketch of a tour page as a viewer sees it.",
+    ]);
+    expect([tab.$("logo-remove").disabled, tab.$("logo-img").hidden, tab.$("logo-box").className, tab.$("pv-logo").hidden, tab.$("colour-row").hidden]).toEqual([true, true, "logo-box empty", true, true]);
+    expect(inertOf(tab)).toBe(false);
+    expect(tab.$("pv").style["--pv-accent"]).toBe("#7b5cff");
+    tab.$("pv-light").click();
+    expect([tab.$("pv").className, tab.$("pv-light").getAttribute("aria-pressed"), tab.$("pv-dark").getAttribute("aria-pressed")]).toEqual(["pv light", "true", "false"]);
+    // The credit line's box: its line in the preview while it is ticked.
+    tab.$("credit-line").click();
+    expect(tab.$("pv-made").hidden).toBe(true);
+    // A stored brand: the logo by its version, the link, one colour; the preview follows.
+    const full = settings({ [`GET ${BRAND}`]: brand({ logo: STORED, link: "https://www.example.com/", colour_mode: "one", colour: "#0f766e" }) });
+    await full.settle();
+    expect([srcOf(full, "logo-img"), srcOf(full, "pv-logo-img")]).toEqual([`${LOGO}?v=${VERSION}`, `${LOGO}?v=${VERSION}`]);
+    expect([full.$("logo-remove").disabled, full.$("logo-img").hidden, full.$("pv-logo").hidden, full.$("colour-row").hidden, full.$("brand-link").value, full.$("brand-hex").value, full.$("brand-colour").value]).toEqual([false, false, false, false, "https://www.example.com/", "#0f766e", "#0f766e"]);
+    expect(full.$("pv").style["--pv-accent"]).toBe("#0f766e");
+    // A version that is not 32 hex digits is no logo, and no address is made of it.
+    const odd = settings({ [`GET ${BRAND}`]: brand({ logo: { ...STORED, version: "../x" } }) });
+    await odd.settle();
+    expect([odd.$("logo-img").hidden, srcOf(odd, "logo-img")]).toEqual([true, ""]);
+  });
+
+  it("a plan without a brand: the fields inert, the stored brand shown, one lock line, the link to the plans for a trial and a lapsed subscription", async () => {
+    for (const [locked, plans] of [["trial", true], ["lapsed", true], ["personal", false]] as [string, boolean][]) {
+      const tab = settings({ [`GET ${BRAND}`]: brand({ allowed: false, locked, logo: STORED, colour_mode: "one", colour: "#0f766e" }) });
+      await tab.settle();
+      expect(inertOf(tab), locked).toBe(true);
+      expect([tab.$("brand-lock").shown, tab.$("brand-lock-text").textContent, tab.$("brand-plans").shown, tab.$("brand-plans").getAttribute("href")], locked).toEqual([true, "Your own logo and colour come with Mythicshot Essentials.", plans, SUBSCRIBE_PATH]);
+      // The preview shows what the viewers see: no logo, the tours' own colour.
+      expect([tab.$("pv-logo").hidden, tab.$("pv").style["--pv-accent"]], locked).toEqual([true, "#7b5cff"]);
+      tab.$("brand-save").click();
+      choose(tab, new Uint8Array(10));
+      await tab.settle();
+      expect(tab.fetched.filter((f) => f.method !== "GET"), locked).toEqual([]);
+    }
+    // A lock the page does not know: inert, with no sentence.
+    const odd = settings({ [`GET ${BRAND}`]: brand({ allowed: true, locked: "constructor" }) });
+    await odd.settle();
+    expect([inertOf(odd), odd.$("brand-lock").shown]).toEqual([true, false]);
+  });
+
+  it("Save sends the link and the colour choice; the picker and the code follow each other; Saved. or the failure sentence", async () => {
+    const tab = settings({ [`PUT ${BRAND}`]: [brand({ link: "https://www.example.com/", colour_mode: "one", colour: "#123456" }), { status: 400, json: { error: "bad_link" } }, { status: 429, json: { error: "rate_limited" } }] });
+    await tab.settle();
+    tab.$("colour-one").click();
+    expect(tab.$("colour-row").hidden).toBe(false);
+    tab.$("brand-hex").value = "#12345";
+    tab.$("brand-hex").dispatch("input");
+    expect(tab.$("brand-colour").value).toBe("#0f766e");
+    tab.$("brand-hex").value = "#123456";
+    tab.$("brand-hex").dispatch("input");
+    expect([tab.$("brand-colour").value, tab.$("pv").style["--pv-accent"]]).toEqual(["#123456", "#123456"]);
+    tab.$("brand-colour").value = "#abcdef";
+    tab.$("brand-colour").dispatch("input");
+    expect(tab.$("brand-hex").value).toBe("#abcdef");
+    tab.$("brand-hex").value = " #123456 ";
+    tab.$("brand-hex").dispatch("input");
+    tab.$("brand-link").value = "  https://www.example.com/  ";
+    tab.$("brand-save").click();
+    await tab.settle();
+    const put = tab.fetched.filter((f) => f.method === "PUT");
+    expect(put.map((f) => [f.path, f.headers, f.body])).toEqual([[BRAND, { "content-type": "application/json", "X-Csrf-Token": CSRF }, '{"link":"https://www.example.com/","colour_mode":"one","colour":"#123456"}']]);
+    expect([tab.$("brand-message").shown, tab.$("brand-message").textContent]).toEqual([true, SAVED]);
+    tab.$("brand-save").click();
+    await tab.settle();
+    expect([tab.$("brand-message").textContent, tab.$("brand-link").getAttribute("aria-invalid")]).toEqual([FAILED, "true"]);
+    tab.$("brand-save").click();
+    await tab.settle();
+    expect(tab.$("brand-message").textContent).toBe(TOO_MANY);
+    // One colour with no colour code: nothing sent.
+    tab.$("brand-hex").value = "teal";
+    tab.$("brand-hex").dispatch("input");
+    tab.$("brand-save").click();
+    await tab.settle();
+    expect(tab.fetched.filter((f) => f.method === "PUT")).toHaveLength(3);
+    expect(tab.$("brand-message").textContent).toBe(FAILED);
+    // Each tour's own colour: the code is sent as kept, and no link is null.
+    const own = settings({ [`PUT ${BRAND}`]: brand() });
+    await own.settle();
+    own.$("brand-save").click();
+    await own.settle();
+    expect(own.fetched.find((f) => f.method === "PUT")!.body).toBe('{"link":null,"colour_mode":"own","colour":"#0f766e"}');
+  });
+
+  it("a chosen picture is sent at once as its own bytes; a refused one says the failure sentence and why; one over 200 KB is not sent", async () => {
+    const tab = settings({
+      [`PUT ${LOGO}`]: [brand({ logo: STORED }), { status: 400, json: { error: "bad_image" } }, { status: 413, json: { error: "too_large" } }, { status: 413, json: { error: "storage_full" } }, { status: 402, json: { error: "subscription_ended" } }],
+    });
+    await tab.settle();
+    choose(tab, new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+    expect([tab.$("logo-choose").disabled, tab.$("brand-save").disabled]).toEqual([true, true]);
+    await tab.settle();
+    const sent = tab.fetched.filter((f) => f.method === "PUT")[0];
+    expect([sent.path, sent.headers, (sent.body as unknown) instanceof Blob]).toEqual([LOGO, { "content-type": "application/octet-stream", "X-Csrf-Token": CSRF }, true]);
+    expect(new Uint8Array(await (sent.body as unknown as Blob).arrayBuffer())).toEqual(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+    expect([tab.$("brand-message").textContent, tab.$("logo-img").hidden, tab.$("logo-remove").disabled, tab.$("pv-logo").hidden, tab.$("logo-file").value]).toEqual([SAVED, false, false, false, ""]);
+    for (const why of [BRAND_PICTURE_WORDS.bad_image, BRAND_PICTURE_WORDS.too_large, BRAND_PICTURE_WORDS.storage_full, null]) {
+      choose(tab, new Uint8Array(10));
+      await tab.settle();
+      expect(tab.$("brand-message").textContent, String(why)).toBe(why === null ? FAILED : `${FAILED} ${why}`);
+    }
+    // Over 200,000 bytes: said at once, nothing sent.
+    const before = tab.fetched.length;
+    choose(tab, new Uint8Array(200_001));
+    await tab.settle();
+    expect([tab.fetched.length, tab.$("brand-message").textContent]).toEqual([before, `${FAILED} ${BRAND_PICTURE_WORDS.too_large}`]);
+    // A 409 for the plan asks the brand again and shows its lock.
+    const locked = settings({ [`GET ${BRAND}`]: [brand(), brand({ allowed: false, locked: "trial" })], [`PUT ${LOGO}`]: { status: 409, json: { error: "brand_not_in_plan" } } });
+    await locked.settle();
+    choose(locked, new Uint8Array(10));
+    await locked.settle();
+    expect([locked.$("brand-lock").shown, inertOf(locked)]).toEqual([true, true]);
+  });
+
+  it("Remove removes the logo at once; when the brand cannot be read the page says the failure sentence and shows no card", async () => {
+    const tab = settings({ [`GET ${BRAND}`]: brand({ logo: STORED }), [`DELETE ${LOGO}`]: brand() });
+    await tab.settle();
+    expect(srcOf(tab, "logo-img")).toBe(`${LOGO}?v=${VERSION}`);
+    tab.$("logo-remove").click();
+    await tab.settle();
+    expect(tab.fetched.filter((f) => f.method === "DELETE").map((f) => [f.path, f.headers])).toEqual([[LOGO, { "X-Csrf-Token": CSRF }]]);
+    // Neither picture keeps the removed logo's address.
+    expect([srcOf(tab, "logo-img"), srcOf(tab, "pv-logo-img")]).toEqual(["", ""]);
+    expect([tab.$("logo-img").hidden, tab.$("logo-remove").disabled, tab.$("brand-message").textContent]).toEqual([true, true, SAVED]);
+    for (const answer of [{ status: 500, json: {} }, "network"] as Answer[]) {
+      const t = settings({ [`GET ${BRAND}`]: answer });
+      await t.settle();
+      expect([t.$("settings").hidden, t.$("dash-load").textContent.length > 10], JSON.stringify(answer)).toEqual([true, true]);
+    }
+    const gone = settings({ [`GET ${BRAND}`]: SIGNED_OUT });
+    await gone.settle();
+    expect(gone.left()).toBe("/signin");
+  });
+});
+
 // ---- Against the real app ----
 
 /** A browser on the app address: the session cookie in a jar, Origin and Sec-Fetch-Site on changes. */
@@ -357,5 +538,39 @@ describe("the Settings page against the real app", () => {
     const again = openSettings(realApp(deps, await signedInCookie(deps, a.userId)));
     await again.settle();
     expect(cardOf(again)).toEqual({ checked: false, disabled: false, lock: false, plans: false, text: "" });
+  });
+
+  it("sends the session's own workspace's logo, link and colour, shows its logo by its own address, and shows B its trial's lock", async () => {
+    const { deps } = await makeDeps();
+    withBilling(deps, BILLING_ALL);
+    await seedAccount(deps, { admin: true });
+    const a = await seedAccount(deps, { username: "brandreal-a" });
+    const b = await seedAccount(deps, { username: "brandreal-b" });
+    await deps.db.run("UPDATE workspace SET billing_trial = 0 WHERE id = ?", [a.workspaceId]);
+    await deps.db.run("UPDATE workspace SET billing_trial = 1 WHERE id = ?", [b.workspaceId]);
+    const tab = openSettings(realApp(deps, await signedInCookie(deps, a.userId)));
+    await tab.settle();
+    const logo = new Uint8Array(3000);
+    logo.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 44, 0, 0, 0, 60, 8, 6, 0, 0, 0]);
+    choose(tab, logo);
+    await tab.settle();
+    expect(tab.$("brand-message").textContent).toBe(SAVED);
+    const row = (await deps.db.first<{ hash: string; key: string }>("SELECT brand_logo_hash AS hash, brand_logo_key AS key FROM workspace WHERE id = ?", [a.workspaceId]))!;
+    expect(srcOf(tab, "logo-img")).toBe(`${LOGO}?v=${row.hash}`);
+    expect((await deps.drafts.get(row.key))?.size).toBe(3000);
+    tab.$("brand-link").value = "https://WWW.Example.com";
+    tab.$("colour-one").click();
+    tab.$("brand-save").click();
+    await tab.settle();
+    expect([tab.$("brand-message").textContent, tab.$("brand-link").value]).toEqual([SAVED, "https://www.example.com/"]);
+    const brandOf = async (ws: string) => deps.db.first<Record<string, unknown>>("SELECT brand_link AS link, brand_color_mode AS mode, brand_color AS colour, brand_logo_hash AS hash FROM workspace WHERE id = ?", [ws]);
+    expect(await brandOf(a.workspaceId)).toEqual({ link: "https://www.example.com/", mode: "one", colour: "#0f766e", hash: row.hash });
+    expect(await brandOf(b.workspaceId)).toEqual({ link: null, mode: null, colour: null, hash: null });
+    const tabB = openSettings(realApp(deps, await signedInCookie(deps, b.userId)));
+    await tabB.settle();
+    expect([inertOf(tabB), tabB.$("brand-lock").shown, tabB.$("brand-plans").shown, tabB.$("logo-img").hidden]).toEqual([true, true, true, true]);
+    tab.$("logo-remove").click();
+    await tab.settle();
+    expect([tab.$("logo-img").hidden, await deps.drafts.get(row.key)]).toEqual([true, null]);
   });
 });

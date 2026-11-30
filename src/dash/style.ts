@@ -18,6 +18,39 @@ export const CAUTION_ICON_CSS = `content: "!"; content: "!" / ""; position: abso
  */
 export const DANGER_ICON_CSS = `content: "!"; content: "!" / ""; position: absolute; left: 0; top: 2px; width: 18px; height: 16px; padding-top: 3px; clip-path: polygon(50% 0, 100% 100%, 0 100%); background: var(--danger-fill); color: var(--on-primary); font: 800 10px/13px var(--font-sans); text-align: center;`;
 
+/**
+ * The Settings page's preview (src/dash/settings.ts): a sketch of a tour page as a viewer sees it,
+ * so in a dark or a light tour's own colours, not the dashboard's, as the player's stage keeps its
+ * own (test/brand-tokens.test.ts allows its colours here and nowhere else). The accent is the one
+ * the script sets through the CSSOM (--pv-accent).
+ */
+export const SETTINGS_SKETCH_CSS = `/* The preview's sketch of a tour page: a dark or a light tour's own colours, not the dashboard's, and the accent the script sets through the CSSOM (--pv-accent). */
+.pv { --pv-accent: #7b5cff; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px; }
+.pv.dark { background: #17131f; color: #ece8f6; }
+.pv.light { background: #ffffff; color: #1c1826; }
+.pv-head { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; min-height: 22px; }
+.pv-logo { display: inline-flex; padding-right: 10px; border-right: 1px solid rgba(128, 128, 128, .4); }
+.pv-logo[hidden] { display: none; }
+.pv-logo img { display: block; height: 18px; width: auto; max-width: 120px; object-fit: contain; }
+.pv-title { font-size: 12px; font-weight: 700; opacity: .75; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pv-shot { position: relative; aspect-ratio: 16 / 10; border-radius: var(--radius-sm); overflow: hidden; background: #eef0f5; border: 1px solid rgba(128, 128, 128, .3); }
+.pv-bar { position: absolute; inset: 0 0 auto 0; height: 12%; background: #d9dde8; }
+.pv-side { position: absolute; left: 0; top: 12%; bottom: 0; width: 20%; background: #e3e6ef; }
+.pv-block { position: absolute; border-radius: var(--radius-sm); background: #fff; border: 1px solid #d9dde8; }
+.pv-block.a { left: 25%; top: 20%; width: 32%; height: 30%; }
+.pv-block.b { left: 61%; top: 20%; width: 32%; height: 30%; }
+.pv-block.c { left: 25%; top: 56%; width: 68%; height: 34%; }
+.pv-hot { position: absolute; left: 38%; top: 30%; width: 18px; height: 18px; border-radius: 50%; background: var(--pv-accent); box-shadow: 0 0 0 6px color-mix(in srgb, var(--pv-accent) 30%, transparent); }
+.pv-foot { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-top: 10px; }
+.pv-dots { display: inline-flex; gap: 5px; }
+.pv-dots i { width: 8px; height: 8px; border-radius: 50%; background: rgba(128, 128, 128, .45); }
+.pv-dots i:first-child { background: var(--pv-accent); }
+.pv-next { font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: var(--radius-pill); background: var(--pv-accent); color: #fff; }
+.pv-made { margin: 10px 0 0; text-align: center; font-size: 11px; opacity: .7; }
+.pv-made span { text-decoration: underline; }
+.pv-made[hidden] { display: none; }
+`;
+
 export const DASH_CSS = `${PAGE_BASE_CSS}*, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; }
@@ -433,7 +466,24 @@ h1 { font-size: 20px; line-height: 28px; font-weight: 700; margin: 0 0 4px; }
 #card-credit .row:has(input:disabled) label { cursor: default; }
 .lock { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; padding: 10px 12px; margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--ground); color: var(--text); }
 .lock a { font-weight: 600; white-space: nowrap; }
-/* The Embed box on the Tours page (Plan 11, its approved mockup): wider than the other boxes, scrolling inside the window when it is short; the code in the mono face; the preview a frame of the tour that takes no input, its shape set by the script through the CSSOM. */
+/* The Settings page's two columns from 900px (the cards, and the preview beside them), and the brand card (Plan 15, its approved mockup): the logo in a box on a checked ground, the colour choice as options, the picker and its code side by side. Its fields are inert, and faded, while the plan shows no brand. */
+.set-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 20px; align-items: start; }
+@media (min-width: 900px) { .set-grid { grid-template-columns: minmax(0, 1fr) 320px; } .set-side { position: sticky; top: 56px; } }
+.set-main, .set-side { min-width: 0; }
+.lockable[inert] { opacity: .5; }
+.logo-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.logo-box { display: inline-flex; align-items: center; justify-content: center; min-width: 168px; height: 56px; padding: 8px 14px; border: 1px dashed var(--border-strong); border-radius: var(--radius-md); color: var(--text); background-color: var(--ground); background-image: linear-gradient(45deg, var(--border) 25%, transparent 25%, transparent 75%, var(--border) 75%), linear-gradient(45deg, var(--border) 25%, transparent 25%, transparent 75%, var(--border) 75%); background-size: 12px 12px; background-position: 0 0, 6px 6px; }
+.logo-box img { display: block; height: 28px; width: auto; max-width: 200px; object-fit: contain; }
+.logo-box.empty::after { content: "No logo"; color: var(--text-muted); font-size: 13px; }
+.set-main label.opt { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 8px; padding: 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); cursor: pointer; }
+.colour-row { display: flex; gap: 8px; align-items: center; margin: 0 0 8px; }
+.colour-row[hidden] { display: none; }
+.colour-row input[type="color"] { width: 44px; height: 40px; padding: 2px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); }
+.colour-hex { max-width: 120px; font-variant-numeric: tabular-nums; }
+.pv-toggle { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); overflow: hidden; margin: 0 0 10px; }
+.pv-toggle button { border: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; padding: 5px 12px; cursor: pointer; }
+.pv-toggle button[aria-pressed="true"] { background: var(--selection); font-weight: 700; }
+${SETTINGS_SKETCH_CSS}/* The Embed box on the Tours page (Plan 11, its approved mockup): wider than the other boxes, scrolling inside the window when it is short; the code in the mono face; the preview a frame of the tour that takes no input, its shape set by the script through the CSSOM. */
 .embed-box { max-width: 560px; max-height: 100%; overflow-y: auto; }
 .embed-code { display: block; font: 12px/18px var(--font-mono); resize: none; word-break: break-all; }
 .embed-pv { border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: var(--ground); }

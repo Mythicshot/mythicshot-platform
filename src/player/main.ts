@@ -10,8 +10,10 @@
 // in a new tab with no opener and no referrer; colours pass the shared colour rule and
 // are set through the CSSOM, never as markup. Nothing is stored and nothing is sent: no
 // cookie, no storage, no network request but the tour's own images (and, on a page whose data
-// block asks for the trial stamp, the brand's wordmark from this same origin, src/stamp.ts).
-import type { PageChapter, PageData, PageStep, PageTour } from "../page.ts";
+// block asks for the trial stamp, the brand's wordmark from this same origin, src/stamp.ts; on a
+// page whose data block carries the workspace's logo, that logo from this same origin,
+// src/workspace-brand.ts).
+import type { PageBrand, PageChapter, PageData, PageStep, PageTour } from "../page.ts";
 import { allSeen, canHit, hashFor, nextUnseen, parseHash, reduce, start, type Action, type Screen, type State } from "./state.ts";
 import { EMBED_CHROME, embedChromePx, ctaCorner, hotspotBox, stampSide, type Rect } from "./layout.ts";
 import { STAMP_CLASS, STAMP_LABEL, STAMP_MARK, STAMP_SITE, STAMP_WORD, STAMP_WORDMARK_PATH } from "../stamp.ts";
@@ -136,6 +138,9 @@ function readData(): PageData | null {
     const data: PageData = { base: typeof o.base === "string" ? o.base : "", tour: tour as unknown as PageTour };
     // The trial stamp: only for exactly true, which only the server writes (src/credit.ts).
     if (o.stamp === true) data.stamp = true;
+    // The workspace's logo (src/workspace-brand.ts): only as the server writes it, checked again in brandEl.
+    const brand = obj(o.brand);
+    if (brand && typeof brand.logo === "string") data.brand = brand as unknown as PageBrand;
     return data;
   } catch {
     return null;
@@ -157,7 +162,58 @@ function boot(): void {
   // from its slug (src/restricted.ts), or "." for a page opened from disk (src/export.ts).
   // Anything else is no base, and no picture is asked for.
   const base = data.base === "" || PUBLIC_BASE.test(data.base) || RESTRICTED_BASE.test(data.base) || data.base === OFFLINE_BASE ? data.base : null;
-  player(root, tour, base, data.stamp === true, embeddable(data.base) && framed());
+  // The workspace's logo only on a page the server serves (never the offline copy, base ".").
+  const brand = base !== null && base !== OFFLINE_BASE ? brandEl(data.brand) : null;
+  player(root, tour, base, data.stamp === true, embeddable(data.base) && framed(), brand);
+}
+
+/** The workspace's logo's address, as the server writes it: this origin's /brand/logo/ route (src/workspace-brand.ts). */
+const BRAND_LOGO = /^\/brand\/logo\/[0-9a-f]{32}\.(png|jpg)$/;
+/** The longest address the logo may lead to, as the server stores it. */
+const BRAND_LINK_MAX = 2000;
+
+/** The logo's address only as the server stores it: https, a host name, no sign-in details, nothing that is not printable ASCII. */
+function brandLink(v: unknown): string | null {
+  if (typeof v !== "string" || v.length > BRAND_LINK_MAX || !/^https:\/\/[\x21-\x7e]+$/.test(v)) return null;
+  try {
+    const u = new URL(v);
+    return u.protocol === "https:" && u.username === "" && u.password === "" && u.href === v ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The workspace's logo at the start of the header (src/workspace-brand.ts): a picture of this
+ * origin with the server's label as its text (the link's host name, or "Logo"), inside a link to the brand's own address in a
+ * new tab (no opener, no referrer, not followed by search engines), or alone without one. A
+ * picture that cannot be loaded takes its box with it. Null for anything else.
+ */
+function brandEl(v: unknown): HTMLElement | null {
+  const b = obj(v);
+  if (!b || typeof b.logo !== "string" || !BRAND_LOGO.test(b.logo)) return null;
+  const img = el("img");
+  img.src = b.logo;
+  // The server's label: the link's host name, or "Logo"; never the workspace's name.
+  img.alt = line(b.label, 120) || "Logo";
+  img.width = TourCore.num(b.width, 1, 2048, 1);
+  img.height = TourCore.num(b.height, 1, 1024, 1);
+  img.decoding = "async";
+  const url = brandLink(b.link);
+  let box: HTMLElement;
+  if (url) {
+    const a = el("a", "dp-brand");
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer nofollow";
+    a.referrerPolicy = "no-referrer";
+    box = a;
+  } else {
+    box = el("span", "dp-brand");
+  }
+  img.addEventListener("error", () => box.remove());
+  box.append(img);
+  return box;
 }
 
 /**
@@ -254,7 +310,7 @@ function embedControls(): HTMLElement[] {
   return [open, full];
 }
 
-function player(root: HTMLElement, tour: PageTour, base: string | null, stamped = false, embedded = false): void {
+function player(root: HTMLElement, tour: PageTour, base: string | null, stamped = false, embedded = false, brand: HTMLElement | null = null): void {
   // The embedded look (player.css, html.dp-embed): a class on the document, nothing stored. A page
   // without the credit line gives its room to the picture (html.dp-nocredit).
   if (embedded) {
@@ -333,7 +389,8 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamped 
   const ctaEl = cta ? linkEl(cta, "dp-cta") : null;
   const chaptersBtn = button("dp-chapters", "Chapters", () => act({ type: "menu" }, "menu"));
   chaptersBtn.setAttribute("aria-label", "Chapters menu");
-  head.append(headText, chaptersBtn, ...(embedded ? embedControls() : []));
+  // The workspace's logo first, before the title, so Tab goes logo, Chapters and the rest.
+  head.append(...(brand ? [brand] : []), headText, chaptersBtn, ...(embedded ? embedControls() : []));
 
   const bodyEl = el("div", "dp-body");
 

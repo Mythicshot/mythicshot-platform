@@ -38,6 +38,7 @@ import { isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
 import { accountKey, pairKey, workspaceKey } from "./rate.ts";
 import { clearDeletionPage, removeTourStatements } from "./tours.ts";
 import { abortUpload } from "./uploads.ts";
+import { BRAND_LOGO_KEY_SQL, beforeBrandToo } from "./workspace-brand.ts";
 import { usageOf } from "./usage.ts";
 
 /** Tours one batch of a delete removes as rows (each recorded with its files, as a tour's own delete does). */
@@ -172,8 +173,15 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
   // viewer codes and viewer sessions (migration 0015), keyed by an address and holding nothing
   // of any workspace: neither a disable nor a delete touches them, and each tour still decides
   // whom it shows by its own list.
-  const found = await deps.db.first<{ new_email: string }>("SELECT new_email FROM email_change WHERE user_id = ?", [uid]);
+  // The same read takes the key of the workspace's own logo (src/workspace-brand.ts), whose file
+  // is deleted here, before the row that names it goes; on a database migration 0032 has not
+  // reached there is none, and the read is the one of before.
+  const found = await beforeBrandToo(
+    () => deps.db.first<{ new_email: string | null; logo: string | null }>(`SELECT (SELECT new_email FROM email_change WHERE user_id = ?) AS new_email, ${BRAND_LOGO_KEY_SQL} AS logo`, [uid, ws]),
+    async () => ({ new_email: (await deps.db.first<{ new_email: string }>("SELECT new_email FROM email_change WHERE user_id = ?", [uid]))?.new_email ?? null, logo: null }),
+  );
   const newEmail = found?.new_email ?? null;
+  if (typeof found?.logo === "string") await deps.drafts.delete([found.logo]);
   const keys = [await accountKey(uid), await workspaceKey(ws), await pairKey(uid, t.email), ...(newEmail === null ? [] : [await pairKey(uid, newEmail)])];
   // Invites (migration 0012, which every database has once its migrations ran: both
   // targets run them before serving): one to the account's own address (none can be open

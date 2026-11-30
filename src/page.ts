@@ -13,7 +13,9 @@
 //
 // Under the tour stands the credit line, "Made with Mythicshot", unless the workspace or the site
 // switched it off, and the data block asks the player for the trial stamp; the same one lookup
-// reads both from the tour's own workspace (creditSql), so neither costs a call.
+// reads both from the tour's own workspace (creditSql), so neither costs a call. It reads the
+// workspace's brand too (brandSql, src/workspace-brand.ts): its logo in the data block for the
+// header, and its one colour in the place of the tour's accent in the page's copy of the tour.
 //
 // Untrusted text reaches this page in two places, and neither can become markup: the
 // title is HTML-escaped into <title> and the no-script heading, and the snapshot is JSON
@@ -29,6 +31,7 @@ import type { Hono } from "hono";
 import { beforeAccountsToo, noDisabledAccount } from "./accounts.ts";
 import { NO_CREDIT, beforeCreditLineToo, creditOf, creditSql, type Credit } from "./credit.ts";
 import { linksUpSql } from "./removal-rules.ts";
+import { beforeBrandToo, brandLabel, brandLogoPath, brandOf, brandSql, type Brand } from "./workspace-brand.ts";
 import type { Autoplay, Box, Card, EndCard, Link, Note, Point, Theme, Zoom } from "./manifest.ts";
 import { STAMP_MARK } from "./stamp.ts";
 import { PLAYER_CSS, PLAYER_CSS_ETAG, PLAYER_CSS_PATH, PLAYER_JS, PLAYER_JS_ETAG, PLAYER_JS_PATH } from "./player/assets.ts";
@@ -65,8 +68,15 @@ export type PageTour = {
  * The page's data block, `#tour`. `base` is the configured public image base at serve time.
  * `stamp` (only when true): the player draws the trial stamp over the picture (src/stamp.ts),
  * written by the server alone from the tour's own workspace (src/credit.ts), never by the export.
+ * `brand` (only with a logo to show): the workspace's logo in the header (PageBrand).
  */
-export type PageData = { base: string; tour: PageTour; stamp?: true };
+export type PageData = { base: string; tour: PageTour; stamp?: true; brand?: PageBrand };
+/**
+ * The workspace's logo at the start of the tour's header (src/workspace-brand.ts), written by the
+ * server alone: its address on this origin, its own size in pixels, its accessible name (the
+ * link's host name, or "Logo": never the workspace's name) and, when set, the address it leads to. Absent: no logo, as before.
+ */
+export type PageBrand = { logo: string; width: number; height: number; label: string; link?: string };
 
 /** A snapshot part of the wrong type. Carries no content, so it is safe to log. */
 export class MalformedSnapshot extends Error {
@@ -198,8 +208,10 @@ const PAGE_SQL_BEFORE_ACCOUNTS = `SELECT s.data ${PAGE_FROM}`;
 // (src/restricted.ts), which this route asks only after this lookup found nothing. The same
 // statement reads what the page shows of the credit (creditSql, src/credit.ts) from the tour's
 // own workspace: no call more.
-const pageSql = (config: Parameters<typeof creditSql>[0], column = true) =>
-  `SELECT s.data, ${creditSql(config, "t.workspace_id", column)} AS credit ${PAGE_FROM} AND t.access = 'public' AND ${noDisabledAccount("t.workspace_id")}`;
+// The workspace's brand (brandSql, src/workspace-brand.ts) comes after the credit, so a database
+// before 0031 names the credit's column first and is answered in two calls, as before.
+const pageSql = (config: Parameters<typeof creditSql>[0], column = true, brand = column) =>
+  `SELECT s.data, ${creditSql(config, "t.workspace_id", column)} AS credit, ${brandSql(config, "t.workspace_id", brand)} AS brand ${PAGE_FROM} AND t.access = 'public' AND ${noDisabledAccount("t.workspace_id")}`;
 
 const HTML_ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
@@ -243,6 +255,8 @@ export function imageSource(base: string): string {
  * all, the wordmark included, and the stamp shows the mark alone (an inline SVG, not a picture).
  */
 export function contentSecurityPolicy(base: string, stamp = false): string {
+  // `stamp` stands for any picture of this origin the page shows beside the tour's own: the
+  // stamp's wordmark, and the workspace's logo (src/workspace-brand.ts).
   const source = imageSource(base);
   const img = !stamp || source === "'self'" || source === "'none'" ? source : `${source} 'self'`;
   return `default-src 'none'; img-src ${img}; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'`;
@@ -280,13 +294,32 @@ export const CREDIT_LINE = { before: "Made with ", brand: "Mythicshot", site: "h
 export const CREDIT_LINE_HTML = `<p class="dp-made">${escapeHtml(CREDIT_LINE.before)}<a href="${CREDIT_LINE.site}" target="_blank" rel="noopener noreferrer">${escapeHtml(CREDIT_LINE.brand)}</a></p>\n`;
 
 /**
+ * The tour as its page shows it with the workspace's brand (src/workspace-brand.ts): with one
+ * colour, that colour in the place of the tour's own accent in the page's copy (the stored theme
+ * is not changed); and the logo for the header, unless the tour has a logo of its own (its
+ * cover's), which it keeps alone. Without a brand, the tour as it is and no logo.
+ */
+export function brandedTour(tour: PageTour, brand: Brand | null): { tour: PageTour; logo: PageBrand | null } {
+  if (brand === null) return { tour, logo: null };
+  const shown = brand.colour === null ? tour : { ...tour, theme: { ...tour.theme, accent: brand.colour } };
+  const own = tour.cover !== null && tour.cover.logo !== null;
+  if (brand.logo === null || own) return { tour: shown, logo: null };
+  const logo: PageBrand = { logo: brandLogoPath(brand.logo, "tours"), width: brand.logo.width, height: brand.logo.height, label: brandLabel(brand) };
+  if (brand.link !== null) logo.link = brand.link;
+  return { tour: shown, logo };
+}
+
+/**
  * The page for a published snapshot. Byte-for-byte the same on both targets. `credit`: the
  * credit line under the tour, and the trial stamp, which only the data block asks the player
- * for; without it (NO_CREDIT) the page is the one of before, byte for byte.
+ * for; without it (NO_CREDIT) the page is the one of before, byte for byte. `brand`: the
+ * workspace's brand (brandedTour); without it (null) the page is the one of before, byte for byte.
  */
-export function pageHtml(tour: PageTour, base: string, extra: PageExtra = {}, credit: Credit = NO_CREDIT): string {
+export function pageHtml(tour: PageTour, base: string, extra: PageExtra = {}, credit: Credit = NO_CREDIT, brand: Brand | null = null): string {
   const title = escapeHtml(tour.title);
-  const data: PageData = credit.stamp ? { base: normaliseBase(base), tour, stamp: true } : { base: normaliseBase(base), tour };
+  const branded = brandedTour(tour, brand);
+  const data: PageData = credit.stamp ? { base: normaliseBase(base), tour: branded.tour, stamp: true } : { base: normaliseBase(base), tour: branded.tour };
+  if (branded.logo !== null) data.brand = branded.logo;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -368,10 +401,10 @@ export const PAGE_CACHE = "public, max-age=60";
 export const STAMPED_PAGE_CACHE = "no-cache";
 
 /** The page's response, with its ETag; a matching If-None-Match answers 304. */
-export async function renderPage(tour: PageTour, base: string, ifNoneMatch: string | null = null, credit: Credit = NO_CREDIT): Promise<Response> {
-  const html = pageHtml(tour, base, {}, credit);
+export async function renderPage(tour: PageTour, base: string, ifNoneMatch: string | null = null, credit: Credit = NO_CREDIT, brand: Brand | null = null): Promise<Response> {
+  const html = pageHtml(tour, base, {}, credit, brand);
   const etag = await etagOf(html);
-  const headers = { ...baseHeaders(base, credit.stamp), "cache-control": credit.stamp ? STAMPED_PAGE_CACHE : PAGE_CACHE, etag };
+  const headers = { ...baseHeaders(base, credit.stamp || brandedTour(tour, brand).logo !== null), "cache-control": credit.stamp ? STAMPED_PAGE_CACHE : PAGE_CACHE, etag };
   if (matchesEtag(ifNoneMatch, etag)) return new Response(null, { status: 304, headers });
   return new Response(html, { status: 200, headers });
 }
@@ -428,15 +461,21 @@ export function pageRoutes(app: Hono, deps: Deps, restricted?: RestrictedAnswer)
     const base = deps.config.publicImageBase;
     const raw = c.req.param("slug");
     const slug = SLUG.test(raw) ? raw : "";
-    const row = await beforeAccountsToo<{ data: string; credit?: unknown } | null>(
+    type Row = { data: string; credit: unknown; brand: unknown };
+    const row = await beforeAccountsToo<{ data: string; credit?: unknown; brand?: unknown } | null>(
       // With billing on, a workspace whose links are down (src/removal-rules.ts) is not found
       // either, in this same statement; without billing it reads no billing column. A database
       // the accounts migration has not reached has no credit column either: the line, no stamp.
-      // A database migration 0031 has not reached: the same lookup without the switch (beforeCreditLineToo).
+      // A database migration 0031 has not reached: the same lookup without the switch (beforeCreditLineToo);
+      // one 0032 has not reached: the same lookup without the brand (beforeBrandToo).
       () =>
         beforeCreditLineToo(
-          () => deps.db.first<{ data: string; credit: unknown }>(pageSql(deps.config) + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug]),
-          () => deps.db.first<{ data: string; credit: unknown }>(pageSql(deps.config, false) + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug]),
+          () =>
+            beforeBrandToo(
+              () => deps.db.first<Row>(pageSql(deps.config) + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug]),
+              () => deps.db.first<Row>(pageSql(deps.config, true, false) + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug]),
+            ),
+          () => deps.db.first<Row>(pageSql(deps.config, false) + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug]),
         ),
       () => deps.db.first<{ data: string }>(PAGE_SQL_BEFORE_ACCOUNTS, [slug]),
     );
@@ -451,6 +490,6 @@ export function pageRoutes(app: Hono, deps: Deps, restricted?: RestrictedAnswer)
       console.error("page: a published snapshot is malformed; answering 404");
       return notFoundPage(base);
     }
-    return renderPage(tour, base, c.req.header("if-none-match") ?? null, creditOf(deps.config, row.credit));
+    return renderPage(tour, base, c.req.header("if-none-match") ?? null, creditOf(deps.config, row.credit), brandOf(row.brand));
   });
 }
