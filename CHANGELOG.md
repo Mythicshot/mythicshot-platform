@@ -2,6 +2,14 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.85 (2026-11-30)
+
+- A new dashboard page, Settings, between Connections and Account: how a workspace's shared pages look to the people they are sent to.
+- Its first card, "Shared pages", holds the switch for "Made with Mythicshot", which moves there from the Account page.
+- A workspace that may not switch the line off now sees why: the box is ticked and locked, with one line for a trial, for Mythicshot Personal and for a subscription that has ended, and "See the plans" where subscribing changes it. A site with `CREDIT_LINE=off` shows the box unticked and locked.
+- `GET /api/v1/workspace/credit-line` also answers `locked`: `null`, `trial`, `personal`, `lapsed` or `site_off`.
+- If the plan changes between opening the page and using the switch, the box locks and the card shows the new state.
+
 ## 0.1.84 (2026-11-29)
 
 - Shared pages say "Made with Mythicshot": a small centred line under a tour, and the footer of an image or clip page now reads "Made with Mythicshot, a screenshot and recording tool." Both open the product's site in a new tab.

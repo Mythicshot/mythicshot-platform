@@ -1,4 +1,4 @@
-# Browser check of the dashboard: the bar, the Images, GIFs, Tours, Storage, Connections, Admin and Account pages, sharing a tour, sharing an image or a GIF, deleting several images or GIFs, invites and account actions, changing an email address, restricted tours, and restricted images and GIFs
+# Browser check of the dashboard: the bar, the Images, GIFs, Tours, Storage, Connections, Settings, Admin and Account pages, sharing a tour, sharing an image or a GIF, deleting several images or GIFs, invites and account actions, changing an email address, restricted tours, and restricted images and GIFs
 
 The tests run the dashboard's scripts against a stand-in document, and against the real app in the same process, but they cannot open a browser. This list is what a person goes through by hand before a dashboard page is called done: once in Chrome and once in Firefox, each with the developer tools open. Write down for each step whether it passed, and for anything that did not, what the page showed.
 
@@ -17,9 +17,9 @@ Chrome and Firefox treat `http://localhost` as a secure address and keep the ses
 ## The bar
 
 - [ ] `http://localhost:3000/` while signed in lands on `/tours`; in a private window (nobody signed in) it lands on `/signin`. In the network panel the first answer is a `302` with `cache-control: no-store` and no body.
-- [ ] The bar across the top shows "Mythicshot", the tabs "Images", "GIFs", "Tours", "Storage", "Connections", "Account" and "Admin" in that order, and the username `checker` on the right (an account without a username shows the word "Account" there, never an email address). "Tours" is marked as the current tab: signing in and `/` still land on Tours.
+- [ ] The bar across the top shows "Mythicshot", the tabs "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account" and "Admin" in that order, and the username `checker` on the right (an account without a username shows the word "Account" there, never an email address). "Tours" is marked as the current tab: signing in and `/` still land on Tours.
 - [ ] View the page source: the Admin link is in it with `hidden` (the script shows it because `checker` is the admin), the username is not in it, and nothing else names an admin route. In a private window, `view-source:http://localhost:3000/tours` shows the very same text.
-- [ ] "Images" leads to `/images`, "GIFs" to `/gifs`, "Storage" to `/storage`, "Connections" to `/connections`, "Admin" to `/admin` and "Account" to `/account`, each checked below.
+- [ ] "Images" leads to `/images`, "GIFs" to `/gifs`, "Storage" to `/storage`, "Connections" to `/connections`, "Settings" to `/settings`, "Admin" to `/admin` and "Account" to `/account`, each checked below.
 - [ ] The console shows no error and no policy violation ("Refused to …" or "Content Security Policy"); the network panel shows only requests to `localhost:3000`: the page, its stylesheet, its two scripts, the mark `mark.svg` and one of the wordmark's pictures, `wordmark-light.png` or `wordmark-dark.png` (all under `/dash/`), the font `/fonts/manrope.<hash>.ttf`, the tab icon `/favicon.svg` (or `/favicon.ico`), and `GET /api/v1/session`, `/api/v1/me`, `/api/v1/tours` and `/api/v1/usage`.
 - [ ] `/dash/mark.svg`, `/dash/wordmark-dark.png` and `/dash/wordmark-light.png` carry `content-security-policy: default-src 'none'; sandbox` and `x-content-type-options: nosniff`; opened in a tab of their own, each shows the picture and nothing else.
 - [ ] The page's answer, the stylesheet and both scripts carry the same six headers as the sign-in pages: `content-security-policy: default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, `x-frame-options: DENY`, `referrer-policy: no-referrer`, `cache-control: no-store`, `x-content-type-options: nosniff` and `cross-origin-opener-policy: same-origin`.
@@ -285,6 +285,19 @@ The scratch site's setup made one token (the wizard's), so the list starts with 
 - [ ] With the server stopped, "Continue", "Connect", "Save" and "Disconnect" each give "Something went wrong. Try again in a moment." (in the question for the last three, which stays open with its buttons back). Start the server again.
 - [ ] Disconnect every connection, the wizard's token too: the page shows "No computers connected yet" and "Install Mythicshot, open Workspace and press Sign in. Then type the code it shows into the box above." with no table and no hint, and the code box is still there.
 - [ ] At 380 pixels wide and at 320, each computer is a block: the name, then "<Signed in from Mythicshot or From setup> · connected <date> · last used <today, a date or never>", then "Rename" and "Disconnect" under them; the field and "Continue" go onto two lines when they do not fit; nothing scrolls sideways. In dark mode the green note, the amber warnings and the red "Disconnect" are readable.
+
+## The Settings page
+
+The scratch site has no billing, so its workspace may switch the credit line off; the locked switch is checked with the `CREDIT_LINE` setting below (the plans' locks need a site with billing and are held by the tests).
+
+- [ ] "Settings" in the bar, between "Connections" and "Account", opens `/settings`, marked as the current tab; the tab's title is "Settings". The network panel shows `GET /api/v1/session` and `GET /api/v1/workspace/credit-line` and nothing else to `/api/v1`, and the page and its two scripts under `/dash/` carry the six headers listed in "The bar".
+- [ ] Under the heading "Settings": "How your workspace's shared pages look to the people you send them to." Then the card "Shared pages" with one row, the checkbox "Show "Made with Mythicshot" on shared pages", ticked, and under it "A small line under your tours, images and clips that links to Mythicshot." There is no lock box.
+- [ ] Click the label (not only the box): the box clears and the network panel shows one `PUT /api/v1/workspace/credit-line` with `{"hidden":true}`. Reload: it stays cleared. A published tour's page and a shared image's page no longer show "Made with Mythicshot". Tick it again: the line is back (a tour page within a minute).
+- [ ] With the server stopped, clicking the box puts it back as it was and says "Something went wrong. Try again in a moment." inside the card, under the box's sentence. Start the server again; reloading `/settings` with the server stopped says the same sentence under the heading and shows no card.
+- [ ] With the keyboard alone: Tab reaches the box, Space switches it, and a screen reader reads its label and the sentence under it.
+- [ ] Restart the server with `CREDIT_LINE=off` and reload `/settings`: the box is unticked and greyed out (it cannot be changed), and under the sentence is a bordered box with one line saying the site shows no such line, with no link. A screen reader reads that line with the box. Restart without the setting.
+- [ ] `/account` holds no switch: "Your details" has only its rows, as checked below.
+- [ ] At 380 pixels wide and at 320 the card fits without a sideways scroll, and the label wraps beside the box; in dark mode the lock box is readable.
 
 ## The Account page
 

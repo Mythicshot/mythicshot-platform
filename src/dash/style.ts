@@ -427,4 +427,10 @@ h1 { font-size: 20px; line-height: 28px; font-weight: 700; margin: 0 0 4px; }
 .plan-name { display: block; font-weight: 700; }
 .plan-price { display: block; color: var(--text-muted); font-size: 14px; }
 .plan-note { margin-top: 6px; }
+
+/* The Settings page (src/dash/settings.ts): the credit line's switch, and the line under it that says why it is locked, in a bordered box with the link to the plans. */
+#card-credit .row label { cursor: pointer; }
+#card-credit .row:has(input:disabled) label { cursor: default; }
+.lock { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; padding: 10px 12px; margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--ground); color: var(--text); }
+.lock a { font-weight: 600; white-space: nowrap; }
 `;

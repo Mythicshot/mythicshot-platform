@@ -3,7 +3,7 @@
 // that the public pages decide it in the lookups they already make (a site without billing makes
 // no call more and never shows a stamp); that the stamp is gone on the very next view after a
 // workspace subscribes (the caching); the wordmark's route and the pages' policies; and the
-// Account page's request for the workspace's switch, with every refusal. The restricted pages
+// Settings page's request for the workspace's switch, with every refusal and why it is locked. The restricted pages
 // are in test/restricted.test.ts and test/media-access.test.ts; the migration in
 // test/node-migration-0031.test.ts; the stamp's corner in test/player-layout.test.ts.
 import { describe, expect, it } from "vitest";
@@ -20,6 +20,7 @@ import { PLAYER_CSS, PLAYER_JS } from "../src/player/assets.ts";
 import type { Config, Deps } from "../src/ports.ts";
 import { STAMP_CSS, STAMP_LABEL, STAMP_SITE, STAMP_WORDMARK_PATH, stampHtml } from "../src/stamp.ts";
 import { fixtures, png, send, uploadTour, type Call, type Json } from "./bundle.ts";
+import { BILLING_PATHS } from "../src/billing.ts";
 import { BILLING_ALL, sessionOf, withBilling } from "./fake-stripe.ts";
 
 const SLOW = { timeout: 600_000 };
@@ -112,16 +113,16 @@ async function stand(deps: Deps, a: Account, standing: string, hidden: boolean):
 }
 
 /** The owner's table: per standing, with the switch off and on, what both pages show. */
-const TABLE: { standing: string; stamp: boolean; mayHide: boolean }[] = [
-  { standing: "trial", stamp: true, mayHide: false },
-  { standing: "personal", stamp: false, mayHide: false },
-  { standing: "monthly", stamp: false, mayHide: true },
-  { standing: "yearly", stamp: false, mayHide: true },
-  { standing: "trialing", stamp: false, mayHide: true },
-  { standing: "exempt", stamp: false, mayHide: true },
-  { standing: "admin", stamp: false, mayHide: true },
-  { standing: "allowance", stamp: false, mayHide: true },
-  { standing: "lapsed", stamp: false, mayHide: false },
+const TABLE: { standing: string; stamp: boolean; mayHide: boolean; locked: "trial" | "personal" | "lapsed" | null }[] = [
+  { standing: "trial", stamp: true, mayHide: false, locked: "trial" },
+  { standing: "personal", stamp: false, mayHide: false, locked: "personal" },
+  { standing: "monthly", stamp: false, mayHide: true, locked: null },
+  { standing: "yearly", stamp: false, mayHide: true, locked: null },
+  { standing: "trialing", stamp: false, mayHide: true, locked: null },
+  { standing: "exempt", stamp: false, mayHide: true, locked: null },
+  { standing: "admin", stamp: false, mayHide: true, locked: null },
+  { standing: "allowance", stamp: false, mayHide: true, locked: null },
+  { standing: "lapsed", stamp: false, mayHide: false, locked: "lapsed" },
 ];
 
 describe("the credit's pieces", () => {
@@ -276,6 +277,7 @@ describe("who sees what", () => {
     const sql = creditSql(deps.config, "m.workspace_id");
     let stamps = 0;
     let hides = 0;
+    const locks = new Map<string, number>();
     for (let i = 0; i < ids.length; i += 50) {
       const some = ids.slice(i, i + 50);
       const marks = `${some.map(() => "?").join(", ")}`;
@@ -289,12 +291,26 @@ describe("who sees what", () => {
         const rule = creditRuleOf(deps.config, row, T0);
         const shown = creditOf(deps.config, credits.get(row.id));
         expect({ stamp: shown.stamp, line: shown.line }, JSON.stringify(row)).toEqual({ stamp: rule.stamp, line: !(row.off === 1 && rule.mayHide) });
+        // The lock the Settings page tells is the same rule: the stamp is the trial's, and only an unlocked switch hides the line.
+        expect({ stamp: shown.stamp, hides: row.off === 1 && !shown.line }, JSON.stringify(row)).toEqual({ stamp: rule.lock === "trial", hides: row.off === 1 && rule.lock === null });
+        expect(rule.mayHide, JSON.stringify(row)).toBe(rule.lock === null);
+        locks.set(String(rule.lock), (locks.get(String(rule.lock)) ?? 0) + 1);
         if (rule.stamp) stamps++;
         if (row.off === 1 && rule.mayHide) hides++;
       }
     }
     expect(stamps).toBeGreaterThan(0);
     expect(hides).toBeGreaterThan(0);
+    // Every lock, and no lock, comes out of the rows above.
+    expect([...locks.keys()].sort()).toEqual(["lapsed", "null", "personal", "trial"]);
+    for (const n of locks.values()) expect(n).toBeGreaterThan(0);
+  });
+
+  it("the rule's lock: none without billing, whatever the row; the strictest that shows what a page shows for no row", () => {
+    expect(creditRuleOf({}, null, T0)).toEqual({ stamp: false, mayHide: true, lock: null });
+    expect(creditRuleOf({ creditLine: false }, null, T0)).toEqual({ stamp: false, mayHide: true, lock: null });
+    expect(creditRuleOf({ billing: BILLING_ALL }, null, T0)).toEqual({ stamp: false, mayHide: false, lock: "lapsed" });
+    expect(creditOf({ billing: BILLING_ALL }, null)).toEqual({ line: true, stamp: false });
   });
 });
 
@@ -389,7 +405,7 @@ describe("the workspace's switch, PUT and GET /api/v1/workspace/credit-line", ()
     const sa = await sessionOf(deps, a.userId);
     const sb = await sessionOf(deps, b.userId);
     const slugB = await tourOf(deps, b);
-    expect(await get(deps, sa.headers)).toMatchObject({ status: 200, json: { hidden: false, may_hide: true, shown: true, site_off: false } });
+    expect(await get(deps, sa.headers)).toMatchObject({ status: 200, json: { hidden: false, may_hide: true, shown: true, site_off: false, locked: null } });
 
     // Refused, and nothing changed.
     const refusals: [string, Call, number, string][] = [
@@ -410,16 +426,16 @@ describe("the workspace's switch, PUT and GET /api/v1/workspace/credit-line", ()
 
     // A's switch, and nothing of B's.
     const off = await put(deps, sa.headers, { hidden: true });
-    expect([off.status, off.json]).toEqual([200, { hidden: true, may_hide: true, shown: false, site_off: false }]);
+    expect([off.status, off.json]).toEqual([200, { hidden: true, may_hide: true, shown: false, site_off: false, locked: null }]);
     expect([await offOf(deps, a.workspaceId), await offOf(deps, b.workspaceId)]).toEqual([1, null]);
-    expect((await get(deps, sb.headers)).json).toEqual({ hidden: false, may_hide: true, shown: true, site_off: false });
+    expect((await get(deps, sb.headers)).json).toEqual({ hidden: false, may_hide: true, shown: true, site_off: false, locked: null });
     expect(tourShows(await pageOf(deps, slugB))).toEqual({ line: true, stamp: false });
     // The same again changes nothing and writes no second row.
     expect((await put(deps, sa.headers, { hidden: true })).status).toBe(200);
     // The ids and the new value of the switch, nothing more.
     expect(await auditsOf(deps)).toEqual([{ event: "credit_line_changed", user_id: a.userId, workspace_id: a.workspaceId, subject: null, detail: '{"hidden":1}' }]);
     // On again.
-    expect((await put(deps, sa.headers, { hidden: false })).json).toEqual({ hidden: false, may_hide: true, shown: true, site_off: false });
+    expect((await put(deps, sa.headers, { hidden: false })).json).toEqual({ hidden: false, may_hide: true, shown: true, site_off: false, locked: null });
     expect(await offOf(deps, a.workspaceId)).toBeNull();
     // Both written in the same millisecond here, so in no fixed order: one off, one on again.
     expect((await auditsOf(deps)).map((r) => r.detail).sort()).toEqual(['{"hidden":0}', '{"hidden":1}']);
@@ -432,7 +448,7 @@ describe("the workspace's switch, PUT and GET /api/v1/workspace/credit-line", ()
       // The switch as an earlier standing left it: on.
       await stand(deps, a, row.standing, true);
       const state = await get(deps, s.headers);
-      expect(state.json, row.standing).toEqual({ hidden: true, may_hide: row.mayHide, shown: !row.mayHide, site_off: false });
+      expect(state.json, row.standing).toEqual({ hidden: true, may_hide: row.mayHide, shown: !row.mayHide, site_off: false, locked: row.locked });
       const r = await put(deps, s.headers, { hidden: false });
       if (row.mayHide) {
         expect(r.status, row.standing).toBe(200);
@@ -447,10 +463,39 @@ describe("the workspace's switch, PUT and GET /api/v1/workspace/credit-line", ()
   it("is refused while the site has the line off, and says so", async () => {
     const { deps, a } = await site({ config: { creditLine: false } });
     const s = await sessionOf(deps, a.userId);
-    expect((await get(deps, s.headers)).json).toEqual({ hidden: false, may_hide: false, shown: false, site_off: true });
+    expect((await get(deps, s.headers)).json).toEqual({ hidden: false, may_hide: false, shown: false, site_off: true, locked: "site_off" });
     const r = await put(deps, s.headers, { hidden: true });
     expect([r.status, r.json.error]).toEqual([409, "credit_line_site_off"]);
     expect(await offOf(deps, a.workspaceId)).toBeNull();
+  });
+
+  it("the locks the Settings page links to the plans for get a checkout there; Personal, which it does not link, is refused one", SLOW, async () => {
+    const { deps, a } = await site({ billing: true });
+    const s = await sessionOf(deps, a.userId);
+    const checkout = () => send(deps, "POST", BILLING_PATHS.checkout, { headers: { ...s.headers, "content-type": "application/json" }, body: '{"plan":"monthly"}' });
+    for (const [standing, pastDays, locked, ok] of [
+      ["trial", false, "trial", true],
+      ["trial", true, "trial", true],
+      ["lapsed", false, "lapsed", true],
+      ["personal", false, "personal", false],
+    ] as [string, boolean, string, boolean][]) {
+      const what = `${standing}${pastDays ? ", past its days" : ""}`;
+      await stand(deps, a, standing, false);
+      await deps.db.run("UPDATE workspace SET created_at = ?, checkout_session_id = NULL WHERE id = ?", [pastDays ? T0 - TRIAL_MS - DAY : T0 - DAY, a.workspaceId]);
+      expect((await get(deps, s.headers)).json.locked, what).toBe(locked);
+      const r = await checkout();
+      if (ok) expect([r.status, typeof r.json.client_secret], what).toEqual([200, "string"]);
+      else expect([r.status, r.json.error], what).toEqual([409, "already_subscribed"]);
+    }
+  });
+
+  it("the site's line off is the lock it names, whatever the plan would say, on a site with billing too", SLOW, async () => {
+    const { deps, a } = await site({ billing: true, config: { creditLine: false } });
+    const s = await sessionOf(deps, a.userId);
+    for (const row of TABLE) {
+      await stand(deps, a, row.standing, false);
+      expect((await get(deps, s.headers)).json, row.standing).toEqual({ hidden: false, may_hide: false, shown: false, site_off: true, locked: "site_off" });
+    }
   });
 
   it("counts the changes per workspace and refuses past the hour's limit", SLOW, async () => {

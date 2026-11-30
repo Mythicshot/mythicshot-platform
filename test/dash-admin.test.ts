@@ -61,6 +61,7 @@ const ADMIN_WORDING = [
   "Tours",
   "Storage",
   "Connections",
+  "Settings",
   "Account",
   "Admin",
   "This page needs JavaScript.",

@@ -1,0 +1,238 @@
+// The dashboard's Settings page: GET /settings and its own script /dash/settings.js. What their
+// answers are (headers, where they answer, that they cost no database or storage call and hold
+// nothing about anyone), the wording of the approved Settings mockup with the credit line's
+// switch moved there from the Account page, the lock line's sentences (two approved, two not yet),
+// and what the script's text may and may not do. What the script does when it runs is tested
+// under Node in test/node-dash-settings.test.ts.
+import { describe, expect, it } from "vitest";
+import { makeDeps, seedAccount } from "#harness";
+import { SUBSCRIBE_PATH } from "../src/billing-rules.ts";
+import { ACCOUNT_HTML, ACCOUNT_JS } from "../src/dash/account.ts";
+import { DASH_PAGES } from "../src/dash/routes.ts";
+import { CREDIT_LOCK_MORE_WORDS, CREDIT_LOCK_WORDS, CREDIT_SWITCH_WORDS, SETTINGS_HTML, SETTINGS_JS, SETTINGS_WORDS } from "../src/dash/settings.ts";
+import { DASH_TABS } from "../src/dash/shell.ts";
+import { DASH_CSS } from "../src/dash/style.ts";
+import { UNDOCUMENTED_ROUTES } from "../src/docs/openapi.ts";
+import { HOST_RULES } from "../src/host-gate.ts";
+import type { Hosts } from "../src/hosts.ts";
+import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
+import { send, type Call } from "./bundle.ts";
+import { isBrandMarkAlt, withoutSourceLine } from "./dash-checks.ts";
+import { FakeDocument, inSourceLine, textNodes } from "./pages-dom.ts";
+
+const HOSTS: Hosts = { tours: "tours.example.com", app: "app.example.com" };
+const TOURS = "https://tours.example.com";
+const APP = "https://app.example.com";
+const UNKNOWN = "https://evil.example.net";
+const NOT_FOUND = '{"error":"not_found"}';
+const BROWSER = "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0";
+const POLICY = "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const SECURITY: Record<string, string> = {
+  "content-security-policy": POLICY,
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "cross-origin-opener-policy": "same-origin",
+};
+
+type Served = { path: string; body: string; type: string };
+const PAGE: Served = { path: "/settings", body: SETTINGS_HTML, type: "text/html; charset=utf-8" };
+const SCRIPT: Served = { path: "/dash/settings.js", body: SETTINGS_JS, type: "text/javascript; charset=utf-8" };
+const ALL = [PAGE, SCRIPT];
+
+const seen = (c: Call) => ({ status: c.status, headers: [...c.headers.entries()].sort(), body: c.text });
+
+function expectServed(r: Call, s: Served, what: string): void {
+  expect(r.status, what).toBe(200);
+  expect(r.text, what).toBe(s.body);
+  expect(Object.fromEntries(r.headers.entries()), what).toEqual({ ...SECURITY, "content-type": s.type });
+  expect(r.calls, `${what}: database and storage calls`).toBe(0);
+}
+
+async function signedIn(deps: Parameters<typeof seedAccount>[0], opts: { admin?: boolean; username?: string } = {}) {
+  const account = await seedAccount(deps, opts);
+  const made = await redeemSignInCode(deps, await createSignInCode(deps, account.userId), BROWSER, null);
+  expect(made).not.toBeNull();
+  return { ...account, cookie: `${SESSION_COOKIE}=${made!.secret}`, secret: made!.secret, sessionId: made!.sessionId, csrf: await csrfFor(made!.secret) };
+}
+
+// ---- The wording ----
+
+const SWITCH_LABEL = 'Show "Made with Mythicshot" on shared pages';
+const SWITCH_HELP = "A small line under your tours, images and clips that links to Mythicshot.";
+const PERSONAL = "Mythicshot Personal always shows this line. Mythicshot Essentials can switch it off.";
+const TRIAL = "A trial always shows this line and a small Mythicshot stamp on the picture. Both rules end when you subscribe to Mythicshot Essentials.";
+
+/** Every text of the Settings page's body, in order, hidden parts included. Nothing else may be in it. */
+const SETTINGS_WORDING = [
+  "Mythicshot",
+  "Images",
+  "GIFs",
+  "Tours",
+  "Storage",
+  "Connections",
+  "Settings",
+  "Account",
+  "Admin",
+  "This page needs JavaScript.",
+  "Settings",
+  "How your workspace's shared pages look to the people you send them to.",
+  "Shared pages",
+  SWITCH_LABEL,
+  SWITCH_HELP,
+  // The lock line's link, hidden unless a plan locks the switch; its sentence is filled by the script.
+  "See the plans",
+];
+
+describe("the Settings page", () => {
+  it("answers with the sign-in pages' headers and makes no database or storage call, on one address and on the app address", async () => {
+    const one = await makeDeps();
+    const two = await makeDeps({ hosts: HOSTS });
+    for (const s of ALL) {
+      expectServed(await send(one.deps, "GET", s.path, { origin: "https://any.example.org" }), s, `one address ${s.path}`);
+      expectServed(await send(two.deps, "GET", s.path, { origin: APP }), s, `app address ${s.path}`);
+      const head = await send(two.deps, "HEAD", s.path, { origin: APP });
+      expect([head.status, head.bytes.length, head.headers.get("content-security-policy"), head.calls], s.path).toEqual([200, 0, POLICY, 0]);
+    }
+    expect(DASH_PAGES.filter((p) => p.path === "/settings").map((p) => [p.path, p.html, p.script.path, p.script.body])).toEqual([["/settings", SETTINGS_HTML, "/dash/settings.js", SETTINGS_JS]]);
+    // Its tab, between Connections and Account.
+    const keys = DASH_TABS.map((t) => t.key);
+    expect(keys.slice(keys.indexOf("connections"), keys.indexOf("account") + 1)).toEqual(["connections", "settings", "account"]);
+    expect(DASH_TABS.find((t) => t.key === "settings")).toEqual({ key: "settings", label: "Settings", href: "/settings" });
+  });
+
+  it("holds nothing about anyone: the same answer for nobody, a member, an admin and a token", async () => {
+    const { deps } = await makeDeps({ hosts: HOSTS });
+    const admin = await signedIn(deps, { admin: true, username: "setcheck-owner" });
+    const member = await signedIn(deps, { username: "setcheck-member" });
+    const secrets = [admin.email, member.email, "setcheck-owner", "setcheck-member", admin.userId, member.userId, admin.workspaceId, member.workspaceId, admin.token, member.token, admin.secret, member.secret, admin.sessionId, admin.csrf, member.csrf];
+    for (const s of ALL) {
+      const nobody = await send(deps, "GET", s.path, { origin: APP });
+      const answers = [
+        await send(deps, "GET", s.path, { origin: APP, headers: { cookie: admin.cookie, "user-agent": BROWSER } }),
+        await send(deps, "GET", s.path, { origin: APP, headers: { cookie: member.cookie, "user-agent": BROWSER } }),
+        await send(deps, "GET", s.path, { origin: APP, token: admin.token }),
+      ];
+      for (const r of [nobody, ...answers]) {
+        expect(seen(r), s.path).toEqual(seen(nobody));
+        expect(r.calls, s.path).toBe(0);
+        expect(r.headers.get("set-cookie"), s.path).toBeNull();
+        for (const secret of secrets) expect(r.text, `${s.path} holds ${secret}`).not.toContain(secret);
+      }
+    }
+    for (const text of [SETTINGS_HTML, SETTINGS_JS]) {
+      expect(text).not.toContain("/api/v1/admin");
+      expect(text).not.toMatch(/accounts|is_admin/);
+    }
+    expect(new FakeDocument(SETTINGS_HTML).getElementById("tab-admin")!.hidden).toBe(true);
+  });
+
+  it("answers on the app address only: the tours address refuses the page and its script", async () => {
+    const two = await makeDeps({ hosts: HOSTS });
+    await seedAccount(two.deps, { admin: true, username: "setcheck-admin" });
+    const viewer = await signedIn(two.deps, { username: "setcheck-viewer" });
+    for (const s of ALL) {
+      expect(HOST_RULES[`GET ${s.path}`], s.path).toBe("app");
+      for (const headers of [{}, { cookie: viewer.cookie }] as Record<string, string>[]) {
+        const onTours = await send(two.deps, "GET", s.path, { origin: TOURS, headers });
+        expect([onTours.status, onTours.text, onTours.calls, onTours.headers.get("location")], `tours ${s.path}`).toEqual([404, NOT_FOUND, 0, null]);
+      }
+      const unknown = await send(two.deps, "GET", s.path, { origin: UNKNOWN });
+      expect([unknown.status, unknown.bytes.length, unknown.calls], `unknown ${s.path}`).toEqual([421, 0, 0]);
+      expect(UNDOCUMENTED_ROUTES[`GET ${s.path}`]?.length ?? 0, s.path).toBeGreaterThan(10);
+    }
+  });
+
+  it("the wording is the approved mockup's own, the switch's words are set once, and the lock line's sentences are the approved ones and the two proposed", () => {
+    const doc = new FakeDocument(SETTINGS_HTML);
+    expect(textNodes(doc.body)).toEqual(SETTINGS_WORDING);
+    expect(textNodes(doc.head)).toEqual(["Settings"]);
+    for (const e of doc.body.all()) for (const name of ["aria-label", "title", "alt", "placeholder"]) expect(e.hasAttribute(name) && !isBrandMarkAlt(e, name), `<${e.tagName} ${name}>`).toBe(false);
+    const current = doc.body.all().filter((e) => e.tagName === "a" && e.getAttribute("aria-current") === "page");
+    expect(current.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([["Settings", "/settings"]]);
+    expect(doc.body.all().filter((e) => e.tagName === "a" && !inSourceLine(e)).map((a) => a.getAttribute("href"))).toEqual(["/images", "/gifs", "/tours", "/storage", "/connections", "/settings", "/account", "/admin", SUBSCRIBE_PATH]);
+    expect(SUBSCRIBE_PATH).toBe("/billing/subscribe");
+    // The approved words, each where it belongs.
+    expect(SETTINGS_WORDS).toEqual({ title: "Settings", sub: "How your workspace's shared pages look to the people you send them to.", card: "Shared pages", plans: "See the plans" });
+    expect(CREDIT_SWITCH_WORDS).toEqual({ label: SWITCH_LABEL, help: SWITCH_HELP });
+    expect(doc.getElementById("h-page")!.textContent).toBe("Settings");
+    expect(doc.getElementById("h-shared")!.textContent).toBe("Shared pages");
+    expect(doc.body.all().find((e) => e.tagName === "label" && e.getAttribute("for") === "credit-line")!.textContent).toBe(SWITCH_LABEL);
+    expect(doc.getElementById("credit-hint")!.textContent).toBe(SWITCH_HELP);
+    expect(doc.getElementById("credit-plans")!.textContent).toBe("See the plans");
+    // The lock line: the two approved sentences verbatim, and the two that wait for approval, in their own constant.
+    expect(CREDIT_LOCK_WORDS).toEqual({ personal: PERSONAL, trial: TRIAL });
+    expect(Object.keys(CREDIT_LOCK_MORE_WORDS).sort()).toEqual(["lapsed", "site_off"]);
+    for (const t of Object.values(CREDIT_LOCK_MORE_WORDS)) expect(t.length).toBeGreaterThan(20);
+    // The script holds exactly those four, by lock; a trial and a lapsed subscription get the link, Personal not (the Subscribe page refuses a live subscription).
+    expect(SETTINGS_JS).toContain(`var LOCKS = ${JSON.stringify({ ...CREDIT_LOCK_WORDS, ...CREDIT_LOCK_MORE_WORDS })};`);
+    expect(SETTINGS_JS).toContain('var PLAN_LOCKS = ["trial","lapsed"];');
+    // The switch's words are set in the Settings module and nowhere else: the Account page holds none of the switch.
+    for (const text of [ACCOUNT_HTML, ACCOUNT_JS]) {
+      for (const gone of [SWITCH_LABEL, SWITCH_HELP, "credit-line", "credit-hint", "credit-message", "row-credit", "/api/v1/workspace/credit-line"]) expect(text, gone).not.toContain(gone);
+    }
+    for (const api of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "createContextualFragment", "DOMParser", "srcdoc", "confirm(", "alert(", "prompt("]) expect(SETTINGS_JS, api).not.toContain(api);
+  });
+
+  it("loads nothing from another origin and carries no inline script, style or handler; its styles use the dashboard's tokens only", () => {
+    const doc = new FakeDocument(withoutSourceLine(SETTINGS_HTML));
+    const all = doc.root.all();
+    expect(all.filter((e) => e.tagName === "script").map((e) => [e.getAttribute("src"), e.hasAttribute("defer"), e.textContent])).toEqual([
+      ["/dash/dash.js", true, ""],
+      ["/dash/settings.js", true, ""],
+    ]);
+    expect(all.filter((e) => e.tagName === "style" || e.tagName === "form")).toEqual([]);
+    for (const e of all) {
+      for (const [name, value] of e.attrs) {
+        expect(name === "style" || name.startsWith("on"), `<${e.tagName} ${name}>`).toBe(false);
+        if (["src", "href", "action", "formaction", "srcset", "poster", "data"].includes(name)) expect(value, name).toMatch(/^\/(?!\/)/);
+      }
+    }
+    expect(withoutSourceLine(SETTINGS_HTML)).not.toMatch(/https?:|\/\//i);
+    expect(SETTINGS_JS).not.toMatch(/setAttribute\("(?:style|on[a-z]+|src|srcdoc|href)"/);
+    expect(SETTINGS_JS).not.toMatch(/\.on[a-z]+\s*=|\.href\s*=|\.style\b/);
+    // The page's own part of the stylesheet, after the shared rules, with no colour of its own.
+    const own = DASH_CSS.slice(DASH_CSS.indexOf("/* The Settings page"));
+    expect(DASH_CSS.indexOf("/* The Settings page")).toBeGreaterThan(DASH_CSS.indexOf(".row {"));
+    expect(own).toContain(".lock { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; padding: 10px 12px; margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--ground); color: var(--text); }");
+    expect(own.replace(/#card-credit\b/g, "")).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
+  });
+
+  it("keeps to this site: two requests (the switch read, also again after a 409, and changed), all through Dash.api, and leaving only for /signin", () => {
+    expect(SETTINGS_JS).not.toMatch(/\bfetch\(|csrf/i);
+    expect([...SETTINGS_JS.matchAll(/Dash\.api\(([^)]*)\)/g)].map((m) => m[1]).sort()).toEqual(['"GET", CREDIT_PATH', '"GET", CREDIT_PATH', '"PUT", CREDIT_PATH, { hidden: !wanted }']);
+    expect(SETTINGS_JS).toContain('var CREDIT_PATH = "/api/v1/workspace/credit-line";');
+    const forbidden = ["localStorage", "sessionStorage", "indexedDB", "cookie", "cookieStore", "caches", "postMessage", "window.name", "pushState", "replaceState", "location", "sendBeacon", "XMLHttpRequest", "WebSocket", "EventSource", "import(", "eval(", "Function(", "console.", "window.open", "setInterval(", "setTimeout(", "document.referrer", "navigator"];
+    for (const api of forbidden) expect(SETTINGS_JS, api).not.toContain(api);
+    expect(SETTINGS_JS).toContain("Dash.signedOut()");
+    // Text reaches the page through textContent only: a status line, the lock line (emptied, or one of the script's own sentences) and the load line's failure.
+    expect(SETTINGS_JS.match(/\.textContent = /g)).toHaveLength(4);
+    expect(SETTINGS_JS).toContain('$("credit-lock-text").textContent = locked === null ? "" : LOCKS[locked];');
+    expect(SETTINGS_JS).toContain("Object.prototype.hasOwnProperty.call(LOCKS, d.locked)");
+  });
+
+  it("is usable with the keyboard and a screen reader: the box is labelled, reachable, and described by its hint, its lock line and its status line", () => {
+    const doc = new FakeDocument(SETTINGS_HTML);
+    const all = doc.root.all();
+    const box = doc.getElementById("credit-line")!;
+    expect([box.tagName, box.getAttribute("type"), box.className, box.hasAttribute("tabindex"), box.hasAttribute("disabled")]).toEqual(["input", "checkbox", "pick", false, false]);
+    expect(all.filter((e) => e.tagName === "label" && e.getAttribute("for") === "credit-line")).toHaveLength(1);
+    expect(box.getAttribute("aria-describedby")).toBe("credit-hint credit-lock credit-message");
+    for (const id of box.getAttribute("aria-describedby")!.split(" ")) expect(doc.getElementById(id), id).not.toBeNull();
+    const lock = doc.getElementById("credit-lock")!;
+    expect([lock.tagName, lock.className, lock.hidden]).toEqual(["p", "hint lock", true]);
+    expect(doc.getElementById("credit-plans")!.hidden).toBe(true);
+    const messages = all.filter((e) => /\b(?:message|load)\b/.test(e.className) && e.parent?.tagName !== "noscript");
+    expect(messages.map((m) => m.id).sort()).toEqual(["credit-message", "dash-load"]);
+    for (const m of messages) expect([m.getAttribute("role"), m.getAttribute("aria-live")], `#${m.id}`).toEqual(["status", "polite"]);
+    expect(doc.getElementById("credit-message")!.hidden).toBe(true);
+    for (const h of all.filter((e) => e.tagName === "h1" || e.tagName === "h2")) expect(h.getAttribute("tabindex"), `#${h.id}`).toBe("-1");
+    // The card waits for the answer; every element the script looks up by id is on the page.
+    expect(doc.getElementById("settings")!.hidden).toBe(true);
+    const ids = new Set(all.map((e) => e.id));
+    const asked = [...SETTINGS_JS.matchAll(/\$\("([a-z-]+)"\)/g)].map((m) => m[1]);
+    expect(asked.length).toBeGreaterThan(5);
+    for (const id of asked) expect(ids.has(id), `#${id}`).toBe(true);
+  });
+});

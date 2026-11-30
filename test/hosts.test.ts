@@ -220,6 +220,8 @@ const ROWS: Record<string, Row> = {
   "GET /dash/storage.js": page("/dash/storage.js"),
   "GET /connections": page("/connections"),
   "GET /dash/connections.js": page("/dash/connections.js"),
+  "GET /settings": page("/settings"),
+  "GET /dash/settings.js": page("/dash/settings.js"),
   "GET /admin": page("/admin"),
   "GET /dash/admin.js": page("/dash/admin.js"),
   "GET /dash/account.js": page("/dash/account.js"),
@@ -284,7 +286,7 @@ const WIZARD_KEYS = KEYS.filter((k) => k.includes(" /setup"));
 /** The sign-in pages and their stylesheet and script, the invite page and its script, the dashboard's account pages (/account, /account/email), and the terms page. */
 const PAGE_KEYS = KEYS.filter((k) => /^GET \/(?:signin|account|invite|terms)(?:\/|$)/.test(k));
 /** The dashboard's other pages and every file under /dash/ (src/dash/). */
-const DASH_KEYS = KEYS.filter((k) => /^GET \/(?:images|gifs|tours|storage|connections|admin|dash\/[a-z][a-z-]*\.(?:js|css|svg))$/.test(k));
+const DASH_KEYS = KEYS.filter((k) => /^GET \/(?:images|gifs|tours|storage|connections|settings|admin|dash\/[a-z][a-z-]*\.(?:js|css|svg))$/.test(k));
 /** The brand's files every address serves (rule every), and its pictures only the app address serves (the mark and the wordmark). */
 const BRAND_EVERY_KEYS = KEYS.filter((k) => HOST_RULES[k] === "every");
 const BRAND_APP_KEYS = KEYS.filter((k) => k === "GET /dash/mark.svg" || k.startsWith("GET /dash/wordmark-"));
@@ -404,7 +406,8 @@ describe("the host-routing matrix", () => {
     for (const key of DASH_KEYS) expect(HOST_RULES[key], key).toBe("app");
     expect(HOST_RULES[ROOT_KEY]).toBe("app-redirect");
     expect(PAGE_KEYS.length).toBe(9);
-    expect(DASH_KEYS.length).toBe(18);
+    // 20: the Settings page and its script joined the 18.
+    expect(DASH_KEYS.length).toBe(20);
     // Every dashboard page and its script is in one of the two lists, and nothing is in both.
     for (const p of [...DASH_PAGES, ...DASH_LINK_PAGES, TERMS_PAGE]) for (const key of [`GET ${p.path}`, `GET ${p.script.path}`]) expect([PAGE_KEYS.includes(key), DASH_KEYS.includes(key)].filter(Boolean), key).toEqual([true]);
     for (const key of ["GET /dash/dash.css", "GET /dash/dash.js", "GET /dash/mark.svg"]) expect(DASH_KEYS, key).toContain(key);

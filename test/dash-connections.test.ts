@@ -46,7 +46,7 @@ const SERVED: Served[] = [
   { path: "/dash/connections.js", body: CONNECTIONS_JS, type: "text/javascript; charset=utf-8" },
 ];
 
-const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Account", "Admin", "This page needs JavaScript."];
+const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "This page needs JavaScript."];
 
 /** Every text of the page's body, in order, hidden parts included. */
 const WORDING = [
@@ -184,8 +184,8 @@ describe("the Connections page", () => {
       }
     }
     expect(DASH_PAGES.filter((p) => p.path === "/connections").map((p) => [p.html, p.script.path, p.script.body])).toEqual([[CONNECTIONS_HTML, "/dash/connections.js", CONNECTIONS_JS]]);
-    // The tab sits between Storage and Account.
-    expect(DASH_TABS.map((t) => t.key)).toEqual(["images", "gifs", "tours", "storage", "connections", "account", "admin"]);
+    // The tab sits between Storage and Settings.
+    expect(DASH_TABS.map((t) => t.key)).toEqual(["images", "gifs", "tours", "storage", "connections", "settings", "account", "admin"]);
   });
 
   it("holds nothing about anyone: the same answer for nobody, a member, an admin and a token", async () => {
