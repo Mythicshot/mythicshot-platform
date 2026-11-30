@@ -220,7 +220,7 @@ export const CODE_MEANINGS: Readonly<Record<string, string>> = {
   not_ready: "The site's database does not have the schedule of the jobs yet: the site must be updated first.",
   not_started: "The scheduled jobs are not started yet: an admin starts them on the Admin page once a timer ticks.",
   paused: "The scheduled job is off: turn it on before Run now; a trial run, which changes nothing, may still be asked for.",
-  no_tick: "No timer has ticked in the last 20 minutes: add the timer that runs the tick first, then start the scheduled jobs.",
+  no_tick: "No timer is ticking: the last two ticks must both be within 40 minutes and at least 4 minutes apart. Add the timer that runs the tick first, then start the scheduled jobs.",
   own_account: "An admin cannot disable, enable or delete their own account; another admin must.",
   last_admin: "The account is the site's last active admin; the site would be left without one.",
   deleting: "A delete of the account has started, so it cannot be enabled; send the delete again to finish it.",

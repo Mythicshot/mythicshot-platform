@@ -25,7 +25,8 @@
 -- of counts only: a JSON object of whole numbers, never a workspace's name or id, an address or a
 -- file key. The checks below allow only the characters such a summary has.
 --
--- job_tick: one row, when the tick last ran, and when an admin started the scheduled jobs and who.
+-- job_tick: one row, when the tick last ran and the time before (so Start can tell a timer from one
+-- tick typed by hand), and when an admin started the scheduled jobs and who.
 -- Until they are started the tick only notes that it ran and runs nothing, and the hosting's separate
 -- commands run their jobs as before; once started, the tick runs them and the separate commands do not.
 --
@@ -73,6 +74,7 @@ CREATE INDEX job_history_by_job ON job_history (job, started_at DESC, id DESC);
 CREATE TABLE job_tick (
   id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
   last_at INTEGER NOT NULL CHECK (last_at > 0),
+  prev_at INTEGER CHECK (prev_at IS NULL OR (prev_at > 0 AND prev_at <= last_at)),
   started_at INTEGER CHECK (started_at IS NULL OR started_at > 0),
   started_by TEXT CHECK (started_by IS NULL OR (started_at IS NOT NULL AND (length(CAST(started_by AS BLOB)) = 28 AND substr(started_by, 1, 4) = 'usr_' AND substr(started_by, 5) NOT GLOB '*[^0-9a-f]*')))
 ) STRICT;

@@ -280,7 +280,7 @@ describe("the worst case of each request's database calls", () => {
     s.deps.db.batch = realBatch;
     expect([hard.status, contended]).toEqual([200, 2]);
     // Start, with a tick a minute ago on a site not started yet.
-    await s.deps.db.run("UPDATE job_tick SET started_at = NULL, last_at = ?", [at + SESSION_TOUCH_MS - 60_000]);
+    await s.deps.db.run("UPDATE job_tick SET started_at = NULL, last_at = ?, prev_at = ?", [at + SESSION_TOUCH_MS - 60_000, at + SESSION_TOUCH_MS - 16 * 60_000]);
     const start = await later(() => s.ask("POST", `${JOBS}/start`));
     expect(start.status).toBe(200);
     expect(calls).toEqual({ list: JOBS_CALLS.list, change: JOBS_CALLS.change, unchanged: JOBS_CALLS.change - 1, run: JOBS_CALLS.run, runs: JOBS_CALLS.runs });
@@ -307,9 +307,11 @@ describe("before the scheduled jobs are started", () => {
     const s = await site(undefined, false);
     const none = await s.ask("POST", `${JOBS}/start`);
     expect([none.status, none.json.error]).toEqual([409, "no_tick"]);
-    await s.deps.db.run("INSERT INTO job_tick (id, last_at) VALUES (1, ?)", [T0 - 25 * 60_000]);
+    // One tick only: no timer yet.
+    await s.deps.db.run("INSERT INTO job_tick (id, last_at) VALUES (1, ?)", [T0 - 5 * 60_000]);
     expect((await s.ask("POST", `${JOBS}/start`)).json.error).toBe("no_tick");
-    await s.deps.db.run("UPDATE job_tick SET last_at = ?", [T0 - 5 * 60_000]);
+    // Two ticks a timer apart, both recent.
+    await s.deps.db.run("UPDATE job_tick SET prev_at = ?", [T0 - 20 * 60_000]);
     const ok = await s.ask("POST", `${JOBS}/start`);
     expect([ok.status, ok.json]).toEqual([200, { started: true, changed: true }]);
     expect((await s.ask("POST", `${JOBS}/start`)).json).toEqual({ started: true, changed: false });

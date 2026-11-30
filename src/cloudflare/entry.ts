@@ -11,7 +11,7 @@ import { scheduledParts, type ScheduledParts } from "../scheduled.ts";
 import { parseEmail } from "../accounts.ts";
 import { auditTrimSwitchedOn, auditTrimWithinBudget, type AuditTrimSummary } from "../audit-trim.ts";
 import { auditTrimCounts, billingCounts, directCounts, monitorCounts, storageCounts } from "../job-counts.ts";
-import type { ScheduledJob } from "../jobs.ts";
+import { LEASE_WORKER_MS, type ScheduledJob } from "../jobs.ts";
 import { runTick, type JobRunner, type RunnerContext, type TickResult } from "../tick.ts";
 import { setClientAddress } from "../client.ts";
 import { creditLineSetting } from "../credit.ts";
@@ -449,7 +449,7 @@ export async function scheduledTick(env: WorkerEnv & { BILLING_REMOVAL?: unknown
   const allowance = allowanceFromWorkerEnv(env);
   const billing = billingFromWorkerEnv(env);
   const deps = hosts.ok && allowance.ok && billing.ok ? depsFromEnv(env, hosts.hosts, allowance.bytes, undefined, billing.billing) : depsFromEnv(env, null);
-  return runTick(deps, workerRunners(env, hosts.ok && allowance.ok && billing.ok), { maxJobs: WORKER_JOBS_PER_TICK, budget: SUBREQUEST_BUDGET, ...(slotAt === undefined ? {} : { slotAt }) });
+  return runTick(deps, workerRunners(env, hosts.ok && allowance.ok && billing.ok), { maxJobs: WORKER_JOBS_PER_TICK, budget: SUBREQUEST_BUDGET, leaseMs: LEASE_WORKER_MS, ...(slotAt === undefined ? {} : { slotAt }) });
 }
 
 /** The answer to every request while a setting cannot be used. */

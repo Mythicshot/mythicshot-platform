@@ -1380,6 +1380,7 @@ It prints the last rows, oldest first: 20 without `--last`, and at most 1000. Ea
 | `job_run_queued` | The admin pressed Run now for a scheduled job; the detail names the job, such as `{"job":"storage_sweep"}`. The next tick runs it |
 | `job_trial_queued` | The admin asked for a trial run of a scheduled job, which changes nothing; the detail names the job. The next tick runs it and records what it would do |
 | `jobs_started` | The admin pressed Start on the Scheduled jobs card, once a timer had ticked: from then on the tick runs the scheduled jobs and the separate commands no longer do. The admin's account, no detail |
+| `jobs_stopped` | The operator ran `jobs-stop`, the way back from Start: the tick only notes that it ran and the separate commands run their jobs again. Recorded under the operator's fixed id (all zeros), no detail |
 
 ## Troubleshooting by symptom
 

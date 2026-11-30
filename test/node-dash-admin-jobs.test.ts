@@ -236,14 +236,14 @@ describe("the scheduled jobs card", () => {
 
   it("truthful summaries: mails not sent, removals waiting or held, and failed removals are named, never Nothing to do; a run that did not finish says so; a paused job has no Run now in its dialog", async () => {
     const jobs = allWell();
-    jobs[1] = job("billing-sweep", { at_minute: 555, last_run: run(at(555) - DAY, { not_sent: 2, held: 1, in_progress: 1 }), next_at: at(555) });
+    jobs[1] = job("billing-sweep", { at_minute: 555, last_run: run(at(555) - DAY, { not_sent: 2, held: 1, in_progress: 1, removal_off: 2, unconfirmed: 1 }), next_at: at(555) });
     jobs[2] = job("storage-sweep", { at_minute: 570, enabled: false, last_run: run(at(570) - DAY, { waiting: 3 }) });
     jobs[4] = job("direct-sweep", { every_minutes: 15, choices: [15, 30, 60], has_at: false, last_run: run(NOW - 4 * MIN, { failed: 2 }), next_at: NOW + 3 * MIN });
     jobs[3] = job("audit-trim", { at_minute: 585, last_run: run(at(585) - DAY, { unfinished: 1 }, "failed"), next_at: at(585) });
     const tab = page(jobs);
     await drain(tab);
     const rows = rowsOf(tab).map(cellsOf);
-    expect(rows[1][2]).toMatch(/ \| 2 warnings not sent, tried again next time, 1 removal still in progress, 1 removal held back$/);
+    expect(rows[1][2]).toMatch(/ \| 2 warnings not sent, tried again next time, 1 removal still in progress, 1 removal held back, 2 removals wait: removal is switched off, 1 warning never confirmed$/);
     expect(rows[2][2]).toMatch(/ \| 3 mails wait for the next run$/);
     expect(rows[3][2]).toMatch(/ \| Failed \|  Did not finish$/);
     expect(rows[4][2]).toBe("4 minutes ago | 2 parts could not be removed, tried again next time");

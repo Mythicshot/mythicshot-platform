@@ -20,6 +20,7 @@
 //   node dist/node/admin.js monitor [--force]
 //   node dist/node/admin.js monitor --forget-safety-copy
 //   node dist/node/admin.js tick
+//   node dist/node/admin.js jobs-stop
 //   node dist/node/admin.js files-copy --from disk --to r2 --app-is-stopped [--dry-run] [--remove-extra]
 //   node dist/node/admin.js files-copy --from r2 --to disk --app-is-stopped [--dry-run] [--remove-extra]
 //
@@ -62,7 +63,7 @@ import { makeFileStores, siteDirect, siteFileStores, type FileStoreSettings, typ
 import { directSweepLines, dueDirect, resolveUnreadable, sweepDirectAll, unreadableLine } from "../direct-record.ts";
 import { noteJobEnded, noteJobRan } from "../job-runs.ts";
 import { auditTrimCounts, billingCounts, directCounts, monitorCounts, storageCounts } from "../job-counts.ts";
-import { commandRunEnded, commandRunStarted, forcedRunStarted, jobsStarted, type Counts, type ScheduledJob } from "../jobs.ts";
+import { LEASE_HOSTING_MS, commandRunEnded, commandRunStarted, commandState, forcedRunStarted, stopJobs, type Counts, type ScheduledJob } from "../jobs.ts";
 import { JOB_WORDS } from "../monitor-mail.ts";
 import { runTick, type JobRunner } from "../tick.ts";
 import { byPrefix, checkMarkers, holdsOtherKind, listFor, mirror, r2Probe, readMarker, reasonWords, writeMarker, type Listing, type MarkerCheck, type MirrorCounts } from "./file-tools.ts";
@@ -265,7 +266,9 @@ const usage = (name: string): string[] => [
   "  monitor --forget-safety-copy",
   "      After the safety copy was retired on purpose (its Worker, its status file and its install marker removed): forget that it was ever seen, so the monitor says \"not set up\" for it again instead of alarming.",
   "  tick",
-  "      Run what the schedule says is due: the monitor, the billing sweep, the storage sweep, the audit trim and the upload clean-up, each as often and at the time the Admin page's Scheduled jobs card sets, each at most once per slot. Prints each job's lines and how many ran. Run it every 15 minutes, from one cron line, through cpanel.sh admin or in the container (process 1 is the app); until an admin presses Start on the card it only notes that it ran. Once started, the four commands above no longer run their job without --force, and say so.",
+  "      Run what the schedule says is due: the monitor, the billing sweep, the storage sweep, the audit trim and the upload clean-up, each as often and at the time the Admin page's Scheduled jobs card sets, each at most once per slot. Prints each job's lines and how many ran. Run it every 15 minutes, from one cron line, through cpanel.sh admin or in the container (process 1 is the app); until an admin presses Start on the card it only notes that it ran. Once started, the four commands above no longer run their job without --force, and say so, unless the timer has not ticked for 45 minutes.",
+  "  jobs-stop",
+  "      The way back from Start: the scheduled jobs are stopped, the tick only notes that it ran, and the four commands above run their jobs again. Recorded in the audit record.",
   "  files-copy --from disk --to r2 --app-is-stopped [--dry-run] [--remove-extra --expect-extra <n>]",
   "  files-copy --from r2 --to disk --app-is-stopped [--dry-run] [--remove-extra --expect-extra <n>]",
   "      Copy the files to the side the site does not serve from now: the data folder's private files and the private bucket, its public files and the public bucket, never one into the other. Each file is copied with its type and cache control and read back to compare its size and SHA-256; one already the same is left alone, so it can be run again. A file at the destination that the source does not hold is counted and left in place. Prints counts. It refuses to write to the side FILE_STORE names, and to run before r2-check has marked both buckets. Run it only with the app stopped, and say so with --app-is-stopped: a copy while files are being written can leave a deleted file, or a picture of a tour just made restricted, behind at the destination. With --dry-run, counts what it would do and changes nothing.",
@@ -397,6 +400,7 @@ type Parsed =
   | { kind: "monitor"; force: boolean }
   | { kind: "monitor-forget" }
   | { kind: "tick" }
+  | { kind: "jobs-stop" }
   | FilesCopy;
 
 type FilesCopy = { kind: "files-copy"; from: "disk" | "r2"; to: "disk" | "r2"; dryRun: boolean; stopped: boolean; removeExtra: boolean; expectExtra: number | null };
@@ -453,6 +457,7 @@ function parseArgs(argv: readonly string[]): Parsed | null {
   }
   if (argv[0] === "files-copy") return parseFilesCopy(argv.slice(1));
   if (argv[0] === "tick") return argv.length === 1 ? { kind: "tick" } : null;
+  if (argv[0] === "jobs-stop") return argv.length === 1 ? { kind: "jobs-stop" } : null;
   // The terms commands take words, not options: exactly these shapes and nothing more.
   if (argv[0] === "terms") {
     if (argv.length === 2 && argv[1] === "list") return { kind: "terms-list" };
@@ -652,6 +657,16 @@ export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (lin
       return 1;
     }
     const deps: Deps = { db, drafts: NO_FILES, pub: NO_FILES, config, now: () => Date.now() };
+
+    if (parsed.kind === "jobs-stop") {
+      if ((await db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [JOBS_MIGRATION])) === null) {
+        out(SAID.older);
+        return 1;
+      }
+      const r = await stopJobs(deps);
+      out(r === "stopped" ? TICK_SAID.stopped : TICK_SAID.notStartedStop);
+      return 0;
+    }
 
     if (parsed.kind === "tick") {
       // Run as its own file where process 1 is not the app, the trim's settings cannot be known: nothing runs.
@@ -863,19 +878,25 @@ async function billingRun(dryRun: boolean, db: NodeDb, config: Config, env: Node
  * the timer job "direct-sweep" (src/job-runs.ts); a dry run counts what is due and changes nothing. With the files on
  * disk it makes no call and says nothing. Prints the lines, counts only. Exit 0 when the sweep ran.
  */
-async function storageSweepCommand(how: How, db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
-  // Once the scheduled jobs are started, the tick runs both halves: one line, nothing run.
-  if (how === "timer" && (await jobsStarted(db))) {
-    out(TICK_SAID.byTick("storage-sweep"));
-    return 0;
+async function storageSweepCommand(how: How | "fallback", db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
+  // Once the scheduled jobs are started, the tick runs both halves: one line, nothing run (unless the timer stopped).
+  if (how === "timer") {
+    const state = await commandState(db, Date.now());
+    if (state.started && !state.timerStopped) {
+      out(TICK_SAID.byTick("storage-sweep"));
+      return 0;
+    }
+    if (state.timerStopped) out(TICK_SAID.timerStopped("storage-sweep"));
+    how = "fallback";
   }
   const fileSettings = fileSettingsOrSay(env, out);
   if (fileSettings === null) return 1;
   const dryRun = how === "dry";
+  const recordAs: How | "fallback" = how;
   // Each half is recorded as its own scheduled job (Plan 7c): the storage sweep, then the clean-up where there is one.
-  const code = await recorded(db, "storage-sweep", how, out, () => storageRun(dryRun, db, config, env, fileSettings, opts, out));
+  const code = await recorded(db, "storage-sweep", recordAs, out, () => storageRun(dryRun, db, config, env, fileSettings, opts, out));
   if (siteDirect(fileSettings, opts.r2) === undefined) return code;
-  await recorded(db, "direct-sweep", how, out, () => directRun(dryRun, db, config, fileSettings, opts, out));
+  await recorded(db, "direct-sweep", recordAs, out, () => directRun(dryRun, db, config, fileSettings, opts, out));
   return code;
 }
 
@@ -946,14 +967,20 @@ const howOf = (p: { dryRun: boolean; force: boolean }): How => (p.dryRun ? "dry"
  * the tick runs the job, so it runs nothing and says so in one line (exit 0). With --force: by hand,
  * recorded as such, only while no run of the job holds its mark. Recording never fails the command.
  */
-async function recorded(db: NodeDb, job: ScheduledJob, how: How, out: (line: string) => void, work: () => Promise<RunDone>, now: () => number = () => Date.now()): Promise<number> {
+async function recorded(db: NodeDb, job: ScheduledJob, how: How | "fallback", out: (line: string) => void, work: () => Promise<RunDone>, now: () => number = () => Date.now()): Promise<number> {
   const clock = { db, now };
   let started: number | null = null;
-  if (how === "timer") {
-    if (await jobsStarted(db)) {
+  if (how === "fallback") {
+    // storage-sweep said its line already: it runs, with the normal claim.
+    started = await commandRunStarted(clock, job);
+  } else if (how === "timer") {
+    const state = await commandState(db, now());
+    if (state.started && !state.timerStopped) {
       out(TICK_SAID.byTick(job));
       return 0;
     }
+    // Started, but the timer stopped: this line runs its job after all, and says so.
+    if (state.timerStopped) out(TICK_SAID.timerStopped(job));
     started = await commandRunStarted(clock, job);
   } else if (how === "force") {
     const forced = await forcedRunStarted(clock, job);
@@ -982,6 +1009,9 @@ export const TICK_SAID = {
   ran: (n: number, failed: number) => `Tick done. Jobs run: ${n}. Failed: ${failed}.`,
   byTick: (job: ScheduledJob) => `${JOB_WORDS[job === "direct-sweep" ? "storage-sweep" : job]} is run by the scheduled jobs now; this line can be removed. Use --force to run it by hand.`,
   busy: (job: ScheduledJob) => `${JOB_WORDS[job]} is running just now. Nothing was done; run this again in a minute.`,
+  timerStopped: (job: ScheduledJob) => `${JOB_WORDS[job === "direct-sweep" ? "storage-sweep" : job]}: the timer has not ticked for 45 minutes, so this line ran it.`,
+  stopped: "The scheduled jobs are stopped: the tick only notes that it ran, and the separate commands run their jobs again.",
+  notStartedStop: "The scheduled jobs were not started. Nothing was changed.",
   unknown:
     "tick could not tell what the running app uses for AUDIT_TRIM and AUDIT_KEEP_DAYS: run as its own file it reads them only from the environment of process 1, which here cannot be read or is not the app's own server. Nothing was run. On shared hosting run it as cpanel.sh admin tick, which reads the settings file.",
 } as const;
@@ -994,6 +1024,7 @@ export const TICK_SAID = {
  */
 async function tickCommand(db: NodeDb, config: Config, env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
   const now = opts.now ?? (() => Date.now());
+  let trimRefused = false;
   const ran = (done: RunDone): Counts => {
     if (done.code !== 0 || done.counts === null) throw new Error("tick: the job could not run");
     return done.counts;
@@ -1017,19 +1048,21 @@ async function tickCommand(db: NodeDb, config: Config, env: NodeJS.ProcessEnv, o
       }
       const done = await auditRun(trial, false, { db, drafts: NO_FILES, pub: NO_FILES, config, now: () => Date.now() }, env, out, opts);
       if (done.counts === null || (done.outcome ?? (done.code === 0 ? "ok" : "failed")) !== "ok") throw new Error("tick: the job could not run");
+      // Stopped by a safety limit (or a setting it cannot use): its record says why, and the tick exits 1 as the command does, so cron reports it.
+      if (done.code !== 0) trimRefused = true;
       // Its own cap of a run a day: the rest waits for its next slot, never the next tick.
       return { ...done.counts, more: 0 };
     },
     "direct-sweep": async ({ trial }) => ran(await directRun(trial, db, config, files(), opts, out)),
   };
-  const r = await runTick({ db, drafts: NO_FILES, pub: NO_FILES, config, now }, runners, { maxJobs: Number.MAX_SAFE_INTEGER, budget: null, log: out, error: out });
+  const r = await runTick({ db, drafts: NO_FILES, pub: NO_FILES, config, now }, runners, { maxJobs: Number.MAX_SAFE_INTEGER, budget: null, leaseMs: LEASE_HOSTING_MS, log: out, error: out });
   if (!r.started) {
     out(TICK_SAID.notStarted);
     return 0;
   }
   const failed = r.ran.filter((x) => x.outcome === "failed").length;
   out(r.ran.length === 0 ? TICK_SAID.nothing : TICK_SAID.ran(r.ran.length, failed));
-  return failed > 0 ? 1 : 0;
+  return failed > 0 || trimRefused ? 1 : 0;
 }
 
 /** What audit-hold says: fixed lines, and functions for the lines with a workspace id and a time. */

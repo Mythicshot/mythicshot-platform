@@ -33,6 +33,7 @@ import {
 } from "../src/jobs.ts";
 import type { Deps } from "../src/ports.ts";
 import { END_CALLS, TICK_NOT_READY, runTick, type JobRunner } from "../src/tick.ts";
+import { LEASE_HOSTING_MS, LEASE_WORKER_MS, commandState, releaseStatements, tickStatement } from "../src/jobs.ts";
 
 /** Monday 30 Nov 2026 09:00 UTC, on a quarter hour. */
 const T0 = Date.UTC(2026, 10, 30, 9, 0);
@@ -350,35 +351,47 @@ describe("a deliberate start", () => {
     expect(await s.deps.db.first("SELECT last_at, started_at, started_by FROM job_tick")).toEqual({ last_at: T0, started_at: null, started_by: null });
   });
 
-  it("Start is refused unless a tick was noted in the last 20 minutes; it takes every job's slot in progress without running it, so each first runs at its next slot, and is audited", async () => {
+  it("Start needs a real timer: the last two ticks both within 40 minutes and at least 4 minutes apart; it is audited and takes each job's slot in progress only once half its period has passed", async () => {
     const s = await clocked(false);
     const admin = await seedAccount(s.deps, { username: "cowfee", admin: true });
     expect(await startJobs(s.deps, admin.userId)).toBe("no_tick");
-    await s.deps.db.run("INSERT INTO job_tick (id, last_at) VALUES (1, ?)", [T0 - 21 * MINUTE_MS]);
-    expect(await startJobs(s.deps, admin.userId)).toBe("no_tick");
-    s.set(T0 + 7 * MINUTE_MS);
+    // One tick typed by hand: refused.
+    s.set(T0 - 8 * MINUTE_MS);
     await runTick(s.deps, stand().runners, { maxJobs: 10, budget: null, ...quiet });
+    expect(await startJobs(s.deps, admin.userId)).toBe("no_tick");
+    // Two ticks two minutes apart: refused.
+    s.set(T0 - 6 * MINUTE_MS);
+    await runTick(s.deps, stand().runners, { maxJobs: 10, budget: null, ...quiet });
+    expect(await startJobs(s.deps, admin.userId)).toBe("no_tick");
+    // Two ticks a timer apart, but the earlier one more than 40 minutes ago: refused.
+    s.set(T0 + 40 * MINUTE_MS);
+    await runTick(s.deps, stand().runners, { maxJobs: 10, budget: null, ...quiet });
+    expect(await startJobs(s.deps, admin.userId)).toBe("no_tick");
+    // Two ticks 15 minutes apart, both recent: started.
+    s.set(T0 + 55 * MINUTE_MS);
+    await runTick(s.deps, stand().runners, { maxJobs: 10, budget: null, ...quiet });
+    s.set(T0 + 7 * MINUTE_MS + HOUR);
     expect(await startJobs(s.deps, admin.userId)).toBe("started");
     expect(await startJobs(s.deps, admin.userId)).toBe("already");
-    expect(await s.deps.db.first("SELECT started_at, started_by FROM job_tick")).toEqual({ started_at: T0 + 7 * MINUTE_MS, started_by: admin.userId });
+    expect(await s.deps.db.first("SELECT started_at, started_by FROM job_tick")).toEqual({ started_at: T0 + 7 * MINUTE_MS + HOUR, started_by: admin.userId });
     expect(await s.deps.db.all("SELECT event, user_id FROM audit WHERE event = 'jobs_started'")).toEqual([{ event: "jobs_started", user_id: admin.userId }]);
-    // 09:07: the Monitor's 09:00 slot, the clean-up's 09:00 slot and the daily jobs' slots of yesterday are taken.
+    // 10:07: every job's slot in progress began less than half its period ago (the daily jobs' at 09:15, 09:30 and
+    // 09:45 today) and nothing ran in it: none is taken, so the next tick runs each for its slot of today.
     const rows = await readSchedule(s.deps.db);
-    expect(Object.fromEntries(rows.map((r) => [r.job, r.claimed_slot]))).toEqual({
-      monitor: T0,
-      "billing-sweep": T0 - DAY + 15 * MINUTE_MS,
-      "storage-sweep": T0 - DAY + 30 * MINUTE_MS,
-      "audit-trim": T0 - DAY + 45 * MINUTE_MS,
-      "direct-sweep": T0,
-    });
+    expect(rows.map((r) => r.claimed_slot)).toEqual([null, null, null, null, null]);
     const { runs, runners } = stand();
-    s.set(T0 + 10 * MINUTE_MS);
+    s.set(T0 + HOUR + 10 * MINUTE_MS);
     await runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet });
-    expect(runs).toEqual([]);
-    // The next slots: the clean-up at 09:15 with the billing sweep's daily slot.
-    s.set(T0 + 15 * MINUTE_MS);
-    await runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet });
-    expect(runs.map((r) => r.job)).toEqual(["direct-sweep", "billing-sweep"]);
+    expect(runs.map((r) => r.job)).toEqual(["monitor", "billing-sweep", "storage-sweep", "audit-trim", "direct-sweep"]);
+    // Started at 23:00 instead, the daily jobs' slots of 09:15 to 09:45 are more than half a day past: taken, they run tomorrow.
+    await s.deps.db.run("UPDATE job_tick SET started_at = NULL, started_by = NULL");
+    await s.deps.db.run("UPDATE job_schedule SET claimed_slot = NULL");
+    for (const t of [T0 + 13 * HOUR + 45 * MINUTE_MS, T0 + 14 * HOUR]) {
+      s.set(t);
+      await s.deps.db.run(tickStatement(t).sql, tickStatement(t).params);
+    }
+    expect(await startJobs(s.deps, admin.userId)).toBe("started");
+    expect((await readSchedule(s.deps.db)).slice(1, 4).map((r) => r.claimed_slot)).toEqual([T0 + 15 * MINUTE_MS, T0 + 30 * MINUTE_MS, T0 + 45 * MINUTE_MS]);
   });
 });
 
@@ -446,7 +459,7 @@ describe("a paused job really stops", () => {
 });
 
 describe("a run that never ended", () => {
-  it("is recorded as failed, as one that did not finish, at the next tick after the lease, and its job runs again", async () => {
+  it("is recorded as failed, as one that did not finish, at the next tick after the lease (2 hours on the Worker, 6 on the hosting), and its job runs again", async () => {
     const s = await clocked();
     for (const job of SCHEDULED_JOBS) await setRow(s.deps, job, "claimed_slot = ?", [T0 + DAY]);
     // The clean-up started at 06:00 and its process was stopped.
@@ -454,15 +467,27 @@ describe("a run that never ended", () => {
     await s.deps.db.run(startStatement("direct-sweep", started, "timer").sql, startStatement("direct-sweep", started, "timer").params);
     await setRow(s.deps, "direct-sweep", "running_since = ?, claimed_slot = ?", [started, started]);
     const { runs, runners } = stand();
+    // On the hosting, three hours is within its lease: it still holds.
     await runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet });
+    expect(runs).toEqual([]);
+    expect(LEASE_HOSTING_MS).toBe(6 * HOUR);
+    expect(LEASE_WORKER_MS).toBe(2 * HOUR);
+    // On the Worker it is past the lease.
+    await runTick(s.deps, runners, { maxJobs: 10, budget: SUBREQUEST_BUDGET, leaseMs: LEASE_WORKER_MS, ...quiet });
     expect((await history(s.deps, "direct-sweep"))[0]).toEqual({ job: "direct-sweep", started_at: started, ended_at: T0, outcome: "failed", started_by: "timer", summary: '{"unfinished":1}' });
     expect(runs.map((r) => r.job)).toEqual(["direct-sweep"]);
   });
 
-  it("a mark ahead of the clock (the clock went back) never holds a job: it is released at once", async () => {
+  it("a mark a minute ahead of the clock holds; a mark a day ahead (the clock went back) is released at once", async () => {
     const s = await clocked();
     for (const job of SCHEDULED_JOBS) await setRow(s.deps, job, "claimed_slot = ?", [T0 + DAY]);
-    const ahead = T0 + 3_600_000;
+    await setRow(s.deps, "direct-sweep", "running_since = ?, claimed_slot = ?", [T0 + 60_000, T0 - 15 * MINUTE_MS]);
+    expect(stateOf((await readSchedule(s.deps.db)).find((r) => r.job === "direct-sweep")!, T0).running).toBe(true);
+    const held = stand();
+    await runTick(s.deps, held.runners, { maxJobs: 10, budget: null, ...quiet });
+    expect(held.runs).toEqual([]);
+    expect((await readSchedule(s.deps.db)).find((r) => r.job === "direct-sweep")!.running_since).toBe(T0 + 60_000);
+    const ahead = T0 + DAY;
     await s.deps.db.run(startStatement("direct-sweep", ahead, "timer").sql, startStatement("direct-sweep", ahead, "timer").params);
     await setRow(s.deps, "direct-sweep", "running_since = ?, claimed_slot = ?", [ahead, T0 - 15 * MINUTE_MS]);
     expect(stateOf((await readSchedule(s.deps.db)).find((r) => r.job === "direct-sweep")!, T0).running).toBe(false);
@@ -471,6 +496,106 @@ describe("a run that never ended", () => {
     expect(runs.map((r) => r.job)).toEqual(["direct-sweep"]);
     expect((await history(s.deps, "direct-sweep")).find((h) => h.started_at === ahead)).toMatchObject({ ended_at: ahead, outcome: "failed", summary: '{"unfinished":1}' });
   });
+
+  it("an overlapping tick that read its time before another tick claimed a job never releases that live run, and starts no second run beside it", async () => {
+    const s = await clocked();
+    for (const job of SCHEDULED_JOBS) await setRow(s.deps, job, "claimed_slot = ?", [job === "audit-trim" ? T0 - 2 * DAY + 45 * MINUTE_MS : T0 + DAY]);
+    // Tick B starts first, at 09:00, and is held at its read of the schedule.
+    let releaseRead!: () => void;
+    const readHeld = new Promise<void>((r) => (releaseRead = r));
+    const realAll = s.deps.db.all.bind(s.deps.db);
+    let holdNext = true;
+    const depsB: typeof s.deps = { ...s.deps, db: { ...s.deps.db, all: async (sql: string, params?: (string | number | null)[]) => {
+      if (holdNext && sql.includes("FROM job_schedule")) {
+        holdNext = false;
+        await readHeld;
+      }
+      return realAll(sql, params);
+    } } as typeof s.deps.db };
+    const ran: string[] = [];
+    let finishA!: () => void;
+    const aHeld = new Promise<void>((r) => (finishA = r));
+    const runners: Partial<Record<ScheduledJob, JobRunner>> = { "audit-trim": async () => {
+      ran.push("audit-trim");
+      if (ran.length === 1) await aHeld;
+      return {};
+    } };
+    const tickB = runTick(depsB, runners, { maxJobs: 10, budget: null, ...quiet });
+    await new Promise((r) => setTimeout(r, 20));
+    // Tick A, a second later, claims the trim and starts it; it is still running.
+    s.set(T0 + 1000);
+    const tickA = runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ran).toEqual(["audit-trim"]);
+    // Tick B goes on: A's run is not released, and no second run starts.
+    releaseRead();
+    await tickB;
+    expect(ran).toEqual(["audit-trim"]);
+    expect((await readSchedule(s.deps.db)).find((r) => r.job === "audit-trim")!.running_since).toBe(T0 + 1000);
+    expect((await history(s.deps, "audit-trim")).map((h) => h.outcome)).toEqual([null]);
+    finishA();
+    await tickA;
+    expect((await history(s.deps, "audit-trim")).map((h) => h.outcome)).toEqual(["ok"]);
+  });
+
+  it("the release itself holds only while the mark is still the stale one it read (compare and set)", async () => {
+    const s = await clocked();
+    const stale = T0 - 7 * HOUR;
+    await setRow(s.deps, "direct-sweep", "running_since = ?", [stale]);
+    const rows = await readSchedule(s.deps.db);
+    // Another run took the job meanwhile: a fresh mark.
+    await setRow(s.deps, "direct-sweep", "running_since = ?", [T0]);
+    await s.deps.db.batch(releaseStatements(rows, T0, LEASE_HOSTING_MS));
+    expect((await readSchedule(s.deps.db)).find((r) => r.job === "direct-sweep")!.running_since).toBe(T0);
+  });
+});
+
+describe("the switch from the separate commands to the tick", () => {
+  // Two full days across a Start, the tick every 15 minutes (it only notes itself before the Start), the old lines
+  // of the daily jobs at one time of day and the Monitor's at :07. A run counts for the slot nearest to it.
+  for (const line of [[4, 17], [9, 13], [9, 17], [23, 50]] as const) {
+    for (const startAt of [[3, 0], [9, 14], [9, 16], [12, 0], [23, 55]] as const) {
+      it(`old lines at ${line[0]}:${String(line[1]).padStart(2, "0")} UTC, Start at ${startAt[0]}:${String(startAt[1]).padStart(2, "0")}: every job runs exactly once in each of its slots, never none, never twice`, async () => {
+        const s = await clocked(false);
+        const admin = await seedAccount(s.deps, { admin: true });
+        const runs: { job: ScheduledJob; at: number }[] = [];
+        const runners: Partial<Record<ScheduledJob, JobRunner>> = {};
+        for (const job of SCHEDULED_JOBS) runners[job] = async ({ deps }) => (runs.push({ job, at: deps.now() }), {});
+        const begin = Date.UTC(2026, 10, 29, 0, 0);
+        const startTime = Date.UTC(2026, 10, 30, startAt[0], startAt[1]);
+        const end = Date.UTC(2026, 11, 2, 0, 0);
+        const events: { at: number; what: string }[] = [];
+        for (let t = begin; t < end; t += 15 * MINUTE_MS) events.push({ at: t, what: "tick" });
+        for (let d = 0; d < 3; d++) events.push({ at: begin + d * DAY + (line[0] * 60 + line[1]) * MINUTE_MS, what: "daily" });
+        for (let h = 0; h < 72; h++) events.push({ at: begin + h * HOUR + 7 * MINUTE_MS, what: "monitor" });
+        events.push({ at: startTime + 1, what: "start" });
+        events.sort((a, b) => a.at - b.at);
+        const oldLine = async (job: ScheduledJob) => {
+          const state = await commandState(s.deps.db, s.now());
+          if (state.started && !state.timerStopped) return;
+          const started = await commandRunStarted(s.deps, job);
+          runs.push({ job, at: s.now() });
+          await commandRunEnded(s.deps, job, started, "ok", {});
+        };
+        for (const e of events) {
+          s.set(e.at);
+          if (e.what === "tick") await runTick(s.deps, runners, { maxJobs: 10, budget: null, ...quiet });
+          else if (e.what === "start") expect(await startJobs(s.deps, admin.userId)).toBe("started");
+          else if (e.what === "monitor") await oldLine("monitor");
+          else for (const job of ["billing-sweep", "storage-sweep", "audit-trim"] as const) await oldLine(job);
+        }
+        for (const row of await readSchedule(s.deps.db)) {
+          const half = (row.every_minutes * MINUTE_MS) / 2;
+          // The clean-up has no old line: its slots count from the Start. The others' from the first full day.
+          const from = row.job === "direct-sweep" ? slotAfter(startTime, row.every_minutes, row.at_minute) : slotAfter(begin + DAY, row.every_minutes, row.at_minute);
+          for (let slot = from; slot + half < end - 15 * MINUTE_MS; slot = slotAfter(slot, row.every_minutes, row.at_minute)) {
+            const mine = runs.filter((r) => r.job === row.job && r.at >= slot - half && r.at < slot + half);
+            expect(mine.length, `${row.job}, the slot at ${new Date(slot).toISOString()}`).toBe(1);
+          }
+        }
+      });
+    }
+  }
 });
 
 describe("a separate hosting command counts as its slot's run", () => {

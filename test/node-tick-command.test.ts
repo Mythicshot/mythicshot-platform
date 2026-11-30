@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { SCHEDULED_JOBS, readSchedule, stateOf } from "../src/jobs.ts";
+import { SCHEDULED_JOBS, readSchedule, slotAtOrBefore, stateOf } from "../src/jobs.ts";
 import { TICK_SAID, runAdmin } from "../src/node/admin.ts";
 import { NodeDb } from "../src/node/db.ts";
 import { migrate } from "../src/node/migrate.ts";
@@ -188,7 +188,8 @@ describe("the separate commands, still run by their own cron lines", () => {
     const now = Date.now();
     for (const job of ["storage-sweep", "billing-sweep", "audit-trim", "monitor"] as const) {
       const row = rows.find((r) => r.job === job)!;
-      expect(row.claimed_slot!, job).toBeGreaterThan(now);
+      // Its run counts for the slot nearest to it: the one it ran in, or the next when that is less than half a period away.
+      expect(row.claimed_slot!, job).toBeGreaterThanOrEqual(slotAtOrBefore(now, row.every_minutes, row.at_minute));
       expect(stateOf(row, now), job).toMatchObject({ due: false, late: false, running: false });
     }
     // A tick meanwhile (before an admin starts the scheduled jobs) only notes that it ticked.
@@ -218,6 +219,47 @@ describe("the separate commands, still run by their own cron lines", () => {
     for (let i = 0; i < 3; i++) exec(s.dir, "INSERT INTO audit (id, at, event) VALUES (?, ?, 'signin')", [`aud_${String(i).repeat(24)}`, Date.now() - 400 * 86_400_000]);
     const r = await run({ ...s.env, AUDIT_TRIM: "on" }, ["audit-trim"]);
     expect(r.code).toBe(1);
+    expect(rowsOf(s.dir, "SELECT outcome, summary FROM job_history WHERE job = 'audit-trim'")).toEqual([{ outcome: "ok", summary: '{"would_remove":3,"refused":1}' }]);
+  });
+
+  it("after Start, with no tick for 45 minutes, a separate command runs its job after all, with the normal claim, and says so", async () => {
+    const s = await site();
+    // Started an hour ago; the last tick an hour ago too.
+    start(s.dir, Date.now() - 3_600_000);
+    expect(await run(s.env, ["billing-sweep"])).toEqual({ code: 0, lines: ["The billing sweep: the timer has not ticked for 45 minutes, so this line ran it.", "Billing is off on this site, so there is nothing to sweep. Nothing was changed."] });
+    expect(await run(s.env, ["storage-sweep"])).toEqual({ code: 0, lines: ["The storage sweep: the timer has not ticked for 45 minutes, so this line ran it.", "Mail is off, so no storage mail was sent. Nothing was changed."] });
+    expect(rowsOf(s.dir, "SELECT job, started_by FROM job_history ORDER BY id")).toEqual([{ job: "billing-sweep", started_by: "timer" }, { job: "storage-sweep", started_by: "timer" }]);
+  });
+
+  it("jobs-stop is the way back: it clears the start, is audited under the operator, and the separate commands run their jobs again", async () => {
+    const s = await site();
+    start(s.dir, Date.now() - 60_000);
+    expect((await run(s.env, ["monitor"])).lines[0]).toMatch(/is run by the scheduled jobs now/);
+    expect(await run(s.env, ["jobs-stop"])).toEqual({ code: 0, lines: ["The scheduled jobs are stopped: the tick only notes that it ran, and the separate commands run their jobs again."] });
+    expect(rowsOf(s.dir, "SELECT started_at, started_by FROM job_tick")).toEqual([{ started_at: null, started_by: null }]);
+    expect(rowsOf(s.dir, "SELECT event, user_id FROM audit WHERE event = 'jobs_stopped'")).toEqual([{ event: "jobs_stopped", user_id: "usr_000000000000000000000000" }]);
+    expect(await run(s.env, ["jobs-stop"])).toEqual({ code: 0, lines: ["The scheduled jobs were not started. Nothing was changed."] });
+    expect((await run(s.env, ["storage-sweep"])).lines).toEqual(["Mail is off, so no storage mail was sent. Nothing was changed."]);
+    expect((await run(s.env, ["tick"])).lines).toEqual([TICK_SAID.notStarted]);
+    expect((await run(s.env, ["jobs-stop", "now"])).code).toBe(2);
+  });
+
+  it("when the start cannot be read for any reason but a missing table, a separate command fails closed: it does not run its job", async () => {
+    const { commandState } = await import("../src/jobs.ts");
+    const broken = { first: async () => { throw new Error("database disk image is malformed"); } };
+    expect(await commandState(broken, Date.now())).toEqual({ started: true, timerStopped: false });
+    const missing = { first: async () => { throw new Error("no such table: job_tick"); } };
+    expect(await commandState(missing, Date.now())).toEqual({ started: false, timerStopped: false });
+  });
+
+  it("a trim stopped by its safety limit from the tick keeps its record ok with its reason, and the tick exits 1 as the command does", async () => {
+    const s = await site();
+    start(s.dir);
+    for (const job of SCHEDULED_JOBS) exec(s.dir, "UPDATE job_schedule SET claimed_slot = ? WHERE job = ?", [job === "audit-trim" ? 0 : T0 + 86_400_000, job]);
+    for (let i = 0; i < 3; i++) exec(s.dir, "INSERT INTO audit (id, at, event) VALUES (?, ?, 'signin')", [`aud_${String(i).repeat(24)}`, Date.now() - 400 * 86_400_000]);
+    const r = await run({ ...s.env, AUDIT_TRIM: "on" }, ["tick"], T0);
+    expect(r.code).toBe(1);
+    expect(r.lines.at(-1)).toBe("Tick done. Jobs run: 1. Failed: 0.");
     expect(rowsOf(s.dir, "SELECT outcome, summary FROM job_history WHERE job = 'audit-trim'")).toEqual([{ outcome: "ok", summary: '{"would_remove":3,"refused":1}' }]);
   });
 

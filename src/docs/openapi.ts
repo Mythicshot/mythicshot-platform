@@ -2394,13 +2394,13 @@ function paths(): OpenApiDoc["paths"] {
       post: {
         tags: ["Admin"],
         summary: "Start the scheduled jobs",
-        description: `For the site's admin: from now on the tick runs the scheduled jobs, and the hosting's separate commands (monitor, billing-sweep, storage-sweep, audit-trim) no longer run their job without --force. Until then the tick only notes that it ran. Refused unless a tick was noted in the last 20 minutes, so jobs no timer would run cannot be started. Every job's slot in progress counts as taken, so nothing runs out of its schedule: each job first runs at its next slot. In the audit record as jobs_started, with the admin's id. Already started: 200, and nothing changes. The body is not read. ${NOT_FROM_THE_PAGE}`,
+        description: `For the site's admin: from now on the tick runs the scheduled jobs, and the hosting's separate commands (monitor, billing-sweep, storage-sweep, audit-trim) no longer run their job without --force. Until then the tick only notes that it ran. Refused unless the last two ticks were both noted within the last 40 minutes and at least 4 minutes apart, so jobs no timer would run cannot be started. A job's slot in progress counts as taken once half its period has passed; before that, a slot nothing ran in is run by the next tick, so no slot is lost and none runs twice across the switch. In the audit record as jobs_started, with the admin's id. Already started: 200, and nothing changes. The body is not read. ${NOT_FROM_THE_PAGE}`,
         operationId: "adminStartJobs",
         security: SESSION,
         responses: {
           "200": answer("They are started.", ref("JobsStarted")),
           "404": answer("Anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, a session on the tours address, a change from another origin or without the anti-forgery header. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
-          "409": refusal("no_tick: no tick was noted in the last 20 minutes: add the timer first, then start. not_ready: the site's database does not have the schedule yet.", "no_tick", "not_ready"),
+          "409": refusal("no_tick: no timer is ticking: the last two ticks must both be within the last 40 minutes and at least 4 minutes apart. Add the timer first, then start. not_ready: the site's database does not have the schedule yet.", "no_tick", "not_ready"),
           "429": { description: "Too many changes by this admin in a short time. Nothing was started.", headers: retryAfter, content: json(someDetail("rate_limited")) },
         },
       },

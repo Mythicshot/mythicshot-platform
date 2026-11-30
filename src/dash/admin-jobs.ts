@@ -188,6 +188,10 @@ export const JOBS_TEXT = `    jobMonitor: "Monitor",
     inProgressMany: " removals still in progress",
     stoppedOne: "1 removal stopped for you to look at",
     stoppedMany: " removals stopped for you to look at",
+    removalOffOne: "1 removal waits: removal is switched off",
+    removalOffMany: " removals wait: removal is switched off",
+    warnUnconfirmedOne: "1 warning never confirmed",
+    warnUnconfirmedMany: " warnings never confirmed",
     heldOne: "1 removal held back",
     heldMany: " removals held back",
     cappedOne: "1 left over this run's cap",
@@ -222,8 +226,8 @@ export const JOBS_JS = `
   var JOB_NAMES = ["monitor", "billing-sweep", "storage-sweep", "audit-trim", "direct-sweep"];
   var JOB_KEY = { "monitor": "Monitor", "billing-sweep": "Billing", "storage-sweep": "Storage", "audit-trim": "Trim", "direct-sweep": "Direct" };
   var MINUTE = 60000;
-  // A run's mark holds for two hours (src/jobs.ts, RUNNING_STALE_MS); the timer counts as stopped after 45 minutes without a tick (TICK_STOPPED_MS).
-  var LEASE_MS = 2 * 3600000;
+  // A run's mark holds for at most six hours (src/jobs.ts, LEASE_HOSTING_MS; two on the Worker); the timer counts as stopped after 45 minutes without a tick (TICK_STOPPED_MS).
+  var LEASE_MS = 6 * 3600000;
   var STOPPED_MS = 45 * MINUTE;
   var MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   var jobQ = Dash.question({ backdrop: "job-dialog", box: "job-box", role: "dialog", title: "job-title", message: "job-message", behind: BEHIND, fields: ["job-on", "job-often", "job-at"], buttons: ["job-trial", "job-run", "job-past", "job-cancel", "job-save"], lock: "disabled" });
@@ -338,6 +342,8 @@ export const JOBS_JS = `
           ["in_progress", TEXT.inProgressOne, TEXT.inProgressMany],
           ["stopped", TEXT.stoppedOne, TEXT.stoppedMany],
           ["held", TEXT.heldOne, TEXT.heldMany],
+          ["removal_off", TEXT.removalOffOne, TEXT.removalOffMany],
+          ["unconfirmed", TEXT.warnUnconfirmedOne, TEXT.warnUnconfirmedMany],
           ["capped", TEXT.cappedOne, TEXT.cappedMany],
         ]);
         if (out.length === 1 && jobCount(c, "warned") > 0) out[0] += TEXT.nothingRemoved;

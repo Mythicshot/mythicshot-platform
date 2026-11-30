@@ -1067,7 +1067,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await patch("billing-sweep", { enabled: true, every_minutes: 720, at_minute: 600 }), 409, "not_started");
     refused(await run("billing-sweep", { trial: false }), 409, "not_started");
     refused(await start(), 409, "no_tick");
-    await deps.db.run("INSERT INTO job_tick (id, last_at) VALUES (1, ?)", [deps.now() - 60_000]);
+    await deps.db.run("INSERT INTO job_tick (id, last_at, prev_at) VALUES (1, ?, ?)", [deps.now() - 60_000, deps.now() - 16 * 60_000]);
     expect((await start()).json).toEqual({ started: true, changed: true });
     // A run of each kind, so the list and the past runs answer one with its counts and one without.
     for (const [by, outcome, summary] of [["timer", "ok", '{"warned":2}'], ["trial", "trial", '{"would_warn":1}'], ["timer", "failed", null]] as const) {

@@ -346,7 +346,7 @@ function fillJobs(f: Filler, adminUser: string): void {
       f.put("job_history", "INSERT INTO job_history (job, started_at, ended_at, outcome, started_by, summary) VALUES (?, ?, ?, 'ok', 'timer', ?)", [job, started, started + 4_000, '{"looked":120,"warned":2,"held":1}'], true);
     }
   }
-  f.put("job_tick", "INSERT INTO job_tick (id, last_at, started_at, started_by) VALUES (1, ?, ?, ?)", [NOW - 600_000, NOW - 7 * DAY, adminUser]);
+  f.put("job_tick", "INSERT INTO job_tick (id, last_at, prev_at, started_at, started_by) VALUES (1, ?, ?, ?, ?)", [NOW - 600_000, NOW - 1_500_000, NOW - 7 * DAY, adminUser]);
 }
 
 /**

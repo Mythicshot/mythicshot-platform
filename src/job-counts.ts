@@ -37,6 +37,8 @@ export function billingCounts(s: SweepSummary): Counts {
     in_progress: s.removalsInProgress,
     stopped: s.removalsStopped,
     would_remove: s.wouldRemove.length,
+    removal_off: s.removal ? 0 : s.dryRun ? s.wouldRemove.length : s.removalOff,
+    unconfirmed: s.unconfirmed,
     held: s.held,
     capped: s.capped,
     mail_off: flag(s.mailOff),

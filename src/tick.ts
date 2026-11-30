@@ -22,7 +22,7 @@
 //   is recorded as failed, as one that did not finish, and its job is free again.
 // - The slot is read from `slotAt` (the Worker's scheduled time), the runs' times from the clock.
 import { metered } from "./budget.ts";
-import { candidatesOf, claimRun, endStatements, holds, isBeforeJobs, readState, releaseStatements, startStatement, tickStatement, type Counts, type ScheduledJob } from "./jobs.ts";
+import { RUNNING_STALE_MS, candidatesOf, claimRun, endStatements, holds, isBeforeJobs, readState, releaseStatements, startStatement, tickStatement, type Counts, type ScheduledJob } from "./jobs.ts";
 import type { Deps } from "./ports.ts";
 
 /** What a job's runner is given: deps on the tick's meter, whether this is a trial run (it must change nothing), the calls made so far (with a budget), and where its lines go. */
@@ -42,6 +42,8 @@ export type TickOptions = {
   budget: number | null;
   /** The time the slots are read at: the Worker's scheduled time. Absent: the clock. */
   slotAt?: number;
+  /** The lease of a run's mark (src/jobs.ts): LEASE_WORKER_MS on the Worker; absent, the hosting's. */
+  leaseMs?: number;
   log?: (line: string) => void;
   error?: (line: string) => void;
 };
@@ -66,8 +68,7 @@ export async function runTick(deps: Deps, runners: Partial<Record<ScheduledJob, 
   const error = opts.error ?? ((l: string) => console.error(l));
   const meter = metered(deps);
   const d = meter.deps;
-  const now = d.now();
-  const slotNow = opts.slotAt ?? now;
+  const lease = opts.leaseMs ?? RUNNING_STALE_MS;
   let state;
   try {
     state = await readState(d.db);
@@ -76,6 +77,9 @@ export async function runTick(deps: Deps, runners: Partial<Record<ScheduledJob, 
     error(TICK_NOT_READY);
     return { ready: false, started: false, ran: [], left: 0, calls: meter.calls() };
   }
+  // The time is read after the schedule: a mark another tick set meanwhile is never ahead of it.
+  const now = d.now();
+  const slotNow = opts.slotAt ?? now;
   const tick = tickStatement(now);
   try {
     await d.db.run(tick.sql, tick.params);
@@ -84,16 +88,16 @@ export async function runTick(deps: Deps, runners: Partial<Record<ScheduledJob, 
   }
   if (state.startedAt === null) return { ready: true, started: false, ran: [], left: 0, calls: meter.calls() };
   let rows = state.rows;
-  const release = releaseStatements(rows, now);
+  const release = releaseStatements(rows, now, lease);
   if (release.length > 0) {
     try {
       await d.db.batch(release);
-      rows = rows.map((r) => (r.running_since !== null && !holds(r.running_since, now) ? { ...r, running_since: null } : r));
+      rows = rows.map((r) => (r.running_since !== null && !holds(r.running_since, now, lease) ? { ...r, running_since: null } : r));
     } catch {
       error("tick: a run that did not finish could not be released");
     }
   }
-  const candidates = candidatesOf(rows, slotNow).filter((c) => runners[c.job] !== undefined);
+  const candidates = candidatesOf(rows, slotNow, lease).filter((c) => runners[c.job] !== undefined);
   const result: TickResult = { ready: true, started: true, ran: [], left: 0, calls: 0 };
   let tried = 0;
   for (const c of candidates) {
@@ -105,7 +109,7 @@ export async function runTick(deps: Deps, runners: Partial<Record<ScheduledJob, 
     const startedAt = d.now();
     let claimed = false;
     try {
-      claimed = await claimRun(d.db, c, startedAt, rows, slotNow);
+      claimed = await claimRun(d.db, c, startedAt, rows, slotNow, lease);
     } catch {
       error(`tick: ${c.job} could not be claimed`);
     }

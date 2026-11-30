@@ -8,8 +8,8 @@
 //
 // Until an admin starts the scheduled jobs, the card shows them with their last runs and a Start button,
 // and the changes and Run now are refused (409 not_started): the hosting's separate commands still run
-// each job then. Start is refused (409 no_tick) unless a tick was noted in the last 20 minutes, so
-// nobody can start jobs that no timer will run.
+// each job then. Start is refused (409 no_tick) unless the last two ticks were both noted within 40
+// minutes and at least 4 minutes apart, so nobody can start jobs that no timer will run.
 //
 // What holds for every route here is what holds for every admin route (src/admin-api.ts): the caller
 // is learnt from `requireAuth(..., { admin: true })` alone, so only the session of a site admin
@@ -174,8 +174,8 @@ export function jobsRoutes(app: Hono, deps: Deps): void {
 
   /**
    * Starts the scheduled jobs: from now on the tick runs them and the hosting's separate commands do not.
-   * Refused (409 no_tick) unless a tick was noted in the last 20 minutes. Every job's slot in progress
-   * counts as taken, so each first runs at its next slot. Audited as jobs_started. Already started: 200,
+   * Refused (409 no_tick) unless a timer ticks (src/jobs.ts, startJobs). A job's slot in progress counts
+   * as taken once half its period has passed. Audited as jobs_started. Already started: 200,
    * nothing written. It reads no body.
    */
   app.post("/api/v1/admin/jobs/start", async (c) => {
