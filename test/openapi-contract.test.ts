@@ -20,7 +20,7 @@
 // Where the description and the code disagree, the code wins: correct src/docs/openapi.ts
 // and run `npm run build:docs`. Never change a route to fit the description.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { makeDeps, seedAccount, seedWorkspace } from "#harness";
+import { HOSTILE_LABELS, makeDeps, makeDirectDeps, seedAccount, seedWorkspace } from "#harness";
 import { encodeAccountCursor } from "../src/admin-api.ts";
 import { createApp } from "../src/app.ts";
 import { SUBSCRIPTION_ENDED } from "../src/billing.ts";
@@ -1716,6 +1716,136 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
   });
 });
 
+describe("a part sent straight to storage (src/media-direct.ts), on a site that can sign and on one that cannot", { timeout: 300_000 }, () => {
+  it("every answer of the capability, the address and the report", async () => {
+    const site = await makeDirectDeps();
+    const { deps } = site;
+    const api = client(deps);
+    const a = await seedWorkspace(deps, "Workspace A");
+    const start = deps.now();
+    site.setNow(start);
+    const item = async (bytes = 3000) => (await send(deps, "POST", "/api/v1/media", { token: a.token, headers: JSON_HEADERS, body: JSON.stringify({ kind: "image", content_type: "image/png", bytes, width: 20, height: 10 }) })).json.id as string;
+    const ask = (id: string, body: unknown, n = 0) => api.call("POST", `/api/v1/media/${id}/parts/${n}/address`, { token: a.token, headers: JSON_HEADERS, body: typeof body === "string" ? body : JSON.stringify(body) });
+    const land = (id: string, body: unknown, n = 0) => api.call("POST", `/api/v1/media/${id}/parts/${n}/landed`, { token: a.token, headers: JSON_HEADERS, body: typeof body === "string" ? body : JSON.stringify(body) });
+    const file = png(20, 10, 3000);
+    const declared = { bytes: 3000, sha256: await sha256Hex(file) };
+
+    // The capability, with and without a credential.
+    expect((await api.call("GET", "/api/v1/uploads/direct", { token: a.token })).json).toEqual({ media: true, steps: false });
+    refused(await api.call("GET", "/api/v1/uploads/direct", {}), 401, "unauthorized");
+
+    // A part through the address, taken, then the item finished.
+    const one = await item();
+    const address = await ask(one, declared);
+    expect(address.status, address.text).toBe(200);
+    expect((await site.sendPut(address.json.url, address.json.headers, file)).status).toBe(200);
+    expect((await land(one, { address_id: address.json.address_id })).status).toBe(204);
+    refused(await ask(one, declared), 409, "part_held");
+    expect((await send(deps, "POST", `/api/v1/media/${one}/commit`, { token: a.token })).status).toBe(200);
+    refused(await ask(one, declared), 409, "already_online");
+    refused(await land(one, { address_id: address.json.address_id }), 409, "already_online");
+
+    // The refusals of the address.
+    const two = await item();
+    refused(await ask(two, "not json"), 400, "bad_request");
+    refused(await ask(two, { bytes: 2999, sha256: declared.sha256 }), 400, "bad_part");
+    refused(await ask(two, { pad: "x".repeat(2000) }), 413, "too_large");
+    refused(await ask(two, declared, 1), 404, "not_found");
+    refused(await ask(`med_${"0".repeat(24)}`, declared), 404, "not_found");
+    refused(await api.call("POST", `/api/v1/media/${two}/parts/0/address`, { headers: JSON_HEADERS, body: JSON.stringify(declared) }), 401, "unauthorized");
+    const live = await ask(two, declared);
+    expect(live.status).toBe(200);
+    refused(await ask(two, declared), 429, "busy");
+    // The storage fails while an expired address of the part is cleared: 503 try_later.
+    const direct = deps.direct!;
+    deps.direct = { ...direct, presignPut: (x) => direct.presignPut(x), inspect: (k, w) => direct.inspect(k, w), remove: async () => { throw new Error("the store refused"); } };
+    site.setNow(start + 4 * 60_000);
+    refused(await ask(two, declared), 503, "try_later");
+    deps.direct = direct;
+    // The rate limit of parts.
+    const { LIMITS_MEDIA: limits, workspaceKey: keyOf } = await import("../src/rate.ts");
+    const now = deps.now();
+    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [limits.part.bucket, await keyOf(a.workspaceId), now - (now % limits.part.windowMs), limits.part.most]);
+    refused(await ask(await item(), declared), 429, "too_many_items");
+    await deps.db.run("DELETE FROM rate_counter WHERE bucket = ?", [limits.part.bucket]);
+
+    // The refusals of the report.
+    const three = await item();
+    refused(await land(three, "not json"), 400, "bad_request");
+    refused(await land(three, { pad: "x".repeat(2000) }), 413, "too_large");
+    refused(await land(three, { address_id: `put_${"0".repeat(24)}` }), 404, "no_address");
+    refused(await land(three, { address_id: `put_${"0".repeat(24)}` }, 1), 404, "not_found");
+    refused(await api.call("POST", `/api/v1/media/${three}/parts/0/landed`, { headers: JSON_HEADERS, body: "{}" }), 401, "unauthorized");
+    const missing = await ask(three, declared);
+    refused(await land(three, { address_id: missing.json.address_id }), 409, "not_landed");
+    refused(await land(three, { address_id: missing.json.address_id }), 409, "superseded");
+    const fresh = async (body: Uint8Array, headers: Record<string, string> = {}) => {
+      const id = await item();
+      const r = await ask(id, { bytes: body.byteLength, sha256: await sha256Hex(body) });
+      expect(r.status, r.text).toBe(200);
+      expect((await site.sendPut(r.json.url, { ...r.json.headers, ...headers }, body)).status).toBe(200);
+      return land(id, { address_id: r.json.address_id });
+    };
+    refused(await fresh(file, { "cache-control": HOSTILE_LABELS["cache-control"] }), 400, "labelled");
+    refused(await fresh(png(21, 10, 3000)), 400, "bad_media");
+    // What arrived is not what was declared: planted at the key, as a store that did not hold a write to its terms would leave it.
+    const four = await item();
+    const planted = await ask(four, declared);
+    const key = (await deps.db.first<{ key: string }>("SELECT key FROM direct_put WHERE id = ?", [planted.json.address_id]))!.key;
+    await site.plant(key, file.slice(0, 100), "image/png", {}, null);
+    refused(await land(four, { address_id: planted.json.address_id }), 400, "bad_part");
+    const five = await item();
+    const other = await ask(five, declared);
+    const otherKey = (await deps.db.first<{ key: string }>("SELECT key FROM direct_put WHERE id = ?", [other.json.address_id]))!.key;
+    // The right length, with a stored checksum of other bytes (a store that says so of what it holds).
+    expect((await site.sendPut(other.json.url, other.json.headers, file)).status).toBe(200);
+    void otherKey;
+    deps.direct = { ...direct, presignPut: (x) => direct.presignPut(x), remove: (k) => direct.remove(k), inspect: async (k, w) => {
+      const seen = await direct.inspect(k, w);
+      return seen === null ? null : { ...seen, sha256: "0".repeat(64) };
+    } };
+    refused(await land(five, { address_id: other.json.address_id }), 400, "bad_checksum");
+    deps.direct = direct;
+    // No stored checksum at all: the storage cannot confirm it, so the part goes through the server.
+    const six = await item();
+    const unconfirmed = await ask(six, declared);
+    const sixKey = (await deps.db.first<{ key: string }>("SELECT key FROM direct_put WHERE id = ?", [unconfirmed.json.address_id]))!.key;
+    await site.plant(sixKey, file, "image/png", {}, null);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    refused(await land(six, { address_id: unconfirmed.json.address_id }), 409, "direct_unavailable");
+    // Another report of the same address is being checked: 409 checking.
+    const seven = await item();
+    const held = await ask(seven, declared);
+    await deps.db.run("UPDATE direct_put SET checking_until = ? WHERE id = ?", [deps.now() + 60_000, held.json.address_id]);
+    refused(await land(seven, { address_id: held.json.address_id }), 409, "checking");
+    // Three addresses for one part in the hour: address_limit.
+    const eight = await item();
+    for (let i = 0; i < 3; i++) {
+      site.setNow(start + (10 + 4 * i) * 60_000);
+      expect((await ask(eight, declared)).status).toBe(200);
+    }
+    site.setNow(start + 22 * 60_000);
+    refused(await ask(eight, declared), 429, "address_limit");
+    // The rate limits of the reports and of the capability.
+    const fillLimit = async (limit: { bucket: string; windowMs: number; most: number }) => {
+      const at = deps.now();
+      await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [limit.bucket, await keyOf(a.workspaceId), at - (at % limit.windowMs), limit.most]);
+    };
+    await fillLimit(limits.landed);
+    refused(await land(seven, { address_id: held.json.address_id }), 429, "too_many_items");
+    await fillLimit(limits.capability);
+    refused(await api.call("GET", "/api/v1/uploads/direct", { token: a.token }), 429, "too_many_items");
+
+    // A site that cannot sign: false, and both requests direct_unavailable.
+    const plain = await setup();
+    const papi = client(plain.deps);
+    expect((await papi.call("GET", "/api/v1/uploads/direct", { token: plain.a.token })).json).toEqual({ media: false, steps: false });
+    const id = (await send(plain.deps, "POST", "/api/v1/media", { token: plain.a.token, headers: JSON_HEADERS, body: JSON.stringify({ kind: "image", content_type: "image/png", bytes: 3000, width: 20, height: 10 }) })).json.id as string;
+    refused(await papi.call("POST", `/api/v1/media/${id}/parts/0/address`, { token: plain.a.token, headers: JSON_HEADERS, body: JSON.stringify(declared) }), 409, "direct_unavailable");
+    refused(await papi.call("POST", `/api/v1/media/${id}/parts/0/landed`, { token: plain.a.token, headers: JSON_HEADERS, body: JSON.stringify({ address_id: `put_${"0".repeat(24)}` }) }), 409, "direct_unavailable");
+  });
+});
+
 describe("the two 403s of a change made with a session, on each route that takes a session alone", () => {
   it("bad_origin from another origin, bad_csrf without the anti-forgery header", async () => {
     const { deps } = await makeDeps();
@@ -1873,7 +2003,7 @@ describe("the error codes in the code", () => {
     };
     const inCode = new Set<string>();
     let calls = 0;
-    for (const file of ["tours.ts", "uploads.ts", "publish.ts", "access.ts", "viewing.ts", "media-access.ts", "chapters.ts"]) {
+    for (const file of ["tours.ts", "uploads.ts", "publish.ts", "access.ts", "viewing.ts", "media-access.ts", "chapters.ts", "media-direct.ts"]) {
       const literal = [...source(file).matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
       // Every call names its status and code in place, so none escapes this reading.
       expect(literal.length, `${file}: an apiError call without a literal status and code`).toBe([...source(file).matchAll(/\bapiError\(/g)].length);
@@ -1973,7 +2103,7 @@ describe("the error codes in the code", () => {
     expect(Object.keys(UNDOCUMENTED_ROUTES)).toEqual(expect.arrayContaining(["GET /api/v1/workspace/brand", "PUT /api/v1/workspace/brand", "GET /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/logo", "DELETE /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/stamp"]));
     // These are the only modules that answer with apiError (src/http.ts defines it).
     const callers = Object.keys(SOURCES).filter((path) => /\bapiError\(/.test(SOURCES[path])).sort();
-    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/email-change.ts", "../src/export.ts", "../src/http.ts", "../src/invites.ts", "../src/media-access.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
+    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/email-change.ts", "../src/export.ts", "../src/http.ts", "../src/invites.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
 
     // The one refusal that carries numbers is built in src/usage.ts, as plain JSON with its
     // status and code in place; nothing else there answers an error.

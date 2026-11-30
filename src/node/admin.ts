@@ -955,12 +955,15 @@ async function monitorCommand(db: NodeDb, config: Config, env: NodeJS.ProcessEnv
   const mail = mailFromEnv(env, config, opts.makeMailer ?? smtpMailer);
   const operator = operatorMailFromEnv(env);
   if (operator.problem !== null) out(operator.problem);
+  // With the files on R2 the clean-up of upload addresses runs (storage-sweep), so with DIRECT_UPLOADS=on the monitor expects it.
+  const directObjects = siteDirect(fileSettings, opts.r2);
   const deps: Deps = {
     db,
     drafts: files.drafts,
     pub: files.pub,
     config,
     now,
+    ...(directObjects === undefined ? {} : { directObjects }),
     // The monitor's own mails count as proof that mail works when the mail server takes them, and
     // never as a failure of the site's mail (src/mail-record.ts).
     ...(mail.mode === "smtp" ? { mail: recordingMailer(mail.mailer, db, now, { failures: false }) } : {}),

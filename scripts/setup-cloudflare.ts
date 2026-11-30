@@ -294,6 +294,8 @@ export const KEPT_VARS = [
   "STORAGE_ALLOWANCE_BYTES", "SITE_HOST", "INVITE_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS", "HOME_URL", "SOURCE_URL",
   // The credit line (src/credit.ts): CREDIT_LINE=off shows no "Made with Mythicshot" line.
   "CREDIT_LINE",
+  // Uploads straight to storage (src/direct.ts): DIRECT_UPLOADS=on switches them on; off by default.
+  "DIRECT_UPLOADS",
   // Embedding (src/embed.ts): EMBEDDING=on lets a public tour be shown inside another website; off by default.
   "EMBEDDING",
   // The mail settings (src/cloudflare/mail.ts), without the two passwords: those are secrets, never vars.

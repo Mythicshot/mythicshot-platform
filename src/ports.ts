@@ -264,6 +264,12 @@ export type Config = {
    * there by default, since others run the platform too.
    */
   mailFooter?: string | null;
+  /**
+   * Uploads straight to storage (Plan 7a, src/media-direct.ts), from the DIRECT_UPLOADS setting:
+   * true only with DIRECT_UPLOADS=on exactly (directUploadsSetting, src/direct.ts). Absent: off,
+   * and no address is handed out even where the store can sign.
+   */
+  directUploads?: true;
 };
 
 export type Deps = {
@@ -287,7 +293,8 @@ export type Deps = {
   stripe?: Stripe;
   /**
    * Writing straight to the private store (DirectStore). Absent on a store that cannot sign
-   * upload addresses. No route uses it yet.
+   * upload addresses. The parts of images and clips use it (src/media-direct.ts); with it absent,
+   * GET /api/v1/uploads/direct says so and every part goes through the server.
    */
   direct?: DirectStore;
   /**

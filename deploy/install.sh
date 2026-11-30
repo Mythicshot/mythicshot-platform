@@ -169,6 +169,7 @@ unset R2_ACCESS_KEY_ID
 unset R2_SECRET_ACCESS_KEY
 unset R2_PRIVATE_BUCKET
 unset R2_PUBLIC_BUCKET
+unset DIRECT_UPLOADS
 
 case "$0" in
   install.sh | */install.sh) SELF="$0" ;;
@@ -2398,6 +2399,9 @@ services:
       R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
       R2_PRIVATE_BUCKET: ${R2_PRIVATE_BUCKET:-}
       R2_PUBLIC_BUCKET: ${R2_PUBLIC_BUCKET:-}
+      # Uploads straight to the private bucket, only with the files on R2: exactly on switches
+      # them on. Empty or off: every part goes through the app.
+      DIRECT_UPLOADS: ${DIRECT_UPLOADS:-}
       # The sign-in lifetimes in whole days, each 0 or off to switch it off: a browser session
       # ends this long after its sign-in (default 90), a connection from Mythicshot stops after
       # this long unused (default 90) or this long after it was made (default off).

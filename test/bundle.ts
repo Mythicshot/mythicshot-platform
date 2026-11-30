@@ -128,6 +128,7 @@ export function routeOf(path: string): string {
     .replace(/tour_[0-9a-f]{24}/g, ":id")
     .replace(/up_[0-9a-f]{24}/g, ":id")
     .replace(/med_[0-9a-f]{24}/g, ":id")
+    .replace(/\/parts\/[^/]+\/(address|landed)$/, "/parts/:n/$1")
     .replace(/\/parts\/[^/]+$/, "/parts/:n")
     .replace(/ws_[0-9a-f]{24}/g, ":id")
     .replace(/st_[0-9a-f]{24}/g, ":step_id")

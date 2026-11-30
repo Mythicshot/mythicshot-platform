@@ -1,6 +1,7 @@
 // The record of handed-out upload addresses (Plan 7a, card U3, migration 0034, `direct_put`): the
-// statements and pure rules for writing straight to the private store, with no route. Cards U4 and
-// U5 hand out the addresses; until then no row is ever written and everything here finds nothing.
+// statements and pure rules for writing straight to the private store, with no route of its own. Card
+// U4 hands out the addresses for the parts of images and clips (src/media-direct.ts); card U5 will for
+// tours' steps, so until then no row of an upload is ever written.
 //
 // A row moves one way only, each move by one statement that holds its own conditions:
 // - live: written by recordPut BEFORE its address may be handed out, with a claim the server mints;
@@ -487,6 +488,142 @@ export async function openPuts(deps: Deps, workspaceId: string, owner: DirectOwn
         ),
       ),
     async () => [],
+  );
+}
+
+/**
+ * One row of the caller's workspace and owner, by its id, in any state: what a route reads when the
+ * client says the write of that address is done. Null for an id of another workspace or owner, an id
+ * no row has, and a row whose stored key is not its fields' own. `also`: a further condition over
+ * `direct_put` in scope, with its parameters (a route's, such as its owner being past its age). One
+ * call; none for an id that is not one, or on a database migration 0034 has not reached (which finds nothing).
+ */
+export async function putOf(deps: Deps, workspaceId: string, owner: DirectOwner, id: string, also?: { sql: string; params: Value[] }): Promise<DirectRow | null> {
+  if (typeof id !== "string" || !/^put_[0-9a-f]{24}$/.test(id)) return null;
+  return beforeDirectToo(
+    async () => {
+      const raw = await deps.db.first<Raw>(
+        `SELECT ${COLUMNS} FROM direct_put WHERE id = ? AND workspace_id = ? AND owner_kind = ? AND owner_id = ? AND ${READABLE_SQL}${also === undefined ? "" : ` AND (${also.sql})`}`,
+        [id, workspaceId, owner.kind, owner.id, ...(also?.params ?? [])],
+      );
+      return raw === null ? null : rowOf(raw);
+    },
+    async () => null,
+  );
+}
+
+/**
+ * Resolves one row that is not landed, as a route does with an address whose object it refused: claims
+ * it (from then on it can never land), removes its object, and marks it removed, each only while the
+ * row is still in that state. Being removed early (before its late window), it goes on counting until
+ * the clean-up's second pass removes its object once more and deletes it (directCountedBytes), so a
+ * write that lands after this is still counted and removed. Answers "removed" when the object was
+ * removed, "claimed" when the removal failed (the row stays claimed and counted, for the clean-up), and
+ * "none" when the row was landed or removed already, or no store can remove objects. At most three
+ * calls (the claim, the removal, the mark); never throws.
+ */
+export async function discardPut(deps: Deps, row: DirectRow): Promise<"removed" | "claimed" | "none"> {
+  const objects = directObjectsOf(deps);
+  if (objects === undefined || row.landedAt !== null || row.removedAt !== null) return "none";
+  try {
+    const claimed = await deps.db.run(
+      "UPDATE direct_put SET deleted_at = coalesce(deleted_at, ?) WHERE id = ? AND workspace_id = ? AND owner_kind = ? AND owner_id = ? AND key = ? AND landed_at IS NULL AND removed_at IS NULL",
+      [deps.now(), row.id, row.workspaceId, row.owner.kind, row.owner.id, row.key],
+    );
+    if (claimed.changes !== 1) return "none";
+  } catch {
+    // Fixed text only: the error could carry anything a back end put in its message.
+    console.error("upload address: could not mark one for removal; the clean-up removes it later");
+    return "none";
+  }
+  try {
+    await objects.remove(row.key);
+  } catch {
+    // Left claimed: still counted, removed by the clean-up.
+    return "claimed";
+  }
+  try {
+    const mark = markRemoved(row, deps.now());
+    await deps.db.run(mark.sql, mark.params);
+  } catch {
+    // Claimed and its object removed: the clean-up's second pass removes it again and deletes the row.
+  }
+  return "removed";
+}
+
+/**
+ * Takes the short lease on a live row (migration 0036, `checking_until`) for one request that will look
+ * at its file: in one statement, only while the row is neither landed nor claimed and no lease of
+ * another request is running. Answers the lease's end when taken, null when another request holds it
+ * or the row is no longer live, and "before" on a database migration 0036 has not reached. One call.
+ */
+export async function leasePut(deps: Deps, row: DirectRow, ms: number): Promise<number | null | "before"> {
+  const now = deps.now();
+  const until = now + ms;
+  try {
+    const took = await deps.db.run(
+      "UPDATE direct_put SET checking_until = ? WHERE id = ? AND workspace_id = ? AND owner_kind = ? AND owner_id = ? AND key = ? AND landed_at IS NULL AND deleted_at IS NULL AND (checking_until IS NULL OR checking_until < ?)",
+      [until, row.id, row.workspaceId, row.owner.kind, row.owner.id, row.key, now],
+    );
+    return took.changes === 1 ? until : null;
+  } catch (err) {
+    if (isBeforeChecking(err)) return "before";
+    throw err;
+  }
+}
+
+/** Gives a lease back, only while it is still the one this request took. One call; never throws. */
+export async function releasePut(deps: Deps, row: DirectRow, until: number): Promise<void> {
+  try {
+    await deps.db.run("UPDATE direct_put SET checking_until = NULL WHERE id = ? AND workspace_id = ? AND checking_until = ?", [row.id, row.workspaceId, until]);
+  } catch {
+    // It ends by itself.
+  }
+}
+
+/** True for the failure of a statement on a database migration 0036 has not reached. */
+function isBeforeChecking(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (/no such column: checking_until/.test(e.message)) return true;
+  }
+  return false;
+}
+
+/**
+ * Where one step or part of an owner stands before an address is asked for, in one read, so a route
+ * can answer a refusal recordPut would give, with the real wait, before it charges anything:
+ * `liveUntil`, the expires_at of an address of that number that still works (null for none);
+ * `recent`, how many addresses that number was given within LATE_LANDING_MS, and `recentFirst` the
+ * created_at of the oldest of them; `open`, how many addresses of the owner are neither landed nor
+ * removed, and `openFirst` the earliest expires_at among them. `held`: the route's own condition,
+ * over no row in scope, with its parameters, answered as 1 or 0. One call; on a database migration
+ * 0034 has not reached, null.
+ */
+export async function putStanding(
+  deps: Deps,
+  workspaceId: string,
+  owner: DirectOwner,
+  n: number,
+  held: { sql: string; params: Value[] },
+): Promise<{ held: boolean; liveUntil: number | null; recent: number; recentFirst: number | null; open: number; openFirst: number | null } | null> {
+  const now = deps.now();
+  const mine = "d.workspace_id = ? AND d.owner_kind = ? AND d.owner_id = ?";
+  const mineParams: Value[] = [workspaceId, owner.kind, owner.id];
+  return beforeDirectToo(
+    async () => {
+      const row = await deps.db.first<{ held: number; live_until: number | null; recent: number; recent_first: number | null; open: number; open_first: number | null }>(
+        `SELECT (${held.sql}) AS held,
+                (SELECT max(d.expires_at) FROM direct_put d WHERE ${mine} AND d.n = ? AND d.landed_at IS NULL AND d.removed_at IS NULL AND d.expires_at >= ?) AS live_until,
+                (SELECT count(*) FROM direct_put d WHERE ${mine} AND d.n = ? AND d.created_at > ?) AS recent,
+                (SELECT min(d.created_at) FROM direct_put d WHERE ${mine} AND d.n = ? AND d.created_at > ?) AS recent_first,
+                (SELECT count(*) FROM direct_put d WHERE ${mine} AND d.landed_at IS NULL AND d.removed_at IS NULL) AS open,
+                (SELECT min(d.expires_at) FROM direct_put d WHERE ${mine} AND d.landed_at IS NULL AND d.removed_at IS NULL) AS open_first`,
+        [...held.params, ...mineParams, n, now, ...mineParams, n, now - LATE_LANDING_MS, ...mineParams, n, now - LATE_LANDING_MS, ...mineParams, ...mineParams],
+      );
+      if (row === null) return null;
+      return { held: row.held === 1, liveUntil: row.live_until, recent: row.recent, recentFirst: row.recent_first, open: row.open, openFirst: row.open_first };
+    },
+    async () => null,
   );
 }
 

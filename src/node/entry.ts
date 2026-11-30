@@ -7,6 +7,7 @@ import { billingAfterCheck, checkPrice, priceProblem, priceWarnings } from "../b
 import { withBudget } from "../budget.ts";
 import { setClientAddress } from "../client.ts";
 import { downloadUrlSetting, homeUrlSetting } from "../https-address.ts";
+import { directUploadsSetting } from "../direct.ts";
 import { embeddingSetting } from "../embed.ts";
 import { lifetimesSetting } from "../lifetimes.ts";
 import { DEFER_FAILED, deferTracker, type Deps } from "../ports.ts";
@@ -71,6 +72,9 @@ async function main(): Promise<void> {
   // on, and is said in its one fixed line.
   const embedding = embeddingSetting(process.env.EMBEDDING);
   if (embedding.problem !== null) console.error(embedding.problem);
+  // Nor does DIRECT_UPLOADS: anything but on or off leaves uploads straight to storage off (configFromEnv), said in its one line.
+  const directSwitch = directUploadsSetting(process.env.DIRECT_UPLOADS);
+  if (directSwitch.problem !== null) console.error(directSwitch.problem);
   // Without the setting, a request from a private or local address is the sign of a proxy
   // whose visitors all look like one: one line says which setting to set, once.
   const hint = proxyHint(process.env.CLIENT_ADDRESS_HEADER, (line) => console.error(line));

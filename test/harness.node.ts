@@ -57,6 +57,12 @@ const rawDbOf = new WeakMap<Deps, NodeDb>();
 
 /** A fresh database file and two empty folders in a new temporary directory. */
 export async function makeDeps(config?: Partial<Config>, opts: MakeOptions = {}, keep?: (name: string) => boolean) {
+  return depsWith(config, opts, keep, harnessStores);
+}
+
+type HarnessStores = Awaited<ReturnType<typeof harnessStores>>;
+
+async function depsWith(config: Partial<Config> | undefined, opts: MakeOptions, keep: ((name: string) => boolean) | undefined, stores: (root: string) => Promise<HarnessStores>) {
   const root = await mkdtemp(join(tmpdir(), "demo-platform-test-"));
   const db = new NodeDb(join(root, "db.sqlite"));
   if (keep === undefined) {
@@ -67,7 +73,7 @@ export async function makeDeps(config?: Partial<Config>, opts: MakeOptions = {},
     for (const f of await readdir(MIGRATIONS_DIR)) if (f.endsWith(".sql") && keep(f)) await copyFile(join(MIGRATIONS_DIR, f), join(some, f));
     await migrate(db, some);
   }
-  const { drafts, pub, r2 } = await harnessStores(root);
+  const { drafts, pub, r2 } = await stores(root);
   const c = counted(db, drafts, pub);
   const mail = new FakeMailer();
   const background = trackBackground();
@@ -243,4 +249,59 @@ export async function storedMeta(made: { deps: Deps; r2: { standIn: StandIn; pri
   if (file === null) return null;
   await file.body.cancel().catch(() => {});
   return { contentType: file.contentType, cacheControl: file.cacheControl, others: [] };
+}
+
+/**
+ * Deps of a site that can hand out upload addresses (Plan 7a, card U4): the files in two buckets
+ * of a stand-in of their own (test/node-r2-standin.ts), on every run, and `deps.direct` the site's
+ * DirectStore on the same private bucket, and DIRECT_UPLOADS on (`config` may switch it off), so what a client writes with an address is what the
+ * routes look at and serve. One clock for the server, the signer and the storage: the real time,
+ * until `setNow` fixes it. `sendPut` makes one request with an address as it reaches the storage;
+ * `plant` puts an object straight into the private bucket (labels and all, no checksum kept);
+ * `stored` reads one back past the stores.
+ */
+export async function makeDirectDeps(config?: Partial<Config>, opts: MakeOptions = {}) {
+  const st = await startStandIn();
+  let fixed: number | null = null;
+  const clock = () => fixed ?? Date.now();
+  st.now = clock;
+  const privateBucket = "direct-site-private";
+  const publicBucket = "direct-site-public";
+  st.createBucket(privateBucket);
+  st.createBucket(publicBucket);
+  const settings = fileStoreFromEnv({ FILE_STORE: "r2", R2_ACCOUNT_ID: st.accountId, R2_ACCESS_KEY_ID: st.accessKeyId, R2_SECRET_ACCESS_KEY: st.secret, R2_PRIVATE_BUCKET: privateBucket, R2_PUBLIC_BUCKET: publicBucket });
+  const r2opts = { endpoint: st.url, now: clock, retryPausesMs: [] as number[] };
+  const made = await depsWith({ directUploads: true, ...config }, opts, undefined, async (root) => ({ ...siteFileStores(settings, root, r2opts), r2: { standIn: st, privateBucket, publicBucket } }));
+  const direct = siteDirect(settings, r2opts);
+  if (direct === undefined) throw new Error("makeDirectDeps: no DirectStore");
+  made.deps.direct = direct;
+  made.deps.now = clock;
+  return {
+    ...made,
+    direct,
+    secret: st.secret,
+    accountId: st.accountId,
+    privateBucket,
+    setNow: (ms: number) => {
+      fixed = ms;
+    },
+    sendPut: (url: string, headers: Readonly<Record<string, string>>, body: Uint8Array, method = "PUT") => putPresigned(st, url, headers, body, method),
+    plant: async (key: string, bytes: Uint8Array, contentType: string, labels: Partial<Record<HostileLabel, string>> = {}, checksumSha256: string | null = null) => {
+      st.buckets.get(privateBucket)!.set(key, {
+        body: Buffer.from(bytes),
+        contentType,
+        cacheControl: labels["cache-control"] ?? null,
+        etag: '"planted"',
+        contentEncoding: labels["content-encoding"] ?? null,
+        contentDisposition: labels["content-disposition"] ?? null,
+        checksumSha256,
+      });
+    },
+    stored: async (key: string) => {
+      const obj = st.buckets.get(privateBucket)?.get(key);
+      return obj === undefined ? null : { bytes: new Uint8Array(obj.body), contentType: obj.contentType };
+    },
+    /** Every key in the private bucket. */
+    privateKeys: async () => [...(st.buckets.get(privateBucket)?.keys() ?? [])].sort(),
+  };
 }

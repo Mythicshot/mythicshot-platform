@@ -446,12 +446,12 @@ export const JOB_INTERVALS: Readonly<Record<Job, number>> = { "billing-sweep": D
 
 /**
  * The jobs configured to exist on this site: the billing sweep with billing on, the storage sweep with
- * mail on, and the monitor. The clean-up of unused upload addresses (Plan 7a) is recorded but not
- * watched yet: no route hands out an address before cards U4 and U5, so there is nothing for it to
- * miss, and watching it now would alarm on every site that cannot sign.
+ * mail on, the monitor, and the clean-up of unused upload addresses (Plan 7a) on a site that hands
+ * them out (DIRECT_UPLOADS=on, with its files in object storage: CheckContext.directUploads). On every
+ * other site it is recorded but not watched, so a site that never hands one out is never alarmed.
  */
 export function expectedJobs(ctx: CheckContext): Job[] {
-  return JOBS.filter((job) => (job === "billing-sweep" ? ctx.billing : job === "storage-sweep" ? ctx.mailOn : job === "direct-sweep" ? false : true));
+  return JOBS.filter((job) => (job === "billing-sweep" ? ctx.billing : job === "storage-sweep" ? ctx.mailOn : job === "direct-sweep" ? ctx.directUploads === true : true));
 }
 
 /** The time a job's record starts from when it has none: when the monitor first expected it (noted). */

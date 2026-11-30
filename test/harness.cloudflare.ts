@@ -188,41 +188,18 @@ const PUBLIC_BUCKET = "demo-platform-public";
  */
 export async function directWorld(now: number): Promise<DirectWorld> {
   assertLocalStorage();
-  const hex = (n: number) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, "0")).join("");
-  const accountId = hex(16);
-  const accessKeyId = hex(16);
-  const secret = hex(32);
   let clock = now;
-  const checked = directSettings({ R2_ACCOUNT_ID: accountId, R2_PRIVATE_BUCKET: PRIVATE_BUCKET, R2_ACCESS_KEY_ID: accessKeyId, R2_SECRET_ACCESS_KEY: secret });
-  if (!checked.ok || checked.signing === null) throw new Error("directWorld: the made-up settings were refused");
-  const direct = new R2DirectStore(testEnv.DRAFTS, checked.signing, () => clock);
-  const bucketOf = (name: string) => (name === PRIVATE_BUCKET ? testEnv.DRAFTS : name === PUBLIC_BUCKET ? testEnv.PUB : null);
+  const w = signingShim(() => clock);
   return {
     target: "worker",
-    direct,
-    secret,
+    direct: w.direct,
+    secret: w.secret,
     privateBucket: PRIVATE_BUCKET,
     publicBucket: PUBLIC_BUCKET,
     setNow: (ms) => {
       clock = ms;
     },
-    send: async (url, headers, body, method = "PUT") => {
-      const decision = await decidePresigned(
-        { method, url, headers, body },
-        { accountId, accessKeyId, secret, now: clock, hasBucket: (b) => bucketOf(b) !== null, hasObject: async (b, k) => (await bucketOf(b)!.head(k)) !== null },
-      );
-      if (!decision.ok) return { status: decision.status, code: decision.code };
-      const w = decision.write;
-      const httpMetadata: R2HTTPMetadata = { contentType: w.contentType };
-      if (w.cacheControl !== null) httpMetadata.cacheControl = w.cacheControl;
-      if (w.contentEncoding !== null) httpMetadata.contentEncoding = w.contentEncoding;
-      if (w.contentDisposition !== null) httpMetadata.contentDisposition = w.contentDisposition;
-      if (w.contentLanguage !== null) httpMetadata.contentLanguage = w.contentLanguage;
-      if (w.expires !== null) httpMetadata.cacheExpiry = new Date(w.expires);
-      const sum = Uint8Array.from(atob(w.checksumSha256), (c) => c.charCodeAt(0));
-      await bucketOf(w.bucket)!.put(w.key, body, { httpMetadata, sha256: sum.buffer });
-      return { status: 200, code: null };
-    },
+    send: w.send,
     stored: async (bucket, key) => {
       const obj = await bucketOf(bucket)?.get(key);
       if (obj === null || obj === undefined) return null;
@@ -236,6 +213,77 @@ export async function directWorld(now: number): Promise<DirectWorld> {
     plant: async (key, bytes, contentType, labels) => {
       await testEnv.DRAFTS.put(key, bytes, { httpMetadata: { contentType, cacheControl: labels["cache-control"], contentEncoding: labels["content-encoding"], contentDisposition: labels["content-disposition"] } });
     },
+  };
+}
+
+function bucketOf(name: string): R2Bucket | null {
+  return name === PRIVATE_BUCKET ? testEnv.DRAFTS : name === PUBLIC_BUCKET ? testEnv.PUB : null;
+}
+
+/**
+ * The Worker's DirectStore on the local DRAFTS binding with made-up signing settings, dated by
+ * `clock`, and the thin shim for the signed write itself: it decides as the real storage does
+ * (test/presigned-put-check.ts) and stores what it takes in the binding, the signed checksum with it.
+ */
+function signingShim(clock: () => number) {
+  const hex = (n: number) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const accountId = hex(16);
+  const accessKeyId = hex(16);
+  const secret = hex(32);
+  const checked = directSettings({ R2_ACCOUNT_ID: accountId, R2_PRIVATE_BUCKET: PRIVATE_BUCKET, R2_ACCESS_KEY_ID: accessKeyId, R2_SECRET_ACCESS_KEY: secret });
+  if (!checked.ok || checked.signing === null) throw new Error("signingShim: the made-up settings were refused");
+  const direct = new R2DirectStore(testEnv.DRAFTS, checked.signing, clock);
+  const send = async (url: string, headers: Readonly<Record<string, string>>, body: Uint8Array, method = "PUT"): Promise<{ status: number; code: string | null }> => {
+    const decision = await decidePresigned(
+      { method, url, headers, body },
+      { accountId, accessKeyId, secret, now: clock(), hasBucket: (b) => bucketOf(b) !== null, hasObject: async (b, k) => (await bucketOf(b)!.head(k)) !== null },
+    );
+    if (!decision.ok) return { status: decision.status, code: decision.code };
+    const w = decision.write;
+    const httpMetadata: R2HTTPMetadata = { contentType: w.contentType };
+    if (w.cacheControl !== null) httpMetadata.cacheControl = w.cacheControl;
+    if (w.contentEncoding !== null) httpMetadata.contentEncoding = w.contentEncoding;
+    if (w.contentDisposition !== null) httpMetadata.contentDisposition = w.contentDisposition;
+    if (w.contentLanguage !== null) httpMetadata.contentLanguage = w.contentLanguage;
+    if (w.expires !== null) httpMetadata.cacheExpiry = new Date(w.expires);
+    const sum = Uint8Array.from(atob(w.checksumSha256), (c) => c.charCodeAt(0));
+    await bucketOf(w.bucket)!.put(w.key, body, { httpMetadata, sha256: sum.buffer });
+    return { status: 200, code: null };
+  };
+  return { direct, secret, accountId, send };
+}
+
+/** As in test/harness.node.ts: deps of a site that can hand out upload addresses, on the local DRAFTS binding. */
+export async function makeDirectDeps(config?: Partial<Config>, opts: MakeOptions = {}) {
+  const made = await makeDeps({ directUploads: true, ...config }, opts);
+  let fixed: number | null = null;
+  const clock = () => fixed ?? Date.now();
+  const w = signingShim(clock);
+  made.deps.direct = w.direct;
+  made.deps.now = clock;
+  return {
+    ...made,
+    direct: w.direct,
+    secret: w.secret,
+    accountId: w.accountId,
+    privateBucket: PRIVATE_BUCKET,
+    r2: null,
+    setNow: (ms: number) => {
+      fixed = ms;
+    },
+    sendPut: w.send,
+    plant: async (key: string, bytes: Uint8Array, contentType: string, labels: Partial<Record<HostileLabel, string>> = {}, checksumSha256: string | null = null) => {
+      const sum = checksumSha256 === null ? undefined : Uint8Array.from(atob(checksumSha256), (c) => c.charCodeAt(0)).buffer;
+      await testEnv.DRAFTS.put(key, bytes, {
+        httpMetadata: { contentType, cacheControl: labels["cache-control"], contentEncoding: labels["content-encoding"], contentDisposition: labels["content-disposition"] },
+        ...(sum === undefined ? {} : { sha256: sum }),
+      });
+    },
+    stored: async (key: string) => {
+      const obj = await testEnv.DRAFTS.get(key);
+      return obj === null ? null : { bytes: new Uint8Array(await obj.arrayBuffer()), contentType: obj.httpMetadata?.contentType ?? "" };
+    },
+    privateKeys: () => listAll(testEnv.DRAFTS),
   };
 }
 

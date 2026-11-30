@@ -57,7 +57,7 @@ describe("a DirectStore of the Node target", () => {
     expect(put.url).not.toContain(st.secret);
   });
 
-  it("inspect is one ranged GET with the checksum asked for, both signed; remove is one delete of the one key", async () => {
+  it("inspect is one HEAD with the checksum asked for (the way the trial confirmed it is given) and one ranged GET, each signed; remove is one delete of the one key", async () => {
     const s = settings();
     const direct = r2Direct(s, { endpoint: st.url, retryPausesMs: [] });
     const key = newPart();
@@ -67,13 +67,20 @@ describe("a DirectStore of the Node target", () => {
     const before = st.requests.length;
     const seen = await direct.inspect(key, 16);
     expect(seen?.size).toBe(3000);
-    expect(st.requests.length - before).toBe(1);
-    const req = st.requests[st.requests.length - 1];
+    expect(seen?.sha256).toBe(await sha256Hex(body));
+    expect(seen?.head).toEqual(body.slice(0, 16));
+    expect(st.requests.length - before).toBe(2);
+    const [look, req] = st.requests.slice(-2);
+    expect(look.method).toBe("HEAD");
+    expect(look.path).toBe(`/${s.privateBucket}/${key}`);
+    expect(look.headers["x-amz-checksum-mode"]).toBe("ENABLED");
+    expect(String(look.headers.authorization)).toMatch(/SignedHeaders=[a-z0-9;-]*x-amz-checksum-mode;/);
     expect(req.method).toBe("GET");
     expect(req.path).toBe(`/${s.privateBucket}/${key}`);
     expect(req.headers.range).toBe("bytes=0-15");
-    expect(req.headers["x-amz-checksum-mode"]).toBe("ENABLED");
-    expect(String(req.headers.authorization)).toMatch(/SignedHeaders=[a-z0-9;-]*range;[a-z0-9;-]*x-amz-checksum-mode;/);
+    // The checksum is not asked of the ranged read: whether it would be given there was never tried.
+    expect(req.headers["x-amz-checksum-mode"]).toBeUndefined();
+    expect(String(req.headers.authorization)).toMatch(/SignedHeaders=[a-z0-9;-]*range;/);
     const mid = st.requests.length;
     await direct.remove(key);
     expect(st.requests.length - mid).toBe(1);
@@ -143,11 +150,12 @@ describe("the fence around stored labels", () => {
     { what: "a label read from an answer's headers", pattern: /headers\.get\(\s*["'`](?:cache-control|content-encoding|content-disposition|content-language|expires)["'`]/i, allowed: ["node/r2-files.ts"] },
     { what: "an answer built with another answer's headers", pattern: /headers:\s*\w+(?:\.\w+)*\.headers\b/, allowed: [] },
     // A type read from a value: the stores, the files tools, and the routes that read it from a
-    // row (an item's or a restricted picture's), never from a stored object; mail and presign read their own.
+    // row (an item's, a restricted picture's, or an upload address's as recordPut answers it), never
+    // from a stored object; mail and presign read their own.
     {
       what: "a content type read from a value (such as StoredFile.contentType)",
       pattern: /\.contentType\b/,
-      allowed: ["cloudflare/files.ts", "media-page.ts", "media.ts", "node/file-tools.ts", "node/files.ts", "node/mail-thread.ts", "node/r2-files.ts", "presign.ts", "restricted.ts", "smtp-core.ts"],
+      allowed: ["cloudflare/files.ts", "media-direct.ts", "media-page.ts", "media.ts", "node/file-tools.ts", "node/files.ts", "node/mail-thread.ts", "node/r2-files.ts", "presign.ts", "restricted.ts", "smtp-core.ts"],
     },
   ];
 
@@ -159,7 +167,7 @@ describe("the fence around stored labels", () => {
   }
 
   it("the routes that hold a content type read it from a row, never from what a store gave back", () => {
-    for (const path of ["media-page.ts", "media.ts", "restricted.ts"]) {
+    for (const path of ["media-direct.ts", "media-page.ts", "media.ts", "restricted.ts"]) {
       const text = sources().get(path)!;
       expect(text, path).not.toMatch(/\b(?:file|stored|first|got|obj|object|part)\.contentType\b/);
     }
@@ -184,11 +192,11 @@ describe("the fence around DirectKey", () => {
 });
 
 describe("the size a look reads from the storage's answer", () => {
-  /** A look whose answer is exactly this, from a stand-in told so. */
-  async function lookWith(answer: { status: number; headers: Record<string, string>; body: string } | null) {
+  /** A look whose ranged read is answered exactly this, from a stand-in told so, after a HEAD that says the object is `length` long. */
+  async function lookWith(answer: { status: number; headers: Record<string, string>; body: string } | null, length = "0") {
     const s = settings();
     const direct = r2Direct(s, { endpoint: st.url, retryPausesMs: [] });
-    st.fault = answer === null ? null : () => ({ kind: "answer", ...answer });
+    st.fault = answer === null ? null : (req) => (req.method === "HEAD" ? { kind: "answer", status: 200, headers: { "content-length": length }, body: "" } : { kind: "answer", ...answer });
     try {
       return await direct.inspect(newPart(), 16).then(
         (v) => v,
@@ -213,12 +221,16 @@ describe("the size a look reads from the storage's answer", () => {
   });
 
   it("a 200 that ignored the range: its Content-Length, and only the first bytes kept", async () => {
-    const got = await lookWith({ status: 200, headers: { "content-length": "40" }, body: "a".repeat(40) });
+    const got = await lookWith({ status: 200, headers: { "content-length": "40" }, body: "a".repeat(40) }, "40");
     expect(got).toEqual({ size: 40, sha256: null, head: new TextEncoder().encode("a".repeat(16)), labels: [] });
   });
 
   it("a 206 from 0: the total", async () => {
-    expect(await lookWith({ status: 206, headers: { "content-range": "bytes 0-15/5000", "content-length": "16" }, body: "b".repeat(16) })).toMatchObject({ size: 5000 });
+    expect(await lookWith({ status: 206, headers: { "content-range": "bytes 0-15/5000", "content-length": "16" }, body: "b".repeat(16) }, "5000")).toMatchObject({ size: 5000 });
+  });
+
+  it("a ranged read whose total is not the HEAD's length: could not read the answer, never a size", async () => {
+    unreadable(await lookWith({ status: 206, headers: { "content-range": "bytes 0-15/5000", "content-length": "16" }, body: "b".repeat(16) }, "4999"));
   });
 
   it("a malformed Content-Range, a * total, a 206 not from 0, an end past the total or the range, and a 416 of a non-empty object: could not read the answer, never a size", async () => {

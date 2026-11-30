@@ -2,6 +2,15 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.97 (2026-11-30)
+
+- Images and clips can be sent straight to storage, on a server whose files are on R2 and whose setting `DIRECT_UPLOADS` is exactly `on`. It is off by default, so nothing changes for anyone until a site switches it on. Tours are not included yet.
+- `GET /api/v1/uploads/direct` says whether it is on. A client then asks for a two-minute address for each part, writes the part to storage itself, and reports it.
+- The server checks what arrived (its size, the checksum the storage kept, no stored headers, and the first part's type and size) before taking it, and removes anything else. A store that gives no checksum is answered as "not available", and the part goes through the server.
+- Every check of the classic send still applies. Addresses are limited per part and per item and answered with the real wait, reports are rate-limited and checked one at a time, each address counts against the storage allowance until it is used or cleaned up, and deleting an item clears its addresses.
+- Migration 0036 adds one column for the check in progress.
+- Sites with the setting off or files on disk, and current versions of the app, keep sending through the server exactly as before.
+
 ## 0.1.96 (2026-11-30)
 
 - Embedding a tour in another website is now off unless the site sets `EMBEDDING=on` (on Cloudflare, a var in `wrangler.deploy.jsonc`).

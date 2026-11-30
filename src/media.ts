@@ -75,7 +75,7 @@ import { checkImage, mediaInfo, type ImageType, type MediaType } from "./sniff.t
 import { allowanceOfSqlFor, USED_SQL, allowanceParams, beforeBrandBytes, storageFull, usageOf } from "./usage.ts";
 import { readOnlyRefusal } from "./billing.ts";
 import { storageMailSoon } from "./storage-alert.ts";
-import { sweepDirectOnCreate } from "./direct-record.ts";
+import { forget, sweepDirectOnCreate } from "./direct-record.ts";
 import { beforeCreditLineToo, creditSql } from "./credit.ts";
 import { brandLevels, brandSql } from "./workspace-brand.ts";
 import type { BrandLevel } from "./brand-db.ts";
@@ -158,7 +158,7 @@ export function partsOf(bytes: number): number {
 }
 
 /** The length part `n` must have: PART_BYTES for every part but the last, the rest for the last. */
-function partLength(bytes: number, parts: number, n: number): number {
+export function partLength(bytes: number, parts: number, n: number): number {
   return n < parts - 1 ? PART_BYTES : bytes - PART_BYTES * (parts - 1);
 }
 
@@ -525,6 +525,45 @@ async function dropClaim(deps: Deps, auth: Auth, itemId: string, token: string, 
   }
 }
 
+/**
+ * The check of part 0 of an item, from the file's own first bytes, never its name or a
+ * Content-Type: it must start like a file of the declared type, and a PNG, JPEG or GIF must
+ * have the declared width and height. The refusal, or null when it passes. The same check
+ * for a part sent through the server and one written straight to the store (src/media-direct.ts).
+ */
+export function partZeroProblem(item: Pick<ItemRow, "content_type" | "width" | "height">, data: Uint8Array): Response | null {
+  const want = TYPE_OF[item.content_type];
+  const info = mediaInfo(data);
+  if (info === null) return apiError(400, "bad_media", "part 0 does not start like a PNG, JPEG, GIF or MP4 file");
+  if (info.type !== want) return apiError(400, "bad_media", `part 0 is not a ${TYPE_NAME[want]} file, which the item was declared as`);
+  if (info.width !== null && (info.width !== item.width || info.height !== item.height)) {
+    return apiError(400, "bad_media", "the picture's width and height differ from the declared ones");
+  }
+  return null;
+}
+
+/**
+ * After a part was stored under `claim` (src/media-direct.ts, as storeClaim does for a part sent
+ * through the server): the claims of the item that are loose now (the one it replaced, and any
+ * of a request that is gone) are removed, objects first. Housekeeping: never throws, and a
+ * failure leaves them to the next send, the commit or the sweep. Three calls at most. Answers how
+ * many it removed (0 when it could not).
+ */
+export async function removeLooseAfterStore(deps: Deps, itemId: string, n: number, claim: string): Promise<number> {
+  try {
+    const rows = await deps.db.all<ClaimRow & { current: number }>("SELECT n, claim, ext, stored_at, claimed_at, current FROM media_object WHERE media_id = ? AND (n = ? OR current = 0)", [itemId, n]);
+    const gone = looseClaims(rows.filter((r) => r.claim !== claim), deps.now() - CLAIM_LIFETIME_MS);
+    if (gone.length > 0) {
+      await deps.drafts.delete(gone.map((r) => objectKey(itemId, r)));
+      await deps.db.run("DELETE FROM media_object WHERE media_id = ? AND current = 0 AND claim IN (SELECT value FROM json_each(?))", [itemId, JSON.stringify(gone.map((r) => r.claim))]);
+    }
+    return gone.length;
+  } catch {
+    console.error("media: could not remove replaced files; a later send, commit or sweep removes them");
+    return 0;
+  }
+}
+
 type Declared = { kind: MediaKind; contentType: string; bytes: number; width: number; height: number; durationMs: number | null; title: string | null };
 
 const isWhole = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v);
@@ -794,14 +833,8 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     if (data === "too_large") return apiError(413, "too_large", `a part is at most ${PART_BYTES} bytes`);
     if (data.byteLength !== length) return wrongLength();
     if (n === 0) {
-      // The file's own first bytes, never its name or a Content-Type, say what it is.
-      const want = TYPE_OF[item.content_type];
-      const info = mediaInfo(data);
-      if (info === null) return apiError(400, "bad_media", "part 0 does not start like a PNG, JPEG, GIF or MP4 file");
-      if (info.type !== want) return apiError(400, "bad_media", `part 0 is not a ${TYPE_NAME[want]} file, which the item was declared as`);
-      if (info.width !== null && (info.width !== item.width || info.height !== item.height)) {
-        return apiError(400, "bad_media", "the picture's width and height differ from the declared ones");
-      }
+      const problem = partZeroProblem(item, data);
+      if (problem !== null) return problem;
     }
     const limit = await hitLimit(deps, LIMITS_MEDIA.part, await workspaceKey(auth.workspaceId));
     if (limit.over) return tooMany(LIMITS_MEDIA.part, "sent parts", limit.retryAfterSeconds);
@@ -931,6 +964,16 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     // Closing first: from here on nothing can change it, and no request finds it. Its bytes
     // count until its row goes, which removeClosing does with its last object.
     if (item.state !== "closing") await deps.db.run("UPDATE media SET state = 'closing' WHERE id = ? AND workspace_id = ?", [item.id, auth.workspaceId]);
+    // Its upload addresses (src/direct-record.ts, src/media-direct.ts): closing, it takes no new
+    // one and no write lands for it any more; each one not taken is claimed and its file removed
+    // now, and the ones taken are forgotten (their files are its claims', removed just below).
+    // At most 3 + FORGET_LIMIT calls, none on a site whose files are on disk. Housekeeping: what
+    // is left is still counted, and the clean-up removes it.
+    try {
+      await forget(deps, auth.workspaceId, { kind: "media", id: item.id });
+    } catch {
+      console.error("delete: could not clean up the upload addresses of a deleted item; the clean-up removes them");
+    }
     const pending = () => apiError(500, "cleanup_pending", "the item is deleted, but some of its files could not be removed yet; delete it again to retry");
     let gone: boolean;
     try {

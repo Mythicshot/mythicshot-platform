@@ -7,6 +7,7 @@ import { billingFromSettings } from "../billing-rules.ts";
 import { billingAddressProblem } from "../billing.ts";
 import { canonicalAddress } from "../client.ts";
 import { creditLineSetting } from "../credit.ts";
+import { directUploadsSetting } from "../direct.ts";
 import { embeddingSetting } from "../embed.ts";
 import { hasNetwork } from "../rate.ts";
 import { misdirected } from "../host-gate.ts";
@@ -36,6 +37,7 @@ export const NODE_SETTINGS: readonly string[] = [
   "STRIPE_PRICE_ID_PERSONAL",
   "SOURCE_URL",
   "CREDIT_LINE",
+  "DIRECT_UPLOADS",
   "EMBEDDING",
   "FILE_STORE", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_PRIVATE_BUCKET", "R2_PUBLIC_BUCKET",
   "OPERATOR_MAIL_TO",
@@ -89,6 +91,10 @@ export const NODE_SETTINGS: readonly string[] = [
  * (embeddingSetting, src/embed.ts); only that exact value is on. Unset, empty, off or anything else
  * is off, and the config then has no such key. It never stops the start: the entry writes the one
  * line for a value that is neither on nor off.
+ * DIRECT_UPLOADS=on (exactly) lets a site whose files are on R2 hand out upload addresses for the
+ * parts of images and clips (directUploadsSetting, src/direct.ts). Unset, empty or off is off, and
+ * the config has no such key; any other value is off too, and the entry writes the one line for
+ * it. It never stops the start.
  *
  * SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and CONNECTION_MAX_DAYS are the sign-in lifetimes
  * (lifetimesSetting, src/lifetimes.ts): unset or empty is the default (the config then has no
@@ -155,6 +161,8 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
     ...(creditLineSetting(env.CREDIT_LINE) ? {} : { creditLine: false as const }),
     // Embedding (src/embed.ts): on only with EMBEDDING=on, never a reason to stop.
     ...(embeddingSetting(env.EMBEDDING).on ? { embedding: true as const } : {}),
+    // Uploads straight to storage (src/media-direct.ts): on only with DIRECT_UPLOADS=on exactly.
+    ...(directUploadsSetting(env.DIRECT_UPLOADS).on ? { directUploads: true as const } : {}),
     ...(sameLifetimes(lifetimes, DEFAULT_LIFETIMES) ? {} : { lifetimes }),
     ...(billing.billing === null ? {} : { billing: billing.billing }),
   };

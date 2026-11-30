@@ -16,6 +16,7 @@ import { CHAPTERS_BODY_BYTES, MAX_CHAPTERS } from "../chapters.ts";
 import { PAGE_CACHE } from "../page.ts";
 import { LIMITS } from "../manifest.ts";
 import { CLIP_MAX_DURATION_MS, CLIP_MAX_SIDE, DEFAULT_MEDIA_LIMITS, LIST_PAGE, MAX_LOOSE_CLAIMS, MEDIA_MAX_AGE_MS, PART_BYTES, PREVIEW_RULE, TITLE_MAX } from "../media.ts";
+import { MAX_OPEN_PUTS, MAX_PUTS_PER_NUMBER } from "../direct-record.ts";
 import { LIMITS_CONNECT, LIMITS_INVITE, LIMITS_MEDIA, LIMITS_VIEWER } from "../rate.ts";
 import { COPY_BATCH, MAX_PUBLISH_STEPS, MAX_SNAPSHOT_BYTES, PUBLIC_CACHE, STALE_PUBLISH_MS } from "../publish.ts";
 import { LOGO_RULE, STEP_IMAGE_RULE } from "../sniff.ts";
@@ -667,6 +668,28 @@ function schemas(): Record<string, Schema> {
       kind: { type: "string", enum: ["image", "clip"] },
       path: { type: "string", description: "The item's public address as a path: /i/<link_id> for an image, /r/<link_id> for a clip." },
       link: { type: "string", description: "The item's public address in full, on the address for images and clips from the server's settings. When the settings name no address it is the same as path, to put after the server address." },
+    }),
+    DirectUploads: object(["media", "steps"], {
+      media: { type: "boolean", description: "true when this server takes the parts of images and clips straight to storage: ask for an address for each part (POST /api/v1/media/{id}/parts/{n}/address). false: send every part through the server (PUT /api/v1/media/{id}/parts/{n})." },
+      steps: { type: "boolean", description: "For the pictures of a tour's steps. Always false in this version: send them through the server." },
+    }),
+    DirectAddressAsk: input(["bytes", "sha256"], {
+      bytes: whole(`The part's length in bytes, exactly the one it must have: ${n(PART_BYTES)} for every part but the last, which holds the rest.`, 1),
+      sha256: { type: "string", pattern: "^[0-9a-fA-F]{64}$", description: "The SHA-256 of the part's bytes, as 64 hex characters. The storage takes only these bytes at the address." },
+    }),
+    DirectAddress: object(["address_id", "url", "headers", "expires_at"], {
+      address_id: { type: "string", pattern: "^put_[0-9a-f]{24}$", description: "Names this address. Send it back when the part is written." },
+      url: { type: "string", description: "Where to send the part: one PUT of exactly its bytes, to the storage itself, not to this server, with exactly the four headers below and no other. It works once, for this part only, until expires_at; it cannot read, list, delete or replace anything. A PUT sent again after its answer was lost gets 412 from the storage, which means the first one arrived: report it. Keep the address to yourself and do not write it to a log." },
+      headers: object(["content-length", "content-type", "if-none-match", "x-amz-checksum-sha256"], {
+        "content-length": { type: "string", pattern: "^[1-9][0-9]*$" },
+        "content-type": { type: "string", enum: ["image/png", "image/jpeg", "image/gif", "video/mp4"] },
+        "if-none-match": { type: "string", const: "*" },
+        "x-amz-checksum-sha256": { type: "string", pattern: "^[A-Za-z0-9+/]{43}=$" },
+      }, "Exactly the headers to send with the PUT, and no other: a part written with any other header, such as Cache-Control, Content-Encoding or Content-Disposition, is refused when it is reported."),
+      expires_at: whole("When the address stops working, in milliseconds since 1970: two minutes or less from now."),
+    }),
+    DirectLanded: input(["address_id"], {
+      address_id: { type: "string", pattern: "^put_[0-9a-f]{24}$", description: "The address_id of the address the part was written with." },
     }),
     MediaItem: object(["id", "link_id", "kind", "title", "content_type", "bytes", "width", "height", "duration_ms", "created_at", "has_preview", "path", "link", "access", "viewers"], {
       id: { type: "string", pattern: "^med_[0-9a-f]{24}$" },
@@ -1670,6 +1693,87 @@ function paths(): OpenApiDoc["paths"] {
           "409": refusal("already_online: the item is finished; its parts cannot change. superseded: this send did not take its place (it took too long, or its claim was removed); the item is still open: check it and send again what is missing.", "already_online", "superseded"),
           "413": refusal("The part is too long.", "too_large"),
           "429": { description: `This workspace already sent ${LIMITS_MEDIA.part.most} parts in the last hour, or ${MAX_LOOSE_CLAIMS} sends of this item have not finished yet.`, headers: retryAfter, content: refusal("", "too_many_items").content },
+        },
+      },
+    },
+    "/api/v1/uploads/direct": {
+      get: {
+        tags: ["Items"],
+        summary: "Whether parts can go straight to storage",
+        description: "Says whether this server takes the parts of images and clips straight to storage, so a program can choose how to send them. A server older than this answers 404: send every part through the server. The answer is the same for every workspace.",
+        operationId: "getDirectUploads",
+        security: TOKEN,
+        responses: {
+          "200": answer("What this server takes.", ref("DirectUploads")),
+          "401": UNAUTHORIZED,
+          "429": { description: `This workspace already asked ${LIMITS_MEDIA.capability.most} times in the last hour.`, headers: retryAfter, content: refusal("", "too_many_items").content },
+        },
+      },
+    },
+    "/api/v1/media/{id}/parts/{n}/address": {
+      post: {
+        tags: ["Items"],
+        summary: "Get an address to send a part straight to storage",
+        description: `Only where GET /api/v1/uploads/direct says media is true (the server's DIRECT_UPLOADS setting is on). Instead of sending part n to this server, ask for an address, send the part's bytes there with exactly the four headers given and no other, then say so with POST /api/v1/media/{id}/parts/{n}/landed. The same checks hold as for a part sent through the server; until the part is taken, its bytes count against the storage allowance beside the item's own. A part has at most one address that works at a time and gets at most ${MAX_PUTS_PER_NUMBER} in an hour; an item holds at most ${MAX_OPEN_PUTS} addresses not yet taken or cleaned up; a part the item already holds gets none. On any refusal (busy and address_limit included), and on a 500, send the part through the server (PUT /api/v1/media/{id}/parts/{n}) instead.`,
+        operationId: "getMediaPartAddress",
+        security: TOKEN,
+        parameters: [mediaId, { name: "n", in: "path", required: true, description: "The part's number, counted from 0.", schema: { type: "integer", minimum: 0, maximum: 998 } }],
+        requestBody: { required: true, content: json(ref("DirectAddressAsk")) },
+        responses: {
+          "200": { description: "The address. Never kept by a cache.", headers: { "cache-control": { description: "Always `no-store`.", schema: { type: "string", const: "no-store" } } }, content: json(ref("DirectAddress")) },
+          "400": refusal("bad_request: the body is not a JSON object with bytes and sha256. bad_part: bytes is not the length this part must have.", "bad_request", "bad_part"),
+          "401": UNAUTHORIZED,
+          "404": noMedia(", or the item has no part of that number"),
+          "409": refusal("already_online: the item is finished; its parts cannot change. part_held: the item holds this part already; to replace it, send it through the server. direct_unavailable: this server does not take parts straight to storage.", "already_online", "part_held", "direct_unavailable"),
+          "413": refusal("The body is too long.", "too_large"),
+          "429": {
+            description: `too_many_items: this workspace already sent ${LIMITS_MEDIA.part.most} parts in the last hour; an address counts as a send. busy: this part has an address that still works; retry-after says when it stops. address_limit: this part was given ${MAX_PUTS_PER_NUMBER} addresses in the last hour, or the item holds ${MAX_OPEN_PUTS} that are not taken or cleaned up yet; retry-after says when one more may be given (at most an hour). On busy and address_limit, send the part through the server instead; neither counts as a send.`,
+            headers: retryAfter,
+            content: refusal("", "too_many_items", "busy", "address_limit").content,
+          },
+          "503": {
+            description: "The storage did not answer while an older address of this part was cleared. Ask again after retry-after, or send the part through the server.",
+            headers: { "retry-after": { description: "Seconds to wait before asking again: 60.", schema: { type: "integer", minimum: 1 } } },
+            content: refusal("", "try_later").content,
+          },
+        },
+      },
+    },
+    "/api/v1/media/{id}/parts/{n}/landed": {
+      post: {
+        tags: ["Items"],
+        summary: "Say a part was sent straight to storage",
+        description: `After the PUT to the address succeeded, or answered 412 (it arrived before). The server looks at what arrived: it must be there, of the declared length, with the declared SHA-256 and no header but the four given, and part 0 must pass the same check of its type, width and height as a part sent through the server. Then the part is taken exactly as if it had been sent through the server; finish the item with POST /api/v1/media/{id}/commit as usual. What does not pass is removed, and the address is used up: ask for a new one or send the part through the server. Sent again after a lost answer, or twice at once, it answers 204 once the part is taken; while another report of the same address is being checked it answers 409 checking with retry-after, so ask again then. On a 500, send it again: the address still works. A workspace reports at most ${LIMITS_MEDIA.landed.most} parts an hour, failed reports included.`,
+        operationId: "putMediaPartLanded",
+        security: TOKEN,
+        parameters: [mediaId, { name: "n", in: "path", required: true, description: "The part's number, counted from 0.", schema: { type: "integer", minimum: 0, maximum: 998 } }],
+        requestBody: { required: true, content: json(ref("DirectLanded")) },
+        responses: {
+          "204": empty("The part is stored."),
+          "400": refusal(
+            "bad_request: the body is not a JSON object with address_id. bad_part: what arrived is not the length this part must have. bad_checksum: what arrived is not the bytes declared (the storage's checksum of it differs). labelled: it was written with a header the server does not take. bad_media: part 0 is not a file of the declared type, or its width and height differ from the declared ones. On all but bad_request, what arrived was removed.",
+            "bad_request",
+            "bad_part",
+            "bad_checksum",
+            "labelled",
+            "bad_media",
+          ),
+          "401": UNAUTHORIZED,
+          "404": answer("not_found: no such item in this workspace (unknown, another workspace's, or being deleted), or the item has no part of that number. no_address: this part has no address of that id.", refusalSchema("not_found", "no_address")),
+          "409": refusal(
+            "already_online: the item is finished; its parts cannot change. not_landed: nothing arrived at the address; it is used up. superseded: the address was used up already, or it is too old to be taken; the item is still open: send the part again. checking: another report of this address is being checked; it carries retry-after (a few seconds): ask again then. direct_unavailable: this server does not take parts straight to storage, or the storage gave no checksum to confirm what arrived (what arrived was removed): send the part through the server.",
+            "already_online",
+            "not_landed",
+            "superseded",
+            "checking",
+            "direct_unavailable",
+          ),
+          "413": refusal("The body is too long.", "too_large"),
+          "429": {
+            description: `too_many_items: this workspace already reported ${LIMITS_MEDIA.landed.most} parts in the last hour, or the item holds ${MAX_LOOSE_CLAIMS} sends that have not finished (the same bound as for parts sent through the server); the address still works: report it again after retry-after.`,
+            headers: retryAfter,
+            content: refusal("", "too_many_items").content,
+          },
         },
       },
     },
