@@ -18,9 +18,10 @@
 // PUB as they are, every binding it added (its own wins a name clash), a schedule under
 // "triggers", workers_dev when set, and any setting the template does not have. Comments in
 // the file are not kept. A secret's name (SECRET_NAMES, any case, any vars block) is never written.
-// A template entry the install lacks gets the install's name in its resource names, or stops
-// the run. Migrations name the binding DB, never a database name. Wrangler's list of bindings,
-// which prints every var's value, is left out of the output shown (bindingsFilter).
+// A binding or list entry the template has and the install's file lacks stops the run (it is
+// added by hand). The install's env blocks are kept as written, each its own scope. Migrations
+// name the binding DB, never a database name. Of a deploy's standard output only the result
+// lines are shown (DEPLOY_RESULT_LINES); its list of bindings prints every var's value.
 //
 // Safety rules this script keeps:
 // - It never deletes a database, bucket, Worker or secret, and never recreates one that
@@ -71,10 +72,10 @@ const DOCS = {
 export type WranglerResult = { code: number; stdout: string; stderr: string };
 /**
  * Runs Wrangler with these arguments. `input` goes to its standard input (the only way a
- * secret is ever handed over); `echo`, when given, gets its output as it comes (liveEcho
- * shows it without the list of bindings).
+ * secret is ever handed over); `echo`, when given, gets its output as it comes, with the
+ * stream it came on (liveEcho shows a deploy's result lines only).
  */
-export type Wrangler = (args: string[], opts?: { input?: string; echo?: (chunk: string) => void }) => Promise<WranglerResult>;
+export type Wrangler = (args: string[], opts?: { input?: string; echo?: (chunk: string, stream: "stdout" | "stderr") => void }) => Promise<WranglerResult>;
 
 export type Io = {
   /** The repository checkout: wrangler.jsonc is read and wrangler.deploy.jsonc written here. */
@@ -313,11 +314,6 @@ const OWN_BINDINGS: Record<string, string[]> = { d1_databases: ["DB"], r2_bucket
 /** The fields of those bindings that hold the install's own names and id: never a difference worth a line. */
 const OWN_FIELDS = ["database_name", "database_id", "bucket_name"];
 
-/** Fields of a binding entry that name a resource on the account (a bucket, a database, a queue, another Worker). */
-const RESOURCE_FIELDS = ["bucket_name", "preview_bucket_name", "database_name", "queue", "queue_name", "script_name", "service", "index_name", "dataset"];
-/** Fields of a binding entry that hold an id of a resource, which this command cannot know for an install. */
-const ID_FIELDS = ["database_id", "preview_database_id", "id", "preview_id", "namespace_id"];
-
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -336,8 +332,18 @@ function bindingName(x: unknown, path: string[]): string | null {
   return null;
 }
 
-/** Every binding name in a configuration, with each place it is (outside the vars blocks). */
-function bindingPlaces(c: Json): Map<string, string[]> {
+/**
+ * The scopes of a configuration: the top level, and each env.<name>, which Wrangler treats as a
+ * Worker configuration of its own. A binding name is counted once per scope.
+ */
+function scopes(c: Json): { prefix: string; c: Json }[] {
+  const out = [{ prefix: "", c }];
+  if (isObject(c.env)) for (const [name, e] of Object.entries(c.env)) if (isObject(e)) out.push({ prefix: `env.${name}.`, c: e });
+  return out;
+}
+
+/** Every binding name in one scope, with each place it is (outside the vars and env blocks). */
+function bindingPlaces(c: Json, prefix = ""): Map<string, string[]> {
   const out = new Map<string, string[]>();
   const walk = (v: unknown, path: string[]) => {
     if (Array.isArray(v)) {
@@ -346,25 +352,37 @@ function bindingPlaces(c: Json): Map<string, string[]> {
     }
     if (!isObject(v)) return;
     const n = bindingName(v, path);
-    if (n !== null) out.set(n, [...(out.get(n) ?? []), path.join(".")]);
+    if (n !== null) out.set(n, [...(out.get(n) ?? []), prefix + path.join(".")]);
     for (const [k, x] of Object.entries(v)) if (k !== "vars") walk(x, [...path, k]);
   };
-  for (const [k, v] of Object.entries(c)) if (k !== "vars") walk(v, [k]);
+  for (const [k, v] of Object.entries(c)) if (k !== "vars" && k !== "env") walk(v, [k]);
   return out;
 }
 
-type MergeCtx = { notes: string[]; installBindings: Map<string, string[]>; templateName: string; installName: string };
+type MergeCtx = { notes: string[] };
 
 /** The kind of a value, for telling a changed setting from a setting of another shape. */
 const shape = (v: unknown) => (v === null ? "null" : Array.isArray(v) ? "list" : typeof v === "object" ? "object" : "plain");
 
 /**
+ * The stop for a binding or list entry the template has and the install's file lacks. This
+ * command does not create resources for one, or give it the install's names: the card that adds
+ * such an entry to wrangler.jsonc also teaches the command to do that.
+ */
+function missingEntry(path: string[], x: unknown): InstallConfigError {
+  const n = bindingName(x, path);
+  const id = identity(x);
+  const label = n !== null ? `the binding ${n}` : id !== null ? `the ${id.slice(0, id.indexOf(":"))} ${id.slice(id.indexOf(":") + 1)}` : "an entry";
+  return new InstallConfigError(`${BASE_CONFIG} has ${label} in ${path.join(".")}, which ${DEPLOY_CONFIG} does not have. This command does not create it: add it to ${DEPLOY_CONFIG} by hand, with this install's own resource, then run the same command again.`);
+}
+
+/**
  * One setting merged from the template (t) and the install's file (f). A setting only the
- * install has is taken as it is, each list entry once. A setting only the template has is
- * taken with its new entries checked (mergeList). Two objects are merged key by key, two lists
- * entry by entry. Two plain values: the install's inside a vars block, else the template's,
- * since a setting the template has is the template's. Two values of different kinds, or a
- * template null: the install's, with a line naming the setting.
+ * install has is taken as it is, each list entry once. A setting only the template has is taken
+ * when it holds no binding and no list entry (mergeList stops on one). Two objects are merged
+ * key by key, two lists entry by entry. Two plain values: the install's inside a vars block, else
+ * the template's, since a setting the template has is the template's. Two values of different
+ * kinds, or a template null: the install's, with a line naming the setting.
  */
 function mergeValue(path: string[], t: unknown, f: unknown, ctx: MergeCtx): unknown {
   if (t === undefined) {
@@ -375,12 +393,8 @@ function mergeValue(path: string[], t: unknown, f: unknown, ctx: MergeCtx): unkn
   if (f === undefined) {
     if (Array.isArray(t)) return mergeList(path, t, [], ctx);
     if (isObject(t)) {
-      // An object-shaped binding (such as "ai") whose name the install already uses elsewhere is left out.
-      const n = bindingName(t, path);
-      if (n !== null && ctx.installBindings.has(n)) {
-        ctx.notes.push(`Kept your binding ${n} in ${ctx.installBindings.get(n)!.join(", ")}; the binding of the same name in ${path.join(".")} in ${BASE_CONFIG} was not added.`);
-        return undefined;
-      }
+      // An object-shaped binding (such as "ai") the install lacks: the same stop as a list entry.
+      if (bindingName(t, path) !== null) throw missingEntry(path, t);
       return Object.fromEntries(Object.entries(t).map(([k, v]) => [k, mergeValue([...path, k], v, undefined, ctx)]));
     }
     return t;
@@ -399,32 +413,12 @@ function mergeValue(path: string[], t: unknown, f: unknown, ctx: MergeCtx): unkn
 }
 
 /**
- * A template entry the install lacks, with the install's names: every resource name that is the
- * template's worker name or starts with it and a hyphen gets the install's name in its place.
- * Null when the entry names a resource that does not follow that rule, or holds an id: such an
- * entry cannot be added for the install by this command.
- */
-function forInstall(x: unknown, ctx: MergeCtx): unknown | null {
-  if (!isObject(x)) return x;
-  const out: Json = { ...x };
-  for (const k of ID_FIELDS) if (Object.hasOwn(x, k)) return null;
-  for (const k of RESOURCE_FIELDS) {
-    if (typeof x[k] !== "string") continue;
-    const v: string = x[k];
-    if (v === ctx.templateName || v.startsWith(`${ctx.templateName}-`)) out[k] = ctx.installName + v.slice(ctx.templateName.length);
-    else return null;
-  }
-  return out;
-}
-
-/**
  * Two lists merged: the template's entries in its order, then the install's other entries in
- * theirs, each listed once. A template entry gets the install's names first (forInstall). An
- * entry named by binding, name, tag or queue that both have is the install's: for a binding
- * this command names (DB, DRAFTS, PUB) the template only fills fields the install's entry
- * lacks; a line names every field where the two differ. A template entry the install lacks is
- * left out, with a line, when the install uses its binding name anywhere; it stops the run when
- * it cannot be given the install's names.
+ * theirs, each listed once. An entry named by binding, name, tag or queue that both have is the
+ * install's: for a binding this command names (DB, DRAFTS, PUB) the template only fills fields
+ * the install's entry lacks; a line names every field where the two differ. Any other entry
+ * (an object) the template has and the install lacks stops the run (missingEntry); a plain
+ * value, such as a cron or a compatibility flag, is added.
  */
 function mergeList(path: string[], t: unknown[], f: unknown[], ctx: MergeCtx): unknown[] {
   const top = path.length === 1 ? path[0] : null;
@@ -439,29 +433,27 @@ function mergeList(path: string[], t: unknown[], f: unknown[], ctx: MergeCtx): u
     if (!out.some((y) => same(x, y))) out.push(x);
   };
   const taken = new Set<string>();
-  for (const raw of t) {
-    const own = top !== null && isObject(raw) && (OWN_BINDINGS[top] ?? []).includes(String(raw.binding));
-    const adapted = own ? raw : forInstall(raw, ctx);
-    const id = identity(adapted ?? raw);
+  for (const x of t) {
+    const own = top !== null && isObject(x) && (OWN_BINDINGS[top] ?? []).includes(String(x.binding));
+    const id = identity(x);
     if (id !== null && fById.has(id)) {
       const mine = fById.get(id) as Json;
-      const tpl = (adapted ?? raw) as Json;
+      const tpl = x as Json;
       push(own ? { ...tpl, ...mine } : mine);
-      const differs = isObject(tpl) ? Object.keys(tpl).filter((k) => Object.hasOwn(mine, k) || !own).filter((k) => !(own && OWN_FIELDS.includes(k)) && !same(tpl[k], mine[k])) : [];
+      const differs = Object.keys(tpl).filter((k) => (Object.hasOwn(mine, k) || !own) && !(own && OWN_FIELDS.includes(k)) && !same(tpl[k], mine[k]));
       if (differs.length > 0) ctx.notes.push(`Your ${id.slice(id.indexOf(":") + 1)} in ${where} differs from the entry in ${BASE_CONFIG} in: ${differs.join(", ")}. Yours is kept; change it by hand to take the template's.`);
       taken.add(id);
       continue;
     }
-    const n = bindingName(raw, path);
-    if (n !== null && ctx.installBindings.has(n)) {
-      ctx.notes.push(`Kept your binding ${n} in ${ctx.installBindings.get(n)!.join(", ")}; the binding of the same name in ${where} in ${BASE_CONFIG} was not added.`);
+    if (own) {
+      push(x); // first setup: deployConfig gives it the install's names
       continue;
     }
-    if (adapted === null) {
-      const label = n ?? (id === null ? where : id.slice(id.indexOf(":") + 1));
-      throw new InstallConfigError(`${BASE_CONFIG} has the binding ${label}, which this install does not have yet, in ${where}. It names a resource of another install or an id this command cannot know. Add it to ${DEPLOY_CONFIG} by hand, with this install's own resource, then run the same command again.`);
+    if (typeof x === "object" && x !== null) {
+      if (f.some((y) => same(x, y))) continue; // the install has this very entry
+      throw missingEntry(path, x);
     }
-    push(adapted);
+    push(x);
   }
   for (const x of f) {
     const id = identity(x);
@@ -546,10 +538,11 @@ export function readInstall(root: string): Install | null {
   const d1: unknown[] = Array.isArray(c.d1_databases) ? c.d1_databases : [];
   const db = d1.find((d) => isObject(d) && d.binding === "DB") as Json | undefined;
   if (d1.length > 0 && !db) throw new InstallConfigError(`${DEPLOY_CONFIG} has no D1 database bound as DB in "d1_databases". Put that entry back by hand, or move the file aside and run setup again.`);
-  // DB, DRAFTS and PUB are the platform's own: the same name for another kind of binding cannot work.
-  for (const [n, places] of bindingPlaces(c)) {
+  // DB, DRAFTS and PUB are the platform's own: the same name for another kind of binding cannot
+  // work. Each scope (the top level, each env.<name>) is checked on its own.
+  for (const scope of scopes(c)) for (const [n, places] of bindingPlaces(scope.c, scope.prefix)) {
     const list = Object.keys(OWN_BINDINGS).find((k) => OWN_BINDINGS[k].includes(n));
-    const elsewhere = places.filter((pl) => pl !== list);
+    const elsewhere = places.filter((pl) => pl !== scope.prefix + list);
     if (list !== undefined && elsewhere.length > 0) {
       throw new InstallConfigError(`${DEPLOY_CONFIG} uses the name ${n} for a binding in ${elsewhere.join(", ")}; the platform needs ${n} for its ${list === "d1_databases" ? "D1 database" : "R2 bucket"}. Rename that binding by hand.`);
     }
@@ -608,12 +601,23 @@ export function bucketNames(name: string): { drafts: string; pub: string } {
 export function deployConfig(root: string, install: Install & { databaseId: string }): { text: string; notes: string[]; warnings: string[] } {
   const t = readTemplate(root);
   const f = readInstallFile(root) ?? {};
-  const ctx: MergeCtx = { notes: [], installBindings: bindingPlaces(f), templateName: typeof t.name === "string" ? t.name : DEFAULT_NAME, installName: install.name };
+  const ctx: MergeCtx = { notes: [] };
   const c: Json = {};
   for (const k of new Set([...Object.keys(t), ...Object.keys(f)])) {
     if (OWNED_KEYS.includes(k)) c[k] = t[k] ?? f[k];
+    else if (k === "env") c.env = f.env; // the install's env blocks, exactly as written (see below)
     else c[k] = mergeValue([k], t[k], f[k], ctx);
   }
+  // An environment the template has and the install's file lacks: the same stop as a binding.
+  if (isObject(t.env)) {
+    for (const [name, e] of Object.entries(t.env)) {
+      if (!isObject(f.env) || !Object.hasOwn(f.env, name)) {
+        throw new InstallConfigError(`${BASE_CONFIG} has the environment env.${name}, which ${DEPLOY_CONFIG} does not have. This command does not create it: add it to ${DEPLOY_CONFIG} by hand, with this install's own resources, then run the same command again.`);
+      }
+      if (!same(e, f.env[name])) ctx.notes.push(`Your env.${name} differs from the one in ${BASE_CONFIG}. Yours is kept as written; change it by hand to take the template's.`);
+    }
+  }
+  if (c.env === undefined) delete c.env;
   c.name = install.name;
   // The bindings this command names: the install's entry as it is; names only for a new one.
   const b = bucketNames(install.name);
@@ -634,9 +638,9 @@ export function deployConfig(root: string, install: Install & { databaseId: stri
   c.vars = { ...(isObject(t.vars) ? t.vars : {}), ...(isObject(f.vars) ? f.vars : {}), PUBLIC_IMAGE_BASE: install.publicImageBase };
   // A secret written as a var, in any case and any vars block, is never written (main warns of it).
   for (const block of varsBlocks(c)) for (const name of Object.keys(block.vars)) if (secretOf(name) !== null) delete block.vars[name];
-  // No binding name twice: a clash between the template and the install was settled above, so
-  // one left is in the install's own file (or the template's), for a person to settle.
-  for (const [n, places] of bindingPlaces(c)) {
+  // No binding name twice in one scope (the top level, each env.<name>): a name left twice is in
+  // the install's own file, for a person to settle.
+  for (const scope of scopes(c)) for (const [n, places] of bindingPlaces(scope.c, scope.prefix)) {
     if (places.length > 1) throw new InstallConfigError(`The binding ${n} would be in ${DEPLOY_CONFIG} more than once (in ${places.join(", ")}). Keep one by hand, then run the same command again.`);
   }
   const keptKeys = Object.keys(f).filter((k) => !OWNED_KEYS.includes(k) && !Object.hasOwn(t, k));
@@ -677,75 +681,69 @@ export function shown(args: string[]): string {
   return "npx wrangler " + args.join(" ");
 }
 
-/** The line shown in place of Wrangler's list of bindings. */
-export const BINDINGS_HIDDEN = "(Wrangler's list of bindings is not shown here: it prints the value of every var.)";
+/** The line shown once in place of everything a deploy prints that is not a result line. */
+export const DEPLOY_REST_HIDDEN = "(The rest of Wrangler's output is not shown here: it lists the value of every var.)";
 
 const ANSI = new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g");
 
 /**
- * Where Wrangler's deploy output stops being safe to show. Read from the installed Wrangler's
- * source (printBundleSize and printBindings in wrangler-dist/cli.js): "Total Upload: …" comes
- * just before the list; the list starts with one of the two titles, then a heading line, then a
- * line per binding, "env." then its name and its value in brackets, with the value of every plain var in quotes, a long value
- * on its own indented line, and ends with a blank line.
+ * The only lines of a deploy's standard output that are shown, each matched whole. Taken from the
+ * installed Wrangler's source (wrangler-dist/cli.js): printBundleSize ("Total Upload: <n> KiB /
+ * gzip: <n> KiB"), the upload line (`logger.log("Uploaded", workerName, formatTime(ms))`, formatTime
+ * giving "(<n>.<nn> sec)"), the triggers line (`Deployed ${workerName} triggers` with formatTime),
+ * each target (`logger.log(" ", target)`: a workers.dev address with https://, a custom domain with
+ * " (custom domain)", or "schedule: <cron>"), and "Current Version ID: <uuid>". Everything else,
+ * the list of bindings with the vars' values included, is left out.
  */
-const HIDE_FROM = /^(?:Total Upload:|Your Worker has access to the following bindings:|The following bindings need to be provisioned:|.* has access to the following bindings:|env\.)/;
-/**
- * Where it is safe again: the lines Wrangler prints after the list (the upload and deploy
- * lines, the version id, a dry run's last line) or an error. Everything between HIDE_FROM and
- * one of these is left out, whatever it is, so a format this command does not know shows
- * nothing rather than a var's value; a blank line alone does not end it, since a value can hold one.
- */
-const SHOW_FROM = /^(?:Uploaded \S|Deployed \S|Current Version ID|--dry-run: exiting)|\[ERROR\]/;
+const DEPLOY_RESULT_LINES = [
+  /^Total Upload: \d+\.\d{2} KiB \/ gzip: \d+\.\d{2} KiB$/,
+  /^Uploaded [a-z0-9-]+ \(\d+\.\d{2} sec\)$/,
+  /^Deployed [a-z0-9-]+ triggers \(\d+\.\d{2} sec\)$/,
+  /^\s*https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+\/?$/,
+  /^\s+[a-z0-9-]+(?:\.[a-z0-9-]+)+ \(custom domain\)$/,
+  /^\s+schedule: [0-9A-Za-z*/,?#\- ]+$/,
+  /^Current Version ID: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+];
 
-/** A line filter over Wrangler's output: each line in, the lines to show out (BINDINGS_HIDDEN once in place of the list). */
-export function bindingsFilter(): (line: string) => string[] {
-  let hiding = false;
-  return (line) => {
-    const plain = line.replace(ANSI, "").trimStart();
-    if (hiding) {
-      if (!SHOW_FROM.test(plain)) return [];
-      hiding = false;
-      return [line];
-    }
-    if (HIDE_FROM.test(plain)) {
-      hiding = true;
-      // The bundle size line itself holds no value: it stays.
-      return /^Total Upload:/.test(plain) ? [line, BINDINGS_HIDDEN] : [BINDINGS_HIDDEN];
-    }
-    return [line];
-  };
-}
-
-/** Wrangler's output without its list of bindings (bindingsFilter). */
-export function withoutBindings(text: string): string {
-  const filter = bindingsFilter();
+/** The lines of a deploy's standard output that may be shown (DEPLOY_RESULT_LINES), without colour codes. */
+export function deployStdoutShown(text: string): string[] {
   return text
     .split("\n")
-    .flatMap((l) => filter(l))
-    .join("\n");
+    .map((l) => l.replace(ANSI, "").replace(/\r$/, "").replace(/\s+$/, ""))
+    .filter((l) => DEPLOY_RESULT_LINES.some((re) => re.test(l)));
 }
 
 /**
  * Shows Wrangler's output to the person as it comes, a line at a time, each with "    | " in
- * front, without its list of bindings. Returns the function to hand Wrangler, and one to call
- * at the end for a last line without a newline.
+ * front. For a deploy, standard output is shown only where a line is a result line, with
+ * DEPLOY_REST_HIDDEN once for the rest; standard error, which carries Wrangler's errors and
+ * warnings, is shown in full. Returns the function to hand Wrangler, and one to call at the end.
  */
-function liveEcho(io: Io): { echo: (chunk: string) => void; end: () => void } {
-  const filter = bindingsFilter();
-  let rest = "";
-  const show = (line: string) => {
-    for (const l of filter(line.replace(/\r$/, ""))) io.out(l === "" ? "" : `    | ${l}`);
+function liveEcho(io: Io, deploy: boolean): { echo: (chunk: string, stream: "stdout" | "stderr") => void; end: () => void } {
+  const rest = { stdout: "", stderr: "" };
+  let saidHidden = false;
+  const show = (line: string, stream: "stdout" | "stderr") => {
+    const l = line.replace(/\r$/, "");
+    if (deploy && stream === "stdout") {
+      const shownLines = deployStdoutShown(l);
+      if (shownLines.length > 0) for (const s of shownLines) io.out(`    | ${s}`);
+      else if (l.trim() !== "" && !saidHidden) {
+        saidHidden = true;
+        io.out(`    | ${DEPLOY_REST_HIDDEN}`);
+      }
+      return;
+    }
+    io.out(l === "" ? "" : `    | ${l}`);
   };
   return {
-    echo: (chunk) => {
-      const lines = (rest + chunk).split("\n");
-      rest = lines.pop() ?? "";
-      for (const l of lines) show(l);
+    echo: (chunk, stream) => {
+      const lines = (rest[stream] + chunk).split("\n");
+      rest[stream] = lines.pop() ?? "";
+      for (const l of lines) show(l, stream);
     },
     end: () => {
-      if (rest !== "") show(rest);
-      rest = "";
+      for (const stream of ["stdout", "stderr"] as const) if (rest[stream] !== "") show(rest[stream], stream);
+      rest.stdout = rest.stderr = "";
     },
   };
 }
@@ -755,17 +753,23 @@ function liveEcho(io: Io): { echo: (chunk: string) => void; end: () => void } {
  * generic lines about logs and bug reports, and a plain next step for the failures a
  * new account meets.
  */
-export function wranglerError(r: WranglerResult): string[] {
-  const text = (withoutBindings(r.stderr) + "\n" + withoutBindings(r.stdout)).replace(new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g"), "");
-  const lines = text
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l !== "" && !/If you think this is a bug|Logs were written to|^-+$/.test(l));
-  const out = lines.slice(-6);
-  if (/\[code: 10042\]/.test(text)) {
-    out.push("R2 is not enabled on this account yet. In the Cloudflare dashboard, open R2 object storage and enable it, then run the same command again.");
+export function wranglerError(r: WranglerResult, deploy = false): string[] {
+  const clean = (text: string) =>
+    text
+      .replace(ANSI, "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l !== "" && !/If you think this is a bug|Logs were written to|^-+$/.test(l));
+  // Standard error first and in full: it carries the error, with or without an [ERROR] marker.
+  // Of standard output, a deploy's result lines only (its list of bindings holds the vars'
+  // values); another command's last lines.
+  const err = clean(r.stderr);
+  const out = deploy ? deployStdoutShown(r.stdout) : clean(r.stdout).slice(-Math.max(0, 6 - err.length));
+  const lines = [...err, ...out];
+  if (/\[code: 10042\]/.test(r.stderr + r.stdout)) {
+    lines.push("R2 is not enabled on this account yet. In the Cloudflare dashboard, open R2 object storage and enable it, then run the same command again.");
   }
-  return out;
+  return lines;
 }
 
 /** A reading call: always run, also in a dry run. Throws Stop when it fails. */
@@ -798,12 +802,13 @@ async function change(io: Io, o: Options, args: string[], what: string, input?: 
     return "";
   }
   info(io, `running: ${shown(args)}`);
-  const live = liveEcho(io);
+  const deploy = args[0] === "deploy";
+  const live = liveEcho(io, deploy);
   const r = await io.wrangler(args, input === undefined ? { echo: live.echo } : { input, echo: live.echo });
   live.end();
   if (r.code !== 0) {
     io.err(`ERROR: could not ${what}.`);
-    for (const l of wranglerError(r)) io.err(`    ${l}`);
+    for (const l of wranglerError(r, deploy)) io.err(`    ${l}`);
     if (!onFail || !onFail(r)) io.err("    Everything done before this step is kept. Fix the cause and run the same command again: it picks up where it stopped.");
     throw new Stop();
   }
@@ -1163,8 +1168,8 @@ async function migrate(io: Io, o: Options, canRead: boolean): Promise<boolean> {
 }
 
 function workersDevAddress(deployOutput: string): string | null {
-  // Read after the list of bindings is taken out: a var's value could hold such an address.
-  return withoutBindings(deployOutput).match(/https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev\b/)?.[0] ?? null;
+  // Read from the result lines only: a var's value could hold such an address.
+  return deployStdoutShown(deployOutput).join("\n").match(/https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev\b/)?.[0] ?? null;
 }
 
 async function setup(io: Io, o: Options): Promise<void> {
@@ -1173,7 +1178,7 @@ async function setup(io: Io, o: Options): Promise<void> {
   const signedIn = account !== null;
   const existing = readInstall(io.root);
   const { name, domain } = await decide(io, o, existing);
-  // A merge that cannot be done (a template entry this command cannot give the install's names,
+  // A merge that cannot be done (a binding or list entry the template has and the file lacks,
   // a binding name twice) stops here, before anything is looked up or changed.
   deployConfig(io.root, { name, domain, databaseId: existing?.databaseId ?? "00000000-0000-0000-0000-000000000000", publicImageBase: existing?.publicImageBase ?? "" });
   const bound = boundNames(name, existing);
@@ -1525,14 +1530,13 @@ export function realWrangler(root: string): Wrangler {
       });
       let stdout = "";
       let stderr = "";
-      const echo = (s: string) => opts.echo?.(s);
       child.stdout!.on("data", (d: Buffer) => {
         stdout += d.toString();
-        echo(d.toString());
+        opts.echo?.(d.toString(), "stdout");
       });
       child.stderr!.on("data", (d: Buffer) => {
         stderr += d.toString();
-        echo(d.toString());
+        opts.echo?.(d.toString(), "stderr");
       });
       child.on("error", reject);
       child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
