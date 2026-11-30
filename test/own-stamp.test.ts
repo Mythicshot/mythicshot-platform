@@ -345,7 +345,7 @@ describe("the pages", () => {
     expect(ownStampHtml(s)).toBe('<div class="ms-trial"><span class="ms-stamp ms-own ms-tr"><img class="ms-logo" src="/s/logo/x&quot;.png" alt="&lt;b&gt;a&lt;/b&gt;" width="10" height="5"></span></div>');
     expect(ownStampHtml({ ...s, link: 'https://x.example/"><script>' })).toContain('href="https://x.example/&quot;&gt;&lt;script&gt;"');
     expect(ownStampHtml(s)).not.toMatch(/style=|<script/);
-    expect(OWN_STAMP).toEqual({ logoMaxPx: 28, logoMinPx: 12, widthShare: 3, minPicturePx: 200, paddingPx: 15, fallbackLogoPx: 120, fallbackChipPx: 140 });
+    expect(OWN_STAMP).toEqual({ logoMaxPx: 28, logoMinPx: 12, widthShare: 3, minPicturePx: 200, paddingPx: 22, fallbackLogoPx: 120, fallbackChipPx: 140 });
   });
 
   it("the not-found pages and the zip of Download all my data never carry it; the restricted media page does", SLOW, async () => {
@@ -397,12 +397,12 @@ describe("the stamp's stylesheet and the share pages' stamp script", () => {
   it("the own stamp's logo has fixed sizes first and the sizes by the picture after, never through a custom property, and fixed sizes where container units are unknown; never unbounded", () => {
     const own = STAMP_CSS.slice(STAMP_CSS.indexOf("/* The own stamp"));
     const logoRule = /\.ms-stamp\.ms-own \.ms-logo \{ ([^}]*) \}/.exec(own)![1];
-    expect(logoRule).toBe("display: block; flex: none; width: auto; height: auto; max-height: 28px; max-width: 120px; max-height: clamp(12px, calc(8px + 2cqw), 28px); max-width: calc(100cqw / 3 - 15px);");
+    expect(logoRule).toBe("display: block; flex: none; width: auto; height: auto; max-height: 28px; max-width: 120px; max-height: clamp(12px, calc(8px + 2cqw), 28px); max-width: calc(100cqw / 3 - 22px);");
     expect(logoRule.indexOf("max-height: 28px")).toBeLessThan(logoRule.indexOf("max-height: clamp("));
     expect(logoRule.indexOf("max-width: 120px")).toBeLessThan(logoRule.indexOf("max-width: calc("));
     expect(logoRule).not.toContain("var(");
-    expect(own).toContain(".ms-trial .ms-stamp.ms-own { height: auto; max-width: 140px; max-width: calc(100cqw / 3); padding: 4px 6px; padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.3); }");
-    expect(own).toContain("@supports not (container-type: size) { .ms-trial .ms-stamp.ms-own { max-width: 140px; padding: 4px 6px; } .ms-stamp.ms-own .ms-logo { max-height: 28px; max-width: 120px; } }");
+    expect(own).toContain(".ms-trial .ms-stamp.ms-own { height: auto; max-width: 140px; max-width: calc(100cqw / 3); padding: 4px 9px; padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.45); }");
+    expect(own).toContain("@supports not (container-type: size) { .ms-trial .ms-stamp.ms-own { max-width: 140px; padding: 4px 9px; } .ms-stamp.ms-own .ms-logo { max-height: 28px; max-width: 120px; } }");
     // Hidden until its logo has loaded.
     expect(own).toContain(".ms-trial .ms-stamp.ms-own:not(.ms-ready) { visibility: hidden; }");
     // On image and clip pages the picture's box clips the stamp's layer.

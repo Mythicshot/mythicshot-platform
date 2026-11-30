@@ -250,8 +250,8 @@ describe("a stamp in any of the four corners (pure geometry)", () => {
     expect(ownStampBox(199.9, 120, LOGO, "br")).toBeNull();
     expect(ownStampBox(200, 120, LOGO, "br")).not.toBeNull();
     // The stylesheet's rules, which ownStampBox follows.
-    expect(STAMP_CSS).toContain("max-width: calc(100cqw / 3); padding: 4px 6px; padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.3);");
-    expect(STAMP_CSS).toContain("max-height: clamp(12px, calc(8px + 2cqw), 28px); max-width: calc(100cqw / 3 - 15px);");
+    expect(STAMP_CSS).toContain("max-width: calc(100cqw / 3); padding: 4px 9px; padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.45);");
+    expect(STAMP_CSS).toContain("max-height: clamp(12px, calc(8px + 2cqw), 28px); max-width: calc(100cqw / 3 - 22px);");
     expect(STAMP_CSS).toContain("@container ms-pic (max-width: 199.98px) { .ms-trial .ms-stamp.ms-own { display: none; } }");
   });
 });
