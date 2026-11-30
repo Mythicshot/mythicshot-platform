@@ -63,6 +63,10 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   // Shared items: the same rule as the uploads, whose credentials they take.
   "POST /api/v1/media": "both",
   "PUT /api/v1/media/:id/parts/:n": "both",
+  // A part sent straight to storage (src/media-direct.ts): the same rule as the part it stands for.
+  "GET /api/v1/uploads/direct": "both",
+  "POST /api/v1/media/:id/parts/:n/address": "both",
+  "POST /api/v1/media/:id/parts/:n/landed": "both",
   "PUT /api/v1/media/:id/preview": "both",
   "POST /api/v1/media/:id/commit": "both",
   "DELETE /api/v1/media/:id": "both",

@@ -849,7 +849,7 @@ Not yet tried on Cloudflare: whether the binding gives back the checksum of a fi
 
 ### Upload addresses: the record and the clean-up
 
-No version hands out an upload address yet, so on every site what follows finds nothing and changes nothing. It is in place first so that the version that does can never lose track of a file.
+A site that can sign hands out upload addresses for the parts of images and clips (`GET /api/v1/uploads/direct` says whether it does, and the API description has the two requests); the pictures of tours' steps still go through the server. On a site that cannot sign, what follows finds nothing and changes nothing.
 
 Before the site hands out an address, it writes a row for it in the database, in the table `direct_put`: the workspace, the upload or item it is for, the exact name of the one file it may write, the size and type the upload or item itself declared for that step or part (never what a request says), the checksum, and when the address stops working (its two minutes, plus a minute to sign it). The file's name carries a claim the site makes itself, and no name a stored file already has is ever given out. So every file that could land in the bucket is named by a row until it has been removed. A step or part has at most one address at a time that is neither used nor removed: a new one waits until the last one has stopped working and the site has removed its file first, and one step or part gets at most three addresses in any hour. A step that was taken already gets no new address. One upload or item holds at most 8 such addresses.
 

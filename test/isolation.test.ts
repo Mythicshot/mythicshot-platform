@@ -97,6 +97,13 @@ const NO_REQUEST = notFound("request");
 const NO_DOWNLOAD: Expect = { status: 404, body: FAILURE_SENTENCE };
 /** What a credential that may not be used here gets: a token on a route that takes only a session, a session on the tours address. */
 const NOBODY: Expect = { status: 401, body: { error: "unauthorized" } };
+/**
+ * A part sent straight to storage (src/media-direct.ts) of the caller's own online item: answered
+ * so before any address id is looked at, whoever's it is, on a site that can sign or not, at any
+ * time. The same requests on a site that can sign, with every state, are in
+ * test/media-direct-isolation.test.ts.
+ */
+const ALREADY_ONLINE: Expect = { status: 409, body: { error: "already_online", detail: "the item is online and cannot change any more; delete it and start again to change it" } };
 /** Aborting an upload answers 204 whatever the id: there is nothing to tell apart. */
 const NOTHING: Expect = { status: 204, body: null };
 /** A publish id the tour does not have: the publish it names was stopped, or never was. */
@@ -243,6 +250,19 @@ const CASES: Record<string, Entry> = {
     { what: "the part of their online image", method: "PUT", path: mediaPath(t.media.image, "/parts/0"), bytes: mediaPart(t.pictures.media, t.fill), expect: NO_ITEM },
     { what: "the part of their online clip", method: "PUT", path: mediaPath(t.media.clip, "/parts/0"), bytes: mediaPart(t.pictures.media, t.fill), expect: NO_ITEM },
   ],
+  // A part sent straight to storage (src/media-direct.ts): their items answer as no item, before
+  // anything else is read; their address id named for the caller's own item finds nothing.
+  "POST /api/v1/media/:id/parts/:n/address": (t) => [
+    { what: "an address for the part their unfinished item has", method: "POST", path: mediaPath(t.media.uploading, "/parts/0/address"), json: { bytes: t.pictures.media.bytes, sha256: "ab".repeat(32) }, expect: NO_ITEM },
+    { what: "an address for a part number their unfinished item does not have", method: "POST", path: mediaPath(t.media.uploading, "/parts/1/address"), json: { bytes: t.pictures.media.bytes, sha256: "ab".repeat(32) }, expect: NO_ITEM },
+    { what: "an address for the part of their online image", method: "POST", path: mediaPath(t.media.image, "/parts/0/address"), json: { bytes: t.pictures.media.bytes, sha256: "ab".repeat(32) }, expect: NO_ITEM },
+    { what: "an address for the part of their online clip", method: "POST", path: mediaPath(t.media.clip, "/parts/0/address"), json: { bytes: t.pictures.media.bytes, sha256: "ab".repeat(32) }, expect: NO_ITEM },
+  ],
+  "POST /api/v1/media/:id/parts/:n/landed": (t, m) => [
+    { what: "their unfinished item's part, with their own address id", method: "POST", path: mediaPath(t.media.uploading, "/parts/0/landed"), json: { address_id: t.mediaPut }, expect: NO_ITEM },
+    { what: "their online image's part, with their address id", method: "POST", path: mediaPath(t.media.image, "/parts/0/landed"), json: { address_id: t.mediaPut }, expect: NO_ITEM },
+    { what: "their address id, named for the part of the caller's own online image", method: "POST", path: mediaPath(m.media.image, "/parts/0/landed"), json: { address_id: t.mediaPut }, field: "address_id", expect: ALREADY_ONLINE },
+  ],
   "PUT /api/v1/media/:id/preview": (t) => [
     { what: "a preview for their unfinished item", method: "PUT", path: mediaPath(t.media.uploading, "/preview"), bytes: logoPng(), expect: NO_ITEM },
     { what: "a preview for their online image", method: "PUT", path: mediaPath(t.media.image, "/preview"), bytes: logoPng(), expect: NO_ITEM },
@@ -311,6 +331,7 @@ const LISTS: Record<string, { path: string; holds: string; only?: "token" | "ses
   // The clips' list is looked at beside it in the test of the lists.
   "GET /api/v1/media": { path: "/api/v1/media?kind=image", holds: "the caller's workspace's online shared images (and, with kind=clip, clips)" },
   "GET /api/v1/setup/connected": { path: "/api/v1/setup/connected", holds: "whether the caller's own token was used", only: "token" },
+  "GET /api/v1/uploads/direct": { path: "/api/v1/uploads/direct", holds: "whether this site takes parts of images and clips straight to storage: the same for every workspace, nothing of any" },
   "GET /api/v1/session": { path: "/api/v1/session", holds: "the caller's account, workspace, session and anti-forgery value", only: "session" },
   "GET /api/v1/sessions": { path: "/api/v1/sessions", holds: "the live sessions of the caller's own account", only: "session" },
   "GET /api/v1/tokens": { path: "/api/v1/tokens", holds: "the caller's workspace's tokens that are not revoked: ids, names, times and kinds", only: "session" },
@@ -1193,7 +1214,10 @@ describe("one workspace against another", () => {
       const of = (kind: string) => s.rows.media.filter((m) => m.kind === kind);
       const bytesOf = (kind: string) => {
         const ids = new Set(of(kind).map((m) => m.id));
-        return sum(of(kind), "bytes") + sum(s.rows.media_object.filter((o) => ids.has(o.media_id) && counts(o)), "bytes");
+        // And the item's upload addresses not yet taken (src/direct-record.ts), by their part's type.
+        const types = kind === "image" ? ["image/png", "image/jpeg"] : ["image/gif", "video/mp4"];
+        const addresses = (s.rows.direct_put ?? []).filter((d) => d.owner_kind === "media" && d.landed_at === null && d.removed_at === null && types.includes(d.content_type as string));
+        return sum(of(kind), "bytes") + sum(s.rows.media_object.filter((o) => ids.has(o.media_id) && counts(o)), "bytes") + sum(addresses, "bytes");
       };
       const images = bytesOf("image");
       const gifs = bytesOf("clip");

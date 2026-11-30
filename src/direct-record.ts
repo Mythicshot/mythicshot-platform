@@ -1,6 +1,7 @@
 // The record of handed-out upload addresses (Plan 7a, card U3, migration 0034, `direct_put`): the
-// statements and pure rules for writing straight to the private store, with no route. Cards U4 and
-// U5 hand out the addresses; until then no row is ever written and everything here finds nothing.
+// statements and pure rules for writing straight to the private store, with no route of its own. Card
+// U4 hands out the addresses for the parts of images and clips (src/media-direct.ts); card U5 will for
+// tours' steps, so until then no row of an upload is ever written.
 //
 // A row moves one way only, each move by one statement that holds its own conditions:
 // - live: written by recordPut BEFORE its address may be handed out, with a claim the server mints;
@@ -488,6 +489,62 @@ export async function openPuts(deps: Deps, workspaceId: string, owner: DirectOwn
       ),
     async () => [],
   );
+}
+
+/**
+ * One row of the caller's workspace and owner, by its id, in any state: what a route reads when the
+ * client says the write of that address is done. Null for an id of another workspace or owner, an id
+ * no row has, and a row whose stored key is not its fields' own. One call; none for an id that is not
+ * one, or on a database migration 0034 has not reached (which finds nothing).
+ */
+export async function putOf(deps: Deps, workspaceId: string, owner: DirectOwner, id: string): Promise<DirectRow | null> {
+  if (typeof id !== "string" || !/^put_[0-9a-f]{24}$/.test(id)) return null;
+  return beforeDirectToo(
+    async () => {
+      const raw = await deps.db.first<Raw>(`SELECT ${COLUMNS} FROM direct_put WHERE id = ? AND workspace_id = ? AND owner_kind = ? AND owner_id = ? AND ${READABLE_SQL}`, [id, workspaceId, owner.kind, owner.id]);
+      return raw === null ? null : rowOf(raw);
+    },
+    async () => null,
+  );
+}
+
+/**
+ * Resolves one row that is not landed, as a route does with an address whose object it refused: claims
+ * it (from then on it can never land), removes its object, and marks it removed, each only while the
+ * row is still in that state. Being removed early (before its late window), it goes on counting until
+ * the clean-up's second pass removes its object once more and deletes it (directCountedBytes), so a
+ * write that lands after this is still counted and removed. Answers "removed" when the object was
+ * removed, "claimed" when the removal failed (the row stays claimed and counted, for the clean-up), and
+ * "none" when the row was landed or removed already, or no store can remove objects. At most three
+ * calls (the claim, the removal, the mark); never throws.
+ */
+export async function discardPut(deps: Deps, row: DirectRow): Promise<"removed" | "claimed" | "none"> {
+  const objects = directObjectsOf(deps);
+  if (objects === undefined || row.landedAt !== null || row.removedAt !== null) return "none";
+  try {
+    const claimed = await deps.db.run(
+      "UPDATE direct_put SET deleted_at = coalesce(deleted_at, ?) WHERE id = ? AND workspace_id = ? AND owner_kind = ? AND owner_id = ? AND key = ? AND landed_at IS NULL AND removed_at IS NULL",
+      [deps.now(), row.id, row.workspaceId, row.owner.kind, row.owner.id, row.key],
+    );
+    if (claimed.changes !== 1) return "none";
+  } catch {
+    // Fixed text only: the error could carry anything a back end put in its message.
+    console.error("upload address: could not mark one for removal; the clean-up removes it later");
+    return "none";
+  }
+  try {
+    await objects.remove(row.key);
+  } catch {
+    // Left claimed: still counted, removed by the clean-up.
+    return "claimed";
+  }
+  try {
+    const mark = markRemoved(row, deps.now());
+    await deps.db.run(mark.sql, mark.params);
+  } catch {
+    // Claimed and its object removed: the clean-up's second pass removes it again and deletes the row.
+  }
+  return "removed";
 }
 
 /** The condition, for a route's own statement in adopt's batch, that row `id` of this workspace was marked landed by that batch (`by`, its random mark). Three parameters. */

@@ -279,7 +279,8 @@ export type Deps = {
   stripe?: Stripe;
   /**
    * Writing straight to the private store (DirectStore). Absent on a store that cannot sign
-   * upload addresses. No route uses it yet.
+   * upload addresses. The parts of images and clips use it (src/media-direct.ts); with it absent,
+   * GET /api/v1/uploads/direct says so and every part goes through the server.
    */
   direct?: DirectStore;
   /**

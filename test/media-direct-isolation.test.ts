@@ -56,6 +56,8 @@ async function world() {
   const { deps } = site;
   const a = await seedAccount(deps);
   const b = await seedAccount(deps);
+  // Sessions are made only on a site that has an admin.
+  await seedAccount(deps, { admin: true });
   const clip = await startItem(deps, a.token, CLIP);
   const file = fileOf(CLIP, 7);
   const first = await sendDirect(site, a.token, clip.id, 0, partOf(file, 0));
@@ -179,13 +181,14 @@ describe("workspace B and workspace A's items sent straight to storage", () => {
 
   it("the capability says the same to every workspace, and nothing about any item", SLOW, async () => {
     const w = await world();
-    const ofA = await send(w.deps, "GET", "/api/v1/direct-uploads", { token: w.a.token });
-    for (const who of w.bs) {
-      const ofB = await send(w.deps, "GET", "/api/v1/direct-uploads", { token: who.token, headers: who.headers });
-      expect(seen(ofB)).toEqual(seen(ofA));
-      expect(ofB.calls).toBe(ofA.calls);
+    const aSession = await signInAs(w.deps, w.a.userId);
+    const ofA = [await send(w.deps, "GET", "/api/v1/uploads/direct", { token: w.a.token }), await send(w.deps, "GET", "/api/v1/uploads/direct", { headers: aSession })];
+    for (const [i, who] of w.bs.entries()) {
+      const ofB = await send(w.deps, "GET", "/api/v1/uploads/direct", { token: who.token, headers: who.headers });
+      expect(seen(ofB), who.name).toEqual(seen(ofA[i]!));
+      expect(ofB.calls, who.name).toBe(ofA[i]!.calls);
     }
-    expect(ofA.json).toEqual({ media: true, steps: false });
+    expect(ofA[0]!.json).toEqual({ media: true, steps: false });
   });
 
   it("a disabled account's workspace gets no address and no landing, and its items keep what they had", SLOW, async () => {
@@ -195,7 +198,7 @@ describe("workspace B and workspace A's items sent straight to storage", () => {
     const part2 = partOf(w.file, 2);
     const asked = await addressFor(w.deps, w.a.token, w.clip.id, 2, part2);
     const landed = await sayLanded(w.deps, w.a.token, w.clip.id, 1, w.live.json.address_id);
-    const capability = await send(w.deps, "GET", "/api/v1/direct-uploads", { token: w.a.token });
+    const capability = await send(w.deps, "GET", "/api/v1/uploads/direct", { token: w.a.token });
     for (const r of [asked, landed, capability]) expect(r.status).toBe(401);
     expect(await snapshotOfA(w)).toEqual(before);
   });
@@ -204,7 +207,7 @@ describe("workspace B and workspace A's items sent straight to storage", () => {
     const w = await world();
     withBilling(w.deps);
     const day = 86_400_000;
-    await w.deps.db.run("UPDATE workspace SET stripe_customer_id = 'cus_A', stripe_subscription_id = 'sub_A', subscription_status = 'canceled', subscription_ended_at = ? WHERE id = ?", [w.deps.now() - day, w.a.workspaceId]);
+    await w.deps.db.run("UPDATE workspace SET billing_trial = 1, stripe_customer_id = 'cus_A', stripe_subscription_id = 'sub_A', subscription_status = 'canceled', subscription_ended_at = ? WHERE id = ?", [w.deps.now() - day, w.a.workspaceId]);
     const made = await send(w.deps, "POST", "/api/v1/media", { token: w.a.token, body: JSON.stringify(IMAGE), headers: JSON_HEADERS });
     expect(made.json.error).toBe("subscription_ended");
     const before = await snapshotOfA(w);

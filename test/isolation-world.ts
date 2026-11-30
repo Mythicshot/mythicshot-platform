@@ -44,7 +44,7 @@ import { originOf } from "../src/hosts.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import type { Deps, FileStore } from "../src/ports.ts";
 import { LIMITS_CONNECT } from "../src/rate.ts";
-import { claimedStepKey } from "../src/object-keys.ts";
+import { claimedStepKey, partKey } from "../src/object-keys.ts";
 import { ORIGIN, clone, commit, createUpload, fixtures, gif, logoPng, png, putStep, send, sha256Hex, stepImage, uploadTour, type Call, type Json } from "./bundle.ts";
 
 /** The harness's listing of both stores (`makeDeps()` returns it beside `deps`). */
@@ -92,6 +92,8 @@ export type Ids = {
   connect: { confirmed: string; collected: string; refused: string };
   /** The name in the address of the side's workspace's own logo (src/workspace-brand.ts), `<32 hex>.png`. */
   brandLogo: string;
+  /** The id of an upload address handed out for part 0 of the unfinished item (src/media-direct.ts), as the address answer names it. */
+  mediaPut: string;
   /** The ticket of the download of all its data the side's session asked for last and has not opened (src/export.ts). */
   download: string;
 };
@@ -194,6 +196,7 @@ export function inventedIds(like?: Ids): Ids {
     connect: { confirmed: formatUserCode(newUserCode()), collected: formatUserCode(newUserCode()), refused: formatUserCode(newUserCode()) },
     download: randomHex(76),
     brandLogo: `${randomHex(32)}.png`,
+    mediaPut: "put_" + randomHex(24),
   };
 }
 
@@ -419,6 +422,7 @@ async function side(deps: Deps, name: string, base: number, fill: number, admin:
     connect: { confirmed: "", collected: "", refused: "" },
     brandLogo: "",
     download: "",
+    mediaPut: "put_" + randomHex(24),
   };
   ids.session = session.id;
   ids.otherSession = (await signIn(deps, account.userId)).id;
@@ -458,6 +462,12 @@ async function side(deps: Deps, name: string, base: number, fill: number, admin:
   await deps.db.run(
     "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'upload', ?, 1, ?, ?, 1000, ?, 'image/png', ?, ?)",
     ["put_" + randomHex(24), workspaceId, upload, directClaim, claimedStepKey(upload, 1, directClaim, "png"), randomHex(64), deps.now(), deps.now() + 180_000],
+  );
+  // And one for part 0 of the unfinished item, as the address request writes it (src/media-direct.ts).
+  const mediaClaim = randomHex(24);
+  await deps.db.run(
+    "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'media', ?, 0, ?, ?, ?, ?, 'image/png', ?, ?)",
+    [ids.mediaPut, workspaceId, unfinished.id, mediaClaim, partKey(unfinished.id, 0, mediaClaim), mediaSpec.bytes, randomHex(64), deps.now(), deps.now() + 180_000],
   );
   // The workspace's own logo for its shared pages (src/workspace-brand.ts), stored as the Settings
   // page's request stores it (that request takes a plan with a brand, and this world's workspaces

@@ -447,8 +447,8 @@ export const JOB_INTERVALS: Readonly<Record<Job, number>> = { "billing-sweep": D
 /**
  * The jobs configured to exist on this site: the billing sweep with billing on, the storage sweep with
  * mail on, and the monitor. The clean-up of unused upload addresses (Plan 7a) is recorded but not
- * watched yet: no route hands out an address before cards U4 and U5, so there is nothing for it to
- * miss, and watching it now would alarm on every site that cannot sign.
+ * watched yet: watching it would alarm on every site that cannot sign, and whether to watch it where
+ * addresses are handed out (since card U4, for images and clips) is left to a later card.
  */
 export function expectedJobs(ctx: CheckContext): Job[] {
   return JOBS.filter((job) => (job === "billing-sweep" ? ctx.billing : job === "storage-sweep" ? ctx.mailOn : job === "direct-sweep" ? false : true));

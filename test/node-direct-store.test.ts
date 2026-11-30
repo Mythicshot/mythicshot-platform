@@ -143,11 +143,12 @@ describe("the fence around stored labels", () => {
     { what: "a label read from an answer's headers", pattern: /headers\.get\(\s*["'`](?:cache-control|content-encoding|content-disposition|content-language|expires)["'`]/i, allowed: ["node/r2-files.ts"] },
     { what: "an answer built with another answer's headers", pattern: /headers:\s*\w+(?:\.\w+)*\.headers\b/, allowed: [] },
     // A type read from a value: the stores, the files tools, and the routes that read it from a
-    // row (an item's or a restricted picture's), never from a stored object; mail and presign read their own.
+    // row (an item's, a restricted picture's, or an upload address's as recordPut answers it), never
+    // from a stored object; mail and presign read their own.
     {
       what: "a content type read from a value (such as StoredFile.contentType)",
       pattern: /\.contentType\b/,
-      allowed: ["cloudflare/files.ts", "media-page.ts", "media.ts", "node/file-tools.ts", "node/files.ts", "node/mail-thread.ts", "node/r2-files.ts", "presign.ts", "restricted.ts", "smtp-core.ts"],
+      allowed: ["cloudflare/files.ts", "media-direct.ts", "media-page.ts", "media.ts", "node/file-tools.ts", "node/files.ts", "node/mail-thread.ts", "node/r2-files.ts", "presign.ts", "restricted.ts", "smtp-core.ts"],
     },
   ];
 
@@ -159,7 +160,7 @@ describe("the fence around stored labels", () => {
   }
 
   it("the routes that hold a content type read it from a row, never from what a store gave back", () => {
-    for (const path of ["media-page.ts", "media.ts", "restricted.ts"]) {
+    for (const path of ["media-direct.ts", "media-page.ts", "media.ts", "restricted.ts"]) {
       const text = sources().get(path)!;
       expect(text, path).not.toMatch(/\b(?:file|stored|first|got|obj|object|part)\.contentType\b/);
     }

@@ -71,6 +71,9 @@ const GATE: Record<string, Entry> = {
   "DELETE /api/v1/uploads/:id": held("DELETE", `/api/v1/uploads/${UPLOAD}`),
   "POST /api/v1/media": held("POST", "/api/v1/media", { kind: "image", content_type: "image/png", bytes: 100, width: 8, height: 8, title: "Gate" }),
   "PUT /api/v1/media/:id/parts/:n": held("PUT", `/api/v1/media/${MEDIA}/parts/0`),
+  "GET /api/v1/uploads/direct": held("GET", "/api/v1/uploads/direct"),
+  "POST /api/v1/media/:id/parts/:n/address": held("POST", `/api/v1/media/${MEDIA}/parts/0/address`, { bytes: 100, sha256: "a".repeat(64) }),
+  "POST /api/v1/media/:id/parts/:n/landed": held("POST", `/api/v1/media/${MEDIA}/parts/0/landed`, { address_id: `put_${"0".repeat(24)}` }),
   "PUT /api/v1/media/:id/preview": held("PUT", `/api/v1/media/${MEDIA}/preview`),
   "POST /api/v1/media/:id/commit": held("POST", `/api/v1/media/${MEDIA}/commit`),
   "DELETE /api/v1/media/:id": held("DELETE", `/api/v1/media/${MEDIA}`),
@@ -375,7 +378,8 @@ describe("before the account agrees to the site's terms", () => {
     const before = await dumpAll(w.deps);
     const heldKeys = Object.keys(GATE).filter((k) => GATE[k].kind === "held");
     // 56: the credit line's switch (src/credit.ts) adds its GET and its PUT; 61: the workspace's brand (src/workspace-brand.ts) its five; 62: the own stamp's PUT.
-    expect(heldKeys.length).toBe(62);
+    // 65: the three of a part sent straight to storage (src/media-direct.ts).
+    expect(heldKeys.length).toBe(65);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);

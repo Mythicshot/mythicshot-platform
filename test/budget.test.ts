@@ -4,7 +4,7 @@
 // sends is held to the budget by test/bundle.ts as well; these tests make sure the worst
 // cases are reached and record the highest count per route.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { makeDeps, seedAccount, seedWorkspace } from "#harness";
+import { makeDeps, makeDirectDeps, seedAccount, seedWorkspace } from "#harness";
 import { metered, SUBREQUEST_BUDGET, withBudget } from "../src/budget.ts";
 import { EXPORT_PATH, EXPORT_WORKER_FILES } from "../src/export.ts";
 import { LIMITS } from "../src/manifest.ts";
@@ -13,7 +13,7 @@ import { MailOff, NO_MAIL } from "../src/mail.ts";
 import { DEFER_FAILED, deferOf, mailOf, type Deps } from "../src/ports.ts";
 import { COPY_BATCH, MAX_SNAPSHOT_BYTES, STALE_PUBLISH_MS } from "../src/publish.ts";
 import { UPLOAD_MAX_AGE_MS } from "../src/uploads.ts";
-import { CREATE_SWEEP_PUTS, LATE_LANDING_MS } from "../src/direct-record.ts";
+import { CREATE_SWEEP_PUTS, FORGET_LIMIT, LATE_LANDING_MS } from "../src/direct-record.ts";
 import { claimedStepKey } from "../src/object-keys.ts";
 import { FakeMailer } from "./fake-mail.ts";
 import { eventOf, notify, sessionOf, CS, SECRET, withBilling } from "./fake-stripe.ts";
@@ -25,6 +25,8 @@ const HOUR = 3_600_000;
 
 /** The calls of the worst media create (pinned below). */
 const MEDIA_WORST_CREATE = 32;
+/** The calls of the worst request of each part sent straight to storage (src/media-direct.ts, pinned below). */
+const DIRECT_WORST = { capability: 2, address: 18, landed: 19, deleteItem: 26 } as const;
 const highest = new Map<string, number>();
 function noted(r: Call, route: string): Call {
   expect(r.calls, route).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
@@ -855,6 +857,137 @@ describe("the call budget, route by route", () => {
     await uploadTour(deps, owner.token, tour(1, "One more", false), { kind: "chapter", tour_id: big.tour_id });
     const refused = await call(deps, "POST", EXPORT_PATH, { headers: session.headers });
     expect([refused.status, refused.json.error]).toEqual([409, "too_large_to_export"]);
+  });
+
+  describe("a part sent straight to storage (src/media-direct.ts)", () => {
+    /** A site that can sign, at a fixed clock, with workspace A on a live subscription that Stripe must be asked about (the heal: the most calls billing adds). */
+    async function directSite(stale: boolean) {
+      const s = await makeDirectDeps();
+      const a = await seedWorkspace(s.deps, "Workspace A");
+      s.setNow(T0);
+      if (stale) {
+        const stripe = withBilling(s.deps);
+        await s.deps.db.run("UPDATE workspace SET stripe_customer_id = 'cus_W', stripe_subscription_id = 'sub_W', subscription_status = 'active', subscription_period_end = ?, billing_trial = 0 WHERE id = ?", [T0 - 4 * 24 * HOUR, a.workspaceId]);
+        stripe.subscription("sub_W", "cus_W", "active", { periodEnd: Math.floor(T0 / 1000) + 86_400 });
+      }
+      return { ...s, a };
+    }
+    const jsonOf = (token: string, body: unknown) => ({ token, body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+    const startItem = async (deps: Deps, token: string, spec: Json) => (await send(deps, "POST", "/api/v1/media", jsonOf(token, spec))).json.id as string;
+    /** A JPEG whose frame header is past the first 64 KiB, so part 0's check reads the whole part once more. */
+    function longJpeg(width: number, height: number, total: number): Uint8Array {
+      const be16 = (n: number) => [(n >>> 8) & 255, n & 255];
+      const out = new Uint8Array(total);
+      const segs: number[] = [0xff, 0xd8];
+      for (let left = 70_000; left > 0; ) {
+        const take = Math.min(65_000, left);
+        segs.push(0xff, 0xfe, ...be16(take + 2), ...new Array(take).fill(0x20));
+        left -= take;
+      }
+      segs.push(0xff, 0xc0, ...be16(17), 8, ...be16(height), ...be16(width), 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1);
+      out.set(segs);
+      return out;
+    }
+
+    it("the capability: authentication alone", async () => {
+      const s = await directSite(false);
+      const r = await call(s.deps, "GET", "/api/v1/uploads/direct", { token: s.a.token });
+      expect(r.status).toBe(200);
+      expect(r.calls).toBe(DIRECT_WORST.capability);
+    });
+
+    it("the worst address: billing asks Stripe, an expired address of the part is cleared first, and the signing fails, so the new row is resolved again", async () => {
+      const s = await directSite(true);
+      const spec = { kind: "image", content_type: "image/png", bytes: 3000, width: 20, height: 10 };
+      const file = png(20, 10, 3000);
+      const declared = { bytes: 3000, sha256: await sha256Hex(file) };
+      const id = await startItem(s.deps, s.a.token, spec);
+      // A first address, given before billing had to ask (its answer is confirmed), then expired.
+      await s.deps.db.run("UPDATE workspace SET billing_checked_at = ?, billing_check_ok = 1 WHERE id = ?", [T0, s.a.workspaceId]);
+      expect((await send(s.deps, "POST", `/api/v1/media/${id}/parts/0/address`, jsonOf(s.a.token, declared))).status).toBe(200);
+      await s.deps.db.run("UPDATE workspace SET billing_checked_at = NULL, billing_check_ok = NULL, billing_confirmed_until = NULL, subscription_period_end = ? WHERE id = ?", [T0 - 4 * 24 * HOUR, s.a.workspaceId]);
+      s.setNow(T0 + 4 * 60_000);
+      const signer = s.deps.direct!;
+      s.deps.direct = { ...signer, presignPut: async () => { throw new Error("signing failed"); }, inspect: (k, w) => signer.inspect(k, w), remove: (k) => signer.remove(k) };
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const worst = await call(s.deps, "POST", `/api/v1/media/${id}/parts/0/address`, jsonOf(s.a.token, declared));
+      expect(worst.status).toBe(500);
+      // 2 authentication, the item, billing's read and its heal (Stripe, its write, its read back), the
+      // rate limit, recordPut's read, the old row's claim, its removal and its mark, the insert, then the
+      // new row read back and resolved (its claim, its removal, its mark).
+      expect(worst.calls).toBe(DIRECT_WORST.address);
+      expect(worst.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 2);
+      expect(await s.deps.db.all("SELECT id FROM direct_put WHERE removed_at IS NULL")).toEqual([]);
+      // The same with the signing working: four fewer.
+      s.deps.direct = signer;
+      s.setNow(T0 + 8 * 60_000);
+      await s.deps.db.run("UPDATE workspace SET billing_checked_at = NULL, billing_check_ok = NULL, billing_confirmed_until = NULL, subscription_period_end = ? WHERE id = ?", [T0 - 4 * 24 * HOUR, s.a.workspaceId]);
+      const good = await call(s.deps, "POST", `/api/v1/media/${id}/parts/0/address`, jsonOf(s.a.token, declared));
+      expect(good.status, good.text).toBe(200);
+      expect(good.calls).toBeLessThanOrEqual(DIRECT_WORST.address - 4);
+    });
+
+    it("the worst report: billing asks Stripe, part 0 is read whole for its check, the item is closed as it is taken, and the address is resolved; and the worst taken one, replacing a classic part", async () => {
+      const s = await directSite(true);
+      const spec = { kind: "image", content_type: "image/jpeg", bytes: 200_000, width: 300, height: 200 };
+      const file = longJpeg(300, 200, 200_000);
+      const declared = { bytes: file.byteLength, sha256: await sha256Hex(file) };
+      const confirm = () => s.deps.db.run("UPDATE workspace SET billing_checked_at = ?, billing_check_ok = 1 WHERE id = ?", [s.deps.now(), s.a.workspaceId]);
+      const unconfirm = () => s.deps.db.run("UPDATE workspace SET billing_checked_at = NULL, billing_check_ok = NULL, billing_confirmed_until = NULL, subscription_period_end = ? WHERE id = ?", [T0 - 4 * 24 * HOUR, s.a.workspaceId]);
+      // Taken, in place of a part sent the classic way meanwhile: the replaced claim is removed after.
+      const one = await startItem(s.deps, s.a.token, spec);
+      await confirm();
+      const asked = await send(s.deps, "POST", `/api/v1/media/${one}/parts/0/address`, jsonOf(s.a.token, declared));
+      expect(asked.status, asked.text).toBe(200);
+      expect((await send(s.deps, "PUT", `/api/v1/media/${one}/parts/0`, { token: s.a.token, body: file as NonNullable<RequestInit["body"]> })).status).toBe(204);
+      expect((await s.sendPut(asked.json.url, asked.json.headers, file)).status).toBe(200);
+      await unconfirm();
+      const taken = await call(s.deps, "POST", `/api/v1/media/${one}/parts/0/landed`, jsonOf(s.a.token, { address_id: asked.json.address_id }));
+      expect(taken.status, taken.text).toBe(204);
+      // 2 authentication, the item, billing's read and heal, the row, the look (counted as two), the
+      // whole part read, adopt's read, batch and read back, and the replaced claim's removal (its read,
+      // the file, the row).
+      expect(taken.calls).toBe(DIRECT_WORST.landed - 1);
+      // Not taken: the item is deleted between the look and the batch, so the address is resolved and
+      // what the item became is read.
+      const two = await startItem(s.deps, s.a.token, spec);
+      await confirm();
+      const again = await send(s.deps, "POST", `/api/v1/media/${two}/parts/0/address`, jsonOf(s.a.token, declared));
+      expect((await s.sendPut(again.json.url, again.json.headers, file)).status).toBe(200);
+      await unconfirm();
+      const realBatch = s.deps.db.batch.bind(s.deps.db);
+      s.deps.db.batch = async (stmts) => {
+        if (stmts.some((x) => x.sql.startsWith("UPDATE direct_put SET landed_at"))) await s.deps.db.run("UPDATE media SET state = 'closing' WHERE id = ?", [two]);
+        await realBatch(stmts);
+      };
+      const lost = await call(s.deps, "POST", `/api/v1/media/${two}/parts/0/landed`, jsonOf(s.a.token, { address_id: again.json.address_id }));
+      s.deps.db.batch = realBatch;
+      expect([lost.status, lost.json.error]).toEqual([404, "not_found"]);
+      // The same up to adopt's read back (which finds no mark), then, in place of the replaced claim's
+      // removal, the address resolved (its claim, its removal, its mark) and what the item became: one more.
+      expect(lost.calls).toBe(DIRECT_WORST.landed);
+      expect(Math.max(taken.calls, lost.calls)).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 2);
+    });
+
+    it(`the worst delete of an item: ${FORGET_LIMIT} of its addresses and more to clear`, async () => {
+      const s = await directSite(false);
+      const parts = FORGET_LIMIT + 4;
+      const id = await startItem(s.deps, s.a.token, { kind: "clip", content_type: "video/mp4", bytes: parts * PART_BYTES, width: 10, height: 10, duration_ms: 1000 });
+      // More addresses than one delete removes, as rows: removing a file that is not there is not an error.
+      for (let n = 0; n < parts; n++) {
+        const claim = (n + 1).toString(16).padStart(24, "0");
+        await s.deps.db.run(
+          "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'media', ?, ?, ?, ?, ?, ?, 'video/mp4', ?, ?)",
+          ["put_" + claim, s.a.workspaceId, id, n, claim, `m/${id}/part-${String(n).padStart(3, "0")}.${claim}`, PART_BYTES, "a".repeat(64), T0, T0 + 180_000],
+        );
+      }
+      const r = await call(s.deps, "DELETE", `/api/v1/media/${id}`, { token: s.a.token });
+      expect(r.status).toBe(204);
+      // 2 authentication, the item, closing it, the addresses' claim, their read, FORGET_LIMIT removals
+      // and their batch, then the item's own removal (its read, the files, the batch).
+      expect(r.calls).toBe(DIRECT_WORST.deleteItem);
+      expect(r.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 2);
+    });
   });
 
   it("reports the highest count seen per route (run with --silent=false to see it)", () => {

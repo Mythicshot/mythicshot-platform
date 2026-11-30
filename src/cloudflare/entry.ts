@@ -179,7 +179,7 @@ export function depsFromEnv(
     now: () => Date.now(),
     ...(mail === null ? {} : { mail }),
     ...(billing === null ? {} : { stripe: stripeOverFetch(billing.apiKey) }),
-    // Uploads straight to the private bucket (Plan 7a): signing only with all four signing settings. No route uses it yet.
+    // Uploads straight to the private bucket (Plan 7a): signing only with all four signing settings; images and clips use it (src/media-direct.ts).
     ...(signing === null ? {} : { direct: new R2DirectStore(env.DRAFTS, signing) }),
     // Looking at and removing objects under a direct key needs only the binding: always there, so the
     // clean-up and every removal of a handed-out address go on whatever the signing settings say.
