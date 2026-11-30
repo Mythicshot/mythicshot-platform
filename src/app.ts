@@ -89,13 +89,13 @@ export function createApp(deps: Deps): Hono {
   // It carries the protective headers every file route sets, so an object a store refuses to
   // read (such as one carrying a planted content-encoding label, src/node/r2-files.ts) is answered
   // as strictly as its picture would have been: no sniffing, nothing run or framed, never kept.
-  app.onError((_err, c) =>
-    c.json({ error: "internal" }, 500, {
-      "x-content-type-options": "nosniff",
-      "content-security-policy": "default-src 'none'; sandbox; frame-ancestors 'none'",
-      "cache-control": "no-store",
-    }),
-  );
+  app.onError((_err, c) => {
+    const res = c.json({ error: "internal" }, 500);
+    res.headers.set("x-content-type-options", "nosniff");
+    res.headers.set("content-security-policy", "default-src 'none'; sandbox; frame-ancestors 'none'");
+    res.headers.set("cache-control", "no-store");
+    return res;
+  });
 
   return app;
 }
