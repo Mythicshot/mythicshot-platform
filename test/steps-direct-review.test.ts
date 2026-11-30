@@ -39,6 +39,8 @@ describe("part_held means the step needs nothing more", () => {
     const id = (await startUpload(s.deps, s.a.token)).upload_id as string;
     for (const n of [2, 3]) expect((await putStep(s.deps, s.a.token, id, n, pictureOf(MANIFEST, n, 1))).status).toBe(204);
     await deadClassicSend(s.deps, id, 1, s.start);
+    // It had written its picture before it died.
+    await s.plant(`u/${id}/${MANIFEST.steps[0].image}`, pictureOf(MANIFEST, 1, 5), "image/png", {}, null);
     s.setNow(s.start + 20_000);
     const picture = pictureOf(MANIFEST, 1, 7);
     const busy = await stepAddress(s.deps, s.a.token, id, 1, picture);
@@ -53,7 +55,7 @@ describe("part_held means the step needs nothing more", () => {
     const step = (await s.deps.db.first<{ id: string; sha256: string }>("SELECT id, sha256 FROM step WHERE tour_id = ? AND position = 0", [done.json.tour_id]))!;
     expect(step.sha256).toBe(await sha256Hex(picture));
     expect((await send(s.deps, "GET", `/api/v1/tours/${done.json.tour_id}/steps/${step.id}/image`, { token: s.a.token })).bytes).toEqual(picture);
-    // The dead send's own key went with it: nothing of the upload is left beside the tour's pictures.
+    // The dead send's picture went with the commit: nothing of the upload is left beside the tour's pictures.
     const keys = (await s.privateKeys()).filter((k) => k.startsWith(`u/${id}/`));
     const used = (await s.deps.db.all<{ image_key: string }>("SELECT image_key FROM step WHERE tour_id = ?", [done.json.tour_id])).map((x) => x.image_key);
     expect(keys.filter((k) => !k.includes("logo")).sort()).toEqual(used.sort());

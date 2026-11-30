@@ -343,6 +343,20 @@ export function stepImageProblem(n: number, declared: ManifestStep, data: Uint8A
   return checked.ok ? null : apiError(400, "bad_image", `step ${n}: ${checked.error}`);
 }
 
+/**
+ * After a commit: removes the classic keys of steps that were taken straight to storage (one call, none
+ * when there are none). Housekeeping: a failure is said in one fixed line and never fails the commit;
+ * what is left is a key no row names.
+ */
+async function removeStrayKeys(deps: Deps, keys: string[]): Promise<void> {
+  if (keys.length === 0) return;
+  try {
+    await deps.drafts.delete(keys);
+  } catch {
+    console.error("commit: could not remove the unused pictures of steps sent straight to storage");
+  }
+}
+
 /** Reads an image body for an upload: 413 over the cap, else the bytes. */
 async function readImage(req: Request, maxBytes: number): Promise<Uint8Array | Response> {
   const body = await readCapped(req, maxBytes);
@@ -714,10 +728,14 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       return prior !== null ? json(201, prior) : notFound("upload");
     }
     const m = JSON.parse(up.manifest) as Manifest;
-    const stored = await deps.db.all<{ n: number }>(
-      "SELECT s.n FROM upload_step s JOIN upload u ON u.id = s.upload_id WHERE s.upload_id = ? AND u.workspace_id = ? AND s.stored_at IS NOT NULL",
+    const stored = await deps.db.all<{ n: number; image_key: string; reused: number }>(
+      "SELECT s.n, s.image_key, s.reused FROM upload_step s JOIN upload u ON u.id = s.upload_id WHERE s.upload_id = ? AND u.workspace_id = ? AND s.stored_at IS NOT NULL",
       [up.id, auth.workspaceId],
     );
+    // The classic keys of steps taken straight to storage (src/steps-direct.ts): no step uses them, but
+    // a classic send of that step that died after writing its picture may have left one there. Once the
+    // upload is committed no send can store under them any more, so they go after the commit.
+    const strayKeys = stored.filter((r) => r.reused === 0 && r.n >= 1 && r.n <= m.steps.length && r.image_key !== stepKey(up.id, r.n, extOf(m.steps[r.n - 1].image))).map((r) => stepKey(up.id, r.n, extOf(m.steps[r.n - 1].image)));
     const have = new Set(stored.map((r) => r.n));
     for (let n = 1; n <= m.steps.length; n++) {
       if (!have.has(n)) return apiError(409, "incomplete", `step ${n} has not been sent`);
@@ -741,6 +759,7 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
         return apiError(409, "chapter_changed", "the chapter was changed by another upload since this one started; start again");
       }
       const answer = await replaceAnswer(deps, auth, up.id);
+      await removeStrayKeys(deps, strayKeys);
       // The pictures this replace took out of the chapter go now (3 calls at most; it never
       // throws), unless a publish of the older draft is still copying from them.
       await clearReplaced(deps, auth.workspaceId, up.tour_id);
@@ -782,6 +801,7 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       }
     }
 
+    await removeStrayKeys(deps, strayKeys);
     // The low storage mail, after the answer: it never delays or fails this request.
     storageMailSoon(deps, auth.workspaceId);
     return json(201, result);
@@ -796,7 +816,12 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       // Its upload addresses (src/steps-direct.ts), as an item's delete clears its own: claimed, so
       // none can land, and up to FORGET_LIMIT objects removed now, the rest by the clean-up. At most
       // 3 + FORGET_LIMIT calls; none on a site whose files are on disk. Only this workspace's rows.
-      await forget(deps, auth.workspaceId, { kind: "upload", id });
+      // Housekeeping: the upload is gone whatever happens here, so a failure never changes the answer.
+      try {
+        await forget(deps, auth.workspaceId, { kind: "upload", id });
+      } catch {
+        console.error("abort: could not clean up the upload addresses of a cancelled upload; the clean-up removes them");
+      }
     }
     return noContent();
   });

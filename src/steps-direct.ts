@@ -5,14 +5,18 @@
 // same switch, store, record, limits and answers as a part of an image or clip (src/media-direct.ts,
 // whose helpers this file shares): off unless the site sets DIRECT_UPLOADS=on on a store that can sign.
 //
-// - POST /api/v1/uploads/:id/steps/:n/address {bytes, sha256}: an address for step n. Every check of
-//   the classic send runs first, in its order (the caller's credential; the upload of its own
-//   workspace, open and within its age; the step number inside the manifest; the declared length,
-//   which must be the manifest's). Then one read (putStanding) answers, before anything is charged, a
-//   step the upload holds already (part_held: sent the classic way, under way, reused by a replace,
-//   or taken straight to storage), an address of the step that still works (busy, with the seconds
-//   until it stops) and the limits of three addresses an hour per step and 8 open per upload
-//   (address_limit, with the real wait). Then the rate limit of step addresses, and recordPut
+// - POST /api/v1/uploads/:id/steps/:n/address {bytes, sha256}: an address for step n. The checks run
+//   in this order: the caller's credential; the upload of its own workspace, open and within its age
+//   (the classic send does not look at the age, see below); the step number inside the manifest; the
+//   switch; the body and the declared length, which must be the manifest's (the classic send checks the
+//   length of the bytes it receives). Then where the step stands, from the upload's own row of it:
+//   part_held only for a step that needs nothing more (stored, the classic way or straight to storage,
+//   or reused by a replace); busy for a classic send's claim still under way, with the seconds until
+//   it goes stale (STALE_CLAIM_MS, the classic takeover's rule); a stale claim, whose send died, is
+//   released (its row only: a picture it may have written under the classic key is removed by the
+//   commit or the abort). Then one read (putStanding) answers, before anything is charged, an address
+//   of the step that still works (busy, with the seconds until it stops) and the limits of three
+//   addresses an hour per step and 8 open per upload (address_limit, with the real wait). Then the rate limit of step addresses, and recordPut
 //   (src/direct-record.ts), which writes the address's row BEFORE anything is signed, with the
 //   manifest's own length and type and a claim of the server's. Billing does not gate it, as it does
 //   not gate the classic send of a step (only the create). The address is answered to the caller
@@ -27,9 +31,15 @@
 //   removed (discardPut). What passes is adopted in ONE batch with the step's own upload_step row,
 //   written stored under the address's key with the declared and confirmed SHA-256, exactly what a
 //   classic send leaves, so the commit (which takes each step's key and hash from that row), a
-//   replace's reuse, the publish, the serving and the abort see no difference. A step sent the
-//   classic way meanwhile wins: the batch fails on that row, nothing is taken, the object goes. An
-//   upload that is committed, aborted, swept or past its age has the address resolved at once.
+//   replace's reuse, the publish, the serving and the abort see no difference. Where the step stands
+//   is read first, as for an address: a stored or reused step is part_held (the object goes); a classic
+//   claim still under way is busy until it goes stale, and the address stays live; a stale one is
+//   released. A classic send that claims the step between the look and the batch wins: the batch
+//   fails on that row and nothing is taken; the answer is where the step stands then. An upload that
+//   is committed, aborted, swept or past its age has the address resolved at once.
+//
+// Past its age (UPLOAD_MAX_AGE_MS) an upload answers 404 to both requests, though the classic send still
+// takes its steps until the next create sweeps it: a client finishes such an upload the classic way.
 //
 // Every query is scoped by the caller's workspace; an upload of another workspace answers exactly as
 // one that never existed, before anything else is read or counted, and an address id is only ever
@@ -43,10 +53,10 @@ import { LATE_LANDING_MS, MAX_OPEN_PUTS, MAX_PUTS_PER_NUMBER, SIGN_MARGIN_MS, ad
 import { apiError, noContent } from "./http.ts";
 import { UPLOAD_MAX_AGE_MS } from "./limits.ts";
 import type { Manifest, ManifestStep } from "./manifest.ts";
-import { ADDRESS_ID, LEASE_MS, MAX_WAIT_SECONDS, SHA256, addressAnswer, addressLimit, badBody, bodyOf, busy, checking, directUploadsOn, readUpTo, sayNoChecksum, tooMany, tryLater } from "./media-direct.ts";
+import { ADDRESS_ID, LEASE_MS, MAX_WAIT_SECONDS, SHA256, addressAnswer, addressLimit, badBody, bodyOf, busy, checking, directUploadsOn, readUpTo, sayNoChecksum, tooMany, tryLater, withRetry } from "./media-direct.ts";
 import { directObjectsOf, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
 import { LIMITS_STEPS, hitLimit, workspaceKey } from "./rate.ts";
-import { stepImageProblem } from "./uploads.ts";
+import { STALE_CLAIM_MS, stepImageProblem } from "./uploads.ts";
 
 const UPLOAD_ID = /^up_[0-9a-f]{24}$/;
 const STEP_NUMBER = /^[1-9][0-9]{0,2}$/;
@@ -57,28 +67,79 @@ const noUpload = () => apiError(404, "not_found", "no such upload");
 const noStep = () => apiError(404, "not_found", "no such step");
 const unavailable = () => apiError(409, "direct_unavailable", "this server does not take step pictures straight to storage; send the step through the server");
 const superseded = () => apiError(409, "superseded", "this send did not take its place (it took too long, or a newer send replaced it); send the step again, through the server or with a new address");
-const stepHeld = (n: number) => apiError(409, "part_held", `step ${n} is held already (sent, being sent, or reused by the replace); it needs no address`);
+const stepHeld = (n: number) => apiError(409, "part_held", `step ${n} is stored already (sent, or reused by the replace); it needs nothing more`);
+/** A classic send of the step is under way: busy until its claim goes stale (at least a second). */
+const claimBusy = (staleAt: number, now: number) =>
+  withRetry(apiError(429, "busy", "a send of this step through the server is under way; ask again after retry-after, when it has finished or can be taken over, or send the step through the server then"), Math.max(1, (staleAt - now) / 1000));
 const noAddress = () => apiError(404, "no_address", "no such address for this step");
 
 /** The step number of the path, or 0. */
 const stepNumber = (nText: string) => (STEP_NUMBER.test(nText) ? Number(nText) : 0);
 
-/** The caller's upload, open and within its age, with whether it holds step n already. */
-type OpenUpload = { id: string; manifest: Manifest; held: boolean };
+/**
+ * Where step n stands in its upload's own row of it: none; stored (sent either way, or reused by a
+ * replace: it needs nothing more); or claimed by a classic send not yet stored, which goes stale at
+ * `staleAt` (claimed_at + STALE_CLAIM_MS, the classic takeover's rule; a claim with no time is stale).
+ */
+type StepState = { kind: "none" } | { kind: "stored" } | { kind: "claimed"; staleAt: number };
+
+/** The caller's upload, open and within its age, with where its step n stands. */
+type OpenUpload = { id: string; manifest: Manifest; step: StepState };
 
 /**
  * The upload of the caller's own workspace, or null when it is another workspace's, gone (committed,
- * aborted, swept), closing or past its age. `held`: it has an upload_step row of number n (sent the
- * classic way, under way, reused, or taken straight to storage). One call; none for an id that is not one.
+ * aborted, swept), closing or past its age, with where its step n stands. One call; none for an id that
+ * is not one.
  */
 async function uploadOf(deps: Deps, auth: Auth, id: string, n: number): Promise<OpenUpload | null> {
   if (!UPLOAD_ID.test(id)) return null;
-  const row = await deps.db.first<{ id: string; manifest: string; closing_at: number | null; created_at: number; held: number }>(
-    "SELECT u.id, u.manifest, u.closing_at, u.created_at, EXISTS (SELECT 1 FROM upload_step s WHERE s.upload_id = u.id AND s.n = ?) AS held FROM upload u WHERE u.id = ? AND u.workspace_id = ?",
+  const row = await deps.db.first<{ id: string; manifest: string; closing_at: number | null; created_at: number; step: string | null }>(
+    `SELECT u.id, u.manifest, u.closing_at, u.created_at,
+            (SELECT json_object('stored', s.stored_at IS NOT NULL, 'claimed_at', s.claimed_at) FROM upload_step s WHERE s.upload_id = u.id AND s.n = ?) AS step
+       FROM upload u WHERE u.id = ? AND u.workspace_id = ?`,
     [n, id, auth.workspaceId],
   );
   if (row === null || row.closing_at !== null || row.created_at < deps.now() - UPLOAD_MAX_AGE_MS) return null;
-  return { id: row.id, manifest: JSON.parse(row.manifest) as Manifest, held: row.held === 1 };
+  let step: StepState = { kind: "none" };
+  if (row.step !== null) {
+    const s = JSON.parse(row.step) as { stored: number; claimed_at: number | null };
+    step = s.stored === 1 ? { kind: "stored" } : { kind: "claimed", staleAt: s.claimed_at === null ? 0 : s.claimed_at + STALE_CLAIM_MS };
+  }
+  return { id: row.id, manifest: JSON.parse(row.manifest) as Manifest, step };
+}
+
+/**
+ * Releases a classic send's claim of step n that went stale (its send died), as the classic takeover
+ * may: its row only, in one statement that holds the claim still unstored and stale and the upload
+ * open. A picture that send may have written under the classic key is not removed here (a new classic
+ * send would write the same key): the commit removes it, and an abort or the sweep does too. One call;
+ * true when the claim was released.
+ */
+async function releaseStaleClaim(deps: Deps, auth: Auth, uploadId: string, n: number): Promise<boolean> {
+  const freed = await deps.db.run(
+    "DELETE FROM upload_step WHERE upload_id = ? AND n = ? AND stored_at IS NULL AND (claimed_at IS NULL OR claimed_at <= ?) AND upload_id IN (SELECT id FROM upload WHERE id = ? AND workspace_id = ? AND closing_at IS NULL)",
+    [uploadId, n, deps.now() - STALE_CLAIM_MS, uploadId, auth.workspaceId],
+  );
+  return freed.changes === 1;
+}
+
+/**
+ * Where step n stands, answered for both requests: "stored", a busy refusal while a classic claim is
+ * under way, or null to go on (no row, or a stale claim now released). A release that finds the row
+ * changed reads it once more. At most three calls (the release, the read, a second release).
+ */
+async function stepGate(deps: Deps, auth: Auth, up: OpenUpload, n: number): Promise<"stored" | Response | null> {
+  let step = up.step;
+  for (let tries = 0; ; tries++) {
+    if (step.kind === "none") return null;
+    if (step.kind === "stored") return "stored";
+    const now = deps.now();
+    if (now < step.staleAt) return claimBusy(step.staleAt, now);
+    if (await releaseStaleClaim(deps, auth, up.id, n)) return null;
+    const again = tries === 0 ? await uploadOf(deps, auth, up.id, n) : null;
+    if (again === null) return claimBusy(now + 1000, now);
+    step = again.step;
+  }
 }
 
 /** The content type of a manifest step, as its image's name says (src/uploads.ts). */
@@ -117,6 +178,11 @@ export function stepsDirectRoutes(app: Hono, deps: Deps): void {
     if (typeof body.sha256 !== "string" || !SHA256.test(body.sha256)) return badBody("sha256 must be the step picture's SHA-256 as 64 hex characters");
     const sha256 = body.sha256.toLowerCase();
 
+    // Where the step stands: stored or reused needs nothing more; a classic send under way is busy.
+    const gate = await stepGate(deps, auth, up, n);
+    if (gate === "stored") return stepHeld(n);
+    if (gate !== null) return gate;
+
     // What recordPut would refuse, answered with the real wait before anything is charged.
     const owner: DirectOwner = { kind: "upload", id: up.id };
     const heldSql = { sql: "EXISTS (SELECT 1 FROM upload_step h WHERE h.upload_id = ? AND h.n = ?)", params: [up.id, n] };
@@ -153,7 +219,8 @@ export function stepsDirectRoutes(app: Hono, deps: Deps): void {
           // "busy", "owner" or "refused": what the upload has become says which.
           const after = await uploadOf(deps, auth, up.id, n);
           if (after === null) return noUpload();
-          if (after.held) return stepHeld(n);
+          if (after.step.kind === "stored") return stepHeld(n);
+          if (after.step.kind === "claimed") return claimBusy(after.step.staleAt, deps.now());
           // Changed since the read above (another ask at the same moment): that address's whole life;
           // else the upload's cap of open addresses, reached at the same moment.
           if (recorded.reason === "busy") return busy((DIRECT_LIFETIME_SECONDS * 1000 + SIGN_MARGIN_MS) / 1000 + 1, "step");
@@ -214,11 +281,14 @@ export function stepsDirectRoutes(app: Hono, deps: Deps): void {
     if (row.landedAt !== null) return noContent();
     // Refused or cleaned up already.
     if (row.deletedAt !== null) return superseded();
-    // The step came the classic way (or was reused) meanwhile: this object is not needed, and goes.
-    if (up.held) {
+    // The step is stored (it came the classic way, or is reused): this object is not needed, and goes.
+    // A classic send under way: busy until it finishes or goes stale, and the address stays live.
+    const gate = await stepGate(deps, auth, up, n);
+    if (gate === "stored") {
       await discardPut(deps, row);
       return stepHeld(n);
     }
+    if (gate !== null) return gate;
 
     // One report at a time looks at the store.
     const lease = await leasePut(deps, row, LEASE_MS);
@@ -255,11 +325,15 @@ export function stepsDirectRoutes(app: Hono, deps: Deps): void {
         adopted = await adopt(deps, auth.workspaceId, owner, [row.id], (rows, at, by) => stepStatements(up.id, rows, at, by, auth.workspaceId));
       } catch (err) {
         if (!isUniqueViolation(err)) throw err;
-        // The step was sent the classic way between the look and the batch: that send holds the step,
-        // the batch changed nothing, and this object goes.
+        // A classic send claimed the step between the look and the batch: the batch changed nothing.
+        // Stored: this object goes. Still under way: busy, and the address stays live (the lease is
+        // given back below). Gone: the address is resolved.
+        const now = await uploadOf(deps, auth, up.id, n);
+        if (now !== null && now.step.kind === "claimed") return claimBusy(now.step.staleAt, deps.now());
+        if (now !== null && now.step.kind === "none") return claimBusy(deps.now() + 1000, deps.now());
         done = true;
         await discardPut(deps, row);
-        return stepHeld(n);
+        return now === null ? noUpload() : stepHeld(n);
       }
       if (adopted.length === 1) {
         done = true;
@@ -277,7 +351,7 @@ export function stepsDirectRoutes(app: Hono, deps: Deps): void {
       await discardPut(deps, row);
       const after = await uploadOf(deps, auth, up.id, n);
       if (after === null) return noUpload();
-      if (after.held) return stepHeld(n);
+      if (after.step.kind === "stored") return stepHeld(n);
       return superseded();
     } finally {
       // A look that failed gives the lease back, so a retry is not held up.

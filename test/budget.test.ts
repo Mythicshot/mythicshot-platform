@@ -28,7 +28,7 @@ const MEDIA_WORST_CREATE = 32;
 /** The calls of the worst request of each part sent straight to storage (src/media-direct.ts, pinned below). */
 const DIRECT_WORST = { capability: 3, address: 14, landed: 22, landedTaken: 20, deleteItem: 26, classicDelete: 10 } as const;
 /** The calls of the worst request of each step picture sent straight to storage (src/steps-direct.ts, pinned below), of the worst abort with addresses, and of a create that sweeps five stale uploads holding addresses. */
-const STEPS_WORST = { address: 14, landed: 17, landedTaken: 12, landedRefused: 14, abort: 26, expiryCreate: 23 } as const;
+const STEPS_WORST = { address: 15, landed: 18, landedTaken: 12, landedRefused: 15, abort: 26, expiryCreate: 23 } as const;
 const highest = new Map<string, number>();
 function noted(r: Call, route: string): Call {
   expect(r.calls, route).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
@@ -1054,21 +1054,26 @@ describe("the call budget, route by route", () => {
     const ADDRESS = "POST /api/v1/uploads/:id/steps/:n/address";
     const LANDED = "POST /api/v1/uploads/:id/steps/:n/landed";
 
-    it("the worst address: an expired address of the step is cleared first, and the signing fails, so the new row is resolved again", async () => {
+    /** A classic send of step n that died after its claim, claimed at `at` (src/uploads.ts writes such a row first). */
+    const deadClaim = (deps: Deps, id: string, n: number, at: number) =>
+      deps.db.run("INSERT INTO upload_step (upload_id, n, image_key, bytes, claim, claimed_at) VALUES (?, ?, ?, 1, ?, ?)", [id, n, `u/${id}/step-${String(n).padStart(3, "0")}.png`, "d".repeat(24), at]);
+
+    it("the worst address: a dead classic claim of the step released, an expired address of the step cleared, and the signing fails, so the new row is resolved again", async () => {
       const s = await directSite();
       const file = stepImage(v3.steps[0], 3);
       const declared = { bytes: file.byteLength, sha256: await sha256Hex(file) };
       const id = (await createUpload(s.deps, s.a.token, v3)).json.upload_id as string;
       expect((await send(s.deps, "POST", `/api/v1/uploads/${id}/steps/1/address`, jsonOf(s.a.token, declared))).status).toBe(200);
+      await deadClaim(s.deps, id, 1, T0);
       s.setNow(T0 + 4 * 60_000);
       const signer = s.deps.direct!;
       s.deps.direct = { ...signer, presignPut: async () => { throw new Error("signing failed"); }, inspect: (k, w) => signer.inspect(k, w), remove: (k) => signer.remove(k) };
       vi.spyOn(console, "error").mockImplementation(() => {});
       const worst = noted(await send(s.deps, "POST", `/api/v1/uploads/${id}/steps/1/address`, jsonOf(s.a.token, declared)), ADDRESS);
       expect(worst.status).toBe(500);
-      // 2 authentication, the upload, where the step stands, the rate limit, recordPut's read, the old
-      // row's claim, its removal and its mark, the insert, then the new row read back and resolved (its
-      // claim, its removal, its mark).
+      // 2 authentication, the upload, the dead claim's release, where the step stands, the rate limit,
+      // recordPut's read, the old row's claim, its removal and its mark, the insert, then the new row
+      // read back and resolved (its claim, its removal, its mark).
       expect(worst.calls).toBe(STEPS_WORST.address);
       expect(worst.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 2);
       s.deps.direct = signer;
@@ -1111,6 +1116,7 @@ describe("the call budget, route by route", () => {
       const lost = noted(await send(s.deps, "POST", `/api/v1/uploads/${two}/steps/1/landed`, jsonOf(s.a.token, { address_id: again.json.address_id })), LANDED);
       s.deps.db.batch = realBatch;
       expect([lost.status, lost.json.error]).toEqual([409, "part_held"]);
+      // Up to the batch as taken, then what the step became (stored) and the address resolved.
       expect(lost.calls).toBe(STEPS_WORST.landedRefused);
 
       // The true worst: the upload aborted (and committed or swept alike: it is gone or closing) between
@@ -1119,6 +1125,8 @@ describe("the call budget, route by route", () => {
         const three = (await createUpload(s.deps, s.a.token, manifest)).json.upload_id as string;
         const third = await send(s.deps, "POST", `/api/v1/uploads/${three}/steps/1/address`, jsonOf(s.a.token, declared));
         expect((await s.sendPut(third.json.url, third.json.headers, file)).status).toBe(200);
+        // A classic send of the step died after its claim, long enough ago to be released.
+        await deadClaim(s.deps, three, 1, s.deps.now() - 60_000);
         s.deps.db.batch = async (stmts) => {
           if (stmts.some((x) => x.sql.startsWith("UPDATE direct_put SET landed_at"))) {
             s.deps.db.batch = realBatch;
@@ -1130,7 +1138,7 @@ describe("the call budget, route by route", () => {
         const worst = noted(await send(s.deps, "POST", `/api/v1/uploads/${three}/steps/1/landed`, jsonOf(s.a.token, { address_id: third.json.address_id })), LANDED);
         s.deps.db.batch = realBatch;
         expect([worst.status, worst.json.error], meanwhile).toEqual([404, "not_found"]);
-        // Up to adopt's read back (which finds no mark), the row read again, the address resolved (its
+        // The dead claim's release, then up to adopt's read back (which finds no mark), the row read again, the address resolved (its
         // claim, its removal, its mark: the claim finds it claimed already after an abort, so no removal
         // and no mark then) and what the upload became.
         expect(worst.calls, meanwhile).toBeLessThanOrEqual(STEPS_WORST.landed);
