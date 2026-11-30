@@ -89,6 +89,14 @@ export const AUDIT_EVENTS = [
   // make one, src/direct-record.ts) was deleted without touching storage: the row's id as the subject,
   // its workspace, and the stored key, so an operator can find the object. Never a name.
   "direct_put_unreadable",
+  // Plan 7c: an admin changed a scheduled job on the Admin page (src/jobs.ts): how often or when it
+  // runs, turned it off or on, or asked for Run now or a trial run. The admin's id, and the job's name
+  // and its numbers as the detail; never a workspace.
+  "job_schedule_changed",
+  "job_paused",
+  "job_resumed",
+  "job_run_queued",
+  "job_trial_queued",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 

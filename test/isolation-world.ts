@@ -615,6 +615,10 @@ export const SHARED: Readonly<Record<string, string>> = {
   monitor_note: "the monitor's own facts between runs (its lock, days a restore test passed); no workspace, account or address",
   job_run: "when each of the site's timer jobs last started; no workspace or account",
   mail_outcome: "one row of times and a count: how the site's last mails went; no recipient, subject or text",
+  // The scheduled jobs (migration 0035, src/jobs.ts): the site's own, which only the admin's routes read and change.
+  job_schedule: "how often each of the site's scheduled jobs runs, the slot it last took and what waits for the next tick, with the admin account that changed or asked for it; no workspace",
+  job_history: "each scheduled job's runs: times, how it ended, how it was started and counts only; no workspace, account or address",
+  job_tick: "one row: when the site's tick last ran",
 };
 
 /**

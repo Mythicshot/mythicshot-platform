@@ -1,0 +1,488 @@
+// The scheduled jobs (Plan 7c, migration 0035): what the service runs by the clock, its schedule,
+// and the record of each run, for the tick (src/tick.ts) and the Admin page's "Scheduled jobs"
+// card (src/jobs-api.ts, src/dash/admin-jobs.ts). No platform API.
+//
+// The schedule is a row per job: on or off, how often (every_minutes), and for the daily jobs the
+// minute of the UTC day its slots are counted from (at_minute). A job's slots are every time
+// at_minute + k * every_minutes minutes after a UTC midnight; every choice divides a day, so they are
+// the same every day. Times are UTC here and in the database; the page shows them in the viewer's
+// own time zone.
+//
+// A job is due when it is on and its newest claimed slot is older than the slot now is in, or when
+// "Run now" queued it. A run claims its slot in ONE statement (claimRun), which also marks the job as
+// running, so two ticks that overlap, or a tick that is tried again, never run one slot twice. A job
+// is late when it is due and has not started LATE_MS after the first slot it missed: two ticks, and a
+// few minutes for the second to start. A failed run keeps its claim: it runs again at its next slot.
+//
+// Each run writes a row of job_history with a summary of COUNTS only (summaryText): a JSON object of
+// whole numbers under the job's own keys (SUMMARY_KEYS), never a workspace's name or id, an address or
+// a file key. The newest RUNS_KEPT rows per job are kept.
+import { auditStatement, type AuditEvent } from "./audit.ts";
+import type { Db, Deps, Stmt } from "./ports.ts";
+
+export const SCHEDULED_JOBS = ["monitor", "billing-sweep", "storage-sweep", "audit-trim", "direct-sweep"] as const;
+export type ScheduledJob = (typeof SCHEDULED_JOBS)[number];
+
+/** True for one of the scheduled jobs' names. */
+export function isScheduledJob(x: unknown): x is ScheduledJob {
+  return typeof x === "string" && (SCHEDULED_JOBS as readonly string[]).includes(x);
+}
+
+export const MINUTE_MS = 60_000;
+/** How often the tick runs: every 15 minutes, on the quarter hour (the Worker's cron `*\/15 * * * *`, the hosting's one cron line). */
+export const TICK_MINUTES = 15;
+export const TICK_MS = TICK_MINUTES * MINUTE_MS;
+/** A due job that has not started this long after the first slot it missed is late: two ticks, and five minutes for the second to start. */
+export const LATE_MS = 2 * TICK_MS + 5 * MINUTE_MS;
+/** A run that never said it ended (its process was stopped) stops holding its job after this long. */
+export const RUNNING_STALE_MS = 2 * 3_600_000;
+/** The runs kept per job, the newest. */
+export const RUNS_KEPT = 50;
+/** The runs "Past runs" lists, the newest. */
+export const RUNS_LISTED = 10;
+
+/** How often each job may run, in minutes, in the order the page offers them (the first is the default for the sweeps and the trim). */
+export const JOB_CHOICES: Readonly<Record<ScheduledJob, readonly number[]>> = {
+  monitor: [15, 30, 60, 180, 360],
+  "billing-sweep": [1440, 720, 360],
+  "storage-sweep": [1440, 720, 360],
+  "audit-trim": [1440, 720, 360],
+  "direct-sweep": [15, 30, 60],
+};
+
+/** The defaults of Plan 7c, as migration 0035 seeds them. */
+export const JOB_DEFAULTS: Readonly<Record<ScheduledJob, { every: number; at: number }>> = {
+  monitor: { every: 60, at: 0 },
+  "billing-sweep": { every: 1440, at: 555 },
+  "storage-sweep": { every: 1440, at: 570 },
+  "audit-trim": { every: 1440, at: 585 },
+  "direct-sweep": { every: 15, at: 0 },
+};
+
+/** The Monitor can never be turned off: nothing else would report a stopped job. */
+export function canPause(job: ScheduledJob): boolean {
+  return job !== "monitor";
+}
+
+/** The daily jobs have an "At"; the Monitor and the upload clean-up start on the grid from UTC midnight. */
+export function hasAt(job: ScheduledJob): boolean {
+  return job === "billing-sweep" || job === "storage-sweep" || job === "audit-trim";
+}
+
+/** Every job but the Monitor has a dry run, which a trial run uses. */
+export function hasTrial(job: ScheduledJob): boolean {
+  return job !== "monitor";
+}
+
+/** The counts a run's summary may hold, per job. `more`: it stopped at its budget and goes on at the next tick. */
+export const SUMMARY_KEYS: Readonly<Record<ScheduledJob, readonly string[]>> = {
+  monitor: ["checks", "failed", "warnings", "mails", "busy", "more"],
+  "billing-sweep": ["looked", "warned", "not_sent", "would_warn", "started", "removed", "would_remove", "held", "billing_off", "mail_off", "busy", "more"],
+  "storage-sweep": ["looked", "sent", "not_sent", "would_send", "mail_off", "more"],
+  "audit-trim": ["removed", "would_remove", "off", "refused", "more"],
+  "direct-sweep": ["removed", "would_remove", "failed", "more"],
+};
+
+/** A run's counts: whole numbers under the job's own keys. */
+export type Counts = Record<string, number>;
+
+/** The largest count a summary holds; more is written as this. */
+const MAX_COUNT = 1_000_000_000;
+
+/** The one refusal for a summary that must not be recorded. Fixed text: it never repeats the value. */
+function refuse(): never {
+  throw new Error("jobs: a summary that must not be recorded");
+}
+
+/**
+ * A run's summary as stored: a JSON object of whole numbers, its keys from SUMMARY_KEYS[job] in that
+ * order, a zero left out. Throws for anything else (another key, a value that is not a whole number
+ * from 0), so a mistake in a caller fails loudly in its tests instead of putting a name in the database.
+ */
+export function summaryText(job: ScheduledJob, counts: Counts): string {
+  if (counts === null || typeof counts !== "object" || Array.isArray(counts)) refuse();
+  const proto: unknown = Object.getPrototypeOf(counts);
+  if (proto !== Object.prototype && proto !== null) refuse();
+  const keys = SUMMARY_KEYS[job];
+  for (const [k, v] of Object.entries(counts)) {
+    if (!keys.includes(k)) refuse();
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) refuse();
+  }
+  const out: Counts = {};
+  for (const k of keys) {
+    const v = counts[k];
+    if (v !== undefined && v > 0) out[k] = Math.min(v, MAX_COUNT);
+  }
+  return JSON.stringify(out);
+}
+
+/** A stored summary read back: only whole numbers under the job's keys survive. */
+export function countsOf(job: ScheduledJob, text: string | null): Counts | null {
+  if (text === null) return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
+  const out: Counts = {};
+  for (const k of SUMMARY_KEYS[job]) {
+    const n = (v as Record<string, unknown>)[k];
+    if (typeof n === "number" && Number.isSafeInteger(n) && n > 0) out[k] = n;
+  }
+  return out;
+}
+
+// ---- Slots ----
+
+/** The slot `t` is in: the newest slot at or before `t` of a job run every `every` minutes from minute `at` of the UTC day. */
+export function slotAtOrBefore(t: number, every: number, at: number): number {
+  const offset = at % every;
+  const minutes = Math.floor(t / MINUTE_MS);
+  return (Math.floor((minutes - offset) / every) * every + offset) * MINUTE_MS;
+}
+
+/** The first slot strictly after `t`. */
+export function slotAfter(t: number, every: number, at: number): number {
+  return slotAtOrBefore(t, every, at) + every * MINUTE_MS;
+}
+
+/** The next tick after `t`: the next quarter hour. */
+export function nextTick(t: number): number {
+  return slotAfter(t, TICK_MINUTES, 0);
+}
+
+// ---- The schedule ----
+
+export type ScheduleRow = {
+  job: ScheduledJob;
+  enabled: number;
+  every_minutes: number;
+  at_minute: number;
+  changed_by: string | null;
+  changed_at: number | null;
+  claimed_slot: number | null;
+  running_since: number | null;
+  run_queued_at: number | null;
+  run_queued_by: string | null;
+  trial_queued_at: number | null;
+  trial_queued_by: string | null;
+};
+
+const SCHEDULE_COLUMNS = "job, enabled, every_minutes, at_minute, changed_by, changed_at, claimed_slot, running_since, run_queued_at, run_queued_by, trial_queued_at, trial_queued_by";
+
+/** Every job's row, in SCHEDULED_JOBS order. One call. Throws on a database migration 0035 has not reached (isBeforeJobs). */
+export async function readSchedule(db: Pick<Db, "all">): Promise<ScheduleRow[]> {
+  const rows = await db.all<ScheduleRow>(`SELECT ${SCHEDULE_COLUMNS} FROM job_schedule`);
+  return byJobOrder(rows.filter((r) => isScheduledJob(r.job)));
+}
+
+function byJobOrder<T extends { job: ScheduledJob }>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => SCHEDULED_JOBS.indexOf(a.job) - SCHEDULED_JOBS.indexOf(b.job));
+}
+
+const BEFORE_JOBS = /(?:^|: )no such table: (?:main\.)?job_(?:schedule|history|tick)(?:$|:| at offset )/;
+
+/** True for the failure of a statement on a database migration 0035 has not reached, as both runtimes write it. */
+export function isBeforeJobs(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (BEFORE_JOBS.test(e.message)) return true;
+  }
+  return false;
+}
+
+/** What a job's row means at `now`. */
+export type JobState = {
+  /** Running just now (a run that never ended stops counting after RUNNING_STALE_MS). */
+  running: boolean;
+  /** On, and its slot of now not run yet. */
+  due: boolean;
+  /** The first slot it missed, while due. */
+  firstMissed: number | null;
+  /** Due, not running, and not started LATE_MS after the first slot it missed. */
+  late: boolean;
+  /** When it runs next: the next tick while due or queued, else its next slot; null while off and not queued. */
+  next: number | null;
+};
+
+export function stateOf(row: ScheduleRow, now: number): JobState {
+  const running = row.running_since !== null && row.running_since > now - RUNNING_STALE_MS;
+  const current = slotAtOrBefore(now, row.every_minutes, row.at_minute);
+  const due = row.enabled === 1 && (row.claimed_slot === null || row.claimed_slot < current);
+  const firstMissed = !due ? null : row.claimed_slot === null ? current : slotAfter(row.claimed_slot, row.every_minutes, row.at_minute);
+  const late = due && !running && firstMissed !== null && now - firstMissed >= LATE_MS;
+  const queued = row.run_queued_at !== null;
+  const next = due || queued ? nextTick(now) : row.enabled === 1 ? slotAfter(Math.max(row.claimed_slot ?? 0, now), row.every_minutes, row.at_minute) : null;
+  return { running, due, firstMissed, late, next };
+}
+
+/** One thing the tick may start: a job's run (by its slot or by Run now), or its trial run. */
+export type Candidate = { job: ScheduledJob; kind: "run" | "trial"; startedBy: "timer" | "manual" | "trial"; overdue: number };
+
+/**
+ * What is due at `now`, in the order the tick takes it: the longest overdue first (from the first slot
+ * a job missed, or from when Run now or Trial run was asked), the Monitor first on a tie, then the
+ * jobs in SCHEDULED_JOBS order, a run before a trial. Measuring from the first slot missed, not the
+ * newest, means a job that lost a tick is ahead at the next one, so no job waits for ever behind another.
+ * A job running just now is left out.
+ */
+export function candidatesOf(rows: readonly ScheduleRow[], now: number): Candidate[] {
+  const out: Candidate[] = [];
+  for (const row of rows) {
+    const st = stateOf(row, now);
+    if (st.running) continue;
+    if (st.due || row.run_queued_at !== null) {
+      const fromSlot = st.firstMissed === null ? -Infinity : now - st.firstMissed;
+      const fromAsk = row.run_queued_at === null ? -Infinity : now - row.run_queued_at;
+      out.push({ job: row.job, kind: "run", startedBy: row.run_queued_by !== null ? "manual" : "timer", overdue: Math.max(fromSlot, fromAsk) });
+    }
+    if (row.trial_queued_at !== null && hasTrial(row.job)) out.push({ job: row.job, kind: "trial", startedBy: "trial", overdue: now - row.trial_queued_at });
+  }
+  return out.sort((a, b) => b.overdue - a.overdue || SCHEDULED_JOBS.indexOf(a.job) - SCHEDULED_JOBS.indexOf(b.job) || (a.kind === "run" ? -1 : 1));
+}
+
+/**
+ * Claims a candidate in ONE statement: the job is marked running (as of `now`) only while no run of it
+ * goes on, and a run takes its slot of now only while it is still due or queued. True when this caller
+ * claimed it; false when another tick did first, an admin turned it off meanwhile, or it is running.
+ */
+export async function claimRun(db: Pick<Db, "run">, c: Pick<Candidate, "job" | "kind">, now: number, rows: readonly ScheduleRow[]): Promise<boolean> {
+  const row = rows.find((r) => r.job === c.job);
+  if (row === undefined) return false;
+  const stale = now - RUNNING_STALE_MS;
+  if (c.kind === "trial") {
+    const r = await db.run("UPDATE job_schedule SET running_since = ?, trial_queued_at = NULL, trial_queued_by = NULL WHERE job = ? AND trial_queued_at IS NOT NULL AND (running_since IS NULL OR running_since <= ?)", [now, c.job, stale]);
+    return r.changes === 1;
+  }
+  const current = slotAtOrBefore(now, row.every_minutes, row.at_minute);
+  const r = await db.run(
+    "UPDATE job_schedule SET running_since = ?, claimed_slot = CASE WHEN claimed_slot IS NULL OR claimed_slot < ? THEN ? ELSE claimed_slot END, run_queued_at = NULL, run_queued_by = NULL" +
+      " WHERE job = ? AND every_minutes = ? AND at_minute = ? AND (running_since IS NULL OR running_since <= ?) AND ((enabled = 1 AND (claimed_slot IS NULL OR claimed_slot < ?)) OR run_queued_at IS NOT NULL)",
+    [now, current, current, c.job, row.every_minutes, row.at_minute, stale, current],
+  );
+  return r.changes === 1;
+}
+
+/** The statement that starts a run's record. */
+export function startStatement(job: ScheduledJob, startedAt: number, startedBy: Candidate["startedBy"]): Stmt {
+  return { sql: "INSERT INTO job_history (job, started_at, ended_at, outcome, started_by, summary) VALUES (?, ?, NULL, NULL, ?, NULL)", params: [job, startedAt, startedBy] };
+}
+
+/**
+ * The statements that end a run that started at `startedAt`: its record (the outcome and the counts),
+ * the job no longer running (only while it is still this run's mark), a run cut off by its budget
+ * queued again for the next tick (`more`, a trial never), and the job's records beyond RUNS_KEPT removed.
+ */
+export function endStatements(job: ScheduledJob, startedAt: number, end: { outcome: "ok" | "failed" | "trial"; counts: Counts | null; at: number }): Stmt[] {
+  const summary = end.counts === null ? null : summaryText(job, end.counts);
+  const more = end.outcome === "ok" && end.counts !== null && (end.counts.more ?? 0) > 0;
+  return [
+    { sql: "UPDATE job_history SET ended_at = ?, outcome = ?, summary = ? WHERE job = ? AND started_at = ? AND ended_at IS NULL", params: [Math.max(end.at, startedAt), end.outcome, summary, job, startedAt] },
+    {
+      sql: "UPDATE job_schedule SET running_since = CASE WHEN running_since = ? THEN NULL ELSE running_since END, run_queued_at = CASE WHEN ? = 1 THEN coalesce(run_queued_at, ?) ELSE run_queued_at END WHERE job = ?",
+      params: [startedAt, more ? 1 : 0, end.at, job],
+    },
+    { sql: `DELETE FROM job_history WHERE job = ? AND id NOT IN (SELECT id FROM job_history WHERE job = ? ORDER BY started_at DESC, id DESC LIMIT ${RUNS_KEPT})`, params: [job, job] },
+  ];
+}
+
+/** Notes that the tick ran now. One call. */
+export function tickStatement(now: number): Stmt {
+  return { sql: "INSERT INTO job_tick (id, last_at) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET last_at = max(job_tick.last_at, excluded.last_at)", params: [now] };
+}
+
+// ---- A run of a hosting's separate command (billing-sweep, storage-sweep, audit-trim, monitor) ----
+
+/**
+ * The hosting's separate commands, still run by their own cron lines on a hosting not yet switched to
+ * the one tick line, record their runs too and count as their slot's run: such a run claims the first
+ * slot after it (so a tick at that slot does not run the job again, and the job is never shown late
+ * while its old cron line runs it every day), marks the job running unless a run of it goes on, and
+ * starts a record of the run, started by the timer. Two calls. Never throws and never stops the
+ * command: on a database migration 0035 has not reached, or on any error, nothing is recorded (null).
+ */
+export async function commandRunStarted(deps: { db: Pick<Db, "run" | "batch">; now: () => number }, job: ScheduledJob): Promise<number | null> {
+  const now = deps.now();
+  try {
+    await deps.db.batch([
+      {
+        sql:
+          "UPDATE job_schedule SET claimed_slot = max(coalesce(claimed_slot, 0), (((CAST(? AS INTEGER) / 60000 - at_minute % every_minutes) / every_minutes + 1) * every_minutes + at_minute % every_minutes) * 60000)," +
+          " running_since = CASE WHEN running_since IS NULL OR running_since <= ? THEN ? ELSE running_since END WHERE job = ?",
+        params: [now, now - RUNNING_STALE_MS, now, job],
+      },
+      startStatement(job, now, "timer"),
+    ]);
+    return now;
+  } catch {
+    return null;
+  }
+}
+
+/** Ends the record commandRunStarted began (nothing when it began none). One call; never throws. */
+export async function commandRunEnded(deps: { db: Pick<Db, "batch">; now: () => number }, job: ScheduledJob, startedAt: number | null, outcome: "ok" | "failed", counts: Counts | null): Promise<void> {
+  if (startedAt === null) return;
+  try {
+    // A command's run is never queued again: the command itself says when it stopped at a cap.
+    const c = counts === null ? null : { ...counts, more: 0 };
+    await deps.db.batch(endStatements(job, startedAt, { outcome, counts: c, at: deps.now() }));
+  } catch {
+    console.error(`${job}: its run could not be recorded for the Admin page`);
+  }
+}
+
+// ---- What an admin changes ----
+
+export type ScheduleChange = { enabled: boolean; every_minutes: number; at_minute: number };
+
+/** Why a change is refused: the Monitor turned off, a choice of how often this job does not take, an "At" that is no quarter hour of the day (or any for a job without one). */
+export function changeProblem(job: ScheduledJob, c: ScheduleChange): "cannot_pause" | "bad_every" | "bad_at" | null {
+  if (!c.enabled && !canPause(job)) return "cannot_pause";
+  if (!JOB_CHOICES[job].includes(c.every_minutes)) return "bad_every";
+  if (!Number.isSafeInteger(c.at_minute) || c.at_minute < 0 || c.at_minute > 1425 || c.at_minute % 15 !== 0) return "bad_at";
+  if (!hasAt(job) && c.at_minute !== 0) return "bad_at";
+  return null;
+}
+
+/**
+ * Applies an admin's change of one job, with its audit row, in one batch. The audit event says what
+ * changed: job_paused or job_resumed when it was turned off or on, job_schedule_changed otherwise.
+ * A change takes effect from the next slot: the slot of now under the new schedule counts as taken, so
+ * saving never starts a run by itself (Run now does). Nothing is written when nothing changes.
+ * Two calls (the read and the batch), one when the job is unknown.
+ */
+export async function setSchedule(deps: Deps, adminId: string, job: ScheduledJob, c: ScheduleChange): Promise<{ changed: boolean; event: AuditEvent | null } | null> {
+  const old = await deps.db.first<{ enabled: number; every_minutes: number; at_minute: number }>("SELECT enabled, every_minutes, at_minute FROM job_schedule WHERE job = ?", [job]);
+  if (old === null) return null;
+  const enabled = c.enabled ? 1 : 0;
+  if (old.enabled === enabled && old.every_minutes === c.every_minutes && old.at_minute === c.at_minute) return { changed: false, event: null };
+  const now = deps.now();
+  const current = slotAtOrBefore(now, c.every_minutes, c.at_minute);
+  const event: AuditEvent = old.enabled === enabled ? "job_schedule_changed" : enabled === 1 ? "job_resumed" : "job_paused";
+  // The write holds only while the row is as just read; otherwise the audit row, which guards the
+  // batch, undoes it, and the caller reads again (another admin changed it at the same moment).
+  await deps.db.batch([
+    {
+      sql: "UPDATE job_schedule SET enabled = ?, every_minutes = ?, at_minute = ?, changed_by = ?, changed_at = ?, claimed_slot = max(coalesce(claimed_slot, 0), ?) WHERE job = ? AND enabled = ? AND every_minutes = ? AND at_minute = ?",
+      params: [enabled, c.every_minutes, c.at_minute, adminId, now, current, job, old.enabled, old.every_minutes, old.at_minute],
+    },
+    auditStatement(deps, { event, userId: adminId, detail: { job: auditWord(job), on: enabled, every_minutes: c.every_minutes, at_minute: c.at_minute, was_every_minutes: old.every_minutes, was_at_minute: old.at_minute } }, { onlyAfterOneChange: true }),
+  ]);
+  return { changed: true, event };
+}
+
+/** A job's name as an audit detail word: the audit takes no hyphen. */
+export function auditWord(job: ScheduledJob): string {
+  return job.replace(/-/g, "_");
+}
+
+/**
+ * Queues Run now or Trial run for the next tick, with its audit row (job_run_queued, job_trial_queued),
+ * in one batch: the tick claims it like any other run, so it never runs beside a run of the same job.
+ * Asking again while one waits keeps the first time asked. One call.
+ */
+export async function queueRun(deps: Deps, adminId: string, job: ScheduledJob, kind: "run" | "trial"): Promise<void> {
+  const now = deps.now();
+  const sql =
+    kind === "run"
+      ? "UPDATE job_schedule SET run_queued_by = ?, run_queued_at = coalesce(run_queued_at, ?) WHERE job = ?"
+      : "UPDATE job_schedule SET trial_queued_by = ?, trial_queued_at = coalesce(trial_queued_at, ?) WHERE job = ?";
+  await deps.db.batch([
+    { sql, params: [adminId, now, job] },
+    auditStatement(deps, { event: kind === "run" ? "job_run_queued" : "job_trial_queued", userId: adminId, detail: { job: auditWord(job) } }, { onlyAfterOneChange: true }),
+  ]);
+}
+
+// ---- What the card shows ----
+
+export type RunView = { started_at: number; ended_at: number | null; outcome: "ok" | "failed" | "trial" | null; started_by: "timer" | "manual" | "trial"; summary: Counts | null };
+
+export type JobView = {
+  job: ScheduledJob;
+  enabled: boolean;
+  every_minutes: number;
+  at_minute: number;
+  choices: readonly number[];
+  can_pause: boolean;
+  has_at: boolean;
+  has_trial: boolean;
+  changed_at: number | null;
+  /** The username of the admin who changed it last, or null (none, or an account without a username, or gone). */
+  changed_by: string | null;
+  running: boolean;
+  late: boolean;
+  due_since: number | null;
+  next_at: number | null;
+  run_queued: boolean;
+  trial_queued: boolean;
+  last_run: RunView | null;
+  last_trial: RunView | null;
+};
+
+type HistoryRow = { job: ScheduledJob; started_at: number; ended_at: number | null; outcome: RunView["outcome"]; started_by: RunView["started_by"]; summary: string | null };
+
+function runView(r: HistoryRow): RunView {
+  return { started_at: r.started_at, ended_at: r.ended_at, outcome: r.outcome, started_by: r.started_by, summary: countsOf(r.job, r.summary) };
+}
+
+/**
+ * Every job as the card shows it, and when the tick last ran: two calls (the schedule with the
+ * usernames and the tick, and each job's newest run and newest trial). Null on a database migration
+ * 0035 has not reached, so the page shows no card rather than failing.
+ */
+export async function jobsView(deps: Deps): Promise<{ now: number; tick_at: number | null; jobs: JobView[] } | null> {
+  const now = deps.now();
+  let rows: (ScheduleRow & { changed_by_name: string | null; tick_at: number | null })[];
+  let runs: HistoryRow[];
+  try {
+    rows = await deps.db.all(
+      `SELECT ${SCHEDULE_COLUMNS.split(", ").map((c) => `s.${c}`).join(", ")}, (SELECT u.username FROM user u WHERE u.id = s.changed_by) AS changed_by_name, (SELECT t.last_at FROM job_tick t WHERE t.id = 1) AS tick_at FROM job_schedule s`,
+    );
+    runs = await deps.db.all<HistoryRow>(
+      "SELECT h.job, h.started_at, h.ended_at, h.outcome, h.started_by, h.summary FROM job_history h WHERE h.id IN" +
+        " (SELECT (SELECT x.id FROM job_history x WHERE x.job = s.job AND x.started_by <> 'trial' ORDER BY x.started_at DESC, x.id DESC LIMIT 1) FROM job_schedule s" +
+        " UNION SELECT (SELECT x.id FROM job_history x WHERE x.job = s.job AND x.started_by = 'trial' ORDER BY x.started_at DESC, x.id DESC LIMIT 1) FROM job_schedule s)",
+    );
+  } catch (err) {
+    if (isBeforeJobs(err)) return null;
+    throw err;
+  }
+  const jobs = byJobOrder(rows.filter((r) => isScheduledJob(r.job))).map((r): JobView => {
+    const st = stateOf(r, now);
+    const last = runs.find((x) => x.job === r.job && x.started_by !== "trial");
+    const trial = runs.find((x) => x.job === r.job && x.started_by === "trial");
+    return {
+      job: r.job,
+      enabled: r.enabled === 1,
+      every_minutes: r.every_minutes,
+      at_minute: r.at_minute,
+      choices: JOB_CHOICES[r.job],
+      can_pause: canPause(r.job),
+      has_at: hasAt(r.job),
+      has_trial: hasTrial(r.job),
+      changed_at: r.changed_at,
+      changed_by: r.changed_by_name,
+      running: st.running,
+      late: st.late,
+      due_since: st.firstMissed,
+      next_at: st.next,
+      run_queued: r.run_queued_at !== null,
+      trial_queued: r.trial_queued_at !== null,
+      last_run: last === undefined ? null : runView(last),
+      last_trial: trial === undefined ? null : runView(trial),
+    };
+  });
+  return { now, tick_at: rows[0]?.tick_at ?? null, jobs };
+}
+
+/** A job's newest runs, trials included, newest first, at most RUNS_LISTED. One call; null before migration 0035. */
+export async function pastRuns(deps: Deps, job: ScheduledJob): Promise<RunView[] | null> {
+  try {
+    const rows = await deps.db.all<HistoryRow>(`SELECT job, started_at, ended_at, outcome, started_by, summary FROM job_history WHERE job = ? ORDER BY started_at DESC, id DESC LIMIT ${RUNS_LISTED}`, [job]);
+    return rows.map(runView);
+  } catch (err) {
+    if (isBeforeJobs(err)) return null;
+    throw err;
+  }
+}

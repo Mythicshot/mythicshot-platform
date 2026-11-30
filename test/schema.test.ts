@@ -48,8 +48,12 @@ const TABLES = [
   "direct_put",
   "email_change",
   "invite",
+  // The scheduled jobs (migration 0035, src/jobs.ts): the schedule, each run's record and the tick.
+  "job_history",
   // The monitor's own (migration 0028): operator-only, no route reads them.
   "job_run",
+  "job_schedule",
+  "job_tick",
   "mail_outcome",
   "media",
   "media_object",
