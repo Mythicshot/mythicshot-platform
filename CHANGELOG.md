@@ -2,6 +2,13 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.94 (2026-11-30)
+
+- The own stamp comes in two shapes. On the Settings page, "Your own stamp" has a "Shape" choice after "Corner": "Pill" (the default, as since 0.1.92) or "Rectangle" (8 pixel corners, as before 0.1.92, with the logo as wide as it was then). It applies to tours, on their own page and embedded, and to image and clip pages.
+- The Mythicshot stamp of a trial stays a pill.
+- Migration 0035 adds the setting. Until it has run, every stamp is a pill and choosing "Rectangle" is refused.
+- A Settings page left open from before this version keeps working: a save that does not name the shape leaves the stored shape alone.
+
 ## 0.1.93 (2026-11-30)
 
 - The third piece of uploads straight to storage: a record of every upload address handed out (migration 0034), so every file that could land in storage has a name on record before it can arrive. No route hands out an address yet, so nothing changes for anyone.

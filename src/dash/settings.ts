@@ -38,7 +38,9 @@
 // trial's saying it shows the Mythicshot stamp; "See the plans" as for the brand card; a stamp stored as
 // on can still be switched off there ("No stamp" stays usable), as the request allows. The preview
 // shows the stamp in the chosen corner with the session's own logo address, and the Mythicshot
-// stamp for a trial.
+// stamp for a trial. "Shape" (migration 0035), directly after the corners: "Pill" or "Rectangle",
+// the same kind of choice, saved by the same request, inert exactly when the corners are; the
+// preview's stamp takes the chosen shape at once (the trial's Mythicshot stamp stays a pill).
 //
 // The body is fixed text; the script fills the lock lines and the status lines through textContent,
 // shows or hides the fixed links, and sets only checked values, form values and the preview's
@@ -47,7 +49,7 @@
 // the page loads, and the cards stay hidden.
 import { SUBSCRIBE_PATH } from "../billing-rules.ts";
 import { escapeHtml } from "../signin/invite.ts";
-import { STAMP_CORNERS, STAMP_WORDMARK_PATH } from "../stamp.ts";
+import { STAMP_CORNERS, STAMP_SHAPES, STAMP_WORDMARK_PATH } from "../stamp.ts";
 import { BRAND_LOGO_PATH, BRAND_LOGO_RULE, BRAND_PATH, BRAND_STAMP_PATH } from "../workspace-brand.ts";
 import { dashHtml } from "./shell.ts";
 
@@ -144,6 +146,9 @@ export const STAMP_WORDS = {
   corner: "Corner",
   corners: { tl: "Top left", tr: "Top right", bl: "Bottom left", br: "Bottom right" },
   hint: "The stamp moves aside when a step points at that corner.",
+  // The shape's legend and its two choices, approved by the owner's standing yes (2026-11-30).
+  shape: "Shape",
+  shapes: { pill: "Pill", rectangle: "Rectangle" },
   saved: "Saved.",
   lock: "Your own stamp comes with Mythicshot Essentials.",
   trialLock: "A trial shows the Mythicshot stamp. Your own stamp comes with Mythicshot Essentials.",
@@ -201,6 +206,11 @@ ${STAMP_CORNERS.map((c) => `          <label><input type="radio" name="corner" i
         </div>
         </fieldset>
         <p class="hint" id="corner-hint">${w(STAMP_WORDS.hint)}</p>
+        <fieldset class="opts"><legend class="field-label">${w(STAMP_WORDS.shape)}</legend>
+        <div class="corners" id="shapes">
+${STAMP_SHAPES.map((s) => `          <label><input type="radio" name="shape" id="shape-${s}" value="${s}"${s === "pill" ? " checked" : ""}><span>${w(STAMP_WORDS.shapes[s])}</span></label>`).join("\n")}
+        </div>
+        </fieldset>
         <p class="message" id="stamp-message" role="status" aria-live="polite" hidden></p>
       </div>
       <p class="hint lock" id="stamp-lock" hidden><span id="stamp-lock-text"></span><a href="${w(SUBSCRIBE_PATH)}" id="stamp-plans" hidden>${w(SETTINGS_WORDS.plans)}</a></p>
@@ -265,14 +275,15 @@ export const SETTINGS_JS = `(function () {
   var FIRST_COLOUR = ${JSON.stringify(FIRST_COLOUR)};
   var HEX = /^#[0-9a-fA-F]{6}$/;
   var VERSION = /^[0-9a-f]{32}$/;
-  // The own stamp card's request, its corners, its lock lines and its status line's word.
+  // The own stamp card's request, its corners and shapes, its lock lines and its status line's word.
   var STAMP_PATH = ${JSON.stringify(BRAND_STAMP_PATH)};
   var CORNERS = ${JSON.stringify(STAMP_CORNERS)};
+  var SHAPES = ${JSON.stringify(STAMP_SHAPES)};
   var STAMP_LOCK = ${JSON.stringify(STAMP_WORDS.lock)};
   var STAMP_TRIAL_LOCK = ${JSON.stringify(STAMP_WORDS.trialLock)};
   var STAMP_SAVED = ${JSON.stringify(STAMP_WORDS.saved)};
-  // The own stamp as the server last said: whether the plan allows it, the stored choice and corner, the logo's version, and whether the workspace is on its trial.
-  var stamp = { allowed: false, on: false, corner: "br", version: null, trial: false };
+  // The own stamp as the server last said: whether the plan allows it, the stored choice, corner and shape, the logo's version, and whether the workspace is on its trial.
+  var stamp = { allowed: false, on: false, corner: "br", shape: "pill", version: null, trial: false };
   var stampBusy = false;
   // The last brand answer the card was shown from, to put it back after a failed change.
   var lastStamp = {};
@@ -381,9 +392,9 @@ export const SETTINGS_JS = `(function () {
     sketchStamp();
   }
 
-  // The preview's stamp: the Mythicshot stamp bottom right for a trial; the workspace's logo, by the
-  // session's own logo address, in the chosen corner while the plan allows it, a logo is set and
-  // "Your logo" is chosen; else none.
+  // The preview's stamp: the Mythicshot stamp bottom right for a trial, a pill; the workspace's logo,
+  // by the session's own logo address, in the chosen corner and shape while the plan allows it, a
+  // logo is set and "Your logo" is chosen; else none.
   function sketchStamp() {
     var box = $("pv-stamp");
     var own = $("pv-own");
@@ -396,7 +407,7 @@ export const SETTINGS_JS = `(function () {
       box.hidden = false;
     } else if (on) {
       var corner = chosenCorner();
-      box.className = "pv-stamp " + corner;
+      box.className = "pv-stamp " + corner + (chosenShape() === "rectangle" ? " rect" : "");
       own.src = LOGO_PATH + "?v=" + stamp.version;
       own.hidden = false;
       $("pv-ms").hidden = true;
@@ -413,16 +424,21 @@ export const SETTINGS_JS = `(function () {
     return "br";
   }
 
+  function chosenShape() {
+    for (var i = 0; i < SHAPES.length; i++) if ($("shape-" + SHAPES[i]).checked) return SHAPES[i];
+    return "pill";
+  }
+
   // The own stamp as the answer says (every brand answer carries it): the stored choice and corner
   // as they are. "Your logo" is disabled while no logo is set (with the line that says why, and
   // one more while it stays chosen) or while the plan shows no brand; the fields are inert with the
   // lock line while the plan shows no brand, except that a stamp stored as on can always be
-  // switched off ("No stamp" stays usable); the corners can be changed only while the stamp can show.
+  // switched off ("No stamp" stays usable); the corners and the shapes can be changed only while the stamp can show.
   function showStamp(d) {
     lastStamp = d;
     var locked = typeof d.locked === "string" && BRAND_LOCKS.indexOf(d.locked) !== -1 ? d.locked : null;
     var version = d.logo !== null && typeof d.logo === "object" && typeof d.logo.version === "string" && VERSION.test(d.logo.version) ? d.logo.version : null;
-    stamp = { allowed: d.allowed === true && d.locked === null, on: d.stamp === true, corner: CORNERS.indexOf(d.corner) !== -1 ? d.corner : "br", version: version, trial: locked === "trial" };
+    stamp = { allowed: d.allowed === true && d.locked === null, on: d.stamp === true, corner: CORNERS.indexOf(d.corner) !== -1 ? d.corner : "br", shape: SHAPES.indexOf(d.shape) !== -1 ? d.shape : "pill", version: version, trial: locked === "trial" };
     $("stamp-fields").inert = !stamp.allowed && !stamp.on;
     $("stamp-lock-text").textContent = stamp.allowed || locked === null ? "" : locked === "trial" ? STAMP_TRIAL_LOCK : STAMP_LOCK;
     $("stamp-plans").hidden = stamp.allowed || PLAN_LOCKS.indexOf(locked) === -1;
@@ -433,11 +449,13 @@ export const SETTINGS_JS = `(function () {
     if (stamp.on) $("stamp-logo").checked = true;
     else $("stamp-none").checked = true;
     for (var i = 0; i < CORNERS.length; i++) $("corner-" + CORNERS[i]).checked = CORNERS[i] === stamp.corner;
+    for (var j = 0; j < SHAPES.length; j++) $("shape-" + SHAPES[j]).checked = SHAPES[j] === stamp.shape;
     $("corners").inert = !(stamp.allowed && version !== null && stamp.on);
+    $("shapes").inert = !(stamp.allowed && version !== null && stamp.on);
     sketchStamp();
   }
 
-  // A change of either choice is saved at once; a change while one runs is put back by its answer. A failure puts the card
+  // A change of any choice (the stamp, its corner, its shape) is saved at once; a change while one runs is put back by its answer. A failure puts the card
   // back as the server last said and says the failure sentence; a 409 asks the brand again.
   // Switching the stamp off is always sent; switching it on only while the plan shows it.
   function saveStamp() {
@@ -446,6 +464,7 @@ export const SETTINGS_JS = `(function () {
     var message = $("stamp-message");
     sayIn(message, "");
     $("corners").inert = !(on && stamp.allowed && stamp.version !== null);
+    $("shapes").inert = !(on && stamp.allowed && stamp.version !== null);
     sketchStamp();
     stampBusy = true;
     $("stamp-fields").setAttribute("aria-busy", "true");
@@ -468,7 +487,8 @@ export const SETTINGS_JS = `(function () {
       }
     }
     var corner = chosenCorner();
-    Dash.api("PUT", STAMP_PATH, { stamp: on, corner: corner }).then(done, function () { done(null); });
+    var shape = chosenShape();
+    Dash.api("PUT", STAMP_PATH, { stamp: on, corner: corner, shape: shape }).then(done, function () { done(null); });
   }
 
   // The brand as the answer says: the stored logo, link and colour choice, whatever the plan; the
@@ -606,6 +626,7 @@ export const SETTINGS_JS = `(function () {
   $("stamp-none").addEventListener("change", saveStamp);
   $("stamp-logo").addEventListener("change", saveStamp);
   for (var k = 0; k < CORNERS.length; k++) $("corner-" + CORNERS[k]).addEventListener("change", saveStamp);
+  for (var s = 0; s < SHAPES.length; s++) $("shape-" + SHAPES[s]).addEventListener("change", saveStamp);
 
   $("credit-line").addEventListener("change", switchCredit);
   Dash.start(function () {

@@ -9,7 +9,7 @@ import { makeDeps, seedAccount } from "#harness";
 import { SUBSCRIBE_PATH } from "../src/billing-rules.ts";
 import { ACCOUNT_HTML, ACCOUNT_JS } from "../src/dash/account.ts";
 import { DASH_PAGES } from "../src/dash/routes.ts";
-import { BRAND_PICTURE_WORDS, BRAND_WORDS, CREDIT_LOCK_MORE_WORDS, CREDIT_LOCK_WORDS, CREDIT_SWITCH_WORDS, SETTINGS_HTML, SETTINGS_JS, SETTINGS_WORDS } from "../src/dash/settings.ts";
+import { BRAND_PICTURE_WORDS, BRAND_WORDS, CREDIT_LOCK_MORE_WORDS, CREDIT_LOCK_WORDS, CREDIT_SWITCH_WORDS, SETTINGS_HTML, SETTINGS_JS, SETTINGS_WORDS, STAMP_WORDS } from "../src/dash/settings.ts";
 import { DASH_TABS } from "../src/dash/shell.ts";
 import { DASH_CSS, SETTINGS_SKETCH_CSS } from "../src/dash/style.ts";
 import { UNDOCUMENTED_ROUTES } from "../src/docs/openapi.ts";
@@ -116,6 +116,10 @@ const SETTINGS_WORDING = [
   "Bottom left",
   "Bottom right",
   "The stamp moves aside when a step points at that corner.",
+  // The shape of the stamp (0035), words approved by the owner: the legend and its two choices.
+  "Shape",
+  "Pill",
+  "Rectangle",
   "See the plans",
   "Preview",
   "Dark tour",
@@ -275,7 +279,7 @@ describe("the Settings page", () => {
       '"PUT", BRAND_PATH, { link: link === "" ? null : link, colour_mode: one ? "one" : "own", colour: colour }',
       '"PUT", CREDIT_PATH, { hidden: !wanted }',
       '"PUT", LOGO_PATH, file',
-      '"PUT", STAMP_PATH, { stamp: on, corner: corner }',
+      '"PUT", STAMP_PATH, { stamp: on, corner: corner, shape: shape }',
     ]);
     expect(SETTINGS_JS).toContain("return Promise.all([ask(CREDIT_PATH), ask(BRAND_PATH)])");
     expect(SETTINGS_JS).toContain('var BRAND_PATH = "/api/v1/workspace/brand";');
@@ -328,5 +332,40 @@ describe("the Settings page", () => {
     const asked = [...SETTINGS_JS.matchAll(/\$\("([a-z-]+)"\)/g)].map((m) => m[1]);
     expect(asked.length).toBeGreaterThan(5);
     for (const id of asked) expect(ids.has(id), `#${id}`).toBe(true);
+  });
+
+  it("the own stamp card's shape: \"Shape\" directly after \"Corner\", the same control and markup as the corners (Pill chosen), saved by the same request, and the preview sketch takes a class for a rectangle", () => {
+    expect([STAMP_WORDS.shape, STAMP_WORDS.shapes]).toEqual(["Shape", { pill: "Pill", rectangle: "Rectangle" }]);
+    const doc = new FakeDocument(SETTINGS_HTML);
+    const card = doc.getElementById("stamp-fields")!;
+    const sets = card.all().filter((e) => e.tagName === "fieldset");
+    expect(sets.map((f) => f.all().find((e) => e.tagName === "legend")!.textContent)).toEqual(["Stamp", "Corner", "Shape"]);
+    const [, corner, shape] = sets;
+    // The same pattern: a fieldset of the "opts" class, its legend a field label, a grid of radio labels.
+    expect([shape.className, shape.all().find((e) => e.tagName === "legend")!.className]).toEqual([corner.className, "field-label"]);
+    const grid = doc.getElementById("shapes")!;
+    expect([grid.tagName, grid.className, grid.parent]).toEqual(["div", doc.getElementById("corners")!.className, shape]);
+    const radios = grid.all().filter((e) => e.tagName === "input");
+    expect(radios.map((r) => [r.id, r.getAttribute("type"), r.getAttribute("name"), r.getAttribute("value"), r.hasAttribute("checked"), r.parent!.tagName, r.parent!.textContent])).toEqual([
+      ["shape-pill", "radio", "shape", "pill", true, "label", "Pill"],
+      ["shape-rectangle", "radio", "shape", "rectangle", false, "label", "Rectangle"],
+    ]);
+    // After the corners' hint, before the card's one status line ("Saved." and the failure sentence).
+    const order = card.all().map((e) => e.id).filter((id) => ["corners", "corner-hint", "shapes", "stamp-message"].includes(id));
+    expect(order).toEqual(["corners", "corner-hint", "shapes", "stamp-message"]);
+    // The script: the two shapes, inert exactly when the corners are, saved at once with the corner, and the sketch's class.
+    expect(SETTINGS_JS).toContain('var SHAPES = ["pill","rectangle"];');
+    const inert = [...SETTINGS_JS.matchAll(/\$\("(corners|shapes)"\)\.inert = ([^;]+);/g)].map((m) => [m[1], m[2]]);
+    expect(inert).toEqual([
+      ["corners", "!(stamp.allowed && version !== null && stamp.on)"],
+      ["shapes", "!(stamp.allowed && version !== null && stamp.on)"],
+      ["corners", "!(on && stamp.allowed && stamp.version !== null)"],
+      ["shapes", "!(on && stamp.allowed && stamp.version !== null)"],
+    ]);
+    expect(SETTINGS_JS).toContain('for (var s = 0; s < SHAPES.length; s++) $("shape-" + SHAPES[s]).addEventListener("change", saveStamp);');
+    expect(SETTINGS_JS).toContain('box.className = "pv-stamp " + corner + (chosenShape() === "rectangle" ? " rect" : "");');
+    // The trial's sketch keeps the Mythicshot stamp a pill in its corner.
+    expect(SETTINGS_JS).toContain('box.className = "pv-stamp br";');
+    expect(SETTINGS_SKETCH_CSS).toContain(".pv-stamp.rect { padding: 4px 7px; border-radius: var(--radius-sm); }");
   });
 });

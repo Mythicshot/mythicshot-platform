@@ -50,6 +50,7 @@ export const SETTINGS_SKETCH_CSS = `/* The preview's sketch of a tour page: a da
 .pv-made span { text-decoration: underline; }
 .pv-made[hidden] { display: none; }
 .pv-stamp { position: absolute; display: inline-flex; align-items: center; padding: 4px 9px; border-radius: var(--radius-pill); background: rgba(22, 18, 28, 0.72); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); }
+.pv-stamp.rect { padding: 4px 7px; border-radius: var(--radius-sm); }
 .pv-stamp[hidden] { display: none; }
 .pv-stamp.br { right: 6px; bottom: 6px; }
 .pv-stamp.bl { left: 6px; bottom: 6px; }
@@ -492,7 +493,7 @@ h1 { font-size: 20px; line-height: 28px; font-weight: 700; margin: 0 0 4px; }
 .colour-row[hidden] { display: none; }
 .colour-row input[type="color"] { width: 44px; height: 40px; padding: 2px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); }
 .colour-hex { max-width: 120px; font-variant-numeric: tabular-nums; }
-/* The own stamp card (Plan 16, its approved mockup): the line under "Your logo" while no logo is set, and the four corners as a two by two grid of choices, inert and faded while no stamp is chosen. */
+/* The own stamp card (Plan 16, its approved mockup): the line under "Your logo" while no logo is set, and the four corners as a two by two grid of choices, inert and faded while no stamp is chosen; the two shapes (0035) in the same grid, one row. */
 .opt-no { display: block; margin-top: 4px; color: var(--caution-text); font-size: 13px; }
 .opt-no[hidden], .opt-d[hidden] { display: none; }
 .corners { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-width: 320px; }

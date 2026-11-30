@@ -63,17 +63,47 @@ export async function beforeStampToo<T>(withColumn: () => Promise<T>, without: (
   }
 }
 
-/**
- * How much of the brand a statement may read: "stamp" (migrations 0032 and 0033: the brand and
- * the own stamp), "brand" (0032 alone: the brand, no stamp) or "none" (neither).
- */
-export type BrandLevel = "stamp" | "brand" | "none";
+// ---- The own stamp's shape (migration 0035) ----
+
+/** The column migration 0035 adds to the workspace's row: the own stamp's shape, 'pill' (the default) or 'rectangle'. */
+export const SHAPE_COLUMNS = ["brand_stamp_shape"] as const;
+
+const BEFORE_SHAPE = new RegExp(`(?:^|: )no such column: (?:[a-z]{1,9}\\.)?(?:${SHAPE_COLUMNS.join("|")})(?:$|:| at offset )`);
 
 /**
- * A statement at the highest level the database allows: one call on a database with both
- * migrations, two on one without 0033 or without 0032 (whose missing brand column a statement
- * names before the stamp's), three only if a runtime ever named the stamp's first there.
+ * True for the failure of a statement on a database migration 0035 has not reached: the own
+ * stamp's shape column by its name, as the two runtimes write it. Any other failure, a column of
+ * 0032 or 0033 included, is not this one.
+ */
+export function isBeforeShape(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (BEFORE_SHAPE.test(e.message)) return true;
+  }
+  return false;
+}
+
+/** As beforeStampToo, for the own stamp's shape: the same statement without it on a database migration 0035 has not reached. */
+export async function beforeShapeToo<T>(withColumn: () => Promise<T>, without: () => Promise<T>): Promise<T> {
+  try {
+    return await withColumn();
+  } catch (err) {
+    if (!isBeforeShape(err)) throw err;
+    return without();
+  }
+}
+
+/**
+ * How much of the brand a statement may read: "shape" (migrations 0032, 0033 and 0035: the brand,
+ * the own stamp and its shape), "stamp" (0032 and 0033: the brand and the own stamp, always a
+ * pill), "brand" (0032 alone: the brand, no stamp) or "none" (neither).
+ */
+export type BrandLevel = "shape" | "stamp" | "brand" | "none";
+
+/**
+ * A statement at the highest level the database allows: one call on a database with every
+ * migration, two on one without 0035, without 0033 or without 0032 (whose missing column a
+ * statement names before the later ones'), more only if a runtime ever named a later column first.
  */
 export function brandLevels<T>(run: (level: BrandLevel) => Promise<T>): Promise<T> {
-  return beforeBrandToo(() => beforeStampToo(() => run("stamp"), () => run("brand")), () => run("none"));
+  return beforeBrandToo(() => beforeStampToo(() => beforeShapeToo(() => run("shape"), () => run("stamp")), () => run("brand")), () => run("none"));
 }

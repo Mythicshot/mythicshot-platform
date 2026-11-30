@@ -146,7 +146,7 @@ const TABLE: { standing: string; allowed: boolean; locked: "trial" | "personal" 
   { standing: "lapsed", allowed: false, locked: "lapsed" },
 ];
 
-const STATE = (over: Partial<Json> = {}) => ({ logo: null, link: null, colour_mode: "own", colour: null, allowed: true, locked: null, stamp: false, corner: "br", stamp_shown: false, ...over });
+const STATE = (over: Partial<Json> = {}) => ({ logo: null, link: null, colour_mode: "own", colour: null, allowed: true, locked: null, stamp: false, corner: "br", shape: "pill", stamp_shown: false, ...over });
 
 describe("the rule", () => {
   it("the plans that carry a brand are one table, Essentials and not Personal", () => {
@@ -681,7 +681,7 @@ describe("the Settings page's requests on a database migration 0032 has not reac
       expect([r.status, r.json?.error, typeof r.json?.detail]).toEqual([503, "brand_unavailable", "string"]);
     }
     expect((await send(deps, "GET", BRAND_LOGO_PATH, { headers: sa.headers })).status).toBe(404);
-    expect(await before.migrate()).toEqual(["0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql"]);
+    expect(await before.migrate()).toEqual(["0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql"]);
     expect((await getBrand(deps, sa)).json.locked).toBe(null);
   });
 });
@@ -877,7 +877,7 @@ describe("a database migration 0032 has not reached yet", () => {
       expect((await tourForServing(deps, { slug }))?.brand, what).toBeNull();
       expect((await usageOf(deps, a.workspaceId)).used, what).toBeGreaterThan(0);
       expect((await send(deps, "GET", `/brand/logo/${"0".repeat(32)}.png`)).status, what).toBe(404);
-      expect(await before.migrate(), what).toEqual(["0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql"]);
+      expect(await before.migrate(), what).toEqual(["0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql"]);
       const after = await pageOf(deps, slug);
       expect([after.status, after.calls, after.text], what).toEqual([200, 1, t.text]);
     }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { CTA_CARD_GAP, EMBED_CHROME, EMBED_CHROME_CSS, EMBED_CHROME_PX, embedChromePx, STAMP_GAP, ctaBox, ctaCorner, embeddedPicture, hotspotBox, ownStampBox, stampBox, stampBoxAt, stampCorner, stampOrder, type Rect } from "../src/player/layout.ts";
 import { PLAYER_CSS } from "../src/player/assets.ts";
-import { OWN_STAMP, STAMP_CORNERS, STAMP_CSS, STAMP_NARROW_PX, type StampCorner } from "../src/stamp.ts";
+import { OWN_STAMP, OWN_STAMP_RECT, STAMP_CORNERS, STAMP_CSS, STAMP_NARROW_PX, type StampCorner } from "../src/stamp.ts";
 import TourCoreModule from "../src/player/vendor/tour-core.js";
 
 // The bundler and Vitest hand over the rules file's CommonJS export as the default export.
@@ -253,6 +253,39 @@ describe("a stamp in any of the four corners (pure geometry)", () => {
     expect(STAMP_CSS).toContain("max-width: calc(100cqw / 3); padding: 4px 9px; padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.45);");
     expect(STAMP_CSS).toContain("max-height: clamp(12px, calc(8px + 2cqw), 28px); max-width: calc(100cqw / 3 - 22px);");
     expect(STAMP_CSS).toContain("@container ms-pic (max-width: 199.98px) { .ms-trial .ms-stamp.ms-own { display: none; } }");
+  });
+
+  it("a rectangle: the side padding and the logo's width budget of before 0.1.92, so it is never narrower than it needs to be; a pill's box as before; both inside a third of the picture", () => {
+    for (const W of [200, 240, 375, 640, 880, 1280, 2000])
+      for (const logo of [{ width: 400, height: 80 }, { width: 2048, height: 64 }, { width: 64, height: 64 }])
+        for (const c of STAMP_CORNERS) {
+          const H = W * 0.625;
+          const pill = ownStampBox(W, H, logo, c)!;
+          expect(ownStampBox(W, H, logo, c, "pill"), JSON.stringify({ W, logo, c })).toEqual(pill);
+          const rect = ownStampBox(W, H, logo, c, "rectangle")!;
+          const what = JSON.stringify({ W, logo, c, rect });
+          const chip = Math.min(24, Math.max(16, 14 + 0.0078 * W));
+          expect(rect.x1 - rect.x0, what).toBeLessThanOrEqual(W / OWN_STAMP.widthShare + 1e-9);
+          // The logo's part: at most a third of the picture less OWN_STAMP_RECT.paddingPx, shape kept.
+          const logoW = rect.x1 - rect.x0 - chip * 0.6;
+          expect(logoW, what).toBeLessThanOrEqual(W / OWN_STAMP.widthShare - OWN_STAMP_RECT.paddingPx + 1e-9);
+          expect(Math.abs(logoW / (rect.y1 - rect.y0 - chip * 0.44) - logo.width / logo.height), what).toBeLessThan(1e-6);
+          // Never a smaller logo than the pill's.
+          expect(logoW, what).toBeGreaterThanOrEqual(pill.x1 - pill.x0 - chip * 0.6 - 1e-9);
+        }
+    // Where the width budget binds (a wide logo), the rectangle's logo is 7 px wider than the pill's.
+    const W = 880;
+    const wide = { width: 2048, height: 64 };
+    const chip = Math.min(24, Math.max(16, 14 + 0.0078 * W));
+    const logoWidth = (shape: "pill" | "rectangle") => {
+      const b = ownStampBox(W, W * 0.625, wide, "br", shape)!;
+      return b.x1 - b.x0 - chip * 0.6;
+    };
+    expect(logoWidth("rectangle") - logoWidth("pill")).toBeCloseTo(OWN_STAMP.paddingPx - OWN_STAMP_RECT.paddingPx, 9);
+    expect(ownStampBox(199.9, 120, LOGO, "br", "rectangle")).toBeNull();
+    // The stylesheet's rules, which ownStampBox follows for a rectangle.
+    expect(STAMP_CSS).toContain(".ms-trial .ms-stamp.ms-own.ms-rect { border-radius: var(--radius-md); padding: 4px 6px; padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.3); }");
+    expect(STAMP_CSS).toContain(".ms-stamp.ms-own.ms-rect .ms-logo { max-width: 120px; max-width: calc(100cqw / 3 - 15px); }");
   });
 });
 

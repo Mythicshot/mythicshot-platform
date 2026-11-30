@@ -18,6 +18,14 @@
 // trial stamp. A page draws at most one stamp: the trial stamp where it applies, which a trial
 // always has and an own stamp never does (pageStamp).
 
+/**
+ * The own stamp's two shapes: a chip with fully round ends (`pill`, the default, as every stamp has
+ * been drawn since 0.1.92) or with 8px rounded corners (`rectangle`, as it was drawn before). The
+ * trial stamp is a pill always and takes no shape.
+ */
+export const STAMP_SHAPES = ["pill", "rectangle"] as const;
+export type StampShape = (typeof STAMP_SHAPES)[number];
+
 /** The four corners a stamp may sit in: top left, top right, bottom left, bottom right. */
 export const STAMP_CORNERS = ["tl", "tr", "bl", "br"] as const;
 export type StampCorner = (typeof STAMP_CORNERS)[number];
@@ -61,9 +69,10 @@ export const STAMP_MARK: readonly { tag: "polygon" | "circle"; attrs: Readonly<R
  * The class names of the stamp's parts, the same on both kinds of page. The layer (named for the
  * trial stamp, the first) holds either stamp; `own` marks the chip of the workspace's own stamp
  * and `logo` its picture. A corner class moves the chip from the bottom right corner (no class)
- * to that corner; `off` hides it.
+ * to that corner; `off` hides it. `rect` gives the own stamp's chip the rectangle's corners (its
+ * shape, never on the trial stamp); without it the chip is a pill.
  */
-export const STAMP_CLASS = { layer: "ms-trial", link: "ms-stamp", mark: "ms-mark", word: "ms-word", own: "ms-own", logo: "ms-logo", ready: "ms-ready", off: "ms-off" } as const;
+export const STAMP_CLASS = { layer: "ms-trial", link: "ms-stamp", mark: "ms-mark", word: "ms-word", own: "ms-own", logo: "ms-logo", ready: "ms-ready", off: "ms-off", rect: "ms-rect" } as const;
 /** The class of each corner; the bottom right one is where the chip stands without a class. */
 export const STAMP_CORNER_CLASS: Readonly<Record<StampCorner, string>> = { tl: "ms-tl", tr: "ms-tr", bl: "ms-bl", br: "ms-br" };
 
@@ -83,21 +92,28 @@ export function stampHtml(): string {
  */
 export const OWN_STAMP = { logoMaxPx: 28, logoMinPx: 12, widthShare: 3, minPicturePx: 200, paddingPx: 22, fallbackLogoPx: 120, fallbackChipPx: 140 } as const;
 
-/** What the own stamp shows: the logo's address on this page's own origin, its size in pixels, its accessible name (brandLabel), the brand's link or null, and the corner. */
-export type OwnStamp = { src: string; width: number; height: number; label: string; link: string | null; corner: StampCorner };
+/**
+ * The rectangle's own size rule: less room at the sides (a corner of 8px cuts nothing of the logo),
+ * so the logo's room is a third of the picture less paddingPx, as before 0.1.92. Its other sizes
+ * are the pill's (OWN_STAMP).
+ */
+export const OWN_STAMP_RECT = { paddingPx: 15 } as const;
+
+/** What the own stamp shows: the logo's address on this page's own origin, its size in pixels, its accessible name (brandLabel), the brand's link or null, the corner, and the shape (a pill when absent). */
+export type OwnStamp = { src: string; width: number; height: number; label: string; link: string | null; corner: StampCorner; shape?: StampShape };
 
 const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ESCAPES[c]);
 
 /**
- * The own stamp's markup for a server-written page: the layer, the chip in its corner (a class,
- * never a style), and the logo as a picture of this origin. With a link: one link to the brand's
+ * The own stamp's markup for a server-written page: the layer, the chip in its corner and, for a
+ * rectangle, its shape (classes, never a style), and the logo as a picture of this origin. With a link: one link to the brand's
  * address in a new tab (no opener, no referrer, not followed by search engines), named by the
  * label and the trial stamp's words for a new tab, its picture's own text empty. Without one: the
  * chip alone, no link, the picture named by the label. Every value is escaped.
  */
 export function ownStampHtml(s: OwnStamp): string {
-  const cls = `${STAMP_CLASS.link} ${STAMP_CLASS.own} ${STAMP_CORNER_CLASS[s.corner]}`;
+  const cls = `${STAMP_CLASS.link} ${STAMP_CLASS.own} ${STAMP_CORNER_CLASS[s.corner]}${s.shape === "rectangle" ? ` ${STAMP_CLASS.rect}` : ""}`;
   const img = (alt: string) => `<img class="${STAMP_CLASS.logo}" src="${esc(s.src)}" alt="${esc(alt)}" width="${s.width}" height="${s.height}">`;
   const chip =
     s.link === null
@@ -117,7 +133,8 @@ export function ownStampHtml(s: OwnStamp): string {
  * is clear). Two classes on the link, so the player's own ".dp a { font: inherit; color: inherit }"
  * and the shared pages' ".stage img" never win. The own stamp's chip takes its height from the
  * logo, at most OWN_STAMP.logoMaxPx tall and a third of the picture wide, and is left out on a
- * picture under OWN_STAMP.minPicturePx wide.
+ * picture under OWN_STAMP.minPicturePx wide. The rectangle's class, after the pill's rules, gives
+ * the own stamp's chip 8px corners and the side padding and the logo's width of before 0.1.92.
  */
 export const STAMP_CSS = `/* The trial stamp (src/stamp.ts): a layer over the picture, sized by the picture. The chip is a pill. */
 .${STAMP_CLASS.layer} { position: absolute; inset: 0; z-index: 5; pointer-events: none; container: ms-pic / size; }
@@ -137,6 +154,10 @@ export const STAMP_CSS = `/* The trial stamp (src/stamp.ts): a layer over the pi
 .${STAMP_CLASS.link}.${STAMP_CLASS.own} .${STAMP_CLASS.logo} { display: block; flex: none; width: auto; height: auto; max-height: ${OWN_STAMP.logoMaxPx}px; max-width: ${OWN_STAMP.fallbackLogoPx}px; max-height: clamp(${OWN_STAMP.logoMinPx}px, calc(8px + 2cqw), ${OWN_STAMP.logoMaxPx}px); max-width: calc(100cqw / ${OWN_STAMP.widthShare} - ${OWN_STAMP.paddingPx}px); }
 @container ms-pic (max-width: ${OWN_STAMP.minPicturePx - 0.02}px) { .${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own} { display: none; } }
 @supports not (container-type: size) { .${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own} { max-width: ${OWN_STAMP.fallbackChipPx}px; padding: 4px 9px; } .${STAMP_CLASS.link}.${STAMP_CLASS.own} .${STAMP_CLASS.logo} { max-height: ${OWN_STAMP.logoMaxPx}px; max-width: ${OWN_STAMP.fallbackLogoPx}px; } }
+/* The own stamp as a rectangle, the shape the workspace chose: 8px corners, and the side padding and the logo's room of before 0.1.92, fixed first and by the picture after, as above. */
+.${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own}.${STAMP_CLASS.rect} { border-radius: var(--radius-md); padding: 4px 6px; padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.3); }
+.${STAMP_CLASS.link}.${STAMP_CLASS.own}.${STAMP_CLASS.rect} .${STAMP_CLASS.logo} { max-width: ${OWN_STAMP.fallbackLogoPx}px; max-width: calc(100cqw / ${OWN_STAMP.widthShare} - ${OWN_STAMP_RECT.paddingPx}px); }
+@supports not (container-type: size) { .${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own}.${STAMP_CLASS.rect} { padding: 4px 6px; } .${STAMP_CLASS.link}.${STAMP_CLASS.own}.${STAMP_CLASS.rect} .${STAMP_CLASS.logo} { max-width: ${OWN_STAMP.fallbackLogoPx}px; } }
 `;
 
 /**

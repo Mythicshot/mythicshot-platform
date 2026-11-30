@@ -85,9 +85,10 @@ export type PageBrand = { logo: string; width: number; height: number; label: st
 /**
  * The workspace's own stamp (src/workspace-brand.ts, src/stamp.ts), written by the server alone:
  * the logo as PageBrand has it (a tour with a logo of its own keeps that in its header, and the
- * stamp still carries the workspace's), and the corner the workspace chose.
+ * stamp still carries the workspace's), the corner the workspace chose and, only for a rectangle,
+ * its shape (absent: a pill, the data block of before byte for byte).
  */
-export type PageOwnStamp = PageBrand & { corner: StampCorner };
+export type PageOwnStamp = PageBrand & { corner: StampCorner; shape?: "rectangle" };
 
 /** A snapshot part of the wrong type. Carries no content, so it is safe to log. */
 export class MalformedSnapshot extends Error {
@@ -323,13 +324,14 @@ export function brandedTour(tour: PageTour, brand: Brand | null): { tour: PageTo
 /**
  * The own stamp a tour's page draws (src/stamp.ts, pageStamp): null where the trial stamp applies
  * (`credit.stamp`, which wins) and where the workspace has none to show (brand.stamp null), else
- * the workspace's logo, its name and link, and its corner.
+ * the workspace's logo, its name and link, its corner and, for a rectangle, its shape.
  */
 export function pageOwnStamp(credit: Credit, brand: Brand | null): PageOwnStamp | null {
   const which = pageStamp(credit.stamp, brand?.stamp ?? null);
   if (which === null || which === "trial" || brand === null || brand.logo === null) return null;
   const own: PageOwnStamp = { logo: brandLogoPath(brand.logo, "tours"), width: brand.logo.width, height: brand.logo.height, label: brandLabel(brand), corner: which.own };
   if (brand.link !== null) own.link = brand.link;
+  if (brand.shape === "rectangle") own.shape = "rectangle";
   return own;
 }
 

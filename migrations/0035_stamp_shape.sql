@@ -1,0 +1,15 @@
+-- The shape of the workspace's own stamp (src/workspace-brand.ts, src/stamp.ts): the chip with
+-- fully round ends, 'pill' (the default, as every stamp has been drawn since 0.1.92), or with 8px
+-- rounded corners, 'rectangle' (as it was drawn before). One column with a default, so every row
+-- written before this migration reads 'pill', and the statements of the versions before it, which
+-- never name it, still run: a site rolled back to the version before keeps the column and ignores
+-- it (every own stamp is a pill there), and going forward again finds every choice as it was left.
+-- Nothing is dropped, renamed or rebuilt, and no row is changed but for the default it reads.
+--
+-- brand_stamp_shape: 'pill' or 'rectangle', never null, so each shape has exactly one way to be
+-- stored. The stamp shows only by the rules of migration 0033 (brand_stamp); the shape alone
+-- never shows anything.
+--
+-- The statement fails on a database that already has this migration (a duplicate column), so a
+-- second application stops before it changes anything.
+ALTER TABLE workspace ADD COLUMN brand_stamp_shape TEXT NOT NULL DEFAULT 'pill' CHECK (brand_stamp_shape IN ('pill', 'rectangle'));

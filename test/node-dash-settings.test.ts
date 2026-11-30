@@ -13,7 +13,7 @@
 // screen reader.
 import vm from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
-import { makeDeps, seedAccount } from "#harness";
+import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
 import { createApp } from "../src/app.ts";
 import { SUBSCRIBE_PATH } from "../src/billing-rules.ts";
 import { DASH_JS } from "../src/dash/script.ts";
@@ -138,7 +138,7 @@ const MAY = credit(false, null);
 /** The brand card's answer (src/workspace-brand.ts): nothing stored, shown. */
 const BRAND = "/api/v1/workspace/brand";
 const LOGO = "/api/v1/workspace/brand/logo";
-const brand = (over: Record<string, unknown> = {}): Answer => ({ status: 200, json: { logo: null, link: null, colour_mode: "own", colour: null, allowed: true, locked: null, stamp: false, corner: "br", stamp_shown: false, ...over } });
+const brand = (over: Record<string, unknown> = {}): Answer => ({ status: 200, json: { logo: null, link: null, colour_mode: "own", colour: null, allowed: true, locked: null, stamp: false, corner: "br", shape: "pill", stamp_shown: false, ...over } });
 
 function settings(more: Record<string, Answer | Answer[]> = {}): Tab {
   return openSettings(answers({ "GET /api/v1/session": SESSION, [`GET ${CREDIT}`]: MAY, [`GET ${BRAND}`]: brand(), ...more }));
@@ -362,6 +362,8 @@ describe("the brand card", () => {
       "Bottom left",
       "Bottom right",
       "The stamp moves aside when a step points at that corner.",
+      "Pill",
+      "Rectangle",
       "Preview",
       "Dark tour",
       "Light tour",
@@ -527,7 +529,7 @@ describe("the own stamp card", () => {
     expect(tab.$("stamp-lock").shown).toBe(false);
     tab.$("stamp-none").click();
     await tab.settle();
-    expect(tab.fetched.filter((f) => f.method === "PUT").map((f) => f.body)).toEqual(['{"stamp":false,"corner":"tl"}']);
+    expect(tab.fetched.filter((f) => f.method === "PUT").map((f) => f.body)).toEqual(['{"stamp":false,"corner":"tl","shape":"pill"}']);
     expect([stampOf(tab).none, tab.$("stamp-kept").shown, tab.$("stamp-message").textContent]).toEqual([true, false, SAVED]);
   });
 
@@ -548,8 +550,8 @@ describe("the own stamp card", () => {
     expect(preview(tab).className).toBe("pv-stamp tl");
     const put = tab.fetched.filter((f) => f.method === "PUT");
     expect(put.map((f) => [f.path, f.headers, f.body])).toEqual([
-      [STAMP, { "content-type": "application/json", "X-Csrf-Token": CSRF }, '{"stamp":true,"corner":"br"}'],
-      [STAMP, { "content-type": "application/json", "X-Csrf-Token": CSRF }, '{"stamp":true,"corner":"tl"}'],
+      [STAMP, { "content-type": "application/json", "X-Csrf-Token": CSRF }, '{"stamp":true,"corner":"br","shape":"pill"}'],
+      [STAMP, { "content-type": "application/json", "X-Csrf-Token": CSRF }, '{"stamp":true,"corner":"tl","shape":"pill"}'],
     ]);
     // A failure: back to the last answer, and the failure sentence.
     tab.$("corner-bl").click();
@@ -599,9 +601,72 @@ describe("the own stamp card", () => {
     expect(stampOf(tab)).toEqual({ none: false, logo: true, logoDisabled: true, needLogo: false, corners: true, corner: ["tr"] });
     tab.$("stamp-none").click();
     await tab.settle();
-    expect(tab.fetched.filter((f) => f.method === "PUT").map((f) => [f.path, f.body])).toEqual([[STAMP, '{"stamp":false,"corner":"tr"}']]);
+    expect(tab.fetched.filter((f) => f.method === "PUT").map((f) => [f.path, f.body])).toEqual([[STAMP, '{"stamp":false,"corner":"tr","shape":"pill"}']]);
     // Off now: the card is locked as for any plan without it.
     expect([(tab.$("stamp-fields") as unknown as { inert?: boolean }).inert, stampOf(tab).none, tab.$("stamp-message").textContent]).toEqual([true, true, SAVED]);
+  });
+
+  // The shape (migration 0035): the same control as the corners, locked exactly when they are.
+  const shapeOf = (tab: Tab) => ({
+    corners: (tab.$("corners") as unknown as { inert?: boolean }).inert === true,
+    shapes: (tab.$("shapes") as unknown as { inert?: boolean }).inert === true,
+    shape: ["pill", "rectangle"].filter((s) => tab.$(`shape-${s}`).checked),
+  });
+
+  it("the shape: shown as stored, inert exactly when the corners are; Rectangle saves at once with the choice and the corner, says Saved., and the preview takes its corners; a failure puts the card back", async () => {
+    const plain = settings();
+    await plain.settle();
+    expect(shapeOf(plain)).toEqual({ corners: true, shapes: true, shape: ["pill"] });
+    const tab = settings({
+      [`GET ${BRAND}`]: brand({ logo: STORED, stamp: true, corner: "tl", shape: "pill", stamp_shown: true }),
+      [`PUT ${STAMP}`]: [brand({ logo: STORED, stamp: true, corner: "tl", shape: "rectangle", stamp_shown: true }), brand({ logo: STORED, stamp: true, corner: "bl", shape: "rectangle", stamp_shown: true }), { status: 500, json: {} }],
+    });
+    await tab.settle();
+    expect(shapeOf(tab)).toEqual({ corners: false, shapes: false, shape: ["pill"] });
+    expect(preview(tab)).toEqual({ shown: true, className: "pv-stamp tl", own: `${LOGO}?v=${VERSION}`, ours: false });
+    tab.$("shape-rectangle").click();
+    // The preview follows at once, before the answer.
+    expect(preview(tab).className).toBe("pv-stamp tl rect");
+    await tab.settle();
+    expect([tab.$("stamp-message").shown, tab.$("stamp-message").textContent, preview(tab).className]).toEqual([true, SAVED, "pv-stamp tl rect"]);
+    expect(shapeOf(tab)).toEqual({ corners: false, shapes: false, shape: ["rectangle"] });
+    // A corner keeps the shape, and the shape is sent with it.
+    tab.$("corner-bl").click();
+    await tab.settle();
+    expect(preview(tab).className).toBe("pv-stamp bl rect");
+    expect(tab.fetched.filter((f) => f.method === "PUT").map((f) => [f.path, f.headers, f.body])).toEqual([
+      [STAMP, { "content-type": "application/json", "X-Csrf-Token": CSRF }, '{"stamp":true,"corner":"tl","shape":"rectangle"}'],
+      [STAMP, { "content-type": "application/json", "X-Csrf-Token": CSRF }, '{"stamp":true,"corner":"bl","shape":"rectangle"}'],
+    ]);
+    // A failure: back to the last answer and the failure sentence.
+    tab.$("shape-pill").click();
+    expect(preview(tab).className).toBe("pv-stamp bl");
+    await tab.settle();
+    expect([shapeOf(tab).shape, tab.$("stamp-message").textContent, preview(tab).className]).toEqual([["rectangle"], FAILED, "pv-stamp bl rect"]);
+    // "No stamp": the shapes go inert with the corners, the stored shape kept and sent.
+    const off = settings({ [`GET ${BRAND}`]: brand({ logo: STORED, stamp: true, corner: "br", shape: "rectangle", stamp_shown: true }), [`PUT ${STAMP}`]: brand({ logo: STORED, stamp: false, corner: "br", shape: "rectangle" }) });
+    await off.settle();
+    off.$("stamp-none").click();
+    expect(shapeOf(off)).toEqual({ corners: true, shapes: true, shape: ["rectangle"] });
+    await off.settle();
+    expect(off.fetched.filter((f) => f.method === "PUT").map((f) => f.body)).toEqual(['{"stamp":false,"corner":"br","shape":"rectangle"}']);
+    expect([shapeOf(off), preview(off).shown]).toEqual([{ corners: true, shapes: true, shape: ["rectangle"] }, false]);
+  });
+
+  it("the shape is locked as the corners are for a trial, Personal and a lapsed subscription, and a trial's preview keeps the Mythicshot stamp a pill whatever shape is stored", async () => {
+    for (const locked of ["trial", "personal", "lapsed"]) {
+      for (const stamp of [false, true]) {
+        const tab = settings({ [`GET ${BRAND}`]: brand({ logo: STORED, stamp, corner: "tr", shape: "rectangle", allowed: false, locked }) });
+        await tab.settle();
+        const what = `${locked} ${stamp}`;
+        expect(shapeOf(tab), what).toEqual({ corners: true, shapes: true, shape: ["rectangle"] });
+        expect(preview(tab), what).toEqual(locked === "trial" ? { shown: true, className: "pv-stamp br", own: null, ours: true } : { shown: false, className: "pv-stamp br", own: null, ours: false });
+      }
+    }
+    // A shape the answer does not know is a pill.
+    const odd = settings({ [`GET ${BRAND}`]: brand({ logo: STORED, stamp: true, corner: "tr", shape: "round", stamp_shown: true }) });
+    await odd.settle();
+    expect([shapeOf(odd).shape, preview(odd).className]).toEqual([["pill"], "pv-stamp tr"]);
   });
 });
 
@@ -687,5 +752,49 @@ describe("the Settings page against the real app", () => {
     tab.$("logo-remove").click();
     await tab.settle();
     expect([tab.$("logo-img").hidden, await deps.drafts.get(row.key)]).toEqual([true, null]);
+  });
+
+  it("sets the session's own workspace's stamp shape only, and shows each workspace its own", async () => {
+    const { deps } = await makeDeps();
+    await seedAccount(deps, { admin: true });
+    const a = await seedAccount(deps, { username: "shapereal-a" });
+    const b = await seedAccount(deps, { username: "shapereal-b" });
+    const tab = openSettings(realApp(deps, await signedInCookie(deps, a.userId)));
+    await tab.settle();
+    const logo = new Uint8Array(3000);
+    logo.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 44, 0, 0, 0, 60, 8, 6, 0, 0, 0]);
+    choose(tab, logo);
+    await tab.settle();
+    tab.$("stamp-logo").click();
+    await tab.settle();
+    tab.$("shape-rectangle").click();
+    await tab.settle();
+    expect([tab.$("stamp-message").textContent, tab.$("pv-stamp").className]).toEqual([SAVED, "pv-stamp br rect"]);
+    const stored = async (ws: string) => deps.db.first<Record<string, unknown>>("SELECT brand_stamp AS stamp, brand_stamp_corner AS corner, brand_stamp_shape AS shape FROM workspace WHERE id = ?", [ws]);
+    expect(await stored(a.workspaceId)).toEqual({ stamp: 1, corner: null, shape: "rectangle" });
+    expect(await stored(b.workspaceId)).toEqual({ stamp: null, corner: null, shape: "pill" });
+    const tabB = openSettings(realApp(deps, await signedInCookie(deps, b.userId)));
+    await tabB.settle();
+    expect([tabB.$("shape-pill").checked, tabB.$("shape-rectangle").checked]).toEqual([true, false]);
+    // A reload of A's page shows A's own shape as it was left.
+    const again = openSettings(realApp(deps, await signedInCookie(deps, a.userId)));
+    await again.settle();
+    expect([again.$("shape-pill").checked, again.$("shape-rectangle").checked, again.$("pv-stamp").className]).toEqual([false, true, "pv-stamp br rect"]);
+  });
+
+  it("on a database migration 0035 has not reached: the page loads, the shape shows as Pill, and the stamp and its corner still save", async () => {
+    const before = await makeDepsBefore((n) => n < "0035");
+    const { deps } = before;
+    await seedAccount(deps, { admin: true });
+    const a = await seedAccount(deps, { username: "shapeold-a" });
+    await deps.db.run("UPDATE workspace SET brand_logo_key = ?, brand_logo_type = 'png', brand_logo_bytes = 3000, brand_logo_width = 300, brand_logo_height = 60, brand_logo_hash = ?, brand_stamp = 1, brand_stamp_corner = 'tl' WHERE id = ?", [`brand/${a.workspaceId.toLowerCase()}/${VERSION}.png`, VERSION, a.workspaceId]);
+    const tab = openSettings(realApp(deps, await signedInCookie(deps, a.userId)));
+    await tab.settle();
+    expect([tab.$("settings").hidden, tab.$("dash-load").textContent]).toEqual([false, ""]);
+    expect([tab.$("stamp-logo").checked, tab.$("corner-tl").checked, tab.$("shape-pill").checked, tab.$("shape-rectangle").checked, tab.$("pv-stamp").className]).toEqual([true, true, true, false, "pv-stamp tl"]);
+    tab.$("corner-bl").click();
+    await tab.settle();
+    expect(tab.$("stamp-message").textContent).toBe(SAVED);
+    expect(await deps.db.first("SELECT brand_stamp, brand_stamp_corner FROM workspace WHERE id = ?", [a.workspaceId])).toEqual({ brand_stamp: 1, brand_stamp_corner: "bl" });
   });
 });
