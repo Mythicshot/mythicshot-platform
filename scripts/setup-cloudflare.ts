@@ -13,6 +13,16 @@
 // secret and prints the setup wizard's address and the code once. status only reads.
 // update applies new migrations, then deploys.
 //
+// Every run that writes wrangler.deploy.jsonc merges it from wrangler.jsonc and the install's
+// own file (deployConfig): every var whatever its name, the install's entries for DB, DRAFTS and
+// PUB as they are, every binding it added (its own wins a name clash), a schedule under
+// "triggers", workers_dev when set, and any setting the template does not have. Comments in
+// the file are not kept. A secret's name (SECRET_NAMES, any case, any vars block) is never written.
+// A binding or list entry the template has and the install's file lacks stops the run (it is
+// added by hand). The install's env blocks are kept as written, each its own scope. Migrations
+// name the binding DB, never a database name. Of a deploy's standard output only the result
+// lines are shown (DEPLOY_RESULT_LINES); its list of bindings prints every var's value.
+//
 // Safety rules this script keeps:
 // - It never deletes a database, bucket, Worker or secret, and never recreates one that
 //   exists: it looks first and reuses what it finds, saying so.
@@ -62,9 +72,10 @@ const DOCS = {
 export type WranglerResult = { code: number; stdout: string; stderr: string };
 /**
  * Runs Wrangler with these arguments. `input` goes to its standard input (the only way a
- * secret is ever handed over); `show` echoes its output to the person as it runs.
+ * secret is ever handed over); `echo`, when given, gets its output as it comes, with the
+ * stream it came on (liveEcho shows a deploy's result lines only).
  */
-export type Wrangler = (args: string[], opts?: { input?: string; show?: boolean }) => Promise<WranglerResult>;
+export type Wrangler = (args: string[], opts?: { input?: string; echo?: (chunk: string, stream: "stdout" | "stderr") => void }) => Promise<WranglerResult>;
 
 export type Io = {
   /** The repository checkout: wrangler.jsonc is read and wrangler.deploy.jsonc written here. */
@@ -188,6 +199,25 @@ export function stripJsonComments(text: string): string {
   return out;
 }
 
+/** Removes commas that stand right before a closing } or ], outside strings: Wrangler accepts them. */
+function stripTrailingCommas(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j;
+    } else if (c === ",") {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] !== "}" && text[j] !== "]") out += c;
+    } else out += c;
+  }
+  return out;
+}
+
 type Json = Record<string, any>;
 
 /**
@@ -208,21 +238,59 @@ export type Install = {
    */
   hostVars?: Record<string, unknown>;
   /**
-   * The other vars this command never sets (KEPT_VARS), when the install's file holds
-   * them: set by hand, kept exactly as found, never checked or shown here.
+   * Every other top-level var the install's file holds, whatever its name, except a secret's
+   * name (SECRET_NAMES, in any case): kept exactly as found, never checked or shown here.
+   * Informational: the file written is merged from the install's file itself (deployConfig).
    */
   keptVars?: Record<string, unknown>;
+  /** The database_name of the entry bound as DB, when it is not the install's name. */
+  databaseName?: string;
+  /** The buckets DRAFTS and PUB are bound to, when either is not the default name or has a jurisdiction. */
+  buckets?: { drafts?: Bucket; pub?: Bucket };
 };
+
+/** An R2 bucket by name, and its jurisdiction when it has one. */
+export type Bucket = { name: string; jurisdiction?: string };
 
 /** The two address vars this command keeps but never sets. */
 const HOST_VARS = ["TOURS_HOST", "APP_HOST"] as const;
 
 /**
- * Vars wrangler.jsonc does not carry, which an install may set by hand and `update` must
- * not drop. IMG_HOST, the optional third address, is one of them: an install sets it by
- * hand beside TOURS_HOST and APP_HOST.
+ * The top-level settings of wrangler.deploy.jsonc this command sets itself: the name and the
+ * address (routes). workers_dev and the vars are merged on their own (deployConfig). Every
+ * other setting is merged from wrangler.jsonc and the install's file (mergeValue).
  */
-const KEPT_VARS = [
+const OWNED_KEYS = ["name", "routes", "workers_dev", "vars"];
+
+/**
+ * The names of every Worker secret the app reads. A secret is set on the Worker with
+ * `wrangler secret put`. One written as a var, in any case, in any vars block of either
+ * file (top-level or under env.<name>), is warned about by name and place, never by value,
+ * and left out of the file this command writes. This command never puts a secret except
+ * SETUP_CODE in setup, and never deletes or reads one. That a deploy keeps the Worker's
+ * secrets is read from the installed Wrangler, not tried against an account.
+ */
+export const SECRET_NAMES = ["SETUP_CODE", "SMTP_PASSWORD", "SMTP2_PASSWORD", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"] as const;
+
+/** The secret a var name stands for, compared without regard to case, or null. */
+function secretOf(name: string): string | null {
+  return SECRET_NAMES.find((s) => s === name.toUpperCase()) ?? null;
+}
+
+/** A var name that looks like a secret's: kept, but warned about (looksSecretLine). */
+const LOOKS_SECRET = /SECRET|PASSWORD|TOKEN|PRIVATE_KEY|API_KEY|ACCESS_KEY/i;
+/** Vars the app reads whose names match LOOKS_SECRET's words but which are not secrets. */
+const NOT_SECRET = ["STRIPE_PUBLISHABLE_KEY", "R2_ACCOUNT_ID", "R2_PRIVATE_BUCKET"];
+
+/**
+ * A documented list, which controls nothing: `update` keeps every var the install's file
+ * holds, these and any other. It names the vars wrangler.jsonc does not carry which the app
+ * is known to read, and the pinned test in test/node-setup-cloudflare.test.ts checks every
+ * setting the app reads against it and SECRET_NAMES, so a new setting has to be listed in
+ * one of the two. IMG_HOST, the optional third address, is one of them: an install sets it
+ * by hand beside TOURS_HOST and APP_HOST.
+ */
+export const KEPT_VARS = [
   "STORAGE_ALLOWANCE_BYTES", "SITE_HOST", "INVITE_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS", "HOME_URL", "SOURCE_URL",
   // The credit line (src/credit.ts): CREDIT_LINE=off shows no "Made with Mythicshot" line.
   "CREDIT_LINE",
@@ -233,16 +301,214 @@ const KEPT_VARS = [
   // The account and the private bucket of uploads straight to storage (src/direct.ts), beside
   // the key pair, which is two secrets, never vars.
   "R2_ACCOUNT_ID", "R2_PRIVATE_BUCKET",
+  // The billing vars (src/billing-rules.ts), beside the two Stripe keys, which are secrets.
+  "STRIPE_PRICE_ID", "STRIPE_PUBLISHABLE_KEY", "STRIPE_PRICE_ID_YEARLY", "STRIPE_PRICE_ID_PERSONAL",
+  // The removal switch of the billing sweep (src/removal-rules.ts).
+  "BILLING_REMOVAL",
+  // The audit trim (src/audit-trim.ts).
+  "AUDIT_KEEP_DAYS", "AUDIT_TRIM", "AUDIT_TRIM_ALLOW_DUE",
 ] as const;
+
+/** The bindings wrangler.jsonc carries that this command names: their names come from the install. */
+const OWN_BINDINGS: Record<string, string[]> = { d1_databases: ["DB"], r2_buckets: ["DRAFTS", "PUB"] };
+/** The fields of those bindings that hold the install's own names and id: never a difference worth a line. */
+const OWN_FIELDS = ["database_name", "database_id", "bucket_name"];
+
+const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** What names an entry of a list: its binding, name, tag or queue, in that order; null for none. */
+function identity(x: unknown): string | null {
+  if (!isObject(x)) return null;
+  for (const k of ["binding", "name", "tag", "queue"]) if (typeof x[k] === "string") return `${k}:${x[k]}`;
+  return null;
+}
+
+/** The binding name an entry at `path` gives the Worker: its "binding", or "name" in durable_objects.bindings. */
+function bindingName(x: unknown, path: string[]): string | null {
+  if (!isObject(x)) return null;
+  if (typeof x.binding === "string") return x.binding;
+  if (path.join(".") === "durable_objects.bindings" && typeof x.name === "string") return x.name;
+  return null;
+}
+
+/**
+ * The scopes of a configuration: the top level, and each env.<name>, which Wrangler treats as a
+ * Worker configuration of its own. A binding name is counted once per scope.
+ */
+function scopes(c: Json): { prefix: string; c: Json }[] {
+  const out = [{ prefix: "", c }];
+  if (isObject(c.env)) for (const [name, e] of Object.entries(c.env)) if (isObject(e)) out.push({ prefix: `env.${name}.`, c: e });
+  return out;
+}
+
+/** Every binding name in one scope, with each place it is (outside the vars and env blocks). */
+function bindingPlaces(c: Json, prefix = ""): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const walk = (v: unknown, path: string[]) => {
+    if (Array.isArray(v)) {
+      for (const x of v) walk(x, path);
+      return;
+    }
+    if (!isObject(v)) return;
+    const n = bindingName(v, path);
+    if (n !== null) out.set(n, [...(out.get(n) ?? []), prefix + path.join(".")]);
+    for (const [k, x] of Object.entries(v)) if (k !== "vars") walk(x, [...path, k]);
+  };
+  for (const [k, v] of Object.entries(c)) if (k !== "vars" && k !== "env") walk(v, [k]);
+  return out;
+}
+
+type MergeCtx = { notes: string[] };
+
+/** The kind of a value, for telling a changed setting from a setting of another shape. */
+const shape = (v: unknown) => (v === null ? "null" : Array.isArray(v) ? "list" : typeof v === "object" ? "object" : "plain");
+
+/**
+ * The stop for a binding or list entry the template has and the install's file lacks. This
+ * command does not create resources for one, or give it the install's names: the card that adds
+ * such an entry to wrangler.jsonc also teaches the command to do that.
+ */
+function missingEntry(path: string[], x: unknown): InstallConfigError {
+  const n = bindingName(x, path);
+  const id = identity(x);
+  const label = n !== null ? `the binding ${n}` : id !== null ? `the ${id.slice(0, id.indexOf(":"))} ${id.slice(id.indexOf(":") + 1)}` : "an entry";
+  return new InstallConfigError(`${BASE_CONFIG} has ${label} in ${path.join(".")}, which ${DEPLOY_CONFIG} does not have. This command does not create it: add it to ${DEPLOY_CONFIG} by hand, with this install's own resource, then run the same command again.`);
+}
+
+/**
+ * One setting merged from the template (t) and the install's file (f). A setting only the
+ * install has is taken as it is, each list entry once. A setting only the template has is taken
+ * when it holds no binding and no list entry (mergeList stops on one). Two objects are merged
+ * key by key, two lists entry by entry. Two plain values: the install's inside a vars block, else
+ * the template's, since a setting the template has is the template's. Two values of different
+ * kinds, or a template null: the install's, with a line naming the setting.
+ */
+function mergeValue(path: string[], t: unknown, f: unknown, ctx: MergeCtx): unknown {
+  if (t === undefined) {
+    if (Array.isArray(f)) return mergeList(path, [], f, ctx);
+    if (isObject(f)) return Object.fromEntries(Object.entries(f).map(([k, v]) => [k, mergeValue([...path, k], undefined, v, ctx)]));
+    return f;
+  }
+  if (f === undefined) {
+    if (Array.isArray(t)) return mergeList(path, t, [], ctx);
+    if (isObject(t)) {
+      // An object-shaped binding (such as "ai") the install lacks: the same stop as a list entry.
+      if (bindingName(t, path) !== null) throw missingEntry(path, t);
+      return Object.fromEntries(Object.entries(t).map(([k, v]) => [k, mergeValue([...path, k], v, undefined, ctx)]));
+    }
+    return t;
+  }
+  if (t === null || shape(t) !== shape(f)) {
+    ctx.notes.push(`Kept your ${path.join(".")} as it is: ${BASE_CONFIG} has a different kind of value there.`);
+    return f;
+  }
+  if (Array.isArray(t) && Array.isArray(f)) return mergeList(path, t, f, ctx);
+  if (isObject(t) && isObject(f)) {
+    const out: Json = {};
+    for (const k of new Set([...Object.keys(t), ...Object.keys(f)])) out[k] = mergeValue([...path, k], t[k], f[k], ctx);
+    return out;
+  }
+  return path.includes("vars") ? f : t;
+}
+
+/**
+ * Two lists merged: the template's entries in its order, then the install's other entries in
+ * theirs, each listed once. An entry named by binding, name, tag or queue that both have is the
+ * install's: for a binding this command names (DB, DRAFTS, PUB) the template only fills fields
+ * the install's entry lacks; a line names every field where the two differ. Any other entry
+ * (an object) the template has and the install lacks stops the run (missingEntry); a plain
+ * value, such as a cron or a compatibility flag, is added.
+ */
+function mergeList(path: string[], t: unknown[], f: unknown[], ctx: MergeCtx): unknown[] {
+  const top = path.length === 1 ? path[0] : null;
+  const where = path.join(".");
+  const fById = new Map<string, unknown>();
+  for (const x of f) {
+    const id = identity(x);
+    if (id !== null && !fById.has(id)) fById.set(id, x);
+  }
+  const out: unknown[] = [];
+  const push = (x: unknown) => {
+    if (!out.some((y) => same(x, y))) out.push(x);
+  };
+  const taken = new Set<string>();
+  for (const x of t) {
+    const own = top !== null && isObject(x) && (OWN_BINDINGS[top] ?? []).includes(String(x.binding));
+    const id = identity(x);
+    if (id !== null && fById.has(id)) {
+      const mine = fById.get(id) as Json;
+      const tpl = x as Json;
+      push(own ? { ...tpl, ...mine } : mine);
+      const differs = Object.keys(tpl).filter((k) => (Object.hasOwn(mine, k) || !own) && !(own && OWN_FIELDS.includes(k)) && !same(tpl[k], mine[k]));
+      if (differs.length > 0) ctx.notes.push(`Your ${id.slice(id.indexOf(":") + 1)} in ${where} differs from the entry in ${BASE_CONFIG} in: ${differs.join(", ")}. Yours is kept; change it by hand to take the template's.`);
+      taken.add(id);
+      continue;
+    }
+    if (own) {
+      push(x); // first setup: deployConfig gives it the install's names
+      continue;
+    }
+    if (typeof x === "object" && x !== null) {
+      if (f.some((y) => same(x, y))) continue; // the install has this very entry
+      throw missingEntry(path, x);
+    }
+    push(x);
+  }
+  for (const x of f) {
+    const id = identity(x);
+    if (id !== null && taken.has(id)) continue;
+    push(x);
+  }
+  return out;
+}
+
+/** Every vars block of a Wrangler configuration: the top-level one and each env.<name>.vars, with where it is. */
+function varsBlocks(c: Json): { where: string; vars: Json }[] {
+  const out: { where: string; vars: Json }[] = [];
+  if (isObject(c.vars)) out.push({ where: "", vars: c.vars });
+  if (isObject(c.env)) for (const [name, e] of Object.entries(c.env)) if (isObject(e) && isObject(e.vars)) out.push({ where: `env.${name}.vars`, vars: e.vars });
+  return out;
+}
 
 /** The comment line in wrangler.deploy.jsonc that records a confirmed address not attached yet. */
 const PENDING_LINE = /^\/\/ setup:cloudflare: address (\S+) confirmed, not attached yet; attached before: (\S+)$/m;
 
-/** A wrangler.deploy.jsonc this script cannot use as it stands. */
+/** A wrangler.deploy.jsonc or wrangler.jsonc this script cannot use as it stands. */
 export class InstallConfigError extends Error {}
 
+/** A Wrangler configuration file as JSON: comments, trailing commas and a byte-order mark are allowed, as Wrangler allows them. */
 function readJsonc(path: string): Json {
-  return JSON.parse(stripJsonComments(readFileSync(path, "utf8"))) as Json;
+  return JSON.parse(stripTrailingCommas(stripJsonComments(readFileSync(path, "utf8").replace(/^﻿/, "")))) as Json;
+}
+
+/**
+ * wrangler.jsonc, or InstallConfigError with a fixed line. The parser's own message is never
+ * shown: it can quote the file, and a value written there by mistake may be a secret.
+ */
+function readTemplate(root: string): Json {
+  let c: unknown;
+  try {
+    c = readJsonc(join(root, BASE_CONFIG));
+  } catch {
+    c = null;
+  }
+  if (!isObject(c)) throw new InstallConfigError(`${BASE_CONFIG} is not valid JSON with comments. Fix it by hand, or put back the repository's copy with \`git checkout -- ${BASE_CONFIG}\`.`);
+  return c;
+}
+
+/** wrangler.deploy.jsonc, or null when there is none; a file that cannot be read throws InstallConfigError with a fixed line. */
+function readInstallFile(root: string): Json | null {
+  const path = join(root, DEPLOY_CONFIG);
+  if (!existsSync(path)) return null;
+  let c: unknown;
+  try {
+    c = readJsonc(path);
+  } catch {
+    c = null;
+  }
+  if (!isObject(c)) throw new InstallConfigError(`${DEPLOY_CONFIG} is not valid JSON with comments. Fix it by hand, or move it aside and run setup again.`);
+  return c;
 }
 
 /**
@@ -251,14 +517,8 @@ function readJsonc(path: string): Json {
  * by hand; a bad value throws InstallConfigError.
  */
 export function readInstall(root: string): Install | null {
-  const path = join(root, DEPLOY_CONFIG);
-  if (!existsSync(path)) return null;
-  let c: Json;
-  try {
-    c = readJsonc(path);
-  } catch {
-    throw new InstallConfigError(`${DEPLOY_CONFIG} is not valid JSON with comments. Fix it by hand, or move it aside and run setup again.`);
-  }
+  const c = readInstallFile(root);
+  if (c === null) return null;
   const name = typeof c.name === "string" ? c.name : "";
   const nameError = checkName(name);
   if (nameError !== null) throw new InstallConfigError(`${DEPLOY_CONFIG} names the install "${name}": ${nameError}`);
@@ -274,20 +534,50 @@ export function readInstall(root: string): Install | null {
     if (checked.host !== domains[0].pattern) throw new InstallConfigError(`${DEPLOY_CONFIG} has the address "${String(domains[0].pattern)}": write it as ${checked.host}.`);
     domain = checked.host;
   }
-  const id = c.d1_databases?.[0]?.database_id;
+  // The id is the one of the entry bound as DB, wherever it stands in the list.
+  const d1: unknown[] = Array.isArray(c.d1_databases) ? c.d1_databases : [];
+  const db = d1.find((d) => isObject(d) && d.binding === "DB") as Json | undefined;
+  if (d1.length > 0 && !db) throw new InstallConfigError(`${DEPLOY_CONFIG} has no D1 database bound as DB in "d1_databases". Put that entry back by hand, or move the file aside and run setup again.`);
+  // DB, DRAFTS and PUB are the platform's own: the same name for another kind of binding cannot
+  // work. Each scope (the top level, each env.<name>) is checked on its own.
+  for (const scope of scopes(c)) for (const [n, places] of bindingPlaces(scope.c, scope.prefix)) {
+    const list = Object.keys(OWN_BINDINGS).find((k) => OWN_BINDINGS[k].includes(n));
+    const elsewhere = places.filter((pl) => pl !== scope.prefix + list);
+    if (list !== undefined && elsewhere.length > 0) {
+      throw new InstallConfigError(`${DEPLOY_CONFIG} uses the name ${n} for a binding in ${elsewhere.join(", ")}; the platform needs ${n} for its ${list === "d1_databases" ? "D1 database" : "R2 bucket"}. Rename that binding by hand.`);
+    }
+  }
+  if (Object.hasOwn(c, "workers_dev") && typeof c.workers_dev !== "boolean") {
+    throw new InstallConfigError(`${DEPLOY_CONFIG} sets "workers_dev" to something other than true or false. Set it to true or false by hand.`);
+  }
+  const id = db?.database_id;
   const install: Install = {
     name,
     domain,
     databaseId: typeof id === "string" && !/^0{8}-/.test(id) ? id : null,
     publicImageBase: typeof c.vars?.PUBLIC_IMAGE_BASE === "string" ? c.vars.PUBLIC_IMAGE_BASE : "",
   };
+  // The database and buckets the file is bound to, when they are not the default names.
+  if (typeof db?.database_name === "string" && db.database_name !== name) install.databaseName = db.database_name;
+  const defaults = bucketNames(name);
+  const buckets: Install["buckets"] = {};
+  for (const [binding, key] of [["DRAFTS", "drafts"], ["PUB", "pub"]] as const) {
+    const r = (Array.isArray(c.r2_buckets) ? c.r2_buckets : []).find((x: unknown) => isObject(x) && x.binding === binding) as Json | undefined;
+    if (!r || typeof r.bucket_name !== "string") continue;
+    const jurisdiction = typeof r.jurisdiction === "string" ? r.jurisdiction : undefined;
+    if (r.bucket_name !== defaults[key] || jurisdiction) buckets[key] = { name: r.bucket_name, ...(jurisdiction ? { jurisdiction } : {}) };
+  }
+  if (Object.keys(buckets).length > 0) install.buckets = buckets;
   const hostVars: Record<string, unknown> = {};
   for (const key of HOST_VARS) if (c.vars && Object.hasOwn(c.vars, key)) hostVars[key] = c.vars[key];
   if (Object.values(hostVars).some((v) => v !== "")) install.hostVars = hostVars;
   const keptVars: Record<string, unknown> = {};
-  for (const key of KEPT_VARS) if (c.vars && Object.hasOwn(c.vars, key)) keptVars[key] = c.vars[key];
+  for (const [key, value] of Object.entries(isObject(c.vars) ? c.vars : {})) {
+    if (key === "PUBLIC_IMAGE_BASE" || (HOST_VARS as readonly string[]).includes(key) || secretOf(key) !== null) continue;
+    keptVars[key] = value;
+  }
   if (Object.keys(keptVars).length > 0) install.keptVars = keptVars;
-  const pending = readFileSync(path, "utf8").match(PENDING_LINE);
+  const pending = readFileSync(join(root, DEPLOY_CONFIG), "utf8").match(PENDING_LINE);
   if (pending) {
     const previous = pending[2] === "none" ? null : pending[2];
     if (pending[1] !== domain || (previous !== null && "error" in checkDomain(previous))) {
@@ -302,48 +592,85 @@ export function bucketNames(name: string): { drafts: string; pub: string } {
   return { drafts: `${name}-drafts`, pub: `${name}-public` };
 }
 
-/** This install's Wrangler configuration: wrangler.jsonc with the install's names, id and address. */
-export function deployConfigText(root: string, install: Install & { databaseId: string }): string {
-  const c = readJsonc(join(root, BASE_CONFIG));
-  const b = bucketNames(install.name);
+/**
+ * This install's Wrangler configuration, merged from wrangler.jsonc and the install's own
+ * file (when there is one), with the install's name, database id and address; and the lines
+ * to show about it: the settings kept from the install's file that the template lacks, a
+ * binding of the template left out for one of the install's, and a build command kept.
+ */
+export function deployConfig(root: string, install: Install & { databaseId: string }): { text: string; notes: string[]; warnings: string[] } {
+  const t = readTemplate(root);
+  const f = readInstallFile(root) ?? {};
+  const ctx: MergeCtx = { notes: [] };
+  const c: Json = {};
+  for (const k of new Set([...Object.keys(t), ...Object.keys(f)])) {
+    if (OWNED_KEYS.includes(k)) c[k] = t[k] ?? f[k];
+    else if (k === "env") c.env = f.env; // the install's env blocks, exactly as written (see below)
+    else c[k] = mergeValue([k], t[k], f[k], ctx);
+  }
+  // An environment the template has and the install's file lacks: the same stop as a binding.
+  if (isObject(t.env)) {
+    for (const [name, e] of Object.entries(t.env)) {
+      if (!isObject(f.env) || !Object.hasOwn(f.env, name)) {
+        throw new InstallConfigError(`${BASE_CONFIG} has the environment env.${name}, which ${DEPLOY_CONFIG} does not have. This command does not create it: add it to ${DEPLOY_CONFIG} by hand, with this install's own resources, then run the same command again.`);
+      }
+      if (!same(e, f.env[name])) ctx.notes.push(`Your env.${name} differs from the one in ${BASE_CONFIG}. Yours is kept as written; change it by hand to take the template's.`);
+    }
+  }
+  if (c.env === undefined) delete c.env;
   c.name = install.name;
-  c.d1_databases = (c.d1_databases ?? []).map((d: Json) => (d.binding === "DB" ? { ...d, database_name: install.name, database_id: install.databaseId } : d));
-  c.r2_buckets = (c.r2_buckets ?? []).map((r: Json) => (r.binding === "DRAFTS" ? { ...r, bucket_name: b.drafts } : r.binding === "PUB" ? { ...r, bucket_name: b.pub } : r));
-  // Set explicitly: with routes present and workers_dev unset, Wrangler turns workers.dev off.
-  c.workers_dev = true;
+  // The bindings this command names: the install's entry as it is; names only for a new one.
+  const b = bucketNames(install.name);
+  const fHas = (list: string, binding: string) => Array.isArray(f[list]) && f[list].some((x: unknown) => isObject(x) && x.binding === binding);
+  c.d1_databases = (Array.isArray(c.d1_databases) ? c.d1_databases : []).map((d: unknown) =>
+    isObject(d) && d.binding === "DB" ? { ...d, ...(fHas("d1_databases", "DB") ? {} : { database_name: install.name }), database_id: install.databaseId } : d,
+  );
+  c.r2_buckets = (Array.isArray(c.r2_buckets) ? c.r2_buckets : []).map((r: unknown) =>
+    isObject(r) && (r.binding === "DRAFTS" || r.binding === "PUB") && !fHas("r2_buckets", r.binding) ? { ...r, bucket_name: r.binding === "DRAFTS" ? b.drafts : b.pub } : r,
+  );
+  // The install's own choice, when its file has one; else set explicitly: with routes present
+  // and workers_dev unset, Wrangler turns workers.dev off.
+  c.workers_dev = typeof f.workers_dev === "boolean" ? f.workers_dev : true;
   if (install.domain) c.routes = [{ pattern: install.domain, custom_domain: true }];
   else delete c.routes;
-  // The two address vars stay empty, as in wrangler.jsonc, unless the install's own file
-  // had them set by hand: then they are written back exactly as they were.
-  // A storage allowance, a link host (SITE_HOST), who to ask for an invite
-  // (INVITE_CONTACT), the app's download page (DOWNLOAD_URL), a sign-in lifetime
-  // (SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS, CONNECTION_MAX_DAYS), the site's home page
-  // (HOME_URL), the address of the copy's source code (SOURCE_URL), the credit line (CREDIT_LINE), a mail var or the operator's
-  // address for the monitor's mails (OPERATOR_MAIL_TO) set by hand in the install's file is written
-  // back as it was, too.
-  c.vars = { ...(c.vars ?? {}), PUBLIC_IMAGE_BASE: install.publicImageBase, ...(install.hostVars ?? {}), ...(install.keptVars ?? {}) };
-  // A mail password is a secret: one written as a var in the template is never copied (main warns of it).
-  for (const name of PASSWORD_VARS) delete c.vars[name];
-  // The signing key pair of uploads straight to storage likewise: secrets, never copied as vars.
-  for (const name of KEY_SECRET_VARS) delete c.vars[name];
+  // Every var of the install's file, whatever its name, over the template's; the two address
+  // vars stay empty, as in wrangler.jsonc, unless the install's own file had them set.
+  c.vars = { ...(isObject(t.vars) ? t.vars : {}), ...(isObject(f.vars) ? f.vars : {}), PUBLIC_IMAGE_BASE: install.publicImageBase };
+  // A secret written as a var, in any case and any vars block, is never written (main warns of it).
+  for (const block of varsBlocks(c)) for (const name of Object.keys(block.vars)) if (secretOf(name) !== null) delete block.vars[name];
+  // No binding name twice in one scope (the top level, each env.<name>): a name left twice is in
+  // the install's own file, for a person to settle.
+  for (const scope of scopes(c)) for (const [n, places] of bindingPlaces(scope.c, scope.prefix)) {
+    if (places.length > 1) throw new InstallConfigError(`The binding ${n} would be in ${DEPLOY_CONFIG} more than once (in ${places.join(", ")}). Keep one by hand, then run the same command again.`);
+  }
+  const keptKeys = Object.keys(f).filter((k) => !OWNED_KEYS.includes(k) && !Object.hasOwn(t, k));
+  const notes = [...(keptKeys.length > 0 ? [`Kept from your ${DEPLOY_CONFIG}, not in ${BASE_CONFIG}: ${keptKeys.join(", ")}.`] : []), ...ctx.notes];
+  const warnings = Object.hasOwn(f, "build") ? [buildLine()] : [];
   const pending =
     install.domain && install.pending
       ? `// setup:cloudflare: address ${install.domain} confirmed, not attached yet; attached before: ${install.pending.previous ?? "none"}\n`
       : "";
-  return (
+  const text =
     "// This install's Wrangler configuration, written by `npm run setup:cloudflare` from\n" +
-    "// wrangler.jsonc. Ignored by Git; holds no secret. `update` rewrites it, keeping the\n" +
-    "// name, database id, address, PUBLIC_IMAGE_BASE, TOURS_HOST, APP_HOST, IMG_HOST,\n" +
-    "// STORAGE_ALLOWANCE_BYTES, SITE_HOST, INVITE_CONTACT, DOWNLOAD_URL, the sign-in\n" +
-    "// lifetimes SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and CONNECTION_MAX_DAYS, and\n" +
-    "// HOME_URL, SOURCE_URL and CREDIT_LINE, and the mail vars MAIL_MODE, MAIL_FROM, SMTP_HOST,\n" +
-    "// SMTP_PORT, SMTP_USER, SMTP2_HOST, SMTP2_PORT and SMTP2_USER (the mail passwords\n" +
-    "// are secrets), OPERATOR_MAIL_TO, and R2_ACCOUNT_ID and R2_PRIVATE_BUCKET (the\n" +
-    "// signing key pair beside them, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY, is secrets).\n" +
+    "// wrangler.jsonc and the settings this file had before. Ignored by Git. Every run that\n" +
+    "// writes it keeps the vars, bindings, schedule (triggers) and other settings in this file\n" +
+    "// that the command does not set itself; comments in this file are not kept. The secrets\n" +
+    "// the command knows (the setup code, the mail passwords, the Stripe keys, the R2 key pair)\n" +
+    "// are never written here; another var whose name looks like a secret is kept and warned of.\n" +
     pending +
     JSON.stringify(c, null, 2) +
-    "\n"
-  );
+    "\n";
+  return { text, notes, warnings };
+}
+
+/** The text of this install's Wrangler configuration (deployConfig without its lines). */
+export function deployConfigText(root: string, install: Install & { databaseId: string }): string {
+  return deployConfig(root, install).text;
+}
+
+/** The warning for a build command kept in the install's file. */
+export function buildLine(): string {
+  return `WARNING: ${DEPLOY_CONFIG} has a "build" setting, kept as it is: Wrangler runs its command on this computer before every deploy. Remove it if you did not put it there.`;
 }
 
 const say = (io: Io, s: string) => io.out(`\n==> ${s}`);
@@ -354,22 +681,95 @@ export function shown(args: string[]): string {
   return "npx wrangler " + args.join(" ");
 }
 
+/** The line shown once in place of everything a deploy prints that is not a result line. */
+export const DEPLOY_REST_HIDDEN = "(The rest of Wrangler's output is not shown here: it lists the value of every var.)";
+
+const ANSI = new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g");
+
+/**
+ * The only lines of a deploy's standard output that are shown, each matched whole. Taken from the
+ * installed Wrangler's source (wrangler-dist/cli.js): printBundleSize ("Total Upload: <n> KiB /
+ * gzip: <n> KiB"), the upload line (`logger.log("Uploaded", workerName, formatTime(ms))`, formatTime
+ * giving "(<n>.<nn> sec)"), the triggers line (`Deployed ${workerName} triggers` with formatTime),
+ * each target (`logger.log(" ", target)`: a workers.dev address with https://, a custom domain with
+ * " (custom domain)", or "schedule: <cron>"), and "Current Version ID: <uuid>". Everything else,
+ * the list of bindings with the vars' values included, is left out.
+ */
+const DEPLOY_RESULT_LINES = [
+  /^Total Upload: \d+\.\d{2} KiB \/ gzip: \d+\.\d{2} KiB$/,
+  /^Uploaded [a-z0-9-]+ \(\d+\.\d{2} sec\)$/,
+  /^Deployed [a-z0-9-]+ triggers \(\d+\.\d{2} sec\)$/,
+  /^\s*https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+\/?$/,
+  /^\s+[a-z0-9-]+(?:\.[a-z0-9-]+)+ \(custom domain\)$/,
+  /^\s+schedule: [0-9A-Za-z*/,?#\- ]+$/,
+  /^Current Version ID: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+];
+
+/** The lines of a deploy's standard output that may be shown (DEPLOY_RESULT_LINES), without colour codes. */
+export function deployStdoutShown(text: string): string[] {
+  return text
+    .split("\n")
+    .map((l) => l.replace(ANSI, "").replace(/\r$/, "").replace(/\s+$/, ""))
+    .filter((l) => DEPLOY_RESULT_LINES.some((re) => re.test(l)));
+}
+
+/**
+ * Shows Wrangler's output to the person as it comes, a line at a time, each with "    | " in
+ * front. For a deploy, standard output is shown only where a line is a result line, with
+ * DEPLOY_REST_HIDDEN once for the rest; standard error, which carries Wrangler's errors and
+ * warnings, is shown in full. Returns the function to hand Wrangler, and one to call at the end.
+ */
+function liveEcho(io: Io, deploy: boolean): { echo: (chunk: string, stream: "stdout" | "stderr") => void; end: () => void } {
+  const rest = { stdout: "", stderr: "" };
+  let saidHidden = false;
+  const show = (line: string, stream: "stdout" | "stderr") => {
+    const l = line.replace(/\r$/, "");
+    if (deploy && stream === "stdout") {
+      const shownLines = deployStdoutShown(l);
+      if (shownLines.length > 0) for (const s of shownLines) io.out(`    | ${s}`);
+      else if (l.trim() !== "" && !saidHidden) {
+        saidHidden = true;
+        io.out(`    | ${DEPLOY_REST_HIDDEN}`);
+      }
+      return;
+    }
+    io.out(l === "" ? "" : `    | ${l}`);
+  };
+  return {
+    echo: (chunk, stream) => {
+      const lines = (rest[stream] + chunk).split("\n");
+      rest[stream] = lines.pop() ?? "";
+      for (const l of lines) show(l, stream);
+    },
+    end: () => {
+      for (const stream of ["stdout", "stderr"] as const) if (rest[stream] !== "") show(rest[stream], stream);
+      rest.stdout = rest.stderr = "";
+    },
+  };
+}
+
 /**
  * What to show of a failed Wrangler call: its own message without colour codes or the
  * generic lines about logs and bug reports, and a plain next step for the failures a
  * new account meets.
  */
-export function wranglerError(r: WranglerResult): string[] {
-  const text = (r.stderr + "\n" + r.stdout).replace(new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g"), "");
-  const lines = text
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l !== "" && !/If you think this is a bug|Logs were written to|^-+$/.test(l));
-  const out = lines.slice(-6);
-  if (/\[code: 10042\]/.test(text)) {
-    out.push("R2 is not enabled on this account yet. In the Cloudflare dashboard, open R2 object storage and enable it, then run the same command again.");
+export function wranglerError(r: WranglerResult, deploy = false): string[] {
+  const clean = (text: string) =>
+    text
+      .replace(ANSI, "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l !== "" && !/If you think this is a bug|Logs were written to|^-+$/.test(l));
+  // Standard error first and in full: it carries the error, with or without an [ERROR] marker.
+  // Of standard output, a deploy's result lines only (its list of bindings holds the vars'
+  // values); another command's last lines.
+  const err = clean(r.stderr);
+  const out = deploy ? deployStdoutShown(r.stdout) : clean(r.stdout).slice(-Math.max(0, 6 - err.length));
+  const lines = [...err, ...out];
+  if (/\[code: 10042\]/.test(r.stderr + r.stdout)) {
+    lines.push("R2 is not enabled on this account yet. In the Cloudflare dashboard, open R2 object storage and enable it, then run the same command again.");
   }
-  return out;
+  return lines;
 }
 
 /** A reading call: always run, also in a dry run. Throws Stop when it fails. */
@@ -402,10 +802,13 @@ async function change(io: Io, o: Options, args: string[], what: string, input?: 
     return "";
   }
   info(io, `running: ${shown(args)}`);
-  const r = await io.wrangler(args, input === undefined ? { show: true } : { input, show: true });
+  const deploy = args[0] === "deploy";
+  const live = liveEcho(io, deploy);
+  const r = await io.wrangler(args, input === undefined ? { echo: live.echo } : { input, echo: live.echo });
+  live.end();
   if (r.code !== 0) {
     io.err(`ERROR: could not ${what}.`);
-    for (const l of wranglerError(r)) io.err(`    ${l}`);
+    for (const l of wranglerError(r, deploy)) io.err(`    ${l}`);
     if (!onFail || !onFail(r)) io.err("    Everything done before this step is kept. Fix the cause and run the same command again: it picks up where it stopped.");
     throw new Stop();
   }
@@ -672,20 +1075,37 @@ async function findWorker(io: Io, name: string): Promise<WorkerFound> {
   }
 }
 
-async function lookUp(io: Io, name: string, signedIn: boolean): Promise<Found> {
+/**
+ * The database and the two buckets this install is bound to: the names in its file when it has
+ * them (a database or bucket of its own, a bucket in a jurisdiction), else the default names.
+ */
+export function boundNames(name: string, existing: Install | null): { db: string; drafts: Bucket; pub: Bucket } {
+  const b = bucketNames(name);
+  return { db: existing?.databaseName ?? name, drafts: existing?.buckets?.drafts ?? { name: b.drafts }, pub: existing?.buckets?.pub ?? { name: b.pub } };
+}
+
+/** The Wrangler arguments that name a bucket's jurisdiction, when it has one. */
+const inJurisdiction = (b: Bucket) => (b.jurisdiction ? ["--jurisdiction", b.jurisdiction] : []);
+
+async function lookUp(io: Io, name: string, signedIn: boolean, bound = boundNames(name, null)): Promise<Found> {
   say(io, "Looking for what already exists on the account");
   if (!signedIn) {
     info(io, "Skipped: not signed in.");
     return { databaseId: null, drafts: false, pub: false, worker: null };
   }
-  const databaseId = findDatabase(await read(io, ["d1", "list", "--json"], "list the D1 databases"), name);
-  const buckets = listBuckets(await read(io, ["r2", "bucket", "list"], "list the R2 buckets"));
+  const databaseId = findDatabase(await read(io, ["d1", "list", "--json"], "list the D1 databases"), bound.db);
+  // Each jurisdiction lists its own buckets: one list for every jurisdiction the two buckets are in.
+  const lists = new Map<string, Set<string>>();
+  for (const b of [bound.drafts, bound.pub]) {
+    const key = b.jurisdiction ?? "";
+    if (!lists.has(key)) lists.set(key, listBuckets(await read(io, ["r2", "bucket", "list", ...inJurisdiction(b)], "list the R2 buckets")));
+  }
+  const has = (b: Bucket) => lists.get(b.jurisdiction ?? "")!.has(b.name);
   const worker = await findWorker(io, name);
-  const b = bucketNames(name);
-  const found = { databaseId, drafts: buckets.has(b.drafts), pub: buckets.has(b.pub), worker };
-  info(io, `Database ${name}: ${found.databaseId ? "exists" : "not there yet"}`);
-  info(io, `Bucket ${b.drafts}: ${found.drafts ? "exists" : "not there yet"}`);
-  info(io, `Bucket ${b.pub}: ${found.pub ? "exists" : "not there yet"}`);
+  const found = { databaseId, drafts: has(bound.drafts), pub: has(bound.pub), worker };
+  info(io, `Database ${bound.db}: ${found.databaseId ? "exists" : "not there yet"}`);
+  info(io, `Bucket ${bound.drafts.name}: ${found.drafts ? "exists" : "not there yet"}`);
+  info(io, `Bucket ${bound.pub.name}: ${found.pub ? "exists" : "not there yet"}`);
   info(io, `Worker ${name}: ${found.worker ? "exists" : "not there yet"}`);
   return found;
 }
@@ -701,6 +1121,13 @@ export function findDatabase(listJson: string, name: string): string | null {
 
 export function listBuckets(listText: string): Set<string> {
   return new Set([...listText.matchAll(/^name:\s+(\S+)\s*$/gm)].map((m) => m[1]));
+}
+
+/** Shows deployConfig's lines (its warnings as errors) and returns its text. */
+function showLines(io: Io, built: { text: string; notes: string[]; warnings: string[] }): string {
+  for (const l of built.notes) info(io, l);
+  for (const l of built.warnings) io.err(l);
+  return built.text;
 }
 
 /** Writes the deploy config if its text changed; true when it changed (or would, in a dry run). */
@@ -722,21 +1149,27 @@ function writeConfig(io: Io, o: Options, text: string, quiet = false): boolean {
 }
 
 /** True when migrations were applied (or would be, in a dry run). */
-async function migrate(io: Io, o: Options, name: string, canRead: boolean): Promise<boolean> {
+/**
+ * Applies the migrations to the database bound as DB. Wrangler finds a database by its name or
+ * its binding, the first match in the list, so the binding is named: a database_name of the
+ * install's own, or another entry carrying the install's name, never sends them elsewhere.
+ */
+async function migrate(io: Io, o: Options, canRead: boolean): Promise<boolean> {
   say(io, "Applying the database migrations to the remote database");
   if (canRead) {
-    const pending = await read(io, ["d1", "migrations", "list", name, "--remote", "--config", DEPLOY_CONFIG], "list the migrations still to apply");
+    const pending = await read(io, ["d1", "migrations", "list", "DB", "--remote", "--config", DEPLOY_CONFIG], "list the migrations still to apply");
     if (/No migrations to apply/i.test(pending)) {
       info(io, "Every migration is already applied: skipped");
       return false;
     }
   }
-  await change(io, o, ["d1", "migrations", "apply", name, "--remote", "--config", DEPLOY_CONFIG], "apply the migrations");
+  await change(io, o, ["d1", "migrations", "apply", "DB", "--remote", "--config", DEPLOY_CONFIG], "apply the migrations");
   return true;
 }
 
 function workersDevAddress(deployOutput: string): string | null {
-  return deployOutput.match(/https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev\b/)?.[0] ?? null;
+  // Read from the result lines only: a var's value could hold such an address.
+  return deployStdoutShown(deployOutput).join("\n").match(/https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.workers\.dev\b/)?.[0] ?? null;
 }
 
 async function setup(io: Io, o: Options): Promise<void> {
@@ -745,15 +1178,18 @@ async function setup(io: Io, o: Options): Promise<void> {
   const signedIn = account !== null;
   const existing = readInstall(io.root);
   const { name, domain } = await decide(io, o, existing);
-  const found = await lookUp(io, name, signedIn);
-  const b = bucketNames(name);
+  // A merge that cannot be done (a binding or list entry the template has and the file lacks,
+  // a binding name twice) stops here, before anything is looked up or changed.
+  deployConfig(io.root, { name, domain, databaseId: existing?.databaseId ?? "00000000-0000-0000-0000-000000000000", publicImageBase: existing?.publicImageBase ?? "" });
+  const bound = boundNames(name, existing);
+  const found = await lookUp(io, name, signedIn, bound);
 
   // Gate 1: same-named resources in a checkout that has not installed before.
   if (!existing) {
     const there = [
-      found.databaseId ? `the database ${name}` : null,
-      found.drafts ? `the bucket ${b.drafts}` : null,
-      found.pub ? `the bucket ${b.pub}` : null,
+      found.databaseId ? `the database ${bound.db}` : null,
+      found.drafts ? `the bucket ${bound.drafts.name}` : null,
+      found.pub ? `the bucket ${bound.pub.name}` : null,
       found.worker ? `the Worker ${name}` : null,
     ].filter((s): s is string => s !== null);
     if (there.length > 0) {
@@ -781,8 +1217,8 @@ async function setup(io: Io, o: Options): Promise<void> {
 
   say(io, o.dryRun ? "Dry run: nothing below is changed, every changing command is printed instead" : "Here is what happens next");
   info(io, `Account: ${account ?? "(not signed in)"}`);
-  info(io, `Database ${name}: ${found.databaseId ? "reuse the one that exists" : "create"}`);
-  info(io, `Buckets ${b.drafts} and ${b.pub}: ${found.drafts && found.pub ? "reuse the ones that exist" : "create what is missing"} (neither gets public access)`);
+  info(io, `Database ${bound.db}: ${existing?.databaseId ? `keep the one ${DEPLOY_CONFIG} is bound to` : found.databaseId ? "reuse the one that exists" : "create"}`);
+  info(io, `Buckets ${bound.drafts.name} and ${bound.pub.name}: ${found.drafts && found.pub ? "reuse the ones that exist" : "create what is missing"} (neither gets public access)`);
   info(io, `Address: ${domain ? `https://${domain} (attached as a custom domain), plus the free workers.dev address` : "the free workers.dev address"}`);
   info(io, "Then: write the settings, apply the migrations, deploy, and set the setup code if it is not set yet.");
   if (!o.dryRun && !o.yes && io.ask === null) {
@@ -794,15 +1230,18 @@ async function setup(io: Io, o: Options): Promise<void> {
     return;
   }
 
-  say(io, `Database ${name}`);
-  let databaseId = found.databaseId;
-  if (databaseId) info(io, `Already exists: reused, not recreated (id ${databaseId})`);
+  say(io, `Database ${bound.db}`);
+  // The database the install's file is bound to stays its database: a database of the same
+  // name on the account, or none, never repoints the DB binding.
+  let databaseId = existing?.databaseId ?? found.databaseId;
+  if (existing?.databaseId) info(io, `Kept the database ${DEPLOY_CONFIG} is bound to (id ${existing.databaseId})`);
+  else if (databaseId) info(io, `Already exists: reused, not recreated (id ${databaseId})`);
   else {
-    await change(io, o, ["d1", "create", name], `create the database ${name}`);
+    await change(io, o, ["d1", "create", bound.db], `create the database ${bound.db}`);
     if (!o.dryRun) {
-      databaseId = findDatabase(await read(io, ["d1", "list", "--json"], "list the D1 databases"), name);
+      databaseId = findDatabase(await read(io, ["d1", "list", "--json"], "list the D1 databases"), bound.db);
       if (!databaseId) {
-        io.err(`ERROR: the database ${name} was created but does not show in the list yet. Run the same command again in a minute.`);
+        io.err(`ERROR: the database ${bound.db} was created but does not show in the list yet. Run the same command again in a minute.`);
         throw new Stop();
       }
       info(io, `Created (id ${databaseId})`);
@@ -823,16 +1262,16 @@ async function setup(io: Io, o: Options): Promise<void> {
     ...(existing?.keptVars ? { keptVars: existing.keptVars } : {}),
     ...(domain !== null && (newDomain || pendingBefore) ? { pending: { previous: newDomain ? attachedBefore : pendingBefore!.previous } } : {}),
   };
-  const configChanged = writeConfig(io, o, deployConfigText(io.root, install));
-  for (const [bucket, exists] of [[b.drafts, found.drafts], [b.pub, found.pub]] as const) {
-    say(io, `Bucket ${bucket}`);
+  const configChanged = writeConfig(io, o, showLines(io, deployConfig(io.root, install)));
+  for (const [bucket, exists] of [[bound.drafts, found.drafts], [bound.pub, found.pub]] as const) {
+    say(io, `Bucket ${bucket.name}`);
     if (exists) info(io, "Already exists: reused, not recreated");
-    else await change(io, o, ["r2", "bucket", "create", bucket], `create the bucket ${bucket}`);
+    else await change(io, o, ["r2", "bucket", "create", bucket.name, ...inJurisdiction(bucket)], `create the bucket ${bucket.name}`);
   }
 
   const canRead = signedIn && !o.dryRun ? true : signedIn && existsSync(join(io.root, DEPLOY_CONFIG)) && found.databaseId !== null;
 
-  const migrated = await migrate(io, o, name, canRead);
+  const migrated = await migrate(io, o, canRead);
 
   const codeBefore = found.worker?.setupCode ?? false;
   say(io, "Deploying the Worker");
@@ -917,14 +1356,14 @@ async function status(io: Io, o: Options): Promise<void> {
     return;
   }
   const account = await checkSignedIn(io, { ...o, dryRun: false });
-  const found = await lookUp(io, existing.name, true);
+  const found = await lookUp(io, existing.name, true, boundNames(existing.name, existing));
   say(io, "This install");
   info(io, `Account: ${account}`);
   info(io, `Name: ${existing.name}`);
   info(io, `Address: ${existing.domain ? `https://${existing.domain} (custom domain), and the workers.dev address` : "the workers.dev address only, https://" + existing.name + ".<your-account-subdomain>.workers.dev"}`);
-  info(io, `Database id in ${DEPLOY_CONFIG}: ${existing.databaseId ?? "none"}${found.databaseId && found.databaseId !== existing.databaseId ? ` (the account has ${found.databaseId}: run setup again)` : ""}`);
-  if (found.databaseId) {
-    const pending = await read(io, ["d1", "migrations", "list", existing.name, "--remote", "--config", DEPLOY_CONFIG], "list the migrations still to apply");
+  info(io, `Database id in ${DEPLOY_CONFIG}: ${existing.databaseId ?? "none"}${found.databaseId && found.databaseId !== existing.databaseId ? ` (the database named ${boundNames(existing.name, existing).db} on the account has id ${found.databaseId}; the id in the file is the one used)` : ""}`);
+  if (existing.databaseId || found.databaseId) {
+    const pending = await read(io, ["d1", "migrations", "list", "DB", "--remote", "--config", DEPLOY_CONFIG], "list the migrations still to apply");
     info(io, `Migrations: ${/No migrations to apply/i.test(pending) ? "all applied" : "some still to apply (run update)"}`);
   }
   info(io, `Setup code: ${!found.worker ? "unknown: the Worker is not deployed yet (run setup again)" : found.worker.setupCode ? "set" : "not set (run setup again)"}`);
@@ -941,8 +1380,8 @@ async function update(io: Io, o: Options): Promise<void> {
   const account = await checkSignedIn(io, { ...o, dryRun: false });
   info(io, `Updating ${existing.name} on the account ${account}`);
   say(io, `Refreshing ${DEPLOY_CONFIG} from wrangler.jsonc, keeping this install's names, id and address`);
-  writeConfig(io, o, deployConfigText(io.root, { ...existing, databaseId: existing.databaseId }));
-  await migrate(io, o, existing.name, true);
+  writeConfig(io, o, showLines(io, deployConfig(io.root, { ...existing, databaseId: existing.databaseId })));
+  await migrate(io, o, true);
   say(io, "Deploying the new version");
   await change(io, o, ["deploy", "--config", DEPLOY_CONFIG], "deploy the Worker");
   if (existing.pending && !o.dryRun) {
@@ -995,23 +1434,58 @@ export function keyVarLine(name: string, file: string): string {
   return `WARNING: ${name} is written as a var in ${file}, where anyone who sees the file or the dashboard can read it. Make a new key in the Cloudflare dashboard and delete this one, set the new one with \`npx wrangler secret put ${name} --config ${DEPLOY_CONFIG}\`, and delete the line. A run that writes the file (setup or update, without --dry-run) leaves it out of it.`;
 }
 
-/** The mail passwords and the signing key pair each of the two files holds as vars, as warnings; none for a file that holds none or cannot be read. */
+/**
+ * The warning for any other secret (SECRET_NAMES: the Stripe keys, the setup code) written as a
+ * var in `file`, by name only, as passwordVarLine words it for a password.
+ */
+export function secretVarLine(name: string, file: string): string {
+  const renew = name === "SETUP_CODE" ? "If setup is not finished yet, make a new code with `npm run setup:cloudflare -- --new-setup-code`" : "Roll it in the Stripe dashboard, set the new one";
+  const how = name === "SETUP_CODE" ? "" : ` with \`npx wrangler secret put ${name} --config ${DEPLOY_CONFIG}\``;
+  return `WARNING: ${name} is written as a var in ${file}, where anyone who sees the file or the dashboard can read it. ${renew}${how}, and delete the line. A run that writes the file (setup or update, without --dry-run) leaves it out of it.`;
+}
+
+/** The secrets that are neither a mail password nor half of the signing key pair. */
+const OTHER_SECRET_VARS = SECRET_NAMES.filter((n) => !(PASSWORD_VARS as readonly string[]).includes(n) && !(KEY_SECRET_VARS as readonly string[]).includes(n));
+
+/** The secrets (mail passwords, the signing key pair, the others) each of the two files holds as vars, as warnings; none for a file that holds none or cannot be read. */
 function passwordVarLines(root: string): string[] {
   const lines: string[] = [];
   for (const file of [BASE_CONFIG, DEPLOY_CONFIG]) {
     const path = join(root, file);
     if (!existsSync(path)) continue;
-    let vars: unknown;
+    let c: unknown;
     try {
-      vars = readJsonc(path).vars;
+      c = readJsonc(path);
     } catch {
-      continue;
+      continue; // reported, with a fixed line, where the file is read for its settings
     }
-    if (vars === null || typeof vars !== "object") continue;
-    for (const name of PASSWORD_VARS) if (Object.hasOwn(vars as object, name)) lines.push(passwordVarLine(name, file));
-    for (const name of KEY_SECRET_VARS) if (Object.hasOwn(vars as object, name)) lines.push(keyVarLine(name, file));
+    if (!isObject(c)) continue;
+    for (const block of varsBlocks(c)) {
+      const place = [file, ...(block.where ? [`under ${block.where}`] : [])];
+      for (const written of Object.keys(block.vars)) {
+        const secret = secretOf(written);
+        if (secret === null) {
+          if (LOOKS_SECRET.test(written) && !NOT_SECRET.includes(written)) lines.push(looksSecretLine(written, place.join(", ")));
+          continue;
+        }
+        // Where it is: the file, the env block when it is not the top-level one, and the name as written when its case differs.
+        const where = [...place, ...(secret !== written ? [`as ${written}`] : [])].join(", ");
+        if ((PASSWORD_VARS as readonly string[]).includes(secret)) lines.push(passwordVarLine(secret, where));
+        else if ((KEY_SECRET_VARS as readonly string[]).includes(secret)) lines.push(keyVarLine(secret, where));
+        else lines.push(secretVarLine(secret, where));
+      }
+    }
   }
   return lines;
+}
+
+/**
+ * The warning for a var whose name looks like a secret's but is not one this command knows
+ * (LOOKS_SECRET). The var is kept, since dropping a setting could break the install; it is named,
+ * with where it is, never with its value.
+ */
+export function looksSecretLine(name: string, where: string): string {
+  return `WARNING: ${name} in ${where} is a var whose name looks like a secret's, and anyone who sees the file or the dashboard can read a var. If it is a secret, set it with \`npx wrangler secret put ${name} --config ${DEPLOY_CONFIG}\` and delete the line. This command keeps it as it is.`;
 }
 
 /** Runs the command; returns the exit code. */
@@ -1025,9 +1499,11 @@ export async function main(argv: string[], io: Io): Promise<number> {
     io.out(HELP);
     return 0;
   }
-  // A mail password written as a var is readable by anyone who sees the file or the dashboard.
+  // A secret written as a var is readable by anyone who sees the file or the dashboard.
   for (const line of passwordVarLines(io.root)) io.err(line);
   try {
+    // A wrangler.jsonc that cannot be read stops setup and update before any change.
+    if (o.command !== "status") readTemplate(io.root);
     if (o.command === "status") await status(io, o);
     else if (o.command === "update") await update(io, o);
     else await setup(io, o);
@@ -1054,16 +1530,13 @@ export function realWrangler(root: string): Wrangler {
       });
       let stdout = "";
       let stderr = "";
-      const echo = (s: string) => {
-        if (opts.show) process.stdout.write(s.replace(/^(?=.)/gm, "    | "));
-      };
       child.stdout!.on("data", (d: Buffer) => {
         stdout += d.toString();
-        echo(d.toString());
+        opts.echo?.(d.toString(), "stdout");
       });
       child.stderr!.on("data", (d: Buffer) => {
         stderr += d.toString();
-        echo(d.toString());
+        opts.echo?.(d.toString(), "stderr");
       });
       child.on("error", reject);
       child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));

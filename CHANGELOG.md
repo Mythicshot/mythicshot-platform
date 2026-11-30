@@ -2,6 +2,18 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.95 (2026-11-30)
+
+- Cloudflare: `npm run setup:cloudflare -- update` (and running setup again) no longer drops, repoints or prints anything it should not. Nothing changes on the hosting or Docker versions.
+- It keeps every var in `wrangler.deploy.jsonc` whatever its name. The removal switch, the audit trim settings and the Stripe vars were lost before.
+- It keeps the install's entries for `DB`, `DRAFTS` and `PUB` as they are, every binding and entry the install added, `workers_dev`, a schedule under `triggers` (each cron once), env blocks exactly as written, and any setting the template lacks. These are named on every run that writes; `build` gets a warning.
+- A binding or entry that a newer `wrangler.jsonc` adds stops the run before any change, to be added by hand. A line names each field where an install's entry differs from the template's.
+- Migrations go to the database bound as `DB`. Setup looks for and creates the database and buckets the file is bound to, in their jurisdiction.
+- A deploy shows only Wrangler's result lines and its error output; its list of bindings, which carries every var's value, is not shown.
+- Known secrets written as a var, in any case and in any vars block, are warned about by name and never written; other vars that look like secrets are kept and warned about.
+- A `wrangler.jsonc` that cannot be read stops the run before any change, without quoting it.
+- A pinned test fails when the app reads a setting the command does not know.
+
 ## 0.1.94 (2026-11-30)
 
 - The own stamp comes in two shapes. On the Settings page, "Your own stamp" has a "Shape" choice after "Corner": "Pill" (the default, as since 0.1.92) or "Rectangle" (8 pixel corners, as before 0.1.92, with the logo as wide as it was then). It applies to tours, on their own page and embedded, and to image and clip pages.
