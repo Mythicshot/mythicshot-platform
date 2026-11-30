@@ -1949,6 +1949,14 @@ describe("a step picture sent straight to storage (src/steps-direct.ts), on a si
     }
     site.setNow(start + 22 * 60_000);
     refused(await ask(five, declared), 429, "address_limit");
+    // A send of the step through the server is under way: both requests answer busy, the address stays live.
+    const six = await upload();
+    const pending = await ask(six, declared);
+    expect(pending.status, pending.text).toBe(200);
+    await deps.db.run("INSERT INTO upload_step (upload_id, n, image_key, bytes, claim, claimed_at) VALUES (?, 2, ?, 1, ?, ?)", [six, `u/${six}/x.png`, "d".repeat(24), deps.now()]);
+    await deps.db.run("INSERT INTO upload_step (upload_id, n, image_key, bytes, claim, claimed_at) VALUES (?, 1, ?, 1, ?, ?)", [six, `u/${six}/y.png`, "d".repeat(24), deps.now()]);
+    refused(await land(six, { address_id: pending.json.address_id }), 429, "busy");
+    refused(await ask(six, { bytes: manifest.steps[1].bytes, sha256: declared.sha256 }, 2), 429, "busy");
     await fillLimit(limits.landed);
     refused(await land(five, { address_id: `put_${"0".repeat(24)}` }), 429, "too_many_items");
 
