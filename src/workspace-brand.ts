@@ -685,11 +685,14 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
     const limit = await hitLimit(deps, LIMITS_BRAND.stamp, await workspaceKey(auth.workspaceId));
     if (limit.over) return tooOften(limit.retryAfterSeconds);
     const st = s.stored;
-    // The shape asked for, or the stored one kept; on a database without 0035 none is stored (null).
-    const shapeValue = s.shapeReady ? (askedShape ?? shapeOf(st.shape)) : null;
-    if (st.stamp !== stampValue || st.corner !== cornerValue || (s.shapeReady && st.shape !== shapeValue)) {
+    // The shape is written only when asked for. Without one (a page of before) the statement neither
+    // sets nor compares it, so a shape another request stores meanwhile is never written over; the
+    // answer names the shape as read. On a database without 0035 none is stored.
+    const writesShape = s.shapeReady && askedShape !== null;
+    const shapeValue = writesShape ? askedShape : s.shapeReady ? st.shape : null;
+    if (st.stamp !== stampValue || st.corner !== cornerValue || (writesShape && st.shape !== shapeValue)) {
       // Turned on only while a logo is still set: a removal meanwhile leaves the row as it was.
-      const change = s.shapeReady
+      const change = writesShape
         ? {
             sql: "UPDATE workspace SET brand_stamp = ?, brand_stamp_corner = ?, brand_stamp_shape = ? WHERE id = ? AND (brand_stamp IS NOT ? OR brand_stamp_corner IS NOT ? OR brand_stamp_shape IS NOT ?) AND (? IS NULL OR brand_logo_hash IS NOT NULL)",
             params: [stampValue, cornerValue, shapeValue, auth.workspaceId, stampValue, cornerValue, shapeValue, stampValue],

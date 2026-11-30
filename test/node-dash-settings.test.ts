@@ -13,7 +13,7 @@
 // screen reader.
 import vm from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
-import { makeDeps, seedAccount } from "#harness";
+import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
 import { createApp } from "../src/app.ts";
 import { SUBSCRIBE_PATH } from "../src/billing-rules.ts";
 import { DASH_JS } from "../src/dash/script.ts";
@@ -780,5 +780,21 @@ describe("the Settings page against the real app", () => {
     const again = openSettings(realApp(deps, await signedInCookie(deps, a.userId)));
     await again.settle();
     expect([again.$("shape-pill").checked, again.$("shape-rectangle").checked, again.$("pv-stamp").className]).toEqual([false, true, "pv-stamp br rect"]);
+  });
+
+  it("on a database migration 0035 has not reached: the page loads, the shape shows as Pill, and the stamp and its corner still save", async () => {
+    const before = await makeDepsBefore((n) => n < "0035");
+    const { deps } = before;
+    await seedAccount(deps, { admin: true });
+    const a = await seedAccount(deps, { username: "shapeold-a" });
+    await deps.db.run("UPDATE workspace SET brand_logo_key = ?, brand_logo_type = 'png', brand_logo_bytes = 3000, brand_logo_width = 300, brand_logo_height = 60, brand_logo_hash = ?, brand_stamp = 1, brand_stamp_corner = 'tl' WHERE id = ?", [`brand/${a.workspaceId.toLowerCase()}/${VERSION}.png`, VERSION, a.workspaceId]);
+    const tab = openSettings(realApp(deps, await signedInCookie(deps, a.userId)));
+    await tab.settle();
+    expect([tab.$("settings").hidden, tab.$("dash-load").textContent]).toEqual([false, ""]);
+    expect([tab.$("stamp-logo").checked, tab.$("corner-tl").checked, tab.$("shape-pill").checked, tab.$("shape-rectangle").checked, tab.$("pv-stamp").className]).toEqual([true, true, true, false, "pv-stamp tl"]);
+    tab.$("corner-bl").click();
+    await tab.settle();
+    expect(tab.$("stamp-message").textContent).toBe(SAVED);
+    expect(await deps.db.first("SELECT brand_stamp, brand_stamp_corner FROM workspace WHERE id = ?", [a.workspaceId])).toEqual({ brand_stamp: 1, brand_stamp_corner: "bl" });
   });
 });

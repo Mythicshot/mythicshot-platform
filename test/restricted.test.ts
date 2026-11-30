@@ -709,3 +709,29 @@ describe("the credit line and the trial stamp on a restricted tour's page", () =
     expect([again.text.includes(CREDIT_LINE_HTML), again.text.includes('"stamp":true')]).toEqual([false, false]);
   });
 });
+
+describe("the workspace's own stamp on a restricted tour's page", () => {
+  it("carries its corner, and its shape for a rectangle only, in the data block over HTTP; another workspace's tour carries none of it", SLOW, async () => {
+    const s = await site();
+    const { deps } = s;
+    const listed = await viewerFor(deps, LISTED, s.a.slug);
+    const theirs = await viewerFor(deps, B_LISTED, s.b.slug);
+    const pageOf = (slug: string, cookie: string) => send(deps, "GET", `/t/${slug}`, { origin: TOURS, headers: { cookie } });
+    const hash = "ab".repeat(16);
+    await deps.db.run(
+      "UPDATE workspace SET brand_logo_key = ?, brand_logo_type = 'png', brand_logo_bytes = 3000, brand_logo_width = 300, brand_logo_height = 60, brand_logo_hash = ?, brand_stamp = 1, brand_stamp_corner = 'tl', brand_stamp_shape = 'pill' WHERE id = ?",
+      [`brand/${s.owner.workspaceId.toLowerCase()}/${hash}.png`, hash, s.owner.workspaceId],
+    );
+    const pill = await pageOf(s.a.slug, listed);
+    expect(pill.status).toBe(200);
+    expect(pill.text).toContain(`"own":{"logo":"/brand/logo/${hash}.png","width":300,"height":60,"label":"Logo","corner":"tl"}`);
+    await deps.db.run("UPDATE workspace SET brand_stamp_shape = 'rectangle' WHERE id = ?", [s.owner.workspaceId]);
+    const rect = await pageOf(s.a.slug, listed);
+    expect([rect.status, rect.calls, rect.headers.get("content-security-policy")]).toEqual([200, pill.calls, pill.headers.get("content-security-policy")]);
+    expect(rect.text).toContain(`"own":{"logo":"/brand/logo/${hash}.png","width":300,"height":60,"label":"Logo","corner":"tl","shape":"rectangle"}`);
+    expect(rect.text).not.toMatch(/style=/);
+    // The other workspace's restricted tour: no own stamp, no shape.
+    const other = await pageOf(s.b.slug, theirs);
+    expect([other.status, other.text.includes('"own":'), other.text.includes("rectangle")]).toEqual([200, false, false]);
+  });
+});

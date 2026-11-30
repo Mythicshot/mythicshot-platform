@@ -604,6 +604,43 @@ describe("the stamp's shape", () => {
     expect([trialShare.includes(stampHtml()), trialShare.includes("ms-rect"), trialShare.includes("ms-own")]).toEqual([true, false, false]);
   });
 
+  it("a request without the shape never writes one: a page of before changing the corner while another tab sets the rectangle leaves the rectangle, and its audit row claims no shape", SLOW, async () => {
+    const { deps, a, sa } = await site();
+    await putLogo(deps, sa, png(300, 60, 3000));
+    await putStamp(deps, sa, { stamp: true, corner: "tl", shape: "pill" });
+    const before = (await stampAudits(deps)).length;
+    // The first request (no shape) has read the row and is about to write when the second one commits.
+    const real = deps.db.batch.bind(deps.db);
+    let held = true;
+    deps.db.batch = async (stmts) => {
+      if (held && stmts.some((s) => s.sql.startsWith("UPDATE workspace SET brand_stamp ="))) {
+        held = false;
+        const other = await putStamp(deps, sa, { stamp: true, corner: "tl", shape: "rectangle" });
+        expect([other.status, other.json.shape]).toEqual([200, "rectangle"]);
+      }
+      return real(stmts);
+    };
+    const first = await putStamp(deps, sa, { stamp: true, corner: "br" });
+    deps.db.batch = real;
+    expect([held, first.status]).toEqual([false, 200]);
+    expect(await deps.db.first("SELECT brand_stamp, brand_stamp_corner, brand_stamp_shape FROM workspace WHERE id = ?", [a.workspaceId])).toEqual({ brand_stamp: 1, brand_stamp_corner: null, brand_stamp_shape: "rectangle" });
+    // One row for each request, ids only: neither names a shape.
+    const rows = (await stampAudits(deps)).slice(before);
+    expect(rows).toEqual([0, 1].map(() => ({ event: "brand_stamp_changed", user_id: a.userId, workspace_id: a.workspaceId, subject: null, detail: null })));
+    // A request without the shape that repeats the stored choice and corner changes nothing and writes no row, whatever shape is stored.
+    await putStamp(deps, sa, { stamp: true, corner: "br" });
+    expect([(await stampAudits(deps)).length, await shapeRow(deps, a.workspaceId)]).toEqual([before + 2, "rectangle"]);
+    // Its statement neither sets nor compares the shape.
+    const seen: string[] = [];
+    deps.db.batch = async (stmts) => (stmts.forEach((s) => seen.push(s.sql)), real(stmts));
+    await putStamp(deps, sa, { stamp: true, corner: "bl" });
+    deps.db.batch = real;
+    const update = seen.find((s) => s.startsWith("UPDATE workspace SET brand_stamp ="))!;
+    expect(update).toBeDefined();
+    expect(update).not.toContain("brand_stamp_shape");
+    expect(await shapeRow(deps, a.workspaceId)).toBe("rectangle");
+  });
+
   it("a trial's pages show the Mythicshot stamp as a pill whatever shape is stored", SLOW, async () => {
     const { deps, a, sa } = await site({ billing: true });
     await deps.db.run(MONTHLY, [T0 + 30 * DAY, a.workspaceId]);
