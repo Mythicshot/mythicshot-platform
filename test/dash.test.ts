@@ -265,7 +265,8 @@ const CLASS_NAMES = [
   // The Embed box's snippet, assembled in the field's value (src/embed.ts): markup a person pastes, not words.
   '<iframe src="',
   '" title="',
-  '" style="width:100%;aspect-ratio:',
+  '" width="100%" height="',
+  '" style="width:100%;height:auto;aspect-ratio:',
   ';border:0" loading="lazy" allowfullscreen></iframe>',
 ];
 

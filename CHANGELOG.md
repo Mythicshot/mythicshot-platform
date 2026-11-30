@@ -2,6 +2,12 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.99 (2026-11-30)
+
+- The embed code keeps a size where a website drops its style. Many editors strip the style from pasted code, which left the tour's frame 300 by 150 pixels. The code from the Embed box now also carries plain `width` and `height` attributes: the full width, and the height the tour's shape has at 880 pixels wide.
+- Where the style is kept nothing changes: the frame still follows the page's width in the tour's own shape.
+- Code that was pasted before needs copying again from the Embed box to gain the two attributes.
+
 ## 0.1.98 (2026-11-30)
 
 - Scheduled jobs on the Admin page. Once two ticks show that a timer is running and an admin presses "Start scheduled jobs", one timer runs the monitor, the two sweeps, the audit trim and the upload clean-up as the schedule in the database says: the Worker's Cron Trigger every 5 minutes, or one `tick` cron line every 15 minutes on the hosting.

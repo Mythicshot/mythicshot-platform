@@ -78,7 +78,7 @@ describe("the Embed box", () => {
     const shape = embedShape(PICTURE);
     expect(shape).toEqual({ w: 55, h: 41 });
     const code = tab.$("embed-code");
-    expect(code.value).toBe(`<iframe src="${link}" title="Raid &quot;night&quot; &lt;b&gt;loot&lt;/b&gt; &amp; &#39;more&#39;" style="width:100%;aspect-ratio:55/41;border:0" loading="lazy" allowfullscreen></iframe>`);
+    expect(code.value).toBe(`<iframe src="${link}" title="Raid &quot;night&quot; &lt;b&gt;loot&lt;/b&gt; &amp; &#39;more&#39;" width="100%" height="656" style="width:100%;height:auto;aspect-ratio:55/41;border:0" loading="lazy" allowfullscreen></iframe>`);
     expect(code.value).toBe(embedSnippet(link, HOSTILE, shape));
     expect(code.value).not.toContain("\n");
     // Through value only: the field holds no element and no text node of the snippet.
@@ -142,7 +142,7 @@ describe("the Embed box", () => {
   it("in two-address mode the code and the preview name the tours address; without a picture size the shape is 16/10", async () => {
     const tab = page({ me: meTwo("tours.example.com"), tours: [tour(T1, { title: "A tour", picture: null })] });
     await openEmbed(tab, 0);
-    expect(tab.$("embed-code").value).toBe('<iframe src="https://tours.example.com/t/k3f9abcdef" title="A tour" style="width:100%;aspect-ratio:16/10;border:0" loading="lazy" allowfullscreen></iframe>');
+    expect(tab.$("embed-code").value).toBe('<iframe src="https://tours.example.com/t/k3f9abcdef" title="A tour" width="100%" height="550" style="width:100%;height:auto;aspect-ratio:16/10;border:0" loading="lazy" allowfullscreen></iframe>');
     expect(tab.$("embed-preview").all().find((e) => e.tagName === "iframe")!.getAttribute("src")).toBe("https://tours.example.com/t/k3f9abcdef");
     // A list from an older server, with no picture field at all, also gets 16/10.
     const old = page({ tours: [tour(T1, { title: "A tour" })] });
@@ -227,7 +227,7 @@ describe("the snippet's shape and text", () => {
     // The title can never end the attribute or open a tag.
     const s = embedSnippet("https://t.example/t/abc", '"><script>alert(1)</script>', { w: 16, h: 10 });
     expect(s.match(/</g)).toHaveLength(2);
-    expect(s.match(/"/g)).toHaveLength(8);
+    expect(s.match(/"/g)).toHaveLength(12);
   });
 });
 

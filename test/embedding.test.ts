@@ -26,8 +26,8 @@ const ON: Partial<Config> = { embedding: true };
 
 /** A tour page's policy before the switch (and with it on): no frame-ancestors. */
 const PAGE_CSP = "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'";
-/** The Tours page's script and document as they were before the switch, by hash and length. */
-const TOURS_JS_BEFORE = { sha256: "e14e88eeb2c3577d6c3368f478805c5e48009e87ff64ca2534e3810ee6748299", length: 73721 };
+/** The Tours page's script and document with embedding on, by hash and length. The script's pin was taken again when the snippet gained its width and height attributes; the document's is the one of before the switch. */
+const TOURS_JS_BEFORE = { sha256: "929714e97b09607ea4e488629ef1a279d47dd70507f6380fdfe53cc58522c9e3", length: 73813 };
 const TOURS_HTML_BEFORE = { sha256: "50fb1acf460dc21a7c53909d87e9bd59b3fbe561babbc251349a0cc534f5524b", length: 9295 };
 
 const hashOf = async (text: string) => ({ sha256: await sha256Hex(new TextEncoder().encode(text)), length: text.length });

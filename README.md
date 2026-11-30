@@ -176,7 +176,7 @@ Embedding is off unless the site sets `EMBEDDING` to `on` (see [Settings](#setti
 A public tour ("Anyone with the link") can be shown inside another website. In the dashboard, a published tour's "More" › "Embed…" opens the Embed box with the code to paste, a "Copy the code" button and a small preview of how it looks. The code is one plain line, with no script of ours on the other site:
 
 ```html
-<iframe src="https://<tours address>/t/<slug>" title="<tour title>" style="width:100%;aspect-ratio:<w>/<h>;border:0" loading="lazy" allowfullscreen></iframe>
+<iframe src="https://<tours address>/t/<slug>" title="<tour title>" width="100%" height="<pixels>" style="width:100%;height:auto;aspect-ratio:<w>/<h>;border:0" loading="lazy" allowfullscreen></iframe>
 ```
 
 The frame takes the width of the column it is put in. Its shape is worked out from the tour's first picture plus the slim header and footer of the embedded look, at 880 pixels wide, and is 16/10 when the size is not known; at other widths the tour fits its picture into the frame. The title is the tour's own, escaped for the attribute. On a one-address site the snippet uses the address the dashboard was opened on, as Copy link does. `GET /api/v1/tours` gives the first picture's size as `picture` for this.
