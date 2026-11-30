@@ -1,5 +1,5 @@
-// Migration 0035 (the short lease on an upload address while its file is looked at,
-// src/media-direct.ts) on a database at 0034 that holds a workspace and an address row (Node only:
+// Migration 0036 (the short lease on an upload address while its file is looked at,
+// src/media-direct.ts) on a database at the migration before it that holds a workspace and an address row (Node only:
 // the shared harness always applies every migration to an empty database). One column, added: every
 // row keeps what it had, the statements of the version before still run beside it (they never name
 // the column), the column takes only what its check allows, and a second application stops at its
@@ -14,13 +14,13 @@ import { migrate } from "../src/node/migrate.ts";
 import { partKey } from "../src/object-keys.ts";
 
 const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations/", import.meta.url));
-const NAME = "0035_direct_checking.sql";
+const NAME = "0036_direct_checking.sql";
 const WS = "ws_" + "a".repeat(24);
 const MED = "med_" + "d".repeat(24);
 const CLAIM = "e".repeat(24);
 const PUT = "put_" + "1".repeat(24);
 
-describe("migration 0035 on an install at 0034", () => {
+describe("migration 0036 on an install at the migration before it", () => {
   it("adds the one column, changes no row, and lets the version before run on beside it", async () => {
     const root = await mkdtemp(join(tmpdir(), "demo-platform-migrate-"));
     const before = join(root, "before");
@@ -29,7 +29,9 @@ describe("migration 0035 on an install at 0034", () => {
     await mkdir(upTo);
     const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith(".sql")).sort();
     const at = files.indexOf(NAME);
-    expect(files[at - 1]).toBe("0034_direct_put.sql");
+    // The one before is 0034 on this branch; whatever lands between them on main changes nothing here.
+    expect(at).toBeGreaterThan(0);
+    expect(files[at - 1] < NAME).toBe(true);
     for (const f of files.slice(0, at)) await copyFile(join(MIGRATIONS_DIR, f), join(before, f));
     for (const f of files.slice(0, at + 1)) await copyFile(join(MIGRATIONS_DIR, f), join(upTo, f));
     const db = new NodeDb(join(root, "db.sqlite"));

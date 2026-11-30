@@ -26,7 +26,7 @@ const HOUR = 3_600_000;
 /** The calls of the worst media create (pinned below). */
 const MEDIA_WORST_CREATE = 32;
 /** The calls of the worst request of each part sent straight to storage (src/media-direct.ts, pinned below). */
-const DIRECT_WORST = { capability: 3, address: 14, landed: 20, deleteItem: 26, classicDelete: 10 } as const;
+const DIRECT_WORST = { capability: 3, address: 14, landed: 22, landedTaken: 20, deleteItem: 26, classicDelete: 10 } as const;
 const highest = new Map<string, number>();
 function noted(r: Call, route: string): Call {
   expect(r.calls, route).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
@@ -940,7 +940,7 @@ describe("the call budget, route by route", () => {
       // whole part read, adopt's read and its batch (refused at the bound), the loose claims' removal
       // (their read, the files, the rows), adopt again (read, batch, read back), and the replaced
       // claim's removal (its read, the file, the row).
-      expect(taken.calls).toBe(DIRECT_WORST.landed);
+      expect(taken.calls).toBe(DIRECT_WORST.landedTaken);
       // Not taken: the item is deleted between the look and the batch, so the address is resolved and
       // what the item became is read.
       const two = await startItem(s.deps, s.a.token, spec);
@@ -958,6 +958,33 @@ describe("the call budget, route by route", () => {
       // claim, its removal, its mark) and what the item became.
       expect(lost.calls).toBeLessThan(DIRECT_WORST.landed);
       expect(Math.max(taken.calls, lost.calls)).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 2);
+
+      // The true worst: the first adoption hits the loose-claim bound, the loose claims are removed, and
+      // the second adoption marks nothing because the item was deleted in between, so the address is
+      // resolved and what the item became is read.
+      const three = await startItem(s.deps, s.a.token, spec);
+      const third = await send(s.deps, "POST", `/api/v1/media/${three}/parts/0/address`, jsonOf(s.a.token, declared));
+      expect(third.status, third.text).toBe(200);
+      expect((await send(s.deps, "PUT", `/api/v1/media/${three}/parts/0`, { token: s.a.token, body: file as NonNullable<RequestInit["body"]> })).status).toBe(204);
+      for (let i = 0; i < MAX_LOOSE_CLAIMS; i++) {
+        await s.deps.db.run("INSERT INTO media_object (media_id, n, claim, ext, bytes, claimed_at, stored_at, current) VALUES (?, 0, ?, NULL, 10, ?, ?, 0)", [three, (i + 1).toString(16).padStart(24, "8"), T0, T0]);
+      }
+      expect((await s.sendPut(third.json.url, third.json.headers, file)).status).toBe(200);
+      let adopts = 0;
+      s.deps.db.batch = async (stmts) => {
+        if (stmts.some((x) => x.sql.startsWith("UPDATE direct_put SET landed_at")) && ++adopts === 2) await s.deps.db.run("UPDATE media SET state = 'closing' WHERE id = ?", [three]);
+        await realBatch(stmts);
+      };
+      const worst = await call(s.deps, "POST", `/api/v1/media/${three}/parts/0/landed`, jsonOf(s.a.token, { address_id: third.json.address_id }));
+      s.deps.db.batch = realBatch;
+      expect(adopts).toBe(2);
+      expect([worst.status, worst.json.error]).toEqual([404, "not_found"]);
+      // 2 authentication, the item, the rate limit, the row, the lease, the look (counted as two), the
+      // whole part read, adopt's read and its batch (refused at the bound), the loose claims' removal
+      // (their read, the files, the rows), adopt again (read, batch, read back: no mark), the row read
+      // again, the address resolved (its claim, its removal, its mark) and what the item became.
+      expect(worst.calls).toBe(DIRECT_WORST.landed);
+      expect(worst.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 2);
     });
 
     it(`the worst delete of an item: ${FORGET_LIMIT} of its addresses and more to clear; and a classic-only delete on the same site`, async () => {

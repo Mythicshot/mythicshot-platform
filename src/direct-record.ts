@@ -552,10 +552,10 @@ export async function discardPut(deps: Deps, row: DirectRow): Promise<"removed" 
 }
 
 /**
- * Takes the short lease on a live row (migration 0035, `checking_until`) for one request that will look
+ * Takes the short lease on a live row (migration 0036, `checking_until`) for one request that will look
  * at its file: in one statement, only while the row is neither landed nor claimed and no lease of
  * another request is running. Answers the lease's end when taken, null when another request holds it
- * or the row is no longer live, and "before" on a database migration 0035 has not reached. One call.
+ * or the row is no longer live, and "before" on a database migration 0036 has not reached. One call.
  */
 export async function leasePut(deps: Deps, row: DirectRow, ms: number): Promise<number | null | "before"> {
   const now = deps.now();
@@ -581,7 +581,7 @@ export async function releasePut(deps: Deps, row: DirectRow, until: number): Pro
   }
 }
 
-/** True for the failure of a statement on a database migration 0035 has not reached. */
+/** True for the failure of a statement on a database migration 0036 has not reached. */
 function isBeforeChecking(err: unknown): boolean {
   for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
     if (/no such column: checking_until/.test(e.message)) return true;
