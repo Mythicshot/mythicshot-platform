@@ -1,0 +1,369 @@
+// "Your own stamp" (Plan 16, src/workspace-brand.ts and src/stamp.ts), on both targets: the rule
+// in SQL and in TypeScript, held together over every billing row and every stored choice, and
+// never beside the trial stamp; the Settings page's request (session only, own workspace only,
+// every refusal, one audit row of ids per change, the rate limit); the pages (a tour's page and
+// its data block, the restricted page, an image page and a clip page, one call as before, cached
+// as any page, the same policy, and back to the page of before byte for byte); the files, the link
+// previews and the export left clean; and a database migration 0033 has not reached. The geometry
+// of the four corners is in test/player-layout.test.ts, the migration in
+// test/node-migration-0033.test.ts, the Settings card in test/dash-settings.test.ts and
+// test/node-dash-settings.test.ts.
+import { describe, expect, it } from "vitest";
+import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
+import { tourForServing } from "../src/access.ts";
+import { newId, newLinkId } from "../src/auth.ts";
+import { BILLING_COLUMNS_SQL, DAY, TRIAL_MS, type BillingRow } from "../src/billing-rules.ts";
+import { STAMP_COLUMNS, isBeforeStamp } from "../src/brand-db.ts";
+import { creditOf, creditSql } from "../src/credit.ts";
+import { STAMP_CSS_PATH, sharePageHtml, type ShareItem } from "../src/media-page.ts";
+import { onlineItemFiles } from "../src/media.ts";
+import { PAGE_CACHE, contentSecurityPolicy, pageHtml, pageTour, type PageData } from "../src/page.ts";
+import type { Deps } from "../src/ports.ts";
+import { restrictedPageHtml } from "../src/restricted.ts";
+import { OWN_STAMP, STAMP_CORNERS, STAMP_LABEL, STAMP_NEW_TAB, ownStampHtml, pageStamp, stampHtml } from "../src/stamp.ts";
+import { BRAND_LOGO_PATH, BRAND_PATH, BRAND_STAMP_PATH, LIMITS_BRAND, brandOf, brandRuleOf, brandSql, cornerOf, ownStampOf, type Brand } from "../src/workspace-brand.ts";
+import { fixtures, gif, png, send, uploadTour, type Call, type Json } from "./bundle.ts";
+import { BILLING_ALL, sessionOf, withBilling } from "./fake-stripe.ts";
+
+const SLOW = { timeout: 600_000 };
+const T0 = Date.UTC(2026, 10, 30, 12);
+const DATA_BLOCK = /<script type="application\/json" id="tour">([\s\S]*?)<\/script>/;
+const LINK = "https://www.example.com/start";
+
+type Account = { workspaceId: string; userId: string; token: string };
+type Session = { headers: Record<string, string> };
+
+async function site(opts: { billing?: boolean } = {}) {
+  const { deps } = await makeDeps();
+  deps.now = () => T0;
+  if (opts.billing === true) withBilling(deps, BILLING_ALL);
+  await seedAccount(deps, { admin: true });
+  const a = await seedAccount(deps);
+  const b = await seedAccount(deps);
+  await deps.db.run("UPDATE workspace SET name = 'zq-private-workspace-name' WHERE id = ?", [a.workspaceId]);
+  return { deps, a, b, sa: await sessionOf(deps, a.userId), sb: await sessionOf(deps, b.userId) };
+}
+
+async function tourOf(deps: Deps, a: Account): Promise<string> {
+  const t = await uploadTour(deps, a.token, fixtures.v2 as Json);
+  const r = await send(deps, "POST", `/api/v1/tours/${t.tour_id}/publish`, { token: a.token });
+  if (r.status !== 200) throw new Error(`publish: ${r.status} ${r.text}`);
+  return r.json.slug as string;
+}
+
+async function itemOf(deps: Deps, workspaceId: string, kind: "image" | "clip"): Promise<string> {
+  const id = newId("med");
+  const link = newLinkId();
+  const file = kind === "image" ? png(400, 250, 3000, 7) : gif(400, 250, 3000, 7);
+  const type = kind === "image" ? "image/png" : "image/gif";
+  const claim = newId("med").slice(4);
+  await deps.db.run(
+    "INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, duration_ms, title, state, created_at, online_at) VALUES (?, ?, ?, ?, ?, ?, 1, 400, 250, ?, 'Stamp', 'online', ?, ?)",
+    [id, workspaceId, link, kind, type, file.length, kind === "clip" ? 2000 : null, T0 - 2, T0 - 1],
+  );
+  await deps.db.run("INSERT INTO media_object (media_id, claim, n, ext, bytes, claimed_at, stored_at, current) VALUES (?, ?, 0, NULL, ?, ?, ?, 1)", [id, claim, file.length, T0 - 2, T0 - 2]);
+  await deps.drafts.put(`m/${id}/part-000.${claim}`, file, { contentType: type, cacheControl: "no-store" });
+  return link;
+}
+
+const json = (s: Session, extra: Record<string, string> = {}) => ({ ...s.headers, "content-type": "application/json", ...extra });
+const putStamp = (deps: Deps, s: Session, body: unknown, extra: Record<string, string> = {}) => send(deps, "PUT", BRAND_STAMP_PATH, { headers: json(s, extra), body: JSON.stringify(body) });
+const putBrand = (deps: Deps, s: Session, body: unknown) => send(deps, "PUT", BRAND_PATH, { headers: json(s), body: JSON.stringify(body) });
+const putLogo = (deps: Deps, s: Session, bytes: Uint8Array) => send(deps, "PUT", BRAND_LOGO_PATH, { headers: { ...s.headers, "content-type": "application/octet-stream" }, body: bytes });
+const deleteLogo = (deps: Deps, s: Session) => send(deps, "DELETE", BRAND_LOGO_PATH, { headers: s.headers });
+const getBrand = (deps: Deps, s: Session) => send(deps, "GET", BRAND_PATH, { headers: s.headers });
+const pageOf = (deps: Deps, slug: string) => send(deps, "GET", `/t/${slug}`);
+const dataOf = (r: Call | string): PageData => JSON.parse(DATA_BLOCK.exec(typeof r === "string" ? r : r.text)![1]);
+const hashOf = async (deps: Deps, ws: string) => (await deps.db.first<{ h: string }>("SELECT brand_logo_hash AS h FROM workspace WHERE id = ?", [ws]))!.h;
+const stampAudits = (deps: Deps) => deps.db.all<Json>("SELECT event, user_id, workspace_id, subject, detail FROM audit WHERE event = 'brand_stamp_changed' ORDER BY at, id");
+
+/** A trial, as billing stores it: no subscription, made now. */
+const TRIAL = "UPDATE workspace SET billing_trial = 1, storage_allowance_bytes = NULL, stripe_subscription_id = NULL, subscription_status = NULL WHERE id = ?";
+const PERSONAL = "UPDATE workspace SET billing_trial = 1, stripe_customer_id = 'cus_X', stripe_subscription_id = 'sub_X', subscription_status = 'active', subscription_period_end = ?, subscription_plan = NULL, subscription_plan_personal = 1 WHERE id = ?";
+const MONTHLY = "UPDATE workspace SET billing_trial = 1, stripe_customer_id = 'cus_X', stripe_subscription_id = 'sub_X', subscription_status = 'active', subscription_period_end = ?, subscription_plan = 'monthly', subscription_plan_personal = NULL WHERE id = ?";
+
+describe("the rule", () => {
+  it("pageStamp: the trial stamp wins, so the two never both show", () => {
+    expect(pageStamp(false, null)).toBeNull();
+    expect(pageStamp(true, null)).toBe("trial");
+    for (const c of STAMP_CORNERS) {
+      expect(pageStamp(true, c)).toBe("trial");
+      expect(pageStamp(false, c)).toEqual({ own: c });
+    }
+    expect([cornerOf(null), cornerOf("tl"), cornerOf("tr"), cornerOf("bl"), cornerOf("br"), cornerOf("x")]).toEqual(["br", "tl", "tr", "bl", "br", "br"]);
+    expect(STAMP_LABEL).toBe(`Mythicshot${STAMP_NEW_TAB}`);
+    expect(STAMP_COLUMNS).toEqual(["brand_stamp", "brand_stamp_corner"]);
+    expect(brandSql({}, "t.workspace_id", "brand")).not.toContain("brand_stamp");
+    expect(brandSql({}, "t.workspace_id", "none")).toBe("NULL");
+    // The stamp's columns come after every brand column, so a database without 0032 names a brand column first.
+    const sql = brandSql({ billing: BILLING_ALL }, "t.workspace_id");
+    expect(sql.lastIndexOf("brand_logo_hash IS NOT NULL OR")).toBeLessThan(sql.indexOf("brand_stamp"));
+    for (const m of ["no such column: workspace.brand_stamp", "D1_ERROR: no such column: brand_stamp_corner at offset 12"]) expect(isBeforeStamp(new Error(m)), m).toBe(true);
+    for (const m of ["no such column: workspace.brand_logo_hash", "no such column: workspace.brand_stampx", "no such table: workspace"]) expect(isBeforeStamp(new Error(m)), m).toBe(false);
+  });
+
+  it("the SQL the pages fold in and the rule in TypeScript agree on every billing row and every stored choice, and the trial stamp never shows beside it", SLOW, async () => {
+    const { deps } = await makeDeps();
+    withBilling(deps, BILLING_ALL);
+    const ids: string[] = [];
+    const stmts: { sql: string; params: (string | number | null)[] }[] = [];
+    let n = 0;
+    for (const status of [null, "active", "trialing", "canceled", "unpaid"])
+      for (const plan of [null, "monthly", "personal"])
+        for (const trial of [0, 1])
+          for (const allowance of [null, 5000])
+            for (const created of [T0, T0 - TRIAL_MS - DAY])
+              for (const logo of [false, true])
+                for (const stamp of [null, 1])
+                  for (const corner of [null, "tl", "tr", "bl"]) {
+                    const id = "ws_" + (++n).toString(16).padStart(24, "0");
+                    const hash = n.toString(16).padStart(32, "0");
+                    ids.push(id);
+                    // A logo is its six columns together, or none of them.
+                    const logoColumns = logo ? [`brand/${id}/${hash}.png`, "png", 100, 40, 20, hash] : [null, null, null, null, null, null];
+                    stmts.push({
+                      sql: `INSERT INTO workspace (id, name, created_at, billing_trial, storage_allowance_bytes, stripe_subscription_id, subscription_status, subscription_period_end, subscription_ended_at, subscription_plan, subscription_plan_personal,
+                              brand_logo_key, brand_logo_type, brand_logo_bytes, brand_logo_width, brand_logo_height, brand_logo_hash, brand_stamp, brand_stamp_corner) VALUES (?, 'W', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                      params: [id, created, trial, allowance, status === null ? null : `sub_${n}`, status, T0 + DAY, status === "canceled" || status === "unpaid" ? T0 - DAY : null, plan === "personal" ? null : plan, plan === "personal" ? 1 : null, ...logoColumns, stamp, corner],
+                    });
+                  }
+    for (let i = 0; i < stmts.length; i += 100) await deps.db.batch(stmts.slice(i, i + 100));
+    const brand = brandSql(deps.config, "m.workspace_id");
+    const credit = creditSql(deps.config, "m.workspace_id");
+    const seen = new Map<string, number>();
+    for (let i = 0; i < ids.length; i += 50) {
+      const some = ids.slice(i, i + 50);
+      const marks = some.map(() => "?").join(", ");
+      const rows = await deps.db.all<BillingRow & { hash: string | null; stamp: number | null; corner: string | null }>(
+        `SELECT ${BILLING_COLUMNS_SQL}, workspace.brand_logo_hash AS hash, workspace.brand_stamp AS stamp, workspace.brand_stamp_corner AS corner FROM workspace WHERE workspace.id IN (${marks})`,
+        some,
+      );
+      const pages = new Map((await deps.db.all<{ id: string; brand: unknown; credit: unknown }>(`SELECT m.workspace_id AS id, ${brand} AS brand, ${credit} AS credit FROM (SELECT id AS workspace_id FROM workspace WHERE id IN (${marks})) m`, some)).map((r) => [r.id, r]));
+      expect(rows.length).toBe(some.length);
+      for (const row of rows) {
+        const page = pages.get(row.id)!;
+        const sqlStamp = brandOf(page.brand)?.stamp ?? null;
+        const tsStamp = ownStampOf(brandRuleOf(deps.config, row, T0), row);
+        expect(sqlStamp, JSON.stringify(row)).toBe(tsStamp);
+        const trial = creditOf(deps.config, page.credit).stamp;
+        expect(trial && sqlStamp !== null, JSON.stringify(row)).toBe(false);
+        const key = trial ? "trial" : sqlStamp === null ? "none" : `own ${sqlStamp}`;
+        seen.set(key, (seen.get(key) ?? 0) + 1);
+      }
+    }
+    // Every outcome is met: the trial stamp, no stamp, and the own stamp in each corner.
+    expect([...seen.keys()].sort()).toEqual(["none", "own bl", "own br", "own tl", "own tr", "trial"]);
+  });
+
+  it("without billing every workspace with a logo and the choice on has it", () => {
+    for (const c of [null, "tl"]) expect(ownStampOf(brandRuleOf({}, null, T0), { hash: "a".repeat(32), stamp: 1, corner: c })).toBe(c ?? "br");
+    expect(ownStampOf(brandRuleOf({}, null, T0), { hash: null, stamp: 1, corner: "tl" })).toBeNull();
+    expect(ownStampOf(brandRuleOf({ billing: BILLING_ALL }, null, T0), { hash: "a".repeat(32), stamp: 1, corner: null })).toBeNull();
+  });
+});
+
+describe("the Settings page's request", () => {
+  it("sets the session's own workspace's choice and corner only, with one audit row of ids per change; refuses without a session, with a token, a wrong origin or anti-forgery value, every other body, and the stamp without a logo", SLOW, async () => {
+    const { deps, a, b, sa, sb } = await site();
+    const good = { stamp: true, corner: "tl" };
+    const refusals: [string, Call, number, string][] = [
+      ["no session", await send(deps, "PUT", BRAND_STAMP_PATH, { headers: { "content-type": "application/json", origin: sa.headers.origin }, body: JSON.stringify(good) }), 401, "unauthorized"],
+      ["a token", await send(deps, "PUT", BRAND_STAMP_PATH, { token: a.token, headers: { "content-type": "application/json" }, body: JSON.stringify(good) }), 401, "unauthorized"],
+      ["no anti-forgery value", await putStamp(deps, sa, good, { "x-csrf-token": "" }), 403, "bad_csrf"],
+      ["another session's anti-forgery value", await putStamp(deps, sa, good, { "x-csrf-token": sb.headers["x-csrf-token"] }), 403, "bad_csrf"],
+      ["another origin", await putStamp(deps, sa, good, { origin: "https://elsewhere.example.org", "sec-fetch-site": "cross-site" }), 403, "bad_origin"],
+      ["the other workspace named", await putStamp(deps, sa, { ...good, workspace_id: b.workspaceId }), 400, "bad_request"],
+      ["a field missing", await putStamp(deps, sa, { stamp: true }), 400, "bad_request"],
+      ["a corner unknown", await putStamp(deps, sa, { stamp: true, corner: "middle" }), 400, "bad_request"],
+      ["a stamp not a boolean", await putStamp(deps, sa, { stamp: 1, corner: "tl" }), 400, "bad_request"],
+      ["not an object", await putStamp(deps, sa, [good]), 400, "bad_request"],
+      ["the stamp without a logo", await putStamp(deps, sa, good), 409, "brand_no_logo"],
+    ];
+    for (const [what, r, status, error] of refusals) expect([r.status, r.json?.error], what).toEqual([status, error]);
+    expect(await stampAudits(deps)).toEqual([]);
+    // "No stamp" is never refused for the logo, and its corner is kept.
+    expect((await putStamp(deps, sa, { stamp: false, corner: "bl" })).json).toMatchObject({ stamp: false, corner: "bl", stamp_shown: false });
+    expect(await putLogo(deps, sa, png(300, 60, 3000))).toMatchObject({ status: 200 });
+    const set = await putStamp(deps, sa, good);
+    expect([set.status, set.json.stamp, set.json.corner, set.json.stamp_shown]).toEqual([200, true, "tl", true]);
+    expect(await deps.db.first("SELECT brand_stamp, brand_stamp_corner FROM workspace WHERE id = ?", [a.workspaceId])).toEqual({ brand_stamp: 1, brand_stamp_corner: "tl" });
+    // The bottom right corner is stored as null, the migration's default.
+    await putStamp(deps, sa, { stamp: true, corner: "br" });
+    expect(await deps.db.first("SELECT brand_stamp, brand_stamp_corner FROM workspace WHERE id = ?", [a.workspaceId])).toEqual({ brand_stamp: 1, brand_stamp_corner: null });
+    // The same again writes no row; B's is as it was.
+    await putStamp(deps, sa, { stamp: true, corner: "br" });
+    expect(await stampAudits(deps)).toEqual([0, 1, 2].map(() => ({ event: "brand_stamp_changed", user_id: a.userId, workspace_id: a.workspaceId, subject: null, detail: null })));
+    expect((await getBrand(deps, sb)).json).toMatchObject({ stamp: false, corner: "br", stamp_shown: false });
+    expect(await deps.db.first("SELECT brand_stamp, brand_stamp_corner FROM workspace WHERE id = ?", [b.workspaceId])).toEqual({ brand_stamp: null, brand_stamp_corner: null });
+    // Removing the logo leaves the choice stored, and nothing is shown.
+    await deleteLogo(deps, sa);
+    expect((await getBrand(deps, sa)).json).toMatchObject({ logo: null, stamp: true, corner: "br", stamp_shown: false });
+  });
+
+  it("is refused for a plan that does not show a brand, which keeps its choice; counts per workspace and refuses past the hour's limit, a refusal that changes nothing counting nothing", SLOW, async () => {
+    const { deps, a, sa } = await site({ billing: true });
+    await deps.db.run(MONTHLY, [T0 + 30 * DAY, a.workspaceId]);
+    await putLogo(deps, sa, png(300, 60, 3000));
+    expect((await putStamp(deps, sa, { stamp: true, corner: "tr" })).json.stamp_shown).toBe(true);
+    for (const [what, sql, params] of [["trial", TRIAL, [a.workspaceId]], ["personal", PERSONAL, [T0 + 30 * DAY, a.workspaceId]]] as const) {
+      await deps.db.run(sql, [...params]);
+      expect([(await putStamp(deps, sa, { stamp: false, corner: "tr" })).json.error], what).toEqual(["brand_not_in_plan"]);
+      expect((await getBrand(deps, sa)).json, what).toMatchObject({ allowed: false, stamp: true, corner: "tr", stamp_shown: false });
+    }
+    await deps.db.run(MONTHLY, [T0 + 30 * DAY, a.workspaceId]);
+    const counted = async () => (await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM rate_counter WHERE bucket = ?", [LIMITS_BRAND.stamp.bucket]))!.n;
+    const before = await counted();
+    await putStamp(deps, sa, { stamp: true, corner: "nowhere" });
+    expect(await counted()).toBe(before);
+    for (let i = 1; i < LIMITS_BRAND.stamp.most; i++) expect((await putStamp(deps, sa, { stamp: true, corner: STAMP_CORNERS[i % 4] })).status, String(i)).toBe(200);
+    const over = await putStamp(deps, sa, { stamp: true, corner: "tl" });
+    expect([over.status, over.json.error, Number(over.headers.get("retry-after")) > 0]).toEqual([429, "rate_limited", true]);
+  });
+});
+
+describe("the pages", () => {
+  it("a tour's page: the own stamp in the data block with the logo, its name, its link and its corner; one call; cached as any page, the same policy; back to the page of before byte for byte", SLOW, async () => {
+    const { deps, a, sa } = await site();
+    const slug = await tourOf(deps, a);
+    await putLogo(deps, sa, png(300, 60, 3000));
+    await putBrand(deps, sa, { link: LINK, colour_mode: "own", colour: null });
+    const plain = await pageOf(deps, slug);
+    expect(dataOf(plain).own).toBeUndefined();
+    const hash = await hashOf(deps, a.workspaceId);
+    await putStamp(deps, sa, { stamp: true, corner: "tl" });
+    const stamped = await pageOf(deps, slug);
+    expect([stamped.status, stamped.calls, stamped.headers.get("cache-control"), stamped.headers.get("content-security-policy")]).toEqual([200, 1, PAGE_CACHE, plain.headers.get("content-security-policy")]);
+    expect(dataOf(stamped).own).toEqual({ logo: `/brand/logo/${hash}.png`, width: 300, height: 60, label: "www.example.com", link: LINK, corner: "tl" });
+    expect(dataOf(stamped).stamp).toBeUndefined();
+    // Nothing else of the page changes, and the workspace's name reaches none of it.
+    expect(stamped.text.replace(DATA_BLOCK, "")).toBe(plain.text.replace(DATA_BLOCK, ""));
+    expect(stamped.text).not.toContain("zq-private-workspace-name");
+    // Without a link: the logo alone, named "Logo".
+    await putBrand(deps, sa, { link: null, colour_mode: "own", colour: null });
+    expect(dataOf(await pageOf(deps, slug)).own).toEqual({ logo: `/brand/logo/${hash}.png`, width: 300, height: 60, label: "Logo", corner: "tl" });
+    // "No stamp": the page of before, byte for byte, with its ETag.
+    await putBrand(deps, sa, { link: LINK, colour_mode: "own", colour: null });
+    await putStamp(deps, sa, { stamp: false, corner: "tl" });
+    const back = await pageOf(deps, slug);
+    expect([back.text, back.headers.get("etag")]).toEqual([plain.text, plain.headers.get("etag")]);
+    // The logo removed: no stamp, and the choice still stored.
+    await putStamp(deps, sa, { stamp: true, corner: "tl" });
+    await deleteLogo(deps, sa);
+    expect(dataOf(await pageOf(deps, slug)).own).toBeUndefined();
+    // With an image base of another origin, a page with the stamp takes 'self' for the logo, as the logo in the header does, and only that.
+    expect(contentSecurityPolicy("https://images.example.net", true)).toContain("img-src https://images.example.net 'self';");
+  });
+
+  it("a trial's page carries the trial stamp alone, whatever its stored choice, and stays no-cache; Personal carries none", SLOW, async () => {
+    const { deps, a, sa } = await site({ billing: true });
+    await deps.db.run(MONTHLY, [T0 + 30 * DAY, a.workspaceId]);
+    const slug = await tourOf(deps, a);
+    await putLogo(deps, sa, png(300, 60, 3000));
+    await putStamp(deps, sa, { stamp: true, corner: "bl" });
+    const paid = await pageOf(deps, slug);
+    expect([dataOf(paid).own?.corner, dataOf(paid).stamp, paid.headers.get("cache-control")]).toEqual(["bl", undefined, PAGE_CACHE]);
+    await deps.db.run(TRIAL, [a.workspaceId]);
+    const trial = await pageOf(deps, slug);
+    expect([dataOf(trial).own, dataOf(trial).stamp, trial.headers.get("cache-control")]).toEqual([undefined, true, "no-cache"]);
+    await deps.db.run(PERSONAL, [T0 + 30 * DAY, a.workspaceId]);
+    const personal = await pageOf(deps, slug);
+    expect([dataOf(personal).own, dataOf(personal).stamp]).toEqual([undefined, undefined]);
+    // Even a brand that says it has a stamp is not drawn beside the trial's (pageStamp).
+    const tour = pageTour(JSON.parse((await tourForServing(deps, { slug }))!.data!));
+    const brand: Brand = { logo: { name: "a".repeat(32), type: "png", width: 300, height: 60 }, link: null, colour: null, stamp: "tl" };
+    const both = dataOf(pageHtml(tour, "", {}, { line: true, stamp: true }, brand));
+    expect([both.stamp, both.own]).toEqual([true, undefined]);
+  });
+
+  it("the restricted tour's page reads it in its own one lookup and carries it as the public page does", SLOW, async () => {
+    const { deps, a, sa } = await site();
+    const slug = await tourOf(deps, a);
+    await putLogo(deps, sa, png(300, 60, 3000));
+    await putStamp(deps, sa, { stamp: true, corner: "tr" });
+    const served = await tourForServing(deps, { slug });
+    const brand = brandOf(served!.brand)!;
+    expect(brand.stamp).toBe("tr");
+    const html = restrictedPageHtml(pageTour(JSON.parse(served!.data!)), slug, "a viewer", undefined, brand);
+    expect(dataOf(html).own).toMatchObject({ logo: `/brand/logo/${await hashOf(deps, a.workspaceId)}.png`, corner: "tr", label: "Logo" });
+  });
+
+  it("an image page and a clip page: the stamp over the picture with the stamp's stylesheet, from the media address; the file, Download and the link preview unchanged; no call more", SLOW, async () => {
+    const { deps, a, sa } = await site();
+    const image = await itemOf(deps, a.workspaceId, "image");
+    const clip = await itemOf(deps, a.workspaceId, "clip");
+    await putLogo(deps, sa, png(300, 60, 3000));
+    await putBrand(deps, sa, { link: LINK, colour_mode: "own", colour: null });
+    const hash = await hashOf(deps, a.workspaceId);
+    for (const [kind, link] of [["image", `/i/${image}`], ["clip", `/r/${clip}`]] as const) {
+      const before = await send(deps, "GET", link);
+      const file = /<a class="btn" href="([^"]+)">/.exec(before.text)![1];
+      const fileBefore = await send(deps, "GET", file);
+      const download = await send(deps, "GET", `${link}/download`);
+      await putStamp(deps, sa, { stamp: true, corner: "bl" });
+      const after = await send(deps, "GET", link);
+      const markup = ownStampHtml({ src: `/s/logo/${hash}.png`, width: 140, height: 28, label: "www.example.com", link: LINK, corner: "bl" });
+      expect(markup).toBe(`<div class="ms-trial"><a class="ms-stamp ms-own ms-bl" href="${LINK}" target="_blank" rel="noopener noreferrer nofollow" aria-label="www.example.com (opens in a new tab)"><img class="ms-logo" src="/s/logo/${hash}.png" alt="" width="140" height="28"></a></div>`);
+      expect(after.text, kind).toContain(`<div class="ms-pic">`);
+      expect(after.text, kind).toContain(markup);
+      expect(after.text, kind).toContain(`<link rel="stylesheet" href="${STAMP_CSS_PATH}">`);
+      expect(after.text, kind).not.toContain(stampHtml());
+      expect([after.calls, after.headers.get("cache-control"), after.headers.get("content-security-policy")], kind).toEqual([before.calls, before.headers.get("cache-control"), before.headers.get("content-security-policy")]);
+      // The link preview's tags name the file's own preview, never the stamp.
+      const og = (t: string) => [...t.matchAll(/<meta property="og:[^>]*>/g)].map((m) => m[0]);
+      expect(og(after.text), kind).toEqual(og(before.text));
+      // The file and Download are the same bytes with the same headers.
+      const fileAfter = await send(deps, "GET", file);
+      expect([fileAfter.status, Buffer.from(fileAfter.bytes).equals(Buffer.from(fileBefore.bytes)), fileAfter.headers.get("etag")], kind).toEqual([200, true, fileBefore.headers.get("etag")]);
+      expect(Buffer.from((await send(deps, "GET", `${link}/download`)).bytes).equals(Buffer.from(download.bytes)), kind).toBe(true);
+      expect(after.text).not.toContain("zq-private-workspace-name");
+      await putStamp(deps, sa, { stamp: false, corner: "bl" });
+      expect((await send(deps, "GET", link)).text, kind).toBe(before.text);
+    }
+  });
+
+  it("markup: every value escaped; without a link the chip alone, the picture named; a page's own markup with no inline style", () => {
+    const s = { src: '/s/logo/x".png', width: 10, height: 5, label: "<b>a</b>", link: null, corner: "tr" as const };
+    expect(ownStampHtml(s)).toBe('<div class="ms-trial"><span class="ms-stamp ms-own ms-tr"><img class="ms-logo" src="/s/logo/x&quot;.png" alt="&lt;b&gt;a&lt;/b&gt;" width="10" height="5"></span></div>');
+    expect(ownStampHtml({ ...s, link: 'https://x.example/"><script>' })).toContain('href="https://x.example/&quot;&gt;&lt;script&gt;"');
+    expect(ownStampHtml(s)).not.toMatch(/style=|<script/);
+    expect(OWN_STAMP).toEqual({ logoMaxPx: 28, logoMinPx: 12, widthShare: 3, minPicturePx: 200 });
+  });
+
+  it("the not-found pages, the export and the restricted media page never know of it", SLOW, async () => {
+    const { deps, a, sa } = await site();
+    const link = await itemOf(deps, a.workspaceId, "image");
+    await putLogo(deps, sa, png(300, 60, 3000));
+    await putStamp(deps, sa, { stamp: true, corner: "tl" });
+    expect((await send(deps, "GET", "/t/aaaaaaaaaa")).text).not.toMatch(/ms-own|ms-logo/);
+    expect((await send(deps, "GET", `/i/${"a".repeat(20)}`)).text).not.toMatch(/ms-own|ms-logo/);
+    const item = await onlineItemFiles(deps, link);
+    const page = sharePageHtml({ ...item!, link } as ShareItem, "", "a viewer", undefined, brandOf(item!.brand));
+    expect(page).toContain('class="ms-stamp ms-own ms-tl"');
+  });
+});
+
+describe("a database migration 0033 has not reached yet", () => {
+  it("serves every page with the brand and no stamp, reads no stamp, refuses to store one with a plain 503; the migration then finds the brand as it was", SLOW, async () => {
+    const before = await makeDepsBefore((n) => n < "0033");
+    const { deps } = before;
+    deps.now = () => T0;
+    await seedAccount(deps, { admin: true });
+    const a = await seedAccount(deps);
+    const sa = await sessionOf(deps, a.userId);
+    const slug = await tourOf(deps, a);
+    const link = await itemOf(deps, a.workspaceId, "image");
+    expect(await putLogo(deps, sa, png(300, 60, 3000))).toMatchObject({ status: 200 });
+    const t = await pageOf(deps, slug);
+    expect([t.status, typeof dataOf(t).brand?.logo, dataOf(t).own, t.calls]).toEqual([200, "string", undefined, 2]);
+    const i = await send(deps, "GET", `/i/${link}`);
+    expect([i.status, i.text.includes("/s/logo/"), i.text.includes("ms-own")]).toEqual([200, true, false]);
+    expect((await getBrand(deps, sa)).json).toMatchObject({ allowed: true, stamp: false, corner: "br", stamp_shown: false });
+    const r = await putStamp(deps, sa, { stamp: true, corner: "tl" });
+    expect([r.status, r.json?.error, typeof r.json?.detail]).toEqual([503, "stamp_unavailable", "string"]);
+    expect(await before.migrate()).toEqual(["0033_brand_stamp.sql"]);
+    const after = await pageOf(deps, slug);
+    expect([after.status, after.calls, after.text]).toEqual([200, 1, t.text]);
+    expect((await putStamp(deps, sa, { stamp: true, corner: "tl" })).status).toBe(200);
+    expect(dataOf(await pageOf(deps, slug)).own?.corner).toBe("tl");
+  });
+});

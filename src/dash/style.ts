@@ -49,6 +49,18 @@ export const SETTINGS_SKETCH_CSS = `/* The preview's sketch of a tour page: a da
 .pv-made { margin: 10px 0 0; text-align: center; font-size: 11px; opacity: .7; }
 .pv-made span { text-decoration: underline; }
 .pv-made[hidden] { display: none; }
+.pv-stamp { position: absolute; display: inline-flex; align-items: center; padding: 4px 7px; border-radius: var(--radius-sm); background: rgba(22, 18, 28, 0.72); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); }
+.pv-stamp[hidden] { display: none; }
+.pv-stamp.br { right: 6px; bottom: 6px; }
+.pv-stamp.bl { left: 6px; bottom: 6px; }
+.pv-stamp.tr { right: 6px; top: 6px; }
+.pv-stamp.tl { left: 6px; top: 6px; }
+.pv-stamp > img { display: block; height: 12px; width: auto; max-width: 90px; object-fit: contain; }
+.pv-stamp > img[hidden] { display: none; }
+.pv-ms { display: inline-flex; gap: 5px; align-items: center; }
+.pv-ms[hidden] { display: none; }
+.pv-ms img:first-child { width: 14px; height: 14px; }
+.pv-ms img { display: block; }
 `;
 
 export const DASH_CSS = `${PAGE_BASE_CSS}*, *::before, *::after { box-sizing: border-box; }
@@ -480,6 +492,15 @@ h1 { font-size: 20px; line-height: 28px; font-weight: 700; margin: 0 0 4px; }
 .colour-row[hidden] { display: none; }
 .colour-row input[type="color"] { width: 44px; height: 40px; padding: 2px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); }
 .colour-hex { max-width: 120px; font-variant-numeric: tabular-nums; }
+/* The own stamp card (Plan 16, its approved mockup): the line under "Your logo" while no logo is set, and the four corners as a two by two grid of choices, inert and faded while no stamp is chosen. */
+.opt-no { display: block; margin-top: 4px; color: var(--caution-text); font-size: 13px; }
+.opt-no[hidden] { display: none; }
+.corners { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-width: 320px; }
+.corners[inert] { opacity: .5; }
+.corners label { position: relative; display: block; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); font-size: 14px; cursor: pointer; text-align: center; }
+.corners input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.corners label:has(input:checked) { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); background: var(--selection); font-weight: 600; }
+.corners label:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .pv-toggle { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); overflow: hidden; margin: 0 0 10px; }
 .pv-toggle button { border: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; padding: 5px 12px; cursor: pointer; }
 .pv-toggle button[aria-pressed="true"] { background: var(--selection); font-weight: 700; }

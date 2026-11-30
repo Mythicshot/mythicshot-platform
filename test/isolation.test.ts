@@ -531,6 +531,7 @@ const SELF: Record<string, { path: string; method?: string; ends?: string; chang
   "PUT /api/v1/workspace/brand": { path: "/api/v1/workspace/brand", method: "PUT", changes: "sets where the caller's own workspace's logo leads and its colour: the workspace is the session's, and a body naming anything but its three fields is refused" },
   "PUT /api/v1/workspace/brand/logo": { path: "/api/v1/workspace/brand/logo", method: "PUT", changes: "stores the caller's own workspace's logo under a key the server makes from that workspace's id; the body is the picture and names nothing" },
   "DELETE /api/v1/workspace/brand/logo": { path: "/api/v1/workspace/brand/logo", method: "DELETE", changes: "removes the caller's own workspace's logo, the file its own row names, and nothing else" },
+  "PUT /api/v1/workspace/brand/stamp": { path: "/api/v1/workspace/brand/stamp", method: "PUT", changes: "sets whether the caller's own workspace's logo is its stamp, and the corner: the workspace is the session's, and a body naming anything but `stamp` and `corner` is refused" },
   "POST /api/v1/account/data": { path: "/api/v1/account/data", changes: "asks for a download of all of the caller's own workspace's data: the request names no workspace and no id, and takes only that workspace's one download row and its count" },
   "DELETE /api/v1/token": { path: "/api/v1/token", method: "DELETE", changes: "revokes the token the request is sent with and nothing else: no id or other selector is read from the URL or the body, and a session is refused" },
 };

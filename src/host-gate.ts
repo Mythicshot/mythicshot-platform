@@ -115,6 +115,7 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "GET /api/v1/workspace/brand/logo": "app",
   "PUT /api/v1/workspace/brand/logo": "app",
   "DELETE /api/v1/workspace/brand/logo": "app",
+  "PUT /api/v1/workspace/brand/stamp": "app",
   // The site's terms (src/terms.ts): the screen's three requests take a session alone, so they
   // live where the cookie does.
   "GET /api/v1/terms": "app",

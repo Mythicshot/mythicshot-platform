@@ -170,7 +170,7 @@ describe("the credit's pieces", () => {
     // The player's stylesheet ends with the stamp's rules, and its script builds the same stamp.
     expect(PLAYER_CSS.endsWith(STAMP_CSS)).toBe(true);
     expect(PLAYER_CSS).toContain(".dp-shared + .dp-made { padding-top: 0; }");
-    for (const s of [STAMP_LABEL, STAMP_WORDMARK_PATH, "ms-trial", "ms-flip", "ms-off", "53.2,19.14 53.2,8.54 87.5,28.35 87.5,67.96 78.32,62.66"]) expect(PLAYER_JS, s).toContain(s);
+    for (const s of [STAMP_LABEL, STAMP_WORDMARK_PATH, "ms-trial", "ms-tl", "ms-tr", "ms-bl", "ms-off", "ms-own", "ms-logo", "53.2,19.14 53.2,8.54 87.5,28.35 87.5,67.96 78.32,62.66"]) expect(PLAYER_JS, s).toContain(s);
     expect(SHARE_STAMP_CSS.endsWith(STAMP_CSS)).toBe(true);
   });
 
@@ -546,7 +546,7 @@ describe("a database migration 0031 has not reached yet", () => {
       const i = await imagePage(deps, link);
       expect([i.status, imageShows(i)], what).toEqual([200, { line: true, stamp: false }]);
       expect((await tourForServing(deps, { slug }))?.credit, what).toBe(0);
-      expect(await before.migrate(), what).toEqual(["0031_credit_line.sql", "0032_brand.sql"]);
+      expect(await before.migrate(), what).toEqual(["0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql"]);
       const after = await pageOf(deps, slug);
       expect([after.status, after.calls], what).toEqual([200, 1]);
     }

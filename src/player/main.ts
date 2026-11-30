@@ -13,10 +13,10 @@
 // block asks for the trial stamp, the brand's wordmark from this same origin, src/stamp.ts; on a
 // page whose data block carries the workspace's logo, that logo from this same origin,
 // src/workspace-brand.ts).
-import type { PageBrand, PageChapter, PageData, PageStep, PageTour } from "../page.ts";
+import type { PageBrand, PageChapter, PageData, PageOwnStamp, PageStep, PageTour } from "../page.ts";
 import { allSeen, canHit, hashFor, nextUnseen, parseHash, reduce, start, type Action, type Screen, type State } from "./state.ts";
-import { EMBED_CHROME, embedChromePx, ctaCorner, hotspotBox, stampSide, type Rect } from "./layout.ts";
-import { STAMP_CLASS, STAMP_LABEL, STAMP_MARK, STAMP_SITE, STAMP_WORD, STAMP_WORDMARK_PATH } from "../stamp.ts";
+import { EMBED_CHROME, embedChromePx, ctaCorner, hotspotBox, stampCorner, type Rect } from "./layout.ts";
+import { STAMP_CLASS, STAMP_CORNERS, STAMP_CORNER_CLASS, STAMP_LABEL, STAMP_MARK, STAMP_NEW_TAB, STAMP_SITE, STAMP_WORD, STAMP_WORDMARK_PATH, type StampCorner } from "../stamp.ts";
 import TourCore from "./vendor/tour-core.js";
 
 type Box4 = [number, number, number, number];
@@ -138,6 +138,9 @@ function readData(): PageData | null {
     const data: PageData = { base: typeof o.base === "string" ? o.base : "", tour: tour as unknown as PageTour };
     // The trial stamp: only for exactly true, which only the server writes (src/credit.ts).
     if (o.stamp === true) data.stamp = true;
+    // The workspace's own stamp (src/stamp.ts): only as the server writes it, checked again in ownStampEl.
+    const own = obj(o.own);
+    if (own && typeof own.logo === "string") data.own = own as unknown as PageOwnStamp;
     // The workspace's logo (src/workspace-brand.ts): only as the server writes it, checked again in brandEl.
     const brand = obj(o.brand);
     if (brand && typeof brand.logo === "string") data.brand = brand as unknown as PageBrand;
@@ -164,7 +167,10 @@ function boot(): void {
   const base = data.base === "" || PUBLIC_BASE.test(data.base) || RESTRICTED_BASE.test(data.base) || data.base === OFFLINE_BASE ? data.base : null;
   // The workspace's logo only on a page the server serves (never the offline copy, base ".").
   const brand = base !== null && base !== OFFLINE_BASE ? brandEl(data.brand) : null;
-  player(root, tour, base, data.stamp === true, embeddable(data.base) && framed(), brand);
+  // At most one stamp: the trial stamp wins (src/stamp.ts, pageStamp); the own stamp, like the
+  // logo, only on a page the server serves.
+  const stamp = data.stamp === true ? stampEl() : base !== null && base !== OFFLINE_BASE ? ownStampEl(data.own) : null;
+  player(root, tour, base, stamp, embeddable(data.base) && framed(), brand);
 }
 
 /** The workspace's logo's address, as the server writes it: this origin's /brand/logo/ route (src/workspace-brand.ts). */
@@ -246,7 +252,7 @@ function embeddable(base: string): boolean {
  * moves, so it stays put across steps and zoom, and the stage it is in is hidden on the menu and
  * the end card.
  */
-function stampEl(): { layer: HTMLElement; link: HTMLAnchorElement } {
+function stampEl(): StampEl {
   const layer = el("div", STAMP_CLASS.layer);
   const a = el("a", STAMP_CLASS.link);
   a.href = STAMP_SITE;
@@ -263,7 +269,53 @@ function stampEl(): { layer: HTMLElement; link: HTMLAnchorElement } {
   word.height = STAMP_WORD.height;
   a.append(mark, word);
   layer.append(a);
-  return { layer, link: a };
+  return { layer, link: a, home: "br" };
+}
+
+/** A stamp over the picture: its layer, its chip (a link, or the own stamp's chip alone) and the corner it stands in when nothing is in the way. */
+type StampEl = { layer: HTMLElement; link: HTMLElement; home: StampCorner };
+
+/**
+ * The workspace's own stamp (src/stamp.ts, src/workspace-brand.ts), as the server writes it in the
+ * data block: the logo, a picture of this origin's /brand/logo/ route, on the trial stamp's chip,
+ * at home in the corner the workspace chose. A link to the brand's address in a new tab (no
+ * opener, no referrer, not followed by search engines) named by the server's label (the link's
+ * host name, never the workspace's name) and the words for a new tab; without a link the chip
+ * alone, its picture named by the label. A picture that cannot be loaded takes the stamp with it.
+ * Null for anything else.
+ */
+function ownStampEl(v: unknown): StampEl | null {
+  const o = obj(v);
+  if (!o || typeof o.logo !== "string" || !BRAND_LOGO.test(o.logo)) return null;
+  const home = (STAMP_CORNERS as readonly unknown[]).includes(o.corner) ? (o.corner as StampCorner) : null;
+  if (home === null) return null;
+  const label = line(o.label, 120) || "Logo";
+  const layer = el("div", STAMP_CLASS.layer);
+  const img = el("img", STAMP_CLASS.logo);
+  img.src = o.logo;
+  img.width = TourCore.num(o.width, 1, 2048, 1);
+  img.height = TourCore.num(o.height, 1, 1024, 1);
+  img.decoding = "async";
+  const url = brandLink(o.link);
+  let chip: HTMLElement;
+  if (url) {
+    const a = el("a", STAMP_CLASS.link);
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer nofollow";
+    a.referrerPolicy = "no-referrer";
+    a.setAttribute("aria-label", label + STAMP_NEW_TAB);
+    img.alt = "";
+    chip = a;
+  } else {
+    chip = el("span", STAMP_CLASS.link);
+    img.alt = label;
+  }
+  chip.classList.add(STAMP_CLASS.own);
+  img.addEventListener("error", () => layer.remove());
+  chip.append(img);
+  layer.append(chip);
+  return { layer, link: chip, home };
 }
 
 /** An icon of the embedded header's buttons: strokes only, in the button's text colour. */
@@ -310,7 +362,7 @@ function embedControls(): HTMLElement[] {
   return [open, full];
 }
 
-function player(root: HTMLElement, tour: PageTour, base: string | null, stamped = false, embedded = false, brand: HTMLElement | null = null): void {
+function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: StampEl | null = null, embedded = false, brand: HTMLElement | null = null): void {
   // The embedded look (player.css, html.dp-embed): a class on the document, nothing stored. A page
   // without the credit line gives its room to the picture (html.dp-nocredit).
   if (embedded) {
@@ -484,10 +536,14 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamped 
   // The always-on button sits in the picture's top corner on a step (moving to the other
   // corner when the spotlight is there) and at the top of the chapter menu.
   if (ctaEl) frame.append(ctaEl);
-  // The trial stamp after it, so keyboard focus reaches the owner's button first. render()
-  // moves the button back to the end of the frame from the menu; insertBefore keeps it ahead.
-  const stamp = stamped ? stampEl() : null;
-  if (stamp) frame.append(stamp.layer);
+  // The stamp (the trial stamp, or the workspace's own) after it, so keyboard focus reaches the
+  // owner's button first. render() moves the button back to the end of the frame from the menu;
+  // insertBefore keeps it ahead. An own stamp's logo takes its size once it has loaded, and the
+  // step is laid out again then, so its corner is chosen with its real box.
+  if (stamp) {
+    frame.append(stamp.layer);
+    stamp.link.querySelector("img")?.addEventListener("load", () => layout(false));
+  }
   const card = el("div", "dp-card");
   card.setAttribute("role", "group");
   card.hidden = true;
@@ -1008,21 +1064,27 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamped 
   }
 
   /**
-   * The stamp in the bottom right corner, or the bottom left one when the hotspot's click target,
-   * the spotlight (`avoid`, as the always-on button keeps clear of it) or the always-on button is
-   * under it there; hidden when both corners are taken, so it never covers any of them. Measured
-   * in the frame's pixels, as the hotspot, the spotlight and the button are.
+   * The stamp in its home corner (the trial stamp's bottom right, the own stamp's chosen one), or
+   * when the hotspot's click target, the spotlight (`avoid`, as the always-on button keeps clear
+   * of it) or the always-on button is under it there, the next free corner of stampCorner's
+   * order (along its edge, then the opposite edge); hidden when no corner is free, so it never
+   * covers any of them. Measured in the frame's pixels, as the hotspot, the spotlight and the
+   * button are. A chip the stylesheet leaves out (an own stamp on a picture under 200 px wide) has
+   * no box and stays as it is.
    */
   function placeStamp(st: PageStep, z: Zoomed, sz: { w: number; h: number }, avoid: Avoid | null): void {
     if (!stamp) return;
     const a = stamp.link;
-    a.classList.remove(STAMP_CLASS.flip, STAMP_CLASS.off);
+    a.classList.remove(STAMP_CLASS.off, ...STAMP_CORNERS.map((c) => STAMP_CORNER_CLASS[c]));
+    a.classList.add(STAMP_CORNER_CLASS[stamp.home]);
+    if (a.offsetWidth === 0) return;
     const box = (e: HTMLElement): Rect => ({ x0: e.offsetLeft, y0: e.offsetTop, x1: e.offsetLeft + e.offsetWidth, y1: e.offsetTop + e.offsetHeight });
     const keepClear: (Rect | null)[] = [hotspotFor(st, z, sz), avoid];
     if (ctaEl && ctaEl.parentElement === frame && !ctaEl.hidden) keepClear.push(box(ctaEl));
-    const side = stampSide(stamp.layer.clientWidth, box(a), keepClear);
-    a.classList.toggle(STAMP_CLASS.flip, side === "left");
-    a.classList.toggle(STAMP_CLASS.off, side === null);
+    const corner = stampCorner(stamp.layer.clientWidth, stamp.layer.clientHeight, box(a), stamp.home, keepClear);
+    if (corner !== stamp.home) a.classList.remove(STAMP_CORNER_CLASS[stamp.home]);
+    if (corner === null) a.classList.add(STAMP_CLASS.off);
+    else a.classList.add(STAMP_CORNER_CLASS[corner]);
   }
 
   // ---- Focus and announcements ----

@@ -128,6 +128,7 @@ function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fulls
     navigator: thing(),
     getComputedStyle: () => thing(),
     Promise,
+    URL,
   };
   vm.runInContext(PLAYER_JS, vm.createContext(context), { filename: "player.js" });
   const head = made.find((m) => m.tag === "header");
@@ -256,5 +257,45 @@ describe("the embedded look", () => {
     expect(framed.made.filter((m) => m.props.className === "ms-trial")).toHaveLength(1);
     const unstamped = runPlayer(plain, { top: "other", fullscreen: true });
     expect(unstamped.made.filter((m) => m.props.className === "ms-trial")).toEqual([]);
+  });
+});
+
+describe("the workspace's own stamp in the player", () => {
+  const BRAND = { logo: { name: "a".repeat(32), type: "png" as const, width: 300, height: 60 }, link: "https://www.example.com/", colour: null, stamp: "tl" as const };
+  const chips = (r: Run) => r.made.filter((m) => m.classes.has("ms-own"));
+
+  it("is drawn from the data block on the tour's own page and embedded: the logo of this origin on the chip, a link to the brand's address named by its host name, at home in its corner", () => {
+    for (const top of ["self", "other"] as const) {
+      const r = runPlayer(pageHtml(TOUR, "", {}, { line: true, stamp: false }, BRAND), { top, fullscreen: true });
+      const [chip] = chips(r);
+      expect(chip.tag, top).toBe("a");
+      expect(chip.props, top).toMatchObject({ href: "https://www.example.com/", target: "_blank", rel: "noopener noreferrer nofollow", referrerPolicy: "no-referrer" });
+      expect(chip.attrs["aria-label"]).toBe("www.example.com (opens in a new tab)");
+      expect([chip.props.className, [...chip.classes]]).toEqual(["ms-stamp", ["ms-own"]]);
+      const img = r.made.find((m) => m.props.className === "ms-logo")!;
+      expect(img.props).toMatchObject({ src: `/brand/logo/${"a".repeat(32)}.png`, alt: "", width: 300, height: 60 });
+      expect(r.made.filter((m) => m.props.className === "ms-trial")).toHaveLength(1);
+    }
+    // Without a link: the chip alone, no link element, the picture named "Logo".
+    const alone = runPlayer(pageHtml(TOUR, "", {}, { line: true, stamp: false }, { ...BRAND, link: null }), { top: "self", fullscreen: true });
+    expect(chips(alone).map((m) => m.tag)).toEqual(["span"]);
+    expect(alone.made.find((m) => m.props.className === "ms-logo")!.props.alt).toBe("Logo");
+  });
+
+  it("never beside the trial stamp, never on the offline copy, and never from a data block the server did not write", async () => {
+    const trial = runPlayer(pageHtml(TOUR, "", {}, { line: true, stamp: true }, BRAND), { top: "self", fullscreen: true });
+    expect([chips(trial).length, trial.made.filter((m) => m.props.className === "ms-trial").length]).toEqual([0, 1]);
+    // The offline copy's data block (base ".") carries none, and even one written into it is not drawn.
+    const offline = await offlinePageHtml(TOUR);
+    expect(offline).not.toContain('"own"');
+    const forged = offline.replace('{"base":".",', `{"base":".","own":{"logo":"/brand/logo/${"a".repeat(32)}.png","width":1,"height":1,"label":"x","corner":"tl"},`);
+    expect(forged).not.toBe(offline);
+    expect(chips(runPlayer(forged, { top: "self", fullscreen: true }))).toEqual([]);
+    // A logo address of anywhere else, or a corner it does not know, is no stamp.
+    const page = pageHtml(TOUR, "", {}, { line: true, stamp: false }, BRAND);
+    for (const bad of [page.replace(`"own":{"logo":"/brand/logo/`, `"own":{"logo":"https://elsewhere.example/brand/logo/`), page.replace('"corner":"tl"', '"corner":"middle"')]) {
+      expect(bad).not.toBe(page);
+      expect(chips(runPlayer(bad, { top: "self", fullscreen: true }))).toEqual([]);
+    }
   });
 });

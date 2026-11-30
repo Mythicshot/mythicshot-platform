@@ -144,6 +144,7 @@ const ROWS: Record<string, Row> = {
   "GET /api/v1/workspace/brand/logo": session("GET", "/api/v1/workspace/brand/logo", 401),
   "PUT /api/v1/workspace/brand/logo": session("PUT", "/api/v1/workspace/brand/logo", 401, {}),
   "DELETE /api/v1/workspace/brand/logo": session("DELETE", "/api/v1/workspace/brand/logo", 401),
+  "PUT /api/v1/workspace/brand/stamp": session("PUT", "/api/v1/workspace/brand/stamp", 401, { stamp: false, corner: "br" }),
   // The site's terms take a session alone: 401 without one, and on the app address only.
   "GET /api/v1/terms": session("GET", "/api/v1/terms", 401),
   "GET /api/v1/terms/agreed": session("GET", "/api/v1/terms/agreed", 401),
@@ -423,8 +424,8 @@ describe("the host-routing matrix", () => {
     // Every dashboard page and its script is in one of the two lists, and nothing is in both.
     for (const p of [...DASH_PAGES, ...DASH_LINK_PAGES, TERMS_PAGE]) for (const key of [`GET ${p.path}`, `GET ${p.script.path}`]) expect([PAGE_KEYS.includes(key), DASH_KEYS.includes(key)].filter(Boolean), key).toEqual([true]);
     for (const key of ["GET /dash/dash.css", "GET /dash/dash.js", "GET /dash/mark.svg"]) expect(DASH_KEYS, key).toContain(key);
-    // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, the two of the credit line's switch, and the five of the workspace's brand.
-    expect(SESSION_KEYS.length).toBe(32);
+    // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, the two of the credit line's switch, the five of the workspace's brand, and the own stamp's one.
+    expect(SESSION_KEYS.length).toBe(33);
     expect(ADMIN_KEYS.length).toBe(12);
     expect(DESCRIPTION_KEYS.length).toBe(2);
     expect(DOCS_FILE_KEYS.length).toBe(2);

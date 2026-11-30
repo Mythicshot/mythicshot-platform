@@ -99,6 +99,22 @@ const SETTINGS_WORDING = [
   "Used for the hotspot, the buttons and the progress dots of all your tours, and the links on image and clip pages.",
   "Save",
   "See the plans",
+  // The own stamp card (Plan 16), the approved mockup's words, and its lock line's link.
+  "Your own stamp",
+  "Your logo in a corner of the picture on your tours, images and clips. The page draws it; your files and downloads stay clean.",
+  "Stamp",
+  "No stamp",
+  "Nothing over the picture.",
+  "Your logo",
+  "The logo above, on a small dark chip. It links where the logo leads.",
+  "Add a logo above first.",
+  "Corner",
+  "Top left",
+  "Top right",
+  "Bottom left",
+  "Bottom right",
+  "The stamp moves aside when a step points at that corner.",
+  "See the plans",
   "Preview",
   "Dark tour",
   "Light tour",
@@ -184,14 +200,14 @@ describe("the Settings page", () => {
       for (const name of ["aria-label", "title", "alt", "placeholder"]) {
         if (!e.hasAttribute(name) || isBrandMarkAlt(e, name)) continue;
         // The logo's two pictures carry an empty alt: the box and the preview say nothing more than the card does.
-        if (name === "alt" && (e.id === "logo-img" || e.id === "pv-logo-img")) expect(e.getAttribute("alt")).toBe("");
+        if (name === "alt" && (e.id === "logo-img" || e.id === "pv-logo-img" || e.id === "pv-own" || e.id.startsWith("pv-ms-"))) expect(e.getAttribute("alt")).toBe("");
         else named.push([e.tagName, e.id, name, e.getAttribute(name)!]);
       }
     }
     expect(named).toEqual(BRAND_NAMES);
     const current = doc.body.all().filter((e) => e.tagName === "a" && e.getAttribute("aria-current") === "page");
     expect(current.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([["Settings", "/settings"]]);
-    expect(doc.body.all().filter((e) => e.tagName === "a" && !inSourceLine(e)).map((a) => a.getAttribute("href"))).toEqual(["/images", "/gifs", "/tours", "/storage", "/connections", "/settings", "/account", "/admin", SUBSCRIBE_PATH, SUBSCRIBE_PATH]);
+    expect(doc.body.all().filter((e) => e.tagName === "a" && !inSourceLine(e)).map((a) => a.getAttribute("href"))).toEqual(["/images", "/gifs", "/tours", "/storage", "/connections", "/settings", "/account", "/admin", SUBSCRIBE_PATH, SUBSCRIBE_PATH, SUBSCRIBE_PATH]);
     expect(SUBSCRIBE_PATH).toBe("/billing/subscribe");
     // The approved words, each where it belongs.
     expect(SETTINGS_WORDS).toEqual({ title: "Settings", sub: "How your workspace's shared pages look to the people you send them to.", card: "Shared pages", plans: "See the plans" });
@@ -233,8 +249,8 @@ describe("the Settings page", () => {
     expect(SETTINGS_JS).not.toMatch(/setAttribute\("(?:style|on[a-z]+|src|srcdoc|href)"/);
     // The one style the script sets: the preview's accent through the CSSOM (test/dash.test.ts holds it to its one statement).
     expect(SETTINGS_JS.replace('$("pv").style.setProperty("--pv-accent", accent);', "")).not.toMatch(/\.on[a-z]+\s*=|\.href\s*=|\.style\b/);
-    // The only addresses it sets: the logo's two pictures, to the session's own logo address with a version of 32 hex digits, or none.
-    expect([...SETTINGS_JS.matchAll(/\.src = ([^;]+);/g)].map((m) => m[1])).toEqual(['LOGO_PATH + "?v=" + logo.version', 'LOGO_PATH + "?v=" + logo.version', '""', '""']);
+    // The only addresses it sets: the logo's pictures (the brand card's two and the own stamp's preview), to the session's own logo address with a version of 32 hex digits, or none.
+    expect([...SETTINGS_JS.matchAll(/\.src = ([^;]+);/g)].map((m) => m[1])).toEqual(['""', 'LOGO_PATH + "?v=" + stamp.version', '""', 'LOGO_PATH + "?v=" + logo.version', 'LOGO_PATH + "?v=" + logo.version', '""', '""']);
     expect(SETTINGS_JS).toContain("var VERSION = /^[0-9a-f]{32}$/;");
     expect(SETTINGS_JS).toContain("VERSION.test(d.logo.version)");
     // The page's own part of the stylesheet, after the shared rules, with no colour of its own.
@@ -247,15 +263,17 @@ describe("the Settings page", () => {
 
   it("keeps to this site: two requests (the switch read, also again after a 409, and changed), all through Dash.api, and leaving only for /signin", () => {
     expect(SETTINGS_JS).not.toMatch(/\bfetch\(|csrf/i);
-    // The switch read (again after a 409) and changed; the brand read (first through ask, again after a 409), changed, its logo sent and removed.
+    // The switch read (again after a 409) and changed; the brand read (first through ask, again after a 409), changed, its logo sent and removed; the own stamp saved (and the brand read again after a 409).
     expect([...SETTINGS_JS.matchAll(/Dash\.api\(([^)]*)\)/g)].map((m) => m[1]).sort()).toEqual([
       '"DELETE", LOGO_PATH',
+      '"GET", BRAND_PATH',
       '"GET", BRAND_PATH',
       '"GET", CREDIT_PATH',
       '"GET", path',
       '"PUT", BRAND_PATH, { link: link === "" ? null : link, colour_mode: one ? "one" : "own", colour: colour }',
       '"PUT", CREDIT_PATH, { hidden: !wanted }',
       '"PUT", LOGO_PATH, file',
+      '"PUT", STAMP_PATH, { stamp: on, corner: corner }',
     ]);
     expect(SETTINGS_JS).toContain("return Promise.all([ask(CREDIT_PATH), ask(BRAND_PATH)])");
     expect(SETTINGS_JS).toContain('var BRAND_PATH = "/api/v1/workspace/brand";');
@@ -265,8 +283,9 @@ describe("the Settings page", () => {
     for (const api of forbidden) expect(SETTINGS_JS, api).not.toContain(api);
     expect(SETTINGS_JS).toContain("Dash.signedOut()");
     // Text reaches the page through textContent only: a status line, the two lock lines (emptied, or one of the script's own sentences) and the load line's failure (for either read).
-    expect(SETTINGS_JS.match(/\.textContent = /g)).toHaveLength(6);
+    expect(SETTINGS_JS.match(/\.textContent = /g)).toHaveLength(7);
     expect(SETTINGS_JS).toContain('$("brand-lock-text").textContent = brandOn || locked === null ? "" : BRAND_LOCK;');
+    expect(SETTINGS_JS).toContain('$("stamp-lock-text").textContent = stamp.allowed || locked === null ? "" : locked === "trial" ? STAMP_TRIAL_LOCK : STAMP_LOCK;');
     expect(SETTINGS_JS).toContain('$("credit-lock-text").textContent = locked === null ? "" : LOCKS[locked];');
     expect(SETTINGS_JS).toContain("Object.prototype.hasOwnProperty.call(LOCKS, d.locked)");
   });
@@ -297,7 +316,7 @@ describe("the Settings page", () => {
     expect([lock.tagName, lock.className, lock.hidden]).toEqual(["p", "hint lock", true]);
     expect(doc.getElementById("credit-plans")!.hidden).toBe(true);
     const messages = all.filter((e) => /\b(?:message|load)\b/.test(e.className) && e.parent?.tagName !== "noscript");
-    expect(messages.map((m) => m.id).sort()).toEqual(["brand-message", "credit-message", "dash-load"]);
+    expect(messages.map((m) => m.id).sort()).toEqual(["brand-message", "credit-message", "dash-load", "stamp-message"]);
     for (const m of messages) expect([m.getAttribute("role"), m.getAttribute("aria-live")], `#${m.id}`).toEqual(["status", "polite"]);
     expect(doc.getElementById("credit-message")!.hidden).toBe(true);
     for (const h of all.filter((e) => e.tagName === "h1" || e.tagName === "h2")) expect(h.getAttribute("tabindex"), `#${h.id}`).toBe("-1");

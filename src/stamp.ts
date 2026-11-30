@@ -10,10 +10,33 @@
 // pages as markup (stampHtml); test/credit.test.ts holds both to the brand's small mark,
 // MARK_SMALL_SVG in src/brand-assets.ts. Only presentation attributes, never a style attribute, so
 // the pages' style-src 'self' policy has nothing to refuse.
+//
+// The own stamp (Plan 16, src/workspace-brand.ts decides who): the same dark chip, holding the
+// workspace's logo instead of the mark and the name, in the corner the workspace chose, leading to
+// the brand's own address when one is set. Its markup for a server-written page is ownStampHtml,
+// its rules are in STAMP_CSS beside the trial stamp's, and the player builds it as it builds the
+// trial stamp. A page draws at most one stamp: the trial stamp where it applies, which a trial
+// always has and an own stamp never does (pageStamp).
+
+/** The four corners a stamp may sit in: top left, top right, bottom left, bottom right. */
+export const STAMP_CORNERS = ["tl", "tr", "bl", "br"] as const;
+export type StampCorner = (typeof STAMP_CORNERS)[number];
+
+/**
+ * Which stamp a page draws: the trial stamp where it applies (`trial`, src/credit.ts), else the
+ * workspace's own stamp in its corner (`own`, ownStampOf in src/workspace-brand.ts), else none.
+ * The trial wins, so the two can never both show, whatever either value says.
+ */
+export function pageStamp(trial: boolean, own: StampCorner | null): "trial" | { own: StampCorner } | null {
+  if (trial) return "trial";
+  return own === null ? null : { own };
+}
 
 /** Where the stamp leads: the product's site, in a new tab. */
 export const STAMP_SITE = "https://mythicshot.com/";
-/** The stamp's name for a screen reader (the mark and the picture of the name are hidden from it). */
+/** The words a stamp's name ends with when it is a link that opens in a new tab. */
+export const STAMP_NEW_TAB = " (opens in a new tab)";
+/** The stamp's name for a screen reader (the mark and the picture of the name are hidden from it): the name and STAMP_NEW_TAB. */
 export const STAMP_LABEL = "Mythicshot (opens in a new tab)";
 /**
  * The wordmark for dark grounds, served on every address (src/brand-routes.ts), so a tour page and
@@ -34,8 +57,15 @@ export const STAMP_MARK: readonly { tag: "polygon" | "circle"; attrs: Readonly<R
   { tag: "circle", attrs: { cx: "50", cy: "50.8", r: "8.2", fill: "#16121C" } },
 ];
 
-/** The class names of the stamp's parts, the same on both kinds of page. */
-export const STAMP_CLASS = { layer: "ms-trial", link: "ms-stamp", mark: "ms-mark", word: "ms-word", flip: "ms-flip", off: "ms-off" } as const;
+/**
+ * The class names of the stamp's parts, the same on both kinds of page. The layer (named for the
+ * trial stamp, the first) holds either stamp; `own` marks the chip of the workspace's own stamp
+ * and `logo` its picture. A corner class moves the chip from the bottom right corner (no class)
+ * to that corner; `off` hides it.
+ */
+export const STAMP_CLASS = { layer: "ms-trial", link: "ms-stamp", mark: "ms-mark", word: "ms-word", own: "ms-own", logo: "ms-logo", off: "ms-off" } as const;
+/** The class of each corner; the bottom right one is where the chip stands without a class. */
+export const STAMP_CORNER_CLASS: Readonly<Record<StampCorner, string>> = { tl: "ms-tl", tr: "ms-tr", bl: "ms-bl", br: "ms-br" };
 
 /** The stamp's markup for a server-written page: fixed text, nothing of any item in it. */
 export function stampHtml(): string {
@@ -46,23 +76,61 @@ export function stampHtml(): string {
 }
 
 /**
+ * The own stamp's size rules: the logo at most 28 px tall and the chip at most a third of the
+ * picture's width, smaller on a narrower picture, and left out on a picture under 200 px wide.
+ */
+export const OWN_STAMP = { logoMaxPx: 28, logoMinPx: 12, widthShare: 3, minPicturePx: 200 } as const;
+
+/** What the own stamp shows: the logo's address on this page's own origin, its size in pixels, its accessible name (brandLabel), the brand's link or null, and the corner. */
+export type OwnStamp = { src: string; width: number; height: number; label: string; link: string | null; corner: StampCorner };
+
+const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ESCAPES[c]);
+
+/**
+ * The own stamp's markup for a server-written page: the layer, the chip in its corner (a class,
+ * never a style), and the logo as a picture of this origin. With a link: one link to the brand's
+ * address in a new tab (no opener, no referrer, not followed by search engines), named by the
+ * label and the trial stamp's words for a new tab, its picture's own text empty. Without one: the
+ * chip alone, no link, the picture named by the label. Every value is escaped.
+ */
+export function ownStampHtml(s: OwnStamp): string {
+  const cls = `${STAMP_CLASS.link} ${STAMP_CLASS.own} ${STAMP_CORNER_CLASS[s.corner]}`;
+  const img = (alt: string) => `<img class="${STAMP_CLASS.logo}" src="${esc(s.src)}" alt="${esc(alt)}" width="${s.width}" height="${s.height}">`;
+  const chip =
+    s.link === null
+      ? `<span class="${cls}">${img(s.label)}</span>`
+      : `<a class="${cls}" href="${esc(s.link)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="${esc(s.label + STAMP_NEW_TAB)}">${img("")}</a>`;
+  return `<div class="${STAMP_CLASS.layer}">${chip}</div>`;
+}
+
+/**
  * The stamp's rules, the same on both kinds of page: in the player's stylesheet (after
  * src/player/player.css, scripts/player-bundle.ts) and in the shared pages' /s/stamp.css
  * (src/media-page.ts). A layer over the picture, sized by the picture (container units): the chip
  * grows a little with the picture, is never wider than a quarter of it, and on a picture narrower
- * than STAMP_NARROW_PX shows the mark alone. `ms-flip` puts it in the bottom left corner (the
- * player, when the hotspot or the always-on button is in the bottom right one), `ms-off` hides it
- * (when neither bottom corner is clear). Two classes on the link, so the player's own
- * ".dp a { font: inherit; color: inherit }" and the shared pages' ".stage img" never win.
+ * than STAMP_NARROW_PX shows the mark alone. A corner class puts it in that corner (the own
+ * stamp's chosen corner; the player, when the hotspot, the highlighted area or the always-on
+ * button is in its own one, src/player/layout.ts stampCorner), `ms-off` hides it (when no corner
+ * is clear). Two classes on the link, so the player's own ".dp a { font: inherit; color: inherit }"
+ * and the shared pages' ".stage img" never win. The own stamp's chip takes its height from the
+ * logo, at most OWN_STAMP.logoMaxPx tall and a third of the picture wide, and is left out on a
+ * picture under OWN_STAMP.minPicturePx wide.
  */
 export const STAMP_CSS = `/* The trial stamp (src/stamp.ts): a layer over the picture, sized by the picture. */
 .${STAMP_CLASS.layer} { position: absolute; inset: 0; z-index: 5; pointer-events: none; container: ms-pic / size; }
 .${STAMP_CLASS.layer} .${STAMP_CLASS.link} { --ms-h: clamp(16px, calc(14px + 0.78cqw), 24px); --ms-in: calc(var(--ms-h) * 0.42); position: absolute; right: var(--ms-in); bottom: var(--ms-in); box-sizing: border-box; display: flex; align-items: center; gap: calc(var(--ms-h) * 0.22); height: var(--ms-h); max-width: 25cqw; overflow: hidden; padding: 0 calc(var(--ms-h) * 0.36) 0 calc(var(--ms-h) * 0.2); border-radius: var(--radius-md); background: rgba(22, 18, 28, 0.72); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); line-height: 1; text-decoration: none; pointer-events: auto; }
 .${STAMP_CLASS.layer} .${STAMP_CLASS.link}:hover { background: rgba(22, 18, 28, 0.86); }
 .${STAMP_CLASS.layer} .${STAMP_CLASS.link}:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.flip} { right: auto; left: var(--ms-in); }
+.${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CORNER_CLASS.tl} { top: var(--ms-in); left: var(--ms-in); right: auto; bottom: auto; }
+.${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CORNER_CLASS.tr} { top: var(--ms-in); bottom: auto; }
+.${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CORNER_CLASS.bl} { right: auto; left: var(--ms-in); }
 .${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.off} { display: none; }
 .${STAMP_CLASS.link} .${STAMP_CLASS.mark} { display: block; flex: none; width: calc(var(--ms-h) * 0.7); height: calc(var(--ms-h) * 0.7); }
 .${STAMP_CLASS.link} .${STAMP_CLASS.word} { display: block; flex: none; width: auto; height: calc(var(--ms-h) * 0.62); max-width: none; max-height: none; }
 @container ms-pic (max-width: ${STAMP_NARROW_PX}px) { .${STAMP_CLASS.link} .${STAMP_CLASS.word} { display: none; } }
+/* The own stamp (src/workspace-brand.ts): the same chip around the workspace's logo. */
+.${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own} { --ms-logo: clamp(${OWN_STAMP.logoMinPx}px, calc(8px + 2cqw), ${OWN_STAMP.logoMaxPx}px); height: auto; max-width: calc(100cqw / ${OWN_STAMP.widthShare}); padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.3); }
+.${STAMP_CLASS.link}.${STAMP_CLASS.own} .${STAMP_CLASS.logo} { display: block; flex: none; width: auto; height: auto; max-width: calc(100cqw / ${OWN_STAMP.widthShare} - var(--ms-h) * 0.6); max-height: var(--ms-logo); }
+@container ms-pic (max-width: ${OWN_STAMP.minPicturePx - 0.02}px) { .${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own} { display: none; } }
 `;

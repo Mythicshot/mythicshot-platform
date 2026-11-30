@@ -97,7 +97,8 @@ import type { Hono } from "hono";
 import { accessNarrows, readOnlyRefusal } from "./billing.ts";
 import { noDisabledAccount } from "./accounts.ts";
 import { beforeCreditLineToo, creditSql } from "./credit.ts";
-import { beforeBrandToo, brandSql } from "./workspace-brand.ts";
+import { brandLevels, brandSql } from "./workspace-brand.ts";
+import type { BrandLevel } from "./brand-db.ts";
 import { linksUpSql } from "./removal-rules.ts";
 import { requireAuth, type Auth } from "./auth.ts";
 import { metered, SUBREQUEST_BUDGET } from "./budget.ts";
@@ -214,12 +215,13 @@ export async function tourForServing(deps: Deps, ref: { slug: string } | { id: s
   const value = bySlug ? ref.slug : ref.id;
   if (typeof value !== "string" || !(bySlug ? SLUG : TOUR_ID).test(value)) return null;
   type Row = { id: string; slug: string; workspace_id: string; access: Access; status: string; data: string | null; switching: number; enabled: number; live_keys: string; credit: number | null; brand: unknown };
-  const sql = (column: boolean, brand = column) =>
+  const sql = (column: boolean, brand: boolean | BrandLevel = column) =>
     servedSql(bySlug ? "slug" : "id", linksUpSql(deps.config, "t.workspace_id", deps.now()), creditSql(deps.config, "t.workspace_id", column), brandSql(deps.config, "t.workspace_id", brand));
   // On a database migration 0031 has not reached, the same call without the switch (src/credit.ts);
-  // on one 0032 has not reached, without the brand (src/workspace-brand.ts).
+  // on one 0032 has not reached, without the brand, and on one 0033 has not reached, without the
+  // own stamp (brandLevels, src/brand-db.ts).
   const row = await beforeCreditLineToo(
-    () => beforeBrandToo(() => deps.db.first<Row>(sql(true), [value]), () => deps.db.first<Row>(sql(true, false), [value])),
+    () => brandLevels((level) => deps.db.first<Row>(sql(true, level), [value])),
     () => deps.db.first<Row>(sql(false), [value]),
   );
   if (row === null) return null;

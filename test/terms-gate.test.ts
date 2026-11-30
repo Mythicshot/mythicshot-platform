@@ -193,6 +193,7 @@ const GATE: Record<string, Entry> = {
   "GET /api/v1/workspace/brand/logo": held("GET", "/api/v1/workspace/brand/logo"),
   "PUT /api/v1/workspace/brand/logo": held("PUT", "/api/v1/workspace/brand/logo"),
   "DELETE /api/v1/workspace/brand/logo": held("DELETE", "/api/v1/workspace/brand/logo"),
+  "PUT /api/v1/workspace/brand/stamp": held("PUT", "/api/v1/workspace/brand/stamp", { stamp: false, corner: "br" }),
   "GET /api/v1/billing": held("GET", "/api/v1/billing"),
   "POST /api/v1/billing/checkout": held("POST", "/api/v1/billing/checkout"),
   "POST /api/v1/billing/portal": held("POST", "/api/v1/billing/portal"),
@@ -372,8 +373,8 @@ describe("before the account agrees to the site's terms", () => {
     const id = await publish(w.deps);
     const before = await dumpAll(w.deps);
     const heldKeys = Object.keys(GATE).filter((k) => GATE[k].kind === "held");
-    // 56: the credit line's switch (src/credit.ts) adds its GET and its PUT; 61: the workspace's brand (src/workspace-brand.ts) its five.
-    expect(heldKeys.length).toBe(61);
+    // 56: the credit line's switch (src/credit.ts) adds its GET and its PUT; 61: the workspace's brand (src/workspace-brand.ts) its five; 62: the own stamp's PUT.
+    expect(heldKeys.length).toBe(62);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);

@@ -330,6 +330,19 @@ Have a PNG with a transparent background, a JPG, a GIF renamed to `.png` and a p
 - [ ] With the keyboard alone: Tab reaches "Choose a picture", "Remove", the address field, the two choices (arrow keys move between them), the picker, the code field and "Save" in that order; a screen reader reads the hint with "Choose a picture", the status line after each change, and the logo on a tour page as a link named after the workspace.
 - [ ] At 380 pixels wide and at 320 the card and the preview fit without a sideways scroll.
 
+### Your own stamp
+
+Use the same tour (one with a hotspot near each corner on some step), the shared image, a shared clip, and the logo from the brand card.
+
+- [ ] With no logo on the brand card, the card "Your own stamp" reads as the approved mockup: "Stamp" with "No stamp" (chosen) and "Your logo" greyed out with "Add a logo above first.", "Corner" with "Top left", "Top right", "Bottom left", "Bottom right" ("Bottom right" chosen, greyed out), and the hint "The stamp moves aside when a step points at that corner." The preview shows no stamp.
+- [ ] Send the logo on the brand card: "Your logo" can be chosen at once, without a reload. Choose it: the network panel shows one `PUT /api/v1/workspace/brand/stamp` with an `X-Csrf-Token` header, "Saved." appears, the corners can be used, and the preview shows the logo on a dark chip in the bottom right corner. Choose "Top left": another request, "Saved.", and the preview's stamp moves there.
+- [ ] The tour page: the logo on its dark chip in the top left corner of the picture, never taller than about 28 pixels nor wider than a third of the picture; clicking it opens the brand's address in a new tab. Step through: where the hotspot, the highlighted area or the tour's own button is in that corner, the stamp moves to the other end of the top edge, then to the bottom edge, and comes back on the next step; where every corner is taken it is not shown. In a phone-wide window the logo is smaller; embedded at 320 by 240 it is left out.
+- [ ] With the keyboard alone, Tab reaches the stamp after the tour's own button; a screen reader names it by the link's host name and "opens in a new tab".
+- [ ] The shared image's and clip's pages show the stamp in the same corner over the picture. "Open full size" and Download give the clean file, and a link preview (paste the link into a chat) shows no stamp. The console shows no policy refusal on any page.
+- [ ] Choose "No stamp": the tour page (within a minute) and the image page (at once) show no stamp. Choose "Your logo" again, then "Remove" the logo on the brand card: the stamp is gone from every page, "Your logo" is greyed out again, and choosing a logo once more brings the stamp back in the same corner.
+- [ ] A workspace on its trial sees the card's fields greyed out with "A trial shows the Mythicshot stamp. Your own stamp comes with Mythicshot Essentials." and "See the plans", and the preview shows the Mythicshot stamp; its pages show the Mythicshot stamp and never its own. A Mythicshot Personal workspace sees "Your own stamp comes with Mythicshot Essentials." with no link.
+- [ ] At 380 pixels wide and at 320 the card fits without a sideways scroll, the four corners two by two.
+
 ## The Account page
 
 This part folds in the account page's checks that used to be in [the sign-in pages' check](signin-browser-check.md): the account page is a dashboard page now, and its storage block is the Storage page above. Sign in in the other browser too (a new link from the test tool, as in "Set up" step 4 of the sign-in pages' check).

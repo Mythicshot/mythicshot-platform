@@ -56,6 +56,11 @@
 // address alone, which sets the logo's box and, with one colour, the colour of the page's links
 // in each colour scheme where it is readable.
 // A page without a brand is byte for byte as before.
+//
+// The workspace's own stamp (src/workspace-brand.ts, src/stamp.ts) comes in the same JSON: its
+// logo on the trial stamp's chip in the corner it chose, drawn over the picture with the trial
+// stamp's stylesheet, never on a trial's page (pageStamp: the trial stamp wins), and never in the
+// file, Download or the link preview's picture. Its page is cached as any other page.
 import type { Context, Hono } from "hono";
 import { creditOf, type Credit } from "./credit.ts";
 import { brandCssPath, brandLabel, brandLogoPath, brandOf, shownSize, type Brand } from "./workspace-brand.ts";
@@ -70,7 +75,7 @@ import { RESTRICTED_CACHE, SHARED_LINE, guarded } from "./restricted.ts";
 import { provedMediaEmail } from "./viewers.ts";
 import { capRange, parseRange, partsCovered, rangeStream, type FilePart } from "./media-serve.ts";
 import { escapeHtml, matchesEtag } from "./page.ts";
-import { STAMP_CSS, stampHtml } from "./stamp.ts";
+import { OWN_STAMP, STAMP_CSS, ownStampHtml, pageStamp, stampHtml } from "./stamp.ts";
 import type { Config, Deps } from "./ports.ts";
 import { formatBytes } from "./usage.ts";
 
@@ -278,6 +283,20 @@ function brandMark(brand: Brand | null): string {
   return `<a class="brand" href="${esc(brand.link)}" target="_blank" rel="noopener noreferrer nofollow">${img}</a>`;
 }
 
+/**
+ * The stamp over the picture, as markup: the trial stamp where it applies, else the workspace's
+ * own stamp (its logo from the media address, at most OWN_STAMP.logoMaxPx tall in its attributes,
+ * which the stylesheet holds to the picture's width), else none.
+ */
+function stampOver(credit: Credit, brand: Brand | null): string | null {
+  const which = pageStamp(credit.stamp, brand?.stamp ?? null);
+  if (which === null) return null;
+  if (which === "trial") return stampHtml();
+  if (brand === null || brand.logo === null) return null;
+  const size = shownSize(brand.logo, OWN_STAMP.logoMaxPx, SHARE_LOGO_SIZE.maxWidth * 2);
+  return ownStampHtml({ src: brandLogoPath(brand.logo, "media"), width: size.width, height: size.height, label: brandLabel(brand), link: brand.link, corner: which.own });
+}
+
 /** What a page shows when nothing says otherwise: the credit line, no stamp, as every page did before. */
 const LINE_ONLY: Credit = { line: true, stamp: false };
 
@@ -304,6 +323,7 @@ export function sharePageHtml(item: ShareItem, origin: string, viewer?: string, 
   const lines = [`<p class="d">${esc(detailsLine(item))}</p>`];
   if (item.kind === "clip") lines.push(`<p class="d">${esc(mp4 ? SHARE_TEXT.loopMp4 : SHARE_TEXT.loopGif)}</p>`);
   const open = item.kind === "image" ? SHARE_TEXT.openFull : SHARE_TEXT.openFile;
+  const stamp = stampOver(credit, brand);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -311,11 +331,11 @@ ${HEAD}
 <title>${esc(title)}</title>
 ${viewer === undefined ? previewTags(item, title, origin) : `<link rel="stylesheet" href="${MEDIA_SHARED_CSS_PATH}">`}
 <link rel="stylesheet" href="${SHARE_CSS_PATH}">
-${brandCss}${credit.stamp ? `<link rel="stylesheet" href="${STAMP_CSS_PATH}">\n` : ""}${mp4 ? `<script src="${SHARE_JS_PATH}" defer></script>\n` : ""}</head>
+${brandCss}${stamp !== null ? `<link rel="stylesheet" href="${STAMP_CSS_PATH}">\n` : ""}${mp4 ? `<script src="${SHARE_JS_PATH}" defer></script>\n` : ""}</head>
 <body>
 <header class="top">${brandMark(brand)}<span class="who">${esc(item.kind === "image" ? SHARE_TEXT.sharedImage : SHARE_TEXT.sharedClip)}</span></header>
 <main>
-<div class="stage">${credit.stamp ? `<div class="ms-pic">${stage}${stampHtml()}</div>` : stage}</div>
+<div class="stage">${stamp !== null ? `<div class="ms-pic">${stage}${stamp}</div>` : stage}</div>
 <div class="meta"><div><h1>${esc(title)}</h1>${lines.join("")}</div><div class="acts"><a class="btn" href="${esc(file)}">${esc(open)}</a><a class="btn" href="${esc(pagePath(item) + "/download")}">${esc(SHARE_TEXT.download)}</a></div></div>
 </main>
 ${viewer === undefined ? "" : `<p class="dp-shared">${esc(SHARED_LINE.before)}${esc(viewer)} · <a href="${esc(pagePath(item) + "/signout")}">${esc(SHARED_LINE.notYou)}</a></p>\n`}${credit.line ? `${FOOT}\n` : ""}</body>

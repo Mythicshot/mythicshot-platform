@@ -293,7 +293,8 @@ describe("the fill", () => {
     // 57: the audit trim's audit_trimmed (one row per run that deleted anything) and the hold's audit_hold_on and audit_hold_off (an operator's command each), all rarer than a day's sign-ins, so the profiles need no rate of their own for them either.
     // 58: the credit line's switch, credit_line_changed (src/credit.ts), one row per change a person makes on the Settings page; scripts/measure-db.ts writes it for every fifth workspace, rarer than a day's sign-ins.
     // 61: the workspace's brand, brand_changed, brand_logo_set and brand_logo_removed (src/workspace-brand.ts), one row per change a person makes on the Settings page; scripts/measure-db.ts writes the first two for every fifth workspace, and a removal is rarer still.
-    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(61);
+    // 62: the own stamp, brand_stamp_changed (src/workspace-brand.ts), one row per change of its choice or corner on the Settings page; scripts/measure-db.ts writes it for the same fifth of the workspaces, a one-off change too.
+    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(62);
   });
 
   it("deletes and makes again the tours of a share of the workspaces with --churn, and the rows still pass every check", async () => {

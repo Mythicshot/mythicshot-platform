@@ -241,8 +241,8 @@ describe("migration 0030 on a database with billing rows", () => {
     await before.deps.db.run("INSERT INTO workspace (id, name, created_at, billing_trial, checkout_session_id, checkout_created_at) VALUES (?, 'Trial', 1, 1, ?, 2)", [ws2, cs]);
     await before.deps.db.run("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, plan) VALUES (?, ?, 2, ?, 'monthly')", [cs, ws2, T0 + DAY]);
     const old = await before.deps.db.all<Json>("SELECT * FROM workspace ORDER BY id");
-    // 0031 (the credit line's switch, one nullable column too) follows it.
-    expect(await before.migrate()).toEqual(["0030_personal_plan.sql", "0031_credit_line.sql", "0032_brand.sql"]);
+    // 0031 (the credit line's switch, one nullable column too) follows it, then 0032 (the brand) and 0033 (the own stamp), whose columns are null on every row.
+    expect(await before.migrate()).toEqual(["0030_personal_plan.sql", "0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql"]);
     const after = await before.deps.db.all<Json>("SELECT * FROM workspace ORDER BY id");
     // The brand's nine columns (migration 0032, src/workspace-brand.ts) are null on every row too.
     const withoutBrand = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).filter(([k, v]) => !(k.startsWith("brand_") && (expect(v, k).toBeNull(), true))));
