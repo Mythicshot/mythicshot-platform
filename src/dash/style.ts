@@ -49,7 +49,7 @@ export const SETTINGS_SKETCH_CSS = `/* The preview's sketch of a tour page: a da
 .pv-made { margin: 10px 0 0; text-align: center; font-size: 11px; opacity: .7; }
 .pv-made span { text-decoration: underline; }
 .pv-made[hidden] { display: none; }
-.pv-stamp { position: absolute; display: inline-flex; align-items: center; padding: 4px 7px; border-radius: var(--radius-sm); background: rgba(22, 18, 28, 0.72); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); }
+.pv-stamp { position: absolute; display: inline-flex; align-items: center; padding: 4px 9px; border-radius: var(--radius-pill); background: rgba(22, 18, 28, 0.72); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); }
 .pv-stamp[hidden] { display: none; }
 .pv-stamp.br { right: 6px; bottom: 6px; }
 .pv-stamp.bl { left: 6px; bottom: 6px; }

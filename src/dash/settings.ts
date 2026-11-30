@@ -25,7 +25,7 @@
 // at once (DELETE). "Save" sends the link and the colour choice (PUT /api/v1/workspace/brand). The
 // colour picker and its code field follow each other. Every success says "Saved."; a failure says
 // the dashboard's failure sentence, and for a refused picture one sentence more (BRAND_PICTURE_WORDS,
-// not yet approved). A workspace whose plan shows no brand sees the card's fields made inert, and
+// approved on 2026-11-30). A workspace whose plan shows no brand sees the card's fields made inert, and
 // a lock line with "See the plans" for a trial and a lapsed subscription (not for Personal). The
 // stored brand is shown all the same: nothing is lost. The preview's logo is the session's own
 // logo address; its colour is set through the CSSOM, never as markup.
@@ -121,10 +121,9 @@ export const BRAND_WORDS = {
 } as const;
 
 /**
- * UNAPPROVED wording: the one sentence said after the failure sentence for a picture the server
+ * Approved wording (2026-11-30): the one sentence said after the failure sentence for a picture the server
  * refused, by its answer's `error`: not a PNG or JPG by its bytes (bad_image), over 200,000 bytes
- * (too_large), or more than the workspace's storage has room for (storage_full). Proposed by the
- * builder; the owner has not approved them yet.
+ * (too_large), or more than the workspace's storage has room for (storage_full).
  */
 export const BRAND_PICTURE_WORDS = {
   bad_image: "That file is not a PNG or JPG picture.",
@@ -151,8 +150,8 @@ export const STAMP_WORDS = {
 } as const;
 
 /**
- * UNAPPROVED wording: the line under "Your logo" while it is stored as chosen but no logo is set
- * (removing the logo keeps the choice). Proposed by the builder; the owner has not approved it yet.
+ * Approved wording (2026-11-30): the line under "Your logo" while it is stored as chosen but no logo is set
+ * (removing the logo keeps the choice).
  */
 export const STAMP_KEPT_WORDS = "Your logo stays chosen, and the stamp comes back when you add a logo.";
 

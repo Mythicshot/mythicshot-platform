@@ -193,8 +193,8 @@ describe("the brand's components", () => {
       for (const m of css.matchAll(/\n([^\n{]*)\{([^}]*border-radius: ([^;]+);[^}]*)\}/g)) {
         const [selector, , radius] = [m[1], m[2], m[3].trim()];
         expect(["var(--radius-sm)", "var(--radius-md)", "var(--radius-lg)", "var(--radius-pill)", "inherit", "50%", "0"], `${what}: ${selector}`).toContain(radius);
-        // The Settings page's preview toggle and its sketch's button are pills, as the approved mockup (Plan 15) has them.
-        if (radius === "var(--radius-pill)") expect(selector, what).toMatch(/\.(tag|chip|badge|dot)\b|progress|meter|mini|\.dp-tick|\.dp-dots|^\.pv-toggle |^\.pv-next /);
+        // The Settings page's preview toggle and its sketch's button are pills, as the approved mockup (Plan 15) has them. The stamp and its sketch are pills since 0.1.92, as Alex asked on 2026-11-30.
+        if (radius === "var(--radius-pill)") expect(selector, what).toMatch(/\.(tag|chip|badge|dot)\b|progress|meter|mini|\.dp-tick|\.dp-dots|^\.pv-toggle |^\.pv-next |^\.pv-stamp |\.ms-stamp /);
       }
     }
   });

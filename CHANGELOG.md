@@ -2,6 +2,12 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.92 (2026-11-30)
+
+- The stamp on tours, images and clips is a pill, with fully round ends. This covers the Mythicshot stamp, a workspace's own stamp, and the small sketch of it on the Settings page.
+- The own stamp keeps a little more room at its sides, so the round ends never cut a corner of a logo. A very wide logo is drawn up to 7 px narrower than before.
+- Nothing else changes: the stamp's place, size, link and when it shows are as they were.
+
 ## 0.1.91 (2026-11-30)
 
 - The second piece of uploads straight to storage: the file store can, where it is able to, make an address for one upload and look at what landed (its real size, the checksum the storage kept, its first bytes, and any label an uploader attached). No route uses it yet, so nothing changes for anyone.

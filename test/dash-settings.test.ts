@@ -108,7 +108,7 @@ const SETTINGS_WORDING = [
   "Your logo",
   "The logo above, on a small dark chip. It links where the logo leads.",
   "Add a logo above first.",
-  // UNAPPROVED wording (STAMP_KEPT_WORDS), shown only while "Your logo" stays chosen with no logo.
+  // Approved wording (STAMP_KEPT_WORDS, 2026-11-30), shown only while "Your logo" stays chosen with no logo.
   "Your logo stays chosen, and the stamp comes back when you add a logo.",
   "Corner",
   "Top left",
@@ -292,7 +292,7 @@ describe("the Settings page", () => {
     expect(SETTINGS_JS).toContain("Object.prototype.hasOwnProperty.call(LOCKS, d.locked)");
   });
 
-  it("the brand card: its lock line's one sentence, the three sentences for a refused picture in one constant (marked UNAPPROVED wording in src/dash/settings.ts), and a real file input for PNG and JPG", () => {
+  it("the brand card: its lock line's one sentence, the three sentences for a refused picture in one constant (approved on 2026-11-30), and a real file input for PNG and JPG", () => {
     expect(BRAND_WORDS.lock).toBe("Your own logo and colour come with Mythicshot Essentials.");
     expect(Object.keys(BRAND_PICTURE_WORDS).sort()).toEqual(["bad_image", "storage_full", "too_large"]);
     expect(SETTINGS_JS).toContain(`var PICTURE = ${JSON.stringify(BRAND_PICTURE_WORDS)};`);

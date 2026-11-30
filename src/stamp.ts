@@ -81,7 +81,7 @@ export function stampHtml(): string {
  * picture less paddingPx (more than the chip's padding at any size); a browser without container units keeps 28 px by fallbackLogoPx
  * for the logo and fallbackChipPx for the chip.
  */
-export const OWN_STAMP = { logoMaxPx: 28, logoMinPx: 12, widthShare: 3, minPicturePx: 200, paddingPx: 15, fallbackLogoPx: 120, fallbackChipPx: 140 } as const;
+export const OWN_STAMP = { logoMaxPx: 28, logoMinPx: 12, widthShare: 3, minPicturePx: 200, paddingPx: 22, fallbackLogoPx: 120, fallbackChipPx: 140 } as const;
 
 /** What the own stamp shows: the logo's address on this page's own origin, its size in pixels, its accessible name (brandLabel), the brand's link or null, and the corner. */
 export type OwnStamp = { src: string; width: number; height: number; label: string; link: string | null; corner: StampCorner };
@@ -119,9 +119,9 @@ export function ownStampHtml(s: OwnStamp): string {
  * logo, at most OWN_STAMP.logoMaxPx tall and a third of the picture wide, and is left out on a
  * picture under OWN_STAMP.minPicturePx wide.
  */
-export const STAMP_CSS = `/* The trial stamp (src/stamp.ts): a layer over the picture, sized by the picture. */
+export const STAMP_CSS = `/* The trial stamp (src/stamp.ts): a layer over the picture, sized by the picture. The chip is a pill. */
 .${STAMP_CLASS.layer} { position: absolute; inset: 0; z-index: 5; pointer-events: none; container: ms-pic / size; }
-.${STAMP_CLASS.layer} .${STAMP_CLASS.link} { --ms-h: clamp(16px, calc(14px + 0.78cqw), 24px); --ms-in: calc(var(--ms-h) * 0.42); position: absolute; right: var(--ms-in); bottom: var(--ms-in); box-sizing: border-box; display: flex; align-items: center; gap: calc(var(--ms-h) * 0.22); height: var(--ms-h); max-width: 25cqw; overflow: hidden; padding: 0 calc(var(--ms-h) * 0.36) 0 calc(var(--ms-h) * 0.2); border-radius: var(--radius-md); background: rgba(22, 18, 28, 0.72); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); line-height: 1; text-decoration: none; pointer-events: auto; }
+.${STAMP_CLASS.layer} .${STAMP_CLASS.link} { --ms-h: clamp(16px, calc(14px + 0.78cqw), 24px); --ms-in: calc(var(--ms-h) * 0.42); position: absolute; right: var(--ms-in); bottom: var(--ms-in); box-sizing: border-box; display: flex; align-items: center; gap: calc(var(--ms-h) * 0.22); height: var(--ms-h); max-width: 25cqw; overflow: hidden; padding: 0 calc(var(--ms-h) * 0.42) 0 calc(var(--ms-h) * 0.26); border-radius: var(--radius-pill); background: rgba(22, 18, 28, 0.72); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); line-height: 1; text-decoration: none; pointer-events: auto; }
 .${STAMP_CLASS.layer} .${STAMP_CLASS.link}:hover { background: rgba(22, 18, 28, 0.86); }
 .${STAMP_CLASS.layer} .${STAMP_CLASS.link}:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CORNER_CLASS.tl} { top: var(--ms-in); left: var(--ms-in); right: auto; bottom: auto; }
@@ -131,12 +131,12 @@ export const STAMP_CSS = `/* The trial stamp (src/stamp.ts): a layer over the pi
 .${STAMP_CLASS.link} .${STAMP_CLASS.mark} { display: block; flex: none; width: calc(var(--ms-h) * 0.7); height: calc(var(--ms-h) * 0.7); }
 .${STAMP_CLASS.link} .${STAMP_CLASS.word} { display: block; flex: none; width: auto; height: calc(var(--ms-h) * 0.62); max-width: none; max-height: none; }
 @container ms-pic (max-width: ${STAMP_NARROW_PX}px) { .${STAMP_CLASS.link} .${STAMP_CLASS.word} { display: none; } }
-/* The own stamp (src/workspace-brand.ts): the same chip around the workspace's logo. Fixed sizes first, which a browser without container units keeps; then the sizes by the picture, written out with no custom property, so a browser that cannot read them drops them whole. Hidden until its logo has loaded (ms-ready). */
-.${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own} { height: auto; max-width: ${OWN_STAMP.fallbackChipPx}px; max-width: calc(100cqw / ${OWN_STAMP.widthShare}); padding: 4px 6px; padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.3); }
+/* The own stamp (src/workspace-brand.ts): the same chip around the workspace's logo, with more room at the sides, so the round ends never cut a corner of the logo. Fixed sizes first, which a browser without container units keeps; then the sizes by the picture, written out with no custom property, so a browser that cannot read them drops them whole. Hidden until its logo has loaded (ms-ready). */
+.${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own} { height: auto; max-width: ${OWN_STAMP.fallbackChipPx}px; max-width: calc(100cqw / ${OWN_STAMP.widthShare}); padding: 4px 9px; padding: calc(var(--ms-h) * 0.22) calc(var(--ms-h) * 0.45); }
 .${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own}:not(.${STAMP_CLASS.ready}) { visibility: hidden; }
 .${STAMP_CLASS.link}.${STAMP_CLASS.own} .${STAMP_CLASS.logo} { display: block; flex: none; width: auto; height: auto; max-height: ${OWN_STAMP.logoMaxPx}px; max-width: ${OWN_STAMP.fallbackLogoPx}px; max-height: clamp(${OWN_STAMP.logoMinPx}px, calc(8px + 2cqw), ${OWN_STAMP.logoMaxPx}px); max-width: calc(100cqw / ${OWN_STAMP.widthShare} - ${OWN_STAMP.paddingPx}px); }
 @container ms-pic (max-width: ${OWN_STAMP.minPicturePx - 0.02}px) { .${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own} { display: none; } }
-@supports not (container-type: size) { .${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own} { max-width: ${OWN_STAMP.fallbackChipPx}px; padding: 4px 6px; } .${STAMP_CLASS.link}.${STAMP_CLASS.own} .${STAMP_CLASS.logo} { max-height: ${OWN_STAMP.logoMaxPx}px; max-width: ${OWN_STAMP.fallbackLogoPx}px; } }
+@supports not (container-type: size) { .${STAMP_CLASS.layer} .${STAMP_CLASS.link}.${STAMP_CLASS.own} { max-width: ${OWN_STAMP.fallbackChipPx}px; padding: 4px 9px; } .${STAMP_CLASS.link}.${STAMP_CLASS.own} .${STAMP_CLASS.logo} { max-height: ${OWN_STAMP.logoMaxPx}px; max-width: ${OWN_STAMP.fallbackLogoPx}px; } }
 `;
 
 /**
