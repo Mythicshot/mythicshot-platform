@@ -2,6 +2,15 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.93 (2026-11-30)
+
+- The third piece of uploads straight to storage: a record of every upload address handed out (migration 0034), so every file that could land in storage has a name on record before it can arrive. No route hands out an address yet, so nothing changes for anyone.
+- A handed-out address counts toward the workspace's storage until its file has landed or no write can land under it any more, also when its file was removed early. One step or part gets at most three addresses an hour.
+- A step the server already holds a file for, or that a replace reuses, takes no such address.
+- Addresses that were never used are cleaned up in two passes an hour apart: with each new upload, in the Cloudflare version's scheduled step, and in the hosting version's daily storage sweep. A row that cannot be read is written to the audit record (`direct_put_unreadable`) and removed, and can never stop a run or an account removal.
+- Deleting an account that was handed addresses in the last hour answers "in progress" with one sentence saying to delete it once more after an hour. The billing sweep's removal waits the same way and finishes on a later run.
+- Known limit, as with today's replace: while a replace upload is open, the newest part of each step is not yet counted (at most 8 steps of 2 MB per open replace).
+
 ## 0.1.92 (2026-11-30)
 
 - The stamp on tours, images and clips is a pill, with fully round ends. This covers the Mythicshot stamp, a workspace's own stamp, and the small sketch of it on the Settings page.

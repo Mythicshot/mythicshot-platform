@@ -249,6 +249,7 @@ describe("the fill", () => {
     "workspace.checkout_session_id", "workspace.checkout_created_at", // cleared once the checkout is linked
     "upload.tour_id", "upload.logo_key", "upload.logo_bytes", "upload.closing_at", "upload.replaces_chapter_id", "upload.base_revision", "upload.logo_declared_bytes", // an open upload of a new tour without a logo
     "billing_warning.export_hold_since", // a download that held a removal back
+    "direct_put.landed_at", "direct_put.landed_by", "direct_put.deleted_at", "direct_put.removed_at", // the upload addresses of an open upload's steps still to come: live, neither used nor cleaned yet
   ]);
 
   it("sets the Personal plan's columns (migration 0030) in every fill of four workspaces, whatever the seed", async () => {
@@ -294,7 +295,7 @@ describe("the fill", () => {
     // 58: the credit line's switch, credit_line_changed (src/credit.ts), one row per change a person makes on the Settings page; scripts/measure-db.ts writes it for every fifth workspace, rarer than a day's sign-ins.
     // 61: the workspace's brand, brand_changed, brand_logo_set and brand_logo_removed (src/workspace-brand.ts), one row per change a person makes on the Settings page; scripts/measure-db.ts writes the first two for every fifth workspace, and a removal is rarer still.
     // 62: the own stamp, brand_stamp_changed (src/workspace-brand.ts), one row per change of its choice or corner on the Settings page; scripts/measure-db.ts writes it for the same fifth of the workspaces, a one-off change too.
-    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(62);
+    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(63); // +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
   });
 
   it("deletes and makes again the tours of a share of the workspaces with --churn, and the rows still pass every check", async () => {

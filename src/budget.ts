@@ -23,7 +23,7 @@
 import { DIRECT_INSPECT_CALLS } from "./direct.ts";
 import type { Mailer } from "./mail.ts";
 import type { Stripe } from "./stripe.ts";
-import { deferOf, mailOf, type Db, type Deps, type DirectStore, type FileStore } from "./ports.ts";
+import { deferOf, mailOf, type Db, type Deps, type DirectObjects, type DirectStore, type FileStore } from "./ports.ts";
 
 /** The real limit on Cloudflare's free plan: subrequests per request. */
 export const FREE_PLAN_SUBREQUESTS = 50;
@@ -103,6 +103,16 @@ export function metered(deps: Deps, onIdle?: () => void): Meter {
           presignPut: (args) => d.presignPut(args),
           inspect: (key, want) => ((n += DIRECT_INSPECT_CALLS), d.inspect(key, want)),
           remove: (key) => (n++, d.remove(key)),
+        };
+        return counted;
+      },
+      // The remover alone: the same counts.
+      get directObjects() {
+        const o = deps.directObjects;
+        if (o === undefined) return undefined;
+        const counted: DirectObjects = {
+          inspect: (key, want) => ((n += DIRECT_INSPECT_CALLS), o.inspect(key, want)),
+          remove: (key) => (n++, o.remove(key)),
         };
         return counted;
       },

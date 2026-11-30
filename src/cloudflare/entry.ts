@@ -19,7 +19,7 @@ import { DEFER_FAILED, type Config, type Deps } from "../ports.ts";
 import { setupCodeFromEnv } from "../setup.ts";
 import { allowanceFromSetting } from "../usage.ts";
 import { D1Db } from "./db.ts";
-import { R2DirectStore, R2FileStore } from "./files.ts";
+import { R2DirectObjects, R2DirectStore, R2FileStore } from "./files.ts";
 import { directSettings, type DirectSigning } from "../direct.ts";
 import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, workerMailSettings, type WorkerMailEnv, type WorkerMailOptions } from "./mail.ts";
 
@@ -179,8 +179,11 @@ export function depsFromEnv(
     now: () => Date.now(),
     ...(mail === null ? {} : { mail }),
     ...(billing === null ? {} : { stripe: stripeOverFetch(billing.apiKey) }),
-    // Uploads straight to the private bucket (Plan 7a): only with all four signing settings. No route uses it yet.
+    // Uploads straight to the private bucket (Plan 7a): signing only with all four signing settings. No route uses it yet.
     ...(signing === null ? {} : { direct: new R2DirectStore(env.DRAFTS, signing) }),
+    // Looking at and removing objects under a direct key needs only the binding: always there, so the
+    // clean-up and every removal of a handed-out address go on whatever the signing settings say.
+    directObjects: new R2DirectObjects(env.DRAFTS),
     ...(ctx === undefined
       ? {}
       : {
@@ -420,9 +423,10 @@ export function scheduledPartsFor(env: WorkerEnv & { BILLING_REMOVAL?: unknown }
 }
 
 /**
- * The scheduled handler's steps, in order: the monitor, the billing sweep and the storage sweep on
+ * The scheduled handler's steps, in order: the monitor, the billing sweep, the storage sweep and the
+ * clean-up of unused upload addresses (src/direct-record.ts; nothing without the signing settings) on
  * one meter (scheduledPartsFor), then the audit trim with what they left (`used` follows the
- * meter). With settings that cannot be used, each of the three says so in one line and does nothing.
+ * meter). With settings that cannot be used, each of the four says so in one line and does nothing.
  */
 export function scheduledStepsFor(env: WorkerEnv & { BILLING_REMOVAL?: unknown }): ScheduledStep[] {
   const parts = scheduledPartsFor(env);
@@ -445,6 +449,7 @@ export function scheduledStepsFor(env: WorkerEnv & { BILLING_REMOVAL?: unknown }
     step("the monitor", "monitor: a setting cannot be used; nothing was checked", (p) => p.monitor()),
     step("the billing sweep", "billing sweep: a setting cannot be used; nothing was swept", (p) => p.billing()),
     step("the storage sweep", "storage sweep: a setting cannot be used; nothing was swept", (p) => p.storage()),
+    step("the upload clean-up", "upload clean-up: a setting cannot be used; nothing was cleaned up", (p) => p.direct()),
     { name: "the audit trim", run: (e, used) => scheduledAuditTrim(e, used) },
   ];
 }
@@ -456,7 +461,7 @@ export async function scheduledAll(env: WorkerEnv & { BILLING_REMOVAL?: unknown 
     console.error("monitor: a setting cannot be used; nothing was checked");
     return null;
   }
-  for (const run of [parts.monitor, parts.billing, parts.storage]) {
+  for (const run of [parts.monitor, parts.billing, parts.storage, parts.direct]) {
     try {
       await run();
     } catch {

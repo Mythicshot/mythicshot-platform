@@ -28,7 +28,10 @@ import { auditStatement, type AuditEntry } from "../src/audit.ts";
 import { newWorkspaceStatement, type BillingSettings } from "../src/billing-rules.ts";
 import { parseManifest, type Manifest, type Note } from "../src/manifest.ts";
 import { PART_BYTES, partsOf } from "../src/media.ts";
+import { DIRECT_LIFETIME_SECONDS } from "../src/direct.ts";
+import { MAX_OPEN_PUTS, SIGN_MARGIN_MS } from "../src/direct-record.ts";
 import { NodeDb } from "../src/node/db.ts";
+import { claimedStepKey } from "../src/object-keys.ts";
 import { migrate } from "../src/node/migrate.ts";
 import type { Deps } from "../src/ports.ts";
 import { buildSnapshot, type DraftRow } from "../src/publish.ts";
@@ -350,7 +353,7 @@ function fillMonitor(f: Filler, rng: Rng, ctx: Ctx): void {
     const day = new Date(NOW - d * DAY).toISOString().slice(0, 10);
     for (const side of ["private", "public"]) f.put("monitor_note", "INSERT INTO monitor_note (key, value, at) VALUES (?, '1', ?)", [`pass:${side}:${day}`, NOW - d * DAY], true);
   }
-  for (const job of ["billing-sweep", "storage-sweep", "monitor"]) {
+  for (const job of ["billing-sweep", "storage-sweep", "monitor", "direct-sweep"]) {
     f.put("job_run", "INSERT INTO job_run (job, last_ran_at, last_ended_at) VALUES (?, ?, ?)", [job, NOW - 3_600_000, NOW - 3_500_000]);
   }
   f.put("mail_outcome", "INSERT INTO mail_outcome (id, last_tried_at, last_ok_at, last_failed_at, failed_in_a_row) VALUES (1, ?, ?, ?, 0)", [NOW - 60_000, NOW - 60_000, NOW - 5 * DAY]);
@@ -737,6 +740,18 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
       const s = m.steps[n - 1];
       f.put("upload_step", "INSERT INTO upload_step (upload_id, n, image_key, bytes, stored_at, claim, claimed_at, sha256, reused) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)", [
         up, n, `u/${up}/step-${String(n).padStart(3, "0")}.${s.image.slice(-3)}`, s.bytes, at + n * 2_000, rng.hex(24), at + n * 2_000 - 500, ids.hash(rng),
+      ]);
+    }
+    // The upload addresses (migration 0034, src/direct-record.ts) of the steps still to come, as an
+    // upload sent straight to the store holds them: at most MAX_OPEN_PUTS at a time. Made from the
+    // values above, with no draw of their own, so every other row of the fill is as it was.
+    for (let n = sent + 1; n <= Math.min(m.steps.length, sent + MAX_OPEN_PUTS); n++) {
+      const s = m.steps[n - 1];
+      const type = s.image.endsWith(".png") ? "png" : "jpg";
+      const claim = `${up.slice(3, 25)}${String(n % 100).padStart(2, "0")}`;
+      const made = NOW - 30_000;
+      f.put("direct_put", "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'upload', ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+        `put_${claim}`, ws, up, n, claim, claimedStepKey(up, n, claim, type), Math.min(2_000_000, Math.max(1, s.bytes)), `${ws.slice(3)}${up.slice(3)}${ws.slice(3)}`.slice(0, 64), type === "png" ? "image/png" : "image/jpeg", made, made + DIRECT_LIFETIME_SECONDS * 1000 + SIGN_MARGIN_MS,
       ]);
     }
   }

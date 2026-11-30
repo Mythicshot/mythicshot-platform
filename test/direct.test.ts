@@ -285,6 +285,8 @@ describe("the Worker's signing settings", () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const deps = entry.depsFromEnv(bindings(), null);
     expect("direct" in deps).toBe(false);
+    // Removing and looking at direct objects needs only the binding: there with no signing at all (card U3).
+    expect([typeof deps.directObjects?.remove, typeof deps.directObjects?.inspect, "presignPut" in (deps.directObjects ?? {})]).toEqual(["function", "function", false]);
     expect(err).not.toHaveBeenCalled();
   });
 
@@ -299,6 +301,7 @@ describe("the Worker's signing settings", () => {
     expect(String(checked.signing.credentials.secret)).toBe("[hidden]");
     const deps = entry.depsFromEnv({ ...bindings(), ...FOUR }, null);
     expect(typeof deps.direct?.presignPut).toBe("function");
+    expect(typeof deps.directObjects?.remove).toBe("function");
     expect(JSON.stringify(deps.direct)).not.toContain(SECRET);
   });
 
@@ -319,6 +322,8 @@ describe("the Worker's signing settings", () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     const deps = entry.depsFromEnv({ ...bindings(), ...FOUR, R2_ACCESS_KEY_ID: undefined }, null);
     expect("direct" in deps).toBe(false);
+    // A broken signing setting never takes the remover away: the clean-up and every removal go on.
+    expect(typeof deps.directObjects?.remove).toBe("function");
     for (const call of err.mock.calls) expect(String(call[0])).not.toContain(SECRET);
   });
 });
