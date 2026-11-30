@@ -20,6 +20,11 @@
 //   (clips), each with all of the above for its items in every state; an item still being
 //   sent counts in its kind's part, never in uploads_in_progress, which stays the tours'
 //   uploads alone.
+// - every handed-out upload address (Plan 7a, migration 0034, src/direct-record.ts) that is neither
+//   landed nor cleaned (directCountedBytes): an item's always, beside its declared bytes, in its
+//   kind's part; a tour upload's only once that upload is closing or gone, in uploads_in_progress,
+//   since an open upload's reservation already holds its declared bytes. A workspace with no such
+//   row counts exactly what it counted before.
 // Not counted: published copies (no size is recorded for them), pictures a replace took
 // out and files of a deleted tour that still wait to be cleaned up, uploads that are
 // closing, and upload_step.bytes (the reservation already holds the declared bytes). Two
@@ -41,6 +46,7 @@ import type { Deps, Value } from "./ports.ts";
 import { LOGO_RULE } from "./sniff.ts";
 import { allowanceSqlOf } from "./billing-rules.ts";
 import { beforeBrandToo } from "./brand-db.ts";
+import { DIRECT_UPLOAD_BYTES_SQL, beforeDirectToo, directMediaBytesSql, withoutDirectBytes } from "./direct-record.ts";
 
 /** The line shown when STORAGE_ALLOWANCE_BYTES cannot be used. It never repeats the value. */
 const BAD_SETTING = "STORAGE_ALLOWANCE_BYTES is not a number of bytes. Write digits only, such as 1073741824, or leave it out for no limit.";
@@ -81,15 +87,23 @@ const LOGOS = `((SELECT coalesce(sum(t.logo_bytes), 0) FROM tour t WHERE t.works
 /**
  * Runs a statement built with USED_SQL or USAGE_COLUMNS, and on a database migration 0032 has not
  * reached (there is no logo to count) the same statement with the workspace's logo counted as
- * nothing (isBeforeBrand, src/brand-db.ts). One call, or two only on such a database.
+ * nothing (isBeforeBrand, src/brand-db.ts); on one migration 0034 has not reached (no upload address
+ * was ever recorded) the same with those addresses counted as nothing (isBeforeDirect,
+ * src/direct-record.ts). One call on a database with both; more only on one without.
  */
 export function beforeBrandBytes<T>(sql: string, run: (sql: string) => Promise<T>): Promise<T> {
-  return beforeBrandToo(
-    () => run(sql),
-    () => run(sql.split(BRAND_BYTES_SQL).join("0")),
+  const withBrand = (text: string) =>
+    beforeBrandToo(
+      () => run(text),
+      () => run(text.split(BRAND_BYTES_SQL).join("0")),
+    );
+  return beforeDirectToo(
+    () => withBrand(sql),
+    () => withBrand(withoutDirectBytes(sql)),
   );
 }
-const UPLOADS = "(SELECT coalesce(sum(u.reserved_bytes), 0) FROM upload u WHERE u.workspace_id = p.ws AND u.closing_at IS NULL)";
+// The open uploads' reservations, and the upload addresses of uploads that are closing or gone (src/direct-record.ts).
+const UPLOADS = `((SELECT coalesce(sum(u.reserved_bytes), 0) FROM upload u WHERE u.workspace_id = p.ws AND u.closing_at IS NULL) + ${DIRECT_UPLOAD_BYTES_SQL})`;
 /**
  * Which of an item's claim rows (`o`, of media_object) count beside its declared bytes:
  * every claim that is not current, and the current preview (n = -1). The current parts are
@@ -97,12 +111,13 @@ const UPLOADS = "(SELECT coalesce(sum(u.reserved_bytes), 0) FROM upload u WHERE 
  */
 const COUNTED_OBJECT = "(o.current = 0 OR o.n = -1)";
 /**
- * The bytes of a workspace's items in every state, closing too: their declared bytes and
- * their counted claim rows. With a kind, those of that kind's items alone.
+ * The bytes of a workspace's items in every state, closing too: their declared bytes, their
+ * counted claim rows, and their upload addresses that count (src/direct-record.ts). With a kind,
+ * those of that kind's items alone.
  */
 const mediaBytes = (kind?: "image" | "clip") => {
   const only = kind === undefined ? "" : ` AND m.kind = '${kind}'`;
-  return `((SELECT coalesce(sum(m.bytes), 0) FROM media m WHERE m.workspace_id = p.ws${only}) + (SELECT coalesce(sum(o.bytes), 0) FROM media_object o JOIN media m ON m.id = o.media_id WHERE m.workspace_id = p.ws${only} AND ${COUNTED_OBJECT}))`;
+  return `((SELECT coalesce(sum(m.bytes), 0) FROM media m WHERE m.workspace_id = p.ws${only}) + (SELECT coalesce(sum(o.bytes), 0) FROM media_object o JOIN media m ON m.id = o.media_id WHERE m.workspace_id = p.ws${only} AND ${COUNTED_OBJECT}) + ${directMediaBytesSql(kind)})`;
 };
 const MEDIA = mediaBytes();
 const TOURS = "(SELECT count(*) FROM tour t WHERE t.workspace_id = p.ws)";

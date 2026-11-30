@@ -75,6 +75,7 @@ import { checkImage, mediaInfo, type ImageType, type MediaType } from "./sniff.t
 import { allowanceOfSqlFor, USED_SQL, allowanceParams, beforeBrandBytes, storageFull, usageOf } from "./usage.ts";
 import { readOnlyRefusal } from "./billing.ts";
 import { storageMailSoon } from "./storage-alert.ts";
+import { sweepDirectOnCreate } from "./direct-record.ts";
 import { beforeCreditLineToo, creditSql } from "./credit.ts";
 import { brandLevels, brandSql } from "./workspace-brand.ts";
 import type { BrandLevel } from "./brand-db.ts";
@@ -714,6 +715,9 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     } catch {
       console.error("sweep: could not look for unfinished items; will retry later");
     }
+    // And the workspace's unused upload addresses (src/direct-record.ts): at most 2 + CREATE_SWEEP_PUTS
+    // calls, none on a site without a DirectStore; it never throws.
+    await sweepDirectOnCreate(deps, auth.workspaceId);
 
     // One statement checks the allowance and writes the row, whose bytes are then counted
     // as used: a create at the same moment sees this one's, so two can never pass together.

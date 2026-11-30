@@ -420,9 +420,10 @@ export function scheduledPartsFor(env: WorkerEnv & { BILLING_REMOVAL?: unknown }
 }
 
 /**
- * The scheduled handler's steps, in order: the monitor, the billing sweep and the storage sweep on
+ * The scheduled handler's steps, in order: the monitor, the billing sweep, the storage sweep and the
+ * clean-up of unused upload addresses (src/direct-record.ts; nothing without the signing settings) on
  * one meter (scheduledPartsFor), then the audit trim with what they left (`used` follows the
- * meter). With settings that cannot be used, each of the three says so in one line and does nothing.
+ * meter). With settings that cannot be used, each of the four says so in one line and does nothing.
  */
 export function scheduledStepsFor(env: WorkerEnv & { BILLING_REMOVAL?: unknown }): ScheduledStep[] {
   const parts = scheduledPartsFor(env);
@@ -445,6 +446,7 @@ export function scheduledStepsFor(env: WorkerEnv & { BILLING_REMOVAL?: unknown }
     step("the monitor", "monitor: a setting cannot be used; nothing was checked", (p) => p.monitor()),
     step("the billing sweep", "billing sweep: a setting cannot be used; nothing was swept", (p) => p.billing()),
     step("the storage sweep", "storage sweep: a setting cannot be used; nothing was swept", (p) => p.storage()),
+    step("the upload clean-up", "upload clean-up: a setting cannot be used; nothing was cleaned up", (p) => p.direct()),
     { name: "the audit trim", run: (e, used) => scheduledAuditTrim(e, used) },
   ];
 }
@@ -456,7 +458,7 @@ export async function scheduledAll(env: WorkerEnv & { BILLING_REMOVAL?: unknown 
     console.error("monitor: a setting cannot be used; nothing was checked");
     return null;
   }
-  for (const run of [parts.monitor, parts.billing, parts.storage]) {
+  for (const run of [parts.monitor, parts.billing, parts.storage, parts.direct]) {
     try {
       await run();
     } catch {

@@ -593,6 +593,8 @@ The way back: `docker compose stop app`, then `docker compose run --rm --no-deps
 
 A later version will let Mythicshot send its files straight to the private bucket with short-lived addresses the site signs with this same key: no setting to add here. The Cloudflare version's four optional signing settings, `R2_ACCOUNT_ID`, `R2_PRIVATE_BUCKET`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`, are in [the Cloudflare runbook](runbook-cloudflare.md#signing-settings-for-uploads-straight-to-storage); unused until that version.
 
+With `FILE_STORE='r2'`, the daily `storage-sweep` also cleans up upload addresses that were handed out and never used: at most 1,000 a run, each file removed in two passes an hour apart, counts only, and `--dry-run` counts what is due and changes nothing ([Upload addresses: the record and the clean-up](../README.md#upload-addresses-the-record-and-the-clean-up) in the README). With the files on disk it makes no call. No version hands out an address yet, so it finds nothing.
+
 `install.sh` takes `FILE_STORE` and the five R2 settings out of its own environment before it runs Compose, because Compose prefers the shell's variables over `.env`. A `docker compose` command you type yourself does not: if your shell has any of the six exported, unset them first, or the app would start on those values instead of the ones in `.env`.
 
 **Before giving the public bucket its own address:**

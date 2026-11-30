@@ -1423,7 +1423,7 @@ describe("the monitor on Workers", () => {
     try {
       expect(await entry.scheduledAll({ ...env, TOURS_HOST: "tours.example.com" })).toBeNull();
       // The monitor's step fails on the database that cannot be used; the others still run, and the invocation fails at the end.
-      await expect(entry.default.scheduled({}, env, {})).rejects.toThrow("scheduled: 1 of 4 steps failed; the lines above name it");
+      await expect(entry.default.scheduled({}, env, {})).rejects.toThrow("scheduled: 1 of 5 steps failed; the lines above name it");
     } finally {
       console.error = error;
       console.log = log;

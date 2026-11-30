@@ -39,6 +39,7 @@ import { accountKey, pairKey, workspaceKey } from "./rate.ts";
 import { clearDeletionPage, removeTourStatements } from "./tours.ts";
 import { abortUpload } from "./uploads.ts";
 import { BRAND_LOGO_KEY_SQL, beforeBrandToo } from "./workspace-brand.ts";
+import { beforeDirectToo, removeWorkspacePuts } from "./direct-record.ts";
 import { usageOf } from "./usage.ts";
 
 /** Tours one batch of a delete removes as rows (each recorded with its files, as a tour's own delete does). */
@@ -164,7 +165,7 @@ function stopPublishes(ws: string, now: number): Stmt[] {
  * and the workspace. Everything here is named by the account's or the workspace's id, or by a
  * counter key made from them, so nothing of another workspace can be reached.
  */
-async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<Stmt[]> {
+async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<(direct: boolean) => Stmt[]> {
   const ws = t.workspace_id;
   const uid = t.id;
   // The rate counters keyed to the account: its own, its workspace's, and its own requests
@@ -191,34 +192,43 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
     { sql: "DELETE FROM invite WHERE email = ?", params: [t.email] },
     { sql: "UPDATE invite SET invited_by = NULL WHERE invited_by = ?", params: [uid] },
   ];
-  const nothingLeft = ["tour", "tour_deletion", "upload", "media"].map((table) => `NOT EXISTS (SELECT 1 FROM ${table} WHERE workspace_id = ?)`).join(" AND ");
-  return [
-    {
-      sql: `DELETE FROM account_removal WHERE user_id = ? AND workspace_id = ? AND ${nothingLeft} AND EXISTS (SELECT 1 FROM user WHERE id = ? AND status = 'disabled')`,
-      params: [uid, ws, ws, ws, ws, ws, uid],
-    },
-    auditStatement(deps, { event: "account_deleted", userId: adminId, workspaceId: ws, subject: uid }, { onlyAfterOneChange: true }),
-    { sql: "DELETE FROM connect_request WHERE workspace_id = ? OR confirmed_by = ?", params: [ws, uid] },
-    { sql: "DELETE FROM api_token WHERE workspace_id = ?", params: [ws] },
-    { sql: "DELETE FROM session WHERE user_id = ?", params: [uid] },
-    { sql: "DELETE FROM signin_code WHERE user_id = ?", params: [uid] },
-    { sql: "DELETE FROM email_change WHERE user_id = ?", params: [uid] },
-    { sql: "DELETE FROM rate_counter WHERE key IN (SELECT value FROM json_each(?))", params: [JSON.stringify(keys)] },
-    ...invites,
-    // Its agreements to the site's terms (migration 0018); the versions stay, as every
-    // version is kept, and so do the audit rows of the agreements, ids only.
-    { sql: "DELETE FROM terms_agreement WHERE user_id = ?", params: [uid] },
-    { sql: "DELETE FROM signin_method WHERE user_id = ?", params: [uid] },
-    { sql: "DELETE FROM membership WHERE user_id = ? AND workspace_id = ?", params: [uid, ws] },
-    { sql: "DELETE FROM user WHERE id = ? AND status = 'disabled'", params: [uid] },
-    // The checkouts this site made for it (migration 0021), which name the workspace.
-    { sql: "DELETE FROM stripe_checkout WHERE workspace_id = ?", params: [ws] },
-    // The record of its warning mails before removal (migration 0024).
-    { sql: "DELETE FROM billing_warning WHERE workspace_id = ?", params: [ws] },
-    // The record of its low storage mails (migration 0026).
-    { sql: "DELETE FROM storage_mail WHERE workspace_id = ?", params: [ws] },
-    { sql: "DELETE FROM workspace WHERE id = ?", params: [ws] },
-  ];
+  // With a DirectStore, the rows of upload addresses (migration 0034) are left too: each is removed with
+  // its file before (removeWorkspacePuts), so none may be left. Without one (a site whose files are on
+  // disk) nothing can name a file of this site's: any row left names a key of a bucket the site no
+  // longer uses, and goes with the workspace below. `direct` false: a database 0034 has not reached.
+  return (direct) => {
+    const tables = ["tour", "tour_deletion", "upload", "media", ...(direct && deps.direct !== undefined ? ["direct_put"] : [])];
+    const nothingLeft = tables.map((table) => `NOT EXISTS (SELECT 1 FROM ${table} WHERE workspace_id = ?)`).join(" AND ");
+    return [
+      {
+        sql: `DELETE FROM account_removal WHERE user_id = ? AND workspace_id = ? AND ${nothingLeft} AND EXISTS (SELECT 1 FROM user WHERE id = ? AND status = 'disabled')`,
+        params: [uid, ws, ...tables.map(() => ws), uid],
+      },
+      auditStatement(deps, { event: "account_deleted", userId: adminId, workspaceId: ws, subject: uid }, { onlyAfterOneChange: true }),
+      { sql: "DELETE FROM connect_request WHERE workspace_id = ? OR confirmed_by = ?", params: [ws, uid] },
+      { sql: "DELETE FROM api_token WHERE workspace_id = ?", params: [ws] },
+      { sql: "DELETE FROM session WHERE user_id = ?", params: [uid] },
+      { sql: "DELETE FROM signin_code WHERE user_id = ?", params: [uid] },
+      { sql: "DELETE FROM email_change WHERE user_id = ?", params: [uid] },
+      { sql: "DELETE FROM rate_counter WHERE key IN (SELECT value FROM json_each(?))", params: [JSON.stringify(keys)] },
+      ...invites,
+      // Its agreements to the site's terms (migration 0018); the versions stay, as every
+      // version is kept, and so do the audit rows of the agreements, ids only.
+      { sql: "DELETE FROM terms_agreement WHERE user_id = ?", params: [uid] },
+      { sql: "DELETE FROM signin_method WHERE user_id = ?", params: [uid] },
+      { sql: "DELETE FROM membership WHERE user_id = ? AND workspace_id = ?", params: [uid, ws] },
+      { sql: "DELETE FROM user WHERE id = ? AND status = 'disabled'", params: [uid] },
+      // The checkouts this site made for it (migration 0021), which name the workspace.
+      { sql: "DELETE FROM stripe_checkout WHERE workspace_id = ?", params: [ws] },
+      // The record of its warning mails before removal (migration 0024).
+      { sql: "DELETE FROM billing_warning WHERE workspace_id = ?", params: [ws] },
+      // The record of its low storage mails (migration 0026).
+      { sql: "DELETE FROM storage_mail WHERE workspace_id = ?", params: [ws] },
+      // The record of its upload addresses (migration 0034), before the workspace it names.
+      ...(direct ? [{ sql: "DELETE FROM direct_put WHERE workspace_id = ?", params: [ws] }] : []),
+      { sql: "DELETE FROM workspace WHERE id = ?", params: [ws] },
+    ];
+  };
 }
 
 /**
@@ -239,7 +249,12 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
  *    them), then each removed with the item delete's own code (removeClosing in
  *    src/media.ts): its files, then its rows. An item that a send still holds a young claim
  *    on waits for it, at most CLAIM_LIFETIME_MS. Three calls each.
- * 5. The last batch (finalStatements), which takes effect only when nothing is left.
+ * 5. The upload addresses handed out (removeWorkspacePuts in src/direct-record.ts, only with a
+ *    DirectStore): each file first, then its row, as the workspace's own logo is removed, so a
+ *    failure leaves the row naming the file, counted as before, and the next request finishes it.
+ *    A row whose file could still land late waits for its late window (LATE_LANDING_MS), as an
+ *    item a send holds waits. At most twelve calls a look.
+ * 6. The last batch (finalStatements), which takes effect only when nothing is left.
  * Every file is deleted before the row that names it, so a request cut off at any point
  * leaves every file still named by a row, and the next request deletes it again (a key
  * already gone is not an error). Until the last batch the account, its membership and its
@@ -301,11 +316,18 @@ export async function work(d: Deps, calls: () => number, t: Target, adminId: str
     }
   }
 
+  if ((await removeWorkspacePuts(d, ws, room)) === "more") return "more";
+
   // The rate-counter keys need the open email change's address: one read, kept out of the
   // calls at the end, so it needs room of its own.
   if (!room(1)) return "more";
   try {
-    await d.db.batch(await finalStatements(d, t, adminId));
+    // On a database migration 0034 has not reached, the same batch without the upload addresses' table.
+    const last = await finalStatements(d, t, adminId);
+    await beforeDirectToo(
+      () => d.db.batch(last(true)),
+      () => d.db.batch(last(false)),
+    );
   } catch (err) {
     // Something is left (an item a send still holds), or the account changed meanwhile:
     // nothing of the batch was kept, and a later request tries again.

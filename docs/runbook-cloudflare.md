@@ -235,6 +235,8 @@ Optional, and unused until a later version lets Mythicshot send its files straig
 
 Not yet tried on Cloudflare: whether the binding gives back the checksum of a file written with a signed address. The site takes no such file whose checksum it cannot read, so this must be tried at Cloudflare before uploads straight to storage are switched on there.
 
+With the four set, the scheduled handler also runs the clean-up of upload addresses that were handed out and never used, after the storage sweep: at most 10 a run within the run's call budget, each file removed in two passes an hour apart, counts only in the log, noted as the timer job `direct-sweep` ([Upload addresses: the record and the clean-up](../README.md#upload-addresses-the-record-and-the-clean-up) in the README). Without them it makes no call. No version hands out an address yet, so it finds nothing.
+
 **How to tell it worked:** nothing shows yet. Some of the four without the rest, or one that cannot be used, is one line in the Worker's log naming the setting, and nothing changes.
 
 ## The setup wizard and Mythicshot

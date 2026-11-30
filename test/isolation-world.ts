@@ -44,6 +44,7 @@ import { originOf } from "../src/hosts.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import type { Deps, FileStore } from "../src/ports.ts";
 import { LIMITS_CONNECT } from "../src/rate.ts";
+import { claimedStepKey } from "../src/object-keys.ts";
 import { ORIGIN, clone, commit, createUpload, fixtures, gif, logoPng, png, putStep, send, sha256Hex, stepImage, uploadTour, type Call, type Json } from "./bundle.ts";
 
 /** The harness's listing of both stores (`makeDeps()` returns it beside `deps`). */
@@ -450,6 +451,14 @@ async function side(deps: Deps, name: string, base: number, fill: number, admin:
   ]);
   // A low storage mail, as a check records it (migration 0026): the same for it.
   await deps.db.run("INSERT INTO storage_mail (workspace_id, stage, email_sha256, claimed_at, sent_at) VALUES (?, 80, ?, ?, ?)", [workspaceId, "cd".repeat(32), deps.now(), deps.now()]);
+  // An upload address handed out for a step of the open upload, as recordPut writes it (migration
+  // 0034, src/direct-record.ts): the same for it. The world's deps have no DirectStore, so no file is
+  // asked about, and deleting the account takes the row with the workspace.
+  const directClaim = randomHex(24);
+  await deps.db.run(
+    "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'upload', ?, 1, ?, ?, 1000, ?, 'image/png', ?, ?)",
+    ["dp_" + randomHex(24), workspaceId, upload, directClaim, claimedStepKey(upload, 1, directClaim, "png"), randomHex(64), deps.now(), deps.now() + 180_000],
+  );
   // The workspace's own logo for its shared pages (src/workspace-brand.ts), stored as the Settings
   // page's request stores it (that request takes a plan with a brand, and this world's workspaces
   // are on their trial, whose pages show none): its file in the private store, its row's columns.
@@ -536,6 +545,8 @@ export const OWNED: Readonly<Record<string, string>> = {
   billing_warning: "workspace_id = ?",
   // The low storage mails of a workspace's present fill-up (migration 0026).
   storage_mail: "workspace_id = ?",
+  // The upload addresses handed out to a workspace's uploads and items (migration 0034, src/direct-record.ts).
+  direct_put: "workspace_id = ?",
   signin_method: BY_USER,
   signin_code: BY_USER,
   session: BY_USER,

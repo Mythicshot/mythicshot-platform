@@ -847,6 +847,26 @@ The Cloudflare version reaches its buckets through bindings, which cannot sign, 
 
 Not yet tried on Cloudflare: whether the binding gives back the checksum of a file written with a signed address. The site takes no such file whose checksum it cannot read, so this must be tried at Cloudflare before uploads straight to storage are switched on there.
 
+### Upload addresses: the record and the clean-up
+
+No version hands out an upload address yet, so on every site what follows finds nothing and changes nothing. It is in place first so that the version that does can never lose track of a file.
+
+Before the site hands out an address, it writes a row for it in the database, in the table `direct_put`: the workspace, the upload or item it is for, the exact name of the one file it may write, the declared size and checksum, and when the address stops working (its two minutes, plus a minute to sign it). So every file that could land in the bucket is named by a row until it has been removed. One upload or item holds at most 8 addresses that are neither used nor past their time.
+
+Until its file has been taken by the site (checked and adopted) or cleaned up, an address counts its declared bytes toward the workspace's [storage allowance](#storage-allowance): an image's or clip's at once, beside the bytes the item declared, in `images` or `gifs`; a tour upload's only once that upload is finished, cancelled or swept, in `uploads_in_progress`, because until then the room the upload holds already counts those bytes. So nobody can park files outside their allowance, and no byte is counted twice. A workspace without such rows counts exactly what it counted before.
+
+An address that was never used is cleaned up in two passes. An hour after it stopped working its file is removed and its row marked (a write that began before the address stopped may still be landing: the hour is far above the time any upload takes, but how long one write may run has not been measured against R2); an hour after that the file is removed once more and the row deleted. A removal that fails leaves the row for the next run. The file of an address the site took is never removed by the clean-up: it belongs to the upload or item from then on.
+
+The clean-up runs in three places:
+
+| Where | How much each time |
+|---|---|
+| Each time a workspace starts an upload, an image or a clip | At most 2 of that workspace's own addresses, so a start stays quick |
+| The Worker's scheduled handler, after the storage sweep | At most 10 a run, within the run's call budget, noted as the timer job `direct-sweep` |
+| The server's admin command `storage-sweep`, on a Node site with `FILE_STORE=r2` | At most 1,000 a run, noted as `direct-sweep`; with `--dry-run` it prints counts only |
+
+With the files on disk none of the three makes a call. Deleting an account, and the billing sweep's removal of a workspace, remove each of the workspace's files first and then its row, and wait out the same hour for an address whose file may still be landing; the account is deleted once no row is left.
+
 ### A safety copy of the files
 
 R2 has no bin, and the update backups hold the database only. On Cloudflare, a small separate Worker in `safety/` can keep a copy of both buckets in a third bucket that the app's key cannot reach, and bring a deleted file back for 30 days on the operator's request. It runs on a timer, serves nothing, and never writes to a live bucket except to restore a file that is missing there. How to set it up, read its runs and restore a file is in [A safety copy of the files](docs/runbook-cloudflare.md#a-safety-copy-of-the-files) in the Cloudflare runbook.

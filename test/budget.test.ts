@@ -13,6 +13,8 @@ import { MailOff, NO_MAIL } from "../src/mail.ts";
 import { DEFER_FAILED, deferOf, mailOf, type Deps } from "../src/ports.ts";
 import { COPY_BATCH, MAX_SNAPSHOT_BYTES, STALE_PUBLISH_MS } from "../src/publish.ts";
 import { UPLOAD_MAX_AGE_MS } from "../src/uploads.ts";
+import { CREATE_SWEEP_PUTS, LATE_LANDING_MS } from "../src/direct-record.ts";
+import { claimedStepKey } from "../src/object-keys.ts";
 import { FakeMailer } from "./fake-mail.ts";
 import { eventOf, notify, sessionOf, CS, SECRET, withBilling } from "./fake-stripe.ts";
 import { clone, commit, createUpload, fixtures, logoPng, mp4, ORIGIN, png, putLogo, putStep, routeOf, send, sendAll, sha256Hex, stepImage, uploadTour, type Call, type Json } from "./bundle.ts";
@@ -265,7 +267,12 @@ describe("the call budget, route by route", () => {
     expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM replaced_object"))!.n).toBe(0);
   }, 600_000);
 
-  it("the worst refused create: a replace with hashes, five stale uploads to sweep, a second try, and still no room", async () => {
+  /**
+   * The worst refused create. `direct`: on a site that can sign upload addresses, with more of them
+   * due for the clean-up than a create takes (src/direct-record.ts): that create's sweep takes
+   * CREATE_SWEEP_PUTS of them, at 2 + CREATE_SWEEP_PUTS calls more.
+   */
+  async function worstRefusedCreate(direct: boolean): Promise<{ calls: number; removed: string[] }> {
     const ctx = await clocked({ maxOpenUploads: 6 });
     const { deps, a, advance } = ctx;
     const big = heavyManifest(200);
@@ -299,14 +306,40 @@ describe("the call budget, route by route", () => {
       if (create && creates === 1) await deps.db.run("UPDATE upload SET closing_at = 1 WHERE id = ?", [holder]);
     };
     const target = { kind: "replace", tour_id: t.tour_id, chapter_id: t.chapter_id };
+    const removed: string[] = [];
+    if (direct) {
+      deps.direct = { presignPut: async () => { throw new Error("not used"); }, inspect: async () => null, remove: async (key) => void removed.push(key) };
+      const due = deps.now() - LATE_LANDING_MS - 3 * 60_000;
+      for (let i = 1; i <= CREATE_SWEEP_PUTS + 3; i++) {
+        const owner = "up_" + i.toString(16).padStart(24, "f");
+        const claim = i.toString(16).padStart(24, "0");
+        await deps.db.run(
+          "INSERT INTO direct_put (id, workspace_id, owner_kind, owner_id, n, claim, key, bytes, sha256, content_type, created_at, expires_at) VALUES (?, ?, 'upload', ?, 1, ?, ?, 10, ?, 'image/png', ?, ?)",
+          ["dp_" + claim, a.workspaceId, owner, claim, claimedStepKey(owner, 1, claim, "png"), "a".repeat(64), due - 180_000, due],
+        );
+      }
+    }
     const refused = await call(deps, "POST", "/api/v1/uploads", jsonBody({ manifest: grown, target, sha256: hashes, logo_bytes: 1000 }));
     deps.db.batch = realBatch;
     expect(creates).toBe(2);
     expect([refused.status, refused.json.error, refused.json.needed_bytes], refused.text).toEqual([413, "storage_full", 380]);
+    expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM upload WHERE closing_at IS NULL"))!.n).toBe(0);
+    return { calls: refused.calls, removed };
+  }
+
+  it("the worst refused create: a replace with hashes, five stale uploads to sweep, a second try, and still no room", async () => {
     // 2 authentication, the chapter, 17 for the sweep, 4 housekeeping, the pictures, and
     // twice: the batch, one look, the cap and the chapter, usage.
-    expect(refused.calls).toBe(33);
-    expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM upload WHERE closing_at IS NULL"))!.n).toBe(0);
+    expect((await worstRefusedCreate(false)).calls).toBe(33);
+  }, 600_000);
+
+  it("the worst refused create on a site that can sign upload addresses, with more of them due than a create cleans up", async () => {
+    // The same 33, and the clean-up of the workspace's unused upload addresses: its read, a removal
+    // for each of CREATE_SWEEP_PUTS of them, and its batch.
+    const r = await worstRefusedCreate(true);
+    expect(r.calls).toBe(33 + 2 + CREATE_SWEEP_PUTS);
+    expect(r.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
+    expect(r.removed).toHaveLength(CREATE_SWEEP_PUTS);
   }, 600_000);
 
   it("publish: every call of a 400-step tour of 20 notes per step, with plenty to sweep, then a re-publish and unpublish", async () => {

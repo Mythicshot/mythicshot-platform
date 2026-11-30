@@ -452,7 +452,7 @@ describe("a database migration 0033 has not reached yet", () => {
     expect((await getBrand(deps, sa)).json).toMatchObject({ allowed: true, stamp: false, corner: "br", stamp_shown: false });
     const r = await putStamp(deps, sa, { stamp: true, corner: "tl" });
     expect([r.status, r.json?.error, typeof r.json?.detail]).toEqual([503, "stamp_unavailable", "string"]);
-    expect(await before.migrate()).toEqual(["0033_brand_stamp.sql"]);
+    expect(await before.migrate()).toEqual(["0033_brand_stamp.sql", "0034_direct_put.sql"]);
     const after = await pageOf(deps, slug);
     expect([after.status, after.calls, after.text]).toEqual([200, 1, t.text]);
     expect((await putStamp(deps, sa, { stamp: true, corner: "tl" })).status).toBe(200);

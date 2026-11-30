@@ -546,7 +546,7 @@ describe("a database migration 0031 has not reached yet", () => {
       const i = await imagePage(deps, link);
       expect([i.status, imageShows(i)], what).toEqual([200, { line: true, stamp: false }]);
       expect((await tourForServing(deps, { slug }))?.credit, what).toBe(0);
-      expect(await before.migrate(), what).toEqual(["0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql"]);
+      expect(await before.migrate(), what).toEqual(["0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql"]);
       const after = await pageOf(deps, slug);
       expect([after.status, after.calls], what).toEqual([200, 1]);
     }

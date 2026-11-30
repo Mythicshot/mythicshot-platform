@@ -39,6 +39,7 @@ import { LOGO_RULE, STEP_IMAGE_RULE, checkImage, type ImageType } from "./sniff.
 import { allowanceOfSqlFor, USED_SQL, allowanceParams, beforeBrandBytes, reservedFor, storageFull, usageOf } from "./usage.ts";
 import { readOnlyRefusal } from "./billing.ts";
 import { storageMailSoon } from "./storage-alert.ts";
+import { sweepDirectOnCreate } from "./direct-record.ts";
 
 /** An upload older than this is swept by the workspace's next create. It lives in src/limits.ts; the name stays here for the files that import it from this one. */
 export { UPLOAD_MAX_AGE_MS };
@@ -401,6 +402,9 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
     }
     // And the publish housekeeping of the workspace (at most 4 calls; it never throws).
     await housekeeping(deps, auth.workspaceId, null, 1);
+    // And the workspace's unused upload addresses (src/direct-record.ts): at most 2 + CREATE_SWEEP_PUTS
+    // calls, none on a site without a DirectStore; it never throws.
+    await sweepDirectOnCreate(deps, auth.workspaceId);
 
     // A replace with hashes: which of the new steps the chapter already has a picture for.
     // The chapter's revision was read before its pictures, so if another replace lands in

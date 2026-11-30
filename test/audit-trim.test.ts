@@ -454,7 +454,7 @@ describe("the audit trim on Workers", () => {
       const unread = { ...env, DB: d1Over(untouchableDb()) };
       expect(await entry.scheduledAuditTrim(unread)).toBeNull();
       // The trim reads nothing; the monitor, the handler's first step, fails on this database, and the invocation says so.
-      await expect(entry.default.scheduled({}, unread, {})).rejects.toThrow("scheduled: 1 of 4 steps failed");
+      await expect(entry.default.scheduled({}, unread, {})).rejects.toThrow("scheduled: 1 of 5 steps failed");
       expect(await count(w.deps)).toBe(14);
       // A setting of the billing sweep that cannot be used stops that sweep, never the trim.
       await entry.default.scheduled({}, { ...env, STRIPE_API_KEY: "rk_test_FAKE", AUDIT_TRIM: "on" }, {});
@@ -783,8 +783,8 @@ describe("the scheduled handler's steps", () => {
     const env = { DB: d1Over(w.deps.db), DRAFTS: untouchable, PUB: untouchable, AUDIT_TRIM: "on" };
     const r = await quietly(() => entry.default.scheduled({}, env, {}));
     expect(r.result).toBeInstanceOf(Error);
-    // The monitor, the two sweeps and the trim: only the trim failed.
-    expect((r.result as Error).message).toBe(entry.SCHEDULED_FAILED(1, 4));
+    // The monitor, the two sweeps, the upload clean-up (nothing without the signing settings) and the trim: only the trim failed.
+    expect((r.result as Error).message).toBe(entry.SCHEDULED_FAILED(1, 5));
     expect(r.errors).toContain("audit trim: the audit hold table is missing: apply the migrations");
     expect(r.errors).toContain("scheduled: the audit trim stopped on an unexpected error");
     // The two sweeps before it ran: the storage sweep's line is there.
