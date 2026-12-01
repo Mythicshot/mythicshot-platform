@@ -2,6 +2,17 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.108 (2026-12-01)
+
+- The web editor can change a step's picture: draw an arrow, a rectangle or a highlight, obfuscate a part, crop, replace the picture with a file, and add a step from a picture. The browser makes the new picture and uploads it to the draft (`PUT /api/v1/tours/{id}/steps/{step_id}/image`, `POST /api/v1/tours/{id}/chapters/{chapter_id}/steps`); the server never opens a picture.
+- Obfuscating or cropping changes every step that shows the same picture. Once published, the old picture stops answering at once, with no grace period. A picture change cannot be undone.
+- A file chosen for a step is made again by the browser before it is sent, so it carries no location or other metadata, and a turned photo is stored upright.
+- Publishing keeps the version that was live for 30 days, shown to nobody, so a publish can be taken back: "Go back to the previous version" in the Publish dialog (`POST /api/v1/tours/{id}/go-back`), and "Remove the previous version now" (`DELETE /api/v1/tours/{id}/previous`). Going back keeps the version that was live, so it can itself be undone. The draft keeps its newer edits.
+- The kept version is removed at once when the tour is unpublished or deleted, when who may view it changes, when the account is removed, and when a picture is obfuscated or cropped. A publish with `keep_previous` false keeps nothing.
+- `GET /api/v1/tours/{id}/changes` also says which pictures changed, what the previous version is, and whether the next publish keeps the live one.
+- Pictures uploaded by a request that was cut off count against the storage allowance until the scheduled clean-up removes them. The scheduled pass now cleans up for workspaces that make no requests.
+- Migrations 0042 (kept versions) and 0043 (hidden pictures).
+
 ## 0.1.107 (2026-12-01)
 
 - The web editor gains Undo and Redo (also Ctrl+Z and Ctrl+Y), Duplicate for a step, Preview, and a list of what changed in the "Publish changes" dialog.

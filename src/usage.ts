@@ -54,6 +54,7 @@ import { allowanceSqlOf } from "./billing-rules.ts";
 import { beforeBrandToo } from "./brand-db.ts";
 import { DIRECT_UPLOAD_BYTES_SQL, beforeDirectToo, directMediaBytesSql, withoutDirectBytes } from "./direct-record.ts";
 import { at0041 } from "./media-replace.ts";
+import { isBeforeHidden } from "./hidden.ts";
 
 /** The line shown when STORAGE_ALLOWANCE_BYTES cannot be used. It never repeats the value. */
 const BAD_SETTING = "STORAGE_ALLOWANCE_BYTES is not a number of bytes. Write digits only, such as 1073741824, or leave it out for no limit.";
@@ -99,6 +100,10 @@ const LOGOS = `((SELECT coalesce(sum(t.logo_bytes), 0) FROM tour t WHERE t.works
  * src/direct-record.ts). One call on a database with both; more only on one without.
  */
 export function beforeBrandBytes<T>(sql: string, run: (sql: string) => Promise<T>): Promise<T> {
+  return withoutPendingToo(sql, (text) => beforeBrandBytesOf(text, run));
+}
+
+function beforeBrandBytesOf<T>(sql: string, run: (sql: string) => Promise<T>): Promise<T> {
   const withBrand = (text: string) =>
     beforeBrandToo(
       () => run(text),
@@ -109,8 +114,25 @@ export function beforeBrandBytes<T>(sql: string, run: (sql: string) => Promise<T
     () => withBrand(withoutDirectBytes(sql)),
   );
 }
-// The open uploads' reservations, and the upload addresses of uploads that are closing or gone (src/direct-record.ts).
-const UPLOADS = `((SELECT coalesce(sum(u.reserved_bytes), 0) FROM upload u WHERE u.workspace_id = p.ws AND u.closing_at IS NULL) + ${DIRECT_UPLOAD_BYTES_SQL})`;
+/**
+ * The pictures the web editor is storing right now (migration 0043, src/draft-picture.ts): each one's
+ * size on its row, counted until the row goes (its change's batch takes it, or the clean-up with the
+ * file of a request that was cut off). One distinct piece of text, so that on a database 0043 has not
+ * reached a statement can be made again with it as 0 (beforeBrandBytes, withoutPendingToo).
+ */
+export const PENDING_PICTURE_BYTES_SQL = "(SELECT coalesce(sum(pr.pending_bytes), 0) FROM replaced_object pr JOIN tour pt ON pt.id = pr.tour_id WHERE pt.workspace_id = p.ws AND pr.pending_bytes IS NOT NULL)";
+// The open uploads' reservations, the upload addresses of uploads that are closing or gone (src/direct-record.ts), and the pictures being stored.
+const UPLOADS = `((SELECT coalesce(sum(u.reserved_bytes), 0) FROM upload u WHERE u.workspace_id = p.ws AND u.closing_at IS NULL) + ${DIRECT_UPLOAD_BYTES_SQL} + ${PENDING_PICTURE_BYTES_SQL})`;
+
+/** Runs a statement holding PENDING_PICTURE_BYTES_SQL, and on a database migration 0043 has not reached once more with it as 0. */
+export async function withoutPendingToo<T>(sql: string, run: (sql: string) => Promise<T>): Promise<T> {
+  try {
+    return await run(sql);
+  } catch (err) {
+    if (!isBeforeHidden(err)) throw err;
+    return run(sql.split(PENDING_PICTURE_BYTES_SQL).join("0"));
+  }
+}
 /**
  * Which of an item's claim rows (`o`, of media_object) count beside its declared bytes:
  * every claim that is not current, and the current preview (n = -1). The current parts are
@@ -262,7 +284,7 @@ export async function usageOf(deps: Deps, workspaceId: string): Promise<Usage> {
 export type LargestKind = "tour" | "image" | "gif";
 
 /** What a storage-full answer is about: a tour's upload, a shared image, a shared clip, or an item's preview picture. */
-export type StorageFullOf = "tour" | "image" | "clip" | "preview" | "logo" | "copy";
+export type StorageFullOf = "tour" | "image" | "clip" | "preview" | "logo" | "copy" | "picture";
 
 /**
  * The answer to a create that would take the workspace over its allowance: 413 with the
@@ -277,7 +299,8 @@ export type StorageFullOf = "tour" | "image" | "clip" | "preview" | "logo" | "co
  * was first written), "this image" or "this GIF" for a shared item of either kind (a clip
  * is a GIF or an MP4; people call both a GIF), "this preview" for an item's preview, "this
  * logo" for the workspace's own logo (src/workspace-brand.ts), "this copy of a step" for a step
- * duplicated in the web editor (src/draft.ts), whose sentence says nothing was copied.
+ * duplicated in the web editor (src/draft.ts), whose sentence says nothing was copied, "this picture"
+ * for a step's picture the web editor replaced or added (src/draft-picture.ts).
  */
 export function storageFull(u: Usage, needed: number, of: StorageFullOf = "tour"): Response {
   const allowance = u.allowance ?? 0;
@@ -287,7 +310,7 @@ export function storageFull(u: Usage, needed: number, of: StorageFullOf = "tour"
   const detail =
     of === "tour"
       ? `this tour ${room} Delete tours you no longer need, or ask the site's admin for more room`
-      : `this ${of === "image" ? "image" : of === "clip" ? "GIF" : of === "logo" ? "logo" : of === "copy" ? "copy of a step" : "preview"} ${room} Delete what you no longer need, or ask the site's admin for more room`;
+      : `this ${of === "image" ? "image" : of === "clip" ? "GIF" : of === "logo" ? "logo" : of === "copy" ? "copy of a step" : of === "picture" ? "picture" : "preview"} ${room} Delete what you no longer need, or ask the site's admin for more room`;
   return json(413, { error: "storage_full", detail, used_bytes: u.used, allowance_bytes: allowance, needed_bytes: needed });
 }
 

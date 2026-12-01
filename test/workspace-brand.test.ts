@@ -681,7 +681,7 @@ describe("the Settings page's requests on a database migration 0032 has not reac
       expect([r.status, r.json?.error, typeof r.json?.detail]).toEqual([503, "brand_unavailable", "string"]);
     }
     expect((await send(deps, "GET", BRAND_LOGO_PATH, { headers: sa.headers })).status).toBe(404);
-    expect(await before.migrate()).toEqual(["0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql"]);
+    expect(await before.migrate()).toEqual(["0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql", "0043_hidden_pictures.sql"]);
     expect((await getBrand(deps, sa)).json.locked).toBe(null);
   });
 });
@@ -879,7 +879,7 @@ describe("a database migration 0032 has not reached yet", () => {
       expect((await tourForServing(deps, { slug }))?.brand, what).toBeNull();
       expect((await usageOf(deps, a.workspaceId)).used, what).toBeGreaterThan(0);
       expect((await send(deps, "GET", `/brand/logo/${"0".repeat(32)}.png`)).status, what).toBe(404);
-      expect(await before.migrate(), what).toEqual(["0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql"]);
+      expect(await before.migrate(), what).toEqual(["0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql", "0043_hidden_pictures.sql"]);
       const after = await pageOf(deps, slug);
       expect([after.status, after.calls, after.text], what).toEqual([200, 1, t.text]);
     }

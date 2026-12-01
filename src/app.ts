@@ -11,6 +11,7 @@ import { workspaceBrandRoutes } from "./workspace-brand.ts";
 import { dashRoutes } from "./dash/routes.ts";
 import { docsRoutes } from "./docs/page.ts";
 import { draftRoutes } from "./draft.ts";
+import { pictureRoutes } from "./draft-picture.ts";
 import { draftViewRoutes } from "./draft-view.ts";
 import { keptRoutes } from "./go-back.ts";
 import { emailChangeRoutes } from "./email-change.ts";
@@ -64,6 +65,8 @@ export function createApp(deps: Deps): Hono {
   chapterRoutes(app, deps);
   // Editing a tour's draft in place: the web editor's requests (src/draft.ts).
   draftRoutes(app, deps);
+  // Picture edits in the web editor: replace a step's picture, add a step from a picture (src/draft-picture.ts).
+  pictureRoutes(app, deps);
   // What the editor shows of a draft without changing it: the Publish dialog's list of changes and the preview (src/draft-view.ts).
   draftViewRoutes(app, deps);
   // Going back to the previous published version, and removing it (src/go-back.ts, src/kept.ts).

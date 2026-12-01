@@ -63,6 +63,8 @@ import { sessionOf, withBilling } from "./fake-stripe.ts";
  *   rules forbid: the one read of the workspace's name is made to find nothing.
  */
 const NOT_EXERCISED: Readonly<Record<string, string>> = {
+  "PUT /api/v1/tours/{id}/steps/{step_id}/image 503 upgrade_pending":
+    "only on a database migration 0043 has not reached, which this file's harness never has; test/node-migration-0043.test.ts runs this build on one and checks the answer and that nothing is kept",
   "POST /api/v1/tours/{id}/go-back 402 editor_not_in_plan":
     "the paid-plan rule of the web editor (src/draft.ts planRefusal), the draft routes' own, which the draft requests' test here reaches on a site with billing; test/publish-go-back.test.ts reaches it on this route",
   "POST /api/v1/tours/{id}/go-back 402 subscription_ended":
@@ -929,7 +931,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await changes(a.token, theirs.tour_id), 404, "not_found");
     // The tour still publishes, as the draft is now.
     expect((await api.publishAll(a.token, t.tour_id)).json.steps).toBe(2);
-    expect((await changes(a.token, t.tour_id)).json).toEqual({ published: true, steps: { text: 0, card: 0, pulse: 0, spotlight: 0, notes: 0, settings: 0, added: 0, removed: 0 }, order: false, chapters: false, tour: [], previous: null, keeps: false });
+    expect((await changes(a.token, t.tour_id)).json).toEqual({ published: true, steps: { text: 0, picture: 0, card: 0, pulse: 0, spotlight: 0, notes: 0, settings: 0, added: 0, removed: 0 }, picture_bytes: 0, order: false, chapters: false, tour: [], previous: null, keeps: false });
     // A tour as large as a publish takes cannot take another step.
     const full = await api.upload(a.token, small(1, "Full"), NEW, [9]);
     const fullStep = (await stepIds(deps, full.tour_id))[0];
@@ -985,6 +987,87 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await editSettings(a.token, t.tour_id, { revision: rev, zoom: { percent: 120 } }), 402, "subscription_ended");
     refused(await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [s1, s3] }), 402, "subscription_ended");
     refused(await duplicate(a.token, t.tour_id, s1, { revision: rev }), 402, "subscription_ended");
+  });
+
+  it("every answer of the web editor's picture edits is as documented, on a site without billing and on one with it", async () => {
+    const { deps, a, b } = await setup();
+    const api = client(deps);
+    const t = await api.upload(a.token, small(2, "Pictures"), NEW, [1, 2]);
+    const theirs = await api.upload(b.token, small(1, "Theirs"), NEW, [7]);
+    const [s1, s2] = await stepIds(deps, t.tour_id);
+    const theirStep = (await stepIds(deps, theirs.tour_id))[0];
+    const revision = async () => (await api.call("GET", `/api/v1/tours/${t.tour_id}/draft`, { token: a.token })).json.revision as number;
+    const q = async (bytes: Uint8Array, rev: number, more = "") => `?revision=${rev}&sha256=${await sha256Hex(bytes)}${more}`;
+    const opts = (token: string | null, bytes: Uint8Array) => ({ token, body: bytes as NonNullable<RequestInit["body"]>, headers: { "content-type": "image/png" } });
+    const replacePic = async (token: string | null, tourId: string, stepId: string, bytes: Uint8Array, rev: number, more = "") => api.call("PUT", `/api/v1/tours/${tourId}/steps/${stepId}/image${await q(bytes, rev, more)}`, opts(token, bytes));
+    const addStep = async (token: string | null, tourId: string, chapterId: string, bytes: Uint8Array, rev: number, more = "") => api.call("POST", `/api/v1/tours/${tourId}/chapters/${chapterId}/steps${await q(bytes, rev, more)}`, opts(token, bytes));
+    const pic = png(64, 64, 120, 3);
+    let rev = await revision();
+
+    const replaced = await replacePic(a.token, t.tour_id, s1, pic, rev);
+    expect(replaced.status, replaced.text).toBe(200);
+    rev = replaced.json.revision;
+    const cropped = await replacePic(a.token, t.tour_id, s1, png(32, 32, 120, 4), rev, "&crop=0,0,32,32");
+    expect(cropped.status, cropped.text).toBe(200);
+    rev = cropped.json.revision;
+    refused(await replacePic(null, t.tour_id, s1, pic, rev), 401, "unauthorized");
+    refused(await replacePic(a.token, t.tour_id, s1, pic, rev, "&hide=2"), 400, "bad_request");
+    refused(await replacePic(a.token, t.tour_id, s1, new Uint8Array([1, 2, 3]), rev), 400, "bad_image");
+    refused(await replacePic(a.token, t.tour_id, theirStep, pic, rev), 404, "not_found");
+    refused(await replacePic(a.token, theirs.tour_id, theirStep, pic, rev), 404, "not_found");
+    refused(await replacePic(a.token, t.tour_id, s1, pic, rev - 1), 409, "tour_changed");
+    refused(await replacePic(a.token, t.tour_id, s1, png(64, 64, 2_000_001), rev), 413, "too_large");
+    const added = await addStep(a.token, t.tour_id, t.chapter_id, pic, rev, `&after=${s1}`);
+    expect(added.status, added.text).toBe(201);
+    expect(added.json.chapter.steps.map((x: Json) => x.id)).toEqual([s1, added.json.step.id, s2]);
+    rev = added.json.revision;
+    refused(await addStep(null, t.tour_id, t.chapter_id, pic, rev), 401, "unauthorized");
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, pic, rev, "&hide=1"), 400, "bad_request");
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, gif(8, 8, 100), rev), 400, "bad_image");
+    refused(await addStep(a.token, t.tour_id, theirs.chapter_id, pic, rev), 404, "not_found");
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, pic, rev - 1), 409, "tour_changed");
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, png(64, 64, 2_000_001), rev), 413, "too_large");
+    // No room for what the change adds: storage_full with the numbers.
+    await deps.db.run("UPDATE workspace SET storage_allowance_bytes = 1 WHERE id = ?", [a.workspaceId]);
+    refused(await replacePic(a.token, t.tour_id, s1, png(32, 32, 400, 5), rev), 413, "storage_full");
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, pic, rev), 413, "storage_full");
+    await deps.db.run("UPDATE workspace SET storage_allowance_bytes = NULL WHERE id = ?", [a.workspaceId]);
+    // The list of changes, once published and a picture changed.
+    expect((await api.publishAll(a.token, t.tour_id)).json.steps).toBe(3);
+    const again = await replacePic(a.token, t.tour_id, s2, png(64, 64, 300, 6), await revision());
+    expect(again.status, again.text).toBe(200);
+    rev = again.json.revision;
+    const listed = await api.call("GET", `/api/v1/tours/${t.tour_id}/changes`, { token: a.token });
+    expect([listed.json.steps.picture, listed.json.picture_bytes]).toEqual([1, 300]);
+    // A tour as large as a publish takes cannot take another step.
+    await deps.db.run(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 397)
+       INSERT INTO step (id, tour_id, chapter_id, position, image_key, image_type, width, height, bytes, notes)
+       SELECT 'st_' || printf('%024x', i), s.tour_id, s.chapter_id, s.position + 100 + i, s.image_key, s.image_type, s.width, s.height, s.bytes, '[]' FROM n, step s WHERE s.id = ?`,
+      [s2],
+    );
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, pic, rev), 400, "too_many_steps");
+    // Past the workspace's count of changes in an hour, each answers 429 with retry-after.
+    const { LIMITS_DRAFT: draftLimit } = await import("../src/rate.ts");
+    const hour = deps.now() - (deps.now() % draftLimit.change.windowMs);
+    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [draftLimit.change.bucket, await workspaceKey(a.workspaceId), hour, draftLimit.change.most]);
+    refused(await replacePic(a.token, t.tour_id, s1, pic, rev), 429, "too_many_changes");
+    await deps.db.run("DELETE FROM step WHERE id LIKE 'st_00000000%' AND tour_id = ?", [t.tour_id]);
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, pic, rev), 429, "too_many_changes");
+    await deps.db.run("DELETE FROM rate_counter WHERE bucket = ?", [draftLimit.change.bucket]);
+
+    // With billing: a trial has no editor; a subscription its payment service could not confirm is read-only.
+    withBilling(deps);
+    const now = deps.now();
+    await deps.db.run("UPDATE workspace SET billing_trial = 1, created_at = ? WHERE id = ?", [now, a.workspaceId]);
+    refused(await replacePic(a.token, t.tour_id, s1, pic, rev), 402, "editor_not_in_plan");
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, pic, rev), 402, "editor_not_in_plan");
+    await deps.db.run(
+      "UPDATE workspace SET stripe_customer_id = 'cus_X', stripe_subscription_id = 'sub_X', subscription_status = 'active', subscription_period_end = ?, subscription_plan = 'monthly', billing_checked_at = ?, billing_check_ok = 0 WHERE id = ?",
+      [now - 10 * 86_400_000, now - 1000, a.workspaceId],
+    );
+    refused(await replacePic(a.token, t.tour_id, s1, pic, rev), 402, "subscription_ended");
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, pic, rev), 402, "subscription_ended");
   });
 
   it("every answer of a tour's chapters is as documented, and a replace refused because they changed", async () => {
@@ -2531,7 +2614,7 @@ describe("the error codes in the code", () => {
     };
     const inCode = new Set<string>();
     let calls = 0;
-    for (const file of ["tours.ts", "uploads.ts", "publish.ts", "access.ts", "viewing.ts", "media-access.ts", "chapters.ts", "draft.ts", "draft-view.ts", "media-direct.ts", "steps-direct.ts", "go-back.ts"]) {
+    for (const file of ["tours.ts", "uploads.ts", "publish.ts", "access.ts", "viewing.ts", "media-access.ts", "chapters.ts", "draft.ts", "draft-view.ts", "draft-picture.ts", "media-direct.ts", "steps-direct.ts", "go-back.ts"]) {
       const literal = [...source(file).matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
       // Every call names its status and code in place, so none escapes this reading.
       expect(literal.length, `${file}: an apiError call without a literal status and code`).toBe([...source(file).matchAll(/\bapiError\(/g)].length);
@@ -2640,7 +2723,7 @@ describe("the error codes in the code", () => {
     expect(Object.keys(UNDOCUMENTED_ROUTES)).toEqual(expect.arrayContaining(["GET /api/v1/workspace/brand", "PUT /api/v1/workspace/brand", "GET /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/logo", "DELETE /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/stamp"]));
     // These are the only modules that answer with apiError (src/http.ts defines it).
     const callers = Object.keys(SOURCES).filter((path) => /\bapiError\(/.test(SOURCES[path])).sort();
-    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/go-back.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
+    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-picture.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/go-back.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
 
     // The one refusal that carries numbers is built in src/usage.ts, as plain JSON with its
     // status and code in place; nothing else there answers an error.

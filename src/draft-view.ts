@@ -1,6 +1,6 @@
 // What the web editor shows of a tour's draft without changing it (Plan 18, card W1c):
 //
-//   GET /api/v1/tours/:id/changes  -> 200 {published, steps: {text, card, pulse, spotlight, notes, settings, added, removed}, order, chapters, tour: [...], previous, keeps}
+//   GET /api/v1/tours/:id/changes  -> 200 {published, steps: {text, picture, card, pulse, spotlight, notes, settings, added, removed}, picture_bytes, order, chapters, tour: [...], previous, keeps}
 //   GET /tours/:id/preview         -> 200 the draft in the real player, on the app address
 //   GET /dash/preview.css          -> the preview's own bar
 //
@@ -14,8 +14,7 @@
 // settings (advance and zoom); a step only in the draft is added, one only in the live version
 // removed. `order` says whether the steps both have come in another order; `chapters` whether a
 // chapter both have was renamed; `tour` names each tour setting that differs, in the order of the
-// editor's Tour tab. Pictures are not compared: no edit made here changes one (the picture tools
-// are card W3), and a chapter replaced from the app has steps of new ids, counted as added and
+// editor's Tour tab. A chapter replaced from the app has steps of new ids, counted as added and
 // removed. A tour never published answers published: false and nothing else. `keeps` says whether
 // publishing now would keep the version live now for 30 days (src/kept.ts): a published tour whose draft
 // differs from the live version, of a database with migration 0042, with no step marked as hiding
@@ -24,6 +23,15 @@
 // version kept for 30 days that GO BACK can put live again (src/kept.ts): {version, published_at,
 // until}, or null when none is kept (always for a tour that is not published, and on a database
 // before migration 0042).
+//
+// Pictures (card W3: the web editor replaces a step's picture, src/draft-picture.ts) are compared
+// from what the server holds, never by reading them: a step both versions have shows a changed
+// picture when its draft picture (key and confirmed hash) is not the one its live file was copied
+// from (snapshot_object.source_key and source_sha256, migration 0040). A live file whose source is
+// not known (put live before 0040, or moved by an access switch) counts as changed only when the
+// draft picture is one the web editor made (its key's step number is 000, which no upload gives),
+// so a tour published long ago does not list every picture. `picture_bytes` is what those steps'
+// pictures weigh in the draft: what the publish will copy for them.
 //
 // The preview is the draft as a viewer will see it once published: the page src/page.ts serves at
 // /t/<slug>, made by the same pageHtml from the same pageTour copy of the snapshot a publish would
@@ -54,7 +62,7 @@ import { originOf, normaliseHost } from "./hosts.ts";
 import { NOT_FOUND_HTML, escapeHtml, pageHtml, pageTour, type PageTour } from "./page.ts";
 import { PLAYER_CSS_PATH, PLAYER_JS_PATH } from "./player/assets.ts";
 import type { Deps } from "./ports.ts";
-import { draftSnapshot, type Snapshot, type SnapshotStep } from "./publish.ts";
+import { beforeReuseToo, draftSnapshot, type Snapshot, type SnapshotStep } from "./publish.ts";
 import { PREVIOUS_SQL, isBeforeKept, previousOf, type Previous } from "./kept.ts";
 import { brandLevels } from "./brand-db.ts";
 import { brandOf, brandSql } from "./workspace-brand.ts";
@@ -76,8 +84,8 @@ export const PREVIEW_CSS = `body { padding-top: 40px; }
 `;
 
 /** Counts of the steps with each kind of change. */
-export type StepCounts = { text: number; card: number; pulse: number; spotlight: number; notes: number; settings: number; added: number; removed: number };
-export type Changes = { published: boolean; steps: StepCounts; order: boolean; chapters: boolean; tour: string[]; previous?: Previous | null; keeps?: boolean };
+export type StepCounts = { text: number; picture: number; card: number; pulse: number; spotlight: number; notes: number; settings: number; added: number; removed: number };
+export type Changes = { published: boolean; steps: StepCounts; picture_bytes: number; order: boolean; chapters: boolean; tour: string[]; previous?: Previous | null; keeps?: boolean };
 
 /** The tour settings `tour` may name, in the order of the editor's Tour tab. */
 export const TOUR_SETTINGS = ["spotlight_dim", "theme.card_style", "theme.accent", "theme.hotspot", "theme.backdrop", "theme.progress_bar", "theme.spotlight_soft", "zoom", "cover", "cta", "end", "autoplay"] as const;
@@ -95,7 +103,7 @@ export function same(a: unknown, b: unknown): boolean {
   return a === b;
 }
 
-const none = (): StepCounts => ({ text: 0, card: 0, pulse: 0, spotlight: 0, notes: 0, settings: 0, added: 0, removed: 0 });
+const none = (): StepCounts => ({ text: 0, picture: 0, card: 0, pulse: 0, spotlight: 0, notes: 0, settings: 0, added: 0, removed: 0 });
 
 /** The kinds of change between one step's live and draft versions. */
 export function stepKinds(d: SnapshotStep, l: SnapshotStep): Set<keyof StepCounts> {
@@ -135,6 +143,39 @@ export function settingsChanged(d: Snapshot, l: Snapshot): string[] {
   return out;
 }
 
+/** A draft picture the web editor made: its key's step number is 000, which no upload gives (src/draft-picture.ts). */
+export const isEditorPicture = (key: string) => /\/step-000\.(?:png|jpg)$/.test(key);
+
+/** One draft step's picture as the server holds it, and where one live file came from. */
+export type DraftPicture = { id: string; image_key: string; sha256: string | null; bytes: number };
+export type LiveSource = { image_key: string; source_key: string | null; source_sha256: string | null };
+
+/**
+ * The steps both versions have whose picture changed, and what their draft pictures weigh: a step's
+ * draft key and hash are not those its live file was copied from; for a live file whose source is not
+ * known, only a picture the web editor made counts.
+ */
+export function picturesChanged(live: Snapshot, pictures: readonly DraftPicture[], sources: readonly LiveSource[]): { steps: number; bytes: number } {
+  const liveImage = new Map(live.chapters.flatMap((c) => c.steps.map((s) => [s.id, s.image] as const)));
+  const from = new Map(sources.map((o) => [o.image_key, o]));
+  let steps = 0;
+  let bytes = 0;
+  // A file two steps share is copied once per step, but weighs what it weighs once.
+  const counted = new Set<string>();
+  for (const p of pictures) {
+    const image = liveImage.get(p.id);
+    if (image === undefined) continue;
+    const src = from.get(image);
+    const changed = src === undefined || src.source_key === null || src.source_sha256 === null ? isEditorPicture(p.image_key) : src.source_key !== p.image_key || src.source_sha256 !== p.sha256;
+    if (changed) {
+      steps++;
+      if (!counted.has(p.image_key)) bytes += p.bytes;
+      counted.add(p.image_key);
+    }
+  }
+  return { steps, bytes };
+}
+
 /** The draft's snapshot (null for a tour with no step) against the live one. */
 export function compare(draft: { snapshot: Snapshot; chapterIds: Map<string, string> } | null, live: Snapshot): Changes {
   const steps = none();
@@ -152,7 +193,7 @@ export function compare(draft: { snapshot: Snapshot; chapterIds: Map<string, str
   const order = !same(both(draftSteps, new Set(liveById.keys())), both(liveSteps, draftIds));
   const titles = new Map(live.chapters.map((c) => [c.id, c.title]));
   const chapters = draft !== null && draft.snapshot.chapters.some((c) => titles.has(c.id) && titles.get(c.id) !== c.title);
-  return { published: true, steps, order, chapters, tour: draft === null ? [] : settingsChanged(draft.snapshot, live) };
+  return { published: true, steps, picture_bytes: 0, order, chapters, tour: draft === null ? [] : settingsChanged(draft.snapshot, live) };
 }
 
 /** A stored live snapshot, or null when it cannot be read (then nothing is listed). */
@@ -236,13 +277,15 @@ export function draftViewRoutes(app: Hono, deps: Deps): void {
     if (row === null) return apiError(404, "not_found", "no such tour");
     const refused = await planRefusal(deps, auth, false);
     if (refused !== null) return refused;
-    if (row.status !== "published" || row.data === null) return json(200, { published: false, steps: none(), order: false, chapters: false, tour: [], previous: null, keeps: false } satisfies Changes);
+    if (row.status !== "published" || row.data === null) return json(200, { published: false, steps: none(), picture_bytes: 0, order: false, chapters: false, tour: [], previous: null, keeps: false } satisfies Changes);
     // On a site with PUBLIC_IMAGE_BASE a public tour has nothing to go back to (housekeeping removes what is left of one).
     const previous = deps.config.publicImageBase !== "" && row.public === 1 ? null : previousOf(row.previous);
     const keeps = row.keeps === 1;
     const live = liveOf(row.data);
-    if (live === null) return json(200, { published: true, steps: none(), order: false, chapters: false, tour: [], previous, keeps } satisfies Changes);
-    return json(200, { ...compare(await draftSnapshot(deps, auth, id), live), previous, keeps } satisfies Changes);
+    if (live === null) return json(200, { published: true, steps: none(), picture_bytes: 0, order: false, chapters: false, tour: [], previous, keeps } satisfies Changes);
+    const out = compare(await draftSnapshot(deps, auth, id), live);
+    const pics = picturesChanged(live, ...(await picturesOf(deps, auth, id)));
+    return json(200, { ...out, steps: { ...out.steps, picture: pics.steps }, picture_bytes: pics.bytes, previous, keeps } satisfies Changes);
   });
 
   app.get(PREVIEW_STYLE_PATH, () => new Response(PREVIEW_CSS, { status: 200, headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } }));
@@ -271,6 +314,23 @@ export function draftViewRoutes(app: Hono, deps: Deps): void {
     const html = previewHtml(tour, id, creditOf(deps.config, row.credit).line);
     return new Response(html, { status: 200, headers: { ...PRIVATE, "content-type": "text/html; charset=utf-8", "content-security-policy": previewCsp(deps.config, id) } });
   });
+}
+
+/**
+ * The draft's step pictures and where the live files came from, for a tour of this workspace: two
+ * calls. On a database migration 0040 has not reached no source is known.
+ */
+async function picturesOf(deps: Deps, auth: Auth, tourId: string): Promise<[DraftPicture[], LiveSource[]]> {
+  const pictures = await deps.db.all<DraftPicture>(
+    "SELECT s.id, s.image_key, s.sha256, s.bytes FROM step s JOIN tour t ON t.id = s.tour_id WHERE s.tour_id = ? AND t.workspace_id = ?",
+    [tourId, auth.workspaceId],
+  );
+  const read = (known: boolean) =>
+    deps.db.all<LiveSource>(
+      `SELECT o.image_key, ${known ? "o.source_key, o.source_sha256" : "NULL AS source_key, NULL AS source_sha256"} FROM snapshot_object o JOIN tour t ON t.id = o.tour_id WHERE o.tour_id = ? AND t.workspace_id = ?`,
+      [tourId, auth.workspaceId],
+    );
+  return [pictures, await beforeReuseToo(() => read(true), () => read(false))];
 }
 
 /** The tour's row, with its workspace's credit line switch and brand, in one read; null for a tour not of this workspace. */

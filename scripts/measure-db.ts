@@ -561,6 +561,10 @@ function fillTours(f: Filler, rng: Rng, p: Profile, ws: string, created: number,
       for (const c of copies.slice(1)) f.put("kept_object", "INSERT INTO kept_object (tour_id, publish_id, image_key, source_key, source_sha256) VALUES (?, ?, ?, ?, ?)", [tourId, keptId, c.to, c.from, c.sha256 ?? null]);
       const own = copies[0];
       if (own !== undefined) f.put("kept_object", "INSERT INTO kept_object (tour_id, publish_id, image_key, source_key, source_sha256) VALUES (?, ?, ?, ?, ?)", [tourId, keptId, (restricted ? "v/" : "p/") + rng.hex(16) + own.to.slice(own.to.lastIndexOf(".")), own.from, ids.hash(rng)]);
+      // The workspace's last tour (the loop counts down) is published with a picture hidden in the web
+      // editor since, waiting for its next publish (migration 0043): the original's key on its list.
+      // No draw of the generator, so the rest of the fill is as before.
+      if (t === 1 && copies.length > 0) f.exec("UPDATE tour SET hidden_keys = ? WHERE id = ?", [JSON.stringify([copies[0].from]), tourId]);
     }
     if (restricted) {
       const emails = [...new Set(Array.from({ length: Math.max(1, rng.count(p.viewersPerRestrictedTour)) }, () => emailOf(rng, "viewer")))];
