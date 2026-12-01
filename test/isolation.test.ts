@@ -237,6 +237,27 @@ const CASES: Record<string, Entry> = {
     { what: "their chapter alone in the caller's own tour, which would remove the caller's", method: "PUT", path: tourPath(m.draft.tour, "/chapters"), json: { revision: m.draft.revision, chapters: [t.draft.chapter] }, expect: NO_CHAPTER },
     { what: "their published tour's chapter first in the caller's own published tour", method: "PUT", path: tourPath(m.published.tour, "/chapters"), json: { revision: m.published.revision, chapters: [t.published.chapter, m.published.chapter] }, expect: NO_CHAPTER },
   ],
+  // Editing a tour's draft in place (src/draft.ts): their tours answer as no tour, whatever the
+  // caller's plan (it is asked only about the caller's own tour); their step or chapter named
+  // under the caller's own tour, at its right revision, answers as no step or no chapter; the
+  // caller's own step or chapter under their tour answers as no tour. Nothing of either changes.
+  "GET /api/v1/tours/:id/draft": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: tourPath(id, "/draft"), expect: NO_TOUR })),
+  "PATCH /api/v1/tours/:id/steps/:step_id": (t, m) => [
+    ...theirTours(t).map(([what, id]) => ({ what: `${what}, with their draft's step`, method: "PATCH", path: tourPath(id, `/steps/${t.draft.step}`), json: { revision: t.draft.revision, card: { title: "Taken over", anchor: "none" } }, expect: NO_TOUR })),
+    { what: "their published tour's own step", method: "PATCH", path: tourPath(t.published.tour, `/steps/${t.published.step}`), json: { revision: t.published.revision, advance: "anywhere" }, expect: NO_TOUR },
+    { what: "their step under the caller's own tour", method: "PATCH", path: tourPath(m.draft.tour, `/steps/${t.draft.step}`), json: { revision: m.draft.revision, card: { title: "Taken over", anchor: "none" } }, expect: NO_STEP },
+    { what: "their published step under the caller's own published tour", method: "PATCH", path: tourPath(m.published.tour, `/steps/${t.published.step}`), json: { revision: m.published.revision, zoom: true }, expect: NO_STEP },
+    { what: "the caller's own step under their tour", method: "PATCH", path: tourPath(t.draft.tour, `/steps/${m.draft.step}`), json: { revision: t.draft.revision, zoom: true }, expect: NO_TOUR },
+  ],
+  "PATCH /api/v1/tours/:id/settings": (t) =>
+    theirTours(t).map(([what, id]) => ({ what, method: "PATCH", path: tourPath(id, "/settings"), json: { revision: t.draft.revision, theme: { accent: "#000000" }, cover: null }, expect: NO_TOUR })),
+  "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": (t, m) => [
+    ...theirTours(t).map(([what, id]) => ({ what, method: "PUT", path: tourPath(id, `/chapters/${t.draft.chapter}/steps`), json: { revision: t.draft.revision, steps: [t.draft.step] }, expect: NO_TOUR })),
+    { what: "their chapter under the caller's own tour", method: "PUT", path: tourPath(m.draft.tour, `/chapters/${t.draft.chapter}/steps`), json: { revision: m.draft.revision, steps: [t.draft.step] }, expect: NO_CHAPTER },
+    { what: "their step kept in the caller's own chapter", method: "PUT", path: tourPath(m.draft.tour, `/chapters/${m.draft.chapter}/steps`), json: { revision: m.draft.revision, steps: [m.draft.step, t.draft.step] }, expect: NO_STEP },
+    { what: "their step alone in the caller's own chapter, which would remove the caller's", method: "PUT", path: tourPath(m.draft.tour, `/chapters/${m.draft.chapter}/steps`), json: { revision: m.draft.revision, steps: [t.draft.step] }, expect: NO_STEP },
+    { what: "the caller's own chapter under their tour", method: "PUT", path: tourPath(t.draft.tour, `/chapters/${m.draft.chapter}/steps`), json: { revision: t.draft.revision, steps: [m.draft.step] }, expect: NO_TOUR },
+  ],
   // Who may view a tour, and its list of addresses: the workspace's own data.
   "GET /api/v1/tours/:id/access": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: tourPath(id, "/access"), expect: NO_TOUR })),
   "PUT /api/v1/tours/:id/access": (t) =>
@@ -1492,6 +1513,42 @@ describe("one workspace against another", () => {
         expect(r.json.chapters.map((c: Json) => c.id)).toEqual([chapter]);
         expect(await snapshotOf(w.deps, theirs, w.keys), `${what} changed something of ${theirs.name}`).toEqual(before);
         for (const needle of needlesOf(before)) expect(r.text, what).not.toContain(needle);
+      }
+    }
+  });
+
+  it("the web editor's changes of the caller's own draft (a step, the settings, steps reordered and removed) reach nothing of the other workspace, and its read and answers name nothing of the other", SLOW, async () => {
+    const w = await build();
+    // The editor is for paid plans (src/draft.ts): the second side's workspace is on its trial here, so it is made exempt.
+    await w.deps.db.run("UPDATE workspace SET billing_trial = 0 WHERE id = ?", [w.b.workspaceId]);
+    for (const [mine, theirs] of directions(w)) {
+      for (const credential of CREDENTIALS) {
+        const what = `(as ${mine.name}, by ${credential.name})`;
+        const m = manifestOf([811, 812, 813], `${mine.name} edited ${credential.name}`);
+        const fresh = await send(w.deps, "POST", "/api/v1/uploads", { token: mine.token, body: JSON.stringify({ manifest: m, target: { kind: "new" } }), headers: JSON_HEADERS });
+        expect(fresh.status, fresh.text).toBe(201);
+        for (let i = 0; i < 3; i++) expect((await putStep(w.deps, mine.token, fresh.json.upload_id, i + 1, stepImage(m.steps[i], 6 + i))).status).toBe(204);
+        const made = (await commit(w.deps, mine.token, fresh.json.upload_id)).json;
+        const before = await snapshotOf(w.deps, theirs, w.keys);
+        const needles = needlesOf(before);
+        w.tick();
+        const read = await fire(w.deps, { method: "GET", path: tourPath(made.tour_id, "/draft") }, credential.of(mine));
+        expect(read.status, `${what}: ${read.text}`).toBe(200);
+        const steps = read.json.chapters[0].steps.map((x: Json) => x.id) as string[];
+        // Each picture address the read names is the caller's own step's, and answers its picture.
+        for (const x of read.json.chapters[0].steps as Json[]) {
+          expect(x.image, what).toBe(tourPath(made.tour_id, `/steps/${x.id}/image`));
+          expect((await fire(w.deps, { method: "GET", path: x.image }, credential.of(mine))).status, what).toBe(200);
+        }
+        const edited = await fire(w.deps, { method: "PATCH", path: tourPath(made.tour_id, `/steps/${steps[0]}`), json: { revision: read.json.revision, card: { title: `${mine.name} card`, anchor: "none" } } }, credential.of(mine));
+        expect(edited.status, `${what}: ${edited.text}`).toBe(200);
+        const set = await fire(w.deps, { method: "PATCH", path: tourPath(made.tour_id, "/settings"), json: { revision: edited.json.revision, theme: { accent: "#112233" }, end: { text: "Bye" } } }, credential.of(mine));
+        expect(set.status, `${what}: ${set.text}`).toBe(200);
+        const order = await fire(w.deps, { method: "PUT", path: tourPath(made.tour_id, `/chapters/${made.chapter_id}/steps`), json: { revision: set.json.revision, steps: [steps[2], steps[0]] } }, credential.of(mine));
+        expect(order.status, `${what}: ${order.text}`).toBe(200);
+        expect(order.json.chapter.steps.map((x: Json) => x.id)).toEqual([steps[2], steps[0]]);
+        expect(await snapshotOf(w.deps, theirs, w.keys), `${what} changed something of ${theirs.name}`).toEqual(before);
+        for (const r of [read, edited, set, order]) for (const needle of needles) expect(r.text, what).not.toContain(needle);
       }
     }
   });
