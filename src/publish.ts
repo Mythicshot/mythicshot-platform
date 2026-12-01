@@ -5,6 +5,17 @@
 // the cover logo) into the public store under a new random name. The player reads only
 // the snapshot, so nothing done to the draft afterwards reaches it until the next publish.
 //
+// Except a picture that is unchanged since the live version (migration 0039): a step whose
+// draft key and confirmed SHA-256 are those a live file of the same tour was copied from
+// keeps that file and its name, so a publish after a text edit copies nothing. It is decided
+// from those two recorded values only, never by reading a picture; a picture whose hash is not
+// known, the logo, and every file of a version published before 0039 or moved by an access
+// switch are copied as before. A changed picture always gets a new name, so a viewer never
+// gets old bytes under a name it holds. The kept names stay in snapshot_object throughout and
+// are never retired, so no clean-up can reach a file the new version uses; the job lists them
+// (publish_job.reused) and counts them in its total, and its commit takes effect only while
+// every one is still in this tour's live version, in the store its setting says.
+//
 // Publishing runs in bounded steps, so that no request makes more than SUBREQUEST_BUDGET
 // database and storage calls however large the tour (see src/budget.ts). The client calls
 // the publish route again and again:
@@ -48,8 +59,9 @@
 // - Every publish and unpublish also sweeps a few other tours of its workspace, most
 //   overdue first, so a replaced or abandoned image never stays public for want of
 //   another request on its own tour.
-// Keys are random and never reused, so a retired key past its grace can be deleted by any
-// request at any time. Nothing is ever found by listing the store.
+// Keys are random and never name other bytes, and a key that a publish keeps is never retired
+// by it, so a retired key past its grace can be deleted by any request at any time. Nothing is
+// ever found by listing the store.
 //
 // Who may view a tour (src/access.ts, migration 0014) decides where its live pictures go.
 // A public tour's are in the public store under `p/<32 hex>.<ext>`; a restricted tour's
@@ -120,7 +132,7 @@ export type Snapshot = {
   stamped?: true;
 };
 
-/** Published names are never reused, so a published file never changes. */
+/** A published name never names other bytes (a changed picture gets a new one), so a published file never changes. */
 export const PUBLIC_CACHE = "public, max-age=31536000, immutable";
 /** Stored with a restricted tour's live pictures in the private store; the route that serves them sets its own headers. */
 export const PRIVATE_CACHE = "private, no-store";
@@ -314,7 +326,7 @@ async function publicChapterId(chapterId: string): Promise<string> {
 }
 
 /**
- * Builds the snapshot and the copies it needs, choosing a fresh live key for each image:
+ * Builds the snapshot and the copies it needs, choosing a fresh live key for each image it copies:
  * a public one, or for a restricted tour (`restricted`) a private one. The tour's own columns
  * are the first row's, or `tour`'s when given (src/export.ts, for a tour that has no step).
  */

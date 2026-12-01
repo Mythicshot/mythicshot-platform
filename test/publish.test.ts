@@ -36,6 +36,15 @@ async function publishAll(deps: Deps, token: string, tourId: string): Promise<{ 
   return { last: r, calls };
 }
 
+/**
+ * Makes every picture of the tour count as changed for the publishes that follow: its confirmed
+ * hash is no longer known, so a publish keeps no live file of it (src/publish.ts, migration 0039)
+ * and copies every picture again, which the tests of replaced images are about.
+ */
+async function everyPictureChanged(deps: Deps, tourId: string): Promise<void> {
+  await deps.db.run("UPDATE step SET sha256 = NULL WHERE tour_id = ?", [tourId]);
+}
+
 async function snapshotOf(deps: Deps, tourId: string): Promise<Snapshot | null> {
   const row = await deps.db.first<{ data: string }>("SELECT data FROM snapshot WHERE tour_id = ?", [tourId]);
   return row === null ? null : (JSON.parse(row.data) as Snapshot);
@@ -204,6 +213,7 @@ describe("publish", () => {
     await publish(deps, a.token, other.tour_id);
     const otherKeys = await liveKeys(deps, other.tour_id);
     const t = await uploadTour(deps, a.token, v2);
+    await everyPictureChanged(deps, t.tour_id);
     await publish(deps, a.token, t.tour_id);
     const firstKeys = await liveKeys(deps, t.tour_id);
     const firstSlug = (await tourRow(deps, t.tour_id)).slug;
@@ -528,6 +538,7 @@ describe("failures half-way", () => {
     const ctx = await setup();
     const { deps, a, publicKeys } = ctx;
     const t = await uploadTour(deps, a.token, v2);
+    await everyPictureChanged(deps, t.tour_id);
     await publish(deps, a.token, t.tour_id);
     const before = await snapshotRow(deps, t.tour_id);
     const keysBefore = await publicKeys();
@@ -585,6 +596,7 @@ describe("failures half-way", () => {
     const ctx = await setup();
     const { deps, a, publicKeys } = ctx;
     const t = await uploadTour(deps, a.token, v2);
+    await everyPictureChanged(deps, t.tour_id);
     await publish(deps, a.token, t.tour_id);
     const old = await publicKeys();
     const realBatch = deps.db.batch.bind(deps.db);
@@ -605,6 +617,7 @@ describe("failures half-way", () => {
     const ctx = await setup();
     const { deps, a, publicKeys } = ctx;
     const t = await uploadTour(deps, a.token, v2);
+    await everyPictureChanged(deps, t.tour_id);
     await publish(deps, a.token, t.tour_id);
     const before = await snapshotRow(deps, t.tour_id);
     const keysBefore = await publicKeys();
@@ -635,6 +648,7 @@ describe("failures half-way", () => {
     const { deps, a, publicKeys } = ctx;
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     const t = await uploadTour(deps, a.token, v2);
+    await everyPictureChanged(deps, t.tour_id);
     await publish(deps, a.token, t.tour_id);
     const live = await liveKeys(deps, t.tour_id);
     const realPut = deps.pub.put.bind(deps.pub);
@@ -665,6 +679,7 @@ describe("failures half-way", () => {
     const { deps, a, publicKeys } = ctx;
     vi.spyOn(console, "error").mockImplementation(() => {});
     const t = await uploadTour(deps, a.token, v2);
+    await everyPictureChanged(deps, t.tour_id);
     await publish(deps, a.token, t.tour_id);
     const first = await liveKeys(deps, t.tour_id);
     const realDelete = deps.pub.delete.bind(deps.pub);
@@ -756,6 +771,7 @@ describe("races", () => {
     const ctx = await setup();
     const { deps, a, publicKeys } = ctx;
     const t = await uploadTour(deps, a.token, v2);
+    await everyPictureChanged(deps, t.tour_id);
     await publish(deps, a.token, t.tour_id);
     // Hold the publish's last copy until a whole unpublish has run.
     const realPut = deps.pub.put.bind(deps.pub);
@@ -810,6 +826,7 @@ describe("races", () => {
     const ctx = await setup();
     const { deps, a, publicKeys } = ctx;
     const t = await uploadTour(deps, a.token, v2);
+    await everyPictureChanged(deps, t.tour_id);
     await publish(deps, a.token, t.tour_id);
     const realDelete = deps.pub.delete.bind(deps.pub);
     let doubled = 0;
@@ -963,6 +980,7 @@ describe("publishing in bounded steps", () => {
     const ctx = await setup();
     const { deps, a } = ctx;
     const tourId = await bigTour(deps, a.token, 30);
+    await everyPictureChanged(deps, tourId);
     expect((await publishAll(deps, a.token, tourId)).last.status).toBe(200);
     const before = await snapshotRow(deps, tourId);
     const oldKeys = await liveKeys(deps, tourId);
@@ -988,6 +1006,7 @@ describe("publishing in bounded steps", () => {
     let now = 1_800_000_000_000;
     deps.now = () => now;
     const tourId = await bigTour(deps, a.token, 40);
+    await everyPictureChanged(deps, tourId);
     await publishAll(deps, a.token, tourId);
     const before = await snapshotRow(deps, tourId);
     const live = await liveKeys(deps, tourId);
@@ -1082,6 +1101,7 @@ describe("publishing in bounded steps", () => {
     const ctx = await setup();
     const { deps, a, publicKeys } = ctx;
     const tourId = await bigTour(deps, a.token, 40);
+    await everyPictureChanged(deps, tourId);
     await publishAll(deps, a.token, tourId);
     const r1 = await publish(deps, a.token, tourId);
     await resume(deps, a.token, tourId, r1.json.publish_id);
@@ -1118,6 +1138,7 @@ describe("publishing in bounded steps", () => {
     const ctx = await setup();
     const { deps, a, publicKeys } = ctx;
     const tourId = await bigTour(deps, a.token, 40);
+    await everyPictureChanged(deps, tourId);
     await publishAll(deps, a.token, tourId);
     const before = await snapshotRow(deps, tourId);
     const live = await liveKeys(deps, tourId);
@@ -1373,6 +1394,7 @@ describe("replaced images and the workspace sweep", () => {
     const ctx = await clocked();
     const { deps, a, publicKeys, advance } = ctx;
     const t = await uploadTour(deps, a.token, v2);
+    await everyPictureChanged(deps, t.tour_id);
     const other = await uploadTour(deps, a.token, v2, { kind: "new" }, 3);
     await publish(deps, a.token, t.tour_id);
     const old = await liveKeys(deps, t.tour_id);
@@ -1398,6 +1420,7 @@ describe("replaced images and the workspace sweep", () => {
   it("the grace period comes from the configuration", async () => {
     const { deps, a, advance } = await clocked({ retiredGraceMs: MIN });
     const t = await uploadTour(deps, a.token, v2);
+    await everyPictureChanged(deps, t.tour_id);
     await publish(deps, a.token, t.tour_id);
     const old = await liveKeys(deps, t.tour_id);
     await publish(deps, a.token, t.tour_id);
@@ -1443,6 +1466,7 @@ describe("replaced images and the workspace sweep", () => {
       tours.push(t.tour_id);
     }
     const bTour = (await uploadTour(deps, b.token, v2, { kind: "new" }, 9)).tour_id;
+    for (const id of [...tours, bTour]) await everyPictureChanged(deps, id);
     // Each tour gets replaced images, one minute apart, so tours[0]'s are the oldest.
     const retired: string[][] = [];
     for (const id of [...tours, bTour]) {
