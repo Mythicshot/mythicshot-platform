@@ -21,10 +21,19 @@ const GUARD_TRIGGERS = ["media_link_names_one_insert", "media_link_names_one_upd
  */
 const UPLOAD_TIME_TRIGGER =
   "CREATE TRIGGER chapter_uploaded_follows_revision AFTER UPDATE OF revision ON chapter WHEN NEW.revision IS NOT OLD.revision BEGIN UPDATE chapter SET uploaded_at = NULL WHERE id = NEW.id; END";
+/**
+ * The other trigger that writes (migration 0038): when a chapter's revision changes it clears that
+ * same row's flag that its pictures carry the stamp (a replace sets it again in a later statement,
+ * src/replace.ts), and nothing else. Held to this exact text too.
+ */
+const STAMPED_TRIGGER =
+  "CREATE TRIGGER chapter_stamped_follows_revision AFTER UPDATE OF revision ON chapter WHEN NEW.revision IS NOT OLD.revision BEGIN UPDATE chapter SET stamped = 0 WHERE id = NEW.id; END";
+const WRITING_TRIGGERS = ["chapter_stamped_follows_revision", "chapter_uploaded_follows_revision"];
 async function guardTriggers(deps: Deps): Promise<string[]> {
   const all = await deps.db.all<{ name: string; sql: string }>("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name");
   expect(all.filter((r) => r.name === "chapter_uploaded_follows_revision").map((r) => r.sql)).toEqual([UPLOAD_TIME_TRIGGER]);
-  const rows = all.filter((r) => r.name !== "chapter_uploaded_follows_revision");
+  expect(all.filter((r) => r.name === "chapter_stamped_follows_revision").map((r) => r.sql)).toEqual([STAMPED_TRIGGER]);
+  const rows = all.filter((r) => !WRITING_TRIGGERS.includes(r.name));
   for (const r of rows) {
     const body = r.sql.slice(r.sql.toUpperCase().indexOf("BEGIN"));
     expect(body, r.name).toMatch(/^BEGIN\s+SELECT RAISE\(ABORT, '[^;]*'\);\s+END$/);
