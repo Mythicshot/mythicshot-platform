@@ -113,6 +113,12 @@ describe.skipIf(BROWSER === undefined)(`the clip editor in headless ${BROWSER ??
       await click("ce-undo");
       report.afterUndo = await page.evaluate(`document.getElementById("ce-after").textContent`);
       await click("ce-redo");
+      // Cancel mid-run, pressed twice and Escape after it: the run ends once, nothing is created, and the page can run again.
+      await page.evaluate(`(document.getElementById("ce-replace").click(), document.getElementById("ce-cancel").click(), document.getElementById("ce-cancel").click(), document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })), true)`);
+      for (let i = 0; i < 200 && !(await page.evaluate<boolean>(`document.getElementById("ce-dialog").hidden && !document.getElementById("ce-replace").disabled`)); i++) await wait(100);
+      report.cancel = await page.evaluate(`({ message: document.getElementById("ce-message").textContent, replaceOn: !document.getElementById("ce-replace").disabled, after: document.getElementById("ce-after").textContent })`);
+      expect(report.cancel).toMatchObject({ message: "Cancelled. Nothing was changed.", replaceOn: true });
+      expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media WHERE state <> 'online'"))?.n).toBe(0);
       const t1 = Date.now();
       await click("ce-replace");
       const hints = new Set<string>();

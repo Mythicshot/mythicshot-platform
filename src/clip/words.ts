@@ -1,7 +1,7 @@
 // Every word the clip editor's script shows (src/clip/main.ts), each marked with where it comes
 // from: the approved mockup (verbatim, with the numbers filled in), an existing page, or NEW for the
 // owner's yes. The document's own words are in CLIP_WORDS (src/dash/clip.ts).
-import type { SourceProblem, Support } from "./decide.ts";
+import type { EditProblem, SourceProblem, Support } from "./decide.ts";
 import type { UploadFailure } from "./upload.ts";
 
 export const TEXT = {
@@ -43,6 +43,10 @@ export const TEXT = {
   notFound: "This clip does not exist any more.",
   // The GIFs page's own word for a clip without a title (src/dash/media.ts).
   untitled: "Untitled GIF",
+  // NEW: the size limit passed while making; the worker makes it once more at a lower bitrate.
+  retrying: "The new clip came out larger than this site takes, so your browser is making it again at a lower quality.",
+  // NEW: the clip's file changed on the site between two reads of it (another replace); it is read again from the start.
+  reloaded: "The clip changed on the site while it was being loaded, so it was loaded again.",
   // NEW: the button after the browser stopped making the clip.
   again: "Start again",
 } as const;
@@ -67,8 +71,15 @@ export const PROBLEM: Record<SourceProblem, string> = {
   cannot_decode: "This browser cannot play this clip's video.",
 };
 
+/** NEW: why this edit list cannot be made, said before anything is made. Replace and Save stay off. */
+export const EDIT_PROBLEM: Record<EditProblem, string> = {
+  too_long: "The new clip would be longer than 10 minutes. Choose a faster speed or trim it.",
+  frame_size: "The new clip's picture is too wide or too tall for H.264 video at this scale. Choose a smaller scale.",
+};
+
 /** NEW: why the new clip was not made (the worker's reasons). */
-export const MAKE_FAILED: Record<"codec" | "too_large" | "unreadable" | "nothing_kept" | "no_encoder" | "failed", string> = {
+export const MAKE_FAILED: Record<"codec" | "too_large" | "unreadable" | "nothing_kept" | "no_encoder" | "short" | "failed", string> = {
+  short: "The browser decoded fewer frames than the clip has, so the new clip was not saved. Nothing was changed.",
   codec: "The browser stopped making the clip, as it can when the tab is hidden or the computer sleeps. Nothing was changed.",
   too_large: "The new clip would be larger than this site takes. Try a smaller scale or a shorter clip. Nothing was changed.",
   unreadable: "This clip's file cannot be read here. Nothing was changed.",
@@ -76,6 +87,9 @@ export const MAKE_FAILED: Record<"codec" | "too_large" | "unreadable" | "nothing
   no_encoder: "This browser cannot make a clip of this size. Try a smaller scale. Nothing was changed.",
   failed: "The browser could not make the new clip. Nothing was changed.",
 };
+
+/** NEW: the restricted limit for "Save as a new clip" from a clip that is not public, whose copy only its owner may view. `{mb}` is the limit. */
+export const NEW_RESTRICTED_TOO_LARGE = "A new clip that only you may view can be at most {mb} MB. Try a smaller scale or a shorter clip. Nothing was changed.";
 
 /** NEW: why the new clip was not saved (src/clip/upload.ts). `{mb}` is the restricted limit. */
 export const SEND_FAILED: Record<Exclude<UploadFailure, "cancelled">, string> = {
@@ -86,6 +100,8 @@ export const SEND_FAILED: Record<Exclude<UploadFailure, "cancelled">, string> = 
   rate_limited: "Too many clips were sent in the last hour. Try again later. Nothing was changed.",
   read_only: "This workspace is read-only for now, so nothing can be saved. Nothing was changed.",
   gone: "This clip was deleted meanwhile. Nothing was saved.",
+  signed_out: "You were signed out, so the new clip was not saved. Sign in and try again.",
+  terms: "The site's terms have changed and wait for your agreement, so the new clip was not saved. Reload the page to read them.",
   unconfirmed: "The connection was lost while finishing, so it is not known whether the clip was saved. Reload the page to see.",
   failed: "The new clip could not be sent. Nothing was changed.",
 };

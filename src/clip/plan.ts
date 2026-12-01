@@ -67,10 +67,29 @@ export function outputRate(sourceRate: number): number {
   return clamp(Math.round(sourceRate), 1, MAX_RATE);
 }
 
-/** The source's frame rate from its frame times: frames per second over its span, or 30 for a single frame. */
+/**
+ * The source's frame rate from its frame times: one second over the median gap between frames, so
+ * a recording of a mostly still screen (long holds between bursts) keeps the rate of its bursts
+ * instead of an average that the holds pull down; 30 for fewer than two frames.
+ */
 export function sourceRate(frameTimes: readonly number[], duration: number): number {
   if (frameTimes.length < 2 || duration <= 0) return 30;
-  return (frameTimes.length * 1_000_000) / duration;
+  const gaps: number[] = [];
+  for (let i = 1; i < frameTimes.length; i++) gaps.push(frameTimes[i] - frameTimes[i - 1]);
+  gaps.sort((a, b) => a - b);
+  const mid = gaps.length >> 1;
+  const median = gaps.length % 2 === 1 ? gaps[mid] : (gaps[mid - 1] + gaps[mid]) / 2;
+  return median > 0 ? 1_000_000 / median : 30;
+}
+
+/** The longest new clip, in microseconds: the platform's ten minutes (CLIP_MAX_DURATION_MS in src/media.ts). */
+export const MAX_OUTPUT_US = 600_000_000;
+
+/** How long the new clip will be once made: its whole number of frames at the rate, in microseconds (what the plan makes and the create declares). */
+export function plannedDuration(edits: Edits, duration: number, rate: number): number {
+  const r = clamp(Math.round(rate), 1, MAX_RATE);
+  const frames = Math.max(1, Math.round((outputDuration(edits, duration) * r) / 1_000_000));
+  return Math.round((frames * 1_000_000) / r);
 }
 
 /**
@@ -110,7 +129,7 @@ export type FramePlan = {
 /**
  * The frame plan. `frameTimes` are the source frames' presentation times in microseconds, sorted
  * and distinct (frameTimesProblem null); `duration` the source's length. Null when the edit list
- * keeps less than MIN_OUTPUT_US of the new clip. The number of frames is the new duration times
+ * keeps less than MIN_OUTPUT_US of the new clip, or makes one longer than MAX_OUTPUT_US. The number of frames is the new duration times
  * the rate, rounded, and at least one.
  */
 export function framePlan(frameTimes: readonly number[], duration: number, edits: Edits, rate: number): FramePlan | null {
@@ -118,7 +137,7 @@ export function framePlan(frameTimes: readonly number[], duration: number, edits
   const kept = keptSpans(edits, duration);
   const speed = validSpeed(edits.speed);
   const total = outputDuration(edits, duration);
-  if (total < MIN_OUTPUT_US) return null;
+  if (total < MIN_OUTPUT_US || plannedDuration(edits, duration, rate) > MAX_OUTPUT_US) return null;
   const r = clamp(Math.round(rate), 1, MAX_RATE);
   const frames = Math.max(1, Math.round((total * r) / 1_000_000));
   const source = new Int32Array(frames);

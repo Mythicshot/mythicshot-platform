@@ -265,8 +265,8 @@ const OWNED_KEYS = ["name", "routes", "workers_dev", "vars"];
 
 /**
  * Top-level settings of wrangler.jsonc that are the app's own and name no resource of an install:
- * taken from the template as they are on every run, whatever the install's file had (a line says
- * when it differed). `assets` (card W4a): the static files the Worker serves through its ASSETS
+ * taken from the template as they are on every run. An install's file with a different one stops the
+ * run (a person settles it), and so does a binding of the same name in one of its env blocks. `assets` (card W4a): the static files the Worker serves through its ASSETS
  * binding (the clip editor's worker, static/dash/clip-worker.<hash>.js), which Wrangler uploads
  * from the checkout's static/ folder with each deploy, so there is nothing for this command to
  * create; run_worker_first keeps every request going through the Worker, which adds its headers.
@@ -621,8 +621,11 @@ export function deployConfig(root: string, install: Install & { databaseId: stri
   for (const k of new Set([...Object.keys(t), ...Object.keys(f)])) {
     if (OWNED_KEYS.includes(k)) c[k] = t[k] ?? f[k];
     else if (TEMPLATE_KEYS.includes(k) && t[k] !== undefined) {
+      // An install's own, different setting is settled by a person, never overwritten quietly.
+      if (f[k] !== undefined && !same(t[k], f[k])) {
+        throw new InstallConfigError(`${DEPLOY_CONFIG} has an "${k}" setting that differs from the one in ${BASE_CONFIG}, which the app serves its own files through. Make yours the same as the template's by hand (or remove it), then run the same command again.`);
+      }
       c[k] = t[k];
-      if (f[k] !== undefined && !same(t[k], f[k])) ctx.notes.push(`Your ${k} in ${DEPLOY_CONFIG} differs from the one in ${BASE_CONFIG}; the template's is used, since the app serves its own files through it.`);
     }
     else if (k === "env") c.env = f.env; // the install's env blocks, exactly as written (see below)
     else c[k] = mergeValue([k], t[k], f[k], ctx);
@@ -637,6 +640,15 @@ export function deployConfig(root: string, install: Install & { databaseId: stri
     }
   }
   if (c.env === undefined) delete c.env;
+  // The template's own bindings (TEMPLATE_KEYS: assets' ASSETS) are its names in every scope: one of the install's env blocks using such a name stops the run.
+  for (const k of TEMPLATE_KEYS) {
+    const name = bindingName(t[k], [k]);
+    if (name === null) continue;
+    for (const scope of scopes(c).filter((s) => s.prefix !== "")) {
+      const places = bindingPlaces(scope.c, scope.prefix).get(name);
+      if (places !== undefined) throw new InstallConfigError(`${DEPLOY_CONFIG} uses the name ${name} for a binding in ${places.join(", ")}; the platform needs ${name} for its static files ("${k}" in ${BASE_CONFIG}). Rename that binding by hand.`);
+    }
+  }
   c.name = install.name;
   // The bindings this command names: the install's entry as it is; names only for a new one.
   const b = bucketNames(install.name);

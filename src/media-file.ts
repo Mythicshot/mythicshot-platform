@@ -18,8 +18,10 @@
 // list or a malformed header the whole file). One answer reads at most FILE_ANSWER_PARTS parts, so a
 // request stays within the call budget (src/budget.ts) whatever the item's size: a longer range is
 // shortened and its Content-Range says so, and a request without Range for an item of more parts is
-// answered as the range from its first byte (206). There is no ETag, so If-Range never matches and
-// asks for the whole file.
+// answered as the range from its first byte (206). Every answer carries an ETag naming this exact
+// file (its type, size and the keys of its parts, which a replace's commit all changes), so a reader
+// that asks for the rest with If-Range gets the rest of the same file, or the whole new one when a
+// replace swapped it meanwhile; an If-Range that names no other validator asks for the whole file.
 import type { Hono } from "hono";
 import { requireAuth } from "./auth.ts";
 import { editorStanding } from "./billing.ts";
@@ -66,6 +68,14 @@ async function clipFile(deps: Deps, workspaceId: string, id: string): Promise<{ 
   return { contentType: row.content_type, bytes: row.bytes, parts: parts.map((p) => ({ key: objectKey(row.id, { n: p.n, claim: p.claim, ext: null, home: p.home }), bytes: p.bytes })) };
 }
 
+/** The file's validator: a digest of its type, size and part keys, from which nothing of a key can be read back. */
+async function fileTag(file: { contentType: string; bytes: number; parts: FilePart[] }): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`clip-file:${file.contentType}:${file.bytes}:${file.parts.map((p) => p.key).join(",")}`)));
+  let hex = "";
+  for (const b of digest.subarray(0, 16)) hex += b.toString(16).padStart(2, "0");
+  return `"${hex}"`;
+}
+
 export function mediaFileRoutes(app: Hono, deps: Deps): void {
   app.get("/api/v1/media/:id/file", async (c) => {
     const auth = await requireAuth(c.req.raw, deps, { only: "session" });
@@ -80,9 +90,11 @@ export function mediaFileRoutes(app: Hono, deps: Deps): void {
     }
     const type = TYPES[file.contentType];
     const size = file.bytes;
-    const headers: Record<string, string> = { ...FILE_HEADERS, "content-type": type.mime, "content-disposition": `attachment; filename="clip.${type.ext}"` };
+    const etag = await fileTag(file);
+    const headers: Record<string, string> = { ...FILE_HEADERS, "content-type": type.mime, "content-disposition": `attachment; filename="clip.${type.ext}"`, etag };
     let ask = parseRange(c.req.header("range") ?? null, size);
-    if (c.req.header("if-range") !== undefined) ask = { kind: "full" };
+    const ifRange = c.req.header("if-range");
+    if (ifRange !== undefined && ifRange.trim() !== etag) ask = { kind: "full" };
     if (ask.kind === "unsatisfiable") return new Response(null, { status: 416, headers: { ...headers, "content-range": `bytes */${size}` } });
     const start = ask.kind === "range" ? ask.start : 0;
     const asked = ask.kind === "range" ? ask.end : size - 1;

@@ -1,0 +1,335 @@
+// The clip editor's script as it ships (src/clip/assets.ts, CLIP_JS), run against a stand-in document,
+// worker, fetch and Dash (card W4a rework): Cancel pressed twice and Escape after it end the run once
+// and leave the page usable; Undo and Redo set the lists and the preview's speed; "Save as a new
+// clip" from a clip that is not public aims under the restricted limit; a decoder that gave fewer
+// frames than planned saves nothing; a range answer with an odd Content-Range is a failure, a file
+// that changed between two reads is read again; signed out mid-upload goes to the sign-in handling.
+import { runInNewContext } from "node:vm";
+import { describe, expect, it } from "vitest";
+import { CLIP_JS } from "../src/clip/assets.ts";
+import { MAKE_FAILED, TEXT } from "../src/clip/words.ts";
+
+const ID = `med_${"a".repeat(24)}`;
+const S = 1_000_000;
+const INFO = { codec: "avc", width: 1280, height: 720, rotation: 0, flipped: false, squarePixels: true, sound: false, decodable: true, duration: 10 * S, frameTimes: Array.from({ length: 300 }, (_, i) => Math.round((i * S) / 30)) };
+
+type Listener = (ev: any) => void;
+class Node0 {
+  listeners = new Map<string, Listener[]>();
+  addEventListener(type: string, fn: Listener) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
+  }
+  removeEventListener(type: string, fn: Listener) {
+    this.listeners.set(type, (this.listeners.get(type) ?? []).filter((f) => f !== fn));
+  }
+  dispatch(type: string, ev: any = {}) {
+    for (const f of [...(this.listeners.get(type) ?? [])]) f({ target: this, preventDefault() {}, ...ev });
+  }
+}
+class El extends Node0 {
+  textContent = "";
+  hidden = false;
+  disabled = false;
+  value = "";
+  dataset: Record<string, string> = {};
+  style: Record<string, string> = {};
+  attrs = new Map<string, string>();
+  classes = new Set<string>();
+  classList = { toggle: (c: string, on: boolean) => (on ? this.classes.add(c) : this.classes.delete(c)) };
+  children: unknown[] = [];
+  className = "";
+  type = "";
+  // The video's own.
+  currentTime = 0;
+  paused = true;
+  playbackRate = 1;
+  src = "";
+  constructor(
+    public id: string,
+    public tagName = "DIV",
+    private doc?: Doc,
+  ) {
+    super();
+  }
+  click() {
+    if (!this.disabled) this.dispatch("click");
+  }
+  focus() {
+    if (this.doc) this.doc.activeElement = this;
+  }
+  setAttribute(k: string, v: string) {
+    this.attrs.set(k, v);
+  }
+  getAttribute(k: string) {
+    return this.attrs.get(k) ?? null;
+  }
+  append(...xs: unknown[]) {
+    this.children.push(...xs);
+  }
+  replaceChildren(...xs: unknown[]) {
+    this.children = xs;
+  }
+  getBoundingClientRect() {
+    return { left: 0, top: 0, width: 1000, height: 50 };
+  }
+  setPointerCapture() {}
+  pause() {
+    this.paused = true;
+  }
+  play() {
+    this.paused = false;
+    return Promise.resolve();
+  }
+}
+class Doc extends Node0 {
+  els = new Map<string, El>();
+  activeElement: El | null = null;
+  getElementById(id: string) {
+    if (!this.els.has(id)) this.els.set(id, new El(id, id === "ce-video" ? "VIDEO" : id === "ce-speed" || id === "ce-scale" ? "SELECT" : "BUTTON", this));
+    return this.els.get(id)!;
+  }
+  createElement(tag: string) {
+    return new El("", tag.toUpperCase(), this);
+  }
+}
+
+class FakeWorker extends Node0 {
+  static all: FakeWorker[] = [];
+  ended = false;
+  got: any[] = [];
+  /** How this worker answers a make: held for the test to answer when "hold". */
+  constructor(public url: string) {
+    super();
+    FakeWorker.all.push(this);
+  }
+  postMessage(m: any) {
+    this.got.push(m);
+    if (this.ended) return;
+    if (m.type === "probe") setTimeout(() => this.say({ type: "probed", support: { ok: true, codec: "avc1.640028", format: "avc" } }), 0);
+    if (m.type === "open") setTimeout(() => this.say({ type: "opened", info: INFO, problem: null }), 0);
+  }
+  say(data: unknown) {
+    if (!this.ended) this.dispatch("message", { data });
+  }
+  terminate() {
+    this.ended = true;
+  }
+}
+
+type Answer = { status: number; data: unknown; retryAfter: string | null };
+type FileAnswer = { status: number; headers: Record<string, string>; bytes: number };
+
+async function settle(n = 20) {
+  for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
+}
+
+function page(o: { access?: string; file?: (round: number, headers: Record<string, string>) => FileAnswer; api?: (method: string, path: string) => Answer | null } = {}) {
+  FakeWorker.all = [];
+  const doc = new Doc();
+  doc.getElementById("ce").dataset = { maxBytes: "52428800", restrictedMaxBytes: "70000000" };
+  doc.getElementById("ce").hidden = true;
+  doc.getElementById("ce-dialog").hidden = true;
+  doc.getElementById("ce-speed").value = "1";
+  doc.getElementById("ce-scale").value = "1";
+  doc.getElementById("ce-play").textContent = "Play";
+  const win = new Node0();
+  const calls = { signedOut: 0, api: [] as string[], fetch: [] as Record<string, string>[] };
+  let round = 0;
+  const fileAnswer: (round: number, headers: Record<string, string>) => FileAnswer = o.file ?? (() => ({ status: 200, headers: { etag: '"e1"' }, bytes: 4_000_000 }));
+  const fetch = async (_url: string, init: { headers: Record<string, string> }) => {
+    calls.fetch.push(init.headers);
+    const a = fileAnswer(round++, init.headers);
+    return { status: a.status, headers: { get: (k: string) => a.headers[k] ?? null }, blob: async () => new Blob([new Uint8Array(a.bytes)]) };
+  };
+  const item = { id: ID, kind: "clip", content_type: "video/mp4", title: "Clip", bytes: 4_000_000, width: 1280, height: 720, duration_ms: 10_000, access: o.access ?? "public", stamped: false };
+  const Dash = {
+    start: (f: () => void) => f(),
+    api: async (method: string, path: string) => {
+      calls.api.push(`${method} ${path}`);
+      const custom = o.api?.(method, path);
+      if (custom !== undefined && custom !== null) return custom;
+      if (method === "GET" && path === `/api/v1/media/${ID}`) return { status: 200, data: item, retryAfter: null };
+      return { status: 500, data: null, retryAfter: null };
+    },
+    failure: () => "FAIL",
+    errorOf: () => "",
+    signedOut: () => calls.signedOut++,
+    formatBytes: (n: number) => `${n} B`,
+  };
+  const ctx: Record<string, unknown> = {
+    document: doc,
+    window: win,
+    location: { pathname: `/gifs/${ID}/edit` },
+    navigator: {},
+    performance: { now: () => Date.now() },
+    requestAnimationFrame: () => 0,
+    setTimeout,
+    clearTimeout,
+    Promise,
+    Blob,
+    URL: { createObjectURL: () => "blob:x", revokeObjectURL: () => {} },
+    Worker: FakeWorker,
+    HTMLElement: El,
+    fetch,
+    Dash,
+    JSON,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Set,
+    Map,
+    RegExp,
+    Uint8Array,
+    Int32Array,
+    Float64Array,
+    Error,
+    TypeError,
+    console,
+  };
+  runInNewContext(CLIP_JS, ctx);
+  const $ = (id: string) => doc.getElementById(id);
+  const lastWorker = () => FakeWorker.all[FakeWorker.all.length - 1];
+  const makes = () => FakeWorker.all.flatMap((w) => w.got.filter((m) => m.type === "make"));
+  return { doc, win, $, calls, lastWorker, makes };
+}
+
+describe("the clip editor's script against a stand-in page", () => {
+  it("opens the clip: the editor shows, Replace and Save are on", async () => {
+    const p = page();
+    await settle();
+    expect(p.$("ce").hidden).toBe(false);
+    expect([p.$("ce-replace").disabled, p.$("ce-save-new").disabled, p.$("ce-name").textContent]).toEqual([false, false, "Clip"]);
+  });
+
+  it("Cancel pressed twice and Escape after it end the run once; a fresh worker opens the clip and the page is usable again", async () => {
+    const p = page();
+    await settle();
+    p.$("ce-replace").focus();
+    p.$("ce-replace").click();
+    await settle();
+    const running = p.lastWorker();
+    expect(running.got.some((m) => m.type === "make")).toBe(true);
+    expect(p.$("ce-dialog").hidden).toBe(false);
+    p.$("ce-cancel").click();
+    p.$("ce-cancel").click();
+    p.doc.dispatch("keydown", { key: "Escape", target: p.$("ce-dialog") });
+    // The ended worker answers late: nothing changes.
+    running.say({ type: "made", mp4: new ArrayBuffer(10), preview: new ArrayBuffer(10), width: 2, height: 2, durationMs: 1 });
+    await settle(40);
+    expect(running.ended).toBe(true);
+    expect(FakeWorker.all.length).toBe(2);
+    expect(p.lastWorker().got.map((m) => m.type)).toEqual(["probe", "open"]);
+    expect([p.$("ce-dialog").hidden, p.$("ce-message").textContent, p.$("ce-replace").disabled]).toEqual([true, TEXT.cancelled, false]);
+    // Focus goes back to the button that opened the dialog.
+    expect(p.doc.activeElement).toBe(p.$("ce-replace"));
+    expect(p.calls.api.filter((c) => c.startsWith("POST"))).toEqual([]);
+    // And it can run again.
+    p.$("ce-replace").click();
+    await settle();
+    expect(p.lastWorker().got.some((m) => m.type === "make")).toBe(true);
+  });
+
+  it("Undo and Redo set the Speed and Scale lists and the preview's speed", async () => {
+    const p = page();
+    await settle();
+    p.$("ce-speed").value = "2";
+    p.$("ce-speed").dispatch("change", { target: p.$("ce-speed") });
+    p.$("ce-scale").value = "0.5";
+    p.$("ce-scale").dispatch("change", { target: p.$("ce-scale") });
+    expect([p.$("ce-speed").value, p.$("ce-scale").value, p.$("ce-video").playbackRate]).toEqual(["2", "0.5", 2]);
+    p.$("ce-undo").click();
+    p.$("ce-undo").click();
+    expect([p.$("ce-speed").value, p.$("ce-scale").value, p.$("ce-video").playbackRate]).toEqual(["1", "1", 1]);
+    p.$("ce-redo").click();
+    expect([p.$("ce-speed").value, p.$("ce-video").playbackRate]).toEqual(["2", 2]);
+  });
+
+  it("Save as a new clip from a clip that is not public aims under the restricted limit; from a public one under the site's", async () => {
+    const r = page({ access: "people" });
+    await settle();
+    r.$("ce").dataset = { maxBytes: "90000000", restrictedMaxBytes: "70000000" };
+    r.$("ce-save-new").click();
+    await settle();
+    expect(r.makes()[0].maxBytes).toBe(70_000_000);
+    const pub = page();
+    await settle();
+    pub.$("ce").dataset = { maxBytes: "90000000", restrictedMaxBytes: "70000000" };
+    pub.$("ce-save-new").click();
+    await settle();
+    expect(pub.makes()[0].maxBytes).toBe(90_000_000);
+  });
+
+  it("a decoder that gave fewer frames than planned saves nothing and says so; the second try at a lower quality is said", async () => {
+    const p = page();
+    await settle();
+    p.$("ce-replace").click();
+    await settle();
+    p.lastWorker().say({ type: "retrying" });
+    await settle();
+    expect(p.$("ce-dialog-hint").textContent).toBe(TEXT.retrying);
+    p.lastWorker().say({ type: "failed", reason: "short" });
+    await settle();
+    expect(p.$("ce-message").textContent).toBe(MAKE_FAILED.short);
+    expect(p.calls.api.filter((c) => c.startsWith("POST"))).toEqual([]);
+  });
+
+  it("a range answer whose Content-Range is missing or does not start where it was asked is a failure, never a short file", async () => {
+    for (const headers of [{ etag: '"e"' }, { etag: '"e"', "content-range": "bytes 5-9/20" }, { etag: '"e"', "content-range": "nonsense" }] as Record<string, string>[]) {
+      const p = page({ file: () => ({ status: 206, headers, bytes: 10 }) });
+      await settle();
+      expect([p.$("ce").hidden, p.$("ce-message").textContent], JSON.stringify(headers)).toEqual([true, "FAIL"]);
+    }
+  });
+
+  it("a file swapped between two reads (another ETag) is read again from the start, with If-Range on every later round, and the page says so", async () => {
+    let swaps = 1;
+    const p = page({
+      file: (round, headers): FileAnswer => {
+        if (headers.range === "bytes=0-") return { status: 206, headers: { etag: swaps > 0 ? '"old"' : '"new"', "content-range": "bytes 0-9/20" }, bytes: 10 };
+        if (headers["if-range"] === '"old"' && swaps-- > 0) return { status: 200, headers: { etag: '"new"' }, bytes: 20 };
+        return { status: 206, headers: { etag: '"new"', "content-range": "bytes 10-19/20" }, bytes: 10 };
+      },
+    });
+    await settle(40);
+    expect(p.calls.fetch.filter((h) => h["if-range"] !== undefined).length).toBeGreaterThan(0);
+    expect([p.$("ce").hidden, p.$("ce-message").textContent]).toEqual([false, TEXT.reloaded]);
+  });
+
+  it("signed out mid-upload goes to the dashboard's signed-out handling", async () => {
+    const p = page({
+      api: (method, path) => {
+        if (method === "POST" && path.endsWith("/replace")) return { status: 201, data: { id: `med_${"b".repeat(24)}` }, retryAfter: null };
+        if (method === "PUT") return { status: 401, data: { error: "unauthorized" }, retryAfter: null };
+        return null;
+      },
+    });
+    await settle();
+    p.$("ce-replace").click();
+    await settle();
+    p.lastWorker().say({ type: "made", mp4: new ArrayBuffer(100), preview: new ArrayBuffer(10), width: 640, height: 360, durationMs: 1000 });
+    await settle(40);
+    expect(p.calls.signedOut).toBe(1);
+    expect(p.calls.api.some((c) => c.startsWith("DELETE"))).toBe(false);
+  });
+
+  it("leaving the page mid-run gives up what the run created, with a request that outlives the page", async () => {
+    let release: () => void = () => {};
+    const p = page({
+      api: (method, path) => {
+        if (method === "POST" && path.endsWith("/replace")) return { status: 201, data: { id: `med_${"c".repeat(24)}` }, retryAfter: null };
+        return null;
+      },
+    });
+    await settle();
+    p.$("ce-replace").click();
+    await settle();
+    void release;
+    p.lastWorker().say({ type: "made", mp4: new ArrayBuffer(100), preview: new ArrayBuffer(10), width: 640, height: 360, durationMs: 1000 });
+    await settle(2);
+    p.win.dispatch("pagehide");
+    await settle(40);
+    expect(p.calls.api).toContain(`DELETE /api/v1/media/med_${"c".repeat(24)}`);
+  });
+});

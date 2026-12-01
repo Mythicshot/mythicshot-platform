@@ -39,6 +39,8 @@ export type UploadFailure =
   | "rate_limited"
   | "read_only"
   | "gone"
+  | "signed_out"
+  | "terms"
   | "unconfirmed"
   | "cancelled"
   | "failed";
@@ -52,14 +54,18 @@ export type UploadOptions = {
   progress?: (sent: number, total: number) => void;
   /** Called once the commit is about to be sent: from then on the run cannot be cancelled. */
   committing?: () => void;
+  /** Called with the id of what this run created, as soon as it exists: the page gives it up if the tab is closed mid-run. */
+  created?: (id: string) => void;
   /** Waits between tries (tests pass one that does not wait). */
   sleep?: (ms: number) => Promise<void>;
 };
 
 /** The size of every part but the last (PART_BYTES in src/limits.ts). */
 export const PART_SIZE = 2_000_000;
-/** How many times a step is tried when no answer came or the server failed (5xx). */
+/** How many times a step is tried when no answer came or the server failed (5xx). The two creates are never tried again. */
 export const TRIES = 3;
+/** How many times a part or the preview is sent again after it lost its place to another send of itself (409 superseded). */
+export const SUPERSEDED_TRIES = 3;
 
 type Answer = { status: number; data: unknown; retryAfter: string | null };
 
@@ -68,6 +74,8 @@ const codeOf = (a: Answer) => (a.data !== null && typeof a.data === "object" && 
 /** The failure an answer of a create, a part, the preview or the commit stands for. */
 export function failureOf(a: Answer): UploadFailure {
   const code = codeOf(a);
+  if (a.status === 401) return "signed_out";
+  if (code === "terms_required") return "terms";
   if (code === "storage_full") return "storage_full";
   if (code === "media_too_large" || code === "too_large") return "too_large";
   if (code === "too_large_to_restrict") return "too_large_to_restrict";
@@ -113,37 +121,48 @@ export async function upload(api: Api, input: UploadInput, opts: UploadOptions =
 
   const bytes = input.mp4.size;
   const file = { content_type: "video/mp4", bytes, width: input.width, height: input.height, duration_ms: Math.max(1, Math.round(input.durationMs)), stamped: input.stamped };
-  const create =
+  // A create is sent once and never again: a lost answer may have made a row, and a second send would
+  // make another (each counts against the storage and the open replaces until it is swept). No answer,
+  // or a failure of the server, is "unconfirmed": what happened is not known.
+  const [method, path, body] =
     input.mode === "replace"
-      ? await attempt("POST", `/api/v1/media/${input.itemId}/replace`, file)
-      : await attempt("POST", "/api/v1/media", { kind: "clip", ...file, ...(input.title === null ? {} : { title: input.title }), ...(input.access === "public" ? {} : { access: "me", viewers: [] }) });
-  if (create === null) return fail("failed");
+      ? (["POST", `/api/v1/media/${input.itemId}/replace`, file] as const)
+      : (["POST", "/api/v1/media", { kind: "clip", ...file, ...(input.title === null ? {} : { title: input.title }), ...(input.access === "public" ? {} : { access: "me", viewers: [] }) }] as const);
+  let create: Answer | null = null;
+  try {
+    create = await api(method, path, body);
+  } catch {
+    create = null;
+  }
+  if (create === null || create.status >= 500) return fail("unconfirmed");
   const rid = create.status === 201 && create.data !== null && typeof create.data === "object" ? (create.data as { id?: unknown }).id : undefined;
   if (typeof rid !== "string" || !/^med_[0-9a-f]{24}$/.test(rid)) return fail(failureOf(create), create);
 
+  opts.created?.(rid);
   const stop = async (reason: UploadFailure, a?: Answer): Promise<UploadResult> => {
-    await giveUp(rid);
+    // Signed out, or held for the terms: no request of this session can delete it now; the site sweeps it after a day.
+    if (reason !== "signed_out" && reason !== "terms") await giveUp(rid);
     return fail(reason, a);
   };
+  /** A part or the preview: sent again, at most SUPERSEDED_TRIES times, while it loses its place to another send of itself. */
+  async function sendFile(path: string, data: Blob): Promise<Answer | null> {
+    for (let i = 0; ; i++) {
+      const a = await attempt("PUT", path, data);
+      if (a === null || a.status === 204 || codeOf(a) !== "superseded" || i >= SUPERSEDED_TRIES) return a;
+    }
+  }
 
   const parts = Math.ceil(bytes / PART_SIZE);
   opts.progress?.(0, bytes);
   for (let n = 0; n < parts; n++) {
     if (cancelled()) return stop("cancelled");
-    const a = await attempt("PUT", `/api/v1/media/${rid}/parts/${n}`, input.mp4.slice(n * PART_SIZE, Math.min(bytes, (n + 1) * PART_SIZE)));
+    const a = await sendFile(`/api/v1/media/${rid}/parts/${n}`, input.mp4.slice(n * PART_SIZE, Math.min(bytes, (n + 1) * PART_SIZE)));
     if (a === null) return stop("failed");
-    if (a.status !== 204) {
-      // A send that lost its place to itself (sent twice): once more.
-      if (codeOf(a) === "superseded") {
-        n--;
-        continue;
-      }
-      return stop(failureOf(a), a);
-    }
+    if (a.status !== 204) return stop(failureOf(a), a);
     opts.progress?.(Math.min(bytes, (n + 1) * PART_SIZE), bytes);
   }
   if (cancelled()) return stop("cancelled");
-  const pv = await attempt("PUT", `/api/v1/media/${rid}/preview`, input.preview);
+  const pv = await sendFile(`/api/v1/media/${rid}/preview`, input.preview);
   if (pv === null) return stop("failed");
   if (pv.status !== 204) return stop(failureOf(pv), pv);
   if (cancelled()) return stop("cancelled");
@@ -166,6 +185,7 @@ export async function upload(api: Api, input: UploadInput, opts: UploadOptions =
       const seen = await attempt("GET", `/api/v1/media/${rid}`);
       if (seen !== null && seen.status === 200 && (seen.data as { state?: unknown } | null)?.state === "online") return { ok: true, id: rid };
       if (seen === null) return fail("unconfirmed");
+      if (seen.status === 401 || codeOf(seen) === "terms_required") return fail(failureOf(seen), seen);
       return stop("failed");
     }
     return stop(failureOf(done), done);
@@ -177,6 +197,7 @@ export async function upload(api: Api, input: UploadInput, opts: UploadOptions =
   }
   const item = await attempt("GET", `/api/v1/media/${input.itemId}`);
   if (item === null) return fail("unconfirmed");
+  if (item.status === 401 || codeOf(item) === "terms_required") return fail(failureOf(item), item);
   if (item.status === 200 && (item.data as { last_replace?: unknown } | null)?.last_replace === rid) return { ok: true, id: input.itemId };
   if (item.status === 404) return fail("gone", item);
   // Not swapped in: the replace is given up, and the clip is as it was.

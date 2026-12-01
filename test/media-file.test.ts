@@ -70,14 +70,19 @@ describe("a clip's file for its signed-in owner", () => {
     const r = await read(deps, clip.id, sa);
     expect(r.status).toBe(200);
     expect(Buffer.from(r.bytes).equals(Buffer.from(clip.file))).toBe(true);
-    expect(Object.fromEntries(r.headers.entries())).toEqual({ ...FILE_HEADERS, "content-type": "video/mp4", "content-disposition": 'attachment; filename="clip.mp4"', "content-length": String(CLIP.bytes) });
+    const etag = r.headers.get("etag")!;
+    expect(etag).toMatch(/^"[0-9a-f]{32}"$/);
+    expect(Object.fromEntries(r.headers.entries())).toEqual({ ...FILE_HEADERS, "content-type": "video/mp4", "content-disposition": 'attachment; filename="clip.mp4"', "content-length": String(CLIP.bytes), etag });
     // A GIF clip too, with its own type.
     const g = await share(deps, a.token, { kind: "clip", content_type: "image/gif", bytes: 3000, width: 40, height: 30, duration_ms: 1000 });
     const rg = await read(deps, g.id, sa);
     expect([rg.status, rg.headers.get("content-type"), rg.headers.get("content-disposition"), Buffer.from(rg.bytes).equals(Buffer.from(g.file))]).toEqual([200, "image/gif", 'attachment; filename="clip.gif"', true]);
     // HEAD: the same headers, no body, no part read.
     const h = await read(deps, clip.id, sa, "HEAD");
-    expect([h.status, h.headers.get("content-length"), h.bytes.length]).toEqual([200, String(CLIP.bytes), 0]);
+    expect([h.status, h.headers.get("content-length"), h.bytes.length, h.headers.get("etag")]).toEqual([200, String(CLIP.bytes), 0, etag]);
+    // HEAD with a range: the range's headers, no body, no part read.
+    const hr = await read(deps, clip.id, { ...sa, range: "bytes=10-19" }, "HEAD");
+    expect([hr.status, hr.headers.get("content-range"), hr.headers.get("content-length"), hr.bytes.length, hr.calls <= 6]).toEqual([206, `bytes 10-19/${CLIP.bytes}`, "10", 0, true]);
   });
 
   it("another workspace's clip, an id nobody has, a malformed id, an image, an unfinished clip and a replace in progress all answer exactly as no item", async () => {
@@ -126,6 +131,9 @@ describe("a clip's file for its signed-in owner", () => {
     }
     const past = await read(deps, clip.id, { ...sa, range: `bytes=${size}-` });
     expect([past.status, past.headers.get("content-range"), past.bytes.length, past.headers.get("cache-control")]).toEqual([416, `bytes */${size}`, 0, "private, no-store"]);
+    // If-Range with the file's own ETag keeps the range; any other validator asks for the whole file.
+    const tag = (await read(deps, clip.id, sa, "HEAD")).headers.get("etag")!;
+    expect((await read(deps, clip.id, { ...sa, range: "bytes=0-9", "if-range": tag })).status).toBe(206);
     for (const headers of [{ range: "bytes=0-1,5-9" }, { range: "items=0-5" }, { range: "bytes=0-9", "if-range": '"x"' }] as Record<string, string>[]) {
       const r = await read(deps, clip.id, { ...sa, ...headers });
       expect([r.status, r.bytes.length], JSON.stringify(headers)).toEqual([200, size]);
@@ -157,7 +165,11 @@ describe("a clip's file for its signed-in owner", () => {
     const next: Spec = { ...CLIP, bytes: PART_BYTES + 1234, width: 640, height: 360 };
     const replace = await share(deps, a.token, next, { replaces: clip.id, fill: 2, commit: false });
     expect(Buffer.from((await read(deps, clip.id, sa)).bytes).equals(Buffer.from(clip.file))).toBe(true);
+    const before = (await read(deps, clip.id, sa, "HEAD")).headers.get("etag")!;
     expect((await send(deps, "POST", `/api/v1/media/${replace.id}/commit`, { token: a.token })).status).toBe(200);
+    // A reader that asks for the rest of the old file with its ETag gets the whole new one, with another ETag.
+    const rest = await read(deps, clip.id, { ...sa, range: "bytes=100-", "if-range": before });
+    expect([rest.status, rest.bytes.length, rest.headers.get("etag") === before]).toEqual([200, next.bytes, false]);
     const r = await read(deps, clip.id, sa);
     expect([r.status, r.bytes.length]).toEqual([200, next.bytes]);
     expect(Buffer.from(r.bytes).equals(Buffer.from(replace.file))).toBe(true);

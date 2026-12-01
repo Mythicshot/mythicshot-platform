@@ -2,8 +2,8 @@
 // source can be made again and why not, what the page may offer for an item, and how the page's
 // edit list moves with its buttons. No browser API, so test/clip-decide.test.ts runs them all; the
 // worker (src/clip/worker.ts) and the page (src/clip/main.ts) only carry their results.
-import { MAX_FRAME_MACROBLOCKS, macroblocks } from "./encode-rules.ts";
-import { MIN_OUTPUT_US, SCALES, SPEEDS, frameTimesProblem, outputDuration, type Edits, type Span } from "./plan.ts";
+import { MAX_FRAME_MACROBLOCKS, MIN_BITRATE, codecCandidates, macroblocks } from "./encode-rules.ts";
+import { MAX_OUTPUT_US, MIN_OUTPUT_US, SCALES, SPEEDS, frameTimesProblem, outputDuration, outputRate, outputSize, plannedDuration, type Edits, type Span } from "./plan.ts";
 
 /** The longest clip the platform takes (CLIP_MAX_DURATION_MS in src/media.ts), in microseconds. */
 export const MAX_SOURCE_US = 600_000_000;
@@ -47,7 +47,8 @@ export function sourceProblem(info: SourceInfo | null): SourceProblem | null {
   if (info.rotation % 360 !== 0 || info.flipped) return "rotated";
   if (!info.squarePixels) return "odd_pixels";
   if (!(info.width >= 2 && info.height >= 2) || macroblocks(info.width, info.height) > MAX_FRAME_MACROBLOCKS) return "too_large";
-  if (!(info.duration > 0) || info.duration > MAX_SOURCE_US + 1_000_000) return "too_long";
+  // A tenth of a second over ten minutes at most: the length a 600 s clip's last frame adds, never a clip the platform would refuse.
+  if (!(info.duration > 0) || info.duration > MAX_SOURCE_US + 100_000) return "too_long";
   if (frameTimesProblem(info.frameTimes) !== null) return "frames";
   if (!info.decodable) return "cannot_decode";
   return null;
@@ -69,9 +70,19 @@ export function itemMode(item: Pick<ItemView, "kind" | "content_type">): "edit" 
 }
 
 /** Whether Replace and Save may be pressed: a source that can be made, a browser that can make it, an edit list that keeps something, and nothing under way. */
-export function canSave(o: { support: Support | null; problem: SourceProblem | null | undefined; edits: Edits | null; duration: number; busy: boolean }): boolean {
+export function canSave(o: { support: Support | null; problem: SourceProblem | null | undefined; edits: Edits | null; duration: number; busy: boolean; rate?: number; width?: number; height?: number }): boolean {
   if (o.busy || o.support === null || !o.support.ok || o.problem !== null || o.edits === null) return false;
-  return outputDuration(o.edits, o.duration) >= MIN_OUTPUT_US;
+  return outputDuration(o.edits, o.duration) >= MIN_OUTPUT_US && editProblem(o.edits, o.duration, o.rate ?? 30, o.width ?? 2, o.height ?? 2) === null;
+}
+
+/** Why this edit list cannot be made, before anything is made: a new clip over ten minutes, or a frame no H.264 level allows at this scale and rate. */
+export type EditProblem = "too_long" | "frame_size";
+
+export function editProblem(edits: Edits, duration: number, rate: number, width: number, height: number): EditProblem | null {
+  if (plannedDuration(edits, duration, rate) > MAX_OUTPUT_US) return "too_long";
+  const size = outputSize(width, height, edits.scale);
+  if (codecCandidates(size.width, size.height, outputRate(rate), MIN_BITRATE).length === 0) return "frame_size";
+  return null;
 }
 
 /** Whether the edit list changes anything at all. */

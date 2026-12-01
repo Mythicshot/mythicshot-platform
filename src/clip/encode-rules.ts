@@ -32,11 +32,16 @@ export function macroblocks(width: number, height: number): number {
   return Math.ceil(width / 16) * Math.ceil(height / 16);
 }
 
-/** The lowest level whose frame size, macroblock rate and (for `profileFactor`) bitrate allow this, or null when none does. */
+/**
+ * The lowest level whose frame size, macroblock rate and (for `profileFactor`) bitrate allow this, or
+ * null when none does. Each side, in macroblocks, is held to the square root of eight times the
+ * level's frame size too (H.264 Annex A), so a very wide or very thin frame needs a higher level.
+ */
 export function levelFor(width: number, height: number, rate: number, bitrate: number, profileFactor = 1): number | null {
   const mbs = macroblocks(width, height);
+  const side = Math.max(Math.ceil(width / 16), Math.ceil(height / 16));
   for (const l of LEVELS) {
-    if (mbs <= l.frame && mbs * rate <= l.rate && bitrate <= l.kbps * 1000 * profileFactor) return l.idc;
+    if (mbs <= l.frame && side <= Math.floor(Math.sqrt(8 * l.frame)) && mbs * rate <= l.rate && bitrate <= l.kbps * 1000 * profileFactor) return l.idc;
   }
   return null;
 }
@@ -96,6 +101,16 @@ export function chooseBitrate(o: {
   const target = Math.round(Math.min(MAX_BITRATE, Math.max(MIN_BITRATE, wanted)));
   if (ceiling < MIN_BITRATE) return null;
   return Math.min(target, ceiling);
+}
+
+/**
+ * The bitrate of the one second try after the first passed the size limit: the first's, times 0.85,
+ * times the limit over the size the first was heading for. Null when that falls under MIN_BITRATE:
+ * the clip is then too large for this site at this scale and length.
+ */
+export function retryBitrate(bitrate: number, maxBytes: number, projectedBytes: number): number | null {
+  const next = Math.floor((bitrate * 0.85 * maxBytes) / Math.max(1, projectedBytes));
+  return next >= MIN_BITRATE ? next : null;
 }
 
 /** The size the page shows before the clip is made ("about"): the bitrate times the duration, in bytes. */

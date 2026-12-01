@@ -484,8 +484,8 @@ describe("the GIFs page", () => {
     ]);
     // Every box carries the play mark, with or without a preview.
     expect(r.map((row) => [thumbOf(row).className, imgOf(row)?.src ?? null])).toEqual([["thumb play", `/api/v1/media/${M1}/preview`], ["thumb play", null], ["thumb play", `/api/v1/media/${M3}/preview`]]);
-    // Each clip also opens in the clip editor (card W4a): Edit, between Copy link and More.
-    expect(r.map((row) => controlsOf(row).map((c) => c.textContent))).toEqual([["Copy link", "Edit", "More"], ["Copy link", "Edit", "More"], ["Copy link", "Edit", "More"]]);
+    // The MP4 clip (the second) also opens in the clip editor (card W4a): Edit, between Copy link and More; the GIFs have none while GIFs cannot be edited.
+    expect(r.map((row) => controlsOf(row).map((c) => c.textContent))).toEqual([["Copy link", "More"], ["Copy link", "Edit", "More"], ["Copy link", "More"]]);
     for (const row of r) {
       const link = row.all().find((e) => e.className === "wide-only")!.getAttribute("title");
       expect([nameLinkOf(row)!.getAttribute("href"), thumbLinkOf(row)!.getAttribute("href"), thumbLinkOf(row)!.getAttribute("tabindex"), thumbLinkOf(row)!.getAttribute("aria-hidden"), opens(row).length]).toEqual([link, link, "-1", "true", 0]);

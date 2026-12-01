@@ -2,7 +2,7 @@
 // path ends either confirmed (a replace only when the item names it as its last) or with nothing
 // half-done (what the run created is deleted), with the reason the page shows.
 import { describe, expect, it } from "vitest";
-import { PART_SIZE, TRIES, failureOf, upload, type Api, type UploadInput } from "../src/clip/upload.ts";
+import { PART_SIZE, SUPERSEDED_TRIES, TRIES, failureOf, upload, type Api, type UploadInput } from "../src/clip/upload.ts";
 import { PART_BYTES } from "../src/limits.ts";
 
 const ITEM = `med_${"a".repeat(24)}`;
@@ -11,7 +11,9 @@ type Fault = {
   create?: { status: number; error: string; retryAfter?: string };
   part?: { n: number; status: number; error: string; times?: number };
   dropPart?: { n: number; times: number };
-  preview?: { status: number; error: string };
+  preview?: { status: number; error: string; times?: number };
+  /** The create's answer never arrives (the row may or may not have been made). */
+  createDead?: boolean;
   commit?: { status: number; error: string; times?: number };
   /** The commit takes effect but its answer never arrives, this many times. */
   commitLost?: number;
@@ -33,12 +35,14 @@ function site(fault: Fault = {}) {
   let drops = fault.dropPart?.times ?? 0;
   let commitFaults = fault.commit?.times ?? 1;
   let lost = fault.commitLost ?? 0;
+  let previewFaults = fault.preview?.times ?? Infinity;
   const ok = (status: number, data: unknown = null, retryAfter: string | null = null) => Promise.resolve({ status, data, retryAfter });
   const err = (status: number, error: string, retryAfter: string | null = null) => ok(status, { error, detail: "x" }, retryAfter);
   const api: Api = async (method, path, body) => {
     log.push(`${method} ${path.replace(/med_[0-9a-f]{24}/g, (m) => (m === ITEM ? ":item" : ":new"))}`);
     let m: RegExpExecArray | null;
     if (method === "POST" && (path === "/api/v1/media" || path === `/api/v1/media/${ITEM}/replace`)) {
+      if (fault.createDead) throw new TypeError("network");
       if (fault.create) return err(fault.create.status, fault.create.error, fault.create.retryAfter ?? null);
       const id = `med_${(++seq).toString(16).padStart(24, "0")}`;
       const b = body as Record<string, unknown>;
@@ -63,7 +67,10 @@ function site(fault: Fault = {}) {
     if (method === "PUT" && (m = /^\/api\/v1\/media\/(med_\w+)\/preview$/.exec(path))) {
       const u = uploads.get(m[1]);
       if (!u) return err(404, "not_found");
-      if (fault.preview) return err(fault.preview.status, fault.preview.error);
+      if (fault.preview && previewFaults > 0) {
+        previewFaults--;
+        return err(fault.preview.status, fault.preview.error);
+      }
       u.preview = true;
       return ok(204);
     }
@@ -240,6 +247,47 @@ describe("sending the new clip", () => {
     const t = site({ overtaken: true });
     expect(await upload(t.api, input("replace"), fast)).toMatchObject({ ok: false });
     expect(t.leftovers()).toBe(0);
+  });
+
+  it("a create is sent once and never again: no answer, or a failure of the server, is unconfirmed", async () => {
+    for (const fault of [{ createDead: true }, { create: { status: 503, error: "x" } }] as Fault[]) {
+      for (const mode of ["replace", "new"] as const) {
+        const s = site(fault);
+        expect(await upload(s.api, input(mode), fast), JSON.stringify(fault)).toMatchObject({ ok: false, reason: "unconfirmed" });
+        expect(s.log.length, JSON.stringify(fault)).toBe(1);
+      }
+    }
+  });
+
+  it("a part or the preview that loses its place to itself is sent again at most SUPERSEDED_TRIES times", async () => {
+    const ok = site({ part: { n: 1, status: 409, error: "superseded", times: SUPERSEDED_TRIES } });
+    expect((await upload(ok.api, input("replace"), fast)).ok).toBe(true);
+    expect(ok.log.filter((l) => l.endsWith("/parts/1")).length).toBe(SUPERSEDED_TRIES + 1);
+    const never = site({ part: { n: 1, status: 409, error: "superseded", times: 100 } });
+    expect(await upload(never.api, input("replace"), fast)).toMatchObject({ ok: false, reason: "failed" });
+    expect(never.log.filter((l) => l.endsWith("/parts/1")).length).toBe(SUPERSEDED_TRIES + 1);
+    expect(never.leftovers()).toBe(0);
+    const pv = site({ preview: { status: 409, error: "superseded", times: 2 } });
+    expect((await upload(pv.api, input("replace"), fast)).ok).toBe(true);
+    const pvNever = site({ preview: { status: 409, error: "superseded", times: 100 } });
+    expect(await upload(pvNever.api, input("replace"), fast)).toMatchObject({ ok: false, reason: "failed" });
+    expect(pvNever.log.filter((l) => l.endsWith("/preview")).length).toBe(SUPERSEDED_TRIES + 1);
+  });
+
+  it("signed out (401) or held for the terms mid-run: its own reason, and no delete this session could not send", async () => {
+    const out = site({ part: { n: 1, status: 401, error: "unauthorized" } });
+    expect(await upload(out.api, input("replace"), fast)).toMatchObject({ ok: false, reason: "signed_out" });
+    expect(out.log.some((l) => l.startsWith("DELETE"))).toBe(false);
+    const terms = site({ preview: { status: 403, error: "terms_required" } });
+    expect(await upload(terms.api, input("new"), fast)).toMatchObject({ ok: false, reason: "terms" });
+    expect(terms.log.some((l) => l.startsWith("DELETE"))).toBe(false);
+  });
+
+  it("names what it created as soon as it exists, for the page to give up if the tab is closed", async () => {
+    const s = site();
+    const made: string[] = [];
+    await upload(s.api, input("replace"), { ...fast, created: (id) => made.push(id) });
+    expect(made).toEqual([`med_${"1".padStart(24, "0")}`]);
   });
 
   it("failureOf reads the code, then the status", () => {

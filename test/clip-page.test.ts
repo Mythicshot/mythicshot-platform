@@ -166,7 +166,7 @@ describe("the clip editor page: its words and its markup", () => {
 
   it("the GIFs page links every clip to its editor; the Images page, one module with it, only for a clip, which it never lists", () => {
     for (const js of [GIFS_JS, IMAGES_JS]) {
-      expect(js).toContain('if (KIND === "clip") {');
+      expect(js).toContain('if (KIND === "clip" && it.content_type === "video/mp4") {');
       expect(js).toContain('"/" + TOTAL + "/" + encodeURIComponent(it.id) + "/edit"');
       expect(js).toContain('var TOTAL = KIND === "image" ? "images" : "gifs";');
     }

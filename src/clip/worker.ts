@@ -21,17 +21,25 @@
 // front (faststart), as the Windows app writes a shared clip.
 import { BlobSource, BufferTarget, EncodedPacket, EncodedPacketSink, EncodedVideoPacketSource, Input, MP4, Mp4OutputFormat, Output, VideoSampleSink } from "mediabunny";
 import { avcRecordFromKeyframe } from "./avc.ts";
-import { chooseBitrate, codecCandidates, keyframeEvery } from "./encode-rules.ts";
-import { sourceProblem, type SourceInfo, type Support } from "./decide.ts";
+import { MAX_FRAME_MACROBLOCKS, chooseBitrate, codecCandidates, keyframeEvery, macroblocks, retryBitrate } from "./encode-rules.ts";
+import { MAX_SOURCE_US, sourceProblem, type SourceInfo, type Support } from "./decide.ts";
 import { framePlan, outputDuration, outputRate, outputSize, sourceRange, sourceRate, type Edits } from "./plan.ts";
 import { previewSize, PREVIEW_MAX_BYTES, PREVIEW_QUALITIES } from "./preview-rules.ts";
 
-type Failure = "codec" | "too_large" | "unreadable" | "nothing_kept" | "no_encoder" | "failed";
+type Failure = "codec" | "too_large" | "unreadable" | "nothing_kept" | "no_encoder" | "short" | "failed";
 class Stop extends Error {
-  constructor(readonly reason: Failure) {
+  /** For too_large: the size the clip was heading for, and the bitrate it was made at. */
+  constructor(
+    readonly reason: Failure,
+    readonly projected = 0,
+    readonly bitrate = 0,
+  ) {
     super(reason);
   }
 }
+
+/** The most packets the worker reads the times of: ten minutes at 240 frames a second. A file claiming more is refused. */
+const MAX_PACKETS = 144_000;
 
 const scope = self as unknown as { postMessage(m: unknown, transfer?: Transferable[]): void; onmessage: ((e: MessageEvent) => void) | null };
 const post = (m: unknown, transfer: Transferable[] = []) => scope.postMessage(m, transfer);
@@ -135,12 +143,24 @@ async function open(file: Blob): Promise<void> {
     const track = await input.getPrimaryVideoTrack();
     if (track !== null) {
       const frameTimes: number[] = [];
-      for await (const p of new EncodedPacketSink(track).packets(undefined, undefined, { metadataOnly: true })) frameTimes.push(Math.round(p.timestamp * 1_000_000));
+      // The size and the length first: a file of a picture or a length the editor refuses has none of its packets read.
+      const whole = Math.round((await track.computeDuration()) * 1_000_000);
+      const readable = macroblocks(track.codedWidth, track.codedHeight) <= MAX_FRAME_MACROBLOCKS && whole <= MAX_SOURCE_US + 100_000;
+      if (readable) {
+        for await (const p of new EncodedPacketSink(track).packets(undefined, undefined, { metadataOnly: true })) {
+          frameTimes.push(Math.round(p.timestamp * 1_000_000));
+          // More packets than ten minutes can hold: no frame times the editor will use.
+          if (frameTimes.length > MAX_PACKETS) {
+            frameTimes.length = 0;
+            break;
+          }
+        }
+      }
       frameTimes.sort((a, b) => a - b);
       const first = frameTimes.length > 0 ? frameTimes[0] : 0;
       // Times from the first frame, which is where a player starts the clip.
       for (let i = 0; i < frameTimes.length; i++) frameTimes[i] -= first;
-      const end = Math.round((await track.computeDuration()) * 1_000_000) - first;
+      const end = whole - first;
       info = {
         codec: track.codec,
         width: track.codedWidth,
@@ -167,7 +187,16 @@ async function open(file: Blob): Promise<void> {
 async function make(edits: Edits, maxBytes: number, bitrate: number | null): Promise<void> {
   try {
     if (opened === null || sourceProblem(opened.info) !== null) throw new Stop("unreadable");
-    const result = await makeClip(opened.input, opened.info, opened.file.size, edits, maxBytes, bitrate);
+    let result;
+    try {
+      result = await makeClip(opened.input, opened.info, opened.file.size, edits, maxBytes, bitrate);
+    } catch (err) {
+      // Past the size limit: once more at a lower bitrate, saying so; a second time it is refused.
+      const next = err instanceof Stop && err.reason === "too_large" && err.projected > 0 ? retryBitrate(err.bitrate, maxBytes, err.projected) : null;
+      if (next === null) throw err;
+      post({ type: "retrying" });
+      result = await makeClip(opened.input, opened.info, opened.file.size, edits, maxBytes, next);
+    }
     post({ type: "made", ...result }, [result.mp4, result.preview]);
   } catch (err) {
     post({ type: "failed", reason: err instanceof Stop ? err.reason : isCodecError(err) ? "codec" : "failed" });
@@ -213,8 +242,11 @@ async function makeClip(input: Input, info: SourceInfo, sourceBytes: number, edi
   let chain: Promise<void> = Promise.resolve();
   let encoderError: unknown = null;
   let offset: number | null = null;
+  // The bytes the encoder has handed over: the run stops as soon as they pass the limit, not after the whole clip.
+  let sent = 0;
   const encoder = new VideoEncoder({
     output: (chunk, meta) => {
+      sent += chunk.byteLength;
       // The first chunk is the first keyframe, the new clip's start: Firefox's encoder hands it back one frame late (33 ms at 30 fps), so every time is taken from it.
       if (offset === null) offset = chunk.timestamp;
       const raw = EncodedPacket.fromEncodedChunk(chunk);
@@ -262,11 +294,15 @@ async function makeClip(input: Input, info: SourceInfo, sourceBytes: number, edi
             if (preview === null) preview = await previewOf(canvas);
           }
           const frame = new VideoFrame(canvas, { timestamp: plan.times[k], duration: frameUs });
-          encoder.encode(frame, { keyFrame: k % keyEvery === 0 });
-          frame.close();
+          try {
+            encoder.encode(frame, { keyFrame: k % keyEvery === 0 });
+          } finally {
+            frame.close();
+          }
           k++;
           while (encoder.encodeQueueSize > 4) await new Promise((r) => setTimeout(r, 2));
           if (encoderError !== null) throw encoderError;
+          if (sent > maxBytes) throw new Stop("too_large", Math.round((sent * total) / Math.max(1, k)), bitrate);
         }
       } finally {
         sample.close();
@@ -279,6 +315,8 @@ async function makeClip(input: Input, info: SourceInfo, sourceBytes: number, edi
       if (k >= total) break;
     }
     if (k === 0 || preview === null) throw new Stop("unreadable");
+    // Fewer source frames than the plan needs (a decoder that stopped early): never a short clip saved as the whole.
+    if (k < total) throw new Stop("short");
     await encoder.flush();
     if (encoderError !== null) throw encoderError;
     await chain;
@@ -289,7 +327,7 @@ async function makeClip(input: Input, info: SourceInfo, sourceBytes: number, edi
   }
   const mp4 = target.buffer;
   if (mp4 === null) throw new Stop("failed");
-  if (mp4.byteLength > maxBytes) throw new Stop("too_large");
+  if (mp4.byteLength > maxBytes) throw new Stop("too_large", mp4.byteLength, bitrate);
   post({ type: "progress", done: total, total });
   return { mp4, preview, width: size.width, height: size.height, durationMs: Math.max(1, Math.round(plan.duration / 1000)), codec: found.config.codec, bitrate };
 }

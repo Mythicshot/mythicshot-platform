@@ -4,8 +4,8 @@
 // record made from a keyframe, and the preview within the platform's own limits.
 import { describe, expect, it } from "vitest";
 import { avcRecord, avcRecordFromKeyframe, lengthPrefixedUnits } from "../src/clip/avc.ts";
-import { MAX_SOURCE_US, canSave, changed, cutOut, endHere, frameAt, itemMode, sourceProblem, soundRemoved, startHere, tidyCuts, trackAt, withScale, withSpeed, type SourceInfo } from "../src/clip/decide.ts";
-import { DENSITY, LIMIT_SHARE, MAX_BITRATE, MIN_BITRATE, chooseBitrate, codecCandidates, estimatedBytes, keyframeEvery, levelFor, macroblocks } from "../src/clip/encode-rules.ts";
+import { MAX_SOURCE_US, canSave, editProblem, changed, cutOut, endHere, frameAt, itemMode, sourceProblem, soundRemoved, startHere, tidyCuts, trackAt, withScale, withSpeed, type SourceInfo } from "../src/clip/decide.ts";
+import { DENSITY, LIMIT_SHARE, MAX_BITRATE, MIN_BITRATE, chooseBitrate, codecCandidates, estimatedBytes, keyframeEvery, levelFor, macroblocks, retryBitrate } from "../src/clip/encode-rules.ts";
 import { MIN_OUTPUT_US, noEdits } from "../src/clip/plan.ts";
 import { PREVIEW_MAX_BYTES, PREVIEW_MAX_SIDE, previewSize } from "../src/clip/preview-rules.ts";
 import { PREVIEW_RULE } from "../src/media.ts";
@@ -29,6 +29,9 @@ describe("which sources are refused", () => {
       [{ width: 4096, height: 2304 }, "ok"],
       [{ width: 1 }, "too_large"],
       [{ duration: MAX_SOURCE_US + 2 * S }, "too_long"],
+      [{ duration: MAX_SOURCE_US + 500_000 }, "too_long"],
+      [{ duration: MAX_SOURCE_US + 100_001 }, "too_long"],
+      [{ duration: MAX_SOURCE_US + 33_334 }, "ok"],
       [{ duration: 0 }, "too_long"],
       [{ frameTimes: [] }, "frames"],
       [{ frameTimes: [0, 10, 10] }, "frames"],
@@ -58,6 +61,21 @@ describe("which sources are refused", () => {
     expect(canSave({ ...base, problem: undefined })).toBe(false);
     expect(canSave({ ...base, busy: true })).toBe(false);
     expect(canSave({ ...base, edits: { ...base.edits, start: S, end: S + MIN_OUTPUT_US - 1 } })).toBe(false);
+    // A new clip over ten minutes is refused before anything is made: 400 s at half speed.
+    const long = 400 * S;
+    expect(canSave({ ...base, duration: long, edits: { ...noEdits(long), speed: 0.5 }, rate: 30, width: 1280, height: 720 })).toBe(false);
+    expect(canSave({ ...base, duration: long, edits: noEdits(long), rate: 30, width: 1280, height: 720 })).toBe(true);
+  });
+
+  it("an edit list is refused before making when the new clip would pass ten minutes, or its frame fits no H.264 level", () => {
+    expect(editProblem({ ...noEdits(400 * S), speed: 0.5 }, 400 * S, 30, 1280, 720)).toBe("too_long");
+    expect(editProblem({ ...noEdits(300 * S), speed: 0.5 }, 300 * S, 30, 1280, 720)).toBeNull();
+    // 600.5 s of source at 1x: over; trimmed to 600 s: taken.
+    expect(editProblem(noEdits(600_500_000), 600_500_000, 30, 1280, 720)).toBe("too_long");
+    expect(editProblem({ ...noEdits(600_500_000), end: 600 * S }, 600_500_000, 30, 1280, 720)).toBeNull();
+    // A very wide, thin picture: no level at 100%, one at 25%.
+    expect(editProblem(noEdits(10 * S), 10 * S, 30, 8720, 64)).toBe("frame_size");
+    expect(editProblem({ ...noEdits(10 * S), scale: 0.25 }, 10 * S, 30, 8720, 64)).toBeNull();
   });
 });
 
@@ -107,6 +125,11 @@ describe("the encoder's rules", () => {
     expect(levelFor(3840, 2160, 60, 20_000_000)).toBe(52);
     expect(levelFor(7680, 4320, 30, 20_000_000)).toBeNull();
     expect(levelFor(320, 240, 30, 500_000)).toBe(30);
+    // Each side, in macroblocks, within the square root of eight times the frame size: 4.0 takes 256 (4096 px), 4.2 263, 5.1 543.
+    expect(levelFor(4096, 64, 30, 2_000_000)).toBe(40);
+    expect(levelFor(4112, 64, 30, 2_000_000)).toBe(42);
+    expect(levelFor(8192, 64, 30, 2_000_000)).toBe(51);
+    expect(levelFor(8720, 64, 30, 2_000_000)).toBeNull();
   });
 
   it("High, Main, then Constrained Baseline, each at its level, as codec strings", () => {
@@ -129,6 +152,11 @@ describe("the encoder's rules", () => {
     const long = chooseBitrate({ ...src, sourceBytes: 52_000_000, sourceDurationUs: 600 * S, outputDurationUs: 600 * S })!;
     expect(estimatedBytes(long, 600 * S)).toBeLessThanOrEqual(Math.ceil(LIMIT_SHARE * src.maxBytes));
     expect(chooseBitrate({ ...src, outputDurationUs: 2400 * S, maxBytes: 1_000_000 })).toBeNull();
+  });
+
+  it("the second try after the size limit: the bitrate times 0.85 times the limit over the size the first was heading for", () => {
+    expect(retryBitrate(6_000_000, 50_000_000, 60_000_000)).toBe(Math.floor((6_000_000 * 0.85 * 50) / 60));
+    expect(retryBitrate(300_000, 50_000_000, 100_000_000)).toBeNull();
   });
 });
 
@@ -153,6 +181,11 @@ describe("the decoder record made from a keyframe", () => {
     const base = Uint8Array.from([0x67, 0x42, 0xe0, 0x1f, 0x11]);
     expect(Array.from(avcRecord([base], [pps])).slice(-1)).toEqual([pps[pps.length - 1]]);
     expect(avcRecordFromKeyframe(Uint8Array.from(unit(Uint8Array.from([0x65, 1]))))).toBeNull();
+    // Several parameter sets: each once, in order, the count in the record; the profile from the first.
+    const sps2 = Uint8Array.from([0x67, 0x64, 0x00, 0x28, 0x01]);
+    const pps2 = Uint8Array.from([0x68, 0x01]);
+    const many = Uint8Array.from([...unit(sps), ...unit(pps), ...unit(sps2), ...unit(sps), ...unit(pps2), ...unit(Uint8Array.from([0x65, 9]))]);
+    expect(Array.from(avcRecordFromKeyframe(many)!)).toEqual([1, 0x64, 0x00, 0x1f, 0xff, 0xe2, 0, sps.length, ...sps, 0, sps2.length, ...sps2, 2, 0, pps.length, ...pps, 0, pps2.length, ...pps2, 0xfd, 0xf8, 0xf8, 0]);
   });
 });
 

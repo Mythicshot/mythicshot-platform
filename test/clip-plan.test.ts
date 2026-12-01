@@ -4,7 +4,7 @@
 // and off frame edges), plus the rules a person sees: an untouched clip is copied frame for frame,
 // twice the speed shows every other frame, half shows each twice, a cut part is never shown.
 import { describe, expect, it } from "vitest";
-import { MAX_RATE, MIN_OUTPUT_US, SLACK_US, SCALES, SPEEDS, framePlan, frameTimesProblem, keptSpans, noEdits, outputDuration, outputRate, outputSize, sourceRange, sourceRate, type Edits } from "../src/clip/plan.ts";
+import { MAX_OUTPUT_US, MAX_RATE, MIN_OUTPUT_US, SCALES, SPEEDS, framePlan, frameTimesProblem, keptSpans, noEdits, outputDuration, outputRate, outputSize, sourceRange, sourceRate, type Edits } from "../src/clip/plan.ts";
 
 const S = 1_000_000;
 
@@ -23,29 +23,55 @@ function rng(seed: number) {
   };
 }
 
-/** The oracle: the same rule written as plainly as possible, with linear searches and no shared state. */
+/**
+ * The oracle, written from the rule in words and sharing no code or constant with src/clip/plan.ts:
+ * "A moment of the source is kept when it is at or after the start, before the end, and in no cut
+ * (a cut keeps its first moment out and its last one in). The new clip plays the kept moments in
+ * order at the chosen speed. Frame k begins k / rate seconds into the new clip, which is the source
+ * moment reached after playing that long; the frame shown is the last source frame that begins no
+ * later than one millisecond after that moment and before the end of the kept stretch the moment is
+ * in. There are as many frames as the new duration times the rate, rounded, at least one; a new
+ * clip shorter than a sixtieth of a second is none, and one of more than ten minutes too."
+ */
 function oracle(times: number[], duration: number, e: Edits, rate: number): number[] | null {
-  const kept = keptSpans(e, duration);
-  const total = Math.round(kept.reduce((a, s) => a + s.to - s.from, 0) / e.speed);
-  if (total < MIN_OUTPUT_US) return null;
-  const frames = Math.max(1, Math.round((total * rate) / S));
+  const ONE_MS = 1000;
+  const SHORTEST = Math.ceil(S / 60);
+  const LONGEST = 600 * S;
+  const speed = [0.25, 0.5, 1, 1.5, 2, 4].includes(e.speed) ? e.speed : 1;
+  const lo = Math.max(0, Math.min(duration, e.start));
+  const hi = Math.max(0, Math.min(duration, e.end));
+  const kept = (x: number) => x >= lo && x < hi && !e.cuts.some((c) => x >= Math.min(c.from, c.to) && x < Math.max(c.from, c.to));
+  // The stretches: every edge there is, and between two edges a piece kept or not as its middle is.
+  const edges = [...new Set([lo, hi, ...e.cuts.flatMap((c) => [c.from, c.to]).map((x) => Math.max(lo, Math.min(hi, x)))])].sort((x, y) => x - y);
+  const stretches: [number, number][] = [];
+  for (let i = 0; i + 1 < edges.length; i++) {
+    if (edges[i + 1] <= edges[i] || !kept((edges[i] + edges[i + 1]) / 2)) continue;
+    const last = stretches[stretches.length - 1];
+    if (last !== undefined && last[1] === edges[i]) last[1] = edges[i + 1];
+    else stretches.push([edges[i], edges[i + 1]]);
+  }
+  const length = Math.round(stretches.reduce((sum, [f, t]) => sum + (t - f), 0) / speed);
+  const r = Math.max(1, Math.min(60, Math.round(rate)));
+  if (length < SHORTEST) return null;
+  const frames = Math.max(1, Math.round((length * r) / S));
+  if (Math.round((frames * S) / r) > LONGEST) return null;
   const out: number[] = [];
   for (let k = 0; k < frames; k++) {
-    const t = (k * S) / rate;
-    let acc = 0;
-    let span = kept.length - 1;
-    for (let i = 0; i < kept.length; i++) {
-      const len = (kept[i].to - kept[i].from) / e.speed;
-      if (t < acc + len || i === kept.length - 1) {
-        span = i;
+    let left = (k * S) / r; // time still to play, in the new clip
+    let which = stretches.length - 1;
+    for (let i = 0; i < stretches.length; i++) {
+      const long = (stretches[i][1] - stretches[i][0]) / speed;
+      if (left < long || i === stretches.length - 1) {
+        which = i;
         break;
       }
-      acc += len;
+      left -= long;
     }
-    const s = Math.min(kept[span].from + (t - acc) * e.speed, kept[span].to - 1);
-    let f = 0;
-    for (let i = 0; i < times.length; i++) if (times[i] <= s + SLACK_US && times[i] < kept[span].to) f = i;
-    out.push(f);
+    const [from, to] = stretches[which];
+    const moment = Math.min(from + left * speed, to - 1);
+    let shown = 0;
+    for (let i = 0; i < times.length; i++) if (times[i] <= moment + ONE_MS && times[i] < to) shown = i;
+    out.push(shown);
   }
   return out;
 }
@@ -105,9 +131,9 @@ describe("the frame plan", () => {
           // Never backwards, every index a frame, the times a constant rate, the duration frames over rate.
           for (let k = 1; k < plan!.source.length; k++) expect(plan!.source[k] >= plan!.source[k - 1], label).toBe(true);
           expect(plan!.source.every((i) => i >= 0 && i < src.times.length), label).toBe(true);
-          plan!.times.forEach((t, k) => expect(t).toBe(Math.round((k * S) / rate)));
-          expect(plan!.duration).toBe(Math.round((plan!.source.length * S) / rate));
-          expect(plan!.source.length).toBe(Math.max(1, Math.round((outputDuration(e, src.duration) * rate) / S)));
+          plan!.times.forEach((t, k) => expect(t).toBe(Math.round((k * S) / Math.min(60, rate))));
+          expect(plan!.duration).toBe(Math.round((plan!.source.length * S) / Math.min(60, rate)));
+          expect(plan!.source.length).toBe(Math.max(1, Math.round((outputDuration(e, src.duration) * Math.min(60, rate)) / S)));
           cases++;
         }
       }
@@ -174,6 +200,37 @@ describe("the frame plan", () => {
   });
 });
 
+describe("a variable-rate source and the ten-minute limit", () => {
+  it("takes the rate from the median gap: a screen recording of 60 fps bursts between long holds is made at 60, not at its average", () => {
+    // Ten bursts of 30 frames at 60 fps, each followed by a 2 s hold: an average of about 12 frames a second.
+    const times: number[] = [];
+    let t = 0;
+    for (let burst = 0; burst < 10; burst++) {
+      for (let i = 0; i < 30; i++) times.push(Math.round((t += S / 60)));
+      t += 2 * S;
+    }
+    const duration = times[times.length - 1] + S / 60;
+    const average = (times.length * S) / duration;
+    expect(Math.round(average)).toBeLessThan(15);
+    expect(outputRate(sourceRate(times, duration))).toBe(60);
+    // With the average the bursts would lose frames: at 60 every burst frame is shown.
+    const plan = framePlan(times, duration, noEdits(duration), outputRate(sourceRate(times, duration)))!;
+    expect(new Set(plan.source).size).toBe(times.length);
+    const atAverage = framePlan(times, duration, noEdits(duration), outputRate(average))!;
+    expect(new Set(atAverage.source).size).toBeLessThan(times.length);
+  });
+
+  it("refuses a new clip over ten minutes (a slow speed, a source a little over 600 s), and takes one of exactly ten", () => {
+    const at30 = (seconds: number) => constant(30, seconds, 15360);
+    expect(framePlan(at30(400), 400 * S, { ...noEdits(400 * S), speed: 0.5 }, 30)).toBeNull();
+    expect(framePlan(at30(300), 300 * S, { ...noEdits(300 * S), speed: 0.5 }, 30)!.duration).toBe(MAX_OUTPUT_US);
+    const over = Math.round(600.5 * 30);
+    const times = Array.from({ length: over }, (_, i) => Math.round((i * S) / 30));
+    expect(framePlan(times, 600.5 * S, noEdits(600.5 * S), 30)).toBeNull();
+    expect(framePlan(times, 600.5 * S, { ...noEdits(600.5 * S), end: 600 * S }, 30)!.duration).toBe(MAX_OUTPUT_US);
+  });
+});
+
 describe("the kept stretches, the rate and the size", () => {
   it("keptSpans: inside the start and end, cuts sorted and merged, nothing empty", () => {
     const e = (start: number, end: number, cuts: [number, number][]) => ({ start, end, cuts: cuts.map(([from, to]) => ({ from, to })), speed: 1, scale: 1 });
@@ -206,7 +263,7 @@ describe("the kept stretches, the rate and the size", () => {
 
   it("the rate: the source's rounded, from 1 to 60, 30 when it cannot tell", () => {
     expect([outputRate(29.97), outputRate(59.94), outputRate(144), outputRate(0.2), outputRate(NaN), outputRate(0)]).toEqual([30, 60, MAX_RATE, 1, 30, 30]);
-    expect(sourceRate(constant(30, 4, 15360), 4 * S)).toBeCloseTo(30, 6);
+    expect(sourceRate(constant(30, 4, 15360), 4 * S)).toBeCloseTo(30, 2);
     expect(sourceRate([0], S)).toBe(30);
   });
 

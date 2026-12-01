@@ -1910,7 +1910,7 @@ describe("no binding name twice", () => {
 
   // Card W4a: the app's static files (the clip editor's worker) are the template's own setting, which
   // names no resource of an install, so the refresh takes it whole on every run.
-  it("takes the template's static files setting (assets, bound as ASSETS) on every run, whatever the install's file had; an install's own ASSETS elsewhere stops the run", async () => {
+  it("takes the template's static files setting (assets, bound as ASSETS) on every run; an install's own different one, or an ASSETS binding of its own anywhere, stops the run", async () => {
     const ASSETS = { directory: "./static", binding: "ASSETS", run_worker_first: true };
     expect(JSON.parse(stripJsonComments(readFileSync(join(REPO, "wrangler.jsonc"), "utf8"))).assets).toEqual(ASSETS);
     // A file written before the setting existed gains it.
@@ -1919,12 +1919,22 @@ describe("no binding name twice", () => {
     expect(await h.run("update", "--yes")).toBe(0);
     expect(deployed(before.root).assets).toEqual(ASSETS);
     expect(text(h.out) + text(h.err)).not.toContain("assets");
-    // An install's own, different one: the template's, with a line naming it.
+    // An install's own, different one stops the run for a person to settle, and the file is left as it was.
     const mine = await installThenEdit((c) => (c.assets = { directory: "./mine", binding: "ASSETS" }));
     const m = harness(mine.account, { root: mine.root });
-    expect(await m.run("update", "--yes")).toBe(0);
-    expect(deployed(mine.root).assets).toEqual(ASSETS);
-    expect(text(m.out) + text(m.err)).toContain(`Your assets in ${DEPLOY_CONFIG} differs from the one in wrangler.jsonc; the template's is used, since the app serves its own files through it.`);
+    expect(await m.run("update", "--yes")).not.toBe(0);
+    expect(text(m.out) + text(m.err)).toContain(`${DEPLOY_CONFIG} has an "assets" setting that differs from the one in wrangler.jsonc`);
+    expect(deployed(mine.root).assets).toEqual({ directory: "./mine", binding: "ASSETS" });
+    // The same as the template's: taken, no line.
+    const same = await installThenEdit((c) => (c.assets = { ...ASSETS }));
+    const sm = harness(same.account, { root: same.root });
+    expect(await sm.run("update", "--yes")).toBe(0);
+    expect(deployed(same.root).assets).toEqual(ASSETS);
+    // A binding named ASSETS inside one of the install's env blocks stops the run too.
+    const env = await installThenEdit((c) => (c.env = { staging: { kv_namespaces: [{ binding: "ASSETS", id: "abcdef0123456789abcdef0123456789" }] } }));
+    const e = harness(env.account, { root: env.root });
+    expect(await e.run("update", "--yes")).not.toBe(0);
+    expect(text(e.out) + text(e.err)).toContain("uses the name ASSETS for a binding in env.staging.kv_namespaces");
     // A binding of the install's own named ASSETS: the name would be there twice.
     const clash = await installThenEdit((c) => (c.kv_namespaces = [{ binding: "ASSETS", id: "abcdef0123456789abcdef0123456789" }]));
     const k = harness(clash.account, { root: clash.root });

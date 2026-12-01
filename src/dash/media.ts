@@ -516,8 +516,8 @@ ${shareViewOf(p.sharing)}
       rowButtons.push(copy);
       firstOf[it.id] = copy;
     }
-    // Every clip opens in the clip editor (src/dash/clip.ts), whatever the plan or the type: the editor itself says when it cannot edit one.
-    if (KIND === "clip") {
+    // Every MP4 clip opens in the clip editor (src/dash/clip.ts), whatever the plan (the editor itself says when it needs a paid one); an item of the other type has none while the editor cannot edit it.
+    if (KIND === "clip" && it.content_type === "video/mp4") {
       var edit = el("a", "btn sm quiet", TEXT.edit);
       edit.setAttribute("href", "/" + TOTAL + "/" + encodeURIComponent(it.id) + "/edit");
       edit.setAttribute("aria-describedby", titleId);

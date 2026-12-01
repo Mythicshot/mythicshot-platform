@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { CLIP_ASSETS_MODULE, CLIP_WORKER_MODULE, STATIC_DIR, STATIC_DASH_DIR, bundleClip, clipAssetsModule, clipWorkerModule, workerFileName } from "../scripts/clip-bundle.ts";
 import { CLIP_WORKER_BYTES, CLIP_WORKER_PATH, CLIP_WORKER_SHA256 } from "../src/clip/assets.ts";
 import { CLIP_WORKER_JS } from "../src/node/clip-worker-file.ts";
+import { CLIP_WORKER_CSP } from "../src/dash/clip.ts";
 
 function filesUnder(dir: string): string[] {
   return readdirSync(dir).flatMap((n) => {
@@ -39,6 +40,14 @@ describe("the clip editor's build", () => {
     expect(CLIP_WORKER_JS).toContain("This Source Code Form is subject to the terms of the Mozilla Public");
     expect(CLIP_WORKER_JS).toContain("Copyright (c) 2026-present, Vanilagy and contributors");
     expect(CLIP_WORKER_JS).not.toMatch(/importScripts|new Function|\beval\(|WebAssembly|fetch\(|XMLHttpRequest|indexedDB|localStorage/);
+  });
+
+  it("Mediabunny's own path that starts a worker from a blob: address is in the bundle, and the worker's policy keeps it shut", () => {
+    // Mediabunny can start a helper worker of its own from a blob: address (new Worker over createObjectURL); the clip editor
+    // never takes that path, and the worker file's policy, default-src 'none', refuses it if anything did.
+    expect(CLIP_WORKER_JS).toContain("new Worker(");
+    expect(CLIP_WORKER_JS).toContain("createObjectURL(");
+    expect(CLIP_WORKER_CSP).toBe("default-src 'none'");
   });
 
   it("no script the Cloudflare Worker runs carries the worker's bytes: only the Node build imports its module", () => {
