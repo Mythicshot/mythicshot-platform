@@ -148,6 +148,25 @@ describe("housekeeping between a publish's start and its commit", () => {
     expect(await publishedFiles(s)).toEqual([...before].sort());
   });
 
+  it("a publish that keeps every picture whose one batch went through but answered with an error is treated as published", SLOW, async () => {
+    const s = await site();
+    const t = await uploadPics(s.deps, s.a.token, [1, 2, 3]);
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    const before = await imagesOf(s.deps, t.tour_id);
+    await editCaption(s.deps, t.tour_id, 0, "Edited");
+    const realBatch = s.deps.db.batch.bind(s.deps.db);
+    s.deps.db.batch = async (stmts) => {
+      await realBatch(stmts);
+      if (stmts.some((x) => x.sql.includes("INSERT INTO snapshot "))) throw new Error("connection lost after commit");
+    };
+    const r = await publish(s.deps, s.a.token, t.tour_id);
+    s.deps.db.batch = realBatch;
+    expect(r.status, r.text).toBe(200);
+    expect((await snapshotOf(s.deps, t.tour_id))!.chapters[0].steps[0].caption).toBe("Edited");
+    expect(await imagesOf(s.deps, t.tour_id)).toEqual(before);
+    expect(await publishedFiles(s)).toEqual([...before].sort());
+  });
+
   it("a job that keeps files and whose copies are all marked survives housekeeping, and commits", SLOW, async () => {
     const s = await site();
     const t = await uploadPics(s.deps, s.a.token, twenty);

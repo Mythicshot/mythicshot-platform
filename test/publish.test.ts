@@ -804,7 +804,8 @@ describe("races", () => {
     let unpublished: Json | null = null;
     deps.db.batch = async (stmts) => {
       await realBatch(stmts);
-      if (unpublished === null && stmts[0].sql.includes("INSERT INTO snapshot ")) {
+      // The commit, alone or (when every picture is kept) in one batch with the job's start.
+      if (unpublished === null && stmts.some((x) => x.sql.includes("INSERT INTO snapshot "))) {
         deps.db.batch = realBatch;
         unpublished = await unpublish(deps, a.token, t.tour_id);
       }
