@@ -200,6 +200,7 @@ const toursJs = (embed: boolean) => `(function () {
     publishChanges: "Publish changes",
     unpublish: "Unpublish",
     remove: "Delete",
+    edit: "Edit",
     askBefore: 'Delete "',
     askAfter: '"?',
     publishing: "Publishing…",
@@ -473,6 +474,12 @@ ${shareViewOf(TOUR_SHARING)}
       rowButtons.push(pub);
       if (first === null) first = pub;
     }
+    // Every tour opens in the editor (src/dash/editor.ts), whatever the plan: the editor itself says when it needs a paid one.
+    var edit = el("a", "btn sm quiet", TEXT.edit);
+    edit.setAttribute("href", "/tours/" + encodeURIComponent(t.id) + "/edit");
+    edit.setAttribute("aria-describedby", titleId);
+    acts.appendChild(edit);
+    if (first === null) first = edit;
     var items = [];
     // Only a published tour has something to share.
     if (published) items.push({ text: TEXT.sharing, kind: "share" });
