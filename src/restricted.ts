@@ -46,6 +46,7 @@ import { brandFor, brandOf, type Brand } from "./workspace-brand.ts";
 import { MalformedSnapshot, contentSecurityPolicy, escapeHtml, pageHtml, pageTour, snapshotStamped, type PageTour } from "./page.ts";
 import { ACCOUNT_PAGE_HEADERS } from "./pages.ts";
 import type { Deps } from "./ports.ts";
+import { forgetLostFile } from "./publish.ts";
 import { SHARED_CSS, VIEW_CSS, VIEW_DENIED_HTML, VIEW_GATE_HTML, VIEW_JS, VIEW_LINK_HTML, VIEW_SIGNOUT_HTML } from "./view-page.ts";
 import { provedEmail, useViewerGate, type ViewerGate } from "./viewers.ts";
 
@@ -269,7 +270,8 @@ export function restrictedRoutes(app: Hono, deps: Deps): void {
   // which must be servable and whose LIVE snapshot must hold the picture by that name (from
   // tourForServing's map, never a key made from the request); the proved address (one call);
   // mayView (one call); then the one read of the private store: 3 database calls and 1 store
-  // read, and one more database call after the answer at most once a day. No Range (the whole picture is always a correct answer),
+  // read, one write more only when the file is missing (forgetLostFile), and one more database
+  // call after the answer at most once a day. No Range (the whole picture is always a correct answer),
   // no ETag, and no-store, so an address removed from the list loses the pictures it has
   // seen at its next request.
   app.get("/t/:slug/v/:name", guarded(async (c: Context) => {
@@ -282,7 +284,11 @@ export function restrictedRoutes(app: Hono, deps: Deps): void {
     const email = await provedEmail(c.req.raw, deps);
     if (email === null || !(await mayView(deps, tour, email))) return missing();
     const file = await deps.drafts.get(picture.key);
-    if (file === null) return missing();
+    if (file === null) {
+      // The live file is gone: the next publish copies it again (src/publish.ts, forgetLostFile).
+      await forgetLostFile(deps, picture.key, tour.id);
+      return missing();
+    }
     return new Response(file.body, {
       status: 200,
       headers: {
