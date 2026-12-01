@@ -13,6 +13,7 @@ import { ACCESS_BODY_BYTES, MAX_VIEWERS } from "../access.ts";
 import { ADMIN_PAGE, MAX_ALLOWANCE_BYTES } from "../admin-api.ts";
 import { BILLING_PROBLEMS_LISTED } from "../billing.ts";
 import { CHAPTERS_BODY_BYTES, MAX_CHAPTERS } from "../chapters.ts";
+import { EDIT_BODY_BYTES, STEPS_BODY_BYTES } from "../draft.ts";
 import { PAGE_CACHE } from "../page.ts";
 import { LIMITS } from "../manifest.ts";
 import { CLIP_MAX_DURATION_MS, CLIP_MAX_SIDE, DEFAULT_MEDIA_LIMITS, LIST_PAGE, MAX_LOOSE_CLAIMS, MEDIA_MAX_AGE_MS, PART_BYTES, PREVIEW_RULE, TITLE_MAX } from "../media.ts";
@@ -286,6 +287,7 @@ const ITEM_VIEWERS_FIELD: Schema = whole(`How many addresses the item's list hol
 const tourId: OpenApiParameter = { name: "id", in: "path", required: true, description: "The tour's id, as the tour list and an upload's commit give it.", schema: { type: "string", pattern: "^tour_[0-9a-f]{24}$" } };
 const uploadId: OpenApiParameter = { name: "id", in: "path", required: true, description: "The upload's id, from the answer that started it.", schema: { type: "string", pattern: "^up_[0-9a-f]{24}$" } };
 const stepId: OpenApiParameter = { name: "step_id", in: "path", required: true, description: "The step's id.", schema: { type: "string", pattern: "^st_[0-9a-f]{24}$" } };
+const chapterIdParam: OpenApiParameter = { name: "chapter_id", in: "path", required: true, description: "The chapter's id, as GET /api/v1/tours/{id}/draft or GET /api/v1/tours/{id}/chapters gives it.", schema: { type: "string", pattern: "^ch_[0-9a-f]{24}$" } };
 const accountId: OpenApiParameter = { name: "id", in: "path", required: true, description: "The account's id, as the list of accounts gives it in id.", schema: { type: "string", pattern: "^usr_[0-9a-f]{24}$" } };
 /** The optional `stamped` field of a create (src/stamped.ts). */
 const STAMPED_CREATE =
@@ -482,6 +484,134 @@ function schemas(): Record<string, Schema> {
     ChaptersBody: input(["revision", "chapters"], {
       revision: whole("The revision the chapters were read at, from GET /api/v1/tours/{id}/chapters."),
       chapters: { type: "array", minItems: 1, maxItems: MAX_CHAPTERS, items: { type: "string", pattern: "^ch_[0-9a-f]{24}$" }, description: "The ids of the chapters to keep, in their new order, each once. A chapter of the tour not listed is removed." },
+    }),
+    // The web editor's draft (src/draft.ts): answers closed, every field present.
+    DraftPoint: object(["x", "y"], { x: percent("Percent of the picture's width."), y: percent("Percent of the picture's height.") }),
+    DraftBox: object(["x", "y", "w", "h"], { x: percent("Percent of the width."), y: percent("Percent of the height."), w: percent("Above 0."), h: percent("Above 0.") }, "A box in percent of the picture."),
+    DraftTextNote: object(["kind", "x", "y", "text", "size", "color"], {
+      kind: { type: "string", const: "text" },
+      x: percent("Percent of the width."),
+      y: percent("Percent of the height."),
+      text: text(LIMITS.noteText, "May hold line feeds.", 1),
+      size: { type: "number", exclusiveMinimum: 0, maximum: 100, description: "The text size, in percent of the picture's height." },
+      color: colour("The text colour, #rrggbb."),
+    }),
+    DraftBubbleNote: object(["kind", "x", "y", "w", "h", "tail", "text", "size", "color", "fill"], {
+      kind: { type: "string", const: "bubble" },
+      x: percent("Percent of the width."),
+      y: percent("Percent of the height."),
+      w: percent("Above 0."),
+      h: percent("Above 0."),
+      tail: ref("DraftPoint"),
+      text: text(LIMITS.noteText, "May hold line feeds.", 1),
+      size: { type: "number", exclusiveMinimum: 0, maximum: 100, description: "The text size, in percent of the picture's height." },
+      color: colour("The text colour, #rrggbb."),
+      fill: colour("The bubble's colour, #rrggbb."),
+    }),
+    DraftCard: object(["title", "body", "next_label", "anchor", "point", "placement"], {
+      title: text(LIMITS.cardTitle, "Empty when it has none."),
+      body: text(LIMITS.cardBody, "May hold line feeds. Empty when it has none."),
+      next_label: text(LIMITS.nextLabel, "The button's text.", 1),
+      anchor: { type: "string", enum: ["hotspot", "point", "none"], description: "Where the card points: the pulse (hotspot), a spot of its own (point), or nothing." },
+      point: orNull(ref("DraftPoint")),
+      placement: { type: "string", enum: ["auto", "top", "bottom", "left", "right"], description: "Which side of what it points at the card sits on; auto where it fits best." },
+    }),
+    DraftLink: object(["label", "url"], { label: text(LIMITS.buttonLabel, "The button's text.", 1), url: text(LIMITS.link, "An https link.") }),
+    DraftSettings: object(
+      ["spotlight_dim", "theme", "zoom", "cover", "cta", "end", "autoplay"],
+      {
+        spotlight_dim: { type: ["integer", "null"], minimum: 10, maximum: 90, description: "How dark the rest of the picture gets around a spotlight, in percent. null when the tour has none set." },
+        theme: object(["card_style", "accent", "hotspot", "progress_bar", "backdrop", "spotlight_soft"], {
+          card_style: { type: "string", enum: ["dark", "light", "compact", "auto"] },
+          accent: colour("#rrggbb."),
+          hotspot: { type: "string", enum: ["pulse", "dot", "none"] },
+          progress_bar: { type: "boolean" },
+          backdrop: { type: "string", pattern: "^(auto|#[0-9a-f]{6})$", description: "auto, or a colour as #rrggbb." },
+          spotlight_soft: { type: "boolean" },
+        }),
+        zoom: object(["enabled", "percent"], { enabled: { type: "boolean" }, percent: { type: "integer", minimum: 105, maximum: 140 } }),
+        cover: orNull(
+          object(["title", "body", "button", "logo"], {
+            title: text(LIMITS.coverTitle, "The cover's title.", 1),
+            body: text(LIMITS.coverBody, "May hold line feeds."),
+            button: text(LIMITS.coverButton, "The button's text.", 1),
+            logo: { type: ["string", "null"], enum: ["logo.png", "logo.jpg", null], description: "Whether the cover shows the tour's logo: its name (see logo), or null for none." },
+          }),
+        ),
+        cta: orNull(ref("DraftLink")),
+        end: orNull(object(["text", "primary", "secondary", "replay"], { text: text(LIMITS.endText, "May hold line feeds."), primary: orNull(ref("DraftLink")), secondary: orNull(ref("DraftLink")), replay: { type: "boolean" } })),
+        autoplay: object(["enabled", "seconds"], { enabled: { type: "boolean" }, seconds: { type: "integer", minimum: 2, maximum: 20 } }),
+      },
+      "The whole tour's settings: the darkening of a spotlight, the look (card style, accent colour, hotspot, progress bar, backdrop, soft spotlight edge), the zoom, the cover card, the always-on button (cta), the end card and autoplay.",
+    ),
+    DraftStep: object(["id", "width", "height", "image", "click", "spotlight", "notes", "card", "advance", "zoom"], {
+      id: { type: "string", pattern: "^st_[0-9a-f]{24}$", description: "The step's id. It stays the same through every change made here; a replace of its chapter gives the chapter new steps." },
+      width: whole("The picture's width in pixels.", 1),
+      height: whole("The picture's height in pixels.", 1),
+      image: { type: "string", pattern: "^/api/v1/tours/tour_[0-9a-f]{24}/steps/st_[0-9a-f]{24}/image$", description: "The address of the draft picture, a path to put after the server address. It answers only the same workspace's token or session, and is never kept by a cache." },
+      click: { ...orNull(ref("DraftPoint")), description: "Where the pulse is: where the step was clicked, unless it was moved. null for a step with no click." },
+      spotlight: orNull(ref("DraftBox")),
+      notes: { type: "array", maxItems: LIMITS.notesPerStep, items: { oneOf: [ref("DraftTextNote"), ref("DraftBubbleNote")] }, description: "Text and bubble notes drawn on the picture." },
+      card: orNull(ref("DraftCard")),
+      advance: { type: "string", enum: ["hotspot", "anywhere"], description: "Whether a click on the hotspot or anywhere moves on." },
+      zoom: { type: ["boolean", "null"], description: "This step's own zoom to the spotlight; null follows the tour's." },
+    }),
+    DraftChapter: object(["id", "title", "steps"], {
+      id: { type: "string", pattern: "^ch_[0-9a-f]{24}$", description: "The chapter's id." },
+      title: { type: "string", description: "The chapter's title, as its upload named it." },
+      steps: { type: "array", items: ref("DraftStep"), description: "In the order visitors see them." },
+    }),
+    Draft: object(["revision", "title", "logo", "settings", "chapters"], {
+      revision: whole("The tour's revision, the one GET /api/v1/tours/{id}/chapters answers: every change of the draft moves it on. Send it back with a change."),
+      title: { type: "string", description: "The tour's title (renamed with PATCH /api/v1/tours/{id})." },
+      logo: { type: ["string", "null"], enum: ["logo.png", "logo.jpg", null], description: "The logo the tour has, by its type, which its cover may show; null when it has none. A logo comes with an upload only." },
+      settings: ref("DraftSettings"),
+      chapters: { type: "array", items: ref("DraftChapter"), description: "In the order visitors see them." },
+    }),
+    StepEdited: object(["revision", "step"], { revision: whole("The tour's revision now."), step: ref("DraftStep") }),
+    SettingsEdited: object(["revision", "settings"], { revision: whole("The tour's revision now."), settings: ref("DraftSettings") }),
+    StepsChanged: object(["revision", "chapter"], { revision: whole("The tour's revision now."), chapter: ref("DraftChapter") }),
+    StepChange: object(
+      ["revision"],
+      {
+        revision: whole("The revision the draft was read at, from GET /api/v1/tours/{id}/draft."),
+        click: { ...orNull(ref("Point")), description: "Where the pulse is. Replaced whole; null for none." },
+        spotlight: { ...orNull(ref("Box")), description: "Replaced whole; null for none. Needs the tour's spotlight_dim." },
+        notes: { type: "array", maxItems: LIMITS.notesPerStep, items: ref("Note"), description: "The whole list of notes, replacing the step's." },
+        card: { ...orNull(ref("Card")), description: "Merged into the step's card: only the fields sent change (a step without a card starts from an empty one, so it needs a title or a body). null removes the card." },
+        advance: { type: "string", enum: ["hotspot", "anywhere"] },
+        zoom: { type: ["boolean", "null"], description: "null follows the tour's zoom." },
+      },
+      "The fields to change, with the revision. A field left out stays as it is.",
+    ),
+    SettingsChange: object(
+      ["revision"],
+      {
+        revision: whole("The revision the draft was read at, from GET /api/v1/tours/{id}/draft."),
+        spotlight_dim: { type: ["integer", "null"], minimum: 10, maximum: 90, description: "null only while no step of the tour has a spotlight." },
+        theme: ref("Theme"),
+        zoom: ref("Zoom"),
+        cover: {
+          oneOf: [
+            input([], {
+              title: text(LIMITS.coverTitle, "Required when the tour has no cover yet.", 1),
+              body: text(LIMITS.coverBody, "May hold line feeds."),
+              button: text(LIMITS.coverButton, "The button's text.", 1),
+              logo: { type: ["string", "null"], enum: ["logo.png", "logo.jpg", null], description: "null, or the tour's own logo (logo in the draft)." },
+            }),
+            { type: "null" },
+          ],
+          description: "Merged into the tour's cover card (a tour without one starts from an empty one, so it needs a title). null removes it.",
+        },
+        cta: { ...orNull(ref("Link")), description: "The always-on button, replaced whole; null for none." },
+        end: { ...orNull(ref("EndCard")), description: "Merged into the tour's end card (its links are replaced whole); null removes it." },
+        autoplay: ref("Autoplay"),
+      },
+      "The settings to change, with the revision. A setting left out stays as it is. theme, zoom, cover, end and autoplay are merged into the tour's own: only the fields sent change.",
+    ),
+    StepsBody: object(["revision", "steps"], {
+      revision: whole("The revision the draft was read at, from GET /api/v1/tours/{id}/draft."),
+      steps: { type: "array", minItems: 1, maxItems: MAX_PUBLISH_STEPS, items: { type: "string", pattern: "^st_[0-9a-f]{24}$" }, description: "The ids of the chapter's steps to keep, in their new order, each once. A step of the chapter not listed is removed." },
     }),
     PublishBody: input([], {
       publish_id: { type: ["string", "null"], pattern: "^pub_[0-9a-f]{24}$", description: "The publish_id of the previous answer, to continue that publish. Never together with access or viewers." },
@@ -1526,6 +1656,82 @@ function paths(): OpenApiDoc["paths"] {
           "404": refusal("No such tour in this workspace (unknown, another workspace's, or already deleted), or an id that is not a chapter of this tour (detail: no such chapter). Nothing was changed.", "not_found"),
           "409": refusal("The tour changed since its chapters were read. Nothing was changed: read them again.", "tour_changed"),
           "413": refusal(`The request body is over ${n(CHAPTERS_BODY_BYTES)} bytes.`, "too_large"),
+        },
+      },
+    },
+    "/api/v1/tours/{id}/draft": {
+      get: {
+        tags: ["Tours"],
+        summary: "Read a tour's draft",
+        description: `Everything of the tour's draft that the web editor changes: its settings and, chapter by chapter, its steps in order, each with its fields, its picture's size and the address of its draft picture, and the tour's revision, which every change sends back. Visitors see the published version, not this. Only on a paid plan: on a site with billing, a workspace without one (on its trial, or whose subscription ended) is answered 402 editor_not_in_plan for its own tours; a site without billing has it for every workspace.`,
+        operationId: "readDraft",
+        security: TOKEN,
+        parameters: [tourId],
+        responses: {
+          "200": answer("The draft and the revision it was read at.", ref("Draft")),
+          "401": UNAUTHORIZED,
+          "402": refusal("The workspace has no paid plan, so it cannot use the web editor (only on a site with billing).", "editor_not_in_plan"),
+          "404": noTour,
+        },
+      },
+    },
+    "/api/v1/tours/{id}/steps/{step_id}": {
+      patch: {
+        tags: ["Tours"],
+        summary: "Change one step of a tour's draft",
+        description: `Changes the fields sent, with the revision the draft was read at: click (where the pulse is), spotlight, notes, card, advance and zoom. Each is held to exactly the rules of an upload's manifest, and text is trimmed as there; a field the request does not know is refused. card is merged into the step's card; every other field is replaced whole. It changes the draft only: visitors see it once the tour is published again, and until then the tour list says unpublished_changes. When anything changed the draft since it was read (another change here, an upload, a replace or a change of the chapters), the answer is 409 tour_changed and nothing is changed: read the draft again. A change that changes nothing answers 200 at the same revision. At most ${n(EDIT_BODY_BYTES)} bytes.`,
+        operationId: "changeDraftStep",
+        security: TOKEN,
+        parameters: [tourId, stepId],
+        requestBody: { required: true, content: json(ref("StepChange")) },
+        responses: {
+          "200": answer("Done: the step as it is now, with the new revision.", ref("StepEdited")),
+          "400": refusal("bad_request: the body is not a JSON object, or revision is not a whole number. bad_field: a field is not one that can be changed, or breaks its rule; the detail names it. Nothing was changed.", "bad_request", "bad_field"),
+          "401": UNAUTHORIZED,
+          "402": refusal("Only on a site with billing. editor_not_in_plan: the workspace has no paid plan. subscription_ended: its subscription could not be confirmed, so it is read-only for now. Nothing was changed.", "editor_not_in_plan", "subscription_ended"),
+          "404": refusal("No such tour in this workspace (unknown, another workspace's, or already deleted), or no such step of it (detail: no such step). Nothing was changed.", "not_found"),
+          "409": refusal("The tour's draft changed since it was read. Nothing was changed: read it again.", "tour_changed"),
+          "413": refusal(`The request body is over ${n(EDIT_BODY_BYTES)} bytes.`, "too_large"),
+        },
+      },
+    },
+    "/api/v1/tours/{id}/settings": {
+      patch: {
+        tags: ["Tours"],
+        summary: "Change a tour's settings in its draft",
+        description: `Changes the settings sent, with the revision the draft was read at: spotlight_dim, theme, zoom, cover, cta, end and autoplay. Each is held to exactly the rules of an upload's manifest; a field the request does not know is refused. theme, zoom, cover, end and autoplay are merged into the tour's own; cta and spotlight_dim are replaced; null removes a cover, a button or an end card. A cover can show only the logo the tour has (a logo comes with an upload). The title is renamed with PATCH /api/v1/tours/{id}. It changes the draft only, and answers 409 tour_changed as a change of a step does. At most ${n(EDIT_BODY_BYTES)} bytes.`,
+        operationId: "changeDraftSettings",
+        security: TOKEN,
+        parameters: [tourId],
+        requestBody: { required: true, content: json(ref("SettingsChange")) },
+        responses: {
+          "200": answer("Done: the settings as they are now, with the new revision.", ref("SettingsEdited")),
+          "400": refusal("bad_request: the body is not a JSON object, or revision is not a whole number. bad_field: a field is not one that can be changed, or breaks its rule; the detail names it. Nothing was changed.", "bad_request", "bad_field"),
+          "401": UNAUTHORIZED,
+          "402": refusal("Only on a site with billing. editor_not_in_plan: the workspace has no paid plan. subscription_ended: its subscription could not be confirmed, so it is read-only for now. Nothing was changed.", "editor_not_in_plan", "subscription_ended"),
+          "404": noTour,
+          "409": refusal("The tour's draft changed since it was read. Nothing was changed: read it again.", "tour_changed"),
+          "413": refusal(`The request body is over ${n(EDIT_BODY_BYTES)} bytes.`, "too_large"),
+        },
+      },
+    },
+    "/api/v1/tours/{id}/chapters/{chapter_id}/steps": {
+      put: {
+        tags: ["Tours"],
+        summary: "Reorder and remove the steps of a chapter in a tour's draft",
+        description: `Sends the ids of the chapter's steps to keep, in their new order, with the revision the draft was read at. A step not listed is removed, and its picture is deleted for good unless another step of the tour uses the same one. It is one change: all of it is made, or nothing. A replace of the chapter still being uploaded is cancelled when a step is removed (its upload answers 404). It changes the draft only, and answers 409 tour_changed as a change of a step does. A list that changes nothing answers 200 at the same revision.`,
+        operationId: "changeDraftSteps",
+        security: TOKEN,
+        parameters: [tourId, chapterIdParam],
+        requestBody: { required: true, content: json(ref("StepsBody")) },
+        responses: {
+          "200": answer("Done: the chapter as it is now, with the new revision.", ref("StepsChanged")),
+          "400": refusal(`bad_request: the body is not a JSON object with revision and steps alone, revision is not a whole number, steps is not a list of ids, lists an id twice or more than ${n(MAX_PUBLISH_STEPS)}. last_step: the list is empty; a chapter keeps at least one step, so remove the chapter instead. Nothing was changed.`, "bad_request", "last_step"),
+          "401": UNAUTHORIZED,
+          "402": refusal("Only on a site with billing. editor_not_in_plan: the workspace has no paid plan. subscription_ended: its subscription could not be confirmed, so it is read-only for now. Nothing was changed.", "editor_not_in_plan", "subscription_ended"),
+          "404": refusal("No such tour in this workspace (unknown, another workspace's, or already deleted), no such chapter of it (detail: no such chapter), or an id that is not a step of that chapter (detail: no such step). Nothing was changed.", "not_found"),
+          "409": refusal("The tour's draft changed since it was read. Nothing was changed: read it again.", "tour_changed"),
+          "413": refusal(`The request body is over ${n(STEPS_BODY_BYTES)} bytes.`, "too_large"),
         },
       },
     },

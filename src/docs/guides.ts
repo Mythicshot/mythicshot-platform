@@ -130,6 +130,7 @@ export const GUIDES: readonly Guide[] = [
     ],
     closing: [
       "To change the order of a tour's chapters, or remove one, use the dashboard's Chapters box, or read them with GET /api/v1/tours/TOUR_ID/chapters and send the ids to keep, in their new order, with the revision it gave, as PUT to the same address. A removed chapter's pictures are deleted for good, and visitors see the change only once the tour is published again.",
+      "On a paid plan, a tour's draft can also be changed without a new upload: GET /api/v1/tours/TOUR_ID/draft gives its settings and steps with the revision, and PATCH /api/v1/tours/TOUR_ID/steps/{step_id}, PATCH /api/v1/tours/TOUR_ID/settings and PUT /api/v1/tours/TOUR_ID/chapters/CHAPTER_ID/steps change one step, the settings, or the order and number of a chapter's steps, each sent with that revision. Visitors see the changes once the tour is published again, and a later replace of a chapter puts the uploaded version in place of what was changed there.",
     ],
   },
   {
@@ -175,7 +176,10 @@ export const CODE_MEANINGS: Readonly<Record<string, string>> = {
   incomplete: "An image, the logo, or a part of a shared item has not been sent yet, or an item's parts do not add up to its declared bytes; nothing changed.",
   chapter_changed: "Another upload replaced the chapter first, or the tour's chapters were reordered or removed while a replace was being started; cancel this upload and start again.",
   publish_busy: "A publish of the tour is in progress or just starting; try again.",
-  tour_changed: "The tour changed since its chapters were read (an upload, a replace or another change of its chapters); read them again. Nothing was changed.",
+  tour_changed: "The tour changed since its chapters or its draft were read (an upload, a replace, a change of its chapters or another change of its draft); read them again. Nothing was changed.",
+  bad_field: "A change of a tour's draft names a field that cannot be changed, or one that breaks the rule an upload's manifest holds it to; the detail names it. Nothing was changed.",
+  last_step: "A chapter keeps at least one step; to remove them all, remove the chapter. Nothing was changed.",
+  editor_not_in_plan: "Only on a site with billing: editing a tour's draft in the browser is part of a paid plan, and the workspace has none (it is on its trial, or its subscription ended). Nothing was changed.",
   last_chapter: "A tour keeps at least one chapter; to remove them all, delete the tour. Nothing was changed.",
   too_many_chapters: "A tour has at most 400 chapters: a change of its chapters lists at most 400 ids, and a new chapter for a tour that has 400 is refused. Nothing was changed.",
   publish_cancelled: "That publish was stopped before it finished; publish again to start over.",
