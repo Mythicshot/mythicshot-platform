@@ -142,11 +142,11 @@ function serve(s: State, r: Request): Answer {
   return { status: 200, data: { revision: s.rev, ...data } };
 }
 
+const pathOf = (w: W) => (w.target.kind === "step" ? `/api/v1/tours/${TOUR}/steps/${w.target.stepId}` : w.target.kind === "steps" ? `/api/v1/tours/${TOUR}/chapters/${w.target.chapterId}/steps` : `/api/v1/tours/${TOUR}/settings`);
+
 /** What another editor does, through the same server rules, at the revision it reads. */
 function otherSends(s: State, w: W): boolean {
-  const t = w.target;
-  const path = t.kind === "step" ? `/api/v1/tours/${TOUR}/steps/${t.stepId}` : t.kind === "steps" ? `/api/v1/tours/${TOUR}/chapters/${t.chapterId}/steps` : `/api/v1/tours/${TOUR}/settings`;
-  return serve(s, { method: t.kind === "steps" ? "PUT" : "PATCH", path, body: { revision: s.rev, ...w.body } }).status === 200;
+  return serve(s, { method: w.target.kind === "steps" ? "PUT" : "PATCH", path: pathOf(w), body: { revision: s.rev, ...w.body } }).status === 200;
 }
 
 // A place in the draft: a step's field (or a merged field's key), a settings field (or key), a chapter's list, or a step that is gone.
@@ -157,7 +157,8 @@ function valueAt(s: State, p: Path): unknown {
   if (p.t === "gone") return !s.steps.has(p.id);
   if (p.t === "steps") return s.chapters.get(p.ch);
   const holder = p.t === "step" ? s.steps.get(p.id) : s.settings;
-  if (!holder) return undefined;
+  // A step that is gone has no value at all (never one equal to a null the author set).
+  if (!holder) return "<no such step>";
   const v = holder[p.f];
   return p.k === undefined ? v : isPlain(v) ? v[p.k] : undefined;
 }
@@ -291,8 +292,21 @@ async function runCase(c: Case): Promise<string[] | null> {
   let filler = 0;
 
   // The other editor, then unrelated changes elsewhere until the draft is `fresh` past the revision sent.
+  /** The other editor's change; a key of a merged object the server lacked makes the whole object theirs (every key of it is new). */
+  const othersChange = (o: { w: W; intent: Intent[] }): Intent[] => {
+    const t = o.w.target;
+    const before = t.kind === "step" ? copy(server.steps.get(t.stepId)) : t.kind === "settings" ? copy(server.settings) : undefined;
+    // A change that changed nothing (the server already had it) is not theirs to keep.
+    const was = server.rev;
+    if (!otherSends(server, o.w) || server.rev === was) return [];
+    const made: Intent[] = [];
+    if (before !== undefined && t.kind !== "steps")
+      for (const f of Object.keys(o.w.body))
+        if (isPlain(o.w.body[f]) && !isPlain(before[f])) made.push({ p: t.kind === "step" ? P.step(t.stepId, f) : P.settings(f), v: valueAt(server, t.kind === "step" ? P.step(t.stepId, f) : P.settings(f)) });
+    return [...o.intent, ...made];
+  };
   const others = () => {
-    if (other !== null && otherSends(server, other.w)) theirs.push(...other.intent);
+    if (other !== null) theirs.push(...othersChange(other));
     const need = r0 + c.fresh - server.rev;
     if (need < 0) invalid = true;
     for (let i = 0; i < need; i++) otherSends(server, stepW(S4, { advance: ++filler % 2 === 1 ? "anywhere" : "hotspot" }));
@@ -302,9 +316,10 @@ async function runCase(c: Case): Promise<string[] | null> {
   const s = createSaver(TOUR, snapOf(server), {
     send: (r) => {
       sent++;
-      if (secondArmed && second !== null) {
+      // The second change comes just before the author's change of that place is sent again.
+      if (secondArmed && second !== null && firstW !== null && r.path === pathOf(firstW) && Object.keys(firstW.body).filter((k) => k !== "known").every((k) => canon(trimmed(r.body[k])) === canon(trimmed(firstW!.body[k])))) {
         secondArmed = false;
-        if (otherSends(server, second.w)) theirs.push(...second.intent);
+        theirs.push(...othersChange(second));
       }
       if (sent > 1) return Promise.resolve(serve(server, r));
       r0 = r.body.revision as number;
@@ -331,7 +346,13 @@ async function runCase(c: Case): Promise<string[] | null> {
     refused: (d) => problems.push("refused " + JSON.stringify(d)),
   });
 
+  let firstW: W | null = null;
+  const allMine: Intent[] = [];
   const author = (w: W, intent: Intent[]) => {
+    firstW ??= copy(w);
+    allMine.push(...intent);
+    // A whole field set replaces what was set on its keys before.
+    for (const x of intent) if ((x.p.t === "step" || x.p.t === "settings") && x.p.k === undefined) mine = mine.filter((y) => !(y.p.t === x.p.t && "f" in y.p && "f" in x.p && y.p.f === x.p.f && (y.p.t !== "step" || (x.p.t === "step" && y.p.id === x.p.id))));
     apply(page, w);
     s.add(copy(w) as Write);
     mine.push(...intent);
@@ -340,10 +361,12 @@ async function runCase(c: Case): Promise<string[] | null> {
   const removeOnPage = (id: string) => {
     const known = [...(page.chapters.get(CH) ?? [])];
     const w: W = { target: { kind: "steps", chapterId: CH }, body: { steps: known.filter((x) => x !== id), known } };
+    firstW ??= copy(w);
     apply(page, w);
     s.add(copy(w) as Write);
     s.removeStep(id);
-    mine = mine.filter((x) => !(x.p.t === "step" && x.p.id === id));
+    // What was set on that step is moot now, and an order set before is that list less the step.
+    mine = mine.filter((x) => !(x.p.t === "step" && x.p.id === id)).map((x) => (x.p.t === "steps" ? { ...x, v: (x.v as string[]).filter((y) => y !== id) } : x));
     mine.push({ p: { t: "gone", id }, v: true });
   };
   const reorderOnPage = (steps: string[]) => {
@@ -413,10 +436,26 @@ async function runCase(c: Case): Promise<string[] | null> {
   const last = (list: Intent[]) => [...new Map(list.map((x) => [canon(x.p), x])).values()];
   const finalMine = last(mine);
   const names = dropped.flatMap(placesOf);
-  for (const x of finalMine) if (!sameValue(valueAt(server, x.p), x.v) && !names.some((p) => samePlace(p, x.p))) problems.push(`(a) yours lost unnamed: ${canon(x.p)} = ${canon(x.v)}, server ${canon(valueAt(server, x.p))}`);
-  for (const x of last(theirs)) if (!sameValue(valueAt(server, x.p), x.v)) problems.push(`(b) theirs overwritten: ${canon(x.p)} = ${canon(x.v)}, server ${canon(valueAt(server, x.p))}`);
+  // The author's value at a named place: that place as set, or (relaxed) a key of a merged field the author set whole: a card
+  // added again whole is named by the keys that met another editor's, as the page names any part of it ("Card on step 1").
+  const wholeOf = (p: Path): Path | null => (p.t === "step" && p.k !== undefined ? P.step(p.id, p.f) : p.t === "settings" && p.k !== undefined ? P.settings(p.f) : null);
+  const setAt = (p: Path): { v: unknown } | undefined => {
+    const exact = finalMine.find((x) => samePlace(x.p, p));
+    if (exact !== undefined) return exact;
+    const w = wholeOf(p);
+    const whole = w === null ? undefined : finalMine.find((x) => samePlace(x.p, w));
+    return whole === undefined ? undefined : { v: isPlain(whole.v) && (p.t === "step" || p.t === "settings") ? whole.v[p.k as string] : undefined };
+  };
+  const namedAt = (q: Path) => names.some((p) => samePlace(p, q) || (wholeOf(p) !== null && samePlace(wholeOf(p)!, q)));
+  // An order is compared without the steps whose removal by the author was named (they stay, and are said to).
+  const shown = (x: Intent): unknown => (x.p.t === "steps" ? (valueAt(server, x.p) as string[] | undefined)?.filter((id) => !names.some((p) => p.t === "gone" && p.id === id)) : valueAt(server, x.p));
+  for (const x of finalMine) if (!sameValue(shown(x), x.v) && !namedAt(x.p)) problems.push(`(a) yours lost unnamed: ${canon(x.p)} = ${canon(x.v)}, server ${canon(valueAt(server, x.p))}`);
+  // Relaxed only where no queue can tell: the other editor made exactly the change the author had made there before (a lost
+  // answer and an identical change elsewhere leave the same draft), so the author's later change of that place goes on.
+  const sameAsMine = (x: Intent) => mine.some((y) => samePlace(y.p, x.p) && sameValue(y.v, x.v)) || allMine.some((y) => samePlace(y.p, x.p) && sameValue(y.v, x.v));
+  for (const x of last(theirs)) if (!sameValue(valueAt(server, x.p), x.v) && !sameAsMine(x)) problems.push(`(b) theirs overwritten: ${canon(x.p)} = ${canon(x.v)}, server ${canon(valueAt(server, x.p))}`);
   for (const p of names) {
-    const set = finalMine.find((x) => samePlace(x.p, p));
+    const set = setAt(p);
     if (set === undefined) problems.push(`(n) named a place the author did not set: ${canon(p)}`);
     else if (sameValue(valueAt(server, p), set.v)) problems.push(`(n) named a place whose value reached the server: ${canon(p)}`);
     else if (!theyChanged(p, theirs)) problems.push(`(n) named a place no other editor changed: ${canon(p)}`);
