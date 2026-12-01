@@ -559,8 +559,9 @@ describe("a replace against everything else that can happen to the item", () => 
     open.push((await sendReplace(deps, token, item.id, NEW_IMAGE, { fill: 7 })).rid);
     const gone = await remove(deps, token, item.id);
     expect(gone.status).toBe(204);
-    // The item's own delete (8) and one read and three calls for each replace.
-    expect(gone.calls).toBeLessThanOrEqual(8 + 1 + 3 * MAX_OPEN_REPLACES);
+    // One request, also on object storage (the R2 project): a replace with no upload address costs
+    // no address clean-up. The item's own delete, one read and three calls for each replace.
+    expect(gone.calls).toBeLessThanOrEqual(8 + 1 + 3 * MAX_OPEN_REPLACES + 2);
     expect(await deps.db.all("SELECT id FROM media")).toEqual([]);
     expect(await mKeys(draftKeys)).toEqual([]);
     expect((await usage(deps, token)).used_bytes).toBe(0);
@@ -655,6 +656,32 @@ describe("a replace against everything else that can happen to the item", () => 
 });
 
 describe("a replace sent straight to storage", () => {
+  it("an item whose replaces hold upload addresses is deleted to the end, the addresses' files and rows with it, repeating on cleanup_pending", SLOW, async () => {
+    const site = await makeDirectDeps();
+    const { deps } = site;
+    site.setNow(Date.now());
+    const { token } = await seedWorkspace(deps, "Acme");
+    const item = await share(deps, token, GIF);
+    const rids: string[] = [];
+    for (let i = 0; i < MAX_OPEN_REPLACES; i++) {
+      const started = await replace(deps, token, item.id, fileFields(MP4));
+      rids.push(started.json.id);
+      const bytes = partOf(fileOf(MP4, i), 0);
+      const address = await send(deps, "POST", `/api/v1/media/${started.json.id}/parts/0/address`, { token, body: JSON.stringify({ bytes: bytes.byteLength, sha256: await sha256Hex(bytes) }), headers: JSON_HEADERS });
+      expect(address.status, address.text).toBe(200);
+      expect((await site.sendPut(address.json.url, address.json.headers, bytes)).status).toBe(200);
+    }
+    let gone = await remove(deps, token, item.id);
+    for (let i = 0; i < 6 && gone.status !== 204; i++) {
+      refused(gone, 500, "cleanup_pending");
+      gone = await remove(deps, token, item.id);
+    }
+    expect(gone.status).toBe(204);
+    expect(await deps.db.all("SELECT id FROM media")).toEqual([]);
+    expect(await deps.db.all("SELECT id FROM direct_put WHERE removed_at IS NULL AND landed_at IS NULL")).toEqual([]);
+    expect((await usage(deps, token)).used_bytes).toBe(0);
+  });
+
   it("a clip's replacement parts written straight to storage are swapped in, and the clean-up of the addresses never removes them", SLOW, async () => {
     const site = await makeDirectDeps();
     const { deps } = site;
@@ -846,6 +873,85 @@ describe("after review: what a replace must never do", () => {
     expect(await deps.db.all("SELECT id FROM media")).toEqual([]);
     expect(await mKeys(draftKeys)).toEqual([]);
     expect((await usage(deps, token)).used_bytes).toBe(0);
+  });
+
+  it("a delete racing a replace started at the same moment never answers 204 with a replace left counted", async () => {
+    const { deps, draftKeys } = await makeDeps();
+    const { token } = await seedWorkspace(deps, "Acme");
+    const item = await share(deps, token, IMAGE);
+    // The replace starts right after the delete read the item (and found no replace), before it closes it.
+    const db = deps.db;
+    const first = db.first.bind(db);
+    let armed = true;
+    let started: Call | null = null;
+    db.first = (async (sql: string, params?: unknown[]) => {
+      const out = await first(sql, params as never);
+      if (armed && sql.includes("AS replaces FROM media WHERE id = ?")) {
+        armed = false;
+        started = await replace(deps, token, item.id, fileFields(NEW_IMAGE));
+      }
+      return out;
+    }) as typeof db.first;
+    const gone = await remove(deps, token, item.id);
+    expect(started!.status).toBe(201);
+    expect(gone.status).toBe(204);
+    expect(await deps.db.all("SELECT id FROM media")).toEqual([]);
+    expect(await mKeys(draftKeys)).toEqual([]);
+    expect((await usage(deps, token)).used_bytes).toBe(0);
+  });
+
+  it("a replace's parts and previews are counted apart from new items', so a bulk replace is not held up by them", async () => {
+    const { deps } = await makeDeps();
+    const now = 1_800_000_000_000;
+    deps.now = () => now;
+    const { token, workspaceId } = await seedWorkspace(deps, "Acme");
+    const item = await share(deps, token, IMAGE);
+    const key = await workspaceKey(workspaceId);
+    for (const limit of [LIMITS_MEDIA.part, LIMITS_MEDIA.preview]) {
+      await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [limit.bucket, key, now - (now % limit.windowMs), limit.most]);
+    }
+    const fresh = (await create(deps, token, IMAGE)).json.id as string;
+    refused(await putPart(deps, token, fresh, 0, fileOf(IMAGE, 1)), 429, "too_many_items");
+    const { rid } = await sendReplace(deps, token, item.id, NEW_IMAGE, { preview: png(64, 48, 800, 1) });
+    expect((await commit(deps, token, rid)).status).toBe(200);
+    expect(LIMITS_MEDIA.replacePart.most).toBeGreaterThanOrEqual(LIMITS_MEDIA.replace.most * Math.ceil(50 * 1024 * 1024 / PART_BYTES));
+    expect(LIMITS_MEDIA.replacePreview.most).toBeGreaterThanOrEqual(LIMITS_MEDIA.replace.most);
+    // At their own limit, a replace's parts are refused alike.
+    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?)", [LIMITS_MEDIA.replacePart.bucket, key, now - (now % LIMITS_MEDIA.replacePart.windowMs), LIMITS_MEDIA.replacePart.most]);
+    const next = (await replace(deps, token, item.id, fileFields(IMAGE))).json.id as string;
+    refused(await putPart(deps, token, next, 0, fileOf(IMAGE, 2)), 429, "too_many_items");
+  });
+
+  it("the scheduled pass is fair: an item whose clean-up keeps failing never holds up the others, and closing items left behind are removed", async () => {
+    const { deps, draftKeys } = await makeDeps();
+    const clock = clockOn(deps);
+    const { token, workspaceId } = await seedWorkspace(deps, "Acme");
+    const items = [];
+    for (let i = 0; i < 6; i++) items.push(await share(deps, token, IMAGE, { fill: i }));
+    const old = new Map<string, string[]>();
+    for (const it of items) {
+      old.set(it.id, (await mKeys(draftKeys)).filter((k) => k.startsWith(`m/${it.id}/`)));
+      const { rid } = await sendReplace(deps, token, it.id, NEW_IMAGE, { fill: 9 });
+      expect((await commit(deps, token, rid)).status).toBe(200);
+    }
+    // A closing item whose delete was never sent again, with no file left.
+    const orphanRow = newId("med");
+    await deps.db.run("INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, state, created_at) VALUES (?, ?, ?, 'image', 'image/png', 700, 1, 5, 5, 'closing', ?)", [orphanRow, workspaceId, newLinkId(), deps.now()]);
+    clock.pass(SWAP_GRACE_MS + 1);
+    // The first item's old files can never be removed: the store refuses them.
+    const stuck = old.get(items[0].id)!;
+    const del = deps.drafts.delete.bind(deps.drafts);
+    deps.drafts.delete = async (keys) => {
+      if (keys.some((k) => stuck.includes(k))) throw new Error("the store failed");
+      return del(keys);
+    };
+    const pass = () => scheduledParts(deps, { removalSetting: undefined, operatorTo: null, billingSweep: false }, () => {}, () => {}).storage();
+    for (let i = 0; i < 4; i++) await pass();
+    const keys = await mKeys(draftKeys);
+    for (const it of items.slice(1)) for (const k of old.get(it.id)!) expect(keys).not.toContain(k);
+    for (const k of stuck) expect(keys).toContain(k);
+    expect(await deps.db.first("SELECT count(*) AS n FROM media WHERE id = ?", [orphanRow])).toEqual({ n: 0 });
+    expect(await orphans(deps, draftKeys)).toEqual([]);
   });
 
   it("restricting an item at the moment a large replace commits never leaves it restricted with more parts than it can serve", async () => {
