@@ -58,8 +58,8 @@
 // Each step also reads `recorded_click`, where the recording's click was (migration 0039 records
 // it as a step is inserted; nothing here writes it), so the editor can put the pulse back there.
 //
-// A workspace makes at most LIMITS_DRAFT.change changes an hour (src/rate.ts), counted once a
-// change has passed every check and is about to be made: 429 too_many_changes with retry-after.
+// A workspace makes at most LIMITS_DRAFT.change changes an hour (src/rate.ts), counted for a
+// change about to be made (one that passed every check): 429 too_many_changes with retry-after.
 import type { Hono } from "hono";
 import { requireAuth, type Auth } from "./auth.ts";
 import { SUBSCRIPTION_ENDED, editorStanding } from "./billing.ts";
@@ -87,9 +87,9 @@ const CLOSED_REMOVED = 2;
 
 /**
  * One step as the editor reads it. `image` is the app's own address for the draft picture, checked
- * on every request. `recorded_click` is where the recording's click was (migration 0039), which no
- * change made here alters, so "where I clicked" can put the pulse (`click`) back on it; null for a
- * step whose recording had no click, and for one stored before that migration (not known).
+ * on every request. `recorded_click` is the click the upload gave for this step (migration 0039),
+ * which no change made here alters, so "where I clicked" can put the pulse (`click`) back on it;
+ * null for a step whose upload gave no click, and on a database that migration has not reached.
  */
 export type DraftStep = { id: string; width: number; height: number; image: string; recorded_click: Point | null } & StepFields;
 export type DraftChapter = { id: string; title: string; steps: DraftStep[] };
@@ -294,7 +294,12 @@ async function guarded(deps: Deps, ws: string, tourId: string, stmts: Stmt[]): P
   return still === null ? "gone" : "done";
 }
 
-/** The refusal of a workspace past its count of changes in the hour (LIMITS_DRAFT), or null; one call. Counted only for a change about to be made. */
+/**
+ * The refusal of a workspace past its count of changes in the hour (LIMITS_DRAFT), or null; one
+ * call. Each route asks it once per change that has passed every check (whose the tour is, its
+ * revision, the plan, the values) and is about to be made, so a refusal or a change that changes
+ * nothing counts nothing. A change whose batch then finds the draft moved on has been counted.
+ */
 async function overLimit(deps: Deps, ws: string): Promise<Response | null> {
   const hit = await hitLimit(deps, LIMITS_DRAFT.change, await workspaceKey(ws));
   if (!hit.over) return null;
@@ -323,7 +328,7 @@ async function readSteps(req: Request): Promise<{ revision: number; steps: strin
 }
 
 export function draftRoutes(app: Hono, deps: Deps): void {
-  // The draft. At most 2 calls for the credential, 1 read, 1 for the plan.
+  // The draft. 2 calls for the credential, 1 read, 1 for the plan: 4.
   app.get("/api/v1/tours/:id/draft", async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
@@ -335,7 +340,9 @@ export function draftRoutes(app: Hono, deps: Deps): void {
     return refused ?? json(200, draft);
   });
 
-  // One step's fields. At most 2 calls for the credential, 1 read, 3 for the plan, 1 for the limit, 1 batch, 1 look.
+  // One step's fields. 2 calls for the credential, 1 read, 1 for the plan, 1 for the limit, 1
+  // batch, 1 look: 7; the plan's check makes the few more readOnlyRefusal makes only when it must
+  // read a stale subscription back from Stripe, as for any upload.
   app.patch("/api/v1/tours/:id/steps/:step_id", async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
@@ -385,7 +392,7 @@ export function draftRoutes(app: Hono, deps: Deps): void {
     return json(200, { revision: body.revision + 1, step: { ...current, ...next } });
   });
 
-  // The tour's settings. At most 2 calls for the credential, 1 read, 3 for the plan, 1 for the limit, 1 batch, 1 look.
+  // The tour's settings. The same calls as a step's fields: 7, and the plan's read-back when due.
   app.patch("/api/v1/tours/:id/settings", async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
@@ -429,9 +436,9 @@ export function draftRoutes(app: Hono, deps: Deps): void {
     return json(200, { revision: body.revision + 1, settings: next });
   });
 
-  // Reorder and remove a chapter's steps. At most 2 calls for the credential, 1 read, 3 for
-  // the plan, 1 for the limit, 1 batch, 1 look, 1 + 3 x CLOSED_REMOVED for closed replaces,
-  // 3 x CLEAR_PAGES for the files, 1 read: 23, and the storage check after the answer.
+  // Reorder and remove a chapter's steps. 2 calls for the credential, 1 read, 1 for the plan, 1
+  // for the limit, 1 batch, 1 look, 1 + 3 x CLOSED_REMOVED for closed replaces, 3 x CLEAR_PAGES
+  // for the files, 1 read: 21, the plan's read-back when due, and the storage check after the answer.
   app.put("/api/v1/tours/:id/chapters/:chapter_id/steps", async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;

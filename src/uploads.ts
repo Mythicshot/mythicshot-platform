@@ -596,7 +596,7 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       // The tour's chapters were reordered or removed since the chapter was read, or a picture
       // it reuses was removed with its step: its own answer, before the room and the cap are
       // looked at. Nothing was written.
-      if (state !== null && state.as_read !== 1) return apiError(409, "chapter_changed", "the tour's chapters were reordered or removed while this upload was being created; start again");
+      if (state !== null && state.as_read !== 1) return apiError(409, "chapter_changed", "the chapter changed while this upload was in progress; start again");
       const needed = Math.max(0, wanted - (state?.held ?? 0));
       const usage = await usageOf(deps, auth.workspaceId);
       if (needed > 0 && usage.allowance !== null && usage.used + needed > usage.allowance) return storageFull(usage, needed);
@@ -837,7 +837,20 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
         if (prior !== null) return json(201, prior);
         const still = await loadUpload(deps, auth, up.id);
         if (still === null || still.closing_at !== null) return notFound("upload"); // aborted meanwhile
-        return apiError(409, "chapter_changed", "the chapter was changed by another upload since this one started; start again");
+        // A picture this replace reuses is queued for deletion (removed with its step in the web
+        // editor, src/draft.ts): it can never commit, so it is removed now, as a cancel removes it
+        // (its own files and rows only; a reused picture is never among them). Two calls to look
+        // and abortUpload's four; a failure leaves it to the sweep of old uploads.
+        try {
+          const queued = await deps.db.first<{ x: number }>(
+            "SELECT 1 AS x FROM upload_step us JOIN upload u ON u.id = us.upload_id JOIN replaced_object ro ON ro.tour_id = u.tour_id AND ro.image_key = us.image_key WHERE us.upload_id = ? AND u.workspace_id = ? AND us.reused = 1 LIMIT 1",
+            [up.id, auth.workspaceId],
+          );
+          if (queued !== null) await abortUpload(deps, auth.workspaceId, up.id);
+        } catch {
+          console.error("commit: could not remove a replace that can no longer commit; the sweep removes it later");
+        }
+        return apiError(409, "chapter_changed", "the chapter changed while this upload was in progress; start again");
       }
       const answer = await replaceAnswer(deps, auth, up.id);
       await removeStrayKeys(deps, strayKeys);

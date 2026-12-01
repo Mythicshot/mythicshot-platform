@@ -705,7 +705,7 @@ describe("draft: rework (second review)", SLOW, () => {
     const created = await send(deps, "POST", "/api/v1/uploads", { token: a.token, body: JSON.stringify({ manifest: m, target: { kind: "replace", tour_id: t.tour_id, chapter_id: t.chapter_id }, sha256 }), headers: JSON_HEADERS });
     deps.db.all = real;
     expect(fired).toBe(true);
-    expect([created.status, created.json.error]).toEqual([409, "chapter_changed"]);
+    expect([created.status, created.json]).toEqual([409, { error: "chapter_changed", detail: "the chapter changed while this upload was in progress; start again" }]);
     expect(await deps.db.all("SELECT id FROM upload")).toEqual([]);
     expect(await ctx.draftKeys()).not.toContain(going);
     // Started again, it reuses nothing that is gone and commits.
@@ -726,9 +726,16 @@ describe("draft: rework (second review)", SLOW, () => {
     const reused = (await deps.db.first<{ k: string }>("SELECT image_key AS k FROM upload_step WHERE upload_id = ? AND reused = 1", [created.json.upload_id]))!.k;
     await deps.db.run("INSERT INTO replaced_object (tour_id, image_key, draft_version, created_at) VALUES (?, ?, 999, ?)", [t.tour_id, reused, T0]);
     const before = await everything(ctx);
+    const sent = (await deps.db.first<{ k: string }>("SELECT image_key AS k FROM upload_step WHERE upload_id = ? AND reused = 0", [created.json.upload_id]))!.k;
     const done = await commit(deps, a.token, created.json.upload_id);
-    expect([done.status, done.json.error]).toEqual([409, "chapter_changed"]);
-    expect(await everything(ctx)).toEqual(before);
+    expect([done.status, done.json]).toEqual([409, { error: "chapter_changed", detail: "the chapter changed while this upload was in progress; start again" }]);
+    // The chapter is as it was; the replace, which can never commit, is removed with the picture it sent (never the reused one).
+    const after = await everything(ctx);
+    for (const table of ["tour", "chapter", "step", "replaced_object", "snapshot", "snapshot_object", "public_object", "publish_job"]) expect(after[table], table).toEqual(before[table]);
+    expect([after.upload, after.upload_step]).toEqual([[], []]);
+    expect(after.drafts).toEqual((before.drafts as string[]).filter((k) => k !== sent));
+    expect(after.drafts).toContain(reused);
+    expect((await commit(deps, a.token, created.json.upload_id)).status).toBe(404);
   });
 
   it("counts a workspace's changes in an hour, far above an editor saving every second, and refuses past it with retry-after; reads are not counted", async () => {

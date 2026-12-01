@@ -549,7 +549,7 @@ function schemas(): Record<string, Schema> {
       width: whole("The picture's width in pixels.", 1),
       height: whole("The picture's height in pixels.", 1),
       image: { type: "string", pattern: "^/api/v1/tours/tour_[0-9a-f]{24}/steps/st_[0-9a-f]{24}/image$", description: "The address of the draft picture, a path to put after the server address. It answers only the same workspace's token or session, and is never kept by a cache." },
-      recorded_click: { ...orNull(ref("DraftPoint")), description: "Where the recording's click was, as the upload gave it. No change made with these requests alters it, so sending it as click puts the pulse back where the step was clicked. null for a step whose recording had no click, and for one stored before the site's database learned to record it (not known)." },
+      recorded_click: { ...orNull(ref("DraftPoint")), description: "The click the upload gave for this step. No change made with these requests alters it, so sending it as click puts the pulse back where the step was clicked. null for a step whose upload gave no click." },
       click: { ...orNull(ref("DraftPoint")), description: "Where the pulse is: where the step was clicked, unless it was moved. null for a step with no click." },
       spotlight: orNull(ref("DraftBox")),
       notes: { type: "array", maxItems: LIMITS.notesPerStep, items: { oneOf: [ref("DraftTextNote"), ref("DraftBubbleNote")] }, description: "Text and bubble notes drawn on the picture." },
@@ -1723,7 +1723,7 @@ function paths(): OpenApiDoc["paths"] {
       put: {
         tags: ["Tours"],
         summary: "Reorder and remove the steps of a chapter in a tour's draft",
-        description: `Sends the ids of the chapter's steps to keep, in their new order, with the revision the draft was read at. A step not listed is removed, and its picture is deleted for good unless another step of the tour uses the same one. It is one change: all of it is made, or nothing. A replace of the chapter still being uploaded is cancelled when a step is removed (its upload answers 404). It changes the draft only, and answers 409 tour_changed as a change of a step does. A list that changes nothing answers 200 at the same revision.`,
+        description: `Sends the ids of the chapter's steps to keep, in their new order, with the revision the draft was read at. A step not listed is removed, and its picture is deleted for good unless another step of the tour uses the same one. It is one change: all of it is made, or nothing. A replace of the chapter still being uploaded is cancelled when a step is removed (its upload answers 404). It changes the draft only, and answers 409 tour_changed as a change of a step does. A 200 means the change landed at the revision it answers; the chapter in the body is read just after, so a change made by someone else in that moment may already show in it. A list that changes nothing answers 200 at the same revision.`,
         operationId: "changeDraftSteps",
         security: TOKEN,
         parameters: [tourId, chapterIdParam],
@@ -1821,7 +1821,7 @@ function paths(): OpenApiDoc["paths"] {
           "401": UNAUTHORIZED,
           "404": refusal("The target's tour is not in this workspace (detail: no such tour), or the chapter is not a chapter of that tour (detail: no such chapter).", "not_found"),
           "409": refusal(
-            `chapter_changed: a replace only: the tour's chapters were reordered or removed while this request was being decided, so whether it carries the tour's settings may have changed, or a step whose picture it would reuse was removed meanwhile. Nothing was stored; start again. too_many_chapters: a new chapter only (since version 0.1.56): the tour already has ${n(MAX_CHAPTERS)} chapters, the most a tour may have; nothing was stored. Remove a chapter first.`,
+            `chapter_changed: a replace only: the tour's chapters were reordered or removed while this request was being decided, so whether it carries the tour's settings may have changed, or a step whose picture it would reuse was removed meanwhile (the detail says only that the chapter changed). Nothing was stored; start again. too_many_chapters: a new chapter only (since version 0.1.56): the tour already has ${n(MAX_CHAPTERS)} chapters, the most a tour may have; nothing was stored. Remove a chapter first.`,
             "chapter_changed",
             "too_many_chapters",
           ),
@@ -1954,7 +1954,7 @@ function paths(): OpenApiDoc["paths"] {
           "401": UNAUTHORIZED,
           "404": noUpload(""),
           "409": refusal(
-            `incomplete: a step's image, or a logo the upload must carry, has not been sent; nothing changes. chapter_changed: another upload replaced the chapter since this one started; nothing changes: cancel this upload and start again. too_many_chapters: a new chapter only (since version 0.1.56): the tour had ${n(MAX_CHAPTERS)} chapters at the moment of the commit (another upload into it, started beside this one, got there first); nothing changes and the upload stays open: cancel it, or remove a chapter and send the commit again.`,
+            `incomplete: a step's image, or a logo the upload must carry, has not been sent; nothing changes. chapter_changed: another upload replaced the chapter since this one started; nothing changes: cancel this upload and start again. Or a step whose picture it reuses was removed meanwhile (in the web editor); the chapter is unchanged and this upload is removed at once (a repeated commit answers 404): start again. too_many_chapters: a new chapter only (since version 0.1.56): the tour had ${n(MAX_CHAPTERS)} chapters at the moment of the commit (another upload into it, started beside this one, got there first); nothing changes and the upload stays open: cancel it, or remove a chapter and send the commit again.`,
             "incomplete",
             "chapter_changed",
             "too_many_chapters",

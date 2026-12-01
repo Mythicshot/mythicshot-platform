@@ -1,7 +1,8 @@
 // Migration 0039 (a step keeps where the recording's click was, for the web editor's "where I
 // clicked", src/draft.ts) on a database that holds a tour at the version before it (Node only: the
 // shared harness always applies every migration to an empty database). Two nullable columns on
-// step and one trigger: every existing row reads null (not known) and keeps everything else; every
+// step, filled for every existing row from its click (no version before it could move one), and one
+// trigger: every existing row keeps everything else; every
 // step inserted afterwards, by this build or by a statement of the version before (which never
 // names the columns), records its click; changing a step's click never changes them; the draft
 // read of a database before it answers null; and a second application stops at its first statement.
@@ -64,8 +65,9 @@ describe("migration 0039", () => {
 
         expect(await migrate(db, upTo)).toEqual([NAME]);
         const after = await dump();
-        // Every step reads null (not known: its click may have been anything before), and is otherwise what it was; no other table changed.
-        expect((after.step as Json[]).map((r) => [r.recorded_x, r.recorded_y])).toEqual((old.step as Json[]).map(() => [null, null]));
+        // Every step records its click as it was (no version before could move one), and is otherwise what it was; no other table changed.
+        expect((after.step as Json[]).map((r) => [r.recorded_x, r.recorded_y])).toEqual((old.step as Json[]).map((r) => [r.click_x, r.click_y]));
+        expect((after.step as Json[]).some((r) => r.recorded_x !== null)).toBe(true);
         expect((after.step as Json[]).map(({ recorded_x: _x, recorded_y: _y, ...rest }) => rest)).toEqual(old.step);
         for (const t of Object.keys(old)) if (t !== "step") expect(after[t], t).toEqual(old[t]);
         expect(Object.keys(after)).toEqual(Object.keys(old));
@@ -99,15 +101,16 @@ describe("migration 0039", () => {
     }
   });
 
-  it("is plain and additive: two nullable columns, one trigger that writes the row being inserted, and nothing else", async () => {
+  it("is plain and additive: two nullable columns filled from the click, one trigger that writes the row being inserted, and nothing else", async () => {
     const sql = (await readFile(join(MIGRATIONS_DIR, NAME), "utf8"))
       .split("\n")
       .filter((l) => !l.trimStart().startsWith("--"))
       .join("\n");
     expect([...sql.matchAll(/\bALTER TABLE step ADD COLUMN (recorded_[xy]) REAL;/g)].map((m) => m[1])).toEqual(["recorded_x", "recorded_y"]);
     expect([...sql.matchAll(/\bALTER\b/g)]).toHaveLength(2);
-    expect(sql).toContain("CREATE TRIGGER step_records_click AFTER INSERT ON step BEGIN UPDATE step SET recorded_x = NEW.click_x, recorded_y = NEW.click_y WHERE id = NEW.id; END;");
-    expect([...sql.matchAll(/\bUPDATE\b/g)]).toHaveLength(1);
+    expect(sql).toContain("UPDATE step SET recorded_x = click_x, recorded_y = click_y;");
+    expect(sql).toContain("CREATE TRIGGER step_records_click AFTER INSERT ON step BEGIN UPDATE step SET recorded_x = NEW.click_x, recorded_y = NEW.click_y WHERE rowid = NEW.rowid; END;");
+    expect([...sql.matchAll(/\bUPDATE\b/g)]).toHaveLength(2);
     expect(sql).not.toMatch(/\b(DROP|RENAME|DELETE|INSERT INTO|VIEW|CREATE TABLE|INDEX)\b/i);
   });
 });

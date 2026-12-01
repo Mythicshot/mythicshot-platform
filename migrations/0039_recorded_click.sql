@@ -12,12 +12,14 @@
 -- recorded click is always the click the uploaded manifest gave. The trigger writes the very row
 -- being inserted, never another row, so it can reach nothing of another tour or workspace.
 --
--- Rows written before this migration read null: not known, as their click may have been anything
--- by then. The publish never reads these columns, so a snapshot is the text of before.
+-- Rows written before this migration take their click as it is now: no version before this one
+-- could move a step's click (the web editor comes with this migration), so it is the click the
+-- upload gave. The publish never reads these columns, so a snapshot is the text of before.
 --
 -- Nothing is dropped, renamed or rebuilt, and the statements of the version before still run.
 -- The first statement fails on a database that already has this migration (a duplicate column),
 -- so a second application stops before it changes anything.
 ALTER TABLE step ADD COLUMN recorded_x REAL;
 ALTER TABLE step ADD COLUMN recorded_y REAL;
-CREATE TRIGGER step_records_click AFTER INSERT ON step BEGIN UPDATE step SET recorded_x = NEW.click_x, recorded_y = NEW.click_y WHERE id = NEW.id; END;
+UPDATE step SET recorded_x = click_x, recorded_y = click_y;
+CREATE TRIGGER step_records_click AFTER INSERT ON step BEGIN UPDATE step SET recorded_x = NEW.click_x, recorded_y = NEW.click_y WHERE rowid = NEW.rowid; END;

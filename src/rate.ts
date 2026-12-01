@@ -119,8 +119,8 @@ export const LIMITS_STEPS = {
 
 /**
  * The limit on the web editor's changes of a tour's draft (src/draft.ts), per workspace, keyed by
- * `workspaceKey`: each change of a step, of the settings or of a chapter's steps that passes the
- * checks of whose it is and of the plan, before it is made. Two a second for a whole hour, so an
+ * `workspaceKey`: counted for a change about to be made, a change of a step, of the settings or of a
+ * chapter's steps that has passed every check (whose it is, its revision, the plan, its values). Two a second for a whole hour, so an
  * editor saving every second or two, in two tabs at once, never meets it; it stops a runaway
  * client from writing to the database without end. Reads are not counted.
  */
