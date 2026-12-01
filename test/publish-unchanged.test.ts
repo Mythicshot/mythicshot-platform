@@ -572,6 +572,57 @@ describe("what counts as unchanged", () => {
   });
 });
 
+describe("edits through the draft API (src/draft.ts)", () => {
+  const change = (deps: Deps, token: string, method: string, path: string, body: Json) => send(deps, method, path, { token, headers: JSON_HEADERS, body: JSON.stringify(body) });
+  const revisionOf = async (deps: Deps, tourId: string) => (await deps.db.first<{ v: number }>("SELECT draft_version AS v FROM tour WHERE id = ?", [tourId]))!.v;
+
+  it("a card text edit, then removing one step and reordering the rest, publish no picture; the removed step's file retires as a replaced one does", SLOW, async () => {
+    const s = await site(10 * MIN);
+    const t = await uploadPics(s.deps, s.a.token, [1, 2, 3, 4, 5]);
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    const first = await imagesOf(s.deps, t.tour_id);
+    const ids = (await s.deps.db.all<{ id: string }>("SELECT id FROM step WHERE tour_id = ? ORDER BY position", [t.tour_id])).map((r) => r.id);
+    const writes = countWrites(s.deps);
+
+    const edited = await change(s.deps, s.a.token, "PATCH", `/api/v1/tours/${t.tour_id}/steps/${ids[2]}`, { revision: await revisionOf(s.deps, t.tour_id), card: { title: "Paid invoices" } });
+    expect(edited.status, edited.text).toBe(200);
+    s.clock.now += MIN;
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    expect(writes.keys).toEqual([]);
+    expect(await imagesOf(s.deps, t.tour_id)).toEqual(first);
+    expect((await snapshotOf(s.deps, t.tour_id))!.chapters[0].steps[2].card?.title).toBe("Paid invoices");
+    expect(await rowsOf(s.deps, t.tour_id)).toEqual([]);
+
+    // Step 2 removed, the rest reordered: 5, 1, 4, 3.
+    const order = [ids[4], ids[0], ids[3], ids[2]];
+    const put = await change(s.deps, s.a.token, "PUT", `/api/v1/tours/${t.tour_id}/chapters/${t.chapter_id}/steps`, { revision: await revisionOf(s.deps, t.tour_id), steps: order });
+    expect(put.status, put.text).toBe(200);
+    s.clock.now += MIN;
+    const done = await publishAll(s.deps, s.a.token, t.tour_id);
+    expect(writes.keys).toEqual([]);
+    const now = await imagesOf(s.deps, t.tour_id);
+    expect(now).toEqual([first[4], first[0], first[3], first[2]]);
+    expect((await snapshotOf(s.deps, t.tour_id))!.chapters[0].steps.map((x) => x.id)).toEqual(order);
+    // The removed step's file: retired with the grace, still served for a page cached before, then gone.
+    expect((await rowsOf(s.deps, t.tour_id)).map((r) => [r.image_key, r.state])).toEqual([[first[1], "retired"]]);
+    expect(await served(s.deps, first[1])).toBe(200);
+    // The page shows the new order.
+    const page = await send(s.deps, "GET", done[done.length - 1].json.url);
+    expect(page.status).toBe(200);
+    const at = now.map((k) => page.text.indexOf(k.slice(2)));
+    expect(at.every((i) => i >= 0)).toBe(true);
+    expect([...at].sort((x, y) => x - y)).toEqual(at);
+    expect(page.text).not.toContain(first[1].slice(2));
+    s.clock.now += 11 * MIN;
+    await editCaption(s.deps, t.tour_id, 0, "Later");
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    expect(writes.keys).toEqual([]);
+    expect(await served(s.deps, first[1])).toBe(404);
+    expect(await publishedFiles(s)).toEqual([...now].sort());
+    for (const k of now) expect(await served(s.deps, k)).toBe(200);
+  });
+});
+
 describe("data isolation", () => {
   it("a tour never reuses another tour's file, of its own workspace or another, even with the same draft picture", SLOW, async () => {
     const s = await site();
