@@ -296,3 +296,29 @@ describe("editor rules: the fourth review", () => {
     expect(typedWaits(false, false)).toBe(false);
   });
 });
+
+describe("editor rules: the fifth re-check", () => {
+  const TOUR = "tour_" + "a".repeat(24);
+  const S1 = "st_" + "1".repeat(24);
+  const CH = "ch_" + "c".repeat(24);
+  const note = (text: string) => ({ kind: "text", x: 1, y: 1, text, size: 3, color: "#ffffff" });
+  const settings = { spotlight_dim: 60, theme: { card_style: "dark", accent: "#5dcaa5", hotspot: "pulse", progress_bar: true, backdrop: "auto", spotlight_soft: true }, zoom: { enabled: true, percent: 118 }, cover: null, cta: null, end: null, autoplay: { enabled: false, seconds: 5 } };
+  const draft = (notes: unknown[], c: unknown) => draftOf(TOUR, { revision: 9, title: "t", logo: null, settings, chapters: [{ id: CH, title: "c", steps: [{ id: S1, width: 10, height: 10, image: `/api/v1/tours/${TOUR}/steps/${S1}/image`, recorded_click: null, click: null, spotlight: null, notes, card: c, advance: "hotspot", zoom: null }] }] })!;
+
+  it("the removals queued as the draft is read are put on the page's own draft too, so page and queue agree and leaving the card later sends nothing more", () => {
+    const d = draft([note("keep"), note("x")], card);
+    d.chapters[0].steps[0].notes[1].text = "";
+    releaseFocus(d, d, { kind: "card", stepId: S1, emptied: true }, () => {}, () => {});
+    expect(d.chapters[0].steps[0].card).toBeNull();
+    expect(cardLeft(d.chapters[0].steps[0].card, true)).toBeNull();
+    releaseFocus(d, d, { kind: "note", stepId: S1, index: 1 }, () => {}, () => {});
+    expect(d.chapters[0].steps[0].notes.map((n) => n.text)).toEqual(["keep"]);
+  });
+
+  it("only notes this page emptied are removed: an empty note another editor is in the middle of typing stays", () => {
+    const [a, b] = [{ n: "a" }, { n: "b" }];
+    expect(emptyNotes(["", "x"], [a, b], null, [false, false])).toEqual([]);
+    expect(emptyNotes(["", ""], [a, null], null, [true, false])).toEqual([0]);
+    expect(emptyNotes(["", "x"], [a, b], a, [true, false])).toEqual([]);
+  });
+});
