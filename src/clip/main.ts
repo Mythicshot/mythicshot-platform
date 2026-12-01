@@ -45,10 +45,12 @@ let worker: Worker | null = null;
 let workerOpened: Promise<void> = Promise.resolve();
 let wake: { release(): Promise<void> } | null = null;
 
-function say(text: string, again?: () => void): void {
+/** The page's message line: a failure in the message's own colour, a line that only informs (`plain`) in the text's. */
+function say(text: string, again?: () => void, plain = false): void {
   const p = $("ce-message");
   p.textContent = text;
   p.hidden = text === "";
+  p.classList.toggle("plain", plain);
   if (again !== undefined) {
     const b = document.createElement("button");
     b.type = "button";
@@ -497,7 +499,7 @@ async function make(mode: "replace" | "new"): Promise<void> {
       await workerOpened;
     }
     finish();
-    if (made === "cancelled") say(TEXT.cancelled);
+    if (made === "cancelled") say(TEXT.cancelled, undefined, true);
     else if (made.failed === "codec") say(MAKE_FAILED.codec, () => void make(mode));
     else say(MAKE_FAILED[made.failed]);
     return;
@@ -520,14 +522,13 @@ async function make(mode: "replace" | "new"): Promise<void> {
   finish();
   if (result.ok) {
     if (mode === "replace") {
-      say(TEXT.replaced);
       // The editor goes on with the clip as it is now.
       await load();
-      say(TEXT.replaced);
-    } else say(TEXT.saved);
+      say(TEXT.replaced, undefined, true);
+    } else say(TEXT.saved, undefined, true);
     return;
   }
-  say(failureText(result.reason));
+  say(failureText(result.reason), undefined, result.reason === "cancelled");
 }
 
 function failureText(reason: UploadFailure): string {

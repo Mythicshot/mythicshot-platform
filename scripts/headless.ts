@@ -24,6 +24,11 @@ export type Page = {
   /** Evaluates an expression in the page (a promise is awaited) and answers its value, which must be JSON. */
   evaluate<T = unknown>(expression: string): Promise<T>;
   navigate(url: string): Promise<void>;
+  /** Sets a cookie for `url`'s host: secure, HTTP-only, SameSite=Lax, as the site's session cookie is. */
+  setCookie(name: string, value: string, url: string): Promise<void>;
+  /** Chrome and Edge only: the page's size, and a PNG of what it shows. */
+  setViewport?(width: number, height: number): Promise<void>;
+  screenshot?(): Promise<Buffer>;
   /** The browser's own process id, for measuring its memory. */
   pid: number | undefined;
   /** The profile folder, which names every process of this browser on its command line. */
@@ -125,6 +130,17 @@ async function launchChromium(exe: string, profile: string): Promise<Page> {
       await c.send("Page.navigate", { url });
       await waitFor("the page to load", async () => ((await evaluate<string>("document.readyState")) === "complete" && (await evaluate<string>("location.href")) === url ? true : null));
     },
+    async setCookie(name: string, value: string, url: string) {
+      await c.send("Network.enable");
+      await c.send("Network.setCookie", { name, value, url, secure: true, httpOnly: true, sameSite: "Lax", path: "/" });
+    },
+    async setViewport(width: number, height: number) {
+      await c.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 });
+    },
+    async screenshot() {
+      const r = await c.send<{ data: string }>("Page.captureScreenshot", { format: "png" });
+      return Buffer.from(r.data, "base64");
+    },
     async close() {
       c.close();
       await kill(child);
@@ -169,6 +185,9 @@ async function launchFirefox(exe: string, profile: string): Promise<Page> {
     },
     async navigate(url: string) {
       await c.send("browsingContext.navigate", { context, url, wait: "complete" });
+    },
+    async setCookie(name: string, value: string, url: string) {
+      await c.send("storage.setCookie", { cookie: { name, value: { type: "string", value }, domain: new URL(url).hostname, path: "/", secure: true, httpOnly: true, sameSite: "lax" } });
     },
     async close() {
       try {
