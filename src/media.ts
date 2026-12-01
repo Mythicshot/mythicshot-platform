@@ -1218,11 +1218,35 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     if (auth instanceof Response) return auth;
     const id = c.req.param("id");
     if (!ITEM_ID.test(id)) return noItem();
-    const item = await deps.db.first<{ id: string; state: string }>("SELECT id, state FROM media WHERE id = ? AND workspace_id = ?", [id, auth.workspaceId]);
+    // The item, and how many open replaces of its file it has (migration 0041; on a database before
+    // it there are none, and the same read is made without the column).
+    let withReplaces = true;
+    const read = (w: boolean) =>
+      deps.db.first<{ id: string; state: string; open_replaces: number }>(
+        `SELECT id, state, ${w ? "(SELECT count(*) FROM media r WHERE r.workspace_id = media.workspace_id AND r.replaces = media.id AND r.state <> 'closing')" : "0"} AS open_replaces FROM media WHERE id = ? AND workspace_id = ?`,
+        [id, auth.workspaceId],
+      );
+    let item: { id: string; state: string; open_replaces: number } | null;
+    try {
+      item = await read(true);
+    } catch (err) {
+      if (!isBeforeReplace(err)) throw err;
+      withReplaces = false;
+      item = await read(false);
+    }
     if (item === null) return noItem();
     // Closing first: from here on nothing can change it, and no request finds it. Its bytes
-    // count until its row goes, which removeClosing does with its last object.
-    if (item.state !== "closing") await deps.db.run("UPDATE media SET state = 'closing' WHERE id = ? AND workspace_id = ?", [item.id, auth.workspaceId]);
+    // count until its row goes, which removeClosing does with its last object. Its open replaces
+    // close in the same statement: a replace started after it finds the item closing and is
+    // refused (its insert holds the item online), and no commit can swap a file into a closing
+    // item, so a deleted item stays deleted.
+    if (item.state !== "closing" || item.open_replaces > 0) {
+      await deps.db.run(`UPDATE media SET state = 'closing' WHERE workspace_id = ? AND (id = ?${withReplaces ? " OR (replaces = ? AND state = 'uploading')" : ""})`, [
+        auth.workspaceId,
+        item.id,
+        ...(withReplaces ? [item.id] : []),
+      ]);
+    }
     // Its upload addresses (src/direct-record.ts, src/media-direct.ts): closing, it takes no new
     // one and no write lands for it any more; each one not taken is claimed and its file removed
     // now, and the ones taken are forgotten (their files are its claims', removed just below).
@@ -1233,17 +1257,16 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     } catch {
       console.error("delete: could not clean up the upload addresses of a deleted item; the clean-up removes them");
     }
-    // Its open replaces (migration 0041) go with it: closed in one statement after the item, so a
-    // replace started at that moment (whose insert holds the item online) either was refused or is
-    // closed here, and no commit can swap anything into a closing item. One of them is removed now;
-    // any other is removed by the sweep, as an item whose delete was cut off. Housekeeping: on a
-    // database before 0041 there are none, and a failure leaves them to the sweep.
-    try {
-      await deps.db.run("UPDATE media SET state = 'closing' WHERE workspace_id = ? AND replaces = ? AND state = 'uploading'", [auth.workspaceId, item.id]);
-      const open = await deps.db.first<{ id: string }>("SELECT id FROM media WHERE workspace_id = ? AND replaces = ? AND state = 'closing' ORDER BY created_at, id LIMIT 1", [auth.workspaceId, item.id]);
-      if (open !== null) await removeClosing(deps, auth.workspaceId, open.id);
-    } catch (err) {
-      if (!isBeforeReplace(err)) console.error("delete: could not remove an open replace of a deleted item; the sweep removes it");
+    // One open replace is removed now with its files (an item has one in practice); any other is
+    // removed by the sweep, as an item whose delete was cut off, and its addresses by the clean-up.
+    // Housekeeping: a failure leaves it to the sweep. Four calls, only for an item that had one.
+    if (item.open_replaces > 0) {
+      try {
+        const open = await deps.db.first<{ id: string }>("SELECT id FROM media WHERE workspace_id = ? AND replaces = ? AND state = 'closing' ORDER BY created_at, id LIMIT 1", [auth.workspaceId, item.id]);
+        if (open !== null) await removeClosing(deps, auth.workspaceId, open.id);
+      } catch {
+        console.error("delete: could not remove an open replace of a deleted item; the sweep removes it");
+      }
     }
     const pending = () => apiError(500, "cleanup_pending", "the item is deleted, but some of its files could not be removed yet; delete it again to retry");
     let gone: boolean;

@@ -301,6 +301,7 @@ describe("the API description", () => {
       "Say a part was sent straight to storage",
       "Send an item's preview",
       "Get an item's preview",
+      "Replace an item's file",
       "Finish a shared item",
       "The workspace and the server version",
       "The workspace's storage use",
@@ -405,7 +406,7 @@ describe("the API description", () => {
     expect(res.description).toContain("too_large");
     // No other request answers storage_full: only starting an upload or a shared item, and
     // sending an item's preview (whose size is counted when it is sent), is ever refused for storage.
-    const forStorage = ["POST /api/v1/uploads", "POST /api/v1/media", "PUT /api/v1/media/:id/preview"];
+    const forStorage = ["POST /api/v1/uploads", "POST /api/v1/media", "PUT /api/v1/media/:id/preview", "POST /api/v1/media/:id/replace"];
     for (const { key, op } of operations(doc)) {
       expect(JSON.stringify(op.responses).includes("StorageFull"), key).toBe(forStorage.includes(key));
     }

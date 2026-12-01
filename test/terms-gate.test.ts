@@ -396,7 +396,8 @@ describe("before the account agrees to the site's terms", () => {
     // 70: the scheduled jobs card's five (src/jobs-api.ts).
     // 72: the two of a step picture sent straight to storage (src/steps-direct.ts).
     // 76: the four of the web editor's draft (src/draft.ts); 77: the draft logo (src/tours.ts).
-    expect(heldKeys.length).toBe(77);
+    // 78: the replace of a shared item's file (src/media.ts).
+    expect(heldKeys.length).toBe(78);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);
