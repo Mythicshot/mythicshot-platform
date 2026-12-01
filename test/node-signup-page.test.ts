@@ -201,4 +201,21 @@ describe("the sign-up page's script", () => {
     await home.settle();
     expect(home.left()).toBe("/connections");
   });
+
+  it("with SIGNUP_NEXT_URL, an answer whose next is not an address of the setting's shape goes to the Connections page", async () => {
+    for (const bad of ["javascript:alert(1)", "//evil.example.net/", 7, "", "http://evil.example.net/x", `https://www.example.com/${"a".repeat(300)}`]) {
+      const t = openPage(`${APP}/signup#${CODE}`, { [CHECK]: FOUND, [COMPLETE]: { status: 200, json: { ok: true, next: bad } } }, SIGNUP_JS_NEXT);
+      await t.settle();
+      t.$("username").value = "mara";
+      t.$("choose-button").dispatch("click");
+      await t.settle();
+      expect(t.left(), String(bad)).toBe("/connections");
+    }
+    const local = openPage(`${APP}/signup#${CODE}`, { [CHECK]: FOUND, [COMPLETE]: { status: 200, json: { ok: true, next: "http://localhost:4000/download" } } }, SIGNUP_JS_NEXT);
+    await local.settle();
+    local.$("username").value = "mara";
+    local.$("choose-button").dispatch("click");
+    await local.settle();
+    expect(local.left()).toBe("http://localhost:4000/download");
+  });
 });
