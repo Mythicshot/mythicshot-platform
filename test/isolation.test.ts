@@ -990,7 +990,8 @@ describe("the tables against the route table", () => {
     const mine = inventedIds();
     for (const [key, entry] of Object.entries(CASES)) {
       const [method, path] = key.split(" ");
-      const shape = new RegExp("^" + path.replace(/:[a-z_]+/g, "[^/]+") + "$");
+      // A query may follow the path (the picture edits carry their revision and hash in it).
+      const shape = new RegExp("^" + path.replace(/:[a-z_]+/g, "[^/?]+") + "(?:[?][^/]*)?$");
       const reqs = entry(theirs, mine);
       expect(reqs.length, `${key} has no request`).toBeGreaterThan(0);
       for (const r of reqs) {
