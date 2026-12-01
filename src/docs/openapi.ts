@@ -837,6 +837,14 @@ function schemas(): Record<string, Schema> {
       replaces: { type: "string", pattern: "^med_[0-9a-f]{24}$", description: "The id of the item whose file this replaces." },
       stamped: { type: "boolean", description: STAMPED_ANSWER },
     }),
+    MediaReplaceCommitted: object(["id", "link_id", "kind", "path", "link", "last_replace"], {
+      id: { type: "string", pattern: "^med_[0-9a-f]{24}$", description: "The item's id, not the replace's." },
+      link_id: { type: "string", pattern: "^[a-z2-7]{20}$", description: "The item's public name. It never changes." },
+      kind: { type: "string", enum: ["image", "clip"] },
+      path: { type: "string", description: "The item's public address as a path." },
+      link: { type: "string", description: "The item's public address in full, as for any item." },
+      last_replace: { type: "string", pattern: "^med_[0-9a-f]{24}$", description: "The id of the replace just finished into the item: this request's." },
+    }),
     MediaCommitted: object(["id", "link_id", "kind", "path", "link"], {
       id: { type: "string", pattern: "^med_[0-9a-f]{24}$" },
       link_id: { type: "string", pattern: "^[a-z2-7]{20}$", description: "The item's public name. It never changes." },
@@ -888,7 +896,7 @@ function schemas(): Record<string, Schema> {
       viewers: ITEM_VIEWERS_FIELD,
       stamped: { type: "boolean", description: "true when the item was stored with stamped: true: its file carries the Mythicshot stamp, and its page draws no stamp at all over it, neither the Mythicshot stamp nor the workspace's own. An older server leaves it out." },
     }),
-    MediaItemState: object(["id", "link_id", "kind", "title", "content_type", "bytes", "width", "height", "duration_ms", "created_at", "has_preview", "path", "link", "access", "viewers", "stamped", "state"], {
+    MediaItemState: object(["id", "link_id", "kind", "title", "content_type", "bytes", "width", "height", "duration_ms", "created_at", "has_preview", "path", "link", "access", "viewers", "stamped", "state", "last_replace"], {
       id: { type: "string", pattern: "^med_[0-9a-f]{24}$" },
       link_id: { type: "string", pattern: "^[a-z2-7]{20}$" },
       kind: { type: "string", enum: ["image", "clip"] },
@@ -906,8 +914,9 @@ function schemas(): Record<string, Schema> {
       viewers: ITEM_VIEWERS_FIELD,
       stamped: { type: "boolean", description: "true when the item was stored with stamped: true: its file carries the Mythicshot stamp, and its page draws no stamp at all over it, neither the Mythicshot stamp nor the workspace's own. An older server leaves it out." },
       state: { type: "string", enum: ["uploading", "online"], description: "uploading until the item is finished, then online." },
+      last_replace: { type: ["string", "null"], pattern: "^med_[0-9a-f]{24}$", description: "The id of the replace (POST /api/v1/media/{id}/replace) last finished into this item, or null when none was (and on a server whose database is not upgraded yet). After a lost answer to a replace's commit, this equal to the replace's id proves the item holds that replace's file." },
     }),
-    MediaReplaceState: object(["id", "link_id", "kind", "title", "content_type", "bytes", "width", "height", "duration_ms", "created_at", "has_preview", "access", "viewers", "stamped", "state", "replaces"], {
+    MediaReplaceState: object(["id", "link_id", "kind", "title", "content_type", "bytes", "width", "height", "duration_ms", "created_at", "has_preview", "access", "viewers", "stamped", "state", "replaces", "last_replace"], {
       id: { type: "string", pattern: "^med_[0-9a-f]{24}$", description: "The replace's own id." },
       link_id: { type: "string", pattern: "^[a-z2-7]{20}$", description: "A name of the replace's own, never served: the item keeps its link." },
       kind: { type: "string", enum: ["image", "clip"] },
@@ -924,6 +933,7 @@ function schemas(): Record<string, Schema> {
       stamped: { type: "boolean", description: "What the replace stored for the new file; the item takes it when the replace is finished." },
       state: { type: "string", enum: ["uploading"], description: "A replace is uploading until it is finished, and then is gone." },
       replaces: { type: "string", pattern: "^med_[0-9a-f]{24}$", description: "The id of the item whose file it replaces." },
+      last_replace: { type: "null", description: "Always null on a replace." },
     }),
     MediaList: object(["items", "next"], {
       items: { type: "array", maxItems: LIST_PAGE, items: ref("MediaItem"), description: "Newest first." },
@@ -2291,7 +2301,7 @@ function paths(): OpenApiDoc["paths"] {
         security: TOKEN,
         parameters: [mediaId],
         responses: {
-          "200": answer("The item is online.", ref("MediaCommitted")),
+          "200": answer("The item is online; for a replace, the item it was finished into, with last_replace.", { oneOf: [ref("MediaCommitted"), ref("MediaReplaceCommitted")] }),
           "401": UNAUTHORIZED,
           "404": noMedia(""),
           "409": refusal(

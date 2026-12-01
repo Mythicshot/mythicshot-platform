@@ -335,6 +335,11 @@ function itemOut(deps: Deps, row: ItemRow) {
   return replace;
 }
 
+/** A replace's commit answer: the item's, with the replace now its last (last_replace), the same each time it is asked while it is. */
+function replacedOut(deps: Deps, row: ItemRow) {
+  return { ...committedOut(deps, row), last_replace: row.last_replace };
+}
+
 /** The commit's answer, the same each time it is asked. */
 function committedOut(deps: Deps, row: ItemRow) {
   return { id: row.id, link_id: row.link_id, kind: row.kind, path: mediaPath(row), link: mediaLink(deps.config, row) };
@@ -1064,7 +1069,7 @@ async function commitReplace(deps: Deps, auth: Auth, r: ItemRow, itemId: string)
     storageMailSoon(deps, ws);
     const item = await loadItem(deps, auth, itemId);
     if (item === null || item.state !== "online") return noItem();
-    return json(200, committedOut(deps, item));
+    return json(200, replacedOut(deps, item));
   }
   // Not swapped: why, from what the two have become.
   if ((await loadItem(deps, auth, r.id)) === null) return noItem();
@@ -1095,7 +1100,7 @@ async function swappedAnswer(deps: Deps, auth: Auth, id: string): Promise<Respon
   const into = await at0041((has) => (has ? deps.db.first<{ id: string }>("SELECT id FROM media WHERE workspace_id = ? AND last_replace = ? AND state = 'online'", [auth.workspaceId, id]) : Promise.resolve(null)));
   if (into === null) return noItem();
   const item = await loadItem(deps, auth, into.id);
-  return item === null || item.state !== "online" ? noItem() : json(200, committedOut(deps, item));
+  return item === null || item.state !== "online" ? noItem() : json(200, replacedOut(deps, item));
 }
 
 /** The online item of the caller's workspace a replace names: its kind and who may view it. */
@@ -1600,7 +1605,9 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     const item = await loadItem(deps, auth, c.req.param("id"));
     if (item === null) return noItem();
     tidySoon(deps, auth.workspaceId);
-    return json(200, { ...itemOut(deps, item), state: item.state });
+    // Its last replace (migration 0041; null before it, and for an item never replaced) only here, to its
+    // own workspace: proof after a lost commit answer that the item holds exactly that replace's file.
+    return json(200, { ...itemOut(deps, item), state: item.state, last_replace: item.last_replace });
   });
 
   // The preview picture, to its own workspace only.
