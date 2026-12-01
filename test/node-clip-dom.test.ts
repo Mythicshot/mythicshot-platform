@@ -231,6 +231,16 @@ describe("the clip editor's script against a stand-in page", () => {
     expect(p.lastWorker().got.some((m) => m.type === "make")).toBe(true);
   });
 
+  it("Cancel pressed in the same moment as Replace, before the worker was asked, is a Cancel too", async () => {
+    const p = page();
+    await settle();
+    p.$("ce-replace").click();
+    p.$("ce-cancel").click();
+    await settle(40);
+    expect([p.$("ce-dialog").hidden, p.$("ce-message").textContent, p.$("ce-replace").disabled]).toEqual([true, TEXT.cancelled, false]);
+    expect(p.makes()).toEqual([]);
+  });
+
   it("Undo and Redo set the Speed and Scale lists and the preview's speed", async () => {
     const p = page();
     await settle();

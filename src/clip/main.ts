@@ -576,7 +576,8 @@ async function make(mode: "replace" | "new"): Promise<void> {
   dialog(true);
   await holdScreen();
   const maxBytes = maxBytesFor();
-  const made = await makeInWorker(maxBytes, mode);
+  // Cancelled before the worker was even asked (pressed at once): as any Cancel.
+  const made = phase !== "make" ? "cancelled" : await makeInWorker(maxBytes, mode);
   if (made === "cancelled" || "failed" in made) {
     // Cancel ended the worker, and a stopped or stalled one is unusable: a fresh one with the clip opened again.
     if (made === "cancelled" || made.failed === "codec") {
