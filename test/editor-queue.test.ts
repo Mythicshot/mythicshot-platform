@@ -419,3 +419,101 @@ describe("editor queue: the re-check's sequences", () => {
     expect(resolved[0].dropped).toEqual([{ target: { kind: "step", stepId: S2 }, fields: ["zoom"], why: "conflict" }]);
   });
 });
+
+describe("editor queue: the third re-check", () => {
+  const retried = async (r: ReturnType<typeof saver>) => {
+    r.net.sent[0].fail();
+    await tick();
+    r.waits[0].then();
+    r.net.sent[1].answer({ status: 409, data: { error: "tour_changed" } });
+    await tick();
+  };
+
+  it("a body is copied as it is added: the page changing its own array afterwards never makes a landed retry look like someone else's change", async () => {
+    const r = saver(snap(5, { [`step:${S1}.notes`]: [] }));
+    const notes = [{ kind: "text", x: 1, y: 1, text: "typed", size: 3, color: "#ffffff" }];
+    r.s.add(step(S1, { notes }));
+    // The page goes on typing in its own array.
+    notes[0].text = "typed more";
+    expect(r.net.sent[0].req.body).toEqual({ revision: 5, notes: [{ kind: "text", x: 1, y: 1, text: "typed", size: 3, color: "#ffffff" }] });
+    await retried(r);
+    r.reads[0](snap(6, { [`step:${S1}.notes`]: [{ kind: "text", x: 1, y: 1, text: "typed", size: 3, color: "#ffffff" }] }));
+    await tick();
+    expect(r.saved).toHaveLength(1);
+    expect(r.resolved.map((x) => [x.why, x.dropped])).toEqual([["landed", []]]);
+  });
+
+  it("a retried write that landed is saved even when another editor wrote after it: as sent, or changed again by them; never named as lost", async () => {
+    for (const ours of [true, "theirs"]) {
+      const r = saver(snap(5, { [`step:${S1}.zoom`]: null, [`step:${S2}.zoom`]: null }));
+      r.s.add(step(S1, { zoom: true }));
+      await retried(r);
+      r.reads[0](snap(7, { [`step:${S1}.zoom`]: ours === true ? true : false, [`step:${S2}.zoom`]: true }));
+      await tick();
+      expect(r.saved, String(ours)).toHaveLength(1);
+      expect(r.resolved[0].dropped, String(ours)).toEqual([]);
+      expect(r.net.sent, String(ours)).toHaveLength(2);
+    }
+  });
+
+  it("a retried write that did not land, while another editor changed something else, is sent again", async () => {
+    const r = saver(snap(5, { [`step:${S1}.zoom`]: null, [`step:${S2}.zoom`]: null }));
+    r.s.add(step(S1, { zoom: true }));
+    await retried(r);
+    r.reads[0](snap(6, { [`step:${S1}.zoom`]: null, [`step:${S2}.zoom`]: true }));
+    await tick();
+    expect(r.saved).toHaveLength(0);
+    expect(r.net.sent[2].req.body).toEqual({ revision: 6, zoom: true });
+  });
+
+  it("Try again after the bound starts the count again, and a conflict that dropped everything does not count", async () => {
+    const r = saver(snap(5, { [`step:${S1}.zoom`]: null }));
+    r.s.add(step(S1, { zoom: true }));
+    for (let i = 0; i < MAX_RESOLVES; i++) {
+      r.net.sent[i].answer({ status: 409, data: { error: "tour_changed" } });
+      await tick();
+      r.reads[i](snap(6 + i, { [`step:${S1}.zoom`]: null }));
+      await tick();
+    }
+    expect(r.holds).toEqual(["failures"]);
+    r.s.retry();
+    r.net.sent[MAX_RESOLVES].answer({ status: 409, data: { error: "tour_changed" } });
+    await tick();
+    r.reads[MAX_RESOLVES](snap(20, { [`step:${S1}.zoom`]: null }));
+    await tick();
+    expect(r.holds).toEqual(["failures"]);
+    expect(r.net.sent).toHaveLength(MAX_RESOLVES + 2);
+    // Conflicts that dropped everything: the queue is empty afterwards, and they are not counted.
+    const q = saver(snap(5, { [`step:${S1}.zoom`]: null }));
+    for (let i = 0; i < MAX_RESOLVES + 1; i++) {
+      q.s.add(step(S1, { zoom: true }));
+      q.net.sent[i].answer({ status: 409, data: { error: "tour_changed" } });
+      await tick();
+      // Each time the other editor has set something else again: our change is dropped, nothing is kept.
+      q.reads[i](snap(6 + i, { [`step:${S1}.zoom`]: i % 2 === 0 ? false : null }));
+      await tick();
+      expect(q.s.pending()).toEqual([]);
+    }
+    expect(q.holds).toEqual([]);
+  });
+
+  it("a draft read refused with a 404 that is not the tour's own holds (the queue stops, the write kept); only 'no such tour' is gone", async () => {
+    const r = saver();
+    r.s.add(step(S1, { zoom: true }));
+    r.net.sent[0].answer({ status: 409, data: { error: "tour_changed" } });
+    await tick();
+    r.reads[0]({ hold: "failures", answer: null });
+    await tick();
+    expect([r.holds, r.s.pending().length]).toEqual([["failures"], 1]);
+  });
+
+  it("as the page is left nothing goes out twice: one write at a time, the rest waiting", async () => {
+    const r = saver();
+    r.s.add(step(S1, { zoom: true }));
+    r.s.add(step(S2, { zoom: true }));
+    r.s.add(settings({ autoplay: { enabled: true, seconds: 5 } }));
+    expect(r.net.sent).toHaveLength(1);
+    r.s.add(step(S1, { zoom: false }));
+    expect(r.net.sent).toHaveLength(1);
+  });
+});

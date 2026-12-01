@@ -57,13 +57,30 @@ describe("Dash.api's options and Dash.refresh", () => {
     await Dash.api("PATCH", "/api/v1/x", {});
     expect((calls.at(-1)!.init.headers as Record<string, string>)["X-Csrf-Token"]).toBe("one");
     const got = await Dash.refresh();
-    expect(got).toEqual({ status: 200, accountId: "u_1", workspaceId: "w_1" });
+    expect(got).toEqual({ status: 200, error: "", accountId: "u_1", workspaceId: "w_1", kept: true });
     await Dash.api("PATCH", "/api/v1/x", {});
     expect((calls.at(-1)!.init.headers as Record<string, string>)["X-Csrf-Token"]).toBe("two");
   });
 
   it("refresh while signed out changes nothing and says so", async () => {
     const { Dash } = load({ "GET /api/v1/session": [{ status: 401, body: { error: "unauthorized" } }] });
-    expect(await Dash.refresh()).toEqual({ status: 401, accountId: "", workspaceId: "" });
+    expect(await Dash.refresh()).toEqual({ status: 401, error: "unauthorized", accountId: "", workspaceId: "", kept: false });
+  });
+
+  it("refresh holds at the terms: it never navigates, and says terms_required", async () => {
+    const { Dash, replaced } = load({ "GET /api/v1/session": [{ status: 403, body: { error: "terms_required" } }] });
+    expect(await Dash.refresh()).toEqual({ status: 403, error: "terms_required", accountId: "", workspaceId: "", kept: false });
+    expect(replaced).toEqual([]);
+  });
+
+  it("refresh keeps the new anti-forgery value only for the account and workspace the page was opened for", async () => {
+    const { Dash, calls } = load({ "GET /api/v1/session": [session("one"), session("other", "u_2", "w_1"), session("same", "u_1", "w_1")], "PATCH /api/v1/x": [{ status: 200, body: {} }] });
+    await new Promise<void>((resolve) => Dash.start(() => resolve()));
+    expect(await Dash.refresh({ accountId: "u_1", workspaceId: "w_1" })).toEqual({ status: 200, error: "", accountId: "u_2", workspaceId: "w_1", kept: false });
+    await Dash.api("PATCH", "/api/v1/x", {});
+    expect((calls.at(-1)!.init.headers as Record<string, string>)["X-Csrf-Token"]).toBe("one");
+    expect(await Dash.refresh({ accountId: "u_1", workspaceId: "w_1" })).toEqual({ status: 200, error: "", accountId: "u_1", workspaceId: "w_1", kept: true });
+    await Dash.api("PATCH", "/api/v1/x", {});
+    expect((calls.at(-1)!.init.headers as Record<string, string>)["X-Csrf-Token"]).toBe("same");
   });
 });

@@ -15,6 +15,9 @@ export const TEXT = {
   waitAfter: ".",
   // NEW: after the gone or the subscription-ended sentence, when changes were still waiting.
   lastLost: " Your last changes were not saved.",
+  // NEW: after the conflict line, when the step being edited was removed elsewhere (" Step 3 was removed somewhere else.").
+  removedBefore: " Step ",
+  removedAfter: " was removed somewhere else.",
   // NEW: after a new sign-in elsewhere as another account or workspace: nothing is saved here, nothing is lost from the screen.
   otherAccount: "You signed in as another account, so these changes cannot be saved here. They are still on this page.",
   // NEW: the saves stopped after several failures; the button tries again.

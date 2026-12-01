@@ -4,8 +4,8 @@
 // waiting publish, a hold) and the pictures (each fetched once, a removed step's let go, a failed
 // one fetched again on retry).
 import { describe, expect, it } from "vitest";
-import { KEEPALIVE_BUDGET, bytesOf, cardLeft, cardTyped, keepalive, pictureStore, publisher, withTimeout, withoutField } from "../src/editor/rules.ts";
-import type { Card } from "../src/editor/model.ts";
+import { KEEPALIVE_BUDGET, bytesOf, cardLeft, cardTyped, keepalive, keepaliveFor, onStale, pictureStore, publisher, rebuildAfterResolve, resumeDecision, withTimeout, withoutField } from "../src/editor/rules.ts";
+import { draftOf, type Card } from "../src/editor/model.ts";
 
 const card: Card = { title: "T", body: "B", next_label: "Next", anchor: "point", point: { x: 10, y: 20 }, placement: "left" };
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -159,5 +159,64 @@ describe("editor rules: pictures", () => {
     expect(store.retry()).toEqual(["s1"]);
     store.show("s1", "/a");
     expect(made.map((p) => [p.id, p.srcs.length])).toEqual([["s1", 1], ["s2", 1], ["s1", 1]]);
+  });
+});
+
+describe("editor rules: the third re-check", () => {
+  const who = { accountId: "u_1", workspaceId: "w_1" };
+
+  it("resuming compares the account and workspace before any retry; terms and a signed-out session hold, never navigate", () => {
+    expect(resumeDecision({ status: 200, error: "", accountId: "u_1", workspaceId: "w_1" }, who)).toBe("resume");
+    expect(resumeDecision({ status: 200, error: "", accountId: "u_2", workspaceId: "w_1" }, who)).toBe("other_account");
+    expect(resumeDecision({ status: 200, error: "", accountId: "u_1", workspaceId: "w_2" }, who)).toBe("other_account");
+    expect(resumeDecision({ status: 401, error: "unauthorized", accountId: "", workspaceId: "" }, who)).toBe("signed_out");
+    expect(resumeDecision({ status: 403, error: "terms_required", accountId: "", workspaceId: "" }, who)).toBe("terms");
+    expect(resumeDecision({ status: 0, error: "", accountId: "", workspaceId: "" }, who)).toBe("wait");
+  });
+
+  it("a stale session is refreshed once; the second time the page says so and waits for Try again", () => {
+    expect(onStale(false)).toEqual({ refresh: true, tried: true });
+    expect(onStale(true)).toEqual({ refresh: false, tried: true });
+  });
+
+  it("as the page is left, what goes out is kept alive while the byte budget lasts", () => {
+    expect(keepaliveFor(false, KEEPALIVE_BUDGET, { zoom: true })).toEqual({ keep: false, left: KEEPALIVE_BUDGET });
+    const first = keepaliveFor(true, KEEPALIVE_BUDGET, { zoom: true });
+    expect(first.keep).toBe(true);
+    expect(keepaliveFor(true, 3, { zoom: true })).toEqual({ keep: false, left: 3 });
+  });
+
+  const TOUR = "tour_" + "a".repeat(24);
+  const S1 = "st_" + "1".repeat(24);
+  const S2 = "st_" + "2".repeat(24);
+  const CH = "ch_" + "c".repeat(24);
+  const note = (text: string) => ({ kind: "text", x: 1, y: 1, text, size: 3, color: "#ffffff" });
+  const settings = { spotlight_dim: 60, theme: { card_style: "dark", accent: "#5dcaa5", hotspot: "pulse", progress_bar: true, backdrop: "auto", spotlight_soft: true }, zoom: { enabled: true, percent: 118 }, cover: null, cta: { label: "Theirs", url: "https://example.com/" }, end: null, autoplay: { enabled: false, seconds: 5 } };
+  const step = (id: string, notes: unknown[]) => ({ id, width: 10, height: 10, image: `/api/v1/tours/${TOUR}/steps/${id}/image`, recorded_click: null, click: null, spotlight: null, notes, card: null, advance: "hotspot", zoom: null });
+  const fresh = (steps: unknown[]) => draftOf(TOUR, { revision: 9, title: "t", logo: null, settings, chapters: [{ id: CH, title: "c", steps }] })!;
+
+  it("after a resolve the page is rebuilt from the draft read again plus what is still on its way, never from what it held", () => {
+    // The other editor deleted the note before the one being typed in: the page shows their list, with ours put back only through a kept write.
+    const before = fresh([step(S1, [note("first"), note("mine")]), step(S2, [])]);
+    const after = fresh([step(S1, [note("mine")]), step(S2, [])]);
+    const typed = { target: { kind: "step" as const, stepId: S1 }, body: { notes: [note("mine, edited")] } };
+    const r = rebuildAfterResolve(before, after, [typed], [], S1);
+    expect(r.draft.chapters[0].steps[0].notes.map((n) => n.text)).toEqual(["mine, edited"]);
+    expect(r.draft).not.toBe(after);
+    // Nothing shared with the kept write's body or the draft read again.
+    r.draft.chapters[0].steps[0].notes[0].text = "changed here";
+    expect((typed.body.notes[0] as { text: string }).text).toBe("mine, edited");
+    expect(after.chapters[0].steps[0].notes[0].text).toBe("mine");
+    expect(r.currentId).toBe(S1);
+    expect(r.removedStep).toBe(0);
+  });
+
+  it("a dropped Tour-tab field shows the server's value; a step removed elsewhere moves the page on and is named by its number", () => {
+    const before = fresh([step(S1, []), step(S2, [])]);
+    before.settings.cta = { label: "Mine", url: "https://example.com/" };
+    const after = fresh([step(S1, [])]);
+    const r = rebuildAfterResolve(before, after, [], [], S2);
+    expect(r.draft.settings.cta).toEqual({ label: "Theirs", url: "https://example.com/" });
+    expect([r.currentId, r.removedStep]).toEqual([S1, 2]);
   });
 });
