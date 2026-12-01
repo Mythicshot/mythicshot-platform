@@ -159,6 +159,10 @@ export const PICTURE = {
   // NEW: the parts a conflict names ("the picture of step 3", "the new step").
   part: "the picture of step ",
   newStep: "the new step",
+  // NEW (review of W3): under a crop of a picture other steps show too.
+  sharedCrop: "Other steps that show this picture may lose marks outside the crop.",
+  // NEW (review of W3): a drawing whose step or picture changed while it waited for the saves.
+  stale: "The picture of this step changed while your drawing waited, so it was not applied. Draw again on the picture as it is now.",
 } as const;
 
 /** NEW: the browser kept Preview from opening its tab. */

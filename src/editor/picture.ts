@@ -13,7 +13,7 @@
 // outside the part is read into it, so what was there cannot be read back from the file.
 import { cropStep, type Crop, type CropFields, type CropLost } from "../crop.ts";
 import { imageInfo } from "../sniff.ts";
-import { PICTURE, listText } from "./words.ts";
+import { PICTURE, TEXT, listText } from "./words.ts";
 
 export type Point = { x: number; y: number };
 export type Box = { x: number; y: number; w: number; h: number };
@@ -165,17 +165,31 @@ export function arrowHead(x1: number, y1: number, x2: number, y2: number, line: 
   ];
 }
 
-/** The averages of the blocks of `r` (each block within `r` alone): one RGBA per block, row by row, with the grid's size. */
-function blockMeans(d: Uint8ClampedArray, W: number, r: Crop, block: number): { means: Float64Array; cols: number; rows: number } {
-  const cols = Math.ceil(r.w / block);
-  const rows = Math.ceil(r.h / block);
-  const means = new Float64Array(cols * rows * 4);
-  for (let by = 0; by < rows; by++) {
+/**
+ * The blocks of a part `len` pixels long, as start offsets: whole blocks of `block` pixels, the last one
+ * taking whatever is left (so no block is ever smaller than `block`, but a part shorter than one block
+ * is one block of its own length).
+ */
+function blockStarts(len: number, block: number): number[] {
+  const n = Math.max(1, Math.floor(len / block));
+  return Array.from({ length: n }, (_, i) => i * block);
+}
+
+/** The block of offset `at` among `starts`. */
+const blockOf = (starts: readonly number[], block: number, at: number) => Math.min(starts.length - 1, Math.floor(at / block));
+
+/** The averages of the blocks of `r` (each block within `r` alone): one RGBA per block, row by row, with the blocks' starts each way. */
+function blockMeans(d: Uint8ClampedArray, W: number, r: Crop, block: number): { means: Float64Array; xs: number[]; ys: number[] } {
+  const xs = blockStarts(r.w, block);
+  const ys = blockStarts(r.h, block);
+  const cols = xs.length;
+  const means = new Float64Array(cols * ys.length * 4);
+  for (let by = 0; by < ys.length; by++) {
     for (let bx = 0; bx < cols; bx++) {
-      const x0 = r.x + bx * block;
-      const y0 = r.y + by * block;
-      const x1 = Math.min(r.x + r.w, x0 + block);
-      const y1 = Math.min(r.y + r.h, y0 + block);
+      const x0 = r.x + xs[bx];
+      const y0 = r.y + ys[by];
+      const x1 = r.x + (bx === cols - 1 ? r.w : xs[bx + 1]);
+      const y1 = r.y + (by === ys.length - 1 ? r.h : ys[by + 1]);
       let n = 0;
       const sum = [0, 0, 0, 0];
       for (let y = y0; y < y1; y++) {
@@ -188,19 +202,45 @@ function blockMeans(d: Uint8ClampedArray, W: number, r: Crop, block: number): { 
       for (let c = 0; c < 4; c++) means[(by * cols + bx) * 4 + c] = sum[c] / n;
     }
   }
-  return { means, cols, rows };
+  return { means, xs, ys };
 }
 
-/** Pixelates `r` of a W-wide RGBA picture in place: every block of `block` pixels (cut at the part's edge) becomes its average. */
+/** Pixelates `r` of a W-wide RGBA picture in place: every block (at least `block` pixels each way, the last taking the rest) becomes its average. */
 export function pixelate(d: Uint8ClampedArray, W: number, r: Crop, block: number): void {
-  const { means, cols } = blockMeans(d, W, r, block);
+  const { means, xs, ys } = blockMeans(d, W, r, block);
   for (let y = r.y; y < r.y + r.h; y++) {
+    const by = blockOf(ys, block, y - r.y);
     for (let x = r.x; x < r.x + r.w; x++) {
-      const b = (Math.floor((y - r.y) / block) * cols + Math.floor((x - r.x) / block)) * 4;
+      const b = (by * xs.length + blockOf(xs, block, x - r.x)) * 4;
       const i = (y * W + x) * 4;
       for (let c = 0; c < 4; c++) d[i + c] = Math.round(means[b + c]);
     }
   }
+}
+
+/** For each offset along a part, the two blocks whose middles it lies between and its weight toward the second. */
+function between(len: number, starts: readonly number[]): { a: Int32Array; b: Int32Array; t: Float64Array } {
+  const mids = starts.map((s0, i) => (s0 + (i === starts.length - 1 ? len : starts[i + 1])) / 2);
+  const a = new Int32Array(len);
+  const b = new Int32Array(len);
+  const t = new Float64Array(len);
+  let k = 0;
+  for (let p = 0; p < len; p++) {
+    const at = p + 0.5;
+    while (k < mids.length - 1 && mids[k + 1] <= at) k++;
+    if (at <= mids[0]) {
+      a[p] = 0;
+      b[p] = 0;
+    } else if (k === mids.length - 1) {
+      a[p] = k;
+      b[p] = k;
+    } else {
+      a[p] = k;
+      b[p] = k + 1;
+      t[p] = (at - mids[k]) / (mids[k + 1] - mids[k]);
+    }
+  }
+  return { a, b, t };
 }
 
 /**
@@ -210,20 +250,23 @@ export function pixelate(d: Uint8ClampedArray, W: number, r: Crop, block: number
  * averages reach the result.
  */
 export function blur(d: Uint8ClampedArray, W: number, r: Crop, block: number): void {
-  const { means, cols, rows } = blockMeans(d, W, r, block);
-  const at = (bx: number, by: number, c: number) => means[(Math.min(rows - 1, Math.max(0, by)) * cols + Math.min(cols - 1, Math.max(0, bx))) * 4 + c];
-  for (let y = r.y; y < r.y + r.h; y++) {
-    const fy = (y - r.y + 0.5) / block - 0.5;
-    const by = Math.floor(fy);
-    const ty = fy - by;
-    for (let x = r.x; x < r.x + r.w; x++) {
-      const fx = (x - r.x + 0.5) / block - 0.5;
-      const bx = Math.floor(fx);
-      const tx = fx - bx;
-      const i = (y * W + x) * 4;
+  const { means, xs, ys } = blockMeans(d, W, r, block);
+  const cols = xs.length;
+  const gx = between(r.w, xs);
+  const gy = between(r.h, ys);
+  const at = (bx: number, by: number, c: number) => means[(by * cols + bx) * 4 + c];
+  for (let y = 0; y < r.h; y++) {
+    const ya = gy.a[y];
+    const yb = gy.b[y];
+    const ty = gy.t[y];
+    for (let x = 0; x < r.w; x++) {
+      const xa = gx.a[x];
+      const xb = gx.b[x];
+      const tx = gx.t[x];
+      const i = ((r.y + y) * W + r.x + x) * 4;
       for (let c = 0; c < 4; c++) {
-        const top = at(bx, by, c) * (1 - tx) + at(bx + 1, by, c) * tx;
-        const bottom = at(bx, by + 1, c) * (1 - tx) + at(bx + 1, by + 1, c) * tx;
+        const top = at(xa, ya, c) * (1 - tx) + at(xb, ya, c) * tx;
+        const bottom = at(xa, yb, c) * (1 - tx) + at(xb, yb, c) * tx;
         d[i + c] = Math.round(top * (1 - ty) + bottom * ty);
       }
     }
@@ -237,8 +280,12 @@ export function cropLoss(f: CropFields, box: Box | null, W: number, H: number): 
   return cropStep(f, pixelBox(box, W, H), W, H).lost;
 }
 
-/** The line under the crop: what it removes and what it moves to the edge; "" when it changes nothing of the step. */
-export function lossText(lost: CropLost): string {
+/**
+ * The line under the crop: what it removes and what it moves to the edge, and, when other steps show the
+ * same picture (`shared`), that they may lose marks too; "" when it changes nothing of the step and the
+ * picture is the step's alone.
+ */
+export function lossText(lost: CropLost, shared = false): string {
   const gone: string[] = [];
   if (lost.pulse) gone.push(PICTURE.lostPulse);
   if (lost.spotlight) gone.push(PICTURE.lostSpotlight);
@@ -247,7 +294,75 @@ export function lossText(lost: CropLost): string {
   const parts: string[] = [];
   if (gone.length > 0) parts.push(PICTURE.removes + listText(gone) + PICTURE.end);
   if (lost.cardPoint) parts.push(PICTURE.movesCard);
+  if (shared) parts.push(PICTURE.sharedCrop);
   return parts.join(" ");
+}
+
+/** A step as a drawing remembers it, and as the page has it now (null: gone). */
+type PictureOf = { id: string; width: number; height: number; picture?: string };
+
+/** Whether a drawing no longer fits its step: the step is gone, or its picture's size or identity changed since the drawing began. */
+export function staleDrawing(at: PictureOf, now: PictureOf | null): boolean {
+  if (now === null || now.id !== at.id || now.width !== at.width || now.height !== at.height) return true;
+  return at.picture !== undefined && now.picture !== undefined && at.picture !== now.picture;
+}
+
+/** The steps both lists have whose picture changed: told by the picture the server names, by the size where it names none. */
+export function changedPictures(before: readonly PictureOf[], after: readonly PictureOf[]): string[] {
+  const was = new Map(before.map((s) => [s.id, s]));
+  const out: string[] = [];
+  for (const s of after) {
+    const b = was.get(s.id);
+    if (b === undefined) continue;
+    const named = b.picture !== undefined && s.picture !== undefined;
+    if ((named && b.picture !== s.picture) || b.width !== s.width || b.height !== s.height) out.push(s.id);
+  }
+  return out;
+}
+
+/** What a picture change asks the server: the route, its query and the picture. */
+export type PictureAsk = { method: "PUT" | "POST"; path: string; blob: Blob };
+
+/** What the flow of a picture change needs of the page (src/editor/main.ts hands in the real ones; the tests, stand-ins). */
+export type PictureFlowIo = {
+  /** Resolves once every edit before is saved, or the saves hold. */
+  whenIdle(): Promise<"idle" | "held">;
+  /** Holds or releases the save queue. */
+  hold(on: boolean): void;
+  /** Makes the page take no edit (true), or take them again (false). */
+  busy(on: boolean): void;
+  /** Makes the picture and the request; a sentence when there is none to send. */
+  make(): Promise<PictureAsk | string>;
+  send(ask: PictureAsk): Promise<{ status: number; data: unknown }>;
+  /** Acts on the answer: takes the server's steps, reads the draft again, says what happened. */
+  settle(answer: { status: number; data: unknown }): Promise<void>;
+  say(text: string): void;
+  /** Last, whatever happened: the page drawn again and the focus put back. */
+  done(): void;
+};
+
+/**
+ * A picture change, as Duplicate is sent: once every edit before it is saved, with the queue held and
+ * the page taking no edit, at the revision those edits left. Whatever happens (a refusal, no answer, an
+ * error thrown anywhere), the queue is released once, the page takes edits again and `done` runs.
+ */
+export async function runPictureFlow(io: PictureFlowIo): Promise<void> {
+  let held = false;
+  io.busy(true);
+  try {
+    if ((await io.whenIdle()) === "held") return io.say(TEXT.notSaved);
+    io.hold(true);
+    held = true;
+    const ask = await io.make();
+    if (typeof ask === "string") return io.say(ask);
+    await io.settle(await io.send(ask));
+  } catch {
+    io.say(PICTURE.refused);
+  } finally {
+    if (held) io.hold(false);
+    io.busy(false);
+    io.done();
+  }
 }
 
 /** The line after a change that hid part of a picture shown on other steps too: "The same picture on step 4 was changed too." */

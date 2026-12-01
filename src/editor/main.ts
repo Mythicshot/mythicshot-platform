@@ -27,7 +27,7 @@ import { TEXT, chapterItem, editable, limitInput, makeReadOnly, pictureOf, say, 
 import { CONFLICT, REFUSED, changesText, conflictText, controlOf, refusedText } from "./words.ts";
 import { createHistory, fieldKey, typesText } from "./history.ts";
 import { announce, canDuplicate, changesView, copyThere, cutAfter, duplicateMessage, duplicateOutcome, keyDecision, messageAfterResolve, placeOf, previewDecision, rereadText } from "./decide.ts";
-import { MAX_BYTES, addQuery, applyPlan, arrowHead, blockSize, blur, cropFrom, cropLoss, encodings, fileCheck, firstFitting, hintOf, lineWidth, lossText, moveBox, moveShape, newCrop, newShape, pictureMessage, pictureOutcome, pixelBox, pixelate, replaceQuery, resizeBox, resizeShape, shapeFrom, sharedText, type Box as PBox, type Encoding, type HideAs, type Shape, type Tool } from "./picture.ts";
+import { MAX_BYTES, MAX_SIDE, addQuery, applyPlan, arrowHead, blockSize, blur, changedPictures, cropFrom, cropLoss, encodings, fileCheck, firstFitting, hintOf, lineWidth, lossText, moveBox, moveShape, newCrop, newShape, pictureMessage, pictureOutcome, pixelBox, pixelate, replaceQuery, resizeBox, resizeShape, runPictureFlow, shapeFrom, sharedText, staleDrawing, type Box as PBox, type Encoding, type HideAs, type PictureAsk, type Shape, type Tool } from "./picture.ts";
 import { DRAW_HIGHLIGHT, DRAW_RED, cropHandle, drawnLines, shapeHandle } from "./view.ts";
 import { PICTURE } from "./words.ts";
 import { sniffImage } from "../sniff.ts";
@@ -296,6 +296,7 @@ const hooks = {
       }, () => (document.activeElement as HTMLElement | null)?.blur?.());
     } else (document.activeElement as HTMLElement | null)?.blur?.();
     window.setTimeout(() => (refilling = false), 0);
+    freshChangedPictures(before, r.draft);
     draft = r.draft;
     currentId = r.currentId;
     emptied.clear();
@@ -401,7 +402,7 @@ function heldLine(text: string, link: string, href: string): void {
 function resume(force = false): Promise<void> {
   if (saver === null) return Promise.resolve();
   const why = saver.why();
-  if (!force && why !== "signed_out" && why !== "terms" && why !== "failures" && why !== "stale_session") return Promise.resolve();
+  if (!force && !heldAside && why !== "signed_out" && why !== "terms" && why !== "failures" && why !== "stale_session") return Promise.resolve();
   // The account and workspace are compared before anything is sent again (src/editor/rules.ts, resumeDecision).
   return Dash.refresh(who).then((r) => {
     if (saver === null) return;
@@ -412,6 +413,7 @@ function resume(force = false): Promise<void> {
       $("ed-held").hidden = true;
       say($("ed-message"), TEXT.otherAccount);
     } else if (next === "resume") {
+      heldAside = false;
       $("ed-held").hidden = true;
       retryPictures();
       saver.retry();
@@ -1808,8 +1810,8 @@ function duplicateStep(): void {
         locked();
         s.close("plan");
       } else if (outcome === "ended") s.close("plan");
-      else if (outcome === "signed_out") heldLine(TEXT.signedOut, TEXT.signIn, "/signin");
-      else if (outcome === "terms") heldLine(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
+      else if (outcome === "signed_out") pictureHeld(TEXT.signedOut, TEXT.signIn, "/signin");
+      else if (outcome === "terms") pictureHeld(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
       else say($("ed-message"), duplicateMessage(outcome) ?? Dash.failure(res.status === 0 ? null : res));
       done();
     });
@@ -1870,10 +1872,12 @@ function duplicateReread(s: Saver, chapterId: string, source: { id: string; widt
     }
     const fresh = lastRead.chapters.find((c) => c.id === chapterId);
     const found = copyThere(fresh?.steps ?? [], source, before);
+    const was = draft;
     if (s.pending().length === 0 && typing.size === 0) {
       s.reset(got);
       draft = copyOf(lastRead);
     } else draft = rebuildAfterResolve(draft, lastRead, s.pending(), [...typing.values()], currentId).draft;
+    freshChangedPictures(was, draft);
     if (found.id !== null) currentId = found.id;
     if (!M.allSteps(draft).some((x) => x.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
     const cut = historyFrom(draft);
@@ -1903,7 +1907,9 @@ function duplicateConflict(s: Saver, n: number, text = conflictText([CONFLICT.co
     let cut = "";
     if (got !== null && !("hold" in got) && lastRead !== null && s.pending().length === 0 && typing.size === 0) {
       s.reset(got);
+      const was = draft;
       draft = copyOf(lastRead);
+      freshChangedPictures(was, draft);
       if (!M.allSteps(draft).some((x) => x.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
       cut = historyFrom(draft);
       renderStage(true);
@@ -2027,7 +2033,8 @@ function syncDraw(): void {
     $("draw-gone").hidden = !(tool === "hide" || tool === "crop" || shapes.some((s) => s.kind === "hide") || cropBox !== null);
   }
   const st = current();
-  const loss = st !== null && cropBox !== null ? lossText(cropLoss(st, cropBox, st.width, st.height)) : "";
+  const shared = st !== null && st.picture !== undefined && draft !== null && M.allSteps(draft).some((x) => x.step.id !== st.id && x.step.picture === st.picture);
+  const loss = st !== null && cropBox !== null ? lossText(cropLoss(st, cropBox, st.width, st.height), shared) : "";
   say($("draw-loss"), loss, true);
   $<HTMLButtonElement>("draw-apply").disabled = st === null || applyPlan(shapes, cropBox, st.width, st.height) === null || picturing;
   hint().textContent = tool === null ? stepHint : hintOf(tool);
@@ -2231,10 +2238,16 @@ async function makePicture(st: M.Step, plan: NonNullable<ReturnType<typeof apply
   let canvas: HTMLCanvasElement | null = null;
   let out: HTMLCanvasElement | null = null;
   try {
-    const bitmap = await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>]));
+    // Decoded as stored, with no turn from any orientation note, so its size is the one the server recorded.
+    const bitmap = await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>]), { imageOrientation: "none" });
     bytes = null;
     const W = bitmap.width;
     const H = bitmap.height;
+    // A picture of another size than the step's is not the one the drawing was made on.
+    if (W !== st.width || H !== st.height) {
+      bitmap.close();
+      return PICTURE.stale;
+    }
     canvas = el("canvas");
     canvas.width = W;
     canvas.height = H;
@@ -2298,20 +2311,7 @@ async function makePicture(st: M.Step, plan: NonNullable<ReturnType<typeof apply
       canvas.width = 0;
       canvas = null;
     }
-    // The picture's own type, then a JPEG more and more compressed, until it is within the limit.
-    let blob: Blob | null = null;
-    for (const e of encodings(type)) {
-      const b = await encode(out, e);
-      if (firstFitting([b?.size ?? null], MAX_BYTES) === 0) {
-        blob = b;
-        break;
-      }
-    }
-    if (blob === null) return PICTURE.tooBig;
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()));
-    let sha = "";
-    for (const x of digest) sha += x.toString(16).padStart(2, "0");
-    return { blob, sha };
+    return await encodedOf(out, type);
   } catch {
     return PICTURE.unreadable;
   } finally {
@@ -2319,6 +2319,28 @@ async function makePicture(st: M.Step, plan: NonNullable<ReturnType<typeof apply
     if (canvas !== null) canvas.width = 0;
     if (out !== null) out.width = 0;
   }
+}
+
+/** A canvas as the picture's own type, then a JPEG more and more compressed, until it is within the limit; with its SHA-256. The sentence why not, when none fits. */
+async function encodedOf(c: HTMLCanvasElement, type: "png" | "jpg"): Promise<{ blob: Blob; sha: string } | string> {
+  let blob: Blob | null = null;
+  for (const e of encodings(type)) {
+    const b = await encode(c, e);
+    if (firstFitting([b?.size ?? null], MAX_BYTES) === 0) {
+      blob = b;
+      break;
+    }
+  }
+  if (blob === null) return PICTURE.tooBig;
+  return { blob, sha: await sha256Of(new Uint8Array(await blob.arrayBuffer())) };
+}
+
+/** The lowercase hex SHA-256 of `bytes`. */
+async function sha256Of(bytes: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>));
+  let sha = "";
+  for (const x of digest) sha += x.toString(16).padStart(2, "0");
+  return sha;
 }
 
 /** One encoding of a canvas; a JPEG of a picture with clear parts is put on white first. Null when the browser makes none. */
@@ -2360,7 +2382,7 @@ function sendPicture(method: "PUT" | "POST", path: string, blob: Blob): Promise<
   );
 }
 
-/** Apply (or Enter): the new picture made from what was drawn, sent as the step's picture. */
+/** Apply (or Enter): the new picture made from what was drawn, sent as the step's picture, once the saves before it are done and only if the step's picture is still the one drawn on. */
 function applyDraw(): void {
   const st = current();
   if (tool === null || st === null || saver === null || picturing || closed !== "") return;
@@ -2368,9 +2390,14 @@ function applyDraw(): void {
   if (plan === null) return;
   const drawn = shapes.slice();
   const how = hideAs;
-  runPicture("replace", st.id, (s) =>
-    makePicture(st, plan, drawn, how).then((made) => (typeof made === "string" ? made : { method: "PUT" as const, path: `${tourPath}/steps/${st.id}/image${replaceQuery(s.revision(), made.sha, plan)}`, blob: made.blob })),
-  );
+  const at = { id: st.id, width: st.width, height: st.height, ...(st.picture !== undefined ? { picture: st.picture } : {}) };
+  const version = picVersion.get(st.id);
+  runPicture("replace", st.id, TOOL_IDS[tool], (s) => {
+    // Looked up again once the saves are done: a step gone, or whose picture changed meanwhile, is not drawn on.
+    const now = stepById(at.id);
+    if (now === null || staleDrawing(at, now) || picVersion.get(at.id) !== version) return Promise.resolve(PICTURE.stale);
+    return makePicture(now, plan, drawn, how).then((made) => (typeof made === "string" ? made : { method: "PUT" as const, path: `${tourPath}/steps/${at.id}/image${replaceQuery(s.revision(), made.sha, plan)}`, blob: made.blob }));
+  });
 }
 
 /** What "Replace picture…" or "+ Add step" does with the file the author chose. */
@@ -2387,9 +2414,38 @@ function chooseFile(forWhat: "replace" | "add"): void {
 }
 
 /**
- * The file chosen: checked by its size and its own header before anything decodes it, then decoded
- * once to see it is a picture the browser can read (and let go at once), and sent as it is.
+ * A file the author chose, made again by the browser: checked by its size and its own header before
+ * anything decodes it, decoded with its orientation note applied, drawn on a canvas at that size and
+ * encoded again (a PNG as a PNG, a JPEG as a JPEG at 0.92, then the size fallback), so the turn a
+ * camera noted is applied and nothing else of the file (where it was taken, the device) is ever sent.
  */
+async function remadeFile(file: File): Promise<{ blob: Blob; sha: string } | string> {
+  if (file.size > MAX_BYTES) return PICTURE.fileTooBig;
+  let bytes: Uint8Array | null = new Uint8Array(await file.arrayBuffer());
+  const checked = fileCheck(file.size, bytes);
+  if (!checked.ok) return checked.text;
+  let canvas: HTMLCanvasElement | null = null;
+  try {
+    const bitmap = await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>]), { imageOrientation: "from-image" });
+    bytes = null;
+    if (bitmap.width > MAX_SIDE || bitmap.height > MAX_SIDE) {
+      bitmap.close();
+      return PICTURE.tooWide;
+    }
+    canvas = el("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    return await encodedOf(canvas, checked.type);
+  } catch {
+    return PICTURE.unreadable;
+  } finally {
+    if (canvas !== null) canvas.width = 0;
+  }
+}
+
+/** The file chosen: made again by the browser (remadeFile), then sent as the step's picture or as a new step after it. */
 function fileChosen(): void {
   const input = $<HTMLInputElement>("ed-file");
   const file = input.files?.[0];
@@ -2399,89 +2455,71 @@ function fileChosen(): void {
   if (file === undefined || st === null || here === null) return;
   if (file.size > MAX_BYTES) return say($("ed-message"), PICTURE.fileTooBig);
   const forWhat = fileFor;
-  void file.arrayBuffer().then(
-    async (buffer) => {
-      const bytes = new Uint8Array(buffer);
-      const checked = fileCheck(file.size, bytes);
-      if (!checked.ok) return say($("ed-message"), checked.text);
-      try {
-        const bitmap = await createImageBitmap(new Blob([bytes]));
-        const fits = bitmap.width === checked.width && bitmap.height === checked.height;
-        bitmap.close();
-        if (!fits) return say($("ed-message"), PICTURE.unreadable);
-      } catch {
-        return say($("ed-message"), PICTURE.unreadable);
-      }
-      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-      let sha = "";
-      for (const x of digest) sha += x.toString(16).padStart(2, "0");
-      const blob = new Blob([bytes]);
-      if (forWhat === "replace") {
-        runPicture("replace", st.id, (s) => Promise.resolve({ method: "PUT" as const, path: `${tourPath}/steps/${st.id}/image${replaceQuery(s.revision(), sha, null)}`, blob }));
-      } else {
-        runPicture("add", st.id, (s) => Promise.resolve({ method: "POST" as const, path: `${tourPath}/chapters/${here.chapter.id}/steps${addQuery(s.revision(), sha, st.id)}`, blob }));
-      }
-    },
-    () => say($("ed-message"), PICTURE.unreadable),
+  const chapterId = here.chapter.id;
+  const back = forWhat === "replace" ? "ed-replace" : "ed-add";
+  runPicture(forWhat, st.id, back, (s) =>
+    remadeFile(file).then((made) => {
+      if (typeof made === "string") return made;
+      return forWhat === "replace"
+        ? { method: "PUT" as const, path: `${tourPath}/steps/${st.id}/image${replaceQuery(s.revision(), made.sha, null)}`, blob: made.blob }
+        : { method: "POST" as const, path: `${tourPath}/chapters/${chapterId}/steps${addQuery(s.revision(), made.sha, st.id)}`, blob: made.blob };
+    }),
   );
 }
 
-type PictureAsk = { method: "PUT" | "POST"; path: string; blob: Blob };
+/** A held line shown by a picture change or a copy (not by the queue): taken away when the person is back and signed in. */
+let heldAside = false;
 
 /**
- * A picture change, as Duplicate is sent: once every edit before it is saved, with the queue held and
- * the page taking no edit, at the revision those edits left. Each answer leads to one action
- * (src/editor/picture.ts, pictureOutcome).
+ * A picture change (src/editor/picture.ts, runPictureFlow): once every edit before it is saved, with the
+ * queue held and the page taking no edit, at the revision those edits left; whatever happens, the queue
+ * is released, the page takes edits again and the focus goes back to `focusId` (the tool or the button
+ * that started it). Each answer leads to one action (pictureOutcome).
  */
-function runPicture(kind: "replace" | "add", stepId: string, make: (s: Saver) => Promise<PictureAsk | string>): void {
-  if (saver === null || closed !== "" || picturing) return;
+function runPicture(kind: "replace" | "add", stepId: string, focusId: string, make: (s: Saver) => Promise<PictureAsk | string>): void {
+  const s = saver;
+  if (s === null || closed !== "" || picturing) return;
   const n = draft === null ? 0 : M.stepNumber(draft, stepId);
   const chapterId = located()?.chapter.id ?? "";
-  pictureBusy(true);
+  let focus = focusId;
   say($("ed-message"), PICTURE.making, true);
-  const done = () => {
-    pictureBusy(false);
-    renderAll();
-  };
-  void whenIdle().then(async (got) => {
-    const s = saver;
-    if (s === null || closed !== "") return done();
-    if (got === "held") {
-      say($("ed-message"), TEXT.notSaved);
-      return done();
-    }
-    s.hold(true);
-    const ask = await make(s);
-    if (typeof ask === "string") {
-      s.hold(false);
-      say($("ed-message"), ask);
-      return done();
-    }
-    const res = await sendPicture(ask.method, ask.path, ask.blob);
-    const outcome = pictureOutcome(res, kind === "add" ? 201 : 200);
-    if (outcome === "done" && (kind === "replace" ? pictureReplaced(s, res) : stepAdded(s, chapterId, res))) {
-      s.hold(false);
-      return done();
-    }
-    if (outcome === "done" || outcome === "reread") {
-      await pictureReread(s);
-      return done();
-    }
-    if (outcome === "conflict") {
-      await duplicateConflict(s, 0, conflictText([kind === "add" ? PICTURE.newStep : PICTURE.part + n]));
-      return done();
-    }
-    s.hold(false);
-    if (outcome === "gone") s.close("gone");
-    else if (outcome === "plan") {
-      locked();
-      s.close("plan");
-    } else if (outcome === "ended") s.close("plan");
-    else if (outcome === "signed_out") heldLine(TEXT.signedOut, TEXT.signIn, "/signin");
-    else if (outcome === "terms") heldLine(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
-    else say($("ed-message"), pictureMessage(outcome) ?? Dash.failure(res.status === 0 ? null : res));
-    done();
+  void runPictureFlow({
+    whenIdle: () => (saver === null || closed !== "" ? Promise.resolve("held") : whenIdle()),
+    hold: (on) => s.hold(on),
+    busy: (on) => pictureBusy(on),
+    make: () => make(s),
+    send: (ask) => sendPicture(ask.method, ask.path, ask.blob),
+    say: (text) => say($("ed-message"), text),
+    settle: async (res) => {
+      const outcome = pictureOutcome(res, kind === "add" ? 201 : 200);
+      if (outcome === "done" && (kind === "replace" ? pictureReplaced(s, res) : stepAdded(s, chapterId, res))) {
+        if (kind === "add") focus = "";
+        return;
+      }
+      if (outcome === "done" || outcome === "reread") return pictureReread(s);
+      if (outcome === "conflict") return duplicateConflict(s, 0, conflictText([kind === "add" ? PICTURE.newStep : PICTURE.part + n]));
+      if (outcome === "gone") s.close("gone");
+      else if (outcome === "plan") {
+        locked();
+        s.close("plan");
+      } else if (outcome === "ended") s.close("plan");
+      else if (outcome === "signed_out") pictureHeld(TEXT.signedOut, TEXT.signIn, "/signin");
+      else if (outcome === "terms") pictureHeld(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
+      else say($("ed-message"), pictureMessage(outcome) ?? Dash.failure(res.status === 0 ? null : res));
+    },
+    done: () => {
+      renderAll();
+      // Back to what started it (a tool of the Draw group, or the button), or to the new step in the strip.
+      if (focus !== "" && closed === "") $(focus).focus();
+      else if (kind === "add") focusThumb(currentId);
+    },
   });
+}
+
+/** The signed-out or terms line of a picture change or a copy: shown, and taken away once the person is back (resume). */
+function pictureHeld(text: string, link: string, href: string): void {
+  heldAside = true;
+  heldLine(text, link, href);
 }
 
 /** The steps of an answer, checked by the model's own rules (as a chapter of the draft), or null. */
@@ -2500,8 +2538,19 @@ function freshPicture(id: string): void {
   thumbs.delete(id);
 }
 
-/** The queue's record of the server started again from the page's draft with `answered` as the server has them, at `revision`; what waits is kept. */
-function restartQueue(s: Saver, revision: number, answered: readonly M.Step[]): void {
+/** After the page's draft was replaced by one read again: every step whose picture changed is fetched again. */
+function freshChangedPictures(before: M.Draft | null, after: M.Draft): void {
+  if (before === null) return;
+  const of = (d: M.Draft) => M.allSteps(d).map((x) => x.step);
+  for (const id of changedPictures(of(before), of(after))) freshPicture(id);
+}
+
+/**
+ * The queue's record of the server started again from the page's draft with `answered` as the server
+ * has them, and `orders` (a chapter's list of steps) as the server has them, at `revision`; what waits
+ * is kept.
+ */
+function restartQueue(s: Saver, revision: number, answered: readonly M.Step[], orders: readonly { chapterId: string; ids: string[] }[] = []): void {
   if (draft === null) return;
   const local = M.snapshotOf(draft);
   const values = new Map<string, unknown>();
@@ -2510,12 +2559,13 @@ function restartQueue(s: Saver, revision: number, answered: readonly M.Step[]): 
     values.set(k, b !== undefined ? copyOf(b) : v);
   }
   for (const st of answered) for (const f of M.STEP_FIELDS) values.set(`step:${st.id}.${f}`, copyOf(st[f]));
+  for (const o of orders) values.set(`steps:${o.chapterId}`, [...o.ids]);
   const waiting = s.pending().map((w) => copyOf(w));
   s.reset({ revision, values, steps: local.steps, chapters: local.chapters });
   for (const w of waiting) s.add(w);
 }
 
-/** A replace answered: every step that took the new picture takes the server's fields and size, and its picture is fetched again. False when the answer is not of its shape. */
+/** A replace answered: every step that took the new picture takes the server's fields, size and picture, and its picture is fetched again. False when the answer is not of its shape. */
 function pictureReplaced(s: Saver, res: Answer): boolean {
   if (draft === null) return false;
   const data = res.data !== null && typeof res.data === "object" ? (res.data as Record<string, unknown>) : {};
@@ -2525,13 +2575,15 @@ function pictureReplaced(s: Saver, res: Answer): boolean {
   for (const fresh of got.steps) {
     const st = stepById(fresh.id) as M.Step;
     Object.assign(st, { width: fresh.width, height: fresh.height, click: fresh.click, spotlight: fresh.spotlight, notes: fresh.notes, card: fresh.card });
+    if (fresh.picture !== undefined) st.picture = fresh.picture;
     if (Object.hasOwn(fresh, "recorded_click")) st.recorded_click = fresh.recorded_click;
     freshPicture(fresh.id);
     if (fresh.id !== got.steps[0].id) others.push(M.stepNumber(draft, fresh.id));
   }
   restartQueue(s, got.revision, got.steps);
-  // A picture change cannot be undone: the history before it goes, as with a removal.
+  // A picture change cannot be undone: the history before it goes, as with a removal, and starts again from the draft as it is now.
   history.cut();
+  shadowFrom(draft);
   syncUndo();
   published = false;
   everSaved = true;
@@ -2547,7 +2599,7 @@ function pictureReplaced(s: Saver, res: Answer): boolean {
   return true;
 }
 
-/** A step added: its chapter as the server answered it joins the page (as a copy does), and the new step is shown. False when the answer is not of its shape. */
+/** A step added: its chapter as the server answered it joins the page (as a copy does), with its order in the queue's record, and the new step is shown. False when the answer is not of its shape. */
 function stepAdded(s: Saver, chapterId: string, res: Answer): boolean {
   if (draft === null) return false;
   const data = res.data !== null && typeof res.data === "object" ? (res.data as Record<string, unknown>) : {};
@@ -2560,36 +2612,41 @@ function stepAdded(s: Saver, chapterId: string, res: Answer): boolean {
   const byId = new Map(ch.steps.map((x) => [x.id, x]));
   if (!fresh.steps.every((x) => x.id === made.id || byId.has(x.id)) || fresh.steps.length !== ch.steps.length + 1) return false;
   ch.steps = fresh.steps.map((x) => byId.get(x.id) ?? x);
-  restartQueue(s, checked.revision, [made]);
+  restartQueue(s, checked.revision, [made], [{ chapterId, ids: fresh.steps.map((x) => x.id) }]);
   currentId = made.id;
   published = false;
   everSaved = true;
   showState();
   const cut = historyFrom(draft);
   say($("ed-message"), andThen(PICTURE.added, cut), true);
-  window.setTimeout(() => focusThumb(currentId), 0);
   return true;
 }
 
-/** No answer, or one the page cannot use: the draft is read again and shown, every picture fetched again, and the page says to look. */
+/**
+ * No answer, or one the page cannot use: the draft is read again and shown (with writes waiting, they
+ * are put back on it, as for a copy), the steps whose picture changed fetched again, and the page says
+ * to look. The history goes either way: what the server holds now is not known to it.
+ */
 async function pictureReread(s: Saver): Promise<void> {
+  history.cut();
   const got = await readForQueue();
   if (got === null || "hold" in got || lastRead === null) {
+    if (draft !== null) shadowFrom(draft);
+    syncUndo();
     say($("ed-message"), Dash.failure(null));
-    s.hold(false);
     return;
   }
-  if (s.pending().length === 0 && typeof got === "object") s.reset(got);
-  draft = copyOf(lastRead);
-  for (const { step } of M.allSteps(draft)) freshPicture(step.id);
+  const before = draft;
+  if (s.pending().length === 0 && typing.size === 0) {
+    s.reset(got);
+    draft = copyOf(lastRead);
+  } else draft = rebuildAfterResolve(draft, lastRead, s.pending(), [...typing.values()], currentId).draft;
+  freshChangedPictures(before, draft);
   if (!M.allSteps(draft).some((x) => x.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
-  // What the server holds now is not known to the history: it starts again.
-  history.cut();
   shadowFrom(draft);
   syncUndo();
   if (tool !== null) endDraw(false);
   say($("ed-message"), PICTURE.unsure);
-  s.hold(false);
   renderStage(true);
 }
 
@@ -2775,7 +2832,7 @@ function wire(): void {
   $("ed-file").addEventListener("change", fileChosen);
   // Esc leaves the Draw group from anywhere on the page but a field or a dialog.
   document.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Escape" || tool === null || removeQ.isOpen() || publishQ?.isOpen()) return;
+    if (ev.key !== "Escape" || tool === null || picturing || removeQ.isOpen() || publishQ?.isOpen()) return;
     const a = document.activeElement as HTMLElement | null;
     if (a !== null && (a.tagName === "SELECT" || typesText(a))) return;
     endDraw();
