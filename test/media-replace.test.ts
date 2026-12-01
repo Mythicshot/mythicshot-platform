@@ -173,11 +173,15 @@ describe("replacing an image's file", () => {
 
     const done = await commit(deps, token, rid);
     expect(done.status, done.text).toBe(200);
-    expect(done.json).toEqual({ id: first.id, link_id: first.link, kind: "image", path: `/i/${first.link}`, link: `/i/${first.link}` });
+    // The commit answers the item, with the replace now its last, so a client can tell its file is this replace's.
+    expect(before.last_replace).toBeNull();
+    expect(done.json).toEqual({ id: first.id, link_id: first.link, kind: "image", path: `/i/${first.link}`, link: `/i/${first.link}`, last_replace: rid });
     // The replacement's id is gone: the item carries on under its own.
     expect((await get(deps, token, rid)).json).toEqual(NO_ITEM);
     const after = (await get(deps, token, first.id)).json;
-    expect(after).toEqual({ ...before, content_type: "image/jpeg", bytes: NEW_IMAGE.bytes, width: 800, height: 600, has_preview: false });
+    expect(after).toEqual({ ...before, content_type: "image/jpeg", bytes: NEW_IMAGE.bytes, width: 800, height: 600, has_preview: false, last_replace: rid });
+    // Nowhere in the public answers.
+    expect((await send(deps, "GET", `/i/${first.link}`)).text).not.toContain(rid);
     expect((await list(deps, token, "image")).json.items.map((i: Json) => i.id)).toEqual(listed);
     expect(listed).toContain(middle.id);
 
@@ -430,7 +434,9 @@ describe("what a replace keeps and takes", () => {
     const done = await commit(deps, token, started.json.id);
     expect(done.status).toBe(200);
     // After a lost answer: the same answer again, while it is the replace last swapped into the item.
+    expect(done.json.last_replace).toBe(started.json.id);
     expect((await commit(deps, token, started.json.id)).json).toEqual(done.json);
+    expect((await get(deps, token, item.id)).json.last_replace).toBe(started.json.id);
     const next = await sendReplace(deps, token, item.id, IMAGE, { fill: 3 });
     expect((await commit(deps, token, next.rid)).status).toBe(200);
     expect((await commit(deps, token, started.json.id)).json).toEqual(NO_ITEM);
@@ -723,7 +729,7 @@ describe("on a database migration 0041 has not reached", () => {
     const { deps } = await makeDepsBefore((name) => name < "0041");
     const { token } = await seedWorkspace(deps, "Acme");
     const item = await share(deps, token, IMAGE, { preview: png(64, 48, 800, 1) });
-    expect((await get(deps, token, item.id)).json).toMatchObject({ id: item.id, state: "online", has_preview: true });
+    expect((await get(deps, token, item.id)).json).toMatchObject({ id: item.id, state: "online", has_preview: true, last_replace: null });
     expect((await send(deps, "GET", `/i/${item.link}.png`)).bytes).toEqual(item.file);
     expect((await send(deps, "GET", `/api/v1/media/${item.id}/preview`, { token })).status).toBe(200);
     expect((await list(deps, token, "image")).json.items).toHaveLength(1);

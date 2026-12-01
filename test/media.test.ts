@@ -121,7 +121,8 @@ describe("an item's life", () => {
 
     const item = await get(deps, token, id);
     const fields = { id, link_id: linkId, kind: "image", title: "The new invoice screen", content_type: "image/png", bytes: 5000, width: 640, height: 480, duration_ms: null, created_at: expect.any(Number), has_preview: true, path: `/i/${linkId}`, link: `/i/${linkId}`, access: "public", viewers: 0, stamped: false };
-    expect(item.json).toEqual({ ...fields, state: "online" });
+    // The item's own read also says which replace of its file was finished last (Plan 7d P7): none yet.
+    expect(item.json).toEqual({ ...fields, state: "online", last_replace: null });
     expect((await list(deps, token, "kind=image")).json).toEqual({ items: [fields], next: null });
     expect((await list(deps, token, "kind=clip")).json).toEqual({ items: [], next: null });
 

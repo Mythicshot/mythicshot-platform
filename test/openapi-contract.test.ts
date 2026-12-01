@@ -1512,7 +1512,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const got = await api.call("GET", `/api/v1/media/${id}/preview`, { token: a.token });
     expect([got.status, got.headers.get("content-type")]).toEqual([200, "image/png"]);
     expect((await api.call("GET", `/api/v1/media/${id}/preview`, { token: a.token, headers: { "if-none-match": got.headers.get("etag")! } })).status).toBe(304);
-    expect((await api.call("GET", `/api/v1/media/${id}`, { token: a.token })).json).toMatchObject({ state: "online", has_preview: true, title: "A shared image" });
+    expect((await api.call("GET", `/api/v1/media/${id}`, { token: a.token })).json).toMatchObject({ state: "online", has_preview: true, title: "A shared image", last_replace: null });
     expect((await api.call("GET", "/api/v1/media?kind=image", { token: a.token })).json.items.map((i: Json) => i.id)).toEqual([id]);
 
     // A clip of two parts with a JPEG preview.
@@ -1885,7 +1885,8 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const rid = started.json.id as string;
     expect((await api.call("GET", `/api/v1/media/${rid}`, { token: a.token })).json).toMatchObject({ state: "uploading", replaces: id });
     expect((await api.call("PUT", `/api/v1/media/${rid}/parts/0`, { token: a.token, body: jpeg(80, 60, 4000) as NonNullable<RequestInit["body"]> })).status).toBe(204);
-    expect((await api.call("POST", `/api/v1/media/${rid}/commit`, { token: a.token })).json).toMatchObject({ id, kind: "image" });
+    expect((await api.call("POST", `/api/v1/media/${rid}/commit`, { token: a.token })).json).toMatchObject({ id, kind: "image", last_replace: rid });
+    expect((await api.call("GET", `/api/v1/media/${id}`, { token: a.token })).json).toMatchObject({ id, last_replace: rid });
     expect((await replace(a.token, id, { ...image, stamped: true })).json).toMatchObject({ replaces: id, stamped: false });
 
     // Refusals: the body, a kept field, nobody, another workspace's item, the request's length, the limits, the allowance.
