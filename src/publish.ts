@@ -236,6 +236,8 @@ export type DraftRow = {
   c_stamped?: number;
   s_id: string;
   image_key: string;
+  /** The step picture's confirmed SHA-256 (migration 0006), or null when it is not known; absent where src/export.ts builds rows. */
+  s_sha256?: string | null;
   image_type: ImageType;
   width: number;
   height: number;
@@ -258,7 +260,7 @@ export type DraftRow = {
 const draftSql = (stamped: boolean) => `
   SELECT t.title, t.slug, t.draft_version, t.spotlight_dim, t.theme, t.zoom AS t_zoom, t.cover, t.cta, t.end_card, t.autoplay, t.logo_key, t.logo_type,
          c.id AS c_id, c.title AS c_title, c.description AS c_description, ${stamped ? "c.stamped" : "0"} AS c_stamped,
-         s.id AS s_id, s.image_key, s.image_type, s.width, s.height, s.click_x, s.click_y, s.click_size, s.caption,
+         s.id AS s_id, s.image_key, s.sha256 AS s_sha256, s.image_type, s.width, s.height, s.click_x, s.click_y, s.click_size, s.caption,
          s.spotlight, s.notes, s.card, s.advance, s.zoom AS s_zoom
     FROM tour t
     JOIN chapter c ON c.tour_id = t.id
@@ -285,7 +287,23 @@ function cleanLink(v: unknown): Link | null {
   return { label: l.label, url };
 }
 
-export type Copy = { from: string; to: string };
+/**
+ * One picture to copy. `sha256`, on a publish's copy of a step picture: the step's confirmed hash
+ * read with the draft, recorded with the live file it becomes (migration 0039) so a later publish
+ * can tell the picture unchanged; null or absent when it is not known (the logo, an access switch).
+ */
+export type Copy = { from: string; to: string; sha256?: string | null };
+
+/**
+ * The live files of a tour that a publish may keep, by where each was copied from: the draft key
+ * and its confirmed hash at that publish, joined by a newline (sourceOf). Each file is taken at
+ * most once. Only files of the tour's own live version, in the store its setting says, are here.
+ */
+export type LiveFiles = Map<string, string[]>;
+const SHA256 = /^[0-9a-f]{64}$/;
+const sourceOf = (key: string, sha256: string) => `${key}\n${sha256}`;
+/** A step's hash as the publish records it: only a well-formed confirmed one, else null (never reused). */
+const confirmedHash = (sha: string | null | undefined): string | null => (typeof sha === "string" && SHA256.test(sha) ? sha : null);
 
 /** The snapshot's id for a draft chapter: one-way, so it says nothing about the upload behind the chapter. */
 async function publicChapterId(chapterId: string): Promise<string> {
@@ -301,11 +319,32 @@ async function publicChapterId(chapterId: string): Promise<string> {
  * are the first row's, or `tour`'s when given (src/export.ts, for a tour that has no step).
  */
 export type DraftTour = Pick<DraftRow, "title" | "spotlight_dim" | "theme" | "t_zoom" | "cover" | "cta" | "end_card" | "autoplay" | "logo_key" | "logo_type">;
-export function buildSnapshot(rows: DraftRow[], chapterIds: Map<string, string>, restricted = false, tour: DraftTour = rows[0]): { snapshot: Snapshot; copies: Copy[] } {
+/**
+ * `live`, for a publish: the tour's live files it may keep (src/publish.ts, liveFiles). A step whose
+ * draft picture and confirmed hash are those a live file was copied from keeps that file (it goes in
+ * `reused`, and is not copied); every other picture gets a fresh key, as always. Each live file is
+ * kept at most once, and only one of the store `restricted` says and of the picture's own type.
+ */
+export function buildSnapshot(
+  rows: DraftRow[],
+  chapterIds: Map<string, string>,
+  restricted = false,
+  tour: DraftTour = rows[0],
+  live: LiveFiles = new Map(),
+): { snapshot: Snapshot; copies: Copy[]; reused: string[] } {
   const t = tour;
   const legacy = legacySettings();
   const copies: Copy[] = [];
+  const reused: string[] = [];
   const chapters: SnapshotChapter[] = [];
+  const keep = (r: DraftRow): string | null => {
+    const sha = confirmedHash(r.s_sha256);
+    if (sha === null) return null;
+    const files = live.get(sourceOf(r.image_key, sha));
+    const at = files?.findIndex((k) => k.startsWith(restricted ? "v/" : "p/") && typeOfKey(k) === r.image_type) ?? -1;
+    if (files === undefined || at < 0) return null;
+    return files.splice(at, 1)[0];
+  };
   let current: string | null = null;
   for (const r of rows) {
     let ch = chapters[chapters.length - 1];
@@ -314,8 +353,10 @@ export function buildSnapshot(rows: DraftRow[], chapterIds: Map<string, string>,
       ch = { id: chapterIds.get(r.c_id) as string, title: r.c_title, description: r.c_description, steps: [] };
       chapters.push(ch);
     }
-    const image = liveKey(r.image_type, restricted);
-    copies.push({ from: r.image_key, to: image });
+    const kept = keep(r);
+    const image = kept ?? liveKey(r.image_type, restricted);
+    if (kept !== null) reused.push(kept);
+    else copies.push({ from: r.image_key, to: image, sha256: confirmedHash(r.s_sha256) });
     ch.steps.push({
       id: r.s_id,
       image,
@@ -359,7 +400,7 @@ export function buildSnapshot(rows: DraftRow[], chapterIds: Map<string, string>,
   // Every chapter of the read carries the stamp: the snapshot says so, last, so a page built from it
   // draws no second stamp. A tour with a chapter that does not (or of no step) has no such field.
   if (rows.length > 0 && rows.every((r) => r.c_stamped === 1)) snapshot.stamped = true;
-  return { snapshot, copies };
+  return { snapshot, copies, reused };
 }
 
 /** UTF-8 length of a string without encoding it. */
@@ -556,7 +597,59 @@ async function stopPublish(deps: Deps, tourId: string, publishId: string, writte
  * change of setting since the job started never puts pictures live in the wrong store.
  * Otherwise the whole batch rolls back.
  */
-function commitStatements(auth: Auth, tourId: string, publishId: string, justCopied: string[], now: number, graceMs: number): Stmt[] {
+function commitStatements(auth: Auth, tourId: string, publishId: string, justCopied: string[], now: number, graceMs: number, reuse = true): Stmt[] {
+  if (!reuse) return commitStatementsBefore0039(auth, tourId, publishId, justCopied, now, graceMs);
+  // The live files the job keeps (migration 0039): its list, read inside the batch while the job exists.
+  const kept = "SELECT value FROM json_each(coalesce((SELECT reused FROM publish_job WHERE publish_id = ? AND tour_id = ?), '[]'))";
+  return [
+    {
+      // As before 0039, and: the job's total counts its copies and the live files it keeps, every
+      // one of which must still be in this tour's live version (snapshot_object names a key for one
+      // tour only), in the store the setting says. So a file that was taken out of the live version
+      // since the job began (unpublish, delete, a switch, a takedown) is never put live again, and
+      // no key of another tour or workspace can ever be kept.
+      sql: `INSERT INTO snapshot (tour_id, data, private_data, published_at, publish_id, steps, draft_version)
+            SELECT ?, CASE WHEN g.x IS NULL THEN NULL WHEN g.pub = 1 THEN g.x ELSE ? END, CASE WHEN g.pub = 1 THEN NULL ELSE g.x END, ?, ?,
+                   (SELECT steps FROM publish_job WHERE publish_id = ?), (SELECT draft_version FROM publish_job WHERE publish_id = ?)
+              FROM (SELECT (SELECT j.data FROM publish_job j
+                         WHERE j.publish_id = ? AND j.tour_id = ?
+                           AND (SELECT count(*) FROM snapshot_object so
+                                 WHERE so.tour_id = j.tour_id AND so.image_key IN (SELECT value FROM json_each(coalesce(j.reused, '[]')))
+                                   AND (substr(so.image_key, 1, 2) = 'p/') = (SELECT access = 'public' FROM tour WHERE id = j.tour_id))
+                               = json_array_length(coalesce(j.reused, '[]'))
+                           AND (SELECT count(*) FROM public_object o
+                                 WHERE o.publish_id = ? AND o.state = 'pending' AND o.tour_id = ?
+                                   AND (o.copied = 1 OR o.image_key IN (SELECT value FROM json_each(?)))) = j.total - json_array_length(coalesce(j.reused, '[]'))
+                           AND EXISTS (SELECT 1 FROM tour WHERE id = ? AND workspace_id = ?)
+                           AND NOT EXISTS (SELECT 1 FROM access_switch w WHERE w.tour_id = j.tour_id)
+                           AND NOT EXISTS (SELECT 1 FROM public_object o JOIN tour t ON t.id = o.tour_id
+                                            WHERE o.publish_id = j.publish_id AND o.state = 'pending'
+                                              AND (substr(o.image_key, 1, 2) = 'p/') <> (t.access = 'public'))) AS x,
+                           (SELECT access = 'public' FROM tour WHERE id = ?) AS pub) g
+             WHERE true
+            ON CONFLICT (tour_id) DO UPDATE SET data = excluded.data, private_data = excluded.private_data, published_at = excluded.published_at, publish_id = excluded.publish_id,
+                                                steps = excluded.steps, draft_version = excluded.draft_version`,
+      params: [tourId, RESTRICTED_STUB, now, publishId, publishId, publishId, publishId, tourId, publishId, tourId, keyList(justCopied), tourId, auth.workspaceId, tourId],
+    },
+    // The previous version's files retire, but for those the new version keeps: they stay named by their live rows, so no clean-up ever reaches them.
+    {
+      sql: `INSERT INTO public_object (image_key, tour_id, publish_id, state, created_at, delete_after)
+            SELECT image_key, tour_id, ?, 'retired', ?, ? FROM snapshot_object WHERE tour_id = ? AND image_key NOT IN (${kept})`,
+      params: [publishId, now, now + graceMs, tourId, publishId, tourId],
+    },
+    { sql: `DELETE FROM snapshot_object WHERE tour_id = ? AND image_key NOT IN (${kept})`, params: [tourId, publishId, tourId] },
+    {
+      sql: "INSERT INTO snapshot_object (tour_id, image_key, source_key, source_sha256) SELECT tour_id, image_key, source_key, source_sha256 FROM public_object WHERE publish_id = ? AND state = 'pending' AND tour_id = ?",
+      params: [publishId, tourId],
+    },
+    { sql: "DELETE FROM public_object WHERE publish_id = ? AND state = 'pending'", params: [publishId] },
+    { sql: "DELETE FROM publish_job WHERE publish_id = ?", params: [publishId] },
+    { sql: "UPDATE tour SET status = 'published', published_at = ? WHERE id = ? AND workspace_id = ?", params: [now, tourId, auth.workspaceId] },
+  ];
+}
+
+/** The commit on a database migration 0039 has not reached: every key of the job was copied, and the whole previous version retires. */
+function commitStatementsBefore0039(auth: Auth, tourId: string, publishId: string, justCopied: string[], now: number, graceMs: number): Stmt[] {
   return [
     {
       // draft_version is the draft the job's snapshot was built from, so a later replace of a
@@ -676,7 +769,58 @@ async function readPublishBody(req: Request): Promise<{ publishId: string | null
   return { publishId, access };
 }
 
-type Started = { kind: "started"; publishId: string; total: number; steps: number; copies: Copy[] } | { kind: "joined" } | { kind: "changed" } | { kind: "answer"; res: Response };
+const BEFORE_REUSE = /(?:(?:^|: )no such column: (?:[a-z]{1,9}\.)?(?:source_key|source_sha256|reused)|has no column named (?:source_key|source_sha256|reused))(?:$|:| at offset )/;
+
+/**
+ * True for the failure of a statement on a database migration 0039 has not reached: one of its
+ * columns by name, read or written, as the two runtimes write it. Any other failure is a real one.
+ */
+export function isBeforeReuse(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (BEFORE_REUSE.test(e.message)) return true;
+  }
+  return false;
+}
+
+/** A statement with migration 0039's columns, and on a database that lacks them the same without. */
+async function beforeReuseToo<T>(withColumns: () => Promise<T>, without: () => Promise<T>): Promise<T> {
+  try {
+    return await withColumns();
+  } catch (err) {
+    if (!isBeforeReuse(err)) throw err;
+    return without();
+  }
+}
+
+/**
+ * The live files of this tour that a publish may keep (migration 0039): those its live version
+ * copied from a draft picture whose confirmed hash was known, in the store `restricted` says. Read
+ * through the tour row with the workspace, so only this tour's own files are ever offered. Empty on
+ * a database migration 0039 has not reached, and then every picture is copied as before. One call.
+ */
+async function liveFiles(deps: Deps, auth: Auth, tourId: string, restricted: boolean): Promise<LiveFiles> {
+  const files: LiveFiles = new Map();
+  let rows: { image_key: string; source_key: string; source_sha256: string }[];
+  try {
+    rows = await deps.db.all(
+      `SELECT o.image_key, o.source_key, o.source_sha256 FROM snapshot_object o JOIN tour t ON t.id = o.tour_id
+        WHERE o.tour_id = ? AND t.workspace_id = ? AND o.source_key IS NOT NULL AND o.source_sha256 IS NOT NULL
+        ORDER BY o.image_key`,
+      [tourId, auth.workspaceId],
+    );
+  } catch (err) {
+    if (isBeforeReuse(err)) return files;
+    throw err;
+  }
+  for (const r of rows) {
+    if (r.image_key.startsWith(restricted ? "v/" : "p/") !== true || !SHA256.test(r.source_sha256)) continue;
+    const at = sourceOf(r.source_key, r.source_sha256);
+    files.set(at, [...(files.get(at) ?? []), r.image_key]);
+  }
+  return files;
+}
+
+type Started = { kind: "started"; publishId: string; total: number; left: number; steps: number; copies: Copy[] } | { kind: "joined" } | { kind: "changed" } | { kind: "answer"; res: Response };
 
 /**
  * Reads the draft once, builds the snapshot and records the job (with the draft version
@@ -695,7 +839,7 @@ type Started = { kind: "started"; publishId: string; total: number; steps: numbe
  * dashboard after the decision answers "changed", and the caller decides again from the tour
  * as it is then (src/publish.ts refuses a stated setting the tour no longer has).
  */
-async function startPublish(deps: Deps, auth: Auth, tourId: string, restricted: boolean, head: Stmt[] = [], exactly: AccessBody["access"] | null = null): Promise<Started> {
+async function startPublish(deps: Deps, auth: Auth, tourId: string, restricted: boolean, head: Stmt[] = [], exactly: AccessBody["access"] | null = null, live = false): Promise<Started> {
   // On a database migration 0038 has not reached, the same read without the chapters' stamp flags (src/stamped.ts).
   const read = (stamped: boolean) => deps.db.all<DraftRow>(draftSql(stamped), [tourId, auth.workspaceId, MAX_PUBLISH_STEPS + 1]);
   const rows = await beforeStampedToo(() => read(true), () => read(false));
@@ -703,45 +847,67 @@ async function startPublish(deps: Deps, auth: Auth, tourId: string, restricted: 
   if (rows.length > MAX_PUBLISH_STEPS) return { kind: "answer", res: apiError(413, "too_large", `a tour of more than ${MAX_PUBLISH_STEPS} steps cannot be published`) };
   const chapterIds = new Map<string, string>();
   for (const r of rows) if (!chapterIds.has(r.c_id)) chapterIds.set(r.c_id, await publicChapterId(r.c_id));
-  const { snapshot, copies } = buildSnapshot(rows, chapterIds, restricted);
+  // A tour that has a live version may keep the files of its unchanged pictures (one more call);
+  // whether it still has them is checked again by the commit, inside its batch.
+  const kept = live ? await liveFiles(deps, auth, tourId, restricted) : new Map<string, string[]>();
+  const { snapshot, copies, reused } = buildSnapshot(rows, chapterIds, restricted, rows[0], kept);
   const data = JSON.stringify(snapshot);
   if (utf8Length(data) > MAX_SNAPSHOT_BYTES) return { kind: "answer", res: apiError(413, "too_large", "the tour is too large to publish") };
 
   const publishId = "pub_" + randomHex(12);
   const now = deps.now();
+  // The job's total counts every picture, kept or copied, so only a commit that knows the list
+  // of kept files (this build's) can ever find it complete.
+  const total = copies.length + reused.length;
+  const statements = (withColumns: boolean): Stmt[] => [
+    // A setting stated at a first publish (src/access.ts, planFirstPublish) goes first, so
+    // the job below is recorded only together with it, and its condition reads it.
+    ...head,
+    {
+      // The tour id comes from the tour row itself, and only while its draft is still the
+      // version that was read, so a tour deleted or changed since the draft was read
+      // fails the batch (NOT NULL) instead of starting a publish no row records, or one
+      // of a draft whose pictures a replace has since removed.
+      // The title is taken from the tour row here, not from the draft read above, so a
+      // rename that landed in between (it found no job to update) is not lost.
+      // And only while the tour's setting still says the store these keys are for and no
+      // access switch of it is in progress (src/access.ts).
+      sql: `INSERT INTO publish_job (tour_id, publish_id, data, steps, total, draft_version, created_at, touched_at${withColumns ? ", reused" : ""})
+            VALUES ((SELECT id FROM tour WHERE id = ? AND workspace_id = ? AND draft_version = ? AND access ${exactly !== null ? "= ?" : restricted ? "<> 'public'" : "= 'public'"}
+                       AND NOT EXISTS (SELECT 1 FROM access_switch w WHERE w.tour_id = tour.id)), ?,
+                    json_set(?, '$.title', (SELECT title FROM tour WHERE id = ? AND workspace_id = ?)), ?, ?, ?, ?, ?${withColumns ? ", ?" : ""})`,
+      params: [
+        tourId, auth.workspaceId, rows[0].draft_version, ...(exactly !== null ? [exactly] : []), publishId, data, tourId, auth.workspaceId, rows.length, total, rows[0].draft_version, now, now,
+        ...(withColumns ? [reused.length > 0 ? JSON.stringify(reused) : null] : []),
+      ],
+    },
+    withColumns
+      ? {
+          sql: `INSERT INTO public_object (image_key, tour_id, publish_id, state, created_at, source_key, source_sha256, seq, copied)
+                SELECT json_extract(j.value, '$[0]'), t.id, ?, 'pending', ?, json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), j.key, 0
+                  FROM json_each(?) j JOIN tour t ON t.id = ? AND t.workspace_id = ?`,
+          params: [publishId, now, JSON.stringify(copies.map((c) => [c.to, c.from, c.sha256 ?? null])), tourId, auth.workspaceId],
+        }
+      : {
+          sql: `INSERT INTO public_object (image_key, tour_id, publish_id, state, created_at, source_key, seq, copied)
+                SELECT json_extract(j.value, '$[0]'), t.id, ?, 'pending', ?, json_extract(j.value, '$[1]'), j.key, 0
+                  FROM json_each(?) j JOIN tour t ON t.id = ? AND t.workspace_id = ?`,
+          params: [publishId, now, JSON.stringify(copies.map((c) => [c.to, c.from])), tourId, auth.workspaceId],
+        },
+  ];
   try {
-    await deps.db.batch([
-      // A setting stated at a first publish (src/access.ts, planFirstPublish) goes first, so
-      // the job below is recorded only together with it, and its condition reads it.
-      ...head,
-      {
-        // The tour id comes from the tour row itself, and only while its draft is still the
-        // version that was read, so a tour deleted or changed since the draft was read
-        // fails the batch (NOT NULL) instead of starting a publish no row records, or one
-        // of a draft whose pictures a replace has since removed.
-        // The title is taken from the tour row here, not from the draft read above, so a
-        // rename that landed in between (it found no job to update) is not lost.
-        // And only while the tour's setting still says the store these keys are for and no
-        // access switch of it is in progress (src/access.ts).
-        sql: `INSERT INTO publish_job (tour_id, publish_id, data, steps, total, draft_version, created_at, touched_at)
-              VALUES ((SELECT id FROM tour WHERE id = ? AND workspace_id = ? AND draft_version = ? AND access ${exactly !== null ? "= ?" : restricted ? "<> 'public'" : "= 'public'"}
-                         AND NOT EXISTS (SELECT 1 FROM access_switch w WHERE w.tour_id = tour.id)), ?,
-                      json_set(?, '$.title', (SELECT title FROM tour WHERE id = ? AND workspace_id = ?)), ?, ?, ?, ?, ?)`,
-        params: [tourId, auth.workspaceId, rows[0].draft_version, ...(exactly !== null ? [exactly] : []), publishId, data, tourId, auth.workspaceId, rows.length, copies.length, rows[0].draft_version, now, now],
-      },
-      {
-        sql: `INSERT INTO public_object (image_key, tour_id, publish_id, state, created_at, source_key, seq, copied)
-              SELECT json_extract(j.value, '$[0]'), t.id, ?, 'pending', ?, json_extract(j.value, '$[1]'), j.key, 0
-                FROM json_each(?) j JOIN tour t ON t.id = ? AND t.workspace_id = ?`,
-        params: [publishId, now, JSON.stringify(copies.map((c) => [c.to, c.from])), tourId, auth.workspaceId],
-      },
-    ]);
+    // On a database migration 0039 has not reached, nothing can have been kept (liveFiles found
+    // nothing), and the job is recorded as before.
+    await beforeReuseToo(
+      () => deps.db.batch(statements(true)),
+      () => (reused.length > 0 ? Promise.reject(new Error("publish: kept files without migration 0039")) : deps.db.batch(statements(false))),
+    );
   } catch (err) {
     if (isUniqueViolation(err)) return { kind: "joined" };
     if (isNotNullViolation(err)) return { kind: "changed" }; // deleted, its draft or setting changed, or a switch began, since the draft was read
     throw err;
   }
-  return { kind: "started", publishId, total: copies.length, steps: rows.length, copies };
+  return { kind: "started", publishId, total, left: copies.length, steps: rows.length, copies };
 }
 
 /** The next `limit` images of a publish still to copy, and how many are left in all. */
@@ -842,7 +1008,10 @@ export function publishRoutes(app: Hono, deps: Deps): void {
     } else {
       // With a stated setting, the job is recorded only while the tour has exactly that setting.
       const exactly = body.access === null ? null : body.access.access;
-      let started = plan === null ? await startPublish(d, auth, tour.id, tour.access !== "public", [], exactly) : await startPublish(d, auth, tour.id, isRestricted(plan.access), plan.stmts, exactly);
+      let started =
+        plan === null
+          ? await startPublish(d, auth, tour.id, tour.access !== "public", [], exactly, tour.live_id !== null)
+          : await startPublish(d, auth, tour.id, isRestricted(plan.access), plan.stmts, exactly, tour.live_id !== null);
       if (started.kind === "changed") {
         // The tour is gone, or its draft moved on while the publish was starting (an upload
         // or a chapter replace committed), or its setting changed or a switch began. Nothing
@@ -860,7 +1029,10 @@ export function publishRoutes(app: Hono, deps: Deps): void {
         if (again.switching === 1) return accessSwitching();
         if (body.access !== null && plan === null && again.access !== body.access.access) return alreadySet();
         Object.assign(s, plan === null ? shown(again) : { access: plan.access, viewers: plan.viewers });
-        started = plan === null ? await startPublish(d, auth, tour.id, again.access !== "public", [], exactly) : await startPublish(d, auth, tour.id, isRestricted(plan.access), plan.stmts, exactly);
+        started =
+          plan === null
+            ? await startPublish(d, auth, tour.id, again.access !== "public", [], exactly, again.live_id !== null)
+            : await startPublish(d, auth, tour.id, isRestricted(plan.access), plan.stmts, exactly, again.live_id !== null);
         if (started.kind === "changed") return (await tourState(d, auth, tour.id)) === null ? notFound() : draftMoved();
       }
       if (started.kind === "answer") return started.res;
@@ -880,9 +1052,8 @@ export function publishRoutes(app: Hono, deps: Deps): void {
         }
       }
       if (started.kind === "started") {
-        ({ publishId, total, steps } = started);
+        ({ publishId, total, steps, left } = started);
         batch = started.copies.slice(0, room());
-        left = total;
       } else {
         // Another start of this tour won: continue the publish it began. One join at most.
         const again = await tourState(d, auth, tour.id);
@@ -918,7 +1089,11 @@ export function publishRoutes(app: Hono, deps: Deps): void {
     }
 
     try {
-      await d.db.batch(commitStatements(auth, tour.id, publishId, written, d.now(), graceOf(d)));
+      // On a database migration 0039 has not reached, the commit of before (no file can have been kept).
+      await beforeReuseToo(
+        () => d.db.batch(commitStatements(auth, tour.id, publishId, written, d.now(), graceOf(d))),
+        () => d.db.batch(commitStatements(auth, tour.id, publishId, written, d.now(), graceOf(d), false)),
+      );
     } catch {
       // The batch may have committed and only its answer been lost, or a second call of
       // the same publish may have committed it: look before undoing.

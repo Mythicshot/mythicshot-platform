@@ -428,7 +428,7 @@ describe("the takedown rule", () => {
     let del: Call;
     do del = await send(s.deps, "DELETE", `/api/v1/tours/${t.tour_id}`, { token: s.a.token });
     while (del.status === 202);
-    expect(del.status, del.text).toBe(204);
+    expect([del.status, del.json], del.text).toEqual([200, { deleted: true }]);
     for (const k of again) expect(await served(s.deps, k)).toBe(404);
     expect(await publishedFiles(s)).toEqual([]);
   });

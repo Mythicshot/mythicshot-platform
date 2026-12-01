@@ -578,7 +578,7 @@ describe("a database migration 0038 has not reached", () => {
     expect(dataOf(await pageOf(deps, slug)).stamp).toBe(true);
     await uploadWith(deps, a.token, fixtures.v2 as Json, { kind: "replace", tour_id: tourId, chapter_id: tour.committed.json.chapter_id }, { stamped: true }, 1);
 
-    expect(await before.migrate()).toEqual(["0038_stamped.sql"]);
+    expect(await before.migrate()).toEqual(["0038_stamped.sql", "0039_publish_reuse.sql"]);
     const after = await shareWith(deps, a.token, IMAGE, { stamped: true });
     expect((await getMedia(deps, a.token, after.id)).json.stamped).toBe(true);
     expect((await getMedia(deps, a.token, image.id)).json.stamped).toBe(false);

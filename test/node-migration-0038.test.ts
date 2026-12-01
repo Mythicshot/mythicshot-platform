@@ -40,7 +40,6 @@ describe("migration 0038", () => {
       const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith(".sql")).sort();
       const at = files.indexOf(NAME);
       expect(files[at - 1]).toBe("0037_jobs.sql");
-      expect(files.at(-1)).toBe(NAME);
       const before = join(root, "before");
       const upTo = join(root, "upto");
       await mkdir(before);
