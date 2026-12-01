@@ -893,6 +893,14 @@ type ReplaceTarget = { id: string; kind: MediaKind; access: Access };
 /** The fields a replace never takes: the item keeps its title and who may view it. */
 const KEPT_FIELDS = ["title", "access", "viewers"] as const;
 
+/**
+ * The most replaces of one item open at once (uploading and within MEDIA_MAX_AGE_MS); one more is
+ * refused with 409 too_many_replaces until one is finished, deleted or past its age. It keeps an
+ * item's delete within the call budget: it removes every open replace of the item in the same
+ * request, three calls each (removeClosing).
+ */
+export const MAX_OPEN_REPLACES = 3;
+
 /** The most bytes an item may have while it is restricted: RESTRICTED_SERVED_PARTS parts. */
 const RESTRICTED_BYTES = RESTRICTED_SERVED_PARTS * PART_BYTES;
 const tooLargeRestricted = () =>
@@ -966,8 +974,11 @@ async function startItem(req: Request, deps: Deps, replacing: string | null): Pr
   // file is held to that too (and checked again at the commit, for an access changed meanwhile).
   if (target !== null && isRestricted(target.access) && parts > RESTRICTED_SERVED_PARTS) return tooLargeRestricted();
 
-  const limit = await hitLimit(deps, LIMITS_MEDIA.create, await workspaceKey(auth.workspaceId));
-  if (limit.over) return tooMany(LIMITS_MEDIA.create, "started items", limit.retryAfterSeconds);
+  // A replace has a count of its own (LIMITS_MEDIA.replace), larger than the creates', so a bulk
+  // replace after an upgrade neither waits on nor holds up new items.
+  const rule = target === null ? LIMITS_MEDIA.create : LIMITS_MEDIA.replace;
+  const limit = await hitLimit(deps, rule, await workspaceKey(auth.workspaceId));
+  if (limit.over) return tooMany(rule, target === null ? "started items" : "started replaces", limit.retryAfterSeconds);
 
   // Housekeeping only: whatever goes wrong in it, this request carries on.
   try {
@@ -1003,7 +1014,11 @@ async function startItem(req: Request, deps: Deps, replacing: string | null): Pr
   // the flag its replacement stored, absent being false.
   let mark = d.stamped.value;
   const stampNow = `coalesce(${creditSql(deps.config, "q.workspace_id")} & 1, 0)`;
-  const onTarget = target === null ? "" : " AND EXISTS (SELECT 1 FROM media t WHERE t.id = ? AND t.workspace_id = ? AND t.state = 'online' AND t.kind = ?)";
+  const onTarget =
+    target === null
+      ? ""
+      : ` AND EXISTS (SELECT 1 FROM media t WHERE t.id = ? AND t.workspace_id = ? AND t.state = 'online' AND t.kind = ?)
+          AND (SELECT count(*) FROM media o WHERE o.workspace_id = ? AND o.replaces = ? AND o.state = 'uploading' AND o.created_at >= ?) < ${MAX_OPEN_REPLACES}`;
   for (let attempt = 1; ; attempt++) {
     const id = newId("med");
     const access = stated === null ? null : attempt === 1 ? stated : itemCreationAccess(deps, asked, parts);
@@ -1020,7 +1035,7 @@ async function startItem(req: Request, deps: Deps, replacing: string | null): Pr
         ...(access === null ? [] : [access.access, access.privateLinkId]),
         ...(target === null ? [] : [target.id]),
         auth.workspaceId, ...allowanceParams(deps, auth.workspaceId), ...(flag ? [auth.workspaceId] : []), d.bytes,
-        ...(target === null ? [] : [target.id, auth.workspaceId, target.kind]),
+        ...(target === null ? [] : [target.id, auth.workspaceId, target.kind, auth.workspaceId, target.id, now - MEDIA_MAX_AGE_MS]),
       ],
     });
     // On a database migration 0032 has not reached, the same statement without the workspace's own logo (beforeBrandBytes).
@@ -1063,7 +1078,12 @@ async function startItem(req: Request, deps: Deps, replacing: string | null): Pr
       return json(201, { id, parts, part_bytes: PART_BYTES, ...(access === null ? (asked === null ? {} : { access: "public", viewers: 0 }) : { access: access.access, viewers: access.viewers }), ...(d.stamped.stated ? { stamped: stored } : {}) });
     }
     // A replace's item deleted (or closed) at that moment: as one that never existed.
-    if (target !== null && (await replaceTarget(deps, auth, target.id)) === null) return noItem();
+    if (target !== null) {
+      if ((await replaceTarget(deps, auth, target.id)) === null) return noItem();
+      // The item's open replaces at their bound, at the moment of the look.
+      const open = await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media WHERE workspace_id = ? AND replaces = ? AND state = 'uploading' AND created_at >= ?", [auth.workspaceId, target.id, deps.now() - MEDIA_MAX_AGE_MS]);
+      if ((open?.n ?? 0) >= MAX_OPEN_REPLACES) return apiError(409, "too_many_replaces", `this item has ${MAX_OPEN_REPLACES} replaces open; finish or delete one of them first`);
+    }
     // A refused statement does not say why, so the usage is read. The storage answer is
     // given only when the item does not fit at the moment of the look; otherwise room
     // appeared in between (something was deleted at that moment) and the statement is
@@ -1274,13 +1294,15 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     } catch {
       console.error("delete: could not clean up the upload addresses of a deleted item; the clean-up removes them");
     }
-    // One open replace is removed now with its files (an item has one in practice); any other is
-    // removed by the sweep, as an item whose delete was cut off, and its addresses by the clean-up.
-    // Housekeeping: a failure leaves it to the sweep. Four calls, only for an item that had one.
+    // Every open replace is removed now with its files: an item has at most MAX_OPEN_REPLACES open
+    // (the replace's insert holds the bound), so one read and three calls each, the newest first. A
+    // replace already past its age, which answered as gone, may be left to the sweep as before, and
+    // the replaces' unused upload addresses to the clean-up. Housekeeping: a failure leaves them to
+    // the sweep. No call at all for an item that had none.
     if (item.open_replaces > 0) {
       try {
-        const open = await deps.db.first<{ id: string }>("SELECT id FROM media WHERE workspace_id = ? AND replaces = ? AND state = 'closing' ORDER BY created_at, id LIMIT 1", [auth.workspaceId, item.id]);
-        if (open !== null) await removeClosing(deps, auth.workspaceId, open.id);
+        const open = await deps.db.all<{ id: string }>("SELECT id FROM media WHERE workspace_id = ? AND replaces = ? AND state = 'closing' ORDER BY created_at DESC, id LIMIT ?", [auth.workspaceId, item.id, MAX_OPEN_REPLACES]);
+        for (const r of open) await removeClosing(deps, auth.workspaceId, r.id);
       } catch {
         console.error("delete: could not remove an open replace of a deleted item; the sweep removes it");
       }

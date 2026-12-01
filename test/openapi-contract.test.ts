@@ -1897,6 +1897,9 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     await deps.db.run("UPDATE workspace SET storage_allowance_bytes = 12000 WHERE id = ?", [a.workspaceId]);
     refused(await replace(a.token, id, { ...image, bytes: 5001 }), 413, "storage_full");
     await deps.db.run("UPDATE workspace SET storage_allowance_bytes = NULL WHERE id = ?", [a.workspaceId]);
+    // At most so many replaces of one item open at once: it has one open already.
+    for (let i = 0; i < 2; i++) expect((await replace(a.token, id, image)).status).toBe(201);
+    refused(await replace(a.token, id, image), 409, "too_many_replaces");
 
     // A restricted clip: its new file is held to what one restricted answer may serve, at the start
     // and at the commit. The commit's case needs a replace of 36 parts whose parts are all stored:
@@ -1914,10 +1917,12 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await api.call("POST", `/api/v1/media/${large}/commit`, { token: a.token }), 409, "too_large_to_restrict");
     refused(await replace(a.token, clip, big), 409, "too_large_to_restrict");
 
-    // At most so many starts an hour, counted with the items started.
+    // At most so many replaces an hour, counted apart from the items started.
     const key = await workspaceKey(a.workspaceId);
-    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [LIMITS_MEDIA.create.bucket, key, now - (now % LIMITS_MEDIA.create.windowMs), LIMITS_MEDIA.create.most]);
-    refused(await replace(a.token, id, image), 429, "too_many_items");
+    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [LIMITS_MEDIA.replace.bucket, key, now - (now % LIMITS_MEDIA.replace.windowMs), LIMITS_MEDIA.replace.most]);
+    const limited = await replace(a.token, id, image);
+    refused(limited, 429, "too_many_items");
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
     now += 3_600_000;
 
     // A database migration 0041 has not reached.

@@ -16,7 +16,7 @@ import { CHAPTERS_BODY_BYTES, MAX_CHAPTERS } from "../chapters.ts";
 import { EDIT_BODY_BYTES, STEPS_BODY_BYTES } from "../draft.ts";
 import { PAGE_CACHE } from "../page.ts";
 import { LIMITS } from "../manifest.ts";
-import { CLIP_MAX_DURATION_MS, CLIP_MAX_SIDE, DEFAULT_MEDIA_LIMITS, LIST_PAGE, MAX_LOOSE_CLAIMS, MEDIA_MAX_AGE_MS, PART_BYTES, PREVIEW_RULE, TITLE_MAX } from "../media.ts";
+import { CLIP_MAX_DURATION_MS, CLIP_MAX_SIDE, DEFAULT_MEDIA_LIMITS, LIST_PAGE, MAX_LOOSE_CLAIMS, MAX_OPEN_REPLACES, MEDIA_MAX_AGE_MS, PART_BYTES, PREVIEW_RULE, TITLE_MAX } from "../media.ts";
 import { MAX_OPEN_PUTS, MAX_PUTS_PER_NUMBER } from "../direct-record.ts";
 import { LIMITS_CONNECT, LIMITS_DRAFT, LIMITS_INVITE, LIMITS_MEDIA, LIMITS_STEPS, LIMITS_VIEWER } from "../rate.ts";
 import { COPY_BATCH, MAX_PUBLISH_STEPS, MAX_SNAPSHOT_BYTES, PUBLIC_CACHE, STALE_PUBLISH_MS } from "../publish.ts";
@@ -2091,7 +2091,7 @@ function paths(): OpenApiDoc["paths"] {
       delete: {
         tags: ["Items"],
         summary: "Delete a shared item",
-        description: "Removes an item, finished or not, with every part and its preview. Its public address stops working at once. 204 means nothing of it is left and its bytes no longer count. 500 cleanup_pending means it is deleted all the same, but some of its files are still to go (the store failed, or a part or preview was being sent at that moment), and it counts until they are: send the same request again.",
+        description: "Removes an item, finished or not, with every part and its preview, and its open replaces with theirs. Its public address stops working at once. 204 means nothing of it is left and its bytes no longer count. 500 cleanup_pending means it is deleted all the same, but some of its files are still to go (the store failed, or a part or preview was being sent at that moment), and it counts until they are: send the same request again.",
         operationId: "deleteMedia",
         security: TOKEN,
         parameters: [mediaId],
@@ -2237,7 +2237,7 @@ function paths(): OpenApiDoc["paths"] {
       post: {
         tags: ["Items"],
         summary: "Replace an item's file",
-        description: `Starts replacing the file of a finished image or clip of the workspace, keeping everything else about it: its id, its link and every address under it, its title, who may view it and its list of addresses, and its place in the list. The answer is a replace of its own, with its own id: send its parts with PUT /api/v1/media/{id}/parts/{n} (or straight to storage), optionally a preview with PUT /api/v1/media/{id}/preview, and finish it with POST /api/v1/media/{id}/commit, all with the replace's id and exactly as for a new item, with the same checks and limits. Until it is finished the item serves its old file. Finishing it swaps the file in one step: from then on every address of the item (its page, the file, Download, the preview and the link preview's picture, for a restricted item too) serves the new file and preview, and no address serves the old ones, which are then removed from storage. A replace sent without a preview leaves the item with none. A browser that kept a copy must ask the server again before it uses it, and gets the new file. A copy someone saved before cannot be taken back.\n\nThe new file is of the item's kind: an image stays an image (a PNG may become a JPEG) and a clip a clip (a GIF may become an MP4); its size, width, height and duration may differ. stamped works as for a new item, and the item takes what was stored, so leaving it out marks the new file as carrying no stamp. title, access and viewers are refused: the item keeps them.\n\nStorage: the new file needs room beside the old one until the replace is finished, so on a workspace with an allowance a replace that would take it over is refused with 413 storage_full; once finished, only the new file counts. A replace that is not finished is removed after ${MEDIA_MAX_AGE_MS / 3_600_000} hours, as an unfinished item is, and DELETE /api/v1/media/{id} with its id gives it up at once. Deleting the item also removes its replaces. Several replaces of one item may be open; the one finished last is the item's file. Replaces count toward the ${LIMITS_MEDIA.create.most} items a workspace may start in an hour. Available on every plan.`,
+        description: `Starts replacing the file of a finished image or clip of the workspace, keeping everything else about it: its id, its link and every address under it, its title, who may view it and its list of addresses, and its place in the list. The answer is a replace of its own, with its own id: send its parts with PUT /api/v1/media/{id}/parts/{n} (or straight to storage), optionally a preview with PUT /api/v1/media/{id}/preview, and finish it with POST /api/v1/media/{id}/commit, all with the replace's id and exactly as for a new item, with the same checks and limits. Until it is finished the item serves its old file. Finishing it swaps the file in one step: from then on every address of the item (its page, the file, Download, the preview and the link preview's picture, for a restricted item too) serves the new file and preview, and no address serves the old ones, which are then removed from storage. A replace sent without a preview leaves the item with none. A browser that kept a copy must ask the server again before it uses it, and gets the new file. A copy someone saved before cannot be taken back.\n\nThe new file is of the item's kind: an image stays an image (a PNG may become a JPEG) and a clip a clip (a GIF may become an MP4); its size, width, height and duration may differ. stamped works as for a new item, and the item takes what was stored, so leaving it out marks the new file as carrying no stamp. title, access and viewers are refused: the item keeps them.\n\nStorage: the new file needs room beside the old one until the replace is finished, so on a workspace with an allowance a replace that would take it over is refused with 413 storage_full; once finished, only the new file counts. A replace that is not finished is removed after ${MEDIA_MAX_AGE_MS / 3_600_000} hours, as an unfinished item is, and DELETE /api/v1/media/{id} with its id gives it up at once. Deleting the item also removes its open replaces. At most ${MAX_OPEN_REPLACES} replaces of one item may be open at once; the one finished last is the item's file. A workspace starts at most ${LIMITS_MEDIA.replace.most} replaces an hour, counted apart from the items it starts, so replacing every file at once after an upgrade does not hold up new items. Available on every plan.`,
         operationId: "replaceMedia",
         security: TOKEN,
         parameters: [{ ...mediaId, description: "The id of the finished item whose file is replaced." }],
@@ -2249,15 +2249,16 @@ function paths(): OpenApiDoc["paths"] {
           "401": UNAUTHORIZED,
           "404": noMedia(", or not finished (a replace or an unfinished item cannot be replaced)"),
           "409": refusal(
-            `too_large_to_restrict: the item is restricted and the new file has more than ${n(RESTRICTED_MAX_BYTES)} bytes, the most a restricted item may have here. replace_unavailable: this server's database is not upgraded yet. Nothing was made.`,
+            `too_large_to_restrict: the item is restricted and the new file has more than ${n(RESTRICTED_MAX_BYTES)} bytes, the most a restricted item may have here. too_many_replaces: the item has ${MAX_OPEN_REPLACES} replaces open; finish or delete one first. replace_unavailable: this server's database is not upgraded yet. Nothing was made.`,
             "too_large_to_restrict",
+            "too_many_replaces",
             "replace_unavailable",
           ),
           "413": answer(
             "too_large: the request body is over 4,096 bytes. media_too_large: the new file is larger than this server takes, and the answer carries the limits. storage_full: the new file does not fit beside the old one in the workspace's storage allowance; nothing was stored.",
             { oneOf: [refusalSchema("too_large"), ref("MediaTooLarge"), ref("StorageFull")] },
           ),
-          "429": { description: `This workspace already started ${LIMITS_MEDIA.create.most} items or replaces in the last hour.`, headers: retryAfter, content: refusal("", "too_many_items").content },
+          "429": { description: `This workspace already started ${LIMITS_MEDIA.replace.most} replaces in the last hour. The retry-after header says how long to wait.`, headers: retryAfter, content: refusal("", "too_many_items").content },
         },
       },
     },

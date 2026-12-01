@@ -8,7 +8,8 @@ import { describe, expect, it } from "vitest";
 import { makeDeps, makeDepsBefore, makeDirectDeps, seedAccount, seedWorkspace } from "#harness";
 import { hashToken, newId, newLinkId } from "../src/auth.ts";
 import { LATE_LANDING_MS, sweepDirect } from "../src/direct-record.ts";
-import { MEDIA_MAX_AGE_MS, PART_BYTES, onlineItemFiles, removeClosing } from "../src/media.ts";
+import { MAX_OPEN_REPLACES, MEDIA_MAX_AGE_MS, PART_BYTES, onlineItemFiles, removeClosing } from "../src/media.ts";
+import { LIMITS_MEDIA, workspaceKey } from "../src/rate.ts";
 import type { Deps } from "../src/ports.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import { MEDIA_VIEWER_COOKIE } from "../src/viewers.ts";
@@ -496,6 +497,49 @@ describe("a replace against everything else that can happen to the item", () => 
     expect((await mKeys(draftKeys)).filter((k) => k.startsWith(`m/${pending.rid}/`))).toEqual([]);
     expect(await removeClosing(deps, workspaceId, item.id)).toBe(true);
     expect(await mKeys(draftKeys)).toEqual([]);
+  });
+
+  it("an item holds at most three open replaces, and its delete removes all of them in the same request, within the call budget", async () => {
+    const { deps, draftKeys } = await makeDeps();
+    const { token } = await seedWorkspace(deps, "Acme");
+    const item = await share(deps, token, IMAGE);
+    const open: string[] = [];
+    for (let i = 0; i < MAX_OPEN_REPLACES; i++) open.push((await sendReplace(deps, token, item.id, NEW_IMAGE, { fill: i, preview: png(64, 48, 800, i) })).rid);
+    const fourth = await replace(deps, token, item.id, fileFields(NEW_IMAGE));
+    refused(fourth, 409, "too_many_replaces");
+    // Given up, one makes room again.
+    expect((await remove(deps, token, open.pop()!)).status).toBe(204);
+    open.push((await sendReplace(deps, token, item.id, NEW_IMAGE, { fill: 7 })).rid);
+    const gone = await remove(deps, token, item.id);
+    expect(gone.status).toBe(204);
+    // The item's own delete (8) and one read and three calls for each replace.
+    expect(gone.calls).toBeLessThanOrEqual(8 + 1 + 3 * MAX_OPEN_REPLACES);
+    expect(await deps.db.all("SELECT id FROM media")).toEqual([]);
+    expect(await mKeys(draftKeys)).toEqual([]);
+    expect((await usage(deps, token)).used_bytes).toBe(0);
+  });
+
+  it("replaces are counted apart from creates: either at its hourly limit leaves the other open, with retry-after", async () => {
+    const { deps } = await makeDeps();
+    const now = 1_800_000_000_000;
+    deps.now = () => now;
+    const { token, workspaceId } = await seedWorkspace(deps, "Acme");
+    const item = await share(deps, token, IMAGE);
+    const key = await workspaceKey(workspaceId);
+    const fill = (limit: { bucket: string; windowMs: number; most: number }) =>
+      deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [limit.bucket, key, now - (now % limit.windowMs), limit.most]);
+    expect(LIMITS_MEDIA.replace.most).toBe(600);
+    await fill(LIMITS_MEDIA.create);
+    refused(await create(deps, token, IMAGE), 429, "too_many_items");
+    const started = await replace(deps, token, item.id, fileFields(NEW_IMAGE));
+    expect(started.status).toBe(201);
+    expect((await remove(deps, token, started.json.id)).status).toBe(204);
+    await deps.db.run("DELETE FROM rate_counter");
+    await fill(LIMITS_MEDIA.replace);
+    const limited = await replace(deps, token, item.id, fileFields(NEW_IMAGE));
+    refused(limited, 429, "too_many_items");
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect((await create(deps, token, IMAGE)).status).toBe(201);
   });
 
   it("a replaced item deleted later takes every file with it, the moved ones included", async () => {
