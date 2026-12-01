@@ -82,7 +82,11 @@ import type { BrandLevel } from "./brand-db.ts";
 import { linksUpSql } from "./removal-rules.ts";
 import { itemCreationAccess } from "./media-access.ts";
 import { ACCESS_BODY_BYTES, creationAccess, hasAccessFields, type Access } from "./viewing.ts";
-import { STAMPED_NEEDS, beforeStampedToo, stampedField } from "./stamped.ts";
+import { STAMPED_NEEDS, beforeStampedToo, isBeforeStamped, stampedField } from "./stamped.ts";
+import { REPLACE_UNAVAILABLE, isBeforeReplace, withHome } from "./media-replace.ts";
+import { RESTRICTED_SERVED_PARTS } from "./limits.ts";
+import { matchesEtag } from "./page.ts";
+import { isRestricted } from "./viewing.ts";
 
 /** The longest request body (a part: every part but the last is exactly this long), and the most parts an item may have. */
 export { MAX_PARTS, PART_BYTES, mediaLimitsProblem };
@@ -163,9 +167,14 @@ export function partLength(bytes: number, parts: number, n: number): number {
   return n < parts - 1 ? PART_BYTES : bytes - PART_BYTES * (parts - 1);
 }
 
-/** The key of one claim's object: a part's, or (n = -1) the preview's of type `ext`. */
-export function objectKey(id: string, o: { n: number; claim: string; ext: ImageType | null }): string {
-  return o.n === PREVIEW ? `m/${id}/preview.${o.claim}.${o.ext ?? "png"}` : partKey(id, o.n, o.claim);
+/**
+ * The key of one claim's object: a part's, or (n = -1) the preview's of type `ext`. `id` is the item
+ * the claim belongs to; a claim a replace moved onto it (migration 0041) keeps its object where it was
+ * written, under the id of the replacement that wrote it, its `home`.
+ */
+export function objectKey(id: string, o: { n: number; claim: string; ext: ImageType | null; home?: string | null }): string {
+  const at = o.home ?? id;
+  return o.n === PREVIEW ? `m/${at}/preview.${o.claim}.${o.ext ?? "png"}` : partKey(at, o.n, o.claim);
 }
 
 /** The path of an item's public page: /i/<link id> for an image, /r/<link id> for a clip. */
@@ -210,27 +219,52 @@ export type ItemRow = {
   preview_type: ImageType | null;
   preview_bytes: number | null;
   preview_claim: string | null;
+  /** The current preview claim's home (migration 0041: a claim a replace moved here), or null. */
+  preview_home: string | null;
   /** Its file carries the Mythicshot stamp, as its create said (migration 0038, src/stamped.ts): 1 or 0, and 0 on a database before it. */
   stamped: number;
+  /** On a replacement (migration 0041), the id of the online item whose file it replaces; null on every other item and on a database before it. */
+  replaces: string | null;
 };
+
+/**
+ * How much of the item's columns a database has: "replace" (migration 0041: the replaced item and the
+ * preview's home), "stamped" (0038), or "before" neither.
+ */
+type ItemLevel = "replace" | "stamped" | "before";
+
+/**
+ * A read of item rows at the highest level the database has: the full columns, then on a database
+ * migration 0041 has not reached without its columns, then on one 0038 has not reached without the
+ * stamp flag too. One call on a database of this build; a failure for any other reason is a failure.
+ */
+async function atItemLevel<T>(read: (level: ItemLevel) => Promise<T>): Promise<T> {
+  try {
+    return await read("replace");
+  } catch (err) {
+    if (!isBeforeReplace(err) && !isBeforeStamped(err)) throw err;
+    return beforeStampedToo(() => read("stamped"), () => read("before"));
+  }
+}
 
 /** The current preview claim of the item row `m` in scope, one column of it. */
 const currentPreview = (column: string) => `(SELECT o.${column} FROM media_object o WHERE o.media_id = m.id AND o.n = -1 AND o.current = 1)`;
 /**
  * An item's columns. Its link id is its real one: a restricted item's is in private_link_id,
  * and its link_id then holds a name nothing ever gives out (migration 0016), which no answer
- * of this build carries. `stamped` false: for a database migration 0038 has not reached, 0 in
- * the place of the flag (beforeStampedToo).
+ * of this build carries. Below the level "replace" (atItemLevel), null in the place of the replaced
+ * item and of the preview's home, and below "stamped" 0 in the place of the flag.
  */
-const itemColumns = (stamped: boolean) => `m.id, coalesce(m.private_link_id, m.link_id) AS link_id, m.kind, m.content_type, m.bytes, m.parts, m.width, m.height, m.duration_ms, m.title, m.state, m.created_at,
+const itemColumns = (level: ItemLevel) => `m.id, coalesce(m.private_link_id, m.link_id) AS link_id, m.kind, m.content_type, m.bytes, m.parts, m.width, m.height, m.duration_ms, m.title, m.state, m.created_at,
   m.access, (SELECT count(*) FROM media_viewer v WHERE v.media_id = m.id) AS viewers,
-  ${currentPreview("ext")} AS preview_type, ${currentPreview("bytes")} AS preview_bytes, ${currentPreview("claim")} AS preview_claim, ${stamped ? "m.stamped" : "0"} AS stamped`;
+  ${currentPreview("ext")} AS preview_type, ${currentPreview("bytes")} AS preview_bytes, ${currentPreview("claim")} AS preview_claim, ${level === "before" ? "0" : "m.stamped"} AS stamped,
+  ${level === "replace" ? "m.replaces" : "NULL"} AS replaces, ${level === "replace" ? currentPreview("home") : "NULL"} AS preview_home`;
 
 /** An item of this workspace that requests may still act on: not closing, and not left unfinished past MEDIA_MAX_AGE_MS. */
 export async function loadItem(deps: Deps, auth: Auth, id: string): Promise<ItemRow | null> {
   if (!ITEM_ID.test(id)) return null;
-  const read = (stamped: boolean) => deps.db.first<ItemRow>(`SELECT ${itemColumns(stamped)} FROM media m WHERE m.id = ? AND m.workspace_id = ?`, [id, auth.workspaceId]);
-  const row = await beforeStampedToo(() => read(true), () => read(false));
+  const read = (level: ItemLevel) => deps.db.first<ItemRow>(`SELECT ${itemColumns(level)} FROM media m WHERE m.id = ? AND m.workspace_id = ?`, [id, auth.workspaceId]);
+  const row = await atItemLevel(read);
   if (row === null || row.state === "closing") return null;
   if (row.state === "uploading" && row.created_at < deps.now() - MEDIA_MAX_AGE_MS) return null;
   return row;
@@ -268,6 +302,8 @@ function itemOut(deps: Deps, row: ItemRow) {
     access: row.access,
     viewers: row.viewers,
     stamped: row.stamped === 1,
+    // Only on a replacement (migration 0041), so every other answer is the one of before.
+    ...(row.replaces === null ? {} : { replaces: row.replaces }),
   };
 }
 
@@ -276,7 +312,8 @@ function committedOut(deps: Deps, row: ItemRow) {
   return { id: row.id, link_id: row.link_id, kind: row.kind, path: mediaPath(row), link: mediaLink(deps.config, row) };
 }
 
-type ClaimRow = { n: number; claim: string; ext: ImageType | null; stored_at: number | null; claimed_at: number };
+/** One claim row as the clean-ups read it; `home` (migration 0041) only where it is read, null or absent for a claim never moved. */
+type ClaimRow = { n: number; claim: string; ext: ImageType | null; stored_at: number | null; claimed_at: number; home?: string | null };
 
 /**
  * Removes what it can of an item of this workspace that is already closing: deletes the
@@ -291,9 +328,11 @@ type ClaimRow = { n: number; claim: string; ext: ImageType | null; stored_at: nu
  */
 export async function removeClosing(deps: Deps, workspaceId: string, id: string): Promise<boolean> {
   const floor = deps.now() - CLAIM_LIFETIME_MS;
-  const rows = await deps.db.all<ClaimRow>(
-    "SELECT o.n, o.claim, o.ext, o.stored_at, o.claimed_at FROM media_object o JOIN media m ON m.id = o.media_id WHERE o.media_id = ? AND m.workspace_id = ? AND m.state = 'closing'",
-    [id, workspaceId],
+  const rows = await withHome((home) =>
+    deps.db.all<ClaimRow>(
+      `SELECT o.n, o.claim, o.ext, o.stored_at, o.claimed_at, ${home} AS home FROM media_object o JOIN media m ON m.id = o.media_id WHERE o.media_id = ? AND m.workspace_id = ? AND m.state = 'closing'`,
+      [id, workspaceId],
+    ),
   );
   if (rows.length > 0) await deps.drafts.delete(rows.map((o) => objectKey(id, o)));
   const done = rows.filter((o) => o.stored_at !== null || o.claimed_at < floor).map((o) => o.claim);
@@ -326,10 +365,12 @@ function looseClaims<T extends ClaimRow & { current: number }>(rows: T[], floor:
  */
 async function pruneClaims(deps: Deps, workspaceId: string, id: string): Promise<number> {
   const floor = deps.now() - CLAIM_LIFETIME_MS;
-  const rows = await deps.db.all<ClaimRow & { current: number }>(
-    `SELECT o.n, o.claim, o.ext, o.stored_at, o.claimed_at, o.current FROM media_object o JOIN media m ON m.id = o.media_id
-      WHERE o.media_id = ? AND m.workspace_id = ? AND m.state <> 'closing' AND o.current = 0`,
-    [id, workspaceId],
+  const rows = await withHome((home) =>
+    deps.db.all<ClaimRow & { current: number }>(
+      `SELECT o.n, o.claim, o.ext, o.stored_at, o.claimed_at, o.current, ${home} AS home FROM media_object o JOIN media m ON m.id = o.media_id
+        WHERE o.media_id = ? AND m.workspace_id = ? AND m.state <> 'closing' AND o.current = 0`,
+      [id, workspaceId],
+    ),
   );
   const loose = looseClaims(rows, floor);
   if (loose.length === 0) return 0;
@@ -614,17 +655,30 @@ function parseCreate(raw: unknown, config: Config): Declared | Response {
   return { kind, contentType, bytes: b.bytes, width: b.width, height: b.height, durationMs, title, stamped };
 }
 
-/** The headers a preview picture is answered with: its sniffed type and nothing a browser could run. */
-function previewHeaders(type: ImageType, size: number): Record<string, string> {
+/**
+ * The headers a preview picture is answered with: its sniffed type and nothing a browser could run.
+ * A browser may keep it but must ask again before each use (a 304 by its ETag, which names the
+ * preview's own object): the address stays the same when a replace gives the item a new preview, or
+ * none, so a copy kept for a while would show the old one.
+ */
+function previewHeaders(type: ImageType, etag: string): Record<string, string> {
   return {
     "content-type": PREVIEW_TYPE[type],
-    "content-length": String(size),
     "content-disposition": `inline; filename="preview.${type}"`,
-    "cache-control": "private, max-age=3600",
+    "cache-control": "private, no-cache",
+    etag,
     "x-content-type-options": "nosniff",
     "content-security-policy": "default-src 'none'; sandbox",
     "referrer-policy": "no-referrer",
   };
+}
+
+/** An ETag naming one object key: its claim makes it differ for every object an item has had. Nothing of the key can be read back from it. */
+async function keyTag(key: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`preview:${key}`)));
+  let hex = "";
+  for (const b of digest.subarray(0, 16)) hex += b.toString(16).padStart(2, "0");
+  return `"${hex}"`;
 }
 
 /** A list cursor: the last item's time and id, in base64url, opaque to the client. */
@@ -695,17 +749,20 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
   // On one 0032 has not reached, without the brand (src/workspace-brand.ts), which comes after the credit.
   // On one 0033 has not reached, without the own stamp (brandLevels, src/brand-db.ts).
   // On one 0038 has not reached, without the item's stamp flag (src/stamped.ts), around all of these.
-  const lookup = (stamped: boolean, column: boolean, brand: boolean | BrandLevel = column) => deps.db.first<ItemRow & { online_at: number | null; workspace_id: string; credit: number | null; brand: unknown }>(
-    `SELECT ${itemColumns(stamped)}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id", column)} AS credit, ${brandSql(deps.config, "m.workspace_id", brand)} AS brand FROM media m
+  const lookup = (level: ItemLevel, column: boolean, brand: boolean | BrandLevel = column) => deps.db.first<ItemRow & { online_at: number | null; workspace_id: string; credit: number | null; brand: unknown }>(
+    `SELECT ${itemColumns(level)}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id", column)} AS credit, ${brandSql(deps.config, "m.workspace_id", brand)} AS brand FROM media m
       WHERE ((m.link_id = ? AND m.access = 'public') OR (m.private_link_id = ? AND m.access <> 'public')) AND m.state = 'online'
         AND NOT EXISTS (SELECT 1 FROM user u WHERE u.status = 'disabled'
                           AND (u.workspace_id = m.workspace_id OR u.id IN (SELECT ms.user_id FROM membership ms WHERE ms.workspace_id = m.workspace_id)))${linksUpSql(deps.config, "m.workspace_id", deps.now())}`,
     [asked, asked],
   );
-  const levels = (stamped: boolean) => beforeCreditLineToo(() => brandLevels((level) => lookup(stamped, true, level)), () => lookup(stamped, false));
-  const item = await beforeStampedToo(() => levels(true), () => levels(false));
+  const levels = (level: ItemLevel) => beforeCreditLineToo(() => brandLevels((brand) => lookup(level, true, brand)), () => lookup(level, false));
+  const item = await atItemLevel(levels);
   // The second call is made for every input, with "" when there is no item, which finds nothing.
-  const parts = await deps.db.all<{ n: number; claim: string }>("SELECT n, claim FROM media_object WHERE media_id = ? AND current = 1 AND n >= 0 ORDER BY n", [item?.id ?? ""]);
+  // A part a replace moved here keeps its object under the replacement's id (its home, migration 0041).
+  const parts = await withHome((home) =>
+    deps.db.all<{ n: number; claim: string; home: string | null }>(`SELECT o.n, o.claim, ${home} AS home FROM media_object o WHERE o.media_id = ? AND o.current = 1 AND o.n >= 0 ORDER BY o.n`, [item?.id ?? ""]),
+  );
   if (item === null) return null;
   if (parts.length !== item.parts || parts.some((p, i) => p.n !== i)) return null;
   return {
@@ -720,141 +777,296 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
     title: item.title,
     sharedAt: item.online_at ?? item.created_at,
     access: item.access,
-    parts: parts.map((p) => objectKey(item.id, { n: p.n, claim: p.claim, ext: null })),
-    preview: item.preview_claim === null || item.preview_type === null ? null : { key: objectKey(item.id, { n: PREVIEW, claim: item.preview_claim, ext: item.preview_type }), type: item.preview_type },
+    parts: parts.map((p) => objectKey(item.id, { n: p.n, claim: p.claim, ext: null, home: p.home })),
+    preview: item.preview_claim === null || item.preview_type === null ? null : { key: objectKey(item.id, { n: PREVIEW, claim: item.preview_claim, ext: item.preview_type, home: item.preview_home }), type: item.preview_type },
     credit: typeof item.credit === "number" ? item.credit : 0,
     brand: item.brand ?? null,
     stamped: item.stamped === 1,
   };
 }
 
+/**
+ * The commit of a replacement `r` (its parts all stored and adding up, checked by the caller): the
+ * files of the item it names are swapped for its own in ONE batch, which takes effect only while the
+ * replacement is still open, complete and within its age, and the item is still online in the same
+ * workspace, of the same kind, and (when restricted) able to serve a file of that many parts:
+ * 1. the item's current claims (its file and preview) stop being current: from that moment no
+ *    address serves them, since every serving route reads the current claims on each request;
+ * 2. the item's file fields (type, bytes, parts, width, height, duration) and stamp flag become the
+ *    replacement's; its id, link ids, title, who may view it, its viewers and its dates stay;
+ * 3. every claim row of the replacement moves onto the item, keeping its object where it was written
+ *    (`home`, migration 0041), so its current parts and preview are now the item's;
+ * 4. the replacement's rows go (it never had viewers; the statement is there for a row someone
+ *    gave some), each only once its claims were moved.
+ * Then, as housekeeping after the answer is decided: the item's claims that are no longer current are
+ * removed, objects first (pruneClaims, as after any replaced send; the sweep finishes what fails), and
+ * the replacement's unused upload addresses are claimed and their files removed (forget).
+ *
+ * The storage allowance: until the batch the item and its replacement are both counted (the
+ * replacement's declared bytes); after it, the item's new bytes and its old claims, until those are
+ * removed. Nothing is ever counted twice and nothing is left counted once its file is gone.
+ *
+ * When the batch did not take effect: an item deleted, closed or no longer online answers as no item,
+ * and its replacement is closed and removed with it (a deleted item stays deleted); a restricted item
+ * that cannot serve that many parts answers too_large_to_restrict and the replacement stays open; a
+ * part sent again at that moment answers incomplete, as an item's commit does. At most 29 calls with
+ * the caller's 4, and the low storage mail after the answer.
+ */
+async function commitReplace(deps: Deps, auth: Auth, r: ItemRow, itemId: string): Promise<Response> {
+  const ws = auth.workspaceId;
+  const ready = `EXISTS (SELECT 1 FROM media rp WHERE rp.id = ? AND rp.workspace_id = ? AND rp.state = 'uploading' AND rp.created_at >= ? AND rp.replaces = ?
+      AND (SELECT count(*) FROM media_object o WHERE o.media_id = rp.id AND o.current = 1 AND o.n BETWEEN 0 AND rp.parts - 1) = rp.parts
+      AND (SELECT coalesce(sum(o.bytes), 0) FROM media_object o WHERE o.media_id = rp.id AND o.current = 1 AND o.n >= 0) = rp.bytes
+      AND EXISTS (SELECT 1 FROM media it WHERE it.id = rp.replaces AND it.workspace_id = rp.workspace_id AND it.state = 'online' AND it.kind = rp.kind
+                    AND (it.access = 'public' OR rp.parts <= ${RESTRICTED_SERVED_PARTS})))`;
+  const readyParams = [r.id, ws, deps.now() - MEDIA_MAX_AGE_MS, itemId];
+  // True only once this batch (or an earlier one) moved the replacement's current claims onto the item.
+  const moved = "EXISTS (SELECT 1 FROM media_object mv WHERE mv.media_id = ? AND mv.home = ? AND mv.current = 1)";
+  await deps.db.batch([
+    { sql: `UPDATE media_object SET current = 0 WHERE media_id = ? AND current = 1 AND ${ready}`, params: [itemId, ...readyParams] },
+    {
+      sql: `UPDATE media SET (content_type, bytes, parts, width, height, duration_ms, stamped) = (SELECT rp.content_type, rp.bytes, rp.parts, rp.width, rp.height, rp.duration_ms, rp.stamped FROM media rp WHERE rp.id = ?)
+             WHERE id = ? AND workspace_id = ? AND ${ready}`,
+      params: [r.id, itemId, ws, ...readyParams],
+    },
+    { sql: `UPDATE media_object SET media_id = ?, home = ? WHERE media_id = ? AND ${ready}`, params: [itemId, r.id, r.id, ...readyParams] },
+    { sql: `DELETE FROM media_viewer WHERE media_id = ? AND ${moved}`, params: [r.id, itemId, r.id] },
+    { sql: `DELETE FROM media WHERE id = ? AND workspace_id = ? AND ${moved} AND NOT EXISTS (SELECT 1 FROM media_object WHERE media_id = ?)`, params: [r.id, ws, itemId, r.id, r.id] },
+  ]);
+  const swapped = (await deps.db.first<{ n: number }>(`SELECT ${moved} AS n`, [itemId, r.id]))?.n === 1;
+  if (swapped) {
+    // The old file and preview are served by no address any more, and go now (objects first).
+    try {
+      await pruneClaims(deps, ws, itemId);
+    } catch {
+      console.error("media: could not remove the replaced files of an item; the sweep removes them");
+    }
+    // The replacement's upload addresses: none can be taken any more; those not taken are claimed and their files removed.
+    try {
+      await forget(deps, ws, { kind: "media", id: r.id });
+    } catch {
+      console.error("media: could not clean up the upload addresses of a replace; the clean-up removes them");
+    }
+    storageMailSoon(deps, ws);
+    const item = await loadItem(deps, auth, itemId);
+    if (item === null || item.state !== "online") return noItem();
+    return json(200, committedOut(deps, item));
+  }
+  // Not swapped: why, from what the two have become.
+  if ((await loadItem(deps, auth, r.id)) === null) return noItem();
+  const target = await replaceTarget(deps, auth, itemId);
+  if (target === null || target.kind !== r.kind) {
+    // The item is gone (or going): the replacement can never be committed, and goes now with its files.
+    try {
+      await deps.db.run("UPDATE media SET state = 'closing' WHERE id = ? AND workspace_id = ? AND state = 'uploading'", [r.id, ws]);
+      await forget(deps, ws, { kind: "media", id: r.id });
+      await removeClosing(deps, ws, r.id);
+    } catch {
+      console.error("media: could not remove the replace of a deleted item; the sweep removes it");
+    }
+    return noItem();
+  }
+  if (isRestricted(target.access) && r.parts > RESTRICTED_SERVED_PARTS) return tooLargeRestricted();
+  return apiError(409, "incomplete", "a part was being sent again while finishing; finish it once more");
+}
+
+/** The online item of the caller's workspace a replace names: its kind and who may view it. */
+type ReplaceTarget = { id: string; kind: MediaKind; access: Access };
+
+/** The fields a replace never takes: the item keeps its title and who may view it. */
+const KEPT_FIELDS = ["title", "access", "viewers"] as const;
+
+/** The most bytes an item may have while it is restricted: RESTRICTED_SERVED_PARTS parts. */
+const RESTRICTED_BYTES = RESTRICTED_SERVED_PARTS * PART_BYTES;
+const tooLargeRestricted = () =>
+  apiError(409, "too_large_to_restrict", `a restricted item may have at most ${RESTRICTED_BYTES} bytes on this site; send a smaller file, or make the item public before replacing its file`);
+
+/**
+ * The online item of this workspace with this id, for a replace: null for a malformed id, an id no
+ * item has, another workspace's item and an item that is not online (unfinished, a replacement,
+ * closing), all alike. One call, none for a malformed id.
+ */
+async function replaceTarget(deps: Deps, auth: Auth, id: string): Promise<ReplaceTarget | null> {
+  if (!ITEM_ID.test(id)) return null;
+  return deps.db.first<ReplaceTarget>("SELECT id, kind, access FROM media WHERE id = ? AND workspace_id = ? AND state = 'online'", [id, auth.workspaceId]);
+}
+
+/**
+ * The create of an item (POST /api/v1/media, `replacing` null) or of the replacement of an online
+ * item's file (POST /api/v1/media/:id/replace, `replacing` its id). One path for both: the same
+ * checks of the declared file, the same rate limit, sweep and storage allowance, the same rule for
+ * the stamp flag; a replacement is an item row in state 'uploading' that names the item in
+ * `replaces` (migration 0041), and is sent and committed through the item routes as any other.
+ *
+ * A replace differs in what it takes and where it is decided: the item is looked up first (another
+ * workspace's answers as one that never existed, before the body is read); the body is the file's
+ * fields alone (`kind` may be left out and is the item's; title, access and viewers are refused, the
+ * item keeps them); a restricted item takes no more parts than one restricted answer may read; and
+ * its insert holds the item online and of the same kind in the same statement, so a replace can never
+ * be started for an item deleted at that moment.
+ */
+async function startItem(req: Request, deps: Deps, replacing: string | null): Promise<Response> {
+  const auth = await requireAuth(req, deps);
+  if (auth instanceof Response) return auth;
+  // Billing (src/billing.ts): a read-only workspace cannot start this; no call without billing.
+  let healed = false;
+  const ended = await readOnlyRefusal(deps, auth.workspaceId, undefined, () => (healed = true));
+  if (ended !== null) return ended;
+  let target: ReplaceTarget | null = null;
+  if (replacing !== null) {
+    target = await replaceTarget(deps, auth, replacing);
+    if (target === null) return noItem();
+  }
+  // A body that states who may view the item may carry up to MAX_VIEWERS addresses, so it
+  // may be longer than CREATE_BODY_BYTES by up to ACCESS_BODY_BYTES; every other body is
+  // held to CREATE_BODY_BYTES exactly as before, with the same answer.
+  const overCap = () => apiError(413, "too_large", `the request is over ${CREATE_BODY_BYTES} bytes`);
+  const raw = await readCapped(req, CREATE_BODY_BYTES + ACCESS_BODY_BYTES);
+  if (raw === "too_large") return overCap();
+  let body: unknown;
+  try {
+    body = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(raw));
+  } catch {
+    return raw.byteLength > CREATE_BODY_BYTES ? overCap() : apiError(400, "bad_request", "the body is not JSON");
+  }
+  if (raw.byteLength > CREATE_BODY_BYTES && (target !== null || !hasAccessFields(body))) return overCap();
+  if (target !== null && body !== null && typeof body === "object" && !Array.isArray(body)) {
+    const b = body as Record<string, unknown>;
+    if (KEPT_FIELDS.some((f) => Object.hasOwn(b, f))) return apiError(400, "bad_request", "a replace keeps the item's title and who may view it; leave out title, access and viewers");
+    if (Object.hasOwn(b, "kind") && b.kind !== target.kind) return apiError(400, "bad_request", `kind must be "${target.kind}", the kind of the item it replaces`);
+    body = { ...b, kind: target.kind };
+  }
+  const d = parseCreate(body, deps.config);
+  if (d instanceof Response) return d;
+  const asked = target === null ? creationAccess(body as Record<string, unknown>, "an item's") : null;
+  if (asked instanceof Response) return asked;
+  const parts = partsOf(d.bytes);
+  // Decided before anything is counted or written: a restricted setting this site or this
+  // item cannot have refuses the create, and nothing of it exists.
+  const stated = itemCreationAccess(deps, asked, parts);
+  if (stated instanceof Response) return stated;
+  // A restricted item is served only while it has at most RESTRICTED_SERVED_PARTS parts: its new
+  // file is held to that too (and checked again at the commit, for an access changed meanwhile).
+  if (target !== null && isRestricted(target.access) && parts > RESTRICTED_SERVED_PARTS) return tooLargeRestricted();
+
+  const limit = await hitLimit(deps, LIMITS_MEDIA.create, await workspaceKey(auth.workspaceId));
+  if (limit.over) return tooMany(LIMITS_MEDIA.create, "started items", limit.retryAfterSeconds);
+
+  // Housekeeping only: whatever goes wrong in it, this request carries on.
+  try {
+    await sweep(deps, auth.workspaceId);
+  } catch {
+    console.error("sweep: could not look for unfinished items; will retry later");
+  }
+  // And the workspace's unused upload addresses (src/direct-record.ts): at most 3 + CREATE_SWEEP_PUTS
+  // calls, none on a site whose files are on disk, and none on a request whose billing check had to
+  // ask Stripe; it never throws.
+  if (!healed) await sweepDirectOnCreate(deps, auth.workspaceId);
+
+  // One statement checks the allowance and writes the row, whose bytes are then counted
+  // as used: a create at the same moment sees this one's, so two can never pass together.
+  // The row is written only when the workspace has no limit, or what it uses plus this
+  // item's bytes is within its allowance. Parameters, in the order they stand in the
+  // text: the row's values; the workspace id of USED_SQL; ALLOWANCE_OF_SQL's three; the
+  // item's bytes once more; for a replace, the item, its workspace and kind. With a stated
+  // setting the row is written with it (and, when restricted, its link id kept apart), and the
+  // audit row and the list follow in the same batch: the audit row fails the batch unless the
+  // row was written. A replace's row names the item, and is written only while the item is still
+  // online and of its kind: the item and its replacement are then both counted until the commit
+  // removes the old file, so a replace needs room for both.
+  const now = deps.now();
+  // The stamp flag goes into the statement only when the request says true, so every other
+  // create writes the statement of before. Even then it is stored true only while the
+  // workspace's pages show the trial stamp at this moment: the pages' own rule (creditSql of
+  // the item's own workspace, src/credit.ts), in this same statement, and RETURNING says what
+  // was stored, so the answer gives exactly that (src/stamped.ts). With who may view it stated
+  // the row goes in a batch, which tells nothing back: one read of the row's flag after it, for
+  // such a create only. On a database migration 0038 (or 0031) has not reached the flag is left
+  // out and the answer says false, which is what is stored. A replace's commit gives the item
+  // the flag its replacement stored, absent being false.
+  let mark = d.stamped.value;
+  const stampNow = `coalesce(${creditSql(deps.config, "q.workspace_id")} & 1, 0)`;
+  const onTarget = target === null ? "" : " AND EXISTS (SELECT 1 FROM media t WHERE t.id = ? AND t.workspace_id = ? AND t.state = 'online' AND t.kind = ?)";
+  for (let attempt = 1; ; attempt++) {
+    const id = newId("med");
+    const access = stated === null ? null : attempt === 1 ? stated : itemCreationAccess(deps, asked, parts);
+    if (access instanceof Response) return access; // cannot happen: decided above, and nothing it reads changed
+    const linkId = access === null ? newLinkId() : access.rowLinkId;
+    let stored = false;
+    const insertOf = (flag: boolean): Stmt => ({
+      sql: `INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, duration_ms, title, state, created_at${access === null ? "" : ", access, private_link_id"}${flag ? ", stamped" : ""}${target === null ? "" : ", replaces"})
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?${access === null ? "" : ", ?, ?"}${flag ? `, ${stampNow}` : ""}${target === null ? "" : ", ?"}
+           FROM (SELECT ${USED_SQL} AS used, ${allowanceOfSqlFor(deps)} AS allowance) r${flag ? ", (SELECT ? AS workspace_id) q" : ""}
+          WHERE ${target === null ? "r.allowance IS NULL OR r.used + ? <= r.allowance" : `(r.allowance IS NULL OR r.used + ? <= r.allowance)${onTarget}`}`,
+      params: [
+        id, auth.workspaceId, linkId, d.kind, d.contentType, d.bytes, parts, d.width, d.height, d.durationMs, d.title, now,
+        ...(access === null ? [] : [access.access, access.privateLinkId]),
+        ...(target === null ? [] : [target.id]),
+        auth.workspaceId, ...allowanceParams(deps, auth.workspaceId), ...(flag ? [auth.workspaceId] : []), d.bytes,
+        ...(target === null ? [] : [target.id, auth.workspaceId, target.kind]),
+      ],
+    });
+    // On a database migration 0032 has not reached, the same statement without the workspace's own logo (beforeBrandBytes).
+    const write = (flag: boolean) => {
+      const insert = insertOf(flag);
+      return beforeBrandBytes(insert.sql, async (sql) => {
+        if (access === null) {
+          if (!flag) return (await deps.db.run(sql, insert.params)).changes === 1;
+          const row = await deps.db.first<{ stamped: number }>(`${sql} RETURNING stamped`, insert.params);
+          stored = row?.stamped === 1;
+          return row !== null;
+        }
+        await deps.db.batch([{ sql, params: insert.params }, ...access.after(deps, auth, id, now)]);
+        if (flag) stored = (await deps.db.first<{ stamped: number }>("SELECT stamped FROM media WHERE id = ? AND workspace_id = ?", [id, auth.workspaceId]))?.stamped === 1;
+        return true;
+      });
+    };
+    let made: boolean;
+    try {
+      made = await beforeStampedToo(
+        () => write(mark),
+        () => {
+          mark = false;
+          return write(false);
+        },
+        isBeforeCreditLine,
+      );
+    } catch (err) {
+      // A link id (or, far less likely, an id) another item has: try again with fresh ones.
+      if (isUniqueViolation(err) && attempt < LINK_ATTEMPTS) continue;
+      // The audit row's guard: the allowance refused the row, so nothing was written.
+      if (access !== null && isNotNullViolation(err)) made = false;
+      // A replace on a database migration 0041 has not reached: nothing was written.
+      else if (target !== null && isBeforeReplace(err)) return apiError(409, "replace_unavailable", REPLACE_UNAVAILABLE);
+      else throw err;
+    }
+    // `stamped` only when the request stated it, after everything else, so every other answer is the one of before.
+    if (made) {
+      if (target !== null) return json(201, { id, parts, part_bytes: PART_BYTES, replaces: target.id, ...(d.stamped.stated ? { stamped: stored } : {}) });
+      return json(201, { id, parts, part_bytes: PART_BYTES, ...(access === null ? (asked === null ? {} : { access: "public", viewers: 0 }) : { access: access.access, viewers: access.viewers }), ...(d.stamped.stated ? { stamped: stored } : {}) });
+    }
+    // A replace's item deleted (or closed) at that moment: as one that never existed.
+    if (target !== null && (await replaceTarget(deps, auth, target.id)) === null) return noItem();
+    // A refused statement does not say why, so the usage is read. The storage answer is
+    // given only when the item does not fit at the moment of the look; otherwise room
+    // appeared in between (something was deleted at that moment) and the statement is
+    // tried again. Three refusals with room every time is not a state the site can
+    // reach; it is an error then, never a storage answer that would not be true.
+    const usage = await usageOf(deps, auth.workspaceId);
+    if (usage.allowance !== null && usage.used + d.bytes > usage.allowance) return storageFull(usage, d.bytes, d.kind);
+    if (attempt >= 3) throw new Error("media create refused with room to spare");
+  }
+}
+
 export function mediaRoutes(app: Hono, deps: Deps): void {
   // Start an item. 201 {id, parts, part_bytes}, and, when the request stated who may view
   // it, `access` and `viewers` (how many addresses; never the addresses) after them.
-  app.post("/api/v1/media", async (c) => {
-    const auth = await requireAuth(c.req.raw, deps);
-    if (auth instanceof Response) return auth;
-    // Billing (src/billing.ts): a read-only workspace cannot start this; no call without billing.
-    let healed = false;
-    const ended = await readOnlyRefusal(deps, auth.workspaceId, undefined, () => (healed = true));
-    if (ended !== null) return ended;
-    // A body that states who may view the item may carry up to MAX_VIEWERS addresses, so it
-    // may be longer than CREATE_BODY_BYTES by up to ACCESS_BODY_BYTES; every other body is
-    // held to CREATE_BODY_BYTES exactly as before, with the same answer.
-    const overCap = () => apiError(413, "too_large", `the request is over ${CREATE_BODY_BYTES} bytes`);
-    const raw = await readCapped(c.req.raw, CREATE_BODY_BYTES + ACCESS_BODY_BYTES);
-    if (raw === "too_large") return overCap();
-    let body: unknown;
-    try {
-      body = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(raw));
-    } catch {
-      return raw.byteLength > CREATE_BODY_BYTES ? overCap() : apiError(400, "bad_request", "the body is not JSON");
-    }
-    if (raw.byteLength > CREATE_BODY_BYTES && !hasAccessFields(body)) return overCap();
-    const d = parseCreate(body, deps.config);
-    if (d instanceof Response) return d;
-    const asked = creationAccess(body as Record<string, unknown>, "an item's");
-    if (asked instanceof Response) return asked;
-    const parts = partsOf(d.bytes);
-    // Decided before anything is counted or written: a restricted setting this site or this
-    // item cannot have refuses the create, and nothing of it exists.
-    const stated = itemCreationAccess(deps, asked, parts);
-    if (stated instanceof Response) return stated;
+  app.post("/api/v1/media", (c) => startItem(c.req.raw, deps, null));
 
-    const limit = await hitLimit(deps, LIMITS_MEDIA.create, await workspaceKey(auth.workspaceId));
-    if (limit.over) return tooMany(LIMITS_MEDIA.create, "started items", limit.retryAfterSeconds);
-
-    // Housekeeping only: whatever goes wrong in it, this request carries on.
-    try {
-      await sweep(deps, auth.workspaceId);
-    } catch {
-      console.error("sweep: could not look for unfinished items; will retry later");
-    }
-    // And the workspace's unused upload addresses (src/direct-record.ts): at most 3 + CREATE_SWEEP_PUTS
-    // calls, none on a site whose files are on disk, and none on a request whose billing check had to
-    // ask Stripe; it never throws.
-    if (!healed) await sweepDirectOnCreate(deps, auth.workspaceId);
-
-    // One statement checks the allowance and writes the row, whose bytes are then counted
-    // as used: a create at the same moment sees this one's, so two can never pass together.
-    // The row is written only when the workspace has no limit, or what it uses plus this
-    // item's bytes is within its allowance. Parameters, in the order they stand in the
-    // text: the row's values; the workspace id of USED_SQL; ALLOWANCE_OF_SQL's three; the
-    // item's bytes once more. With a stated setting the row is written with it (and, when
-    // restricted, its link id kept apart), and the audit row and the list follow in the same
-    // batch: the audit row fails the batch unless the row was written.
-    const now = deps.now();
-    // The stamp flag goes into the statement only when the request says true, so every other
-    // create writes the statement of before. Even then it is stored true only while the
-    // workspace's pages show the trial stamp at this moment: the pages' own rule (creditSql of
-    // the item's own workspace, src/credit.ts), in this same statement, and RETURNING says what
-    // was stored, so the answer gives exactly that (src/stamped.ts). With who may view it stated
-    // the row goes in a batch, which tells nothing back: one read of the row's flag after it, for
-    // such a create only. On a database migration 0038 (or 0031) has not reached the flag is left
-    // out and the answer says false, which is what is stored.
-    let mark = d.stamped.value;
-    const stampNow = `coalesce(${creditSql(deps.config, "q.workspace_id")} & 1, 0)`;
-    for (let attempt = 1; ; attempt++) {
-      const id = newId("med");
-      const access = stated === null ? null : attempt === 1 ? stated : itemCreationAccess(deps, asked, parts);
-      if (access instanceof Response) return access; // cannot happen: decided above, and nothing it reads changed
-      const linkId = access === null ? newLinkId() : access.rowLinkId;
-      let stored = false;
-      const insertOf = (flag: boolean): Stmt => ({
-        sql: `INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, duration_ms, title, state, created_at${access === null ? "" : ", access, private_link_id"}${flag ? ", stamped" : ""})
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?${access === null ? "" : ", ?, ?"}${flag ? `, ${stampNow}` : ""}
-             FROM (SELECT ${USED_SQL} AS used, ${allowanceOfSqlFor(deps)} AS allowance) r${flag ? ", (SELECT ? AS workspace_id) q" : ""}
-            WHERE r.allowance IS NULL OR r.used + ? <= r.allowance`,
-        params: [
-          id, auth.workspaceId, linkId, d.kind, d.contentType, d.bytes, parts, d.width, d.height, d.durationMs, d.title, now,
-          ...(access === null ? [] : [access.access, access.privateLinkId]),
-          auth.workspaceId, ...allowanceParams(deps, auth.workspaceId), ...(flag ? [auth.workspaceId] : []), d.bytes,
-        ],
-      });
-      // On a database migration 0032 has not reached, the same statement without the workspace's own logo (beforeBrandBytes).
-      const write = (flag: boolean) => {
-        const insert = insertOf(flag);
-        return beforeBrandBytes(insert.sql, async (sql) => {
-          if (access === null) {
-            if (!flag) return (await deps.db.run(sql, insert.params)).changes === 1;
-            const row = await deps.db.first<{ stamped: number }>(`${sql} RETURNING stamped`, insert.params);
-            stored = row?.stamped === 1;
-            return row !== null;
-          }
-          await deps.db.batch([{ sql, params: insert.params }, ...access.after(deps, auth, id, now)]);
-          if (flag) stored = (await deps.db.first<{ stamped: number }>("SELECT stamped FROM media WHERE id = ? AND workspace_id = ?", [id, auth.workspaceId]))?.stamped === 1;
-          return true;
-        });
-      };
-      let made: boolean;
-      try {
-        made = await beforeStampedToo(
-          () => write(mark),
-          () => {
-            mark = false;
-            return write(false);
-          },
-          isBeforeCreditLine,
-        );
-      } catch (err) {
-        // A link id (or, far less likely, an id) another item has: try again with fresh ones.
-        if (isUniqueViolation(err) && attempt < LINK_ATTEMPTS) continue;
-        // The audit row's guard: the allowance refused the row, so nothing was written.
-        if (access !== null && isNotNullViolation(err)) made = false;
-        else throw err;
-      }
-      // `stamped` only when the request stated it, after everything else, so every other answer is the one of before.
-      if (made) return json(201, { id, parts, part_bytes: PART_BYTES, ...(access === null ? (asked === null ? {} : { access: "public", viewers: 0 }) : { access: access.access, viewers: access.viewers }), ...(d.stamped.stated ? { stamped: stored } : {}) });
-      // A refused statement does not say why, so the usage is read. The storage answer is
-      // given only when the item does not fit at the moment of the look; otherwise room
-      // appeared in between (something was deleted at that moment) and the statement is
-      // tried again. Three refusals with room every time is not a state the site can
-      // reach; it is an error then, never a storage answer that would not be true.
-      const usage = await usageOf(deps, auth.workspaceId);
-      if (usage.allowance !== null && usage.used + d.bytes > usage.allowance) return storageFull(usage, d.bytes, d.kind);
-      if (attempt >= 3) throw new Error("media create refused with room to spare");
-    }
-  });
+  // Start a replace of an online item's file (Plan 7d, card P7): an upload of its own, sent and
+  // finished exactly as an item, whose commit swaps the item's files. 201 {id, parts, part_bytes,
+  // replaces}, the id being the replacement's.
+  app.post("/api/v1/media/:id/replace", (c) => startItem(c.req.raw, deps, c.req.param("id")));
 
   // Store part n. 204 once it is stored.
   app.put("/api/v1/media/:id/parts/:n", async (c) => {
@@ -965,6 +1177,8 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     let sum = 0;
     for (let n = 0; n < item.parts; n++) sum += stored.get(n) ?? 0;
     if (sum !== item.bytes) return incomplete(`the parts add up to ${sum} bytes, not the ${item.bytes} declared`);
+    // A replacement (migration 0041) does not go online itself: its commit swaps the item's files.
+    if (item.replaces !== null) return commitReplace(deps, auth, item, item.replaces);
 
     // Only while the item is uploading and within its age, every part has a current stored
     // claim, and those add up to the declared bytes: checked again in the statement itself.
@@ -1019,6 +1233,18 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     } catch {
       console.error("delete: could not clean up the upload addresses of a deleted item; the clean-up removes them");
     }
+    // Its open replaces (migration 0041) go with it: closed in one statement after the item, so a
+    // replace started at that moment (whose insert holds the item online) either was refused or is
+    // closed here, and no commit can swap anything into a closing item. One of them is removed now;
+    // any other is removed by the sweep, as an item whose delete was cut off. Housekeeping: on a
+    // database before 0041 there are none, and a failure leaves them to the sweep.
+    try {
+      await deps.db.run("UPDATE media SET state = 'closing' WHERE workspace_id = ? AND replaces = ? AND state = 'uploading'", [auth.workspaceId, item.id]);
+      const open = await deps.db.first<{ id: string }>("SELECT id FROM media WHERE workspace_id = ? AND replaces = ? AND state = 'closing' ORDER BY created_at, id LIMIT 1", [auth.workspaceId, item.id]);
+      if (open !== null) await removeClosing(deps, auth.workspaceId, open.id);
+    } catch (err) {
+      if (!isBeforeReplace(err)) console.error("delete: could not remove an open replace of a deleted item; the sweep removes it");
+    }
     const pending = () => apiError(500, "cleanup_pending", "the item is deleted, but some of its files could not be removed yet; delete it again to retry");
     let gone: boolean;
     try {
@@ -1044,12 +1270,12 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     const cursor = cursorText === undefined || cursorText === "" ? null : decodeCursor(cursorText);
     if (cursor === null && cursorText !== undefined && cursorText !== "") return apiError(400, "bad_cursor", "the cursor is not one this list gave");
     const after = cursor === null ? "" : " AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))";
-    const read = (stamped: boolean) =>
+    const read = (level: ItemLevel) =>
       deps.db.all<ItemRow>(
-        `SELECT ${itemColumns(stamped)} FROM media m WHERE m.workspace_id = ? AND m.kind = ? AND m.state = 'online'${after} ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
+        `SELECT ${itemColumns(level)} FROM media m WHERE m.workspace_id = ? AND m.kind = ? AND m.state = 'online'${after} ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
         [auth.workspaceId, kind, ...(cursor === null ? [] : [cursor.createdAt, cursor.createdAt, cursor.id]), LIST_PAGE + 1],
       );
-    const rows = await beforeStampedToo(() => read(true), () => read(false));
+    const rows = await atItemLevel(read);
     const page = rows.slice(0, LIST_PAGE);
     const last = page.at(-1);
     const next = rows.length > LIST_PAGE && last !== undefined ? encodeCursor(last.created_at, last.id) : null;
@@ -1072,8 +1298,11 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     const item = await loadItem(deps, auth, c.req.param("id"));
     if (item === null) return noItem();
     if (item.preview_type === null || item.preview_claim === null) return apiError(404, "not_found", "this item has no preview");
-    const file = await deps.drafts.get(objectKey(item.id, { n: PREVIEW, claim: item.preview_claim, ext: item.preview_type }));
+    const key = objectKey(item.id, { n: PREVIEW, claim: item.preview_claim, ext: item.preview_type, home: item.preview_home });
+    const headers = previewHeaders(item.preview_type, await keyTag(key));
+    if (matchesEtag(c.req.header("if-none-match") ?? null, headers.etag)) return new Response(null, { status: 304, headers });
+    const file = await deps.drafts.get(key);
     if (file === null) return apiError(404, "not_found", "this item has no preview");
-    return new Response(file.body, { status: 200, headers: previewHeaders(item.preview_type, file.size) });
+    return new Response(file.body, { status: 200, headers: { ...headers, "content-length": String(file.size) } });
   });
 }

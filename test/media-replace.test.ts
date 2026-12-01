@@ -249,7 +249,7 @@ describe("replacing a clip's file", () => {
     const whole = await send(deps, "GET", `/r/${item.link}.mp4`, { origin: T });
     expect(whole.bytes).toEqual(file);
     expect((await send(deps, "GET", `/r/${item.link}/download`, { origin: T })).bytes).toEqual(file);
-    const poster = await send(deps, "GET", `/r/${item.link}/preview`, { origin: T, headers: { "if-none-match": "*" } });
+    const poster = await send(deps, "GET", `/r/${item.link}/preview`, { origin: T });
     expect(poster.status).toBe(200);
     expect(poster.bytes).toEqual(newPoster);
     // A range asked under the old file's ETag: the whole new file, never a piece of the old one.
@@ -373,6 +373,16 @@ describe("what a replace keeps and takes", () => {
     expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media"))?.n).toBe(3);
     // Without a credential: unauthorized.
     expect((await send(deps, "POST", `/api/v1/media/${item.id}/replace`, { body: JSON.stringify(fileFields(IMAGE)), headers: JSON_HEADERS })).status).toBe(401);
+  });
+
+  it("a restricted item's new file is held to what one restricted answer may serve", async () => {
+    const { deps } = await makeDeps({ mediaClipMaxBytes: 38 * PART_BYTES });
+    const { token } = await seedWorkspace(deps, "Acme");
+    const clip = await share(deps, token, GIF);
+    await deps.db.run("UPDATE media SET access = 'me', private_link_id = link_id, link_id = ? WHERE id = ?", [newLinkId(), clip.id]);
+    const big = { ...fileFields(MP4), bytes: 35 * PART_BYTES + 1 };
+    refused(await replace(deps, token, clip.id, big), 409, "too_large_to_restrict");
+    expect((await replace(deps, token, clip.id, { ...big, bytes: 35 * PART_BYTES })).status).toBe(201);
   });
 
   it("a replacement still uploading cannot be committed half done, and a repeated commit after the swap answers as no item", async () => {
@@ -501,8 +511,10 @@ describe("a replace against everything else that can happen to the item", () => 
   });
 
   it("a change of who may view the item during a replace is kept by the swap, and the swap keeps it restricted", async () => {
-    const { deps, draftKeys } = await makeDeps();
-    const a = await seedAccount(deps);
+    // A site that can mail viewer links, as restricting an item needs.
+    const { deps, draftKeys } = await makeDeps({ siteHost: "tours.example.com" });
+    // Nobody signs in on a site without an admin.
+    const a = await seedAccount(deps, { admin: true });
     const s = await accountSession(deps, a.userId);
     const item = await share(deps, a.token, IMAGE);
     const pending = await sendReplace(deps, a.token, item.id, NEW_IMAGE);
