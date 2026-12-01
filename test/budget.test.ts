@@ -16,7 +16,8 @@ import { UPLOAD_MAX_AGE_MS } from "../src/uploads.ts";
 import { CREATE_SWEEP_PUTS, FORGET_LIMIT, LATE_LANDING_MS, MAX_OPEN_PUTS } from "../src/direct-record.ts";
 import { claimedStepKey } from "../src/object-keys.ts";
 import { FakeMailer } from "./fake-mail.ts";
-import { eventOf, notify, sessionOf, CS, SECRET, withBilling } from "./fake-stripe.ts";
+import { eventOf, notify, sessionOf, CS, SECRET, withBilling, checkoutBody } from "./fake-stripe.ts";
+import { pricesOf } from "../src/billing-prices.ts";
 import { clone, commit, createUpload, fixtures, logoPng, mp4, ORIGIN, png, putLogo, putStep, routeOf, send, sendAll, sha256Hex, stepImage, uploadTour, type Call, type Json } from "./bundle.ts";
 
 const v3 = fixtures.v3 as Json;
@@ -739,9 +740,9 @@ describe("the call budget, route by route", () => {
     expect(created.status, created.text).toBe(201);
     const session = await sessionOf(deps, owner!.user_id);
     // Subscribe: a stored checkout to look at (expired), a new one, the store, and a lost race's expire.
-    expect((await call(deps, "POST", "/api/v1/billing/checkout", { headers: session.headers })).status).toBe(200);
+    expect((await call(deps, "POST", "/api/v1/billing/checkout", { headers: { ...session.headers, "content-type": "application/json" }, body: checkoutBody("monthly") })).status).toBe(200);
     stripe.sessions.get(CS(1))!.status = "expired";
-    const second = await call(deps, "POST", "/api/v1/billing/checkout", { headers: session.headers });
+    const second = await call(deps, "POST", "/api/v1/billing/checkout", { headers: { ...session.headers, "content-type": "application/json" }, body: checkoutBody("monthly") });
     expect(second.status).toBe(200);
     expect((await call(deps, "GET", `/api/v1/billing?session_id=${CS(2)}`, { headers: session.headers })).json.checkout).toBe("open");
     // The listener: a completed checkout, a renewal that failed, and a dispute whose charge is read.
@@ -828,6 +829,8 @@ describe("the call budget, route by route", () => {
     const trial = await seedAccount(deps, { username: "trial" });
     const exempt = await seedAccount(deps, { username: "exempt" });
     await deps.db.run("UPDATE workspace SET billing_trial = 0 WHERE id = ?", [exempt.workspaceId]);
+    // The state asks for the plans' prices (kept a short time): read once first, so both requests below find them kept.
+    await pricesOf(deps);
     const onClock = await call(deps, "GET", "/api/v1/billing", { headers: (await sessionOf(deps, trial.userId)).headers });
     const plain = await call(deps, "GET", "/api/v1/billing", { headers: (await sessionOf(deps, exempt.userId)).headers });
     expect([onClock.status, plain.status]).toEqual([200, 200]);

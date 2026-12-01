@@ -20,10 +20,10 @@ export const BILLING_ALL: BillingSettings = { ...BILLING, priceIdYearly: YEARLY_
  * year, 36.00 USD a year): what a site with BILLING, BILLING_YEARLY, BILLING_ALL or
  * BILLING_PERSONAL serves its pages from (src/billing-rules.ts, offerOf).
  */
-export const OFFER_MONTHLY: Offer = { monthly: "$7 a month" };
-export const OFFER_YEARLY: Offer = { monthly: "$7 a month", yearly: "$70 a year", monthsFree: 2 };
-export const OFFER_PERSONAL: Offer = { ...OFFER_YEARLY, personal: "$36 a year" };
-export const OFFER_PERSONAL_NO_YEARLY: Offer = { monthly: "$7 a month", personal: "$36 a year" };
+export const OFFER_MONTHLY: Offer = { monthly: "$7 a month", ids: { monthly: "price_FAKE" } };
+export const OFFER_YEARLY: Offer = { monthly: "$7 a month", yearly: "$70 a year", monthsFree: 2, ids: { yearly: "price_FAKE_YEARLY", monthly: "price_FAKE" } };
+export const OFFER_PERSONAL: Offer = { ...OFFER_YEARLY, personal: "$36 a year", ids: { personal: "price_FAKE_PERSONAL", yearly: "price_FAKE_YEARLY", monthly: "price_FAKE" } };
+export const OFFER_PERSONAL_NO_YEARLY: Offer = { monthly: "$7 a month", personal: "$36 a year", ids: { personal: "price_FAKE_PERSONAL", monthly: "price_FAKE" } };
 /** The settings of a site that names no price: every plan's price is found by its lookup key. */
 export const BILLING_LOOKUP: BillingSettings = { apiKey: "rk_test_FAKE", webhookSecret: "whsec_FAKE", publishableKey: "pk_test_FAKE" };
 /** The fake's two products: Essentials (the monthly and yearly prices) and Personal. */
@@ -31,6 +31,21 @@ export const ESSENTIALS_PRODUCT = "prod_FAKE_ESSENTIALS";
 export const PERSONAL_PRODUCT = "prod_FAKE_PERSONAL";
 /** The price id the Subscribe page shows for each plan on a site with the fake's named prices. */
 export const SHOWN: Readonly<Record<"monthly" | "yearly" | "personal", string>> = { monthly: "price_FAKE", yearly: "price_FAKE_YEARLY", personal: "price_FAKE_PERSONAL" };
+/**
+ * A test's checkout body as the Subscribe page would send it: none is the monthly plan, and a body
+ * that names a plan alone gets the price id the page shows for it on a site with the fake's named
+ * prices; any other body is sent as it is.
+ */
+export function withShownPrice(body?: string): string {
+  if (body === undefined) return checkoutBody("monthly");
+  try {
+    const v = JSON.parse(body) as unknown;
+    if (v !== null && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 1 && typeof (v as { plan?: unknown }).plan === "string" && Object.hasOwn(SHOWN, (v as { plan: string }).plan)) return checkoutBody((v as { plan: "monthly" }).plan);
+  } catch {
+    // Not JSON: sent as it is.
+  }
+  return body;
+}
 /** A checkout request's body as the Subscribe page sends it: the plan, and the price id the page showed for it. */
 export function checkoutBody(plan: "monthly" | "yearly" | "personal", price: string = SHOWN[plan]): string {
   return JSON.stringify({ plan, price });

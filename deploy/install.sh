@@ -2392,6 +2392,9 @@ services:
       STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
       STRIPE_PRICE_ID_YEARLY: ${STRIPE_PRICE_ID_YEARLY:-}
       STRIPE_PRICE_ID_PERSONAL: ${STRIPE_PRICE_ID_PERSONAL:-}
+      # Optional: the plans sold (monthly,yearly,personal), monthly among them. Empty: every plan
+      # whose lookup key finds a price, or exactly the named ones on a site that names any.
+      STRIPE_PLANS: ${STRIPE_PLANS:-}
       # Where the files are kept: disk (the default) or r2, and the five R2 settings, all
       # five or none. R2_SECRET_ACCESS_KEY is a secret, like SETUP_CODE: it lives in .env only.
       FILE_STORE: ${FILE_STORE:-}

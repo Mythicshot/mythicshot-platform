@@ -39,9 +39,10 @@ import { CONNECTIONS_HTML, CONNECTIONS_JS } from "./connections.ts";
 import { SETTINGS_HTML, SETTINGS_JS } from "./settings.ts";
 import { ACCOUNT_EMAIL_HTML, ACCOUNT_EMAIL_JS } from "./account-email.ts";
 import { TERMS_HTML, TERMS_JS } from "./terms.ts";
-import { RETURN_HTML, RETURN_PERSONAL_JS, SUBSCRIBE_JS, billingScript, subscribeHtml, subscribeScript } from "./billing.ts";
+import { RETURN_HTML, RETURN_PERSONAL_JS, SUBSCRIBE_JS, billingScript, subscribeHtml } from "./billing.ts";
 import { RETURN_PATH, SUBSCRIBE_PATH, billingConfigured, offerOf } from "../billing-rules.ts";
-import { pricesOf } from "../billing-prices.ts";
+import { cachedPrices, pricesFresh, pricesOf } from "../billing-prices.ts";
+import { deferOf } from "../ports.ts";
 
 /** One dashboard page: where it is served, its document, and its own script. */
 export type DashPage = { path: string; html: string; script: { path: string; body: string } };
@@ -160,11 +161,20 @@ export function dashRoutes(app: Hono, deps: Deps): void {
     const offer = async () => offerOf(await pricesOf(deps));
     const subscribeHeaders = { ...ACCOUNT_PAGE_HEADERS, "content-security-policy": SUBSCRIBE_CSP, "content-type": HTML };
     const jsHeaders = { ...ACCOUNT_PAGE_HEADERS, "content-type": JS };
-    app.get(SUBSCRIBE_PATH, async () => new Response(dressed(subscribeHtml(await offer())), { status: 200, headers: subscribeHeaders }));
-    app.get("/dash/billing-subscribe.js", async () => new Response(subscribeScript(await offer()), { status: 200, headers: jsHeaders }));
+    // `?changed=1`: opened again after a checkout was refused for a price that changed (its sentence above the prices of now).
+    app.get(SUBSCRIBE_PATH, async (c) => new Response(dressed(subscribeHtml(await offer(), c.req.query("changed") === "1")), { status: 200, headers: subscribeHeaders }));
+    // One script for every Subscribe page: it works from the page itself (the plans and prices it carries).
+    app.get("/dash/billing-subscribe.js", serve(SUBSCRIBE_JS, JS));
     app.get(RETURN_PATH, page(RETURN_HTML));
     app.get("/dash/billing-return.js", serve(RETURN_PERSONAL_JS, JS));
-    app.get(BILLING_SCRIPT_PATH, async () => new Response(billingScript(await offer()), { status: 200, headers: jsHeaders }));
+    // The billing script is loaded on every dashboard page, so it never waits for Stripe: it answers
+    // from the prices kept (whatever their age; none kept, without amounts), and when they are not
+    // fresh it reads them after its answer, for the next page.
+    app.get(BILLING_SCRIPT_PATH, () => {
+      const kept = cachedPrices(config.billing!);
+      if (!pricesFresh(deps)) deferOf(deps)(pricesOf(deps));
+      return new Response(billingScript(kept === null ? null : offerOf(kept)), { status: 200, headers: jsHeaders });
+    });
   }
   // The brand's small mark, the same file as the tab icon, and the wordmark's two pictures:
   // the pages' own headers, but a picture's policy, so a picture opened on its own runs

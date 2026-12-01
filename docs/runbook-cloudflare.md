@@ -812,6 +812,9 @@ Only for a site with billing (the three Stripe settings `STRIPE_API_KEY`, `STRIP
 
 The restricted key `STRIPE_API_KEY` needs Prices: read for this.
 
+> [!WARNING]
+> Upgrading to this version: give `STRIPE_API_KEY` Prices: read first, or nothing is sold after the update (the log says `billing: STRIPE_API_KEY may not read prices`).
+
 ### Give a price its lookup key
 
 1. In Stripe's dashboard, in the same mode as `STRIPE_API_KEY` (test or live), open the plan's product and its price.
@@ -824,11 +827,15 @@ The restricted key `STRIPE_API_KEY` needs Prices: read for this.
 
 1. In Stripe, create the new price on the same product.
 2. Set the plan's lookup key on the new price and choose to transfer it from the old one (`transfer_lookup_key=true` through the API). The old price then has no key.
-3. Nothing to do on the site: no setting, no deploy. Within 10 minutes every page and mail states the new amount, and new checkouts use the new price. A checkout started with the old price a moment before the change, if you archive that price, is refused by Stripe; the site then reads the prices again at once and makes the checkout with the new one.
+3. Nothing to do on the site: no setting, no deploy. Within 10 minutes every page and mail states the new amount, and new checkouts use the new price. A checkout started from a page that still showed the old price is refused (409 prices_changed) and the page opens again with the new amount: nobody is charged an amount they were not shown.
 
 Existing subscribers stay on their old price at Stripe and keep their plan. If they should pay the new price, move their subscriptions in Stripe.
 
 **How to tell it worked:** the Subscribe page shows the new amount within 10 minutes.
+
+### When a price differs from what was shown
+
+The monitor's `billing-prices` check fails (and mails at once) when a checkout was charged at another price than the Subscribe page showed, or a subscription's price of its plan changed from what the site stored. Its line names the workspace's id, the subscription's id and both amounts. The usual cause is a price changed in Stripe without moving its lookup key to it: look at the subscription in Stripe, and move the key to the price you mean to sell.
 
 ### When the page says prices can't be loaded
 
@@ -836,7 +843,7 @@ The Subscribe page says "Prices can't be loaded right now. Try again in a few mi
 
 ### Sites that name their prices
 
-`STRIPE_PRICE_ID`, `STRIPE_PRICE_ID_YEARLY` and `STRIPE_PRICE_ID_PERSONAL`, the settings of earlier versions, are optional overrides: a price one of them names is that plan's price, and no lookup is made for it, so a site set up with them keeps working unchanged. A price change on such a site still needs its setting changed. To change prices in Stripe alone, give the prices their lookup keys first, then remove those settings (the vars of your install's settings) and deploy.
+`STRIPE_PRICE_ID`, `STRIPE_PRICE_ID_YEARLY` and `STRIPE_PRICE_ID_PERSONAL`, the settings of earlier versions, are optional overrides: a price one of them names is that plan's price, and no lookup is made for it. Without `STRIPE_PLANS` such a site sells exactly the plans it names, as before, though its pages now state the amounts Stripe gives and its key needs Prices: read (above). `STRIPE_PLANS` (such as `monthly,yearly,personal`) lists the plans sold: the ones it lists that no setting names are found by their lookup keys. A price change on a site that names its prices still needs its setting changed. To change prices in Stripe alone, give the prices their lookup keys first, then remove those settings (the vars of your install's settings) and deploy.
 
 ## Accounts and mail
 

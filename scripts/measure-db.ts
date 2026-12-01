@@ -76,6 +76,16 @@ export const NOW = Date.UTC(2026, 10, 1);
 /** Months shown for the tables that grow with time. */
 const SHOWN_MONTHS = [12, 36];
 
+/**
+ * What a subscriber pays and what its checkout showed (migration 0042), as src/billing.ts writes them
+ * from Stripe's read-back: ids of a real price's and product's length, the amount, currency and period.
+ * Fixed values, so no draw of the seeded generator is taken and every other row is as before.
+ */
+const PRICE_ID_SAMPLE = "price_1Uf7540x7W4K5JLaCkq7gjtQ";
+const PAID_COLUMNS = (personal: boolean) =>
+  `subscription_price_id = '${PRICE_ID_SAMPLE}', subscription_product_id = 'prod_TfftB3cKAPe0Zr', subscription_amount = ${personal ? 3600 : 700}, subscription_currency = 'usd', subscription_interval = '${personal ? "year" : "month"}', subscription_price_checked_at = ${NOW}`;
+const SHOWN_VALUES = (personal: boolean) => `'${PRICE_ID_SAMPLE}', ${personal ? 3600 : 700}, 'usd', '${personal ? "year" : "month"}'`;
+
 /** A site with billing switched on, so workspaces are written as the billing build writes them. Never used to reach anything. */
 const BILLING_ON = { apiKey: "", webhookSecret: "", priceId: "", publishableKey: "" } as unknown as BillingSettings;
 
@@ -584,7 +594,7 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
   if (paying) {
     // As src/billing.ts writes a linked subscription and its last confirmation (UPDATE, so it does not count a row).
     f.exec(
-      `UPDATE workspace SET stripe_customer_id = ?, stripe_subscription_id = ?, subscription_status = 'active', ${personal ? "subscription_plan = NULL, subscription_plan_personal = 1" : "subscription_plan = 'monthly'"}, subscription_period_end = ?, subscription_cancel_at = NULL, subscription_cancel_at_period_end = 0, subscription_ended_at = NULL, billing_checked_at = ?, billing_check_ok = 1, billing_confirmed_until = ? WHERE id = ?`,
+      `UPDATE workspace SET stripe_customer_id = ?, stripe_subscription_id = ?, subscription_status = 'active', ${personal ? "subscription_plan = NULL, subscription_plan_personal = 1" : "subscription_plan = 'monthly'"}, subscription_period_end = ?, subscription_cancel_at = NULL, subscription_cancel_at_period_end = 0, subscription_ended_at = NULL, billing_checked_at = ?, billing_check_ok = 1, billing_confirmed_until = ?, ${PAID_COLUMNS(personal)} WHERE id = ?`,
       [`cus_${rng.alnum(14)}`, `sub_${rng.alnum(24)}`, NOW + rng.int(1, 30) * DAY, NOW - rng.int(1, 3_600_000), NOW + DAY, ws],
     );
   }
@@ -769,7 +779,7 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
     const at = timeIn(rng, created, Math.min(NOW, created + 30 * DAY));
     f.put(
       "stripe_checkout",
-      `INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, paid_noted_at, plan, plan_personal) VALUES (?, ?, ?, ?, ?, ${personal ? "NULL, 1" : "'monthly', NULL"})`,
+      `INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, paid_noted_at, plan, plan_personal, price_id, price_amount, price_currency, price_interval) VALUES (?, ?, ?, ?, ?, ${personal ? "NULL, 1" : "'monthly', NULL"}, ${SHOWN_VALUES(personal)})`,
       [`cs_${rng.alnum(63)}`, ws, at, at + DAY, at + 120_000],
     );
     audit(f, rng, ctx, at, { event: "billing_checkout_started", userId: uid, workspaceId: ws }, false);

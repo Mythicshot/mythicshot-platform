@@ -209,7 +209,7 @@ export const MONITOR_LINES = {
 } as const;
 
 /** The title of each group in the subjects of its mails. */
-export const GROUP_TITLES: Readonly<Record<string, string>> = { safety: "safety copy", "timer-jobs": "timer jobs", "outgoing-mail": "outgoing mail", monitor: "monitor" };
+export const GROUP_TITLES: Readonly<Record<string, string>> = { safety: "safety copy", "timer-jobs": "timer jobs", "outgoing-mail": "outgoing mail", monitor: "monitor", "billing-prices": "billing prices" };
 
 /** The failure mail of a group other than the safety copy: the one line as its body. */
 export const needsLookMail = (title: string, line: string): MailText => ({ subject: `${productName()} ${title}: needs a look`, text: lines(line) });
@@ -249,7 +249,29 @@ export type DigestLines = {
   newAccountsTotal: number;
   changes: ({ kind: "plan"; address: string; from: string; to: string } | { kind: "cancelled"; address: string; until: number })[];
   totals: { accounts: number; paying: number; byPlan: { plan: string; n: number }[] | null };
+  /** Prices that differ from what was shown at a checkout or stored for a subscription (billing_price_mismatch): ids and amounts only. */
+  prices: { workspace: string; subscription: string; kind: "checkout" | "changed"; now: string; was: string }[];
 };
+
+/**
+ * One price difference as the digest and the billing-prices check write it: the workspace's and the
+ * subscription's ids, both amounts, and the usual cause. Ids and amounts only, never an address.
+ */
+// UNAPPROVED wording
+export function priceMismatchLine(p: DigestLines["prices"][number]): string {
+  const what = p.kind === "checkout" ? `Stripe charged ${p.now} where the Subscribe page showed ${p.was}` : `the subscription's price is now ${p.now}, it was ${p.was}`;
+  return `workspace ${p.workspace}, subscription ${p.subscription}: ${what}. Usually a price was changed in Stripe without moving its lookup key to it.`;
+}
+/** The heading of the digest's section of price differences. */
+// UNAPPROVED wording
+export const PRICE_DIFFERENCES = "Price differences";
+/** The billing-prices check's result lines. */
+// UNAPPROVED wording
+export const BILLING_PRICE_LINES = {
+  off: "billing is off",
+  ok: "every price charged is the one shown or stored",
+  failed: (n: number, first: string) => `${n === 1 ? "A price differs" : `${n} prices differ`} from what was shown or stored in the last 20 hours. ${first}`,
+} as const;
 
 /** the digest's subject on a day with no new sign-up but other lines. */
 export const DIGEST_NO_SIGNUPS_SUBJECT = (day: string) => `${productName()}: account changes on ${isoDayWords(day)}`;
@@ -292,6 +314,12 @@ export function digestMail(day: string, d: DigestLines, notCovered: string | nul
     const shown = d.changes.slice(0, DIGEST_LINES_AT_MOST);
     body.push("Plan changes", ...shown.map((c) => (c.kind === "plan" ? `- ${c.address}: ${c.from} to ${c.to}` : `- ${c.address}: cancelled, runs until ${dayWords(c.until)}`)));
     if (d.changes.length > shown.length) body.push(MORE_LINES(d.changes.length - shown.length));
+    body.push("");
+  }
+  if (d.prices.length > 0) {
+    const shown = d.prices.slice(0, DIGEST_LINES_AT_MOST);
+    body.push(PRICE_DIFFERENCES, ...shown.map((x) => `- ${priceMismatchLine(x)}`));
+    if (d.prices.length > shown.length) body.push(MORE_LINES(d.prices.length - shown.length));
     body.push("");
   }
   const split = d.totals.byPlan === null ? "" : ` (${d.totals.byPlan.map((p) => `${p.n} ${p.plan}`).join(", ")})`;

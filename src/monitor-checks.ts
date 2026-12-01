@@ -24,7 +24,10 @@
 import { JOBS, type Job } from "./job-runs.ts";
 import { stateOf } from "./jobs.ts";
 import { ALARM_AT, readMailOutcome } from "./mail-record.ts";
+import { priceMismatches } from "./monitor-digest.ts";
 import {
+  BILLING_PRICE_LINES,
+  priceMismatchLine,
   MAIL_LINES,
   NOT_SET_UP,
   testFailureWords,
@@ -556,5 +559,26 @@ export const outgoingMailCheck: Check = {
   },
 };
 
+/** How far back the billing-prices check looks: under a day, so one difference is mailed once and not again by the next day's reminder. */
+export const PRICE_MISMATCH_WINDOW_MS = 20 * HOUR;
+
+/**
+ * billing-prices (urgent): no price charged differed from what the Subscribe page showed, or from
+ * what was stored for the subscription, in the last PRICE_MISMATCH_WINDOW_MS (billing_price_mismatch
+ * rows, written once per difference). Failed names the first one's workspace and subscription ids
+ * and both amounts; the digest lists them all. Never an address.
+ */
+export const billingPricesCheck: Check = {
+  name: "billing-prices",
+  level: "urgent",
+  intervalMs: HOUR,
+  async run(ctx): Promise<Report> {
+    if (!ctx.billing) return { result: "ok", text: BILLING_PRICE_LINES.off };
+    const found = await priceMismatches(ctx.deps, ctx.now - PRICE_MISMATCH_WINDOW_MS, ctx.now + 1);
+    if (found.length === 0) return { result: "ok", text: BILLING_PRICE_LINES.ok };
+    return { result: "failed", text: BILLING_PRICE_LINES.failed(found.length, priceMismatchLine(found[0])), key: found.map((f) => f.workspace).join(",") };
+  },
+};
+
 /** The checks of round 1 that run before the mails; the sign-up digest and the monitor's own check are the monitor's (src/monitor.ts). */
-export const ROUND_ONE_CHECKS: readonly Check[] = [safetyCopyCheck, restoreTestCheck, timerJobsCheck, outgoingMailCheck];
+export const ROUND_ONE_CHECKS: readonly Check[] = [safetyCopyCheck, restoreTestCheck, timerJobsCheck, outgoingMailCheck, billingPricesCheck];

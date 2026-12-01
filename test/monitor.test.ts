@@ -110,13 +110,14 @@ describe("the monitor's core", () => {
       ["restore-test", "urgent", "ok"],
       ["timer-jobs", "urgent", "ok"],
       ["outgoing-mail", "urgent", "ok"],
+      ["billing-prices", "urgent", "ok"],
       ["monitor", "urgent", "ok"],
       ["sign-up-digest", "info", "ok"],
     ]);
     expect((await m.result("safety-copy"))?.text).toBe("not set up");
     expect((await m.result("monitor"))?.text).toBe("the monitor ran in full");
     expect(m.sent()).toEqual([]);
-    expect((await m.deps.db.all("SELECT name FROM monitor_history")).length).toBe(6);
+    expect((await m.deps.db.all("SELECT name FROM monitor_history")).length).toBe(7);
     expect(await m.deps.db.first("SELECT last_ran_at, last_ended_at FROM job_run WHERE job = 'monitor'")).toEqual({ last_ran_at: m.now(), last_ended_at: m.now() });
     expect(monitorLines(s)[0]).toBe("Monitor run done.");
   });

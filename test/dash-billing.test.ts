@@ -15,7 +15,7 @@ import { withoutSourceLine } from "./dash-checks.ts";
 import { BILLING, withBilling } from "./fake-stripe.ts";
 
 /** The page and the billing script as a site whose monthly price Stripe gives as 7.00 USD serves them (the fake's price). */
-const M7 = { monthly: "$7 a month" };
+const M7 = { monthly: "$7 a month", ids: { monthly: "price_FAKE" } };
 const SUBSCRIBE_HTML = subscribeHtml(M7);
 const BILLING_JS = billingScript(M7);
 
@@ -94,7 +94,8 @@ describe("the billing pages", () => {
     for (const w of Object.values(SUBSCRIBE_WORDS)) expect(SUBSCRIBE_HTML).toContain(w);
     expect(SUBSCRIBE_HTML).not.toMatch(/Continue to payment|Not now/);
     for (const [name, text] of Object.entries({ SUBSCRIBE_HTML, SUBSCRIBE_JS, RETURN_HTML, RETURN_JS, BILLING_JS, DASH_JS })) {
-      expect(text, name).not.toMatch(/\b(?:pk|rk|sk)_(?:test|live)|whsec_|price_FAKE/);
+      // A price id only as the page's data-price (what the checkout names), never a key or a secret.
+      expect(text.replace(/ data-price="price_[A-Za-z0-9_]+"/g, ""), name).not.toMatch(/\b(?:pk|rk|sk)_(?:test|live)|whsec_|price_FAKE/);
       expect(text, name).not.toContain(BILLING.publishableKey);
       // No inline handler: none written in a page, and none set by a script.
       if (name.endsWith("_HTML")) expect(text, name).not.toMatch(/<[^>]*\son[a-z]+\s*=/i);
@@ -106,12 +107,12 @@ describe("the billing pages", () => {
       expect(html).not.toMatch(/style="/);
     }
     // The page asks the server for the client secret and the publishable key, and mounts Stripe's form in its box.
-    expect(SUBSCRIBE_JS).toContain('Dash.api("POST", "/api/v1/billing/checkout")');
+    expect(SUBSCRIBE_JS).toContain('Dash.api("POST", "/api/v1/billing/checkout", { plan: c.plan, price: c.price })');
     expect(SUBSCRIBE_JS).toContain("createEmbeddedCheckoutPage({ clientSecret: secret })");
     expect(SUBSCRIBE_JS).toContain('checkout.mount("#checkout")');
-    expect(SUBSCRIBE_HTML).toContain('<div class="checkout" id="checkout"></div>');
-    // The secret goes into no address and no storage.
-    expect(SUBSCRIBE_JS).not.toMatch(/location|localStorage|sessionStorage|history/);
+    expect(SUBSCRIBE_HTML).toContain('<div class="checkout" id="checkout" data-plan="monthly" data-price="price_FAKE"></div>');
+    // The secret goes into no address and no storage; the only navigations are the Account page, the page again, and a reload.
+    expect(SUBSCRIBE_JS).not.toMatch(/localStorage|sessionStorage|history|location\.(?:href|search|hash)/);
   });
 
   it("framing the box for Stripe's form changed no word: the page is byte for byte as before, and its script writes no new text", async () => {
@@ -119,12 +120,14 @@ describe("the billing pages", () => {
     // and without the bar's Settings tab, which every page's bar gained later (src/dash/settings.ts).
     const settingsTab = '<a href="/settings">Settings</a>';
     expect(SUBSCRIBE_HTML.split(settingsTab)).toHaveLength(2);
-    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(withoutSourceLine(SUBSCRIBE_HTML).replace(settingsTab, "")))), (b) => b.toString(16).padStart(2, "0")).join("");
+    // The box now carries its plan and the price shown (the checkout names them): without them the page is the one of 0.1.60.
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(withoutSourceLine(SUBSCRIBE_HTML).replace(settingsTab, "").replace(' data-plan="monthly" data-price="price_FAKE"', "")))), (b) => b.toString(16).padStart(2, "0")).join("");
     expect(digest).toBe("5c1b3f6e282d55f0e0261fb4000e8a4e46bcd315726f6ed3432e8c4c7fa1cfb9");
-    // Every string the script holds: ids, types, the request, the frame's class, none of them shown,
-    // and the one sentence it may write, the page's own for a checkout refused while the prices are not known.
+    // Every string the script holds: ids, attributes, types, the request, the answers it acts on, the
+    // frame's class and the two addresses, none of them shown, and the one sentence it may write,
+    // the page's own for a checkout refused while the prices are not known.
     expect([...new Set(SUBSCRIBE_JS.match(/"[^"]*"/g))].sort()).toEqual(
-      ['"#checkout"', '"/api/v1/billing/checkout"', '"POST"', '"add"', '"checkout"', '"function"', '"mounted"', '"object"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"prices_unknown"', JSON.stringify(PRICES_UNKNOWN)].sort(),
+      ['"#checkout"', '"/account"', '"/api/v1/billing/checkout"', '"/billing/subscribe?changed=1"', '"POST"', '"add"', '"already_subscribed"', '"change"', '"checkout"', '"data-plan"', '"data-price"', '"function"', '"monthly"', '"mounted"', '"object"', '"pageshow"', '"personal"', '"plan-monthly"', '"plan-personal"', '"plan-yearly"', '"prices_changed"', '"prices_unknown"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"yearly"', '" "', '""', JSON.stringify(PRICES_UNKNOWN)].sort(),
     );
     expect(SUBSCRIBE_JS).not.toMatch(/textContent\s*=\s*"|createTextNode|innerText/);
   });

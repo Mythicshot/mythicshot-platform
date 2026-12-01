@@ -41,7 +41,8 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * the three billing settings (src/billing-rules.ts): STRIPE_API_KEY and STRIPE_WEBHOOK_SECRET
  * as secrets and STRIPE_PUBLISHABLE_KEY as a var, only on an install that bills, and the three
  * optional price overrides, STRIPE_PRICE_ID, STRIPE_PRICE_ID_YEARLY and STRIPE_PRICE_ID_PERSONAL,
- * vars, only on one that names its prices instead of finding them by their lookup keys.
+ * vars, only on one that names its prices instead of finding them by their lookup keys, and the
+ * optional STRIPE_PLANS, a var, the list of the plans sold.
  * Nor the mail settings (src/cloudflare/mail.ts): MAIL_MODE, MAIL_FROM, SMTP_HOST, SMTP_PORT and
  * SMTP_USER as vars and SMTP_PASSWORD as a secret, and the optional second server's SMTP2_HOST,
  * SMTP2_PORT and SMTP2_USER as vars and SMTP2_PASSWORD as a secret, only on an install that mails.
@@ -236,7 +237,7 @@ export function sourceUrlFromWorkerEnv(env: { SOURCE_URL?: unknown }): ReturnTyp
 }
 
 /** The billing settings from the Worker's secrets and vars (billingFromSettings): all three, or billing is off; and the optional price overrides beside them. */
-export function billingFromWorkerEnv(env: { STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown }): ReturnType<typeof billingFromSettings> {
+export function billingFromWorkerEnv(env: { STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; STRIPE_PLANS?: unknown }): ReturnType<typeof billingFromSettings> {
   return billingFromSettings({
     STRIPE_API_KEY: env.STRIPE_API_KEY,
     STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET,
@@ -244,6 +245,7 @@ export function billingFromWorkerEnv(env: { STRIPE_API_KEY?: unknown; STRIPE_WEB
     STRIPE_PUBLISHABLE_KEY: env.STRIPE_PUBLISHABLE_KEY,
     STRIPE_PRICE_ID_YEARLY: env.STRIPE_PRICE_ID_YEARLY,
     STRIPE_PRICE_ID_PERSONAL: env.STRIPE_PRICE_ID_PERSONAL,
+    STRIPE_PLANS: env.STRIPE_PLANS,
   });
 }
 

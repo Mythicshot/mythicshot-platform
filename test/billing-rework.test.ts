@@ -14,7 +14,7 @@ const BILLING_JS = billingScript({ monthly: "$7 a month" });
 import type { Deps } from "../src/ports.ts";
 import { usageOf } from "../src/usage.ts";
 import { clone, fixtures, send, uploadTour, type Json } from "./bundle.ts";
-import { BILLING, FakeStripe, eventOf, notify, sessionOf, CS, SECRET, withBilling } from "./fake-stripe.ts";
+import { BILLING, FakeStripe, eventOf, notify, sessionOf, CS, SECRET, withBilling, checkoutBody } from "./fake-stripe.ts";
 
 const T0 = 1_800_000_000_000;
 const DAY = 86_400_000;
@@ -43,7 +43,7 @@ const createUpload = (deps: Deps, token: string) => send(deps, "POST", "/api/v1/
 
 /** A Subscribe and its completed notice: the workspace holds a live subscription. */
 async function subscribed(deps: Deps, stripe: FakeStripe, ws: string, userId: string, customer: string, sub: string) {
-  const r = await send(deps, "POST", BILLING_PATHS.checkout, { headers: await headers(deps, userId) });
+  const r = await send(deps, "POST", BILLING_PATHS.checkout, { headers: { ...(await headers(deps, userId)), "content-type": "application/json" }, body: checkoutBody("monthly") });
   expect(r.status, r.text).toBe(200);
   const checkout = (await row(deps, ws))!.checkout_session_id as string;
   stripe.subscription(sub, customer, "active");
@@ -78,7 +78,7 @@ describe("H1: a stale read-back never overwrites a newer one", () => {
 
   it("a deletion of a subscription not linked yet, while a checkout is pending, is answered 500 so it is retried after the link", async () => {
     const s = await site();
-    expect((await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: await headers(s.deps, s.a.userId) })).status).toBe(200);
+    expect((await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(await headers(s.deps, s.a.userId)), "content-type": "application/json" }, body: checkoutBody("monthly") })).status).toBe(200);
     const checkout = (await row(s.deps, s.a.workspaceId))!.checkout_session_id as string;
     s.stripe.subscription("sub_A", "cus_A", "active");
     s.stripe.complete(checkout, "cus_A", "sub_A");
@@ -133,9 +133,9 @@ describe("H2: a paid checkout is never orphaned", () => {
   it("a stored checkout is replaced only after Stripe confirms it expired; an open one without a client secret is expired first", async () => {
     const s = await site();
     const h = await headers(s.deps, s.a.userId);
-    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: h });
+    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(h), "content-type": "application/json" }, body: checkoutBody("monthly") });
     s.stripe.sessions.get(CS(1))!.noSecret = true;
-    const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: h });
+    const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(h), "content-type": "application/json" }, body: checkoutBody("monthly") });
     expect(r.status).toBe(200);
     expect(s.stripe.to(`/v1/checkout/sessions/${CS(1)}/expire`).length).toBe(1);
     expect(s.stripe.sessions.get(CS(1))!.status).toBe("expired");
@@ -145,12 +145,12 @@ describe("H2: a paid checkout is never orphaned", () => {
   it("a stored checkout that turns out paid is never replaced: the subscription is read back and Subscribe answers already_subscribed", async () => {
     const s = await site();
     const h = await headers(s.deps, s.a.userId);
-    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: h });
+    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(h), "content-type": "application/json" }, body: checkoutBody("monthly") });
     s.stripe.subscription("sub_A", "cus_A", "active");
     s.stripe.complete(CS(1), "cus_A", "sub_A");
     // Past its expiry here, so it is not offered again, and the GET would not be enough.
     s.advance(2 * 60 * 60 * 1000);
-    const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: await headers(s.deps, s.a.userId) });
+    const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(await headers(s.deps, s.a.userId)), "content-type": "application/json" }, body: checkoutBody("monthly") });
     expect([r.status, r.json.error]).toEqual([409, "already_subscribed"]);
     expect(s.stripe.sessions.size).toBe(1);
     expect(await row(s.deps, s.a.workspaceId)).toMatchObject({ subscription_status: "active", stripe_subscription_id: "sub_A", stripe_customer_id: "cus_A" });
@@ -159,10 +159,10 @@ describe("H2: a paid checkout is never orphaned", () => {
   it("when Stripe gives no definite answer about the stored checkout, no new checkout is made", async () => {
     const s = await site();
     const h = await headers(s.deps, s.a.userId);
-    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: h });
+    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(h), "content-type": "application/json" }, body: checkoutBody("monthly") });
     s.stripe.failing.add(`/v1/checkout/sessions/${CS(1)}`);
     s.stripe.failing.add(`/v1/checkout/sessions/${CS(1)}/expire`);
-    const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: h });
+    const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(h), "content-type": "application/json" }, body: checkoutBody("monthly") });
     expect([r.status, r.json.error]).toEqual([502, "stripe_unavailable"]);
     expect(s.stripe.sessions.size).toBe(1);
   });
@@ -170,7 +170,7 @@ describe("H2: a paid checkout is never orphaned", () => {
   it("the checkout expires after the shortest time Stripe allows, at least 30 minutes, and is not offered again past it", async () => {
     const s = await site();
     const h = await headers(s.deps, s.a.userId);
-    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: h });
+    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(h), "content-type": "application/json" }, body: checkoutBody("monthly") });
     const form = Object.fromEntries(s.stripe.to("/v1/checkout/sessions")[0].form!);
     const at = Number(form.expires_at);
     // 0.1.58: the start of the minute plus 33 minutes, so always at least 32 minutes ahead.
@@ -178,16 +178,16 @@ describe("H2: a paid checkout is never orphaned", () => {
     expect(at - T0 / 1000).toBeLessThanOrEqual(33 * 60);
     s.advance(31 * 60 * 1000);
     s.stripe.sessions.get(CS(1))!.status = "expired";
-    const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: h });
+    const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(h), "content-type": "application/json" }, body: checkoutBody("monthly") });
     expect(r.json.client_secret).toBe(SECRET(2));
   });
 
   it("a completed checkout this site made still finds its workspace after the pending checkout moved on, and a second one is audited and shown to the admin", async () => {
     const s = await site();
     const h = await headers(s.deps, s.a.userId);
-    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: h });
+    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(h), "content-type": "application/json" }, body: checkoutBody("monthly") });
     s.stripe.sessions.get(CS(1))!.noSecret = true;
-    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: h });
+    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(h), "content-type": "application/json" }, body: checkoutBody("monthly") });
     expect((await row(s.deps, s.a.workspaceId))!.checkout_session_id).toBe(CS(2));
     // The first was paid after all (Stripe's expire raced the payment).
     s.stripe.subscription("sub_A", "cus_A", "active");
@@ -302,9 +302,9 @@ describe("M5: rate limits on the routes that ask Stripe", () => {
     const h = await headers(s.deps, s.a.userId);
     let last = 0;
     // 0.1.76: the open checkout offered again is counted apart (LIMITS_BILLING.checkoutReuse), so 25 presses all get it.
-    for (let i = 0; i < 25; i++) last = (await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: h })).status;
+    for (let i = 0; i < 25; i++) last = (await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(h), "content-type": "application/json" }, body: checkoutBody("monthly") })).status;
     expect(last).toBe(200);
-    for (let i = 0; i < 100; i++) last = (await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: h })).status;
+    for (let i = 0; i < 100; i++) last = (await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(h), "content-type": "application/json" }, body: checkoutBody("monthly") })).status;
     expect(last).toBe(429);
     for (let i = 0; i < 35; i++) last = (await send(s.deps, "POST", BILLING_PATHS.portal, { headers: h })).status;
     expect(last).toBe(429);
@@ -312,7 +312,7 @@ describe("M5: rate limits on the routes that ask Stripe", () => {
     expect(last).toBe(429);
     expect((await send(s.deps, "GET", BILLING_PATHS.state, { headers: h })).status).toBe(200);
     // B has counts of its own.
-    expect((await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: await headers(s.deps, s.b.userId) })).status).toBe(200);
+    expect((await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(await headers(s.deps, s.b.userId)), "content-type": "application/json" }, body: checkoutBody("monthly") })).status).toBe(200);
     // The return page asks about the checkout only a few times and backs off.
     expect(RETURN_JS).toMatch(/CHECKOUT_ASKS = [1-5];/);
     expect(RETURN_JS).toContain("Math.min(");
@@ -332,7 +332,7 @@ describe("the small items", () => {
 
   it("Stripe's return address is the configured app address, never the request's host", async () => {
     const s = await site();
-    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(await headers(s.deps, s.a.userId)), origin: "https://evil.example.net" }, origin: "https://evil.example.net" });
+    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(await headers(s.deps, s.a.userId)), origin: "https://evil.example.net", "content-type": "application/json" }, body: checkoutBody("monthly"), origin: "https://evil.example.net" });
     const form = Object.fromEntries(s.stripe.to("/v1/checkout/sessions")[0].form!);
     expect(form.return_url).toBe("https://tours.example.com/billing/return?session_id={CHECKOUT_SESSION_ID}");
   });
@@ -352,7 +352,7 @@ describe("the small items", () => {
 
   it("a checkout whose payment is still being confirmed keeps the return page on Confirming; a run-out trial has its own approved words", async () => {
     const s = await site();
-    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: await headers(s.deps, s.a.userId) });
+    await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(await headers(s.deps, s.a.userId)), "content-type": "application/json" }, body: checkoutBody("monthly") });
     s.stripe.subscription("sub_A", "cus_A", "incomplete");
     s.stripe.complete(CS(1), "cus_A", "sub_A");
     await notify(s.deps, eventOf("checkout.session.completed", { id: CS(1), client_reference_id: s.a.workspaceId, customer: "cus_A", subscription: "sub_A", payment_status: "unpaid" }));

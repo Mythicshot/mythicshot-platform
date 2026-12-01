@@ -9,7 +9,7 @@ import { BILLING_PATHS, missingAllowsRemoval } from "../src/billing.ts";
 import { billingFromSettings } from "../src/billing-rules.ts";
 import type { Deps } from "../src/ports.ts";
 import { clone, fixtures, send, uploadTour, type Json } from "./bundle.ts";
-import { FakeStripe, eventOf, notify, sessionOf, CS, SECRET, withBilling } from "./fake-stripe.ts";
+import { FakeStripe, eventOf, notify, sessionOf, CS, SECRET, withBilling, checkoutBody } from "./fake-stripe.ts";
 
 const T0 = 1_800_000_000_000;
 const DAY = 86_400_000;
@@ -30,7 +30,7 @@ async function site() {
 }
 const row = (deps: Deps, id: string) => deps.db.first<Json>("SELECT * FROM workspace WHERE id = ?", [id]);
 const h = async (deps: Deps, userId: string) => (await sessionOf(deps, userId)).headers;
-const checkout = async (deps: Deps, userId: string) => send(deps, "POST", BILLING_PATHS.checkout, { headers: await h(deps, userId) });
+const checkout = async (deps: Deps, userId: string) => send(deps, "POST", BILLING_PATHS.checkout, { headers: { ...(await h(deps, userId)), "content-type": "application/json" }, body: checkoutBody("monthly") });
 
 async function subscribed(s: Awaited<ReturnType<typeof site>>, ws: string, userId: string, customer: string, sub: string) {
   expect((await checkout(s.deps, userId)).status).toBe(200);

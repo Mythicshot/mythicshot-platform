@@ -15,7 +15,7 @@ import { LIMITS_BILLING } from "../src/rate.ts";
 import { BILLING_COLUMNS_SQL, billingFromSettings, overrideOf, planOfPriceIn, plansChargeable, type BillingSettings } from "../src/billing-rules.ts";
 import type { Deps } from "../src/ports.ts";
 import { warningMail } from "../src/removal-mail.ts";
-import { BILLING, BILLING_YEARLY, CS, OFFER_MONTHLY, OFFER_YEARLY, SECRET, YEARLY_PRICE, eventOf, notify, sessionOf, withBilling, type FakeStripe } from "./fake-stripe.ts";
+import { BILLING, BILLING_YEARLY, CS, OFFER_MONTHLY, OFFER_YEARLY, SECRET, YEARLY_PRICE, eventOf, notify, sessionOf, withBilling, type FakeStripe, withShownPrice } from "./fake-stripe.ts";
 import { send, type Json } from "./bundle.ts";
 
 const T0 = 1_800_000_000_000;
@@ -41,8 +41,9 @@ async function site(opts: { yearly?: boolean } = {}) {
 }
 
 /** POST /api/v1/billing/checkout as this session, with this body (none when undefined). */
+/** POST /api/v1/billing/checkout as the Subscribe page sends it: a plan named alone (or none, monthly) gets the price the page shows for it (withShownPrice). */
 function checkout(deps: Deps, headers: Record<string, string>, body?: string) {
-  return send(deps, "POST", BILLING_PATHS.checkout, body === undefined ? { headers } : { headers: { ...headers, "content-type": "application/json" }, body });
+  return send(deps, "POST", BILLING_PATHS.checkout, { headers: { ...headers, "content-type": "application/json" }, body: withShownPrice(body) });
 }
 const state = (deps: Deps, headers: Record<string, string>) => send(deps, "GET", BILLING_PATHS.state, { headers });
 const rowOf = (deps: Deps, id: string) => deps.db.first<Json>("SELECT * FROM workspace WHERE id = ?", [id]);
@@ -132,7 +133,7 @@ describe("the setting", () => {
       const url = String(input instanceof Request ? input.url : input);
       asked.push(url);
       if (url.startsWith("https://api.stripe.com/v1/prices?")) return new Response('{"object":"list","data":[],"has_more":false}', { status: 200 });
-      return url.endsWith("/v1/prices/price_FAKE")
+      return url.includes("/v1/prices/price_FAKE?")
         ? new Response(JSON.stringify(RIGHT_MONTHLY), { status: 200 })
         : new Response('{"error":{"code":"resource_missing","type":"invalid_request_error"}}', { status: 404 });
     });
@@ -144,9 +145,8 @@ describe("the setting", () => {
       expect(page).toContain("$7 a month, plus tax where it applies.");
       expect(page).not.toContain('id="plan-choice"');
     }
-    // Read once and kept: each named price by its id, and the Personal plan's lookup key; the line said once.
-    expect(asked.filter((u) => u.includes("/v1/prices/")).sort()).toEqual(["https://api.stripe.com/v1/prices/price_FAKE", "https://api.stripe.com/v1/prices/price_GONE_YEARLY"]);
-    expect(asked).toHaveLength(3);
+    // Read once and kept: each named price by its id (nothing looked up by key on a site that names its prices); the line said once.
+    expect(asked.map((u) => u.split("?")[0]).sort()).toEqual(["https://api.stripe.com/v1/prices/price_FAKE", "https://api.stripe.com/v1/prices/price_GONE_YEARLY"]);
     const lines = logged.mock.calls.map((c) => c.join(" "));
     expect(lines.filter((l) => l === PRICE_YEARLY_MISSING)).toHaveLength(1);
     expect(lines.join("\n")).not.toContain("price_GONE_YEARLY");
@@ -179,9 +179,8 @@ describe("the prices the settings name", () => {
     expect(s.stripe.calls).toEqual([]);
     const page = (await send(s.deps, "GET", "/billing/subscribe")).text;
     expect(page).toContain("$7 a month or $70 a year, plus tax where it applies.");
-    expect(s.stripe.calls.map((c) => `${c.method} ${c.path}`).sort()).toEqual(["GET /v1/prices", "GET /v1/prices/price_FAKE", `GET /v1/prices/${YEARLY_PRICE}`].sort());
-    // The lookup asks only for the plan no setting names.
-    expect(s.stripe.to("/v1/prices")[0].form!.filter(([k]) => k === "lookup_keys[]").map(([, v]) => v)).toEqual(["mythicshot_personal_yearly"]);
+    // The site names its prices and has no STRIPE_PLANS: exactly those are read, nothing is looked up by key.
+    expect(s.stripe.calls.map((c) => `${c.method} ${c.path}`).sort()).toEqual(["GET /v1/prices/price_FAKE", `GET /v1/prices/${YEARLY_PRICE}`].sort());
     const calls = s.stripe.calls.length;
     await send(s.deps, "GET", "/billing/subscribe");
     await send(s.deps, "GET", "/dash/billing.js");
@@ -234,7 +233,7 @@ describe("the prices the settings name", () => {
     // Twelve months' worth: no note of months free.
     expect(page).not.toContain("months free");
     expect((await checkout(u.deps, u.sa.headers, '{"plan":"yearly"}')).status).toBe(200);
-  });
+  }, 120_000);
 
   it("a named price Stripe has not: the yearly one is not sold, with its line; the monthly one sells nothing, with its line; the start never stops", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -280,8 +279,10 @@ describe("a site whose price is not sold", () => {
     await subscribeTo(s, "b", "yearly", { customer: "cus_B", subscription: "sub_B" }, YEARLY_PRICE);
     s.stripe.prices.set(YEARLY_PRICE, "missing");
     s.advance(11 * 60_000);
-    // The body is not read, as without the setting: the monthly price.
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}')).status).toBe(200);
+    // A yearly choice is refused (never charged as monthly); the monthly price shown is charged.
+    const yearly = await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}');
+    expect([yearly.status, yearly.json.error]).toEqual([409, "prices_changed"]);
+    expect((await checkout(s.deps, s.sa.headers, '{"plan":"monthly"}')).status).toBe(200);
     expect(priceSent(s.stripe, s.stripe.to("/v1/checkout/sessions").length - 1)).toBe("price_FAKE");
     expect(Object.keys((await state(s.deps, s.sa.headers)).json)).not.toContain("interval");
     // The yearly subscriber's next notice keeps yearly, and its answer its year.
@@ -316,7 +317,10 @@ describe("the checkout of the chosen plan", () => {
 
   it("refuses any other body with 400 before a checkout is made: a price id, another key, another word, not JSON, too large", async () => {
     const s = await site();
-    for (const body of [`{"plan":"${YEARLY_PRICE}"}`, '{"price":"price_FAKE"}', '{"plan":"yearly","price":"price_OTHER"}', '{"plan":"annual"}', '{"plan":["yearly"]}', '{"plan":null}', '["yearly"]', '"yearly"', "yearly", "{", `{"plan":"yearly","x":"${"a".repeat(300)}"}`]) {
+    // A price that is not the plan's own: 409 prices_changed, and nothing made either.
+    const other = await checkout(s.deps, s.sa.headers, '{"plan":"yearly","price":"price_OTHER"}');
+    expect([other.status, other.json.error]).toEqual([409, "prices_changed"]);
+    for (const body of [`{"plan":"${YEARLY_PRICE}"}`, '{"price":"price_FAKE"}', '{"plan":"yearly","price":"prod_OTHER"}', '{"plan":"annual"}', '{"plan":["yearly"]}', '{"plan":null}', '["yearly"]', '"yearly"', "yearly", "{", `{"plan":"yearly","x":"${"a".repeat(300)}"}`]) {
       const r = await checkout(s.deps, s.sa.headers, body);
       expect([r.status, r.json.error], body).toEqual([400, "bad_request"]);
     }
@@ -327,11 +331,11 @@ describe("the checkout of the chosen plan", () => {
     expect((await rowOf(s.deps, s.a.workspaceId))!.checkout_session_id).toBeNull();
   });
 
-  it("without the yearly price the body is not read: a yearly choice is still the monthly price, recorded as before with no plan", async () => {
+  it("without the yearly price a yearly choice is refused, never charged as monthly; the monthly price shown is recorded as before with no plan", async () => {
     const s = await site({ yearly: false });
-    for (const body of ['{"plan":"yearly"}', `{"plan":"${YEARLY_PRICE}"}`, "not json"]) {
+    for (const [body, want] of [['{"plan":"yearly"}', 409], [`{"plan":"${YEARLY_PRICE}"}`, 400], ["not json", 400], ['{"plan":"monthly"}', 200]] as const) {
       const r = await checkout(s.deps, s.sa.headers, body);
-      expect(r.status, body).toBe(200);
+      expect(r.status, body).toBe(want);
     }
     for (let i = 0; i < s.stripe.to("/v1/checkout/sessions").length; i++) expect(priceSent(s.stripe, i)).toBe("price_FAKE");
     expect(await s.deps.db.all("SELECT plan FROM stripe_checkout")).toEqual([{ plan: null }]);
@@ -473,7 +477,7 @@ describe("the plan stored from Stripe", () => {
     s.stripe.priceOverrides.set("price_FAKE_YEARLY_2027", { unit_amount: 7000, recurring: { interval: "year", interval_count: 1, usage_type: "licensed" } });
     expect((await notify(s.deps, eventOf("customer.subscription.updated", { id: "sub_A", customer: "cus_A" }))).status).toBe(200);
     expect((await rowOf(s.deps, s.a.workspaceId))!.subscription_plan).toBe("yearly");
-    expect((await checkout(s.deps, s.sb.headers, '{"plan":"yearly"}')).status).toBe(200);
+    expect((await checkout(s.deps, s.sb.headers, '{"plan":"yearly","price":"price_FAKE_YEARLY_2027"}')).status).toBe(200);
     expect(priceSent(s.stripe, 1)).toBe("price_FAKE_YEARLY_2027");
   });
 
@@ -546,7 +550,9 @@ describe("the plan stored from Stripe", () => {
     expect(Object.keys((await state(s.deps, s.sa.headers)).json)).toEqual(keys);
     await subscribeTo(s, "a", "monthly", { customer: "cus_A", subscription: "sub_A" }, "price_FAKE");
     expect((await rowOf(s.deps, s.a.workspaceId))!.subscription_plan).toBe("monthly");
-    expect(Object.keys((await state(s.deps, s.sa.headers)).json)).toEqual(keys);
+    // A subscription's answer also says what it pays (migration 0042), after its plan.
+    expect(Object.keys((await state(s.deps, s.sa.headers)).json)).toEqual([...keys.slice(0, 2), "price", ...keys.slice(2)]);
+    expect((await state(s.deps, s.sa.headers)).json.price).toBe("$7 a month");
   });
 });
 

@@ -11,7 +11,7 @@ import type { Deps } from "../src/ports.ts";
 import { removalDayOf } from "../src/removal-rules.ts";
 import { STRIPE_API_VERSION, stripeOverFetch } from "../src/stripe.ts";
 import { usageOf } from "../src/usage.ts";
-import { BILLING, BILLING_CONFIG, FakeStripe, eventOf, notify, sessionOf, v1Of, CS, SECRET, withBilling } from "./fake-stripe.ts";
+import { BILLING, BILLING_CONFIG, FakeStripe, eventOf, notify, sessionOf, v1Of, CS, SECRET, withBilling, checkoutBody } from "./fake-stripe.ts";
 import { clone, fixtures, send, uploadTour, type Json } from "./bundle.ts";
 
 const T0 = 1_800_000_000_000;
@@ -34,7 +34,9 @@ async function site(opts: { billing?: boolean; config?: Record<string, unknown> 
   return { ...ctx, stripe: stripe as FakeStripe, admin, a, b, sa, sb, advance: (ms: number) => (now += ms), at: (ms: number) => (now = ms) };
 }
 
-const asSession = (deps: Deps, method: string, path: string, headers: Record<string, string>) => send(deps, method, path, { headers });
+/** A request as the session's own page sends it; the checkout with the plan and price the Subscribe page shows (the fake's monthly price). */
+const asSession = (deps: Deps, method: string, path: string, headers: Record<string, string>) =>
+  path === BILLING_PATHS.checkout && method === "POST" ? send(deps, method, path, { headers: { ...headers, "content-type": "application/json" }, body: checkoutBody("monthly") }) : send(deps, method, path, { headers });
 const rowOf = (deps: Deps, id: string) => deps.db.first<Json>("SELECT * FROM workspace WHERE id = ?", [id]);
 
 function manifest(title = "Billing"): Json {

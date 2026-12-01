@@ -192,7 +192,7 @@ describe("the pages that carry the line", () => {
       // No database or storage call; the Subscribe page's only calls are Stripe's, for the prices.
       expect([r.status, r.calls - (stripe.calls.length - asked)], p.path).toEqual([200, 0]);
       // The Subscribe page is made from the prices Stripe gives (the fake's monthly price at 7.00 USD).
-      const html = p.path === "/billing/subscribe" ? subscribeHtml({ monthly: "$7 a month" }) : p.html;
+      const html = p.path === "/billing/subscribe" ? subscribeHtml({ monthly: "$7 a month", ids: { monthly: "price_FAKE" } }) : p.html;
       expect(r.text, p.path).toBe(html.replace(FOOTER, sourceFooterHtml(CUSTOM)));
     }
   });

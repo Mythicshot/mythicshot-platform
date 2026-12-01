@@ -21,7 +21,8 @@
 //
 // The three price settings of before, STRIPE_PRICE_ID, STRIPE_PRICE_ID_YEARLY (0.1.76) and
 // STRIPE_PRICE_ID_PERSONAL, stay as optional overrides: a price a setting names is that plan's
-// price, and no lookup is made for it, so an install set up with them works unchanged. Mythicshot
+// price, and no lookup is made for it; without STRIPE_PLANS a site that names any sells exactly the
+// plans it names (plansWanted), as before lookup keys. STRIPE_PLANS lists the plans sold. Mythicshot
 // Personal is a second plan with an allowance of PERSONAL_BYTES in place of PLAN_BYTES. A
 // subscription stored as Personal keeps its plan, its name and its allowance once the plan is
 // sold no more. Its mark is a column of its own (subscription_plan_personal, migration 0030), read
@@ -86,8 +87,8 @@ export const LOOKUP_KEYS: Readonly<Record<Plan, string>> = {
 /** The billing period each plan's price must have, one period at a time. */
 export const PLAN_INTERVAL: Readonly<Record<Plan, "month" | "year">> = { monthly: "month", yearly: "year", personal: "year" };
 
-/** A plan's price as the site knows it: its id, and as Stripe gives them its amount (smallest unit), currency and period, or null where not read. */
-export type KnownPrice = { id: string; amount: number | null; currency: string | null; interval: "month" | "year" | null };
+/** A plan's price as the site knows it: its id, and as Stripe gives them its amount (smallest unit), currency, period and product, or null where not read. */
+export type KnownPrice = { id: string; amount: number | null; currency: string | null; interval: "month" | "year" | null; product?: string | null };
 /** A price whose amount, currency and period are known: one the pages can state. */
 export type StatedPrice = KnownPrice & { amount: number; currency: string; interval: "month" | "year" };
 /**
@@ -125,20 +126,36 @@ export function planOfPriceIn(list: PriceList | null, id: string): Plan | null {
 }
 
 /**
+ * The currencies Stripe gives amounts of with no decimals (in whole units) and with three. Every
+ * other currency has two. Stripe's own rules, not Intl's data (Intl writes ISK with none, where
+ * Stripe takes two).
+ * Verify against Stripe's currency page (written from memory, not checked against it).
+ */
+export const ZERO_DECIMAL_CURRENCIES: readonly string[] = ["bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "ugx", "vnd", "vuv", "xaf", "xof", "xpf"];
+export const THREE_DECIMAL_CURRENCIES: readonly string[] = ["bhd", "jod", "kwd", "omr", "tnd"];
+
+/** How many decimals Stripe's amounts of this currency have: 0, 3, or 2 for every other. */
+export function stripeDecimals(currency: string): number {
+  const c = currency.toLowerCase();
+  return ZERO_DECIMAL_CURRENCIES.includes(c) ? 0 : THREE_DECIMAL_CURRENCIES.includes(c) ? 3 : 2;
+}
+
+/**
  * An amount as a sentence writes it, from what Stripe gives (never a constant): "$7 a month",
  * "$9.50 a month", "€70 a year". Whole amounts have no decimals. The amount is in the currency's
- * smallest unit, as Stripe gives it.
+ * smallest unit, as Stripe gives it, with Stripe's own decimals (stripeDecimals).
  */
 export function priceWordsOf(p: { amount: number; currency: string; interval: "month" | "year" }): string {
   const code = p.currency.toUpperCase();
   let text: string;
   try {
-    const digits = new Intl.NumberFormat("en-US", { style: "currency", currency: code }).resolvedOptions().maximumFractionDigits ?? 2;
+    const digits = stripeDecimals(code);
     const value = p.amount / 10 ** digits;
     const whole = Number.isInteger(value);
     text = new Intl.NumberFormat("en-US", { style: "currency", currency: code, minimumFractionDigits: whole ? 0 : digits, maximumFractionDigits: digits }).format(value);
   } catch {
-    text = `${(p.amount / 100).toFixed(2)} ${code}`;
+    const digits = stripeDecimals(code);
+    text = `${(p.amount / 10 ** digits).toFixed(digits)} ${code}`;
   }
   return `${text} a ${p.interval}`;
 }
@@ -149,13 +166,16 @@ export function priceWordsOf(p: { amount: number; currency: string; interval: "m
  * beside the yearly choice). offerOf gives null when nothing is on sale (prices not known right
  * now, or no monthly price).
  */
-export type Offer = { monthly: string; yearly?: string; personal?: string; monthsFree?: number };
+export type Offer = { monthly: string; yearly?: string; personal?: string; monthsFree?: number; ids?: Partial<Record<Plan, string>> };
 
 export function offerOf(list: PriceList): Offer | null {
   const sale = plansOnSale(list);
   if (sale.length === 0) return null;
   const m = list.prices.monthly as StatedPrice;
-  const offer: Offer = { monthly: priceWordsOf(m) };
+  // The price id of each plan on sale: the page carries it, and a checkout must name it.
+  const ids: Partial<Record<Plan, string>> = {};
+  for (const plan of sale) ids[plan] = list.prices[plan]!.id;
+  const offer: Offer = { monthly: priceWordsOf(m), ids };
   const y = list.prices.yearly;
   if (sale.includes("yearly") && isStated(y)) {
     offer.yearly = priceWordsOf(y);
@@ -165,6 +185,12 @@ export function offerOf(list: PriceList): Offer | null {
   const p = list.prices.personal;
   if (sale.includes("personal") && isStated(p)) offer.personal = priceWordsOf(p);
   return offer;
+}
+
+/** An amount, currency and period as words, or null when one of them is not known. */
+export function paidWords(amount: number | null, currency: string | null, interval: string | null): string | null {
+  if (amount === null || currency === null || (interval !== "month" && interval !== "year")) return null;
+  return priceWordsOf({ amount, currency, interval });
 }
 
 /** Both Essentials prices in one phrase (the owner's approved form, "<monthly> or <yearly>"), or the monthly one alone. */
@@ -236,6 +262,12 @@ export type BillingSettings = {
   priceId?: string;
   priceIdYearly?: string;
   priceIdPersonal?: string;
+  /**
+   * The plans sold, from the optional STRIPE_PLANS (monthly always among them). Absent: every plan
+   * whose lookup key finds a price on a site that names no price, and exactly the plans named on a
+   * site that names any (plansWanted).
+   */
+  plans?: Plan[];
 };
 
 /** The names of the three settings that switch billing on, in the order they are checked. */
@@ -244,6 +276,8 @@ export const BILLING_SETTINGS = ["STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STR
 export const MONTHLY_PRICE_SETTING = "STRIPE_PRICE_ID";
 export const YEARLY_PRICE_SETTING = "STRIPE_PRICE_ID_YEARLY";
 export const PERSONAL_PRICE_SETTING = "STRIPE_PRICE_ID_PERSONAL";
+/** The optional list of the plans sold. */
+export const PLANS_SETTING = "STRIPE_PLANS";
 /** Each plan's override setting. */
 export const PRICE_SETTING_OF = { monthly: MONTHLY_PRICE_SETTING, yearly: YEARLY_PRICE_SETTING, personal: PERSONAL_PRICE_SETTING } as const;
 /** The shape of a price id as the settings take it. */
@@ -255,7 +289,24 @@ const SHAPES: Record<(typeof BILLING_SETTINGS)[number], { test: (v: string) => b
   STRIPE_PUBLISHABLE_KEY: { test: (v) => v.startsWith("pk_"), says: "a Stripe publishable key, which starts with pk_" },
 };
 
-type RawBilling = Partial<Record<(typeof BILLING_SETTINGS)[number] | (typeof PRICE_SETTING_OF)[Plan], unknown>>;
+type RawBilling = Partial<Record<(typeof BILLING_SETTINGS)[number] | (typeof PRICE_SETTING_OF)[Plan] | typeof PLANS_SETTING, unknown>>;
+
+/**
+ * STRIPE_PLANS from its raw value: null when unset, empty or only spaces; the plans when it is a
+ * comma-separated list of monthly, yearly and personal, each once, monthly among them; else the one
+ * fixed line that names the setting and never the value.
+ */
+function plansFrom(v: unknown): { ok: true; plans: Plan[] } | { ok: false; problem: string } | null {
+  if (v === undefined || v === null) return null;
+  // UNAPPROVED wording
+  const problem = { ok: false as const, problem: `billing: ${PLANS_SETTING} is not a list of the plans sold, monthly with yearly and personal if they are sold, separated by commas (such as monthly,yearly). Fix it, or remove it.` };
+  if (typeof v !== "string") return problem;
+  const text = v.trim();
+  if (text === "") return null;
+  const parts = text.split(",").map((x) => x.trim());
+  if (parts.some((x) => !(PLANS as readonly string[]).includes(x)) || new Set(parts).size !== parts.length || !parts.includes("monthly")) return problem;
+  return { ok: true, plans: PLANS.filter((x) => parts.includes(x)) };
+}
 
 /**
  * The billing settings from the raw values. Each is trimmed. A value that is unset, empty or only
@@ -288,14 +339,23 @@ export function billingFromSettings(raw: RawBilling): { ok: true; billing: Billi
     if (found !== null && !found.ok) return found;
     if (found !== null) prices[plan] = found.price;
   }
+  const plans = plansFrom(raw[PLANS_SETTING]);
+  if (plans !== null && !plans.ok) return plans;
   // None at all: billing is off, exactly as before billing existed. A price setting alone is not billing.
-  if (missing.length === BILLING_SETTINGS.length && Object.keys(prices).length === 0) return { ok: true, billing: null };
+  if (missing.length === BILLING_SETTINGS.length && Object.keys(prices).length === 0 && plans === null) return { ok: true, billing: null };
   if (apiKey === undefined || webhookSecret === undefined || publishableKey === undefined) {
     return { ok: false, problem: `billing: ${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} missing. Set all three Stripe settings to switch billing on, or none of them to leave it off.` };
   }
   const apiMode = keyMode(apiKey);
   if (apiMode === null || apiMode !== keyMode(publishableKey)) {
     return { ok: false, problem: "billing: STRIPE_API_KEY and STRIPE_PUBLISHABLE_KEY must both be test keys (rk_test_ or sk_test_ with pk_test_) or both live keys (rk_live_ or sk_live_ with pk_live_)." };
+  }
+  // A price named for a plan that is not sold.
+  if (plans !== null) {
+    for (const plan of PLANS) {
+      // UNAPPROVED wording
+      if (prices[plan] !== undefined && !plans.plans.includes(plan)) return { ok: false, problem: `billing: ${PRICE_SETTING_OF[plan]} names a price of a plan ${PLANS_SETTING} does not list. Add ${plan} to ${PLANS_SETTING}, or remove ${PRICE_SETTING_OF[plan]}.` };
+    }
   }
   // No two plans at one price.
   for (const [a, b] of [["yearly", "monthly"], ["personal", "monthly"], ["personal", "yearly"]] as const) {
@@ -313,8 +373,20 @@ export function billingFromSettings(raw: RawBilling): { ok: true; billing: Billi
       publishableKey,
       ...(prices.yearly !== undefined ? { priceIdYearly: prices.yearly } : {}),
       ...(prices.personal !== undefined ? { priceIdPersonal: prices.personal } : {}),
+      ...(plans !== null ? { plans: plans.plans } : {}),
     },
   };
+}
+
+/**
+ * The plans this site may sell (src/billing-prices.ts reads a price for each): those STRIPE_PLANS
+ * lists; without it, every plan on a site that names no price (each found by its lookup key), and
+ * exactly the plans named on a site that names any (no lookup at all, as before lookup keys).
+ */
+export function plansWanted(billing: BillingSettings): Plan[] {
+  if (billing.plans !== undefined) return [...billing.plans];
+  const named = PLANS.filter((p) => overrideOf(billing, p) !== undefined);
+  return named.length === 0 ? [...PLANS] : named;
 }
 
 /**
@@ -451,6 +523,28 @@ export type BillingRow = {
   plan_column: string | null;
   plan_personal: number | null;
 };
+
+/**
+ * What a subscriber pays, as Stripe's last read-back said it (migration 0042), and the price the
+ * Subscribe page showed for the pending checkout. Read apart from BILLING_COLUMNS_SQL (PAID_COLUMNS_SQL,
+ * src/billing.ts paidRowOf), so every path that reads a workspace's billing row, an upload's
+ * included, runs as before on a database migration 0042 has not reached: there every one is null.
+ */
+export type PaidRow = {
+  price_id: string | null;
+  product_id: string | null;
+  amount: number | null;
+  currency: string | null;
+  interval: string | null;
+  checkout_price_id: string | null;
+};
+/** The columns of PaidRow, over the row `workspace` in scope. They take no parameter. */
+export const PAID_COLUMNS_SQL =
+  "workspace.subscription_price_id AS price_id, workspace.subscription_product_id AS product_id, workspace.subscription_amount AS amount, " +
+  "workspace.subscription_currency AS currency, workspace.subscription_interval AS interval, " +
+  "(SELECT bc.price_id FROM stripe_checkout bc WHERE bc.id = workspace.checkout_session_id AND bc.workspace_id = workspace.id) AS checkout_price_id";
+/** PaidRow on a database migration 0042 has not reached: nothing paid is known. */
+export const NO_PAID: PaidRow = { price_id: null, product_id: null, amount: null, currency: null, interval: null, checkout_price_id: null };
 
 /** The columns of BillingRow, over the row `workspace` in scope. They take no parameter. */
 export const BILLING_COLUMNS_SQL =

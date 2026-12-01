@@ -48,9 +48,9 @@ import { CALLS_AT_THE_END, FILES_SQL, aloneIn, filesParams, readTarget, work } f
 import { exportInProgress, exportStreaming } from "./export.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { auditStatement } from "./audit.ts";
-import { BILLING_COLUMNS_SQL, DAY, LAPSED_STATUSES, LIVE_STATUSES, PLANS, REMOVAL_MS, TRIAL_MS, WORKSPACE_IS_ADMIN_SQL, billingConfigured, isFinal, isLive, offerOf, type BillingRow } from "./billing-rules.ts";
+import { BILLING_COLUMNS_SQL, PAID_COLUMNS_SQL, DAY, LAPSED_STATUSES, LIVE_STATUSES, PLANS, REMOVAL_MS, TRIAL_MS, WORKSPACE_IS_ADMIN_SQL, billingConfigured, isFinal, isLive, offerOf, type BillingRow } from "./billing-rules.ts";
 import { lookupForm, pricesOf } from "./billing-prices.ts";
-import { checkoutBeforeRemoval, prepareDeletion, repairPaidCheckout, subscriptionBeforeRemoval } from "./billing.ts";
+import { checkoutBeforeRemoval, prepareDeletion, recheckPrice, repairPaidCheckout, subscriptionBeforeRemoval } from "./billing.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { linkOrigin } from "./mail.ts";
 import { canMailLinks, isNotNullViolation, mailOf, type Db, type Deps } from "./ports.ts";
@@ -153,6 +153,8 @@ export type SweepSummary = {
   publicBucket: boolean;
   wouldRemove: string[];
   stoppedEarly: boolean;
+  /** Live subscriptions whose stored price was compared with Stripe's read-back this run (migration 0042). */
+  pricesChecked: number;
 };
 
 type Candidate = BillingRow & { site: number; removing: number; alone: number; user_id: string | null; email: string | null; user_status: string | null; user_admin: number | null; warnings: string };
@@ -212,6 +214,7 @@ function emptySummary(billing: boolean, opts: SweepOptions, publicBucket: boolea
     publicBucket,
     wouldRemove: [],
     stoppedEarly: false,
+    pricesChecked: 0,
   };
 }
 
@@ -438,7 +441,36 @@ async function sweepUnderLock(
     }
     if (page.length < PAGE) break;
   }
+
+  // What each live subscription pays, compared with Stripe once a day (migration 0042): the ones
+  // compared longest ago first, at most PRICE_CHECKS_PER_RUN a run. A difference of the same plan's
+  // price is stored and recorded once (recheckPrice); the next pass finds none. Not in a dry run.
+  if (s.dryRun) return;
+  if (!room(1)) return void stop(s);
+  let due: BillingRow[];
+  try {
+    due = await deps.db.all<BillingRow>(
+      `SELECT ${BILLING_COLUMNS_SQL}, ${PAID_COLUMNS_SQL} FROM workspace WHERE workspace.stripe_subscription_id IS NOT NULL AND workspace.subscription_status IN (${quoted([...LIVE_STATUSES])})` +
+        " AND (workspace.subscription_price_checked_at IS NULL OR workspace.subscription_price_checked_at <= ?) ORDER BY coalesce(workspace.subscription_price_checked_at, 0), workspace.id LIMIT ?",
+      [deps.now() - PRICE_CHECK_EVERY_MS, PRICE_CHECKS_PER_RUN],
+    );
+  } catch (err) {
+    // A database migration 0042 has not reached keeps no price: nothing to compare.
+    if (/no such column/i.test(String((err as Error)?.message ?? ""))) return;
+    throw err;
+  }
+  for (const row of due) {
+    if (!room(6)) return void stop(s);
+    await recheckPrice(deps, row);
+    await deps.db.run("UPDATE workspace SET subscription_price_checked_at = ? WHERE id = ?", [deps.now(), row.id]);
+    s.pricesChecked += 1;
+  }
 }
+
+/** How many live subscriptions one sweep compares with Stripe at most. */
+export const PRICE_CHECKS_PER_RUN = 25;
+/** How long after its last comparison a subscription is compared again: a little under a day, so a daily sweep reaches each. */
+export const PRICE_CHECK_EVERY_MS = 20 * 3_600_000;
 
 type Outcome = "deleted" | "more" | "held" | "stopped" | "out_of_budget";
 
@@ -777,6 +809,8 @@ export function sweepLines(s: SweepSummary): string[] {
   }
   if (s.removalsStopped > 0) lines.push(`Removals stopped for good, for the admin to look at (billing_removal_stopped): ${s.removalsStopped}.`);
   lines.push(`Held back (Stripe, a checkout, an export or a change meanwhile): ${s.held}. Over the cap of this run or day: ${s.capped}.`);
+  // UNAPPROVED wording
+  if (s.pricesChecked > 0) lines.push(`Subscriptions whose price was compared with Stripe: ${s.pricesChecked}.`);
   if (s.stoppedEarly) lines.push("The sweep stopped at its call budget; the next sweep goes on.");
   return lines;
 }

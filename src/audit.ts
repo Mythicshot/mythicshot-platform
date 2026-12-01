@@ -48,6 +48,7 @@ export const AUDIT_EVENTS = [
   "billing_removal_stopped",
   "billing_warning_claim_cleared",
   "billing_checkout_paid_unlinked",
+  "billing_price_mismatch",
   "tour_access_changed",
   "media_access_changed",
   "viewer_link_sent",

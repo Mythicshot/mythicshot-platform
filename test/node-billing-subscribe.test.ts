@@ -10,7 +10,7 @@ import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import { PRICES_UNKNOWN, SUBSCRIBE_JS, subscribeHtml } from "../src/dash/billing.ts";
 
-const SUBSCRIBE_HTML = subscribeHtml({ monthly: "$7 a month" });
+const SUBSCRIBE_HTML = subscribeHtml({ monthly: "$7 a month", ids: { monthly: "price_FAKE" } });
 import { DASH_CSS } from "../src/dash/style.ts";
 
 type Box = { classes: Set<string>; mountedAt: number | null };
@@ -25,10 +25,12 @@ async function run(opts: { stripe: "missing" | "mounts" | "rejects" | "throws"; 
     remove: (c: string) => { box.classes.delete(c); events.push(`remove ${c}`); },
     contains: (c: string) => box.classes.has(c),
   };
-  const checkoutEl = { id: "checkout", classList };
+  // A page of one plan: the box carries its plan and the price the page shows.
+  const checkoutEl = { id: "checkout", classList, getAttribute: (n: string) => (n === "data-plan" ? "monthly" : n === "data-price" ? "price_FAKE" : null) };
   const document = { getElementById: (id: string) => (id === "checkout" ? (opts.noBox === true ? null : checkoutEl) : id === "subscribe-message" ? line : null) };
   let asked = 0;
-  const window: Record<string, unknown> = {};
+  const bodies: unknown[] = [];
+  const window: Record<string, unknown> = { addEventListener: () => {} };
   if (opts.stripe !== "missing") {
     window.Stripe = () => ({
       createEmbeddedCheckoutPage: () => {
@@ -41,8 +43,9 @@ async function run(opts: { stripe: "missing" | "mounts" | "rejects" | "throws"; 
   const Dash = {
     start: (fn: () => void) => fn(),
     failure: () => "FAILED",
-    api: () => {
+    api: (_m: string, _p: string, body: unknown) => {
       asked += 1;
+      bodies.push(body);
       return opts.answer === "network"
         ? Promise.reject(new Error("offline"))
         : Promise.resolve(
@@ -57,20 +60,26 @@ async function run(opts: { stripe: "missing" | "mounts" | "rejects" | "throws"; 
   const ctx = vm.createContext({ window, document, Dash, Promise });
   vm.runInContext(SUBSCRIBE_JS, ctx);
   for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
-  return { box, line, events, asked };
+  return { box, line, events, asked, bodies };
 }
 
 describe("the Subscribe page's box for Stripe's form", () => {
   it("is not framed in the page as served: no light card before the script runs", () => {
-    expect(SUBSCRIBE_HTML).toContain('<div class="checkout" id="checkout"></div>');
+    expect(SUBSCRIBE_HTML).toContain('<div class="checkout" id="checkout" data-plan="monthly" data-price="price_FAKE"></div>');
     expect(SUBSCRIBE_HTML).not.toMatch(/\bmounted\b/);
   });
 
   it("is framed only right after Stripe's form is mounted in it", async () => {
     const { box, line, events } = await run({ stripe: "mounts", answer: "ok" });
-    expect(events).toEqual(["mount #checkout", "add mounted"]);
+    // Before asking, the box is cleared (unframed); framed only once the form is mounted.
+    expect(events).toEqual(["remove mounted", "mount #checkout", "add mounted"]);
     expect([...box.classes]).toEqual(["checkout", "mounted"]);
     expect(line.hidden).toBe(true);
+  });
+
+  it("asks for the checkout of the plan and the price the page carries", async () => {
+    const { bodies } = await run({ stripe: "mounts", answer: "ok" });
+    expect(bodies).toEqual([{ plan: "monthly", price: "price_FAKE" }]);
   });
 
   it("stays unframed when the failure sentence shows instead of the form", async () => {

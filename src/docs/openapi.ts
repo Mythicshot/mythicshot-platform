@@ -1254,7 +1254,7 @@ function schemas(): Record<string, Schema> {
               items: object(
                 ["event", "workspace_id", "at"],
                 {
-                  event: { type: "string", enum: ["billing_checkout_unmatched", "billing_second_subscription", "billing_checkout_mismatch", "billing_answer_refused"], description: "What happened: a paid checkout no workspace stored, a second paid subscription of one workspace, a paid checkout that named a workspace's checkout but not its reference or customer, or an answer of Stripe the site refused for its shape (the audit row names the call and the field)." },
+                  event: { type: "string", enum: ["billing_checkout_unmatched", "billing_second_subscription", "billing_checkout_mismatch", "billing_answer_refused", "billing_price_mismatch"], description: "What happened: a paid checkout no workspace stored, a second paid subscription of one workspace, a paid checkout that named a workspace's checkout but not its reference or customer, an answer of Stripe the site refused for its shape (the audit row names the call and the field), or a price charged that differs from the one the Subscribe page showed or the one stored for the subscription (usually a price changed in Stripe without moving its lookup key)." },
                   workspace_id: { type: ["string", "null"], description: "The workspace it was about, or null when no workspace could be told." },
                   at: whole("When, in milliseconds since 1970."),
                 },
@@ -1267,7 +1267,7 @@ function schemas(): Record<string, Schema> {
         billing_price: {
           type: "string",
           enum: ["ok", "could_not_check", "not_checked", "missing"],
-          description: "Only on a site with billing switched on: what the last read of the plans' prices from Stripe found (the prices are found by their lookup keys, or named by a setting, and read when a page or a checkout first needs them, never at the start). ok: the monthly price was found; missing: Stripe answered and has no monthly price, so nothing is sold; could_not_check: Stripe gave no answer, or the key may not read prices (give it Prices: read); not_checked: not read yet since the site started.",
+          description: "Only on a site with billing switched on: what the last read of the plans' prices from Stripe found (the prices are found by their lookup keys, or named by a setting, and read when a page or a checkout first needs them, never at the start). ok: the monthly price was found; missing: Stripe answered and has no monthly price, so nothing is sold; could_not_check: Stripe gave no answer, or the key may not read prices (give it Prices: read); not_checked: not read yet since the site started. This request asks for the prices first (kept in memory a short time), so it says the same on every instance.",
         },
       },
       "The site's storage in all. Three numbers, nothing of any workspace, and on a site with billing its billing problems.",

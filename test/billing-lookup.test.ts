@@ -15,7 +15,7 @@ import { PRICES_UNKNOWN, billingScript, subscribeHtml } from "../src/dash/billin
 import type { Deps } from "../src/ports.ts";
 import { warningMail } from "../src/removal-mail.ts";
 import { send, type Json } from "./bundle.ts";
-import { BILLING, BILLING_ALL, BILLING_LOOKUP, PERSONAL_PRICE, YEARLY_PRICE, eventOf, notify, sessionOf, withBilling, type FakeStripe } from "./fake-stripe.ts";
+import { BILLING, BILLING_ALL, BILLING_LOOKUP, PERSONAL_PRICE, YEARLY_PRICE, checkoutBody, eventOf, notify, sessionOf, withBilling, type FakeStripe } from "./fake-stripe.ts";
 
 const T0 = 1_800_000_000_000;
 const KEYS = LOOKUP_KEYS;
@@ -56,7 +56,9 @@ const page = async (deps: Deps) => (await send(deps, "GET", "/billing/subscribe"
 
 /** Chooses a plan and pays: Stripe's completed notice for a live subscription of this price object. */
 async function subscribe(s: Site, plan: "monthly" | "yearly" | "personal", ids: { customer: string; subscription: string }, price: { id: string; interval: "month" | "year"; amount: number; lookupKey: string | null }) {
-  const r = await checkout(s.deps, s.sa.headers, JSON.stringify({ plan }));
+  // The price the page shows for the plan (the browser sends it with the plan).
+  const shown = new RegExp(`id="plan-${plan}" value="${plan}" data-price="(price_[A-Za-z0-9_]+)"`).exec(await page(s.deps))![1];
+  const r = await checkout(s.deps, s.sa.headers, checkoutBody(plan, shown));
   expect(r.status, r.text).toBe(200);
   const cs = (await rowOf(s.deps, s.a.workspaceId))!.checkout_session_id as string;
   s.stripe.subscription(ids.subscription, ids.customer, "active", { price });
@@ -104,7 +106,7 @@ describe("prices found by lookup key", () => {
     expect(html).toContain('id="plan-personal"');
     expect(subscribeHtml(offerOf(await pricesOf(s.deps)))).toContain("$36 a year");
     for (const [plan, id] of [["yearly", "price_Y1"], ["personal", "price_P1"], ["monthly", "price_M1"]] as const) {
-      const r = await checkout(s.deps, s.sb.headers, JSON.stringify({ plan }));
+      const r = await checkout(s.deps, s.sb.headers, checkoutBody(plan, id));
       expect(r.status, r.text).toBe(200);
       expect(priceSent(s.stripe, s.stripe.to("/v1/checkout/sessions").length - 1)).toBe(id);
     }
@@ -123,8 +125,10 @@ describe("prices found by lookup key", () => {
     const html = await page(s.deps);
     expect(html).toContain("$7 a month, plus tax where it applies.");
     expect(html).not.toContain('id="plan-choice"');
-    // One plan on sale: the body is not read, as before, and the monthly price is charged.
-    const r = await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}');
+    // The yearly plan is not on sale: its choice is refused, never charged as monthly; the monthly price shown is.
+    const y = await checkout(s.deps, s.sa.headers, checkoutBody("yearly", "price_Y1"));
+    expect([y.status, y.json.error]).toEqual([409, "prices_changed"]);
+    const r = await checkout(s.deps, s.sa.headers, checkoutBody("monthly", "price_M1"));
     expect(r.status, r.text).toBe(200);
     expect(priceSent(s.stripe, 0)).toBe("price_M1");
     expect(priceSummaryOf(s.deps.config)).toBe("ok");
@@ -139,7 +143,7 @@ describe("prices found by lookup key", () => {
     expect(html).toContain(PRICES_UNKNOWN);
     expect(html).not.toContain('id="checkout"');
     expect(html).not.toMatch(/\$\d/);
-    const r = await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}');
+    const r = await checkout(s.deps, s.sa.headers, checkoutBody("yearly", "price_Y1"));
     expect([r.status, r.json.error]).toEqual([503, "prices_unknown"]);
     expect(s.stripe.to("/v1/checkout/sessions")).toEqual([]);
     expect(logged.mock.calls.map((c) => c.join(" "))).toContain(PRICE_MONTHLY_NOT_FOUND);
@@ -163,36 +167,37 @@ describe("prices found by lookup key", () => {
     expect(html).toContain("$9 a month");
     expect(html).not.toContain("$7 a month");
     expect(lookups(s.stripe)).toHaveLength(2);
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"monthly"}')).status).toBe(200);
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("monthly", "price_M2"))).status).toBe(200);
     expect(priceSent(s.stripe, 0)).toBe("price_M2");
     // Yearly is no longer two months free of the new monthly price: the note is left out.
     expect(html).not.toContain("months free");
   });
 
-  it("a checkout whose price Stripe refuses reads the prices again and makes the checkout with the new one", async () => {
+  it("a checkout whose price Stripe refuses reads the prices again: the new price is never charged in place of the one shown (prices_changed), the page shows it", async () => {
     const s = await site();
     keyAll(s.stripe);
     expect(await page(s.deps)).toContain("$7 a month");
     // Within the time the answer is kept, the old price is archived and the key moved.
     s.stripe.refusedPrices.add("price_M1");
     s.stripe.keyPrice(KEYS.monthly, "price_M2", 800, "month");
-    const r = await checkout(s.deps, s.sa.headers, '{"plan":"monthly"}');
-    expect(r.status, r.text).toBe(200);
-    expect(s.stripe.to("/v1/checkout/sessions").map((_, n) => priceSent(s.stripe, n))).toEqual(["price_M1", "price_M2"]);
+    const r = await checkout(s.deps, s.sa.headers, checkoutBody("monthly", "price_M1"));
+    expect([r.status, r.json.error]).toEqual([409, "prices_changed"]);
+    expect(s.stripe.to("/v1/checkout/sessions").map((_, n) => priceSent(s.stripe, n))).toEqual(["price_M1"]);
     expect(lookups(s.stripe)).toHaveLength(2);
     expect(await page(s.deps)).toContain("$8 a month");
-    // Refused again after a fresh read (the key not moved yet): the plain refusal, never a loop.
+    // Refused again after a fresh read that finds the same price (the key not moved yet): the plain refusal, never a loop.
     s.stripe.refusedPrices.add("price_M2");
     s.advance(PRICE_RETRY_MS + 1);
-    const again = await checkout(s.deps, s.sb.headers, '{"plan":"monthly"}');
+    const again = await checkout(s.deps, s.sb.headers, checkoutBody("monthly", "price_M2"));
     expect([again.status, again.json.error]).toEqual([503, "prices_unknown"]);
-    expect(s.stripe.to("/v1/checkout/sessions")).toHaveLength(3);
+    expect(s.stripe.to("/v1/checkout/sessions")).toHaveLength(2);
   });
 
   it("a STRIPE_PRICE_ID* setting wins for its plan: that price is charged and no lookup is made for it", async () => {
-    const s = await site(BILLING);
+    // STRIPE_PLANS lists the three: the plans not named are looked up by their keys.
+    const s = await site({ ...BILLING, plans: ["monthly", "yearly", "personal"] });
     keyAll(s.stripe);
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"monthly"}')).status).toBe(200);
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("monthly", "price_FAKE"))).status).toBe(200);
     expect(priceSent(s.stripe, 0)).toBe("price_FAKE");
     expect(asked(s.stripe)).toEqual([KEYS.yearly, KEYS.personal]);
     // The page states the override's own amount, read from Stripe by its id.
@@ -202,7 +207,7 @@ describe("prices found by lookup key", () => {
     const t = await site(BILLING_ALL);
     keyAll(t.stripe);
     for (const [plan, id] of [["yearly", YEARLY_PRICE], ["personal", PERSONAL_PRICE], ["monthly", "price_FAKE"]] as const) {
-      expect((await checkout(t.deps, t.sb.headers, JSON.stringify({ plan }))).status).toBe(200);
+      expect((await checkout(t.deps, t.sb.headers, checkoutBody(plan, id))).status).toBe(200);
       expect(priceSent(t.stripe, t.stripe.to("/v1/checkout/sessions").length - 1)).toBe(id);
     }
     expect(await page(t.deps)).toContain("$36 a year");
@@ -235,7 +240,7 @@ describe("Stripe unreachable", () => {
     const s = await site();
     keyAll(s.stripe);
     s.stripe.failing.add("/v1/prices");
-    const r = await checkout(s.deps, s.sa.headers);
+    const r = await checkout(s.deps, s.sa.headers, checkoutBody("monthly", "price_M1"));
     expect([r.status, r.json.error]).toEqual([503, "prices_unknown"]);
     expect(r.json.detail).toMatch(/could not be read from Stripe/);
     expect(s.stripe.to("/v1/checkout/sessions")).toEqual([]);
@@ -243,7 +248,7 @@ describe("Stripe unreachable", () => {
     expect(subscribeHtml(null)).toContain(PRICES_UNKNOWN);
     const t = await site(BILLING);
     t.stripe.failing.add("/v1/prices");
-    expect((await checkout(t.deps, t.sa.headers)).status).toBe(200);
+    expect((await checkout(t.deps, t.sa.headers, checkoutBody("monthly", "price_FAKE"))).status).toBe(200);
     expect(priceSent(t.stripe, 0)).toBe("price_FAKE");
   });
 
@@ -287,7 +292,7 @@ describe("the plan of a subscription", () => {
     // A year on an unknown price would be yearly by its period alone: the stored Personal plan wins.
     expect(await planOf(s)).toBe("personal");
     // A new subscriber pays the new price, and is Personal by it.
-    const r = await checkout(s.deps, s.sb.headers, '{"plan":"personal"}');
+    const r = await checkout(s.deps, s.sb.headers, checkoutBody("personal", "price_P2"));
     expect(r.status).toBe(200);
     expect(priceSent(s.stripe, 1)).toBe("price_P2");
   });

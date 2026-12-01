@@ -1187,6 +1187,9 @@ Only for a site with billing (the three Stripe settings `STRIPE_API_KEY`, `STRIP
 
 The restricted key `STRIPE_API_KEY` needs Prices: read for this.
 
+> [!WARNING]
+> Upgrading to this version: give `STRIPE_API_KEY` Prices: read first, or nothing is sold after the update (the log says `billing: STRIPE_API_KEY may not read prices`).
+
 ### Give a price its lookup key
 
 1. In Stripe's dashboard, in the same mode as `STRIPE_API_KEY` (test or live), open the plan's product and its price.
@@ -1199,11 +1202,15 @@ The restricted key `STRIPE_API_KEY` needs Prices: read for this.
 
 1. In Stripe, create the new price on the same product.
 2. Set the plan's lookup key on the new price and choose to transfer it from the old one (`transfer_lookup_key=true` through the API). The old price then has no key.
-3. Nothing to do on the site: no setting, no restart. Within 10 minutes every page and mail states the new amount, and new checkouts use the new price. A checkout started with the old price a moment before the change, if you archive that price, is refused by Stripe; the site then reads the prices again at once and makes the checkout with the new one.
+3. Nothing to do on the site: no setting, no restart. Within 10 minutes every page and mail states the new amount, and new checkouts use the new price. A checkout started from a page that still showed the old price is refused (409 prices_changed) and the page opens again with the new amount: nobody is charged an amount they were not shown.
 
 Existing subscribers stay on their old price at Stripe and keep their plan. If they should pay the new price, move their subscriptions in Stripe.
 
 **How to tell it worked:** the Subscribe page shows the new amount within 10 minutes.
+
+### When a price differs from what was shown
+
+The monitor's `billing-prices` check fails (and mails at once) when a checkout was charged at another price than the Subscribe page showed, or a subscription's price of its plan changed from what the site stored. Its line names the workspace's id, the subscription's id and both amounts. The usual cause is a price changed in Stripe without moving its lookup key to it: look at the subscription in Stripe, and move the key to the price you mean to sell.
 
 ### When the page says prices can't be loaded
 
@@ -1211,7 +1218,7 @@ The Subscribe page says "Prices can't be loaded right now. Try again in a few mi
 
 ### Sites that name their prices
 
-`STRIPE_PRICE_ID`, `STRIPE_PRICE_ID_YEARLY` and `STRIPE_PRICE_ID_PERSONAL`, the settings of earlier versions, are optional overrides: a price one of them names is that plan's price, and no lookup is made for it, so a site set up with them keeps working unchanged. A price change on such a site still needs its setting changed. To change prices in Stripe alone, give the prices their lookup keys first, then remove those settings from the site's settings and restart.
+`STRIPE_PRICE_ID`, `STRIPE_PRICE_ID_YEARLY` and `STRIPE_PRICE_ID_PERSONAL`, the settings of earlier versions, are optional overrides: a price one of them names is that plan's price, and no lookup is made for it. Without `STRIPE_PLANS` such a site sells exactly the plans it names, as before, though its pages now state the amounts Stripe gives and its key needs Prices: read (above). `STRIPE_PLANS` (such as `monthly,yearly,personal`) lists the plans sold: the ones it lists that no setting names are found by their lookup keys. A price change on a site that names its prices still needs its setting changed. To change prices in Stripe alone, give the prices their lookup keys first, then remove those settings from the site's settings and restart.
 
 ## Accounts and mail
 
@@ -1386,6 +1393,7 @@ It prints the last rows, oldest first: 20 without `--last`, and at most 1000. Ea
 | `billing_removal_started` | The billing sweep began removing a workspace whose removal day had come (only with `BILLING_REMOVAL=on`). The detail counts its files, tours and items, and says which clock; an `account_disabled` row with `by` billing_sweep comes just before it |
 | `billing_removal_step` | One pass of a removal the billing sweep began; the detail says how many of the workspace's files are left |
 | `billing_removal_stopped` | The billing sweep stopped its own removal for good before cancelling or deleting anything, because the workspace went live, took a checkout or left the clock after the removal started; the detail's `reason` says which (`live`, `checkout` or `left_clock`). The account stays disabled with its removal recorded: look at it in Stripe, then undo the removal (and enable the account) or delete it. A billing problem on the Admin page |
+| `billing_price_mismatch` | On a site with billing: a price charged differs from what was shown or stored, recorded once: at a checkout, against the price the Subscribe page showed (`{"kind":"checkout"}`), or for a subscription whose price of its plan changed (`{"kind":"changed"}`); the detail has the amount, currency and period now and before. Usually a price changed in Stripe without moving its lookup key. A billing problem on the Admin page, and the monitor's `billing-prices` check fails |
 | `billing_checkout_paid_unlinked` | The billing sweep found a checkout record that Stripe says was paid, although no notice ever linked it to the workspace: the removal is held for good and the sweep linked the subscription as the notice would have. Recorded once per checkout. Money was taken: check it in Stripe. A billing problem on the Admin page |
 | `billing_warning_claim_cleared` | The admin cleared a workspace's unconfirmed warning claim with `billing-sweep --clear-claim`, so the next sweep sends that mail again; the detail counts the claims cleared |
 | `billing_removal_finished` | The billing sweep's removal of a workspace finished, after the deletion's own `account_deleted` (recorded under the all-zero account id, which is the sweep's); the detail counts the files it held |

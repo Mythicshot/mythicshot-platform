@@ -12,7 +12,7 @@ import { BILLING_PATHS, PRICE_UNKNOWN_PLAN } from "../src/billing.ts";
 import { BILLING_COLUMNS_SQL, LOOKUP_KEYS, PERSONAL_BYTES, PERSONAL_PLAN_NAME, PLAN_BYTES, PLAN_NAME, type BillingSettings } from "../src/billing-rules.ts";
 import type { Deps } from "../src/ports.ts";
 import { usageOf } from "../src/usage.ts";
-import { BILLING, BILLING_ALL, BILLING_YEARLY, PERSONAL_PRICE, YEARLY_PRICE, eventOf, notify, sessionOf, withBilling, type FakeStripe } from "./fake-stripe.ts";
+import { BILLING, BILLING_ALL, BILLING_YEARLY, PERSONAL_PRICE, YEARLY_PRICE, eventOf, notify, sessionOf, withBilling, type FakeStripe, withShownPrice } from "./fake-stripe.ts";
 import { send, type Json } from "./bundle.ts";
 
 const T0 = 1_800_000_000_000;
@@ -43,7 +43,7 @@ type Price = string | { id: string } | { id: string; interval: "month" | "year";
 
 /** A checkout of `plan`, and Stripe's completed notice for a live subscription of `price`. */
 async function subscribe(s: Site, plan: string, price: Price, period = T0 + 300 * DAY) {
-  const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...s.sa.headers, "content-type": "application/json" }, body: JSON.stringify({ plan }) });
+  const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...s.sa.headers, "content-type": "application/json" }, body: withShownPrice(JSON.stringify({ plan })) });
   expect(r.status, r.text).toBe(200);
   const cs = (await s.deps.db.first<Json>("SELECT checkout_session_id FROM workspace WHERE id = ?", [s.a.workspaceId]))!.checkout_session_id as string;
   s.stripe.subscription(A.subscription, A.customer, "active", { price, periodEnd: period / 1000 });
@@ -127,7 +127,7 @@ describe("a row with both plan columns set (after a rollback)", () => {
 describe("the plan of a price the settings do not name", () => {
   it("a Personal checkout paid after the setting was removed is Personal, from the checkout's own plan", async () => {
     const s = await site();
-    const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...s.sa.headers, "content-type": "application/json" }, body: '{"plan":"personal"}' });
+    const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...s.sa.headers, "content-type": "application/json" }, body: withShownPrice('{"plan":"personal"}') });
     expect(r.status).toBe(200);
     s.deps.config = { ...s.deps.config, billing: BILLING_YEARLY };
     const cs = (await s.deps.db.first<Json>("SELECT checkout_session_id FROM workspace WHERE id = ?", [s.a.workspaceId]))!.checkout_session_id;
@@ -145,7 +145,7 @@ describe("the plan of a price the settings do not name", () => {
     expect(await columns(s.deps, s.a.workspaceId)).toEqual([null, 1]);
     // B's Personal checkout, then the setting changed, then paid with an answer that names the price by id alone.
     const t = await site();
-    const r = await send(t.deps, "POST", BILLING_PATHS.checkout, { headers: { ...t.sa.headers, "content-type": "application/json" }, body: '{"plan":"personal"}' });
+    const r = await send(t.deps, "POST", BILLING_PATHS.checkout, { headers: { ...t.sa.headers, "content-type": "application/json" }, body: withShownPrice('{"plan":"personal"}') });
     expect(r.status).toBe(200);
     t.deps.config = { ...t.deps.config, billing: { ...BILLING_ALL, priceIdPersonal: "price_FAKE_PERSONAL_2027" } };
     const cs = (await t.deps.db.first<Json>("SELECT checkout_session_id FROM workspace WHERE id = ?", [t.a.workspaceId]))!.checkout_session_id;
@@ -247,10 +247,11 @@ describe("migration 0030 on a database with billing rows", () => {
     await before.deps.db.run("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, plan) VALUES (?, ?, 2, ?, 'monthly')", [cs, ws2, T0 + DAY]);
     const old = await before.deps.db.all<Json>("SELECT * FROM workspace ORDER BY id");
     // 0031 (the credit line's switch, one nullable column too) follows it, then 0032 (the brand) and 0033 (the own stamp), whose columns are null on every row, 0034 (the record of upload addresses), an empty table, and 0035 (the own stamp's shape), 'pill' on every row.
-    expect(await before.migrate()).toEqual(["0030_personal_plan.sql", "0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql"]);
+    expect(await before.migrate()).toEqual(["0030_personal_plan.sql", "0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_subscription_price.sql"]);
     const after = await before.deps.db.all<Json>("SELECT * FROM workspace ORDER BY id");
     // The brand's nine columns (migration 0032, src/workspace-brand.ts) are null on every row too, and the own stamp's shape (0035) its default, 'pill'.
-    const withoutBrand = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).filter(([k, v]) => !(k.startsWith("brand_") && (k === "brand_stamp_shape" ? expect(v, k).toBe("pill") : expect(v, k).toBeNull(), true))));
+    const withoutBrand = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).filter(([k, v]) => !(k.startsWith("brand_") && (k === "brand_stamp_shape" ? expect(v, k).toBe("pill") : expect(v, k).toBeNull(), true)) && !(/^subscription_(?:price_id|product_id|amount|currency|interval|price_checked_at)$/.test(k) && (expect(v, k).toBeNull(), true))));
+    // (The subscription's price columns of migration 0042 are null on every row too.)
     expect(after.map(({ subscription_plan_personal, credit_line_off, ...rest }) => (expect(subscription_plan_personal).toBeNull(), expect(credit_line_off).toBeNull(), withoutBrand(rest)))).toEqual(old);
     before.deps.now = () => T0;
     expect((await usageOf(before.deps, ws)).allowance).toBe(PLAN_BYTES);

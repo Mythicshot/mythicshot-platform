@@ -35,6 +35,7 @@ export const NODE_SETTINGS: readonly string[] = [
   "HOME_URL", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_ID", "STRIPE_PUBLISHABLE_KEY", "MAIL_FOOTER",
   "STRIPE_PRICE_ID_YEARLY",
   "STRIPE_PRICE_ID_PERSONAL",
+  "STRIPE_PLANS",
   "SOURCE_URL",
   "CREDIT_LINE",
   "DIRECT_UPLOADS",
@@ -112,7 +113,8 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
   // Billing: all three settings, or none of it. A setting of the wrong shape stops the start
   // with a line that names it and never its value. Read by name: env.STRIPE_API_KEY,
   // env.STRIPE_WEBHOOK_SECRET, env.STRIPE_PUBLISHABLE_KEY, and the optional price overrides beside
-  // them, env.STRIPE_PRICE_ID, env.STRIPE_PRICE_ID_YEARLY and env.STRIPE_PRICE_ID_PERSONAL.
+  // them, env.STRIPE_PRICE_ID, env.STRIPE_PRICE_ID_YEARLY and env.STRIPE_PRICE_ID_PERSONAL, and the
+  // optional list of the plans sold, env.STRIPE_PLANS.
   const billing = billingFromSettings({
     STRIPE_API_KEY: env.STRIPE_API_KEY,
     STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET,
@@ -120,6 +122,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
     STRIPE_PUBLISHABLE_KEY: env.STRIPE_PUBLISHABLE_KEY,
     STRIPE_PRICE_ID_YEARLY: env.STRIPE_PRICE_ID_YEARLY,
     STRIPE_PRICE_ID_PERSONAL: env.STRIPE_PRICE_ID_PERSONAL,
+    STRIPE_PLANS: env.STRIPE_PLANS,
   });
   if (!billing.ok) throw new Error(billing.problem);
   // The address of this copy's source code: a value that cannot be used stops the start, with a

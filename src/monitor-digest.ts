@@ -24,7 +24,8 @@
 // Only an address and a plan name go into the digest: no name, username, payment detail, file
 // or tour.
 import { PLANS, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, isEnded, isLive, LIVE_STATUSES } from "./billing-rules.ts";
-import { plansKnown } from "./billing-prices.ts";
+import { plansSold } from "./billing-prices.ts";
+import { paidWords } from "./billing-rules.ts";
 import { DIGEST_LINES_AT_MOST, MEMBER_PLAN, type DigestLines } from "./monitor-mail.ts";
 import type { Deps } from "./ports.ts";
 
@@ -73,8 +74,36 @@ export function planName(row: PlanRow): string {
 export function paidPlanNames(): string[] {
   return [...PLANS.slice(1)].reverse().concat(PLANS[0]);
 }
-function splitTotals(config: Deps["config"], paying: PlanRow[]): boolean {
-  return (config.billing ? plansKnown(config.billing) : ["monthly"]).length > 1 || paying.some((p) => planName(p) !== PLANS[0]);
+function splitTotals(sold: readonly string[], paying: PlanRow[]): boolean {
+  return sold.length > 1 || paying.some((p) => planName(p) !== PLANS[0]);
+}
+
+/** A detail of a billing_price_mismatch row (src/billing.ts, mismatchStatement). */
+type PriceDetail = { kind?: unknown; amount?: unknown; currency?: unknown; interval?: unknown; amount_was?: unknown; currency_was?: unknown; interval_was?: unknown };
+const num = (v: unknown) => (typeof v === "number" && Number.isSafeInteger(v) ? v : null);
+const str = (v: unknown) => (typeof v === "string" ? v : null);
+
+/**
+ * The price differences recorded in [since, until): each a workspace's id, its subscription's id
+ * (read from the workspace now), which check found it, and the amounts now and before in words. Ids
+ * and amounts only, never an address. At most DIGEST_LINES_AT_MOST.
+ */
+export async function priceMismatches(deps: Deps, since: number, until: number): Promise<DigestLines["prices"]> {
+  const rows = await deps.db.all<{ workspace_id: string | null; detail: string | null; subscription: string | null }>(
+    "SELECT a.workspace_id AS workspace_id, a.detail AS detail, (SELECT w.stripe_subscription_id FROM workspace w WHERE w.id = a.workspace_id) AS subscription" +
+      ` FROM audit a WHERE a.event = 'billing_price_mismatch' AND a.at >= ? AND a.at < ? AND a.workspace_id IS NOT NULL ORDER BY a.at, a.id LIMIT ${ROWS_AT_MOST}`,
+    [since, until],
+  );
+  return rows.map((r) => {
+    const d = detailOf(r.detail) as PriceDetail;
+    return {
+      workspace: r.workspace_id as string,
+      subscription: r.subscription ?? "none",
+      kind: d.kind === "checkout" ? ("checkout" as const) : ("changed" as const),
+      now: paidWords(num(d.amount), str(d.currency), str(d.interval)) ?? "an amount not known",
+      was: paidWords(num(d.amount_was), str(d.currency_was), str(d.interval_was)) ?? "an amount not known",
+    };
+  });
 }
 
 /** A stored address as it may stand on one line of the digest: nothing that could end or hide in a line. */
@@ -162,14 +191,15 @@ export async function digestLines(deps: Deps, dayStart: number): Promise<DigestL
   const paying = await deps.db.all<PlanRow>(
     `SELECT ${PLAN_COLUMNS_SQL} FROM workspace WHERE workspace.subscription_status IN (${LIVE_STATUSES.map((s) => `'${s}'`).join(", ")}) LIMIT 100000`,
   );
-  const sold: string[] = deps.config.billing ? plansKnown(deps.config.billing) : ["monthly"];
+  const sold: string[] = deps.config.billing ? await plansSold(deps) : ["monthly"];
+  const prices = deps.config.billing ? await priceMismatches(deps, dayStart, end) : [];
   const byPlan = paidPlanNames()
     .map((plan) => ({ plan, n: paying.filter((p) => planName(p) === plan).length }))
     .filter((p) => p.n > 0 || sold.includes(p.plan));
-  return { newAccounts, newAccountsTotal: total?.n ?? newAccounts.length, changes, totals: { accounts: counts?.accounts ?? 0, paying: paying.length, byPlan: splitTotals(deps.config, paying) ? byPlan : null } };
+  return { newAccounts, newAccountsTotal: total?.n ?? newAccounts.length, changes, totals: { accounts: counts?.accounts ?? 0, paying: paying.length, byPlan: splitTotals(sold, paying) ? byPlan : null }, prices };
 }
 
 /** True when the digest has at least one line besides the totals: only then is it sent. */
 export function digestHasLines(d: DigestLines): boolean {
-  return d.newAccounts.length > 0 || d.changes.length > 0;
+  return d.newAccounts.length > 0 || d.changes.length > 0 || d.prices.length > 0;
 }

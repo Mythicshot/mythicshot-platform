@@ -47,7 +47,7 @@
 // STRIPE_PUBLISHABLE_KEY (the app refuses a setting of the wrong shape, with a line that
 // names it and never its value), with the three optional price overrides beside them,
 // STRIPE_PRICE_ID, STRIPE_PRICE_ID_YEARLY and STRIPE_PRICE_ID_PERSONAL (without them each plan's
-// price is the one with its lookup key in Stripe). Where the files are kept is passed on the same way:
+// price is the one with its lookup key in Stripe), and STRIPE_PLANS (the plans sold). Where the files are kept is passed on the same way:
 // FILE_STORE (disk, the default, or r2) and the five R2 settings, all five or none:
 // R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_PRIVATE_BUCKET and
 // R2_PUBLIC_BUCKET, and DIRECT_UPLOADS (exactly on lets a site with its files on R2 hand out
