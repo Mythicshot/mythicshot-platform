@@ -21,6 +21,8 @@ const NO_STORE: FileStore = { put: async () => {}, get: async () => null, delete
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const read = (p: string) => readFileSync(join(ROOT, p));
+/** The sources that run in a browser only, bundled into the player's and the tour editor's generated modules, and never compiled into dist/. */
+const BROWSER_ONLY = ["src/player/main.ts", "src/player/draw.ts", "src/editor/main.ts", "src/editor/view.ts"];
 /** The licence's text as committed (test/docs.test.ts pins the same). */
 const LICENSE_SHA256 = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0";
 const VERSION = (JSON.parse(read("package.json").toString("utf8")) as { version: string }).version;
@@ -123,7 +125,7 @@ describe("the cPanel archive", () => {
     const dist = files.filter((e) => e.path.startsWith("dist/")).map((e) => e.path);
     // One compiled file for every source file of the Node build, and no other file.
     const sources = walk("src")
-      .filter((p) => p.endsWith(".ts") && !p.startsWith("src/cloudflare/") && p !== "src/player/main.ts" && !p.startsWith("src/player/vendor/") && !p.startsWith("src/docs/client/"))
+      .filter((p) => p.endsWith(".ts") && !p.startsWith("src/cloudflare/") && !BROWSER_ONLY.includes(p) && !p.startsWith("src/player/vendor/") && !p.startsWith("src/docs/client/"))
       .map((p) => p.replace(/^src\//, "dist/").replace(/\.ts$/, ".js"));
     expect(dist.sort()).toEqual(sources.sort());
     expect(dist).toContain("dist/node/entry.js");

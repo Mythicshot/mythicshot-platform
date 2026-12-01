@@ -172,6 +172,8 @@ const TOURS_TEXT: Record<string, string> = {
   publishChanges: "Publish changes",
   unpublish: "Unpublish",
   remove: "Delete",
+  // The way into the tour editor (src/dash/editor.ts): the mockup shows none, so the one word.
+  edit: "Edit",
   askBefore: 'Delete "',
   askAfter: '"?',
   publishing: "Publishing…",
@@ -631,8 +633,11 @@ describe("the dashboard's pages and files", () => {
     expect(TOURS_JS).toContain("return base + t.url;");
     // No second check that could never decide anything (what the runtime tests hold instead).
     expect(TOURS_JS).not.toContain("function safe(");
-    // The only href the script sets is that link, on a link that opens a new tab without the opener or a referrer.
-    expect(TOURS_JS.match(/setAttribute\("href"/g)).toHaveLength(1);
+    // The hrefs the script sets are that link, on a link that opens a new tab without the opener or a referrer,
+    // and Edit's, a path of this site made from the tour's id alone (checked against TOUR_ID when the list is shown).
+    expect(TOURS_JS.match(/setAttribute\("href"/g)).toHaveLength(2);
+    expect(TOURS_JS).toContain('edit.setAttribute("href", "/tours/" + encodeURIComponent(t.id) + "/edit");');
+    expect(TOURS_JS).toContain("var list = tours.filter(function (t) { return t !== null && typeof t === \"object\" && typeof t.id === \"string\" && TOUR_ID.test(t.id); });");
     // That link is the tour's name, made by one helper.
     expect(TOURS_JS).toContain('a.setAttribute("href", link);');
     expect(TOURS_JS).toContain('a.setAttribute("target", "_blank");');

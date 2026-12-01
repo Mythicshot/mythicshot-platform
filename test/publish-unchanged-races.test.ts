@@ -324,3 +324,94 @@ describe("the call budget on a database migration 0040 has not reached", () => {
     expect((await s.deps.db.all("SELECT image_key FROM snapshot_object WHERE tour_id = ?", [t.tour_id])).length).toBe(40);
   });
 });
+
+describe("follow-ups: a file found missing while a publish runs, the routes' write, a lost answer", () => {
+  it("a kept file found missing between an all-kept publish's read and its batch is not kept: the publish starts once more and copies it", SLOW, async () => {
+    const s = await site();
+    const t = await uploadPics(s.deps, s.a.token, [1, 2, 3]);
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    await editCaption(s.deps, t.tour_id, 0, "Edited");
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    const kept = await imagesOf(s.deps, t.tour_id);
+    await editCaption(s.deps, t.tour_id, 1, "Edited");
+    const realBatch = s.deps.db.batch.bind(s.deps.db);
+    let lost = false;
+    s.deps.db.batch = async (stmts) => {
+      if (!lost && stmts.some((x) => x.sql.includes("INSERT INTO publish_job"))) {
+        lost = true;
+        // A picture route finds step 1's file gone right now (src/publish.ts, forgetLostFile).
+        await s.deps.pub.delete([kept[0]]);
+        await s.deps.db.run("UPDATE snapshot_object SET source_sha256 = NULL WHERE image_key = ?", [kept[0]]);
+      }
+      return realBatch(stmts);
+    };
+    const writes = countWrites(s.deps);
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    s.deps.db.batch = realBatch;
+    const now = await imagesOf(s.deps, t.tour_id);
+    expect(writes.keys).toEqual([now[0]]);
+    expect(now.slice(1)).toEqual(kept.slice(1));
+    for (const k of now) expect(await served(s.deps, k)).toBe(200);
+    expect(await publishedFiles(s)).toEqual([...now].sort());
+  });
+
+  it("a kept file found missing while a publish with copies runs fails that publish; the next one copies it", SLOW, async () => {
+    const s = await site();
+    const t = await uploadPics(s.deps, s.a.token, twenty);
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    const old = await imagesOf(s.deps, t.tour_id);
+    await replaceChapter(s.deps, s.a.token, t, thirteenChanged);
+    const first = await publish(s.deps, s.a.token, t.tour_id);
+    expect(first.status).toBe(202);
+    await s.deps.pub.delete([old[19]]);
+    expect(await served(s.deps, old[19])).toBe(404);
+    let r = first;
+    while (r.status === 202) r = await resume(s.deps, s.a.token, t.tour_id, r.json.publish_id);
+    expect([r.status, r.json.error]).toEqual([500, "publish_failed"]);
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    const now = await imagesOf(s.deps, t.tour_id);
+    expect(now[19]).not.toBe(old[19]);
+    expect(now.slice(13, 19)).toEqual(old.slice(13, 19));
+    for (const k of now) expect(await served(s.deps, k)).toBe(200);
+    expect(await publishedFiles(s)).toEqual([...now].sort());
+  });
+
+  it("the picture route writes once for a missing file, and not again while the hash is already unknown", SLOW, async () => {
+    const s = await site();
+    const t = await uploadPics(s.deps, s.a.token, [1, 2]);
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    const keys = await imagesOf(s.deps, t.tour_id);
+    await s.deps.pub.delete([keys[0]]);
+    const realRun = s.deps.db.run.bind(s.deps.db);
+    const writes: string[] = [];
+    s.deps.db.run = (sql, params) => (sql.includes("UPDATE snapshot_object") && writes.push(sql), realRun(sql, params));
+    expect(await served(s.deps, keys[0])).toBe(404);
+    expect(writes.length).toBe(1);
+    expect(writes[0]).toContain("tour_id = ?");
+    expect(await served(s.deps, keys[0])).toBe(404);
+    expect(writes.length).toBe(1);
+    s.deps.db.run = realRun;
+    expect(await sourceHashOf(s.deps, keys[0])).toBeNull();
+    expect(await sourceHashOf(s.deps, keys[1])).not.toBeNull();
+  });
+
+  it("an all-kept publish whose one batch fails and is not found live answers publish_failed", SLOW, async () => {
+    const s = await site();
+    const t = await uploadPics(s.deps, s.a.token, [1, 2, 3]);
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    const before = await snapshotOf(s.deps, t.tour_id);
+    await editCaption(s.deps, t.tour_id, 0, "Edited");
+    const realBatch = s.deps.db.batch.bind(s.deps.db);
+    s.deps.db.batch = async (stmts) => {
+      if (stmts.some((x) => x.sql.includes("INSERT INTO snapshot "))) throw new Error("connection lost before commit");
+      return realBatch(stmts);
+    };
+    const r = await publish(s.deps, s.a.token, t.tour_id);
+    s.deps.db.batch = realBatch;
+    expect([r.status, r.json.error]).toEqual([500, "publish_failed"]);
+    expect((await snapshotOf(s.deps, t.tour_id))!.publish_id).toBe(before!.publish_id);
+    expect(await s.deps.db.first("SELECT 1 AS x FROM publish_job WHERE tour_id = ?", [t.tour_id])).toBeNull();
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    expect((await snapshotOf(s.deps, t.tour_id))!.chapters[0].steps[0].caption).toBe("Edited");
+  });
+});

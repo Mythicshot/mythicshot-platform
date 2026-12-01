@@ -30,6 +30,9 @@
   "exclude": [
     "src/node/**",
     "src/player/main.ts",
+    "src/player/draw.ts",
+    "src/editor/main.ts",
+    "src/editor/view.ts",
     "src/player/vendor/**",
     "src/docs/client/**",
     "test/node-*.test.ts",

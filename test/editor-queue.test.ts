@@ -1,0 +1,305 @@
+// The web editor's saving queue (src/editor/queue.ts), with stand-ins for the network, the clock and
+// the draft read: one write in flight, later edits merged (one level for the fields the server
+// merges), dependent writes after what they need, the revision chained, and every sequence of
+// answers the review named: a retry that landed, real conflicts resolved field by field, removed
+// steps, a missing step against a gone tour, 429 with retry-after, refusals of one write, a
+// signed-out session held and resumed, and paced writes.
+import { describe, expect, it } from "vitest";
+import { MAX_TRIES, PACE_MS, busyDelay, createSaver, enqueue, keyOf, mergeBodies, outcomeOf, requestOf, resolve, retryDelay, same, type Answer, type Dropped, type Hold, type Request, type SaveState, type Snapshot, type Write } from "../src/editor/queue.ts";
+
+const TOUR = "tour_" + "a".repeat(24);
+const S1 = "st_" + "1".repeat(24);
+const S2 = "st_" + "2".repeat(24);
+const S3 = "st_" + "3".repeat(24);
+const CH = "ch_" + "c".repeat(24);
+
+const step = (stepId: string, body: Record<string, unknown>, extra: Partial<Write> = {}): Write => ({ target: { kind: "step", stepId }, body, ...extra });
+const settings = (body: Record<string, unknown>): Write => ({ target: { kind: "settings" }, body });
+const card = { title: "T", body: "B", next_label: "Next", anchor: "hotspot", point: null, placement: "auto" };
+
+function snap(revision: number, values: Record<string, unknown> = {}, steps = [S1, S2, S3]): Snapshot {
+  return { revision, values: new Map(Object.entries(values)), steps: new Set(steps), chapters: new Set([CH]) };
+}
+
+function network() {
+  const sent: { req: Request; answer: (a: Answer) => void; fail: () => void }[] = [];
+  const send = (req: Request) => new Promise<Answer>((resolve, reject) => void sent.push({ req, answer: resolve, fail: () => reject(new Error("offline")) }));
+  return { sent, send };
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+function saver(first: Snapshot = snap(5)) {
+  const net = network();
+  const waits: { ms: number; then: () => void }[] = [];
+  const reads: ((s: Snapshot | null) => void)[] = [];
+  const states: SaveState[] = [];
+  const saved: Write[] = [];
+  const holds: Hold[] = [];
+  const resolved: { kept: readonly Write[]; dropped: readonly Dropped[] }[] = [];
+  const refused: Dropped[] = [];
+  const s = createSaver(TOUR, first, {
+    send: net.send,
+    wait: (ms, then) => void waits.push({ ms, then }),
+    read: () => new Promise((r) => void reads.push(r)),
+    saved: (w) => saved.push(w),
+    resolved: (kept, dropped) => resolved.push({ kept, dropped }),
+    refused: (d) => refused.push(d),
+    held: (h) => holds.push(h),
+    state: (st) => states.push(st),
+  });
+  return { s, net, waits, reads, states, saved, holds, resolved, refused };
+}
+
+describe("editor queue: the pure parts", () => {
+  it("merges writes of the same thing, one level for the fields the server merges, and keeps its place", () => {
+    let q: Write[] = [];
+    q = enqueue(q, step(S1, { card: { title: "A" } }));
+    q = enqueue(q, settings({ theme: { accent: "#111111" } }));
+    q = enqueue(q, step(S1, { card: { body: "B" }, zoom: true }));
+    q = enqueue(q, settings({ theme: { hotspot: "dot" }, cta: { label: "x", url: "https://a.example" } }));
+    expect(q).toEqual([step(S1, { card: { title: "A", body: "B" }, zoom: true }), settings({ theme: { accent: "#111111", hotspot: "dot" }, cta: { label: "x", url: "https://a.example" } })]);
+    // A field that is not merged, or a null, replaces; a whole card after a removal replaces the null.
+    expect(mergeBodies({ kind: "step", stepId: S1 }, { card: { title: "A" }, notes: [1] }, { card: null, notes: [2] })).toEqual({ card: null, notes: [2] });
+    expect(mergeBodies({ kind: "step", stepId: S1 }, { card: null }, { card })).toEqual({ card });
+  });
+
+  it("a write that needs another is placed after it, also when merged into a write that was waiting before it", () => {
+    let q: Write[] = [step(S1, { zoom: true })];
+    q = enqueue(q, settings({ spotlight_dim: 60 }));
+    q = enqueue(q, step(S1, { spotlight: { x: 1, y: 1, w: 10, h: 10 } }, { after: ["settings"] }));
+    expect(q.map((w) => keyOf(w.target))).toEqual(["settings", `step:${S1}`]);
+    expect(q[1].body).toEqual({ zoom: true, spotlight: { x: 1, y: 1, w: 10, h: 10 } });
+  });
+
+  it("a new list of a chapter's steps drops the waiting writes of the steps it removes", () => {
+    let q: Write[] = [step(S1, { zoom: true }), step(S2, { zoom: false })];
+    q = enqueue(q, { target: { kind: "steps", chapterId: CH }, body: { steps: [S1, S3], known: [S1, S2, S3] } });
+    expect(q.map((w) => keyOf(w.target))).toEqual([`step:${S1}`, `steps:${CH}`]);
+  });
+
+  it("makes each request at its revision and never a path of anything but the ids' own shapes", () => {
+    expect(requestOf(TOUR, step(S1, { zoom: true }), 7)).toEqual({ method: "PATCH", path: `/api/v1/tours/${TOUR}/steps/${S1}`, body: { revision: 7, zoom: true } });
+    expect(requestOf(TOUR, { target: { kind: "steps", chapterId: CH }, body: { steps: [S2, S1], known: [S1, S2] } }, 9)).toEqual({ method: "PUT", path: `/api/v1/tours/${TOUR}/chapters/${CH}/steps`, body: { revision: 9, steps: [S2, S1] } });
+    expect(() => requestOf("../x", step(S1, {}), 1)).toThrow();
+    expect(() => requestOf(TOUR, step("st_../../evil", {}), 1)).toThrow();
+  });
+
+  it("reads each answer, telling a gone tour from a missing step and a retry's 409 from a conflict", () => {
+    expect(outcomeOf({ status: 200, data: { revision: 2 } })).toBe("saved");
+    expect(outcomeOf({ status: 200, data: {} })).toBe("verify");
+    expect(outcomeOf({ status: 409, data: { error: "tour_changed" } })).toBe("conflict");
+    expect(outcomeOf({ status: 409, data: { error: "tour_changed" } }, true)).toBe("verify");
+    expect(outcomeOf({ status: 404, data: { error: "not_found", detail: "no such tour" } })).toBe("gone");
+    expect(outcomeOf({ status: 404, data: { error: "not_found", detail: "no such step" } })).toBe("missing");
+    expect(outcomeOf({ status: 404, data: { error: "not_found", detail: "no such chapter" } })).toBe("missing");
+    expect(outcomeOf({ status: 402, data: { error: "editor_not_in_plan" } })).toBe("plan");
+    expect(outcomeOf({ status: 401, data: null })).toBe("signed_out");
+    expect(outcomeOf({ status: 403, data: { error: "terms_required" } })).toBe("terms");
+    expect(outcomeOf({ status: 403, data: { error: "bad_csrf" } })).toBe("stale_session");
+    expect(outcomeOf({ status: 429, data: { error: "too_many_changes" } })).toBe("busy");
+    for (const status of [0, 500, 503]) expect(outcomeOf({ status, data: null })).toBe("retry");
+    for (const status of [400, 413]) expect(outcomeOf({ status, data: { error: "bad_field" } })).toBe("refused");
+    expect([1, 2, 3, 4, 5, 6].map(retryDelay)).toEqual([1000, 2000, 4000, 8000, 15000, 15000]);
+    expect(busyDelay({ status: 429, data: null, retryAfter: "120" })).toBe(120_000);
+    expect(busyDelay({ status: 429, data: null, retryAfter: "soon" })).toBe(1000);
+    expect(same({ a: " x " }, { a: "x" })).toBe(true);
+  });
+
+  it("resolves a conflict field by field: unchanged on the server kept, changed elsewhere dropped, already there done", () => {
+    const base = new Map<string, unknown>([[`step:${S1}.zoom`, null], [`step:${S1}.advance`, "hotspot"], [`step:${S1}.card`, card], ["settings.theme", { accent: "#000000" }]]);
+    const server = snap(9, { [`step:${S1}.zoom`]: null, [`step:${S1}.advance`]: "anywhere", [`step:${S1}.card`]: { ...card, title: "Mine" }, "settings.theme": { accent: "#000000" } });
+    const { kept, dropped } = resolve([step(S1, { zoom: true, advance: "hotspot", card: { title: "Mine" } }), settings({ theme: { accent: "#ffffff" } })], base, server, new Set());
+    expect(kept).toEqual([step(S1, { zoom: true }), settings({ theme: { accent: "#ffffff" } })]);
+    expect(dropped).toEqual([{ target: { kind: "step", stepId: S1 }, fields: ["advance"], why: "conflict" }]);
+  });
+});
+
+describe("editor queue: sequences", () => {
+  it("one write at a time; edits made meanwhile merge and go at the answer's revision", async () => {
+    const { s, net, saved } = saver();
+    s.add(step(S1, { card: { title: "One" } }));
+    s.add(step(S1, { card: { body: "Two" } }));
+    s.add(settings({ theme: { accent: "#222222" } }));
+    expect(net.sent).toHaveLength(1);
+    net.sent[0].answer({ status: 200, data: { revision: 6, step: { card: { ...card, title: "One" } } } });
+    await tick();
+    expect(net.sent[1].req.body).toEqual({ revision: 6, card: { body: "Two" } });
+    net.sent[1].answer({ status: 200, data: { revision: 7 } });
+    await tick();
+    expect(net.sent[2].req.body).toEqual({ revision: 7, theme: { accent: "#222222" } });
+    net.sent[2].answer({ status: 200, data: { revision: 7 } });
+    await tick();
+    expect([s.busy(), s.revision(), saved.length, s.state()]).toEqual([false, 7, 3, "idle"]);
+    expect(s.base(`step:${S1}.card`)).toEqual({ ...card, title: "One" });
+  });
+
+  it("a retry whose first try landed gets 409: the draft at the sent revision + 1 with the fields as sent counts as saved", async () => {
+    const { s, net, waits, reads, saved, resolved } = saver(snap(5, { [`step:${S1}.zoom`]: null }));
+    s.add(step(S1, { zoom: true }));
+    s.add(step(S2, { zoom: false }));
+    net.sent[0].fail();
+    await tick();
+    waits[0].then();
+    net.sent[1].answer({ status: 409, data: { error: "tour_changed" } });
+    await tick();
+    expect(reads).toHaveLength(1);
+    reads[0](snap(6, { [`step:${S1}.zoom`]: true, [`step:${S2}.zoom`]: null }));
+    await tick();
+    expect(saved.map((w) => keyOf(w.target))).toEqual([`step:${S1}`]);
+    expect(resolved).toEqual([]);
+    expect(net.sent[2].req.body).toEqual({ revision: 6, zoom: false });
+  });
+
+  it("a 200 with no revision is checked the same way; when the draft says otherwise the writes are resolved", async () => {
+    const { s, net, reads, saved, resolved } = saver(snap(5, { [`step:${S1}.zoom`]: null }));
+    s.add(step(S1, { zoom: true }));
+    net.sent[0].answer({ status: 200, data: {} });
+    await tick();
+    reads[0](snap(8, { [`step:${S1}.zoom`]: null }));
+    await tick();
+    expect(saved).toEqual([]);
+    expect(resolved[0].kept).toEqual([step(S1, { zoom: true })]);
+    expect(net.sent[1].req.body).toEqual({ revision: 8, zoom: true });
+  });
+
+  it("a real conflict re-reads, sends again what the server still has as it was, and says exactly what was dropped", async () => {
+    const { s, net, reads, resolved } = saver(snap(5, { [`step:${S1}.zoom`]: null, [`step:${S2}.card`]: card }));
+    s.add(step(S1, { zoom: true }));
+    s.add(step(S2, { card: { title: "Mine" } }));
+    net.sent[0].answer({ status: 409, data: { error: "tour_changed" } });
+    await tick();
+    reads[0](snap(9, { [`step:${S1}.zoom`]: null, [`step:${S2}.card`]: { ...card, title: "Theirs" } }));
+    await tick();
+    expect(resolved[0].dropped).toEqual([{ target: { kind: "step", stepId: S2 }, fields: ["card"], why: "conflict" }]);
+    expect(net.sent[1].req).toEqual({ method: "PATCH", path: `/api/v1/tours/${TOUR}/steps/${S1}`, body: { revision: 9, zoom: true } });
+    net.sent[1].answer({ status: 200, data: { revision: 10 } });
+    await tick();
+    expect(s.busy()).toBe(false);
+  });
+
+  it("a removed step: its waiting writes go, later ones are ignored, and nothing about it is reported after a conflict", async () => {
+    const { s, net, reads, resolved } = saver();
+    s.add(settings({ autoplay: { enabled: true } }));
+    s.add(step(S2, { zoom: true }));
+    s.removeStep(S2);
+    s.add(step(S2, { zoom: false }));
+    expect(s.pending()).toEqual([]);
+    net.sent[0].answer({ status: 409, data: { error: "tour_changed" } });
+    await tick();
+    reads[0](snap(7, { "settings.autoplay": { enabled: false } }, [S1, S3]));
+    await tick();
+    expect(resolved[0].dropped).toEqual([]);
+  });
+
+  it("a 404 for a step drops that write and re-reads, keeping the rest; a 404 for the tour closes the queue", async () => {
+    const a = saver(snap(5, { [`step:${S1}.zoom`]: null }));
+    a.s.add(step(S2, { zoom: true }));
+    a.s.add(step(S1, { zoom: true }));
+    a.net.sent[0].answer({ status: 404, data: { error: "not_found", detail: "no such step" } });
+    await tick();
+    a.reads[0](snap(6, { [`step:${S1}.zoom`]: null }, [S1, S3]));
+    await tick();
+    expect(a.resolved[0].dropped).toEqual([{ target: { kind: "step", stepId: S2 }, fields: ["zoom"], why: "missing" }]);
+    expect(a.net.sent[1].req.body).toEqual({ revision: 6, zoom: true });
+    expect(a.s.why()).toBe("");
+
+    const b = saver();
+    b.s.add(step(S1, { zoom: true }));
+    b.net.sent[0].answer({ status: 404, data: { error: "not_found", detail: "no such tour" } });
+    await tick();
+    expect([b.s.state(), b.s.why(), b.holds]).toEqual(["closed", "gone", ["gone"]]);
+    b.s.add(step(S1, { zoom: false }));
+    b.s.retry();
+    expect(b.net.sent).toHaveLength(1);
+  });
+
+  it("429 waits at least its retry-after and never counts toward giving up", async () => {
+    const { s, net, waits } = saver();
+    s.add(step(S1, { zoom: true }));
+    for (let i = 0; i < MAX_TRIES + 3; i++) {
+      net.sent[i].answer({ status: 429, data: { error: "too_many_changes" }, retryAfter: "30" });
+      await tick();
+      expect(waits[i].ms).toBe(30_000);
+      waits[i].then();
+    }
+    expect(s.state()).toBe("retrying");
+    expect(net.sent).toHaveLength(MAX_TRIES + 4);
+  });
+
+  it("no answer is tried again with a growing pause; after MAX_TRIES it holds, and retry() goes on from that write", async () => {
+    const { s, net, waits, holds } = saver();
+    s.add(step(S1, { zoom: true }));
+    s.add(step(S2, { zoom: true }));
+    for (let i = 0; i < MAX_TRIES; i++) {
+      net.sent[i].answer({ status: 0, data: null });
+      await tick();
+      if (i < MAX_TRIES - 1) waits[i].then();
+    }
+    expect([s.state(), holds]).toEqual(["stopped", ["failures"]]);
+    expect(s.pending().map((w) => keyOf(w.target))).toEqual([`step:${S1}`, `step:${S2}`]);
+    s.retry();
+    expect(net.sent[MAX_TRIES].req.path).toContain(S1);
+  });
+
+  it("a refused write is dropped alone and reported; the rest of the queue goes on", async () => {
+    const { s, net, refused } = saver();
+    s.add(step(S1, { card: { title: "x" } }));
+    s.add(step(S2, { zoom: true }));
+    net.sent[0].answer({ status: 400, data: { error: "bad_field", detail: "card.title: must be at most 80 characters" } });
+    await tick();
+    expect(refused).toEqual([{ target: { kind: "step", stepId: S1 }, fields: ["card"], why: "refused", error: "card.title: must be at most 80 characters" }]);
+    expect(net.sent[1].req.path).toContain(S2);
+  });
+
+  it("signed out, the terms waiting and another session each hold the queue with the write kept first; retry() goes on", async () => {
+    for (const [answer, why] of [
+      [{ status: 401, data: { error: "unauthorized" } }, "signed_out"],
+      [{ status: 403, data: { error: "terms_required" } }, "terms"],
+      [{ status: 403, data: { error: "bad_csrf" } }, "stale_session"],
+    ] as const) {
+      const { s, net, holds } = saver();
+      s.add(step(S1, { zoom: true }));
+      s.add(step(S2, { zoom: true }));
+      net.sent[0].answer(answer);
+      await tick();
+      expect([s.state(), holds, s.pending().length]).toEqual(["held", [why], 2]);
+      s.add(step(S3, { zoom: true }));
+      expect(net.sent).toHaveLength(1);
+      s.retry();
+      expect(net.sent[1].req.path).toContain(S1);
+    }
+  });
+
+  it("the paid-plan rule closes the queue for good", async () => {
+    const { s, net } = saver();
+    s.add(step(S1, { zoom: true }));
+    net.sent[0].answer({ status: 402, data: { error: "editor_not_in_plan" } });
+    await tick();
+    expect([s.state(), s.why()]).toEqual(["closed", "plan"]);
+  });
+
+  it("paced writes wait a moment between them", async () => {
+    const { s, net, waits } = saver();
+    s.add(step(S1, { zoom: true }, { paced: true }));
+    s.add(step(S2, { zoom: true }, { paced: true }));
+    net.sent[0].answer({ status: 200, data: { revision: 6 } });
+    await tick();
+    expect(net.sent).toHaveLength(1);
+    expect(waits.map((w) => w.ms)).toEqual([PACE_MS]);
+    waits[0].then();
+    expect(net.sent[1].req.body).toEqual({ revision: 6, zoom: true });
+  });
+
+  it("holds new writes while a publish runs; an answer from before a reset changes nothing", async () => {
+    const { s, net, saved } = saver();
+    s.hold(true);
+    s.add(step(S1, { zoom: true }));
+    expect([net.sent.length, s.busy()]).toEqual([0, true]);
+    s.hold(false);
+    s.reset(snap(9));
+    net.sent[0].answer({ status: 200, data: { revision: 2 } });
+    await tick();
+    expect([saved.length, s.revision()]).toEqual([0, 9]);
+  });
+});
