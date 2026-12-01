@@ -13,12 +13,14 @@ import { STAMPED_COLUMNS, isBeforeStamped } from "../src/stamped.ts";
 import { sharePageHtml } from "../src/media-page.ts";
 import { onlineItemFiles } from "../src/media.ts";
 import { mediaOrigin } from "../src/hosts.ts";
-import { pageHtml, pageTour, snapshotStamped, type PageData } from "../src/page.ts";
+import { PAGE_CACHE, STAMPED_PAGE_CACHE, contentSecurityPolicy, pageHtml, pageTour, snapshotStamped, tourFrameAncestors, type PageData } from "../src/page.ts";
+import { hashToken, newId } from "../src/auth.ts";
+import { VIEWER_CODE_MS } from "../src/viewers.ts";
 import type { Deps } from "../src/ports.ts";
 import { brandOf } from "../src/workspace-brand.ts";
 import { restrictedSnapshot, type ServableTour } from "../src/restricted.ts";
 import { stampHtml } from "../src/stamp.ts";
-import { fixtures, gif, jpeg, logoPng, png, send, stepImage, type Call, type Json } from "./bundle.ts";
+import { ORIGIN, fixtures, gif, jpeg, logoPng, png, send, sha256Hex, stepImage, type Call, type Json } from "./bundle.ts";
 import { BILLING_ALL, withBilling } from "./fake-stripe.ts";
 
 const SLOW = { timeout: 600_000 };
@@ -101,6 +103,49 @@ async function publishedSlug(deps: Deps, token: string, tourId: string): Promise
 }
 
 const tourRow = async (deps: Deps, token: string, tourId: string) => ((await tours(deps, token)).json.tours as Json[]).find((t) => t.id === tourId)!;
+
+/** The workspace's own stamp, top right, as the Settings page stores it (its logo's row only: the pages never read the file). */
+async function withOwnStamp(deps: Deps, workspaceId: string): Promise<void> {
+  const hash = "ab".repeat(16);
+  await deps.db.run(
+    "UPDATE workspace SET brand_logo_key = ?, brand_logo_type = 'png', brand_logo_bytes = 100, brand_logo_width = 40, brand_logo_height = 20, brand_logo_hash = ?, brand_stamp = 1, brand_stamp_corner = 'tr' WHERE id = ?",
+    [`brand/${workspaceId.toLowerCase()}/${hash}.png`, hash, workspaceId],
+  );
+}
+
+const VIEWER = "ana@example.com";
+const FIREFOX = "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0";
+const hex = (n: number) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (x) => x.toString(16).padStart(2, "0")).join("");
+const viewerPost = (deps: Deps, path: string, code: string) =>
+  send(deps, "POST", path, { origin: ORIGIN, headers: { ...JSON_HEADERS, origin: ORIGIN, "sec-fetch-site": "same-origin", "user-agent": FIREFOX }, body: JSON.stringify({ code }) });
+
+/** A media viewer session for `email`, through the real completion; its Cookie header. */
+async function mediaViewerFor(deps: Deps, email: string, path: string): Promise<string> {
+  const code = "dpi_" + hex(20);
+  await deps.db.run("INSERT INTO media_viewer_code (id, email, path, code_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)", ["vcm_" + hex(12), email, path, await hashToken(code), deps.now(), deps.now() + VIEWER_CODE_MS]);
+  const r = await viewerPost(deps, "/api/v1/media-view/complete", code);
+  expect(r.status, r.text).toBe(200);
+  return r.headers.getSetCookie()[0].split(";")[0];
+}
+
+/** A tours viewer session for `email`, through the real completion; its Cookie header. */
+async function tourViewerFor(deps: Deps, email: string, slug: string): Promise<string> {
+  const code = "dpv_" + hex(20);
+  await deps.db.run("INSERT INTO viewer_code (id, email, slug, code_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)", [newId("vco"), email, slug, await hashToken(code), deps.now(), deps.now() + VIEWER_CODE_MS]);
+  const r = await viewerPost(deps, "/api/v1/view/complete", code);
+  expect(r.status, r.text).toBe(200);
+  return r.headers.getSetCookie()[0].split(";")[0];
+}
+
+/** Starts a replace of the chapter with one SHA-256 per step of `fill`'s pictures and `extra`; its answer. The upload is cancelled again. */
+async function replaceAsk(deps: Deps, token: string, at: { tour_id: string; chapter_id: string }, fill: number, extra: Json): Promise<Call> {
+  const m = fixtures.v2 as Json;
+  const sha256 = await Promise.all((m.steps as Json[]).map((st) => sha256Hex(stepImage(st, fill))));
+  const r = await send(deps, "POST", "/api/v1/uploads", { token, body: JSON.stringify({ manifest: m, target: { kind: "replace", ...at }, sha256, ...extra }), headers: JSON_HEADERS });
+  expect(r.status, r.text).toBe(201);
+  expect((await send(deps, "DELETE", `/api/v1/uploads/${r.json.upload_id}`, { token })).status).toBe(204);
+  return r;
+}
 
 describe("GET /api/v1/me: stamp_uploads", () => {
   it("is true exactly when the workspace's pages show the Mythicshot stamp: a trial, never a subscriber, an exempt or a lapsed workspace", SLOW, async () => {
@@ -222,19 +267,101 @@ describe("images and clips", () => {
     for (const item of [plain, marked]) expect((await send(deps, "GET", `/i/${item.link}`)).text).toBe(await before(item.link));
   });
 
-  it("a workspace's own stamp is drawn as before over an item that carries the flag", SLOW, async () => {
+  it("after an upgrade, an item that carries the flag gets no stamp at all, not even the workspace's own; a clean item has its own stamp as before", SLOW, async () => {
     const { deps, a } = await site();
-    await deps.db.run(MONTHLY, [T0 + 30 * DAY, a.workspaceId]);
-    const hash = "ab".repeat(16);
-    await deps.db.run(
-      "UPDATE workspace SET brand_logo_key = ?, brand_logo_type = 'png', brand_logo_bytes = 100, brand_logo_width = 40, brand_logo_height = 20, brand_logo_hash = ?, brand_stamp = 1, brand_stamp_corner = 'tr' WHERE id = ?",
-      [`brand/${a.workspaceId.toLowerCase()}/${hash}.png`, hash, a.workspaceId],
-    );
+    // Made on the trial: the flag is stored.
     const marked = await shareWith(deps, a.token, IMAGE, { stamped: true });
-    const page = await send(deps, "GET", `/i/${marked.link}`);
-    expect(page.text).toContain("ms-own ms-tr");
-    const files = (await onlineItemFiles(deps, marked.link))!;
-    expect(page.text).toBe(sharePageHtml({ ...files, link: marked.link }, originOf(deps), undefined, creditOf(deps.config, files.credit), brandOf(files.brand)));
+    const clean = await shareWith(deps, a.token, IMAGE);
+    const markedTour = await uploadWith(deps, a.token, fixtures.v2 as Json, { kind: "new" }, { stamped: true });
+    const cleanTour = await uploadWith(deps, a.token, fixtures.v2 as Json, { kind: "new" }, {}, 1);
+    const markedSlug = await publishedSlug(deps, a.token, markedTour.committed.json.tour_id);
+    const cleanSlug = await publishedSlug(deps, a.token, cleanTour.committed.json.tour_id);
+    // Then the workspace subscribes and shows its own stamp.
+    await deps.db.run(MONTHLY, [T0 + 30 * DAY, a.workspaceId]);
+    await withOwnStamp(deps, a.workspaceId);
+    expect((await getMedia(deps, a.token, marked.id)).json.stamped).toBe(true);
+    const cleanPage = await send(deps, "GET", `/i/${clean.link}`);
+    expect(cleanPage.text).toContain("ms-own ms-tr");
+    const files = (await onlineItemFiles(deps, clean.link))!;
+    expect(cleanPage.text).toBe(sharePageHtml({ ...files, link: clean.link }, originOf(deps), undefined, creditOf(deps.config, files.credit), brandOf(files.brand)));
+    const markedPage = await send(deps, "GET", `/i/${marked.link}`);
+    expect(markedPage.text).not.toContain('class="ms-trial"');
+    expect(markedPage.text).not.toContain("/s/stamp.css");
+    expect(markedPage.text).not.toContain("/s/stamp.js");
+    // Everything else as before: the brand's logo in the header and the credit line.
+    const markedFiles = (await onlineItemFiles(deps, marked.link))!;
+    const brand = brandOf(markedFiles.brand)!;
+    expect(brand.stamp).toBe("tr");
+    expect(markedPage.text).toBe(sharePageHtml({ ...markedFiles, link: marked.link }, originOf(deps), undefined, creditOf(deps.config, markedFiles.credit), { ...brand, stamp: null }));
+    // The tours: the own stamp over the clean one only; the logo stays on both.
+    expect(dataOf(await pageOf(deps, cleanSlug)).own).toMatchObject({ corner: "tr" });
+    const tourPage = dataOf(await pageOf(deps, markedSlug));
+    expect([tourPage.own, tourPage.stamp]).toEqual([undefined, undefined]);
+    expect(tourPage.brand).toBeDefined();
+  });
+
+  it("is stored only while the workspace's pages show the trial stamp, and the answer says what was stored; each workspace by its own plan", SLOW, async () => {
+    const { deps, a, b } = await site();
+    await deps.db.run(MONTHLY, [T0 + 30 * DAY, b.workspaceId]);
+    const onTrial = await shareWith(deps, a.token, IMAGE, { stamped: true });
+    const subscribed = await shareWith(deps, b.token, IMAGE, { stamped: true });
+    expect([onTrial.created.json.stamped, subscribed.created.json.stamped]).toEqual([true, false]);
+    expect([(await getMedia(deps, a.token, onTrial.id)).json.stamped, (await getMedia(deps, b.token, subscribed.id)).json.stamped]).toEqual([true, false]);
+    const trialTour = await uploadWith(deps, a.token, fixtures.v2 as Json, { kind: "new" }, { stamped: true });
+    const paidTour = await uploadWith(deps, b.token, fixtures.v2 as Json, { kind: "new" }, { stamped: true }, 1);
+    expect([trialTour.created.json.stamped, paidTour.created.json.stamped]).toEqual([true, false]);
+    expect([(await tourRow(deps, a.token, trialTour.committed.json.tour_id)).stamped, (await tourRow(deps, b.token, paidTour.committed.json.tour_id)).stamped]).toEqual([true, false]);
+    // The same the other way round: the check reads the creating workspace's own plan, never another's.
+    await deps.db.run(TRIAL, [b.workspaceId]);
+    await deps.db.run("UPDATE workspace SET stripe_customer_id = NULL WHERE id = ?", [b.workspaceId]);
+    await deps.db.run(MONTHLY, [T0 + 30 * DAY, a.workspaceId]);
+    expect([(await shareWith(deps, a.token, IMAGE, { stamped: true })).created.json.stamped, (await shareWith(deps, b.token, IMAGE, { stamped: true })).created.json.stamped]).toEqual([false, true]);
+    // Stated with who may view it (the batch path) too.
+    const withAccess = await createMedia(deps, b.token, { ...IMAGE, stamped: true, access: "me" });
+    expect(withAccess.json).toMatchObject({ access: "me", stamped: true });
+    const paidAccess = await createMedia(deps, a.token, { ...IMAGE, stamped: true, access: "me" });
+    expect(paidAccess.json).toMatchObject({ access: "me", stamped: false });
+    // A site without billing never stores it.
+    const plain = await site({ billing: false });
+    const free = await shareWith(plain.deps, plain.a.token, IMAGE, { stamped: true });
+    expect([free.created.json.stamped, (await getMedia(plain.deps, plain.a.token, free.id)).json.stamped]).toEqual([false, false]);
+  });
+
+  it("a flagged trial page has the cache and the policy of a page without a stamp", SLOW, async () => {
+    const { deps, a, b } = await site();
+    await deps.db.run(MONTHLY, [T0 + 30 * DAY, b.workspaceId]);
+    const marked = await shareWith(deps, a.token, IMAGE, { stamped: true });
+    const paid = await shareWith(deps, b.token, IMAGE);
+    const clean = await shareWith(deps, a.token, IMAGE);
+    const head = (r: Call) => [r.headers.get("cache-control"), r.headers.get("content-security-policy")];
+    const m = await send(deps, "GET", `/i/${marked.link}`);
+    expect(m.status).toBe(200);
+    expect(head(m)).toEqual(head(await send(deps, "GET", `/i/${paid.link}`)));
+    expect(head(m)).toEqual(head(await send(deps, "GET", `/i/${clean.link}`)));
+    const markedTour = await uploadWith(deps, a.token, fixtures.v2 as Json, { kind: "new" }, { stamped: true });
+    const cleanTour = await uploadWith(deps, a.token, fixtures.v2 as Json, { kind: "new" }, {}, 1);
+    const t = await pageOf(deps, await publishedSlug(deps, a.token, markedTour.committed.json.tour_id));
+    const c = await pageOf(deps, await publishedSlug(deps, a.token, cleanTour.committed.json.tour_id));
+    expect(head(t)).toEqual([PAGE_CACHE, contentSecurityPolicy(deps.config.publicImageBase, false, tourFrameAncestors(deps.config))]);
+    expect(head(c)).toEqual([STAMPED_PAGE_CACHE, contentSecurityPolicy(deps.config.publicImageBase, true, tourFrameAncestors(deps.config))]);
+  });
+
+  it("a restricted item through its page: no stamp over a flagged one, the trial stamp over a clean one", SLOW, async () => {
+    const { deps, a } = await site();
+    const marked = await createMedia(deps, a.token, { ...IMAGE, stamped: true, access: "people", viewers: [VIEWER] });
+    const clean = await createMedia(deps, a.token, { ...IMAGE, access: "people", viewers: [VIEWER] });
+    const links: string[] = [];
+    for (const made of [marked, clean]) {
+      expect(made.status, made.text).toBe(201);
+      expect((await send(deps, "PUT", `/api/v1/media/${made.json.id}/parts/0`, { token: a.token, body: png(400, 250, 3000, 3) as NonNullable<RequestInit["body"]> })).status).toBe(204);
+      links.push((await send(deps, "POST", `/api/v1/media/${made.json.id}/commit`, { token: a.token })).json.link_id);
+    }
+    const cookie = await mediaViewerFor(deps, VIEWER, `/i/${links[0]}`);
+    const m = await send(deps, "GET", `/i/${links[0]}`, { headers: { cookie } });
+    const c = await send(deps, "GET", `/i/${links[1]}`, { headers: { cookie } });
+    expect([m.status, c.status], m.text.slice(0, 200)).toEqual([200, 200]);
+    expect(m.text).not.toContain('class="ms-trial"');
+    expect(c.text).toContain(stampHtml());
   });
 });
 
@@ -313,6 +440,63 @@ describe("tours", () => {
     expect(((await chapters(deps, a.token, tourId)).json.chapters as Json[]).map((c) => c.stamped)).toEqual([true, true, false]);
     const slug = await publishedSlug(deps, a.token, tourId);
     expect(dataOf(await pageOf(deps, slug)).stamp).toBe(true);
+  });
+});
+
+describe("a replace reuses no picture across the flag", () => {
+  it("a replace whose flag differs from the chapter's reuses none of its pictures, in both directions; one with the same flag reuses them", SLOW, async () => {
+    const { deps, a } = await site();
+    const marked = (await uploadWith(deps, a.token, fixtures.v2 as Json, { kind: "new" }, { stamped: true }, 5)).committed.json;
+    const clean = (await uploadWith(deps, a.token, fixtures.v2 as Json, { kind: "new" }, {}, 6)).committed.json;
+    const all = (fixtures.v2 as Json).steps.map((_: unknown, i: number) => i + 1);
+    // Stamped chapter: a clean replace of the very same bytes reuses nothing; a stamped one reuses them all.
+    expect((await replaceAsk(deps, a.token, marked, 5, {})).json.have).toEqual([]);
+    expect((await replaceAsk(deps, a.token, marked, 5, { stamped: false })).json.have).toEqual([]);
+    expect((await replaceAsk(deps, a.token, marked, 5, { stamped: true })).json.have).toEqual(all);
+    // Clean chapter: a stamped replace reuses nothing; a clean one reuses them all.
+    expect((await replaceAsk(deps, a.token, clean, 6, { stamped: true })).json.have).toEqual([]);
+    expect((await replaceAsk(deps, a.token, clean, 6, {})).json.have).toEqual(all);
+  });
+});
+
+describe("chapters removed", () => {
+  it("removing the clean chapter of a mixed tour, then publishing, draws no stamp", SLOW, async () => {
+    const { deps, a } = await site();
+    const first = (await uploadWith(deps, a.token, fixtures.v2 as Json, { kind: "new" }, { stamped: true })).committed.json;
+    const second = (await uploadWith(deps, a.token, fixtures.v2 as Json, { kind: "chapter", tour_id: first.tour_id }, {}, 1)).committed.json;
+    const slug = await publishedSlug(deps, a.token, first.tour_id);
+    expect(dataOf(await pageOf(deps, slug)).stamp).toBe(true);
+    const list = (await chapters(deps, a.token, first.tour_id)).json;
+    const changed = await send(deps, "PUT", `/api/v1/tours/${first.tour_id}/chapters`, { token: a.token, headers: JSON_HEADERS, body: JSON.stringify({ revision: list.revision, chapters: [first.chapter_id] }) });
+    expect(changed.status, changed.text).toBe(200);
+    expect(changed.json.chapters.map((c: Json) => c.id)).toEqual([first.chapter_id]);
+    expect(second.chapter_id).not.toBe(first.chapter_id);
+    expect((await tourRow(deps, a.token, first.tour_id)).stamped).toBe(true);
+    // Live only at the publish.
+    expect(dataOf(await pageOf(deps, slug)).stamp).toBe(true);
+    await publishedSlug(deps, a.token, first.tour_id);
+    expect(dataOf(await pageOf(deps, slug)).stamp).toBeUndefined();
+  });
+});
+
+describe("a restricted tour through its page", () => {
+  it("draws no stamp over a flagged tour and the trial stamp over a clean one", SLOW, async () => {
+    const { deps, a } = await site();
+    const slugs: string[] = [];
+    for (const [extra, fill] of [[{ stamped: true }, 0], [{}, 1]] as const) {
+      const t = (await uploadWith(deps, a.token, fixtures.v2 as Json, { kind: "new" }, extra, fill)).committed.json;
+      const r = await send(deps, "POST", `/api/v1/tours/${t.tour_id}/publish`, { token: a.token, headers: JSON_HEADERS, body: JSON.stringify({ access: "people", viewers: [VIEWER], pad: "x".repeat(1100) }) });
+      expect(r.status, r.text).toBe(200);
+      slugs.push(r.json.slug);
+    }
+    // Not public: the page without a viewer's cookie shows no tour.
+    expect(DATA_BLOCK.test((await pageOf(deps, slugs[0])).text)).toBe(false);
+    const cookie = await tourViewerFor(deps, VIEWER, slugs[0]);
+    const m = await send(deps, "GET", `/t/${slugs[0]}`, { headers: { cookie } });
+    const c = await send(deps, "GET", `/t/${slugs[1]}`, { headers: { cookie } });
+    expect([m.status, c.status], m.text.slice(0, 300)).toEqual([200, 200]);
+    expect(dataOf(m).stamp).toBeUndefined();
+    expect(dataOf(c).stamp).toBe(true);
   });
 });
 

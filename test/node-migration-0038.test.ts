@@ -82,12 +82,16 @@ describe("migration 0038", () => {
         await db.run("INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, duration_ms, title, state, created_at) VALUES (?, ?, ?, 'image', 'image/png', 100, 1, 10, 10, NULL, 'Older', 'uploading', 3)", ["med_" + "d".repeat(24), workspaceId, "b".repeat(20)]);
         expect((await db.first<{ stamped: number }>("SELECT stamped FROM media WHERE id = ?", ["med_" + "d".repeat(24)]))!.stamped).toBe(0);
 
-        // This build after it: the flag is stored, and its replace sets the flag after the revision.
+        // This build after it, on a site without billing (no page shows the trial stamp): the flag is
+        // asked for and stored false; the trial's own case is in test/stamped-uploads.test.ts.
         const flagged = await uploadInto(deps, token, { kind: "new" }, { stamped: true }, 1);
         const flagOf = async (id: string) => (await db.first<{ stamped: number }>("SELECT stamped FROM chapter WHERE id = ?", [id]))!.stamped;
-        expect([await flagOf(made.chapter_id), await flagOf(flagged.chapter_id)]).toEqual([0, 1]);
+        expect([await flagOf(made.chapter_id), await flagOf(flagged.chapter_id)]).toEqual([0, 0]);
+        // A flag as a trial's upload leaves it, then this build's replace: set after the revision, to what the replace stored.
+        await db.run("UPDATE chapter SET stamped = 1 WHERE id = ?", [flagged.chapter_id]);
         await uploadInto(deps, token, { kind: "replace", tour_id: flagged.tour_id, chapter_id: flagged.chapter_id }, { stamped: true }, 2);
-        expect(await flagOf(flagged.chapter_id)).toBe(1);
+        expect(await flagOf(flagged.chapter_id)).toBe(0);
+        await db.run("UPDATE chapter SET stamped = 1 WHERE id = ?", [flagged.chapter_id]);
         // A replace the way the version before writes it: the revision, never the flag. The flag is cleared, so clean pictures never go without the stamp.
         await db.run("UPDATE chapter SET revision = ? WHERE id = ?", ["up_" + "1".repeat(24), flagged.chapter_id]);
         expect(await flagOf(flagged.chapter_id)).toBe(0);

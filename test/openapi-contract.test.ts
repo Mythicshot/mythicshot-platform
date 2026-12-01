@@ -1756,12 +1756,13 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     expect((await api.call("GET", "/api/v1/me", { token: a.token })).json.stamp_uploads).toBe(false);
     const image = { kind: "image", content_type: "image/png", bytes: 3000, width: 64, height: 48 };
     const item = await api.call("POST", "/api/v1/media", { token: a.token, body: JSON.stringify({ ...image, stamped: true }), headers: JSON_HEADERS });
-    expect(item.json).toMatchObject({ stamped: true });
-    expect((await api.call("GET", `/api/v1/media/${item.json.id}`, { token: a.token })).json).toMatchObject({ stamped: true, state: "uploading" });
+    // A site without billing: no page shows the trial stamp, so the flag is stored false and the answer says so.
+    expect(item.json).toMatchObject({ stamped: false });
+    expect((await api.call("GET", `/api/v1/media/${item.json.id}`, { token: a.token })).json).toMatchObject({ stamped: false, state: "uploading" });
     refused(await api.call("POST", "/api/v1/media", { token: a.token, body: JSON.stringify({ ...image, stamped: "yes" }), headers: JSON_HEADERS }), 400, "bad_request");
     const made = await api.upload(a.token, small(1, "Stamped"));
     const fresh = await api.call("POST", "/api/v1/uploads", { token: a.token, body: JSON.stringify({ manifest: small(1, "Fresh"), target: NEW, stamped: true }), headers: JSON_HEADERS });
-    expect(fresh.json).toMatchObject({ stamped: true });
+    expect(fresh.json).toMatchObject({ stamped: false });
     expect((await api.cancel(a.token, fresh.json.upload_id)).status).toBe(204);
     const replace = await api.call("POST", "/api/v1/uploads", { token: a.token, body: JSON.stringify({ manifest: small(1, "Stamped"), target: { kind: "replace", tour_id: made.tour_id, chapter_id: made.chapter_id }, stamped: false }), headers: JSON_HEADERS });
     expect(replace.json).toMatchObject({ stamped: false, settings: true });
