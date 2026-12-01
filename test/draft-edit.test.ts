@@ -581,8 +581,9 @@ describe("draft: paid plans only", SLOW, () => {
         continue;
       }
       for (const w of writes) expect([w.status, w.json.error], name).toEqual([402, s.write]);
-      // A refusal for the plan says so before anything else is looked at: another workspace's tour gets the same.
-      expect((await readDraft(deps, a, "tour_" + "0".repeat(24))).status, name).toBe(s.read ? 404 : 402);
+      // The plan is asked about the caller's own tour only: a tour that is not one answers as it always does.
+      expect((await readDraft(deps, a, "tour_" + "0".repeat(24))).json, name).toEqual({ error: "not_found", detail: "no such tour" });
+      expect((await editSettings(deps, a, "tour_" + "0".repeat(24), { revision: rev, theme: { accent: "#000000" } })).status, name).toBe(404);
       expect(await everything(ctx), name).toEqual(snap);
     }
     // The payment service is never asked: every standing is decided from the workspace's row.

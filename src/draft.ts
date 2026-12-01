@@ -44,9 +44,11 @@
 // Who may call: a token or a session (with the anti-forgery header for a change), as the
 // Chapters box takes either. On a site with billing only a workspace with a paid plan may
 // (editorStanding in src/billing.ts, the one rule): every route answers 402
-// editor_not_in_plan to any other, before anything of the request is looked at, and a change
-// answers 402 subscription_ended while the workspace is read-only. Another workspace's tour,
-// chapter or step answers exactly as one that does not exist.
+// editor_not_in_plan to any other, and a change answers 402 subscription_ended while the
+// workspace is read-only. The plan is asked once the tour (and the step or chapter named) is
+// found to be the caller's own and, for a change, its revision is the draft's, so the answer
+// for another workspace's tour, chapter or step is exactly the one for an id that does not
+// exist, whatever the caller's plan.
 //
 // Draft pictures are never given an address of their own: each step names the app's existing
 // GET /api/v1/tours/:id/steps/:step_id/image (src/tours.ts), which checks the caller's
@@ -255,24 +257,22 @@ async function readSteps(req: Request): Promise<{ revision: number; steps: strin
 }
 
 export function draftRoutes(app: Hono, deps: Deps): void {
-  // The draft. At most 2 calls for the credential, 1 for the plan, 1 read.
+  // The draft. At most 2 calls for the credential, 1 read, 1 for the plan.
   app.get("/api/v1/tours/:id/draft", async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
-    const refused = await planRefusal(deps, auth, false);
-    if (refused !== null) return refused;
     const id = c.req.param("id");
     if (!TOUR_ID.test(id)) return noSuchTour();
     const draft = await readDraft(deps, auth, id);
-    return draft === null ? noSuchTour() : json(200, draft);
+    if (draft === null) return noSuchTour();
+    const refused = await planRefusal(deps, auth, false);
+    return refused ?? json(200, draft);
   });
 
-  // One step's fields. At most 2 calls for the credential, 3 for the plan, 1 read, 1 batch.
+  // One step's fields. At most 2 calls for the credential, 1 read, 3 for the plan, 1 batch.
   app.patch("/api/v1/tours/:id/steps/:step_id", async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
-    const refused = await planRefusal(deps, auth, true);
-    if (refused !== null) return refused;
     const body = await readChange(c.req.raw, "step");
     if (body instanceof Response) return body;
     const tourId = c.req.param("id");
@@ -288,6 +288,8 @@ export function draftRoutes(app: Hono, deps: Deps): void {
     if (row === null) return noSuchTour();
     if (row.revision !== body.revision) return changed();
     if (!STEP_ID.test(stepId) || row.s_id === null) return noSuchStep();
+    const refused = await planRefusal(deps, auth, true);
+    if (refused !== null) return refused;
     const current = stepOf(tourId, { ...row, s_id: row.s_id });
     const fields = fieldsOf(row);
     const parsed = parseStepFields(applyChange(fields, body.change, ["card"]));
@@ -312,12 +314,10 @@ export function draftRoutes(app: Hono, deps: Deps): void {
     return json(200, { revision: body.revision + 1, step: { ...current, ...next } });
   });
 
-  // The tour's settings. At most 2 calls for the credential, 3 for the plan, 1 read, 1 batch.
+  // The tour's settings. At most 2 calls for the credential, 1 read, 3 for the plan, 1 batch.
   app.patch("/api/v1/tours/:id/settings", async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
-    const refused = await planRefusal(deps, auth, true);
-    if (refused !== null) return refused;
     const body = await readChange(c.req.raw, "settings");
     if (body instanceof Response) return body;
     const tourId = c.req.param("id");
@@ -330,6 +330,8 @@ export function draftRoutes(app: Hono, deps: Deps): void {
     );
     if (row === null) return noSuchTour();
     if (row.revision !== body.revision) return changed();
+    const refused = await planRefusal(deps, auth, true);
+    if (refused !== null) return refused;
     const current = settingsOf(row);
     const parsed = parseTourSettings(applyChange(current, body.change, ["theme", "zoom", "cover", "end", "autoplay"]));
     if (!parsed.ok) return badField(parsed.error);
@@ -353,14 +355,12 @@ export function draftRoutes(app: Hono, deps: Deps): void {
     return json(200, { revision: body.revision + 1, settings: next });
   });
 
-  // Reorder and remove a chapter's steps. At most 2 calls for the credential, 3 for the plan,
-  // 1 read, 1 batch, 1 + 3 x CLOSED_REMOVED for closed replaces, 3 x CLEAR_PAGES for the
+  // Reorder and remove a chapter's steps. At most 2 calls for the credential, 1 read, 3 for
+  // the plan, 1 batch, 1 + 3 x CLOSED_REMOVED for closed replaces, 3 x CLEAR_PAGES for the
   // files, 1 read: 21, and the storage check after the answer.
   app.put("/api/v1/tours/:id/chapters/:chapter_id/steps", async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
-    const refused = await planRefusal(deps, auth, true);
-    if (refused !== null) return refused;
     const body = await readSteps(c.req.raw);
     if (body instanceof Response) return body;
     const tourId = c.req.param("id");
@@ -379,6 +379,8 @@ export function draftRoutes(app: Hono, deps: Deps): void {
     if (!CHAPTER_ID.test(chapterId) || rows[0].c_id === null) return noSuchChapter();
     const have = rows.flatMap((r) => (r.s_id === null ? [] : [r.s_id]));
     for (const stepId of body.steps) if (!have.includes(stepId)) return noSuchStep();
+    const refused = await planRefusal(deps, auth, true);
+    if (refused !== null) return refused;
     const keep = new Set(body.steps);
     const removed = have.filter((stepId) => !keep.has(stepId));
     const unchanged = removed.length === 0 && body.steps.every((stepId, i) => have[i] === stepId);
