@@ -31,7 +31,7 @@
 import type { Hono } from "hono";
 import { requireAuth } from "./auth.ts";
 import { auditStatement } from "./audit.ts";
-import { LAPSED_STATUSES, billingColumnsSql, LIVE_STATUSES, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, billingConfigured, standingOf, type BillingRow, type BillingSettings } from "./billing-rules.ts";
+import { BILLING_COLUMNS_SQL, LAPSED_STATUSES, LIVE_STATUSES, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, billingConfigured, standingOf, type BillingRow, type BillingSettings } from "./billing-rules.ts";
 import { apiError, json } from "./http.ts";
 import { isNotNullViolation, type Deps } from "./ports.ts";
 import { hitLimit, workspaceKey, type Limit } from "./rate.ts";
@@ -182,7 +182,7 @@ type Row = { off: number | null } & Partial<BillingRow>;
 async function rowOf(deps: Deps, workspaceId: string): Promise<{ off: boolean; rule: CreditRule } | null> {
   const billing = billingConfigured(deps.config);
   const sql = billing
-    ? `SELECT workspace.credit_line_off AS off, ${billingColumnsSql(deps.config)} FROM workspace WHERE workspace.id = ?`
+    ? `SELECT workspace.credit_line_off AS off, ${BILLING_COLUMNS_SQL} FROM workspace WHERE workspace.id = ?`
     : "SELECT workspace.credit_line_off AS off FROM workspace WHERE workspace.id = ?";
   const row = await deps.db.first<Row>(sql, [workspaceId]);
   if (row === null) return null;

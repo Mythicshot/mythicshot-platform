@@ -228,6 +228,8 @@ export const CODE_MEANINGS: Readonly<Record<string, string>> = {
   signed_in: "The browser is signed in to an account; sign out before accepting an invite or making an account from a sign-up link.",
   signup_invalid: "The sign-up link cannot be used: unknown, already used, or expired.",
   signup_paused: "The site has made as many new accounts today as it takes; try again tomorrow.",
+  signup_closed: "The site takes no new accounts.",
+  network_unknown: "The site cannot tell which network the request comes from, so it does not take it; behind a proxy, its operator sets CLIENT_ADDRESS_HEADER.",
   bad_username: "The username must be 3 to 30 lowercase letters, digits and hyphens, starting with a letter.",
   reserved_username: "The username is one the site holds back, such as a name that reads as staff or as a page of the site; choose another.",
   username_taken: "Another account has that username; choose another.",

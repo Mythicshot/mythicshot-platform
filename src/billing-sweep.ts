@@ -49,7 +49,7 @@ import { beforeKeptToo, discardKeptStatements } from "./kept.ts";
 import { exportInProgress, exportStreaming } from "./export.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { auditStatement } from "./audit.ts";
-import { billingColumnsSql, DAY, LAPSED_STATUSES, LIVE_STATUSES, REMOVAL_MS, WORKSPACE_IS_ADMIN_SQL, trialEndSql, billingConfigured, isFinal, isLive, personalOffered, yearlyOffered, type BillingRow } from "./billing-rules.ts";
+import { billingColumnsSql, trialEndToo, trialUsedBefore, DAY, LAPSED_STATUSES, LIVE_STATUSES, REMOVAL_MS, WORKSPACE_IS_ADMIN_SQL, trialEndSql, billingConfigured, isFinal, isLive, personalOffered, yearlyOffered, type BillingRow } from "./billing-rules.ts";
 import { checkoutBeforeRemoval, prepareDeletion, repairPaidCheckout, subscriptionBeforeRemoval } from "./billing.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { linkOrigin } from "./mail.ts";
@@ -160,27 +160,27 @@ type Candidate = BillingRow & { site: number; removing: number; alone: number; u
 const quoted = (list: readonly string[]) => list.map((s) => `'${s}'`).join(", ");
 
 /** The stored end of the row's 90 days, for ordering: its subscription's end, or its creation. */
-const endSql = (config: Config) =>
+const endSql = (withEnd: boolean) =>
   `(CASE WHEN workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])})` +
   ` THEN coalesce(workspace.subscription_ended_at, workspace.subscription_cancel_at, workspace.subscription_period_end) + ${REMOVAL_MS}` +
-  ` ELSE ${trialEndSql("workspace", config)} END)`;
+  ` ELSE ${trialEndSql("workspace", withEnd)} END)`;
 
 /**
  * The workspaces whose clock may have a warning or a removal due by `?` (now and 31 days), after
  * (`?` end, `?` id), those whose 90 days end first first, so the mail cap sends to the longest due.
  */
-const candidatesSql = (config: Config) =>
-  `SELECT workspace.id AS id, ${endSql(config)} AS ends FROM workspace WHERE workspace.billing_trial = 1 AND workspace.storage_allowance_bytes IS NULL` +
+const candidatesSql = (withEnd: boolean) =>
+  `SELECT workspace.id AS id, ${endSql(withEnd)} AS ends FROM workspace WHERE workspace.billing_trial = 1 AND workspace.storage_allowance_bytes IS NULL` +
   ` AND (workspace.subscription_status IS NULL OR workspace.subscription_status NOT IN (${quoted([...LIVE_STATUSES])}))` +
   ` AND NOT ${WORKSPACE_IS_ADMIN_SQL}` +
   " AND NOT EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id)" +
   " AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)" +
   ` AND ${ONE_ACCOUNT_SQL("workspace.id")}` +
-  ` AND ${endSql(config)} <= ? AND (${endSql(config)} > ? OR (${endSql(config)} = ? AND workspace.id > ?)) ORDER BY ends, workspace.id LIMIT ${PAGE}`;
+  ` AND ${endSql(withEnd)} <= ? AND (${endSql(withEnd)} > ? OR (${endSql(withEnd)} = ? AND workspace.id > ?)) ORDER BY ends, workspace.id LIMIT ${PAGE}`;
 
 /** Everything the sweep reads of one workspace, in one call: its billing row, its oldest account, and its warnings. */
-const candidateSql = (config: Config) =>
-  `SELECT ${billingColumnsSql(config)}, EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id) AS site,` +
+const candidateSql = (config: Config, withEnd: boolean) =>
+  `SELECT ${billingColumnsSql(config, withEnd)}, EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id) AS site,` +
   " EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id) AS removing," +
   ` CASE WHEN ou.id IS NOT NULL AND ${aloneIn("workspace.id", "ou.id")} THEN 1 ELSE 0 END AS alone,` +
   ` ou.id AS user_id, ou.email AS email, ou.status AS user_status, ou.is_admin AS user_admin, ${WARNINGS_JSON_SQL} AS warnings` +
@@ -362,13 +362,14 @@ async function sweepUnderLock(
   let afterId = "";
   for (;;) {
     if (!room(1)) return void stop(s);
-    const page = await deps.db.all<{ id: string; ends: number }>(candidatesSql(deps.config), [deps.now() + 31 * DAY, afterEnd, afterEnd, afterId]);
+    // A database before 0044 has no trial end of its own: the query of before (trialEndToo).
+    const page = await trialEndToo((withEnd) => deps.db.all<{ id: string; ends: number }>(candidatesSql(withEnd), [deps.now() + 31 * DAY, afterEnd, afterEnd, afterId]));
     for (const { id, ends } of page) {
       afterEnd = ends;
       afterId = id;
       if (!room(5)) return void stop(s);
       if (!(await keepLock())) return void stop(s);
-      const c = await deps.db.first<Candidate>(candidateSql(deps.config), [id]);
+      const c = await trialEndToo((withEnd) => deps.db.first<Candidate>(candidateSql(deps.config, withEnd), [id]));
       if (c === null) continue;
       s.checked += 1;
       const now = deps.now();
@@ -467,7 +468,7 @@ async function sendWarning(deps: Deps, s: SweepSummary, c: Candidate, clock: Clo
     s.mailOff = true;
     return false;
   }
-  const mail = warningMail(c.email, { kind: clock.kind, stage: due.stage, removalAt: due.namedAt, endedAt: clock.kind === "ended" ? clock.started : null }, origin, yearlyOffered(deps.config), personalOffered(deps.config));
+  const mail = warningMail(c.email, { kind: clock.kind, stage: due.stage, removalAt: due.namedAt, endedAt: clock.kind === "ended" ? clock.started : null, trialUsed: clock.kind === "trial" && trialUsedBefore(c) }, origin, yearlyOffered(deps.config), personalOffered(deps.config));
   if (s.dryRun) {
     s.mailsWouldSend += 1;
     return true;
@@ -610,13 +611,13 @@ type Recheck = BillingRow & { site: number; shared: number; user_admin: number |
  */
 async function recheck(deps: Deps, ws: string, userId: string, startedAt: number): Promise<"go" | "hold" | "live" | "checkout" | "left_clock"> {
   const now = deps.now();
-  const row = await deps.db.first<Recheck>(
-    `SELECT ${billingColumnsSql(deps.config)}, EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id) AS site,` +
+  const row = await trialEndToo((withEnd) => deps.db.first<Recheck>(
+    `SELECT ${billingColumnsSql(deps.config, withEnd)}, EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id) AS site,` +
       ` CASE WHEN ${ONE_ACCOUNT_SQL("workspace.id")} THEN 0 ELSE 1 END AS shared, (SELECT u.is_admin FROM user u WHERE u.id = ?) AS user_admin,` +
       " (SELECT count(*) FROM stripe_checkout k WHERE k.workspace_id = workspace.id AND (k.created_at > ? OR k.expires_at > ?)) AS late_checkouts" +
       " FROM workspace WHERE workspace.id = ?",
     [userId, startedAt, now, ws],
-  );
+  ));
   if (row === null) return "hold";
   if (isLive(row.status)) return "live";
   if (row.late_checkouts > 0 || row.checkout_session !== null) return "checkout";

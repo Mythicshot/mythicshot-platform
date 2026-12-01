@@ -56,7 +56,7 @@ import { auditStatement } from "./audit.ts";
 import { requireAuth } from "./auth.ts";
 import { readOnlyRefusal } from "./billing.ts";
 import {
-  billingColumnsSql,
+  BILLING_COLUMNS_SQL,
   LAPSED_STATUSES,
   LIVE_STATUSES,
   PLANS,
@@ -437,7 +437,7 @@ const SHAPE_STORED_SQL = "workspace.brand_stamp_shape AS shape";
  */
 async function ownOf(deps: Deps, workspaceId: string): Promise<Own | null | "before"> {
   const billing = billingConfigured(deps.config);
-  const sqlOf = (columns: string) => (billing ? `SELECT ${columns}, ${billingColumnsSql(deps.config)} FROM workspace WHERE workspace.id = ?` : `SELECT ${columns} FROM workspace WHERE workspace.id = ?`);
+  const sqlOf = (columns: string) => (billing ? `SELECT ${columns}, ${BILLING_COLUMNS_SQL} FROM workspace WHERE workspace.id = ?` : `SELECT ${columns} FROM workspace WHERE workspace.id = ?`);
   type Row = Stored & Partial<BillingRow>;
   type Found = { row: Row | null; stampReady: boolean; shapeReady: boolean };
   const found = await beforeBrandToo<Found | "before">(

@@ -330,7 +330,10 @@ function fillSiteAfter(f: Filler, rng: Rng, ctx: Ctx, site: SiteProfile, adminWo
     const at = timeIn(rng, NOW - DAY, NOW - 60_000);
     f.put("signup_code", "INSERT INTO signup_code (hash, email, created_at, expires_at, used_at) VALUES (?, ?, ?, ?, ?)", [ids.hash(rng), emailOf(rng, "signup"), at, at + 900_000, rng.chance(0.7) ? at + 40_000 : null], true);
   }
-  for (let i = 0; i < Math.min(100, site.openInvites); i++) f.put("trial_used", "INSERT INTO trial_used (address_hash, trial_started_at) VALUES (?, ?)", [ids.hash(rng), timeIn(rng, ctx.start, NOW)], true);
+  for (let i = 0; i < Math.min(100, site.openInvites); i++) {
+    const started = timeIn(rng, ctx.start, NOW);
+    f.put("trial_used", "INSERT INTO trial_used (address_hash, trial_started_at, expires_at) VALUES (?, ?, ?)", [ids.hash(rng), started, NOW + 365 * DAY], true);
+  }
   f.exec("UPDATE workspace SET trial_ends_at = created_at WHERE id = (SELECT id FROM workspace ORDER BY created_at DESC LIMIT 1)", []);
   siteCounters(f, rng, ctx);
   fillMonitor(f, rng, ctx);

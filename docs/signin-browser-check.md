@@ -99,6 +99,31 @@ The same pages on a site with two addresses. Chrome and Firefox send every name 
 - [ ] `/signin` and `/signin/link` on the tours address answer `{"error":"not_found"}`; on the app address they work as above.
 - [ ] Signing in through the printed link works, and the cookie is kept for the app address only: the tours address's own pages carry no `Cookie` header in the network panel.
 
+## Open sign-up (optional)
+
+Stop the server and start it again in the first terminal with sign-up open, a test header for the visitor's address (a loopback address is no network the site can tell, and a sign-up link goes only to a visitor whose network it can), and room for one account a day. Mail is off here, so no sign-up mail is sent; step 4 makes a link by hand in the second terminal, as the mail would carry it. In the browser, send the header `X-Test-Client: 203.0.113.5` with every request (in Chrome's network conditions or with Firefox's request headers), and keep it on for this section.
+
+```sh
+SIGNUP=open SIGNUP_DAILY_LIMIT=1 CLIENT_ADDRESS_HEADER=X-Test-Client node dist/node/entry.js
+```
+
+1. [ ] `http://localhost:3000/signin` shows the heading "Sign in or sign up", the lead "Enter your email address and we will send you a link. It signs you in, or makes your account if you are new. There is no password.", the button "Send me a link", and no line about invites.
+2. [ ] `owner@example.com` and `nobody@example.com` each give "Check your mail" with "If <address> can be used here, an email is on its way. Its link works once and for 15 minutes.", the same for both.
+3. [ ] `http://localhost:3000/signup` with nothing after the address shows "This link no longer works", the line about reloading, and "Ask for a new link", which leads to `/signin`.
+4. [ ] In the second terminal, make a sign-up link for `newcomer@example.com` and open the address it prints:
+
+   ```sh
+   node -e "const {DatabaseSync}=require('node:sqlite');const c=require('node:crypto');const code='dpn_'+c.randomBytes(20).toString('hex');const db=new DatabaseSync(require('node:path').join(process.env.DATA_DIR,'db.sqlite'));const now=Date.now();db.prepare('INSERT INTO signup_code (hash,email,created_at,expires_at) VALUES (?,?,?,?)').run(c.createHash('sha256').update(code).digest('hex'),'newcomer@example.com',now,now+900000);console.log('http://localhost:3000/signup#'+code)"
+   ```
+
+   The page shows "Choose your username" with "This account will belong to newcomer@example.com, the address this link was sent to. Your username is how you appear here, and it cannot be changed later." The address bar no longer shows the part after `#`.
+5. [ ] "Mara" (a capital) and "x" each give "Use 3 to 30 lowercase letters, digits and hyphens, starting with a letter." with no request. "checker" and "che-cker" (the admin's name, and the same with a hyphen) each give "That username is taken. Try another."
+6. [ ] "newcomer" shows "Creating…", then the Connections page signed in as the new account. Reloading the sign-up page (or opening the same link again) shows "This link no longer works".
+7. [ ] Sign out, make a second link for `second@example.com` as in step 4, and open it: the day's one account is made, so the page shows "Sign-up is paused for today", "As many accounts as the site takes in a day were made today (UTC). Ask for a new link tomorrow." and "Back to sign in".
+8. [ ] Make a link for `owner@example.com` as in step 4 and open it: "This address already has an account" with "Sign in instead.", a link to `/signin`.
+9. [ ] Restart with `SIGNUP_DAILY_LIMIT=0` and open a new link made as in step 4: "Sign-up is closed", "This site is not taking new accounts." and "Back to sign in". The sign-in page still says "Sign in or sign up".
+10. [ ] Stop sending the `X-Test-Client` header and open a new link: the page shows "This site cannot take this request. Ask the site's operator." with "Try again". Restart without `SIGNUP` and `CLIENT_ADDRESS_HEADER`: the sign-in page is the invite-only page again, and `/signup` is not found.
+
 ## Afterwards
 
 - [ ] Stop the server and remove each scratch data folder printed in step 2 (and in "Two addresses").

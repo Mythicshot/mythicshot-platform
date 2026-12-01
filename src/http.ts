@@ -1,5 +1,10 @@
-// Small helpers the API routes share: JSON answers and reading a request body with a
-// hard byte cap.
+// Small helpers the API routes share: JSON answers, reading a request body with a hard byte cap, one
+// more header on an answer, and the checks in front of a request that has no session yet.
+import { sameOriginChange, sessionHost } from "./sessions.ts";
+import type { Deps } from "./ports.ts";
+
+/** The longest body the two sign-in requests read: an address is at most 254 characters, a code 44. */
+export const MAX_BODY_BYTES = 2048;
 
 const API_HEADERS: Record<string, string> = {
   "content-type": "application/json",
@@ -54,4 +59,47 @@ export async function readCapped(req: Request, max: number): Promise<Uint8Array 
     at += chunk.byteLength;
   }
   return out;
+}
+
+/** A copy of the answer with one more header. */
+export function withHeader(res: Response, name: string, value: string): Response {
+  const headers = new Headers(res.headers);
+  headers.set(name, value);
+  return new Response(res.body, { status: res.status, headers });
+}
+
+/**
+ * What stands in front of both sign-in requests, decided from the request alone before
+ * anything is counted or looked up: the address takes sessions, the request comes from a
+ * page of this address, and its body is labelled JSON and is a JSON object of at most
+ * MAX_BODY_BYTES. Answers that object, or the refusal.
+ *
+ * `onHost` says which address takes the request: the address that takes sessions unless
+ * given. The viewer routes (src/viewers.ts) pass the one that takes the viewer cookie.
+ * `maxBytes` is MAX_BODY_BYTES unless given (the brand's link may be 2,000 characters long,
+ * src/workspace-brand.ts).
+ */
+export async function ownJsonBody(
+  req: Request,
+  deps: Deps,
+  needs: string,
+  onHost: (req: Request, deps: Deps) => boolean = sessionHost,
+  maxBytes: number = MAX_BODY_BYTES,
+): Promise<Record<string, unknown> | Response> {
+  // The host gate answers this for the other address already. Checked again here: no
+  // link is asked for, and nobody signed in, on an address that does not take the cookie.
+  if (!onHost(req, deps)) return json(404, { error: "not_found" });
+  if (!sameOriginChange(req)) return apiError(403, "bad_origin", "this request must come from the site's own pages");
+  const type = (req.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  if (type !== "application/json") return apiError(400, "bad_request", needs);
+  const bytes = await readCapped(req, maxBytes);
+  if (bytes === "too_large") return apiError(400, "bad_request", needs);
+  let body: unknown;
+  try {
+    body = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
+  } catch {
+    return apiError(400, "bad_request", needs);
+  }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return apiError(400, "bad_request", needs);
+  return body as Record<string, unknown>;
 }

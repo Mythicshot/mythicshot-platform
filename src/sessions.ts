@@ -18,6 +18,7 @@ import { newId } from "./auth.ts";
 import { onRole, type HostRole } from "./hosts.ts";
 import { SESSION_AGE_SQL, sessionEndsAt, sessionParams } from "./lifetimes.ts";
 import { isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
+import { isBeforeOpenSignup } from "./billing-rules.ts";
 
 /** The cookie's name. The `__Host-` prefix makes browsers refuse it unless it is Secure, has the path / and no Domain: it belongs to one host and no other host can set it. */
 export const SESSION_COOKIE = "__Host-dp_session";
@@ -510,14 +511,15 @@ export async function revokeAll(deps: Deps, userId: string): Promise<void> {
 /**
  * Removes rows nothing can use any more: sessions that expired or are older than
  * SESSION_MAX_DAYS (src/lifetimes.ts), sessions revoked longer
- * ago than REVOKED_KEPT_MS, and sign-in and sign-up codes that expired longer ago than CODE_KEPT_MS.
+ * ago than REVOKED_KEPT_MS, sign-in and sign-up codes that expired longer ago than CODE_KEPT_MS, and
+ * records of used trials past their 12 months.
  * At most SWEEP_PAGE rows of each table per call, in one batch, so it can ride on a
  * request. A live session, a recently revoked one and an unexpired code are never
  * removed, and neither is any audit row.
  */
 export async function sweepSessions(deps: Deps): Promise<void> {
   const now = deps.now();
-  await deps.db.batch([
+  const first: Stmt[] = [
     {
       sql: "DELETE FROM session WHERE id IN (SELECT id FROM session s WHERE s.expires_at <= ? OR NOT " + SESSION_AGE_SQL + " OR (s.revoked_at IS NOT NULL AND s.revoked_at <= ?) LIMIT ?)",
       params: [now, ...sessionParams(deps.config, now), now - REVOKED_KEPT_MS, SWEEP_PAGE],
@@ -526,11 +528,18 @@ export async function sweepSessions(deps: Deps): Promise<void> {
       sql: "DELETE FROM signin_code WHERE id IN (SELECT id FROM signin_code WHERE expires_at <= ? LIMIT ?)",
       params: [now - CODE_KEPT_MS, SWEEP_PAGE],
     },
-    // Open sign-up's codes (migration 0044, src/signup.ts) go as sign-in codes do. On an invite-only
-    // site the table is empty, unless sign-up was open before.
-    {
-      sql: "DELETE FROM signup_code WHERE hash IN (SELECT hash FROM signup_code WHERE expires_at <= ? LIMIT ?)",
-      params: [now - CODE_KEPT_MS, SWEEP_PAGE],
-    },
-  ]);
+  ];
+  // Open sign-up's (migration 0044, src/signup.ts): its codes go as sign-in codes do, and a used
+  // trial's record once its 12 months are over. On a database before 0044, which has neither table,
+  // the batch is sent again without them, so the sweep of sessions and codes never stops on them.
+  const signup: Stmt[] = [
+    { sql: "DELETE FROM signup_code WHERE hash IN (SELECT hash FROM signup_code WHERE expires_at <= ? LIMIT ?)", params: [now - CODE_KEPT_MS, SWEEP_PAGE] },
+    { sql: "DELETE FROM trial_used WHERE address_hash IN (SELECT address_hash FROM trial_used WHERE expires_at <= ? LIMIT ?)", params: [now, SWEEP_PAGE] },
+  ];
+  try {
+    await deps.db.batch([...first, ...signup]);
+  } catch (err) {
+    if (!isBeforeOpenSignup(err)) throw err;
+    await deps.db.batch(first);
+  }
 }

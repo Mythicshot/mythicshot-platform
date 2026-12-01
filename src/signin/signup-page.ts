@@ -16,8 +16,10 @@
 // - opening: while the check runs, and when it failed, with "Try again".
 // - choose: the address in bold and the username; made: the browser is signed in and goes to the
 //   Connections page, as after an invite, which brings the terms screen first when the site has terms.
-// - dead: no code or a malformed one, signup_invalid, and has_account.
-// - paused: signup_paused, the day's new accounts are used up.
+// - dead: no code or a malformed one, and every 404 of either request (signup_invalid).
+// - taken: has_account, the address has an account by now, with a link to sign in.
+// - paused: signup_paused, the day's new accounts are used up, with a link back to sign in.
+// - closed: signup_closed, the site takes no new account (SIGNUP_DAILY_LIMIT=0), with the same link.
 // - here: the browser is signed in already.
 import { BRAND_PLAIN, FAVICON_LINKS } from "../brand.ts";
 import { SOURCE_FOOTER } from "../source.ts";
@@ -93,9 +95,21 @@ ${FAVICON_LINKS}
     <p class="small"><a href="/signin">${e(W.deadSignin)}</a></p>
   </section>
 
+  <section id="taken" aria-labelledby="h-taken" hidden>
+    <h1 id="h-taken" tabindex="-1">${e(W.takenHeading)}</h1>
+    <p class="lead"><a href="/signin">${e(W.takenLink)}</a></p>
+  </section>
+
   <section id="paused" aria-labelledby="h-paused" hidden>
     <h1 id="h-paused" tabindex="-1">${e(W.pausedHeading)}</h1>
     <p class="lead">${e(W.pausedLead)}</p>
+    <p class="small"><a href="/signin">${e(W.backToSignin)}</a></p>
+  </section>
+
+  <section id="closed" aria-labelledby="h-closed" hidden>
+    <h1 id="h-closed" tabindex="-1">${e(W.closedHeading)}</h1>
+    <p class="lead">${e(W.closedLead)}</p>
+    <p class="small"><a href="/signin">${e(W.backToSignin)}</a></p>
   </section>
 
   <section id="here" aria-labelledby="h-here" hidden>
@@ -115,6 +129,7 @@ const TEXT = JSON.stringify({
   reserved: SIGNUP_SAYS.reservedUsername,
   taken: SIGNUP_SAYS.usernameTaken,
   failed: W.failed,
+  networkUnknown: W.networkUnknown,
   waitBefore: W.waitBefore,
   waitMinutes: W.waitMinutes,
   waitOneMinute: W.waitOneMinute,
@@ -136,7 +151,7 @@ export const SIGNUP_JS = String.raw`(function () {
   var OUTER_SPACE = /^[ \t\r\n]+|[ \t\r\n]+$/g;
   var WAIT_S = 900;
   var MAX_WAIT_S = 86400;
-  var STATES = ["opening", "choose", "dead", "paused", "here"];
+  var STATES = ["opening", "choose", "dead", "taken", "paused", "closed", "here"];
 
   var $ = function (id) { return document.getElementById(id); };
   var match = /^#(dpn_[0-9a-f]{40})$/.exec(fragment);
@@ -205,8 +220,10 @@ export const SIGNUP_JS = String.raw`(function () {
   // The answers both requests share: true when the page has moved to the state they mean.
   function ended(res) {
     var error = errorOf(res);
-    if ((res.status === 404 && error === "signup_invalid") || (res.status === 409 && error === "has_account")) { end("dead"); return true; }
+    if (res.status === 404) { end("dead"); return true; }
+    if (res.status === 409 && error === "has_account") { end("taken"); return true; }
     if (res.status === 409 && error === "signup_paused") { end("paused"); return true; }
+    if (res.status === 409 && error === "signup_closed") { end("closed"); return true; }
     if (res.status === 409 && error === "signed_in") { end("here"); return true; }
     return false;
   }
@@ -234,7 +251,7 @@ export const SIGNUP_JS = String.raw`(function () {
       if (res.status === 200 && d !== null && typeof d === "object" && typeof d.email === "string" && d.email !== "") { choose(d.email); return; }
       if (ended(res)) return;
       if (res.status === 429) block(res.retryAfter);
-      trouble(res.status === 429 ? waitText() : TEXT.failed);
+      trouble(res.status === 429 ? waitText() : errorOf(res) === "network_unknown" ? TEXT.networkUnknown : TEXT.failed);
     }, function () {
       checking = false;
       busy(btn, false);
@@ -299,7 +316,7 @@ export const SIGNUP_JS = String.raw`(function () {
       if (res.status === 400 && error === "bad_username") { refuse(TEXT.badUsername); return; }
       if (res.status === 409 && error === "username_taken") { refuse(TEXT.taken); return; }
       if (res.status === 429) block(res.retryAfter);
-      say(message, res.status === 429 ? waitText() : TEXT.failed);
+      say(message, res.status === 429 ? waitText() : errorOf(res) === "network_unknown" ? TEXT.networkUnknown : TEXT.failed);
       btn.focus();
     }, function () {
       back();

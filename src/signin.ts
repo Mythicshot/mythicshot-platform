@@ -25,19 +25,18 @@ import { parseEmail } from "./accounts.ts";
 import { auditStatement } from "./audit.ts";
 import { requireAuth } from "./auth.ts";
 import { clientAddressOf } from "./client.ts";
-import { apiError, json, noContent, readCapped } from "./http.ts";
+import { apiError, json, noContent, ownJsonBody, withHeader } from "./http.ts";
 import { downloadUrlSetting } from "./https-address.ts";
 import { SESSION_AGE_SQL, lifetimesOf, sessionEndsAt, sessionParams } from "./lifetimes.ts";
 import { NO_MAIL, linkOrigin, signInLink, signInMail, signupLink, signupMail, signupPausedMail } from "./mail.ts";
 import { recordMailNotSent } from "./audit.ts";
 import { canMailLinks, deferOf, mailOf, type Deps, type Stmt } from "./ports.ts";
-import { LIMITS_SIGNIN, LIMITS_SIGNUP, SITE_KEY, SITE_QUIET_KEY, hitLimit, limitReached, networkKey, recipientKey, sweepCounters, type Limit } from "./rate.ts";
-import { accountsDayLimit, createSignupCode } from "./signup.ts";
+import { LIMITS_SIGNIN, LIMITS_SIGNUP, SITE_KEY, SITE_QUIET_KEY, hitLimit, limitReached, networkKey, recipientKey, sweepCounters, wideNetworkKey, type Limit } from "./rate.ts";
+import { accountsDayLimit, createSignupCode, domainCount, signupClosed } from "./signup.ts";
 import { SIGNUP_LINES } from "./signup-words.ts";
 import { clearedCookie, createSignInCodeFor, csrfFor, isBeforeTerms, readSessionCookie, redeemSignInCode, revokeAll, revokeSession, sameOriginChange, sessionCookie, sessionHost, sweepSessions } from "./sessions.ts";
 
-/** The longest body the two sign-in requests read: an address is at most 254 characters, a code 44. */
-export const MAX_BODY_BYTES = 2048;
+export { MAX_BODY_BYTES } from "./http.ts";
 /** The most sessions the list answers. The caller's own is always among them. */
 const MAX_SESSIONS_LISTED = 100;
 
@@ -90,48 +89,9 @@ export function afterTheAnswer(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-/** A copy of the answer with one more header. */
-export function withHeader(res: Response, name: string, value: string): Response {
-  const headers = new Headers(res.headers);
-  headers.set(name, value);
-  return new Response(res.body, { status: res.status, headers });
-}
-
-/**
- * What stands in front of both sign-in requests, decided from the request alone before
- * anything is counted or looked up: the address takes sessions, the request comes from a
- * page of this address, and its body is labelled JSON and is a JSON object of at most
- * MAX_BODY_BYTES. Answers that object, or the refusal.
- *
- * `onHost` says which address takes the request: the address that takes sessions unless
- * given. The viewer routes (src/viewers.ts) pass the one that takes the viewer cookie.
- * `maxBytes` is MAX_BODY_BYTES unless given (the brand's link may be 2,000 characters long,
- * src/workspace-brand.ts).
- */
-export async function ownJsonBody(
-  req: Request,
-  deps: Deps,
-  needs: string,
-  onHost: (req: Request, deps: Deps) => boolean = sessionHost,
-  maxBytes: number = MAX_BODY_BYTES,
-): Promise<Record<string, unknown> | Response> {
-  // The host gate answers this for the other address already. Checked again here: no
-  // link is asked for, and nobody signed in, on an address that does not take the cookie.
-  if (!onHost(req, deps)) return json(404, { error: "not_found" });
-  if (!sameOriginChange(req)) return apiError(403, "bad_origin", "this request must come from the site's own pages");
-  const type = (req.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
-  if (type !== "application/json") return apiError(400, "bad_request", needs);
-  const bytes = await readCapped(req, maxBytes);
-  if (bytes === "too_large") return apiError(400, "bad_request", needs);
-  let body: unknown;
-  try {
-    body = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
-  } catch {
-    return apiError(400, "bad_request", needs);
-  }
-  if (body === null || typeof body !== "object" || Array.isArray(body)) return apiError(400, "bad_request", needs);
-  return body as Record<string, unknown>;
-}
+// withHeader and ownJsonBody live in src/http.ts (so open sign-up, src/signup.ts, needs no import of
+// this file); they are named here too for the modules that take them from here.
+export { ownJsonBody, withHeader } from "./http.ts";
 
 /**
  * Counts one request of the caller's network against `limit`, and answers 429 with
@@ -153,8 +113,10 @@ type LinkJob = {
   link: { userId: string; workspaceId: string; to: string; origin: string } | null;
   /** Open sign-up only (src/signup.ts): an address with no account that is sent a sign-up link, or the paused notice. */
   signup?: { to: string; origin: string; paused: boolean } | null;
-  /** Open sign-up only: an address with no account was over its network's limit, or over the sign-up mails' hourly cap. */
+  /** Open sign-up only: the network was over its limit, a new address's mail domain over its own, its network not known, or the sign-up mails' hourly cap reached. */
   overNetwork?: boolean;
+  overDomain?: boolean;
+  unknownNetwork?: boolean;
   overSignupHour?: boolean;
 };
 
@@ -220,6 +182,8 @@ async function linkJob(deps: Deps, job: LinkJob): Promise<void> {
   if (job.overRecipient) console.error(SIGNIN_LINES.recipient);
   if (job.overHour) console.error(SIGNIN_LINES.hour);
   if (job.overNetwork === true) console.error(SIGNUP_LINES.network);
+  if (job.overDomain === true) console.error(SIGNUP_LINES.domain);
+  if (job.unknownNetwork === true) console.error(SIGNUP_LINES.unknownNetwork);
   if (job.overSignupHour === true) console.error(SIGNUP_LINES.hour);
   if (job.signup !== undefined && job.signup !== null) return signupJob(deps, job.signup);
   if (job.link === null) {
@@ -280,13 +244,21 @@ const OPEN_LOOKUP = `SELECT a.id, a.workspace_id,
                                    WHERE u.email = ? AND u.status = 'active'
                                      AND EXISTS (SELECT 1 FROM signin_method s WHERE s.user_id = u.id AND s.kind = 'email_link')) AS a ON 1`;
 
+/** When this isolate or process last wrote SIGNUP_LINES.unknownNetwork: once an hour at most, so a flood writes one line. */
+let unknownSaidAt = Number.NEGATIVE_INFINITY;
+const UNKNOWN_SAY_EVERY_MS = 3_600_000;
+
 /**
  * Asking for a link on a site with open sign-up, once the network's count of link requests has let
- * it through. Before the answer, the same database calls for every well-formed address, whatever it
- * has: the two counts per recipient (sign-in's), the one read, with a known network its two counts
- * of new addresses (under SITE_QUIET_KEY for an address that has an account, so the calls are the
- * same), the read of the day's new accounts, one mail cap (sign-up's for a mail to a new address,
- * else sign-in's, as invite-only counts it), and the two sweeps. Then one job for every request.
+ * it through. Before the answer, the same database calls, moving the same counters, for every
+ * well-formed address whatever it has: the two counts per recipient (sign-in's), the one read, with a
+ * known network its two counts (LIMITS_SIGNUP.newNetwork and newNetworkDay, under the network's own
+ * key for every address), the count of the address's mail domain (under SITE_QUIET_KEY for an address
+ * that has an account), the read of the day's new accounts, one mail cap (sign-up's for a mail to a new
+ * address, else sign-in's, as invite-only counts it), and the two sweeps. Then one job for every
+ * request. Over the network's count, neither kind of mail goes. A new address gets no sign-up mail when
+ * the network is not known (one line, at most once an hour), its domain is over its count, or sign-up
+ * is closed (SIGNUP_DAILY_LIMIT=0).
  */
 async function openRequest(req: Request, deps: Deps, email: string): Promise<Response> {
   const recipient = await recipientKey(email);
@@ -298,23 +270,25 @@ async function openRequest(req: Request, deps: Deps, email: string): Promise<Res
   const account = admin && found.id !== null && found.workspace_id !== null ? { id: found.id, workspace_id: found.workspace_id } : null;
   const isNew = admin && found !== null && found.free === 1;
 
-  // New addresses from one network, counted only for a new address; the same two calls for every
-  // request whose network is known.
-  const net = await networkKey(clientAddressOf(req));
+  // Every request of a known network is counted under that network, whatever the address has.
+  const net = await wideNetworkKey(clientAddressOf(req));
   let overNetwork = false;
   if (net !== null) {
-    const key = isNew ? net : SITE_QUIET_KEY;
-    const hour = await hitLimit(deps, LIMITS_SIGNUP.newNetwork, key);
-    const netDay = await hitLimit(deps, LIMITS_SIGNUP.newNetworkDay, key);
-    overNetwork = isNew && (hour.over || netDay.over);
+    const hour = await hitLimit(deps, LIMITS_SIGNUP.newNetwork, net);
+    const netDay = await hitLimit(deps, LIMITS_SIGNUP.newNetworkDay, net);
+    overNetwork = hour.over || netDay.over;
   }
+  // The address's mail domain: its real key for a new address, the quiet key for any other.
+  const domain = await domainCount(email);
+  const domainHit = await hitLimit(deps, domain.limit, isNew ? domain.key : SITE_QUIET_KEY);
+  const overDomain = isNew && domainHit.over;
   // Whether the day's new accounts are used up: read for every request, nothing counted.
   const paused = await limitReached(deps, accountsDayLimit(deps.config), SITE_KEY);
 
   const origin = linkOrigin(deps.config);
-  const canMail = origin !== null && mailOf(deps) !== NO_MAIL && !quarter.over && !day.over;
+  const canMail = origin !== null && mailOf(deps) !== NO_MAIL && !quarter.over && !day.over && !overNetwork;
   const wanted = account !== null && canMail;
-  const wantedNew = isNew && canMail && !overNetwork;
+  const wantedNew = isNew && canMail && net !== null && !overDomain && !signupClosed(deps.config);
   const cap = wantedNew ? await hitLimit(deps, LIMITS_SIGNUP.mailSite, SITE_KEY) : await hitLimit(deps, LIMITS_SIGNIN.mailSite, wanted ? SITE_KEY : SITE_QUIET_KEY);
 
   await sweepSessions(deps).catch(() => {});
@@ -322,7 +296,12 @@ async function openRequest(req: Request, deps: Deps, email: string): Promise<Res
 
   const link = wanted && !cap.over && account !== null && origin !== null ? { userId: account.id, workspaceId: account.workspace_id, to: email, origin } : null;
   const signup = wantedNew && !cap.over && origin !== null ? { to: email, origin, paused } : null;
-  deferOf(deps)(linkJob(deps, { overRecipient: quarter.over || day.over, overHour: wanted && cap.over, link, signup, overNetwork, overSignupHour: wantedNew && cap.over }));
+  let unknownNetwork = false;
+  if (isNew && net === null && deps.now() - unknownSaidAt >= UNKNOWN_SAY_EVERY_MS) {
+    unknownSaidAt = deps.now();
+    unknownNetwork = true;
+  }
+  deferOf(deps)(linkJob(deps, { overRecipient: quarter.over || day.over, overHour: wanted && cap.over, link, signup, overNetwork, overDomain, unknownNetwork, overSignupHour: wantedNew && cap.over }));
   return json(200, { ok: true });
 }
 

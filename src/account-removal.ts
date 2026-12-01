@@ -46,6 +46,7 @@ import { BRAND_LOGO_KEY_SQL, beforeBrandToo } from "./workspace-brand.ts";
 import { beforeDirectToo, removeWorkspacePuts } from "./direct-record.ts";
 import { usageOf } from "./usage.ts";
 import { trialAddressHash, trialUsedStatement } from "./signup.ts";
+import { isBeforeOpenSignup } from "./billing-rules.ts";
 
 /** Tours one batch of a delete removes as rows (each recorded with its files, as a tour's own delete does). */
 export const TOURS_PER_BATCH = 5;
@@ -174,7 +175,7 @@ function stopPublishes(ws: string, now: number): Stmt[] {
  * and the workspace. Everything here is named by the account's or the workspace's id, or by a
  * counter key made from them, so nothing of another workspace can be reached.
  */
-async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<(direct: boolean) => Stmt[]> {
+async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<(direct: boolean, trialToo?: boolean) => Stmt[]> {
   const ws = t.workspace_id;
   const uid = t.id;
   // The rate counters keyed to the account: its own, its workspace's, and its own requests
@@ -202,16 +203,18 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
     { sql: "UPDATE invite SET invited_by = NULL WHERE invited_by = ?", params: [uid] },
   ];
   // One trial per address (open sign-up, src/signup.ts; migration 0044): with billing on, a workspace
-  // made on a trial leaves a keyed digest of its address and when the trial started, never the
-  // address, so signing up again gives an account whose trial is over. Without billing nothing.
+  // made on a trial leaves a keyed digest of its address, when the trial started and when the record
+  // goes (12 months on), never the address, so signing up or being invited again gives an account whose
+  // trial is over. Without billing nothing. `trialToo` false: a database before 0044, which has no table
+  // for it (the last batch is sent again without it, so a removal never stops on it).
   const trialHash = await trialAddressHash(deps.config, t.email);
-  const trial: Stmt[] = trialHash === null ? [] : [trialUsedStatement(trialHash, ws)];
+  const trial: Stmt[] = trialHash === null ? [] : [trialUsedStatement(trialHash, ws, deps.now())];
   // Wherever the private store is object storage (directObjectsOf: the Worker always, Node with its files
   // on R2, signing settings or not), the rows of upload addresses (migration 0034) are left too: each is
   // removed with its file before (removeWorkspacePuts), so none may be left. Only on a site whose files
   // are on disk, where no row can name a file of this site's, does a row left go with the workspace
   // below without a storage call. `direct` false: a database 0034 has not reached.
-  return (direct) => {
+  return (direct, trialToo = true) => {
     const tables = ["tour", "tour_deletion", "upload", "media", ...(direct && directObjectsOf(deps) !== undefined ? ["direct_put"] : [])];
     const nothingLeft = tables.map((table) => `NOT EXISTS (SELECT 1 FROM ${table} WHERE workspace_id = ?)`).join(" AND ");
     return [
@@ -242,7 +245,7 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
       // The record of its upload addresses (migration 0034), before the workspace it names.
       ...(direct ? [{ sql: "DELETE FROM direct_put WHERE workspace_id = ?", params: [ws] }] : []),
       // Its trial, if it had one, read from the workspace before it goes (migration 0044).
-      ...trial,
+      ...(trialToo ? trial : []),
       { sql: "DELETE FROM workspace WHERE id = ?", params: [ws] },
     ];
   };
@@ -343,9 +346,17 @@ export async function work(d: Deps, calls: () => number, t: Target, adminId: str
   try {
     // On a database migration 0034 has not reached, the same batch without the upload addresses' table.
     const last = await finalStatements(d, t, adminId);
+    const send = async (direct: boolean) => {
+      try {
+        await d.db.batch(last(direct));
+      } catch (err) {
+        if (!isBeforeOpenSignup(err)) throw err;
+        await d.db.batch(last(direct, false));
+      }
+    };
     await beforeDirectToo(
-      () => d.db.batch(last(true)),
-      () => d.db.batch(last(false)),
+      () => send(true),
+      () => send(false),
     );
   } catch (err) {
     // Something is left (an item a send still holds), or the account changed meanwhile:

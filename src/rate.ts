@@ -223,33 +223,38 @@ export const LIMITS_INVITE = {
  * The limits of open sign-up (src/signup.ts), only on a site with SIGNUP=open, each in a bucket of
  * its own, apart from sign-in's, so sign-up can neither use up nor hold back the mail sign-in needs.
  *
- * Asking for a link for an address with no account is limited per address by sign-in's own two
- * limits (LIMITS_SIGNIN.linkRecipient and linkRecipientDay, counted for every request whatever the
- * address), so one mailbox never gets more links than a sign-in would send it. Beside them, per
- * network (`networkKey`; nothing to count when it is null), only for an address with no account:
- * `newNetwork` and `newNetworkDay`. A request for an address that has one is counted under
- * SITE_QUIET_KEY in the same buckets, so every request makes the same calls; nothing is refused on
- * that key. Over any of them: the usual answer, nothing sent, one line. The sign-up mail has its own
- * cap for the whole site (`mailSite`), counted under SITE_KEY only for a mail about to be sent.
+ * Asking for a link is limited per address by sign-in's own two limits (LIMITS_SIGNIN.linkRecipient
+ * and linkRecipientDay, counted for every request whatever the address), so one mailbox never gets
+ * more links than a sign-in would send it. Beside them, per network (`wideNetworkKey`: an IPv4
+ * address, or an IPv6 /48), `newNetwork` and `newNetworkDay` count EVERY well-formed request, whatever
+ * the address has, and hold back both kinds of mail when over: the counters a request moves never
+ * depend on whether its address has an account. A request whose network is not known sends no sign-up
+ * mail at all. Per mail domain, for an address with no account (its key is a digest of the domain),
+ * `domainDay`, or `bigDomainDay` for the very large public providers (src/signup.ts,
+ * BIG_MAIL_DOMAINS); a request for an address that has an account is counted under SITE_QUIET_KEY in
+ * the same bucket, so every request makes the same calls. Over any of them: the usual answer, nothing
+ * sent, one line. The sign-up mail has its own cap for the whole site (`mailSite`), counted under
+ * SITE_KEY only for a mail about to be sent.
  *
  * Looking a sign-up code up and making the account come from a browser that is not signed in, so
- * they are counted per network as accepting an invite is, and every caller whose network is not
- * known together under SITE_KEY. A code is 160 random bits; the counts bound the work.
+ * they are counted per network (`codeNetwork`); a caller whose network is not known is refused.
  *
  * The site's ceiling on new accounts a day is not here: its number is a setting
  * (SIGNUP_DAILY_LIMIT), so src/signup.ts makes that limit from the configuration.
  */
 export const LIMITS_SIGNUP = {
-  /** Links asked for addresses with no account, from one network, in an hour. */
-  newNetwork: { bucket: "signup_network", windowMs: 3_600_000, most: 5 },
+  /** Link requests from one network, for any address, in an hour. */
+  newNetwork: { bucket: "signup_network", windowMs: 3_600_000, most: 10 },
   /** The same key, over a day. */
-  newNetworkDay: { bucket: "signup_network_day", windowMs: 86_400_000, most: 20 },
+  newNetworkDay: { bucket: "signup_network_day", windowMs: 86_400_000, most: 40 },
+  /** Sign-up mails to the addresses of one mail domain in a day. */
+  domainDay: { bucket: "signup_domain_day", windowMs: 86_400_000, most: 20 },
+  /** The same for one of the very large public mail providers. */
+  bigDomainDay: { bucket: "signup_big_domain_day", windowMs: 86_400_000, most: 2000 },
   /** Sign-up mails (a link, or the paused notice) sent by the whole site in an hour. */
   mailSite: { bucket: "signup_mail_site", windowMs: 3_600_000, most: 100 },
-  /** Look-ups and account makings from one network, keyed by `networkKey`. Over: 429. */
+  /** Look-ups and account makings from one network, keyed by `wideNetworkKey`. Over: 429. */
   codeNetwork: { bucket: "signup_code_network", windowMs: 900_000, most: 30 },
-  /** The same from every caller whose network is not known, together, under SITE_KEY. Over: 429. */
-  codeUnknownNetwork: { bucket: "signup_code_unknown", windowMs: 900_000, most: 300 },
 } as const satisfies Record<string, Limit>;
 
 /**
@@ -489,7 +494,7 @@ function publicIPv4(a: number[]): boolean {
  * link-local, private or otherwise non-public one. An IPv4 address written inside IPv6
  * (`::ffff:a.b.c.d`, and `64:ff9b::a.b.c.d`) is that IPv4 address.
  */
-function network(address: string | null): string | null {
+function network(address: string | null, v6Groups = 4): string | null {
   // Nothing longer than an address with its brackets, blanks and zone is looked at.
   if (typeof address !== "string" || address.length > 100) return null;
   let s = address.trim();
@@ -509,7 +514,7 @@ function network(address: string | null): string | null {
       if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) return null;
       // Link-local fe80::/10, site-local fec0::/10, unique local fc00::/7, multicast ff00::/8.
       if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0 || (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xff00) === 0xff00) return null;
-      return "6 " + g.slice(0, 4).map((n) => n.toString(16)).join(":");
+      return "6 " + g.slice(0, v6Groups).map((n) => n.toString(16)).join(":");
     }
   }
   return publicIPv4(v4) ? "4 " + v4.join(".") : null;
@@ -534,6 +539,16 @@ export function hasNetwork(address: string | null | undefined): boolean {
 export async function networkKey(address: string | null): Promise<string | null> {
   const net = network(address);
   return net === null ? null : sha256Hex("rate network\n" + net);
+}
+
+/**
+ * As networkKey, with an IPv6 address counted as its /48 instead of its /64: open sign-up's limits per
+ * network (LIMITS_SIGNUP), where one holder of a /48 could otherwise ask from 65,536 networks. An IPv4
+ * address is still a network by itself. Never throws.
+ */
+export async function wideNetworkKey(address: string | null): Promise<string | null> {
+  const net = network(address, 3);
+  return net === null ? null : sha256Hex("rate network 48\n" + net);
 }
 
 /** True for text of 1 to `maxBytes` UTF-8 bytes. Text of more characters than that is never encoded. */

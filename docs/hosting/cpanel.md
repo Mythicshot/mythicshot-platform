@@ -775,7 +775,7 @@ It prints `The account "yourname" now signs in with new@example.com.` and `Remov
 
 The site is invite-only unless you open it (see [Open sign-up](../../README.md#open-sign-up) in the README). With mail working, anyone can then make an account from the sign-in page with their email address.
 
-1. Add these lines to the settings file and save. `SIGNUP_DAILY_LIMIT` is the most accounts sign-up makes in a day; leave it out for 200, or set 0 to pause sign-up.
+1. Add these lines to the settings file and save. `SIGNUP_DAILY_LIMIT` is the most accounts sign-up makes in a day; leave it out for 200, or set 0 to close sign-up (the page keeps its open wording; `SIGNUP=invite` brings back the invite-only page). A sign-up link goes only to a visitor whose network address the app can tell; the cPanel startup file passes it on.
 
 ```sh
 nano ~/apps/tours-config.env

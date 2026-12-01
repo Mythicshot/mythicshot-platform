@@ -318,12 +318,16 @@ export function newWorkspaceStatement(deps: { config: { billing?: BillingSetting
 
 /**
  * The end of the trial of the workspace row `ws` names (an alias of the workspace table, such as
- * `workspace` or `bw`), as SQL, taking no parameter: TRIAL_MS after its creation, the text of before;
- * on a site with open sign-up, its own trial end where one is stored first (migration 0044: an address
- * that signed up again after a removal). Only open sign-up writes that column, and an invite-only site
- * does not read it, so its statements run on a database before 0044 too.
+ * `workspace`), as SQL, taking no parameter: its own trial end where one is stored first (migration
+ * 0044: an address that had a trial before), else TRIAL_MS after its creation. `withEnd` false (a
+ * database before 0044): TRIAL_MS after its creation, the text of before.
  */
-export const trialEndSql = (ws: string, config: { signup?: unknown }) => (config.signup === undefined ? `${ws}.created_at + ${TRIAL_MS}` : `coalesce(${ws}.trial_ends_at, ${ws}.created_at + ${TRIAL_MS})`);
+export const trialEndSql = (ws: string, withEnd: boolean) => (withEnd ? `coalesce(${ws}.trial_ends_at, ${ws}.created_at + ${TRIAL_MS})` : `${ws}.created_at + ${TRIAL_MS}`);
+
+/** True for a workspace whose trial was over the moment it was made: an address that had a trial before (migration 0044). */
+export function trialUsedBefore(row: { created_at: number; trial_ends?: number | null }): boolean {
+  return typeof row.trial_ends === "number" && row.trial_ends <= row.created_at;
+}
 
 /** The end of the trial of a billing row, as trialEndSql reads it. */
 export function trialEndOf(row: { created_at: number; trial_ends?: number | null }): number {
@@ -431,12 +435,36 @@ export const BILLING_COLUMNS_SQL =
   "workspace.subscription_plan AS plan_column, workspace.subscription_plan_personal AS plan_personal";
 
 /**
- * BILLING_COLUMNS_SQL for this site: on a site with open sign-up (SIGNUP=open, src/signup.ts) also the
- * workspace's own trial end (migration 0044), which only open sign-up writes; on an invite-only site
- * exactly BILLING_COLUMNS_SQL, the text of before, so it runs on a database before 0044 too.
+ * BILLING_COLUMNS_SQL for this site: with billing on, also the workspace's own trial end (migration
+ * 0044), which an address that had a trial before gets when it signs up or accepts an invite again;
+ * read whatever SIGNUP says, so switching sign-up off never gives such a workspace a trial back.
+ * `withEnd` false (a database before 0044, trialEndToo): exactly BILLING_COLUMNS_SQL, the text of before.
  */
-export function billingColumnsSql(config: { signup?: unknown }): string {
-  return config.signup === undefined ? BILLING_COLUMNS_SQL : `${BILLING_COLUMNS_SQL}, workspace.trial_ends_at AS trial_ends`;
+export function billingColumnsSql(config: { billing?: BillingSettings | null }, withEnd = true): string {
+  return billingConfigured(config) && withEnd ? `${BILLING_COLUMNS_SQL}, workspace.trial_ends_at AS trial_ends` : BILLING_COLUMNS_SQL;
+}
+
+/**
+ * True for the error of a database open sign-up's migration (0044) has not reached yet: the
+ * workspace's trial end, or one of its two tables, is missing, in the words each target uses
+ * (`no such column: workspace.trial_ends_at`, `no such table: trial_used`; with D1's own prefix and
+ * suffix on Workers).
+ */
+export function isBeforeOpenSignup(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (/(?:^|: )no such (?:column: (?:[a-z_]+\.)?trial_ends_at|table: (?:main\.)?(?:trial_used|signup_code))(?:$|:| at offset )/.test(e.message)) return true;
+  }
+  return false;
+}
+
+/** Runs `run` with the trial end (withEnd true), and on a database before 0044 once more without it. */
+export async function trialEndToo<T>(run: (withEnd: boolean) => Promise<T>): Promise<T> {
+  try {
+    return await run(true);
+  } catch (err) {
+    if (!isBeforeOpenSignup(err)) throw err;
+    return run(false);
+  }
 }
 
 export type Standing =
