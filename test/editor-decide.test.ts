@@ -5,10 +5,10 @@
 // anything).
 import { describe, expect, it } from "vitest";
 import { MAX_PUBLISH_STEPS } from "../src/publish.ts";
-import { MOST_STEPS, announce, canDuplicate, changesView, cutAfter, duplicateOutcome, keyDecision, messageAfterResolve, placeOf, previewDecision, rereadText } from "../src/editor/decide.ts";
+import { MOST_STEPS, announce, canDuplicate, changesView, copyThere, cutAfter, duplicateMessage, duplicateOutcome, keyDecision, messageAfterResolve, placeOf, previewDecision, rereadText } from "../src/editor/decide.ts";
 import { createHistory } from "../src/editor/history.ts";
 import type { Target } from "../src/editor/queue.ts";
-import { CHANGES, DUPLICATE, PREVIEW, UNDO } from "../src/editor/words.ts";
+import { CHANGES, DUPLICATE, PREVIEW, TEXT, UNDO } from "../src/editor/words.ts";
 
 const S1 = `st_${"1".repeat(24)}`;
 const S2 = `st_${"2".repeat(24)}`;
@@ -56,6 +56,20 @@ describe("when the history is cut", () => {
     h.record(step(S1), { zoom: true }, { zoom: false }, 10_000);
     expect(cutAfter(h, new Map<string, unknown>([[`step:${S1}.zoom`, false]]))).toBe("");
     expect(h.canUndo()).toBe(true);
+  });
+
+  it("an Undo does not make the next re-read or Duplicate cut the history: two edits, one undone, then a copy made: the other undo survives, the redo too, and nothing is said", () => {
+    const h = createHistory();
+    h.record(step(S1), { zoom: null }, { zoom: true }, 0);
+    h.record(step(S2), { advance: "hotspot" }, { advance: "anywhere" }, 5000);
+    h.undo();
+    // The draft as it is after the undo, with a copy put in the chapter (a key the history never touched).
+    const values = new Map<string, unknown>([[`step:${S1}.zoom`, true], [`step:${S2}.advance`, "hotspot"], [`steps:${CH}`, [S1, S2, `st_${"3".repeat(24)}`]]]);
+    expect(cutAfter(h, values)).toBe("");
+    expect([h.canUndo(), h.canRedo()]).toEqual([true, true]);
+    // A redo whose field no longer holds its value before goes silently; the undo stays.
+    expect(cutAfter(h, new Map<string, unknown>([[`step:${S1}.zoom`, true], [`step:${S2}.advance`, "anywhere"]]))).toBe("");
+    expect([h.canUndo(), h.canRedo()]).toEqual([true, false]);
   });
 
   it("the conflict's own sentence stays when a later resolve only says the changes were kept", () => {
@@ -112,6 +126,11 @@ describe("Duplicate", () => {
     expect(duplicateOutcome(answer(403, { error: "terms_required" }))).toBe("terms");
     expect(duplicateOutcome(answer(400, { error: "too_many_steps" }))).toBe("too_many");
     expect(duplicateOutcome(answer(413, { error: "storage_full" }))).toBe("storage_full");
+    // Its message is the page's own, never the API's detail or the generic failure.
+    expect(duplicateMessage("storage_full")).toBe(DUPLICATE.noRoom);
+    expect(DUPLICATE.noRoom).toBe("Your workspace's storage has no room for a copy of this step. Delete something you no longer need, then try again.");
+    expect(duplicateMessage("too_many")).toBe(TEXT.tooManySteps);
+    expect(duplicateMessage("failed")).toBeNull();
     for (const s of [400, 403, 429, 500, 502]) expect(duplicateOutcome(answer(s, { error: "x" })), String(s)).toBe("failed");
   });
 
@@ -119,7 +138,20 @@ describe("Duplicate", () => {
     expect(rereadText(3, true)).toBe(DUPLICATE.before + 3 + DUPLICATE.made);
     expect(rereadText(3, false)).toBe(DUPLICATE.before + 3 + DUPLICATE.notMade);
     expect(rereadText(3, true)).toBe("The copy of step 3 was made.");
-    expect(rereadText(3, false)).toBe("The copy of step 3 was not made.");
+    expect(rereadText(3, false)).toBe("The copy of step 3 was not made. Try again.");
+  });
+
+  it("after a lost answer the copy counts as there only when the step right after the source is new to the page and has the source's picture size and card", () => {
+    const src = { id: S1, width: 64, height: 48, card: { title: "T" } };
+    const copy = { id: S2, width: 64, height: 48, card: { title: "T" } };
+    const other = `st_${"3".repeat(24)}`;
+    expect(copyThere([src, copy], src, new Set([S1]))).toEqual({ there: true, id: S2 });
+    // Not right after the source, already known, or of another size or card: not the copy.
+    expect(copyThere([src, { id: other, width: 64, height: 48, card: null }, copy], src, new Set([S1, other]))).toEqual({ there: false, id: null });
+    expect(copyThere([src, copy], src, new Set([S1, S2]))).toEqual({ there: false, id: null });
+    expect(copyThere([src, { ...copy, width: 65 }], src, new Set([S1]))).toEqual({ there: false, id: null });
+    expect(copyThere([src, { ...copy, card: { title: "Other" } }], src, new Set([S1]))).toEqual({ there: false, id: null });
+    expect(copyThere([copy], src, new Set([S1]))).toEqual({ there: false, id: null });
   });
 
   it("is off ahead of time once the draft has as many steps as a tour can publish", () => {
@@ -135,7 +167,8 @@ describe("Preview", () => {
     expect(previewDecision({ stage: "click", closed: "", win: { closed: false } })).toEqual({ action: "wait", text: "" });
     expect(previewDecision({ stage: "saved", closed: "", win: { closed: false } })).toEqual({ action: "open", text: "" });
     expect(previewDecision({ stage: "saved", closed: "", win: { closed: true } })).toEqual({ action: "none", text: "" });
-    expect(previewDecision({ stage: "held", closed: "", win: { closed: false } })).toEqual({ action: "close", text: "held" });
+    expect(previewDecision({ stage: "held", closed: "", win: { closed: false } })).toEqual({ action: "close", text: TEXT.notSaved + " " + PREVIEW.notOpened });
+    expect(PREVIEW.notOpened).toBe("The preview was not opened.");
   });
 
   it("read-only after the subscription ended: what was saved still previews, at once (nothing waits to be saved)", () => {
@@ -152,13 +185,13 @@ describe("the Publish dialog's list of changes", () => {
     expect(changesView({ status: 200, data: { published: false, steps: none, order: false, chapters: false, tour: [] } })).toEqual({ kind: "line", text: CHANGES.notPublished, canPublish: true });
   });
   it("a published tour with nothing changed: a line that says so, and Publish off (it would do nothing)", () => {
-    expect(changesView({ status: 200, data: { published: true, steps: none, order: false, chapters: false, tour: [] } })).toEqual({ kind: "line", text: CHANGES.nothing, canPublish: false });
+    expect(changesView({ status: 200, data: { published: true, steps: none, order: false, chapters: false, tour: [] } })).toEqual({ kind: "line", text: CHANGES.nothing, canPublish: true });
     expect(CHANGES.nothing).toBe("Nothing has changed since the last publish.");
   });
   it("a failed read, no answer, or an answer of another shape shows nothing and never stops Publish", () => {
     for (const r of [null, { status: 0, data: null }, { status: 500, data: {} }, { status: 402, data: { error: "editor_not_in_plan" } }, { status: 200, data: { published: "x" } }]) expect(changesView(r), JSON.stringify(r)).toEqual({ kind: "none", canPublish: true });
   });
   it("the two phrases say what changed: continue or zoom, and the notes' place or look", () => {
-    expect(changesView({ status: 200, data: { published: true, steps: { ...none, settings: 2, notes: 1 }, order: false, chapters: false, tour: [] } })).toEqual({ kind: "list", lines: ["1 step: notes moved or restyled", "2 steps: zoom or click anywhere changed"], canPublish: true });
+    expect(changesView({ status: 200, data: { published: true, steps: { ...none, settings: 2, notes: 1 }, order: false, chapters: false, tour: [] } })).toEqual({ kind: "list", lines: ["1 step: notes added, removed, moved or restyled", "2 steps: Zoom to the spotlight or Continue on a click anywhere changed"], canPublish: true });
   });
 });

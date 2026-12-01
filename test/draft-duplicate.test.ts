@@ -365,6 +365,31 @@ describe("duplicate: publishing and the Windows app", SLOW, () => {
 });
 
 describe("duplicate: the storage allowance", SLOW, () => {
+  it("a batch that fails while the revision is unchanged but the room is back by the re-check answers tour_changed, never an invented storage_full", async () => {
+    const ctx = await setup();
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1, 2]);
+    const d = (await readDraft(deps, a, t.tour_id)).json;
+    const s1 = d.chapters[0].steps[0].id;
+    await deps.db.run("UPDATE workspace SET storage_allowance_bytes = ? WHERE id = ?", [3 * 120, a.workspaceId]);
+    // The room is gone for the batch alone, and back before the route looks again.
+    const batch = deps.db.batch.bind(deps.db);
+    let once = true;
+    deps.db.batch = async (stmts) => {
+      if (!once || !stmts.some((s) => s.sql.includes("INSERT INTO step"))) return batch(stmts);
+      once = false;
+      await deps.db.run("UPDATE workspace SET storage_allowance_bytes = ? WHERE id = ?", [2 * 120, a.workspaceId]);
+      try {
+        return await batch(stmts);
+      } finally {
+        await deps.db.run("UPDATE workspace SET storage_allowance_bytes = ? WHERE id = ?", [3 * 120, a.workspaceId]);
+      }
+    };
+    const r = await duplicate(deps, a, t.tour_id, s1, { revision: d.revision });
+    expect([r.status, r.json.error]).toEqual([409, "tour_changed"]);
+    expect((await readDraft(deps, a, t.tour_id)).json.chapters[0].steps).toHaveLength(2);
+  });
+
   it("a copy needs room for its picture's bytes, as a step upload does: refused with storage_full when there is none, changing nothing; with room it is made", async () => {
     const ctx = await setup();
     const { deps, a } = ctx;
