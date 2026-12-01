@@ -26,6 +26,15 @@ export const OFFER_PERSONAL: Offer = { ...OFFER_YEARLY, personal: "$36 a year" }
 export const OFFER_PERSONAL_NO_YEARLY: Offer = { monthly: "$7 a month", personal: "$36 a year" };
 /** The settings of a site that names no price: every plan's price is found by its lookup key. */
 export const BILLING_LOOKUP: BillingSettings = { apiKey: "rk_test_FAKE", webhookSecret: "whsec_FAKE", publishableKey: "pk_test_FAKE" };
+/** The fake's two products: Essentials (the monthly and yearly prices) and Personal. */
+export const ESSENTIALS_PRODUCT = "prod_FAKE_ESSENTIALS";
+export const PERSONAL_PRODUCT = "prod_FAKE_PERSONAL";
+/** The price id the Subscribe page shows for each plan on a site with the fake's named prices. */
+export const SHOWN: Readonly<Record<"monthly" | "yearly" | "personal", string>> = { monthly: "price_FAKE", yearly: "price_FAKE_YEARLY", personal: "price_FAKE_PERSONAL" };
+/** A checkout request's body as the Subscribe page sends it: the plan, and the price id the page showed for it. */
+export function checkoutBody(plan: "monthly" | "yearly" | "personal", price: string = SHOWN[plan]): string {
+  return JSON.stringify({ plan, price });
+}
 
 /** The config of a site with billing switched on (the route table's tests build their app from it). */
 export const BILLING_CONFIG = { publicImageBase: "", setupCode: null, siteHost: "tours.example.com", billing: BILLING };
@@ -176,7 +185,7 @@ export class FakeStripe implements Stripe {
       // As Stripe answers a price: the site's monthly one at 7.00 USD a month, the yearly one at 70.00 USD a year, the Personal one at 36.00 USD a year.
       const yearly = parts[3] === YEARLY_PRICE;
       const personal = parts[3] === PERSONAL_PRICE;
-      const body: Json = { id: parts[3], object: "price", active: true, type: "recurring", currency: "usd", unit_amount: personal ? 3600 : yearly ? 7000 : 700, billing_scheme: "per_unit", recurring: { interval: yearly || personal ? "year" : "month", interval_count: 1, usage_type: "licensed" } };
+      const body: Json = { id: parts[3], object: "price", active: true, type: "recurring", product: personal ? PERSONAL_PRODUCT : ESSENTIALS_PRODUCT, currency: "usd", unit_amount: personal ? 3600 : yearly ? 7000 : 700, billing_scheme: "per_unit", recurring: { interval: yearly || personal ? "year" : "month", interval_count: 1, usage_type: "licensed" } };
       return { status: 200, body: { ...body, ...(this.priceOverrides.get(parts[3]) ?? {}) } };
     }
     if (method === "GET" && parts[2] === "subscriptions") {
@@ -210,7 +219,7 @@ export class FakeStripe implements Stripe {
   }
 
   /** Puts a subscription as Stripe would answer it. Times in seconds, as Stripe gives them. */
-  subscription(id: string, customer: string, status: string, more: { periodEnd?: number; cancelAt?: number | null; cancelAtPeriodEnd?: boolean; endedAt?: number | null; price?: string | { id: string } | { id: string; interval: "month" | "year"; amount: number | null; lookupKey?: string | null } } = {}): void {
+  subscription(id: string, customer: string, status: string, more: { periodEnd?: number; cancelAt?: number | null; cancelAtPeriodEnd?: boolean; endedAt?: number | null; price?: string | { id: string } | { id: string; interval: "month" | "year"; amount: number | null; lookupKey?: string | null; product?: string } } = {}): void {
     this.subscriptions.set(id, {
       id,
       object: "subscription",
@@ -235,7 +244,7 @@ export class FakeStripe implements Stripe {
    * price that had it): an active recurring price of `amount` in USD cents, one `interval` at a time.
    */
   keyPrice(lookupKey: string, id: string, amount: number, interval: "month" | "year", more: Json = {}): void {
-    this.keyed.set(lookupKey, { id, object: "price", active: true, type: "recurring", lookup_key: lookupKey, currency: "usd", unit_amount: amount, billing_scheme: "per_unit", recurring: { interval, interval_count: 1, usage_type: "licensed" }, ...more });
+    this.keyed.set(lookupKey, { id, object: "price", active: true, type: "recurring", lookup_key: lookupKey, product: lookupKey.includes("personal") ? PERSONAL_PRODUCT : ESSENTIALS_PRODUCT, currency: "usd", unit_amount: amount, billing_scheme: "per_unit", recurring: { interval, interval_count: 1, usage_type: "licensed" }, ...more });
   }
 
   /** Puts an invoice of a subscription as Stripe would list it. */
@@ -263,14 +272,14 @@ export class FakeStripe implements Stripe {
  * `interval` and `amount` as Stripe's object of exactly those facts, to stand for a price the
  * settings do not name.
  */
-function priceObject(price: string | { id: string } | { id: string; interval: "month" | "year"; amount: number | null; lookupKey?: string | null }): unknown {
+function priceObject(price: string | { id: string } | { id: string; interval: "month" | "year"; amount: number | null; lookupKey?: string | null; product?: string }): unknown {
   if (typeof price !== "string") {
     if (!("interval" in price)) return price.id;
     // With `lookupKey` the price carries that key (or none, null), as a price object always says.
-    return { id: price.id, object: "price", currency: "usd", unit_amount: price.amount, recurring: { interval: price.interval, interval_count: 1 }, ...(price.lookupKey === undefined ? {} : { lookup_key: price.lookupKey }) };
+    return { id: price.id, object: "price", currency: "usd", unit_amount: price.amount, recurring: { interval: price.interval, interval_count: 1 }, ...(price.lookupKey === undefined ? {} : { lookup_key: price.lookupKey }), ...(price.product === undefined ? {} : { product: price.product }) };
   }
   const amount = price === BILLING.priceId ? 700 : price === YEARLY_PRICE ? 7000 : price === PERSONAL_PRICE ? 3600 : undefined;
-  return { id: price, object: "price", ...(amount === undefined ? {} : { currency: "usd", unit_amount: amount }), recurring: { interval: price === YEARLY_PRICE || price === PERSONAL_PRICE ? "year" : "month" } };
+  return { id: price, object: "price", ...(amount === undefined ? {} : { currency: "usd", unit_amount: amount, product: price === PERSONAL_PRICE ? PERSONAL_PRODUCT : ESSENTIALS_PRODUCT }), recurring: { interval: price === YEARLY_PRICE || price === PERSONAL_PRICE ? "year" : "month" } };
 }
 
 /** Deps with billing on and a fresh fake Stripe. */
