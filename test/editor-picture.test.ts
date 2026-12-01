@@ -11,6 +11,7 @@ import {
   MAX_BYTES, MAX_SIDE, addQuery, applyPlan, arrowHead, blockSize, blur, boxFrom, cropFrom, cropLoss, encodings, fileCheck, firstFitting, hintOf, lineWidth, lossText, moveShape,
   newCrop, newShape, pictureMessage, pictureOutcome, pixelBox, pixelate, replaceQuery, resizeShape, shapeFrom, sharedText, type Shape,
 } from "../src/editor/picture.ts";
+import { changedPictures, runPictureFlow, staleDrawing } from "../src/editor/picture.ts";
 import { CHANGES, PICTURE, changesText, sizeText } from "../src/editor/words.ts";
 
 describe("picture tools: shapes", () => {
@@ -258,4 +259,92 @@ describe("picture tools: the list of changes", () => {
     // An answer of a server before this card, with no bytes: the line without the size.
     expect(changesText({ published: true, steps: { ...steps, text: 0 }, order: false, chapters: false, tour: [] })).toEqual(["1 step: picture changed"]);
   });
+});
+
+describe("rework (review of card W3): the page's decisions", () => {
+  it("S5: no block of a hidden part is smaller than the block size: the last one each way takes the rest, so a part of N blocks and one pixel leaves no pixel of its own", () => {
+    const B = 8;
+    const R = { x: 0, y: 0, w: 3 * B + 1, h: 2 * B + 1 };
+    const W = R.w;
+    const d = new Uint8ClampedArray(W * R.h * 4);
+    let s = 7;
+    for (let i = 0; i < d.length; i++) {
+      s = (s * 1103515245 + 12345) & 0x7fffffff;
+      d[i] = s & 255;
+    }
+    for (const run of [pixelate, blur]) {
+      const out = d.slice();
+      run(out, W, R, B);
+      let same = 0;
+      for (let i = 0; i < out.length; i += 4) if (out[i] === d[i] && out[i + 1] === d[i + 1] && out[i + 2] === d[i + 2]) same++;
+      expect(same, run.name).toBe(0);
+    }
+    // Pixelated, the last column and row belong to the block before them: one colour with it.
+    const p = d.slice();
+    pixelate(p, W, R, B);
+    const at = (x: number, y: number) => Array.from(p.subarray((y * W + x) * 4, (y * W + x) * 4 + 4));
+    expect(at(W - 1, 0)).toEqual(at(W - 1 - B, 0));
+    expect(at(0, R.h - 1)).toEqual(at(0, R.h - 1 - B));
+    // A part smaller than one block is one block.
+    const small = d.slice();
+    pixelate(small, W, { x: 1, y: 1, w: 3, h: 3 }, B);
+    expect(Array.from(small.subarray((1 * W + 1) * 4, (1 * W + 1) * 4 + 4))).toEqual(Array.from(small.subarray((3 * W + 3) * 4, (3 * W + 3) * 4 + 4)));
+  });
+
+  it("B3: a drawing is applied only to the picture it was drawn on: the step still there, the same size and the same picture", () => {
+    const at = { id: "st_1", width: 100, height: 50, picture: "aaaaaaaaaaaaaaaa" };
+    expect(staleDrawing(at, { ...at })).toBe(false);
+    expect(staleDrawing(at, null)).toBe(true);
+    expect(staleDrawing(at, { ...at, width: 99 })).toBe(true);
+    expect(staleDrawing(at, { ...at, picture: "bbbbbbbbbbbbbbbb" })).toBe(true);
+    expect(staleDrawing({ id: "st_1", width: 100, height: 50 }, { id: "st_1", width: 100, height: 50 })).toBe(false);
+    expect(PICTURE.stale).toBe("The picture of this step changed while your drawing waited, so it was not applied. Draw again on the picture as it is now.");
+  });
+
+  it("B4: after the draft was read again, the steps whose picture changed are fetched again, told by the picture the server names", () => {
+    const before = [{ id: "a", width: 10, height: 10, picture: "1111111111111111" }, { id: "b", width: 10, height: 10, picture: "2222222222222222" }, { id: "c", width: 10, height: 10 }];
+    const after = [{ id: "a", width: 10, height: 10, picture: "1111111111111111" }, { id: "b", width: 10, height: 10, picture: "3333333333333333" }, { id: "c", width: 12, height: 10 }, { id: "d", width: 1, height: 1, picture: "4444444444444444" }];
+    expect(changedPictures(before, after)).toEqual(["b", "c"]);
+  });
+
+  it("B6: the crop's line says that other steps showing the picture may lose marks too", () => {
+    const lost = { pulse: true, spotlight: false, notes: 0, cardPoint: false, recorded: false };
+    expect(lossText(lost, true)).toBe("Cropping removes the pulse. Other steps that show this picture may lose marks outside the crop.");
+    expect(lossText({ ...lost, pulse: false }, true)).toBe("Other steps that show this picture may lose marks outside the crop.");
+    expect(lossText({ ...lost, pulse: false }, false)).toBe("");
+  });
+});
+
+describe("rework (review of card W3): a picture change's flow releases the queue and the page whatever happens", () => {
+  type Io = Parameters<typeof runPictureFlow>[0];
+  const io = (over: Partial<Io>, log: string[]): Io => ({
+    whenIdle: async () => "idle",
+    hold: (on) => void log.push(on ? "hold" : "release"),
+    busy: (on) => void log.push(on ? "busy" : "free"),
+    make: async () => ({ method: "PUT", path: "/x", blob: new Blob([]) }),
+    send: async () => ({ status: 200, data: {} }),
+    settle: async () => {},
+    say: (t) => void log.push("say:" + t),
+    done: () => void log.push("done"),
+    ...over,
+  });
+  const cases: [string, Partial<Io>][] = [
+    ["a change made", {}],
+    ["the saves held", { whenIdle: async () => "held" }],
+    ["no picture could be made", { make: async () => "no picture" }],
+    ["making it threw", { make: async () => { throw new Error("canvas"); } }],
+    ["sending it threw", { send: async () => { throw new Error("network"); } }],
+    ["settling the answer threw", { settle: async () => { throw new Error("page"); } }],
+  ];
+  for (const [what, over] of cases) {
+    it(what, async () => {
+      const log: string[] = [];
+      await runPictureFlow(io(over, log));
+      expect(log[0], what).toBe("busy");
+      expect(log.at(-1), what).toBe("done");
+      expect(log.filter((l) => l === "free"), what).toHaveLength(1);
+      // Every hold is released (once), and nothing is released that was not held.
+      expect(log.filter((l) => l === "hold").length, what).toBe(log.filter((l) => l === "release").length);
+    });
+  }
 });
