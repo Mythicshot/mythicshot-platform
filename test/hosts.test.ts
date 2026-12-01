@@ -104,6 +104,7 @@ const ROWS: Record<string, Row> = {
   "POST /api/v1/media/:id/parts/:n/landed": api("POST", `/api/v1/media/${MEDIA}/parts/0/landed`),
   "PUT /api/v1/media/:id/preview": api("PUT", `/api/v1/media/${MEDIA}/preview`),
   "POST /api/v1/media/:id/commit": api("POST", `/api/v1/media/${MEDIA}/commit`),
+  "POST /api/v1/media/:id/replace": api("POST", `/api/v1/media/${MEDIA}/replace`),
   "DELETE /api/v1/media/:id": api("DELETE", `/api/v1/media/${MEDIA}`),
   "GET /api/v1/media": api("GET", "/api/v1/media"),
   "GET /api/v1/media/:id": api("GET", `/api/v1/media/${MEDIA}`),
