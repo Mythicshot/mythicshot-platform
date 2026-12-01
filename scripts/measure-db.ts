@@ -247,6 +247,18 @@ function windowFill(table: string, ctx: Ctx): number {
 }
 
 /** Viewer codes and sessions for one kind of restricted thing (src/viewers.ts, both scopes). */
+/** An item id made from another one, with no random number: its hex turned round and shifted by `k`. Never the same id. */
+function derivedItemId(id: string, k: number): string {
+  const hex = id.slice(4).split("").reverse().map((c) => ((parseInt(c, 16) + k) % 16).toString(16)).join("");
+  return `med_${hex === id.slice(4) ? hex.slice(1) + hex[0] : hex}`;
+}
+
+/** A link id (20 of a-z2-7) made from an item id, with no random number. */
+function derivedLinkId(id: string): string {
+  const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
+  return id.slice(4, 24).split("").map((c, i) => alphabet[(parseInt(c, 16) + 16 * (i % 2)) % 32]).join("");
+}
+
 function viewerSignIns(f: Filler, rng: Rng, ctx: Ctx, perMonth: number, targets: { target: string; emails: string[] }[], scope: "tour" | "media"): void {
   if (targets.length === 0 || !(perMonth > 0)) return;
   const [codeTable, sessionTable, codePrefix, sessionPrefix, targetColumn] =
@@ -678,9 +690,18 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
   const { tourTargets, tourIds } = fillTours(f, rng, p, ws, created, rng.count(p.tours));
 
   // Shared images and clips (src/media.ts), with their parts, previews and viewer lists (src/media-access.ts).
+  // The workspace's first image has had its file replaced (Plan 7d P7, migration 0041): its current
+  // claims were moved from the replace (home), the replace is recorded as its last (last_replace), and
+  // one claim of the old file is still kept for its grace (retired_at); and it has one more replace
+  // open, a row of its own naming it. All of it is made from the item's id and time, with no random
+  // number, so every other row of the fill stays as it was.
   const itemTargets: { target: string; emails: string[] }[] = [];
+  let replacedOne = false;
   const item = (kind: "image" | "clip") => {
     const id = ids.of(rng, "med");
+    const replaced = kind === "image" && !replacedOne;
+    if (replaced) replacedOne = true;
+    const replaceId = replaced ? derivedItemId(id, 1) : null;
     const contentType = kind === "image" ? rng.pick(["image/png", "image/png", "image/jpeg"]) : rng.pick(["video/mp4", "video/mp4", "image/gif"]);
     const bytes = Math.min(kind === "image" ? 10 * 1024 * 1024 : 50 * 1024 * 1024, rng.around(kind === "image" ? p.imageBytes : p.clipBytes, 1_000));
     const parts = partsOf(bytes);
@@ -689,15 +710,25 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
     const linkId = rng.b32(20);
     const privateLink = restricted ? rng.b32(20) : null;
     const at = timeIn(rng, created, NOW - 60_000);
-    f.put("media", `INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, duration_ms, title, state, created_at, online_at, access, private_link_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?, ?)`, [
+    f.put("media", `INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, duration_ms, title, state, created_at, online_at, access, private_link_id, last_replace)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, ?, ?, ?)`, [
       id, ws, linkId, kind, contentType, bytes, parts, w, h, kind === "clip" ? rng.int(3_000, 180_000) : null, rng.chance(p.itemTitleShare) ? rng.words(rng.around(30)) : null, at, at + 20_000,
-      restricted ? "people" : "public", privateLink,
+      restricted ? "people" : "public", privateLink, replaceId,
     ]);
     for (let n = 0; n < parts; n++) {
-      f.put("media_object", "INSERT INTO media_object (media_id, claim, n, ext, bytes, claimed_at, stored_at, current) VALUES (?, ?, ?, NULL, ?, ?, ?, 1)", [
-        id, rng.hex(24), n, n < parts - 1 ? PART_BYTES : bytes - PART_BYTES * (parts - 1), at, at + 1_000,
+      f.put("media_object", "INSERT INTO media_object (media_id, claim, n, ext, bytes, claimed_at, stored_at, current, home) VALUES (?, ?, ?, NULL, ?, ?, ?, 1, ?)", [
+        id, rng.hex(24), n, n < parts - 1 ? PART_BYTES : bytes - PART_BYTES * (parts - 1), at, at + 1_000, replaceId,
       ]);
+    }
+    if (replaced) {
+      // The old file's first part, swapped out by the replace and kept for its grace.
+      f.put("media_object", "INSERT INTO media_object (media_id, claim, n, ext, bytes, claimed_at, stored_at, current, retired_at) VALUES (?, ?, 0, NULL, ?, ?, ?, 0, ?)", [
+        id, id.slice(4), Math.min(PART_BYTES, bytes), at - 60_000, at - 59_000, at + 20_000,
+      ]);
+      // A second replace of its file, still open.
+      const open = derivedItemId(id, 2);
+      f.put("media", `INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, duration_ms, title, state, created_at, online_at, replaces)
+                      VALUES (?, ?, ?, 'image', ?, ?, ?, ?, ?, NULL, NULL, 'uploading', ?, NULL, ?)`, [open, ws, derivedLinkId(open), contentType, bytes, parts, w, h, NOW - 120_000, id]);
     }
     if (rng.chance(p.previewShare)) {
       f.put("media_object", "INSERT INTO media_object (media_id, claim, n, ext, bytes, claimed_at, stored_at, current) VALUES (?, ?, -1, ?, ?, ?, ?, 1)", [
