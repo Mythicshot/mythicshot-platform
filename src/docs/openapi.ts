@@ -23,6 +23,7 @@ import { LIMITS_CONNECT, LIMITS_DRAFT, LIMITS_INVITE, LIMITS_MEDIA, LIMITS_STEPS
 import { COPY_BATCH, MAX_PUBLISH_STEPS, MAX_SNAPSHOT_BYTES, PUBLIC_CACHE, STALE_PUBLISH_MS } from "../publish.ts";
 import { LOGO_RULE, STEP_IMAGE_RULE } from "../sniff.ts";
 import { DELETE_FILES_PER_CALL } from "../tours.ts";
+import { GO_BACK_CHECKS, KEEP_MS } from "../kept.ts";
 import { EMAIL_CHANGE_MS } from "../email-change.ts";
 import { DOWNLOAD_URL_MAX } from "../https-address.ts";
 import { MAX_LIMIT_DAYS } from "../lifetimes.ts";
@@ -582,7 +583,7 @@ function schemas(): Record<string, Schema> {
     DuplicateBody: input(["revision"], { revision: whole("The revision the draft was read at, from GET /api/v1/tours/{id}/draft.") }),
     StepDuplicated: object(["revision", "step", "chapter"], { revision: whole("The tour's revision now."), step: ref("DraftStep"), chapter: ref("DraftChapter") }),
     DraftChanges: object(
-      ["published", "steps", "order", "chapters", "tour"],
+      ["published", "steps", "order", "chapters", "tour", "previous"],
       {
         published: { type: "boolean", description: "Whether the tour has a live version to compare with. false for a tour never published (or unpublished): everything else is then zero, false and empty." },
         steps: object(["text", "card", "pulse", "spotlight", "notes", "settings", "added", "removed"], {
@@ -598,8 +599,43 @@ function schemas(): Record<string, Schema> {
         order: { type: "boolean", description: "Whether the steps both versions have come in another order." },
         chapters: { type: "boolean", description: "Whether a chapter both versions have was renamed." },
         tour: { type: "array", items: { type: "string", enum: [...TOUR_SETTINGS] }, description: "Each tour setting that differs, in the order of the editor's Tour tab; theme.* name the parts of the look." },
+        previous: orNull(ref("PreviousVersion")),
       },
-      "The draft compared with the live version, from what the server holds: no picture is compared.",
+      "The draft compared with the live version, from what the server holds: no picture is compared. With the previous version the tour keeps, which POST /api/v1/tours/{id}/go-back puts live again (an older server leaves it out).",
+    ),
+    PreviousVersion: object(
+      ["version", "published_at", "until"],
+      {
+        version: { type: "string", pattern: "^pub_[0-9a-f]{24}$", description: "Its id: send it to POST /api/v1/tours/{id}/go-back." },
+        published_at: whole("When it was published, in milliseconds since 1970."),
+        until: whole(`When it is removed, in milliseconds since 1970: ${KEEP_MS / 86_400_000} days after it stopped being live.`),
+      },
+      `The version that was live before the one live now, kept for ${KEEP_MS / 86_400_000} days and shown to nobody. null when none is kept: the tour was published once, or what was kept expired or was removed.`,
+    ),
+    GoBackBody: input(["version"], {
+      version: { type: "string", pattern: "^pub_[0-9a-f]{24}$", description: "The previous version's id, from previous.version in GET /api/v1/tours/{id}/changes." },
+    }),
+    WentBack: object(
+      ["slug", "url", "steps", "access", "viewers", "previous"],
+      {
+        slug: { type: "string" },
+        url: { type: "string", description: "The tour's link as a path, /t/<slug>, to put after the server address." },
+        steps: whole("How many steps the version live now has."),
+        access: ACCESS_FIELD,
+        viewers: VIEWERS_FIELD,
+        previous: { ...orNull(ref("PreviousVersion")), description: "The version that was live until now, kept in its turn, so going back can be undone." },
+      },
+      "The previous version is live.",
+    ),
+    GoBackChecking: object(
+      ["status", "done", "total"],
+      { status: inProgress, done: whole("Pictures of the previous version found in storage so far."), total: whole("Its pictures to look for in all (those the version live now does not share).") },
+      "The previous version's pictures are being looked for in storage. Send the same request again.",
+    ),
+    PreviousRemoving: object(
+      ["status", "detail"],
+      { status: inProgress, detail: { type: "string", description: "What is left to do, in plain words." } },
+      "The previous version is removed, but some of its files are still to be deleted. Send the same request again.",
     ),
     StepChange: object(
       ["revision"],
@@ -648,6 +684,10 @@ function schemas(): Record<string, Schema> {
       access: CREATION_ACCESS("tour", "on the request that starts its first publish (no publish_id), of a tour never published whose setting and list were never set in the dashboard", 1024),
       viewers: CREATION_VIEWERS("tour"),
       pad: CREATION_PAD(1024, 1024 + ACCESS_BODY_BYTES),
+      keep_previous: {
+        type: ["boolean", "null"],
+        description: `false: this publish keeps nothing of the version it replaces, and removes the previous version the tour kept, so nothing can be gone back to; its replaced pictures are removed as before that version. On any request of the publish. Left out, null or true: the version it replaces is kept for ${KEEP_MS / 86_400_000} days. Use false when a picture was changed to hide something. An older server ignores it (and keeps nothing).`,
+      },
     }),
     Published: object(
       ["slug", "url", "steps", "access", "viewers"],
@@ -1625,7 +1665,7 @@ function paths(): OpenApiDoc["paths"] {
       post: {
         tags: ["Tours"],
         summary: "Publish a tour, in steps",
-        description: `Copies the tour's draft into a public version at its link. Send it with no body to start, or to join the publish already in progress for the current draft. A small tour answers 200 at once. A large one answers 202 with a publish_id: send the request again with that id, each request copying up to ${COPY_BATCH} images, until it answers 200. Visitors see the previously published version until the last request, and a publish that did not finish never touches it. A publish works from the draft as it was when it started. A tour of more than ${n(MAX_PUBLISH_STEPS)} steps, or one whose text is over ${n(MAX_SNAPSHOT_BYTES)} bytes, answers 413 on the first request, before anything is copied. A publish with no progress for ${minutes} minutes counts as abandoned, and the next request without a publish_id starts a new one.\n\nWho may view it (since version 0.1.51): the request that starts a tour's FIRST publish may carry access and viewers, as the dashboard's change does. The setting and the start of the publish are written together, before any picture is copied, so a tour made people or me is never public, not for a moment: its pictures go to the private store only, and from the last request on its link shows the tour only to an address it may be viewed by. A tour that has been published before (also one unpublished since) refuses the fields with 409 already_published. One whose setting or list was set in the dashboard refuses a different setting, and any viewers list while it holds one, with 409 access_already_set, also when the list is right: a stated list is compared with the tour's only when the same token wrote that list at the tour's first publish and nobody (no session, no other token) changed the setting or the list since, so a request sent again after a lost answer joins its publish. access alone, the setting the tour has, publishes it as it is set; if the setting changes (even between people and me) while that request runs, it answers 409 access_already_set and publishes nothing. Nothing changes on any refusal. Send pad with access (see the field). access public with no viewers is the same as leaving them out. Making a tour restricted needs a site that can send mail: GET /api/v1/tours/{id}/access says can_restrict. The publish answers carry the setting and how many addresses, never the addresses.`,
+        description: `Copies the tour's draft into a public version at its link. Send it with no body to start, or to join the publish already in progress for the current draft. A small tour answers 200 at once. A large one answers 202 with a publish_id: send the request again with that id, each request copying up to ${COPY_BATCH} images, until it answers 200. Visitors see the previously published version until the last request, and a publish that did not finish never touches it. A publish works from the draft as it was when it started. A tour of more than ${n(MAX_PUBLISH_STEPS)} steps, or one whose text is over ${n(MAX_SNAPSHOT_BYTES)} bytes, answers 413 on the first request, before anything is copied. A publish with no progress for ${minutes} minutes counts as abandoned, and the next request without a publish_id starts a new one.\n\nThe version it replaces: kept for ${KEEP_MS / 86_400_000} days and shown to nobody, so POST /api/v1/tours/{id}/go-back can put it live again; only one version is kept, the one replaced last. Send keep_previous false to keep nothing. A step marked by the web editor as hiding something makes the publish keep nothing too.\n\nWho may view it (since version 0.1.51): the request that starts a tour's FIRST publish may carry access and viewers, as the dashboard's change does. The setting and the start of the publish are written together, before any picture is copied, so a tour made people or me is never public, not for a moment: its pictures go to the private store only, and from the last request on its link shows the tour only to an address it may be viewed by. A tour that has been published before (also one unpublished since) refuses the fields with 409 already_published. One whose setting or list was set in the dashboard refuses a different setting, and any viewers list while it holds one, with 409 access_already_set, also when the list is right: a stated list is compared with the tour's only when the same token wrote that list at the tour's first publish and nobody (no session, no other token) changed the setting or the list since, so a request sent again after a lost answer joins its publish. access alone, the setting the tour has, publishes it as it is set; if the setting changes (even between people and me) while that request runs, it answers 409 access_already_set and publishes nothing. Nothing changes on any refusal. Send pad with access (see the field). access public with no viewers is the same as leaving them out. Making a tour restricted needs a site that can send mail: GET /api/v1/tours/{id}/access says can_restrict. The publish answers carry the setting and how many addresses, never the addresses.`,
         operationId: "publishTour",
         security: TOKEN,
         parameters: [tourId],
@@ -1840,7 +1880,7 @@ function paths(): OpenApiDoc["paths"] {
       get: {
         tags: ["Tours"],
         summary: "List what a tour's draft changes",
-        description: "What publishing the draft now would change for visitors: the draft compared with the live version step by step (a step is the same step by its id) and setting by setting, from what the server holds; no picture is read or compared. A tour never published answers published: false. Only on a paid plan, as the draft read.",
+        description: `What publishing the draft now would change for visitors: the draft compared with the live version step by step (a step is the same step by its id) and setting by setting, from what the server holds; no picture is read or compared. A tour never published answers published: false. previous is the version the last publish replaced, kept for ${KEEP_MS / 86_400_000} days, with its id and until when; POST /api/v1/tours/{id}/go-back puts it live again. Only on a paid plan, as the draft read.`,
         operationId: "draftChanges",
         security: TOKEN,
         parameters: [tourId],
@@ -1849,6 +1889,52 @@ function paths(): OpenApiDoc["paths"] {
           "401": UNAUTHORIZED,
           "402": refusal("The workspace has no paid plan, so it cannot use the web editor (only on a site with billing).", "editor_not_in_plan"),
           "404": noTour,
+        },
+      },
+    },
+    "/api/v1/tours/{id}/go-back": {
+      post: {
+        tags: ["Tours"],
+        summary: "Go back to the previous published version",
+        description: `Puts the previous version live again: the one the last publish replaced, which the tour keeps for ${KEEP_MS / 86_400_000} days after it stopped being live and shows to nobody (GET /api/v1/tours/{id}/changes gives its id and until when). Visitors see it from the moment this answers 200, at the same link and with the tour's title as it is now. The draft is not touched: it keeps its newer edits, which are then not published (the tour list says unpublished_changes). The version that was live is kept in its turn, for ${KEEP_MS / 86_400_000} days from now, so going back can be undone the same way. Its pictures are first looked for in storage, up to ${GO_BACK_CHECKS} a request: while the answer is 202, send the same request again. Only a signed-in session may send it, with the anti-forgery header. ${NOT_FROM_THE_PAGE} Only on a paid plan, as the web editor. Sent again after it answered 200, it answers 200 again and changes nothing. The previous version is removed at once by unpublishing or deleting the tour, by any change of who may view it, by a publish sent with keep_previous false, and by DELETE /api/v1/tours/{id}/previous.`,
+        operationId: "goBackTour",
+        security: SESSION,
+        parameters: [tourId],
+        requestBody: { required: true, content: json(ref("GoBackBody")) },
+        responses: {
+          "200": answer("The previous version is live; the version that was live is kept. The same answer on any repeat.", ref("WentBack")),
+          "202": answer("Its pictures are being looked for. Send the same request again.", ref("GoBackChecking")),
+          "400": refusal("The body is not {\"version\": \"pub_...\"}. Nothing was changed.", "bad_request"),
+          "401": UNAUTHORIZED,
+          "402": refusal("Only on a site with billing. editor_not_in_plan: the workspace has no paid plan. subscription_ended: its subscription could not be confirmed, so it is read-only for now. Nothing was changed.", "editor_not_in_plan", "subscription_ended"),
+          "403": SESSION_CHANGE_REFUSED,
+          "404": noTour,
+          "409": refusal(
+            "no_previous_version: the tour keeps no such previous version (it was removed, has expired, or a later publish replaced it). previous_incomplete: a picture of the previous version is missing from storage, so it cannot be put back. publish_busy: a publish of the tour is in progress, or the tour changed while going back; try again. access_switching: who may view the tour is being changed; finish that first. Nothing was changed.",
+            "no_previous_version",
+            "previous_incomplete",
+            "publish_busy",
+            "access_switching",
+          ),
+          "413": refusal(`The request body is over ${n(1024)} bytes.`, "too_large"),
+        },
+      },
+    },
+    "/api/v1/tours/{id}/previous": {
+      delete: {
+        tags: ["Tours"],
+        summary: "Remove the previous published version now",
+        description: `Removes the previous version the tour keeps, and deletes its pictures (those the version live now does not use), at once instead of after ${KEEP_MS / 86_400_000} days. Nothing visitors see changes. Afterwards there is nothing to go back to. Deleting many pictures can take more than one request: send the same request until it answers 204. A tour that keeps no previous version answers 204 too. Only a signed-in session may send it, with the anti-forgery header. ${NOT_FROM_THE_PAGE} It is never refused for the plan.`,
+        operationId: "removePreviousVersion",
+        security: SESSION,
+        parameters: [tourId],
+        responses: {
+          "204": empty("The tour keeps no previous version, and all its pictures are gone."),
+          "202": answer("The previous version is removed; pictures remain to delete. Send the same request again.", ref("PreviousRemoving")),
+          "401": UNAUTHORIZED,
+          "403": SESSION_CHANGE_REFUSED,
+          "404": noTour,
+          "500": refusal("The previous version is removed, but some of its pictures could not be deleted yet. Send the same request again.", "cleanup_pending"),
         },
       },
     },

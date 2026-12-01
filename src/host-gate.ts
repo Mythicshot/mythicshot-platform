@@ -99,6 +99,9 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "POST /api/v1/tours/:id/steps/:step_id/duplicate": "both",
   // The Publish dialog's list of changes (src/draft-view.ts).
   "GET /api/v1/tours/:id/changes": "both",
+  // Going back to the previous published version, and removing it now (src/kept.ts): a session alone, on the app address.
+  "POST /api/v1/tours/:id/go-back": "app",
+  "DELETE /api/v1/tours/:id/previous": "app",
   // Who may view a tour: read with a token or a session, like the tour list; changed with a
   // session alone, which counts on the app address only, so the change answers there only.
   "GET /api/v1/tours/:id/access": "both",

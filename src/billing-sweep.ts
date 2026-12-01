@@ -44,7 +44,8 @@
 // billing_removal_stopped (a billing problem on the Admin page), and no sweep continues it. Audit
 // rows: billing_removal_started (counts), billing_removal_step (files left after each pass), the
 // deletion's own account_deleted, and billing_removal_finished, with ids and counts only.
-import { CALLS_AT_THE_END, FILES_SQL, aloneIn, filesParams, readTarget, work } from "./account-removal.ts";
+import { CALLS_AT_THE_END, DISABLED_TOURS, FILES_SQL, aloneIn, filesParams, readTarget, work } from "./account-removal.ts";
+import { batchWithKept, discardKeptStatements } from "./kept.ts";
 import { exportInProgress, exportStreaming } from "./export.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { auditStatement } from "./audit.ts";
@@ -556,7 +557,7 @@ async function startRemoval(deps: Deps, c: Candidate, clock: Clock): Promise<boo
     [...filesParams(ws), ws, ws],
   );
   try {
-    await deps.db.batch([
+    await batchWithKept(deps, [
       {
         sql:
           "UPDATE user SET status = 'disabled' WHERE id = ? AND status = 'active' AND is_admin = 0 AND email = ?" +
@@ -582,6 +583,8 @@ async function startRemoval(deps: Deps, c: Candidate, clock: Clock): Promise<boo
         { event: "billing_removal_started", workspaceId: ws, subject: uid, detail: { kind: clock.kind, files: counts?.files ?? 0, tours: counts?.tours ?? 0, items: counts?.items ?? 0 } },
         { onlyAfterOneChange: true },
       ),
+      // Disabled as the admin's disable does it: the kept previous versions go at once (src/kept.ts).
+      ...discardKeptStatements(DISABLED_TOURS, [ws, uid], now),
     ]);
   } catch (err) {
     if (isNotNullViolation(err)) return false;

@@ -260,3 +260,28 @@ export function controlOf(kind: "step" | "settings" | "steps", detail: string | 
 export function refusedText(control: string, stepNo: number): string {
   return REFUSED.before + control + (stepNo > 0 ? REFUSED.onStep + stepNo : "") + REFUSED.after;
 }
+
+/**
+ * Going back to the previous version (card W5, src/kept.ts). The Publish dialog's line is the
+ * mockup's own (src/dash/editor.ts, publishHint); every word here is NEW, for the owner's yes, in the
+ * mockup's style: the mockup shows no way back.
+ */
+export const GO_BACK = {
+  // NEW: under the mockup's line in the Publish dialog, while a previous version is kept.
+  action: "Go back to the previous version",
+  // NEW: the confirmation's title, its text and its line of until when, its two buttons beside "Keep editing" (the mockup's).
+  title: "Go back to the previous version?",
+  text: "Viewers see the previous version again as soon as you go back. Your draft keeps its newer edits; publish again to show them.",
+  untilBefore: "The previous version is kept until ",
+  untilAfter: ".",
+  go: "Go back",
+  remove: "Remove the previous version now",
+  // NEW: while the server checks the previous version's pictures (a large version takes several requests).
+  checking: "Going back…",
+  // NEW: the message line after each outcome.
+  done: "Viewers see the previous version again. Your draft keeps its newer edits.",
+  removed: "The previous version was removed.",
+  gone: "There is no previous version to go back to any more.",
+  incomplete: "A picture of the previous version is missing, so it cannot be put back. Nothing was changed.",
+  busy: "This tour is being published, or who may view it is changing. Try again in a moment.",
+} as const;

@@ -37,6 +37,11 @@ import { CLAIM_LIFETIME_MS, removeClosing } from "./media.ts";
 import { directObjectsOf, isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
 import { accountKey, pairKey, workspaceKey } from "./rate.ts";
 import { clearDeletionPage, removeTourStatements } from "./tours.ts";
+import { batchWithKept, discardKeptStatements } from "./kept.ts";
+import { housekeeping } from "./publish.ts";
+
+/** The tours of the workspaces a disabled account hides (src/accounts.ts, noDisabledAccount): its own, and those it is a member of. Parameters: its workspace, its id. */
+export const DISABLED_TOURS = "SELECT id FROM tour WHERE workspace_id IN (SELECT ? UNION SELECT workspace_id FROM membership WHERE user_id = ?)";
 import { abortUpload } from "./uploads.ts";
 import { BRAND_LOGO_KEY_SQL, beforeBrandToo } from "./workspace-brand.ts";
 import { beforeDirectToo, removeWorkspacePuts } from "./direct-record.ts";
@@ -281,7 +286,7 @@ export async function work(d: Deps, calls: () => number, t: Target, adminId: str
     const tours = await d.db.all<{ id: string }>("SELECT id FROM tour WHERE workspace_id = ? ORDER BY id LIMIT ?", [ws, TOURS_PER_BATCH]);
     if (tours.length === 0) break;
     const now = d.now();
-    await d.db.batch([...stopPublishes(ws, now), ...tours.flatMap((tour) => removeTourStatements(ws, tour.id, now))]);
+    await batchWithKept(d, [...stopPublishes(ws, now), ...tours.flatMap((tour) => removeTourStatements(ws, tour.id, now))]);
   }
 
   for (;;) {
@@ -382,7 +387,7 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     if (t.is_admin === 1 && t.other_admins === 0) return lastAdmin();
     const now = deps.now();
     try {
-      await deps.db.batch([
+      await batchWithKept(deps, [
         {
           sql: `UPDATE user SET status = CASE WHEN is_admin = 1 AND NOT EXISTS (SELECT 1 FROM user a WHERE a.is_admin = 1 AND a.status = 'active' AND a.id <> user.id) THEN NULL ELSE 'disabled' END
                  WHERE id = ? AND status = 'active'`,
@@ -392,6 +397,10 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
         { sql: "UPDATE session SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", params: [now, id] },
         { sql: "UPDATE signin_code SET used_at = ? WHERE user_id = ? AND used_at IS NULL", params: [now, id] },
         { sql: "UPDATE email_change SET used_at = ? WHERE user_id = ? AND used_at IS NULL", params: [now, id] },
+        // The kept previous versions of every workspace the account hides go at once (src/kept.ts): their own
+        // files become due; one page of them goes below, and the scheduled pass deletes the rest (a workspace
+        // makes no request while it is hidden).
+        ...discardKeptStatements(DISABLED_TOURS, [t.workspace_id, id], now),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err)) throw err;
@@ -403,6 +412,8 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
       if (now2.is_admin === 1 && now2.other_admins === 0) return lastAdmin();
       throw err;
     }
+    // Housekeeping: never fails the request, and the scheduled pass finishes what it leaves.
+    await housekeeping(deps, t.workspace_id, null, 1);
     return noContent();
   });
 

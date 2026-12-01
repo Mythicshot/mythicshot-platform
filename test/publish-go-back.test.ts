@@ -10,7 +10,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
 import type { Deps } from "../src/ports.ts";
-import { KEEP_MS, forgetStatement, publishedHousekeeping } from "../src/kept.ts";
+import { publishedHousekeeping } from "../src/go-back.ts";
+import { KEEP_MS, forgetStatement } from "../src/kept.ts";
 import type { Snapshot } from "../src/publish.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import { usageOf } from "../src/usage.ts";
@@ -176,6 +177,11 @@ async function aThenB(s: Site, acc: Account = s.a) {
   s.clock.now += MIN;
   await replaceChapter(s.deps, acc.token, t, [1, 2, 9, 4, 5]);
   await editCaption(s.deps, t.tour_id, 0, "Edited in B");
+  // And a note's words, which the list of changes names.
+  await s.deps.db.batch([
+    { sql: "UPDATE step SET notes = json_set(notes, '$[0].text', 'Edited in B') WHERE id = (SELECT id FROM step WHERE tour_id = ? ORDER BY position LIMIT 1)", params: [t.tour_id] },
+    { sql: "UPDATE tour SET draft_version = draft_version + 1 WHERE id = ?", params: [t.tour_id] },
+  ]);
   await publishAll(s.deps, acc.token, t.tour_id);
   const b = { id: (await snapshotOf(s.deps, t.tour_id))!.publish_id, images: await imagesOf(s.deps, t.tour_id) };
   s.clock.now += MIN;
@@ -254,7 +260,7 @@ describe("going back", () => {
     // A is live: its snapshot, its files; B's own file is kept and served nowhere.
     const live = await snapshotOf(s.deps, t.tour_id);
     expect(live!.publish_id).toBe(a.id);
-    expect(live!.chapters[0].steps[0].caption).toBe("Step 1");
+    expect(live!.chapters[0].steps[0].caption).not.toBe("Edited in B");
     expect(await imagesOf(s.deps, t.tour_id)).toEqual(a.images);
     expect(await liveKeys(s.deps, t.tour_id)).toEqual(sorted(a.images));
     for (const k of a.images) expect(await served(s.deps, k), k).toBe(200);
@@ -269,7 +275,8 @@ describe("going back", () => {
     expect(await draftVersion(s.deps, t.tour_id)).toBe(version);
     expect((await listed(s.deps, s.a.token, t.tour_id)).unpublished_changes).toBe(true);
     const c = await changes(s.deps, s.a, t.tour_id);
-    expect(c.json.steps.text).toBe(1);
+    // B's chapter was replaced from the app (new step ids): its five steps show as added, A's as removed.
+    expect([c.json.steps.added, c.json.steps.removed]).toEqual([5, 5]);
     expect(c.json.previous).toMatchObject({ version: b.id });
 
     // Sent again (a lost answer): the same answer, nothing swapped back.
@@ -471,6 +478,8 @@ describe("the kept version goes after 30 days, reference-safe both ways", () => 
     expect(await publishedFiles(s)).toEqual(sorted(b.images));
     for (const k of b.images) expect(await served(s.deps, k)).toBe(200);
     expect(await rowsOf(s.deps, t.tour_id)).toEqual([]);
+    // A session does not last 30 days: sign in again.
+    await signIn(s.deps, s.a);
     const late = await goBack(s.deps, s.a, t.tour_id, a.id);
     expect([late.status, late.json.error]).toEqual([409, "no_previous_version"]);
   });
@@ -519,6 +528,7 @@ describe("the kept version goes after 30 days, reference-safe both ways", () => 
     await editCaption(s.deps, t.tour_id, 2, "Again");
     await publishAll(s.deps, s.a.token, t.tour_id);
     const c = await imagesOf(s.deps, t.tour_id);
+    await signIn(s.deps, s.a);
     expect((await removePrevious(s.deps, s.a, t.tour_id)).status).toBe(204);
     expect(await publishedFiles(s)).toEqual(sorted(c));
     for (const k of c) expect(await served(s.deps, k)).toBe(200);

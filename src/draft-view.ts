@@ -1,6 +1,6 @@
 // What the web editor shows of a tour's draft without changing it (Plan 18, card W1c):
 //
-//   GET /api/v1/tours/:id/changes  -> 200 {published, steps: {text, card, pulse, spotlight, notes, settings, added, removed}, order, chapters, tour: [...]}
+//   GET /api/v1/tours/:id/changes  -> 200 {published, steps: {text, card, pulse, spotlight, notes, settings, added, removed}, order, chapters, tour: [...], previous}
 //   GET /tours/:id/preview         -> 200 the draft in the real player, on the app address
 //   GET /dash/preview.css          -> the preview's own bar
 //
@@ -16,7 +16,10 @@
 // chapter both have was renamed; `tour` names each tour setting that differs, in the order of the
 // editor's Tour tab. Pictures are not compared: no edit made here changes one (the picture tools
 // are card W3), and a chapter replaced from the app has steps of new ids, counted as added and
-// removed. A tour never published answers published: false and nothing else.
+// removed. A tour never published answers published: false and nothing else. `previous` is the
+// version kept for 30 days that GO BACK can put live again (src/kept.ts): {version, published_at,
+// until}, or null when none is kept (always for a tour that is not published, and on a database
+// before migration 0042).
 //
 // The preview is the draft as a viewer will see it once published: the page src/page.ts serves at
 // /t/<slug>, made by the same pageHtml from the same pageTour copy of the snapshot a publish would
@@ -48,6 +51,7 @@ import { NOT_FOUND_HTML, escapeHtml, pageHtml, pageTour, type PageTour } from ".
 import { PLAYER_CSS_PATH, PLAYER_JS_PATH } from "./player/assets.ts";
 import type { Deps } from "./ports.ts";
 import { draftSnapshot, type Snapshot, type SnapshotStep } from "./publish.ts";
+import { PREVIOUS_SQL, isBeforeKept, previousOf, type Previous } from "./kept.ts";
 import { brandLevels } from "./brand-db.ts";
 import { brandOf, brandSql } from "./workspace-brand.ts";
 
@@ -69,7 +73,7 @@ export const PREVIEW_CSS = `body { padding-top: 40px; }
 
 /** Counts of the steps with each kind of change. */
 export type StepCounts = { text: number; card: number; pulse: number; spotlight: number; notes: number; settings: number; added: number; removed: number };
-export type Changes = { published: boolean; steps: StepCounts; order: boolean; chapters: boolean; tour: string[] };
+export type Changes = { published: boolean; steps: StepCounts; order: boolean; chapters: boolean; tour: string[]; previous?: Previous | null };
 
 /** The tour settings `tour` may name, in the order of the editor's Tour tab. */
 export const TOUR_SETTINGS = ["spotlight_dim", "theme.card_style", "theme.accent", "theme.hotspot", "theme.backdrop", "theme.progress_bar", "theme.spotlight_soft", "zoom", "cover", "cta", "end", "autoplay"] as const;
@@ -210,17 +214,27 @@ export function draftViewRoutes(app: Hono, deps: Deps): void {
     if (auth instanceof Response) return auth;
     const id = c.req.param("id");
     if (!TOUR_ID.test(id)) return apiError(404, "not_found", "no such tour");
-    const row = await deps.db.first<{ status: string; data: string | null }>(
-      "SELECT t.status, s.data FROM tour t LEFT JOIN snapshot s ON s.tour_id = t.id WHERE t.id = ? AND t.workspace_id = ?",
-      [id, auth.workspaceId],
-    );
+    // With the kept previous version (src/kept.ts) in the same read; on a database before migration 0042, one read more without it.
+    const read = (kept: boolean) =>
+      deps.db.first<{ status: string; data: string | null; previous: string | null }>(
+        `SELECT t.status, s.data, ${kept ? PREVIOUS_SQL : "NULL"} AS previous FROM tour t LEFT JOIN snapshot s ON s.tour_id = t.id WHERE t.id = ? AND t.workspace_id = ?`,
+        kept ? [deps.now(), id, auth.workspaceId] : [id, auth.workspaceId],
+      );
+    let row: Awaited<ReturnType<typeof read>>;
+    try {
+      row = await read(true);
+    } catch (err) {
+      if (!isBeforeKept(err)) throw err;
+      row = await read(false);
+    }
     if (row === null) return apiError(404, "not_found", "no such tour");
     const refused = await planRefusal(deps, auth, false);
     if (refused !== null) return refused;
-    if (row.status !== "published" || row.data === null) return json(200, { published: false, steps: none(), order: false, chapters: false, tour: [] } satisfies Changes);
+    if (row.status !== "published" || row.data === null) return json(200, { published: false, steps: none(), order: false, chapters: false, tour: [], previous: null } satisfies Changes);
+    const previous = previousOf(row.previous);
     const live = liveOf(row.data);
-    if (live === null) return json(200, { published: true, steps: none(), order: false, chapters: false, tour: [] } satisfies Changes);
-    return json(200, compare(await draftSnapshot(deps, auth, id), live));
+    if (live === null) return json(200, { published: true, steps: none(), order: false, chapters: false, tour: [], previous } satisfies Changes);
+    return json(200, { ...compare(await draftSnapshot(deps, auth, id), live), previous } satisfies Changes);
   });
 
   app.get(PREVIEW_STYLE_PATH, () => new Response(PREVIEW_CSS, { status: 200, headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } }));

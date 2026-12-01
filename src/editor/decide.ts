@@ -1,9 +1,10 @@
 // The tour editor page's decisions for card W1c that need no document, so they are tested on their
 // own (test/editor-decide.test.ts), as src/editor/rules.ts holds W1's: what an undo or a redo shows
 // and says, when the history is cut, the keyboard rule, what each answer to Duplicate leads to,
-// Preview's cases, and the Publish dialog's list of changes. src/editor/main.ts only carries them out.
+// Preview's cases, and the Publish dialog's list of changes; and card W5's: the Publish dialog's line
+// about the previous version and the way back to it. src/editor/main.ts only carries them out.
 import type { Entry, History } from "./history.ts";
-import { CHANGES, CONTROLS, DUPLICATE, PREVIEW, REFUSED, TEXT, UNDO, changesText, listText } from "./words.ts";
+import { CHANGES, CONTROLS, DUPLICATE, GO_BACK, PREVIEW, REFUSED, TEXT, UNDO, changesText, listText } from "./words.ts";
 
 type Answer = { status: number; data: unknown };
 
@@ -189,4 +190,68 @@ export function changesView(a: Answer | null): ChangesView {
   // Publishing an unchanged draft is harmless, and the comparison can be stale: Publish stays on.
   if (lines.length === 0) return { kind: "line", text: CHANGES.nothing, canPublish: true };
   return { kind: "list", lines, canPublish: true };
+}
+
+// ---- Going back to the previous version (card W5) -------------------------------------------------
+
+/** The mockup's line, and the way back when the server keeps a previous version (src/kept.ts). */
+export type PreviousView = { hint: boolean; back: { version: string; until: number } | null };
+
+const VERSION = /^pub_[0-9a-f]{24}$/;
+
+/**
+ * What the Publish dialog shows of the previous version, from GET .../changes (null: no answer): the
+ * mockup's line ("The version live now is kept for 30 days, …") for a published tour only, since there
+ * is no live version otherwise; and "Go back to the previous version" only while one is kept. A failed
+ * read shows neither; an older server, which says nothing of a previous version, the line alone.
+ */
+export function previousView(a: Answer | null): PreviousView {
+  if (a === null || a.status !== 200 || !isObj(a.data) || a.data.published !== true) return { hint: false, back: null };
+  const p = a.data.previous;
+  const back = isObj(p) && typeof p.version === "string" && VERSION.test(p.version) && typeof p.until === "number" && Number.isSafeInteger(p.until) && p.until > 0 ? { version: p.version, until: p.until } : null;
+  return { hint: true, back };
+}
+
+export type GoBackOutcome = "done" | "checking" | "gone" | "incomplete" | "busy" | "plan" | "ended" | "signed_out" | "terms" | "gone_tour" | "failed";
+
+/** What an answer to Go back leads to. 202: the server is still checking the pictures, send it again. Only the API's "no such tour" means the tour is gone. */
+export function goBackOutcome(a: Answer): GoBackOutcome {
+  const e = errorOf(a);
+  if (a.status === 200) return "done";
+  if (a.status === 202) return "checking";
+  if (a.status === 409) return e === "no_previous_version" ? "gone" : e === "previous_incomplete" ? "incomplete" : e === "publish_busy" || e === "access_switching" ? "busy" : "failed";
+  if (a.status === 402) return e === "editor_not_in_plan" ? "plan" : "ended";
+  if (a.status === 401) return "signed_out";
+  if (a.status === 403 && e === "terms_required") return "terms";
+  if (a.status === 404) return isObj(a.data) && a.data.detail === "no such tour" ? "gone_tour" : "failed";
+  return "failed";
+}
+
+/** The page's own sentence for an outcome; null for the generic failure line. "plan" and "terms" have the page's own handling. */
+export function goBackMessage(o: GoBackOutcome): string | null {
+  if (o === "done") return GO_BACK.done;
+  if (o === "gone") return GO_BACK.gone;
+  if (o === "incomplete") return GO_BACK.incomplete;
+  if (o === "busy") return GO_BACK.busy;
+  if (o === "ended") return TEXT.ended;
+  if (o === "signed_out") return TEXT.signedOut;
+  if (o === "gone_tour") return TEXT.gone;
+  return null;
+}
+
+/** The confirmation's text: what going back does, and until when the previous version is kept (`until`, a date as the page writes it). */
+export function goBackText(until: string): string {
+  return GO_BACK.text + " " + GO_BACK.untilBefore + until + GO_BACK.untilAfter;
+}
+
+export type RemoveOutcome = "done" | "more" | "signed_out" | "terms" | "gone_tour" | "failed";
+
+/** What an answer to "Remove the previous version now" leads to: 202 has files still to delete, sent again by the page. */
+export function removeOutcome(a: Answer): RemoveOutcome {
+  if (a.status === 204) return "done";
+  if (a.status === 202) return "more";
+  if (a.status === 401) return "signed_out";
+  if (a.status === 403 && errorOf(a) === "terms_required") return "terms";
+  if (a.status === 404) return isObj(a.data) && a.data.detail === "no such tour" ? "gone_tour" : "failed";
+  return "failed";
 }

@@ -12,6 +12,7 @@
 // from the description (src/docs/openapi.ts), so they cannot drift from it. Only the
 // one-line meaning of each code is, and a test holds that list equal to the description's.
 import type { OpenApiDoc } from "./openapi.ts";
+import { KEEP_MS } from "../kept.ts";
 
 export type GuideExample = { curl: string; expect: number; repeatUntil?: number };
 export type GuideStep = { text: string; note?: string; example?: GuideExample };
@@ -131,6 +132,7 @@ export const GUIDES: readonly Guide[] = [
     closing: [
       "To change the order of a tour's chapters, or remove one, use the dashboard's Chapters box, or read them with GET /api/v1/tours/TOUR_ID/chapters and send the ids to keep, in their new order, with the revision it gave, as PUT to the same address. A removed chapter's pictures are deleted for good, and visitors see the change only once the tour is published again.",
       "On a paid plan, a tour's draft can also be changed without a new upload: GET /api/v1/tours/TOUR_ID/draft gives its settings and steps with the revision, and PATCH /api/v1/tours/TOUR_ID/steps/{step_id}, PATCH /api/v1/tours/TOUR_ID/settings and PUT /api/v1/tours/TOUR_ID/chapters/CHAPTER_ID/steps change one step, the settings, or the order and number of a chapter's steps, each sent with that revision; POST /api/v1/tours/TOUR_ID/steps/{step_id}/duplicate puts a copy of a step right after it, sharing its picture file; a copy counts against the storage allowance like any step. Visitors see the changes once the tour is published again, and GET /api/v1/tours/TOUR_ID/changes says what that publish would change. A later replace of a chapter puts the uploaded version in place of what was changed there.",
+      `Each publish keeps the version it replaces for ${KEEP_MS / 86_400_000} days, shown to nobody: GET /api/v1/tours/TOUR_ID/changes gives it as previous, with its id and until when, and a signed-in session (the web editor, not a token) can put it live again with POST /api/v1/tours/TOUR_ID/go-back, which leaves the draft as it is, or remove it at once with DELETE /api/v1/tours/TOUR_ID/previous. Only the version replaced last is kept. Publish with {"keep_previous":false} to keep nothing, for instance after hiding something in a picture. Unpublishing, deleting the tour or changing who may view it removes the kept version at once.`,
     ],
   },
   {
@@ -175,7 +177,9 @@ export const CODE_MEANINGS: Readonly<Record<string, string>> = {
   logo_not_used: "The upload goes into an existing tour, which keeps its logo; do not send one.",
   incomplete: "An image, the logo, or a part of a shared item has not been sent yet, or an item's parts do not add up to its declared bytes; nothing changed.",
   chapter_changed: "Another upload replaced the chapter first, the tour's chapters were reordered or removed while a replace was being started, or a step whose picture it reuses was removed; cancel this upload and start again.",
-  publish_busy: "A publish of the tour is in progress or just starting; try again.",
+  publish_busy: "A publish of the tour is in progress or just starting, or the tour changed while going back to its previous version; try again.",
+  no_previous_version: "The tour keeps no such previous version to go back to: it was removed, it has expired, or a later publish replaced it. Nothing was changed.",
+  previous_incomplete: "A picture of the previous version is missing from storage, so it cannot be put back. Nothing was changed.",
   tour_changed: "The tour changed since its chapters or its draft were read (an upload, a replace, a change of its chapters or another change of its draft); read them again. Nothing was changed.",
   bad_field: "A change of a tour's draft names a field that cannot be changed, or one that breaks the rule an upload's manifest holds it to; the detail names it. Nothing was changed.",
   last_step: "A chapter keeps at least one step; to remove them all, remove the chapter. Nothing was changed.",
@@ -202,7 +206,7 @@ export const CODE_MEANINGS: Readonly<Record<string, string>> = {
   bad_checksum: "What arrived at the address is not the bytes declared for it and was removed; send the part or step again.",
   labelled: "The part or step picture was written with a header other than the ones the address gave, and was removed; send it again with only those headers.",
   bad_cursor: "The cursor is not one the list gave; start again without it.",
-  cleanup_pending: "The tour, item or account is deleted (an account partly), or the tour unpublished, but some files are still to be removed; send the same request again.",
+  cleanup_pending: "The tour, item or account is deleted (an account partly), or the tour unpublished, or its previous version removed, but some files are still to be removed; send the same request again.",
   publish_failed: "The tour could not be published; what was published before is unchanged.",
   bad_email: "The address to send a sign-in link to, the new address of an email change, or the address to invite, is not an email address. This answer has no detail.",
   bad_code: "The code is not in the form of a sign-in code (this answer has no detail), or the link of an email change no longer works: used, expired, replaced by a later one, another account's, or for an address taken since.",

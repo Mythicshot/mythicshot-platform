@@ -24,9 +24,9 @@ import { copyOf, createSaver, keyOf, type Answer, type Dropped, type Hold, type 
 import * as M from "./model.ts";
 import { KEEPALIVE_BUDGET, cardLeft as cardLeftRule, cardTyped, emptyNotes, keepaliveFor, noteSlots, onStale, pictureStore, publisher, rebuildAfterResolve, releaseFocus, removeQuestionStands, resumeDecision, typedWaits, withTimeout, withoutField, withoutIndexes, type Focused } from "./rules.ts";
 import { TEXT, chapterItem, editable, limitInput, makeReadOnly, pictureOf, say, stepOfText, thumbItem } from "./view.ts";
-import { CONFLICT, REFUSED, changesText, conflictText, controlOf, refusedText } from "./words.ts";
+import { CONFLICT, GO_BACK, REFUSED, changesText, conflictText, controlOf, refusedText } from "./words.ts";
 import { createHistory, fieldKey, typesText } from "./history.ts";
-import { announce, canDuplicate, changesView, copyThere, cutAfter, duplicateMessage, duplicateOutcome, keyDecision, messageAfterResolve, placeOf, previewDecision, rereadText } from "./decide.ts";
+import { announce, canDuplicate, changesView, copyThere, cutAfter, duplicateMessage, duplicateOutcome, goBackMessage, goBackOutcome, goBackText, keyDecision, messageAfterResolve, placeOf, previewDecision, previousView, removeOutcome, rereadText, type PreviousView } from "./decide.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
 type Question = { open(o: Record<string, unknown>): boolean; close(refocus: boolean): void; dismiss(): void; say(text: string): void; isOpen(): boolean };
@@ -1951,21 +1951,23 @@ function openPublish(): void {
   button.setAttribute("aria-busy", "true");
   button.disabled = true;
   flushAll();
-  const show = (view: ReturnType<typeof changesView>) => {
+  const show = (view: ReturnType<typeof changesView>, prev: PreviousView) => {
     button.removeAttribute("aria-busy");
     button.disabled = closed !== "";
-    if (mine !== changesRun || closed !== "" || removeQ.isOpen() || publishQ?.isOpen()) return;
+    if (mine !== changesRun || closed !== "" || removeQ.isOpen() || publishQ?.isOpen() || gobackQ?.isOpen()) return;
     const list = $("publish-list");
     const line = $("publish-line");
     list.replaceChildren(...(view.kind === "list" ? view.lines.map((t) => el("li", "", t)) : []));
     list.hidden = view.kind !== "list";
     say(line, view.kind === "line" ? view.text : "");
+    // Card W5: the mockup's line for a published tour, and the way back while a previous version is kept.
+    showPrevious(prev);
     $<HTMLButtonElement>("publish-go").disabled = !view.canPublish;
     publishQ?.open({ focus: "publish-go", fallback: "ed-publish" });
   };
   void whenIdle().then((got) => {
-    if (got === "held") return show({ kind: "none", canPublish: true });
-    return withTimeout(api("GET", `${tourPath}/changes`), CHANGES_MS, { status: 0, data: null }, (ms, then) => void window.setTimeout(then, ms)).then((res) => show(changesView(res)));
+    if (got === "held") return show({ kind: "none", canPublish: true }, previousView(null));
+    return withTimeout(api("GET", `${tourPath}/changes`), CHANGES_MS, { status: 0, data: null }, (ms, then) => void window.setTimeout(then, ms)).then((res) => show(changesView(res), previousView(res)));
   });
 }
 
@@ -1997,6 +1999,7 @@ function publishProblem(res: Answer): string {
 function publishBusy(on: boolean): void {
   const go = $<HTMLButtonElement>("publish-go");
   go.disabled = on;
+  $<HTMLButtonElement>("publish-back").disabled = on || previousBack === null;
   go.textContent = on ? TEXT.publishing : (go.dataset.label ?? go.textContent);
   if (on) go.setAttribute("aria-busy", "true");
   else go.removeAttribute("aria-busy");
@@ -2018,12 +2021,107 @@ const publish = publisher(
   },
 );
 
+// ---- Going back to the previous version (card W5) ------------------------------------------------
+
+let gobackQ: Question | null = null;
+/** The previous version the Publish dialog last offered, or null. */
+let previousBack: { version: string; until: number } | null = null;
+let goingBack = false;
+
+function showPrevious(prev: PreviousView): void {
+  previousBack = prev.back;
+  $("publish-hint").hidden = !prev.hint;
+  $("publish-back-line").hidden = prev.back === null;
+  // Hidden is also off, so the dialog's Tab order never lands on it.
+  $<HTMLButtonElement>("publish-back").disabled = prev.back === null;
+}
+
+/** A date as the page writes it: "31 December 2026", in the browser's language. */
+function dayOf(ms: number): string {
+  return new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+}
+
+/** "Go back to the previous version": the Publish dialog gives way to the confirmation, which says what will happen. */
+function askGoBack(): void {
+  if (previousBack === null || publish.phase() !== "" || closed !== "") return;
+  const until = previousBack.until;
+  publish.cancel();
+  $("goback-text").textContent = goBackText(dayOf(until));
+  gobackQ?.open({ focus: "goback-go", fallback: "ed-publish" });
+}
+
+function goBackBusy(on: boolean, button: "goback-go" | "goback-remove"): void {
+  goingBack = on;
+  for (const id of ["goback-go", "goback-remove", "goback-keep"]) $<HTMLButtonElement>(id).disabled = on;
+  const b = $<HTMLButtonElement>(button);
+  if (on) {
+    b.dataset.label = b.textContent ?? "";
+    if (button === "goback-go") b.textContent = GO_BACK.checking;
+    b.setAttribute("aria-busy", "true");
+  } else {
+    if (b.dataset.label !== undefined) b.textContent = b.dataset.label;
+    b.removeAttribute("aria-busy");
+  }
+}
+
+/** The page's sentence for a refusal: its own, or the shared failure line. */
+function goBackProblem(o: ReturnType<typeof goBackOutcome>, res: Answer): string {
+  if (o === "terms") return TEXT.terms;
+  return goBackMessage(o) ?? Dash.failure(res.status === 0 ? null : res);
+}
+
+/** POST .../go-back until it is no longer checking pictures (as many requests as a large version takes), then says how it went. */
+function goBack(): void {
+  const back = previousBack;
+  if (back === null || goingBack) return;
+  goBackBusy(true, "goback-go");
+  let rounds = 0;
+  const next = (): Promise<void> =>
+    api("POST", `${tourPath}/go-back`, { version: back.version }).then((res) => {
+      const o = goBackOutcome(res);
+      if (o === "checking" && ++rounds < MAX_ROUNDS) return next();
+      goBackBusy(false, "goback-go");
+      if (o !== "done") return gobackQ?.say(goBackProblem(o, res));
+      previousBack = null;
+      gobackQ?.close(true);
+      // The draft was not touched: what it holds beyond the version now live is not published.
+      published = false;
+      showState();
+      say($("ed-message"), GO_BACK.done, true);
+    });
+  void next();
+}
+
+/** "Remove the previous version now": at once, sent again while files are left to delete. */
+function removePrevious(): void {
+  if (goingBack) return;
+  goBackBusy(true, "goback-remove");
+  let rounds = 0;
+  const next = (): Promise<void> =>
+    api("DELETE", `${tourPath}/previous`).then((res) => {
+      const o = removeOutcome(res);
+      if (o === "more" && ++rounds < MAX_ROUNDS) return next();
+      goBackBusy(false, "goback-remove");
+      if (o !== "done" && o !== "more") return gobackQ?.say(o === "terms" ? TEXT.terms : o === "signed_out" ? TEXT.signedOut : o === "gone_tour" ? TEXT.gone : Dash.failure(res.status === 0 ? null : res));
+      previousBack = null;
+      gobackQ?.close(true);
+      say($("ed-message"), GO_BACK.removed, true);
+    });
+  void next();
+}
+
 // ---- Wiring ---------------------------------------------------------------------------------------
 
 function wire(): void {
   removeQ = Dash.question({ backdrop: "remove-dialog", box: "remove-box", role: "alertdialog", title: "remove-title", message: "remove-message", behind: BEHIND, buttons: ["remove-keep", "remove-go"] });
-  publishQ = Dash.question({ backdrop: "publish-dialog", box: "publish-box", role: "dialog", title: "publish-title", message: "publish-message", behind: BEHIND, buttons: ["publish-keep", "publish-go"], beforeDismiss: () => (publish.cancel(), false) });
+  publishQ = Dash.question({ backdrop: "publish-dialog", box: "publish-box", role: "dialog", title: "publish-title", message: "publish-message", behind: BEHIND, buttons: ["publish-back", "publish-keep", "publish-go"], beforeDismiss: () => (publish.cancel(), false) });
   $("publish-go").dataset.label = $("publish-go").textContent ?? "";
+  // Card W5: the way back, in the Publish dialog, and its confirmation.
+  gobackQ = Dash.question({ backdrop: "goback-dialog", box: "goback-box", role: "alertdialog", title: "goback-title", message: "goback-message", behind: BEHIND, buttons: ["goback-remove", "goback-keep", "goback-go"], beforeDismiss: () => !goingBack });
+  $("publish-back").addEventListener("click", askGoBack);
+  $("goback-keep").addEventListener("click", () => gobackQ?.dismiss());
+  $("goback-go").addEventListener("click", goBack);
+  $("goback-remove").addEventListener("click", removePrevious);
   $("remove-keep").addEventListener("click", () => removeQ.dismiss());
   $("remove-go").addEventListener("click", removeStep);
   $("publish-keep").addEventListener("click", () => publish.cancel());
