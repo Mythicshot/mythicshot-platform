@@ -239,7 +239,7 @@ export function createSaver(tourId: string, revision: number, hooks: SaverHooks)
     halted = true;
     if (out === "conflict") queue = [];
     set("stopped");
-    hooks.stopped?.(out, w, a);
+    hooks.stopped?.(out as Exclude<Outcome, "saved" | "retry">, w, a);
   }
 
   return {
