@@ -433,6 +433,12 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
   let why: Hold = "";
   let held = false;
   let reading = false;
+  // A write held while its landing is in doubt (sent before, maybe landed), or a draft read that was
+  // cut off: kept apart from the waiting writes (nothing is merged into it) and taken up again as it
+  // was by retry(), its revision and its sent-before state kept, so the read that finally answers
+  // judges it in sequence with what waits behind it.
+  let parked: Write | null = null;
+  let resume: (() => void) | null = null;
   let lastPaced = false;
   let resolves = 0;
   // While the page is told of a resolve: a write it adds then waits until the queue has settled.
@@ -447,13 +453,17 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
     hooks.state?.(s);
   }
 
-  function stop(h: Hold, keep: Write | null, a: Answer | null = null): void {
-    if (keep !== null) queue.unshift(keep);
+  function stop(h: Hold, keep: Write | null, a: Answer | null = null, again: (() => void) | null = null): void {
+    const closing = h === "plan" || h === "gone";
+    if (again !== null && !closing) {
+      parked = keep;
+      resume = again;
+    } else if (keep !== null) queue.unshift(keep);
     flying = null;
     reading = false;
     why = h;
     set(h === "plan" || h === "gone" ? "closed" : h === "failures" ? "stopped" : "held");
-    hooks.held?.(h, a, queue.length);
+    hooks.held?.(h, a, queue.length + (parked !== null ? 1 : 0));
   }
 
   function pump(): void {
@@ -518,19 +528,24 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
    */
   function reread(mine: number, checking: { w: Write; rev: number } | null, extra: Dropped[] = []): void {
     reading = true;
+    // Taken up again after a hold: the same write, still in doubt, read again.
+    const readAgain = () => {
+      flying = checking !== null ? { w: checking.w, rev: checking.rev, again: checking.rev >= 0 } : null;
+      reread(epoch, checking, extra);
+    };
     hooks.read().then(
       (got) => {
         if (mine !== epoch) return;
         reading = false;
-        if (got !== null && "hold" in got) return stop(got.hold, checking !== null ? checking.w : null, got.answer);
+        if (got !== null && "hold" in got) return stop(got.hold, checking !== null ? checking.w : null, got.answer, readAgain);
         if (got === null) {
-          if (checking !== null) queue.unshift(checking.w);
-          flying = null;
+          // No answer: the draft is read again after a pause, the write still in doubt (nothing merged into it, nothing sent meanwhile).
           tries++;
-          if (tries >= MAX_TRIES) return stop("failures", null);
+          if (tries >= MAX_TRIES) return stop("failures", checking !== null ? checking.w : null, null, readAgain);
+          reading = true;
           set("retrying");
           return hooks.wait(retryDelay(tries), () => {
-            if (mine === epoch) pump();
+            if (mine === epoch) reread(mine, checking, extra);
           });
         }
         const snap = got;
@@ -589,7 +604,7 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
       () => {
         if (mine !== epoch) return;
         reading = false;
-        stop("failures", checking !== null ? checking.w : null);
+        stop("failures", checking !== null ? checking.w : null, null, readAgain);
       },
     );
   }
@@ -597,6 +612,13 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
   function answered(mine: number, a: Answer): void {
     if (mine !== epoch || flying === null) return;
     const f = flying;
+    // A hold of a write sent before: taken up again as it was (sent again as a retry, so a 409 is checked, not taken for a conflict).
+    const doubt = f.again
+      ? () => {
+          flying = { w: f.w, rev: f.rev, again: true };
+          send(true);
+        }
+      : null;
     const fields = f.w.target.kind === "steps" ? [] : Object.keys(f.w.body);
     switch (outcomeOf(a, f.again)) {
       case "saved":
@@ -610,17 +632,17 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
         return reread(mine, null, [{ target: f.w.target, fields: fieldNamesOf(f.w), why: "missing" }]);
       case "hold":
         // A 404 that is not the API's own word for a step or a chapter: nothing is dropped on it.
-        return stop("failures", f.w, a);
+        return stop("failures", f.w, a, doubt);
       case "gone":
         return stop("gone", f.w, a);
       case "plan":
         return stop("plan", f.w, a);
       case "signed_out":
-        return stop("signed_out", f.w, a);
+        return stop("signed_out", f.w, a, doubt);
       case "terms":
-        return stop("terms", f.w, a);
+        return stop("terms", f.w, a, doubt);
       case "stale_session":
-        return stop("stale_session", f.w, a);
+        return stop("stale_session", f.w, a, doubt);
       case "busy":
         // Waited for as the server asks; never counted as a failure.
         set("retrying");
@@ -630,7 +652,7 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
         });
       case "retry":
         tries++;
-        if (tries >= MAX_TRIES) return stop("failures", f.w);
+        if (tries >= MAX_TRIES) return stop("failures", f.w, null, doubt);
         set("retrying");
         return hooks.wait(retryDelay(tries), () => {
           if (mine === epoch) send(true);
@@ -660,9 +682,13 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
       tries = 0;
       resolves = 0;
       set("saving");
-      pump();
+      const again = resume;
+      resume = null;
+      parked = null;
+      if (again !== null) again();
+      else pump();
     },
-    busy: () => flying !== null || queue.length > 0 || reading,
+    busy: () => flying !== null || queue.length > 0 || reading || parked !== null,
     reading: () => reading,
     state: () => st,
     why: () => why,
@@ -674,6 +700,8 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
       base = new Map(snap.values);
       queue = [];
       flying = null;
+      parked = null;
+      resume = null;
       tries = 0;
       reading = false;
       resolves = 0;
@@ -694,8 +722,11 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
       epoch++;
       reading = false;
       if (flying !== null) queue.unshift(flying.w);
+      if (parked !== null) queue.unshift(parked);
+      parked = null;
+      resume = null;
       stop(h, null);
     },
-    pending: () => queue,
+    pending: () => (parked !== null ? [parked, ...queue] : queue),
   };
 }

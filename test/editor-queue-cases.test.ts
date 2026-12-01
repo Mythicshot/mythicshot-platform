@@ -558,6 +558,8 @@ describe("editor queue: the case table against the draft API's rules", () => {
   for (const kind of KINDS) {
     it(`${kind}: every first attempt, other editor, revision and waiting change keeps the rule`, async () => {
       let ran = 0;
+      let seconds = 0;
+      let unfired = 0;
       const broken: string[] = [];
       for (const first of FIRSTS)
         for (const otherKind of OTHERS) {
@@ -572,15 +574,21 @@ describe("editor queue: the case table against the draft API's rules", () => {
                   for (const second of SECOND_FOR.includes(kind) && reread === "answers" ? [false, true] : [false]) {
                     const c: Case = { kind, first, other: otherKind, fresh, waiting, second, reread, pause };
                     const got = await runCase(c);
-                    if (got === null) continue;
+                    if (got === null) {
+                      if (second) unfired++;
+                      continue;
+                    }
                     ran++;
+                    if (second) seconds++;
                     if (got.length > 0) broken.push(`${first} / ${otherKind} / +${fresh} / read ${reread}${pause !== "none" ? " pause " + pause : ""} / waiting ${waiting}${second ? " / second conflict" : ""}: ${got.join(" | ")}`);
                   }
               }
         }
       // CASES_OUT=<file> writes every broken case there, for looking into a failure.
-      if (process.env.CASES_OUT) (await import("node:fs")).appendFileSync(process.env.CASES_OUT, [`${kind} ${ran} ${broken.length}`, ...broken.map((b) => kind + ": " + b), ""].join("\n"));
+      if (process.env.CASES_OUT) (await import("node:fs")).appendFileSync(process.env.CASES_OUT, [`${kind} ${ran} ${broken.length}`, `${kind} second conflicts that fired ${seconds}, labelled but nothing of that place sent again (not counted) ${unfired}`, ...broken.map((b) => kind + ": " + b), ""].join("\n"));
       expect(ran).toBeGreaterThan(100);
+      // Every case counted as a second conflict had it fire (others are not counted); each family has many.
+      if (SECOND_FOR.includes(kind)) expect(seconds).toBeGreaterThan(100);
       expect(broken.slice(0, 8), `${broken.length} of ${ran} cases broke`).toEqual([]);
     });
   }
