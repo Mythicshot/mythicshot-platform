@@ -2,15 +2,22 @@
 // trial stamp into the files a workspace uploads when GET /api/v1/me says to (`stamp_uploads`,
 // src/tours.ts: the pages' own rule, creditSql in src/credit.ts), and says so on the create
 // (`stamped: true`) of an image or a clip (POST /api/v1/media) or of a tour's pictures (POST
-// /api/v1/uploads: a new tour, a new chapter, a replace). The page then draws no second Mythicshot
-// stamp over that item (creditFor, src/credit.ts); a workspace's own stamp is drawn as before.
+// /api/v1/uploads: a new tour, a new chapter, a replace). It is stored true only while the
+// workspace's pages show the trial stamp at that moment: the same creditSql, inside the create's
+// own insert, with no call more; otherwise false, and the answer says what was stored. The page
+// then draws no stamp at all over that item: neither the trial stamp (creditFor, src/credit.ts)
+// nor, after the workspace subscribes, its own (brandFor, src/workspace-brand.ts), since the file
+// carries a stamp already.
 //
 // Where it is kept: media.stamped per item; upload.stamped until the commit copies it to the
 // chapter it makes or replaces (chapter.stamped). A replace sets the chapter's flag to what it
-// said, absent being false, so clean pictures over stamped ones clear it. A tour carries the stamp
-// while every one of its chapters does (tourStampedSql); a publish writes that into the snapshot
-// (`stamped: true`, src/publish.ts), and the tour's pages read it from there, so the live page
-// changes only together with the pictures it shows.
+// stored, absent being false, so clean pictures over stamped ones clear it; and a replace whose
+// flag differs from the chapter's reuses none of its pictures (src/uploads.ts), so a flag never
+// goes with files uploaded under the other one. A tour carries the stamp while it has a chapter
+// and every one of its chapters does (tourStampedSql); a tour with chapters of both kinds has the
+// page's stamp drawn over all of them. A publish writes that into the snapshot (`stamped: true`,
+// src/publish.ts), and the tour's pages read it from there, so the live page changes only
+// together with the pictures it shows.
 //
 // The server cannot check that a file really carries the stamp: the flag is the uploader's word
 // for its own workspace's files, and every statement that reads or writes it is scoped by the
@@ -40,13 +47,16 @@ export function isBeforeStamped(err: unknown): boolean {
 
 /**
  * A statement with the flag, and on a database migration 0038 has not reached the same statement
- * without it. One call, or two only on such a database. Any other failure is a failure.
+ * without it. One call, or two only on such a database. `also`: another failure that means the
+ * same, for a statement that reads more than the flag (a create's check of the trial reads the
+ * credit line's column of migration 0031, which such a database lacks too). Any other failure is
+ * a failure.
  */
-export async function beforeStampedToo<T>(withColumn: () => Promise<T>, without: () => Promise<T>): Promise<T> {
+export async function beforeStampedToo<T>(withColumn: () => Promise<T>, without: () => Promise<T>, also?: (err: unknown) => boolean): Promise<T> {
   try {
     return await withColumn();
   } catch (err) {
-    if (!isBeforeStamped(err)) throw err;
+    if (!isBeforeStamped(err) && !(also?.(err) ?? false)) throw err;
     return without();
   }
 }

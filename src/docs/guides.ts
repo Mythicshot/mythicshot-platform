@@ -63,7 +63,7 @@ export const GUIDES: readonly Guide[] = [
     steps: [
       {
         text: "Start the upload with the tour's manifest. Note the upload_id in the answer.",
-        note: "When GET /api/v1/me answers stamp_uploads true, the workspace's pages show the Mythicshot stamp: draw it into each step's picture and add \"stamped\":true to this body, so the page draws no second one over them. The site cannot check the pictures and takes what the request says.",
+        note: "When GET /api/v1/me answers stamp_uploads true, the workspace's pages show the Mythicshot stamp: draw it into each step's picture and add \"stamped\":true to this body, so the page draws no stamp over them. The site stores it only while the workspace is on its trial, and the answer says what it stored. It cannot check the pictures and takes what the request says.",
         example: { curl: `curl ${GUIDE_ORIGIN}/api/v1/uploads ${AUTH} ${JSON_BODY} -d '{"manifest":${NEW_MANIFEST},"target":{"kind":"new"}}'`, expect: 201 },
       },
       {
@@ -105,7 +105,7 @@ export const GUIDES: readonly Guide[] = [
     steps: [
       {
         text: "Start an upload that replaces the chapter. With a SHA-256 for each picture, the answer's have lists the steps the site already has, so you do not send them.",
-        note: "Replacing a tour's first chapter also replaces the tour's settings and logo with the manifest's; the answer's settings is then true. This example's manifest names no logo, so the tour ends up without one. A replace takes stamped as a new upload does, and without it the chapter's pictures count as having no stamp.",
+        note: "Replacing a tour's first chapter also replaces the tour's settings and logo with the manifest's; the answer's settings is then true. This example's manifest names no logo, so the tour ends up without one. A replace takes stamped as a new upload does, and without it the chapter's pictures count as having no stamp. The SHA-256 values are of the files as you send them; a replace whose stamped differs from the chapter's reuses none of its pictures.",
         example: {
           curl: `curl ${GUIDE_ORIGIN}/api/v1/uploads ${AUTH} ${JSON_BODY} -d '{"manifest":${REPLACE_MANIFEST},"target":{"kind":"replace","tour_id":"TOUR_ID","chapter_id":"CHAPTER_ID"},"sha256":["SHA256_OF_STEP_001","SHA256_OF_STEP_002"]}'`,
           expect: 201,

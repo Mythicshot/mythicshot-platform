@@ -29,6 +29,7 @@
 import { newId, type Auth } from "./auth.ts";
 import type { Manifest } from "./manifest.ts";
 import type { Deps, Stmt, Value } from "./ports.ts";
+import { beforeStampedToo } from "./stamped.ts";
 
 /**
  * Replaced pictures one request removes: the same page a tour delete removes per call
@@ -110,14 +111,18 @@ export function parseHashes(value: unknown, steps: number): string[] | null {
  * chapter's revision (the upload that last replaced it, or null), and whether it is the
  * tour's first chapter. One statement.
  */
-export async function findChapter(deps: Deps, auth: Auth, tourId: string, chapterId: string): Promise<{ tour: boolean; chapter: boolean; revision: string | null; first: boolean }> {
-  const row = await deps.db.first<{ chapter_id: string | null; revision: string | null; first: number }>(
-    `SELECT c.id AS chapter_id, c.revision, ${firstChapterSql("c.id", "t.id")} AS first FROM tour t LEFT JOIN chapter c ON c.tour_id = t.id AND c.id = ?
-      WHERE t.id = ? AND t.workspace_id = ?`,
-    [chapterId, tourId, auth.workspaceId],
-  );
+export async function findChapter(deps: Deps, auth: Auth, tourId: string, chapterId: string): Promise<{ tour: boolean; chapter: boolean; revision: string | null; first: boolean; stamped: boolean }> {
+  // `stamped`: the chapter's stamp flag (migration 0038, src/stamped.ts), in this same read; on a
+  // database before it, false (beforeStampedToo).
+  const read = (column: boolean) =>
+    deps.db.first<{ chapter_id: string | null; revision: string | null; first: number; stamped: number | null }>(
+      `SELECT c.id AS chapter_id, c.revision, ${firstChapterSql("c.id", "t.id")} AS first, ${column ? "c.stamped" : "0"} AS stamped FROM tour t LEFT JOIN chapter c ON c.tour_id = t.id AND c.id = ?
+        WHERE t.id = ? AND t.workspace_id = ?`,
+      [chapterId, tourId, auth.workspaceId],
+    );
+  const row = await beforeStampedToo(() => read(true), () => read(false));
   const chapter = row !== null && row.chapter_id !== null;
-  return { tour: row !== null, chapter, revision: row?.revision ?? null, first: chapter && row.first === 1 };
+  return { tour: row !== null, chapter, revision: row?.revision ?? null, first: chapter && row.first === 1, stamped: chapter && row.stamped === 1 };
 }
 
 /**

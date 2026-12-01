@@ -76,7 +76,7 @@ import { allowanceOfSqlFor, USED_SQL, allowanceParams, beforeBrandBytes, storage
 import { readOnlyRefusal } from "./billing.ts";
 import { storageMailSoon } from "./storage-alert.ts";
 import { forget, sweepDirectOnCreate } from "./direct-record.ts";
-import { beforeCreditLineToo, creditSql } from "./credit.ts";
+import { beforeCreditLineToo, creditSql, isBeforeCreditLine } from "./credit.ts";
 import { brandLevels, brandSql } from "./workspace-brand.ts";
 import type { BrandLevel } from "./brand-db.ts";
 import { linksUpSql } from "./removal-rules.ts";
@@ -784,41 +784,57 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     // restricted, its link id kept apart), and the audit row and the list follow in the same
     // batch: the audit row fails the batch unless the row was written.
     const now = deps.now();
-    // The stamp flag goes into the row only when it is true, so every other create writes the
-    // statement of before; on a database migration 0038 has not reached it is left out, and the
-    // answer says false, which is what is stored (src/stamped.ts).
-    let stamped = d.stamped.value;
+    // The stamp flag goes into the statement only when the request says true, so every other
+    // create writes the statement of before. Even then it is stored true only while the
+    // workspace's pages show the trial stamp at this moment: the pages' own rule (creditSql of
+    // the item's own workspace, src/credit.ts), in this same statement, and RETURNING says what
+    // was stored, so the answer gives exactly that (src/stamped.ts). With who may view it stated
+    // the row goes in a batch, which tells nothing back: one read of the row's flag after it, for
+    // such a create only. On a database migration 0038 (or 0031) has not reached the flag is left
+    // out and the answer says false, which is what is stored.
+    let mark = d.stamped.value;
+    const stampNow = `coalesce(${creditSql(deps.config, "q.workspace_id")} & 1, 0)`;
     for (let attempt = 1; ; attempt++) {
       const id = newId("med");
       const access = stated === null ? null : attempt === 1 ? stated : itemCreationAccess(deps, asked, parts);
       if (access instanceof Response) return access; // cannot happen: decided above, and nothing it reads changed
       const linkId = access === null ? newLinkId() : access.rowLinkId;
-      const insertOf = (mark: boolean): Stmt => ({
-        sql: `INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, duration_ms, title, state, created_at${access === null ? "" : ", access, private_link_id"}${mark ? ", stamped" : ""})
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?${access === null ? "" : ", ?, ?"}${mark ? ", 1" : ""}
-             FROM (SELECT ${USED_SQL} AS used, ${allowanceOfSqlFor(deps)} AS allowance) r
+      let stored = false;
+      const insertOf = (flag: boolean): Stmt => ({
+        sql: `INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, duration_ms, title, state, created_at${access === null ? "" : ", access, private_link_id"}${flag ? ", stamped" : ""})
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?${access === null ? "" : ", ?, ?"}${flag ? `, ${stampNow}` : ""}
+             FROM (SELECT ${USED_SQL} AS used, ${allowanceOfSqlFor(deps)} AS allowance) r${flag ? ", (SELECT ? AS workspace_id) q" : ""}
             WHERE r.allowance IS NULL OR r.used + ? <= r.allowance`,
         params: [
           id, auth.workspaceId, linkId, d.kind, d.contentType, d.bytes, parts, d.width, d.height, d.durationMs, d.title, now,
           ...(access === null ? [] : [access.access, access.privateLinkId]),
-          auth.workspaceId, ...allowanceParams(deps, auth.workspaceId), d.bytes,
+          auth.workspaceId, ...allowanceParams(deps, auth.workspaceId), ...(flag ? [auth.workspaceId] : []), d.bytes,
         ],
       });
       // On a database migration 0032 has not reached, the same statement without the workspace's own logo (beforeBrandBytes).
-      const write = (insert: Stmt) =>
-        beforeBrandBytes(insert.sql, async (sql) => {
-          if (access === null) return (await deps.db.run(sql, insert.params)).changes === 1;
+      const write = (flag: boolean) => {
+        const insert = insertOf(flag);
+        return beforeBrandBytes(insert.sql, async (sql) => {
+          if (access === null) {
+            if (!flag) return (await deps.db.run(sql, insert.params)).changes === 1;
+            const row = await deps.db.first<{ stamped: number }>(`${sql} RETURNING stamped`, insert.params);
+            stored = row?.stamped === 1;
+            return row !== null;
+          }
           await deps.db.batch([{ sql, params: insert.params }, ...access.after(deps, auth, id, now)]);
+          if (flag) stored = (await deps.db.first<{ stamped: number }>("SELECT stamped FROM media WHERE id = ? AND workspace_id = ?", [id, auth.workspaceId]))?.stamped === 1;
           return true;
         });
+      };
       let made: boolean;
       try {
         made = await beforeStampedToo(
-          () => write(insertOf(stamped)),
+          () => write(mark),
           () => {
-            stamped = false;
-            return write(insertOf(false));
+            mark = false;
+            return write(false);
           },
+          isBeforeCreditLine,
         );
       } catch (err) {
         // A link id (or, far less likely, an id) another item has: try again with fresh ones.
@@ -828,7 +844,7 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
         else throw err;
       }
       // `stamped` only when the request stated it, after everything else, so every other answer is the one of before.
-      if (made) return json(201, { id, parts, part_bytes: PART_BYTES, ...(access === null ? (asked === null ? {} : { access: "public", viewers: 0 }) : { access: access.access, viewers: access.viewers }), ...(d.stamped.stated ? { stamped } : {}) });
+      if (made) return json(201, { id, parts, part_bytes: PART_BYTES, ...(access === null ? (asked === null ? {} : { access: "public", viewers: 0 }) : { access: access.access, viewers: access.viewers }), ...(d.stamped.stated ? { stamped: stored } : {}) });
       // A refused statement does not say why, so the usage is read. The storage answer is
       // given only when the item does not fit at the moment of the look; otherwise room
       // appeared in between (something was deleted at that moment) and the statement is

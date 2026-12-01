@@ -33,7 +33,7 @@ import type { Hono } from "hono";
 import { beforeAccountsToo, noDisabledAccount } from "./accounts.ts";
 import { NO_CREDIT, beforeCreditLineToo, creditFor, creditOf, creditSql, type Credit } from "./credit.ts";
 import { linksUpSql } from "./removal-rules.ts";
-import { brandLabel, brandLevels, brandLogoPath, brandOf, brandSql, type Brand } from "./workspace-brand.ts";
+import { brandLabel, brandLevels, brandLogoPath, brandFor, brandOf, brandSql, type Brand } from "./workspace-brand.ts";
 import type { BrandLevel } from "./brand-db.ts";
 import type { Autoplay, Box, Card, EndCard, Link, Note, Point, Theme, Zoom } from "./manifest.ts";
 import { STAMP_MARK, pageStamp, type StampCorner } from "./stamp.ts";
@@ -453,11 +453,13 @@ export function matchesEtag(header: string | null, etag: string): boolean {
  */
 export const PAGE_CACHE = "public, max-age=60";
 /**
- * The page of a tour that carries the trial stamp: a cache may keep it, but must ask again
+ * The page of a tour that draws the trial stamp: a cache may keep it, but must ask again
  * before every use (a cheap 304 by ETag while nothing changed). The stamp is gone on the very
  * next view after its workspace subscribes, since that view's page differs and so does its ETag.
- * Every other tour page keeps PAGE_CACHE: no page goes from no stamp to the stamp but one of a
- * workspace whose hand-set allowance an admin takes back, which then shows it within the minute.
+ * Every other tour page keeps PAGE_CACHE, a trial's tour whose live pictures carry the stamp
+ * already (src/stamped.ts: its page draws none) among them. A page goes from no stamp to the stamp
+ * only for a workspace whose hand-set allowance an admin takes back, or with a publish that puts
+ * pictures without the stamp live (a new page), and shows it within the minute either way.
  */
 export const STAMPED_PAGE_CACHE = "no-cache";
 
@@ -571,7 +573,7 @@ export function pageRoutes(app: Hono, deps: Deps, restricted?: RestrictedAnswer)
       console.error("page: a published snapshot is malformed; answering 404");
       return notFoundPage(base, ancestors);
     }
-    // A tour whose live pictures already carry the stamp (src/stamped.ts) gets no second one drawn over them.
-    return renderPage(tour, base, c.req.header("if-none-match") ?? null, creditFor(creditOf(deps.config, row.credit), stamped), brandOf(row.brand), ancestors);
+    // A tour whose live pictures already carry the stamp (src/stamped.ts) gets no stamp drawn over them: neither the trial stamp nor its own.
+    return renderPage(tour, base, c.req.header("if-none-match") ?? null, creditFor(creditOf(deps.config, row.credit), stamped), brandFor(brandOf(row.brand), stamped), ancestors);
   });
 }

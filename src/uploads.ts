@@ -46,6 +46,7 @@ import { readOnlyRefusal } from "./billing.ts";
 import { storageMailSoon } from "./storage-alert.ts";
 import { beforeDirectToo, claimOwnerStatement, forget, sweepDirectOnCreate } from "./direct-record.ts";
 import { STAMPED_NEEDS, beforeStampedToo, isBeforeStamped, stampedField } from "./stamped.ts";
+import { creditSql, isBeforeCreditLine } from "./credit.ts";
 
 /** An upload older than this is swept by the workspace's next create. It lives in src/limits.ts; the name stays here for the files that import it from this one. */
 export { UPLOAD_MAX_AGE_MS };
@@ -431,7 +432,7 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       logoBytes = v;
     }
     let tourId: string | null = null;
-    let replaces: { chapterId: string; revision: string | null; first: boolean } | null = null;
+    let replaces: { chapterId: string; revision: string | null; first: boolean; stamped: boolean } | null = null;
     if (t.kind === "chapter") {
       const id = t.tour_id;
       if (typeof id !== "string" || !TOUR_ID.test(id)) return notFound("tour");
@@ -451,7 +452,7 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       if (!found.tour) return notFound("tour");
       if (!found.chapter) return notFound("chapter");
       tourId = id;
-      replaces = { chapterId, revision: found.revision, first: found.first };
+      replaces = { chapterId, revision: found.revision, first: found.first, stamped: found.stamped };
     }
 
     // Housekeeping only: whatever goes wrong in it, this request carries on.
@@ -471,7 +472,10 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
     // The chapter's revision was read before its pictures, so if another replace lands in
     // between, this upload is created against the older revision and its commit is refused.
     let reused: Reused[] = [];
-    if (replaces !== null && hashes !== null && tourId !== null) {
+    // Only with the same stamp flag as the chapter's (src/stamped.ts): a replace whose flag differs
+    // reuses none of the chapter's pictures, so a flag is never attached to files uploaded under
+    // the other one. The hashes a client declares are of the files as it sends them, stamp included.
+    if (replaces !== null && hashes !== null && tourId !== null && replaces.stamped === stampedAsked.value) {
       reused = reusedSteps(parsed.manifest, hashes, await chapterPictures(deps, auth, tourId, replaces.chapterId));
     }
 
@@ -505,39 +509,56 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
             sql: `EXISTS (SELECT 1 FROM chapter sc WHERE sc.id = ? AND sc.tour_id = ?) AND (${firstChapterSql("?", "?")}) = ?`,
             params: [replaces.chapterId, tourId, replaces.chapterId, tourId, replaces.first ? 1 : 0],
           };
-    // The stamp flag goes into the row only when it is true, so every other create writes the
-    // statement of before; on a database migration 0038 has not reached it is left out, and the
-    // answer says false, which is what is stored.
-    let stamped = stampedAsked.value;
-    const insertOf = (mark: boolean): Stmt => ({
-      sql: `INSERT INTO upload (id, workspace_id, tour_id, manifest, created_at, replaces_chapter_id, base_revision, logo_declared_bytes, reserved_bytes${mark ? ", stamped" : ""})
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, r.reserved${mark ? ", 1" : ""}
-              FROM (SELECT CAST(max(0, ? - ${current === null ? "0" : current.sql}) AS INTEGER) AS reserved, ${USED_SQL} AS used, ${allowanceOfSqlFor(deps)} AS allowance) r
+    // The stamp flag goes into the statement only when the request says true, so every other
+    // create writes the statement of before. Even then it is stored true only while the
+    // workspace's pages show the trial stamp at this moment: the pages' own rule (creditSql of
+    // the upload's own workspace, src/credit.ts), in this same statement; RETURNING (or, after a
+    // batch, the look that follows it anyway) says what was stored, and the answer gives exactly
+    // that (src/stamped.ts). On a database migration 0038 (or 0031) has not reached the flag is
+    // left out and the answer says false, which is what is stored.
+    let mark = stampedAsked.value;
+    let stored = false;
+    const stampNow = `coalesce(${creditSql(deps.config, "q.workspace_id")} & 1, 0)`;
+    const insertOf = (flag: boolean): Stmt => ({
+      sql: `INSERT INTO upload (id, workspace_id, tour_id, manifest, created_at, replaces_chapter_id, base_revision, logo_declared_bytes, reserved_bytes${flag ? ", stamped" : ""})
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, r.reserved${flag ? `, ${stampNow}` : ""}
+              FROM (SELECT CAST(max(0, ? - ${current === null ? "0" : current.sql}) AS INTEGER) AS reserved, ${USED_SQL} AS used, ${allowanceOfSqlFor(deps)} AS allowance) r${flag ? ", (SELECT ? AS workspace_id) q" : ""}
              WHERE (SELECT count(*) FROM upload WHERE workspace_id = ? AND closing_at IS NULL AND created_at >= ?) < ?
                AND (r.reserved = 0 OR r.allowance IS NULL OR r.used + r.reserved <= r.allowance)${stillAsRead === null ? "" : ` AND ${stillAsRead.sql}`}`,
       params: [
         id, auth.workspaceId, tourId, JSON.stringify(parsed.manifest), now, replaces?.chapterId ?? null, replaces?.revision ?? null, declared,
-        wanted, ...(current?.params ?? []), auth.workspaceId, ...allowanceParams(deps, auth.workspaceId),
+        wanted, ...(current?.params ?? []), auth.workspaceId, ...allowanceParams(deps, auth.workspaceId), ...(flag ? [auth.workspaceId] : []),
         auth.workspaceId, floor, cap, ...(stillAsRead?.params ?? []),
       ],
     });
     // On a database migration 0032 has not reached, the same statement without the workspace's own logo (beforeBrandBytes).
-    const attemptWith = (insert: Stmt): Promise<boolean> =>
-      beforeBrandBytes(insert.sql, async (sql) => {
+    const attemptWith = (flag: boolean): Promise<boolean> => {
+      const insert = insertOf(flag);
+      return beforeBrandBytes(insert.sql, async (sql) => {
         const stmt: Stmt = { sql, params: insert.params };
-        if (reused.length === 0) return (await deps.db.run(stmt.sql, stmt.params)).changes === 1;
+        if (reused.length === 0) {
+          if (!flag) return (await deps.db.run(stmt.sql, stmt.params)).changes === 1;
+          const row = await deps.db.first<{ stamped: number }>(`${stmt.sql} RETURNING stamped`, stmt.params);
+          stored = row?.stamped === 1;
+          return row !== null;
+        }
         // The upload and its reused steps in one batch, so an upload never exists without
-        // them; the batch tells no row count, so one look says whether it was let in.
+        // them; the batch tells no row count, so one look says whether it was let in (and,
+        // with the flag, what was stored).
         await deps.db.batch([stmt, reusedStatement(auth.workspaceId, id, reused, now)]);
-        return (await deps.db.first("SELECT 1 AS x FROM upload WHERE id = ? AND workspace_id = ?", [id, auth.workspaceId])) !== null;
+        const row = await deps.db.first<{ x: number }>(`SELECT ${flag ? "stamped" : "1"} AS x FROM upload WHERE id = ? AND workspace_id = ?`, [id, auth.workspaceId]);
+        if (flag) stored = row?.x === 1;
+        return row !== null;
       });
+    };
     const attempt = (): Promise<boolean> =>
       beforeStampedToo(
-        () => attemptWith(insertOf(stamped)),
+        () => attemptWith(mark),
         () => {
-          stamped = false;
-          return attemptWith(insertOf(false));
+          mark = false;
+          return attemptWith(false);
         },
+        isBeforeCreditLine,
       );
     // A refused statement does not say why, so the reason is read afterwards: the open
     // uploads and, for a replace, what the chapter holds now, then usage. When the upload
@@ -576,7 +597,7 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       made = await attempt();
     }
     // `stamped` only when the request stated it, last, so every other answer is the one of before.
-    const said = stampedAsked.stated ? { stamped } : {};
+    const said = stampedAsked.stated ? { stamped: stored } : {};
     if (replaces === null) return json(201, { upload_id: id, steps: parsed.manifest.steps.length, ...said });
     // `have`: the step numbers not to send. `settings`: whether this replace also carries
     // the tour's settings and logo, which it does when the chapter is the tour's first.

@@ -206,6 +206,21 @@ const COLOUR = /^#[0-9a-f]{6}$/;
 const isWhole = (v: unknown, lo: number, hi: number): v is number => typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi;
 
 /**
+ * The brand a page shows over an item whose file already carries the Mythicshot stamp (`stamped`,
+ * migration 0038, src/stamped.ts): the same brand without its own stamp, since the picture has a
+ * stamp drawn into it already, and one more on top would double up (as after the workspace leaves
+ * its trial for a plan with an own stamp). Its logo, link and colour stay. Without the flag, or
+ * without an own stamp to take away, the brand itself, so the page is the one of before, byte for
+ * byte. Paired with creditFor (src/credit.ts), which takes the trial stamp away: such an item gets
+ * no stamp drawn at all.
+ */
+export function brandFor(brand: Brand | null, stamped: boolean): Brand | null {
+  if (!stamped || brand === null || brand.stamp === null) return brand;
+  const { shape: _shape, ...rest } = brand;
+  return { ...rest, stamp: null };
+}
+
+/**
  * brandSql's value read back field by field: null for no brand, for anything that is not the
  * JSON text brandSql writes, and for a brand with nothing to show. A logo is kept only whole
  * (its name, type and size), a link only as the server stores it, a colour only as #rrggbb, and

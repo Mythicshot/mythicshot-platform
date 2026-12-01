@@ -1,8 +1,9 @@
 -- Uploads that already carry the Mythicshot stamp (Plan 7d, src/stamped.ts). The app draws the
 -- stamp into the files a trial workspace uploads (GET /api/v1/me says when: stamp_uploads), and
--- says so on the create (`stamped: true`), so the page draws no second stamp over them. The server
--- cannot check that a file really carries the stamp; the flag is the uploader's word for its own
--- files, and only ever takes a stamp away from its own workspace's pages.
+-- says so on the create (`stamped: true`), so the page draws no stamp over them. It is stored true
+-- only while the workspace's pages show the trial stamp. The server cannot check that a file
+-- really carries the stamp; the flag is the uploader's word for its own files, and only ever takes
+-- a stamp away from its own workspace's pages.
 --
 -- One column with a default on each of three tables, so every row written before this migration
 -- reads 0 (not stamped: the page draws the stamp as it always did), and the statements of the

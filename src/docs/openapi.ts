@@ -289,9 +289,9 @@ const stepId: OpenApiParameter = { name: "step_id", in: "path", required: true, 
 const accountId: OpenApiParameter = { name: "id", in: "path", required: true, description: "The account's id, as the list of accounts gives it in id.", schema: { type: "string", pattern: "^usr_[0-9a-f]{24}$" } };
 /** The optional `stamped` field of a create (src/stamped.ts). */
 const STAMPED_CREATE =
-  "Optional, default false: true says the files this request sends already carry the Mythicshot stamp drawn into them, as GET /api/v1/me's stamp_uploads asks for. The pages then draw no second Mythicshot stamp over them; a workspace's own stamp is drawn as before. Only true or false is taken. The server cannot check the files: it takes this as said, for this workspace's own items only. A server that does not know the field ignores it, and its answer then has no stamped.";
+  "Optional, default false: true says the files this request sends already carry the Mythicshot stamp drawn into them, as GET /api/v1/me's stamp_uploads asks for. It is stored only while the workspace's pages show the Mythicshot stamp at that moment (its trial: the same rule as stamp_uploads), and false otherwise; the answer says what was stored. Over an item stored with it the pages draw no stamp at all: neither the Mythicshot stamp nor the workspace's own, also after the workspace subscribes, since the files carry a stamp already. Only true or false is taken. The server cannot check the files: it takes this as said, for this workspace's own items only. A server that does not know the field ignores it, and its answer then has no stamped.";
 /** The `stamped` field of a create's answer. */
-const STAMPED_ANSWER = "Only when the request sent stamped: what was stored, true or false. false although the request said true means the server could not store it yet (its database is not updated): the pages draw the stamp as before.";
+const STAMPED_ANSWER = "Only when the request sent stamped: what was stored, true or false. false although the request said true means the workspace's pages show no Mythicshot stamp now (it is not on its trial), or the server could not store it yet (its database is not updated): the pages draw their stamps as before.";
 const workspaceId: OpenApiParameter = { name: "id", in: "path", required: true, description: "The workspace's id, as the list of accounts gives it in workspace_id.", schema: { type: "string", pattern: "^ws_[0-9a-f]{24}$" } };
 const mediaId: OpenApiParameter = { name: "id", in: "path", required: true, description: "The item's id, from the answer that started it.", schema: { type: "string", pattern: "^med_[0-9a-f]{24}$" } };
 const tokenIdParam: OpenApiParameter = { name: "id", in: "path", required: true, description: "The token's id, as the list of tokens gives it.", schema: { type: "string", pattern: "^tok_[0-9a-f]{24}$" } };
@@ -450,7 +450,7 @@ function schemas(): Record<string, Schema> {
         stamped: {
           type: "boolean",
           description:
-            "true when every chapter of the draft was uploaded with stamped: true, so its pictures carry the Mythicshot stamp. The tour's pages then draw no second one, from the next publish on: until then the page shows the pictures published before, with the stamp they had. false as soon as one chapter was not. An older server leaves it out.",
+            "true when the draft has at least one chapter and every chapter of it was stored with stamped: true, so its pictures carry the Mythicshot stamp. The tour's pages then draw no stamp at all (neither the Mythicshot stamp nor the workspace's own), from the next publish on: until then the page shows the pictures published before, with the stamps it drew over them. false as soon as one chapter was not: a tour with chapters of both kinds has the page's stamp drawn over all of its pictures, the stamped ones included. An older server leaves it out.",
         },
       },
     ),
@@ -473,7 +473,7 @@ function schemas(): Record<string, Schema> {
       steps: whole("How many steps it has."),
       pictures: whole("How many picture files its steps use (two steps may share one); removing the chapter deletes them."),
       uploaded_at: { type: ["integer", "null"], minimum: 0, description: "When it was last uploaded (a new chapter or a replace of it), in milliseconds since 1970. null when that is not known: when it was before version 0.1.55, which is so for every chapter but the one a tour was made with, and (since version 0.1.56) when the last replace was made by an earlier version, 0.1.55 included, run on the same database after it was updated to 0.1.56: such a chapter has no upload time until version 0.1.56 or later replaces it again." },
-      stamped: { type: "boolean", description: "true when the upload that made the chapter, or last replaced it, said stamped: true: its pictures carry the Mythicshot stamp. A replace sets it to what the replace says, so one without stamped clears it. An older server leaves it out." },
+      stamped: { type: "boolean", description: "true when the upload that made the chapter, or last replaced it, was stored with stamped: true: its pictures carry the Mythicshot stamp. A replace sets it to what the replace stored, so one without stamped clears it. An older server leaves it out." },
     }),
     ChapterList: object(["revision", "chapters"], {
       revision: whole("The tour's revision: every upload, replace or change of the chapters moves it on. Send it back with a change."),
@@ -595,7 +595,7 @@ function schemas(): Record<string, Schema> {
         stamp_uploads: {
           type: "boolean",
           description:
-            "true when the public pages of this workspace show the Mythicshot stamp today (a workspace on its trial), so the app is to draw the stamp into the files it uploads and send stamped: true with them. false for every other workspace (a subscriber, one exempt from billing, a lapsed subscription), for a workspace that shows its own stamp or none, and on a server without billing. It is the pages' own rule, so the two always agree; it changes when the workspace's plan does. An older server leaves it out.",
+            "true when the public pages of this workspace show the Mythicshot stamp today (a workspace on its trial), so the app is to draw the stamp into the files it uploads and send stamped: true with them. false whenever the pages draw no Mythicshot stamp: a subscriber, a workspace exempt from billing, a lapsed subscription, a workspace that shows its own stamp or none, and every workspace of a server without billing. It is the pages' own rule, so the two always agree; it changes when the workspace's plan does. An older server leaves it out.",
         },
       },
     ),
@@ -732,7 +732,7 @@ function schemas(): Record<string, Schema> {
       link: { type: "string", description: "The public address in full, from the server's settings; the same as path when they name no address." },
       access: { ...ACCESS_FIELD, description: "Who may view the item: public (anyone with the link), people (the addresses on its list and the workspace's account) or me (the workspace's account alone)." },
       viewers: ITEM_VIEWERS_FIELD,
-      stamped: { type: "boolean", description: "true when the item was created with stamped: true: its file carries the Mythicshot stamp, and its page draws no second one. An older server leaves it out." },
+      stamped: { type: "boolean", description: "true when the item was stored with stamped: true: its file carries the Mythicshot stamp, and its page draws no stamp at all over it, neither the Mythicshot stamp nor the workspace's own. An older server leaves it out." },
     }),
     MediaItemState: object(["id", "link_id", "kind", "title", "content_type", "bytes", "width", "height", "duration_ms", "created_at", "has_preview", "path", "link", "access", "viewers", "stamped", "state"], {
       id: { type: "string", pattern: "^med_[0-9a-f]{24}$" },
@@ -750,7 +750,7 @@ function schemas(): Record<string, Schema> {
       link: { type: "string", description: "The public address in full, from the server's settings; the same as path when they name no address." },
       access: { ...ACCESS_FIELD, description: "Who may view the item: public (anyone with the link), people (the addresses on its list and the workspace's account) or me (the workspace's account alone)." },
       viewers: ITEM_VIEWERS_FIELD,
-      stamped: { type: "boolean", description: "true when the item was created with stamped: true: its file carries the Mythicshot stamp, and its page draws no second one. An older server leaves it out." },
+      stamped: { type: "boolean", description: "true when the item was stored with stamped: true: its file carries the Mythicshot stamp, and its page draws no stamp at all over it, neither the Mythicshot stamp nor the workspace's own. An older server leaves it out." },
       state: { type: "string", enum: ["uploading", "online"], description: "uploading until the item is finished, then online." },
     }),
     MediaList: object(["items", "next"], {
@@ -1202,7 +1202,7 @@ function schemas(): Record<string, Schema> {
           type: "array",
           maxItems: LIMITS.steps,
           items: { type: "string", pattern: "^[0-9a-f]{64}$" },
-          description: "Only with the target replace, and optional: one SHA-256 per step of the manifest, in order, of the image the client would send. The answer's have then lists the steps not to send.",
+          description: "Only with the target replace, and optional: one SHA-256 per step of the manifest, in order, of the image the client would send: of the file exactly as sent, with a stamp drawn into it when it has one. The answer's have then lists the steps not to send. A replace whose stamped differs from the chapter's stored flag reuses none of the chapter's pictures (have is empty), so a flag never goes with files sent under the other one.",
         },
         logo_bytes: {
           type: "integer",
@@ -1212,7 +1212,7 @@ function schemas(): Record<string, Schema> {
         },
         stamped: {
           type: "boolean",
-          description: `${STAMPED_CREATE} For a tour it is the chapter's: the new tour's first chapter, the new chapter, or the replaced chapter, whose flag it sets to what this request says, so a replace without stamped clears it. A tour carries the stamp while every chapter does, and its pages change at its next publish.`,
+          description: `${STAMPED_CREATE} For a tour it is the chapter's: the new tour's first chapter, the new chapter, or the replaced chapter, whose flag it sets to what this request says, so a replace without stamped clears it. A tour carries the stamp while it has a chapter and every chapter does, and its pages change at its next publish; a tour with chapters of both kinds has the page's stamp drawn over all of them.`,
         },
       },
     ),

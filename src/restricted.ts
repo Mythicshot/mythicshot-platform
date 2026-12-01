@@ -42,7 +42,7 @@ import { mayView, tourForServing, type ServedPicture, type ServedTour } from "./
 import { isBeforeAccounts } from "./accounts.ts";
 import { hashToken } from "./auth.ts";
 import { NO_CREDIT, creditFor, creditOf, type Credit } from "./credit.ts";
-import { brandOf, type Brand } from "./workspace-brand.ts";
+import { brandFor, brandOf, type Brand } from "./workspace-brand.ts";
 import { MalformedSnapshot, contentSecurityPolicy, escapeHtml, pageHtml, pageTour, snapshotStamped, type PageTour } from "./page.ts";
 import { ACCOUNT_PAGE_HEADERS } from "./pages.ts";
 import type { Deps } from "./ports.ts";
@@ -198,8 +198,8 @@ export const restrictedAnswer = guarded(async (req: Request, deps: Deps, slug: s
   const email = await provedEmail(req, deps);
   if (email === null) return platformPage(VIEW_GATE_HTML, 403);
   if (!(await mayView(deps, tour, email))) return platformPage(VIEW_DENIED_HTML, 403);
-  // A tour whose live pictures already carry the stamp (src/stamped.ts) gets no second one drawn over them.
-  return new Response(restrictedPageHtml(page, tour.slug, email, creditFor(creditOf(deps.config, tour.credit), stamped), brandOf(tour.brand)), { status: 200, headers: RESTRICTED_PAGE_HEADERS });
+  // A tour whose live pictures already carry the stamp (src/stamped.ts) gets no stamp drawn over them: neither the trial stamp nor its own.
+  return new Response(restrictedPageHtml(page, tour.slug, email, creditFor(creditOf(deps.config, tour.credit), stamped), brandFor(brandOf(tour.brand), stamped)), { status: 200, headers: RESTRICTED_PAGE_HEADERS });
 });
 
 /**
