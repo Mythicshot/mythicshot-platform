@@ -59,6 +59,7 @@ import { EXPORT_PATH, FAILURE_SENTENCE, TICKET_MS } from "../src/export.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import { openapi, type OpenApiDoc } from "../src/docs/openapi.ts";
 import { BILLING_CONFIG, eventOf, notify, withBilling, type FakeStripe } from "./fake-stripe.ts";
+import { EVERY_ROUTE_CONFIG, SIGNUP_ROUTE_KEYS, withSignup } from "./signup-kit.ts";
 import { TRIAL_BYTES } from "../src/billing-rules.ts";
 import type { Hosts } from "../src/hosts.ts";
 import type { Deps } from "../src/ports.ts";
@@ -1962,6 +1963,63 @@ describe("one workspace against another", () => {
       // A new workspace has no logo of its own: its logo is the one 404, which tells nothing of either side's.
       expect(r.status, key).toBe(key === "GET /api/v1/workspace/brand/logo" ? 404 : 200);
       for (const n of needles) expect(r.text.includes(n), `${key} told the new account ${n}`).toBe(false);
+    }
+    for (const [key, entry] of Object.entries(ADMIN)) expect((await fire(deps, entry.request(w), newcomer)).text, key).toBe('{"error":"not_found"}');
+  });
+
+  it("open sign-up's routes are the only ones beyond this table, and a signed-up account's workspace is new and reaches nothing of either workspace", SLOW, async () => {
+    // The tables above are the route table of an invite-only site with billing; open sign-up adds exactly
+    // its four routes, which take no credential (as an invite's two) or are fixed text.
+    const extra = routeKeysOf(createApp({ config: EVERY_ROUTE_CONFIG } as Deps)).filter((k) => !routeKeysOf(createApp({ config: BILLING_CONFIG } as Deps)).includes(k));
+    expect(extra.sort()).toEqual([...SIGNUP_ROUTE_KEYS].sort());
+    const w = await build();
+    const { deps, a, b } = w;
+    withSignup(deps);
+    const post = (path: string, json: unknown, credential: Credential = { token: null }) => fire(deps, { method: "POST", path, json, headers: { origin: ORIGIN, "user-agent": "Mozilla/5.0 Firefox/132.0" } }, credential);
+    const before = { a: await snapshotOf(deps, a, w.keys), b: await snapshotOf(deps, b, w.keys) };
+    // A link for a new address; any credential on the page's two requests is refused, and nothing is made.
+    expect((await post("/api/v1/signin/request", { email: "signed-up@example.com" })).status).toBe(200);
+    const code = ((deps.mail as unknown as { sent: { text: string }[] }).sent.at(-1)?.text.match(/dpn_[0-9a-f]{40}/) ?? [""])[0];
+    expect(code).toMatch(/^dpn_/);
+    for (const [credential, status] of [[BY_TOKEN.of(a), 400], [BY_SESSION.of(b), 409]] as const) {
+      for (const path of ["/api/v1/signup/check", "/api/v1/signup/complete"]) {
+        w.tick();
+        expect((await post(path, { code, username: "signedup" }, credential)).status, path).toBe(status);
+      }
+    }
+    const looked = await post("/api/v1/signup/check", { code });
+    expect(Object.keys(looked.json).sort()).toEqual(["email", "expires_at"]);
+    const made = await post("/api/v1/signup/complete", { code, username: "signedup" });
+    expect(made.status, made.text).toBe(200);
+    const secret = /^__Host-dp_session=(dps_[0-9a-f]{64});/.exec(made.headers.getSetCookie()[0] ?? "")?.[1] ?? "";
+    const account = (await deps.db.first<{ id: string; is_admin: number; workspace_id: string }>("SELECT u.id, u.is_admin, m.workspace_id FROM user u JOIN membership m ON m.user_id = u.id WHERE u.email = 'signed-up@example.com'"))!;
+    expect([a.workspaceId, b.workspaceId]).not.toContain(account.workspace_id);
+    expect(account.is_admin).toBe(0);
+    expect(await deps.db.all("SELECT user_id FROM membership WHERE workspace_id = ?", [account.workspace_id])).toEqual([{ user_id: account.id }]);
+    expect(await snapshotOf(deps, a, w.keys)).toEqual(before.a);
+    expect(await snapshotOf(deps, b, w.keys)).toEqual(before.b);
+    // Its session, against every case of each side: each side's ids answer exactly as ids that never existed.
+    const newcomer: Credential = { token: null, headers: { cookie: `${SESSION_COOKIE}=${secret}`, "x-csrf-token": await csrfFor(secret), "sec-fetch-site": "same-origin" }, page: true };
+    const mine = inventedIds();
+    for (const theirs of [a, b]) {
+      const real = everyCase(theirs.ids, mine);
+      const invented = everyCase(inventedIds(theirs.ids), mine);
+      for (let i = 0; i < real.length; i++) {
+        w.tick();
+        const what = label(real[i].key, real[i].req, "the signed-up account's session", theirs);
+        const answer = await fire(deps, real[i].req, newcomer);
+        expect(seen(answer), what).toEqual(seen(await fire(deps, invented[i].req, newcomer)));
+        expect(answer.status, what).toBeGreaterThanOrEqual(204);
+      }
+    }
+    expect(await snapshotOf(deps, a, w.keys)).toEqual(before.a);
+    expect(await snapshotOf(deps, b, w.keys)).toEqual(before.b);
+    const needles = [...needlesOf(before.a, [a.token, a.workspaceName, a.email]), ...needlesOf(before.b, [b.token, b.workspaceName, b.email])].filter((n) => n !== "First token");
+    for (const [key, list] of Object.entries(LISTS)) {
+      if (list.only === "token") continue;
+      const r = await fire(deps, { method: "GET", path: list.path }, newcomer);
+      expect(r.status, key).toBe(key === "GET /api/v1/workspace/brand/logo" ? 404 : 200);
+      for (const n of needles) expect(r.text.includes(n), `${key} told the signed-up account ${n}`).toBe(false);
     }
     for (const [key, entry] of Object.entries(ADMIN)) expect((await fire(deps, entry.request(w), newcomer)).text, key).toBe('{"error":"not_found"}');
   });

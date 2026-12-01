@@ -96,6 +96,8 @@ const TABLES = [
   "setup",
   "signin_code",
   "signin_method",
+  // Open sign-up's pending links (migration 0043, src/signup.ts).
+  "signup_code",
   "snapshot",
   "snapshot_object",
   "step",
@@ -107,6 +109,8 @@ const TABLES = [
   "tour",
   "tour_deletion",
   "tour_viewer",
+  // One keyed digest per address whose trial was used before its account was removed (migration 0043).
+  "trial_used",
   "upload",
   "upload_step",
   "user",
@@ -166,6 +170,28 @@ describe("schema", () => {
   it("has exactly the platform's tables", async () => {
     const { deps } = await makeDeps();
     expect((await appTables(deps)).map((t) => t.name)).toEqual(TABLES);
+  });
+
+  it("open sign-up's tables take only a code's digest, a stored address and a keyed digest (migration 0043)", async () => {
+    const { deps } = await makeDeps();
+    const hash = "a".repeat(64);
+    await deps.db.run("INSERT INTO signup_code (hash, email, created_at, expires_at) VALUES (?, 'new@example.com', ?, ?)", [hash, NOW, NOW + 900_000]);
+    for (const [h, email, end] of [
+      ["b".repeat(64), "New@example.com", NOW + 1],
+      ["b".repeat(63), "new2@example.com", NOW + 1],
+      ["B".repeat(64), "new3@example.com", NOW + 1],
+      ["c".repeat(64), "no-at.example.com", NOW + 1],
+      ["d".repeat(64), "new4@example.com", NOW],
+    ] as const) {
+      await rejection(deps.db.run("INSERT INTO signup_code (hash, email, created_at, expires_at) VALUES (?, ?, ?, ?)", [h, email, NOW, end]));
+    }
+    expect(isUniqueViolation(await rejection(deps.db.run("INSERT INTO signup_code (hash, email, created_at, expires_at) VALUES (?, 'other@example.com', ?, ?)", [hash, NOW, NOW + 1])))).toBe(true);
+    await deps.db.run("INSERT INTO trial_used (address_hash, trial_started_at) VALUES (?, ?)", [hash, NOW]);
+    await rejection(deps.db.run("INSERT INTO trial_used (address_hash, trial_started_at) VALUES (?, ?)", ["new@example.com", NOW]));
+    expect(isUniqueViolation(await rejection(deps.db.run("INSERT INTO trial_used (address_hash, trial_started_at) VALUES (?, ?)", [hash, NOW])))).toBe(true);
+    // The workspace's trial end is null unless set.
+    const { workspaceId } = await seedWorkspace(deps, "Acme");
+    expect(await deps.db.first("SELECT trial_ends_at FROM workspace WHERE id = ?", [workspaceId])).toEqual({ trial_ends_at: null });
   });
 
   it("slug and token hash are unique", async () => {

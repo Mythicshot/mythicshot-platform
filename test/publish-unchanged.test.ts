@@ -574,7 +574,7 @@ describe("what counts as unchanged", () => {
     for (const k of now) expect(old).not.toContain(k);
     expect(await publishedFiles(s)).toEqual([...now].sort());
 
-    expect(await before.migrate()).toEqual(["0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql"]);
+    expect(await before.migrate()).toEqual(["0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql", "0043_open_signup.sql"]);
     writes.keys.length = 0;
     await editCaption(s.deps, t.tour_id, 1, "Edited");
     await publishAll(s.deps, s.a.token, t.tour_id);
