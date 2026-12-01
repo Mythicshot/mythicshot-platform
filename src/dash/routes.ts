@@ -24,6 +24,8 @@ import { sessionCookiePresent } from "../sessions.ts";
 import { DASH_JS } from "./script.ts";
 import { DASH_CSS } from "./style.ts";
 import { TOURS_HTML, TOURS_HTML_NO_EMBED, TOURS_JS, TOURS_JS_NO_EMBED, toursCsp } from "./tours.ts";
+import { EDITOR_HTML, EDITOR_PATH, EDITOR_SCRIPT_PATH, EDITOR_STYLE_PATH, editorCsp } from "./editor.ts";
+import { EDITOR_CSS, EDITOR_JS } from "../editor/assets.ts";
 import { GIFS_HTML, GIFS_JS, IMAGES_HTML, IMAGES_JS } from "./media.ts";
 import { STORAGE_HTML, STORAGE_JS } from "./storage.ts";
 import { ADMIN_HTML, ADMIN_JS } from "./admin.ts";
@@ -158,7 +160,7 @@ function sendTo(path: "/tours" | "/signin"): Response {
  * `config.homeUrl` is the HOME_URL setting as checked at the start: the pages' brand links to it.
  * `config.sourceUrl` is the SOURCE_URL setting: the pages' source line links to it.
  */
-export function dashRoutes(app: Hono, config: Pick<Config, "homeUrl" | "sourceUrl" | "billing" | "hosts" | "embedding">): void {
+export function dashRoutes(app: Hono, config: Pick<Config, "homeUrl" | "sourceUrl" | "billing" | "hosts" | "embedding" | "siteHost">): void {
   const serve = (body: string, type: string) => () => new Response(body, { status: 200, headers: { ...ACCOUNT_PAGE_HEADERS, "content-type": type } });
   // A page is made when it is asked for, so a request makes only its own.
   const dressed = (html: string) => withHome(withSource(html, config.sourceUrl), config.homeUrl);
@@ -172,6 +174,12 @@ export function dashRoutes(app: Hono, config: Pick<Config, "homeUrl" | "sourceUr
     else app.get(p.path, page(p.html));
     app.get(p.script.path, serve(p.script.body, JS));
   }
+  // The tour editor (src/dash/editor.ts): one document for every tour id of the API's shape, made
+  // with no database call, under its own policy; any other path under /tours/ is the app's 404.
+  const editorHeaders = { ...ACCOUNT_PAGE_HEADERS, "content-security-policy": editorCsp(config), "content-type": HTML };
+  app.get("/tours/:id/edit", (c) => (EDITOR_PATH.test(new URL(c.req.url).pathname) ? new Response(dressed(EDITOR_HTML), { status: 200, headers: editorHeaders }) : c.notFound()));
+  app.get(EDITOR_SCRIPT_PATH, serve(EDITOR_JS, JS));
+  app.get(EDITOR_STYLE_PATH, serve(EDITOR_CSS, CSS));
   app.get("/dash/dash.css", serve(DASH_CSS, CSS));
   app.get("/dash/dash.js", serve(DASH_JS, JS));
   // The terms screen: its brand as every dashboard page's, through withHome.

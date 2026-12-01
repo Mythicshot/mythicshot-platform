@@ -62,14 +62,22 @@ export type DashTab = (typeof DASH_TABS)[number]["key"];
 
 /** The path of a page's own script: under /dash/, lower-case letters and hyphens. */
 const SCRIPT_PATH = /^\/dash\/[a-z][a-z-]*\.js$/;
+/** The path of a page's own stylesheet, when it has one besides the shared one: under /dash/, lower-case letters and hyphens. */
+const STYLE_PATH = /^\/dash\/[a-z][a-z-]*\.css$/;
 
 /**
  * The whole document of one dashboard page. `title` is the document's title (escaped);
  * `main` is the page's own body, fixed HTML from its module; `script` is the path of the
  * page's own script, loaded after the shared one.
  */
-export function dashHtml(opts: { title: string; active: DashTab; main: string; script: string }): string {
+export function dashHtml(opts: { title: string; active: DashTab; main: string; script: string; style?: string; mainClass?: string }): string {
   if (!SCRIPT_PATH.test(opts.script) || opts.script === "/dash/dash.js") throw new Error("a dashboard page's script is its own file under /dash/");
+  if (opts.style !== undefined && (!STYLE_PATH.test(opts.style) || opts.style === "/dash/dash.css")) throw new Error("a dashboard page's own stylesheet is its own file under /dash/");
+  if (opts.mainClass !== undefined && !/^[a-z][a-z-]*$/.test(opts.mainClass)) throw new Error("a class of letters and hyphens");
+  // A page with a stylesheet of its own (the tour editor, src/dash/editor.ts) links it after the shared one.
+  const style = opts.style !== undefined ? `
+<link rel="stylesheet" href="${opts.style}">` : "";
+  const mainClass = opts.mainClass !== undefined ? `page ${opts.mainClass}` : "page";
   if (!DASH_TABS.some((t) => t.key === opts.active)) throw new Error("no such tab");
   const tabs = DASH_TABS.map((t) => {
     const current = t.key === opts.active ? ' aria-current="page"' : "";
@@ -86,7 +94,7 @@ export function dashHtml(opts: { title: string; active: DashTab; main: string; s
 <meta name="referrer" content="no-referrer">
 <title>${escapeHtml(opts.title)}</title>
 ${FAVICON_LINKS}
-<link rel="stylesheet" href="/dash/dash.css">
+<link rel="stylesheet" href="/dash/dash.css">${style}
 <script src="/dash/dash.js" defer></script>
 <script src="${opts.script}" defer></script>
 </head>
@@ -96,7 +104,7 @@ ${FAVICON_LINKS}
   <nav class="nav">${tabs}</nav>
   <p class="who" id="dash-user"></p>
 </header>
-<main class="page">
+<main class="${mainClass}">
   <noscript><p class="message">This page needs JavaScript.</p></noscript>
   <p class="load" id="dash-load" role="status" aria-live="polite"></p>
 ${opts.main}

@@ -9,7 +9,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "npm run build:player && npm run build:docs && npm run build:node",
+    "build": "npm run build:player && npm run build:editor && npm run build:docs && npm run build:node",
     "build:node": "tsc -p tsconfig.build.json",
     "start": "node dist/node/entry.js",
     "dev": "wrangler dev",
@@ -21,6 +21,7 @@
     "test:container": "bash deploy/test-container.sh",
     "test:cpanel": "bash deploy/cpanel/test-cpanel.sh",
     "build:player": "node scripts/build-player.ts",
+    "build:editor": "node scripts/build-editor.ts",
     "build:docs": "node scripts/build-docs.ts",
     "build:brand": "node scripts/build-brand.ts",
     "setup:cloudflare": "node scripts/setup-cloudflare.ts",

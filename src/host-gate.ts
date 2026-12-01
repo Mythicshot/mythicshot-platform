@@ -215,6 +215,10 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "GET /": "app-redirect",
   "GET /tours": "app",
   "GET /dash/tours.js": "app",
+  // The tour editor (src/dash/editor.ts), its script and its stylesheet.
+  "GET /tours/:id/edit": "app",
+  "GET /dash/editor.js": "app",
+  "GET /dash/editor.css": "app",
   "GET /dash/dash.css": "app",
   "GET /dash/dash.js": "app",
   // The product's mark, shown by the dashboard's pages and the sign-in and invite pages.
