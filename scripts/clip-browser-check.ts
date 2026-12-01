@@ -9,7 +9,8 @@
 //     veryfast, CRF 20, yuv420p, faststart, crates/recording/src/export.rs), at 0.5, 1 and 1.5 times
 //     the source's bitrate and at the chosen rule, with SSIM and PSNR against the lossless master;
 // (d) time and peak memory for a 60-second 1080p30 clip end to end, with trim, cut, speed and scale;
-// (x) each browser's decoder on the other browsers' results of (a) and (d), once they exist.
+// (x) each browser's decoder on the other browsers' results of (a) and (d), once they exist;
+// (m) a 10-minute 720p30 clip near the 50 MB limit made again whole: time, peak memory, size (not in the default set).
 //
 // Everything is headless (scripts/headless.ts), on 127.0.0.1 at a port of its own, with its files in
 // the OS temp folder under dp-w4a-lab (kept between runs, so the clips are made once; delete it to
@@ -123,6 +124,8 @@ function makeClips(): void {
   make("app1080.mp4", ["-i", "master.mkv", ...app]);
   // (d) 60 s, 1080p30, as the app writes.
   make("long60.mp4", ["-f", "lavfi", "-i", scene(1920, 1080, 60), ...app]);
+  // (m) ten minutes of 720p30 at about 600 kbit/s: near the 50 MB limit, the longest clip the platform takes.
+  if (ONLY.has("m")) make("ten-minutes.mp4", ["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=600", "-c:v", "libx264", "-preset", "veryfast", "-b:v", "600k", "-maxrate", "700k", "-bufsize", "1400k", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]);
   // A clip with sound, to see it removed.
   make("sound.mp4", ["-f", "lavfi", "-i", scene(640, 360, 4), "-f", "lavfi", "-i", "sine=frequency=440:duration=4", ...app, "-c:a", "aac", "-shortest"]);
 }
@@ -222,6 +225,14 @@ async function main() {
             console.log(name, "c", label, JSON.stringify(c[label]));
           }
           r.c = c;
+        }
+        if (supported && ONLY.has("m")) {
+          const stop = watchMemory(page.profile);
+          const run = await page.evaluate(`window.lab.run("/clip/ten-minutes.mp4", ${JSON.stringify(none(600))}, ${MB50}, null, "m-${name}")`);
+          const peak = await stop();
+          const file = join(OUT, `m-${name}.mp4`);
+          r.m = { run, peakPrivateBytes: peak, ffprobe: existsSync(file) ? probe(file) : null, boxes: existsSync(file) ? boxes(file) : [] };
+          console.log(name, "m", JSON.stringify(r.m));
         }
         if (supported && ONLY.has("d")) {
           const edits = { start: 2 * S, end: 58 * S, cuts: [{ from: 20 * S, to: 30 * S }], speed: 1.5, scale: 0.75 };

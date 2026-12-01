@@ -63,6 +63,22 @@ import { sessionOf, withBilling } from "./fake-stripe.ts";
  *   rules forbid: the one read of the workspace's name is made to find nothing.
  */
 const NOT_EXERCISED: Readonly<Record<string, string>> = {
+  "GET /api/v1/media/{id}/file 200 video/mp4":
+    "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
+  "GET /api/v1/media/{id}/file 200 image/gif":
+    "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
+  "GET /api/v1/media/{id}/file 206 video/mp4":
+    "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
+  "GET /api/v1/media/{id}/file 206 image/gif":
+    "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
+  "GET /api/v1/media/{id}/file 402 editor_not_in_plan":
+    "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
+  "GET /api/v1/media/{id}/file 404 not_found":
+    "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
+  "GET /api/v1/media/{id}/file 416":
+    "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
+  "GET /api/v1/media/{id}/file 500 file_unavailable":
+    "a part of an online clip missing from storage, a fault the site never makes on its own; media-file.ts answers it before any byte",
   "DELETE /api/v1/admin/accounts/{id} 409 not_deleting":
     "a race: an undo that lands while the delete asks the payment service to cancel; it needs billing and a fake payment service that runs the undo mid-call, which test/billing-removal-rework.test.ts has (M1)",
 };
@@ -2423,7 +2439,7 @@ describe("the error codes in the code", () => {
     };
     const inCode = new Set<string>();
     let calls = 0;
-    for (const file of ["tours.ts", "uploads.ts", "publish.ts", "access.ts", "viewing.ts", "media-access.ts", "chapters.ts", "draft.ts", "draft-view.ts", "media-direct.ts", "steps-direct.ts"]) {
+    for (const file of ["tours.ts", "uploads.ts", "publish.ts", "access.ts", "viewing.ts", "media-access.ts", "chapters.ts", "draft.ts", "draft-view.ts", "media-direct.ts", "steps-direct.ts", "media-file.ts"]) {
       const literal = [...source(file).matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
       // Every call names its status and code in place, so none escapes this reading.
       expect(literal.length, `${file}: an apiError call without a literal status and code`).toBe([...source(file).matchAll(/\bapiError\(/g)].length);
@@ -2532,7 +2548,7 @@ describe("the error codes in the code", () => {
     expect(Object.keys(UNDOCUMENTED_ROUTES)).toEqual(expect.arrayContaining(["GET /api/v1/workspace/brand", "PUT /api/v1/workspace/brand", "GET /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/logo", "DELETE /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/stamp"]));
     // These are the only modules that answer with apiError (src/http.ts defines it).
     const callers = Object.keys(SOURCES).filter((path) => /\bapiError\(/.test(SOURCES[path])).sort();
-    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
+    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media-file.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
 
     // The one refusal that carries numbers is built in src/usage.ts, as plain JSON with its
     // status and code in place; nothing else there answers an error.
