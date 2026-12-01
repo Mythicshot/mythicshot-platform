@@ -60,10 +60,10 @@ export const SIGNUP_SAYS = {
 
 /** The fixed log lines of open sign-up. None holds an address, a code or a count. */
 export const SIGNUP_LINES = {
-  network: "signup: a network asked for more links than its limit; none was sent",
+  network: "signup: a network asked for more sign-up links than its limit; none was sent",
   domain: "signup: a mail domain was asked more sign-up links than its daily limit; none was sent",
   unknownNetwork: "signup: a sign-up link was asked from a network the site cannot tell, so none was sent. Behind a proxy, set CLIENT_ADDRESS_HEADER.",
-  hour: "signup: the hourly limit of sign-up mails was reached; none was sent",
+  hour: "signup: the hourly limit of link mails was reached; none was sent",
   mailFailed: "mail: a sign-up mail could not be sent",
 } as const;
 

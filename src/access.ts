@@ -100,6 +100,7 @@ import { beforeCreditLineToo, creditSql } from "./credit.ts";
 import { brandLevels, brandSql } from "./workspace-brand.ts";
 import type { BrandLevel } from "./brand-db.ts";
 import { linksUpSql } from "./removal-rules.ts";
+import { trialEndToo } from "./billing-rules.ts";
 import { requireAuth, type Auth } from "./auth.ts";
 import { metered, SUBREQUEST_BUDGET } from "./budget.ts";
 import { apiError, json } from "./http.ts";
@@ -217,14 +218,19 @@ export async function tourForServing(deps: Deps, ref: { slug: string } | { id: s
   if (typeof value !== "string" || !(bySlug ? SLUG : TOUR_ID).test(value)) return null;
   type Row = { id: string; slug: string; workspace_id: string; access: Access; status: string; data: string | null; switching: number; enabled: number; live_keys: string; credit: number | null; brand: unknown };
   const sql = (column: boolean, brand: boolean | BrandLevel = column) =>
-    servedSql(bySlug ? "slug" : "id", linksUpSql(deps.config, "t.workspace_id", deps.now()), creditSql(deps.config, "t.workspace_id", column), brandSql(deps.config, "t.workspace_id", brand));
+    servedSql(bySlug ? "slug" : "id", linksUpSql(deps.config, "t.workspace_id", deps.now(), withEnd), creditSql(deps.config, "t.workspace_id", column), brandSql(deps.config, "t.workspace_id", brand));
   // On a database migration 0031 has not reached, the same call without the switch (src/credit.ts);
   // on one 0032 has not reached, without the brand, and on one 0033 has not reached, without the
   // own stamp (brandLevels, src/brand-db.ts).
-  const row = await beforeCreditLineToo(
-    () => brandLevels((level) => deps.db.first<Row>(sql(true, level), [value])),
-    () => deps.db.first<Row>(sql(false), [value]),
-  );
+  // A database migration 0044 has not reached has no trial end of its own: all of it again without it (trialEndToo).
+  let withEnd = true;
+  const row = await trialEndToo((w) => {
+    withEnd = w;
+    return beforeCreditLineToo(
+      () => brandLevels((level) => deps.db.first<Row>(sql(true, level), [value])),
+      () => deps.db.first<Row>(sql(false), [value]),
+    );
+  });
   if (row === null) return null;
   const published = row.status === "published" && row.data !== null;
   let pictures: Map<string, ServedPicture> | null = null;
