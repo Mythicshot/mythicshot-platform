@@ -235,6 +235,30 @@ describe("preview: the draft as a viewer would see it", SLOW, () => {
     expect((await preview(deps, sa, fresh.tour_id)).status).toBe(200);
   });
 
+  it("with two addresses the preview on the app address loads the player's script and stylesheet from the app address itself, as its policy allows", async () => {
+    const ctx = await makeDeps({ retiredGraceMs: 0, hosts: { tours: "tours.example.com", app: "app.example.com" } });
+    const APP = "https://app.example.com";
+    await seedAccount(ctx.deps, { admin: true });
+    const a: Account = await seedAccount(ctx.deps);
+    const s = await sessionOf(ctx.deps, a.userId);
+    const headers = { ...s.headers, origin: APP };
+    const t = await smallTour(ctx.deps, a.token, [1]);
+    const r = await send(ctx.deps, "GET", `/tours/${t.tour_id}/preview`, { headers, origin: APP });
+    expect(r.status, r.text).toBe(200);
+    const script = /<script src="([^"]+)" defer><\/script>/.exec(r.text)![1];
+    const sheets = [...r.text.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map((m) => m[1]);
+    expect(sheets).toEqual([PLAYER_CSS_PATH, "/dash/preview.css"]);
+    const csp = r.headers.get("content-security-policy")!;
+    expect(csp).toContain(`script-src ${APP}${script};`);
+    expect(csp).toContain(`style-src ${APP}${PLAYER_CSS_PATH} ${APP}/dash/preview.css;`);
+    for (const path of [script, ...sheets]) {
+      const f = await send(ctx.deps, "GET", path, { origin: APP });
+      expect([f.status, path]).toEqual([200, path]);
+    }
+    // The player's files stay on the tours address too, where the public pages load them.
+    expect((await send(ctx.deps, "GET", script, { origin: "https://tours.example.com" })).status).toBe(200);
+  });
+
   it("answers another workspace's tour exactly as one that does not exist, refuses anyone but a signed-in person, and sends a workspace without a paid plan to the editor's lock line", async () => {
     const ctx = await setup({ billing: true });
     const { deps, a, b, sa } = ctx;

@@ -2,7 +2,7 @@
 // recorded and merged, what an undo and a redo give back, what cuts the history, what a draft read
 // again for a conflict drops, and the keyboard rule.
 import { describe, expect, it } from "vitest";
-import { MAX_ENTRIES, MERGE_MS, createHistory, fieldKey, shortcutOf, typesText } from "../src/editor/history.ts";
+import { MAX_ENTRIES, MERGE_MS, createHistory, fieldKey, typesText } from "../src/editor/history.ts";
 import type { Target } from "../src/editor/queue.ts";
 import { changesText } from "../src/editor/words.ts";
 
@@ -185,8 +185,8 @@ describe("the Publish dialog's list of changes, in words", () => {
       "2 steps: card changed",
       "1 step: pulse moved",
       "4 steps: spotlight changed",
-      "1 step: notes changed",
-      "2 steps: settings changed",
+      "1 step: notes moved or restyled",
+      "2 steps: zoom or click anywhere changed",
       "1 step added",
       "2 steps removed",
       "Steps: order changed",
@@ -203,29 +203,15 @@ describe("the Publish dialog's list of changes, in words", () => {
   });
 });
 
-describe("history: the keyboard rule", () => {
-  const key = (k: string, mods: Partial<{ ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; isComposing: boolean; repeat: boolean }> = {}) => ({ key: k, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...mods });
-
-  it("Ctrl or Cmd with Z undoes; with Shift and Z, or Y, redoes", () => {
-    expect(shortcutOf(key("z", { ctrlKey: true }), false)).toBe("undo");
-    expect(shortcutOf(key("Z", { metaKey: true }), false)).toBe("undo");
-    expect(shortcutOf(key("Z", { ctrlKey: true, shiftKey: true }), false)).toBe("redo");
-    expect(shortcutOf(key("y", { ctrlKey: true }), false)).toBe("redo");
-    expect(shortcutOf(key("Y", { metaKey: true }), false)).toBe("redo");
-  });
-
-  it("nothing in a field that types text (its own undo first), with Alt, while composing, held down, or without Ctrl or Cmd", () => {
-    expect(shortcutOf(key("z", { ctrlKey: true }), true)).toBeNull();
-    expect(shortcutOf(key("z", { ctrlKey: true, altKey: true }), false)).toBeNull();
-    expect(shortcutOf(key("z", { ctrlKey: true, isComposing: true }), false)).toBeNull();
-    expect(shortcutOf(key("z", { ctrlKey: true, repeat: true }), false)).toBeNull();
-    expect(shortcutOf(key("z"), false)).toBeNull();
-    expect(shortcutOf(key("y", { ctrlKey: true, shiftKey: true }), false)).toBeNull();
-    expect(shortcutOf(key("x", { ctrlKey: true }), false)).toBeNull();
-  });
-
+describe("history: what types text", () => {
   it("text boxes, text areas and parts typed on in place type text; sliders, boxes to tick, lists, colours and buttons do not", () => {
     for (const e of [{ tagName: "INPUT", type: "text" }, { tagName: "input", type: "URL" }, { tagName: "INPUT" }, { tagName: "TEXTAREA" }, { tagName: "DIV", isContentEditable: true }]) expect(typesText(e), JSON.stringify(e)).toBe(true);
     for (const e of [{ tagName: "INPUT", type: "range" }, { tagName: "INPUT", type: "checkbox" }, { tagName: "INPUT", type: "color" }, { tagName: "SELECT" }, { tagName: "BUTTON" }, { tagName: "DIV", isContentEditable: false }, null]) expect(typesText(e), JSON.stringify(e)).toBe(false);
+  });
+
+  it("a batch keeps its name", () => {
+    const h = createHistory();
+    h.batch(() => h.record(step(S1), { zoom: null }, { zoom: true }, 0), 0, "Copy to all steps");
+    expect(h.undo()!.label).toBe("Copy to all steps");
   });
 });

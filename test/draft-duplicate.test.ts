@@ -84,7 +84,7 @@ async function smallTour(deps: Deps, token: string, pics: number[], title = "Sma
 }
 
 describe("duplicate: the copy", SLOW, () => {
-  it("puts a copy right after its source, with an id of its own and every field copied, sharing the picture's file; the revision moves on by one", async () => {
+  it("puts a copy right after its source, with an id of its own and every field copied, sharing the picture's file and counting its bytes as any step does; the revision moves on by one", async () => {
     const ctx = await setup();
     const { deps, a, sa } = ctx;
     const first = await uploadTour(deps, a.token, clone(v3));
@@ -118,9 +118,10 @@ describe("duplicate: the copy", SLOW, () => {
     const pic = await send(deps, "GET", copy.image, opts(a));
     expect([pic.status, pic.headers.get("cache-control")]).toEqual([200, "private, no-store"]);
     expect(pic.bytes).toEqual(stepImage(v3.steps[0]));
-    // The shared file is counted once: the allowance and the tour's size stay as they were.
-    expect((await usage(deps, a.token)).used_bytes).toBe(usedBefore);
-    expect((await largest(deps, a.token)).tours[0].bytes).toBe(sizeBefore);
+    // The copy counts its picture's bytes, as every step does (a publish copies one live file per step).
+    const bytes = (await deps.db.first<{ b: number }>("SELECT bytes AS b FROM step WHERE id = ?", [s1.id]))!.b;
+    expect((await usage(deps, a.token)).used_bytes).toBe(usedBefore + bytes);
+    expect((await largest(deps, a.token)).tours[0].bytes).toBe(sizeBefore + bytes);
     // The copy is a step like any other: its own fields change alone.
     const edited = await editStep(deps, a, tourId, copy.id, { revision: r.json.revision, card: { title: "Only the copy" } });
     expect(edited.status, edited.text).toBe(200);
@@ -209,9 +210,10 @@ describe("duplicate: the shared file", SLOW, () => {
     const dup = await duplicate(deps, a, t.tour_id, s1, { revision: d.revision });
     expect(dup.status, dup.text).toBe(201);
     const copy = dup.json.step.id as string;
-    expect((await usage(deps, a.token)).used_bytes).toBe(2 * 120);
+    // Before the copy two steps of 120 bytes, after it three: the copy counts as any step does.
+    expect((await usage(deps, a.token)).used_bytes).toBe(3 * 120);
 
-    // The source goes: the copy still uses the file, so nothing is queued or deleted, and the count stays.
+    // The source goes: the copy still uses the file, so nothing is queued or deleted; its own bytes are freed.
     const one = await setSteps(deps, a, t.tour_id, t.chapter_id, { revision: dup.json.revision, steps: [copy, s2] });
     expect(one.status, one.text).toBe(200);
     expect(await deps.db.all("SELECT * FROM replaced_object")).toEqual([]);
@@ -244,7 +246,7 @@ describe("duplicate: the shared file", SLOW, () => {
     expect((await usage(deps, a.token)).used_bytes).toBe(120);
   });
 
-  it("a tour's size and the workspace's count take a file two steps share once, however many steps share it", async () => {
+  it("a tour's size and the workspace's count take every step's bytes, copies included, as before this card", async () => {
     const ctx = await setup();
     const { deps, a } = ctx;
     const t = await smallTour(deps, a.token, [1, 2, 3]);
@@ -259,9 +261,9 @@ describe("duplicate: the shared file", SLOW, () => {
     }
     d = (await readDraft(deps, a, t.tour_id)).json;
     expect(d.chapters[0].steps).toHaveLength(6);
-    expect((await usage(deps, a.token)).used_bytes).toBe(4 * 120);
+    expect((await usage(deps, a.token)).used_bytes).toBe(7 * 120);
     const sizes = new Map(((await largest(deps, a.token)).tours as Json[]).map((x) => [x.id, x.bytes]));
-    expect([sizes.get(t.tour_id), sizes.get(other.tour_id)]).toEqual([3 * 120, 120]);
+    expect([sizes.get(t.tour_id), sizes.get(other.tour_id)]).toEqual([6 * 120, 120]);
   });
 });
 
@@ -331,7 +333,7 @@ describe("duplicate: publishing and the Windows app", SLOW, () => {
     expect((await usage(deps, a.token)).used_bytes).toBe(2 * 120);
   });
 
-  it("a replace that reuses the shared picture keeps the file, and its create is held to the growth of the chapter with the file counted once", async () => {
+  it("a replace that reuses the shared picture keeps the file, and its create is held to the growth of the chapter, every step counted", async () => {
     const ctx = await setup();
     const { deps, a } = ctx;
     const t = await smallTour(deps, a.token, [1, 2]);
@@ -340,7 +342,7 @@ describe("duplicate: publishing and the Windows app", SLOW, () => {
     const shared = (await keyOf(deps, s1))!;
     const dup = await duplicate(deps, a, t.tour_id, s1, { revision: d.revision });
     expect(dup.status).toBe(201);
-    // Room for one more picture than the workspace uses now (two files, the shared one once).
+    // The allowance is exactly what the three steps (the copy among them) use now.
     await deps.db.run("UPDATE workspace SET storage_allowance_bytes = ? WHERE id = ?", [3 * 120, a.workspaceId]);
     const target = { kind: "replace", tour_id: t.tour_id, chapter_id: t.chapter_id };
     const create = async (pics: number[]) => {
@@ -348,10 +350,10 @@ describe("duplicate: publishing and the Windows app", SLOW, () => {
       const sha256 = await Promise.all(pics.map((p, i) => sha256Hex(stepImage(m.steps[i], p))));
       return { m, r: await send(deps, "POST", "/api/v1/uploads", { token: a.token, body: JSON.stringify({ manifest: m, target, sha256 }), headers: JSON_HEADERS }) };
     };
-    // Two new pictures beside the shared one: the chapter grows by two files, past the allowance.
+    // Four steps for three: the chapter grows by one step, past the allowance.
     const over = await create([1, 7, 8, 9]);
     expect([over.r.status, over.r.json.error]).toEqual([413, "storage_full"]);
-    // One new picture beside the shared one and another: the chapter grows by one file, which fits.
+    // Three steps for three: no growth, which fits.
     const fits = await create([1, 7, 8]);
     expect(fits.r.status, fits.r.text).toBe(201);
     for (const n of [2, 3]) expect((await putStep(deps, a.token, fits.r.json.upload_id, n, stepImage(fits.m.steps[n - 1], [1, 7, 8][n - 1]))).status).toBe(204);
@@ -359,5 +361,59 @@ describe("duplicate: publishing and the Windows app", SLOW, () => {
     expect(done.status, done.text).toBe(201);
     expect(await ctx.draftKeys()).toContain(shared);
     expect((await usage(deps, a.token)).used_bytes).toBe(3 * 120);
+  });
+});
+
+describe("duplicate: the storage allowance", SLOW, () => {
+  it("a copy needs room for its picture's bytes, as a step upload does: refused with storage_full when there is none, changing nothing; with room it is made", async () => {
+    const ctx = await setup();
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1, 2]);
+    const d = (await readDraft(deps, a, t.tour_id)).json;
+    const s1 = d.chapters[0].steps[0].id;
+    // Exactly what the workspace uses: no room for one more step of 120 bytes.
+    await deps.db.run("UPDATE workspace SET storage_allowance_bytes = ? WHERE id = ?", [2 * 120, a.workspaceId]);
+    const snap = await everything(ctx);
+    const full = await duplicate(deps, a, t.tour_id, s1, { revision: d.revision });
+    expect(full.status, full.text).toBe(413);
+    expect(full.json).toEqual({
+      error: "storage_full",
+      detail: "this copy of a step needs 120 bytes of room, but the workspace has 0 bytes left of its 240 bytes allowance. Nothing was copied. Delete what you no longer need, or ask the site's admin for more room",
+      used_bytes: 240,
+      allowance_bytes: 240,
+      needed_bytes: 120,
+    });
+    expect(await everything(ctx)).toEqual(snap);
+    // Room for one more: made, and counted.
+    await deps.db.run("UPDATE workspace SET storage_allowance_bytes = ? WHERE id = ?", [3 * 120, a.workspaceId]);
+    const made = await duplicate(deps, a, t.tour_id, s1, { revision: d.revision });
+    expect(made.status, made.text).toBe(201);
+    expect((await usage(deps, a.token)).used_bytes).toBe(3 * 120);
+    // And no room for another.
+    const again = await duplicate(deps, a, t.tour_id, s1, { revision: made.json.revision });
+    expect([again.status, again.json.error]).toEqual([413, "storage_full"]);
+  });
+
+  it("a room check that fails inside the batch (another change took the room between the check and the copy) refuses with storage_full and changes nothing", async () => {
+    const ctx = await setup();
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1, 2]);
+    const d = (await readDraft(deps, a, t.tour_id)).json;
+    const s1 = d.chapters[0].steps[0].id;
+    await deps.db.run("UPDATE workspace SET storage_allowance_bytes = ? WHERE id = ?", [3 * 120, a.workspaceId]);
+    // The room is taken right after the route's own check: the batch's guard must refuse.
+    const batch = deps.db.batch.bind(deps.db);
+    let once = true;
+    deps.db.batch = async (stmts) => {
+      if (once && stmts.some((s) => s.sql.includes("INSERT INTO step"))) {
+        once = false;
+        await deps.db.run("UPDATE workspace SET storage_allowance_bytes = ? WHERE id = ?", [2 * 120, a.workspaceId]);
+      }
+      return batch(stmts);
+    };
+    const snap = { ...(await everything(ctx)), workspace: null };
+    const r = await duplicate(deps, a, t.tour_id, s1, { revision: d.revision });
+    expect([r.status, r.json.error]).toEqual([413, "storage_full"]);
+    expect({ ...(await everything(ctx)), workspace: null }).toEqual(snap);
   });
 });

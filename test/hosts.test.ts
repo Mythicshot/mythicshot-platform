@@ -261,7 +261,8 @@ const ROWS: Record<string, Row> = {
   "GET /terms": page("/terms"),
   "GET /dash/terms.js": page("/dash/terms.js"),
   "GET /p/:name": { method: "GET", path: `/p/${"0123456789abcdef".repeat(2)}.png`, one: 404, tours: 404, app: 308, unknown: 421, img: 404 },
-  "GET /:file{player(?:\\.[0-9a-f]{16})?\\.(?:js|css)}": { method: "GET", path: "/player.js", one: 200, tours: 200, app: 404, unknown: 421, img: 404 },
+  // The player's script and stylesheet: public files, on both addresses (the editor's preview on the app address loads them there, src/draft-view.ts).
+  "GET /:file{player(?:\\.[0-9a-f]{16})?\\.(?:js|css)}": { method: "GET", path: "/player.js", one: 200, tours: 200, app: 200, unknown: 421, img: 404 },
   "GET /t/:slug": { method: "GET", path: "/t/no-such-tour", one: 404, tours: 404, app: 308, unknown: 421, img: 404 },
   // A restricted tour's pictures and the pages around it (src/restricted.ts): on the tours
   // address only, like the viewer cookie they read; 404 on the app and img addresses.
@@ -533,7 +534,7 @@ describe("the host-routing matrix", () => {
     for (const key of KEYS) if (key !== DOCS_PAGE_KEY && key !== ROOT_KEY) expect(answers[key].headers.get("location"), key).toBeNull();
   });
 
-  it("the app address answers the token API and health, redirects tour pages and pictures, and has no wizard and no player files", async () => {
+  it("the app address answers the token API and health, redirects tour pages and pictures, has no wizard, and serves the player's files for the editor's preview", async () => {
     const { deps } = await twoAddress();
     const answers = await column(deps, APP);
     expect(statuses(answers)).toEqual(expected("app"));
@@ -544,7 +545,8 @@ describe("the host-routing matrix", () => {
     expect(answers["GET /healthz"].status).toBe(200);
     for (const key of ADMIN_KEYS) expect([answers[key].status, answers[key].text], key).toEqual([404, NOT_FOUND]);
     for (const key of ["GET /t/:slug", "GET /p/:name"]) expectRedirect(answers[key], TOURS + ROWS[key].path, key);
-    for (const key of [...WIZARD_KEYS, PLAYER_KEY]) expectNotHere(answers[key], key);
+    for (const key of WIZARD_KEYS) expectNotHere(answers[key], key);
+    expect(answers[PLAYER_KEY].headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     // The documentation page, its files, the description and the sign-in pages answer here, and none of them redirects.
     for (const key of [DOCS_PAGE_KEY, ...DOCS_FILE_KEYS, ...DESCRIPTION_KEYS, ...PAGE_KEYS, ...DASH_KEYS]) {
       expect(answers[key].status, key).toBe(200);
