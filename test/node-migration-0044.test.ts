@@ -40,6 +40,10 @@ describe("migration 0044", () => {
         // A site with billing, whose workspace is on its trial, at the version before.
         const deps: Deps = { db, drafts: new NodeFileStore(join(root, "drafts")), pub: new NodeFileStore(join(root, "public")), config: { publicImageBase: "", setupCode: null, billing: BILLING }, now: () => T0 };
         const { workspaceId } = await createWorkspace(deps, "Acme", "owner@example.com");
+        // Two names that collide once hyphens are removed, written before the rule existed: the migration keeps both.
+        await createWorkspace(deps, "Beta", "beta@example.com");
+        await db.run("UPDATE user SET username = 'mara' WHERE email = 'owner@example.com'");
+        await db.run("UPDATE user SET username = 'ma-ra' WHERE email = 'beta@example.com'");
 
         const dump = async () => {
           const out: Record<string, unknown[]> = {};
@@ -70,7 +74,10 @@ describe("migration 0044", () => {
         await expect(db.run("INSERT INTO signup_code (hash, email, created_at, expires_at) VALUES (?, 'A@example.com', 1, 2)", ["a".repeat(64)])).rejects.toThrow(/CHECK/);
         await expect(db.run("INSERT INTO signup_code (hash, email, created_at, expires_at) VALUES ('dpn_x', 'a@example.com', 1, 2)")).rejects.toThrow(/CHECK/);
         await expect(db.run("INSERT INTO signup_code (hash, email, created_at, expires_at) VALUES (?, 'a@example.com', 2, 2)", ["a".repeat(64)])).rejects.toThrow(/CHECK/);
-        await expect(db.run("INSERT INTO trial_used (address_hash, trial_started_at) VALUES ('owner@example.com', 1)")).rejects.toThrow(/CHECK/);
+        await expect(db.run("INSERT INTO trial_used (address_hash, trial_started_at, expires_at) VALUES ('owner@example.com', 1, 2)")).rejects.toThrow(/CHECK/);
+        await expect(db.run("INSERT INTO trial_used (address_hash, trial_started_at, expires_at) VALUES (?, 2, 2)", ["a".repeat(64)])).rejects.toThrow(/CHECK/);
+        // The username guards leave rows that already collide as they are, and refuse a new collision.
+        expect(await db.all("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'user_username_plain_%' ORDER BY name")).toEqual([{ name: "user_username_plain_insert" }, { name: "user_username_plain_update" }]);
 
         // A second application stops at its first statement.
         const again = join(root, "again");

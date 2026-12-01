@@ -54,6 +54,7 @@
 import { describe, expect, it } from "vitest";
 import { makeDeps } from "#harness";
 import { createApp } from "../src/app.ts";
+import { setClientAddress } from "../src/client.ts";
 import { hashToken, newId, newToken } from "../src/auth.ts";
 import { EXPORT_PATH, FAILURE_SENTENCE, TICKET_MS } from "../src/export.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
@@ -1996,7 +1997,10 @@ describe("one workspace against another", () => {
     const w = await build();
     const { deps, a, b } = w;
     withSignup(deps);
-    const post = (path: string, json: unknown, credential: Credential = { token: null }) => fire(deps, { method: "POST", path, json, headers: { origin: ORIGIN, "user-agent": "Mozilla/5.0 Firefox/132.0" } }, credential);
+    // From a network the site can tell: open sign-up mails nothing and refuses its page's requests otherwise.
+    const fromNet = (d: Deps) => ({ fetch: (req: Request) => (setClientAddress(req, "203.0.113.77"), createApp(d).fetch(req)) });
+    const post = (path: string, json: unknown, credential: Credential = { token: null }) =>
+      send(deps, "POST", path, { app: fromNet, token: credential.token, body: JSON.stringify(json), headers: { ...JSON_HEADERS, origin: ORIGIN, "user-agent": "Mozilla/5.0 Firefox/132.0", ...credential.headers } });
     const before = { a: await snapshotOf(deps, a, w.keys), b: await snapshotOf(deps, b, w.keys) };
     // A link for a new address; any credential on the page's two requests is refused, and nothing is made.
     expect((await post("/api/v1/signin/request", { email: "signed-up@example.com" })).status).toBe(200);

@@ -1540,7 +1540,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
   });
 
   it("every answer of open sign-up is as documented", async () => {
-    // One address, with the host name links use, and sign-up open with room for one account a day.
+    // One address, with the host name links use, and sign-up open with room for two accounts a day.
     const { deps, mail } = await makeDeps({ siteHost: "tours.example.com", signup: { dailyLimit: 2 } });
     deps.now = () => 1_800_000_000_000;
     const api = client(deps);
@@ -1551,13 +1551,21 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const SITE = "https://tours.example.com";
     const page = { "content-type": JSON_TYPE, origin: SITE };
     const cookie = `${SESSION_COOKIE}=${made.secret}`;
+    // Every request from a network the site can tell, each its own unless a test means them to share one.
+    let n = 0;
+    const own = () => {
+      n += 1;
+      const address = `11.9.${n >> 8}.${n & 255}`;
+      return (d: Deps) => ({ fetch: (req: Request) => (setClientAddress(req, address), createApp(d).fetch(req)) });
+    };
     const network = (d: Deps) => ({ fetch: (req: Request) => (setClientAddress(req, "203.0.113.61"), createApp(d).fetch(req)) });
+    const nowhere = (d: Deps) => ({ fetch: (req: Request) => (setClientAddress(req, null), createApp(d).fetch(req)) });
     const askFor = async (email: string) => {
-      expect((await api.call("POST", "/api/v1/signin/request", { body: JSON.stringify({ email }), headers: page })).json).toEqual({ ok: true });
+      expect((await api.call("POST", "/api/v1/signin/request", { app: own(), body: JSON.stringify({ email }), headers: page })).json).toEqual({ ok: true });
       return (mail.sent[mail.sent.length - 1]?.text.match(/dpn_[0-9a-f]{40}/) ?? [""])[0];
     };
-    const check = (body: unknown, more: Opts = {}) => api.call("POST", "/api/v1/signup/check", { ...more, body: typeof body === "string" ? body : JSON.stringify(body), headers: { ...page, ...more.headers } });
-    const complete = (body: unknown, more: Opts = {}) => api.call("POST", "/api/v1/signup/complete", { ...more, body: typeof body === "string" ? body : JSON.stringify(body), headers: { ...page, ...more.headers } });
+    const check = (body: unknown, more: Opts = {}) => api.call("POST", "/api/v1/signup/check", { app: own(), ...more, body: typeof body === "string" ? body : JSON.stringify(body), headers: { ...page, ...more.headers } });
+    const complete = (body: unknown, more: Opts = {}) => api.call("POST", "/api/v1/signup/complete", { app: own(), ...more, body: typeof body === "string" ? body : JSON.stringify(body), headers: { ...page, ...more.headers } });
     const dead = "dpn_" + "0".repeat(40);
 
     const code = await askFor("first@example.com");
@@ -1565,6 +1573,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await check("{"), 400, "bad_request");
     refused(await check({ code }, { token: admin.token }), 400, "credentials_not_allowed");
     refused(await check({ code }, { headers: { origin: "https://evil.example.net" } }), 403, "bad_origin");
+    refused(await check({ code }, { app: nowhere }), 403, "network_unknown");
     refused(await check({ code: dead }), 404, "signup_invalid");
     refused(await check({ code }, { headers: { cookie } }), 409, "signed_in");
     refused(await complete("[]"), 400, "bad_request");
@@ -1572,6 +1581,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await complete({ code, username: "Bad_Name" }), 400, "bad_username");
     refused(await complete({ code, username: "admin" }), 400, "reserved_username");
     refused(await complete({ code, username: "fresh" }, { headers: { origin: "https://evil.example.net" } }), 403, "bad_origin");
+    refused(await complete({ code, username: "fresh" }, { app: nowhere }), 403, "network_unknown");
     refused(await complete({ code: dead, username: "fresh" }), 404, "signup_invalid");
     refused(await complete({ code, username: "fresh" }, { headers: { cookie } }), 409, "signed_in");
     refused(await complete({ code, username: "member" }), 409, "username_taken");
@@ -1583,11 +1593,16 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     await deps.db.run("UPDATE user SET email = 'late@example.com' WHERE id = ?", [member.userId]);
     refused(await check({ code: late }), 409, "has_account");
     refused(await complete({ code: late, username: "late" }), 409, "has_account");
-    // The day's accounts used up: the second of two, then a link mailed before.
+    // The day's accounts used up: the second of two, then a link mailed before, at the look-up and the making.
     const second = await askFor("second@example.com");
     const third = await askFor("third@example.com");
     expect((await complete({ code: second, username: "second" })).status).toBe(200);
+    refused(await check({ code: third }), 409, "signup_paused");
     refused(await complete({ code: third, username: "third" }), 409, "signup_paused");
+    // A site that takes no account at all (SIGNUP_DAILY_LIMIT=0).
+    deps.config = { ...deps.config, signup: { dailyLimit: 0 } };
+    refused(await check({ code: third }), 409, "signup_closed");
+    refused(await complete({ code: third, username: "third" }), 409, "signup_closed");
     // The network's number.
     for (let i = 0; i < 30; i++) await check({ code: dead }, { app: network });
     refused(await check({ code: dead }, { app: network }), 429, "rate_limited");

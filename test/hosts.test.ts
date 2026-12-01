@@ -5,6 +5,7 @@ import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
 import { makeDeps, seedWorkspace } from "#harness";
 import { createApp } from "../src/app.ts";
+import { setClientAddress } from "../src/client.ts";
 import { DASH_LINK_PAGES, DASH_PAGES, TERMS_PAGE } from "../src/dash/routes.ts";
 import { BILLING_ROUTE_KEYS, withBilling } from "./fake-stripe.ts";
 import { SIGNUP_ROUTE_KEYS, withSignup } from "./signup-kit.ts";
@@ -497,7 +498,8 @@ describe("the host-routing matrix", () => {
       expect(HOST_RULES[key], key).toBe("app");
       const [method, path] = key.split(" ");
       const body = method === "POST" ? { body: JSON.stringify({ code: "dpn_" + "0".repeat(40), username: "newcomer" }), headers: { "content-type": "application/json", origin: APP, "sec-fetch-site": "same-origin" } } : {};
-      const onApp = await send(deps, method, path, { origin: APP, ...body });
+      // From a network the site can tell: open sign-up refuses a caller whose network it cannot (test/signup.test.ts).
+      const onApp = await send(deps, method, path, { origin: APP, ...body, app: (d) => ({ fetch: (req: Request) => (setClientAddress(req, "203.0.113.88"), createApp(d).fetch(req)) }) });
       expect(onApp.status, key).toBe(method === "POST" ? 404 : 200);
       if (method === "POST") expect(onApp.json.error, key).toBe("signup_invalid");
       expectNotHere(await send(deps, method, path, { origin: TOURS, ...body }), key);
