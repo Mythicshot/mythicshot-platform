@@ -143,9 +143,9 @@ function parse<T>(text: string | null): T | null {
 type TourCols = { spotlight_dim: number | null; theme: string | null; t_zoom: string | null; cover: string | null; cta: string | null; end_card: string | null; autoplay: string | null; logo_key: string | null; logo_type: "png" | "jpg" | null };
 const TOUR_COLS = "t.spotlight_dim, t.theme, t.zoom AS t_zoom, t.cover, t.cta, t.end_card, t.autoplay, t.logo_key, t.logo_type";
 /** A step's columns a draft read takes. */
-type StepCols = { s_id: string | null; width: number; height: number; click_x: number | null; click_y: number | null; recorded_x: number | null; recorded_y: number | null; spotlight: string | null; notes: string | null; card: string | null; advance: string | null; s_zoom: number | null };
+export type StepCols = { s_id: string | null; width: number; height: number; click_x: number | null; click_y: number | null; recorded_x: number | null; recorded_y: number | null; spotlight: string | null; notes: string | null; card: string | null; advance: string | null; s_zoom: number | null };
 /** The step's columns; `recorded` false, on a database migration 0039 has not reached, reads its recorded click as null (beforeRecordedToo). */
-const stepCols = (recorded: boolean) =>
+export const stepCols = (recorded: boolean) =>
   `s.id AS s_id, s.width, s.height, s.click_x, s.click_y, ${recorded ? "s.recorded_x, s.recorded_y" : "NULL AS recorded_x, NULL AS recorded_y"}, s.spotlight, s.notes, s.card, s.advance, s.zoom AS s_zoom`;
 
 const BEFORE_RECORDED = /(?:(?:^|: )no such column: (?:s\.)?recorded_[xy])(?:$|:| at offset |\s)/;
@@ -154,7 +154,7 @@ const BEFORE_RECORDED = /(?:(?:^|: )no such column: (?:s\.)?recorded_[xy])(?:$|:
  * A read with the recorded click, and on a database migration 0039 has not reached (the code
  * started before its migrations ran) the same read without it. Any other failure is a failure.
  */
-async function beforeRecordedToo<T>(read: (recorded: boolean) => Promise<T>): Promise<T> {
+export async function beforeRecordedToo<T>(read: (recorded: boolean) => Promise<T>): Promise<T> {
   try {
     return await read(true);
   } catch (err) {
@@ -181,7 +181,7 @@ function settingsOf(t: TourCols): TourSettings {
 
 const logoOf = (t: TourCols): Draft["logo"] => (t.logo_key !== null && (t.logo_type === "png" || t.logo_type === "jpg") ? `logo.${t.logo_type}` : null);
 
-function fieldsOf(s: StepCols): StepFields {
+export function fieldsOf(s: StepCols): StepFields {
   return {
     click: s.click_x === null || s.click_y === null ? null : { x: s.click_x, y: s.click_y },
     spotlight: parse<Box>(s.spotlight),
@@ -193,7 +193,7 @@ function fieldsOf(s: StepCols): StepFields {
 }
 
 const imagePath = (tourId: string, stepId: string) => `/api/v1/tours/${tourId}/steps/${stepId}/image`;
-const stepOf = (tourId: string, s: StepCols & { s_id: string }): DraftStep => ({
+export const stepOf = (tourId: string, s: StepCols & { s_id: string }): DraftStep => ({
   id: s.s_id,
   width: s.width,
   height: s.height,
@@ -234,7 +234,7 @@ export async function readDraft(deps: Deps, auth: Auth, tourId: string): Promise
 }
 
 /** A body as JSON text, at most `max` bytes, that is an object; or the refusal. */
-async function bodyObject(req: Request, max: number, example: string): Promise<Record<string, unknown> | Response> {
+export async function bodyObject(req: Request, max: number, example: string): Promise<Record<string, unknown> | Response> {
   const raw = await readCapped(req, max);
   if (raw === "too_large") return apiError(413, "too_large", `the request is over ${max} bytes`);
   let body: unknown;
@@ -289,7 +289,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const json01 = (v: unknown) => (v === null || v === undefined ? null : JSON.stringify(v));
 
 /** The guard and the new version, first in every change's batch: NULL, which fails NOT NULL and rolls everything back, unless the draft is still at `revision`. */
-function guard(ws: string, tourId: string, revision: number, now: number): Stmt {
+export function guard(ws: string, tourId: string, revision: number, now: number): Stmt {
   return { sql: "UPDATE tour SET draft_version = CASE WHEN draft_version = ? THEN draft_version + 1 END, updated_at = ? WHERE id = ? AND workspace_id = ?", params: [revision, now, tourId, ws] };
 }
 
@@ -303,7 +303,7 @@ function guard(ws: string, tourId: string, revision: number, now: number): Stmt 
  * deleted just after a change that was made answers so too, which tells the editor the truth:
  * there is no tour any more.
  */
-async function guarded(deps: Deps, ws: string, tourId: string, stmts: Stmt[]): Promise<"done" | "changed" | "gone"> {
+export async function guarded(deps: Deps, ws: string, tourId: string, stmts: Stmt[]): Promise<"done" | "changed" | "gone"> {
   try {
     await deps.db.batch(stmts);
   } catch (err) {
@@ -320,7 +320,7 @@ async function guarded(deps: Deps, ws: string, tourId: string, stmts: Stmt[]): P
  * revision, the plan, the values) and is about to be made, so a refusal or a change that changes
  * nothing counts nothing. A change whose batch then finds the draft moved on has been counted.
  */
-async function overLimit(deps: Deps, ws: string): Promise<Response | null> {
+export async function overLimit(deps: Deps, ws: string): Promise<Response | null> {
   const hit = await hitLimit(deps, LIMITS_DRAFT.change, await workspaceKey(ws));
   if (!hit.over) return null;
   const res = apiError(429, "too_many_changes", `this workspace changed tour drafts ${LIMITS_DRAFT.change.most} times in the last hour; try again later`);
@@ -329,7 +329,7 @@ async function overLimit(deps: Deps, ws: string): Promise<Response | null> {
 }
 
 /** The answer when a change's batch did not take effect, or null when it did. */
-const notDone = (r: "done" | "changed" | "gone"): Response | null => (r === "done" ? null : r === "changed" ? changed() : noSuchTour());
+export const notDone = (r: "done" | "changed" | "gone"): Response | null => (r === "done" ? null : r === "changed" ? changed() : noSuchTour());
 
 /** The PUT body of a chapter's steps, checked for its shape alone; or the refusal. */
 async function readSteps(req: Request): Promise<{ revision: number; steps: string[] } | Response> {

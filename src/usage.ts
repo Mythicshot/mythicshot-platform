@@ -262,7 +262,7 @@ export async function usageOf(deps: Deps, workspaceId: string): Promise<Usage> {
 export type LargestKind = "tour" | "image" | "gif";
 
 /** What a storage-full answer is about: a tour's upload, a shared image, a shared clip, or an item's preview picture. */
-export type StorageFullOf = "tour" | "image" | "clip" | "preview" | "logo" | "copy";
+export type StorageFullOf = "tour" | "image" | "clip" | "preview" | "logo" | "copy" | "picture";
 
 /**
  * The answer to a create that would take the workspace over its allowance: 413 with the
@@ -277,7 +277,8 @@ export type StorageFullOf = "tour" | "image" | "clip" | "preview" | "logo" | "co
  * was first written), "this image" or "this GIF" for a shared item of either kind (a clip
  * is a GIF or an MP4; people call both a GIF), "this preview" for an item's preview, "this
  * logo" for the workspace's own logo (src/workspace-brand.ts), "this copy of a step" for a step
- * duplicated in the web editor (src/draft.ts), whose sentence says nothing was copied.
+ * duplicated in the web editor (src/draft.ts), whose sentence says nothing was copied, "this picture"
+ * for a step's picture the web editor replaced or added (src/draft-picture.ts).
  */
 export function storageFull(u: Usage, needed: number, of: StorageFullOf = "tour"): Response {
   const allowance = u.allowance ?? 0;
@@ -287,7 +288,7 @@ export function storageFull(u: Usage, needed: number, of: StorageFullOf = "tour"
   const detail =
     of === "tour"
       ? `this tour ${room} Delete tours you no longer need, or ask the site's admin for more room`
-      : `this ${of === "image" ? "image" : of === "clip" ? "GIF" : of === "logo" ? "logo" : of === "copy" ? "copy of a step" : "preview"} ${room} Delete what you no longer need, or ask the site's admin for more room`;
+      : `this ${of === "image" ? "image" : of === "clip" ? "GIF" : of === "logo" ? "logo" : of === "copy" ? "copy of a step" : of === "picture" ? "picture" : "preview"} ${room} Delete what you no longer need, or ask the site's admin for more room`;
   return json(413, { error: "storage_full", detail, used_bytes: u.used, allowance_bytes: allowance, needed_bytes: needed });
 }
 

@@ -1,0 +1,22 @@
+-- Hidden means gone (Plan 18, card W3; src/draft-picture.ts, src/publish.ts): when a step's picture
+-- is changed in the web editor to hide part of it (pixelated or blurred, or cut away by a crop), the
+-- original must not stay reachable once the tour is published again. Until then visitors keep seeing
+-- the live version, as with every change of a draft; the publish that puts the new picture live
+-- retires the live files that were copied from the original with no grace, so their addresses answer
+-- as unknown at once and the next clean-up deletes them.
+--
+-- tour.hidden_keys: the draft keys of pictures that were hidden and that a live file of the tour, or
+-- one a publish is copying, was copied from (snapshot_object.source_key, public_object.source_key,
+-- migration 0040), as a JSON list; '*' stands for every live file whose source is not known (put
+-- live before 0040, or moved by an access switch), since one of those may show the original. NULL
+-- when there is none. Written by the web editor's hiding change; read and pruned by the publish's
+-- commit, which keeps only the keys a live file of the new version or a running publish still comes
+-- from. A tour's delete takes it with the row.
+--
+-- One column with no default but null, so every row written before this migration reads null
+-- (nothing hidden) and the statements of the versions before it, which never name it, still run.
+-- Nothing is dropped or rebuilt. Going back to a version before this one is safe: such a version
+-- neither hides nor reads the list, so a hidden original's live files then retire with the usual
+-- grace. The first statement fails on a database that already has this migration (a duplicate
+-- column), so a second application stops before it changes anything.
+ALTER TABLE tour ADD COLUMN hidden_keys TEXT CHECK (hidden_keys IS NULL OR (json_valid(hidden_keys) AND json_type(hidden_keys) = 'array'));

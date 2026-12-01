@@ -124,7 +124,7 @@ describe("replace a step's picture", SLOW, () => {
     expect(r.json.steps).toEqual([{ ...before, width: 80, height: 40 }]);
     const row = (await rowOf(deps, s1.id))!;
     expect(row).toEqual({ image_key: row.image_key, image_type: "jpg", width: 80, height: 40, bytes: 300, sha256: await sha256Hex(pic) });
-    expect(row.image_key).toMatch(/^u\/up_[0-9a-f]{24}\/step-001\.jpg$/);
+    expect(row.image_key).toMatch(/^u\/up_[0-9a-f]{24}\/step-000\.jpg$/);
     expect(row.image_key).not.toBe(oldKey);
     // The draft as read again: the step is the answered one.
     const again = (await readDraft(deps, a, t.tour_id)).json;
@@ -177,6 +177,8 @@ describe("replace a step's picture", SLOW, () => {
   it("another workspace's tour or step answers exactly as one that does not exist, whatever is sent, and the plan is asked about the caller's own tour only", async () => {
     const ctx = await setup({ billing: true });
     const { deps, a, b } = ctx;
+    // Both on a paid footing first (exempt from billing), as the plan is asked of them.
+    await deps.db.run("UPDATE workspace SET billing_trial = 0 WHERE id IN (?, ?)", [a.workspaceId, b.workspaceId]);
     const mine = await smallTour(deps, a.token, [1]);
     const theirs = await smallTour(deps, b.token, [2]);
     const md = (await readDraft(deps, a, mine.tour_id)).json;
@@ -248,18 +250,20 @@ describe("replace a step's picture", SLOW, () => {
     const spy = vi.spyOn(deps.db, "batch").mockImplementationOnce(async () => {
       throw new Error("cut off");
     });
-    await expect(replacePicture(deps, a, t.tour_id, s1, smallPicture(8), { revision: d.revision })).rejects.toThrow();
+    expect((await replacePicture(deps, a, t.tour_id, s1, smallPicture(8), { revision: d.revision })).status).toBe(500);
     spy.mockImplementation(real);
     const stray = (await ctx.draftKeys()).filter((k) => !keysBefore.includes(k));
     expect(stray).toHaveLength(1);
-    // Not yet: a request still under way may finish within its moment.
-    const early = await setSteps(deps, a, t.tour_id, t.chapter_id, { revision: d.revision, steps: [s2, s1] });
+    // Not yet: a request still under way may finish within its moment (the tour list runs the clean-up).
+    expect((await send(deps, "GET", "/api/v1/tours", { token: a.token })).status).toBe(200);
+    expect(await ctx.draftKeys()).toContain(stray[0]);
+    // A picture change still finishes within its moment.
+    const early = await replacePicture(deps, a, t.tour_id, s2, smallPicture(7), { revision: d.revision });
     expect(early.status, early.text).toBe(200);
     expect(await ctx.draftKeys()).toContain(stray[0]);
     // Once its moment has passed, the next clean-up removes it.
     ctx.advance(PENDING_PICTURE_MS + 1);
-    const later = await setSteps(deps, a, t.tour_id, t.chapter_id, { revision: early.json.revision, steps: [s1, s2] });
-    expect(later.status, later.text).toBe(200);
+    expect((await send(deps, "GET", "/api/v1/tours", { token: a.token })).status).toBe(200);
     expect(await ctx.draftKeys()).not.toContain(stray[0]);
     expect(await deps.db.all("SELECT * FROM replaced_object")).toEqual([]);
   });

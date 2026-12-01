@@ -337,23 +337,28 @@ export async function replaceAnswer(deps: Deps, auth: Auth, uploadId: string): P
  * error), so a caller with room left can tell whether a full page may have more behind it.
  *
  * A key reaches replaced_object only once no step of the tour uses it any more: since a step can
- * be duplicated in the web editor (src/draft.ts), two steps may share one key. Any future replace
- * of one step's picture (card W3) must apply the same "no step still uses this key" rule before it
- * queues the old key here, or the copy's picture would be deleted from under it.
+ * be duplicated in the web editor (src/draft.ts), two steps may share one key. A replace of one
+ * step's picture in the web editor (card W3, src/draft-picture.ts) applies the same "no step still
+ * uses this key" rule before it queues the old key here, so the copy's picture is never deleted from
+ * under it. That route also writes a row for the new file it is about to store, timed a moment
+ * ahead (PENDING_PICTURE_MS): such a row is not taken before its time, and its own batch removes it.
  */
 export async function clearReplaced(deps: Deps, workspaceId: string, tourId: string | null): Promise<number> {
-  const free = "NOT EXISTS (SELECT 1 FROM publish_job j WHERE j.tour_id = replaced_object.tour_id AND j.draft_version < replaced_object.draft_version)";
+  // A row whose time is still to come is a picture the web editor is storing right now (src/draft-picture.ts):
+  // it is taken once that moment has passed, so a request cut off after storing its file leaves nothing for good.
+  const free = "replaced_object.created_at <= ? AND NOT EXISTS (SELECT 1 FROM publish_job j WHERE j.tour_id = replaced_object.tour_id AND j.draft_version < replaced_object.draft_version)";
   const owned = "tour_id IN (SELECT id FROM tour WHERE workspace_id = ?)";
+  const now = deps.now();
   try {
     const rows = await deps.db.all<{ image_key: string }>(
       `SELECT image_key FROM replaced_object WHERE ${owned} AND ${free}
         ORDER BY tour_id <> ?, created_at, tour_id, image_key LIMIT ?`,
-      [workspaceId, tourId ?? "", REPLACED_FILES_PER_CALL],
+      [workspaceId, now, tourId ?? "", REPLACED_FILES_PER_CALL],
     );
     if (rows.length === 0) return 0;
     const keys = rows.map((r) => r.image_key);
     await deps.drafts.delete(keys);
-    await deps.db.run(`DELETE FROM replaced_object WHERE image_key IN (SELECT value FROM json_each(?)) AND ${owned} AND ${free}`, [JSON.stringify(keys), workspaceId]);
+    await deps.db.run(`DELETE FROM replaced_object WHERE image_key IN (SELECT value FROM json_each(?)) AND ${owned} AND ${free}`, [JSON.stringify(keys), workspaceId, now]);
     return keys.length;
   } catch {
     // The error itself is not logged: it could carry anything a back end put in its message.

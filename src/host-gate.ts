@@ -97,6 +97,9 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "PATCH /api/v1/tours/:id/settings": "both",
   "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": "both",
   "POST /api/v1/tours/:id/steps/:step_id/duplicate": "both",
+  // Picture edits (src/draft-picture.ts): like every change of the draft.
+  "PUT /api/v1/tours/:id/steps/:step_id/image": "both",
+  "POST /api/v1/tours/:id/chapters/:chapter_id/steps": "both",
   // The Publish dialog's list of changes (src/draft-view.ts).
   "GET /api/v1/tours/:id/changes": "both",
   // Who may view a tour: read with a token or a session, like the tour list; changed with a
