@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { EDITOR_HTML, EDITOR_SWATCHES, EDITOR_WORDS, editorCsp } from "../src/dash/editor.ts";
 import { EDITOR_CSS, EDITOR_JS } from "../src/editor/assets.ts";
-import { CONFLICT, REFUSED, TEXT } from "../src/editor/words.ts";
+import { CHANGES, CONFLICT, REFUSED, SETTING_NAMES, TEXT } from "../src/editor/words.ts";
 import type { Hosts } from "../src/hosts.ts";
 import { SESSION_COOKIE, createSignInCode, redeemSignInCode } from "../src/sessions.ts";
 import { clone, fixtures, send, uploadTour } from "./bundle.ts";
@@ -122,11 +122,20 @@ describe("the editor page: its words and its markup", () => {
     ]);
     for (const t of texts) expect(allowed.has(t.trim()), t).toBe(true);
     // Each of the mockup's words that W1 builds is on the page.
-    for (const word of ["Publish changes", "This step", "Tour", "Points at", "Sits", "Where it fits best", "Where I clicked", "Zoom to the spotlight", "Continue on a click anywhere", "Card style", "Accent colour", "Backdrop", "Progress bar", "Zoom toward each step's spot", "Soft edge", "Darken", "Show a cover card first", "Always-on button", "End card", "Show Replay", "Move on by itself", "Copy to all steps", "Remove step", "Publish these changes?", "Keep editing"]) {
+    for (const word of ["Publish changes", "This step", "Tour", "Points at", "Sits", "Where it fits best", "Where I clicked", "Zoom to the spotlight", "Continue on a click anywhere", "Card style", "Accent colour", "Backdrop", "Progress bar", "Zoom toward each step's spot", "Soft edge", "Darken", "Show a cover card first", "Always-on button", "End card", "Show Replay", "Move on by itself", "Copy to all steps", "Remove step", "Publish these changes?", "Keep editing", "Undo", "Redo", "Preview", "Duplicate"]) {
       expect(texts.map((t) => t.trim()), word).toContain(word);
     }
+    // The top bar and the strip in the mockup's order (card W1c); Undo and Redo start off, with their keys named.
+    expect(EDITOR_HTML.indexOf(">Undo<")).toBeLessThan(EDITOR_HTML.indexOf(">Redo<"));
+    expect(EDITOR_HTML.indexOf(">Redo<")).toBeLessThan(EDITOR_HTML.indexOf(">Preview<"));
+    expect(EDITOR_HTML.indexOf(">Preview<")).toBeLessThan(EDITOR_HTML.indexOf(">Publish changes<"));
+    expect(EDITOR_HTML.indexOf(">Copy to all steps<")).toBeLessThan(EDITOR_HTML.indexOf(">Duplicate<"));
+    expect(EDITOR_HTML.indexOf(">Duplicate<")).toBeLessThan(EDITOR_HTML.indexOf(">Remove step<"));
+    expect(EDITOR_HTML).toMatch(/id="ed-undo" aria-keyshortcuts="Control\+Z Meta\+Z" disabled>/);
+    expect(EDITOR_HTML).toMatch(/id="ed-redo" aria-keyshortcuts="[^"]*Control\+Y[^"]*" disabled>/);
+    expect(EDITOR_HTML).toContain('<ul class="changes" id="publish-list" aria-labelledby="publish-title" hidden></ul>');
     // What belongs to later pieces is left out, with no placeholder.
-    for (const word of ["Undo", "Redo", "Preview", "Duplicate", "+ Add step", "Replace picture…", "Arrow", "Rectangle", "Highlight", "Obfuscate", "Crop", "Draw", "The version live now is kept for 30 days, so you can go back to it."]) {
+    for (const word of ["+ Add step", "Replace picture…", "Arrow", "Rectangle", "Highlight", "Obfuscate", "Crop", "Draw", "The version live now is kept for 30 days, so you can go back to it."]) {
       expect(EDITOR_HTML, word).not.toContain(`>${word}<`);
     }
   });
@@ -149,7 +158,11 @@ describe("the editor page: its words and its markup", () => {
     expect([...EDITOR_JS.matchAll(/https?:\/\/[^"'\s)]+/g)].map((m) => m[0])).toEqual(["http://www.w3.org/2000/svg"]);
     // Every word the script shows is in its TEXT, listed with its source.
     const decoded = EDITOR_JS.replace(/\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})/g, (_m, x: string | undefined, u: string | undefined) => String.fromCharCode(parseInt(x ?? u ?? "0", 16)));
-    for (const word of [...Object.values(TEXT), ...Object.values(CONFLICT), ...Object.values(REFUSED)]) expect(decoded, word).toContain(word);
+    for (const word of [...Object.values(TEXT), ...Object.values(CONFLICT), ...Object.values(REFUSED), ...Object.values(CHANGES), ...Object.values(SETTING_NAMES)]) expect(decoded, word).toContain(word);
+    // The list of changes and the preview are asked of this tour's own paths only.
+    expect(decoded).toContain("/changes");
+    expect(decoded).toContain("/preview");
+    expect(decoded).toContain("/duplicate");
   });
 
   it("its stylesheet is the player's stage rules then its own, with no other origin", () => {

@@ -405,4 +405,35 @@ describe("the public player's own entry, rendering a step with hostile text", ()
       expect(made.filter((e) => e.tagName === "script" && e !== block)).toEqual([]);
     }
   }, 30_000);
+
+  it("the editor's preview (card W1c): with the tour's own API path as its base the player asks only for the two draft routes under it; the same names on any other base, and other names on that base, ask for nothing", async () => {
+    const out = await build({ absWorkingDir: ROOT, entryPoints: ["src/player/main.ts"], bundle: true, format: "iife", target: "es2020", platform: "browser", write: false, logLevel: "silent" });
+    const run = (base: string, images: string[], logo: string | null): string[] => {
+      made.length = 0;
+      const steps = images.map((image) => ({ id: STEP, image, width: 1280, height: 720, click: null, caption: null, spotlight: null, notes: [], card: { title: "T", body: "", next_label: "Next", anchor: "none", point: null, placement: "auto" }, advance: "hotspot", zoom: null }));
+      const tour = { title: "Preview", spotlight_dim: null, theme: { card_style: "dark", accent: "#123456", hotspot: "pulse", progress_bar: true, backdrop: "auto", spotlight_soft: true }, zoom: { enabled: false, percent: 118 }, cover: logo === null ? null : { title: "C", body: "", button: "Start", logo }, cta: null, end: null, autoplay: { enabled: false, seconds: 5 }, chapters: [{ title: "One", description: null, steps }] };
+      const block = doc.createElement("script");
+      block.textContent = JSON.stringify({ base, tour });
+      const root = doc.createElement("div");
+      const media = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+      const document = { ...doc, readyState: "complete", hidden: false, activeElement: null, body: doc.createElement("body"), documentElement: doc.createElement("html"), fullscreenEnabled: false, fullscreenElement: null, getElementById: (id: string) => (id === "tour" ? block : id === "player" ? root : null), querySelector: () => null, contains: () => false, addEventListener() {} };
+      const window: Record<string, unknown> = { matchMedia: media, setTimeout: () => 0, clearTimeout() {}, addEventListener() {}, innerHeight: 800, innerWidth: 1280 };
+      window.self = window;
+      window.top = window;
+      const context = { document, window, location: { hash: "", pathname: `/tours/${TOUR}/preview`, search: "", host: "app.example.com", origin: "https://app.example.com", protocol: "https:" }, history: { state: null, replaceState() {} }, matchMedia: media, setTimeout: () => 0, clearTimeout() {}, requestAnimationFrame: () => 0, Image: function Image() { return new El("img"); }, getComputedStyle: () => ({}), HTMLElement: El, Element: El, Node: El };
+      runInNewContext(out.outputFiles[0].text, context);
+      return made.filter((e) => e.tagName === "img").map((e) => String((e as unknown as { src?: string }).src ?? e.getAttribute("src") ?? "")).filter((s) => s !== "");
+    };
+    const base = `/api/v1/tours/${TOUR}`;
+    // The cover shows first, with the logo; the first step's picture is asked for behind it.
+    const asked = run(base, [`steps/${STEP}/image`], "logo");
+    expect(asked).toContain(`${base}/logo`);
+    expect(asked.every((s) => s === `${base}/logo` || s === `${base}/steps/${STEP}/image`), asked.join(" ")).toBe(true);
+    // No cover: the step's picture from its draft route.
+    expect(run(base, [`steps/${STEP}/image`], null)).toEqual([`${base}/steps/${STEP}/image`]);
+    // The draft names on a public page's base, a live name or a path that leaves the tour on the draft base, and another tour's path shape: nothing.
+    for (const [b, image] of [["", `steps/${STEP}/image`], ["https://img.example.com", `steps/${STEP}/image`], [base, `p/${"0".repeat(32)}.png`], [base, `steps/${STEP}/../../other`], [base, "logo.png"], [`/api/v1/tours/${TOUR}/x`, `steps/${STEP}/image`], ["/api/v1/tours/tour_x", `steps/${STEP}/image`]] as const) {
+      expect(run(b, [image], null), `${b} ${image}`).toEqual([]);
+    }
+  }, 30_000);
 });
