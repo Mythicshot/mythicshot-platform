@@ -137,7 +137,7 @@ describe("the caller", () => {
     const me = await send(deps, "GET", "/api/v1/me", { token: a.token });
     expect(me.status).toBe(200);
     // The two ids came later (migration 0025), read in the same one statement: no call more.
-    expect(Object.keys(me.json)).toEqual(["workspace", "workspace_id", "account_id", "version"]);
+    expect(Object.keys(me.json)).toEqual(["workspace", "workspace_id", "account_id", "version", "stamp_uploads"]);
     expect(me.calls).toBe(3);
     expect(me.headers.get("set-cookie")).toBeNull();
     const none = await send(deps, "GET", "/api/v1/me");

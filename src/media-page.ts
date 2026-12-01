@@ -62,8 +62,8 @@
 // stamp's stylesheet, never on a trial's page (pageStamp: the trial stamp wins), and never in the
 // file, Download or the link preview's picture. Its page is cached as any other page.
 import type { Context, Hono } from "hono";
-import { creditOf, type Credit } from "./credit.ts";
-import { brandCssPath, brandLabel, brandLogoPath, brandOf, shownSize, type Brand } from "./workspace-brand.ts";
+import { creditFor, creditOf, type Credit } from "./credit.ts";
+import { brandCssPath, brandLabel, brandLogoPath, brandFor, brandOf, shownSize, type Brand } from "./workspace-brand.ts";
 import { mediaOrigin } from "./hosts.ts";
 import { MAX_SERVED_PARTS, RESTRICTED_SERVED_PARTS, SERVE_LOOKUP_CALLS } from "./limits.ts";
 import { PART_BYTES, onlineItemFiles, type OnlineItemFiles } from "./media.ts";
@@ -526,8 +526,10 @@ async function servePreview(c: Context, deps: Deps, item: ShareItem, restricted 
 async function servePage(c: Context, deps: Deps, item: ShareItem, viewer?: string): Promise<Response> {
   // Read with the item in onlineItemFiles' one lookup: no call more. The ETag is over the page,
   // stamp included, so the stamp is gone at the very next view after the workspace subscribes.
-  const credit = creditOf(deps.config, item.credit);
-  const brand = brandOf(item.brand);
+  // An item whose file already carries the stamp (src/stamped.ts) gets no stamp drawn over it:
+  // neither the trial stamp nor the workspace's own.
+  const credit = creditFor(creditOf(deps.config, item.credit), item.stamped);
+  const brand = brandFor(brandOf(item.brand), item.stamped);
   if (viewer !== undefined) return new Response(sharePageHtml(item, originOf(deps.config), viewer, credit, brand), { status: 200, headers: RESTRICTED_SHARE_PAGE_HEADERS });
   const html = sharePageHtml(item, originOf(deps.config), undefined, credit, brand);
   const etag = await digestTag(html);

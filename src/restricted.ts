@@ -41,9 +41,9 @@ import type { Context, Hono } from "hono";
 import { mayView, tourForServing, type ServedPicture, type ServedTour } from "./access.ts";
 import { isBeforeAccounts } from "./accounts.ts";
 import { hashToken } from "./auth.ts";
-import { NO_CREDIT, creditOf, type Credit } from "./credit.ts";
-import { brandOf, type Brand } from "./workspace-brand.ts";
-import { MalformedSnapshot, contentSecurityPolicy, escapeHtml, pageHtml, pageTour, type PageTour } from "./page.ts";
+import { NO_CREDIT, creditFor, creditOf, type Credit } from "./credit.ts";
+import { brandFor, brandOf, type Brand } from "./workspace-brand.ts";
+import { MalformedSnapshot, contentSecurityPolicy, escapeHtml, pageHtml, pageTour, snapshotStamped, type PageTour } from "./page.ts";
 import { ACCOUNT_PAGE_HEADERS } from "./pages.ts";
 import type { Deps } from "./ports.ts";
 import { SHARED_CSS, VIEW_CSS, VIEW_DENIED_HTML, VIEW_GATE_HTML, VIEW_JS, VIEW_LINK_HTML, VIEW_SIGNOUT_HTML } from "./view-page.ts";
@@ -117,6 +117,11 @@ useViewerGate(RESTRICTED_GATE);
  * pictures. Throws MalformedSnapshot otherwise, which answers as an unknown tour.
  */
 export function restrictedTour(tour: ServableTour): PageTour {
+  return restrictedSnapshot(tour).page;
+}
+
+/** restrictedTour's page, and the snapshot's flag that its pictures carry the Mythicshot stamp (snapshotStamped, src/page.ts), from one parse. */
+export function restrictedSnapshot(tour: ServableTour): { page: PageTour; stamped: boolean } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(tour.data);
@@ -130,7 +135,7 @@ export function restrictedTour(tour: ServableTour): PageTour {
   };
   for (const chapter of page.chapters) for (const step of chapter.steps) live(step.image);
   if (page.cover !== null && page.cover.logo !== null) live(page.cover.logo);
-  return page;
+  return { page, stamped: snapshotStamped(parsed) };
 }
 
 /**
@@ -182,8 +187,9 @@ export const restrictedAnswer = guarded(async (req: Request, deps: Deps, slug: s
   // Built before anything about the visitor is read, so a snapshot that cannot be served
   // answers not found to everyone alike.
   let page: PageTour;
+  let stamped: boolean;
   try {
-    page = restrictedTour(tour);
+    ({ page, stamped } = restrictedSnapshot(tour));
   } catch (err) {
     if (!(err instanceof MalformedSnapshot)) throw err;
     console.error("restricted: a published snapshot cannot be served; answering 404");
@@ -192,7 +198,8 @@ export const restrictedAnswer = guarded(async (req: Request, deps: Deps, slug: s
   const email = await provedEmail(req, deps);
   if (email === null) return platformPage(VIEW_GATE_HTML, 403);
   if (!(await mayView(deps, tour, email))) return platformPage(VIEW_DENIED_HTML, 403);
-  return new Response(restrictedPageHtml(page, tour.slug, email, creditOf(deps.config, tour.credit), brandOf(tour.brand)), { status: 200, headers: RESTRICTED_PAGE_HEADERS });
+  // A tour whose live pictures already carry the stamp (src/stamped.ts) gets no stamp drawn over them: neither the trial stamp nor its own.
+  return new Response(restrictedPageHtml(page, tour.slug, email, creditFor(creditOf(deps.config, tour.credit), stamped), brandFor(brandOf(tour.brand), stamped)), { status: 200, headers: RESTRICTED_PAGE_HEADERS });
 });
 
 /**

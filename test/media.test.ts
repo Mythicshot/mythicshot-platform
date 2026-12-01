@@ -120,7 +120,7 @@ describe("an item's life", () => {
     expect(linkId.includes(id.slice(4, 14))).toBe(false);
 
     const item = await get(deps, token, id);
-    const fields = { id, link_id: linkId, kind: "image", title: "The new invoice screen", content_type: "image/png", bytes: 5000, width: 640, height: 480, duration_ms: null, created_at: expect.any(Number), has_preview: true, path: `/i/${linkId}`, link: `/i/${linkId}`, access: "public", viewers: 0 };
+    const fields = { id, link_id: linkId, kind: "image", title: "The new invoice screen", content_type: "image/png", bytes: 5000, width: 640, height: 480, duration_ms: null, created_at: expect.any(Number), has_preview: true, path: `/i/${linkId}`, link: `/i/${linkId}`, access: "public", viewers: 0, stamped: false };
     expect(item.json).toEqual({ ...fields, state: "online" });
     expect((await list(deps, token, "kind=image")).json).toEqual({ items: [fields], next: null });
     expect((await list(deps, token, "kind=clip")).json).toEqual({ items: [], next: null });
@@ -1034,6 +1034,7 @@ describe("the serving lookup", () => {
       // What its page shows of the credit (src/credit.ts): a site without billing, the switch untouched.
       credit: 0,
       brand: null,
+      stamped: false,
       parts: [expect.stringMatching(new RegExp(`^m/${id}/part-000\\.[0-9a-f]{24}$`)), expect.stringMatching(/part-001\./), expect.stringMatching(/part-002\./)],
       preview: { key: expect.stringMatching(new RegExp(`^m/${id}/preview\\.[0-9a-f]{24}\\.png$`)), type: "png" },
     });

@@ -39,12 +39,14 @@ import { stepKey } from "./object-keys.ts";
 import { LIMITS, parseManifest, type Manifest, type ManifestStep } from "./manifest.ts";
 import { isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
 import { MAX_PUBLISH_STEPS, housekeeping } from "./publish.ts";
-import { chapterPictures, chapterTimesMissing, clearReplaced, findChapter, firstChapterSql, parseHashes, replaceAnswer, replaceStatements, replacedBytes, reusedStatement, reusedSteps, type Reused } from "./replace.ts";
+import { chapterPictures, chapterStampedStatement, chapterTimesMissing, clearReplaced, findChapter, firstChapterSql, parseHashes, replaceAnswer, replaceStatements, replacedBytes, reusedStatement, reusedSteps, type Reused } from "./replace.ts";
 import { LOGO_RULE, STEP_IMAGE_RULE, checkImage, type ImageType } from "./sniff.ts";
 import { allowanceOfSqlFor, USED_SQL, allowanceParams, beforeBrandBytes, reservedFor, storageFull, usageOf } from "./usage.ts";
 import { readOnlyRefusal } from "./billing.ts";
 import { storageMailSoon } from "./storage-alert.ts";
 import { beforeDirectToo, claimOwnerStatement, forget, sweepDirectOnCreate } from "./direct-record.ts";
+import { STAMPED_NEEDS, beforeStampedToo, isBeforeStamped, stampedField } from "./stamped.ts";
+import { creditSql, isBeforeCreditLine } from "./credit.ts";
 
 /** An upload older than this is swept by the workspace's next create. It lives in src/limits.ts; the name stays here for the files that import it from this one. */
 export { UPLOAD_MAX_AGE_MS };
@@ -259,9 +261,11 @@ const json01 = (v: unknown) => (v === null || v === undefined ? null : JSON.stri
  * The commit's statements. Each insert of a tour or chapter takes a value only an open upload of this workspace supplies, so it fails (NOT NULL) once the upload is closing or gone,
  * and a new chapter's also only while its tour has fewer than MAX_CHAPTERS.
  * With `stamped` the new chapter records when it was uploaded (migration 0019); without, on a
- * database before it, as before.
+ * database before it, as before. With `mark` the new chapter takes the upload's flag that its
+ * pictures carry the Mythicshot stamp (migration 0038, src/stamped.ts); without, on a database
+ * before it, it has none.
  */
-function commitStatements(deps: Deps, auth: Auth, up: UploadRow, m: Manifest, tourId: string, slug: string, stamped = true): Stmt[] {
+function commitStatements(deps: Deps, auth: Auth, up: UploadRow, m: Manifest, tourId: string, slug: string, stamped = true, mark = true): Stmt[] {
   const now = deps.now();
   const chapterId = chapterIdFor(up.id);
   const openUpload = "FROM upload WHERE id = ? AND workspace_id = ? AND closing_at IS NULL";
@@ -313,22 +317,34 @@ function commitStatements(deps: Deps, auth: Auth, up: UploadRow, m: Manifest, to
       ],
     });
   });
+  if (mark) stmts.push(chapterStampedStatement(auth.workspaceId, up.id, chapterId, tourId));
   stmts.push({ sql: "DELETE FROM upload_step WHERE upload_id IN (SELECT id FROM upload WHERE id = ? AND workspace_id = ?)", params: [up.id, auth.workspaceId] });
   stmts.push({ sql: "DELETE FROM upload WHERE id = ? AND workspace_id = ?", params: [up.id, auth.workspaceId] });
   return stmts;
 }
 
 /**
- * A commit's batch with the chapter's upload time, or, on a database migration 0019 has not
- * reached (the batch then fails on the column and changes nothing), the same batch without
- * it, as before. One call, two only on such a database.
+ * A commit's batch with the chapter's upload time and its stamp flag; on a database migration
+ * 0038 has not reached (the batch then fails on the flag's column and changes nothing), the same
+ * batch without the flag; and on one migration 0019 has not reached either, without the time as
+ * well, as before. One call, two or three only on such a database.
  */
-async function stampedBatch(deps: Deps, make: (stamped: boolean) => Stmt[]): Promise<void> {
+async function stampedBatch(deps: Deps, make: (stamped: boolean, mark: boolean) => Stmt[]): Promise<void> {
   try {
-    await deps.db.batch(make(true));
+    await deps.db.batch(make(true, true));
+    return;
+  } catch (err) {
+    if (chapterTimesMissing(err)) {
+      await deps.db.batch(make(false, false));
+      return;
+    }
+    if (!isBeforeStamped(err)) throw err;
+  }
+  try {
+    await deps.db.batch(make(true, false));
   } catch (err) {
     if (!chapterTimesMissing(err)) throw err;
-    await deps.db.batch(make(false));
+    await deps.db.batch(make(false, false));
   }
 }
 
@@ -401,6 +417,10 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       hashes = parseHashes(b.sha256, parsed.manifest.steps.length);
       if (hashes === null) return apiError(400, "bad_request", "sha256 must be a list of one lowercase hex SHA-256 (64 characters) per step");
     }
+    // Whether the pictures carry the Mythicshot stamp (src/stamped.ts): absent is false, and
+    // anything but true or false is refused before anything is looked up.
+    const stampedAsked = stampedField(b);
+    if (stampedAsked === null) return apiError(400, "bad_request", STAMPED_NEEDS);
     // The logo's size, when the client says it: then exactly that much room is held for the
     // logo, not the most a logo may weigh, and the logo sent must have that length.
     let logoBytes: number | null = null;
@@ -412,7 +432,7 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       logoBytes = v;
     }
     let tourId: string | null = null;
-    let replaces: { chapterId: string; revision: string | null; first: boolean } | null = null;
+    let replaces: { chapterId: string; revision: string | null; first: boolean; stamped: boolean } | null = null;
     if (t.kind === "chapter") {
       const id = t.tour_id;
       if (typeof id !== "string" || !TOUR_ID.test(id)) return notFound("tour");
@@ -432,7 +452,7 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       if (!found.tour) return notFound("tour");
       if (!found.chapter) return notFound("chapter");
       tourId = id;
-      replaces = { chapterId, revision: found.revision, first: found.first };
+      replaces = { chapterId, revision: found.revision, first: found.first, stamped: found.stamped };
     }
 
     // Housekeeping only: whatever goes wrong in it, this request carries on.
@@ -452,7 +472,10 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
     // The chapter's revision was read before its pictures, so if another replace lands in
     // between, this upload is created against the older revision and its commit is refused.
     let reused: Reused[] = [];
-    if (replaces !== null && hashes !== null && tourId !== null) {
+    // Only with the same stamp flag as the chapter's (src/stamped.ts): a replace whose flag differs
+    // reuses none of the chapter's pictures, so a flag is never attached to files uploaded under
+    // the other one. The hashes a client declares are of the files as it sends them, stamp included.
+    if (replaces !== null && hashes !== null && tourId !== null && replaces.stamped === stampedAsked.value) {
       reused = reusedSteps(parsed.manifest, hashes, await chapterPictures(deps, auth, tourId, replaces.chapterId));
     }
 
@@ -486,28 +509,57 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
             sql: `EXISTS (SELECT 1 FROM chapter sc WHERE sc.id = ? AND sc.tour_id = ?) AND (${firstChapterSql("?", "?")}) = ?`,
             params: [replaces.chapterId, tourId, replaces.chapterId, tourId, replaces.first ? 1 : 0],
           };
-    const insert: Stmt = {
-      sql: `INSERT INTO upload (id, workspace_id, tour_id, manifest, created_at, replaces_chapter_id, base_revision, logo_declared_bytes, reserved_bytes)
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, r.reserved
-              FROM (SELECT CAST(max(0, ? - ${current === null ? "0" : current.sql}) AS INTEGER) AS reserved, ${USED_SQL} AS used, ${allowanceOfSqlFor(deps)} AS allowance) r
+    // The stamp flag goes into the statement only when the request says true, so every other
+    // create writes the statement of before. Even then it is stored true only while the
+    // workspace's pages show the trial stamp at this moment: the pages' own rule (creditSql of
+    // the upload's own workspace, src/credit.ts), in this same statement; RETURNING (or, after a
+    // batch, the look that follows it anyway) says what was stored, and the answer gives exactly
+    // that (src/stamped.ts). On a database migration 0038 (or 0031) has not reached the flag is
+    // left out and the answer says false, which is what is stored.
+    let mark = stampedAsked.value;
+    let stored = false;
+    const stampNow = `coalesce(${creditSql(deps.config, "q.workspace_id")} & 1, 0)`;
+    const insertOf = (flag: boolean): Stmt => ({
+      sql: `INSERT INTO upload (id, workspace_id, tour_id, manifest, created_at, replaces_chapter_id, base_revision, logo_declared_bytes, reserved_bytes${flag ? ", stamped" : ""})
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, r.reserved${flag ? `, ${stampNow}` : ""}
+              FROM (SELECT CAST(max(0, ? - ${current === null ? "0" : current.sql}) AS INTEGER) AS reserved, ${USED_SQL} AS used, ${allowanceOfSqlFor(deps)} AS allowance) r${flag ? ", (SELECT ? AS workspace_id) q" : ""}
              WHERE (SELECT count(*) FROM upload WHERE workspace_id = ? AND closing_at IS NULL AND created_at >= ?) < ?
                AND (r.reserved = 0 OR r.allowance IS NULL OR r.used + r.reserved <= r.allowance)${stillAsRead === null ? "" : ` AND ${stillAsRead.sql}`}`,
       params: [
         id, auth.workspaceId, tourId, JSON.stringify(parsed.manifest), now, replaces?.chapterId ?? null, replaces?.revision ?? null, declared,
-        wanted, ...(current?.params ?? []), auth.workspaceId, ...allowanceParams(deps, auth.workspaceId),
+        wanted, ...(current?.params ?? []), auth.workspaceId, ...allowanceParams(deps, auth.workspaceId), ...(flag ? [auth.workspaceId] : []),
         auth.workspaceId, floor, cap, ...(stillAsRead?.params ?? []),
       ],
-    };
+    });
     // On a database migration 0032 has not reached, the same statement without the workspace's own logo (beforeBrandBytes).
-    const attempt = (): Promise<boolean> =>
-      beforeBrandBytes(insert.sql, async (sql) => {
+    const attemptWith = (flag: boolean): Promise<boolean> => {
+      const insert = insertOf(flag);
+      return beforeBrandBytes(insert.sql, async (sql) => {
         const stmt: Stmt = { sql, params: insert.params };
-        if (reused.length === 0) return (await deps.db.run(stmt.sql, stmt.params)).changes === 1;
+        if (reused.length === 0) {
+          if (!flag) return (await deps.db.run(stmt.sql, stmt.params)).changes === 1;
+          const row = await deps.db.first<{ stamped: number }>(`${stmt.sql} RETURNING stamped`, stmt.params);
+          stored = row?.stamped === 1;
+          return row !== null;
+        }
         // The upload and its reused steps in one batch, so an upload never exists without
-        // them; the batch tells no row count, so one look says whether it was let in.
+        // them; the batch tells no row count, so one look says whether it was let in (and,
+        // with the flag, what was stored).
         await deps.db.batch([stmt, reusedStatement(auth.workspaceId, id, reused, now)]);
-        return (await deps.db.first("SELECT 1 AS x FROM upload WHERE id = ? AND workspace_id = ?", [id, auth.workspaceId])) !== null;
+        const row = await deps.db.first<{ x: number }>(`SELECT ${flag ? "stamped" : "1"} AS x FROM upload WHERE id = ? AND workspace_id = ?`, [id, auth.workspaceId]);
+        if (flag) stored = row?.x === 1;
+        return row !== null;
       });
+    };
+    const attempt = (): Promise<boolean> =>
+      beforeStampedToo(
+        () => attemptWith(mark),
+        () => {
+          mark = false;
+          return attemptWith(false);
+        },
+        isBeforeCreditLine,
+      );
     // A refused statement does not say why, so the reason is read afterwards: the open
     // uploads and, for a replace, what the chapter holds now, then usage. When the upload
     // does not fit the allowance the answer is the storage one, also when the cap is full
@@ -544,10 +596,12 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       if (tries >= 2) return capReached();
       made = await attempt();
     }
-    if (replaces === null) return json(201, { upload_id: id, steps: parsed.manifest.steps.length });
+    // `stamped` only when the request stated it, last, so every other answer is the one of before.
+    const said = stampedAsked.stated ? { stamped: stored } : {};
+    if (replaces === null) return json(201, { upload_id: id, steps: parsed.manifest.steps.length, ...said });
     // `have`: the step numbers not to send. `settings`: whether this replace also carries
     // the tour's settings and logo, which it does when the chapter is the tour's first.
-    return json(201, { upload_id: id, steps: parsed.manifest.steps.length, have: reused.map((r) => r.n), settings: replaces.first });
+    return json(201, { upload_id: id, steps: parsed.manifest.steps.length, have: reused.map((r) => r.n), settings: replaces.first, ...said });
   });
 
   app.put("/api/v1/uploads/:id/steps/:n", async (c) => {
@@ -766,7 +820,7 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
 
     if (up.replaces_chapter_id !== null) {
       try {
-        await stampedBatch(deps, (stamped) => replaceStatements(deps, auth, up, m, stamped));
+        await stampedBatch(deps, (stamped, mark) => replaceStatements(deps, auth, up, m, stamped, mark));
       } catch (err) {
         if (!isUniqueViolation(err) && !isNotNullViolation(err)) throw err;
         // Another commit of this upload may have won; then this one answers the same.
@@ -793,7 +847,7 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       const tourId = up.tour_id ?? newId("tour");
       try {
         const slug = newSlug();
-        await stampedBatch(deps, (stamped) => commitStatements(deps, auth, up, m, tourId, slug, stamped));
+        await stampedBatch(deps, (stamped, mark) => commitStatements(deps, auth, up, m, tourId, slug, stamped, mark));
         result.tour_id = tourId;
         break;
       } catch (err) {

@@ -2,6 +2,15 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.102 (2026-11-30)
+
+- `GET /api/v1/me` answers `stamp_uploads`: true while the workspace's pages show the Mythicshot stamp, by the same rule the pages use. A client can then draw the stamp into the files it uploads.
+- An image, a clip or a tour upload may be created with `stamped: true` to say its files already carry the stamp. It is stored only while the workspace's pages show the Mythicshot stamp, and the answer gives what was stored. The mark is shown in the details of items, chapters and tours.
+- A page draws no stamp over a stamped item: neither the Mythicshot stamp nor a workspace's own. Everything else on the page stays. A tour counts as stamped only when every chapter is, and the live page changes at the next publish.
+- A replace reuses stored pictures only when it carries the same mark as the chapter. The SHA-256 values a client sends are of the files exactly as sent.
+- The site cannot check that a file really carries the stamp.
+- Items without the mark are unchanged, byte for byte.
+
 ## 0.1.101 (2026-11-30)
 
 - The step pictures of a tour can go straight to storage too, on a site with `DIRECT_UPLOADS=on` and a store that can sign. It stays off by default, so nothing changes for anyone until a site switches it on. `GET /api/v1/uploads/direct` answers `"steps": true` there, and two new requests give an address for one step and take its picture once it has landed. The logo still goes through the server.

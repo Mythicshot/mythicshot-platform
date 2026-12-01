@@ -329,7 +329,7 @@ function refused(r: Call, status: number, code: string): void {
   expect([r.status, r.json?.error], r.text).toEqual([status, code]);
 }
 
-const TOUR_FIELDS = ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture"];
+const TOUR_FIELDS = ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "stamped"];
 const NO_TOUR = "tour_" + "0".repeat(24);
 const NO_UPLOAD = "up_" + "0".repeat(24);
 const NO_STEP = "st_" + "0".repeat(24);
@@ -349,7 +349,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const api = client(deps);
 
     expect((await api.health()).json).toEqual({ ok: true });
-    expect((await api.me(a.token)).json).toEqual({ workspace: "Workspace A", workspace_id: a.workspaceId, account_id: expect.stringMatching(/^usr_[0-9a-f]{24}$/), version: VERSION });
+    expect((await api.me(a.token)).json).toEqual({ workspace: "Workspace A", workspace_id: a.workspaceId, account_id: expect.stringMatching(/^usr_[0-9a-f]{24}$/), version: VERSION, stamp_uploads: false });
     // Usage: nothing yet, and no limit unless the site or the workspace has one.
     expect((await api.usage(a.token)).json).toEqual({ used_bytes: 0, allowance_bytes: null, over: false, tours: 0, images: 0, gifs: 0, counted: { pictures: 0, logos: 0, uploads_in_progress: 0, images: 0, gifs: 0 } });
 
@@ -805,7 +805,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const { deps, a } = await setup({ hosts });
     const api = client(deps);
     for (const origin of ["https://tours.example.com", "https://app.example.com"]) {
-      expect((await api.me(a.token, origin)).json, origin).toEqual({ workspace: "Workspace A", workspace_id: a.workspaceId, account_id: expect.stringMatching(/^usr_[0-9a-f]{24}$/), version: VERSION, addresses: hosts });
+      expect((await api.me(a.token, origin)).json, origin).toEqual({ workspace: "Workspace A", workspace_id: a.workspaceId, account_id: expect.stringMatching(/^usr_[0-9a-f]{24}$/), version: VERSION, addresses: hosts, stamp_uploads: false });
     }
     expect((await api.health("https://tours.example.com")).json).toEqual({ ok: true, address: "tours" });
     expect((await api.health("https://app.example.com")).json).toEqual({ ok: true, address: "app" });
@@ -1750,6 +1750,26 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const other = await api.upload(a.token, small(1, "No mail"));
     refused(await api.publish(a.token, other.tour_id, { access: "me" }), 409, "cannot_restrict");
   });
+  it("files that already carry the stamp: stamp_uploads, stamped on every create and in every detail, answer as documented", async () => {
+    const { deps, a } = await setup();
+    const api = client(deps);
+    expect((await api.call("GET", "/api/v1/me", { token: a.token })).json.stamp_uploads).toBe(false);
+    const image = { kind: "image", content_type: "image/png", bytes: 3000, width: 64, height: 48 };
+    const item = await api.call("POST", "/api/v1/media", { token: a.token, body: JSON.stringify({ ...image, stamped: true }), headers: JSON_HEADERS });
+    // A site without billing: no page shows the trial stamp, so the flag is stored false and the answer says so.
+    expect(item.json).toMatchObject({ stamped: false });
+    expect((await api.call("GET", `/api/v1/media/${item.json.id}`, { token: a.token })).json).toMatchObject({ stamped: false, state: "uploading" });
+    refused(await api.call("POST", "/api/v1/media", { token: a.token, body: JSON.stringify({ ...image, stamped: "yes" }), headers: JSON_HEADERS }), 400, "bad_request");
+    const made = await api.upload(a.token, small(1, "Stamped"));
+    const fresh = await api.call("POST", "/api/v1/uploads", { token: a.token, body: JSON.stringify({ manifest: small(1, "Fresh"), target: NEW, stamped: true }), headers: JSON_HEADERS });
+    expect(fresh.json).toMatchObject({ stamped: false });
+    expect((await api.cancel(a.token, fresh.json.upload_id)).status).toBe(204);
+    const replace = await api.call("POST", "/api/v1/uploads", { token: a.token, body: JSON.stringify({ manifest: small(1, "Stamped"), target: { kind: "replace", tour_id: made.tour_id, chapter_id: made.chapter_id }, stamped: false }), headers: JSON_HEADERS });
+    expect(replace.json).toMatchObject({ stamped: false, settings: true });
+    expect((await api.cancel(a.token, replace.json.upload_id)).status).toBe(204);
+    refused(await api.call("POST", "/api/v1/uploads", { token: a.token, body: JSON.stringify({ manifest: small(1), target: NEW, stamped: null }), headers: JSON_HEADERS }), 400, "bad_request");
+    expect((await api.call("GET", `/api/v1/tours/${made.tour_id}/chapters`, { token: a.token })).json.chapters[0]).toMatchObject({ stamped: false });
+  });
   it("on a site with billing, a read-only workspace's refusals of upload, publish and share are as documented", async () => {
     const { deps } = await makeDeps();
     withBilling(deps);
@@ -2107,7 +2127,7 @@ describe("the description is checked in full", () => {
 
   it("the schema checker itself refuses a missing field, an extra field and a wrong type, and a keyword it does not know", () => {
     const tour = { $ref: "#/components/schemas/Tour" };
-    const good: Json = { id: NO_TOUR, title: "A tour", status: "draft", slug: "abcdefghij", url: null, chapters: 1, steps: 3, bytes: 0, updated_at: 1, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null };
+    const good: Json = { id: NO_TOUR, title: "A tour", status: "draft", slug: "abcdefghij", url: null, chapters: 1, steps: 3, bytes: 0, updated_at: 1, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null, stamped: false };
     expect(check(DOC, tour, good)).toEqual([]);
     const { unpublished_changes: _gone, ...lacking } = good;
     expect(check(DOC, tour, lacking)).toEqual(['$: the required field "unpublished_changes" is missing']);

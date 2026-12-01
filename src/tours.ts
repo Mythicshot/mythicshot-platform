@@ -42,6 +42,8 @@ import { housekeeping } from "./publish.ts";
 import { clearReplaced } from "./replace.ts";
 import type { Deps, Stmt } from "./ports.ts";
 import { TOUR_BYTES_SQL } from "./usage.ts";
+import { beforeCreditLineToo, creditOf, creditSql } from "./credit.ts";
+import { beforeStampedToo, tourStampedSql } from "./stamped.ts";
 import { VERSION } from "./version.ts";
 
 const TOUR_ID = /^tour_[0-9a-f]{24}$/;
@@ -195,30 +197,46 @@ export function tourRoutes(app: Hono, deps: Deps): void {
     // row an older build wrote without one, its own row (the rule of the token's lookup); a
     // token nothing names an account of (one an older build made) gets null, never a guess.
     // Both ids are random row ids ("ws_"/"usr_" and 96 random bits), never an email or a name.
-    type Row = { name: string; account_id: string | null };
-    let row: Row | null;
-    try {
-      row = await deps.db.first<Row>(
-        `SELECT w.name,
+    // `stamp_uploads`: whether the app is to draw the Mythicshot stamp into the files this
+    // workspace uploads (src/stamped.ts). It is the pages' own rule, creditSql's stamp of this
+    // same workspace (src/credit.ts) read in this same statement, so the answer and the pages can
+    // never disagree: true on a trial, false for every other workspace and on a site without
+    // billing. A database migration 0031 has not reached reads it without the switch, as the
+    // pages do (beforeCreditLineToo), and one before 0025 or 0008 not at all: false, no stamp, as
+    // the pages draw none there.
+    type Row = { name: string; account_id: string | null; credit: unknown };
+    const meSql = (column: boolean) => `SELECT w.name,
                 (SELECT k.user_id FROM api_token k
                   WHERE k.id = ? AND k.workspace_id = w.id
                     AND k.user_id IN (SELECT u.id FROM user u WHERE u.workspace_id = w.id
-                                      UNION SELECT m.user_id FROM membership m WHERE m.workspace_id = w.id)) AS account_id
-           FROM workspace w WHERE w.id = ?`,
-        [auth.tokenId, auth.workspaceId],
+                                      UNION SELECT m.user_id FROM membership m WHERE m.workspace_id = w.id)) AS account_id,
+                ${creditSql(deps.config, "q.workspace_id", column)} AS credit
+           FROM (SELECT ? AS workspace_id) q JOIN workspace w ON w.id = q.workspace_id`;
+    let row: Row | null;
+    try {
+      row = await beforeCreditLineToo(
+        () => deps.db.first<Row>(meSql(true), [auth.tokenId, auth.workspaceId]),
+        () => deps.db.first<Row>(meSql(false), [auth.tokenId, auth.workspaceId]),
       );
     } catch (err) {
       // A database migration 0025 (or 0008, before accounts) has not reached: no token names
       // an account there yet, and the name alone is read as before.
       if (!isBeforeTokenAccount(err) && !isBeforeAccounts(err)) throw err;
-      row = await deps.db.first<Row>("SELECT name, NULL AS account_id FROM workspace WHERE id = ?", [auth.workspaceId]);
+      row = await deps.db.first<Row>("SELECT name, NULL AS account_id, NULL AS credit FROM workspace WHERE id = ?", [auth.workspaceId]);
     }
     if (row === null) return apiError(404, "not_found", "no such workspace");
     const accountId = auth.session !== undefined ? auth.session.userId : row.account_id;
     // In two-address mode the answer also names both addresses, as host names without a
     // scheme; in one-address mode the key is absent, meaning "use the address you were given".
     const hosts = deps.config.hosts ?? null;
-    return json(200, { workspace: row.name, workspace_id: auth.workspaceId, account_id: accountId, version: VERSION, ...(hosts === null ? {} : { addresses: { tours: hosts.tours, app: hosts.app } }) });
+    return json(200, {
+      workspace: row.name,
+      workspace_id: auth.workspaceId,
+      account_id: accountId,
+      version: VERSION,
+      ...(hosts === null ? {} : { addresses: { tours: hosts.tours, app: hosts.app } }),
+      stamp_uploads: creditOf(deps.config, row.credit).stamp,
+    });
   });
 
   app.get("/api/v1/tours", async (c) => {
@@ -238,8 +256,11 @@ export function tourRoutes(app: Hono, deps: Deps): void {
     // read in this same statement too.
     // access is the tour's viewing setting and viewers the count of addresses on its list
     // (src/access.ts), never the addresses themselves: both in this same statement.
-    const rows = await deps.db.all<{ id: string; title: string; status: "draft" | "published"; slug: string; chapters: number; steps: number; bytes: number; updated_at: number; published_at: number | null; draft_version: number; live_version: number | null; access: "public" | "people" | "me"; viewers: number; pic: string | null }>(
-      `SELECT t.id, t.title, t.status, t.slug, t.access,
+    // stamped: the draft's pictures carry the Mythicshot stamp, every chapter's (src/stamped.ts),
+    // in this same statement; on a database migration 0038 has not reached, 0 (beforeStampedToo).
+    type Row = { id: string; title: string; status: "draft" | "published"; slug: string; chapters: number; steps: number; bytes: number; updated_at: number; published_at: number | null; draft_version: number; live_version: number | null; access: "public" | "people" | "me"; viewers: number; pic: string | null; stamped: number };
+    const listSql = (column: boolean) =>
+      `SELECT t.id, t.title, t.status, t.slug, t.access, ${tourStampedSql("t.id", column)} AS stamped,
               (SELECT count(*) FROM tour_viewer v WHERE v.tour_id = t.id) AS viewers,
               (SELECT count(*) FROM chapter c WHERE c.tour_id = t.id) AS chapters,
               (SELECT count(*) FROM step s WHERE s.tour_id = t.id) AS steps,
@@ -247,8 +268,10 @@ export function tourRoutes(app: Hono, deps: Deps): void {
               t.updated_at, t.published_at, t.draft_version,
               (SELECT n.draft_version FROM snapshot n WHERE n.tour_id = t.id) AS live_version,
               (SELECT CASE WHEN json_valid(n.data) THEN json_extract(n.data, '$.chapters[0].steps[0].width', '$.chapters[0].steps[0].height') END FROM snapshot n WHERE n.tour_id = t.id) AS pic
-         FROM tour t WHERE t.workspace_id = ? ORDER BY t.updated_at DESC, t.id`,
-      [auth.workspaceId],
+         FROM tour t WHERE t.workspace_id = ? ORDER BY t.updated_at DESC, t.id`;
+    const rows = await beforeStampedToo(
+      () => deps.db.all<Row>(listSql(true), [auth.workspaceId]),
+      () => deps.db.all<Row>(listSql(false), [auth.workspaceId]),
     );
     // `url` is the public link in the form publish answers it: a path on this server, for
     // the client to put after the server address it was given. The server does not build a
@@ -290,6 +313,7 @@ export function tourRoutes(app: Hono, deps: Deps): void {
       access: t.access,
       viewers: t.viewers,
       picture: t.status === "published" && t.access === "public" ? sizeOf(t.pic) : null,
+      stamped: t.stamped === 1,
     }));
     return json(200, { tours });
   });
