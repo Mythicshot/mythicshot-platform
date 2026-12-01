@@ -51,6 +51,7 @@ import { LOGO_RULE } from "./sniff.ts";
 import { allowanceSqlOf } from "./billing-rules.ts";
 import { beforeBrandToo } from "./brand-db.ts";
 import { DIRECT_UPLOAD_BYTES_SQL, beforeDirectToo, directMediaBytesSql, withoutDirectBytes } from "./direct-record.ts";
+import { at0041 } from "./media-replace.ts";
 
 /** The line shown when STORAGE_ALLOWANCE_BYTES cannot be used. It never repeats the value. */
 const BAD_SETTING = "STORAGE_ALLOWANCE_BYTES is not a number of bytes. Write digits only, such as 1073741824, or leave it out for no limit.";
@@ -323,16 +324,18 @@ export function usageRoutes(app: Hono, deps: Deps): void {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
     type Row = { list: "tours" | "largest"; kind: LargestKind; id: string; title: string | null; bytes: number };
-    const rows = await deps.db.all<Row>(
+    // A replace of an item's file (migration 0041, src/media.ts) is no item of the list; its bytes stay
+    // in the totals (GET /api/v1/usage). On a database before 0041, the same statement without it.
+    const rows = await at0041((has) => deps.db.all<Row>(
       `WITH p AS (SELECT ? AS ws),
             tours AS (SELECT 'tour' AS kind, t.id AS id, t.title AS title, ${TOUR_BYTES_SQL} AS bytes FROM tour t, p WHERE t.workspace_id = p.ws),
             items AS (SELECT CASE m.kind WHEN 'image' THEN 'image' ELSE 'gif' END AS kind, m.id AS id, m.title AS title, ${ITEM_BYTES_SQL} AS bytes
-                        FROM media m, p WHERE m.workspace_id = p.ws AND m.state <> 'closing')
+                        FROM media m, p WHERE m.workspace_id = p.ws AND m.state <> 'closing'${has ? " AND m.replaces IS NULL" : ""})
        SELECT 'tours' AS list, kind, id, title, bytes FROM (SELECT kind, id, title, bytes FROM tours ORDER BY bytes DESC, id LIMIT ?)
        UNION ALL
        SELECT 'largest' AS list, kind, id, title, bytes FROM (SELECT kind, id, title, bytes FROM (SELECT kind, id, title, bytes FROM tours UNION ALL SELECT kind, id, title, bytes FROM items) ORDER BY bytes DESC, id LIMIT ?)`,
       [auth.workspaceId, LARGEST_TOURS, LARGEST_TOURS],
-    );
+    ));
     // A compound SELECT promises no order between or inside its parts, so each list is put
     // in its order again here; the subqueries chose which rows.
     const order = (a: Row, b: Row) => b.bytes - a.bytes || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);

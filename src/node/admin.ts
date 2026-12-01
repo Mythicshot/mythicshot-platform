@@ -48,6 +48,7 @@ import { claimFirstAdmin, setEmailOnServer, signInLinkFor, type ClaimProblem, ty
 import { AUDIT_KEEP_SETTING, AUDIT_TRIM_SETTING, HOLD_NOT_HELD, NODE_MAX_BATCHES, TRIM_OFF_UNREAD, auditTrim, auditTrimLines, auditTrimSwitchedOn, futureAuditLines, futureAuditRows, keepDaysSetting, listAuditHolds, setAuditHold } from "../audit-trim.ts";
 import { billingSweep, clearClaim, clearClaimLine, sweepLines, youngWarningClaims } from "../billing-sweep.ts";
 import { clearStorageClaim, clearStorageClaimLine, storageSweep, storageSweepLines, youngStorageClaims } from "../storage-alert.ts";
+import { mediaHousekeeping } from "../media.ts";
 import type { Mailer } from "../mail.ts";
 import { recordingMailer } from "../mail-record.ts";
 import { monitorLines, runMonitor, underRunLock } from "../monitor.ts";
@@ -917,6 +918,15 @@ async function storageRun(dryRun: boolean, db: NodeDb, config: Config, env: Node
   };
   const summary = await storageSweep(deps, { dryRun });
   for (const line of storageSweepLines(summary)) out(line);
+  // The shared items' share of the pass (src/media.ts): abandoned replaces and the files a replace
+  // swapped out. Never in a dry run, no line of its own, and a failure never fails the sweep.
+  if (!dryRun) {
+    try {
+      await mediaHousekeeping(deps, () => true, 100);
+    } catch {
+      console.error("storage sweep: the shared items' clean-up could not run; the next run tries again");
+    }
+  }
   return { code: 0, counts: storageCounts(summary) };
 }
 

@@ -35,6 +35,7 @@ describe("migration 0040", () => {
       const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith(".sql")).sort();
       const at = files.indexOf(NAME);
       expect(files[at - 1]).toBe("0039_recorded_click.sql");
+      expect(files[at + 1]).toBe("0041_media_replace.sql");
       const before = join(root, "before");
       const upTo = join(root, "upto");
       await mkdir(before);

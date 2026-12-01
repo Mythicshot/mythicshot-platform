@@ -239,8 +239,10 @@ export function mediaDirectRoutes(app: Hono, deps: Deps): void {
     if (stand.open >= MAX_OPEN_PUTS) return addressLimit(((stand.openFirst ?? now) + LATE_LANDING_MS - now) / 1000);
 
     // The same limit as a part sent through the server: an address is a send.
-    const limit = await hitLimit(deps, LIMITS_MEDIA.part, await workspaceKey(auth.workspaceId));
-    if (limit.over) return tooMany(LIMITS_MEDIA.part, "sent parts", limit.retryAfterSeconds);
+    // A replace's parts (src/media.ts) are counted apart from new items', as through the server.
+    const partRule = item.replaces === null ? LIMITS_MEDIA.part : LIMITS_MEDIA.replacePart;
+    const limit = await hitLimit(deps, partRule, await workspaceKey(auth.workspaceId));
+    if (limit.over) return tooMany(partRule, "sent parts", limit.retryAfterSeconds);
 
     // The row first, with the item's own length and type and the server's claim; only then the address.
     // Held in the same statement: the item still open and within its age, and no stored part n.
@@ -318,8 +320,9 @@ export function mediaDirectRoutes(app: Hono, deps: Deps): void {
     const body = await bodyOf(c.req.raw);
     if (body instanceof Response) return body;
     if (typeof body.address_id !== "string" || !ADDRESS_ID.test(body.address_id)) return badBody("address_id must be the address_id the address was answered with");
-    const limit = await hitLimit(deps, LIMITS_MEDIA.landed, await workspaceKey(auth.workspaceId));
-    if (limit.over) return tooMany(LIMITS_MEDIA.landed, "reported parts", limit.retryAfterSeconds);
+    const landedRule = item.replaces === null ? LIMITS_MEDIA.landed : LIMITS_MEDIA.replaceLanded;
+    const limit = await hitLimit(deps, landedRule, await workspaceKey(auth.workspaceId));
+    if (limit.over) return tooMany(landedRule, "reported parts", limit.retryAfterSeconds);
 
     const owner: DirectOwner = { kind: "media", id: item.id };
     const row = await putOf(deps, auth.workspaceId, owner, body.address_id);

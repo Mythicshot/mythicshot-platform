@@ -37,6 +37,7 @@ import { accessNarrows, readOnlyRefusal } from "./billing.ts";
 import { newLinkId, requireAuth, type Auth } from "./auth.ts";
 import { apiError, json } from "./http.ts";
 import { PART_BYTES, RESTRICTED_SERVED_PARTS } from "./limits.ts";
+import { at0041 } from "./media-replace.ts";
 import { mediaViewerLinkOrigin } from "./mail.ts";
 import { ITEM_ID, MEDIA_MAX_AGE_MS, onlineItemFiles, type OnlineItemFiles } from "./media.ts";
 import { canMailLinks, isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
@@ -126,10 +127,14 @@ type State = { id: string; access: Access; parts: number; viewers: string[] };
 /** One call. Null for an item that is not this workspace's, is being deleted, or was left unfinished past its age (as the item routes answer it). */
 async function readState(deps: Deps, auth: Auth, id: string): Promise<State | null> {
   type Row = { id: string; access: Access; parts: number; state: string; created_at: number; viewers: string };
-  const row = await deps.db.first<Row>(
-    `SELECT m.id, m.access, m.parts, m.state, m.created_at, (SELECT json_group_array(v.email) FROM media_viewer v WHERE v.media_id = m.id) AS viewers
-       FROM media m WHERE m.id = ? AND m.workspace_id = ?`,
-    [id, auth.workspaceId],
+  // A replace of an item's file (migration 0041, src/media.ts) is no item here: its setting is never
+  // served, so it answers as one that does not exist. On a database before 0041 there is none.
+  const row = await at0041((has) =>
+    deps.db.first<Row>(
+      `SELECT m.id, m.access, m.parts, m.state, m.created_at, (SELECT json_group_array(v.email) FROM media_viewer v WHERE v.media_id = m.id) AS viewers
+         FROM media m WHERE m.id = ? AND m.workspace_id = ?${has ? " AND m.replaces IS NULL" : ""}`,
+      [id, auth.workspaceId],
+    ),
   );
   if (row === null || row.state === "closing") return null;
   if (row.state === "uploading" && row.created_at < deps.now() - MEDIA_MAX_AGE_MS) return null;
@@ -150,7 +155,10 @@ function settingAnswer(deps: Deps, access: Access, viewers: string[]) {
 function settingStatement(id: string, ws: string, from: Access, to: Access): Stmt {
   const where = "WHERE id = ? AND workspace_id = ? AND access = ? AND state <> 'closing'";
   if (!isRestricted(from) && isRestricted(to)) {
-    return { sql: `UPDATE media SET access = ?, private_link_id = link_id, link_id = ? ${where}`, params: [to, newLinkId(), id, ws, from] };
+    // The parts limit is held in the statement itself too: a replace's commit between the read and
+    // this statement may have given the item more parts than a restricted answer can serve. The
+    // audit row then fails the batch, and the change is decided again from what the item is now.
+    return { sql: `UPDATE media SET access = ?, private_link_id = link_id, link_id = ? ${where} AND parts <= ${RESTRICTED_SERVED_PARTS}`, params: [to, newLinkId(), id, ws, from] };
   }
   if (isRestricted(from) && !isRestricted(to)) {
     return { sql: `UPDATE media SET access = 'public', link_id = private_link_id, private_link_id = NULL ${where}`, params: [id, ws, from] };

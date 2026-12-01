@@ -72,6 +72,8 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "POST /api/v1/media/:id/parts/:n/landed": "both",
   "PUT /api/v1/media/:id/preview": "both",
   "POST /api/v1/media/:id/commit": "both",
+  // Replacing an item's file (Plan 7d, card P7): the create of its upload, with the same rule.
+  "POST /api/v1/media/:id/replace": "both",
   "DELETE /api/v1/media/:id": "both",
   "GET /api/v1/media": "both",
   "GET /api/v1/media/:id": "both",

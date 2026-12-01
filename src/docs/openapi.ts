@@ -16,7 +16,7 @@ import { CHAPTERS_BODY_BYTES, MAX_CHAPTERS } from "../chapters.ts";
 import { EDIT_BODY_BYTES, STEPS_BODY_BYTES } from "../draft.ts";
 import { PAGE_CACHE } from "../page.ts";
 import { LIMITS } from "../manifest.ts";
-import { CLIP_MAX_DURATION_MS, CLIP_MAX_SIDE, DEFAULT_MEDIA_LIMITS, LIST_PAGE, MAX_LOOSE_CLAIMS, MEDIA_MAX_AGE_MS, PART_BYTES, PREVIEW_RULE, TITLE_MAX } from "../media.ts";
+import { CLIP_MAX_DURATION_MS, CLIP_MAX_SIDE, DEFAULT_MEDIA_LIMITS, LIST_PAGE, MAX_LOOSE_CLAIMS, MAX_OPEN_REPLACES, SWAP_GRACE_MS, MEDIA_MAX_AGE_MS, PART_BYTES, PREVIEW_RULE, TITLE_MAX } from "../media.ts";
 import { MAX_OPEN_PUTS, MAX_PUTS_PER_NUMBER } from "../direct-record.ts";
 import { LIMITS_CONNECT, LIMITS_DRAFT, LIMITS_INVITE, LIMITS_MEDIA, LIMITS_STEPS, LIMITS_VIEWER } from "../rate.ts";
 import { COPY_BATCH, MAX_PUBLISH_STEPS, MAX_SNAPSHOT_BYTES, PUBLIC_CACHE, STALE_PUBLISH_MS } from "../publish.ts";
@@ -818,6 +818,33 @@ function schemas(): Record<string, Schema> {
       viewers: whole(`Only when the request stated access: how many addresses the item's list holds (at most ${MAX_VIEWERS}), never the addresses.`),
       stamped: { type: "boolean", description: STAMPED_ANSWER },
     }),
+    MediaReplace: input(
+      ["content_type", "bytes", "width", "height"],
+      {
+        kind: { type: "string", enum: ["image", "clip"], description: "Optional: the item's own kind. An image stays an image and a clip a clip; any other kind is refused." },
+        content_type: { type: "string", enum: ["image/png", "image/jpeg", "image/gif", "video/mp4"], description: "The new file's type, one of the item's kind: image/png or image/jpeg for an image, image/gif or video/mp4 for a clip. It may differ from the old file's (a GIF may become an MP4). Part 0 must be a file of this type." },
+        bytes: whole(`The new file's length in bytes, with the same limits as a new item: at most ${n(DEFAULT_MEDIA_LIMITS.imageMaxBytes)} for an image and ${n(DEFAULT_MEDIA_LIMITS.clipMaxBytes)} for a clip.`, 1),
+        width: whole("In pixels, with the same limits as a new item. For a PNG, JPEG or GIF it must be what the file says. It may differ from the old file's.", 1),
+        height: whole("In pixels, as width.", 1),
+        duration_ms: { type: "integer", minimum: 1, maximum: CLIP_MAX_DURATION_MS, description: "How long the new clip runs, in milliseconds. Required for a clip; leave it out for an image." },
+        stamped: { type: "boolean", description: "Whether the new file carries the Mythicshot stamp, with the same rule as a new item: stored true only while the workspace's pages show the Mythicshot stamp. The item takes what was stored when the replace is finished; left out, it is false, so a clean file over a stamped one clears it." },
+      },
+    ),
+    MediaReplaceStarted: object(["id", "parts", "part_bytes", "replaces"], {
+      id: { type: "string", pattern: "^med_[0-9a-f]{24}$", description: "The replace's own id: send its parts, optional preview and commit with it, as for a new item. It is never the item's id, and it is gone once the replace is finished." },
+      parts: whole("How many parts to send, numbered from 0.", 1),
+      part_bytes: whole(`The length of every part but the last, which holds the rest: ${n(PART_BYTES)}.`, 1),
+      replaces: { type: "string", pattern: "^med_[0-9a-f]{24}$", description: "The id of the item whose file this replaces." },
+      stamped: { type: "boolean", description: STAMPED_ANSWER },
+    }),
+    MediaReplaceCommitted: object(["id", "link_id", "kind", "path", "link", "last_replace"], {
+      id: { type: "string", pattern: "^med_[0-9a-f]{24}$", description: "The item's id, not the replace's." },
+      link_id: { type: "string", pattern: "^[a-z2-7]{20}$", description: "The item's public name. It never changes." },
+      kind: { type: "string", enum: ["image", "clip"] },
+      path: { type: "string", description: "The item's public address as a path." },
+      link: { type: "string", description: "The item's public address in full, as for any item." },
+      last_replace: { type: "string", pattern: "^med_[0-9a-f]{24}$", description: "The id of the replace just finished into the item: this request's." },
+    }),
     MediaCommitted: object(["id", "link_id", "kind", "path", "link"], {
       id: { type: "string", pattern: "^med_[0-9a-f]{24}$" },
       link_id: { type: "string", pattern: "^[a-z2-7]{20}$", description: "The item's public name. It never changes." },
@@ -869,7 +896,7 @@ function schemas(): Record<string, Schema> {
       viewers: ITEM_VIEWERS_FIELD,
       stamped: { type: "boolean", description: "true when the item was stored with stamped: true: its file carries the Mythicshot stamp, and its page draws no stamp at all over it, neither the Mythicshot stamp nor the workspace's own. An older server leaves it out." },
     }),
-    MediaItemState: object(["id", "link_id", "kind", "title", "content_type", "bytes", "width", "height", "duration_ms", "created_at", "has_preview", "path", "link", "access", "viewers", "stamped", "state"], {
+    MediaItemState: object(["id", "link_id", "kind", "title", "content_type", "bytes", "width", "height", "duration_ms", "created_at", "has_preview", "path", "link", "access", "viewers", "stamped", "state", "last_replace"], {
       id: { type: "string", pattern: "^med_[0-9a-f]{24}$" },
       link_id: { type: "string", pattern: "^[a-z2-7]{20}$" },
       kind: { type: "string", enum: ["image", "clip"] },
@@ -887,6 +914,26 @@ function schemas(): Record<string, Schema> {
       viewers: ITEM_VIEWERS_FIELD,
       stamped: { type: "boolean", description: "true when the item was stored with stamped: true: its file carries the Mythicshot stamp, and its page draws no stamp at all over it, neither the Mythicshot stamp nor the workspace's own. An older server leaves it out." },
       state: { type: "string", enum: ["uploading", "online"], description: "uploading until the item is finished, then online." },
+      last_replace: { type: ["string", "null"], pattern: "^med_[0-9a-f]{24}$", description: "The id of the replace (POST /api/v1/media/{id}/replace) last finished into this item, or null when none was (and on a server whose database is not upgraded yet). After a lost answer to a replace's commit, this equal to the replace's id proves the item holds that replace's file." },
+    }),
+    MediaReplaceState: object(["id", "link_id", "kind", "title", "content_type", "bytes", "width", "height", "duration_ms", "created_at", "has_preview", "access", "viewers", "stamped", "state", "replaces", "last_replace"], {
+      id: { type: "string", pattern: "^med_[0-9a-f]{24}$", description: "The replace's own id." },
+      link_id: { type: "string", pattern: "^[a-z2-7]{20}$", description: "A name of the replace's own, never served: the item keeps its link." },
+      kind: { type: "string", enum: ["image", "clip"] },
+      title: { type: ["string", "null"], description: "Always null: the item keeps its title." },
+      content_type: { type: "string", enum: ["image/png", "image/jpeg", "image/gif", "video/mp4"], description: "The new file's type." },
+      bytes: whole("The new file's length in bytes.", 1),
+      width: whole("In pixels.", 1),
+      height: whole("In pixels.", 1),
+      duration_ms: { type: ["integer", "null"], description: "The new clip's duration in milliseconds, as given. null for an image." },
+      created_at: whole("When the replace was started, in milliseconds since 1970."),
+      has_preview: { type: "boolean", description: "Whether a preview picture was sent for the new file." },
+      access: { ...ACCESS_FIELD, description: "Always public: who may view the item is the item's own and stays." },
+      viewers: ITEM_VIEWERS_FIELD,
+      stamped: { type: "boolean", description: "What the replace stored for the new file; the item takes it when the replace is finished." },
+      state: { type: "string", enum: ["uploading"], description: "A replace is uploading until it is finished, and then is gone." },
+      replaces: { type: "string", pattern: "^med_[0-9a-f]{24}$", description: "The id of the item whose file it replaces." },
+      last_replace: { type: "null", description: "Always null on a replace." },
     }),
     MediaList: object(["items", "next"], {
       items: { type: "array", maxItems: LIST_PAGE, items: ref("MediaItem"), description: "Newest first." },
@@ -2065,16 +2112,16 @@ function paths(): OpenApiDoc["paths"] {
       get: {
         tags: ["Items"],
         summary: "Get one shared item",
-        description: "One item of the workspace, finished or not, with its state.",
+        description: "One item of the workspace, finished or not, with its state. A replace that is not finished reads here too, with replaces naming its item.",
         operationId: "getMedia",
         security: TOKEN,
         parameters: [mediaId],
-        responses: { "200": answer("The item.", ref("MediaItemState")), "401": UNAUTHORIZED, "404": noMedia("") },
+        responses: { "200": answer("The item, or an open replace (with replaces, and no link or path).", { oneOf: [ref("MediaItemState"), ref("MediaReplaceState")] }), "401": UNAUTHORIZED, "404": noMedia("") },
       },
       delete: {
         tags: ["Items"],
         summary: "Delete a shared item",
-        description: "Removes an item, finished or not, with every part and its preview. Its public address stops working at once. 204 means nothing of it is left and its bytes no longer count. 500 cleanup_pending means it is deleted all the same, but some of its files are still to go (the store failed, or a part or preview was being sent at that moment), and it counts until they are: send the same request again.",
+        description: "Removes an item, finished or not, with every part and its preview, and its replaces with theirs. Its public address stops working at once. An item with more replaces than one request can remove (about ten, or on object storage fewer when they hold upload addresses) answers 500 cleanup_pending: send the same request again until it answers 204, which means nothing of the item or its replaces is left. 204 means nothing of it is left and its bytes no longer count. 500 cleanup_pending means it is deleted all the same, but some of its files are still to go (the store failed, or a part or preview was being sent at that moment), and it counts until they are: send the same request again.",
         operationId: "deleteMedia",
         security: TOKEN,
         parameters: [mediaId],
@@ -2209,26 +2256,59 @@ function paths(): OpenApiDoc["paths"] {
       get: {
         tags: ["Items"],
         summary: "Get an item's preview",
-        description: "The item's preview picture, to its own workspace, as the type read from its bytes when it was sent.",
+        description: "The item's preview picture, to its own workspace, as the type read from its bytes when it was sent. It carries an ETag, and a browser may keep it only if it asks again before each use: a replace may give the item a new preview, or none, at the same address.",
         operationId: "getMediaPreview",
         security: TOKEN,
         parameters: [mediaId],
-        responses: { "200": { description: "The preview.", content: image }, "401": UNAUTHORIZED, "404": noMedia(", or it has no preview") },
+        responses: { "200": { description: "The preview.", content: image }, "304": empty("The preview is the one the If-None-Match header names: use the copy kept."), "401": UNAUTHORIZED, "404": noMedia(", or it has no preview") },
+      },
+    },
+    "/api/v1/media/{id}/replace": {
+      post: {
+        tags: ["Items"],
+        summary: "Replace an item's file",
+        description: `Starts replacing the file of a finished image or clip of the workspace, keeping everything else about it: its id, its link and every address under it, its title, who may view it and its list of addresses, and its place in the list. The answer is a replace of its own, with its own id: send its parts with PUT /api/v1/media/{id}/parts/{n} (or straight to storage), optionally a preview with PUT /api/v1/media/{id}/preview, and finish it with POST /api/v1/media/{id}/commit, all with the replace's id and exactly as for a new item, with the same checks and limits. Until it is finished the item serves its old file. Finishing it swaps the file in one step: from then on every address of the item (its page, the file, Download, the preview and the link preview's picture, for a restricted item too) serves the new file and preview, and no address serves the old ones. The old ones are kept ${SWAP_GRACE_MS / 60_000} minutes, so a download already under way can finish, and are then removed from storage; until then they count against the storage allowance. The file's address works with either extension of its kind (.png or .jpg for an image, .gif or .mp4 for a clip) and always answers the file's true type, so an address embedded before a replace that changed the type keeps working. A replace sent without a preview leaves the item with none. A browser that kept a copy must ask the server again before it uses it, and gets the new file. A copy someone saved before cannot be taken back.\n\nThe new file is of the item's kind: an image stays an image (a PNG may become a JPEG) and a clip a clip (a GIF may become an MP4); its size, width, height and duration may differ. stamped works as for a new item, and the item takes what was stored, so leaving it out marks the new file as carrying no stamp. title, access and viewers are refused: the item keeps them.\n\nStorage: the new file needs room beside the old one until the replace is finished, so on a workspace with an allowance a replace that would take it over is refused with 413 storage_full; once finished, only the new file counts. A replace that is not finished is removed after ${MEDIA_MAX_AGE_MS / 3_600_000} hours, as an unfinished item is, and DELETE /api/v1/media/{id} with its id gives it up at once. Deleting the item also removes its replaces. At most ${MAX_OPEN_REPLACES} replaces of one item may be open at once; the one finished last is the item's file. A replace is not an item: its id is used only with the parts, preview, commit, read and delete of an item, and the item's access routes answer 404 for it. A workspace starts at most ${LIMITS_MEDIA.replace.most} replaces an hour, counted apart from the items it starts, so replacing every file at once after an upgrade does not hold up new items; their parts, previews and reports of parts sent straight to storage are counted apart too, up to ${n(LIMITS_MEDIA.replacePart.most)} parts, ${n(LIMITS_MEDIA.replacePreview.most)} previews and ${n(LIMITS_MEDIA.replaceLanded.most)} reports an hour. Available on every plan.`,
+        operationId: "replaceMedia",
+        security: TOKEN,
+        parameters: [{ ...mediaId, description: "The id of the finished item whose file is replaced." }],
+        requestBody: { required: true, content: json(ref("MediaReplace")) },
+        responses: {
+          "402": SUBSCRIPTION_ENDED_REFUSED,
+          "201": answer("The replace exists. Send its parts with its id.", ref("MediaReplaceStarted")),
+          "400": refusal("bad_request: the body is not a JSON object, a field breaks its rule, the kind is not the item's, or it carries title, access or viewers; the detail names it. Nothing was made.", "bad_request"),
+          "401": UNAUTHORIZED,
+          "404": noMedia(", or not finished (a replace or an unfinished item cannot be replaced)"),
+          "409": refusal(
+            `too_large_to_restrict: the item is restricted and the new file has more than ${n(RESTRICTED_MAX_BYTES)} bytes, the most a restricted item may have here. too_many_replaces: the item has ${MAX_OPEN_REPLACES} replaces open; finish or delete one first. replace_unavailable: this server's database is not upgraded yet. Nothing was made.`,
+            "too_large_to_restrict",
+            "too_many_replaces",
+            "replace_unavailable",
+          ),
+          "413": answer(
+            "too_large: the request body is over 4,096 bytes. media_too_large: the new file is larger than this server takes, and the answer carries the limits. storage_full: the new file does not fit beside the old one in the workspace's storage allowance; nothing was stored.",
+            { oneOf: [refusalSchema("too_large"), ref("MediaTooLarge"), ref("StorageFull")] },
+          ),
+          "429": { description: `This workspace already started ${LIMITS_MEDIA.replace.most} replaces in the last hour. The retry-after header says how long to wait.`, headers: retryAfter, content: refusal("", "too_many_items").content },
+        },
       },
     },
     "/api/v1/media/{id}/commit": {
       post: {
         tags: ["Items"],
         summary: "Finish a shared item",
-        description: "Checks that every part is stored and that they add up to the declared bytes, and puts the item online at its public address. From then on it does not change until it is deleted. A repeated request answers the same.",
+        description: "Checks that every part is stored and that they add up to the declared bytes, and puts the item online at its public address. From then on its file changes only through a replace, and nothing else about it until it is deleted. A repeated request answers the same.\n\nFor a replace (POST /api/v1/media/{id}/replace), the same checks, then the item's file is swapped for the replace's in one step, and the answer is the item's own, with the item's id. Sent again after a lost answer, it answers the item again while this replace is the one last finished into it; once another replace was finished into the item, 404. 404 also when the item was deleted meanwhile: the replace is then removed too, and nothing is swapped.",
         operationId: "commitMedia",
         security: TOKEN,
         parameters: [mediaId],
         responses: {
-          "200": answer("The item is online.", ref("MediaCommitted")),
+          "200": answer("The item is online; for a replace, the item it was finished into, with last_replace.", { oneOf: [ref("MediaCommitted"), ref("MediaReplaceCommitted")] }),
           "401": UNAUTHORIZED,
           "404": noMedia(""),
-          "409": refusal("A part has not been sent or is still being sent, the parts do not add up to the declared bytes, or the preview is still being sent; the detail says which. Nothing changes.", "incomplete"),
+          "409": refusal(
+            `incomplete: a part has not been sent or is still being sent, the parts do not add up to the declared bytes, or the preview is still being sent; the detail says which. too_large_to_restrict (a replace only): the item was made restricted meanwhile and the new file has more than ${n(RESTRICTED_MAX_BYTES)} bytes; make the item public, or give the replace up. Nothing changes.`,
+            "incomplete",
+            "too_large_to_restrict",
+          ),
         },
       },
     },

@@ -8,7 +8,9 @@
 // `media`): the img address when it is set, else the tours address.
 //
 // The page and the file share one route per letter, `/i/:name`: a name of exactly a link
-// id is the page, a link id with the one extension of the item's stored type is the file,
+// id is the page, a link id with an extension of the item's kind is the file (png or jpg for an
+// image, gif or mp4 for a clip, whatever its stored type: a replace of the file may change the type,
+// src/media.ts, and an address someone embedded keeps working; the answer carries the true type),
 // and anything else is the 404. One route keeps the routing table free of patterns that
 // overlap, and every malformed name reaches the same code as a real one.
 //
@@ -18,7 +20,7 @@
 // have no such check) is found, with the keys of its current objects. Every request makes
 // that lookup, whatever the name looks like (a malformed name is looked up as ""), and it
 // makes the same two database calls for every input. A deleted, unfinished or closing
-// item, one of a disabled account, one of the other kind, a wrong extension, a malformed
+// item, one of a disabled account, one of the other kind, an extension of the other kind, a malformed
 // name and an unknown one all answer the same 404 page, byte for byte, with the same headers.
 //
 // No cookie is read or set and no Authorization header is read: nothing here calls
@@ -112,6 +114,9 @@ const FILE_TYPES: Readonly<Record<string, { kind: Kind; ext: Ext; mime: string; 
 const PREVIEW_TYPES: Readonly<Record<string, string>> = { png: "image/png", jpg: "image/jpeg" };
 
 const LINK_ID = /^[a-z2-7]{20}$/;
+/** The extensions a file's address may carry, by the item's kind: either type of its kind. */
+const KIND_OF_EXT: Readonly<Record<Ext, Kind>> = { png: "image", jpg: "image", gif: "clip", mp4: "clip" };
+const extOfKind = (ext: Ext, kind: Kind) => KIND_OF_EXT[ext] === kind;
 const FILE_NAME = /^([a-z2-7]{20})\.(png|jpg|gif|mp4)$/;
 
 /**
@@ -458,7 +463,7 @@ async function serveFile(c: Context, deps: Deps, item: ShareItem, attachment: bo
     // No ETag and no 304: every answer comes after the viewer check.
     headers = fileHeaders(type, item, attachment, true);
   } else {
-    // The ETag names this exact set of objects: their keys hold the claims, which never change while the item is online.
+    // The ETag names this exact set of objects: their keys hold the claims, which change only when a replace swaps the item's file (src/media.ts), and then every key is new, so a copy kept under the old ETag is never answered as still good.
     etag = await digestTag(`file:${item.contentType}:${item.bytes}:${item.parts.join(",")}`);
     headers = { ...fileHeaders(type, item, attachment), "cache-control": SHARE_ITEM_CACHE, etag };
     if (matchesEtag(c.req.header("if-none-match") ?? null, etag)) return new Response(null, { status: 304, headers });
@@ -564,12 +569,12 @@ export function sharePageRoutes(app: Hono, deps: Deps): void {
         // takes, and learns nothing of its type.
         return restrictedAnswer(c, deps, item, async (email) => {
           if (name.ext === null) return servePage(c, deps, item, email);
-          if (name.ext !== FILE_TYPES[item.contentType].ext) return shareNotFound();
+          if (!extOfKind(name.ext, item.kind)) return shareNotFound();
           return serveFile(c, deps, item, false, true);
         });
       }
       if (name.ext === null) return servePage(c, deps, item);
-      if (name.ext !== FILE_TYPES[item.contentType].ext) return shareNotFound();
+      if (!extOfKind(name.ext, item.kind)) return shareNotFound();
       return serveFile(c, deps, item, false);
     });
     // The same file, to be saved.
