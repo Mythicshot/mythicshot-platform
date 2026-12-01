@@ -232,6 +232,40 @@ export function copyOf<T>(v: T): T {
   return v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T);
 }
 
+/** Whether any field of a step differs between the queue's base and a draft read again. */
+function stepChanged(id: string, base: ReadonlyMap<string, unknown>, snap: Snapshot): boolean {
+  const prefix = `step:${id}.`;
+  const keys = new Set([...base.keys(), ...snap.values.keys()].filter((k) => k.startsWith(prefix)));
+  for (const k of keys) if (!same(base.get(k), snap.values.get(k))) return true;
+  return false;
+}
+
+/**
+ * The base after a write sent before, for judging the writes that wait behind it: every field (or
+ * merged object's key) of it found on the server as sent is the server's value now, so its own
+ * landed value is never taken for another editor's change; its other fields keep the old base.
+ */
+export function baseAfter(w: Write, base: ReadonlyMap<string, unknown>, snap: Snapshot): Map<string, unknown> {
+  const out = new Map(base);
+  const k = keyOf(w.target);
+  if (w.target.kind === "steps") {
+    if (same(snap.values.get(k), w.body.steps)) out.set(k, snap.values.get(k));
+    return out;
+  }
+  for (const f of Object.keys(w.body)) {
+    const fk = `${k}.${f}`;
+    const now = snap.values.get(fk);
+    const was = base.has(fk) ? base.get(fk) : now;
+    const sent = w.body[f];
+    if (mergedFor(w.target).includes(f) && isPlain(sent) && isPlain(was) && isPlain(now)) {
+      const part: Record<string, unknown> = { ...was };
+      for (const key of Object.keys(sent)) if (same(now[key], sent[key])) part[key] = now[key];
+      out.set(fk, part);
+    } else if (same(now, expectedValue(w.target, f, was, sent))) out.set(fk, now);
+  }
+  return out;
+}
+
 function exists(s: Snapshot, t: Target): boolean {
   return t.kind === "step" ? s.steps.has(t.stepId) : t.kind === "steps" ? s.chapters.has(t.chapterId) : true;
 }
@@ -255,9 +289,11 @@ export function resolve(writes: readonly Write[], base: ReadonlyMap<string, unkn
     if (w.target.kind === "steps") {
       const now = snap.values.get(k);
       if (same(now, w.body.steps)) continue;
-      if (same(now, base.get(k))) kept.push({ ...w, body: { ...w.body, known: now } });
       // A list that removed steps names them, so the page can say which removal was not saved.
-      else dropped.push({ target: w.target, fields: Array.isArray(w.body.known) && Array.isArray(w.body.steps) ? (w.body.known as string[]).filter((id) => !(w.body.steps as string[]).includes(id)) : [], why: "conflict" });
+      const gone = Array.isArray(w.body.known) && Array.isArray(w.body.steps) ? (w.body.known as string[]).filter((id) => !(w.body.steps as string[]).includes(id)) : [];
+      // A removal is sent again only while every removed step is as the queue last saw it: never over another editor's edit of it.
+      if (same(now, base.get(k)) && !gone.some((id) => stepChanged(id, base, snap))) kept.push({ ...w, body: { ...w.body, known: now } });
+      else dropped.push({ target: w.target, fields: gone, why: "conflict" });
       continue;
     }
     const body: Record<string, unknown> = {};
@@ -451,9 +487,12 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
         let dropped: Dropped[];
         if (checking !== null && checking.rev >= 0) {
           const mineOut = resolve([checking.w], base, snap, removed);
-          const rest = resolve(queue, base, snap, removed);
+          // The writes waiting behind it are judged against the base with its landed fields as they are now.
+          const rest = resolve(queue, baseAfter(checking.w, base, snap), snap, removed);
           kept = [...mineOut.kept, ...rest.kept];
-          dropped = [...mineOut.dropped.map((d): Dropped => (d.why === "conflict" ? { ...d, why: "replaced" } : d)), ...rest.dropped];
+          // Its fields found neither as sent nor as before are "replaced"; a removal held back over an edit of the removed step keeps "conflict" (its list was as before, so it never landed).
+          const listAsBefore = (d: Dropped) => d.target.kind === "steps" && same(snap.values.get(keyOf(d.target)), base.get(keyOf(d.target)));
+          dropped = [...mineOut.dropped.map((d): Dropped => (d.why === "conflict" && !listAsBefore(d) ? { ...d, why: "replaced" } : d)), ...rest.dropped];
           const done = mineOut.kept.length === 0 && mineOut.dropped.length === 0;
           if (mineOut.kept.length === 0 && !mineOut.dropped.some((d) => d.why === "missing")) {
             tries = 0;
@@ -462,9 +501,13 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
           }
           if (done) why = "landed";
           rebuild = !(done && snap.revision === checking.rev + 1 && rest.dropped.length === 0 && extra.length === 0);
-        } else {
-          ({ kept, dropped } = resolve(checking !== null ? [checking.w, ...queue] : queue, base, snap, removed));
-        }
+        } else if (checking !== null) {
+          // Refused at once: it never landed, but what of it the server already has (another editor made the same change) is done, so the writes behind it are judged as above.
+          const mineOut = resolve([checking.w], base, snap, removed);
+          const rest = resolve(queue, baseAfter(checking.w, base, snap), snap, removed);
+          kept = [...mineOut.kept, ...rest.kept];
+          dropped = [...mineOut.dropped, ...rest.dropped];
+        } else ({ kept, dropped } = resolve(queue, base, snap, removed));
         flying = null;
         rev = snap.revision;
         base = new Map(snap.values);
@@ -477,6 +520,10 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
         telling = true;
         try {
           hooks.resolved?.(kept.slice(), [...extra, ...dropped], snap, why, rebuild);
+        } catch {
+          // The page failed to show the draft: the queue holds with its writes kept (Try again goes on), never stuck.
+          telling = false;
+          return stop("failures", null);
         } finally {
           telling = false;
         }

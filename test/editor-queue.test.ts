@@ -687,3 +687,51 @@ describe("editor queue: the fourth review (one judging path for a write sent bef
     expect(r.net.sent[1].req.path).toContain(S1);
   });
 });
+
+describe("editor queue: the fifth re-check", () => {
+  it("the HIGH case: a retry that landed with newer typing of the same field waiting keeps the typing, sends it at the fresh revision, names nothing, and needs no rebuild", async () => {
+    const C = { title: "T", body: "B", next_label: "Next", anchor: "hotspot", point: null, placement: "auto" };
+    const r = saver(snap(5, { [`step:${S1}.card`]: C }));
+    r.s.add(step(S1, { card: { title: "X" } }));
+    r.s.add(step(S1, { card: { title: "XY" } }));
+    r.net.sent[0].fail();
+    await tick();
+    r.waits[0].then();
+    r.net.sent[1].answer({ status: 409, data: { error: "tour_changed" } });
+    await tick();
+    r.reads[0](snap(6, { [`step:${S1}.card`]: { ...C, title: "X" } }));
+    await tick();
+    expect(r.saved).toHaveLength(1);
+    expect(r.resolved[0]).toMatchObject({ dropped: [], rebuild: false, kept: [step(S1, { card: { title: "XY" } })] });
+    expect(r.net.sent[2].req.body).toEqual({ revision: 6, card: { title: "XY" } });
+  });
+
+  it("the MEDIUM case: a removal refused with 409 while the chapter's list is unchanged but the removed step was edited elsewhere is dropped and named, never re-sent", async () => {
+    const r = saver(snap(5, { [`steps:${CH}`]: [S1, S2, S3], [`step:${S2}.zoom`]: null }));
+    r.s.add({ target: { kind: "steps", chapterId: CH }, body: { steps: [S1, S3], known: [S1, S2, S3] } });
+    r.s.removeStep(S2);
+    r.net.sent[0].answer({ status: 409, data: { error: "tour_changed" } });
+    await tick();
+    r.reads[0](snap(6, { [`steps:${CH}`]: [S1, S2, S3], [`step:${S2}.zoom`]: true }));
+    await tick();
+    expect(r.resolved[0].dropped).toEqual([{ target: { kind: "steps", chapterId: CH }, fields: [S2], why: "conflict" }]);
+    expect(r.net.sent).toHaveLength(1);
+    // The step is a step again: edits to it go out.
+    r.s.add(step(S2, { zoom: false }));
+    expect(r.net.sent[1].req.path).toContain(S2);
+  });
+
+  it("an exception thrown inside the resolved hook is caught: the queue holds with its writes kept, the page is told, and Try again goes on", async () => {
+    const r = saver(snap(5, { [`step:${S1}.zoom`]: null }), () => {
+      throw new Error("page broke");
+    });
+    r.s.add(step(S1, { zoom: true }));
+    r.net.sent[0].answer({ status: 409, data: { error: "tour_changed" } });
+    await tick();
+    r.reads[0](snap(6, { [`step:${S1}.zoom`]: null }));
+    await tick();
+    expect([r.s.state(), r.s.why(), r.holds, r.s.pending().length, r.s.reading()]).toEqual(["stopped", "failures", ["failures"], 1, false]);
+    r.s.retry();
+    expect(r.net.sent[1].req.body).toEqual({ revision: 6, zoom: true });
+  });
+});

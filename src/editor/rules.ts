@@ -312,11 +312,16 @@ export function noteSlots<E>(texts: readonly { index: number; el: E }[], count: 
   return out;
 }
 
-/** The notes to remove as a note is left: every one whose text is empty, except the one being typed in (`keep`). Ascending. */
-export function emptyNotes<E>(texts: readonly string[], slots: readonly (E | null)[], keep: E | null): number[] {
+/**
+ * The notes to remove as a note is left: every one whose text is empty, except the one being typed
+ * in (`keep`) and, when `mine` is given, any this page did not empty itself (an empty note another
+ * editor is in the middle of typing stays). Ascending.
+ */
+export function emptyNotes<E>(texts: readonly string[], slots: readonly (E | null)[], keep: E | null, mine?: readonly boolean[]): number[] {
   const out: number[] = [];
   texts.forEach((t, i) => {
     if (t.trim() !== "") return;
+    if (mine !== undefined && !mine[i]) return;
     if (keep !== null && slots[i] === keep) return;
     out.push(i);
   });
