@@ -173,30 +173,6 @@ export function draftOf(tourId: string, v: unknown): Draft | null {
   return { revision: v.revision, title: v.title, logo: v.logo, settings, chapters };
 }
 
-/** A step of a PATCH answer (`step`), checked as a step of the draft is; undefined when it is not of that shape. */
-export function answeredStep(tourId: string, data: unknown): Step | undefined {
-  return isObj(data) ? stepOf(tourId, data.step) : undefined;
-}
-
-/** The settings of a PATCH answer, checked; undefined when they are not of that shape. */
-export function answeredSettings(data: unknown): Settings | undefined {
-  return isObj(data) ? settingsOf(data.settings) : undefined;
-}
-
-/** A chapter of a PUT answer, checked; undefined when it is not of that shape. */
-export function answeredChapter(tourId: string, data: unknown): Chapter | undefined {
-  if (!isObj(data) || !isObj(data.chapter)) return undefined;
-  const c = data.chapter;
-  if (typeof c.id !== "string" || !CHAPTER_ID.test(c.id) || typeof c.title !== "string" || !Array.isArray(c.steps)) return undefined;
-  const steps: Step[] = [];
-  for (const s of c.steps) {
-    const step = stepOf(tourId, s);
-    if (step === undefined) return undefined;
-    steps.push(step);
-  }
-  return { id: c.id, title: c.title, steps };
-}
-
 // ---- Text ----
 
 /** Control and format characters, lone surrogates, line and paragraph separators: never sent (the server refuses them). */

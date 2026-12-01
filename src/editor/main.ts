@@ -59,6 +59,9 @@ let publishing = false;
 let tab: "step" | "tour" = "step";
 /** Edits being typed, by the key of what they change: saved once typing pauses. */
 const typing = new Map<string, { target: Target; body: Record<string, unknown>; timer: number }>();
+/** The hint over the picture: one element of the page, moved into each step's frame as it is drawn. */
+let hintEl: HTMLElement | null = null;
+const hint = () => (hintEl ??= $("ed-hint"));
 /** Resolved when the queue is next idle. */
 let idleWaiters: (() => void)[] = [];
 
@@ -118,10 +121,13 @@ const hooks = {
   saved: () => {
     everSaved = true;
     published = false;
+    // A message about an earlier change goes once a later one is saved.
+    say($("ed-message"), "");
   },
   stopped: (why: Exclude<typeof stopped, "">, _w: Write, a: { status: number; data: unknown }) => {
     stopped = why;
     if (why === "conflict") {
+      everSaved = false;
       dropTyping();
       say($("ed-message"), TEXT.changed);
       void load(false);
@@ -366,7 +372,7 @@ function renderStage(): void {
   bar.hidden = !s.theme.progress_bar;
   bar.setAttribute("aria-hidden", "true");
   fill.style.transform = `scaleX(${(here.at + 1) / here.chapter.steps.length})`;
-  frame.append(view, bar, spot, aim);
+  frame.append(view, bar, spot, aim, hint());
 
   const card = buildCard(st, here.at, here.chapter.steps.length);
   stage.append(frame, card);
