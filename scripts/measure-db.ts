@@ -518,13 +518,14 @@ function fillTours(f: Filler, rng: Rng, p: Profile, ws: string, created: number,
         const stepId = ids.of(rng, "st");
         const key = `u/${u.up}/step-${String(i + 1).padStart(3, "0")}.${type}`;
         const zoom = s.zoom === null ? null : s.zoom ? 1 : 0;
+        const sha256 = ids.hash(rng);
         f.put("step", `INSERT INTO step (id, tour_id, chapter_id, position, image_key, image_type, width, height, bytes, click_x, click_y, spotlight, notes, card, advance, zoom, sha256)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
-          stepId, tourId, chapterId, i, key, type, s.width, s.height, s.bytes, s.click?.x ?? null, s.click?.y ?? null, json01(s.spotlight), JSON.stringify(s.notes), json01(s.card), s.advance, zoom, ids.hash(rng),
+          stepId, tourId, chapterId, i, key, type, s.width, s.height, s.bytes, s.click?.x ?? null, s.click?.y ?? null, json01(s.spotlight), JSON.stringify(s.notes), json01(s.card), s.advance, zoom, sha256,
         ]);
         draft.push({
           title: m.title, slug, draft_version: chapters, spotlight_dim: m.spotlight_dim, theme: JSON.stringify(m.theme), t_zoom: JSON.stringify(m.zoom), cover: json01(m.cover), cta: json01(m.cta), end_card: json01(m.end),
-          autoplay: JSON.stringify(m.autoplay), logo_key: logoKey, logo_type: logoType, c_id: chapterId, c_title: u.m.title, c_description: null, s_id: stepId, image_key: key, image_type: type,
+          autoplay: JSON.stringify(m.autoplay), logo_key: logoKey, logo_type: logoType, c_id: chapterId, c_title: u.m.title, c_description: null, s_id: stepId, image_key: key, s_sha256: sha256, image_type: type,
           width: s.width, height: s.height, click_x: s.click?.x ?? null, click_y: s.click?.y ?? null, click_size: 4, caption: null, spotlight: json01(s.spotlight), notes: JSON.stringify(s.notes),
           card: json01(s.card), advance: s.advance, s_zoom: zoom,
         });
@@ -536,7 +537,8 @@ function fillTours(f: Filler, rng: Rng, p: Profile, ws: string, created: number,
       f.put("snapshot", "INSERT INTO snapshot (tour_id, data, private_data, published_at, publish_id, steps, draft_version) VALUES (?, ?, ?, ?, ?, ?, ?)", [
         tourId, restricted ? RESTRICTED_STUB : data, restricted ? data : null, publishedAt, `pub_${rng.hex(24)}`, draft.length, chapters,
       ]);
-      for (const c of copies) f.put("snapshot_object", "INSERT INTO snapshot_object (tour_id, image_key) VALUES (?, ?)", [tourId, c.to]);
+      // Where each live file was copied from, as a publish records it (migration 0039).
+      for (const c of copies) f.put("snapshot_object", "INSERT INTO snapshot_object (tour_id, image_key, source_key, source_sha256) VALUES (?, ?, ?, ?)", [tourId, c.to, c.from, c.sha256 ?? null]);
     }
     if (restricted) {
       const emails = [...new Set(Array.from({ length: Math.max(1, rng.count(p.viewersPerRestrictedTour)) }, () => emailOf(rng, "viewer")))];
