@@ -138,13 +138,24 @@ function api(method: string, path: string, body?: unknown): Promise<Answer> {
 function readForQueue(): Promise<ReadResult> {
   // What is being typed joins the queue first, so it is checked against the draft with the rest; so
   // does the removal of an emptied card or note that has the focus (the rebuild that may follow lets
-  // go of the focus without the leave handlers). The page itself is left as it is: typing on goes on.
+  // go of the focus without the leave handlers). The removal is put on the page's own draft too, so
+  // page and queue agree when no rebuild follows (or the read gets no answer), and leaving the card
+  // later sends nothing more; an emptied note's element goes with it.
   flushAll();
-  if (draft !== null) releaseFocus(draft, JSON.parse(JSON.stringify(draft)) as M.Draft, focusedPart(), (w) => {
+  const focus = focusedPart();
+  if (draft !== null && releaseFocus(draft, draft, focus, (w) => {
     if (w.body.card === null) dropTypingField(w.target.stepId, "card");
     flush(keyOf(w.target));
     saver?.add(w);
-  }, () => {});
+  }, () => {}).length > 0) {
+    if (focus?.kind === "card") emptied.delete(focus.stepId);
+    if (focus?.kind === "note" && noteAt.stepId === focus.stepId) {
+      noteAt.els[focus.index]?.remove();
+      noteAt = { stepId: focus.stepId, els: withoutIndexes(noteAt.els, [focus.index]) };
+    }
+    renderStrip();
+    renderStepPanel();
+  }
   return api("GET", `${tourPath}/draft`).then((res): ReadResult => {
     // Only the API's own "no such tour" means gone; any other 404 holds.
     if (res.status === 404) return { hold: (res.data as { detail?: unknown } | null)?.detail === "no such tour" ? "gone" : "failures", answer: res };
@@ -246,6 +257,7 @@ const hooks = {
     // across this (a drag under way ends).
     refilling = true;
     dragGen++;
+    dragging = false;
     const parts = before === null ? [] : dropped.filter((x) => x.why !== "replaced").flatMap((x) => partsOf(before, x));
     const replaced = before === null ? [] : dropped.filter((x) => x.why === "replaced").flatMap((x) => partsOf(before, x));
     const r = rebuildAfterResolve(before, fresh, kept, [...typing.values()], currentId);
@@ -271,7 +283,7 @@ const hooks = {
       if (t) seen?.unobserve(t);
       thumbs.delete(id);
     }
-    const text = conflictText(parts, replaced) + (r.removedStep > 0 ? TEXT.removedBefore + r.removedStep + TEXT.removedAfter : "");
+    const text = conflictText(parts, replaced, kept.length > 0) + (r.removedStep > 0 ? TEXT.removedBefore + r.removedStep + TEXT.removedAfter : "");
     say($("ed-message"), text);
     publish.conflict(text);
     renderAll();
@@ -795,6 +807,9 @@ function placeMarks(): void {
 /** Card typing that waits: a card whose words are all gone stays (where it points, sits and its label) while it has the focus. */
 const emptied = new Set<string>();
 
+/** The notes this page emptied (typed empty here): only these are removed as a note is left. */
+const pageEmptied = new WeakSet<object>();
+
 /** The current step's note elements by note index, as last drawn (src/editor/rules.ts, noteSlots): every note handler finds its index here when it is used. */
 let noteAt: { stepId: string; els: (HTMLElement | null)[] } = { stepId: "", els: [] };
 
@@ -812,7 +827,8 @@ function dropEmptyNotes(stepId: string, keep: HTMLElement | null): boolean {
   const st = stepById(stepId);
   if (st === null) return false;
   const slots = noteAt.stepId === stepId ? noteAt.els : [];
-  const gone = emptyNotes(st.notes.map((n) => n.text), slots, keep);
+  // Only notes this page emptied: an empty note another editor is in the middle of typing stays.
+  const gone = emptyNotes(st.notes.map((n) => n.text), slots, keep, st.notes.map((n) => pageEmptied.has(n)));
   if (gone.length === 0) return false;
   for (const i of gone) slots[i]?.remove();
   st.notes = withoutIndexes(st.notes, gone);
@@ -1201,8 +1217,10 @@ function noteHandle(stepId: string, drawnAt: number, e: HTMLElement): void {
     put: (v) => {
       const cur = note();
       if (!cur) return;
-      put({ ...cur, text: M.noteText(v) });
-      if (M.noteText(v).trim() !== "") save(true);
+      const m = { ...cur, text: M.noteText(v) };
+      put(m);
+      if (m.text.trim() !== "") save(true);
+      else pageEmptied.add(m);
     },
     blur: () =>
       window.setTimeout(() => {

@@ -69,11 +69,16 @@ export const CONFLICT = {
   lead: "This tour was changed somewhere else, so it was loaded again.",
   kept: " Your changes were kept.",
   before: " Your change to ",
-  after: " was not saved; your other changes were kept.",
+  // NEW: the same, for several ("Your changes to step 2 and the Tour tab were not saved").
+  beforeMany: " Your changes to ",
+  notSaved: " was not saved",
+  notSavedMany: " were not saved",
   // NEW: a change sent before, found on the server neither as sent nor as before (it may have landed and been overwritten, or never landed: the page cannot tell).
-  replacedAfter: " was replaced by a change made somewhere else; your other changes were kept.",
-  // NEW: the same, when a change that was not saved is named after it.
-  replacedThen: " was replaced by a change made somewhere else.",
+  replaced: " was replaced by a change made somewhere else",
+  replacedMany: " were replaced by changes made somewhere else",
+  // Only when something else of the user's was kept.
+  others: "; your other changes were kept.",
+  end: ".",
   // The parts a dropped change is named by: "step 3", the Tour tab (its settings), the order of the steps.
   step: "step ",
   tour: "the Tour tab",
@@ -118,14 +123,19 @@ export function listText(items: readonly string[]): string {
   return items.slice(0, -1).join(CONFLICT.comma) + CONFLICT.and + items[items.length - 1];
 }
 
-/** The conflict sentence, naming each dropped change's part and each replaced one (none: all kept). */
-export function conflictText(parts: readonly string[], replaced: readonly string[] = []): string {
+/**
+ * The conflict sentence: each replaced change and each dropped one named, singular or plural, and
+ * "your other changes were kept" only when something else was kept (nothing named: all kept).
+ */
+export function conflictText(parts: readonly string[], replaced: readonly string[] = [], othersKept = true): string {
   const lost = [...new Set(parts)];
   const over = [...new Set(replaced)];
   if (lost.length === 0 && over.length === 0) return CONFLICT.lead + CONFLICT.kept;
-  if (over.length === 0) return CONFLICT.lead + CONFLICT.before + listText(lost) + CONFLICT.after;
-  if (lost.length === 0) return CONFLICT.lead + CONFLICT.before + listText(over) + CONFLICT.replacedAfter;
-  return CONFLICT.lead + CONFLICT.before + listText(over) + CONFLICT.replacedThen + CONFLICT.before + listText(lost) + CONFLICT.after;
+  const clause = (items: string[], one: string, many: string) => (items.length > 1 ? CONFLICT.beforeMany + listText(items) + many : CONFLICT.before + listText(items) + one);
+  const tail = othersKept ? CONFLICT.others : CONFLICT.end;
+  if (over.length === 0) return CONFLICT.lead + clause(lost, CONFLICT.notSaved, CONFLICT.notSavedMany) + tail;
+  if (lost.length === 0) return CONFLICT.lead + clause(over, CONFLICT.replaced, CONFLICT.replacedMany) + tail;
+  return CONFLICT.lead + clause(over, CONFLICT.replaced, CONFLICT.replacedMany) + CONFLICT.end + clause(lost, CONFLICT.notSaved, CONFLICT.notSavedMany) + tail;
 }
 
 /**
