@@ -50,6 +50,8 @@ export default defineConfig(async () => {
       // One temporary folder for the whole run, removed at its end (test/run-folder.ts); the local
       // Workers runtime's scratch folder is made in this process, so it lands there too.
       globalSetup: ["./test/run-folder.ts"],
+      // Billing's prices kept in memory are forgotten before each test (test/setup-prices.ts).
+      setupFiles: ["./test/setup-prices.ts"],
     },
   };
 });

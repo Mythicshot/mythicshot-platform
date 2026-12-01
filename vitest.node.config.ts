@@ -46,6 +46,8 @@ export default defineConfig({
     testTimeout: 20_000,
     // One temporary folder for the whole run, removed at its end (test/run-folder.ts).
     globalSetup: ["./test/run-folder.ts"],
+    // Billing's prices kept in memory are forgotten before each test (test/setup-prices.ts).
+    setupFiles: ["./test/setup-prices.ts"],
     projects: [
       { extends: true, test: { name: "node", include: ["test/**/*.test.ts"], exclude: ["test/node-r2-isolation.test.ts", "node_modules/**"] } },
       { extends: true, test: { name: "node-r2", include: R2_SUITES, env: { DP_TEST_FILE_STORE: "r2" } } },
