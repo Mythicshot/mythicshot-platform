@@ -9,7 +9,7 @@ import { canonicalAddress } from "../client.ts";
 import { creditLineSetting } from "../credit.ts";
 import { directUploadsSetting } from "../direct.ts";
 import { embeddingSetting } from "../embed.ts";
-import { signupSetting } from "../signup.ts";
+import { signupNextUrlSetting, signupSetting } from "../signup.ts";
 import { hasNetwork } from "../rate.ts";
 import { misdirected } from "../host-gate.ts";
 import { hostSettingsFrom, normaliseHost, resolveHosts, type Hosts } from "../hosts.ts";
@@ -41,7 +41,7 @@ export const NODE_SETTINGS: readonly string[] = [
   "CREDIT_LINE",
   "DIRECT_UPLOADS",
   "EMBEDDING",
-  "SIGNUP", "SIGNUP_DAILY_LIMIT",
+  "SIGNUP", "SIGNUP_DAILY_LIMIT", "SIGNUP_NEXT_URL",
   "FILE_STORE", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_PRIVATE_BUCKET", "R2_PUBLIC_BUCKET",
   "OPERATOR_MAIL_TO",
 ];
@@ -110,6 +110,11 @@ export const NODE_SETTINGS: readonly string[] = [
  * the start, and the entry writes the one line for each such value.
  */
 /** The config's open sign-up key, or nothing on an invite-only site. */
+function signupNextConfig(raw: unknown): { signupNextUrl?: string } {
+  const read = signupNextUrlSetting(raw);
+  return read.url === null ? {} : { signupNextUrl: read.url };
+}
+
 function signupConfig(raw: unknown, rawLimit: unknown): { signup?: { dailyLimit: number } } {
   const read = signupSetting(raw, rawLimit);
   return read.signup === null ? {} : { signup: read.signup };
@@ -180,6 +185,8 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
     ...(directUploadsSetting(env.DIRECT_UPLOADS).on ? { directUploads: true as const } : {}),
     // Open sign-up (src/signup.ts): only with SIGNUP=open, never a reason to stop.
     ...signupConfig(env.SIGNUP, env.SIGNUP_DAILY_LIMIT),
+    // Where a new account made by sign-up lands once (src/signup.ts): only a usable address, never a reason to stop.
+    ...signupNextConfig(env.SIGNUP_NEXT_URL),
     ...(sameLifetimes(lifetimes, DEFAULT_LIFETIMES) ? {} : { lifetimes }),
     ...(billing.billing === null ? {} : { billing: billing.billing }),
   };

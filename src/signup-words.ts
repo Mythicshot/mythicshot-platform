@@ -9,6 +9,9 @@
 /** The startup line for a SIGNUP that is neither `invite` nor `open`. It names the setting and never repeats the value. */
 export const SIGNUP_UNUSABLE = "signup: invite-only, because SIGNUP is neither invite nor open. The site runs; nobody can sign up without an invite.";
 
+/** The startup line for a SIGNUP_NEXT_URL that cannot be used. It names the setting and never repeats the value. */
+export const SIGNUP_NEXT_UNUSABLE = "signup: SIGNUP_NEXT_URL is not a usable address, so new accounts land on the dashboard as before. The site runs.";
+
 /** The startup line for a SIGNUP_DAILY_LIMIT that cannot be used, on a site with SIGNUP=open. It never repeats the value. */
 export const SIGNUP_LIMIT_UNUSABLE = "signup: SIGNUP_DAILY_LIMIT is not a whole number from 0 to 100000, so it is 200. The site runs.";
 

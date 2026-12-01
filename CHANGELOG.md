@@ -2,6 +2,12 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.111 (2026-12-01)
+
+- New optional setting `SIGNUP_NEXT_URL`: where a brand-new account made by sign-up lands, once, right after it is made and the terms are agreed to (for example the page the Windows app is downloaded from). Unset, a new account lands on the dashboard as before. An account made by an invite keeps its landing.
+- The address is only ever the one the setting names; nothing in a request can change it.
+- Migration 0046.
+
 ## 0.1.110 (2026-12-01)
 
 - Prices are found in Stripe by lookup key (`mythicshot_essentials_monthly`, `mythicshot_essentials_yearly`, `mythicshot_personal_yearly`), so billing is on with the API key, the publishable key and the webhook secret alone, and a price change is made in Stripe: create the new price and move the lookup key to it. The `STRIPE_PRICE_ID*` settings still work and win; a site that sets any of them sells exactly those plans unless `STRIPE_PLANS` lists more.

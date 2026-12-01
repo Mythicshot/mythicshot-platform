@@ -14,7 +14,7 @@ import type { Deps } from "./ports.ts";
 import { INVITE_HTML, INVITE_JS } from "./signin/accept.ts";
 import { inviteContactFrom } from "./signin/invite.ts";
 import { LINK_HTML, SIGNIN_CSS, SIGNIN_JS, signinHtml } from "./signin/page.ts";
-import { OPEN_SIGNIN_HTML, SIGNUP_HTML, SIGNUP_JS } from "./signin/signup-page.ts";
+import { OPEN_SIGNIN_HTML, SIGNUP_HTML, SIGNUP_JS, SIGNUP_JS_NEXT } from "./signin/signup-page.ts";
 
 /**
  * The headers of the sign-in pages' answers and the dashboard's, besides their content
@@ -56,6 +56,7 @@ export function pageRoutesForAccounts(app: Hono, deps: Deps): void {
   // The page a sign-up link opens and its script: only with SIGNUP=open.
   if (deps.config.signup !== undefined) {
     app.get("/signup", page(() => SIGNUP_HTML));
-    app.get("/signup/signup.js", serve(SIGNUP_JS, "text/javascript; charset=utf-8"));
+    // With SIGNUP_NEXT_URL, the script that follows the answer's first landing (src/signup.ts).
+    app.get("/signup/signup.js", serve(deps.config.signupNextUrl === undefined ? SIGNUP_JS : SIGNUP_JS_NEXT, "text/javascript; charset=utf-8"));
   }
 }

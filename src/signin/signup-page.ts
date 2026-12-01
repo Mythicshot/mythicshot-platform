@@ -350,3 +350,27 @@ export const SIGNUP_JS = String.raw`(function () {
   check();
 })();
 `;
+
+/** The made account's navigation in SIGNUP_JS, exactly as built. */
+const MADE = `        code = "";
+        location.replace("/connections");
+        return;`;
+
+/**
+ * The sign-up page's script on a site with SIGNUP_NEXT_URL (src/signup.ts): the same, but when the
+ * making's answer names where to go (`next`, which the server takes from the setting alone), a plain
+ * navigation there; else the Connections page as always. SIGNUP_JS itself is served when unset.
+ */
+export const SIGNUP_JS_NEXT = (() => {
+  const at = SIGNUP_JS.indexOf(MADE);
+  if (at < 0 || SIGNUP_JS.indexOf(MADE, at + 1) >= 0) throw new Error("signup page: the made account's navigation is not where it was");
+  return (
+    SIGNUP_JS.slice(0, at) +
+    `        code = "";
+        var next = res.data !== null && typeof res.data === "object" && typeof res.data.next === "string" ? res.data.next : "";
+        if (next !== "") location.assign(next);
+        else location.replace("/connections");
+        return;` +
+    SIGNUP_JS.slice(at + MADE.length)
+  );
+})();

@@ -52,6 +52,8 @@ services:
       # SIGNUP_DAILY_LIMIT new accounts a day (200 when empty). Empty or invite: invite-only.
       SIGNUP: ${SIGNUP:-}
       SIGNUP_DAILY_LIMIT: ${SIGNUP_DAILY_LIMIT:-}
+      # Where a new account made by sign-up lands once, an https address. Empty: the dashboard.
+      SIGNUP_NEXT_URL: ${SIGNUP_NEXT_URL:-}
       # Billing (optional, all three or none): a Stripe restricted key, the listener's signing
       # secret and the publishable key. Without all three there is no billing. The prices are
       # found in Stripe by their lookup keys (see the README's Billing section).

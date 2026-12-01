@@ -301,6 +301,8 @@ export const KEPT_VARS = [
   // Open sign-up (src/signup.ts): SIGNUP=open lets anyone make an account, at most SIGNUP_DAILY_LIMIT a day; invite-only by default.
   "SIGNUP",
   "SIGNUP_DAILY_LIMIT",
+  // Where a new account made by sign-up lands once, an https address (src/signup.ts); unset, the dashboard as before.
+  "SIGNUP_NEXT_URL",
   // The mail settings (src/cloudflare/mail.ts), without the two passwords: those are secrets, never vars.
   "MAIL_MODE", "MAIL_FROM", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP2_HOST", "SMTP2_PORT", "SMTP2_USER",
   // The operator's address for the monitor's mails (src/monitor.ts).

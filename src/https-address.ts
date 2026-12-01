@@ -94,7 +94,7 @@ const LOCAL_HTTP_SHAPE = /^http:\/\/(?:localhost|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9
  * must be written as URL reads it (no other form of 127.0.0.1), with no user name or
  * password and the strict rule's characters only, so no fragment, quote or backslash.
  */
-function localHttpAddressFrom(text: string, maxChars: number): string | null {
+export function localHttpAddressFrom(text: string, maxChars: number): string | null {
   if (!LOCAL_HTTP_WRITTEN.test(text)) return null;
   let url: URL;
   try {

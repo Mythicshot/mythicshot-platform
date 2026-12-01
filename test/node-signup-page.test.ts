@@ -7,7 +7,7 @@
 // runs no code from a string.
 import vm from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
-import { SIGNUP_HTML, SIGNUP_JS } from "../src/signin/signup-page.ts";
+import { SIGNUP_HTML, SIGNUP_JS, SIGNUP_JS_NEXT } from "../src/signin/signup-page.ts";
 import { SIGNUP_PAGE_WORDS as W, SIGNUP_SAYS } from "../src/signup-words.ts";
 import { FakeDocument, type FakeElement, visibleText } from "./pages-dom.ts";
 
@@ -23,7 +23,7 @@ afterEach(() => {
   for (const v of violations.splice(0)) expect(v, "the script used something it must not").toEqual([]);
 });
 
-function openPage(url: string, table: Record<string, Answer | Answer[]>) {
+function openPage(url: string, table: Record<string, Answer | Answer[]>, script: string = SIGNUP_JS) {
   const doc = new FakeDocument(SIGNUP_HTML);
   let current = new URL(url);
   let left: string | null = null;
@@ -78,7 +78,7 @@ function openPage(url: string, table: Record<string, Answer | Answer[]>) {
   }
   const ctx = vm.createContext(context);
   vm.runInContext(`(function () { var Real = Date; Date = function (v) { return arguments.length === 0 ? new Real(${NOW}) : new Real(v); }; Date.now = function () { return ${NOW}; }; Date.prototype = Real.prototype; })();`, ctx);
-  vm.runInContext(SIGNUP_JS, ctx, { filename: "signup.js" });
+  vm.runInContext(script, ctx, { filename: "signup.js" });
   const $ = (id: string): FakeElement => {
     const el = doc.root.all().find((e) => e.id === id);
     if (!el) throw new Error(`no #${id}`);
@@ -185,5 +185,20 @@ describe("the sign-up page's script", () => {
     t.$("opening-button").dispatch("click");
     await t.settle();
     expect(t.shows().join(" ")).toMatch(/Too many tries\. Wait \d+ minutes and try again\./);
+  });
+
+  it("with SIGNUP_NEXT_URL, the made account goes where the answer says, and without that field to the Connections page", async () => {
+    const away = openPage(`${APP}/signup#${CODE}`, { [CHECK]: FOUND, [COMPLETE]: { status: 200, json: { ok: true, next: "https://www.example.com/download/windows" } } }, SIGNUP_JS_NEXT);
+    await away.settle();
+    away.$("username").value = "mara";
+    away.$("choose-button").dispatch("click");
+    await away.settle();
+    expect(away.left()).toBe("https://www.example.com/download/windows");
+    const home = openPage(`${APP}/signup#${CODE}`, { [CHECK]: FOUND, [COMPLETE]: { status: 200, json: { ok: true } } }, SIGNUP_JS_NEXT);
+    await home.settle();
+    home.$("username").value = "mara";
+    home.$("choose-button").dispatch("click");
+    await home.settle();
+    expect(home.left()).toBe("/connections");
   });
 });

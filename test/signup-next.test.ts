@@ -1,0 +1,141 @@
+// Where a new account made by open sign-up lands first (SIGNUP_NEXT_URL, src/signup.ts): the setting,
+// the landing right after the account is made on a site without terms, or right after the terms are
+// agreed to, only once, never for an invited account, never from anything a request carries, and
+// nothing of it when the setting is unset. Runs on both targets.
+import { describe, expect, it } from "vitest";
+import { makeDeps, seedAccount } from "#harness";
+import { createApp } from "../src/app.ts";
+import { setClientAddress } from "../src/client.ts";
+import { TERMS_JS } from "../src/dash/terms.ts";
+import type { Config, Deps } from "../src/ports.ts";
+import { SESSION_COOKIE, csrfFor } from "../src/sessions.ts";
+import { SIGNUP_JS } from "../src/signin/signup-page.ts";
+import { SIGNUP_NEXT_UNUSABLE, signupNextUrlSetting } from "../src/signup.ts";
+import { ORIGIN, send, type Call, type SendOptions } from "./bundle.ts";
+import { sessionOf } from "./fake-stripe.ts";
+
+const NOW = 1_800_000_000_000;
+const NEXT = "https://www.example.com/download/windows";
+const OPEN: Partial<Config> = { siteHost: "tours.example.com", signup: { dailyLimit: 200 } };
+const WITH_NEXT: Partial<Config> = { ...OPEN, signupNextUrl: NEXT };
+
+let n = 0;
+const fresh = () => {
+  n += 1;
+  const address = `12.0.${n >> 8}.${n & 255}`;
+  return (deps: Deps) => ({ fetch: (req: Request) => (setClientAddress(req, address), createApp(deps).fetch(req)) });
+};
+
+async function site(config: Partial<Config>, terms = false) {
+  const made = await makeDeps(config);
+  made.deps.now = () => NOW;
+  const admin = await seedAccount(made.deps, { admin: true, username: "boss" });
+  if (terms) await made.deps.db.run("INSERT INTO terms_version (id, seq, title, version_label, points, links, body, sha256, published_at) VALUES (?, 1, 'Terms', 'v1', '[]', '[]', 'Terms.', ?, ?)", [TERMS_ID, "a".repeat(64), NOW]);
+  return { ...made, admin };
+}
+const TERMS_ID = "trm_" + "0".repeat(24);
+
+function post(deps: Deps, path: string, body: unknown, more: SendOptions = {}): Promise<Call> {
+  return send(deps, "POST", path, { app: fresh(), ...more, body: JSON.stringify(body), headers: { "content-type": "application/json", origin: ORIGIN, "sec-fetch-site": "same-origin", ...more.headers } });
+}
+
+/** Asks for a link for `email`, follows it with `username`, and answers the making's answer and the session cookie. */
+async function signUp(deps: Deps, mail: { sent: { to: string; text: string }[] }, email: string, username: string, extra: Record<string, unknown> = {}) {
+  await post(deps, "/api/v1/signin/request", { email });
+  const code = (mail.sent.filter((m) => m.to === email).at(-1)!.text.match(/dpn_[0-9a-f]{40}/) ?? [""])[0];
+  const made = await post(deps, "/api/v1/signup/complete", { code, username, ...extra });
+  const secret = /^__Host-dp_session=(dps_[0-9a-f]{64});/.exec(made.headers.getSetCookie()[0] ?? "")?.[1] ?? "";
+  return { made, secret, headers: { cookie: `${SESSION_COOKIE}=${secret}`, origin: ORIGIN, "x-csrf-token": await csrfFor(secret), "sec-fetch-site": "same-origin" } };
+}
+
+const agree = (deps: Deps, headers: Record<string, string>, path = "/api/v1/terms/agree") => send(deps, "POST", path, { body: JSON.stringify({ terms: TERMS_ID }), headers: { ...headers, "content-type": "application/json" } });
+
+describe("the SIGNUP_NEXT_URL setting", () => {
+  it("takes an https address of at most 300 characters, or http on localhost; anything else is unset, with one line that never holds the value", () => {
+    expect(signupNextUrlSetting(undefined)).toEqual({ url: null, problem: null });
+    expect(signupNextUrlSetting("  ")).toEqual({ url: null, problem: null });
+    expect(signupNextUrlSetting(NEXT)).toEqual({ url: NEXT, problem: null });
+    expect(signupNextUrlSetting(` ${NEXT} `)).toEqual({ url: NEXT, problem: null });
+    expect(signupNextUrlSetting("http://localhost:4000/download")).toEqual({ url: "http://localhost:4000/download", problem: null });
+    for (const bad of ["http://www.example.com/download", "https://user:pw@www.example.com/", "javascript:alert(1)", "/download", "https://www.example.com/a#b", `https://www.example.com/${"a".repeat(300)}`, "https://www.example.com/a b", 7, true]) {
+      expect(signupNextUrlSetting(bad), String(bad)).toEqual({ url: null, problem: SIGNUP_NEXT_UNUSABLE });
+    }
+    expect(SIGNUP_NEXT_UNUSABLE).toContain("SIGNUP_NEXT_URL");
+    expect(SIGNUP_NEXT_UNUSABLE).not.toContain("example");
+  });
+});
+
+describe("unset: exactly as before", () => {
+  it("the making answers ok alone, the terms answer 204, and the pages' scripts are the ones of before", async () => {
+    const { deps, mail } = await site(OPEN, true);
+    const { made, headers } = await signUp(deps, mail, "new@example.com", "newcomer");
+    expect([made.status, made.text]).toEqual([200, '{"ok":true}']);
+    expect(await deps.db.all("SELECT first_landing FROM session WHERE first_landing IS NOT NULL")).toEqual([]);
+    const r = await agree(deps, headers);
+    expect([r.status, r.text]).toEqual([204, ""]);
+    expect((await send(deps, "GET", "/signup/signup.js")).text).toBe(SIGNUP_JS);
+    expect((await send(deps, "GET", "/dash/terms.js")).text).toBe(TERMS_JS);
+  });
+});
+
+describe("set", () => {
+  it("on a site without terms, the making answers where to go, once the session is made", async () => {
+    const { deps, mail } = await site(WITH_NEXT);
+    const { made, headers } = await signUp(deps, mail, "new@example.com", "newcomer");
+    expect([made.status, made.json]).toEqual([200, { ok: true, next: NEXT }]);
+    // Signed in for when the person comes back, and nothing left to land on later.
+    expect((await send(deps, "GET", "/api/v1/session", { headers: { cookie: headers.cookie } })).status).toBe(200);
+    expect(await deps.db.all("SELECT first_landing FROM session WHERE first_landing IS NOT NULL")).toEqual([]);
+  });
+
+  it("on a site with terms, the making answers ok, and agreeing answers where to go, once: the agreement is recorded first", async () => {
+    const { deps, mail } = await site(WITH_NEXT, true);
+    const { made, headers } = await signUp(deps, mail, "new@example.com", "newcomer");
+    expect([made.status, made.text]).toEqual([200, '{"ok":true}']);
+    expect(await deps.db.all("SELECT first_landing FROM session WHERE first_landing IS NOT NULL")).toEqual([{ first_landing: 1 }]);
+    const first = await agree(deps, headers);
+    expect([first.status, first.json]).toEqual([200, { next: NEXT }]);
+    expect(await deps.db.first("SELECT 1 AS x FROM terms_agreement WHERE terms_id = ?", [TERMS_ID])).not.toBeNull();
+    expect((await send(deps, "GET", "/api/v1/tours", { headers: { cookie: headers.cookie } })).status).toBe(200);
+    // Only once: agreeing again, and a later sign-in, land where they always did.
+    expect([(await agree(deps, headers)).status]).toEqual([204]);
+    const user = (await deps.db.first<{ id: string }>("SELECT id FROM user WHERE email = 'new@example.com'"))!;
+    const later = await sessionOf(deps, user.id);
+    expect([(await agree(deps, later.headers)).status]).toEqual([204]);
+  });
+
+  it("an account made by an invite lands as before", async () => {
+    const { deps, mail, admin } = await site(WITH_NEXT, true);
+    const adminHeaders = { ...(await sessionOf(deps, admin.userId)).headers, "content-type": "application/json" };
+    await agree(deps, adminHeaders);
+    expect((await send(deps, "POST", "/api/v1/admin/invites", { headers: adminHeaders, body: JSON.stringify({ email: "invitee@example.com" }) })).status).toBe(201);
+    const code = (mail.sent.at(-1)!.text.match(/dpi_[0-9a-f]{40}/) ?? [""])[0];
+    const accepted = await post(deps, "/api/v1/invite/accept", { code, username: "invitee" });
+    expect([accepted.status, accepted.text]).toEqual([200, '{"ok":true}']);
+    const secret = /^__Host-dp_session=(dps_[0-9a-f]{64});/.exec(accepted.headers.getSetCookie()[0])![1];
+    const r = await agree(deps, { cookie: `${SESSION_COOKIE}=${secret}`, origin: ORIGIN, "x-csrf-token": await csrfFor(secret), "sec-fetch-site": "same-origin" });
+    expect([r.status, r.text]).toEqual([204, ""]);
+  });
+
+  it("nothing a request carries changes where to go: a field in the body, a query, a Referer or a forwarded host", async () => {
+    const { deps, mail } = await site(WITH_NEXT);
+    const { made } = await signUp(deps, mail, "new@example.com", "newcomer", { next: "https://evil.example.net/" });
+    expect([made.status, made.json]).toEqual([200, { ok: true, next: NEXT }]);
+    const withTerms = await site(WITH_NEXT, true);
+    const s = await signUp(withTerms.deps, withTerms.mail, "three@example.com", "three");
+    const r = await agree(withTerms.deps, { ...s.headers, referer: "https://evil.example.net/", "x-forwarded-host": "evil.example.net" }, "/api/v1/terms/agree?next=https%3A%2F%2Fevil.example.net%2F");
+    expect([r.status, r.json]).toEqual([200, { next: NEXT }]);
+  });
+
+  it("the pages' scripts follow the answer's address with a plain navigation", async () => {
+    const { deps } = await site(WITH_NEXT);
+    const signup = (await send(deps, "GET", "/signup/signup.js")).text;
+    const terms = (await send(deps, "GET", "/dash/terms.js")).text;
+    for (const js of [signup, terms]) {
+      expect(js).toContain("location.assign(");
+      expect(js).not.toContain(NEXT);
+    }
+    expect(signup).not.toBe(SIGNUP_JS);
+    expect(terms).not.toBe(TERMS_JS);
+  });
+});

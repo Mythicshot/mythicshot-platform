@@ -1336,7 +1336,10 @@ By default the site is invite-only. To let anyone make an account from the sign-
 ```text
 SIGNUP=open
 SIGNUP_DAILY_LIMIT=200
+SIGNUP_NEXT_URL=https://www.example.com/download
 ```
+
+`SIGNUP_NEXT_URL` is optional: the `https://` address a brand-new account made by sign-up lands on once, such as the app's download page; leave it out to keep the dashboard. A value the app cannot use is left out, and `docker compose logs app` shows `signup: SIGNUP_NEXT_URL is not a usable address, so new accounts land on the dashboard as before. The site runs.`
 
 `SIGNUP_DAILY_LIMIT` is the most accounts sign-up makes in a day (UTC); leave it out for 200, or set `0` to close sign-up (the page keeps its open wording; `SIGNUP=invite` brings back the invite-only page). Both routes hand them on: the direct stack passes the whole `.env`, and the tunnel stack names both among the settings it passes. A tunnel install set up before this version runs `sudo bash install.sh install` once before they take effect: `update` does not rewrite the stack file.
 

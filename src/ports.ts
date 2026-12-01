@@ -244,6 +244,12 @@ export type Config = {
    */
   signup?: { dailyLimit: number };
   /**
+   * Where a brand-new account made by open sign-up goes once, right after it is made (or right after
+   * it agrees to the site's terms), from the SIGNUP_NEXT_URL setting (signupNextUrlSetting,
+   * src/signup.ts): an https address, or http on localhost. Absent: it goes where it always did.
+   */
+  signupNextUrl?: string;
+  /**
    * The sign-in lifetimes in whole days, from SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and
    * CONNECTION_MAX_DAYS (lifetimesSetting, src/lifetimes.ts). A key that is absent is its
    * default (90, 90 and off); null is off. Read it through lifetimesOf.
