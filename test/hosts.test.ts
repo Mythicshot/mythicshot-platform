@@ -104,6 +104,7 @@ const ROWS: Record<string, Row> = {
   "POST /api/v1/media/:id/parts/:n/landed": api("POST", `/api/v1/media/${MEDIA}/parts/0/landed`),
   "PUT /api/v1/media/:id/preview": api("PUT", `/api/v1/media/${MEDIA}/preview`),
   "POST /api/v1/media/:id/commit": api("POST", `/api/v1/media/${MEDIA}/commit`),
+  "POST /api/v1/media/:id/replace": api("POST", `/api/v1/media/${MEDIA}/replace`),
   "DELETE /api/v1/media/:id": api("DELETE", `/api/v1/media/${MEDIA}`),
   "GET /api/v1/media": api("GET", "/api/v1/media"),
   "GET /api/v1/media/:id": api("GET", `/api/v1/media/${MEDIA}`),
@@ -463,8 +464,9 @@ describe("the host-routing matrix", () => {
     expect(DOCS_FILE_KEYS.length).toBe(2);
     // 15, the eight routes of shared items, the read of who may view one, a tour's chapters read and changed, and a token ending itself.
     // 31: the three of a part sent straight to storage (src/media-direct.ts); 33: the two of a step picture sent so (src/steps-direct.ts).
-    // 37: the four of the web editor's draft (src/draft.ts); 38: its draft logo; 40: a step's duplicate and the list of changes (src/draft-view.ts).
-    expect(API_KEYS.length).toBe(40);
+    // 37: the four of the web editor's draft (src/draft.ts); 38: its draft logo.
+    // 39: the replace of a shared item's file (src/media.ts); 41: a step's duplicate and the list of changes (src/draft-view.ts).
+    expect(API_KEYS.length).toBe(41);
     expect(WIZARD_KEYS.length).toBe(5);
     // The shared items' routes are the media routes (with the trial stamp's stylesheet, the brand's logo and stylesheet, and the own stamp's script), and the img address has them and health alone.
     expect(MEDIA_KEYS.length).toBe(23);

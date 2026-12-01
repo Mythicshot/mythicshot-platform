@@ -845,9 +845,11 @@ describe("schema", () => {
       expect(t?.sql, name).not.toMatch(/cascade|set null|set default/i);
     }
     const indexes = await deps.db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'media' AND sql IS NOT NULL ORDER BY name");
-    expect(indexes.map((i) => i.name)).toEqual(["media_list", "media_private_link", "media_state"]);
+    // media_replaces (migration 0041): an item's open replaces, counted at a replace's start and found by the item's delete.
+    expect(indexes.map((i) => i.name)).toEqual(["media_list", "media_private_link", "media_replaces", "media_state"]);
     const objectIndexes = await deps.db.all<{ name: string; sql: string }>("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'media_object' AND sql IS NOT NULL ORDER BY name");
-    expect(objectIndexes.map((i) => i.name)).toEqual(["media_object_current"]);
+    // media_object_home (migration 0041): a claim a replace moved, found by the replace it came from.
+    expect(objectIndexes.map((i) => i.name)).toEqual(["media_object_current", "media_object_home"]);
     expect(objectIndexes[0].sql).toMatch(/^CREATE UNIQUE INDEX .* WHERE current = 1$/);
     let n = 0;
     type Cols = Partial<Record<"id" | "ws" | "link" | "kind" | "type" | "bytes" | "parts" | "width" | "height" | "duration" | "title" | "state", string | number | null>>;

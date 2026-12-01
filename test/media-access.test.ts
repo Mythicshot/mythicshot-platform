@@ -641,7 +641,12 @@ describe("public items", () => {
       const mediaViewer = await mediaViewerFor(deps, m, owner.email);
       const tourViewer = await tourViewerFor(deps, m, owner.email);
       const account = await accountSession(deps, owner.userId);
-      const want = frozen.modes[mode.name];
+      // And Plan 7d P7's (src/media.ts, a replace may change an item's type): an image's file answers under
+      // either extension of its kind, so a PNG asked for as .jpg (and a JPEG as .png), the 19th request
+      // of each image, answers as its own file does, the 4th; a clip under an image's extension stays the 404.
+      const ITEM_REQUESTS = 20;
+      expect(frozenRequests()[18].path).toMatch(/^\/i\/[a-z2-7]{20}\.jpg$/);
+      const want = frozen.modes[mode.name].map((a, i) => (i < 2 * ITEM_REQUESTS && i % ITEM_REQUESTS === 18 ? frozen.modes[mode.name][i - 15] : a));
       expect(want.length, mode.name).toBe(frozenRequests().length);
       for (const cookie of [null, mediaViewer, `${tourViewer}; ${mediaViewer}; ${account.cookie}`]) {
         const got: FrozenAnswer[] = [];
@@ -720,9 +725,11 @@ describe("a restricted item tells nobody its file type", () => {
           // The four extensions cannot be told apart by any header or by the work done.
           expect(seen.size, `${method} ${item.letter}`).toBe(1);
         }
-        // To a viewer who may see it, every other extension is the one 404, the right one the file.
-        for (const wrong of EXTS.filter((e) => e !== item.ext)) {
-          for (const method of ["GET", "HEAD"] as const) expect((await send(deps, method, `/${item.letter}/${item.link}.${wrong}`, { origin: mode.media, headers: { cookie: owner } })).status, `${method} .${wrong}`).toBe(404);
+        // To a viewer who may see it, the other kind's extensions are the one 404, and either of its own
+        // kind the file (a replace may change the type, src/media.ts: an address embedded keeps working).
+        const own = item.letter === "i" ? ["png", "jpg"] : ["gif", "mp4"];
+        for (const ext of EXTS) {
+          for (const method of ["GET", "HEAD"] as const) expect((await send(deps, method, `/${item.letter}/${item.link}.${ext}`, { origin: mode.media, headers: { cookie: owner } })).status, `${method} .${ext}`).toBe(own.includes(ext) ? 200 : 404);
         }
         expect((await send(deps, "GET", `/${item.letter}/${item.link}.${item.ext}`, { origin: mode.media, headers: { cookie: owner } })).status).toBe(200);
         expect((await send(deps, "HEAD", `/${item.letter}/${item.link}.${item.ext}`, { origin: mode.media, headers: { cookie: owner } })).status).toBe(200);

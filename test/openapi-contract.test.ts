@@ -20,7 +20,7 @@
 // Where the description and the code disagree, the code wins: correct src/docs/openapi.ts
 // and run `npm run build:docs`. Never change a route to fit the description.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HOSTILE_LABELS, makeDeps, makeDirectDeps, seedAccount, seedWorkspace } from "#harness";
+import { HOSTILE_LABELS, makeDeps, makeDepsBefore, makeDirectDeps, seedAccount, seedWorkspace } from "#harness";
 import { encodeAccountCursor } from "../src/admin-api.ts";
 import { createApp } from "../src/app.ts";
 import { SUBSCRIPTION_ENDED } from "../src/billing.ts";
@@ -1552,7 +1552,8 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await preview(a.token, id, png(32, 24, 500)), 409, "already_online");
     const got = await api.call("GET", `/api/v1/media/${id}/preview`, { token: a.token });
     expect([got.status, got.headers.get("content-type")]).toEqual([200, "image/png"]);
-    expect((await api.call("GET", `/api/v1/media/${id}`, { token: a.token })).json).toMatchObject({ state: "online", has_preview: true, title: "A shared image" });
+    expect((await api.call("GET", `/api/v1/media/${id}/preview`, { token: a.token, headers: { "if-none-match": got.headers.get("etag")! } })).status).toBe(304);
+    expect((await api.call("GET", `/api/v1/media/${id}`, { token: a.token })).json).toMatchObject({ state: "online", has_preview: true, title: "A shared image", last_replace: null });
     expect((await api.call("GET", "/api/v1/media?kind=image", { token: a.token })).json.items.map((i: Json) => i.id)).toEqual([id]);
 
     // A clip of two parts with a JPEG preview.
@@ -1905,6 +1906,87 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await api.call("POST", "/api/v1/uploads", { token: a.token, body: JSON.stringify({ manifest: small(1), target: NEW, stamped: null }), headers: JSON_HEADERS }), 400, "bad_request");
     expect((await api.call("GET", `/api/v1/tours/${made.tour_id}/chapters`, { token: a.token })).json.chapters[0]).toMatchObject({ stamped: false });
   });
+  it("every answer of replacing an item's file is as documented", async () => {
+    // Clips as long as one answer can send, so a restricted item's limit can be met.
+    const { deps, a, b } = await setup({ mediaClipMaxBytes: 38 * 2_000_000 });
+    const api = client(deps);
+    let now = 1_800_000_000_000;
+    deps.now = () => now;
+    const jsonOf = (token: string | null, body: unknown): Opts => ({ token, body: typeof body === "string" ? body : JSON.stringify(body), headers: JSON_HEADERS });
+    const replace = (token: string | null, id: string, body: unknown) => api.call("POST", `/api/v1/media/${id}/replace`, jsonOf(token, body));
+    const image = { kind: "image", content_type: "image/png", bytes: 3000, width: 64, height: 48 };
+    const made = await send(deps, "POST", "/api/v1/media", jsonOf(a.token, image));
+    const id = made.json.id as string;
+    await send(deps, "PUT", `/api/v1/media/${id}/parts/0`, { token: a.token, body: png(64, 48, 3000) as NonNullable<RequestInit["body"]> });
+    await send(deps, "POST", `/api/v1/media/${id}/commit`, { token: a.token });
+
+    // Started, read while it is open, sent and finished: the answer is the item's own.
+    const started = await replace(a.token, id, { content_type: "image/jpeg", bytes: 4000, width: 80, height: 60 });
+    expect(started.json).toEqual({ id: started.json.id, parts: 1, part_bytes: 2_000_000, replaces: id });
+    const rid = started.json.id as string;
+    expect((await api.call("GET", `/api/v1/media/${rid}`, { token: a.token })).json).toMatchObject({ state: "uploading", replaces: id });
+    expect((await api.call("PUT", `/api/v1/media/${rid}/parts/0`, { token: a.token, body: jpeg(80, 60, 4000) as NonNullable<RequestInit["body"]> })).status).toBe(204);
+    expect((await api.call("POST", `/api/v1/media/${rid}/commit`, { token: a.token })).json).toMatchObject({ id, kind: "image", last_replace: rid });
+    expect((await api.call("GET", `/api/v1/media/${id}`, { token: a.token })).json).toMatchObject({ id, last_replace: rid });
+    expect((await replace(a.token, id, { ...image, stamped: true })).json).toMatchObject({ replaces: id, stamped: false });
+
+    // Refusals: the body, a kept field, nobody, another workspace's item, the request's length, the limits, the allowance.
+    refused(await replace(a.token, id, { content_type: "video/mp4", bytes: 4000, width: 80, height: 60 }), 400, "bad_request");
+    refused(await replace(a.token, id, { content_type: "image/png", bytes: 4000, width: 80, height: 60, title: "x" }), 400, "bad_request");
+    expect((await replace(null, id, image)).status).toBe(401);
+    refused(await replace(b.token, id, image), 404, "not_found");
+    refused(await replace(a.token, id, { ...image, pad: "x".repeat(5000) }), 413, "too_large");
+    expect((await replace(a.token, id, { ...image, bytes: 20 * 1024 * 1024 })).json).toMatchObject({ error: "media_too_large", max_bytes: 10 * 1024 * 1024 });
+    await deps.db.run("UPDATE workspace SET storage_allowance_bytes = 12000 WHERE id = ?", [a.workspaceId]);
+    refused(await replace(a.token, id, { ...image, bytes: 5001 }), 413, "storage_full");
+    await deps.db.run("UPDATE workspace SET storage_allowance_bytes = NULL WHERE id = ?", [a.workspaceId]);
+    // At most so many replaces of one item open at once: it has one open already.
+    for (let i = 0; i < 2; i++) expect((await replace(a.token, id, image)).status).toBe(201);
+    refused(await replace(a.token, id, image), 409, "too_many_replaces");
+
+    // A restricted clip: its new file is held to what one restricted answer may serve, at the start
+    // and at the commit. The commit's case needs a replace of 36 parts whose parts are all stored:
+    // their rows are written to the database (the commit reads the rows, never the files).
+    const clipBody = { kind: "clip", content_type: "image/gif", bytes: 3000, width: 32, height: 32, duration_ms: 1000 };
+    const clip = (await send(deps, "POST", "/api/v1/media", jsonOf(a.token, clipBody))).json.id as string;
+    await send(deps, "PUT", `/api/v1/media/${clip}/parts/0`, { token: a.token, body: gif(32, 32, 3000) as NonNullable<RequestInit["body"]> });
+    await send(deps, "POST", `/api/v1/media/${clip}/commit`, { token: a.token });
+    const big = { content_type: "video/mp4", bytes: 36 * 2_000_000, width: 64, height: 48, duration_ms: 1000 };
+    const large = (await replace(a.token, clip, big)).json.id as string;
+    for (let n = 0; n < 36; n++) {
+      await deps.db.run("INSERT INTO media_object (media_id, n, claim, ext, bytes, claimed_at, stored_at, current) VALUES (?, ?, ?, NULL, 2000000, ?, ?, 1)", [large, n, newId("med").slice(4), now, now]);
+    }
+    await deps.db.run("UPDATE media SET access = 'me', private_link_id = link_id, link_id = ? WHERE id = ?", ["abcdefghijklmnopqrst", clip]);
+    refused(await api.call("POST", `/api/v1/media/${large}/commit`, { token: a.token }), 409, "too_large_to_restrict");
+    refused(await replace(a.token, clip, big), 409, "too_large_to_restrict");
+
+    // At most so many replaces an hour, counted apart from the items started.
+    const key = await workspaceKey(a.workspaceId);
+    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [LIMITS_MEDIA.replace.bucket, key, now - (now % LIMITS_MEDIA.replace.windowMs), LIMITS_MEDIA.replace.most]);
+    const limited = await replace(a.token, id, image);
+    refused(limited, 429, "too_many_items");
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+    now += 3_600_000;
+
+    // A database migration 0041 has not reached.
+    const before = await makeDepsBefore((name) => name < "0041");
+    const old = await seedWorkspace(before.deps, "Old");
+    const oldItem = (await send(before.deps, "POST", "/api/v1/media", jsonOf(old.token, image))).json.id as string;
+    await send(before.deps, "PUT", `/api/v1/media/${oldItem}/parts/0`, { token: old.token, body: png(64, 48, 3000) as NonNullable<RequestInit["body"]> });
+    await send(before.deps, "POST", `/api/v1/media/${oldItem}/commit`, { token: old.token });
+    refused(await client(before.deps).call("POST", `/api/v1/media/${oldItem}/replace`, jsonOf(old.token, image)), 409, "replace_unavailable");
+
+    // A read-only workspace (billing): refused before anything is read.
+    const billed = await makeDeps();
+    withBilling(billed.deps);
+    let at = 1_800_000_000_000;
+    billed.deps.now = () => at;
+    await seedAccount(billed.deps, { username: "siteadmin", admin: true });
+    const owner = await seedAccount(billed.deps, { username: "lapsed" });
+    at += TRIAL_MS + 86_400_000;
+    refused(await client(billed.deps).call("POST", `/api/v1/media/med_${"0".repeat(24)}/replace`, jsonOf(owner.token, image)), 402, "subscription_ended");
+  });
+
   it("on a site with billing, a read-only workspace's refusals of upload, publish and share are as documented", async () => {
     const { deps } = await makeDeps();
     withBilling(deps);

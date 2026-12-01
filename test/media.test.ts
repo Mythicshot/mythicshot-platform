@@ -121,7 +121,8 @@ describe("an item's life", () => {
 
     const item = await get(deps, token, id);
     const fields = { id, link_id: linkId, kind: "image", title: "The new invoice screen", content_type: "image/png", bytes: 5000, width: 640, height: 480, duration_ms: null, created_at: expect.any(Number), has_preview: true, path: `/i/${linkId}`, link: `/i/${linkId}`, access: "public", viewers: 0, stamped: false };
-    expect(item.json).toEqual({ ...fields, state: "online" });
+    // The item's own read also says which replace of its file was finished last (Plan 7d P7): none yet.
+    expect(item.json).toEqual({ ...fields, state: "online", last_replace: null });
     expect((await list(deps, token, "kind=image")).json).toEqual({ items: [fields], next: null });
     expect((await list(deps, token, "kind=clip")).json).toEqual({ items: [], next: null });
 
@@ -136,7 +137,7 @@ describe("an item's life", () => {
     expect(p.headers.get("content-type")).toBe("image/png");
     expect(p.headers.get("x-content-type-options")).toBe("nosniff");
     expect(p.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
-    expect(p.headers.get("cache-control")).toBe("private, max-age=3600");
+    expect(p.headers.get("cache-control")).toBe("private, no-cache");
   });
 
   it("a clip of several parts: every part but the last is 2,000,000 bytes, and the size and duration of an MP4 are as declared", async () => {
@@ -1216,7 +1217,8 @@ describe("the call budget", () => {
     for (const c of [...calls, done.calls, listed.calls, gone.calls]) expect(c).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
     // The delete is a handful of calls whatever the number of parts: one store delete takes them all.
     // The commit and the delete each make one more after the answer: the low storage mail's read (0.1.66).
+    // The list makes one more after its answer: the look for files a replace swapped out (tidySoon, Plan 7d P7).
     expect(gone.calls).toBeLessThanOrEqual(8);
-    expect({ create: calls[0], parts: Math.max(...calls.slice(1)), commit: done.calls, list: listed.calls, remove: gone.calls }).toEqual({ create: 7, parts: 8, commit: 8, list: 3, remove: 8 });
+    expect({ create: calls[0], parts: Math.max(...calls.slice(1)), commit: done.calls, list: listed.calls, remove: gone.calls }).toEqual({ create: 7, parts: 8, commit: 8, list: 4, remove: 8 });
   });
 });

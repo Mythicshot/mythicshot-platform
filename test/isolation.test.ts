@@ -155,6 +155,7 @@ const theirItems = (t: Ids): [string, string][] => [
   ["their online clip", t.media.clip],
   ["their unfinished item", t.media.uploading],
   ["their restricted image", t.media.restricted],
+  ["their open replace of their image's file", t.media.replacing],
 ];
 /** Each of the other workspace's tours, in every state a tour can be in. */
 const theirTours = (t: Ids): [string, string][] => [
@@ -305,6 +306,7 @@ const CASES: Record<string, Entry> = {
     { what: "a part number their unfinished item does not have", method: "PUT", path: mediaPath(t.media.uploading, "/parts/1"), bytes: mediaPart(t.pictures.media, t.fill), expect: NO_ITEM },
     { what: "the part of their online image", method: "PUT", path: mediaPath(t.media.image, "/parts/0"), bytes: mediaPart(t.pictures.media, t.fill), expect: NO_ITEM },
     { what: "the part of their online clip", method: "PUT", path: mediaPath(t.media.clip, "/parts/0"), bytes: mediaPart(t.pictures.media, t.fill), expect: NO_ITEM },
+    { what: "the part their open replace still waits for, with bytes it would accept", method: "PUT", path: mediaPath(t.media.replacing, "/parts/0"), bytes: mediaPart(t.pictures.media, t.fill), expect: NO_ITEM },
   ],
   // A part sent straight to storage (src/media-direct.ts): their items answer as no item, before
   // anything else is read; their address id named for the caller's own item finds nothing.
@@ -313,29 +315,35 @@ const CASES: Record<string, Entry> = {
     { what: "an address for a part number their unfinished item does not have", method: "POST", path: mediaPath(t.media.uploading, "/parts/1/address"), json: { bytes: t.pictures.media.bytes, sha256: "ab".repeat(32) }, expect: NO_ITEM },
     { what: "an address for the part of their online image", method: "POST", path: mediaPath(t.media.image, "/parts/0/address"), json: { bytes: t.pictures.media.bytes, sha256: "ab".repeat(32) }, expect: NO_ITEM },
     { what: "an address for the part of their online clip", method: "POST", path: mediaPath(t.media.clip, "/parts/0/address"), json: { bytes: t.pictures.media.bytes, sha256: "ab".repeat(32) }, expect: NO_ITEM },
+    { what: "an address for the part their open replace still waits for", method: "POST", path: mediaPath(t.media.replacing, "/parts/0/address"), json: { bytes: t.pictures.media.bytes, sha256: "ab".repeat(32) }, expect: NO_ITEM },
   ],
   "POST /api/v1/media/:id/parts/:n/landed": (t, m) => [
     { what: "their unfinished item's part, with their own address id", method: "POST", path: mediaPath(t.media.uploading, "/parts/0/landed"), json: { address_id: t.mediaPut }, expect: NO_ITEM },
     { what: "their online image's part, with their address id", method: "POST", path: mediaPath(t.media.image, "/parts/0/landed"), json: { address_id: t.mediaPut }, expect: NO_ITEM },
+    { what: "their open replace's part, with their address id", method: "POST", path: mediaPath(t.media.replacing, "/parts/0/landed"), json: { address_id: t.mediaPut }, expect: NO_ITEM },
     { what: "their address id, named for the part of the caller's own online image", method: "POST", path: mediaPath(m.media.image, "/parts/0/landed"), json: { address_id: t.mediaPut }, field: "address_id", expect: ALREADY_ONLINE },
   ],
   "PUT /api/v1/media/:id/preview": (t) => [
     { what: "a preview for their unfinished item", method: "PUT", path: mediaPath(t.media.uploading, "/preview"), bytes: logoPng(), expect: NO_ITEM },
     { what: "a preview for their online image", method: "PUT", path: mediaPath(t.media.image, "/preview"), bytes: logoPng(), expect: NO_ITEM },
+    { what: "a preview for their open replace", method: "PUT", path: mediaPath(t.media.replacing, "/preview"), bytes: logoPng(), expect: NO_ITEM },
   ],
   "POST /api/v1/media/:id/commit": (t) => [
     { what: "their unfinished item, which its owner could commit", method: "POST", path: mediaPath(t.media.uploading, "/commit"), expect: NO_ITEM },
     { what: "their online image, whose commit answers its owner again", method: "POST", path: mediaPath(t.media.image, "/commit"), expect: NO_ITEM },
+    { what: "their open replace, whose commit would swap their image's file", method: "POST", path: mediaPath(t.media.replacing, "/commit"), expect: NO_ITEM },
   ],
   "DELETE /api/v1/media/:id": (t) => [
     { what: "their unfinished item", method: "DELETE", path: mediaPath(t.media.uploading), expect: NO_ITEM },
     { what: "their online image", method: "DELETE", path: mediaPath(t.media.image), expect: NO_ITEM },
     { what: "their online clip", method: "DELETE", path: mediaPath(t.media.clip), expect: NO_ITEM },
+    { what: "their open replace", method: "DELETE", path: mediaPath(t.media.replacing), expect: NO_ITEM },
   ],
   "GET /api/v1/media/:id": (t) => [
     { what: "their online image", method: "GET", path: mediaPath(t.media.image), expect: NO_ITEM },
     { what: "their online clip", method: "GET", path: mediaPath(t.media.clip), expect: NO_ITEM },
     { what: "their unfinished item", method: "GET", path: mediaPath(t.media.uploading), expect: NO_ITEM },
+    { what: "their open replace", method: "GET", path: mediaPath(t.media.replacing), expect: NO_ITEM },
   ],
   "PATCH /api/v1/tokens/:id": (t) => theirTokens(t).map(([what, id]) => ({ what, method: "PATCH", path: `/api/v1/tokens/${id}`, json: { name: "Taken over" }, only: "session" as const, expect: NO_TOKEN })),
   "DELETE /api/v1/tokens/:id": (t) => theirTokens(t).map(([what, id]) => ({ what, method: "DELETE", path: `/api/v1/tokens/${id}`, only: "session" as const, expect: NO_TOKEN })),
@@ -343,6 +351,10 @@ const CASES: Record<string, Entry> = {
     { what: "the preview of their online image", method: "GET", path: mediaPath(t.media.image, "/preview"), expect: NO_ITEM },
     { what: "the preview of their unfinished item", method: "GET", path: mediaPath(t.media.uploading, "/preview"), expect: NO_ITEM },
   ],
+  // Replacing an item's file (Plan 7d, card P7): every item of theirs answers as one that never
+  // existed, with a body that would be accepted for the caller's own, and so does their open replace.
+  "POST /api/v1/media/:id/replace": (t) =>
+    theirItems(t).map(([what, id]) => ({ what, method: "POST", path: mediaPath(id, "/replace"), json: { content_type: "image/png", ...t.pictures.media }, expect: NO_ITEM })),
 };
 
 /** A create for the open upload's own pictures, into `target`. */
@@ -1114,7 +1126,8 @@ describe("one workspace against another", () => {
     }
   });
 
-  it("nothing of the first workspace changed: rows and files are identical before and after every case", SLOW, async () => {
+  // Every case of every table against the whole world, which grows with each card: past SLOW's five minutes on a busy machine.
+  it("nothing of the first workspace changed: rows and files are identical before and after every case", { timeout: 900_000 }, async () => {
     const w = await build();
     const everyUse = [w.a.tokenId, w.b.tokenId, w.a.session.id, w.b.session.id];
     const start = await dumpOf(w.deps, w.keys, { files: true, touched: everyUse });
@@ -1279,13 +1292,13 @@ describe("one workspace against another", () => {
     // The largest tours are the workspace's own, every one of them here (it has fewer than ten).
     const largestA = JSON.parse(first.a["GET /api/v1/usage/largest by session"].body).tours as Json[];
     expect(largestA.map((t) => t.id).sort()).toEqual([w.a.ids.published.tour, w.a.ids.draft.tour, w.a.ids.publishing.tour, w.a.ids.restricted.tour, w.a.ids.switching.tour].sort());
-    // The largest of every kind: the workspace's own tours and items (the unfinished one too), never the other's.
+    // The largest of every kind: the workspace's own tours and items (the unfinished one too; an open replace is no item of the list, its bytes in the totals), never the other's.
     for (const [me, them] of [[w.a, w.b], [w.b, w.a]] as const) {
       const mine = JSON.parse(first[me === w.a ? "a" : "b"]["GET /api/v1/usage/largest by session"].body).largest as Json[];
       expect(mine.map((e) => e.id).sort()).toEqual(
         [me.ids.published.tour, me.ids.draft.tour, me.ids.publishing.tour, me.ids.restricted.tour, me.ids.switching.tour, me.ids.media.image, me.ids.media.clip, me.ids.media.uploading, me.ids.media.restricted].sort(),
       );
-      const theirs = new Set([them.ids.published.tour, them.ids.draft.tour, them.ids.publishing.tour, them.ids.restricted.tour, them.ids.switching.tour, them.ids.media.image, them.ids.media.clip, them.ids.media.uploading, them.ids.media.restricted]);
+      const theirs = new Set([them.ids.published.tour, them.ids.draft.tour, them.ids.publishing.tour, them.ids.restricted.tour, them.ids.switching.tour, them.ids.media.image, them.ids.media.clip, them.ids.media.uploading, them.ids.media.restricted, them.ids.media.replacing]);
       for (const e of mine) expect(theirs.has(e.id as string), String(e.id)).toBe(false);
     }
 

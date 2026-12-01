@@ -22,6 +22,7 @@ import { monitorLines, runMonitor, type MonitorSummary } from "./monitor.ts";
 import { directObjectsOf, type Deps } from "./ports.ts";
 import { removalSwitchedOn } from "./removal-rules.ts";
 import { storageSweep, storageSweepLines, type StorageSweepSummary } from "./storage-alert.ts";
+import { mediaHousekeeping } from "./media.ts";
 
 export type ScheduledOptions = {
   /** BILLING_REMOVAL as the Worker's vars hold it (removalSwitchedOn). */
@@ -62,6 +63,12 @@ export type ScheduledParts = {
 export const DIRECT_SWEEP_PER_RUN = 10;
 /** The calls the clean-up keeps in hand under the budget, as the other sweeps do. */
 const CALLS_KEPT = 2;
+/**
+ * The calls the shared items' clean-up in the storage step leaves for the upload clean-up that runs
+ * after it on a site with object storage: its whole share (DIRECT_SWEEP_PER_RUN rows and its 7 other
+ * calls), so that one always runs as before.
+ */
+const DIRECT_RESERVE = DIRECT_SWEEP_PER_RUN + 7;
 
 /**
  * The jobs on ONE call meter, as steps the Worker's scheduled handler runs one after the other
@@ -95,6 +102,18 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
     async storage(o = {}) {
       const s = await storageSweep(swept, { calls: used, ...(o.dryRun === true ? { dryRun: true } : {}) });
       for (const line of storageSweepLines(s)) log(line);
+      // The shared items' share of the pass (src/media.ts): abandoned replaces and the files a replace
+      // swapped out, with what the budget leaves, on every site whether or not it can mail. Never a dry
+      // run's, never a line of its own, and a failure never fails the storage sweep.
+      // The upload clean-up runs after it in the same invocation: its calls are kept in hand here.
+      if (o.dryRun !== true) {
+        const reserved = directObjectsOf(meter.deps) === undefined ? 0 : DIRECT_RESERVE;
+        try {
+          await mediaHousekeeping(meter.deps, (cost) => used() + cost + CALLS_KEPT + reserved <= SUBREQUEST_BUDGET);
+        } catch {
+          error("storage sweep: the shared items' clean-up could not run; the next run tries again");
+        }
+      }
       return s;
     },
     // The clean-up of unused upload addresses, last, with what the others left: wherever the private

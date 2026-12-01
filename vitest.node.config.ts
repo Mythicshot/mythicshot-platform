@@ -26,6 +26,8 @@ export const R2_SUITES = [
   "test/node-r2-isolation.test.ts",
   // Serving never passes on a label stored with an object (Plan 7a): the stand-in holds two of them.
   "test/stored-labels.test.ts",
+  // Replacing a shared item's file (Plan 7d P7): its delete and clean-ups on object storage too.
+  "test/media-replace.test.ts",
 ];
 
 export default defineConfig({

@@ -62,6 +62,7 @@ import { SUBREQUEST_BUDGET } from "./budget.ts";
 import { apiError, json } from "./http.ts";
 import { normaliseHost, originOf } from "./hosts.ts";
 import { mediaLink, objectKey } from "./media.ts";
+import { withHome } from "./media-replace.ts";
 import { MalformedSnapshot, escapeHtml, pageTour, scriptJson, type PageData, type PageTour } from "./page.ts";
 import { PLAYER_CSS, PLAYER_JS } from "./player/assets.ts";
 import { isNotNullViolation, isUniqueViolation, type Config, type Deps, type FileStore } from "./ports.ts";
@@ -170,7 +171,7 @@ SELECT f.n AS files, CASE WHEN f.n <= ? THEN json_object(
       'duration_ms', m.duration_ms, 'title', m.title, 'created_at', m.created_at, 'online_at', m.online_at, 'access', m.access,
       'link_id', coalesce(m.private_link_id, m.link_id),
       'viewers', json((SELECT json_group_array(v.email) FROM media_viewer v WHERE v.media_id = m.id)),
-      'objects', json((SELECT json_group_array(json_array(o.n, o.claim, o.bytes)) FROM media_object o WHERE o.media_id = m.id AND o.current = 1 AND o.n >= 0))))
+      'objects', json((SELECT json_group_array(json_array(o.n, o.claim, o.bytes, o.home)) FROM media_object o WHERE o.media_id = m.id AND o.current = 1 AND o.n >= 0))))
     FROM media m JOIN p ON m.workspace_id = p.ws WHERE m.state = 'online'))
 ) END AS data FROM f`;
 
@@ -209,7 +210,8 @@ type MediaRow = {
   access: "public" | "people" | "me";
   link_id: string;
   viewers: string[];
-  objects: [number, string, number][];
+  /** The current parts: number, claim, bytes, and the claim's home (migration 0041: a part a replace moved onto the item keeps its object under the replacement's id), or null. */
+  objects: [number, string, number, string | null][];
 };
 export type Listing = {
   account: { email: string; username: string | null } | null;
@@ -223,7 +225,9 @@ export type Listing = {
 /** The rows of a download, or the count of files when it is over the limit. */
 export async function readListing(deps: Deps, auth: Auth, limit: number | null): Promise<{ files: number; listing: Listing | null }> {
   const userId = auth.session?.userId ?? "";
-  const row = await deps.db.first<{ files: number; data: string | null }>(LISTING_SQL, [auth.workspaceId, limit ?? Number.MAX_SAFE_INTEGER, userId]);
+  const params = [auth.workspaceId, limit ?? Number.MAX_SAFE_INTEGER, userId];
+  // On a database migration 0041 has not reached no part was moved: the same statement with null for the home.
+  const row = await withHome((home) => deps.db.first<{ files: number; data: string | null }>(home === "o.home" ? LISTING_SQL : LISTING_SQL.replace("o.bytes, o.home)", "o.bytes, NULL)"), params));
   const files = row?.files ?? 0;
   if (row === null || row.data === null) return { files, listing: null };
   return { files, listing: JSON.parse(row.data) as Listing };
@@ -515,7 +519,7 @@ export function planOf(config: Config, listing: Listing, now: number): Plan {
     // The current parts, in order: an item whose rows do not make its whole file is left out of the zip, and the lists say so.
     const parts = [...(Array.isArray(m.objects) ? m.objects : [])].sort((a, b) => a[0] - b[0]);
     const whole = parts.length === m.parts && parts.every((p, i) => p[0] === i) && parts.reduce((k, p) => k + p[2], 0) === m.bytes;
-    if (whole) files.push({ kind: "stored", path: file, keys: parts.map((p) => objectKey(m.id, { n: p[0], claim: p[1], ext: null })), bytes: m.bytes, modified: m.online_at ?? m.created_at });
+    if (whole) files.push({ kind: "stored", path: file, keys: parts.map((p) => objectKey(m.id, { n: p[0], claim: p[1], ext: null, home: p[3] ?? null })), bytes: m.bytes, modified: m.online_at ?? m.created_at });
     const out: MediaOut = {
       title: m.title,
       file,

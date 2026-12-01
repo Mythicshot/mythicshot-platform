@@ -2,6 +2,16 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.106 (2026-12-01)
+
+- A shared image's or clip's file can be replaced in place: `POST /api/v1/media/{id}/replace` starts an upload of the new file, sent and finished like a new item (through the server or straight to storage). The item keeps its id, link, title, who may view it, its viewers and its place in the list. An image stays an image and a clip a clip; the type, size and length may change.
+- From the moment the replace is finished, every address of the item (page, file, Download, preview, link preview, restricted ones too) serves the new file and no address serves the old one. The old file is kept five minutes so a download already under way can finish, then removed. A file answers under either extension of its kind with its true type, so a link embedded before a type change keeps working.
+- `stamped` on a replace works as on a new item, and the item takes what was stored: a clean file sent over a stamped one clears it.
+- The new file needs room beside the old one until the replace is finished (`storage_full` otherwise); afterwards only the new file counts. A replace not finished in 24 hours is removed, also by the daily storage sweep.
+- At most three replaces of one item may be open (`too_many_replaces`). Replaces have their own hourly limits, 600 replaces with their parts and previews, apart from new items. Deleting an item removes its replaces; one with many answers `cleanup_pending` until it is sent again.
+- Available on every plan and in the self-hosted version. Once any replace exists, do not go back to an earlier version (see the runbooks).
+- The owner's details of an item, and the answer that finishes a replace, name the replace last finished into it (`last_replace`), so a client can tell after a lost answer that the item holds its file.
+
 ## 0.1.105 (2026-12-01)
 
 - The web editor for tours. "Edit" on a tour's row opens it: type on the card, choose where it points and sits, move the pulse and the spotlight, add text and bubble notes, set the tour's look, zoom, cover, button, end card and autoplay, reorder and remove steps, and publish. Nothing a viewer sees changes until "Publish changes".

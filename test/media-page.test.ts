@@ -465,8 +465,9 @@ describe("a link that does not work", () => {
     paths.push(
       // By database id, in every form.
       `/i/${live.id}`, `/i/${live.id}.png`, `/i/${live.id}/download`, `/i/${live.id.slice(4)}`,
-      // The other kind's letter, the wrong extension, an extension that is no type, no preview.
-      `/r/${live.link}`, `/r/${live.link}.png`, `/i/${clip.link}`, `/i/${live.link}.jpg`, `/i/${live.link}.gif`, `/i/${live.link}.html`, `/i/${live.link}.png.png`, `/i/${live.link}/preview`, `/r/${clip.link}.gif`,
+      // The other kind's letter, an extension of the other kind, an extension that is no type, no preview.
+      // (Either extension of the item's own kind is its file: a replace may change its type, src/media.ts.)
+      `/r/${live.link}`, `/r/${live.link}.png`, `/i/${clip.link}`, `/i/${live.link}.gif`, `/i/${live.link}.mp4`, `/i/${live.link}.html`, `/i/${live.link}.png.png`, `/i/${live.link}/preview`, `/r/${clip.link}.png`,
       `/r/${clip.link}.mp4/download`, `/i/${live.link}.png/preview`,
       // Malformed: too short, too long, capitals, other letters, encoded, empty-ish.
       `/i/${live.link.slice(0, 19)}`, `/i/${live.link}a`, `/i/${live.link.toUpperCase()}`, "/i/abcdefghijklmnopqrs1", "/i/x", `/r/${"a".repeat(200)}`, "/i/aaaaaaaaaaaaaaaaaaa%00",
