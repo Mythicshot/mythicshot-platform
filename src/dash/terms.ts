@@ -28,7 +28,8 @@
 // tabs (DASH_TABS); anything else is the Tours page.
 import { BRAND_PLAIN, FAVICON_LINKS } from "../brand.ts";
 import { SOURCE_FOOTER } from "../source.ts";
-import { STRICT_HTTPS_SHAPE } from "../https-address.ts";
+import { LOCAL_HTTP_SHAPE, STRICT_HTTPS_SHAPE } from "../https-address.ts";
+import { SIGNUP_NEXT_MAX } from "../signup-words.ts";
 import { DASH_TABS } from "./shell.ts";
 
 /**
@@ -364,7 +365,9 @@ const AGREED = `      if (res.status === 204) { location.replace(next()); return
 /**
  * The terms screen's script on a site with SIGNUP_NEXT_URL (src/signup.ts): the same, and when agreeing
  * answers 200 with where to go (a new account a sign-up made, once; the server takes it from the setting
- * alone), a plain navigation there. TERMS_JS itself is served when unset.
+ * alone) and it is an address of the setting's shape (at most SIGNUP_NEXT_MAX characters, the strict
+ * https shape or http on localhost), a navigation there that replaces the terms screen in the history;
+ * a 200 without such an address goes where agreeing always went. TERMS_JS itself is served when unset.
  */
 export const TERMS_JS_NEXT = (() => {
   const at = TERMS_JS.indexOf(AGREED);
@@ -372,7 +375,7 @@ export const TERMS_JS_NEXT = (() => {
   return (
     TERMS_JS.slice(0, at + AGREED.length) +
     `
-      if (res.status === 200 && res.data !== null && typeof res.data === "object" && typeof res.data.next === "string" && res.data.next !== "") { location.assign(res.data.next); return; }` +
+      if (res.status === 200) { var away = res.data !== null && typeof res.data === "object" ? res.data.next : null; location.replace(typeof away === "string" && away.length <= ${SIGNUP_NEXT_MAX} && (${STRICT_HTTPS_SHAPE.toString()}.test(away) || ${LOCAL_HTTP_SHAPE.toString()}.test(away)) ? away : next()); return; }` +
     TERMS_JS.slice(at + AGREED.length)
   );
 })();

@@ -568,7 +568,7 @@ export function termsRoutes(app: Hono, deps: Deps): void {
     // Agreed: 204, or once, for a new account a sign-up made on a site with SIGNUP_NEXT_URL, 200 with
     // where it goes first (firstLanding, src/signup.ts), the agreement recorded before the answer.
     const agreed = async (): Promise<Response> => {
-      const next = await firstLanding(deps, auth.session!.id);
+      const next = await firstLanding(deps, auth.session!.id, userId);
       return next === null ? noContent() : json(200, { next });
     };
     if (before.agreed === 1) return agreed();

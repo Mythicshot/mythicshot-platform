@@ -85,7 +85,7 @@ export const HOME_URL_UNUSABLE = "home page: off, because HOME_URL is not a usab
 /** An http address on this machine as written: the strict rule's characters, after `http://`. */
 const LOCAL_HTTP_WRITTEN = /^http:\/\/[a-z0-9.-]+(?::[0-9]{1,5})?(?:[\/?][A-Za-z0-9._~!$&'()*+,;=:@%\/?-]*)?$/i;
 /** The same, as URL writes it back: localhost, a `*.localhost` name or 127.0.0.1, an optional port, a path. */
-const LOCAL_HTTP_SHAPE = /^http:\/\/(?:localhost|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+localhost|127\.0\.0\.1)(?::[0-9]{1,5})?\/[A-Za-z0-9._~!$&'()*+,;=:@%\/?-]*$/;
+export const LOCAL_HTTP_SHAPE = /^http:\/\/(?:localhost|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+localhost|127\.0\.0\.1)(?::[0-9]{1,5})?\/[A-Za-z0-9._~!$&'()*+,;=:@%\/?-]*$/;
 
 /**
  * An `http://` address on this machine, as URL writes it, or null: allowed where the address
