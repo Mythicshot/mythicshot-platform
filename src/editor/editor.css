@@ -1,0 +1,120 @@
+/* The tour editor (src/dash/editor.ts), after the dashboard's own stylesheet: the approved mockup's
+   layout, the top row, the tool rail, the picture in the middle, the right panel with its two tabs
+   and the steps strip under the picture, stacked at phone width. Every colour is a token of the
+   brand (src/brand-css.ts) in both schemes. The step's drawing over the picture is the player's
+   own (its stage rules, added before this file by scripts/editor-bundle.ts); the editor adds only
+   its handles. */
+
+.ed-page { max-width: none; padding: 0; display: flex; flex-direction: column; }
+.ed-message, .ed-locked { margin: 16px 18px 0; }
+.ed {
+  --ed-top: 64px;
+  display: grid; flex: none; min-height: 520px; height: calc(100vh - var(--ed-top)); height: calc(100dvh - var(--ed-top));
+  grid-template: "top top top" auto "rail canvas props" 1fr "strip strip props" auto / 76px minmax(0, 1fr) 300px;
+}
+.ed[hidden] { display: none; }
+
+.ed-top { grid-area: top; display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--surface); flex-wrap: wrap; min-width: 0; }
+.ed-top .back { color: var(--text-muted); text-decoration: none; font-weight: 600; white-space: nowrap; }
+.ed-top .back:hover { color: var(--text); }
+.ed-top .name { font-weight: 800; font-size: 16px; padding: 3px 8px; border: 1px solid transparent; border-radius: var(--radius-md); min-width: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.ed-top .state { color: var(--text-muted); font-size: 13px; }
+.ed-top .state.bad { color: var(--danger-text); }
+.ed-top .sp { flex: 1; }
+.tb { flex: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.tb:hover:not(:disabled) { border-color: var(--text-muted); }
+.tb.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.tb.primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
+.tb.ghost { border-color: transparent; background: transparent; }
+.tb:disabled, .tb[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+.tb:focus-visible, .tool:focus-visible, .tabs button:focus-visible, .th:focus-visible, .sw:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.rail { grid-area: rail; min-height: 0; display: flex; flex-direction: column; gap: 2px; padding: 8px 6px; border-right: 1px solid var(--border); background: var(--surface); overflow: auto; }
+.tool { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 2px; border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: var(--text); font: inherit; font-size: 10px; line-height: 13px; cursor: pointer; }
+.tool i { display: block; width: 22px; height: 22px; border-radius: 5px; background: var(--border); }
+.tool:hover:not(:disabled) { background: var(--ground); }
+.tool[aria-pressed="true"] { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, transparent); }
+.tool:disabled { opacity: .45; cursor: not-allowed; }
+
+.canvas { grid-area: canvas; position: relative; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 20px; background: var(--ground); overflow: auto; }
+.ed-stage-wrap { position: relative; max-width: 100%; }
+/* The hint sits over the bottom of the picture, as in the mockup, and never takes a pointer. */
+.hint-pill { position: absolute; z-index: 5; left: 50%; bottom: 12px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 24px); padding: 6px 12px; border: 1px solid var(--border); border-radius: var(--radius-pill); background: var(--surface-raised); color: var(--text); font: 12px/16px var(--font-sans); text-align: center; pointer-events: none; opacity: .92; }
+
+/* The player's stage, as the editor shows it: the picture at the size the script gives it, and the
+   editor's handles over it. The stage's own look is the player's rules. */
+.ed .dp { display: block; min-height: 0; background: transparent; }
+.ed .dp-stage { line-height: 0; }
+.ed .dp-shot { max-width: none; max-height: none; }
+.ed .dp-layer { pointer-events: none; }
+.ed .dp-layer .ed-note { pointer-events: auto; cursor: move; outline: 1px dashed transparent; outline-offset: 2px; }
+.ed .dp-layer .ed-note:hover { outline-color: var(--focus); }
+.ed .dp-layer .ed-note:focus { outline: 2px solid var(--focus); cursor: text; }
+.ed .dp-dim.on { opacity: 1; }
+.ed .dp-ring { cursor: grab; touch-action: none; }
+.ed .dp-ring.ed-ghost { opacity: .55; border-style: dashed; }
+.ed .dp-ring:focus-visible, .ed-spot:focus-visible, .ed-aim:focus-visible, .ed .dp-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.ed .dp-card { cursor: move; touch-action: none; transition: none; opacity: 1; transform: none; }
+.ed .dp-card.ed-empty { min-width: 200px; }
+.ed .dp-card [contenteditable] { cursor: text; outline: 1px dashed color-mix(in srgb, currentColor 35%, transparent); outline-offset: 2px; border-radius: 3px; min-height: 1.3em; }
+.ed .dp-card [contenteditable]:focus { outline: 2px solid var(--focus); }
+.ed .dp-card span.dp-c-next { display: inline-block; border-radius: 9px; line-height: 1.2; min-width: 3em; text-align: center; }
+.ed .dp-card .dp-c-back { pointer-events: none; }
+/* The spotlight's outline shows on light and dark pictures alike: a dashed light line between two thin dark ones. */
+.ed-spot { position: absolute; z-index: 3; padding: 0; border: 2px dashed var(--on-primary); border-radius: 8px; background: transparent; box-shadow: 0 0 0 1px var(--primary), inset 0 0 0 1px var(--primary); cursor: move; touch-action: none; }
+.ed-spot .ed-grip { position: absolute; right: -6px; bottom: -6px; width: 12px; height: 12px; border-radius: 2px; background: var(--on-primary); box-shadow: 0 0 0 1px var(--primary); cursor: nwse-resize; touch-action: none; }
+.ed-aim { position: absolute; z-index: 4; width: 18px; height: 18px; margin: -9px 0 0 -9px; padding: 0; border: 2px solid var(--on-primary); border-radius: 50%; background: var(--primary); cursor: grab; touch-action: none; }
+
+.props { grid-area: props; min-width: 0; min-height: 0; border-left: 1px solid var(--border); background: var(--surface); overflow: auto; padding: 0 14px 20px; }
+.tabs { display: flex; gap: 4px; margin: 10px 0 6px; padding: 3px; border-radius: var(--radius-md); background: var(--ground); }
+.tabs button { flex: 1; padding: 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font: inherit; font-weight: 700; cursor: pointer; }
+.tabs button[aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-raised); }
+.props h4 { margin: 16px 0 6px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); }
+.props label, .props .lbl { display: block; margin: 8px 0 3px; font-size: 13px; font-weight: 600; }
+.props select, .props input[type="text"] { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--ground); color: var(--text); font: inherit; }
+.props select:disabled { opacity: .55; }
+.props input[aria-invalid="true"] { border-color: var(--danger-border); box-shadow: inset 0 0 0 1px var(--danger-border); }
+.props .chk { display: flex; gap: 8px; align-items: center; margin: 8px 0; font-weight: 500; }
+.props .rng { display: flex; gap: 8px; align-items: center; }
+.props .rng input { flex: 1; min-width: 0; }
+.props .rng span { min-width: 3em; text-align: right; font-variant-numeric: tabular-nums; }
+.props .muted { color: var(--text-muted); font-size: 12px; margin: 4px 0 0; }
+.props .colour { display: block; width: 48px; height: 32px; margin-top: 6px; padding: 0; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--ground); }
+.swatches { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.swatches .sw { width: 24px; height: 24px; padding: 0; border-radius: 50%; border: 2px solid transparent; box-shadow: inset 0 0 0 1px var(--border); cursor: pointer; }
+.swatches .sw[aria-pressed="true"] { border-color: var(--text); }
+.swatches .code { width: 96px; flex: none; }
+
+.strip { grid-area: strip; display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px 14px; border-top: 1px solid var(--border); background: var(--surface); overflow-x: auto; }
+.strip .lab { font-weight: 700; white-space: nowrap; }
+.strip .sp { flex: 1; }
+.ths { display: flex; align-items: center; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.ths li { flex: none; display: flex; align-items: center; gap: 10px; }
+.ths .chap { max-width: 140px; color: var(--text-muted); font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
+.th { position: relative; flex: none; width: 96px; height: 60px; padding: 0; border: 2px solid var(--border); border-radius: 6px; background: var(--ground); overflow: hidden; cursor: pointer; touch-action: none; }
+.th .thumb { display: block; width: 100%; height: 100%; pointer-events: none; }
+.th[aria-current="step"] { border-color: var(--primary); }
+.th .thumb.gone { visibility: hidden; }
+.th.moving { outline: 2px dashed var(--primary); outline-offset: 2px; }
+.ths, .th { touch-action: pan-x; }
+.ed .dp-missing { display: flex; align-items: center; justify-content: center; padding: 16px; line-height: 1.4; text-align: center; }
+/* Read-only once the plan refused a change or the tour is gone: everything shown, nothing that looks as if it could still be changed. */
+.ed.ro .rail, .ed.ro .props, .ed.ro .strip, .ed.ro .ed-stage-wrap { opacity: .55; }
+.th.dragging { opacity: .5; }
+.th .n { position: absolute; left: 3px; bottom: 2px; padding: 0 4px; border-radius: 4px; background: var(--surface); color: var(--text); font-size: 11px; font-weight: 700; line-height: 15px; }
+.th em { position: absolute; right: 3px; top: 3px; font-style: normal; font-size: 9px; line-height: 13px; padding: 0 4px; border-radius: 999px; background: var(--primary); color: var(--on-primary); }
+.th em + em { top: 18px; }
+
+@media (max-width: 900px) {
+  .ed { height: auto; min-height: 0; }
+  .ed { grid-template: "top" auto "rail" auto "canvas" minmax(240px, auto) "strip" auto "props" auto / minmax(0, 1fr); }
+  .rail { flex-direction: row; gap: 4px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); touch-action: pan-x; }
+  .tool { flex: none; min-width: 64px; }
+  .canvas { padding: 12px; }
+  .hint-pill { bottom: 6px; padding: 4px 10px; font-size: 11px; line-height: 14px; }
+  .props { border-left: 0; border-top: 1px solid var(--border); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ed .dp-ring.pulse::after { animation: none; display: none; }
+}
+.ed .dp-cta { pointer-events: none; }

@@ -136,7 +136,7 @@ describe("the Tours page", () => {
       };
     };
     expect(r.map(summary)).toEqual([
-      { wide: "14 steps · app.example.com/t/k3f9…", narrow: `14 steps · 6.1 MB · ${shown(day(2026, 11, 19))} · Anyone with the link`, tags: [["tag ok", "Published"]], view: [["", "Anyone with the link"]], size: "6.1 MB", when: shown(day(2026, 11, 19)), controls: ["Copy link", "More"] },
+      { wide: "14 steps · app.example.com/t/k3f9…", narrow: `14 steps · 6.1 MB · ${shown(day(2026, 11, 19))} · Anyone with the link`, tags: [["tag ok", "Published"]], view: [["", "Anyone with the link"]], size: "6.1 MB", when: shown(day(2026, 11, 19)), controls: ["Copy link", "Edit", "More"] },
       {
         wide: "9 steps · app.example.com/t/p71c…",
         narrow: `9 steps · 2.6 MB · ${shown(day(2026, 11, 18))} · 4 people`,
@@ -144,9 +144,9 @@ describe("the Tours page", () => {
         view: [["tag warn", "4 people"]],
         size: "2.6 MB",
         when: shown(day(2026, 11, 18)),
-        controls: ["Copy link", "More"],
+        controls: ["Copy link", "Edit", "More"],
       },
-      { wide: "6 steps · no public link", narrow: `6 steps · 1.9 MB · ${shown(day(2026, 11, 17))}`, tags: [["tag", "Not published"]], view: [["", "—"]], size: "1.9 MB", when: shown(day(2026, 11, 17)), controls: ["Publish", "More"] },
+      { wide: "6 steps · no public link", narrow: `6 steps · 1.9 MB · ${shown(day(2026, 11, 17))}`, tags: [["tag", "Not published"]], view: [["", "—"]], size: "1.9 MB", when: shown(day(2026, 11, 17)), controls: ["Publish", "Edit", "More"] },
     ]);
     expect(shown(day(2026, 11, 19))).toBe("19 Nov");
     // The full link is in the shortened text's title; a tour without a link has none.
@@ -170,7 +170,8 @@ describe("the Tours page", () => {
     // A tour that is not published has no link to open: its name stays plain text, as it had no Open. A tours row has no preview.
     expect(nameLinkOf(r[2])).toBeUndefined();
     expect(r[2].all().find((e) => e.className === "t")!.textContent).toBe("Note send rehearsal");
-    for (const row of r) expect([opens(row), row.all().filter((e) => e.tagName === "a").length]).toEqual([[], row === r[2] ? 0 : 1]);
+    // Besides the name, each row's one link is Edit, to the tour editor.
+    for (const row of r) expect([opens(row), row.all().filter((e) => e.tagName === "a" && e.textContent !== "Edit").length, row.all().filter((e) => e.tagName === "a" && e.textContent === "Edit").length]).toEqual([[], row === r[2] ? 0 : 1, 1]);
     // Every control names its tour for a screen reader.
     for (const [i, row] of r.entries()) for (const c of controlsOf(row)) expect(c.getAttribute("aria-describedby"), c.textContent).toBe(`tour-${i}`);
     for (const row of r) for (const b of row.all().filter((e) => e.tagName === "button")) expect(b.getAttribute("type")).toBe("button");
@@ -218,14 +219,17 @@ describe("the Tours page", () => {
       const tab = openTours(standard({ "GET /api/v1/me": me, "GET /api/v1/tours": toursAnswer([tour(T1, { url })]) }), { origin });
       await tab.settle();
       const row = rows(tab)[0];
-      // The row's one link is its name, where Open was offered; where it was not, the name stays plain.
-      const links = row.all().filter((e) => e.tagName === "a");
+      // The row's one link to the tour is its name, where Open was offered; where it was not, the name stays plain.
+      // Its other link is Edit, to the tour editor on this site, made from the tour's checked id alone.
+      const edit = row.all().filter((e) => e.tagName === "a" && e.textContent === "Edit");
+      expect(edit.map((e) => e.getAttribute("href"))).toEqual([`/tours/${T1}/edit`]);
+      const links = row.all().filter((e) => e.tagName === "a" && e.textContent !== "Edit");
       expect(links, "one link per row at most").toEqual(links.length === 0 ? [] : [nameLinkOf(row)]);
       const link = links[0];
       const wide = row.all().find((e) => e.className === "wide-only")!;
       return { href: link?.getAttribute("href") ?? null, controls: controlsOf(row).map((c) => c.textContent), text: wide.textContent, title: wide.getAttribute("title") };
     };
-    expect(await linkFor(meTwo("tours.example.com"))).toEqual({ href: "https://tours.example.com/t/k3f9abcdef", controls: ["Copy link", "More"], text: " · tours.example.com/t/k3f9…", title: "https://tours.example.com/t/k3f9abcdef" });
+    expect(await linkFor(meTwo("tours.example.com"))).toEqual({ href: "https://tours.example.com/t/k3f9abcdef", controls: ["Copy link", "Edit", "More"], text: " · tours.example.com/t/k3f9…", title: "https://tours.example.com/t/k3f9abcdef" });
     // A slug of four characters or fewer is shown whole.
     expect((await linkFor(ME_ONE, "/t/k3f9")).text).toBe(" · app.example.com/t/k3f9");
     expect((await linkFor(meTwo("TOURS.example.com:8443"))).href).toBe("https://tours.example.com:8443/t/k3f9abcdef");
@@ -234,7 +238,7 @@ describe("the Tours page", () => {
     // One-address mode: this page's own origin, http on a local machine too.
     expect((await linkFor(ME_ONE, undefined, "http://localhost:3000")).href).toBe("http://localhost:3000/t/k3f9abcdef");
     // Nothing that is not a plain path of a tour, and no address that is not a host name, makes a link.
-    const none = { href: null, controls: ["More"], text: " · no public link", title: null };
+    const none = { href: null, controls: ["Edit", "More"], text: " · no public link", title: null };
     const hostileUrls = [
       "//evil.example.net/t/x", "javascript:alert(1)", "https://evil.example.net/t/x", "/t/../account", "/t/x?y", "/t/X", "/t/k3f9abcdef#x", "/t/k3f9abcdef/",
       '/t/k3f9"><b>x', "/t/a b", "/t/%2F%2Fevil", "/t/" + "a".repeat(65), "/t/", "/t\\evil", " /t/k3f9abcdef", null, 7, { toString: () => "/t/k3f9abcdef" },
@@ -353,7 +357,7 @@ describe("the Tours page", () => {
     expect(tab.fetched.filter((f) => f.path === "/api/v1/me")).toHaveLength(1);
     expect(tab.fetched.filter((f) => f.path === "/api/v1/tours")).toHaveLength(2);
     const row = rows(tab)[0];
-    expect(controlsOf(row).map((c) => c.textContent)).toEqual(["Publish", "More"]);
+    expect(controlsOf(row).map((c) => c.textContent)).toEqual(["Publish", "Edit", "More"]);
     expect(tab.doc.activeElement).toBe(byText(row, "Publish"));
     expect(tab.$("tours-message").textContent).toBe("");
     expect(tab.$("tours-message").hidden).toBe(true);
@@ -380,7 +384,7 @@ describe("the Tours page", () => {
       [`/api/v1/tours/${T3}/publish`, CSRF, "application/json", '{"publish_id":"pub_1"}'],
       [`/api/v1/tours/${T3}/publish`, CSRF, "application/json", '{"publish_id":"pub_1"}'],
     ]);
-    expect(controlsOf(rows(tab)[2]).map((c) => c.textContent)).toEqual(["Copy link", "More"]);
+    expect(controlsOf(rows(tab)[2]).map((c) => c.textContent)).toEqual(["Copy link", "Edit", "More"]);
     expect(nameLinkOf(rows(tab)[2])!.getAttribute("href")).toBe(`${APP}/t/q2zzabcdef`);
     expect(tab.doc.activeElement).toBe(byText(rows(tab)[2], "Copy link"));
 
@@ -445,7 +449,7 @@ describe("the Tours page", () => {
       expect(tab.$("tours-message").textContent, what).toBe(text);
       expect(tab.$("tours-message").hidden, what).toBe(text === "");
       const row = rows(tab)[0];
-      expect(controlsOf(row).map((c) => c.textContent), what).toEqual(["Publish", "More"]);
+      expect(controlsOf(row).map((c) => c.textContent), what).toEqual(["Publish", "Edit", "More"]);
       for (const b of rowButtons(tab)) expect(b.disabled, `${what} ${b.textContent}`).toBe(false);
       expect(tab.doc.activeElement, what).toBe(byText(row, "Publish"));
     }
@@ -751,7 +755,7 @@ describe("the Tours page against the real app", () => {
     menuItems(row)[3].click();
     await tab.settle();
     expect(tab.$("tours-message").textContent).toBe("");
-    expect(controlsOf(rows(tab)[0]).map((c) => c.textContent)).toEqual(["Publish", "More"]);
+    expect(controlsOf(rows(tab)[0]).map((c) => c.textContent)).toEqual(["Publish", "Edit", "More"]);
     // Unpublished, the name is plain text again.
     expect(nameLinkOf(rows(tab)[0])).toBeUndefined();
     expect((await send(deps, "GET", `/t/${slug}`, { origin: "https://tours.example.com" })).status).toBe(404);

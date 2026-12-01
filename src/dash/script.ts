@@ -53,8 +53,11 @@ export const DASH_JS = `var Dash = (function () {
   // site; anything else (another origin, a protocol-relative or relative path) is refused
   // before any request. It answers { status, data, retryAfter }: data is the parsed JSON
   // body (null when there is none), retryAfter the answer's retry-after header as sent
-  // (null without one), for a page that tells a person how long to wait.
-  function api(method, path, body) {
+  // (null without one), for a page that tells a person how long to wait. The tour editor alone
+  // passes opts: { timeout } (milliseconds, after which the request is given up and rejects),
+  // { keepalive } (a save sent as the page is left) and { terms: "hold" } (the editor keeps its
+  // unsaved changes and says so itself instead of being sent to the terms screen).
+  function api(method, path, body, opts) {
     if (typeof path !== "string" || !/^\\/(?![\\/\\\\])/.test(path)) throw new TypeError("path");
     var headers = {};
     var init = { method: method, headers: headers, credentials: "same-origin", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer" };
@@ -67,13 +70,16 @@ export const DASH_JS = `var Dash = (function () {
       init.body = JSON.stringify(body);
     }
     if (method !== "GET" && method !== "HEAD") headers["X-Csrf-Token"] = csrf;
+    var o = opts !== null && typeof opts === "object" ? opts : {};
+    if (typeof o.timeout === "number" && typeof AbortSignal === "function" && typeof AbortSignal.timeout === "function") init.signal = AbortSignal.timeout(o.timeout);
+    if (o.keepalive === true) init.keepalive = true;
     return fetch(path, init).then(function (r) {
       return r.text().then(function (t) {
         var data = null;
         try { data = t ? JSON.parse(t) : null; } catch (e) { data = null; }
         var res = { status: r.status, data: data, retryAfter: r.headers.get("retry-after") };
         // The site's terms changed, or were never agreed to: nothing works until they are.
-        if (termsRequired(res)) toTerms();
+        if (termsRequired(res) && o.terms !== "hold") toTerms();
         return res;
       });
     });

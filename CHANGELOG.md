@@ -2,6 +2,13 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.105 (2026-12-01)
+
+- The web editor for tours. "Edit" on a tour's row opens it: type on the card, choose where it points and sits, move the pulse and the spotlight, add text and bubble notes, set the tour's look, zoom, cover, button, end card and autoplay, reorder and remove steps, and publish. Nothing a viewer sees changes until "Publish changes".
+- Changes are saved as you go. A lost answer, a slow connection, a signed-out session or a change made somewhere else never throws away what is on the page without saying exactly what was not saved.
+- The editor comes with a paid plan on a site with billing, and with every site without it.
+- Publishing: a published picture whose file went missing while a publish was under way is copied again, and a publish whose answer was lost says so plainly.
+
 ## 0.1.104 (2026-12-01)
 
 - Publishing a tour copies only the pictures that changed. A picture that is the same as the one already published keeps its file and its address, so publishing after a text edit writes nothing to storage and answers at once. A changed picture always gets a new address.

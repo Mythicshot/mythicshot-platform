@@ -52,7 +52,7 @@ describe("the documentation build", () => {
     // The page script is one self-contained function that leaves no global behind.
     expect(site.DOCS_JS.startsWith('"use strict";\n(() => {') || site.DOCS_JS.startsWith("(() => {")).toBe(true);
     expect(pkg.scripts["build:docs"]).toBe("node scripts/build-docs.ts");
-    expect(pkg.scripts.build).toBe("npm run build:player && npm run build:docs && npm run build:node");
+    expect(pkg.scripts.build).toBe("npm run build:player && npm run build:editor && npm run build:docs && npm run build:node");
     expect(pkg.scripts.typecheck).toContain("tsc -p tsconfig.docs.json");
   }, 30_000);
 
@@ -181,6 +181,10 @@ describe("the documentation build", () => {
       };
       put("package.json", JSON.stringify({ version: "0.0.1" }));
       put("src/player/assets.ts", read("src/player/assets.ts"));
+      // The tour editor's module first, stale, then as built.
+      put("src/editor/assets.ts", "// stale\n");
+      await expect(packageCpanel({ root, log: () => {} })).rejects.toThrow("src/editor/assets.ts is out of date; run npm run build:editor, commit the result and package again");
+      put("src/editor/assets.ts", read("src/editor/assets.ts"));
       put("src/docs/viewer-assets.ts", "// stale\n");
       put("src/docs/site-assets.ts", read("src/docs/site-assets.ts"));
       await expect(packageCpanel({ root, log: () => {} })).rejects.toThrow("src/docs/viewer-assets.ts is out of date; run npm run build:docs, commit the result and package again");
