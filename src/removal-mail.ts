@@ -12,10 +12,16 @@
 // owner on 2026-11-24), and the 1-day mail, the same for both.
 import { BOTH_PRICES_WORDS, DAY, SUBSCRIBE_PATH, personalOfferWords } from "./billing-rules.ts";
 import type { Mail } from "./mail.ts";
+import { TRIAL_USED_MAIL_WORDS } from "./signup-words.ts";
 import { fullDate, type WarningStage } from "./removal-rules.ts";
 
-/** What a warning mail needs: which clock, which warning, the removal day it names, and for an ended subscription when it ended. */
-export type WarningOf = { kind: "trial" | "ended"; stage: WarningStage; removalAt: number; endedAt: number | null };
+/**
+ * What a warning mail needs: which clock, which warning, the removal day it names, and for an ended
+ * subscription when it ended. `trialUsed`: a trial whose workspace was made with its trial already over
+ * (an address that had a trial before, open sign-up, src/signup.ts): its mails never say the trial
+ * "ends", and its links were never up, so no mail says they stop working.
+ */
+export type WarningOf = { kind: "trial" | "ended"; stage: WarningStage; removalAt: number; endedAt: number | null; trialUsed?: boolean };
 
 /** The "Download all my data" card of the Account page (0.1.60, src/dash/account.ts), where everything can be downloaded. */
 export const ACCOUNT_PATH = "/account#h-data";
@@ -45,7 +51,10 @@ export function warningMail(to: string, w: WarningOf, origin: string, yearly = f
   const removed = fullDate(w.removalAt);
   let subject: string;
   let lines: string[];
-  if (w.stage === 30 && w.kind === "trial") {
+  if (w.stage === 30 && w.kind === "trial" && w.trialUsed === true) {
+    subject = TRIAL_USED_MAIL_WORDS.subject;
+    lines = [TRIAL_USED_MAIL_WORDS.first(removed), keep ?? `To keep them, subscribe for $7 a month: ${subscribe}`, download];
+  } else if (w.stage === 30 && w.kind === "trial") {
     subject = "Your Mythicshot trial ends in 30 days";
     lines = [
       `Your trial ends on ${fullDate(w.removalAt - DAY)}. If you haven't subscribed by then, your tours, images and clips are removed and your account is closed.`,
@@ -64,7 +73,7 @@ export function warningMail(to: string, w: WarningOf, origin: string, yearly = f
     subject = "7 days left to keep your Mythicshot content";
     lines = [
       // An ended subscription's links came down 60 days earlier, so its mail drops that clause (owner, 2026-11-24).
-      w.kind === "trial" ? `On ${removed} your tours, images and clips are removed and the links to them stop working.` : `On ${removed} your tours, images and clips are removed.`,
+      w.kind === "trial" && w.trialUsed !== true ? `On ${removed} your tours, images and clips are removed and the links to them stop working.` : `On ${removed} your tours, images and clips are removed.`,
       keep ?? `To keep them, subscribe for $7 a month: ${subscribe}`,
       "If you'd rather leave, there's nothing you need to do.",
       download,

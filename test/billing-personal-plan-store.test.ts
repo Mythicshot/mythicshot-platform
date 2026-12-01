@@ -242,11 +242,11 @@ describe("migration 0030 on a database with billing rows", () => {
     await before.deps.db.run("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, plan) VALUES (?, ?, 2, ?, 'monthly')", [cs, ws2, T0 + DAY]);
     const old = await before.deps.db.all<Json>("SELECT * FROM workspace ORDER BY id");
     // 0031 (the credit line's switch, one nullable column too) follows it, then 0032 (the brand) and 0033 (the own stamp), whose columns are null on every row, 0034 (the record of upload addresses), an empty table, and 0035 (the own stamp's shape), 'pill' on every row.
-    expect(await before.migrate()).toEqual(["0030_personal_plan.sql", "0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql", "0043_hidden_pictures.sql"]);
+    expect(await before.migrate()).toEqual(["0030_personal_plan.sql", "0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql", "0043_hidden_pictures.sql", "0044_open_signup.sql"]);
     const after = await before.deps.db.all<Json>("SELECT * FROM workspace ORDER BY id");
-    // The brand's nine columns (migration 0032, src/workspace-brand.ts) are null on every row too, and the own stamp's shape (0035) its default, 'pill'.
+    // The brand's nine columns (migration 0032, src/workspace-brand.ts) are null on every row too, and the own stamp's shape (0035) its default, 'pill'. So is the trial end of open sign-up (0043).
     const withoutBrand = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).filter(([k, v]) => !(k.startsWith("brand_") && (k === "brand_stamp_shape" ? expect(v, k).toBe("pill") : expect(v, k).toBeNull(), true))));
-    expect(after.map(({ subscription_plan_personal, credit_line_off, ...rest }) => (expect(subscription_plan_personal).toBeNull(), expect(credit_line_off).toBeNull(), withoutBrand(rest)))).toEqual(old);
+    expect(after.map(({ subscription_plan_personal, credit_line_off, trial_ends_at, ...rest }) => (expect(subscription_plan_personal).toBeNull(), expect(credit_line_off).toBeNull(), expect(trial_ends_at).toBeNull(), withoutBrand(rest)))).toEqual(old);
     before.deps.now = () => T0;
     expect((await usageOf(before.deps, ws)).allowance).toBe(PLAN_BYTES);
     const rows = await before.deps.db.all<Json>(`SELECT ${BILLING_COLUMNS_SQL} FROM workspace ORDER BY workspace.id`);

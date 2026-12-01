@@ -31,7 +31,7 @@
 //   last one named reached, and the stored end of the 90 days passed.
 // A stored time ahead of the clock by more than CLOCK_SKEW_MS (the clock went back) stops both the
 // mails and the removal until the clock has caught up.
-import { DAY, LAPSED_STATUSES, LINKS_GRACE_MS, LIVE_STATUSES, REMOVAL_MS, TRIAL_MS, billingConfigured, standingOf, type BillingRow, type BillingSettings } from "./billing-rules.ts";
+import { DAY, LAPSED_STATUSES, LINKS_GRACE_MS, LIVE_STATUSES, REMOVAL_MS, TRIAL_MS, billingConfigured, standingOf, trialEndOf, type BillingRow, type BillingSettings } from "./billing-rules.ts";
 
 /** The three warnings, by how many days before the removal day each is due, in the order they are sent. */
 export const WARNING_STAGES = [30, 7, 1] as const;
@@ -106,7 +106,7 @@ export function clockOf(row: BillingRow, site: boolean, now: number, shared = fa
   if (site || shared || row.own_allowance !== null) return null;
   const s = standingOf(row, now);
   if (s.kind === "trial" || s.kind === "trial_over") {
-    const ends = row.created_at + TRIAL_MS;
+    const ends = trialEndOf(row);
     return { kind: "trial", from: row.created_at, started: ends, end: ends, linksDownAt: ends, removalDay: removalDayOf(ends) };
   }
   if (s.kind === "ended") {

@@ -39,7 +39,8 @@ import type { Hono } from "hono";
 import { auditStatement } from "./audit.ts";
 import { constantTimeEqual, requireAuth } from "./auth.ts";
 import {
-  BILLING_COLUMNS_SQL,
+  billingColumnsSql,
+  trialEndToo,
   LINKS_GRACE_MS,
   PRICE_EXPECTED,
   REMOVAL_MS,
@@ -133,11 +134,11 @@ function tooMany(retryAfterSeconds: number): Response {
   return r;
 }
 
-const BILLING_ROW_SQL = `SELECT ${BILLING_COLUMNS_SQL} FROM workspace WHERE workspace.id = ?`;
+const billingRowSql = (deps: Deps, withEnd: boolean) => `SELECT ${billingColumnsSql(deps.config, withEnd)} FROM workspace WHERE workspace.id = ?`;
 
 /** The billing row of one workspace, in one call. */
 async function billingRowOf(deps: Deps, workspaceId: string): Promise<BillingRow | null> {
-  return deps.db.first<BillingRow>(BILLING_ROW_SQL, [workspaceId]);
+  return trialEndToo((withEnd) => deps.db.first<BillingRow>(billingRowSql(deps, withEnd), [workspaceId]));
 }
 
 // ---- Stripe-Signature ----
@@ -796,9 +797,11 @@ async function sha256Hex(text: string): Promise<string> {
 
 /** The session's own workspace's billing row with the account's email, in one call. */
 async function rowWithEmail(deps: Deps, workspaceId: string, userId: string): Promise<(BillingRow & { email: string | null }) | null> {
-  return deps.db.first<BillingRow & { email: string | null }>(
-    `SELECT ${BILLING_COLUMNS_SQL}, (SELECT u.email FROM user u WHERE u.id = ?) AS email FROM workspace WHERE workspace.id = ?`,
-    [userId, workspaceId],
+  return trialEndToo((withEnd) =>
+    deps.db.first<BillingRow & { email: string | null }>(
+      `SELECT ${billingColumnsSql(deps.config, withEnd)}, (SELECT u.email FROM user u WHERE u.id = ?) AS email FROM workspace WHERE workspace.id = ?`,
+      [userId, workspaceId],
+    ),
   );
 }
 
@@ -1243,12 +1246,12 @@ export function billingRoutes(app: Hono, deps: Deps): void {
 
 /** The workspace row whose column holds this Stripe id, or null. */
 async function workspaceBy(deps: Deps, column: "stripe_customer_id" | "stripe_subscription_id", id: string): Promise<BillingRow | null> {
-  return deps.db.first<BillingRow>(`SELECT ${BILLING_COLUMNS_SQL} FROM workspace WHERE workspace.${column} = ?`, [id]);
+  return trialEndToo((withEnd) => deps.db.first<BillingRow>(`SELECT ${billingColumnsSql(deps.config, withEnd)} FROM workspace WHERE workspace.${column} = ?`, [id]));
 }
 
 /** The workspace a checkout this site made belongs to (stripe_checkout), or null. */
 async function workspaceOfCheckout(deps: Deps, checkout: string): Promise<BillingRow | null> {
-  return deps.db.first<BillingRow>(`SELECT ${BILLING_COLUMNS_SQL} FROM workspace WHERE workspace.id = (SELECT c.workspace_id FROM stripe_checkout c WHERE c.id = ?)`, [checkout]);
+  return trialEndToo((withEnd) => deps.db.first<BillingRow>(`SELECT ${billingColumnsSql(deps.config, withEnd)} FROM workspace WHERE workspace.id = (SELECT c.workspace_id FROM stripe_checkout c WHERE c.id = ?)`, [checkout]));
 }
 
 /** How recent a subscription must be, by its own `created`, for its notice to be held for a checkout's. */

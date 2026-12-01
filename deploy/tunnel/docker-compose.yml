@@ -48,6 +48,10 @@ services:
       # turns it off for the whole site. Empty: on.
       CREDIT_LINE: ${CREDIT_LINE:-}
       EMBEDDING: ${EMBEDDING:-}
+      # Open sign-up: open lets anyone make an account from the sign-in page, at most
+      # SIGNUP_DAILY_LIMIT new accounts a day (200 when empty). Empty or invite: invite-only.
+      SIGNUP: ${SIGNUP:-}
+      SIGNUP_DAILY_LIMIT: ${SIGNUP_DAILY_LIMIT:-}
       # Billing (optional, all four or none): a Stripe restricted key, the listener's signing
       # secret, the plan's price and the publishable key. Without all four there is no billing.
       STRIPE_API_KEY: ${STRIPE_API_KEY:-}

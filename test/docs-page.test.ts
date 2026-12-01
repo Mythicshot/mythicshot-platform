@@ -728,7 +728,7 @@ describe("the documentation page's parts", () => {
         // A token ending itself takes the token alone, and is described without the session.
         if (path === "/api/v1/token") expect(op.security, `${method} ${path}`).toEqual([{ token: [] }]);
         else if (path.startsWith("/api/v1/view/") || path.startsWith("/api/v1/media-view/")) expect(JSON.stringify(op.security), `${method} ${path}`).not.toContain("session");
-        else if (path !== "/healthz" && !path.startsWith("/api/v1/signin/") && !path.startsWith("/api/v1/invite/") && path !== "/api/v1/connect/start" && path !== "/api/v1/connect/token") expect(JSON.stringify(op.security), `${method} ${path}`).toContain("session");
+        else if (path !== "/healthz" && !path.startsWith("/api/v1/signin/") && !path.startsWith("/api/v1/invite/") && !path.startsWith("/api/v1/signup/") && path !== "/api/v1/connect/start" && path !== "/api/v1/connect/token") expect(JSON.stringify(op.security), `${method} ${path}`).toContain("session");
       }
     }
     const sessionRoutes = requests.filter((r) => /\/api\/v1\/(?:session|sessions|signout)/.test(r.url));

@@ -503,8 +503,8 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const example = (op: Op) => op.path.replace("{id}", idFor(op.path)).replace("{step_id}", NO_STEP).replace("{n}", "1");
     // The one request that takes the viewer cookie refuses any token (its own test above); it takes no token or session at all.
     const guarded = OPS.filter((op) => op.op.security.length > 0 && !op.op.security.some((s: Json) => "viewer" in s || "mediaViewer" in s));
-    // All but health, the two sign-in requests, the two requests of an invite, the app's two requests while it connects, and the five of a visitor for tours and the five for items.
-    expect(guarded).toHaveLength(OPS.length - 17);
+    // All but health, the two sign-in requests, the two requests of an invite, the two of open sign-up, the app's two requests while it connects, and the five of a visitor for tours and the five for items.
+    expect(guarded).toHaveLength(OPS.length - 19);
     for (const op of guarded) {
       for (const token of [null, NO_TOKEN]) {
         const r = await api.call(op.method, example(op), { token });
@@ -1537,6 +1537,76 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await offApi.call("POST", "/api/v1/admin/invites", { headers: offHeaders, body: JSON.stringify({ email: "x@example.com" }) }), 409, "mail_off");
     await off.deps.db.run("INSERT INTO invite (id, email, code_hash, created_at, expires_at) VALUES (?, 'x@example.com', ?, 1, 2)", ["inv_" + "1".repeat(24), "d".repeat(64)]);
     refused(await offApi.call("POST", `/api/v1/admin/invites/inv_${"1".repeat(24)}/resend`, { headers: offHeaders }), 409, "mail_off");
+  });
+
+  it("every answer of open sign-up is as documented", async () => {
+    // One address, with the host name links use, and sign-up open with room for two accounts a day.
+    const { deps, mail } = await makeDeps({ siteHost: "tours.example.com", signup: { dailyLimit: 2 } });
+    deps.now = () => 1_800_000_000_000;
+    const api = client(deps);
+    const admin = await seedAccount(deps, { admin: true, username: "boss" });
+    const member = await seedAccount(deps, { username: "member" });
+    const made = await redeemSignInCode(deps, await createSignInCode(deps, admin.userId), null, null);
+    if (made === null) throw new Error("the sign-in was refused");
+    const SITE = "https://tours.example.com";
+    const page = { "content-type": JSON_TYPE, origin: SITE };
+    const cookie = `${SESSION_COOKIE}=${made.secret}`;
+    // Every request from a network the site can tell, each its own unless a test means them to share one.
+    let n = 0;
+    const own = () => {
+      n += 1;
+      const address = `11.9.${n >> 8}.${n & 255}`;
+      return (d: Deps) => ({ fetch: (req: Request) => (setClientAddress(req, address), createApp(d).fetch(req)) });
+    };
+    const network = (d: Deps) => ({ fetch: (req: Request) => (setClientAddress(req, "203.0.113.61"), createApp(d).fetch(req)) });
+    const nowhere = (d: Deps) => ({ fetch: (req: Request) => (setClientAddress(req, null), createApp(d).fetch(req)) });
+    const askFor = async (email: string) => {
+      expect((await api.call("POST", "/api/v1/signin/request", { app: own(), body: JSON.stringify({ email }), headers: page })).json).toEqual({ ok: true });
+      return (mail.sent[mail.sent.length - 1]?.text.match(/dpn_[0-9a-f]{40}/) ?? [""])[0];
+    };
+    const check = (body: unknown, more: Opts = {}) => api.call("POST", "/api/v1/signup/check", { app: own(), ...more, body: typeof body === "string" ? body : JSON.stringify(body), headers: { ...page, ...more.headers } });
+    const complete = (body: unknown, more: Opts = {}) => api.call("POST", "/api/v1/signup/complete", { app: own(), ...more, body: typeof body === "string" ? body : JSON.stringify(body), headers: { ...page, ...more.headers } });
+    const dead = "dpn_" + "0".repeat(40);
+
+    const code = await askFor("first@example.com");
+    expect((await check({ code })).json).toEqual({ email: "first@example.com", expires_at: expect.any(Number) });
+    refused(await check("{"), 400, "bad_request");
+    refused(await check({ code }, { token: admin.token }), 400, "credentials_not_allowed");
+    refused(await check({ code }, { headers: { origin: "https://evil.example.net" } }), 403, "bad_origin");
+    refused(await check({ code }, { app: nowhere }), 403, "network_unknown");
+    refused(await check({ code: dead }), 404, "signup_invalid");
+    refused(await check({ code }, { headers: { cookie } }), 409, "signed_in");
+    refused(await complete("[]"), 400, "bad_request");
+    refused(await complete({ code, username: "x" }, { token: admin.token }), 400, "credentials_not_allowed");
+    refused(await complete({ code, username: "Bad_Name" }), 400, "bad_username");
+    refused(await complete({ code, username: "admin" }), 400, "reserved_username");
+    refused(await complete({ code, username: "fresh" }, { headers: { origin: "https://evil.example.net" } }), 403, "bad_origin");
+    refused(await complete({ code, username: "fresh" }, { app: nowhere }), 403, "network_unknown");
+    refused(await complete({ code: dead, username: "fresh" }), 404, "signup_invalid");
+    refused(await complete({ code, username: "fresh" }, { headers: { cookie } }), 409, "signed_in");
+    refused(await complete({ code, username: "member" }), 409, "username_taken");
+    const done = await complete({ code, username: "fresh" });
+    expect(done.json).toEqual({ ok: true });
+    expect(done.headers.get("set-cookie")).toMatch(/^__Host-dp_session=dps_[0-9a-f]{64};/);
+    // An address that got an account after its link was mailed.
+    const late = await askFor("late@example.com");
+    await deps.db.run("UPDATE user SET email = 'late@example.com' WHERE id = ?", [member.userId]);
+    refused(await check({ code: late }), 409, "has_account");
+    refused(await complete({ code: late, username: "late" }), 409, "has_account");
+    // The day's accounts used up: the second of two, then a link mailed before, at the look-up and the making.
+    const second = await askFor("second@example.com");
+    const third = await askFor("third@example.com");
+    expect((await complete({ code: second, username: "second" })).status).toBe(200);
+    refused(await check({ code: third }), 409, "signup_paused");
+    refused(await complete({ code: third, username: "third" }), 409, "signup_paused");
+    // A site that takes no account at all (SIGNUP_DAILY_LIMIT=0).
+    deps.config = { ...deps.config, signup: { dailyLimit: 0 } };
+    refused(await check({ code: third }), 409, "signup_closed");
+    refused(await complete({ code: third, username: "third" }), 409, "signup_closed");
+    // The network's number.
+    for (let i = 0; i < 30; i++) await check({ code: dead }, { app: network });
+    refused(await check({ code: dead }, { app: network }), 429, "rate_limited");
+    refused(await complete({ code: dead, username: "someone" }, { app: network }), 429, "rate_limited");
   });
 
   it("every answer of a visitor proving an address is as documented", async () => {
@@ -2667,6 +2737,13 @@ describe("the error codes in the code", () => {
     expect(invitesPlain.length, "invites.ts: an error answer not built in place").toBe([...invites.matchAll(/\berror: "/g)].length);
     for (const m of invitesPlain) inCode.add(`${m[1]} ${m[2]}`);
     expect([...inCode]).toEqual(expect.arrayContaining(["404 invite_invalid", "409 signed_in", "409 has_account", "409 too_many_invites", "502 mail_failed", "400 bad_username", "400 reserved_username", "409 username_taken"]));
+    // Open sign-up (src/signup.ts) answers with apiError alone, every call with its status and code in place.
+    const signup = source("signup.ts");
+    const signupLiteral = [...signup.matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
+    expect(signupLiteral.length, "signup.ts: an apiError call without a literal status and code").toBe([...signup.matchAll(/\bapiError\(/g)].length);
+    expect([...signup.matchAll(/\berror: "/g)], "signup.ts: an error answer not built by apiError").toHaveLength(0);
+    for (const m of signupLiteral) inCode.add(`${m[1]} ${m[2]}`);
+    expect([...inCode]).toEqual(expect.arrayContaining(["404 signup_invalid", "409 signup_paused"]));
     // The scheduled jobs card (src/jobs-api.ts) answers with apiError, and with plain JSON for the admin routes' one 404.
     const jobs = source("jobs-api.ts");
     const jobsLiteral = [...jobs.matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
@@ -2723,7 +2800,7 @@ describe("the error codes in the code", () => {
     expect(Object.keys(UNDOCUMENTED_ROUTES)).toEqual(expect.arrayContaining(["GET /api/v1/workspace/brand", "PUT /api/v1/workspace/brand", "GET /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/logo", "DELETE /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/stamp"]));
     // These are the only modules that answer with apiError (src/http.ts defines it).
     const callers = Object.keys(SOURCES).filter((path) => /\bapiError\(/.test(SOURCES[path])).sort();
-    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-picture.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/go-back.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
+    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-picture.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/go-back.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/signup.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
 
     // The one refusal that carries numbers is built in src/usage.ts, as plain JSON with its
     // status and code in place; nothing else there answers an error.

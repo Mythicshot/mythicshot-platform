@@ -2,6 +2,16 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.109 (2026-12-01)
+
+- Open sign-up, as a site setting: with `SIGNUP=open` anyone can make an account from the sign-in page with their email address. The page sends one email: a sign-in link to an address with an account, a link that makes the account to a new one. The answer is the same for every address. Unset or `invite`, the site is invite-only exactly as before.
+- Nothing is made until the link is followed. The person then chooses a username, sees the terms, and starts as an invited person does.
+- Limits: per address, per network (10 an hour and 40 a day), per mail domain, and `SIGNUP_DAILY_LIMIT` new accounts a day (200 unless set; 0 closes sign-up). A site that cannot tell a request's network sends no sign-up mail; behind a proxy, set `CLIENT_ADDRESS_HEADER`.
+- One free trial per address, with billing on: when an account on a trial is removed, a keyed fingerprint of its address (never the address) is kept for 12 months, so the same address starts without a trial, by sign-up or by invite.
+- Signing up removes an open invite to the same address.
+- Two usernames that differ only by hyphens can no longer both be taken.
+- Migration 0044.
+
 ## 0.1.108 (2026-12-01)
 
 - The web editor can change a step's picture: draw an arrow, a rectangle or a highlight, obfuscate a part, crop, replace the picture with a file, and add a step from a picture. The browser makes the new picture and uploads it to the draft (`PUT /api/v1/tours/{id}/steps/{step_id}/image`, `POST /api/v1/tours/{id}/chapters/{chapter_id}/steps`); the server never opens a picture.

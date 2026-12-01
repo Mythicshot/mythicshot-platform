@@ -237,6 +237,13 @@ export type Config = {
    */
   embedding?: true;
   /**
+   * Open sign-up, from the SIGNUP and SIGNUP_DAILY_LIMIT settings (signupSetting, src/signup.ts):
+   * present only with SIGNUP=open, and then anyone can make an account from the sign-in page with an
+   * email address, at most `dailyLimit` new accounts a day (UTC) for the whole site. Absent: the site
+   * is invite-only, the default, exactly as before the setting existed.
+   */
+  signup?: { dailyLimit: number };
+  /**
    * The sign-in lifetimes in whole days, from SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and
    * CONNECTION_MAX_DAYS (lifetimesSetting, src/lifetimes.ts). A key that is absent is its
    * default (90, 90 and off); null is off. Read it through lifetimesOf.
