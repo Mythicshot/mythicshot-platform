@@ -1,20 +1,26 @@
 // The editor's saving queue (src/editor/queue.ts) driven through a table of cases against a stand-in
 // server that keeps the draft API's own rules (src/draft.ts): the revision guard first, a step's
-// card and the settings' theme, zoom, cover, end and autoplay merged one level, every other field
-// replaced whole, a chapter's list of steps put whole (404 for a step it does not have, the steps it
+// card and the settings' theme, zoom, cover, end and autoplay merged one level (a card the step
+// lacks starts from the manifest's defaults), every other field replaced whole, text stored
+// trimmed, a chapter's list of steps put whole (404 for a step it does not have, the steps it
 // leaves out deleted), and a change that changes nothing answered at the same revision.
 //
-// Every case: the author makes one change (seven kinds) that is sent at once; it lands with the
-// answer lost, or is refused with 409 at once, or gets no answer and its retry 409; meanwhile
-// another editor changes nothing or one of nine things, with unrelated changes elsewhere until the
-// draft is 1, 2 or 3 revisions past the one sent; and the author has made none, one or several more
-// changes waiting. Once the queue has settled, four things must hold:
-//   (a) every value the author set is on the server, or its field was named to them, and nothing is
-//       named as lost to another editor where no other editor changed anything;
-//   (b) no value the other editor set was overwritten without its field being named to the author;
+// Every case: the author makes one change (ten kinds) that is sent at once; it lands with the answer
+// lost, or is refused with 409 at once, or gets no answer and its retry 409; meanwhile another
+// editor changes nothing or one of ten things, with unrelated changes elsewhere until the draft is
+// 1, 2 or 3 revisions past the one sent; the author has made none, one, an undo, or several more
+// changes waiting (or two removals that merge); and for one kind of each family the other editor
+// changes the same place again between the read and the resend (a second conflict). Once the queue
+// has settled:
+//   (a) every value the author set is on the server, or that very place was named to them;
+//   (b) every value the other editor set is on the server (their change always comes after the
+//       author's first attempt, so being told "yours was replaced" never excuses overwriting theirs);
+//   (n) every place named is one the author set, whose value is not on the server, and that the
+//       other editor changed (that key, its whole field, the step's removal, or the chapter's list);
 //   (c) the queue is idle, not held or stuck;
 //   (d) the page (its own edits, rebuilt from the draft plus the kept writes whenever the queue says
-//       so, and left alone when it does not) shows exactly what the server has.
+//       so, and left alone when it does not) shows what the server has, once its text is trimmed as
+//       the server stores it.
 // Pure: no timers (the queue's pauses run at once, in order) and no network.
 import { describe, expect, it } from "vitest";
 import { createSaver, keyOf, type Answer, type Dropped, type Request, type Snapshot, type Write } from "../src/editor/queue.ts";
@@ -29,16 +35,22 @@ const CH2 = "ch_" + "d".repeat(24);
 
 type Rec = Record<string, unknown>;
 type State = { rev: number; steps: Map<string, Rec>; chapters: Map<string, string[]>; settings: Rec };
+type W = { target: Write["target"]; body: Rec };
 
 const MERGED_STEP = ["card"];
 const MERGED_SETTINGS = ["theme", "zoom", "cover", "end", "autoplay"];
+/** A card the step lacks starts from these (src/manifest.ts, card). */
+const CARD_DEFAULTS = { title: "", body: "", next_label: "Next", anchor: "hotspot", point: null, placement: "auto" };
 const isPlain = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
 const copy = <T>(v: T): T => (v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T));
+const trimmed = (v: unknown): unknown => (typeof v === "string" ? v.trim() : Array.isArray(v) ? v.map(trimmed) : isPlain(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, trimmed(x)])) : v);
 const canon = (v: unknown): string => (Array.isArray(v) ? "[" + v.map(canon).join(",") + "]" : isPlain(v) ? "{" + Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => JSON.stringify(k) + ":" + canon(v[k])).join(",") + "}" : JSON.stringify(v ?? null));
+const sameValue = (a: unknown, b: unknown) => canon(trimmed(a)) === canon(trimmed(b));
 
 const card0 = { title: "T0", body: "B0", next_label: "Next", anchor: "hotspot", point: null, placement: "auto" };
 const note = (text: string, x = 10) => ({ kind: "text", x, y: 10, text, size: 4, color: "#ffffff" });
 const stepOf = (c: unknown, notes: unknown[]): Rec => ({ card: c, notes, click: { x: 10, y: 10 }, zoom: null, advance: "hotspot" });
+const THEME0 = { card_style: "dark", accent: "#5dcaa5", hotspot: "pulse" };
 
 function initial(): State {
   return {
@@ -53,15 +65,19 @@ function initial(): State {
       [CH, [S1, S2, S3]],
       [CH2, [S4]],
     ]),
-    settings: { theme: { card_style: "dark", accent: "#5dcaa5", hotspot: "pulse" }, cta: null, autoplay: { enabled: false, seconds: 5 }, spotlight_dim: 60 },
+    settings: { theme: { ...THEME0 }, cta: null, autoplay: { enabled: false, seconds: 5 }, spotlight_dim: 60 },
   };
 }
 
 const cloneState = (s: State): State => ({ rev: s.rev, steps: new Map([...s.steps].map(([k, v]) => [k, copy(v)])), chapters: new Map([...s.chapters].map(([k, v]) => [k, [...v]])), settings: copy(s.settings) });
-const mergeInto = (merged: string[], f: string, cur: unknown, v: unknown) => (merged.includes(f) && isPlain(v) ? { ...(isPlain(cur) ? cur : {}), ...v } : copy(v));
+function mergeInto(merged: string[], f: string, cur: unknown, v: unknown): unknown {
+  if (!merged.includes(f) || !isPlain(v)) return copy(v);
+  const start = isPlain(cur) ? cur : f === "card" ? CARD_DEFAULTS : {};
+  return { ...copy(start), ...copy(v) };
+}
 
-/** A write put on a state as the server puts it (no guard): what the page does with its own edits and with kept writes. */
-function apply(s: State, w: { target: Write["target"]; body: Rec }): void {
+/** A write put on a state as the server puts it (no guard, no trimming): what the page does with its own edits and with kept writes. */
+function apply(s: State, w: W): void {
   const t = w.target;
   if (t.kind === "settings") {
     for (const f of Object.keys(w.body)) s.settings[f] = mergeInto(MERGED_SETTINGS, f, s.settings[f], w.body[f]);
@@ -98,12 +114,12 @@ function stateOf(snap: Snapshot): State {
 
 const err = (status: number, error: string, detail?: string): Answer => ({ status, data: { error, ...(detail ? { detail } : {}) } });
 
-/** The stand-in server: the draft API's rules for one request. */
+/** The stand-in server: the draft API's rules for one request, text stored trimmed. */
 function serve(s: State, r: Request): Answer {
   const b = r.body;
   if (b.revision !== s.rev) return err(409, "tour_changed");
   const before = canon([[...s.steps], [...s.chapters], s.settings]);
-  const body = { ...b };
+  const body = trimmed({ ...b }) as Rec;
   delete body.revision;
   let data: Rec;
   const step = /\/steps\/(st_[0-9a-f]{24})$/.exec(r.path);
@@ -127,13 +143,13 @@ function serve(s: State, r: Request): Answer {
 }
 
 /** What another editor does, through the same server rules, at the revision it reads. */
-function otherSends(s: State, w: { target: Write["target"]; body: Rec }): boolean {
+function otherSends(s: State, w: W): boolean {
   const t = w.target;
   const path = t.kind === "step" ? `/api/v1/tours/${TOUR}/steps/${t.stepId}` : t.kind === "steps" ? `/api/v1/tours/${TOUR}/chapters/${t.chapterId}/steps` : `/api/v1/tours/${TOUR}/settings`;
   return serve(s, { method: t.kind === "steps" ? "PUT" : "PATCH", path, body: { revision: s.rev, ...w.body } }).status === 200;
 }
 
-// A value somewhere in the draft: a step's field (or a merged field's key), a settings field (or key), a chapter's list, or a step that is gone.
+// A place in the draft: a step's field (or a merged field's key), a settings field (or key), a chapter's list, or a step that is gone.
 type Path = { t: "step"; id: string; f: string; k?: string } | { t: "settings"; f: string; k?: string } | { t: "steps"; ch: string } | { t: "gone"; id: string };
 type Intent = { p: Path; v: unknown };
 
@@ -146,98 +162,115 @@ function valueAt(s: State, p: Path): unknown {
   return p.k === undefined ? v : isPlain(v) ? v[p.k] : undefined;
 }
 
-function named(dropped: readonly Dropped[], p: Path): boolean {
-  return dropped.some((d) => {
-    const t = d.target;
-    const fieldNamed = (f: string, k?: string) => d.fields.length === 0 || d.fields.some((x) => x === f || (k !== undefined && x === `${f}.${k}`) || (k === undefined && x.startsWith(f + ".")));
-    if (p.t === "step") return (t.kind === "step" && t.stepId === p.id && fieldNamed(p.f, p.k)) || (t.kind === "steps" && d.fields.includes(p.id));
-    if (p.t === "settings") return t.kind === "settings" && fieldNamed(p.f, p.k);
-    if (p.t === "steps") return t.kind === "steps" && t.chapterId === p.ch;
-    return t.kind === "steps" && (d.fields.length === 0 || d.fields.includes(p.id));
+/** The places a dropped item names. */
+function placesOf(d: Dropped): Path[] {
+  const t = d.target;
+  const field = (x: string) => {
+    const [f, k] = x.split(".");
+    return k === undefined ? { f } : { f, k };
+  };
+  if (t.kind === "step") return d.fields.map((x) => ({ t: "step", id: t.stepId, ...field(x) }));
+  if (t.kind === "settings") return d.fields.map((x) => ({ t: "settings", ...field(x) }));
+  return d.fields.length === 0 ? [{ t: "steps", ch: t.chapterId }] : d.fields.map((id) => ({ t: "gone", id }));
+}
+
+const samePlace = (a: Path, b: Path) => canon(a) === canon(b);
+/** Whether the other editor's place touches a place of the author's: the same key, its whole field, or a key of a field named whole. */
+function overlaps(mine: Path, theirs: Path): boolean {
+  if (mine.t === "step" && theirs.t === "step") return mine.id === theirs.id && mine.f === theirs.f && (mine.k === undefined || theirs.k === undefined || mine.k === theirs.k);
+  if (mine.t === "settings" && theirs.t === "settings") return mine.f === theirs.f && (mine.k === undefined || theirs.k === undefined || mine.k === theirs.k);
+  return false;
+}
+/** Whether the other editor changed what a named place is about. */
+function theyChanged(p: Path, theirs: readonly Intent[]): boolean {
+  return theirs.some(({ p: q }) => {
+    if (p.t === "step" || p.t === "settings") return overlaps(p, q) || (p.t === "step" && q.t === "gone" && q.id === p.id);
+    // A removal or an order: the chapter's list changed, a step of it was removed, or the removed step was edited.
+    if (q.t === "steps" || q.t === "gone") return true;
+    return p.t === "gone" && q.t === "step" && q.id === p.id;
   });
 }
 
-const KINDS = ["card", "notes", "click", "theme", "cta", "reorder", "removal"] as const;
+const KINDS = ["card", "card_new", "card_remove", "notes", "click", "theme", "cta", "reorder", "removal", "edit_remove"] as const;
 const FIRSTS = ["landed_lost", "direct_409", "lost_then_409"] as const;
-const OTHERS = ["nothing", "other_key", "same_key", "other_field", "other_step", "replaced_whole", "removed_step", "removed_other_step", "reordered"] as const;
+const OTHERS = ["nothing", "other_key", "same_key", "other_field", "other_step", "replaced_whole", "removed_step", "removed_other_step", "reordered", "card_cleared"] as const;
 const FRESH = [1, 2, 3] as const;
-const WAITING = ["none", "same_field", "elsewhere", "several"] as const;
+const WAITING = ["none", "same_field", "undo", "elsewhere", "several", "two_removals"] as const;
+/** The kinds that also get a second change by the other editor between the read and the resend: one of each family. */
+const SECOND_FOR = ["card", "notes", "reorder"];
 type Kind = (typeof KINDS)[number];
+type Other = (typeof OTHERS)[number];
 
-const stepW = (stepId: string, body: Rec) => ({ target: { kind: "step" as const, stepId }, body });
-const settingsW = (body: Rec) => ({ target: { kind: "settings" as const }, body });
-const stepsW = (steps: string[], known: string[]) => ({ target: { kind: "steps" as const, chapterId: CH }, body: { steps, known } });
-
-/** The author's first change, a later change of the same field, and what each means on the server. */
-function authored(kind: Kind, n: 1 | 2): { w: { target: Write["target"]; body: Rec }; intent: Intent[]; removes?: string } {
-  const v = n === 1 ? "U1" : "U2";
-  switch (kind) {
-    case "card":
-      return { w: stepW(S1, { card: { title: v } }), intent: [{ p: { t: "step", id: S1, f: "card", k: "title" }, v }] };
-    case "notes": {
-      const notes = n === 1 ? [note("A"), note("U1", 40)] : [note("A"), note("U1", 40), note("U2", 70)];
-      return { w: stepW(S1, { notes }), intent: [{ p: { t: "step", id: S1, f: "notes" }, v: notes }] };
-    }
-    case "click": {
-      const click = n === 1 ? { x: 20, y: 20 } : { x: 30, y: 30 };
-      return { w: stepW(S1, { click }), intent: [{ p: { t: "step", id: S1, f: "click" }, v: click }] };
-    }
-    case "theme": {
-      const accent = n === 1 ? "#111111" : "#222222";
-      return { w: settingsW({ theme: { accent } }), intent: [{ p: { t: "settings", f: "theme", k: "accent" }, v: accent }] };
-    }
-    case "cta": {
-      const cta = { label: v, url: "https://u.example/" };
-      return { w: settingsW({ cta }), intent: [{ p: { t: "settings", f: "cta" }, v: cta }] };
-    }
-    case "reorder": {
-      const steps = n === 1 ? [S2, S1, S3] : [S3, S2, S1];
-      return { w: stepsW(steps, n === 1 ? [S1, S2, S3] : [S2, S1, S3]), intent: [{ p: { t: "steps", ch: CH }, v: steps }] };
-    }
-    case "removal":
-      return n === 1 ? { w: stepsW([S1, S3], [S1, S2, S3]), intent: [{ p: { t: "gone", id: S2 }, v: true }], removes: S2 } : { w: stepsW([S1], [S1, S3]), intent: [{ p: { t: "gone", id: S3 }, v: true }], removes: S3 };
-  }
-}
+const stepW = (stepId: string, body: Rec): W => ({ target: { kind: "step", stepId }, body });
+const settingsW = (body: Rec): W => ({ target: { kind: "settings" }, body });
+const stepsW = (steps: string[]): W => ({ target: { kind: "steps", chapterId: CH }, body: { steps, known: [] } });
+const P = {
+  step: (id: string, f: string, k?: string): Path => (k === undefined ? { t: "step", id, f } : { t: "step", id, f, k }),
+  settings: (f: string, k?: string): Path => (k === undefined ? { t: "settings", f } : { t: "settings", f, k }),
+};
 
 /** What the other editor does for this kind of the author's change, or null where it means nothing for it. */
-function otherOf(kind: Kind, o: (typeof OTHERS)[number]): { w: { target: Write["target"]; body: Rec }; intent: Intent[] } | null {
-  const onStep = kind === "card" || kind === "notes" || kind === "click";
+function otherOf(kind: Kind, o: Other): { w: W; intent: Intent[] } | null {
+  const onS1 = kind === "card" || kind === "card_remove" || kind === "notes" || kind === "click";
   const onSettings = kind === "theme" || kind === "cta";
+  const isCard = kind === "card" || kind === "card_remove";
+  const one = (w: W, p: Path, v: unknown) => ({ w, intent: [{ p, v }] });
   switch (o) {
     case "nothing":
       return null;
     case "other_key":
-      if (kind === "card") return { w: stepW(S1, { card: { body: "O" } }), intent: [{ p: { t: "step", id: S1, f: "card", k: "body" }, v: "O" }] };
-      if (kind === "theme") return { w: settingsW({ theme: { hotspot: "dot" } }), intent: [{ p: { t: "settings", f: "theme", k: "hotspot" }, v: "dot" }] };
+      if (isCard) return one(stepW(S1, { card: { body: "O" } }), P.step(S1, "card", "body"), "O");
+      if (kind === "theme") return one(settingsW({ theme: { hotspot: "dot" } }), P.settings("theme", "hotspot"), "dot");
       return null;
     case "same_key":
-      if (kind === "card") return { w: stepW(S1, { card: { title: "O" } }), intent: [{ p: { t: "step", id: S1, f: "card", k: "title" }, v: "O" }] };
-      if (kind === "theme") return { w: settingsW({ theme: { accent: "#999999" } }), intent: [{ p: { t: "settings", f: "theme", k: "accent" }, v: "#999999" }] };
+      if (isCard) return one(stepW(S1, { card: { title: "O" } }), P.step(S1, "card", "title"), "O");
+      if (kind === "theme") return one(settingsW({ theme: { accent: "#999999" } }), P.settings("theme", "accent"), "#999999");
+      if (kind === "edit_remove") return one(stepW(S2, { zoom: false }), P.step(S2, "zoom"), false);
       return null;
     case "other_field":
-      if (onStep) return { w: stepW(S1, { zoom: true }), intent: [{ p: { t: "step", id: S1, f: "zoom" }, v: true }] };
-      if (onSettings) return { w: settingsW({ spotlight_dim: 40 }), intent: [{ p: { t: "settings", f: "spotlight_dim" }, v: 40 }] };
+      if (onS1) return one(stepW(S1, { zoom: true }), P.step(S1, "zoom"), true);
+      if (kind === "card_new") return one(stepW(S3, { zoom: true }), P.step(S3, "zoom"), true);
+      if (onSettings) return one(settingsW({ spotlight_dim: 40 }), P.settings("spotlight_dim"), 40);
+      if (kind === "edit_remove") return one(stepW(S2, { advance: "anywhere" }), P.step(S2, "advance"), "anywhere");
       // A field of a step in the chapter (the one the author removes).
-      return { w: stepW(S2, { zoom: true }), intent: [{ p: { t: "step", id: S2, f: "zoom" }, v: true }] };
+      return one(stepW(S2, { zoom: true }), P.step(S2, "zoom"), true);
     case "other_step":
-      return { w: stepW(S3, { zoom: true }), intent: [{ p: { t: "step", id: S3, f: "zoom" }, v: true }] };
+      return kind === "card_new" ? one(stepW(S2, { zoom: true }), P.step(S2, "zoom"), true) : one(stepW(S3, { zoom: true }), P.step(S3, "zoom"), true);
     case "replaced_whole":
-      if (kind === "notes") return { w: stepW(S1, { notes: [note("X", 60)] }), intent: [{ p: { t: "step", id: S1, f: "notes" }, v: [note("X", 60)] }] };
-      if (kind === "click") return { w: stepW(S1, { click: { x: 70, y: 70 } }), intent: [{ p: { t: "step", id: S1, f: "click" }, v: { x: 70, y: 70 } }] };
-      if (kind === "cta") return { w: settingsW({ cta: { label: "O", url: "https://o.example/" } }), intent: [{ p: { t: "settings", f: "cta" }, v: { label: "O", url: "https://o.example/" } }] };
+      if (kind === "notes") return one(stepW(S1, { notes: [note("X", 60)] }), P.step(S1, "notes"), [note("X", 60)]);
+      if (kind === "click") return one(stepW(S1, { click: { x: 70, y: 70 } }), P.step(S1, "click"), { x: 70, y: 70 });
+      if (kind === "cta") return one(settingsW({ cta: { label: "O", url: "https://o.example/" } }), P.settings("cta"), { label: "O", url: "https://o.example/" });
       return null;
     case "removed_step":
-      if (onStep) return { w: stepsW([S2, S3], []), intent: [{ p: { t: "gone", id: S1 }, v: true }] };
+      if (onS1) return one(stepsW([S2, S3]), { t: "gone", id: S1 }, true);
+      if (kind === "card_new") return one(stepsW([S1, S2]), { t: "gone", id: S3 }, true);
       if (onSettings) return null;
-      return { w: stepsW([S1, S3], []), intent: [{ p: { t: "gone", id: S2 }, v: true }] };
+      return one(stepsW([S1, S3]), { t: "gone", id: S2 }, true);
     case "removed_other_step":
-      return { w: stepsW([S1, S2], []), intent: [{ p: { t: "steps", ch: CH }, v: [S1, S2] }] };
+      return kind === "card_new" ? one(stepsW([S1, S3]), { t: "gone", id: S2 }, true) : one(stepsW([S1, S2]), { t: "gone", id: S3 }, true);
     case "reordered":
-      return { w: stepsW([S3, S1, S2], []), intent: [{ p: { t: "steps", ch: CH }, v: [S3, S1, S2] }] };
+      return one(stepsW([S3, S1, S2]), { t: "steps", ch: CH }, [S3, S1, S2]);
+    case "card_cleared":
+      return onS1 ? one(stepW(S1, { card: null }), P.step(S1, "card"), null) : null;
   }
 }
 
-type Case = { kind: Kind; first: (typeof FIRSTS)[number]; other: (typeof OTHERS)[number]; fresh: number; waiting: (typeof WAITING)[number] };
+/** The second change between the read and the resend, at the place of the author's change. */
+function secondOf(kind: Kind): { w: W; intent: Intent[] } | null {
+  if (kind === "card") return { w: stepW(S1, { card: { title: "O2" } }), intent: [{ p: P.step(S1, "card", "title"), v: "O2" }] };
+  if (kind === "notes") return { w: stepW(S1, { notes: [note("Y", 80)] }), intent: [{ p: P.step(S1, "notes"), v: [note("Y", 80)] }] };
+  if (kind === "reorder") return { w: stepsW([S1, S3, S2]), intent: [{ p: { t: "steps", ch: CH }, v: [S1, S3, S2] }] };
+  return null;
+}
+
+type Case = { kind: Kind; first: (typeof FIRSTS)[number]; other: Other; fresh: number; waiting: (typeof WAITING)[number]; second: boolean };
+
+/** Whether a waiting change means anything for a kind. */
+function waitingFits(kind: Kind, w: Case["waiting"]): boolean {
+  if (w === "undo") return kind !== "removal" && kind !== "edit_remove";
+  if (w === "two_removals") return kind !== "removal" && kind !== "edit_remove";
+  return true;
+}
 
 /** Runs one case; answers what broke (empty: nothing), or null when the case cannot happen (the other editor's changes already go past the revision asked for). */
 async function runCase(c: Case): Promise<string[] | null> {
@@ -246,11 +279,13 @@ async function runCase(c: Case): Promise<string[] | null> {
   const waits: (() => void)[] = [];
   const dropped: Dropped[] = [];
   const problems: string[] = [];
-  const mine: Intent[] = [];
+  let mine: Intent[] = [];
   const theirs: Intent[] = [];
-  const first = authored(c.kind, 1);
   const other = otherOf(c.kind, c.other);
+  const second = c.second ? secondOf(c.kind) : null;
   let sent = 0;
+  let reads = 0;
+  let secondArmed = false;
   let invalid = false;
   let r0 = 0;
   let filler = 0;
@@ -260,16 +295,17 @@ async function runCase(c: Case): Promise<string[] | null> {
     if (other !== null && otherSends(server, other.w)) theirs.push(...other.intent);
     const need = r0 + c.fresh - server.rev;
     if (need < 0) invalid = true;
-    for (let i = 0; i < need; i++) {
-      const v = ++filler % 2 === 1 ? "anywhere" : "hotspot";
-      otherSends(server, stepW(S4, { advance: v }));
-    }
-    if (filler > 0) theirs.push({ p: { t: "step", id: S4, f: "advance" }, v: filler % 2 === 1 ? "anywhere" : "hotspot" });
+    for (let i = 0; i < need; i++) otherSends(server, stepW(S4, { advance: ++filler % 2 === 1 ? "anywhere" : "hotspot" }));
+    if (filler > 0) theirs.push({ p: P.step(S4, "advance"), v: filler % 2 === 1 ? "anywhere" : "hotspot" });
   };
 
   const s = createSaver(TOUR, snapOf(server), {
     send: (r) => {
       sent++;
+      if (secondArmed && second !== null) {
+        secondArmed = false;
+        if (otherSends(server, second.w)) theirs.push(...second.intent);
+      }
       if (sent > 1) return Promise.resolve(serve(server, r));
       r0 = r.body.revision as number;
       if (c.first === "landed_lost") {
@@ -281,7 +317,10 @@ async function runCase(c: Case): Promise<string[] | null> {
       return Promise.resolve(c.first === "direct_409" ? serve(server, r) : { status: 0, data: null });
     },
     wait: (_ms, then) => void waits.push(then),
-    read: () => Promise.resolve(snapOf(server)),
+    read: () => {
+      if (++reads === 1 && second !== null) secondArmed = true;
+      return Promise.resolve(snapOf(server));
+    },
     resolved: (kept, d, snap, _why, rebuild) => {
       dropped.push(...d);
       if (rebuild) {
@@ -292,16 +331,75 @@ async function runCase(c: Case): Promise<string[] | null> {
     refused: (d) => problems.push("refused " + JSON.stringify(d)),
   });
 
-  const author = (a: ReturnType<typeof authored>) => {
-    apply(page, a.w);
-    if (a.removes) s.removeStep(a.removes);
-    s.add(copy(a.w) as Write);
-    mine.push(...a.intent);
+  const author = (w: W, intent: Intent[]) => {
+    apply(page, w);
+    s.add(copy(w) as Write);
+    mine.push(...intent);
   };
-  author(first);
-  if (c.waiting === "same_field" || c.waiting === "several") author(authored(c.kind, 2));
-  if (c.waiting === "elsewhere" || c.waiting === "several") author({ w: stepW(S4, { zoom: true }), intent: [{ p: { t: "step", id: S4, f: "zoom" }, v: true }] });
-  if (c.waiting === "several") author({ w: settingsW({ autoplay: { enabled: true } }), intent: [{ p: { t: "settings", f: "autoplay", k: "enabled" }, v: true }] });
+  /** The page removing a step: its list as the page has it, less that step; what was set on that step is moot from now on. */
+  const removeOnPage = (id: string) => {
+    const known = [...(page.chapters.get(CH) ?? [])];
+    const w: W = { target: { kind: "steps", chapterId: CH }, body: { steps: known.filter((x) => x !== id), known } };
+    apply(page, w);
+    s.add(copy(w) as Write);
+    s.removeStep(id);
+    mine = mine.filter((x) => !(x.p.t === "step" && x.p.id === id));
+    mine.push({ p: { t: "gone", id }, v: true });
+  };
+  const reorderOnPage = (steps: string[]) => {
+    const known = [...(page.chapters.get(CH) ?? [])];
+    author({ target: { kind: "steps", chapterId: CH }, body: { steps, known } }, [{ p: { t: "steps", ch: CH }, v: steps }]);
+  };
+
+  // The first change, then the same field again, or its undo (back to the value it had).
+  const firstAndThen = (then: "first" | "same" | "undo") => {
+    switch (c.kind) {
+      case "card":
+        return author(stepW(S1, { card: { title: then === "first" ? "U1" : then === "same" ? " U2 " : "T0" } }), [{ p: P.step(S1, "card", "title"), v: then === "first" ? "U1" : then === "same" ? " U2 " : "T0" }]);
+      case "card_new":
+        if (then === "undo") return author(stepW(S3, { card: null }), [{ p: P.step(S3, "card"), v: null }]);
+        return author(stepW(S3, { card: { title: then === "first" ? " U1 " : "U2" } }), [{ p: P.step(S3, "card", "title"), v: then === "first" ? "U1" : "U2" }]);
+      case "card_remove": {
+        const v = then === "first" ? null : then === "same" ? { ...card0, title: "U2" } : card0;
+        return author(stepW(S1, { card: v }), [{ p: P.step(S1, "card"), v }]);
+      }
+      case "notes": {
+        const v = then === "first" ? [note("A"), note("U1 ", 40)] : then === "same" ? [note("A"), note("U1", 40), note("U2", 70)] : [note("A")];
+        return author(stepW(S1, { notes: v }), [{ p: P.step(S1, "notes"), v }]);
+      }
+      case "click": {
+        const v = then === "first" ? { x: 20, y: 20 } : then === "same" ? { x: 30, y: 30 } : { x: 10, y: 10 };
+        return author(stepW(S1, { click: v }), [{ p: P.step(S1, "click"), v }]);
+      }
+      case "theme": {
+        const v = then === "first" ? "#111111" : then === "same" ? "#222222" : THEME0.accent;
+        return author(settingsW({ theme: { accent: v } }), [{ p: P.settings("theme", "accent"), v }]);
+      }
+      case "cta": {
+        const v = then === "undo" ? null : { label: then === "first" ? " U1 " : "U2", url: "https://u.example/" };
+        return author(settingsW({ cta: v }), [{ p: P.settings("cta"), v }]);
+      }
+      case "reorder":
+        return reorderOnPage(then === "first" ? [S2, S1, S3] : then === "same" ? [S3, S2, S1] : [S1, S2, S3]);
+      case "removal":
+        return removeOnPage(then === "first" ? S2 : S3);
+      case "edit_remove":
+        if (then === "first") return author(stepW(S2, { zoom: true }), [{ p: P.step(S2, "zoom"), v: true }]);
+        return removeOnPage(S3);
+    }
+  };
+
+  firstAndThen("first");
+  // Editing a step and then removing it: the removal waits behind the edit in flight.
+  if (c.kind === "edit_remove") removeOnPage(S2);
+  if (c.waiting === "same_field" || c.waiting === "several") firstAndThen("same");
+  if (c.waiting === "undo") firstAndThen("undo");
+  if (c.waiting === "elsewhere" || c.waiting === "several") author(stepW(S4, { zoom: true }), [{ p: P.step(S4, "zoom"), v: true }]);
+  if (c.waiting === "several") author(settingsW({ autoplay: { enabled: true } }), [{ p: P.settings("autoplay", "enabled"), v: true }]);
+  if (c.waiting === "two_removals") {
+    removeOnPage(S2);
+    removeOnPage(S3);
+  }
 
   for (let round = 0; round < 400; round++) {
     for (let i = 0; i < 30; i++) await Promise.resolve();
@@ -312,15 +410,21 @@ async function runCase(c: Case): Promise<string[] | null> {
   if (invalid) return null;
 
   // Later intents of the same place replace earlier ones.
-  const last = (list: Intent[]) => [...new Map(list.map((x) => [JSON.stringify(x.p), x])).values()];
-  for (const x of last(mine)) if (canon(valueAt(server, x.p)) !== canon(x.v) && !named(dropped, x.p)) problems.push(`(a) yours lost unnamed: ${JSON.stringify(x.p)} = ${canon(x.v)}, server ${canon(valueAt(server, x.p))}`);
-  for (const x of last(theirs)) if (canon(valueAt(server, x.p)) !== canon(x.v) && !named(dropped, x.p)) problems.push(`(b) theirs overwritten unnamed: ${JSON.stringify(x.p)} = ${canon(x.v)}, server ${canon(valueAt(server, x.p))}`);
-  // Naming a change as dropped or replaced is only true when another editor changed that place (or removed its step, or the chapter).
-  for (const d of dropped) if (!theirs.some((x) => named([d], x.p) || (x.p.t === "gone" && d.target.kind === "step" && d.target.stepId === x.p.id))) problems.push(`(a) named without another editor's change there: ${JSON.stringify(d)}`);
+  const last = (list: Intent[]) => [...new Map(list.map((x) => [canon(x.p), x])).values()];
+  const finalMine = last(mine);
+  const names = dropped.flatMap(placesOf);
+  for (const x of finalMine) if (!sameValue(valueAt(server, x.p), x.v) && !names.some((p) => samePlace(p, x.p))) problems.push(`(a) yours lost unnamed: ${canon(x.p)} = ${canon(x.v)}, server ${canon(valueAt(server, x.p))}`);
+  for (const x of last(theirs)) if (!sameValue(valueAt(server, x.p), x.v)) problems.push(`(b) theirs overwritten: ${canon(x.p)} = ${canon(x.v)}, server ${canon(valueAt(server, x.p))}`);
+  for (const p of names) {
+    const set = finalMine.find((x) => samePlace(x.p, p));
+    if (set === undefined) problems.push(`(n) named a place the author did not set: ${canon(p)}`);
+    else if (sameValue(valueAt(server, p), set.v)) problems.push(`(n) named a place whose value reached the server: ${canon(p)}`);
+    else if (!theyChanged(p, theirs)) problems.push(`(n) named a place no other editor changed: ${canon(p)}`);
+  }
   if (s.state() !== "idle" || s.busy() || s.why() !== "") problems.push(`(c) not idle: ${s.state()} ${s.why()} ${s.pending().map((w) => keyOf(w.target)).join(",")}`);
   const a = snapOf(page);
   const b = snapOf(server);
-  if (canon(Object.fromEntries(a.values)) !== canon(Object.fromEntries(b.values))) problems.push(`(d) page differs from server: page ${canon(Object.fromEntries(a.values))} server ${canon(Object.fromEntries(b.values))}`);
+  if (canon(trimmed(Object.fromEntries(a.values))) !== canon(Object.fromEntries(b.values))) problems.push(`(d) page differs from server: page ${canon(Object.fromEntries(a.values))} server ${canon(Object.fromEntries(b.values))}`);
   return problems;
 }
 
@@ -334,16 +438,19 @@ describe("editor queue: the case table against the draft API's rules", () => {
           if (otherKind !== "nothing" && otherOf(kind, otherKind) === null) continue;
           for (const fresh of FRESH)
             for (const waiting of WAITING) {
-              const c: Case = { kind, first, other: otherKind, fresh, waiting };
-              const got = await runCase(c);
-              if (got === null) continue;
-              ran++;
-              if (got.length > 0) broken.push(`${first} / ${otherKind} / +${fresh} / waiting ${waiting}: ${got.join(" | ")}`);
+              if (!waitingFits(kind, waiting)) continue;
+              for (const second of SECOND_FOR.includes(kind) ? [false, true] : [false]) {
+                const c: Case = { kind, first, other: otherKind, fresh, waiting, second };
+                const got = await runCase(c);
+                if (got === null) continue;
+                ran++;
+                if (got.length > 0) broken.push(`${first} / ${otherKind} / +${fresh} / waiting ${waiting}${second ? " / second conflict" : ""}: ${got.join(" | ")}`);
+              }
             }
         }
       // CASES_OUT=<file> writes every broken case there, for looking into a failure.
       if (process.env.CASES_OUT) (await import("node:fs")).appendFileSync(process.env.CASES_OUT, [`${kind} ${ran} ${broken.length}`, ...broken.map((b) => kind + ": " + b), ""].join("\n"));
-      expect(ran).toBeGreaterThan(50);
+      expect(ran).toBeGreaterThan(100);
       expect(broken.slice(0, 8), `${broken.length} of ${ran} cases broke`).toEqual([]);
     });
   }
