@@ -863,6 +863,22 @@ async function liveFiles(deps: Deps, auth: Auth, tourId: string, restricted: boo
   return files;
 }
 
+/**
+ * The snapshot a publish would build from the draft now, from the same ONE read of the draft and
+ * the same buildSnapshot, but nothing recorded, copied or written: for the web editor's preview and
+ * its list of changes (src/draft-view.ts). The pictures' names in it are fresh random ones no store
+ * holds; the caller puts its own in their place or leaves them out. Null for a tour of another
+ * workspace, one that does not exist, and one with no step. One call.
+ */
+export async function draftSnapshot(deps: Deps, auth: Auth, tourId: string): Promise<{ snapshot: Snapshot; chapterIds: Map<string, string> } | null> {
+  const read = (stamped: boolean) => deps.db.all<DraftRow>(draftSql(stamped), [tourId, auth.workspaceId, MAX_PUBLISH_STEPS + 1]);
+  const rows = await beforeStampedToo(() => read(true), () => read(false));
+  if (rows.length === 0) return null;
+  const chapterIds = new Map<string, string>();
+  for (const r of rows) if (!chapterIds.has(r.c_id)) chapterIds.set(r.c_id, await publicChapterId(r.c_id));
+  return { snapshot: buildSnapshot(rows, chapterIds, false, rows[0]).snapshot, chapterIds };
+}
+
 type Started =
   | { kind: "started"; publishId: string; total: number; left: number; steps: number; copies: Copy[] }
   | { kind: "committed"; steps: number }

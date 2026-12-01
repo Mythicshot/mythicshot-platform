@@ -279,6 +279,8 @@ describe("the API description", () => {
       "Change one step of a tour's draft",
       "Change a tour's settings in its draft",
       "Reorder and remove the steps of a chapter in a tour's draft",
+      "Duplicate a step in a tour's draft",
+      "List what a tour's draft changes",
       "Get a tour's draft logo",
       "Unpublish a tour",
       "Get a draft step's image",

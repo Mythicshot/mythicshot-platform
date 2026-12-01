@@ -94,6 +94,9 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "PATCH /api/v1/tours/:id/steps/:step_id": "both",
   "PATCH /api/v1/tours/:id/settings": "both",
   "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": "both",
+  "POST /api/v1/tours/:id/steps/:step_id/duplicate": "both",
+  // The Publish dialog's list of changes (src/draft-view.ts).
+  "GET /api/v1/tours/:id/changes": "both",
   // Who may view a tour: read with a token or a session, like the tour list; changed with a
   // session alone, which counts on the app address only, so the change answers there only.
   "GET /api/v1/tours/:id/access": "both",
@@ -220,6 +223,9 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "GET /tours/:id/edit": "app",
   "GET /dash/editor.js": "app",
   "GET /dash/editor.css": "app",
+  // The editor's preview of a draft (src/draft-view.ts), for the signed-in owner, and its bar's stylesheet.
+  "GET /tours/:id/preview": "app",
+  "GET /dash/preview.css": "app",
   "GET /dash/dash.css": "app",
   "GET /dash/dash.js": "app",
   // The product's mark, shown by the dashboard's pages and the sign-in and invite pages.

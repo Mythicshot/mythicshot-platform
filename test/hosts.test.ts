@@ -128,6 +128,8 @@ const ROWS: Record<string, Row> = {
   "PATCH /api/v1/tours/:id/steps/:step_id": api("PATCH", `/api/v1/tours/${TOUR}/steps/${STEP}`),
   "PATCH /api/v1/tours/:id/settings": api("PATCH", `/api/v1/tours/${TOUR}/settings`),
   "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": api("PUT", `/api/v1/tours/${TOUR}/chapters/ch_${"0".repeat(24)}/steps`),
+  "POST /api/v1/tours/:id/steps/:step_id/duplicate": api("POST", `/api/v1/tours/${TOUR}/steps/${STEP}/duplicate`),
+  "GET /api/v1/tours/:id/changes": api("GET", `/api/v1/tours/${TOUR}/changes`),
   // Signing in and the session: on the app address only. Asking for a link answers 200
   // for any well-formed address; a code nobody was given is the one refusal; the rest
   // need a session and answer 401 without one.
@@ -226,6 +228,9 @@ const ROWS: Record<string, Row> = {
   "GET /tours/:id/edit": page(`/tours/tour_${"0".repeat(24)}/edit`),
   "GET /dash/editor.js": page("/dash/editor.js"),
   "GET /dash/editor.css": page("/dash/editor.css"),
+  // The editor's preview of a draft (src/draft-view.ts): on the app address only, where the session lives; without one, to the sign-in page.
+  "GET /tours/:id/preview": { method: "GET", path: `/tours/${TOUR}/preview`, one: 302, tours: 404, app: 302, unknown: 421, img: 404 },
+  "GET /dash/preview.css": page("/dash/preview.css"),
   "GET /dash/dash.css": page("/dash/dash.css"),
   "GET /dash/dash.js": page("/dash/dash.js"),
   "GET /dash/mark.svg": page("/dash/mark.svg"),
@@ -323,6 +328,8 @@ const DASH_KEYS = KEYS.filter((k) => /^GET \/(?:images|gifs|tours|tours\/:id\/ed
 const BRAND_EVERY_KEYS = KEYS.filter((k) => HOST_RULES[k] === "every");
 const BRAND_APP_KEYS = KEYS.filter((k) => k === "GET /dash/mark.svg" || k.startsWith("GET /dash/wordmark-"));
 const ROOT_KEY = "GET /";
+/** The editor's preview of a draft: a page of the app address that reads the session, so it sends a visitor without one to the sign-in page. */
+const PREVIEW_KEY = "GET /tours/:id/preview";
 const PLAYER_KEY = KEYS.find((k) => k.startsWith("GET /:file"))!;
 const DOCS_PAGE_KEY = "GET /docs";
 /** The page's own files and the licence notices. */
@@ -439,8 +446,9 @@ describe("the host-routing matrix", () => {
     for (const key of DASH_KEYS) expect(HOST_RULES[key], key).toBe("app");
     expect(HOST_RULES[ROOT_KEY]).toBe("app-redirect");
     expect(PAGE_KEYS.length).toBe(9);
-    // 20: the Settings page and its script joined the 18.
-    expect(DASH_KEYS.length).toBe(23);
+    // 20: the Settings page and its script joined the 18; 24: the preview's stylesheet (src/draft-view.ts).
+    expect(DASH_KEYS.length).toBe(24);
+    expect(HOST_RULES[PREVIEW_KEY]).toBe("app");
     // Every dashboard page and its script is in one of the two lists, and nothing is in both.
     for (const p of [...DASH_PAGES, ...DASH_LINK_PAGES, TERMS_PAGE]) for (const key of [`GET ${p.path}`, `GET ${p.script.path}`]) expect([PAGE_KEYS.includes(key), DASH_KEYS.includes(key)].filter(Boolean), key).toEqual([true]);
     for (const key of ["GET /dash/dash.css", "GET /dash/dash.js", "GET /dash/mark.svg"]) expect(DASH_KEYS, key).toContain(key);
@@ -452,8 +460,8 @@ describe("the host-routing matrix", () => {
     expect(DOCS_FILE_KEYS.length).toBe(2);
     // 15, the eight routes of shared items, the read of who may view one, a tour's chapters read and changed, and a token ending itself.
     // 31: the three of a part sent straight to storage (src/media-direct.ts); 33: the two of a step picture sent so (src/steps-direct.ts).
-    // 37: the four of the web editor's draft (src/draft.ts); 38: its draft logo.
-    expect(API_KEYS.length).toBe(38);
+    // 37: the four of the web editor's draft (src/draft.ts); 38: its draft logo; 40: a step's duplicate and the list of changes (src/draft-view.ts).
+    expect(API_KEYS.length).toBe(40);
     expect(WIZARD_KEYS.length).toBe(5);
     // The shared items' routes are the media routes (with the trial stamp's stylesheet, the brand's logo and stylesheet, and the own stamp's script), and the img address has them and health alone.
     expect(MEDIA_KEYS.length).toBe(23);
@@ -496,8 +504,9 @@ describe("the host-routing matrix", () => {
       expect(answers["GET /p/:name"].text).toBe(NOT_FOUND);
       expect(answers["GET /p/:name"].headers.get("content-type")).toBe("application/json");
       expect(answers[PLAYER_KEY].headers.get("content-type")).toBe("text/javascript; charset=utf-8");
-      for (const key of KEYS) if (key !== ROOT_KEY) expect(answers[key].headers.get("location"), key).toBeNull();
+      for (const key of KEYS) if (key !== ROOT_KEY && key !== PREVIEW_KEY) expect(answers[key].headers.get("location"), key).toBeNull();
       expect(answers[ROOT_KEY].headers.get("location")).toBe("/signin");
+      expect(answers[PREVIEW_KEY].headers.get("location")).toBe("/signin");
     }
     expect(await count(deps, "workspace")).toBe(0);
   });
@@ -507,12 +516,12 @@ describe("the host-routing matrix", () => {
     const answers = await column(deps, TOURS);
     expect(statuses(answers)).toEqual(expected("tours"));
     // As in one-address mode, except for the documentation page, which lives on the app address.
-    const onApp = [DOCS_PAGE_KEY, ROOT_KEY, ...DOCS_FILE_KEYS, ...SESSION_KEYS, ...ADMIN_KEYS, ...PAGE_KEYS, ...DASH_KEYS, ...BRAND_APP_KEYS];
+    const onApp = [DOCS_PAGE_KEY, ROOT_KEY, PREVIEW_KEY, ...DOCS_FILE_KEYS, ...SESSION_KEYS, ...ADMIN_KEYS, ...PAGE_KEYS, ...DASH_KEYS, ...BRAND_APP_KEYS];
     const without = (col: Record<string, number>) => Object.fromEntries(Object.entries(col).filter(([k]) => !onApp.includes(k)));
     expect(without(expected("tours"))).toEqual(without(expected("one")));
     expect(answers[DOCS_PAGE_KEY].headers.get("location")).toBe(APP + "/docs");
     expectRedirect(answers[ROOT_KEY], APP + "/", ROOT_KEY);
-    for (const key of [...DOCS_FILE_KEYS, ...SESSION_KEYS, ...ADMIN_KEYS, ...PAGE_KEYS, ...DASH_KEYS, ...BRAND_APP_KEYS]) expectNotHere(answers[key], key);
+    for (const key of [PREVIEW_KEY, ...DOCS_FILE_KEYS, ...SESSION_KEYS, ...ADMIN_KEYS, ...PAGE_KEYS, ...DASH_KEYS, ...BRAND_APP_KEYS]) expectNotHere(answers[key], key);
     for (const key of DESCRIPTION_KEYS) expect(answers[key].status, key).toBe(200);
     for (const key of API_KEYS) expect(answers[key].json.error, key).toBe("unauthorized");
     expect(answers["GET /setup"].headers.get("content-type")).toBe("text/html; charset=utf-8");
@@ -541,7 +550,8 @@ describe("the host-routing matrix", () => {
       expect(answers[key].status, key).toBe(200);
       expect(answers[key].headers.get("location"), key).toBeNull();
     }
-    // GET / sends a browser without a session cookie to the sign-in page, on this address.
+    // GET / and the preview send a browser without a session cookie to the sign-in page, on this address.
+    expect([answers[PREVIEW_KEY].status, answers[PREVIEW_KEY].headers.get("location")]).toEqual([302, "/signin"]);
     expect([answers[ROOT_KEY].status, answers[ROOT_KEY].headers.get("location"), answers[ROOT_KEY].calls]).toEqual([302, "/signin", 0]);
     expect(await count(deps, "workspace")).toBe(0);
   });

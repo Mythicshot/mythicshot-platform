@@ -31,8 +31,10 @@
 // Not counted: published copies (no size is recorded for them), pictures a replace took
 // out and files of a deleted tour that still wait to be cleaned up, the reservation of an
 // upload that is closing (its upload addresses that are not removed count in its place), and
-// upload_step.bytes (the reservation already holds the declared bytes). Two steps that reuse
-// one stored picture count twice.
+// upload_step.bytes (the reservation already holds the declared bytes). A stored picture that
+// several steps of a tour use (a step duplicated in the web editor, src/draft.ts, or a replace that
+// sent the same picture twice) is one file and counts once, for as long as any step uses it
+// (ONE_FILE_SQL).
 //
 // Nothing here deletes anything. The refusals are made by the statements that create an
 // upload (src/uploads.ts) or an item (src/media.ts), or claim an item's preview, built
@@ -79,7 +81,13 @@ export function allowanceFromSetting(raw: string | undefined): { ok: true; bytes
 // template (mediaBytes), which differs only in the kind it is held to; as the kind is image
 // or clip and nothing else (migrations/0010_media.sql), the two parts add up to MEDIA, and
 // test/usage.test.ts holds them to that.
-const PICTURES = "(SELECT coalesce(sum(s.bytes), 0) FROM tour t JOIN step s ON s.tour_id = t.id WHERE t.workspace_id = p.ws)";
+/**
+ * True for the one step `s` that counts a stored picture: of the steps that use the same file (the
+ * same key in the same tour), the one with the lowest id. They all name the same bytes, so the file
+ * counts once, and goes on counting while any step uses it.
+ */
+export const ONE_FILE_SQL = "NOT EXISTS (SELECT 1 FROM step k WHERE k.tour_id = s.tour_id AND k.image_key = s.image_key AND k.id < s.id)";
+const PICTURES = `(SELECT coalesce(sum(s.bytes), 0) FROM tour t JOIN step s ON s.tour_id = t.id WHERE t.workspace_id = p.ws AND ${ONE_FILE_SQL})`;
 // The tours' logos, and the workspace's own logo on its shared pages (migration 0032, src/workspace-brand.ts).
 /**
  * The workspace's own logo's bytes (migration 0032): one distinct piece of text, so that on a
@@ -139,7 +147,7 @@ const mediaCountOf = (kind: "image" | "clip") => `(SELECT count(*) FROM media m 
  * (MEDIA). Like the usage, it counts no
  * published copy and no file that waits to be cleaned up. It takes no parameter.
  */
-export const TOUR_BYTES_SQL = "((SELECT coalesce(sum(s.bytes), 0) FROM step s WHERE s.tour_id = t.id) + coalesce(t.logo_bytes, 0))";
+export const TOUR_BYTES_SQL = `((SELECT coalesce(sum(s.bytes), 0) FROM step s WHERE s.tour_id = t.id AND ${ONE_FILE_SQL}) + coalesce(t.logo_bytes, 0))`;
 
 /** How many tours GET /api/v1/usage/largest answers, and how many things of every kind. */
 export const LARGEST_TOURS = 10;

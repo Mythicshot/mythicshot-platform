@@ -796,8 +796,41 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await setSteps(a.token, t.tour_id, theirs.chapter_id, { revision: rev, steps: [theirStep] }), 404, "not_found");
     refused(await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev - 1, steps: [s1] }), 409, "tour_changed");
     refused(await setSteps(a.token, t.tour_id, t.chapter_id, JSON.stringify({ revision: rev, steps: [s1], pad: "x".repeat(20_000) })), 413, "too_large");
+    // A step's duplicate (card W1c).
+    const duplicate = (token: string | null, tourId: string, stepId: string, value: unknown) => api.call("POST", `/api/v1/tours/${tourId}/steps/${stepId}/duplicate`, body(token, value));
+    const changes = (token: string | null, tourId: string) => api.call("GET", `/api/v1/tours/${tourId}/changes`, { token });
+    const copy = await duplicate(a.token, t.tour_id, s1, { revision: rev });
+    expect(copy.status, copy.text).toBe(201);
+    expect(copy.json.chapter.steps.map((s: Json) => s.id)).toEqual([s3, s1, copy.json.step.id]);
+    rev = copy.json.revision;
+    refused(await duplicate(null, t.tour_id, s1, { revision: rev }), 401, "unauthorized");
+    refused(await duplicate(a.token, t.tour_id, s1, { revision: rev, steps: [] }), 400, "bad_request");
+    refused(await duplicate(a.token, t.tour_id, theirStep, { revision: rev }), 404, "not_found");
+    refused(await duplicate(a.token, theirs.tour_id, theirStep, { revision: rev }), 404, "not_found");
+    refused(await duplicate(a.token, t.tour_id, s1, { revision: rev - 1 }), 409, "tour_changed");
+    refused(await duplicate(a.token, t.tour_id, s1, JSON.stringify({ revision: rev, pad: "x".repeat(300) })), 413, "too_large");
+    const back = await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [s3, s1] });
+    expect(back.status, back.text).toBe(200);
+    rev = back.json.revision;
+    // The list of changes: a tour never published, then one with a change waiting.
+    const never = await changes(a.token, t.tour_id);
+    expect([never.status, never.json.published]).toEqual([200, false]);
+    refused(await changes(null, t.tour_id), 401, "unauthorized");
+    refused(await changes(a.token, theirs.tour_id), 404, "not_found");
     // The tour still publishes, as the draft is now.
     expect((await api.publishAll(a.token, t.tour_id)).json.steps).toBe(2);
+    expect((await changes(a.token, t.tour_id)).json).toEqual({ published: true, steps: { text: 0, card: 0, pulse: 0, spotlight: 0, notes: 0, settings: 0, added: 0, removed: 0 }, order: false, chapters: false, tour: [] });
+    // A tour as large as a publish takes cannot take another step.
+    const full = await api.upload(a.token, small(1, "Full"), NEW, [9]);
+    const fullStep = (await stepIds(deps, full.tour_id))[0];
+    await deps.db.run(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 399)
+       INSERT INTO step (id, tour_id, chapter_id, position, image_key, image_type, width, height, bytes, notes)
+       SELECT 'st_' || printf('%024x', i), s.tour_id, s.chapter_id, s.position + i, s.image_key, s.image_type, s.width, s.height, s.bytes, '[]' FROM n, step s WHERE s.id = ?`,
+      [fullStep],
+    );
+    const fullRev = (await draft(a.token, full.tour_id)).json.revision as number;
+    refused(await duplicate(a.token, full.tour_id, fullStep, { revision: fullRev }), 400, "too_many_steps");
     // The draft logo: the tour's, and none for another workspace's tour or one without a logo.
     expect(read.json.logo_image).toBe(`/api/v1/tours/${t.tour_id}/logo`);
     const logo = await api.call("GET", read.json.logo_image, { token: a.token });
@@ -820,6 +853,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await editStep(a.token, t.tour_id, s1, { revision: rev, zoom: true }), 429, "too_many_changes");
     refused(await editSettings(a.token, t.tour_id, { revision: rev, zoom: { percent: 120 } }), 429, "too_many_changes");
     refused(await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [s1, s3] }), 429, "too_many_changes");
+    refused(await duplicate(a.token, t.tour_id, s1, { revision: rev }), 429, "too_many_changes");
     await deps.db.run("DELETE FROM rate_counter WHERE bucket = ?", [draftLimit.change.bucket]);
 
     // With billing: a trial has no editor; a subscription its payment service could not confirm is read-only.
@@ -830,6 +864,8 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await editStep(a.token, t.tour_id, s1, { revision: rev, zoom: true }), 402, "editor_not_in_plan");
     refused(await editSettings(a.token, t.tour_id, { revision: rev, zoom: { percent: 120 } }), 402, "editor_not_in_plan");
     refused(await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [s1, s3] }), 402, "editor_not_in_plan");
+    refused(await duplicate(a.token, t.tour_id, s1, { revision: rev }), 402, "editor_not_in_plan");
+    refused(await changes(a.token, t.tour_id), 402, "editor_not_in_plan");
     await deps.db.run(
       "UPDATE workspace SET stripe_customer_id = 'cus_X', stripe_subscription_id = 'sub_X', subscription_status = 'active', subscription_period_end = ?, subscription_plan = 'monthly', billing_checked_at = ?, billing_check_ok = 0 WHERE id = ?",
       [now - 10 * 86_400_000, now - 1000, a.workspaceId],
@@ -838,6 +874,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await editStep(a.token, t.tour_id, s1, { revision: rev, zoom: true }), 402, "subscription_ended");
     refused(await editSettings(a.token, t.tour_id, { revision: rev, zoom: { percent: 120 } }), 402, "subscription_ended");
     refused(await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [s1, s3] }), 402, "subscription_ended");
+    refused(await duplicate(a.token, t.tour_id, s1, { revision: rev }), 402, "subscription_ended");
   });
 
   it("every answer of a tour's chapters is as documented, and a replace refused because they changed", async () => {
@@ -2300,7 +2337,7 @@ describe("the error codes in the code", () => {
     };
     const inCode = new Set<string>();
     let calls = 0;
-    for (const file of ["tours.ts", "uploads.ts", "publish.ts", "access.ts", "viewing.ts", "media-access.ts", "chapters.ts", "draft.ts", "media-direct.ts", "steps-direct.ts"]) {
+    for (const file of ["tours.ts", "uploads.ts", "publish.ts", "access.ts", "viewing.ts", "media-access.ts", "chapters.ts", "draft.ts", "draft-view.ts", "media-direct.ts", "steps-direct.ts"]) {
       const literal = [...source(file).matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
       // Every call names its status and code in place, so none escapes this reading.
       expect(literal.length, `${file}: an apiError call without a literal status and code`).toBe([...source(file).matchAll(/\bapiError\(/g)].length);
@@ -2409,7 +2446,7 @@ describe("the error codes in the code", () => {
     expect(Object.keys(UNDOCUMENTED_ROUTES)).toEqual(expect.arrayContaining(["GET /api/v1/workspace/brand", "PUT /api/v1/workspace/brand", "GET /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/logo", "DELETE /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/stamp"]));
     // These are the only modules that answer with apiError (src/http.ts defines it).
     const callers = Object.keys(SOURCES).filter((path) => /\bapiError\(/.test(SOURCES[path])).sort();
-    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
+    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
 
     // The one refusal that carries numbers is built in src/usage.ts, as plain JSON with its
     // status and code in place; nothing else there answers an error.

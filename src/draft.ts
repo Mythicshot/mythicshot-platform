@@ -4,6 +4,7 @@
 //   PATCH /api/v1/tours/:id/steps/:step_id                {revision, ...step fields}     -> 200 {revision, step}
 //   PATCH /api/v1/tours/:id/settings                      {revision, ...settings}        -> 200 {revision, settings}
 //   PUT   /api/v1/tours/:id/chapters/:chapter_id/steps    {revision, steps: [ids to keep, in order]} -> 200 {revision, chapter}
+//   POST  /api/v1/tours/:id/steps/:step_id/duplicate      {revision}                     -> 201 {revision, step, chapter}
 //
 // Only the draft changes. The public snapshot is never touched, so visitors see a change once
 // the tour is published again (src/publish.ts, unchanged); until then the tour list says
@@ -41,6 +42,19 @@
 // chapter keeps at least one step (400 last_step). Published pictures are copies with names of
 // their own, so nothing a snapshot shows is ever removed here.
 //
+// Duplicating a step (card W1c) puts a copy right after it in its chapter, with an id of its own
+// and every field of its source copied: its card, notes, pulse, spotlight, advance and zoom, the
+// recording's click, and its picture's key, type, size, bytes and confirmed hash. The copy shares
+// its source's picture FILE: nothing is written to storage, the storage count takes a file once
+// however many steps use it (ONE_FILE_SQL, src/usage.ts), a removal above keeps a file while
+// another step uses it, a publish keeps the live file for one of the two and copies the picture for
+// the other (each live file is kept by at most one step, src/publish.ts), and a replace of the
+// chapter treats the copy as any step of it. The copy stays in its source's chapter, so a picture's
+// key still belongs to one chapter only (src/replace.ts relies on it). A tour never has more steps
+// than a publish takes (400 too_many_steps). The copy's row is inserted by this batch, so migration
+// 0039's trigger records its click as its recorded click; the next statement of the batch gives it
+// its source's recorded click instead (on a database 0039 has not reached, neither exists).
+//
 // Who may call: a token or a session (with the anti-forgery header for a change), as the
 // Chapters box takes either. On a site with billing only a workspace with a paid plan may
 // (editorStanding in src/billing.ts, the one rule): every route answers 402
@@ -61,7 +75,7 @@
 // A workspace makes at most LIMITS_DRAFT.change changes an hour (src/rate.ts), counted for a
 // change about to be made (one that passed every check): 429 too_many_changes with retry-after.
 import type { Hono } from "hono";
-import { requireAuth, type Auth } from "./auth.ts";
+import { newId, requireAuth, type Auth } from "./auth.ts";
 import { SUBSCRIPTION_ENDED, editorStanding } from "./billing.ts";
 import { apiError, json, readCapped } from "./http.ts";
 import { LIMITS, legacySettings, parseStepFields, parseTourSettings, unknownField, type Box, type Card, type Note, type Point, type StepFields, type TourSettings } from "./manifest.ts";
@@ -80,6 +94,8 @@ const CHAPTER_ID = /^ch_[0-9a-f]{24}$/;
 export const EDIT_BODY_BYTES = LIMITS.manifestBytes;
 /** The steps of one chapter, listed: MAX_PUBLISH_STEPS ids of 27 characters, quoted and separated, and the revision. */
 export const STEPS_BODY_BYTES = 16_384;
+/** A duplicate's body: the revision alone. */
+export const DUPLICATE_BODY_BYTES = 256;
 /** Pages of removed pictures' files one change of a chapter's steps deletes; later requests delete the rest. */
 const CLEAR_PAGES = 2;
 /** Closed replaces one change of a chapter's steps removes; the sweep removes any others once they are old. */
@@ -102,8 +118,8 @@ const noSuchChapter = () => apiError(404, "not_found", "no such chapter");
 const changed = () => apiError(409, "tour_changed", "the tour's draft changed since it was read (another change, an upload, a replace or a change of its chapters); read it again");
 const badField = (detail: string) => apiError(400, "bad_field", detail);
 
-/** The refusal of the paid-plan rule, or null to go on. */
-async function planRefusal(deps: Deps, auth: Auth, change: boolean): Promise<Response | null> {
+/** The refusal of the paid-plan rule, or null to go on (src/draft-view.ts asks it too). */
+export async function planRefusal(deps: Deps, auth: Auth, change: boolean): Promise<Response | null> {
   const standing = await editorStanding(deps, auth.workspaceId, change);
   if (standing === "not_in_plan") return apiError(402, "editor_not_in_plan", "editing a tour in the browser is part of a paid plan; this workspace has none (it is on its trial, or its subscription has ended)");
   if (standing === "read_only") return apiError(402, "subscription_ended", SUBSCRIPTION_ENDED.detail);
@@ -513,5 +529,68 @@ export function draftRoutes(app: Hono, deps: Deps): void {
     if (draft === null) return noSuchTour();
     if (chapter === undefined) return noSuchChapter();
     return json(200, { revision: unchanged ? body.revision : body.revision + 1, chapter });
+  });
+
+  // A copy of one step, right after it. 2 calls for the credential, 1 read, 1 for the plan, 1 for
+  // the limit, 1 batch (2 on a database before migration 0039), 1 look, 1 read: 8 or 9, and the
+  // plan's read-back when due.
+  app.post("/api/v1/tours/:id/steps/:step_id/duplicate", async (c) => {
+    const auth = await requireAuth(c.req.raw, deps);
+    if (auth instanceof Response) return auth;
+    const body = await bodyObject(c.req.raw, DUPLICATE_BODY_BYTES, '{"revision": 3}');
+    if (body instanceof Response) return body;
+    for (const key of Object.keys(body)) if (key !== "revision") return apiError(400, "bad_request", "the body holds only revision");
+    const revision = revisionOf(body);
+    if (revision === null) return apiError(400, "bad_request", "revision must be the whole number GET /api/v1/tours/{id}/draft answered");
+    const tourId = c.req.param("id");
+    const stepId = c.req.param("step_id");
+    if (!TOUR_ID.test(tourId)) return noSuchTour();
+    const ws = auth.workspaceId;
+    const row = await deps.db.first<{ revision: number; s_id: string | null; chapter_id: string | null; position: number | null; steps: number }>(
+      `SELECT t.draft_version AS revision, s.id AS s_id, s.chapter_id, s.position, (SELECT count(*) FROM step k WHERE k.tour_id = t.id) AS steps
+         FROM tour t LEFT JOIN step s ON s.id = ? AND s.tour_id = t.id
+        WHERE t.id = ? AND t.workspace_id = ?`,
+      [stepId, tourId, ws],
+    );
+    if (row === null) return noSuchTour();
+    if (row.revision !== revision) return changed();
+    if (!STEP_ID.test(stepId) || row.s_id === null || row.chapter_id === null || row.position === null) return noSuchStep();
+    const refused = await planRefusal(deps, auth, true);
+    if (refused !== null) return refused;
+    if (row.steps >= MAX_PUBLISH_STEPS) return apiError(400, "too_many_steps", `the tour has ${MAX_PUBLISH_STEPS} steps, the most a tour can publish`);
+    const limited = await overLimit(deps, ws);
+    if (limited !== null) return limited;
+    const copyId = newId("st");
+    const chapterId = row.chapter_id;
+    const owned = "tour_id IN (SELECT id FROM tour WHERE id = ? AND workspace_id = ?)";
+    const statements = (recorded: boolean): Stmt[] => [
+      guard(ws, tourId, revision, deps.now()),
+      // Room right after the source: the steps after it in its chapter move one place on.
+      { sql: `UPDATE step SET position = position + 1 WHERE chapter_id = ? AND position > ? AND ${owned}`, params: [chapterId, row.position, tourId, ws] },
+      {
+        sql: `INSERT INTO step (id, tour_id, chapter_id, position, image_key, image_type, width, height, bytes, click_x, click_y, click_size, caption, spotlight, notes, card, advance, zoom, sha256)
+              SELECT ?, s.tour_id, s.chapter_id, s.position + 1, s.image_key, s.image_type, s.width, s.height, s.bytes, s.click_x, s.click_y, s.click_size, s.caption, s.spotlight, s.notes, s.card, s.advance, s.zoom, s.sha256
+                FROM step s JOIN tour t ON t.id = s.tour_id WHERE s.id = ? AND s.tour_id = ? AND t.workspace_id = ?`,
+        params: [copyId, stepId, tourId, ws],
+      },
+      ...(recorded
+        ? [{
+            sql: `UPDATE step SET recorded_x = (SELECT r.recorded_x FROM step r WHERE r.id = ? AND r.tour_id = step.tour_id), recorded_y = (SELECT r.recorded_y FROM step r WHERE r.id = ? AND r.tour_id = step.tour_id)
+                   WHERE id = ? AND ${owned}`,
+            params: [stepId, stepId, copyId, tourId, ws],
+          }]
+        : []),
+    ];
+    const done = await beforeRecordedToo((recorded) => guarded(deps, ws, tourId, statements(recorded)));
+    const refusal = notDone(done);
+    if (refusal !== null) return refusal;
+    const draft = await readDraft(deps, auth, tourId);
+    if (draft === null) return noSuchTour();
+    const chapter = draft.chapters.find((ch) => ch.id === chapterId);
+    const step = chapter?.steps.find((s) => s.id === copyId);
+    // Made, but a change made by someone else in the moment after it already removed it: the editor
+    // is told the draft moved on, and reads it again, which shows the draft as it is.
+    if (chapter === undefined || step === undefined) return changed();
+    return json(201, { revision: revision + 1, step, chapter });
   });
 }

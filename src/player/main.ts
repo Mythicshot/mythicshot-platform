@@ -41,6 +41,14 @@ const OFFLINE_BASE = ".";
 /** The public image base as the server writes it: an https address with nothing that could leave an attribute. */
 const PUBLIC_BASE = /^https:\/\/[^\s"'<>\\]+$/;
 const OFFLINE_KEY = /^pictures\/[a-z0-9][a-z0-9-]{0,62}\.(png|jpg)$/;
+/**
+ * The web editor's preview of a draft (src/draft-view.ts) gives as its base the tour's own API path
+ * on this same origin, and its pictures as the two draft routes under it (a step's picture, the
+ * logo), which answer only the tour's signed-in owner, privately. Such a name is taken only with
+ * such a base, and that base takes no other name, so a public page can never ask for one.
+ */
+const DRAFT_BASE = /^\/api\/v1\/tours\/tour_[0-9a-f]{24}$/;
+const DRAFT_KEY = /^(?:steps\/st_[0-9a-f]{24}\/image|logo)$/;
 const ZOOM_MS = 550;
 const FADE_MS = 400;
 const ENTER_MS = 280;
@@ -104,7 +112,8 @@ function boot(): void {
   // from the configuration (or "" for this origin's /p/), or a restricted tour's own path
   // from its slug (src/restricted.ts), or "." for a page opened from disk (src/export.ts).
   // Anything else is no base, and no picture is asked for.
-  const base = data.base === "" || PUBLIC_BASE.test(data.base) || RESTRICTED_BASE.test(data.base) || data.base === OFFLINE_BASE ? data.base : null;
+  // Or the tour's own API path, for the editor's preview of its draft (src/draft-view.ts).
+  const base = data.base === "" || PUBLIC_BASE.test(data.base) || RESTRICTED_BASE.test(data.base) || data.base === OFFLINE_BASE || DRAFT_BASE.test(data.base) ? data.base : null;
   // The workspace's logo only on a page the server serves (never the offline copy, base ".").
   const brand = base !== null && base !== OFFLINE_BASE ? brandEl(data.brand) : null;
   // At most one stamp: the trial stamp wins (src/stamp.ts, pageStamp); the own stamp, like the
@@ -351,7 +360,7 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
 
   function imageUrl(key: unknown): string | null {
     if (base === null || typeof key !== "string") return null;
-    const rule = base === OFFLINE_BASE ? OFFLINE_KEY : RESTRICTED_BASE.test(base) ? RESTRICTED_KEY : IMAGE_KEY;
+    const rule = base === OFFLINE_BASE ? OFFLINE_KEY : RESTRICTED_BASE.test(base) ? RESTRICTED_KEY : DRAFT_BASE.test(base) ? DRAFT_KEY : IMAGE_KEY;
     return rule.test(key) ? base + "/" + key : null;
   }
 

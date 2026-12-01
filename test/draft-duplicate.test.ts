@@ -296,11 +296,15 @@ describe("duplicate: publishing and the Windows app", SLOW, () => {
     }
     expect((await send(deps, "GET", `/t/${slug}`)).status).toBe(200);
 
-    // Nothing changed: the next publish keeps all three live files and copies none.
+    // Nothing changed: the next publish keeps all three live files and copies none (the two steps
+    // that share a picture may take each other's file, which holds the very same bytes).
+    const publicNow = await ctx.publicKeys();
     const again = await publish(deps, a.token, t.tour_id);
     expect(again.status, again.text).toBe(200);
-    expect((await snapshotOf(deps, t.tour_id)).chapters[0].steps.map((s: Json) => s.image)).toEqual(images);
-    expect((await ctx.publicKeys()).filter((k) => images.includes(k)).sort()).toEqual([...images].sort());
+    const kept = (await snapshotOf(deps, t.tour_id)).chapters[0].steps.map((s: Json) => s.image) as string[];
+    expect([...kept].sort()).toEqual([...images].sort());
+    expect(kept[2]).toBe(images[2]);
+    expect(await ctx.publicKeys()).toEqual(publicNow);
   });
 
   it("the app's Update tour replacing the chapter replaces the copy too: the shared file goes once no step uses it, and the count follows", async () => {

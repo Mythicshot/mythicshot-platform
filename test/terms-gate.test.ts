@@ -99,6 +99,10 @@ const GATE: Record<string, Entry> = {
   "PATCH /api/v1/tours/:id/steps/:step_id": held("PATCH", `/api/v1/tours/${TOUR}/steps/${STEP}`, { revision: 1, advance: "anywhere" }),
   "PATCH /api/v1/tours/:id/settings": held("PATCH", `/api/v1/tours/${TOUR}/settings`, { revision: 1, theme: { accent: "#000000" } }),
   "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": held("PUT", `/api/v1/tours/${TOUR}/chapters/ch_${Z24}/steps`, { revision: 1, steps: [STEP] }),
+  "POST /api/v1/tours/:id/steps/:step_id/duplicate": held("POST", `/api/v1/tours/${TOUR}/steps/${STEP}/duplicate`, { revision: 1 }),
+  // What the editor shows of a draft (src/draft-view.ts): the list of changes, and the preview page, which reads the session too.
+  "GET /api/v1/tours/:id/changes": held("GET", `/api/v1/tours/${TOUR}/changes`),
+  "GET /tours/:id/preview": held("GET", `/tours/${TOUR}/preview`),
   "GET /api/v1/tours/:id/access": held("GET", `/api/v1/tours/${TOUR}/access`),
   "PUT /api/v1/tours/:id/access": held("PUT", `/api/v1/tours/${TOUR}/access`, { access: "me" }),
   "GET /api/v1/media/:id/access": held("GET", `/api/v1/media/${MEDIA}/access`),
@@ -179,6 +183,7 @@ const GATE: Record<string, Entry> = {
   "GET /tours/:id/edit": page(`/tours/tour_${"0".repeat(24)}/edit`),
   "GET /dash/editor.js": page("/dash/editor.js"),
   "GET /dash/editor.css": page("/dash/editor.css"),
+  "GET /dash/preview.css": page("/dash/preview.css"),
   "GET /dash/dash.css": page("/dash/dash.css"),
   "GET /dash/dash.js": page("/dash/dash.js"),
   "GET /images": page("/images"),
@@ -398,7 +403,8 @@ describe("before the account agrees to the site's terms", () => {
     // 70: the scheduled jobs card's five (src/jobs-api.ts).
     // 72: the two of a step picture sent straight to storage (src/steps-direct.ts).
     // 76: the four of the web editor's draft (src/draft.ts); 77: the draft logo (src/tours.ts).
-    expect(heldKeys.length).toBe(77);
+    // 80: a step's duplicate (src/draft.ts), the list of changes and the preview (src/draft-view.ts).
+    expect(heldKeys.length).toBe(80);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);

@@ -83,7 +83,11 @@ export function firstChapterSql(chapterId: string, tourId: string): string {
  * growth as the chapter is at that moment.
  */
 export function replacedBytes(workspaceId: string, tourId: string, chapterId: string, first: boolean): { sql: string; params: Value[] } {
-  const steps = "(SELECT coalesce(sum(s.bytes), 0) FROM step s JOIN tour t ON t.id = s.tour_id WHERE s.chapter_id = ? AND s.tour_id = ? AND t.workspace_id = ?)";
+  // Each file once, as the storage count takes it (ONE_FILE_SQL, src/usage.ts): a picture several of
+  // the chapter's steps share (a step duplicated in the web editor, src/draft.ts) is one file, and a
+  // file a step outside the chapter still uses is not freed by the replace at all.
+  const steps = `(SELECT coalesce(sum(s.bytes), 0) FROM step s JOIN tour t ON t.id = s.tour_id WHERE s.chapter_id = ? AND s.tour_id = ? AND t.workspace_id = ?
+                    AND NOT EXISTS (SELECT 1 FROM step k WHERE k.tour_id = s.tour_id AND k.image_key = s.image_key AND (k.id < s.id OR k.chapter_id <> s.chapter_id)))`;
   if (!first) return { sql: steps, params: [chapterId, tourId, workspaceId] };
   const logo = "coalesce((SELECT t.logo_bytes FROM tour t WHERE t.id = ? AND t.workspace_id = ?), 0)";
   return { sql: `(${steps} + ${logo})`, params: [chapterId, tourId, workspaceId, tourId, workspaceId] };
@@ -201,8 +205,9 @@ export function replaceStatements(deps: Deps, auth: Auth, up: ReplaceUpload, m: 
     { sql: "UPDATE tour SET updated_at = ?, draft_version = draft_version + 1 WHERE id = ? AND workspace_id = ?", params: [now, tourId, ws] },
     // Every old key of the chapter that no new step uses. A key belongs to one chapter only:
     // a step's key is under the id of the upload that sent it, each upload fills one
-    // chapter, and a replace reuses keys of its own chapter only (chapterPictures reads no
-    // other). So no step outside the chapter can use one of these keys, and none is looked for.
+    // chapter, a replace reuses keys of its own chapter only (chapterPictures reads no
+    // other), and a step duplicated in the web editor (src/draft.ts) is put in its source's
+    // chapter. So no step outside the chapter can use one of these keys, and none is looked for.
     {
       sql: `INSERT OR IGNORE INTO replaced_object (tour_id, image_key, draft_version, created_at)
             SELECT s.tour_id, s.image_key, t.draft_version, ? FROM step s JOIN tour t ON t.id = s.tour_id

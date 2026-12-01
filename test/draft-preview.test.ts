@@ -89,7 +89,7 @@ describe("changes: what the Publish dialog lists", SLOW, () => {
     const r = await changes(deps, a, t.tour_id);
     expect(r.status, r.text).toBe(200);
     expect(r.json).toEqual({ published: false, steps: NONE, order: false, chapters: false, tour: [] });
-    expect(r.headers.get("cache-control")).toBe("private, no-store");
+    expect(r.headers.get("cache-control")).toBe("no-store");
   });
 
   it("a published tour with no change lists nothing; each kind of edit is counted by step, the order, and each setting by name; publishing clears it", async () => {
