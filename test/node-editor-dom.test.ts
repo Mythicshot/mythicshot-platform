@@ -194,6 +194,9 @@ type Mod = {
   editable: (e: El, o: { label: string; multi: boolean; max: number; raw: () => string; put: (v: string) => void }) => void;
   makeReadOnly: (ed: El, parts: El[], publish: El) => void;
   pictureOf: (src: string, cls: string, broken: () => void) => El;
+  noteSlots: <E>(texts: readonly { index: number; el: E }[], count: number) => (E | null)[];
+  emptyNotes: <E>(texts: readonly string[], slots: readonly (E | null)[], keep: E | null) => number[];
+  withoutIndexes: <T>(list: readonly T[], gone: readonly number[]) => T[];
 };
 
 let dir = "";
@@ -202,7 +205,7 @@ let mod: Mod;
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "dp-editor-dom-"));
   const entry = join(dir, "entry.ts");
-  writeFileSync(entry, `export { stepCardKids, cardInfoOf, noteElements } from ${JSON.stringify(join(ROOT, "src/player/draw.ts"))};\nexport { thumbItem, chapterItem, say, editable, makeReadOnly, pictureOf } from ${JSON.stringify(join(ROOT, "src/editor/view.ts"))};\n`);
+  writeFileSync(entry, `export { stepCardKids, cardInfoOf, noteElements } from ${JSON.stringify(join(ROOT, "src/player/draw.ts"))};\nexport { thumbItem, chapterItem, say, editable, makeReadOnly, pictureOf } from ${JSON.stringify(join(ROOT, "src/editor/view.ts"))};\nexport { noteSlots, emptyNotes, withoutIndexes } from ${JSON.stringify(join(ROOT, "src/editor/rules.ts"))};\n`);
   const out = await build({ absWorkingDir: ROOT, entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", write: false, logLevel: "silent" });
   const file = join(dir, "bundle.mjs");
   writeFileSync(file, out.outputFiles[0].text);
@@ -330,6 +333,21 @@ describe("the editor's read-only state and its pictures", () => {
     const img = mod.pictureOf("", "dp-shot", () => {});
     expect(img.hasAttribute("src")).toBe(false);
     expect(mod.pictureOf(`/api/v1/tours/${TOUR}/steps/${STEP}/image`, "", () => {}).getAttribute("src")).toBe(`/api/v1/tours/${TOUR}/steps/${STEP}/image`);
+  });
+});
+
+describe("the editor's notes as drawn: each note's index worked out at the time of use", () => {
+  it("an emptied note drawn as nothing, removed while the next note is typed in: the typed note's element is found at its new index", () => {
+    const st = { width: 100, height: 100, click: null, spotlight: null, card: null, notes: [{ kind: "text", x: 1, y: 1, text: "", size: 3, color: "#ffffff" }, { kind: "text", x: 5, y: 5, text: "B", size: 3, color: "#ffffff" }] };
+    const { texts } = mod.noteElements(st);
+    // The player draws no element for the empty note: B's element is the only one, for note 1.
+    expect(texts.map((t) => t.index)).toEqual([1]);
+    const b = texts[0].el;
+    const slots = mod.noteSlots(texts, st.notes.length);
+    expect(slots.indexOf(b)).toBe(1);
+    const gone = mod.emptyNotes(st.notes.map((n) => n.text), slots, b);
+    expect(gone).toEqual([0]);
+    expect(mod.withoutIndexes(slots, gone).indexOf(b)).toBe(0);
   });
 });
 

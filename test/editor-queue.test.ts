@@ -29,7 +29,7 @@ function network() {
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-function saver(first: Snapshot = snap(5)) {
+function saver(first: Snapshot = snap(5), onResolved?: (s: ReturnType<typeof createSaver>) => void) {
   const net = network();
   const waits: { ms: number; then: () => void }[] = [];
   const reads: ((s: ReadResult) => void)[] = [];
@@ -38,14 +38,17 @@ function saver(first: Snapshot = snap(5)) {
   const holds: Hold[] = [];
   const lost: number[] = [];
   const busyWaits: number[] = [];
-  const resolved: { kept: readonly Write[]; dropped: readonly Dropped[]; why: string; revision: number }[] = [];
+  const resolved: { kept: readonly Write[]; dropped: readonly Dropped[]; why: string; revision: number; rebuild: boolean }[] = [];
   const refused: Dropped[] = [];
   const s = createSaver(TOUR, first, {
     send: net.send,
     wait: (ms, then) => void waits.push({ ms, then }),
     read: () => new Promise((r) => void reads.push(r)),
     saved: (w) => saved.push(w),
-    resolved: (kept, dropped, sn, why) => resolved.push({ kept, dropped, why, revision: sn.revision }),
+    resolved: (kept, dropped, sn, why, rebuild) => {
+      resolved.push({ kept, dropped, why, revision: sn.revision, rebuild });
+      onResolved?.(s);
+    },
     refused: (d) => refused.push(d),
     held: (h, _a, n) => {
       holds.push(h);
@@ -154,7 +157,7 @@ describe("editor queue: sequences", () => {
     await tick();
     expect(saved.map((w) => keyOf(w.target))).toEqual([`step:${S1}`]);
     // The page is shown that draft, and the waiting write, unchanged there, goes on.
-    expect(resolved.map((r) => [r.why, r.dropped])).toEqual([["landed", []]]);
+    expect(resolved.map((r) => [r.why, r.dropped, r.rebuild])).toEqual([["landed", [], false]]);
     expect(net.sent[2].req.body).toEqual({ revision: 6, zoom: false });
   });
 
@@ -326,7 +329,7 @@ describe("editor queue: the re-check's sequences", () => {
     await tick();
     expect(saved.map((w) => keyOf(w.target))).toEqual([`step:${S1}`]);
     expect(resolved).toHaveLength(1);
-    expect(resolved[0]).toMatchObject({ why: "landed", revision: 6, kept: [] });
+    expect(resolved[0]).toMatchObject({ why: "landed", revision: 6, kept: [], rebuild: true });
     expect(net.sent).toHaveLength(2);
     expect(s.busy()).toBe(false);
   });
@@ -440,10 +443,10 @@ describe("editor queue: the third re-check", () => {
     r.reads[0](snap(6, { [`step:${S1}.notes`]: [{ kind: "text", x: 1, y: 1, text: "typed", size: 3, color: "#ffffff" }] }));
     await tick();
     expect(r.saved).toHaveLength(1);
-    expect(r.resolved.map((x) => [x.why, x.dropped])).toEqual([["landed", []]]);
+    expect(r.resolved.map((x) => [x.why, x.dropped, x.rebuild])).toEqual([["landed", [], false]]);
   });
 
-  it("a retried write that landed is saved even when another editor wrote after it: as sent, or changed again by them; never named as lost", async () => {
+  it("a retried write found as sent at a later revision is saved and the page rebuilt; one found changed by them is saved, named as replaced, and the page rebuilt", async () => {
     for (const ours of [true, "theirs"]) {
       const r = saver(snap(5, { [`step:${S1}.zoom`]: null, [`step:${S2}.zoom`]: null }));
       r.s.add(step(S1, { zoom: true }));
@@ -451,7 +454,8 @@ describe("editor queue: the third re-check", () => {
       r.reads[0](snap(7, { [`step:${S1}.zoom`]: ours === true ? true : false, [`step:${S2}.zoom`]: true }));
       await tick();
       expect(r.saved, String(ours)).toHaveLength(1);
-      expect(r.resolved[0].dropped, String(ours)).toEqual([]);
+      expect(r.resolved[0].dropped, String(ours)).toEqual(ours === true ? [] : [{ target: { kind: "step", stepId: S1 }, fields: ["zoom"], why: "replaced" }]);
+      expect(r.resolved[0].rebuild, String(ours)).toBe(true);
       expect(r.net.sent, String(ours)).toHaveLength(2);
     }
   });
@@ -515,5 +519,171 @@ describe("editor queue: the third re-check", () => {
     expect(r.net.sent).toHaveLength(1);
     r.s.add(step(S1, { zoom: false }));
     expect(r.net.sent).toHaveLength(1);
+  });
+});
+
+describe("editor queue: the fourth review (one judging path for a write sent before)", () => {
+  const retried = async (r: ReturnType<typeof saver>) => {
+    r.net.sent[0].fail();
+    await tick();
+    r.waits[0].then();
+    r.net.sent[1].answer({ status: 409, data: { error: "tour_changed" } });
+    await tick();
+  };
+  const C0 = { title: "T0", body: "B0", next_label: "Next", anchor: "hotspot", point: null, placement: "auto" };
+  const A = { kind: "text", x: 1, y: 1, text: "A", size: 3, color: "#ffffff" };
+  const MINE = { kind: "text", x: 5, y: 5, text: "mine", size: 3, color: "#ffffff" };
+  const X = { kind: "text", x: 9, y: 9, text: "X", size: 3, color: "#ffffff" };
+
+  for (const plus of [1, 2]) {
+    it(`card, partial (rev+${plus}): the title never landed while another editor changed the body: the title is sent again, not counted as saved, and the page rebuilt`, async () => {
+      const r = saver(snap(5, { [`step:${S1}.card`]: C0 }));
+      r.s.add(step(S1, { card: { title: "T1" } }));
+      await retried(r);
+      r.reads[0](snap(5 + plus, { [`step:${S1}.card`]: { ...C0, body: "B1" } }));
+      await tick();
+      expect(r.saved).toEqual([]);
+      expect(r.resolved[0]).toMatchObject({ dropped: [], rebuild: true, kept: [step(S1, { card: { title: "T1" } })] });
+      expect(r.net.sent[2].req.body).toEqual({ revision: 5 + plus, card: { title: "T1" } });
+    });
+
+    it(`card, partial (rev+${plus}): the title found as sent is saved; the page is left as it is only at rev+1`, async () => {
+      const r = saver(snap(5, { [`step:${S1}.card`]: C0 }));
+      r.s.add(step(S1, { card: { title: "T1" } }));
+      await retried(r);
+      r.reads[0](snap(5 + plus, { [`step:${S1}.card`]: { ...C0, title: "T1" } }));
+      await tick();
+      expect(r.saved).toHaveLength(1);
+      expect(r.resolved[0]).toMatchObject({ dropped: [], kept: [], rebuild: plus !== 1 });
+      expect(r.net.sent).toHaveLength(2);
+    });
+
+    it(`card, partial (rev+${plus}): the title replaced by another editor's is named as replaced and the page rebuilt`, async () => {
+      const r = saver(snap(5, { [`step:${S1}.card`]: C0 }));
+      r.s.add(step(S1, { card: { title: "T1" } }));
+      await retried(r);
+      r.reads[0](snap(5 + plus, { [`step:${S1}.card`]: { ...C0, title: "Theirs" } }));
+      await tick();
+      expect(r.saved).toHaveLength(1);
+      expect(r.resolved[0]).toMatchObject({ kept: [], rebuild: true, dropped: [{ target: { kind: "step", stepId: S1 }, fields: ["card.title"], why: "replaced" }] });
+      expect(r.net.sent).toHaveLength(2);
+    });
+
+    it(`notes (rev+${plus}): another editor's list where ours never landed is named as replaced and the page rebuilt, so the next keystroke cannot overwrite it`, async () => {
+      const r = saver(snap(5, { [`step:${S1}.notes`]: [A] }));
+      r.s.add(step(S1, { notes: [A, MINE] }));
+      await retried(r);
+      r.reads[0](snap(5 + plus, { [`step:${S1}.notes`]: [X] }));
+      await tick();
+      expect(r.resolved[0]).toMatchObject({ kept: [], rebuild: true, dropped: [{ target: { kind: "step", stepId: S1 }, fields: ["notes"], why: "replaced" }] });
+      expect(r.net.sent).toHaveLength(2);
+      expect(r.s.base(`step:${S1}.notes`)).toEqual([X]);
+    });
+
+    it(`notes (rev+${plus}): found as sent is saved; rebuilt only past rev+1`, async () => {
+      const r = saver(snap(5, { [`step:${S1}.notes`]: [A] }));
+      r.s.add(step(S1, { notes: [A, MINE] }));
+      await retried(r);
+      r.reads[0](snap(5 + plus, { [`step:${S1}.notes`]: [A, MINE] }));
+      await tick();
+      expect(r.saved).toHaveLength(1);
+      expect(r.resolved[0]).toMatchObject({ kept: [], dropped: [], rebuild: plus !== 1 });
+    });
+
+    it(`notes (rev+${plus}): still as before is sent again (kept), not saved, and the page rebuilt`, async () => {
+      const r = saver(snap(5, { [`step:${S1}.notes`]: [A] }));
+      r.s.add(step(S1, { notes: [A, MINE] }));
+      await retried(r);
+      r.reads[0](snap(5 + plus, { [`step:${S1}.notes`]: [A] }));
+      await tick();
+      expect(r.saved).toEqual([]);
+      expect(r.resolved[0]).toMatchObject({ dropped: [], rebuild: true });
+      expect(r.net.sent[2].req.body).toEqual({ revision: 5 + plus, notes: [A, MINE] });
+    });
+
+    it(`a chapter's steps (rev+${plus}): another order where our removal never landed is named by the step it removed, as replaced; as sent is saved; as before is sent again`, async () => {
+      const list = (steps: string[]) => ({ target: { kind: "steps" as const, chapterId: CH }, body: { steps, known: [S1, S2, S3] } });
+      for (const [server, expectSaved, expectDropped, expectSent, expectRebuild] of [
+        [[S3, S1, S2], 1, [{ target: { kind: "steps", chapterId: CH }, fields: [S2], why: "replaced" }], 2, true],
+        [[S1, S3], 1, [], 2, plus !== 1],
+        [[S1, S2, S3], 0, [], 3, true],
+      ] as const) {
+        const r = saver(snap(5, { [`steps:${CH}`]: [S1, S2, S3] }));
+        r.s.add(list([S1, S3]));
+        await retried(r);
+        r.reads[0](snap(5 + plus, { [`steps:${CH}`]: [...server] }));
+        await tick();
+        const what = server.join(",");
+        expect(r.saved, what).toHaveLength(expectSaved);
+        expect(r.resolved[0].dropped, what).toEqual(expectDropped);
+        expect(r.resolved[0].rebuild, what).toBe(expectRebuild);
+        expect(r.net.sent, what).toHaveLength(expectSent);
+      }
+    });
+  }
+
+  it("the checked write and the waiting writes are judged together: a waiting write dropped rebuilds the page even when the checked one landed at rev+1", async () => {
+    const r = saver(snap(5, { [`step:${S1}.zoom`]: null, [`step:${S2}.zoom`]: null }));
+    r.s.add(step(S1, { zoom: true }));
+    r.s.add(step(S2, { zoom: true }));
+    await retried(r);
+    r.reads[0](snap(6, { [`step:${S1}.zoom`]: true, [`step:${S2}.zoom`]: false }));
+    await tick();
+    expect(r.saved).toHaveLength(1);
+    expect(r.resolved[0]).toMatchObject({ rebuild: true, dropped: [{ target: { kind: "step", stepId: S2 }, fields: ["zoom"], why: "conflict" }] });
+  });
+
+  it("a real conflict and a missing step always rebuild the page", async () => {
+    const r = saver(snap(5, { [`step:${S1}.zoom`]: null }));
+    r.s.add(step(S1, { zoom: true }));
+    r.net.sent[0].answer({ status: 409, data: { error: "tour_changed" } });
+    await tick();
+    r.reads[0](snap(6, { [`step:${S1}.zoom`]: null }));
+    await tick();
+    expect(r.resolved[0].rebuild).toBe(true);
+    const m = saver(snap(5, { [`step:${S1}.zoom`]: null }));
+    m.s.add(step(S2, { zoom: true }));
+    m.net.sent[0].answer({ status: 404, data: { error: "not_found", detail: "no such step" } });
+    await tick();
+    m.reads[0](snap(6, { [`step:${S1}.zoom`]: null }, [S1, S3]));
+    await tick();
+    expect(m.resolved[0].rebuild).toBe(true);
+  });
+
+  it("a write added from inside the resolved hook (an emptied card let go by the rebuild) waits for the hook to end, then goes out once", async () => {
+    let inside = -1;
+    const r = saver(snap(5, { [`step:${S1}.zoom`]: null, [`step:${S2}.card`]: card }), (s) => {
+      s.add(step(S2, { card: null }));
+      inside = r.net.sent.length;
+    });
+    r.s.add(step(S1, { zoom: true }));
+    r.net.sent[0].answer({ status: 409, data: { error: "tour_changed" } });
+    await tick();
+    r.reads[0](snap(6, { [`step:${S1}.zoom`]: null, [`step:${S2}.card`]: card }));
+    await tick();
+    expect(inside).toBe(1);
+    expect(r.net.sent).toHaveLength(2);
+    expect(r.net.sent[1].req.path).toContain(S1);
+    r.net.sent[1].answer({ status: 200, data: { revision: 7 } });
+    await tick();
+    expect(r.net.sent[2].req).toEqual({ method: "PATCH", path: `/api/v1/tours/${TOUR}/steps/${S2}`, body: { revision: 7, card: null } });
+  });
+
+  it("base() gives a copy: the page changing it never changes the queue's record", () => {
+    const r = saver(snap(5, { [`step:${S1}.card`]: { ...C0 } }));
+    (r.s.base(`step:${S1}.card`) as { title: string }).title = "changed";
+    expect(r.s.base(`step:${S1}.card`)).toEqual(C0);
+  });
+
+  it("a 404 without the API's own 'no such step' or 'no such chapter' holds the queue with the write kept, for Try again", async () => {
+    expect(outcomeOf({ status: 404, data: { error: "not_found" } })).toBe("hold");
+    expect(outcomeOf({ status: 404, data: null })).toBe("hold");
+    const r = saver();
+    r.s.add(step(S1, { zoom: true }));
+    r.net.sent[0].answer({ status: 404, data: { error: "not_found", detail: "something else" } });
+    await tick();
+    expect([r.s.state(), r.s.why(), r.s.pending().length, r.reads.length]).toEqual(["stopped", "failures", 1, 0]);
+    r.s.retry();
+    expect(r.net.sent[1].req.path).toContain(S1);
   });
 });
