@@ -399,7 +399,9 @@ describe("Download all my data: the tour page that opens from disk", () => {
   it("the player takes pictures beside the page only with the offline base, and that base takes nothing else", () => {
     expect(PLAYER_JS).toContain('OFFLINE_BASE = "."');
     expect(PLAYER_JS).toContain("OFFLINE_KEY = /^pictures\\/[a-z0-9][a-z0-9-]{0,62}\\.(png|jpg)$/");
-    expect(PLAYER_JS).toContain("const rule = base === OFFLINE_BASE ? OFFLINE_KEY : RESTRICTED_BASE.test(base) ? RESTRICTED_KEY : IMAGE_KEY;");
+    // The line was taken again in 0.1.107: the editor's preview added the draft base after the
+    // restricted one. The offline base is still asked first and still takes only its own names.
+    expect(PLAYER_JS).toContain("const rule = base === OFFLINE_BASE ? OFFLINE_KEY : RESTRICTED_BASE.test(base) ? RESTRICTED_KEY : DRAFT_BASE.test(base) ? DRAFT_KEY : IMAGE_KEY;");
   });
 });
 

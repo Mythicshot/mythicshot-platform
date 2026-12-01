@@ -13,7 +13,8 @@ import { ACCESS_BODY_BYTES, MAX_VIEWERS } from "../access.ts";
 import { ADMIN_PAGE, MAX_ALLOWANCE_BYTES } from "../admin-api.ts";
 import { BILLING_PROBLEMS_LISTED } from "../billing.ts";
 import { CHAPTERS_BODY_BYTES, MAX_CHAPTERS } from "../chapters.ts";
-import { EDIT_BODY_BYTES, STEPS_BODY_BYTES } from "../draft.ts";
+import { DUPLICATE_BODY_BYTES, EDIT_BODY_BYTES, STEPS_BODY_BYTES } from "../draft.ts";
+import { TOUR_SETTINGS } from "../draft-view.ts";
 import { PAGE_CACHE } from "../page.ts";
 import { LIMITS } from "../manifest.ts";
 import { CLIP_MAX_DURATION_MS, CLIP_MAX_SIDE, DEFAULT_MEDIA_LIMITS, LIST_PAGE, MAX_LOOSE_CLAIMS, MAX_OPEN_REPLACES, SWAP_GRACE_MS, MEDIA_MAX_AGE_MS, PART_BYTES, PREVIEW_RULE, TITLE_MAX } from "../media.ts";
@@ -109,6 +110,8 @@ export const UNDOCUMENTED_ROUTES: Readonly<Record<string, string>> = {
   "GET /tours/:id/edit": "the dashboard's tour editor, for people in a browser; it calls the draft requests described here",
   "GET /dash/editor.js": "the tour editor's own script",
   "GET /dash/editor.css": "the tour editor's own stylesheet",
+  "GET /tours/:id/preview": "the tour editor's preview of a tour's draft in the player, for the tour's signed-in owner alone; never cached or indexed",
+  "GET /dash/preview.css": "the preview's own stylesheet",
   "GET /settings": "the dashboard's Settings page, for people in a browser; it calls the credit line and brand requests listed here",
   "GET /dash/settings.js": "the Settings page's own script",
   "GET /admin": "the dashboard's Admin page, for the site's admin in a browser; it calls the admin requests described here",
@@ -576,6 +579,28 @@ function schemas(): Record<string, Schema> {
     StepEdited: object(["revision", "step"], { revision: whole("The tour's revision now."), step: ref("DraftStep") }),
     SettingsEdited: object(["revision", "settings"], { revision: whole("The tour's revision now."), settings: ref("DraftSettings") }),
     StepsChanged: object(["revision", "chapter"], { revision: whole("The tour's revision now."), chapter: ref("DraftChapter") }),
+    DuplicateBody: input(["revision"], { revision: whole("The revision the draft was read at, from GET /api/v1/tours/{id}/draft.") }),
+    StepDuplicated: object(["revision", "step", "chapter"], { revision: whole("The tour's revision now."), step: ref("DraftStep"), chapter: ref("DraftChapter") }),
+    DraftChanges: object(
+      ["published", "steps", "order", "chapters", "tour"],
+      {
+        published: { type: "boolean", description: "Whether the tour has a live version to compare with. false for a tour never published (or unpublished): everything else is then zero, false and empty." },
+        steps: object(["text", "card", "pulse", "spotlight", "notes", "settings", "added", "removed"], {
+          text: whole("Steps whose card's words (title, text or button label) or notes' words changed."),
+          card: whole("Steps whose card was added or removed, or now points or sits elsewhere."),
+          pulse: whole("Steps whose pulse moved."),
+          spotlight: whole("Steps whose spotlight was added, removed, moved or resized."),
+          notes: whole("Steps whose notes were added, removed, moved or restyled (their words count in text)."),
+          settings: whole("Steps whose own settings changed: their zoom, or moving on with a click anywhere."),
+          added: whole("Steps of the draft the live version does not have: a copy, or a chapter replaced or added from the app."),
+          removed: whole("Steps of the live version the draft no longer has."),
+        }, "How many steps have each kind of change. A step counts once in each kind it has."),
+        order: { type: "boolean", description: "Whether the steps both versions have come in another order." },
+        chapters: { type: "boolean", description: "Whether a chapter both versions have was renamed." },
+        tour: { type: "array", items: { type: "string", enum: [...TOUR_SETTINGS] }, description: "Each tour setting that differs, in the order of the editor's Tour tab; theme.* name the parts of the look." },
+      },
+      "The draft compared with the live version, from what the server holds: no picture is compared.",
+    ),
     StepChange: object(
       ["revision"],
       {
@@ -1731,7 +1756,7 @@ function paths(): OpenApiDoc["paths"] {
       patch: {
         tags: ["Tours"],
         summary: "Change one step of a tour's draft",
-        description: `Changes the fields sent, with the revision the draft was read at: click (where the pulse is), spotlight, notes, card, advance and zoom. Each is held to exactly the rules of an upload's manifest, and text is trimmed as there; a field the request does not know is refused. card is merged into the step's card; every other field is replaced whole. It changes the draft only: visitors see it once the tour is published again, and until then the tour list says unpublished_changes. When anything changed the draft since it was read (another change here, an upload, a replace or a change of the chapters), the answer is 409 tour_changed and nothing is changed: read the draft again. A change that changes nothing answers 200 at the same revision. At most ${n(EDIT_BODY_BYTES)} bytes. A workspace makes at most ${n(LIMITS_DRAFT.change.most)} changes of tour drafts an hour, counted over this and the other two changes; a refused change counts nothing.`,
+        description: `Changes the fields sent, with the revision the draft was read at: click (where the pulse is), spotlight, notes, card, advance and zoom. Each is held to exactly the rules of an upload's manifest, and text is trimmed as there; a field the request does not know is refused. card is merged into the step's card; every other field is replaced whole. It changes the draft only: visitors see it once the tour is published again, and until then the tour list says unpublished_changes. When anything changed the draft since it was read (another change here, an upload, a replace or a change of the chapters), the answer is 409 tour_changed and nothing is changed: read the draft again. A change that changes nothing answers 200 at the same revision. At most ${n(EDIT_BODY_BYTES)} bytes. A workspace makes at most ${n(LIMITS_DRAFT.change.most)} changes of tour drafts an hour, counted over this and the other changes of a draft (its settings, a chapter's steps, a step's duplicate); a refused change counts nothing.`,
         operationId: "changeDraftStep",
         security: TOKEN,
         parameters: [tourId, stepId],
@@ -1787,6 +1812,43 @@ function paths(): OpenApiDoc["paths"] {
           "409": refusal("The tour's draft changed since it was read. Nothing was changed: read it again.", "tour_changed"),
           "413": refusal(`The request body is over ${n(STEPS_BODY_BYTES)} bytes.`, "too_large"),
           "429": { ...refusal(`This workspace made ${n(LIMITS_DRAFT.change.most)} changes of tour drafts in the last hour. Nothing was changed; send it again after retry-after.`, "too_many_changes"), headers: retryAfter },
+        },
+      },
+    },
+    "/api/v1/tours/{id}/steps/{step_id}/duplicate": {
+      post: {
+        tags: ["Tours"],
+        summary: "Duplicate a step in a tour's draft",
+        description: `Puts a copy of the step right after it in its chapter, with the revision the draft was read at. The copy has an id of its own and everything of its source: its card, notes, pulse, spotlight, advance and zoom, and the click the upload gave (recorded_click). It shares its source's picture file (nothing is uploaded), but counts against the storage allowance like any step, since publishing makes one live copy of the picture per step: a copy needs room for its picture's bytes, and removing it frees them. Removing one of two steps that share a picture keeps the file; removing the last deletes it. It changes the draft only, and answers 409 tour_changed as a change of a step does. A tour has at most ${n(MAX_PUBLISH_STEPS)} steps, the most a tour can publish. It counts as one of the workspace's ${n(LIMITS_DRAFT.change.most)} changes of tour drafts an hour.`,
+        operationId: "duplicateDraftStep",
+        security: TOKEN,
+        parameters: [tourId, stepId],
+        requestBody: { required: true, content: json(ref("DuplicateBody")) },
+        responses: {
+          "201": answer("Done: the copy, and its chapter as it is now, with the new revision.", ref("StepDuplicated")),
+          "400": refusal(`bad_request: the body is not a JSON object holding revision alone, or revision is not a whole number. too_many_steps: the tour has ${n(MAX_PUBLISH_STEPS)} steps already. Nothing was changed.`, "bad_request", "too_many_steps"),
+          "401": UNAUTHORIZED,
+          "402": refusal("Only on a site with billing. editor_not_in_plan: the workspace has no paid plan. subscription_ended: its subscription could not be confirmed, so it is read-only for now. Nothing was changed.", "editor_not_in_plan", "subscription_ended"),
+          "404": refusal("No such tour in this workspace (unknown, another workspace's, or already deleted), or no such step of it (detail: no such step). Nothing was changed.", "not_found"),
+          "409": refusal("The tour's draft changed since it was read. Nothing was changed: read it again.", "tour_changed"),
+          "413": answer(`too_large: the request body is over ${n(DUPLICATE_BODY_BYTES)} bytes. storage_full: the copy would take the workspace over its storage allowance; nothing was copied, and the answer carries the numbers in bytes.`, { oneOf: [refusalSchema("too_large"), ref("StorageFull")] }),
+          "429": { ...refusal(`This workspace made ${n(LIMITS_DRAFT.change.most)} changes of tour drafts in the last hour. Nothing was changed; send it again after retry-after.`, "too_many_changes"), headers: retryAfter },
+        },
+      },
+    },
+    "/api/v1/tours/{id}/changes": {
+      get: {
+        tags: ["Tours"],
+        summary: "List what a tour's draft changes",
+        description: "What publishing the draft now would change for visitors: the draft compared with the live version step by step (a step is the same step by its id) and setting by setting, from what the server holds; no picture is read or compared. A tour never published answers published: false. Only on a paid plan, as the draft read.",
+        operationId: "draftChanges",
+        security: TOKEN,
+        parameters: [tourId],
+        responses: {
+          "200": answer("What differs.", ref("DraftChanges")),
+          "401": UNAUTHORIZED,
+          "402": refusal("The workspace has no paid plan, so it cannot use the web editor (only on a site with billing).", "editor_not_in_plan"),
+          "404": noTour,
         },
       },
     },

@@ -68,13 +68,15 @@ import { PAD_BUCKET } from "../src/signin.ts";
 import { parseTerms, publishTerms } from "../src/terms.ts";
 import { UPLOAD_MAX_AGE_MS } from "../src/uploads.ts";
 import { VIEW_GATE_HTML } from "../src/view-page.ts";
+import { NOT_FOUND_HTML } from "../src/page.ts";
 import { MEDIA_VIEWER_COOKIE, VIEWER_CODE_MS, VIEWER_COOKIE } from "../src/viewers.ts";
 import { ORIGIN, commit, logoPng, putStep, send, stepImage, type Call, type Json } from "./bundle.ts";
 import { filesOf } from "./zip-reader.ts";
 import { OWNED, SHARED, TRY_BUCKETS, createReplace, dumpOf, inventedIds, manifestOf, mediaPart, namesIn, needlesOf, snapshotOf, tablesOf, world, type Ids, type Side, type World } from "./isolation-world.ts";
 
 // The world holds a restricted tour and a switch in progress as well, so every case runs over more tours.
-const SLOW = { timeout: 300_000 };
+// Ten minutes: the editor's duplicate, list of changes and preview (card W1c) took the slowest case past five on a loaded machine.
+const SLOW = { timeout: 600_000 };
 const HOSTS: Hosts = { tours: "tours.example.com", app: "app.example.com" };
 const TOURS = "https://tours.example.com";
 const APP = "https://app.example.com";
@@ -262,6 +264,19 @@ const CASES: Record<string, Entry> = {
     { what: "their step alone in the caller's own chapter, which would remove the caller's", method: "PUT", path: tourPath(m.draft.tour, `/chapters/${m.draft.chapter}/steps`), json: { revision: m.draft.revision, steps: [t.draft.step] }, expect: NO_STEP },
     { what: "the caller's own chapter under their tour", method: "PUT", path: tourPath(t.draft.tour, `/chapters/${m.draft.chapter}/steps`), json: { revision: t.draft.revision, steps: [m.draft.step] }, expect: NO_TOUR },
   ],
+  // A step's duplicate (src/draft.ts): as a change of a step, their tours answer as no tour and their
+  // step under the caller's own tour as no step, whose picture file is never shared across.
+  "POST /api/v1/tours/:id/steps/:step_id/duplicate": (t, m) => [
+    ...theirTours(t).map(([what, id]) => ({ what: `${what}, with their draft's step`, method: "POST", path: tourPath(id, `/steps/${t.draft.step}/duplicate`), json: { revision: t.draft.revision }, expect: NO_TOUR })),
+    { what: "their published tour's own step", method: "POST", path: tourPath(t.published.tour, `/steps/${t.published.step}/duplicate`), json: { revision: t.published.revision }, expect: NO_TOUR },
+    { what: "their step under the caller's own tour", method: "POST", path: tourPath(m.draft.tour, `/steps/${t.draft.step}/duplicate`), json: { revision: m.draft.revision }, expect: NO_STEP },
+    { what: "their published step under the caller's own published tour", method: "POST", path: tourPath(m.published.tour, `/steps/${t.published.step}/duplicate`), json: { revision: m.published.revision }, expect: NO_STEP },
+    { what: "the caller's own step under their tour", method: "POST", path: tourPath(t.draft.tour, `/steps/${m.draft.step}/duplicate`), json: { revision: t.draft.revision }, expect: NO_TOUR },
+  ],
+  // What the editor shows of a draft (src/draft-view.ts): their tours' changes answer as no tour,
+  // and their preview as the tour pages' own not-found page, the one a tour that never existed gets.
+  "GET /api/v1/tours/:id/changes": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: tourPath(id, "/changes"), expect: NO_TOUR })),
+  "GET /tours/:id/preview": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: `/tours/${id}/preview`, only: "session" as const, expect: { status: 404, body: NOT_FOUND_HTML } })),
   // Who may view a tour, and its list of addresses: the workspace's own data.
   "GET /api/v1/tours/:id/access": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: tourPath(id, "/access"), expect: NO_TOUR })),
   "PUT /api/v1/tours/:id/access": (t) =>
@@ -566,6 +581,7 @@ const OPEN: Record<string, { reason: string; samples: (w: World) => Sample[]; by
   "GET /tours/:id/edit": { reason: "the dashboard's tour editor, fixed text the same for every tour id and everyone; the draft it edits its script asks the API for, which answers another workspace's tour as one that does not exist", samples: () => [{ method: "GET", path: `/tours/tour_${"0".repeat(24)}/edit` }] },
   "GET /dash/editor.js": { reason: "the tour editor's script, fixed text", samples: () => [{ method: "GET", path: "/dash/editor.js" }] },
   "GET /dash/editor.css": { reason: "the tour editor's stylesheet, fixed text", samples: () => [{ method: "GET", path: "/dash/editor.css" }] },
+  "GET /dash/preview.css": { reason: "the editor preview's bar's stylesheet, fixed text", samples: () => [{ method: "GET", path: "/dash/preview.css" }] },
   "GET /settings": { reason: "the dashboard's Settings page, fixed text the same for everyone; the switch it shows and why it is locked its script asks the API for", samples: () => [{ method: "GET", path: "/settings" }] },
   "GET /dash/settings.js": { reason: "the Settings page's script, fixed text", samples: () => [{ method: "GET", path: "/dash/settings.js" }] },
   "GET /admin": { reason: "the dashboard's Admin page, fixed text the same for everyone; its script asks the admin routes only for an admin's session, and they answer no one else", samples: () => [{ method: "GET", path: "/admin" }] },

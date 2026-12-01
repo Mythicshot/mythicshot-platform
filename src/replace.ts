@@ -201,8 +201,9 @@ export function replaceStatements(deps: Deps, auth: Auth, up: ReplaceUpload, m: 
     { sql: "UPDATE tour SET updated_at = ?, draft_version = draft_version + 1 WHERE id = ? AND workspace_id = ?", params: [now, tourId, ws] },
     // Every old key of the chapter that no new step uses. A key belongs to one chapter only:
     // a step's key is under the id of the upload that sent it, each upload fills one
-    // chapter, and a replace reuses keys of its own chapter only (chapterPictures reads no
-    // other). So no step outside the chapter can use one of these keys, and none is looked for.
+    // chapter, a replace reuses keys of its own chapter only (chapterPictures reads no
+    // other), and a step duplicated in the web editor (src/draft.ts) is put in its source's
+    // chapter. So no step outside the chapter can use one of these keys, and none is looked for.
     {
       sql: `INSERT OR IGNORE INTO replaced_object (tour_id, image_key, draft_version, created_at)
             SELECT s.tour_id, s.image_key, t.draft_version, ? FROM step s JOIN tour t ON t.id = s.tour_id
@@ -334,6 +335,11 @@ export async function replaceAnswer(deps: Deps, auth: Auth, uploadId: string): P
  * already gone is not an error). Three calls at most. Housekeeping only: an error is
  * logged as fixed text and never thrown. Answers how many keys it removed (0 after an
  * error), so a caller with room left can tell whether a full page may have more behind it.
+ *
+ * A key reaches replaced_object only once no step of the tour uses it any more: since a step can
+ * be duplicated in the web editor (src/draft.ts), two steps may share one key. Any future replace
+ * of one step's picture (card W3) must apply the same "no step still uses this key" rule before it
+ * queues the old key here, or the copy's picture would be deleted from under it.
  */
 export async function clearReplaced(deps: Deps, workspaceId: string, tourId: string | null): Promise<number> {
   const free = "NOT EXISTS (SELECT 1 FROM publish_job j WHERE j.tour_id = replaced_object.tour_id AND j.draft_version < replaced_object.draft_version)";

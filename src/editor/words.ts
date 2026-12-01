@@ -10,6 +10,16 @@ export const TEXT = {
   saved: "Saved.",
   // NEW: a save that got no answer (or the server asked to wait), tried again by itself.
   retrying: "Not saved yet. Trying again…",
+  // NEW: the server asked to wait a while (429): when saving goes on, as this computer's clock shows it ("… at 14:05.").
+  waitBefore: "Not saved yet. Saving goes on at ",
+  waitAfter: ".",
+  // NEW: after the gone or the subscription-ended sentence, when changes were still waiting.
+  lastLost: " Your last changes were not saved.",
+  // NEW: after the conflict line, when the step being edited was removed elsewhere (" Step 3 was removed somewhere else.").
+  removedBefore: " Step ",
+  removedAfter: " was removed somewhere else.",
+  // NEW: after a new sign-in elsewhere as another account or workspace: nothing is saved here, nothing is lost from the screen.
+  otherAccount: "You signed in as another account, so these changes cannot be saved here. They are still on this page.",
   // NEW: the saves stopped after several failures; the button tries again.
   notSaved: "Not saved. Your changes are still on this page.",
   // NEW: the button beside it.
@@ -52,18 +62,131 @@ export const TEXT = {
   label: "Label",
   // NEW: the name of the card's title as it is typed on.
   title: "Title",
+  // NEW: Duplicate on a tour that has as many steps as a tour can publish.
+  tooManySteps: "A tour has at most 400 steps, so this step cannot be copied.",
 } as const;
+
+/**
+ * The Publish dialog's list of changes, from GET /api/v1/tours/{id}/changes (src/draft-view.ts):
+ * `mockup` the mockup's own phrases, the step count and "Not published" the Tours page's, and the
+ * rest NEW, in the mockup's style ("3 steps: text changed", "Tour: accent colour, end card").
+ */
+export const CHANGES = {
+  // The Tours page's (src/dash/tours.ts): a count of steps, and a tour never published.
+  oneStep: "1 step",
+  steps: " steps",
+  notPublished: "Not published",
+  // mockup
+  text: ": text changed",
+  tour: "Tour: ",
+  comma: ", ",
+  // NEW, in the mockup's style.
+  card: ": card changed",
+  pulse: ": pulse moved",
+  spotlight: ": spotlight changed",
+  notes: ": notes added, removed, moved or restyled",
+  settings: ": Zoom to the spotlight or Continue on a click anywhere changed",
+  added: " added",
+  removed: " removed",
+  order: "Steps: order changed",
+  chapters: "Chapters: names changed",
+  // NEW: a published tour whose draft changes nothing (Publish is off then).
+  nothing: "Nothing has changed since the last publish.",
+} as const;
+
+/** NEW: what an undo or a redo did, in the message line (which a screen reader hears): "Undone: Card on step 2." */
+export const UNDO = {
+  undone: "Undone: ",
+  redone: "Redone: ",
+  end: ".",
+  // The name of a chapter's order in it.
+  order: "Order of the steps",
+  // Once, when the history was cut by something other than the author's own removal (a change elsewhere, a refused change, a copy).
+  cut: "Earlier changes can no longer be undone.",
+} as const;
+
+/** NEW: what the page says when Duplicate's answer was lost and the draft was read again: "The copy of step 3 was made." */
+export const DUPLICATE = {
+  before: "The copy of step ",
+  made: " was made.",
+  notMade: " was not made. Try again.",
+  // NEW: Duplicate refused for the workspace's storage allowance (the page's own words, never the API's detail).
+  noRoom: "Your workspace's storage has no room for a copy of this step. Delete something you no longer need, then try again.",
+} as const;
+
+/** NEW: the browser kept Preview from opening its tab. */
+export const PREVIEW = {
+  blocked: "Your browser blocked the preview's tab. Allow pop-ups for this site, then try again.",
+  // NEW: after "Not saved. …" when the saves held and the preview's tab was closed.
+  notOpened: "The preview was not opened.",
+} as const;
+
+/** The tour settings the list names, by the server's names: "accent colour" and "end card" the mockup's own, the rest NEW, the Tour tab's labels in the same style. */
+export const SETTING_NAMES: Readonly<Record<string, string>> = {
+  spotlight_dim: "darken",
+  "theme.card_style": "card style",
+  "theme.accent": "accent colour",
+  "theme.hotspot": "hotspot",
+  "theme.backdrop": "backdrop",
+  "theme.progress_bar": "progress bar",
+  "theme.spotlight_soft": "soft edge",
+  zoom: "zoom",
+  cover: "cover card",
+  cta: "always-on button",
+  end: "end card",
+  autoplay: "autoplay",
+};
+
+const STEP_KINDS = ["text", "card", "pulse", "spotlight", "notes", "settings"] as const;
+
+/**
+ * The list's lines for an answer of GET /api/v1/tours/{id}/changes, or null when the answer is not
+ * of its shape: "Not published" for a tour never published; else one line per kind of step change
+ * ("3 steps: text changed"), the steps added and removed ("1 step removed"), the order, the
+ * chapters' names, and the tour's settings on one line ("Tour: accent colour, end card"). None for
+ * a published tour with nothing changed.
+ */
+export function changesText(data: unknown): string[] | null {
+  const o = data !== null && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+  const steps = o !== null && o.steps !== null && typeof o.steps === "object" ? (o.steps as Record<string, unknown>) : null;
+  if (o === null || typeof o.published !== "boolean" || steps === null || !Array.isArray(o.tour)) return null;
+  if (!o.published) return [CHANGES.notPublished];
+  const count = (n: number) => (n === 1 ? CHANGES.oneStep : n + CHANGES.steps);
+  const n = (k: string) => (typeof steps[k] === "number" && Number.isSafeInteger(steps[k]) && (steps[k] as number) > 0 ? (steps[k] as number) : 0);
+  const out: string[] = [];
+  for (const k of STEP_KINDS) if (n(k) > 0) out.push(count(n(k)) + CHANGES[k]);
+  if (n("added") > 0) out.push(count(n("added")) + CHANGES.added);
+  if (n("removed") > 0) out.push(count(n("removed")) + CHANGES.removed);
+  if (o.order === true) out.push(CHANGES.order);
+  if (o.chapters === true) out.push(CHANGES.chapters);
+  const names = (o.tour as unknown[]).flatMap((t) => (typeof t === "string" && Object.hasOwn(SETTING_NAMES, t) ? [SETTING_NAMES[t]] : []));
+  if (names.length > 0) out.push(CHANGES.tour + names.join(CHANGES.comma));
+  return out;
+}
 
 /** NEW: a conflict (the draft changed elsewhere): the draft was read again, the changes kept that still could be, and what could not, named. */
 export const CONFLICT = {
   lead: "This tour was changed somewhere else, so it was loaded again.",
   kept: " Your changes were kept.",
   before: " Your change to ",
-  after: " was not saved; your other changes were kept.",
+  // NEW: the same, for several ("Your changes to step 2 and the Tour tab were not saved").
+  beforeMany: " Your changes to ",
+  notSaved: " was not saved",
+  notSavedMany: " were not saved",
+  // NEW: a change sent before, found on the server neither as sent nor as before (it may have landed and been overwritten, or never landed: the page cannot tell).
+  replaced: " was replaced by a change made somewhere else",
+  replacedMany: " were replaced by changes made somewhere else",
+  // Only when something else of the user's was kept.
+  others: "; your other changes were kept.",
+  end: ".",
   // The parts a dropped change is named by: "step 3", the Tour tab (its settings), the order of the steps.
   step: "step ",
   tour: "the Tour tab",
   order: "the order of the steps",
+  // NEW: a removal that lost a conflict ("the removal of step 2").
+  removal: "the removal of step ",
+  // NEW: a duplicate that met a conflict ("the copy of step 2").
+  copy: "the copy of step ",
   and: " and ",
   comma: ", ",
 } as const;
@@ -102,9 +225,19 @@ export function listText(items: readonly string[]): string {
   return items.slice(0, -1).join(CONFLICT.comma) + CONFLICT.and + items[items.length - 1];
 }
 
-/** The conflict sentence, naming each dropped change's part (none: all kept). */
-export function conflictText(parts: readonly string[]): string {
-  return CONFLICT.lead + (parts.length === 0 ? CONFLICT.kept : CONFLICT.before + listText([...new Set(parts)]) + CONFLICT.after);
+/**
+ * The conflict sentence: each replaced change and each dropped one named, singular or plural, and
+ * "your other changes were kept" only when something else was kept (nothing named: all kept).
+ */
+export function conflictText(parts: readonly string[], replaced: readonly string[] = [], othersKept = true): string {
+  const lost = [...new Set(parts)];
+  const over = [...new Set(replaced)];
+  if (lost.length === 0 && over.length === 0) return CONFLICT.lead + CONFLICT.kept;
+  const clause = (items: string[], one: string, many: string) => (items.length > 1 ? CONFLICT.beforeMany + listText(items) + many : CONFLICT.before + listText(items) + one);
+  const tail = othersKept ? CONFLICT.others : CONFLICT.end;
+  if (over.length === 0) return CONFLICT.lead + clause(lost, CONFLICT.notSaved, CONFLICT.notSavedMany) + tail;
+  if (lost.length === 0) return CONFLICT.lead + clause(over, CONFLICT.replaced, CONFLICT.replacedMany) + tail;
+  return CONFLICT.lead + clause(over, CONFLICT.replaced, CONFLICT.replacedMany) + CONFLICT.end + clause(lost, CONFLICT.notSaved, CONFLICT.notSavedMany) + tail;
 }
 
 /**

@@ -10,9 +10,10 @@ import { TEXT } from "./words.ts";
 
 export { TEXT };
 
-/** A message line: its text, hidden while it has nothing to say. */
-export function say(line: HTMLElement, text: string): void {
+/** A message line: its text, hidden while it has nothing to say; `plain` for a line that only informs (the text colour), else a failure's colour. */
+export function say(line: HTMLElement, text: string, plain = false): void {
   if (line.textContent !== text) line.textContent = text;
+  line.classList.toggle("plain", plain);
   line.hidden = text === "";
 }
 
@@ -46,7 +47,7 @@ export function thumbItem(step: Step, img: HTMLElement, n: number, total: number
   return { li, button: b };
 }
 
-/** A step's picture, made once: the app's own checked address, with nothing that loads it again. */
+/** A step's picture, made once: the app's own checked address (set now, or later by the caller when it is to be seen), with nothing that loads it again. */
 export function pictureOf(src: string, cls: string, broken: () => void, lazy = false): HTMLImageElement {
   const img = el("img", cls);
   img.alt = "";
@@ -54,7 +55,8 @@ export function pictureOf(src: string, cls: string, broken: () => void, lazy = f
   if (lazy) img.loading = "lazy";
   img.draggable = false;
   img.addEventListener("error", broken);
-  img.setAttribute("src", src);
+  // An address only when there is one: an empty one is never set (it would count as a failed picture).
+  if (src !== "") img.setAttribute("src", src);
   return img;
 }
 
@@ -165,4 +167,15 @@ export function editable(e: HTMLElement, o: EditableOpts): void {
   });
   e.addEventListener("input", changed);
   e.addEventListener("blur", () => o.blur?.());
+}
+
+/**
+ * The editor made visibly read-only (the plan refused a change, or the tour is gone): faded, its
+ * parts inert so no control takes an edit, nothing typed on any more, Publish off.
+ */
+export function makeReadOnly(ed: HTMLElement, parts: readonly HTMLElement[], publish: HTMLButtonElement): void {
+  ed.classList.add("ro");
+  for (const p of parts) p.setAttribute("inert", "");
+  ed.querySelectorAll<HTMLElement>("[contenteditable]").forEach((e) => e.setAttribute("contenteditable", "false"));
+  publish.disabled = true;
 }

@@ -20,16 +20,20 @@
 // textContent or an attribute set as a value; nothing is parsed as markup.
 import { TourCore, boxOf, cardClassName, cardInfoOf, clickOf, el, holeLook, mix, noteElements, onAccent, placeNotch, rgb, stepCardKids, type Avoid, type CardInfo } from "../player/draw.ts";
 import { ctaCorner, hotspotBox, type Rect } from "../player/layout.ts";
-import { createSaver, keyOf, type Answer, type Dropped, type Hold, type Saver, type Snapshot, type Target, type Write } from "./queue.ts";
+import { copyOf, createSaver, keyOf, type Answer, type Dropped, type Hold, type ReadResult, type ResolveWhy, type Saver, type Target, type Write } from "./queue.ts";
 import * as M from "./model.ts";
-import { TEXT, chapterItem, editable, limitInput, pictureOf, say, stepOfText, thumbItem } from "./view.ts";
-import { CONFLICT, conflictText, controlOf, refusedText } from "./words.ts";
+import { KEEPALIVE_BUDGET, cardLeft as cardLeftRule, cardTyped, emptyNotes, keepaliveFor, noteSlots, onStale, pictureStore, publisher, rebuildAfterResolve, releaseFocus, removeQuestionStands, resumeDecision, typedWaits, withTimeout, withoutField, withoutIndexes, type Focused } from "./rules.ts";
+import { TEXT, chapterItem, editable, limitInput, makeReadOnly, pictureOf, say, stepOfText, thumbItem } from "./view.ts";
+import { CONFLICT, REFUSED, changesText, conflictText, controlOf, refusedText } from "./words.ts";
+import { createHistory, fieldKey, typesText } from "./history.ts";
+import { announce, canDuplicate, changesView, copyThere, cutAfter, duplicateMessage, duplicateOutcome, keyDecision, messageAfterResolve, placeOf, previewDecision, rereadText } from "./decide.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
 type Question = { open(o: Record<string, unknown>): boolean; close(refocus: boolean): void; dismiss(): void; say(text: string): void; isOpen(): boolean };
 declare const Dash: {
   api(method: string, path: string, body?: unknown, opts?: { timeout?: number; keepalive?: boolean; terms?: "hold" }): Promise<DashAnswer>;
-  start(page: (who: unknown) => unknown): void;
+  start(page: (who: { accountId: string; workspaceId: string }) => unknown): void;
+  refresh(expected?: { accountId: string; workspaceId: string }): Promise<{ status: number; error: string; accountId: string; workspaceId: string; kept: boolean }>;
   failure(res: unknown): string;
   errorOf(res: unknown): string;
   signedOut(): void;
@@ -54,8 +58,6 @@ const DEFAULT_DIM = 60;
 const MAX_NOTES = 20;
 /** A publish is driven by at most this many requests, as on the Tours page. */
 const MAX_ROUNDS = 1000;
-/** The largest body sent with keepalive as the page is left (the browser's limit is 64 KB in all). */
-const KEEPALIVE_MAX = 60_000;
 const L = M.LIMITS;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -67,6 +69,12 @@ const tourId = match ? match[1] : "";
 const tourPath = `/api/v1/tours/${tourId}`;
 
 let draft: M.Draft | null = null;
+/** Who the page was opened for: saving resumes after a new sign-in only for the same account and workspace. */
+let who = { accountId: "", workspaceId: "" };
+/** Whether a stale session was already refreshed once for the writes held now. */
+let staleTried = false;
+/** What may still be kept alive as the page is left, in bytes. */
+let keepBudget = KEEPALIVE_BUDGET;
 /** The draft as last read, for the queue's resolve to start from. */
 let lastRead: M.Draft | null = null;
 let currentId = "";
@@ -74,22 +82,54 @@ let saver: Saver | null = null;
 let closed: "" | "plan" | "gone" = "";
 let everSaved = false;
 let published = false;
-/** Raised by each publish and its cancel, so a cancelled one changes nothing when it ends. */
-let publishRun = 0;
-let publishing = false;
-/** A publish is waiting for the saves to finish (it has not asked the server yet). */
-let publishWaiting = false;
 let tab: "step" | "tour" = "step";
 let leaving = false;
 let dragging = false;
+/** Raised by every rebuild: a drag that began before it ends without a write. */
+let dragGen = 0;
+/** The step "Remove this step?" was asked about. */
+let removeAsked = "";
 /** Edits being typed, by the key of what they change: saved once typing pauses. */
 const typing = new Map<string, { target: Target; body: Record<string, unknown>; timer: number }>();
 /** Resolved when the queue is next idle, or holds. */
 let idleWaiters: (() => void)[] = [];
-/** Each step's picture over the stage and in the strip, made once. */
-const pictures = new Map<string, HTMLImageElement>();
+/** Each step's picture, made once and fetched once it is to be seen (src/editor/rules.ts), and its small drawing in the strip. */
+const pictures = pictureStore((id) => {
+  const img = pictureOf("", "dp-shot", () => {
+    pictures.fail(id);
+    thumbs.get(id)?.classList.add("gone");
+    if (currentId === id) renderStage(true);
+  });
+  img.addEventListener("load", () => paintThumb(id));
+  return img;
+});
 const thumbs = new Map<string, HTMLCanvasElement>();
-const broken = new Set<string>();
+/** Shows a strip picture's step once its drawing comes into view (all at once where the browser cannot tell). */
+const seen = typeof IntersectionObserver === "function"
+  ? new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        const id = (e.target as HTMLElement).dataset.step ?? "";
+        const st = stepById(id);
+        if (st !== null) pictures.show(id, st.image);
+        seen?.unobserve(e.target);
+      }
+    }, { rootMargin: "200px" })
+  : null;
+/** Undo and Redo (src/editor/history.ts): the author's own edits in this page session, in memory only. */
+const history = createHistory();
+/** Every field's value as the history last saw it, by key: what an edit changed it from. */
+let shadow = new Map<string, unknown>();
+/** An undo or a redo being applied: its edits go to the queue as any edit, but are not recorded again. */
+let replaying = false;
+/** A duplicate on its way: the strip's changes wait for it. */
+let duplicating = false;
+/** Raised by every opening of the Publish dialog, so a late list of changes is not shown in another. */
+let changesRun = 0;
+/** A conflict sentence about a copy, kept when the next read again only says the changes were kept. */
+let pinned = "";
+/** Whether the field with the focus has been typed in since it got it (the browser's own undo goes first then). */
+let typedSinceFocus = false;
 /** The hint over the picture: one element of the page, moved into each step's frame. */
 let hintEl: HTMLElement | null = null;
 const hint = () => (hintEl ??= $("ed-hint"));
@@ -97,27 +137,51 @@ const hint = () => (hintEl ??= $("ed-hint"));
 // ---- Requests --------------------------------------------------------------------------------
 
 function api(method: string, path: string, body?: unknown): Promise<Answer> {
-  const keepalive = leaving && body !== undefined && JSON.stringify(body).length < KEEPALIVE_MAX;
-  return Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold", ...(keepalive ? { keepalive: true } : {}) }).then(
-    (res) => ({ status: res.status, data: res.data, retryAfter: res.retryAfter }),
-    () => ({ status: 0, data: null }),
+  const k = keepaliveFor(leaving, keepBudget, body);
+  const keep = k.keep;
+  keepBudget = k.left;
+  const asked = Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold", ...(keep ? { keepalive: true } : {}) }).then(
+    (res): Answer => ({ status: res.status, data: res.data, retryAfter: res.retryAfter }),
+    (): Answer => ({ status: 0, data: null }),
   );
+  // Where fetch cannot be given a timeout, the answer is not waited for longer either.
+  return withTimeout(asked, TIMEOUT_MS + 1000, { status: 0, data: null }, (ms, then) => void window.setTimeout(then, ms));
 }
 
 // ---- Reading the draft -----------------------------------------------------------------------
 
-/** The draft read again for the queue: its snapshot, or null (a gone tour closes the queue). */
-function readForQueue(): Promise<Snapshot | null> {
-  // What is being typed joins the queue first, so it is checked against the draft with the rest.
+/** The draft read again for the queue: its snapshot, a hold its refusal means, or null (no answer). */
+function readForQueue(): Promise<ReadResult> {
+  // What is being typed joins the queue first, so it is checked against the draft with the rest; so
+  // does the removal of an emptied card or note that has the focus (the rebuild that may follow lets
+  // go of the focus without the leave handlers). The removal is put on the page's own draft too, so
+  // page and queue agree when no rebuild follows (or the read gets no answer), and leaving the card
+  // later sends nothing more; an emptied note's element goes with it.
   flushAll();
-  return api("GET", `${tourPath}/draft`).then((res) => {
-    if (res.status === 404) {
-      saver?.close("gone");
-      return null;
+  const focus = focusedPart();
+  if (draft !== null && releaseFocus(draft, draft, focus, (w) => {
+    if (w.body.card === null) dropTypingField(w.target.stepId, "card");
+    flush(keyOf(w.target));
+    saver?.add(w);
+  }, () => {}).length > 0) {
+    if (focus?.kind === "card") emptied.delete(focus.stepId);
+    if (focus?.kind === "note" && noteAt.stepId === focus.stepId) {
+      noteAt.els[focus.index]?.remove();
+      noteAt = { stepId: focus.stepId, els: withoutIndexes(noteAt.els, [focus.index]) };
     }
+    renderStrip();
+    renderStepPanel();
+  }
+  return api("GET", `${tourPath}/draft`).then((res): ReadResult => {
+    // Only the API's own "no such tour" means gone; any other 404 holds.
+    if (res.status === 404) return { hold: (res.data as { detail?: unknown } | null)?.detail === "no such tour" ? "gone" : "failures", answer: res };
+    if (res.status === 401) return { hold: "signed_out", answer: res };
+    if (res.status === 403 && Dash.errorOf(res) === "terms_required") return { hold: "terms", answer: res };
+    if (res.status === 402) return { hold: "plan", answer: res };
     const d = res.status === 200 ? M.draftOf(tourId, res.data) : null;
     if (d === null) return null;
     lastRead = d;
+    retryPictures();
     return M.snapshotOf(d);
   });
 }
@@ -136,6 +200,7 @@ function open(): Promise<void> {
     published = isPublished(list);
     currentId = all[0].step.id;
     saver = createSaver(tourId, M.snapshotOf(d), hooks);
+    shadowFrom(d);
     $("ed").hidden = false;
     fitTop();
     renderAll();
@@ -161,24 +226,34 @@ function locked(): void {
 function readOnly(why: "plan" | "gone"): void {
   closed = why;
   dropTyping();
-  const ed = $("ed");
-  ed.classList.add("ro");
-  for (const id of ["ed-rail", "ed-props", "ed-strip", "ed-stage-wrap"]) $(id).setAttribute("inert", "");
-  ed.querySelectorAll<HTMLElement>("[contenteditable]").forEach((e) => e.setAttribute("contenteditable", "false"));
-  $<HTMLButtonElement>("ed-publish").disabled = true;
-  if (publishQ?.isOpen()) publishQ.close(false);
+  publish.cancel();
+  makeReadOnly($("ed"), ["ed-rail", "ed-props", "ed-strip", "ed-stage-wrap"].map((id) => $(id)), $<HTMLButtonElement>("ed-publish"));
+  // Nothing more can be saved, so nothing can be undone either; the preview of what was saved stays
+  // (it opens at once, nothing waiting), but a tour that is gone has nothing to show.
+  $<HTMLButtonElement>("ed-preview").disabled = why === "gone";
+  history.cut();
+  syncUndo();
   showState();
 }
 
 // ---- Saving ------------------------------------------------------------------------------------
 
-/** The part of the tour a dropped change is named by. */
-function partOf(d: M.Draft, t: Target): string {
-  if (t.kind === "settings") return CONFLICT.tour;
-  if (t.kind === "steps") return CONFLICT.order;
+/** The parts of the tour a dropped change is named by: the control and its step where it can ("Card on step 3"), else the step, the Tour tab or the order. */
+function partsOf(d: M.Draft, x: Dropped): string[] {
+  const t = x.target;
+  if (t.kind === "steps") {
+    // A removal is named by the step it removed, numbered as the draft read again has it.
+    const nums = x.fields.map((id) => (lastRead !== null ? M.stepNumber(lastRead, id) : 0)).filter((n) => n > 0);
+    return nums.length > 0 ? nums.map((n) => CONFLICT.removal + n) : [CONFLICT.order];
+  }
+  if (t.kind === "settings") return x.fields.length > 0 ? x.fields.map((f) => controlOf("settings", undefined, [f])) : [CONFLICT.tour];
   const n = M.stepNumber(d, t.stepId);
-  return n > 0 ? CONFLICT.step + n : CONFLICT.step.trim();
+  if (n === 0) return [CONFLICT.step.trim()];
+  return x.fields.length > 0 ? x.fields.map((f) => controlOf("step", undefined, [f]) + REFUSED.onStep + n) : [CONFLICT.step + n];
 }
+
+/** The page is being rebuilt after a resolve: a part's leaving sends nothing. */
+let refilling = false;
 
 const hooks = {
   send: (r: { method: string; path: string; body: Record<string, unknown> }) => api(r.method, r.path, r.body),
@@ -187,55 +262,107 @@ const hooks = {
   saved: () => {
     everSaved = true;
     published = false;
+    staleTried = false;
+    waitUntil = 0;
+    retryPictures();
   },
-  resolved: (kept: readonly Write[], dropped: readonly Dropped[]) => {
+  resolved: (kept: readonly Write[], dropped: readonly Dropped[], _snap: unknown, _why: ResolveWhy, rebuild: boolean) => {
     const before = draft;
     const fresh = lastRead;
     if (fresh === null) return;
-    // The draft as read again, with every change still on its way put back on it.
-    const d: M.Draft = JSON.parse(JSON.stringify(fresh));
-    for (const w of kept) M.applyWrite(d, w);
-    const parts = before === null ? [] : dropped.map((x) => partOf(before, x.target));
-    draft = d;
-    if (!M.allSteps(d).some((s) => s.step.id === currentId)) currentId = M.allSteps(d)[0]?.step.id ?? "";
-    const text = conflictText(parts);
-    say($("ed-message"), text);
-    if (publishQ?.isOpen()) {
-      // A publish still waiting for the saves stops here: the author sees what changed before publishing it.
-      if (publishWaiting) {
-        publishRun++;
-        publishWaiting = false;
-        publishBusy(false);
-      }
-      publishQ.say(text);
+    // The queue says whether the page is rebuilt: not only for a write found landed exactly at its
+    // revision + 1, nothing of it kept or dropped (the page already shows that draft).
+    if (!rebuild) return;
+    // Everything is rebuilt from the draft read again plus what is still on its way (src/editor/rules.ts):
+    // whatever has the focus is let go (its typing joined the queue before the read), an emptied card
+    // or note being queued for removal first, and no handler keeps a step, an index or an element
+    // across this (a drag under way ends).
+    refilling = true;
+    dragGen++;
+    dragging = false;
+    const parts = before === null ? [] : dropped.filter((x) => x.why !== "replaced").flatMap((x) => partsOf(before, x));
+    const replaced = before === null ? [] : dropped.filter((x) => x.why === "replaced").flatMap((x) => partsOf(before, x));
+    const r = rebuildAfterResolve(before, fresh, kept, [...typing.values()], currentId);
+    if (before !== null) {
+      releaseFocus(before, r.draft, focusedPart(), (w) => {
+        if (w.body.card === null) dropTypingField(w.target.stepId, "card");
+        // Taken out of the typing that waits for the same step first, then queued as a normal write.
+        flush(keyOf(w.target));
+        saver?.add(w);
+      }, () => (document.activeElement as HTMLElement | null)?.blur?.());
+    } else (document.activeElement as HTMLElement | null)?.blur?.();
+    window.setTimeout(() => (refilling = false), 0);
+    draft = r.draft;
+    currentId = r.currentId;
+    emptied.clear();
+    // The history goes once anything of it no longer applies to the draft as read again: no undo puts an old value over another editor's change.
+    const cut = historyFrom(r.draft);
+    // The page is rebuilt from the draft read again: nothing it shows has been typed in since.
+    typedSinceFocus = false;
+    // "Remove this step?" goes when the step it asked about is gone or no longer the one shown.
+    if (removeQ.isOpen() && !removeQuestionStands(removeAsked, currentId, stepById(removeAsked) !== null)) removeQ.dismiss();
+    // Pictures of steps no longer in the draft are let go.
+    for (const id of [...thumbs.keys()]) {
+      if (stepById(id) !== null) continue;
+      pictures.release(id);
+      const t = thumbs.get(id);
+      if (t) seen?.unobserve(t);
+      thumbs.delete(id);
     }
+    // A conflict about a copy keeps its own sentence when this read only says the changes were kept.
+    const said = conflictText(parts, replaced, kept.length > 0) + (r.removedStep > 0 ? TEXT.removedBefore + r.removedStep + TEXT.removedAfter : "");
+    const text = andThen(messageAfterResolve(pinned, said, parts.length + replaced.length + r.removedStep > 0), cut);
+    pinned = "";
+    say($("ed-message"), text);
+    publish.conflict(text);
     renderAll();
+    renderStage(true);
   },
   refused: (x: Dropped) => {
     if (draft === null) return;
-    // What the site refused goes back to what it has.
+    // What the site refused goes back to what it has, field by field (a merged object's part on its own); a refused order to the order it has.
     const k = keyOf(x.target);
-    const back: Record<string, unknown> = {};
-    for (const f of x.fields) back[f] = saver?.base(`${k}.${f}`);
-    if (x.fields.length > 0) M.applyWrite(draft, { target: x.target, body: back });
+    if (x.target.kind === "steps") {
+      const ids = saver?.base(k);
+      if (Array.isArray(ids)) M.applyWrite(draft, { target: x.target, body: { steps: [...ids] } });
+    } else {
+      const back: Record<string, unknown> = {};
+      // A copy: the page changes its draft in place, the queue's record must not change with it.
+      for (const f of x.fields) {
+        const top = f.split(".")[0];
+        const v = saver?.base(`${k}.${top}`);
+        back[top] = v === undefined ? null : JSON.parse(JSON.stringify(v));
+      }
+      if (x.fields.length > 0) M.applyWrite(draft, { target: x.target, body: back });
+    }
+    // An edit the site refused, and what was built on it, can no longer be undone.
+    const cut = historyFrom(draft);
     const n = x.target.kind === "step" ? M.stepNumber(draft, x.target.stepId) : 0;
-    say($("ed-message"), x.target.kind === "steps" || x.error === undefined || x.error === "" ? Dash.failure(null) : refusedText(controlOf(x.target.kind, x.error, x.fields), n));
+    say($("ed-message"), andThen(x.target.kind === "steps" || x.error === undefined || x.error === "" ? Dash.failure(null) : refusedText(controlOf(x.target.kind, x.error, x.fields), n), cut));
     renderAll();
   },
-  held: (why: Hold, a: Answer | null) => {
+  held: (why: Hold, a: Answer | null, waiting: number) => {
+    const lost = waiting > 0 ? TEXT.lastLost : "";
     if (why === "plan") {
       if (a !== null && Dash.errorOf(a) === "editor_not_in_plan") locked();
-      else say($("ed-message"), TEXT.ended);
+      else say($("ed-message"), TEXT.ended + lost);
       readOnly("plan");
     } else if (why === "gone") {
-      say($("ed-message"), TEXT.gone);
+      say($("ed-message"), TEXT.gone + lost);
       readOnly("gone");
     } else if (why === "stale_session") {
-      // Another account signed in in this browser: the dashboard's own way, the page loaded again (the browser asks first while a change waits).
-      Dash.reload();
+      // The anti-forgery value belongs to a session that is no longer this browser's: take the
+      // current one once and go on; never reload with changes waiting.
+      const once = onStale(staleTried);
+      staleTried = once.tried;
+      if (once.refresh) void resume(true);
     } else if (why === "signed_out") heldLine(TEXT.signedOut, TEXT.signIn, "/signin");
     else if (why === "terms") heldLine(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
     wakeWaiters();
+    showState();
+  },
+  waiting: (ms: number) => {
+    waitUntil = ms >= LONG_WAIT_MS ? Date.now() + ms : 0;
     showState();
   },
   state: () => {
@@ -259,14 +386,55 @@ function heldLine(text: string, link: string, href: string): void {
   $("ed-held").hidden = false;
 }
 
-/** Back on the page (its tab shown again, or focused): a held queue tries again. */
-function resume(): void {
-  if (saver === null) return;
+/**
+ * Back on the page (its tab shown again, or focused), or Try again: the session is read again
+ * first, since its anti-forgery value changes with a new sign-in. The same account and workspace
+ * go on saving (and pictures that failed are fetched again); another account does not, and the page
+ * says so, keeping everything on screen.
+ */
+function resume(force = false): Promise<void> {
+  if (saver === null) return Promise.resolve();
   const why = saver.why();
-  if (why === "signed_out" || why === "terms" || why === "failures") {
-    $("ed-held").hidden = true;
-    saver.retry();
+  if (!force && why !== "signed_out" && why !== "terms" && why !== "failures" && why !== "stale_session") return Promise.resolve();
+  // The account and workspace are compared before anything is sent again (src/editor/rules.ts, resumeDecision).
+  return Dash.refresh(who).then((r) => {
+    if (saver === null) return;
+    const next = resumeDecision(r, who);
+    if (next === "signed_out") heldLine(TEXT.signedOut, TEXT.signIn, "/signin");
+    else if (next === "terms") heldLine(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
+    else if (next === "other_account") {
+      $("ed-held").hidden = true;
+      say($("ed-message"), TEXT.otherAccount);
+    } else if (next === "resume") {
+      $("ed-held").hidden = true;
+      retryPictures();
+      saver.retry();
+    }
+    showState();
+  });
+}
+
+/** Pictures that failed, fetched again (after a save or a draft read went through, or on return). */
+function retryPictures(): void {
+  for (const id of pictures.retry()) {
+    thumbs.get(id)?.classList.remove("gone");
+    const st = stepById(id);
+    if (st !== null) {
+      pictures.show(id, st.image);
+      if (currentId === id) renderStage(true);
+    }
   }
+}
+
+/** A 429 asked to wait at least this long, in milliseconds, before the line says when saving goes on. */
+const LONG_WAIT_MS = 10_000;
+/** When saving goes on after a long wait (0: none). */
+let waitUntil = 0;
+
+/** "14:05", the time a long wait ends, as the clock on this computer shows it. */
+function clockOf(ms: number): string {
+  const d = new Date(ms);
+  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
 }
 
 let shownState = "";
@@ -284,7 +452,7 @@ function showState(): void {
     text = TEXT.notSaved;
     bad = true;
   } else if (typing.size > 0 || st === "saving") text = TEXT.saving;
-  else if (st === "retrying") text = TEXT.retrying;
+  else if (st === "retrying") text = waitUntil > Date.now() ? TEXT.waitBefore + clockOf(waitUntil) + TEXT.waitAfter : TEXT.retrying;
   else if (published) text = TEXT.published;
   else if (everSaved) text = TEXT.saved;
   const key = text + "|" + bad + "|" + why;
@@ -295,7 +463,7 @@ function showState(): void {
   line.classList.toggle("bad", bad);
   const retry = $("ed-retry");
   retry.textContent = TEXT.tryAgain;
-  retry.hidden = !(st === "stopped" || (st === "held" && why !== "stale_session"));
+  retry.hidden = !(st === "stopped" || (st === "held" && (why !== "stale_session" || staleTried)));
 }
 
 /** Sends a change now (merged into what waits), or once typing pauses. */
@@ -304,11 +472,16 @@ function change(target: Target, body: Record<string, unknown>, opts: { typed?: b
   published = false;
   // A message about an earlier change goes with the next one.
   say($("ed-message"), "");
+  pinned = "";
+  recordEdit(target, body);
   const key = keyOf(target);
   const held = typing.get(key);
+  // While the draft is read again, what is typed joins the queue at once, so it is checked against that draft with the rest.
+  if (opts.typed && !typedWaits(true, saver.reading())) opts = { ...opts, typed: false };
   if (opts.typed) {
     if (held) window.clearTimeout(held.timer);
-    const merged = held ? mergeTyped(target, held.body, body) : { ...body };
+    // A copy: the typing waiting never shares an object with the page's draft.
+    const merged = copyOf(held ? mergeTyped(target, held.body, body) : body);
     typing.set(key, { target, body: merged, timer: window.setTimeout(() => flush(key), TYPE_MS) });
     showState();
     return;
@@ -320,6 +493,123 @@ function change(target: Target, body: Record<string, unknown>, opts: { typed?: b
   }
   saver.add({ target, body, ...(opts.after ? { after: opts.after } : {}), ...(opts.paced ? { paced: true } : {}) });
   showState();
+}
+
+// ---- Undo and Redo ------------------------------------------------------------------------------
+
+/** The whole value a field has in the page's draft now (a copy), by its target and name; undefined when the step or chapter is not there. */
+function valueNow(t: Target, f: string): unknown {
+  if (draft === null) return undefined;
+  if (t.kind === "steps") return chapterById(t.chapterId)?.steps.map((s) => s.id);
+  if (t.kind === "settings") return copyOf((draft.settings as Record<string, unknown>)[f]);
+  const st = stepById(t.stepId);
+  return st === null ? undefined : copyOf((st as Record<string, unknown>)[f]);
+}
+
+/** The fields an edit changes, by name: a chapter's order is its one field, "steps". */
+const fieldsOf = (t: Target, body: Record<string, unknown>) => (t.kind === "steps" ? ["steps"] : Object.keys(body));
+
+/**
+ * An edit joins the history (src/editor/history.ts) as the whole value of each field it changed,
+ * before (as the history last saw it) and after (as the page's draft has it now: every edit sets
+ * the draft before it is sent). An undo or a redo being applied is not recorded again.
+ */
+function recordEdit(target: Target, body: Record<string, unknown>): void {
+  const before: Record<string, unknown> = {};
+  const after: Record<string, unknown> = {};
+  for (const f of fieldsOf(target, body)) {
+    const k = fieldKey(target, f);
+    const now = valueNow(target, f);
+    before[f] = copyOf(shadow.get(k));
+    after[f] = now;
+    shadow.set(k, copyOf(now));
+  }
+  if (!replaying) history.record(target, before, after, Date.now());
+  syncUndo();
+}
+
+/** Every field's value as the page's draft has it, by key, as the history last saw it. */
+function shadowFrom(d: M.Draft): void {
+  shadow = new Map(M.snapshotOf(d).values);
+}
+
+/**
+ * After the draft was read again, an edit refused or a copy made: when an entry no longer applies to
+ * `d` the whole history goes (src/editor/decide.ts, cutAfter), and the answer is the sentence that
+ * says so once ("" when nothing went); the history then starts again from `d`.
+ */
+function historyFrom(d: M.Draft): string {
+  const cut = cutAfter(history, M.snapshotOf(d).values);
+  shadowFrom(d);
+  syncUndo();
+  return cut;
+}
+
+/** A sentence, then another after a space ("" adds nothing). */
+const andThen = (a: string, b: string) => (b === "" ? a : a === "" ? b : a + " " + b);
+
+/** Undo and Redo are off in read-only, before the editor opens, and while a duplicate is on its way. */
+function syncUndo(): void {
+  const off = closed !== "" || saver === null || duplicating;
+  $<HTMLButtonElement>("ed-undo").disabled = off || !history.canUndo();
+  $<HTMLButtonElement>("ed-redo").disabled = off || !history.canRedo();
+}
+
+/**
+ * Undo or Redo: a new edit that sets each field the entry changed back to its value before (or
+ * again to its value after), through the same queue as any edit, so it is checked against the
+ * draft's revision and can itself meet a conflict. A chapter's order is set back only while it
+ * holds the same steps: an undo never adds or removes a step.
+ */
+function undoRedo(which: "undo" | "redo"): void {
+  if (saver === null || closed !== "" || draft === null || duplicating || removeQ.isOpen() || publishQ?.isOpen()) return;
+  // What is being typed is an edit of its own, and joins the history and the queue first.
+  flushAll();
+  const e = which === "undo" ? history.undo() : history.redo();
+  if (e === null) return syncUndo();
+  // Nothing changes out of sight: an entry of one step goes to that step first, one of the tour's settings opens the Tour tab.
+  const place = placeOf(e);
+  if (place.step !== null && stepById(place.step) !== null) go(place.step);
+  if (place.tab !== null) showTab(place.tab, false);
+  replaying = true;
+  try {
+    for (const p of which === "undo" ? [...e.parts].reverse() : e.parts) setValues(p.target, which === "undo" ? p.before : p.after, e.parts.length > 1);
+  } finally {
+    replaying = false;
+  }
+  if (!M.allSteps(draft).some((s) => s.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
+  renderAll();
+  syncUndo();
+  // A field it rewrote has not been typed in since: the page's undo goes on working there.
+  typedSinceFocus = false;
+  // What it did, in the message line, which a screen reader hears too.
+  say($("ed-message"), announce(which, e, (id) => (draft === null ? 0 : M.stepNumber(draft, id))), true);
+}
+
+/** Shows the This step or the Tour tab (set by wire). */
+let showTab: (which: "step" | "tour", focus: boolean) => void = () => undefined;
+
+/** Sets fields to values the history kept, as an edit. */
+function setValues(t: Target, values: Record<string, unknown>, paced = false): void {
+  if (draft === null) return;
+  if (t.kind === "steps") {
+    const ch = chapterById(t.chapterId);
+    const ids = values.steps;
+    const have = ch?.steps.map((s) => s.id) ?? [];
+    if (ch === null || !Array.isArray(ids) || ids.length !== have.length || !ids.every((id) => have.includes(id as string))) return;
+    const byId = new Map(ch.steps.map((s) => [s.id, s]));
+    return setSteps(ch, ids.map((id) => byId.get(id as string) as M.Step));
+  }
+  const body: Record<string, unknown> = {};
+  for (const f of Object.keys(values)) if (values[f] !== undefined) body[f] = copyOf(values[f]);
+  if (Object.keys(body).length === 0) return;
+  if (t.kind === "settings") return editSettings(body as Partial<M.Settings>);
+  const st = stepById(t.stepId);
+  if (st === null) return;
+  emptied.delete(st.id);
+  // A spotlight set again follows the tour's darkening when that is set again too.
+  // Many steps set back at once (Copy to all steps) are paced, as they were when made.
+  editStep(st, body as StepChange, { ...(body.spotlight !== undefined && body.spotlight !== null ? { after: ["settings"] } : {}), ...(paced ? { paced: true } : {}) });
 }
 
 /** Typing merged as the queue merges: the card's parts one level. */
@@ -344,6 +634,16 @@ function flush(key: string): void {
 
 function flushAll(): void {
   [...typing.keys()].forEach(flush);
+}
+
+/** Takes one field out of a step's typing (emptying the card drops its card typing, never the rest). */
+function dropTypingField(stepId: string, field: string): void {
+  const key = `step:${stepId}`;
+  const t = typing.get(key);
+  if (!t) return;
+  const rest = withoutField(t.body, field);
+  if (rest === null) dropTyping(key);
+  else t.body = rest;
 }
 
 function dropTyping(key?: string): void {
@@ -374,6 +674,17 @@ function editSettings(c: Partial<M.Settings>, typed = false): void {
   change({ kind: "settings" }, { ...c }, { typed });
 }
 
+/** A step of the draft as it is now, by id: every handler looks it up again, so none writes to a draft a conflict replaced. */
+function stepById(id: string): M.Step | null {
+  if (draft === null) return null;
+  for (const c of draft.chapters) for (const s of c.steps) if (s.id === id) return s;
+  return null;
+}
+
+function chapterById(id: string): M.Chapter | null {
+  return draft?.chapters.find((c) => c.id === id) ?? null;
+}
+
 function setSteps(ch: M.Chapter, steps: M.Step[]): void {
   const known = ch.steps.map((s) => s.id);
   ch.steps = steps;
@@ -381,10 +692,11 @@ function setSteps(ch: M.Chapter, steps: M.Step[]): void {
 }
 
 /** Resolves once nothing is waiting or in flight, or the queue holds. */
-function whenIdle(): Promise<void> {
+function whenIdle(): Promise<"idle" | "held"> {
   flushAll();
-  if (saver === null || !saver.busy() || saver.state() === "held" || saver.state() === "stopped" || saver.state() === "closed") return Promise.resolve();
-  return new Promise((resolve) => idleWaiters.push(resolve));
+  const held = () => (saver === null || saver.state() === "held" || saver.state() === "stopped" || saver.state() === "closed" ? "held" : "idle");
+  if (saver === null || !saver.busy() || held() === "held") return Promise.resolve(held());
+  return new Promise((resolve) => idleWaiters.push(() => resolve(held())));
 }
 
 // ---- The current step ---------------------------------------------------------------------------
@@ -445,28 +757,12 @@ function fit(st: M.Step): { w: number; h: number } {
   return { w: Math.max(1, Math.floor(st.width * k)), h: Math.max(1, Math.floor(st.height * k)) };
 }
 
-/** The step's picture: one element per step, made once and moved into the stage when it is the current step. */
-function pictureFor(st: M.Step): HTMLImageElement {
-  let img = pictures.get(st.id);
-  if (!img) {
-    const made = pictureOf(st.image, "dp-shot", () => {
-      broken.add(st.id);
-      thumbs.get(st.id)?.classList.add("gone");
-      if (currentId === st.id) renderStage(true);
-    });
-    made.addEventListener("load", () => paintThumb(st.id));
-    pictures.set(st.id, made);
-    img = made;
-  }
-  return img;
-}
-
-/** The step's picture over the stage, or the player's placeholder when it could not be loaded. */
+/** The step's picture over the stage (fetched now: it is to be seen), or the player's placeholder when it could not be loaded. */
 function shotOf(st: M.Step): HTMLElement {
-  return broken.has(st.id) ? el("div", "dp-missing", TEXT.missing) : pictureFor(st);
+  return pictures.failed(st.id) ? el("div", "dp-missing", TEXT.missing) : pictures.show(st.id, st.image);
 }
 
-/** The step's picture in the strip: a small drawing of the same picture, so the strip downloads nothing of its own. */
+/** The step's picture in the strip: a small drawing of the same picture, fetched once its place comes into view. */
 function thumbOf(st: M.Step): HTMLCanvasElement {
   let c = thumbs.get(st.id);
   if (!c) {
@@ -474,8 +770,11 @@ function thumbOf(st: M.Step): HTMLCanvasElement {
     c.width = 96;
     c.height = 60;
     c.setAttribute("aria-hidden", "true");
+    c.dataset.step = st.id;
     thumbs.set(st.id, c);
-    pictureFor(st);
+    pictures.get(st.id, st.image);
+    if (seen !== null) seen.observe(c);
+    else pictures.show(st.id, st.image);
     paintThumb(st.id);
   }
   return c;
@@ -483,7 +782,8 @@ function thumbOf(st: M.Step): HTMLCanvasElement {
 
 /** Draws a step's picture into its strip drawing, cropped to fill it, once the picture has loaded. */
 function paintThumb(stepId: string): void {
-  const img = pictures.get(stepId);
+  if (!pictures.has(stepId)) return;
+  const img = pictures.get(stepId, "");
   const c = thumbs.get(stepId);
   const g = c?.getContext("2d");
   if (!img || !c || !g || !img.complete || img.naturalWidth === 0) return;
@@ -593,7 +893,8 @@ function refresh(): void {
   if (!typingNote) {
     const notes = noteElements(st);
     p.layer.replaceChildren(notes.shapes, ...notes.texts.map((t) => t.el));
-    notes.texts.forEach((t) => noteHandle(st, t.index, t.el));
+    noteAt = { stepId: st.id, els: noteSlots(notes.texts, st.notes.length) };
+    notes.texts.forEach((t) => noteHandle(st.id, t.index, t.el));
   }
   p.ring.classList.toggle("pulse", s.theme.hotspot === "pulse");
   p.ring.classList.toggle("ed-ghost", s.theme.hotspot === "none");
@@ -602,7 +903,7 @@ function refresh(): void {
   p.cta.hidden = s.cta === null;
   if (s.cta !== null && p.cta.textContent !== s.cta.label) p.cta.textContent = s.cta.label;
   // The card, made again unless it is being typed on.
-  if (!p.card.contains(document.activeElement)) fillCard(st, here.at, here.chapter.steps.length);
+  if (!p.card.contains(document.activeElement)) fillCard(st.id, here.at, here.chapter.steps.length);
   placeMarks();
   placeCard();
 }
@@ -656,9 +957,40 @@ function placeMarks(): void {
 /** Card typing that waits: a card whose words are all gone stays (where it points, sits and its label) while it has the focus. */
 const emptied = new Set<string>();
 
-/** The card the player shows for the step, its words typed on in place; an empty one to type on when the step has none. */
-function fillCard(st: M.Step, at: number, n: number): void {
-  if (draft === null || parts === null) return;
+/** The notes this page emptied (typed empty here): only these are removed as a note is left. */
+const pageEmptied = new WeakSet<object>();
+
+/** The current step's note elements by note index, as last drawn (src/editor/rules.ts, noteSlots): every note handler finds its index here when it is used. */
+let noteAt: { stepId: string; els: (HTMLElement | null)[] } = { stepId: "", els: [] };
+
+/** What has the focus, for a rebuild letting go of it: the current step's card or one of its notes. */
+function focusedPart(): Focused {
+  const a = document.activeElement as HTMLElement | null;
+  if (parts === null || a === null) return null;
+  if (parts.card.contains(a)) return { kind: "card", stepId: parts.stepId, emptied: emptied.has(parts.stepId) };
+  if (parts.layer.contains(a)) return { kind: "note", stepId: parts.stepId, index: noteAt.stepId === parts.stepId ? noteAt.els.indexOf(a) : -1 };
+  return null;
+}
+
+/** A step's emptied notes go as a note is left, never the one being typed in; the elements' indexes follow. Answers whether any went. */
+function dropEmptyNotes(stepId: string, keep: HTMLElement | null): boolean {
+  const st = stepById(stepId);
+  if (st === null) return false;
+  const slots = noteAt.stepId === stepId ? noteAt.els : [];
+  // Only notes this page emptied: an empty note another editor is in the middle of typing stays.
+  const gone = emptyNotes(st.notes.map((n) => n.text), slots, keep, st.notes.map((n) => pageEmptied.has(n)));
+  if (gone.length === 0) return false;
+  for (const i of gone) slots[i]?.remove();
+  st.notes = withoutIndexes(st.notes, gone);
+  if (noteAt.stepId === stepId) noteAt = { stepId, els: withoutIndexes(slots, gone) };
+  editStep(st, { notes: st.notes.slice() });
+  return true;
+}
+
+/** The card the player shows for the step, its words typed on in place; an empty one to type on when the step has none. Its handlers look the step up by id. */
+function fillCard(stepId: string, at: number, n: number): void {
+  const st = stepById(stepId);
+  if (draft === null || parts === null || st === null) return;
   const card = parts.card;
   const s = draft.settings;
   const has = st.card !== null;
@@ -695,61 +1027,59 @@ function fillCard(st: M.Step, at: number, n: number): void {
   const blurCard = () =>
     window.setTimeout(() => {
       if (card.contains(document.activeElement)) return;
-      cardLeft(st);
+      if (!refilling) cardLeft(stepId);
       refresh();
     }, 0);
-  if (title !== null && !compact) editable(title, { label: TEXT.title, multi: false, max: L.cardTitle, raw: () => (emptied.has(st.id) ? "" : st.card?.title ?? ""), put: (v) => cardText(st, "title", v, title!, body), blur: blurCard });
-  if (body !== null) editable(body, { label: TEXT.text, multi: true, max: L.cardBody, raw: () => (emptied.has(st.id) ? "" : st.card?.body ?? ""), put: (v) => cardText(st, "body", v, title, body!), blur: blurCard });
-  editable(next, { label: TEXT.label, multi: false, max: L.nextLabel, raw: () => st.card?.next_label ?? TEXT.next, put: (v) => cardLabel(st, v), blur: blurCard });
+  const textOf = (e: HTMLElement | null) => (e !== null ? (e.innerText ?? e.textContent ?? "") : "");
+  const raw = (f: "title" | "body") => () => (emptied.has(stepId) ? "" : (stepById(stepId)?.card?.[f] ?? ""));
+  if (title !== null && !compact) editable(title, { label: TEXT.title, multi: false, max: L.cardTitle, raw: raw("title"), put: (v) => cardText(stepId, "title", v, textOf(body)), blur: blurCard });
+  if (body !== null) editable(body, { label: TEXT.text, multi: true, max: L.cardBody, raw: raw("body"), put: (v) => cardText(stepId, "body", v, textOf(title)), blur: blurCard });
+  editable(next, { label: TEXT.label, multi: false, max: L.nextLabel, raw: () => stepById(stepId)?.card?.next_label ?? TEXT.next, put: (v) => cardLabel(stepId, v), blur: blurCard });
 }
 
-/** A card's title or body typed: only that part is sent (the server merges it into the card it has); a card is made whole the first time. */
-function cardText(st: M.Step, f: "title" | "body", v: string, title: HTMLElement | null, body: HTMLElement | null): void {
-  const otherEl = f === "title" ? body : title;
-  const other = otherEl !== null ? (otherEl.innerText ?? otherEl.textContent ?? "").trim() : "";
-  const text = f === "title" ? M.oneLine(v, L.cardTitle) : M.multiLine(v, L.cardBody);
+/** A card's title or body typed (src/editor/rules.ts, cardTyped): only that part is sent while the server has the card; every word gone waits until the card is left. */
+function cardText(stepId: string, f: "title" | "body", v: string, other: string): void {
+  const st = stepById(stepId);
+  if (st === null) return;
   placeCard();
-  if (text.trim() === "" && other === "") {
-    // Every word gone while it is typed on: the card stays as it is until the card is left.
-    emptied.add(st.id);
-    dropTyping(`step:${st.id}`);
+  const onServer = saver?.base(`step:${stepId}.card`) ?? null;
+  const got = cardTyped(st.card, st.click, onServer !== null, emptied.has(stepId), f, v, other);
+  if (got.kind === "hold") {
+    emptied.add(stepId);
+    // Only the card's typing waits; the step's notes and other fields go on.
+    dropTypingField(stepId, "card");
     showState();
     return;
   }
-  const wasEmptied = emptied.delete(st.id);
-  const onServer = saver?.base(`step:${st.id}.card`) ?? null;
-  if (st.card === null) {
-    const made = M.cardWith(null, st.click, { [f]: text });
-    if (made !== null) editStep(st, { card: made }, { typed: true });
-    return;
-  }
-  st.card = { ...st.card, [f]: text };
-  if (wasEmptied) st.card = { ...st.card, [f === "title" ? "body" : "title"]: f === "title" ? M.multiLine(other, L.cardBody) : M.oneLine(other, L.cardTitle) };
-  const partOnly = onServer !== null && !wasEmptied;
-  change({ kind: "step", stepId: st.id }, { card: partOnly ? { [f]: text } : { ...st.card } }, { typed: true });
+  emptied.delete(stepId);
+  st.card = got.card;
+  change({ kind: "step", stepId }, got.body, { typed: true });
 }
 
-function cardLabel(st: M.Step, v: string): void {
-  if (st.card === null) return;
+function cardLabel(stepId: string, v: string): void {
+  const st = stepById(stepId);
+  if (st === null || st.card === null) return;
   const label = M.oneLine(v, L.nextLabel);
   placeCard();
   if (label.trim() === "") return;
   editCard(st, { next_label: label }, { typed: true });
 }
 
-/** The card left: every word gone removes it, once; an empty label is "Next" again. */
-function cardLeft(st: M.Step): void {
-  if (st.card === null) return;
-  if (emptied.has(st.id)) {
-    emptied.delete(st.id);
-    dropTyping(`step:${st.id}`);
+/** The card left (src/editor/rules.ts, cardLeft): every word gone removes it, once; an empty label is "Next" again. */
+function cardLeft(stepId: string): void {
+  const st = stepById(stepId);
+  if (st === null) return;
+  const send = cardLeftRule(st.card, emptied.has(stepId));
+  emptied.delete(stepId);
+  if (send !== null && send.card === null) {
+    dropTypingField(stepId, "card");
     editStep(st, { card: null });
     renderStepPanel();
     renderStrip();
     return;
   }
-  if (st.card.next_label.trim() === "") editCard(st, { next_label: TEXT.next });
-  flush(`step:${st.id}`);
+  if (send !== null) editCard(st, send.card);
+  flush(`step:${stepId}`);
 }
 
 /** Where the card sits, as the player places it after the zoom: clear of the spotlight or the spot it points at, docked under a picture too small; and the always-on button in a free corner. */
@@ -842,8 +1172,19 @@ function draggable(e: HTMLElement, move: (dx: number, dy: number, at: M.Point) =
     const sx = ev.clientX;
     const sy = ev.clientY;
     let moved = false;
+    // A rebuild under way of the drag ends it: nothing from this press is put on the page or sent.
+    const gen = dragGen;
     e.setPointerCapture(ev.pointerId);
+    const stale = () => {
+      if (gen === dragGen) return false;
+      e.removeEventListener("pointermove", onMove);
+      e.removeEventListener("pointerup", onUp);
+      e.removeEventListener("pointercancel", onUp);
+      dragging = false;
+      return true;
+    };
     const onMove = (m: PointerEvent) => {
+      if (stale()) return;
       if (!moved && Math.hypot(m.clientX - sx, m.clientY - sy) < DRAG_PX) return;
       if (!moved) {
         moved = true;
@@ -854,6 +1195,7 @@ function draggable(e: HTMLElement, move: (dx: number, dy: number, at: M.Point) =
       if (p !== null) move(p.x - start.x, p.y - start.y, p);
     };
     const onUp = () => {
+      if (stale()) return;
       e.removeEventListener("pointermove", onMove);
       e.removeEventListener("pointerup", onUp);
       e.removeEventListener("pointercancel", onUp);
@@ -992,29 +1334,49 @@ function cardHandle(card: HTMLElement): void {
   });
 }
 
-/** A note: typed on in place, dragged to move, or moved with Alt and the arrow keys; emptied, it goes when it is left. */
-function noteHandle(st: M.Step, index: number, e: HTMLElement): void {
-  const n = st.notes[index];
+/**
+ * A note: typed on in place, dragged to move, or moved with Alt and the arrow keys; emptied, it goes
+ * when it is left. Its handlers look the step up by id and the note's index up by the element's
+ * place among the step's note elements at the time of use (another note removed meanwhile moves it).
+ */
+function noteHandle(stepId: string, drawnAt: number, e: HTMLElement): void {
+  const first = stepById(stepId);
+  if (first === null) return;
+  const n = first.notes[drawnAt];
   e.classList.add("ed-note");
   e.setAttribute("aria-keyshortcuts", "Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown");
-  const save = (typed: boolean) => editStep(st, { notes: st.notes.slice() }, { typed });
+  const save = (typed: boolean) => {
+    const st = stepById(stepId);
+    if (st !== null) editStep(st, { notes: st.notes.slice() }, { typed });
+  };
+  const index = () => (noteAt.stepId === stepId ? noteAt.els.indexOf(e) : -1);
+  const note = () => {
+    const i = index();
+    return i < 0 ? undefined : stepById(stepId)?.notes[i];
+  };
+  const put = (m: M.Note) => {
+    const st = stepById(stepId);
+    const i = index();
+    if (st !== null && i >= 0) st.notes[i] = m;
+  };
   editable(e, {
     label: n.kind === "bubble" ? TEXT.bubble : TEXT.text,
     multi: true,
     max: L.noteText,
-    raw: () => st.notes[index]?.text ?? "",
+    raw: () => note()?.text ?? "",
     put: (v) => {
-      const cur = st.notes[index];
+      const cur = note();
       if (!cur) return;
-      st.notes[index] = { ...cur, text: M.noteText(v) };
-      if (st.notes[index].text.trim() !== "") save(true);
+      const m = { ...cur, text: M.noteText(v) };
+      put(m);
+      if (m.text.trim() !== "") save(true);
+      else pageEmptied.add(m);
     },
     blur: () =>
       window.setTimeout(() => {
-        const cur = st.notes[index];
-        if (cur && cur.text.trim() === "") {
-          st.notes.splice(index, 1);
-          save(false);
+        // Every emptied note of the step goes, except one being typed in now (its element and index with it).
+        const typingIn = parts !== null && parts.layer.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+        if (!refilling && dropEmptyNotes(stepId, typingIn)) {
           renderStrip();
           renderStepPanel();
         }
@@ -1025,10 +1387,10 @@ function noteHandle(st: M.Step, index: number, e: HTMLElement): void {
   draggable(
     e,
     (dx, dy) => {
-      if (from === null) from = st.notes[index] ?? null;
+      if (from === null) from = note() ?? null;
       if (from === null) return;
       const m = M.moveNote(from, dx, dy);
-      st.notes[index] = m;
+      put(m);
       e.style.left = m.x + "%";
       e.style.top = m.y + "%";
     },
@@ -1044,12 +1406,13 @@ function noteHandle(st: M.Step, index: number, e: HTMLElement): void {
   e.addEventListener("keydown", (ev) => {
     if (!ev.altKey) return;
     const d = arrow(ev);
-    const cur = st.notes[index];
+    const cur = note();
     if (d === null || !cur) return;
     ev.preventDefault();
-    st.notes[index] = M.moveNote(cur, d[0], d[1]);
-    e.style.left = st.notes[index].x + "%";
-    e.style.top = st.notes[index].y + "%";
+    const m = M.moveNote(cur, d[0], d[1]);
+    put(m);
+    e.style.left = m.x + "%";
+    e.style.top = m.y + "%";
     save(true);
   });
 }
@@ -1062,8 +1425,12 @@ function addSpotlight(): void {
   if (st.spotlight === null) {
     // A spotlight needs the tour's darkening: given first, and the step's write waits for it.
     const needs = draft.settings.spotlight_dim === null;
-    if (needs) editSettings({ spotlight_dim: DEFAULT_DIM });
-    editStep(st, { spotlight: M.newSpotlight(st.click) }, needs ? { after: ["settings"] } : {});
+    // One entry of the history: an undo takes the spotlight away, then the darkening it brought.
+    history.batch(() => {
+      if (needs) editSettings({ spotlight_dim: DEFAULT_DIM });
+      editStep(st, { spotlight: M.newSpotlight(st.click) }, needs ? { after: ["settings"] } : {});
+    }, Date.now());
+    syncUndo();
     refresh();
     renderTourPanel();
   }
@@ -1073,6 +1440,10 @@ function addSpotlight(): void {
 function addNote(kind: "text" | "bubble"): void {
   const st = current();
   if (st === null || st.notes.length >= MAX_NOTES) return;
+  // A note being typed in is let go first, so the layer is drawn again with the new one; an emptied
+  // one goes now, before the new note is sent (its own leave handler then finds nothing to do).
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  dropEmptyNotes(st.id, null);
   st.notes = [...st.notes, M.newNote(kind, TEXT.text)];
   editStep(st, { notes: st.notes.slice() });
   refresh();
@@ -1161,7 +1532,7 @@ function renderStrip(): void {
     if (movingId === s.step.id) button.classList.add("moving");
     button.addEventListener("click", () => {
       if (thumbDragged) return;
-      if (movingId !== "") return dropMoving(s.chapter, s.step);
+      if (movingId !== "") return dropMoving(s.chapter.id, s.step.id);
       go(s.step.id);
     });
     button.addEventListener("keydown", (ev) => {
@@ -1173,22 +1544,40 @@ function renderStrip(): void {
       }
       if (!ev.altKey || (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight")) return;
       ev.preventDefault();
-      reorder(s.chapter, s.at, s.at + (ev.key === "ArrowLeft" ? -1 : 1));
+      const ch = chapterById(s.chapter.id);
+      const at = ch ? ch.steps.findIndex((x) => x.id === s.step.id) : -1;
+      if (ch && at >= 0) reorder(ch, at, at + (ev.key === "ArrowLeft" ? -1 : 1));
       focusThumb(s.step.id);
     });
-    thumbDrag(button, s.chapter, s.step);
+    thumbDrag(button, s.chapter.id, s.step.id);
     items.push(li);
   });
   list.replaceChildren(...items);
-  $<HTMLButtonElement>("ed-remove").disabled = here.chapter.steps.length <= 1;
+  // The current step's picture is scrolled into the strip's view when the step changes.
+  if (stripShown !== currentId) {
+    stripShown = currentId;
+    const cur = list.querySelector<HTMLElement>(`.th[data-step="${currentId}"]`);
+    const li = cur?.parentElement;
+    if (li) {
+      const left = li.offsetLeft;
+      const right = left + li.offsetWidth;
+      if (left < list.scrollLeft) list.scrollLeft = left - 4;
+      else if (right > list.scrollLeft + list.clientWidth) list.scrollLeft = right - list.clientWidth + 4;
+    }
+  }
+  $<HTMLButtonElement>("ed-remove").disabled = here.chapter.steps.length <= 1 || duplicating;
+  // Off while a copy is on its way, and ahead of time once the draft has as many steps as a tour can publish.
+  $<HTMLButtonElement>("ed-duplicate").disabled = duplicating || !canDuplicate(all.length);
 }
 
+/** The step whose picture the strip last scrolled into view. */
+let stripShown = "";
 let thumbDragged = false;
 /** A step picked up by a long press (on a touch screen), to be put where the next step tapped is. */
 let movingId = "";
 
 /** A step dragged along the strip with a mouse lands where it is let go; a finger swipes the strip, and a long press picks a step up. */
-function thumbDrag(b: HTMLButtonElement, ch: M.Chapter, st: M.Step): void {
+function thumbDrag(b: HTMLButtonElement, chapterId: string, stepId: string): void {
   b.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0 || closed !== "") return;
     if (ev.pointerType === "touch") {
@@ -1196,7 +1585,7 @@ function thumbDrag(b: HTMLButtonElement, ch: M.Chapter, st: M.Step): void {
       let still = true;
       const timer = window.setTimeout(() => {
         if (!still) return;
-        movingId = movingId === st.id ? "" : st.id;
+        movingId = movingId === stepId ? "" : stepId;
         thumbDragged = true;
         window.setTimeout(() => (thumbDragged = false), 600);
         renderStrip();
@@ -1233,11 +1622,13 @@ function thumbDrag(b: HTMLButtonElement, ch: M.Chapter, st: M.Step): void {
       if (!moved) return;
       thumbDragged = true;
       window.setTimeout(() => (thumbDragged = false), 0);
+      const ch = chapterById(chapterId);
+      if (ch === null) return;
       const middles = ch.steps.map((s) => {
         const x = document.querySelector<HTMLElement>(`#ed-thumbs .th[data-step="${s.id}"]`);
         return x ? x.getBoundingClientRect().left + x.getBoundingClientRect().width / 2 : 0;
       });
-      const from = ch.steps.findIndex((s) => s.id === st.id);
+      const from = ch.steps.findIndex((s) => s.id === stepId);
       reorder(ch, from, M.dropIndex(middles, u.clientX, from));
     };
     b.addEventListener("pointermove", onMove);
@@ -1247,18 +1638,20 @@ function thumbDrag(b: HTMLButtonElement, ch: M.Chapter, st: M.Step): void {
 }
 
 /** The step picked up goes where the tapped one is, in its chapter; tapped itself, it is put down. */
-function dropMoving(ch: M.Chapter, target: M.Step): void {
-  const from = ch.steps.findIndex((s) => s.id === movingId);
-  const to = ch.steps.findIndex((s) => s.id === target.id);
+function dropMoving(chapterId: string, targetId: string): void {
+  const ch = chapterById(chapterId);
+  const from = ch ? ch.steps.findIndex((s) => s.id === movingId) : -1;
+  const to = ch ? ch.steps.findIndex((s) => s.id === targetId) : -1;
   const id = movingId;
   movingId = "";
-  if (from >= 0 && to >= 0 && from !== to) reorder(ch, from, to);
+  if (ch && from >= 0 && to >= 0 && from !== to) reorder(ch, from, to);
   else renderStrip();
   focusThumb(id);
 }
 
 function reorder(ch: M.Chapter, from: number, to: number): void {
-  if (to < 0 || to >= ch.steps.length || from === to || closed !== "") return;
+  // While a duplicate is on its way the order waits: a list sent meanwhile would not name the copy.
+  if (to < 0 || to >= ch.steps.length || from === to || closed !== "" || duplicating) return;
   setSteps(ch, M.moved(ch.steps, from, to));
   renderStrip();
   refresh();
@@ -1284,13 +1677,16 @@ let publishQ: Question | null = null;
 
 function askRemove(): void {
   const here = located();
-  if (here === null || here.chapter.steps.length <= 1 || removeQ.isOpen() || publishQ?.isOpen() || closed !== "") return;
+  if (here === null || here.chapter.steps.length <= 1 || removeQ.isOpen() || publishQ?.isOpen() || closed !== "" || duplicating) return;
+  removeAsked = here.step.id;
   removeQ.open({ focus: "remove-keep", fallback: "ed-remove" });
 }
 
 function removeStep(): void {
   const here = located();
-  if (here === null || here.chapter.steps.length <= 1 || saver === null) return removeQ.close(true);
+  // Only the step the question was asked about, and only while it is the one shown.
+  if (here === null || !removeQuestionStands(removeAsked, here.step.id, stepById(removeAsked) !== null)) return removeQ.dismiss();
+  if (here.chapter.steps.length <= 1 || saver === null) return removeQ.close(true);
   const gone = here.step.id;
   // What was being typed on it goes with it, and nothing about it is sent from now on.
   dropTyping(`step:${gone}`);
@@ -1299,6 +1695,14 @@ function removeStep(): void {
   const next = steps[Math.min(here.at, steps.length - 1)];
   setSteps(here.chapter, steps);
   saver.removeStep(gone);
+  // Its picture is deleted on the server, so the removal cannot be undone, and nothing before it can.
+  history.cut();
+  syncUndo();
+  // Its picture is let go.
+  pictures.release(gone);
+  const t = thumbs.get(gone);
+  if (t) seen?.unobserve(t);
+  thumbs.delete(gone);
   currentId = next.id;
   removeQ.close(false);
   renderAll();
@@ -1309,24 +1713,272 @@ function removeStep(): void {
 function copyToAll(): void {
   const st = current();
   if (st === null || draft === null) return;
-  for (const { step } of M.allSteps(draft)) {
-    if (step.id === st.id) continue;
-    const c: StepChange = {};
-    if (step.zoom !== st.zoom) c.zoom = st.zoom;
-    if (step.advance !== st.advance) c.advance = st.advance;
-    if (Object.keys(c).length > 0) editStep(step, c, { paced: true });
-    if (step.card !== null && st.card !== null && step.card.placement !== st.card.placement) editCard(step, { placement: st.card.placement }, { paced: true });
-  }
+  const all = M.allSteps(draft);
+  // One entry of the history: one undo gives every step back what it had.
+  history.batch(() => {
+    for (const { step } of all) {
+      if (step.id === st.id) continue;
+      const c: StepChange = {};
+      if (step.zoom !== st.zoom) c.zoom = st.zoom;
+      if (step.advance !== st.advance) c.advance = st.advance;
+      if (Object.keys(c).length > 0) editStep(step, c, { paced: true });
+      if (step.card !== null && st.card !== null && step.card.placement !== st.card.placement) editCard(step, { placement: st.card.placement }, { paced: true });
+    }
+  }, Date.now(), $("ed-copy").textContent ?? undefined);
+  syncUndo();
   renderStrip();
 }
 
+// ---- Duplicate --------------------------------------------------------------------------------------
+
+/**
+ * Duplicate (card W1c): the server makes the copy (POST .../steps/{id}/duplicate), right after the
+ * step, sharing its picture file. It is sent once every edit before it is saved, with the revision
+ * those left, while new writes wait (as for a publish), so it is checked against the draft like any
+ * edit. Each answer leads to one action (src/editor/decide.ts, duplicateOutcome). The copy then joins
+ * the page and the queue's record of what the server has; Undo, Redo and the strip's other changes
+ * wait for it. A duplicate is not undone (Remove step removes the copy). Focus goes to the copy's
+ * picture in the strip when it is made, else back to Duplicate.
+ */
+function duplicateStep(): void {
+  const here = located();
+  if (here === null || draft === null || saver === null || closed !== "" || duplicating || removeQ.isOpen() || publishQ?.isOpen()) return;
+  if (!canDuplicate(M.allSteps(draft).length)) return say($("ed-message"), TEXT.tooManySteps);
+  const sourceId = here.step.id;
+  const chapterId = here.chapter.id;
+  const n = here.index + 1;
+  const before = new Set(here.chapter.steps.map((x) => x.id));
+  const source = { id: here.step.id, width: here.step.width, height: here.step.height, card: copyOf(here.step.card) };
+  duplicating = true;
+  say($("ed-message"), "");
+  renderStrip();
+  syncUndo();
+  const done = (focusCopy = false) => {
+    duplicating = false;
+    renderAll();
+    syncUndo();
+    if (focusCopy) return focusThumb(currentId);
+    // Back to Duplicate; in read-only (or with it off) to a control that is on.
+    const dup = $<HTMLButtonElement>("ed-duplicate");
+    const preview = $<HTMLButtonElement>("ed-preview");
+    (closed === "" && !dup.disabled ? dup : !preview.disabled ? preview : (document.querySelector<HTMLElement>(".ed-top .back") ?? preview)).focus();
+  };
+  void whenIdle().then((got) => {
+    const s = saver;
+    if (s === null || closed !== "") return done();
+    if (got === "held") {
+      say($("ed-message"), TEXT.notSaved);
+      return done();
+    }
+    s.hold(true);
+    return api("POST", `${tourPath}/steps/${sourceId}/duplicate`, { revision: s.revision() }).then((res) => {
+      let outcome = duplicateOutcome(res);
+      if (outcome === "made") {
+        if (duplicated(s, chapterId, res)) {
+          s.hold(false);
+          say($("ed-message"), duplicateCut, true);
+          return done(true);
+        }
+        // A 201 the page cannot use: as a lost answer, the draft read again says whether the copy is there.
+        outcome = "reread";
+      }
+      if (outcome === "reread") return duplicateReread(s, chapterId, source, before, n).then((made) => done(made));
+      if (outcome === "conflict") return duplicateConflict(s, n).then(() => done());
+      s.hold(false);
+      if (outcome === "gone") s.close("gone");
+      else if (outcome === "plan") {
+        locked();
+        s.close("plan");
+      } else if (outcome === "ended") s.close("plan");
+      else if (outcome === "signed_out") heldLine(TEXT.signedOut, TEXT.signIn, "/signin");
+      else if (outcome === "terms") heldLine(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
+      else say($("ed-message"), duplicateMessage(outcome) ?? Dash.failure(res.status === 0 ? null : res));
+      done();
+    });
+  });
+}
+
+/** What making the copy cut from the history, said after it ("" for nothing). */
+let duplicateCut = "";
+
+/**
+ * The copy made: its chapter as the server answered it, checked by the model's own rules, joins the
+ * page (each step that was here kept as the page has it, with what is still on its way) and the
+ * queue's record of the server (the revision the copy made, the copy's fields, the chapter's order),
+ * keeping every write that waits. False when the answer is not of its shape.
+ */
+function duplicated(s: Saver, chapterId: string, res: Answer): boolean {
+  duplicateCut = "";
+  if (draft === null) return false;
+  const data = res.data !== null && typeof res.data === "object" ? (res.data as Record<string, unknown>) : {};
+  const checked = M.draftOf(tourId, { revision: data.revision, title: draft.title, logo: draft.logo, logo_image: draft.logo_image, settings: draft.settings, chapters: [data.chapter] });
+  const copyId = data.step !== null && typeof data.step === "object" ? (data.step as { id?: unknown }).id : undefined;
+  const ch = chapterById(chapterId);
+  const fresh = checked?.chapters[0];
+  const made = fresh?.steps.find((x) => x.id === copyId);
+  if (checked === null || ch === null || fresh === undefined || fresh.id !== chapterId || made === undefined) return false;
+  const byId = new Map(ch.steps.map((x) => [x.id, x]));
+  if (!fresh.steps.every((x) => x.id === made.id || byId.has(x.id)) || fresh.steps.length !== ch.steps.length + 1) return false;
+  ch.steps = fresh.steps.map((x) => byId.get(x.id) ?? x);
+  const local = M.snapshotOf(draft);
+  const values = new Map<string, unknown>();
+  for (const [k, v] of local.values) {
+    const b = s.base(k);
+    values.set(k, b !== undefined ? copyOf(b) : v);
+  }
+  for (const f of M.STEP_FIELDS) values.set(`step:${made.id}.${f}`, copyOf(made[f]));
+  values.set(`steps:${chapterId}`, fresh.steps.map((x) => x.id));
+  const waiting = s.pending().map((w) => copyOf(w));
+  s.reset({ revision: checked.revision, values, steps: local.steps, chapters: local.chapters });
+  for (const w of waiting) s.add(w);
+  currentId = made.id;
+  duplicateCut = historyFrom(draft);
+  return true;
+}
+
+/**
+ * No answer came, or one the page cannot use: the draft is read again and shown (with nothing
+ * waiting it becomes the queue's start too; with writes waiting they are put back on it and meet the
+ * change themselves), and the page says plainly whether the copy is there: the step right after the
+ * source, new to the page, with the source's picture size and card (src/editor/decide.ts, copyThere);
+ * otherwise it was not made, and the sentence says to try again. Resolves whether it is there.
+ */
+function duplicateReread(s: Saver, chapterId: string, source: { id: string; width: number; height: number; card: unknown }, before: ReadonlySet<string>, n: number): Promise<boolean> {
+  return readForQueue().then((got) => {
+    if (got === null || "hold" in got || lastRead === null) {
+      say($("ed-message"), Dash.failure(null));
+      s.hold(false);
+      return false;
+    }
+    const fresh = lastRead.chapters.find((c) => c.id === chapterId);
+    const found = copyThere(fresh?.steps ?? [], source, before);
+    if (s.pending().length === 0 && typing.size === 0) {
+      s.reset(got);
+      draft = copyOf(lastRead);
+    } else draft = rebuildAfterResolve(draft, lastRead, s.pending(), [...typing.values()], currentId).draft;
+    if (found.id !== null) currentId = found.id;
+    if (!M.allSteps(draft).some((x) => x.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
+    const cut = historyFrom(draft);
+    renderStage(true);
+    // "Was made" only informs; "was not made" is a failure.
+    say($("ed-message"), andThen(rereadText(n, found.there), cut), found.there);
+    s.hold(false);
+    flushAll();
+    return found.there;
+  });
+}
+/**
+ * A duplicate that met a change made somewhere else: nothing was copied. With writes waiting, they
+ * go and meet the change themselves (the queue reads the draft again and keeps what it can); with
+ * none, the draft is read again here and the page starts from it. Either way the page says so, and
+ * that sentence is not replaced by a later "Your changes were kept." (pinned).
+ */
+function duplicateConflict(s: Saver, n: number): Promise<void> {
+  const text = conflictText([CONFLICT.copy + n]);
+  pinned = text;
+  if (s.pending().length > 0 || typing.size > 0) {
+    say($("ed-message"), text);
+    s.hold(false);
+    flushAll();
+    return Promise.resolve();
+  }
+  return readForQueue().then((got) => {
+    let cut = "";
+    if (got !== null && !("hold" in got) && lastRead !== null && s.pending().length === 0 && typing.size === 0) {
+      s.reset(got);
+      draft = copyOf(lastRead);
+      if (!M.allSteps(draft).some((x) => x.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
+      cut = historyFrom(draft);
+      renderStage(true);
+    }
+    say($("ed-message"), andThen(text, cut));
+    s.hold(false);
+  });
+}
+
+// ---- Preview ----------------------------------------------------------------------------------------
+
+/**
+ * Preview (card W1c): the draft as a viewer will see it once published, drawn by the real player on
+ * the app's own preview page (src/draft-view.ts), in a tab of its own so this page keeps its state.
+ * The tab is opened at once, inside the click (a blocked one is said at once), and sent to the
+ * preview once every edit is saved; in read-only nothing waits, so what was saved opens at once; a
+ * gone tour has nothing to show (the button is off). Each case: src/editor/decide.ts, previewDecision.
+ */
+function openPreview(): void {
+  if (draft === null) return;
+  const win = window.open("", "_blank");
+  const go = (stage: "click" | "saved" | "held") => {
+    const d = previewDecision({ stage, closed, win: win === null ? null : { closed: win.closed } });
+    if (d.action === "say") return say($("ed-message"), d.text);
+    if (d.action === "close") {
+      win?.close();
+      if (d.text !== "") say($("ed-message"), d.text);
+      return;
+    }
+    if (d.action === "open" && win !== null) {
+      try {
+        win.opener = null;
+      } catch {
+        // A tab that cannot be told to forget this page is still sent on.
+      }
+      win.location.replace(`/tours/${tourId}/preview`);
+      return;
+    }
+    if (d.action === "wait") {
+      flushAll();
+      void whenIdle().then((got) => go(got === "held" ? "held" : "saved"));
+    }
+  };
+  go("click");
+}
+
+// ---- The list of changes in the Publish dialog ---------------------------------------------------------
+
+/**
+ * "Publish changes": every edit is saved first, then the list of changes (GET .../changes) is read,
+ * and the dialog opens with it already in place (no jump), as part of its description. A read that
+ * fails or takes too long shows nothing and never stops publishing; a published tour with nothing
+ * changed shows one line and Publish is off (it would do nothing); a tour never published shows the
+ * Tours page's words as a line (src/editor/decide.ts, changesView).
+ */
+function openPublish(): void {
+  if (removeQ.isOpen() || publishQ?.isOpen() || closed !== "" || duplicating) return;
+  const button = $<HTMLButtonElement>("ed-publish");
+  if (button.getAttribute("aria-busy") === "true") return;
+  const mine = ++changesRun;
+  // Working, with the buttons' own busy look, until the dialog opens.
+  button.setAttribute("aria-busy", "true");
+  button.disabled = true;
+  flushAll();
+  const show = (view: ReturnType<typeof changesView>) => {
+    button.removeAttribute("aria-busy");
+    button.disabled = closed !== "";
+    if (mine !== changesRun || closed !== "" || removeQ.isOpen() || publishQ?.isOpen()) return;
+    const list = $("publish-list");
+    const line = $("publish-line");
+    list.replaceChildren(...(view.kind === "list" ? view.lines.map((t) => el("li", "", t)) : []));
+    list.hidden = view.kind !== "list";
+    say(line, view.kind === "line" ? view.text : "");
+    $<HTMLButtonElement>("publish-go").disabled = !view.canPublish;
+    publishQ?.open({ focus: "publish-go", fallback: "ed-publish" });
+  };
+  void whenIdle().then((got) => {
+    if (got === "held") return show({ kind: "none", canPublish: true });
+    return withTimeout(api("GET", `${tourPath}/changes`), CHANGES_MS, { status: 0, data: null }, (ms, then) => void window.setTimeout(then, ms)).then((res) => show(changesView(res)));
+  });
+}
+
+/** How long the list of changes is waited for before the dialog opens without it, in milliseconds. */
+const CHANGES_MS = 4000;
+
 /** POST .../publish until it is no longer in progress, as the Tours page drives it; the last answer, or null once cancelled. */
-function runPublish(run: number): Promise<Answer | null> {
+function runPublish(alive: () => boolean): Promise<Answer | null> {
   let rounds = 0;
   const next = (body?: unknown): Promise<Answer | null> => {
     rounds++;
     return api("POST", `${tourPath}/publish`, body).then((res) => {
-      if (run !== publishRun) return null;
+      if (!alive()) return null;
       if (res.status !== 202 || rounds >= MAX_ROUNDS) return res;
       const id = res.data !== null && typeof res.data === "object" ? (res.data as { publish_id?: unknown }).publish_id : null;
       return typeof id === "string" ? next({ publish_id: id }) : res;
@@ -1336,80 +1988,69 @@ function runPublish(run: number): Promise<Answer | null> {
 }
 
 function publishProblem(res: Answer): string {
+  if (res.status === 401) return TEXT.signedOut;
   if (res.status === 400 && Dash.errorOf(res) === "empty_tour") return TEXT.emptyTour;
   if (res.status === 402) return TEXT.ended;
   return Dash.failure(res.status === 0 ? null : res);
 }
 
 function publishBusy(on: boolean): void {
-  publishing = on;
   const go = $<HTMLButtonElement>("publish-go");
   go.disabled = on;
-  go.textContent = on ? TEXT.publishing : $("publish-go").dataset.label ?? go.textContent;
+  go.textContent = on ? TEXT.publishing : (go.dataset.label ?? go.textContent);
   if (on) go.setAttribute("aria-busy", "true");
   else go.removeAttribute("aria-busy");
 }
 
-function publish(): void {
-  if (publishing || saver === null || publishQ === null) return;
-  const run = ++publishRun;
-  const q = publishQ;
-  q.say("");
-  publishBusy(true);
-  publishWaiting = true;
-  void whenIdle().then(() => {
-    if (run !== publishRun || saver === null) return;
-    publishWaiting = false;
-    if (saver.state() === "held" || saver.state() === "stopped" || saver.state() === "closed") {
-      publishBusy(false);
-      q.say(closed === "gone" ? TEXT.gone : TEXT.notSaved);
-      return;
-    }
-    saver.hold(true);
-    return runPublish(run).then((res) => {
-      if (run !== publishRun) return;
-      saver?.hold(false);
-      publishBusy(false);
-      if (res === null) return;
-      if (res.status === 401) return q.say(TEXT.signedOut);
-      if (res.status !== 200) return q.say(publishProblem(res));
+/** "Publish changes" (src/editor/rules.ts, publisher): waits for the saves, publishes, and can be cancelled at any moment. */
+const publish = publisher(
+  { busy: publishBusy, say: (t) => publishQ?.say(t), close: () => publishQ?.close(true) },
+  {
+    whenIdle,
+    hold: (on) => saver?.hold(on),
+    run: (alive) => runPublish(alive).then((res) => (res === null ? null : { ok: res.status === 200, problem: res.status === 200 ? "" : publishProblem(res) })),
+    heldText: () => (closed === "gone" ? TEXT.gone : TEXT.notSaved),
+    done: () => {
       published = !(saver?.busy() ?? false);
       everSaved = false;
-      q.close(true);
       showState();
-    });
-  });
-}
-
-/** Keep editing: a publish waiting or running is let go (the page stops driving it), and the dialog closes. */
-function cancelPublish(): void {
-  publishWaiting = false;
-  if (publishing) {
-    publishRun++;
-    publishBusy(false);
-    saver?.hold(false);
-  }
-  publishQ?.close(true);
-}
+    },
+  },
+);
 
 // ---- Wiring ---------------------------------------------------------------------------------------
 
 function wire(): void {
   removeQ = Dash.question({ backdrop: "remove-dialog", box: "remove-box", role: "alertdialog", title: "remove-title", message: "remove-message", behind: BEHIND, buttons: ["remove-keep", "remove-go"] });
-  publishQ = Dash.question({ backdrop: "publish-dialog", box: "publish-box", role: "dialog", title: "publish-title", message: "publish-message", behind: BEHIND, buttons: ["publish-keep", "publish-go"], beforeDismiss: () => (cancelPublish(), false) });
+  publishQ = Dash.question({ backdrop: "publish-dialog", box: "publish-box", role: "dialog", title: "publish-title", message: "publish-message", behind: BEHIND, buttons: ["publish-keep", "publish-go"], beforeDismiss: () => (publish.cancel(), false) });
   $("publish-go").dataset.label = $("publish-go").textContent ?? "";
   $("remove-keep").addEventListener("click", () => removeQ.dismiss());
   $("remove-go").addEventListener("click", removeStep);
-  $("publish-keep").addEventListener("click", cancelPublish);
-  $("publish-go").addEventListener("click", publish);
-  $("ed-publish").addEventListener("click", () => {
-    if (removeQ.isOpen() || publishQ?.isOpen() || closed !== "") return;
-    flushAll();
-    publishQ?.open({ focus: "publish-go", fallback: "ed-publish" });
-  });
-  $("ed-retry").addEventListener("click", resume);
+  $("publish-keep").addEventListener("click", () => publish.cancel());
+  $("publish-go").addEventListener("click", () => publish.start());
+  $("ed-publish").addEventListener("click", openPublish);
+  $("ed-retry").addEventListener("click", () => void resume(true));
   $("ed-remove").addEventListener("click", askRemove);
   $("ed-copy").addEventListener("click", copyToAll);
+  $("ed-duplicate").addEventListener("click", duplicateStep);
+  $("ed-preview").addEventListener("click", openPreview);
+  $("ed-undo").addEventListener("click", () => undoRedo("undo"));
+  $("ed-redo").addEventListener("click", () => undoRedo("redo"));
+  // Ctrl+Z (Cmd+Z) undoes, Ctrl+Shift+Z (Cmd+Shift+Z) or Ctrl+Y redoes, anywhere on the page; in a
+  // field that types text only until it is typed in, from when the browser's own undo of the typing
+  // goes first (src/editor/decide.ts, keyDecision). Listened to first (capturing), since a part typed
+  // on in place keeps its keys to itself.
+  document.addEventListener("focusin", () => (typedSinceFocus = false), true);
+  document.addEventListener("input", (ev) => {
+    if (typesText(ev.target as HTMLElement | null)) typedSinceFocus = true;
+  }, true);
+  document.addEventListener("keydown", (ev) => {
+    const which = keyDecision(ev, { typesText: typesText(document.activeElement as HTMLElement | null), typedSinceFocus });
+    if (which === null || removeQ.isOpen() || publishQ?.isOpen()) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    undoRedo(which);
+  }, true);
 
   // The rail: each tool is an action (Select ends any typing).
   $("tool-select").addEventListener("click", () => {
@@ -1434,6 +2075,7 @@ function wire(): void {
     $("panel-tour").hidden = which !== "tour";
     if (focus) $("tab-" + which).focus();
   };
+  showTab = show;
   tabs.forEach((t) => {
     t.addEventListener("click", () => show(t.id === "tab-step" ? "step" : "tour", false));
     t.addEventListener("keydown", (ev) => {
@@ -1578,15 +2220,21 @@ function wire(): void {
       leaving = true;
       flushAll();
     } else {
+      keepBudget = KEEPALIVE_BUDGET;
       leaving = false;
-      resume();
+      void resume();
     }
   });
+  // As the page is left: what is typed joins the queue, and every request that goes out from now
+  // on is sent with keepalive while the byte budget lasts. The queue sends one write at a time, so
+  // that is the write in flight's retry or the next one waiting; the browser's own question covers
+  // the rest, and nothing is sent twice.
   window.addEventListener("pagehide", () => {
     leaving = true;
+    keepBudget = KEEPALIVE_BUDGET;
     flushAll();
   });
-  window.addEventListener("focus", resume);
+  window.addEventListener("focus", () => void resume());
   let resize = 0;
   window.addEventListener("resize", () => {
     window.clearTimeout(resize);
@@ -1600,13 +2248,15 @@ function wire(): void {
 
 /** The editor fills the window under the dashboard's top bar. */
 function fitTop(): void {
-  const top = document.getElementById("dash-top");
-  $("ed").style.setProperty("--ed-top", (top ? top.offsetHeight : 64) + "px");
+  // Everything above the editor: the top bar and the message line's kept room.
+  const top = $("ed").getBoundingClientRect().top + window.scrollY;
+  $("ed").style.setProperty("--ed-top", Math.max(64, Math.round(top)) + "px");
 }
 
 if (tourId === "") say($("ed-message"), TEXT.gone);
 else
-  Dash.start(() => {
+  Dash.start((w) => {
+    who = { accountId: w.accountId, workspaceId: w.workspaceId };
     wire();
     return open();
   });

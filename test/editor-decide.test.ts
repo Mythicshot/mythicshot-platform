@@ -1,0 +1,197 @@
+// The tour editor page's decisions for card W1c (src/editor/decide.ts), with no document: what an
+// undo or a redo shows and says, when the history is cut and what the page says then, the keyboard
+// rule with "typed since it got the focus", what each answer to Duplicate leads to, Preview's
+// cases, and the Publish dialog's list of changes (its states, its failure, whether Publish does
+// anything).
+import { describe, expect, it } from "vitest";
+import { MAX_PUBLISH_STEPS } from "../src/publish.ts";
+import { MOST_STEPS, announce, canDuplicate, changesView, copyThere, cutAfter, duplicateMessage, duplicateOutcome, keyDecision, messageAfterResolve, placeOf, previewDecision, rereadText } from "../src/editor/decide.ts";
+import { createHistory } from "../src/editor/history.ts";
+import type { Target } from "../src/editor/queue.ts";
+import { CHANGES, DUPLICATE, PREVIEW, TEXT, UNDO } from "../src/editor/words.ts";
+
+const S1 = `st_${"1".repeat(24)}`;
+const S2 = `st_${"2".repeat(24)}`;
+const CH = `ch_${"a".repeat(24)}`;
+const step = (id = S1): Target => ({ kind: "step", stepId: id });
+const SETTINGS: Target = { kind: "settings" };
+const number = (id: string) => (id === S1 ? 2 : id === S2 ? 5 : 0);
+
+describe("an undo or a redo: where it goes and what it says", () => {
+  it("names each control the mockup's way, on its step, and the part of the look or zoom that changed", () => {
+    expect(announce("undo", { parts: [{ target: step(), before: { card: { title: "A" } }, after: { card: { title: "B" } } }] }, number)).toBe("Undone: Card on step 2.");
+    expect(announce("redo", { parts: [{ target: step(S2), before: { click: null }, after: { click: { x: 1, y: 1 } } }] }, number)).toBe("Redone: Pulse on step 5.");
+    expect(announce("undo", { parts: [{ target: SETTINGS, before: { theme: { accent: "#000000", hotspot: "pulse" } }, after: { theme: { accent: "#111111", hotspot: "pulse" } } }] }, number)).toBe("Undone: Accent colour.");
+    expect(announce("undo", { parts: [{ target: SETTINGS, before: { zoom: { enabled: true, percent: 110 } }, after: { zoom: { enabled: true, percent: 120 } } }] }, number)).toBe("Undone: Amount.");
+    expect(announce("undo", { parts: [{ target: SETTINGS, before: { spotlight_dim: null }, after: { spotlight_dim: 60 } }, { target: step(), before: { spotlight: null }, after: { spotlight: { x: 1, y: 1, w: 9, h: 9 } } }] }, number)).toBe("Undone: Darken and Spotlight on step 2.");
+    expect(announce("redo", { parts: [{ target: { kind: "steps", chapterId: CH }, before: { steps: [S1, S2] }, after: { steps: [S2, S1] } }] }, number)).toBe("Redone: Order of the steps.");
+    expect(announce("undo", { parts: [{ target: step(), before: { advance: "hotspot", zoom: null }, after: { advance: "anywhere", zoom: true } }] }, number)).toBe("Undone: Continue on a click anywhere and Zoom to the spotlight on step 2.");
+  });
+
+  it("a batch with a name is said by its name (Copy to all steps)", () => {
+    const parts = [S1, S2].map((id) => ({ target: step(id), before: { zoom: null }, after: { zoom: true } }));
+    expect(announce("undo", { parts, label: "Copy to all steps" }, number)).toBe("Undone: Copy to all steps.");
+  });
+
+  it("an entry of one step goes to that step on This step; one of the tour's settings opens the Tour tab; anything else stays where it is", () => {
+    expect(placeOf({ parts: [{ target: step(S2), before: { zoom: null }, after: { zoom: true } }] })).toEqual({ step: S2, tab: "step" });
+    expect(placeOf({ parts: [{ target: SETTINGS, before: { cta: null }, after: { cta: { label: "x", url: "https://x.example" } } }] })).toEqual({ step: null, tab: "tour" });
+    expect(placeOf({ parts: [{ target: SETTINGS, before: { spotlight_dim: null }, after: { spotlight_dim: 60 } }, { target: step(), before: { spotlight: null }, after: { spotlight: { x: 1, y: 1, w: 9, h: 9 } } }] })).toEqual({ step: S1, tab: "step" });
+    expect(placeOf({ parts: [S1, S2].map((id) => ({ target: step(id), before: { zoom: null }, after: { zoom: true } })) })).toEqual({ step: null, tab: null });
+    expect(placeOf({ parts: [{ target: { kind: "steps", chapterId: CH }, before: { steps: [S1, S2] }, after: { steps: [S2, S1] } }] })).toEqual({ step: null, tab: null });
+  });
+});
+
+describe("when the history is cut", () => {
+  it("a draft read again, a refused write or a duplicate that leaves an entry no longer applying cuts the whole history and says so once; nothing dropped keeps it, silently", () => {
+    const h = createHistory();
+    h.record(step(S1), { zoom: null }, { zoom: true }, 0);
+    h.record(step(S2), { zoom: null }, { zoom: true }, 5000);
+    // S2's zoom was changed elsewhere: one entry no longer applies, so everything goes.
+    const values = new Map<string, unknown>([[`step:${S1}.zoom`, true], [`step:${S2}.zoom`, false]]);
+    expect(cutAfter(h, values)).toBe(UNDO.cut);
+    expect([h.canUndo(), h.canRedo()]).toEqual([false, false]);
+    // Nothing left to drop: nothing said.
+    expect(cutAfter(h, values)).toBe("");
+    h.record(step(S1), { zoom: true }, { zoom: false }, 10_000);
+    expect(cutAfter(h, new Map<string, unknown>([[`step:${S1}.zoom`, false]]))).toBe("");
+    expect(h.canUndo()).toBe(true);
+  });
+
+  it("an Undo does not make the next re-read or Duplicate cut the history: two edits, one undone, then a copy made: the other undo survives, the redo too, and nothing is said", () => {
+    const h = createHistory();
+    h.record(step(S1), { zoom: null }, { zoom: true }, 0);
+    h.record(step(S2), { advance: "hotspot" }, { advance: "anywhere" }, 5000);
+    h.undo();
+    // The draft as it is after the undo, with a copy put in the chapter (a key the history never touched).
+    const values = new Map<string, unknown>([[`step:${S1}.zoom`, true], [`step:${S2}.advance`, "hotspot"], [`steps:${CH}`, [S1, S2, `st_${"3".repeat(24)}`]]]);
+    expect(cutAfter(h, values)).toBe("");
+    expect([h.canUndo(), h.canRedo()]).toEqual([true, true]);
+    // A redo whose field no longer holds its value before goes silently; the undo stays.
+    expect(cutAfter(h, new Map<string, unknown>([[`step:${S1}.zoom`, true], [`step:${S2}.advance`, "anywhere"]]))).toBe("");
+    expect([h.canUndo(), h.canRedo()]).toEqual([true, false]);
+  });
+
+  it("the conflict's own sentence stays when a later resolve only says the changes were kept", () => {
+    expect(messageAfterResolve("About the copy.", "Kept.", false)).toBe("About the copy.");
+    expect(messageAfterResolve("About the copy.", "Lost one.", true)).toBe("Lost one.");
+    expect(messageAfterResolve("", "Kept.", false)).toBe("Kept.");
+  });
+});
+
+describe("the keyboard", () => {
+  const key = (k: string, mods: Partial<{ ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; code: string; isComposing: boolean; repeat: boolean }> = {}) => ({ key: k, code: "", ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...mods });
+  const none = { typesText: false, typedSinceFocus: false };
+
+  it("the page's undo runs in a text field until it has been typed in since it got the focus; then the browser's own undo goes first", () => {
+    expect(keyDecision(key("z", { ctrlKey: true }), { typesText: true, typedSinceFocus: false })).toBe("undo");
+    expect(keyDecision(key("z", { ctrlKey: true }), { typesText: true, typedSinceFocus: true })).toBeNull();
+    expect(keyDecision(key("z", { ctrlKey: true }), { typesText: false, typedSinceFocus: true })).toBe("undo");
+  });
+
+  it("Ctrl or Cmd with Z undoes, with Shift redoes; Ctrl+Y redoes only with Ctrl and without Cmd", () => {
+    expect(keyDecision(key("z", { metaKey: true }), none)).toBe("undo");
+    expect(keyDecision(key("Z", { ctrlKey: true, shiftKey: true }), none)).toBe("redo");
+    expect(keyDecision(key("Z", { metaKey: true, shiftKey: true }), none)).toBe("redo");
+    expect(keyDecision(key("y", { ctrlKey: true }), none)).toBe("redo");
+    expect(keyDecision(key("y", { metaKey: true }), none)).toBeNull();
+    expect(keyDecision(key("y", { ctrlKey: true, metaKey: true }), none)).toBeNull();
+  });
+
+  it("a layout whose letters are not Latin is read by the key's place (KeyZ, KeyY)", () => {
+    expect(keyDecision(key("я", { ctrlKey: true, code: "KeyZ" }), none)).toBe("undo");
+    expect(keyDecision(key("н", { ctrlKey: true, code: "KeyY" }), none)).toBe("redo");
+    expect(keyDecision(key("Я", { ctrlKey: true, shiftKey: true, code: "KeyZ" }), none)).toBe("redo");
+    // A Latin key wins over its place (a layout that puts Z elsewhere).
+    expect(keyDecision(key("y", { ctrlKey: true, code: "KeyZ" }), none)).toBe("redo");
+  });
+
+  it("nothing with Alt, while composing, held down, or without Ctrl or Cmd", () => {
+    for (const ev of [key("z", { ctrlKey: true, altKey: true }), key("z", { ctrlKey: true, isComposing: true }), key("z", { ctrlKey: true, repeat: true }), key("z"), key("x", { ctrlKey: true })]) expect(keyDecision(ev, none)).toBeNull();
+  });
+});
+
+describe("Duplicate", () => {
+  const answer = (status: number, data: unknown = null) => ({ status, data });
+  it("each answer leads to one action", () => {
+    expect(duplicateOutcome(answer(201, { revision: 3 }))).toBe("made");
+    expect(duplicateOutcome(answer(0))).toBe("reread");
+    expect(duplicateOutcome(answer(409, { error: "tour_changed" }))).toBe("conflict");
+    expect(duplicateOutcome(answer(404, { error: "not_found", detail: "no such tour" }))).toBe("gone");
+    expect(duplicateOutcome(answer(404, { error: "not_found", detail: "no such step" }))).toBe("failed");
+    expect(duplicateOutcome(answer(404))).toBe("failed");
+    expect(duplicateOutcome(answer(402, { error: "editor_not_in_plan" }))).toBe("plan");
+    expect(duplicateOutcome(answer(402, { error: "subscription_ended" }))).toBe("ended");
+    expect(duplicateOutcome(answer(401, { error: "unauthorized" }))).toBe("signed_out");
+    expect(duplicateOutcome(answer(403, { error: "terms_required" }))).toBe("terms");
+    expect(duplicateOutcome(answer(400, { error: "too_many_steps" }))).toBe("too_many");
+    expect(duplicateOutcome(answer(413, { error: "storage_full" }))).toBe("storage_full");
+    // Its message is the page's own, never the API's detail or the generic failure.
+    expect(duplicateMessage("storage_full")).toBe(DUPLICATE.noRoom);
+    expect(DUPLICATE.noRoom).toBe("Your workspace's storage has no room for a copy of this step. Delete something you no longer need, then try again.");
+    expect(duplicateMessage("too_many")).toBe(TEXT.tooManySteps);
+    expect(duplicateMessage("failed")).toBeNull();
+    for (const s of [400, 403, 429, 500, 502]) expect(duplicateOutcome(answer(s, { error: "x" })), String(s)).toBe("failed");
+  });
+
+  it("after a lost answer the page says plainly whether the copy is there", () => {
+    expect(rereadText(3, true)).toBe(DUPLICATE.before + 3 + DUPLICATE.made);
+    expect(rereadText(3, false)).toBe(DUPLICATE.before + 3 + DUPLICATE.notMade);
+    expect(rereadText(3, true)).toBe("The copy of step 3 was made.");
+    expect(rereadText(3, false)).toBe("The copy of step 3 was not made. Try again.");
+  });
+
+  it("after a lost answer the copy counts as there only when the step right after the source is new to the page and has the source's picture size and card", () => {
+    const src = { id: S1, width: 64, height: 48, card: { title: "T" } };
+    const copy = { id: S2, width: 64, height: 48, card: { title: "T" } };
+    const other = `st_${"3".repeat(24)}`;
+    expect(copyThere([src, copy], src, new Set([S1]))).toEqual({ there: true, id: S2 });
+    // Not right after the source, already known, or of another size or card: not the copy.
+    expect(copyThere([src, { id: other, width: 64, height: 48, card: null }, copy], src, new Set([S1, other]))).toEqual({ there: false, id: null });
+    expect(copyThere([src, copy], src, new Set([S1, S2]))).toEqual({ there: false, id: null });
+    expect(copyThere([src, { ...copy, width: 65 }], src, new Set([S1]))).toEqual({ there: false, id: null });
+    expect(copyThere([src, { ...copy, card: { title: "Other" } }], src, new Set([S1]))).toEqual({ there: false, id: null });
+    expect(copyThere([copy], src, new Set([S1]))).toEqual({ there: false, id: null });
+  });
+
+  it("is off ahead of time once the draft has as many steps as a tour can publish", () => {
+    expect([canDuplicate(1), canDuplicate(399), canDuplicate(400), canDuplicate(401)]).toEqual([true, true, false, false]);
+    expect(MOST_STEPS).toBe(MAX_PUBLISH_STEPS);
+  });
+});
+
+describe("Preview", () => {
+  it("a blocked tab says so at once; a tab closed before the saves end is left alone; the saves held close it; a gone tour opens nothing", () => {
+    expect(previewDecision({ stage: "click", closed: "", win: null })).toEqual({ action: "say", text: PREVIEW.blocked });
+    expect(previewDecision({ stage: "click", closed: "gone", win: { closed: false } })).toEqual({ action: "close", text: "" });
+    expect(previewDecision({ stage: "click", closed: "", win: { closed: false } })).toEqual({ action: "wait", text: "" });
+    expect(previewDecision({ stage: "saved", closed: "", win: { closed: false } })).toEqual({ action: "open", text: "" });
+    expect(previewDecision({ stage: "saved", closed: "", win: { closed: true } })).toEqual({ action: "none", text: "" });
+    expect(previewDecision({ stage: "held", closed: "", win: { closed: false } })).toEqual({ action: "close", text: TEXT.notSaved + " " + PREVIEW.notOpened });
+    expect(PREVIEW.notOpened).toBe("The preview was not opened.");
+  });
+
+  it("read-only after the subscription ended: what was saved still previews, at once (nothing waits to be saved)", () => {
+    expect(previewDecision({ stage: "click", closed: "plan", win: { closed: false } })).toEqual({ action: "open", text: "" });
+  });
+});
+
+describe("the Publish dialog's list of changes", () => {
+  const none = { text: 0, card: 0, pulse: 0, spotlight: 0, notes: 0, settings: 0, added: 0, removed: 0 };
+  it("a list of what changes, Publish on", () => {
+    expect(changesView({ status: 200, data: { published: true, steps: { ...none, text: 3 }, order: false, chapters: false, tour: ["end"] } })).toEqual({ kind: "list", lines: ["3 steps: text changed", "Tour: end card"], canPublish: true });
+  });
+  it("a tour never published: the Tours page's words as a line, Publish on", () => {
+    expect(changesView({ status: 200, data: { published: false, steps: none, order: false, chapters: false, tour: [] } })).toEqual({ kind: "line", text: CHANGES.notPublished, canPublish: true });
+  });
+  it("a published tour with nothing changed: a line that says so, and Publish off (it would do nothing)", () => {
+    expect(changesView({ status: 200, data: { published: true, steps: none, order: false, chapters: false, tour: [] } })).toEqual({ kind: "line", text: CHANGES.nothing, canPublish: true });
+    expect(CHANGES.nothing).toBe("Nothing has changed since the last publish.");
+  });
+  it("a failed read, no answer, or an answer of another shape shows nothing and never stops Publish", () => {
+    for (const r of [null, { status: 0, data: null }, { status: 500, data: {} }, { status: 402, data: { error: "editor_not_in_plan" } }, { status: 200, data: { published: "x" } }]) expect(changesView(r), JSON.stringify(r)).toEqual({ kind: "none", canPublish: true });
+  });
+  it("the two phrases say what changed: continue or zoom, and the notes' place or look", () => {
+    expect(changesView({ status: 200, data: { published: true, steps: { ...none, settings: 2, notes: 1 }, order: false, chapters: false, tour: [] } })).toEqual({ kind: "list", lines: ["1 step: notes added, removed, moved or restyled", "2 steps: Zoom to the spotlight or Continue on a click anywhere changed"], canPublish: true });
+  });
+});

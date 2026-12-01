@@ -1359,7 +1359,7 @@ describe("two addresses in the docs", () => {
       ["A published picture, `/p/<name>`", "/p/nothing.png", {}, [404, 308, 421]],
       ["The token API, `/api/v1/…`", "/api/v1/me", { authorization: `Bearer ${token}` }, [200, 200, 421]],
       ["The setup wizard, `/setup`", "/setup", {}, [200, 404, 421]],
-      ["The player's script and stylesheet", "/player.js", {}, [200, 404, 421]],
+      ["The player's script and stylesheet", "/player.js", {}, [200, 200, 421]],
       ["The documentation page, `/docs`", "/docs?x=1", {}, [308, 200, 421]],
       [DOCS_FILES_ROW, VIEWER_CSS_PATH, {}, [404, 200, 421]],
       [DOCS_FILES_ROW, DOCS_JS_PATH, {}, [404, 200, 421]],

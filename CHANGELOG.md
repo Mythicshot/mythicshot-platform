@@ -2,6 +2,16 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.107 (2026-12-01)
+
+- The web editor gains Undo and Redo (also Ctrl+Z and Ctrl+Y), Duplicate for a step, Preview, and a list of what changed in the "Publish changes" dialog.
+- Undo goes to the step it changes and says what it undid. Removing a step cannot be undone.
+- A copy of a step counts against the storage allowance like any step (`POST /api/v1/tours/{id}/steps/{step_id}/duplicate`; `storage_full` when there is no room; a tour has at most 400 steps).
+- Preview opens the draft in its own tab as a viewer would see it once published, for the signed-in owner only; it is never cached or indexed. The player's script and stylesheet now also answer on the app address, where the preview loads them.
+- `GET /api/v1/tours/{id}/changes` says what differs between the draft and what is published.
+- Saving in the editor is sturdier. An answer that is lost, a retry, a failed re-read or a change made somewhere else no longer throws away newer typing, and an Undo made while a save is being retried is kept. What could not be saved is named by control and step; nothing is reported as lost when it was not.
+- Signing back in after a session ends resumes saving on the same page. Pictures load as their steps come into view.
+
 ## 0.1.106 (2026-12-01)
 
 - A shared image's or clip's file can be replaced in place: `POST /api/v1/media/{id}/replace` starts an upload of the new file, sent and finished like a new item (through the server or straight to storage). The item keeps its id, link, title, who may view it, its viewers and its place in the list. An image stays an image and a clip a clip; the type, size and length may change.

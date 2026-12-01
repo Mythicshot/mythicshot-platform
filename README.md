@@ -420,7 +420,7 @@ With two addresses the platform knows two host names and the role of each: the t
 | A published picture, `/p/<name>` | Answers | `308`, as for a tour page; the picture itself is never sent from the app address | `421` |
 | The token API, `/api/v1/…` | Answers | Answers, the same as on the tours address | `421` |
 | The setup wizard, `/setup` and what it loads | Answers | `404` with `{"error":"not_found"}` | `421` |
-| The player's script and stylesheet | Answers | `404` with `{"error":"not_found"}` | `421` |
+| The player's script and stylesheet | Answers | Answers (the editor's preview of a draft loads them there) | `421` |
 | The documentation page, `/docs` | `308` to `/docs` on the app address, with the same query | Answers | `421` |
 | What the documentation page loads, and `/docs/licences.txt` | `404` with `{"error":"not_found"}` | Answers | `421` |
 | The API description, `/api/v1/openapi.json` and `/api/v1/openapi.yaml` | Answers | Answers, the same as on the tours address | `421` |

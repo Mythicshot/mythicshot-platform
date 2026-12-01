@@ -592,7 +592,8 @@ describe("the dashboard's pages and files", () => {
     expect(TOURS_JS).not.toMatch(/csrf/i);
     // Every request the Tours page makes, by method and path.
     const requests = [...(DASH_JS + TOURS_JS).matchAll(/\bapi\("([A-Z]+)", ("[^"]*")/g)].map((m) => `${m[1]} ${m[2]}`);
-    expect(requests.sort()).toEqual(['GET "/api/v1/me"', 'GET "/api/v1/session"', 'GET "/api/v1/tours"', 'GET "/api/v1/usage"'].sort());
+    // The session is read by Dash.start and again by Dash.refresh (the tour editor's saves after a new sign-in).
+    expect(requests.sort()).toEqual(['GET "/api/v1/me"', 'GET "/api/v1/session"', 'GET "/api/v1/session"', 'GET "/api/v1/tours"', 'GET "/api/v1/usage"'].sort());
     expect(TOURS_JS).toContain('var path = "/api/v1/tours/" + encodeURIComponent(id) + (kind === "delete" ? "" : "/" + kind);');
     expect(TOURS_JS).toContain("return Dash.api(method, path, body)");
     // Who can view: one path, built only from an id of the API's shape, escaped; read with GET and

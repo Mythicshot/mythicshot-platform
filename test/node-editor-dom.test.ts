@@ -126,8 +126,9 @@ class El {
   querySelector() {
     return null;
   }
-  querySelectorAll() {
-    return [];
+  querySelectorAll(sel: string) {
+    const attr = /^\[([a-z-]+)\]$/.exec(sel);
+    return attr ? this.all().filter((e) => e !== this && e.attrs.has(attr[1])) : [];
   }
   closest() {
     return null;
@@ -191,6 +192,11 @@ type Mod = {
   chapterItem: (title: string) => El;
   say: (line: El, text: string) => void;
   editable: (e: El, o: { label: string; multi: boolean; max: number; raw: () => string; put: (v: string) => void }) => void;
+  makeReadOnly: (ed: El, parts: El[], publish: El) => void;
+  pictureOf: (src: string, cls: string, broken: () => void) => El;
+  noteSlots: <E>(texts: readonly { index: number; el: E }[], count: number) => (E | null)[];
+  emptyNotes: <E>(texts: readonly string[], slots: readonly (E | null)[], keep: E | null) => number[];
+  withoutIndexes: <T>(list: readonly T[], gone: readonly number[]) => T[];
 };
 
 let dir = "";
@@ -199,7 +205,7 @@ let mod: Mod;
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "dp-editor-dom-"));
   const entry = join(dir, "entry.ts");
-  writeFileSync(entry, `export { stepCardKids, cardInfoOf, noteElements } from ${JSON.stringify(join(ROOT, "src/player/draw.ts"))};\nexport { thumbItem, chapterItem, say, editable } from ${JSON.stringify(join(ROOT, "src/editor/view.ts"))};\n`);
+  writeFileSync(entry, `export { stepCardKids, cardInfoOf, noteElements } from ${JSON.stringify(join(ROOT, "src/player/draw.ts"))};\nexport { thumbItem, chapterItem, say, editable, makeReadOnly, pictureOf } from ${JSON.stringify(join(ROOT, "src/editor/view.ts"))};\nexport { noteSlots, emptyNotes, withoutIndexes } from ${JSON.stringify(join(ROOT, "src/editor/rules.ts"))};\n`);
   const out = await build({ absWorkingDir: ROOT, entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", write: false, logLevel: "silent" });
   const file = join(dir, "bundle.mjs");
   writeFileSync(file, out.outputFiles[0].text);
@@ -310,6 +316,41 @@ describe("the editor's writes into the page, with hostile text", () => {
   });
 });
 
+describe("the editor's read-only state and its pictures", () => {
+  it("read-only: faded, every part inert, nothing typed on any more, Publish off", () => {
+    const ed = doc.createElement("div");
+    const rail = doc.createElement("div");
+    const props = doc.createElement("div");
+    const typed = doc.createElement("div");
+    typed.setAttribute("contenteditable", "true");
+    const publish = doc.createElement("button");
+    ed.append(rail, props, typed);
+    mod.makeReadOnly(ed, [rail, props], publish);
+    expect([ed.className, rail.hasAttribute("inert"), props.hasAttribute("inert"), typed.getAttribute("contenteditable"), publish.disabled]).toEqual(["ro", true, true, "false", true]);
+  });
+
+  it("a picture made before it is to be seen has no address yet (an empty one would count as failed)", () => {
+    const img = mod.pictureOf("", "dp-shot", () => {});
+    expect(img.hasAttribute("src")).toBe(false);
+    expect(mod.pictureOf(`/api/v1/tours/${TOUR}/steps/${STEP}/image`, "", () => {}).getAttribute("src")).toBe(`/api/v1/tours/${TOUR}/steps/${STEP}/image`);
+  });
+});
+
+describe("the editor's notes as drawn: each note's index worked out at the time of use", () => {
+  it("an emptied note drawn as nothing, removed while the next note is typed in: the typed note's element is found at its new index", () => {
+    const st = { width: 100, height: 100, click: null, spotlight: null, card: null, notes: [{ kind: "text", x: 1, y: 1, text: "", size: 3, color: "#ffffff" }, { kind: "text", x: 5, y: 5, text: "B", size: 3, color: "#ffffff" }] };
+    const { texts } = mod.noteElements(st);
+    // The player draws no element for the empty note: B's element is the only one, for note 1.
+    expect(texts.map((t) => t.index)).toEqual([1]);
+    const b = texts[0].el;
+    const slots = mod.noteSlots(texts, st.notes.length);
+    expect(slots.indexOf(b)).toBe(1);
+    const gone = mod.emptyNotes(st.notes.map((n) => n.text), slots, b);
+    expect(gone).toEqual([0]);
+    expect(mod.withoutIndexes(slots, gone).indexOf(b)).toBe(0);
+  });
+});
+
 describe("the public player's own entry, rendering a step with hostile text", () => {
   it("every title, card text, note and link label reaches the page as text, and no link but a checked https one", async () => {
     const out = await build({ absWorkingDir: ROOT, entryPoints: ["src/player/main.ts"], bundle: true, format: "iife", target: "es2020", platform: "browser", write: false, logLevel: "silent" });
@@ -380,6 +421,37 @@ describe("the public player's own entry, rendering a step with hostile text", ()
         if (e.tagName === "a") expect(String((e as unknown as { href?: string }).href ?? e.getAttribute("href"))).toMatch(/^https:\/\/example\.com\/a$/);
       }
       expect(made.filter((e) => e.tagName === "script" && e !== block)).toEqual([]);
+    }
+  }, 30_000);
+
+  it("the editor's preview (card W1c): with the tour's own API path as its base the player asks only for the two draft routes under it; the same names on any other base, and other names on that base, ask for nothing", async () => {
+    const out = await build({ absWorkingDir: ROOT, entryPoints: ["src/player/main.ts"], bundle: true, format: "iife", target: "es2020", platform: "browser", write: false, logLevel: "silent" });
+    const run = (base: string, images: string[], logo: string | null): string[] => {
+      made.length = 0;
+      const steps = images.map((image) => ({ id: STEP, image, width: 1280, height: 720, click: null, caption: null, spotlight: null, notes: [], card: { title: "T", body: "", next_label: "Next", anchor: "none", point: null, placement: "auto" }, advance: "hotspot", zoom: null }));
+      const tour = { title: "Preview", spotlight_dim: null, theme: { card_style: "dark", accent: "#123456", hotspot: "pulse", progress_bar: true, backdrop: "auto", spotlight_soft: true }, zoom: { enabled: false, percent: 118 }, cover: logo === null ? null : { title: "C", body: "", button: "Start", logo }, cta: null, end: null, autoplay: { enabled: false, seconds: 5 }, chapters: [{ title: "One", description: null, steps }] };
+      const block = doc.createElement("script");
+      block.textContent = JSON.stringify({ base, tour });
+      const root = doc.createElement("div");
+      const media = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+      const document = { ...doc, readyState: "complete", hidden: false, activeElement: null, body: doc.createElement("body"), documentElement: doc.createElement("html"), fullscreenEnabled: false, fullscreenElement: null, getElementById: (id: string) => (id === "tour" ? block : id === "player" ? root : null), querySelector: () => null, contains: () => false, addEventListener() {} };
+      const window: Record<string, unknown> = { matchMedia: media, setTimeout: () => 0, clearTimeout() {}, addEventListener() {}, innerHeight: 800, innerWidth: 1280 };
+      window.self = window;
+      window.top = window;
+      const context = { document, window, location: { hash: "", pathname: `/tours/${TOUR}/preview`, search: "", host: "app.example.com", origin: "https://app.example.com", protocol: "https:" }, history: { state: null, replaceState() {} }, matchMedia: media, setTimeout: () => 0, clearTimeout() {}, requestAnimationFrame: () => 0, Image: function Image() { return new El("img"); }, getComputedStyle: () => ({}), HTMLElement: El, Element: El, Node: El };
+      runInNewContext(out.outputFiles[0].text, context);
+      return made.filter((e) => e.tagName === "img").map((e) => String((e as unknown as { src?: string }).src ?? e.getAttribute("src") ?? "")).filter((s) => s !== "");
+    };
+    const base = `/api/v1/tours/${TOUR}`;
+    // The cover shows first, with the logo; the first step's picture is asked for behind it.
+    const asked = run(base, [`steps/${STEP}/image`], "logo");
+    expect(asked).toContain(`${base}/logo`);
+    expect(asked.every((s) => s === `${base}/logo` || s === `${base}/steps/${STEP}/image`), asked.join(" ")).toBe(true);
+    // No cover: the step's picture from its draft route.
+    expect(run(base, [`steps/${STEP}/image`], null)).toEqual([`${base}/steps/${STEP}/image`]);
+    // The draft names on a public page's base, a live name or a path that leaves the tour on the draft base, and another tour's path shape: nothing.
+    for (const [b, image] of [["", `steps/${STEP}/image`], ["https://img.example.com", `steps/${STEP}/image`], [base, `p/${"0".repeat(32)}.png`], [base, `steps/${STEP}/../../other`], [base, "logo.png"], [`/api/v1/tours/${TOUR}/x`, `steps/${STEP}/image`], ["/api/v1/tours/tour_x", `steps/${STEP}/image`]] as const) {
+      expect(run(b, [image], null), `${b} ${image}`).toEqual([]);
     }
   }, 30_000);
 });

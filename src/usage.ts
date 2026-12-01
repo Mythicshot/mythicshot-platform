@@ -32,7 +32,9 @@
 // out and files of a deleted tour that still wait to be cleaned up, the reservation of an
 // upload that is closing (its upload addresses that are not removed count in its place), and
 // upload_step.bytes (the reservation already holds the declared bytes). Two steps that reuse
-// one stored picture count twice.
+// one stored picture count twice: a publish copies one live file per step, and published copies
+// are not counted, so each step holds the room its live copy will take. A step duplicated in the
+// web editor (src/draft.ts) counts like any step, and is refused when there is no room for it.
 //
 // Nothing here deletes anything. The refusals are made by the statements that create an
 // upload (src/uploads.ts) or an item (src/media.ts), or claim an item's preview, built
@@ -260,7 +262,7 @@ export async function usageOf(deps: Deps, workspaceId: string): Promise<Usage> {
 export type LargestKind = "tour" | "image" | "gif";
 
 /** What a storage-full answer is about: a tour's upload, a shared image, a shared clip, or an item's preview picture. */
-export type StorageFullOf = "tour" | "image" | "clip" | "preview" | "logo";
+export type StorageFullOf = "tour" | "image" | "clip" | "preview" | "logo" | "copy";
 
 /**
  * The answer to a create that would take the workspace over its allowance: 413 with the
@@ -274,17 +276,18 @@ export type StorageFullOf = "tour" | "image" | "clip" | "preview" | "logo";
  * `of` names what needs the room: a tour by default (that sentence is unchanged since it
  * was first written), "this image" or "this GIF" for a shared item of either kind (a clip
  * is a GIF or an MP4; people call both a GIF), "this preview" for an item's preview, "this
- * logo" for the workspace's own logo (src/workspace-brand.ts).
+ * logo" for the workspace's own logo (src/workspace-brand.ts), "this copy of a step" for a step
+ * duplicated in the web editor (src/draft.ts), whose sentence says nothing was copied.
  */
 export function storageFull(u: Usage, needed: number, of: StorageFullOf = "tour"): Response {
   const allowance = u.allowance ?? 0;
   const left = Math.max(0, allowance - u.used);
   const sizes = roomSizes(needed, left);
-  const room = `needs ${sizes.needed} of room, but the workspace has ${sizes.left} left of its ${formatBytes(allowance)} allowance. Nothing was uploaded.`;
+  const room = `needs ${sizes.needed} of room, but the workspace has ${sizes.left} left of its ${formatBytes(allowance)} allowance. Nothing was ${of === "copy" ? "copied" : "uploaded"}.`;
   const detail =
     of === "tour"
       ? `this tour ${room} Delete tours you no longer need, or ask the site's admin for more room`
-      : `this ${of === "image" ? "image" : of === "clip" ? "GIF" : of === "logo" ? "logo" : "preview"} ${room} Delete what you no longer need, or ask the site's admin for more room`;
+      : `this ${of === "image" ? "image" : of === "clip" ? "GIF" : of === "logo" ? "logo" : of === "copy" ? "copy of a step" : "preview"} ${room} Delete what you no longer need, or ask the site's admin for more room`;
   return json(413, { error: "storage_full", detail, used_bytes: u.used, allowance_bytes: allowance, needed_bytes: needed });
 }
 

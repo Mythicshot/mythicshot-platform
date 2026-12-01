@@ -143,6 +143,15 @@ describe("editor model: the draft as the queue sees it, and what the page says",
     expect([...snap.steps]).toEqual([S1, S2]);
   });
 
+  it("a snapshot is a copy: the page changing its draft in place never changes what the server was last seen to have", () => {
+    const d = draftOf(TOUR, two())!;
+    const snap = snapshotOf(d);
+    d.chapters[0].steps[0].notes.push({ kind: "text", x: 1, y: 1, text: "mine", size: 3, color: "#ffffff" });
+    d.settings.theme.accent = "#000000";
+    expect(snap.values.get(`step:${S1}.notes`)).toEqual([]);
+    expect((snap.values.get("settings.theme") as { accent: string }).accent).toBe(settings.theme.accent);
+  });
+
   it("a kept write goes back on a draft read again as the server applies it: the card and the look one level, the rest whole, the order by ids", () => {
     const d = draftOf(TOUR, two())!;
     applyWrite(d, { target: { kind: "step", stepId: S2 }, body: { card: { title: "New" }, zoom: true } });
@@ -168,9 +177,19 @@ describe("editor model: the draft as the queue sees it, and what the page says",
   });
 
   it("names what was dropped or refused plainly: by step, by the Tour tab, or by the mockup's control", () => {
-    expect(conflictText([])).toBe("This tour was changed somewhere else, so it was loaded again. Your changes were kept.");
-    expect(conflictText(["step 3"])).toBe("This tour was changed somewhere else, so it was loaded again. Your change to step 3 was not saved; your other changes were kept.");
-    expect(conflictText(["step 2", "step 5", "the Tour tab", "step 2"])).toContain("Your change to step 2, step 5 and the Tour tab was not saved");
+    expect(conflictText([], [], false)).toBe("This tour was changed somewhere else, so it was loaded again. Your changes were kept.");
+    expect(conflictText(["step 3"], [], true)).toBe("This tour was changed somewhere else, so it was loaded again. Your change to step 3 was not saved; your other changes were kept.");
+    // Nothing else kept: no clause saying the rest was.
+    expect(conflictText(["step 3"], [], false)).toBe("This tour was changed somewhere else, so it was loaded again. Your change to step 3 was not saved.");
+    // Several: the plural.
+    expect(conflictText(["step 2", "step 5", "the Tour tab", "step 2"], [], true)).toBe("This tour was changed somewhere else, so it was loaded again. Your changes to step 2, step 5 and the Tour tab were not saved; your other changes were kept.");
+    expect(conflictText(["step 2", "step 5"], [], false)).toBe("This tour was changed somewhere else, so it was loaded again. Your changes to step 2 and step 5 were not saved.");
+    // A change of the user's found neither as sent nor as before: the queue cannot tell "landed, then overwritten" from "never landed".
+    expect(conflictText([], ["Text on step 3"], true)).toBe("This tour was changed somewhere else, so it was loaded again. Your change to Text on step 3 was replaced by a change made somewhere else; your other changes were kept.");
+    expect(conflictText([], ["Text on step 3"], false)).toBe("This tour was changed somewhere else, so it was loaded again. Your change to Text on step 3 was replaced by a change made somewhere else.");
+    expect(conflictText([], ["Text on step 3", "Card on step 3"], false)).toBe("This tour was changed somewhere else, so it was loaded again. Your changes to Text on step 3 and Card on step 3 were replaced by changes made somewhere else.");
+    expect(conflictText(["Darken"], ["Card on step 2", "Card on step 2"], true)).toBe("This tour was changed somewhere else, so it was loaded again. Your change to Card on step 2 was replaced by a change made somewhere else. Your change to Darken was not saved; your other changes were kept.");
+    expect(conflictText(["Darken"], ["Card on step 2"], false)).toBe("This tour was changed somewhere else, so it was loaded again. Your change to Card on step 2 was replaced by a change made somewhere else. Your change to Darken was not saved.");
     expect(controlOf("settings", "theme.accent: must be a colour like #rrggbb", ["theme"])).toBe("Accent colour");
     expect(controlOf("settings", "spotlight_dim: must be a whole number from 10 to 90", ["spotlight_dim"])).toBe("Darken");
     expect(controlOf("step", "card.title: must be at most 80 characters", ["card"])).toBe("Card");
