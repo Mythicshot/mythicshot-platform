@@ -355,7 +355,10 @@ describe("delete", { timeout: 60_000 }, () => {
     advance(1000);
     // Every picture counted as changed (its hash no longer known), so the re-publish replaces them all (src/publish.ts, migration 0040).
     await deps.db.run("UPDATE step SET sha256 = NULL WHERE tour_id = ?", [t.tour_id]);
-    await publishAll(deps, a.token, t.tour_id);
+    // A publish that keeps nothing of the version it replaces (card W5): its replaced pictures retire with the grace period.
+    let r = await send(deps, "POST", `/api/v1/tours/${t.tour_id}/publish`, { token: a.token, body: JSON.stringify({ keep_previous: false }), headers: JSON_HEADERS });
+    while (r.status === 202) r = await resume(deps, a.token, t.tour_id, r.json.publish_id);
+    expect(r.status, r.text).toBe(200);
     expect(await publicKeysOf(deps, t.tour_id)).toHaveLength(6);
     expect((await send(deps, "GET", "/" + first[0])).status).toBe(200); // in grace: still served
     expect((await del(deps, a.token, t.tour_id)).status).toBe(200);
