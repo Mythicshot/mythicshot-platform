@@ -1110,7 +1110,8 @@ describe("one workspace against another", () => {
     }
   });
 
-  it("nothing of the first workspace changed: rows and files are identical before and after every case", SLOW, async () => {
+  // Every case of every table against the whole world, which grows with each card: past SLOW's five minutes on a busy machine.
+  it("nothing of the first workspace changed: rows and files are identical before and after every case", { timeout: 900_000 }, async () => {
     const w = await build();
     const everyUse = [w.a.tokenId, w.b.tokenId, w.a.session.id, w.b.session.id];
     const start = await dumpOf(w.deps, w.keys, { files: true, touched: everyUse });
