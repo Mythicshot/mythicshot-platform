@@ -124,6 +124,7 @@ const ROWS: Record<string, Row> = {
   "GET /api/v1/tours/:id/chapters": api("GET", `/api/v1/tours/${TOUR}/chapters`),
   "PUT /api/v1/tours/:id/chapters": api("PUT", `/api/v1/tours/${TOUR}/chapters`),
   "GET /api/v1/tours/:id/draft": api("GET", `/api/v1/tours/${TOUR}/draft`),
+  "GET /api/v1/tours/:id/logo": api("GET", `/api/v1/tours/${TOUR}/logo`),
   "PATCH /api/v1/tours/:id/steps/:step_id": api("PATCH", `/api/v1/tours/${TOUR}/steps/${STEP}`),
   "PATCH /api/v1/tours/:id/settings": api("PATCH", `/api/v1/tours/${TOUR}/settings`),
   "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": api("PUT", `/api/v1/tours/${TOUR}/chapters/ch_${"0".repeat(24)}/steps`),
@@ -451,8 +452,8 @@ describe("the host-routing matrix", () => {
     expect(DOCS_FILE_KEYS.length).toBe(2);
     // 15, the eight routes of shared items, the read of who may view one, a tour's chapters read and changed, and a token ending itself.
     // 31: the three of a part sent straight to storage (src/media-direct.ts); 33: the two of a step picture sent so (src/steps-direct.ts).
-    // 37: the four of the web editor's draft (src/draft.ts).
-    expect(API_KEYS.length).toBe(37);
+    // 37: the four of the web editor's draft (src/draft.ts); 38: its draft logo.
+    expect(API_KEYS.length).toBe(38);
     expect(WIZARD_KEYS.length).toBe(5);
     // The shared items' routes are the media routes (with the trial stamp's stylesheet, the brand's logo and stylesheet, and the own stamp's script), and the img address has them and health alone.
     expect(MEDIA_KEYS.length).toBe(23);

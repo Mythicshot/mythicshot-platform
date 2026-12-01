@@ -2,6 +2,24 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.103 (2026-12-01)
+
+- A tour's draft can be read and changed in place through the API, for the web editor: `GET /api/v1/tours/{id}/draft`, `PATCH /api/v1/tours/{id}/steps/{step_id}`, `PATCH /api/v1/tours/{id}/settings` and `PUT /api/v1/tours/{id}/chapters/{chapter_id}/steps` (reorder and remove). Nothing a viewer sees changes until the tour is published.
+- Every change names the draft revision it was made from and is refused with `tour_changed` when the draft has moved on, so two editors cannot overwrite each other without knowing. An upload from the app sees web edits as other changes.
+- The editor is for paid plans on a site with billing (`editor_not_in_plan` on a trial) and for everyone on a site without it.
+- Each step remembers the click its upload gave (`recorded_click`), so a moved pulse can be put back. `GET /api/v1/tours/{id}/logo` gives the signed-in owner the draft's logo.
+- Removing a step never removes a picture that a published tour, another step or an upload under way still uses. A replace whose reused picture was removed meanwhile answers `chapter_changed` and starts again.
+- Changes are limited to 7,200 an hour per workspace (`too_many_changes`).
+
+## 0.1.102 (2026-11-30)
+
+- `GET /api/v1/me` answers `stamp_uploads`: true while the workspace's pages show the Mythicshot stamp, by the same rule the pages use. A client can then draw the stamp into the files it uploads.
+- An image, a clip or a tour upload may be created with `stamped: true` to say its files already carry the stamp. It is stored only while the workspace's pages show the Mythicshot stamp, and the answer gives what was stored. The mark is shown in the details of items, chapters and tours.
+- A page draws no stamp over a stamped item: neither the Mythicshot stamp nor a workspace's own. Everything else on the page stays. A tour counts as stamped only when every chapter is, and the live page changes at the next publish.
+- A replace reuses stored pictures only when it carries the same mark as the chapter. The SHA-256 values a client sends are of the files exactly as sent.
+- The site cannot check that a file really carries the stamp.
+- Items without the mark are unchanged, byte for byte.
+
 ## 0.1.101 (2026-11-30)
 
 - The step pictures of a tour can go straight to storage too, on a site with `DIRECT_UPLOADS=on` and a store that can sign. It stays off by default, so nothing changes for anyone until a site switches it on. `GET /api/v1/uploads/direct` answers `"steps": true` there, and two new requests give an address for one step and take its picture once it has landed. The logo still goes through the server.

@@ -18,7 +18,7 @@ import { PAGE_CACHE } from "../page.ts";
 import { LIMITS } from "../manifest.ts";
 import { CLIP_MAX_DURATION_MS, CLIP_MAX_SIDE, DEFAULT_MEDIA_LIMITS, LIST_PAGE, MAX_LOOSE_CLAIMS, MEDIA_MAX_AGE_MS, PART_BYTES, PREVIEW_RULE, TITLE_MAX } from "../media.ts";
 import { MAX_OPEN_PUTS, MAX_PUTS_PER_NUMBER } from "../direct-record.ts";
-import { LIMITS_CONNECT, LIMITS_INVITE, LIMITS_MEDIA, LIMITS_STEPS, LIMITS_VIEWER } from "../rate.ts";
+import { LIMITS_CONNECT, LIMITS_DRAFT, LIMITS_INVITE, LIMITS_MEDIA, LIMITS_STEPS, LIMITS_VIEWER } from "../rate.ts";
 import { COPY_BATCH, MAX_PUBLISH_STEPS, MAX_SNAPSHOT_BYTES, PUBLIC_CACHE, STALE_PUBLISH_MS } from "../publish.ts";
 import { LOGO_RULE, STEP_IMAGE_RULE } from "../sniff.ts";
 import { DELETE_FILES_PER_CALL } from "../tours.ts";
@@ -547,11 +547,12 @@ function schemas(): Record<string, Schema> {
       },
       "The whole tour's settings: the darkening of a spotlight, the look (card style, accent colour, hotspot, progress bar, backdrop, soft spotlight edge), the zoom, the cover card, the always-on button (cta), the end card and autoplay.",
     ),
-    DraftStep: object(["id", "width", "height", "image", "click", "spotlight", "notes", "card", "advance", "zoom"], {
+    DraftStep: object(["id", "width", "height", "image", "recorded_click", "click", "spotlight", "notes", "card", "advance", "zoom"], {
       id: { type: "string", pattern: "^st_[0-9a-f]{24}$", description: "The step's id. It stays the same through every change made here; a replace of its chapter gives the chapter new steps." },
       width: whole("The picture's width in pixels.", 1),
       height: whole("The picture's height in pixels.", 1),
       image: { type: "string", pattern: "^/api/v1/tours/tour_[0-9a-f]{24}/steps/st_[0-9a-f]{24}/image$", description: "The address of the draft picture, a path to put after the server address. It answers only the same workspace's token or session, and is never kept by a cache." },
+      recorded_click: { ...orNull(ref("DraftPoint")), description: "The click the upload gave for this step. No change made with these requests alters it, so sending it as click puts the pulse back where the step was clicked. null for a step whose upload gave no click." },
       click: { ...orNull(ref("DraftPoint")), description: "Where the pulse is: where the step was clicked, unless it was moved. null for a step with no click." },
       spotlight: orNull(ref("DraftBox")),
       notes: { type: "array", maxItems: LIMITS.notesPerStep, items: { oneOf: [ref("DraftTextNote"), ref("DraftBubbleNote")] }, description: "Text and bubble notes drawn on the picture." },
@@ -564,10 +565,11 @@ function schemas(): Record<string, Schema> {
       title: { type: "string", description: "The chapter's title, as its upload named it." },
       steps: { type: "array", items: ref("DraftStep"), description: "In the order visitors see them." },
     }),
-    Draft: object(["revision", "title", "logo", "settings", "chapters"], {
+    Draft: object(["revision", "title", "logo", "logo_image", "settings", "chapters"], {
       revision: whole("The tour's revision, the one GET /api/v1/tours/{id}/chapters answers: every change of the draft moves it on. Send it back with a change."),
       title: { type: "string", description: "The tour's title (renamed with PATCH /api/v1/tours/{id})." },
       logo: { type: ["string", "null"], enum: ["logo.png", "logo.jpg", null], description: "The logo the tour has, by its type, which its cover may show; null when it has none. A logo comes with an upload only." },
+      logo_image: { type: ["string", "null"], pattern: "^/api/v1/tours/tour_[0-9a-f]{24}/logo$", description: "The address of the tour's draft logo (GET /api/v1/tours/{id}/logo), a path to put after the server address; null when the tour has no logo." },
       settings: ref("DraftSettings"),
       chapters: { type: "array", items: ref("DraftChapter"), description: "In the order visitors see them." },
     }),
@@ -585,7 +587,7 @@ function schemas(): Record<string, Schema> {
         advance: { type: "string", enum: ["hotspot", "anywhere"] },
         zoom: { type: ["boolean", "null"], description: "null follows the tour's zoom." },
       },
-      "The fields to change, with the revision. A field left out stays as it is.",
+      "The fields to change, with the revision. A field left out stays as it is. recorded_click cannot be changed.",
     ),
     SettingsChange: object(
       ["revision"],
@@ -1682,7 +1684,7 @@ function paths(): OpenApiDoc["paths"] {
       patch: {
         tags: ["Tours"],
         summary: "Change one step of a tour's draft",
-        description: `Changes the fields sent, with the revision the draft was read at: click (where the pulse is), spotlight, notes, card, advance and zoom. Each is held to exactly the rules of an upload's manifest, and text is trimmed as there; a field the request does not know is refused. card is merged into the step's card; every other field is replaced whole. It changes the draft only: visitors see it once the tour is published again, and until then the tour list says unpublished_changes. When anything changed the draft since it was read (another change here, an upload, a replace or a change of the chapters), the answer is 409 tour_changed and nothing is changed: read the draft again. A change that changes nothing answers 200 at the same revision. At most ${n(EDIT_BODY_BYTES)} bytes.`,
+        description: `Changes the fields sent, with the revision the draft was read at: click (where the pulse is), spotlight, notes, card, advance and zoom. Each is held to exactly the rules of an upload's manifest, and text is trimmed as there; a field the request does not know is refused. card is merged into the step's card; every other field is replaced whole. It changes the draft only: visitors see it once the tour is published again, and until then the tour list says unpublished_changes. When anything changed the draft since it was read (another change here, an upload, a replace or a change of the chapters), the answer is 409 tour_changed and nothing is changed: read the draft again. A change that changes nothing answers 200 at the same revision. At most ${n(EDIT_BODY_BYTES)} bytes. A workspace makes at most ${n(LIMITS_DRAFT.change.most)} changes of tour drafts an hour, counted over this and the other two changes; a refused change counts nothing.`,
         operationId: "changeDraftStep",
         security: TOKEN,
         parameters: [tourId, stepId],
@@ -1695,6 +1697,7 @@ function paths(): OpenApiDoc["paths"] {
           "404": refusal("No such tour in this workspace (unknown, another workspace's, or already deleted), or no such step of it (detail: no such step). Nothing was changed.", "not_found"),
           "409": refusal("The tour's draft changed since it was read. Nothing was changed: read it again.", "tour_changed"),
           "413": refusal(`The request body is over ${n(EDIT_BODY_BYTES)} bytes.`, "too_large"),
+          "429": { ...refusal(`This workspace made ${n(LIMITS_DRAFT.change.most)} changes of tour drafts in the last hour. Nothing was changed; send it again after retry-after.`, "too_many_changes"), headers: retryAfter },
         },
       },
     },
@@ -1715,6 +1718,7 @@ function paths(): OpenApiDoc["paths"] {
           "404": noTour,
           "409": refusal("The tour's draft changed since it was read. Nothing was changed: read it again.", "tour_changed"),
           "413": refusal(`The request body is over ${n(EDIT_BODY_BYTES)} bytes.`, "too_large"),
+          "429": { ...refusal(`This workspace made ${n(LIMITS_DRAFT.change.most)} changes of tour drafts in the last hour. Nothing was changed; send it again after retry-after.`, "too_many_changes"), headers: retryAfter },
         },
       },
     },
@@ -1722,7 +1726,7 @@ function paths(): OpenApiDoc["paths"] {
       put: {
         tags: ["Tours"],
         summary: "Reorder and remove the steps of a chapter in a tour's draft",
-        description: `Sends the ids of the chapter's steps to keep, in their new order, with the revision the draft was read at. A step not listed is removed, and its picture is deleted for good unless another step of the tour uses the same one. It is one change: all of it is made, or nothing. A replace of the chapter still being uploaded is cancelled when a step is removed (its upload answers 404). It changes the draft only, and answers 409 tour_changed as a change of a step does. A list that changes nothing answers 200 at the same revision.`,
+        description: `Sends the ids of the chapter's steps to keep, in their new order, with the revision the draft was read at. A step not listed is removed, and its picture is deleted for good unless another step of the tour uses the same one. It is one change: all of it is made, or nothing. A replace of the chapter still being uploaded is cancelled when a step is removed (its upload answers 404). It changes the draft only, and answers 409 tour_changed as a change of a step does. A 200 means the change landed at the revision it answers; the chapter in the body is read just after, so a change made by someone else in that moment may already show in it. A list that changes nothing answers 200 at the same revision.`,
         operationId: "changeDraftSteps",
         security: TOKEN,
         parameters: [tourId, chapterIdParam],
@@ -1735,6 +1739,29 @@ function paths(): OpenApiDoc["paths"] {
           "404": refusal("No such tour in this workspace (unknown, another workspace's, or already deleted), no such chapter of it (detail: no such chapter), or an id that is not a step of that chapter (detail: no such step). Nothing was changed.", "not_found"),
           "409": refusal("The tour's draft changed since it was read. Nothing was changed: read it again.", "tour_changed"),
           "413": refusal(`The request body is over ${n(STEPS_BODY_BYTES)} bytes.`, "too_large"),
+          "429": { ...refusal(`This workspace made ${n(LIMITS_DRAFT.change.most)} changes of tour drafts in the last hour. Nothing was changed; send it again after retry-after.`, "too_many_changes"), headers: retryAfter },
+        },
+      },
+    },
+    "/api/v1/tours/{id}/logo": {
+      get: {
+        tags: ["Tours"],
+        summary: "Get a tour's draft logo",
+        description: "The tour's logo as it was uploaded, for the web editor's cover card (the draft's logo_image names this address). The type is the one the server read from the file's own bytes at upload. Nothing may cache it but the client that asked.",
+        operationId: "getDraftLogo",
+        security: TOKEN,
+        parameters: [tourId],
+        responses: {
+          "200": {
+            description: "The logo.",
+            headers: {
+              "content-security-policy": { description: "Always `default-src 'none'; sandbox`, so the picture can do nothing when opened on its own.", schema: { type: "string", const: "default-src 'none'; sandbox" } },
+              "cache-control": { description: "Always `private, no-store`.", schema: { type: "string", const: "private, no-store" } },
+            },
+            content: image,
+          },
+          "401": UNAUTHORIZED,
+          "404": refusal("No such tour in this workspace (unknown, another workspace's, or already deleted), or the tour has no logo.", "not_found"),
         },
       },
     },
@@ -1797,7 +1824,7 @@ function paths(): OpenApiDoc["paths"] {
           "401": UNAUTHORIZED,
           "404": refusal("The target's tour is not in this workspace (detail: no such tour), or the chapter is not a chapter of that tour (detail: no such chapter).", "not_found"),
           "409": refusal(
-            `chapter_changed: a replace only: the tour's chapters were reordered or removed while this request was being decided, so whether it carries the tour's settings may have changed. Nothing was stored; start again. too_many_chapters: a new chapter only (since version 0.1.56): the tour already has ${n(MAX_CHAPTERS)} chapters, the most a tour may have; nothing was stored. Remove a chapter first.`,
+            `chapter_changed: a replace only: the tour's chapters were reordered or removed while this request was being decided, so whether it carries the tour's settings may have changed, or a step whose picture it would reuse was removed meanwhile (the detail says only that the chapter changed). Nothing was stored; start again. too_many_chapters: a new chapter only (since version 0.1.56): the tour already has ${n(MAX_CHAPTERS)} chapters, the most a tour may have; nothing was stored. Remove a chapter first.`,
             "chapter_changed",
             "too_many_chapters",
           ),
@@ -1930,7 +1957,7 @@ function paths(): OpenApiDoc["paths"] {
           "401": UNAUTHORIZED,
           "404": noUpload(""),
           "409": refusal(
-            `incomplete: a step's image, or a logo the upload must carry, has not been sent; nothing changes. chapter_changed: another upload replaced the chapter since this one started; nothing changes: cancel this upload and start again. too_many_chapters: a new chapter only (since version 0.1.56): the tour had ${n(MAX_CHAPTERS)} chapters at the moment of the commit (another upload into it, started beside this one, got there first); nothing changes and the upload stays open: cancel it, or remove a chapter and send the commit again.`,
+            `incomplete: a step's image, or a logo the upload must carry, has not been sent; nothing changes. chapter_changed: another upload replaced the chapter since this one started; nothing changes: cancel this upload and start again. Or a step whose picture it reuses was removed meanwhile (in the web editor); the chapter is unchanged and this upload is removed at once (a repeated commit answers 404): start again. too_many_chapters: a new chapter only (since version 0.1.56): the tour had ${n(MAX_CHAPTERS)} chapters at the moment of the commit (another upload into it, started beside this one, got there first); nothing changes and the upload stays open: cancel it, or remove a chapter and send the commit again.`,
             "incomplete",
             "chapter_changed",
             "too_many_chapters",

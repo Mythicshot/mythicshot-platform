@@ -118,6 +118,17 @@ export const LIMITS_STEPS = {
 } as const satisfies Record<string, Limit>;
 
 /**
+ * The limit on the web editor's changes of a tour's draft (src/draft.ts), per workspace, keyed by
+ * `workspaceKey`: counted for a change about to be made, a change of a step, of the settings or of a
+ * chapter's steps that has passed every check (whose it is, its revision, the plan, its values). Two a second for a whole hour, so an
+ * editor saving every second or two, in two tabs at once, never meets it; it stops a runaway
+ * client from writing to the database without end. Reads are not counted.
+ */
+export const LIMITS_DRAFT = {
+  change: { bucket: "draft_change", windowMs: 3_600_000, most: 7200 },
+} as const satisfies Record<string, Limit>;
+
+/**
  * The limits on billing's requests that ask Stripe (src/billing.ts), counted per workspace,
  * keyed by `workspaceKey`: starting a checkout, opening Stripe's customer page, and asking what
  * Stripe says of a checkout (the return page, which asks only a few times). The plain state,
