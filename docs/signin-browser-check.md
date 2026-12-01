@@ -113,7 +113,7 @@ SIGNUP=open SIGNUP_DAILY_LIMIT=1 CLIENT_ADDRESS_HEADER=X-Test-Client node dist/n
 4. [ ] In the second terminal, make a sign-up link for `newcomer@example.com` and open the address it prints:
 
    ```sh
-   node -e "const {DatabaseSync}=require('node:sqlite');const c=require('node:crypto');const code='dpn_'+c.randomBytes(20).toString('hex');const db=new DatabaseSync(require('node:path').join(process.env.DATA_DIR,'db.sqlite'));const now=Date.now();db.prepare('INSERT INTO signup_code (hash,email,created_at,expires_at) VALUES (?,?,?,?)').run(c.createHash('sha256').update(code).digest('hex'),'newcomer@example.com',now,now+900000);console.log('http://localhost:3000/signup#'+code)"
+   node -e "const {DatabaseSync}=require('node:sqlite');const c=require('node:crypto');const code='dpn_'+c.randomBytes(20).toString('hex');const db=new DatabaseSync(require('node:path').join(process['env'].DATA_DIR,'db.sqlite'));const now=Date.now();db.prepare('INSERT INTO signup_code (hash,email,created_at,expires_at) VALUES (?,?,?,?)').run(c.createHash('sha256').update(code).digest('hex'),'newcomer@example.com',now,now+900000);console.log('http://localhost:3000/signup#'+code)"
    ```
 
    The page shows "Choose your username" with "This account will belong to newcomer@example.com, the address this link was sent to. Your username is how you appear here, and it cannot be changed later." The address bar no longer shows the part after `#`.
