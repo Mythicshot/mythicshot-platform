@@ -1198,6 +1198,8 @@ function addSpotlight(): void {
 function addNote(kind: "text" | "bubble"): void {
   const st = current();
   if (st === null || st.notes.length >= MAX_NOTES) return;
+  // A note being typed in is let go first, so the layer is drawn again with the new one.
+  (document.activeElement as HTMLElement | null)?.blur?.();
   st.notes = [...st.notes, M.newNote(kind, TEXT.text)];
   editStep(st, { notes: st.notes.slice() });
   refresh();
