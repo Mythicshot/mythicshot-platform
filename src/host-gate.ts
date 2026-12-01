@@ -97,6 +97,9 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "PATCH /api/v1/tours/:id/settings": "both",
   "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": "both",
   "POST /api/v1/tours/:id/steps/:step_id/duplicate": "both",
+  // Picture edits (src/draft-picture.ts): like every change of the draft.
+  "PUT /api/v1/tours/:id/steps/:step_id/image": "both",
+  "POST /api/v1/tours/:id/chapters/:chapter_id/steps": "both",
   // The Publish dialog's list of changes (src/draft-view.ts).
   "GET /api/v1/tours/:id/changes": "both",
   // Going back to the previous published version, and removing it now (src/kept.ts): a session alone, on the app address.

@@ -244,6 +244,7 @@ describe("the fill", () => {
     "tour.access_set_by", // set only when a token states the access at a first publish over the API
     "chapter.description", "chapter.revision", "chapter.replaced_version", "chapter.replaced_from", // set by a replace of a chapter
     "step.caption", // the version 1 caption; no current writer
+    "replaced_object.pending_bytes", // a picture the web editor is storing at this very moment (migration 0042)
     "workspace.storage_allowance_bytes", // an admin's allowance for one workspace
     "workspace.subscription_cancel_at", "workspace.subscription_ended_at", // a cancelled plan
     "workspace.checkout_session_id", "workspace.checkout_created_at", // cleared once the checkout is linked

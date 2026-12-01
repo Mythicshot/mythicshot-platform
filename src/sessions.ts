@@ -526,7 +526,7 @@ export async function sweepSessions(deps: Deps): Promise<void> {
       sql: "DELETE FROM signin_code WHERE id IN (SELECT id FROM signin_code WHERE expires_at <= ? LIMIT ?)",
       params: [now - CODE_KEPT_MS, SWEEP_PAGE],
     },
-    // Open sign-up's codes (migration 0043, src/signup.ts) go as sign-in codes do. On an invite-only
+    // Open sign-up's codes (migration 0044, src/signup.ts) go as sign-in codes do. On an invite-only
     // site the table is empty, unless sign-up was open before.
     {
       sql: "DELETE FROM signup_code WHERE hash IN (SELECT hash FROM signup_code WHERE expires_at <= ? LIMIT ?)",

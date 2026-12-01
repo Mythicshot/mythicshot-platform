@@ -81,7 +81,8 @@ const TOUR_ID = /^tour_[0-9a-f]{24}$/;
 const CHAPTER_ID = /^ch_[0-9a-f]{24}$/;
 const STEP_NUMBER = /^[1-9][0-9]{0,2}$/;
 
-const DRAFT_META = (type: ImageType) => ({ contentType: type === "png" ? "image/png" : "image/jpeg", cacheControl: "private, no-store" });
+/** The labels every draft step picture is stored with, whichever route stores it. */
+export const DRAFT_META = (type: ImageType) => ({ contentType: type === "png" ? "image/png" : "image/jpeg", cacheControl: "private, no-store" });
 
 type UploadRow = {
   id: string;

@@ -201,7 +201,7 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
     { sql: "DELETE FROM invite WHERE email = ?", params: [t.email] },
     { sql: "UPDATE invite SET invited_by = NULL WHERE invited_by = ?", params: [uid] },
   ];
-  // One trial per address (open sign-up, src/signup.ts; migration 0043): with billing on, a workspace
+  // One trial per address (open sign-up, src/signup.ts; migration 0044): with billing on, a workspace
   // made on a trial leaves a keyed digest of its address and when the trial started, never the
   // address, so signing up again gives an account whose trial is over. Without billing nothing.
   const trialHash = await trialAddressHash(deps.config, t.email);
@@ -241,7 +241,7 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
       { sql: "DELETE FROM storage_mail WHERE workspace_id = ?", params: [ws] },
       // The record of its upload addresses (migration 0034), before the workspace it names.
       ...(direct ? [{ sql: "DELETE FROM direct_put WHERE workspace_id = ?", params: [ws] }] : []),
-      // Its trial, if it had one, read from the workspace before it goes (migration 0043).
+      // Its trial, if it had one, read from the workspace before it goes (migration 0044).
       ...trial,
       { sql: "DELETE FROM workspace WHERE id = ?", params: [ws] },
     ];

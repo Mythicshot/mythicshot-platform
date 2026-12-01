@@ -651,7 +651,7 @@ export const SHARED: Readonly<Record<string, string>> = {
   job_schedule: "how often each of the site's scheduled jobs runs, the slot it last took and what waits for the next tick, with the admin account that changed or asked for it; no workspace",
   job_history: "each scheduled job's runs: times, how it ended, how it was started and counts only; no workspace, account or address",
   job_tick: "one row: when the site's tick last ran",
-  // Open sign-up (migration 0043, src/signup.ts): a pending link names an address with no account,
+  // Open sign-up (migration 0044, src/signup.ts): a pending link names an address with no account,
   // and the record of used trials holds keyed digests alone; neither names a workspace or an account.
   signup_code: "mailed sign-up links: an address that has no account and the digest of a code, until following one makes a new workspace for it",
   trial_used: "a keyed digest of an address whose account was removed while on a trial, and when that trial started; no workspace, account or address",

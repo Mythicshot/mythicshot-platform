@@ -88,6 +88,7 @@ import { legacySettings, safeUrl, type Autoplay, type Box, type Card, type Cover
 import { isNotNullViolation, isUniqueViolation, type Deps, type FileStore, type Stmt } from "./ports.ts";
 import { ACCESS_BODY_BYTES, creationAccess, hasAccessFields, isRestricted, type AccessBody } from "./viewing.ts";
 import { beforeStampedToo } from "./stamped.ts";
+import { HIDDEN_PRUNE_SQL, hiddenToo, tourHidesSql } from "./hidden.ts";
 import { NOT_KEPT_SQL, batchWithKept, beforeKeptToo, clearMarksStatement, discardKeptStatements, expireKeptStatements, isBeforeKept, keepOnCommitStatements } from "./kept.ts";
 
 export type SnapshotStep = {
@@ -631,7 +632,7 @@ async function stopPublish(deps: Deps, tourId: string, publishId: string, writte
  * change of setting since the job started never puts pictures live in the wrong store.
  * Otherwise the whole batch rolls back.
  */
-function commitStatements(auth: Auth, tourId: string, publishId: string, justCopied: string[], now: number, graceMs: number, reuse = true, keep = false): Stmt[] {
+function commitStatements(auth: Auth, tourId: string, publishId: string, justCopied: string[], now: number, graceMs: number, reuse = true, keep = false, hidden = true): Stmt[] {
   if (!reuse) return commitStatementsBefore0040(auth, tourId, publishId, justCopied, now, graceMs);
   // The live files the job keeps (migration 0040): its list, read inside the batch while the job exists.
   const kept = "SELECT value FROM json_each(coalesce((SELECT reused FROM publish_job WHERE publish_id = ? AND tour_id = ?), '[]'))";
@@ -639,6 +640,9 @@ function commitStatements(auth: Auth, tourId: string, publishId: string, justCop
     // Migration 0042 (src/kept.ts): while the snapshot is still the version this commit replaces, the
     // version that was kept goes and, unless the job keeps nothing, the live one is kept for 30 days.
     ...(keep ? keepOnCommitStatements(tourId, publishId, now) : []),
+    // A tour whose list of hidden pictures holds anything keeps nothing (migration 0043, src/hidden.ts), whatever its job
+    // says: the version it would keep holds the original. Its own files are retired by the statement after the snapshot's.
+    ...(keep && hidden ? discardKeptStatements("SELECT id FROM tour WHERE id = ? AND hidden_keys IS NOT NULL", [tourId], now) : []),
     {
       // As before 0040, and: the job's total counts its copies and the live files it keeps, every
       // one of which must still be in this tour's live version (snapshot_object names a key for one
@@ -671,11 +675,17 @@ function commitStatements(auth: Auth, tourId: string, publishId: string, justCop
     },
     // The previous version's files retire, but for those the new version keeps: they stay named by their live rows, so no clean-up ever reaches them.
     // And for those the kept version names (migration 0042): they are kept, and served by no address from this commit on.
+    // With `hidden` (migration 0043, src/hidden.ts): while the tour's list of hidden pictures holds anything, every old file
+    // retires with no grace (none is kept: the version that was kept is discarded above), and every file an earlier publish
+    // retired becomes due now: no copy of a hidden original stays served.
     {
       sql: `INSERT INTO public_object (image_key, tour_id, publish_id, state, created_at, delete_after)
-            SELECT image_key, tour_id, ?, 'retired', ?, ? FROM snapshot_object WHERE tour_id = ? AND image_key NOT IN (${kept})${keep ? ` AND ${NOT_KEPT_SQL}` : ""}`,
-      params: [publishId, now, now + graceMs, tourId, publishId, tourId],
+            SELECT image_key, tour_id, ?, 'retired', ?, ${hidden ? `CASE WHEN ${tourHidesSql("snapshot_object.tour_id")} THEN ? ELSE ? END` : "?"} FROM snapshot_object WHERE tour_id = ? AND image_key NOT IN (${kept})${keep ? ` AND ${NOT_KEPT_SQL}` : ""}`,
+      params: [publishId, now, ...(hidden ? [now] : []), now + graceMs, tourId, publishId, tourId],
     },
+    ...(hidden
+      ? [{ sql: `UPDATE public_object SET delete_after = ? WHERE tour_id = ? AND state = 'retired' AND delete_after > ? AND ${tourHidesSql("public_object.tour_id")}`, params: [now, tourId, now] }]
+      : []),
     { sql: `DELETE FROM snapshot_object WHERE tour_id = ? AND image_key NOT IN (${kept})`, params: [tourId, publishId, tourId] },
     {
       sql: "INSERT INTO snapshot_object (tour_id, image_key, source_key, source_sha256) SELECT tour_id, image_key, source_key, source_sha256 FROM public_object WHERE publish_id = ? AND state = 'pending' AND tour_id = ?",
@@ -686,6 +696,8 @@ function commitStatements(auth: Auth, tourId: string, publishId: string, justCop
     ...(keep ? [clearMarksStatement(tourId, publishId)] : []),
     { sql: "DELETE FROM publish_job WHERE publish_id = ?", params: [publishId] },
     { sql: "UPDATE tour SET status = 'published', published_at = ? WHERE id = ? AND workspace_id = ?", params: [now, tourId, auth.workspaceId] },
+    // The list of hidden pictures keeps only what a live file or a running publish still comes from.
+    ...(hidden ? [{ sql: `UPDATE tour SET hidden_keys = ${HIDDEN_PRUNE_SQL} WHERE id = ? AND workspace_id = ? AND hidden_keys IS NOT NULL`, params: [tourId, auth.workspaceId] }] : []),
   ];
 }
 
@@ -854,7 +866,7 @@ export function isBeforeReuse(err: unknown): boolean {
 }
 
 /** A statement with migration 0040's columns, and on a database that lacks them the same without. */
-async function beforeReuseToo<T>(withColumns: () => Promise<T>, without: () => Promise<T>): Promise<T> {
+export async function beforeReuseToo<T>(withColumns: () => Promise<T>, without: () => Promise<T>): Promise<T> {
   try {
     return await withColumns();
   } catch (err) {
@@ -1019,7 +1031,8 @@ async function startPublish(
   // fails (a kept file left the live version meanwhile) fails the whole batch as "changed".
   const allKept = reuse && copies.length === 0;
   try {
-    await deps.db.batch([...statements(reuse), ...(allKept ? commitStatements(auth, tourId, publishId, [], now, graceOf(deps), true, k) : [])]);
+    // On a database migration 0043 has not reached, the commit without hidden pictures (src/hidden.ts).
+    await hiddenToo((hidden) => deps.db.batch([...statements(reuse), ...(allKept ? commitStatements(auth, tourId, publishId, [], now, graceOf(deps), true, k, hidden) : [])]));
   } catch (err) {
     if (isUniqueViolation(err)) return { kind: "joined" };
     if (isNotNullViolation(err)) return { kind: "changed" }; // deleted, its draft or setting changed, or a switch began, since the draft was read
@@ -1240,7 +1253,8 @@ export function publishRoutes(app: Hono, deps: Deps): void {
 
     try {
       // On a database migration 0040 has not reached (the state read told), the commit of before.
-      await d.db.batch(commitStatements(auth, tour.id, publishId, written, d.now(), graceOf(d), tour.reuse, tour.kept));
+      // On a database migration 0043 has not reached, the commit without hidden pictures (src/hidden.ts).
+      await hiddenToo((hidden) => d.db.batch(commitStatements(auth, tour.id, publishId, written, d.now(), graceOf(d), tour.reuse, tour.kept, hidden)));
     } catch {
       // The batch may have committed and only its answer been lost, or a second call of
       // the same publish may have committed it: look before undoing.

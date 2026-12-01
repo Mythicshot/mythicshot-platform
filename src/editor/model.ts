@@ -29,6 +29,8 @@ export type Step = {
   height: number;
   /** The app's own address of the draft picture: always /api/v1/tours/<this tour>/steps/<this step>/image. */
   image: string;
+  /** Which picture the step shows (card W3): the same for steps that share a file, new when it is replaced; undefined when the server does not say. */
+  picture?: string;
   click: Point | null;
   /** The recording's own click, kept when the pulse is moved; undefined when the server does not say. */
   recorded_click?: Point | null;
@@ -46,6 +48,7 @@ const TOUR_ID = /^tour_[0-9a-f]{24}$/;
 const STEP_ID = /^st_[0-9a-f]{24}$/;
 const CHAPTER_ID = /^ch_[0-9a-f]{24}$/;
 const COLOUR = /^#[0-9a-f]{6}$/;
+const PICTURE_ID = /^[0-9a-f]{16}$/;
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 const isPct = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100;
@@ -107,6 +110,7 @@ function stepOf(tourId: string, v: unknown): Step | undefined {
   }
   if (!oneOf(v.advance, ["hotspot", "anywhere"] as const) || !(v.zoom === null || typeof v.zoom === "boolean")) return undefined;
   const step: Step = { id: v.id, width: v.width, height: v.height, image, click, spotlight, notes, card, advance: v.advance, zoom: v.zoom };
+  if (typeof v.picture === "string" && PICTURE_ID.test(v.picture)) step.picture = v.picture;
   // The recording's own click, when the server gives it (an absent field: not known).
   if (Object.hasOwn(v, "recorded_click")) {
     const rec = pointOf(v.recorded_click);

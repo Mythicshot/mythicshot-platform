@@ -1,4 +1,4 @@
-// Migration 0043 (open sign-up, src/signup.ts) on a database that holds accounts at the version before
+// Migration 0044 (open sign-up, src/signup.ts) on a database that holds accounts at the version before
 // it (Node only: the shared harness always applies every migration to an empty database). Two new
 // tables and one column of workspace with no default but null: every existing row keeps everything,
 // a workspace on its trial stands where it stood, the version before's statements still run, the
@@ -17,16 +17,16 @@ import { createWorkspace } from "../src/workspaces.ts";
 import { BILLING } from "./fake-stripe.ts";
 
 const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations/", import.meta.url));
-const NAME = "0043_open_signup.sql";
+const NAME = "0044_open_signup.sql";
 const T0 = 1_800_000_000_000;
 
-describe("migration 0043", () => {
+describe("migration 0044", () => {
   it("adds open sign-up's two tables and an empty trial end, changes no row, keeps every trial where it stood, holds its rules, and cannot run twice", async () => {
-    const root = await mkdtemp(join(tmpdir(), "dp-migrate-0043-"));
+    const root = await mkdtemp(join(tmpdir(), "dp-migrate-0044-"));
     try {
       const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith(".sql")).sort();
       const at = files.indexOf(NAME);
-      expect(files[at - 1]).toBe("0042_kept_version.sql");
+      expect(files[at - 1]).toBe("0043_hidden_pictures.sql");
       expect(files.at(-1)).toBe(NAME);
       const before = join(root, "before");
       const upTo = join(root, "upto");

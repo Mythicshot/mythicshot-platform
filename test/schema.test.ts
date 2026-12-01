@@ -96,7 +96,7 @@ const TABLES = [
   "setup",
   "signin_code",
   "signin_method",
-  // Open sign-up's pending links (migration 0043, src/signup.ts).
+  // Open sign-up's pending links (migration 0044, src/signup.ts).
   "signup_code",
   "snapshot",
   "snapshot_object",
@@ -109,7 +109,7 @@ const TABLES = [
   "tour",
   "tour_deletion",
   "tour_viewer",
-  // One keyed digest per address whose trial was used before its account was removed (migration 0043).
+  // One keyed digest per address whose trial was used before its account was removed (migration 0044).
   "trial_used",
   "upload",
   "upload_step",
@@ -172,7 +172,7 @@ describe("schema", () => {
     expect((await appTables(deps)).map((t) => t.name)).toEqual(TABLES);
   });
 
-  it("open sign-up's tables take only a code's digest, a stored address and a keyed digest (migration 0043)", async () => {
+  it("open sign-up's tables take only a code's digest, a stored address and a keyed digest (migration 0044)", async () => {
     const { deps } = await makeDeps();
     const hash = "a".repeat(64);
     await deps.db.run("INSERT INTO signup_code (hash, email, created_at, expires_at) VALUES (?, 'new@example.com', ?, ?)", [hash, NOW, NOW + 900_000]);

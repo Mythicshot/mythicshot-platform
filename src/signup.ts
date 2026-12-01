@@ -9,7 +9,7 @@
 //   status: a disabled or half-removed account keeps its address, so it never gets a second one) gets
 //   a sign-up link instead, on a site that has an admin, an address for links and mail. Its code is
 //   "dpn_" and 40 hex characters (160 random bits), stored only as its SHA-256 digest in signup_code
-//   (migration 0043) with the address, and works once and for 15 minutes, as a sign-in code. That row
+//   (migration 0044) with the address, and works once and for 15 minutes, as a sign-in code. That row
 //   is all an unconfirmed address costs: no account, workspace or anything that counts against a limit.
 // - The answer is the same for every well-formed address, whatever it has, and is reached after the
 //   same database calls; everything that differs (the code, the mail) is the job after the answer.
@@ -24,7 +24,7 @@
 //   (the page's answer stays the same), and a link mailed earlier answers 409 signup_paused. Existing
 //   accounts sign in as always.
 // - When billing is on, an address whose account was removed while its workspace was on a trial gets
-//   an account whose trial is already over (trial_used, migration 0043; trialAddressHash below).
+//   an account whose trial is already over (trial_used, migration 0044; trialAddressHash below).
 //
 // The two requests take no credential, must come from a page of the app address as JSON, are counted
 // per network (LIMITS_SIGNUP), and refuse a browser that is signed in, exactly as an invite's two do.
@@ -85,7 +85,7 @@ function hex(bytes: Uint8Array): string {
 }
 
 /**
- * The key an address's used trial is stored under (trial_used, migration 0043), or null without
+ * The key an address's used trial is stored under (trial_used, migration 0044), or null without
  * billing: the HMAC-SHA256 of a fixed prefix and the address as parseEmail stores it, in 64 hex
  * characters, keyed by the site's STRIPE_WEBHOOK_SECRET. Trials exist only while billing is on, and
  * that is the one server secret every billing site has and no database holds, so a copy of the

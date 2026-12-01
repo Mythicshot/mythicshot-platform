@@ -78,7 +78,7 @@ import { checkImage, type ImageType } from "./sniff.ts";
 import { COLOR_TOKENS } from "./brand-tokens.ts";
 import { beforeBrandToo, beforeShapeToo, beforeStampToo, type BrandLevel } from "./brand-db.ts";
 import { STAMP_CORNERS, STAMP_SHAPES, type StampCorner, type StampShape } from "./stamp.ts";
-import { USED_SQL, allowanceOfSqlFor, allowanceParams, storageFull, usageOf } from "./usage.ts";
+import { USED_SQL, allowanceOfSqlFor, allowanceParams, storageFull, usageOf, withoutPendingToo } from "./usage.ts";
 import { beforeDirectToo, withoutDirectBytes } from "./direct-record.ts";
 
 // ---- The rule ----
@@ -813,9 +813,12 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
       ]);
     try {
       // On a database migration 0034 has not reached, the same batch without the upload addresses in the sum (src/direct-record.ts).
-      await beforeDirectToo(
-        () => setBatch(setSql),
-        () => setBatch(withoutDirectBytes(setSql)),
+      // And on one migration 0043 has not reached, without the pictures the web editor is storing (src/usage.ts).
+      await withoutPendingToo(setSql, (sql) =>
+        beforeDirectToo(
+          () => setBatch(sql),
+          () => setBatch(withoutDirectBytes(sql)),
+        ),
       );
     } catch (err) {
       if (!isNotNullViolation(err)) {
