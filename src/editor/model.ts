@@ -351,8 +351,13 @@ export function allSteps(d: Draft): { chapter: Chapter; step: Step; at: number }
 export const STEP_FIELDS = ["click", "spotlight", "notes", "card", "advance", "zoom"] as const;
 export const SETTINGS_FIELDS = ["spotlight_dim", "theme", "zoom", "cover", "cta", "end", "autoplay"] as const;
 
-/** The draft as src/editor/queue.ts compares it: every field's value by key, and the steps and chapters it has. */
+/**
+ * The draft as src/editor/queue.ts compares it: every field's value by key (a copy, so the page
+ * changing its own draft in place never changes what the server was last seen to have), and the
+ * steps and chapters it has.
+ */
 export function snapshotOf(d: Draft): { revision: number; values: Map<string, unknown>; steps: Set<string>; chapters: Set<string> } {
+  d = JSON.parse(JSON.stringify(d)) as Draft;
   const values = new Map<string, unknown>();
   const steps = new Set<string>();
   const chapters = new Set<string>();

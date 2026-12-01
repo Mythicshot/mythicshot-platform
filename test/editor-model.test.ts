@@ -143,6 +143,15 @@ describe("editor model: the draft as the queue sees it, and what the page says",
     expect([...snap.steps]).toEqual([S1, S2]);
   });
 
+  it("a snapshot is a copy: the page changing its draft in place never changes what the server was last seen to have", () => {
+    const d = draftOf(TOUR, two())!;
+    const snap = snapshotOf(d);
+    d.chapters[0].steps[0].notes.push({ kind: "text", x: 1, y: 1, text: "mine", size: 3, color: "#ffffff" });
+    d.settings.theme.accent = "#000000";
+    expect(snap.values.get(`step:${S1}.notes`)).toEqual([]);
+    expect((snap.values.get("settings.theme") as { accent: string }).accent).toBe(settings.theme.accent);
+  });
+
   it("a kept write goes back on a draft read again as the server applies it: the card and the look one level, the rest whole, the order by ids", () => {
     const d = draftOf(TOUR, two())!;
     applyWrite(d, { target: { kind: "step", stepId: S2 }, body: { card: { title: "New" }, zoom: true } });

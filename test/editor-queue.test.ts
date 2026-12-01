@@ -332,7 +332,7 @@ describe("editor queue: the re-check's sequences", () => {
   });
 
   it("a step removed here but kept by a conflict is forgotten as removed, so later edits to it go out again", async () => {
-    const { s, net, reads } = saver(snap(5, { [`steps:${CH}`]: [S1, S2, S3] }));
+    const { s, net, reads, resolved } = saver(snap(5, { [`steps:${CH}`]: [S1, S2, S3] }));
     s.add({ target: { kind: "steps", chapterId: CH }, body: { steps: [S1, S3], known: [S1, S2, S3] } });
     s.removeStep(S2);
     net.sent[0].answer({ status: 409, data: { error: "tour_changed" } });
@@ -340,6 +340,8 @@ describe("editor queue: the re-check's sequences", () => {
     // Elsewhere the chapter changed too: the removal loses, and step 2 is still there.
     reads[0](snap(6, { [`steps:${CH}`]: [S2, S1, S3] }));
     await tick();
+    // The lost removal names the step it removed.
+    expect(resolved[0].dropped).toEqual([{ target: { kind: "steps", chapterId: CH }, fields: [S2], why: "conflict" }]);
     s.add(step(S2, { zoom: true }));
     expect(net.sent[1].req.path).toContain(S2);
   });

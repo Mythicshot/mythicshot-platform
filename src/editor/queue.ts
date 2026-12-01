@@ -242,7 +242,8 @@ export function resolve(writes: readonly Write[], base: ReadonlyMap<string, unkn
       const now = snap.values.get(k);
       if (same(now, w.body.steps)) continue;
       if (same(now, base.get(k))) kept.push({ ...w, body: { ...w.body, known: now } });
-      else dropped.push({ target: w.target, fields: [], why: "conflict" });
+      // A list that removed steps names them, so the page can say which removal was not saved.
+      else dropped.push({ target: w.target, fields: Array.isArray(w.body.known) && Array.isArray(w.body.steps) ? (w.body.known as string[]).filter((id) => !(w.body.steps as string[]).includes(id)) : [], why: "conflict" });
       continue;
     }
     const body: Record<string, unknown> = {};

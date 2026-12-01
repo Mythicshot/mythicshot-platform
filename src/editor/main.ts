@@ -198,7 +198,11 @@ function readOnly(why: "plan" | "gone"): void {
 /** The parts of the tour a dropped change is named by: the control and its step where it can ("Card on step 3"), else the step, the Tour tab or the order. */
 function partsOf(d: M.Draft, x: Dropped): string[] {
   const t = x.target;
-  if (t.kind === "steps") return [CONFLICT.order];
+  if (t.kind === "steps") {
+    // A removal is named by the step it removed, numbered as the draft read again has it.
+    const nums = x.fields.map((id) => (lastRead !== null ? M.stepNumber(lastRead, id) : 0)).filter((n) => n > 0);
+    return nums.length > 0 ? nums.map((n) => CONFLICT.removal + n) : [CONFLICT.order];
+  }
   if (t.kind === "settings") return x.fields.length > 0 ? x.fields.map((f) => controlOf("settings", undefined, [f])) : [CONFLICT.tour];
   const n = M.stepNumber(d, t.stepId);
   if (n === 0) return [CONFLICT.step.trim()];
@@ -265,10 +269,15 @@ const hooks = {
     const k = keyOf(x.target);
     if (x.target.kind === "steps") {
       const ids = saver?.base(k);
-      if (Array.isArray(ids)) M.applyWrite(draft, { target: x.target, body: { steps: ids } });
+      if (Array.isArray(ids)) M.applyWrite(draft, { target: x.target, body: { steps: [...ids] } });
     } else {
       const back: Record<string, unknown> = {};
-      for (const f of x.fields) back[f] = saver?.base(`${k}.${f}`);
+      // A copy: the page changes its draft in place, the queue's record must not change with it.
+      for (const f of x.fields) {
+        const top = f.split(".")[0];
+        const v = saver?.base(`${k}.${top}`);
+        back[top] = v === undefined ? null : JSON.parse(JSON.stringify(v));
+      }
       if (x.fields.length > 0) M.applyWrite(draft, { target: x.target, body: back });
     }
     const n = x.target.kind === "step" ? M.stepNumber(draft, x.target.stepId) : 0;

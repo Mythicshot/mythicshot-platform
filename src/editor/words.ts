@@ -71,6 +71,8 @@ export const CONFLICT = {
   step: "step ",
   tour: "the Tour tab",
   order: "the order of the steps",
+  // NEW: a removal that lost a conflict ("the removal of step 2").
+  removal: "the removal of step ",
   and: " and ",
   comma: ", ",
 } as const;
