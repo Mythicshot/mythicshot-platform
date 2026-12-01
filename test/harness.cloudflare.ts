@@ -9,6 +9,7 @@ import { newId } from "../src/auth.ts";
 import { createWorkspace, workspaceStatements } from "../src/workspaces.ts";
 import { background as trackBackground, checkAtEndOfTest } from "./background.ts";
 import { counted } from "./counting.ts";
+import { AssetStatics } from "../src/cloudflare/statics.ts";
 import { FakeMailer } from "./fake-mail.ts";
 
 type TestEnv = Env & { TEST_MIGRATIONS: D1Migration[]; TEST_STORAGE_IS_LOCAL?: unknown };
@@ -101,6 +102,8 @@ export async function makeDeps(config?: Partial<Config>, opts: MakeOptions = {},
     now: () => Date.now(),
     ...(opts.mail === false ? {} : { mail }),
     defer: background.defer,
+    // The app's own static files through the ASSETS binding, as the Worker reads them (src/cloudflare/statics.ts).
+    statics: new AssetStatics(testEnv.ASSETS),
   };
   // The test that made these deps fails if it ends with deferred work still running.
   checkAtEndOfTest(background);

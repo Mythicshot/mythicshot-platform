@@ -176,7 +176,8 @@ const IMAGES: MediaPage = {
   gate: "Opening a restricted image asks you for your email address too: the dashboard's sign-in does not carry over to the image's address.",
   deleteButton: "Delete image",
   sharing: itemSharing("image"),
-  text: { oneItem: "1 image", items: " images", untitled: "Untitled image", oneNot: "The image was not deleted.", noneDeleted: "No images were deleted.", ...SHARED_TEXT },
+  // edit: the Tours page's own word, for the GIFs page's link to the clip editor; here too, unused, so the two scripts stay one module.
+  text: { oneItem: "1 image", items: " images", untitled: "Untitled image", oneNot: "The image was not deleted.", noneDeleted: "No images were deleted.", edit: "Edit", ...SHARED_TEXT },
 };
 
 const GIFS: MediaPage = {
@@ -193,7 +194,8 @@ const GIFS: MediaPage = {
   gate: "Opening a restricted clip asks you for your email address too: the dashboard's sign-in does not carry over to the clip's address.",
   deleteButton: "Delete GIF",
   sharing: itemSharing("clip"),
-  text: { oneItem: "1 GIF", items: " GIFs", untitled: "Untitled GIF", oneNot: "The GIF was not deleted.", noneDeleted: "No GIFs were deleted.", ...SHARED_TEXT },
+  // edit: the Tours page's own word, for the link to the clip editor (src/dash/clip.ts).
+  text: { oneItem: "1 GIF", items: " GIFs", untitled: "Untitled GIF", oneNot: "The GIF was not deleted.", noneDeleted: "No GIFs were deleted.", edit: "Edit", ...SHARED_TEXT },
 };
 
 /** The page's body: fixed text only. */
@@ -513,6 +515,14 @@ ${shareViewOf(p.sharing)}
       acts.appendChild(copy);
       rowButtons.push(copy);
       firstOf[it.id] = copy;
+    }
+    // Every clip opens in the clip editor (src/dash/clip.ts), whatever the plan or the type: the editor itself says when it cannot edit one.
+    if (KIND === "clip") {
+      var edit = el("a", "btn sm quiet", TEXT.edit);
+      edit.setAttribute("href", "/" + TOTAL + "/" + encodeURIComponent(it.id) + "/edit");
+      edit.setAttribute("aria-describedby", titleId);
+      acts.appendChild(edit);
+      if (firstOf[it.id] === undefined) firstOf[it.id] = edit;
     }
     acts.appendChild(moreMenu(it, i, [{ text: TEXT.sharing, kind: "share" }, { text: TEXT.remove, kind: "delete", danger: true }], titleId));
     if (firstOf[it.id] === undefined) firstOf[it.id] = moreOf[it.id];

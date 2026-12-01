@@ -21,6 +21,7 @@
 // The kinds are also held to the API description: every operation it says takes a session is
 // held or open, and every other one is none.
 import { describe, expect, it } from "vitest";
+import { CLIP_WORKER_PATH } from "../src/clip/assets.ts";
 import { makeDeps, seedAccount } from "#harness";
 import { createApp } from "../src/app.ts";
 import { openapi } from "../src/docs/openapi.ts";
@@ -186,6 +187,10 @@ const GATE: Record<string, Entry> = {
   "GET /tours/:id/edit": page(`/tours/tour_${"0".repeat(24)}/edit`),
   "GET /dash/editor.js": page("/dash/editor.js"),
   "GET /dash/editor.css": page("/dash/editor.css"),
+  "GET /gifs/:id/edit": page(`/gifs/med_${"0".repeat(24)}/edit`),
+  "GET /dash/clip.js": page("/dash/clip.js"),
+  "GET /dash/clip.css": page("/dash/clip.css"),
+  "GET /dash/:file{clip-worker\\.[0-9a-f]{16}\\.js}": page(CLIP_WORKER_PATH),
   "GET /dash/preview.css": page("/dash/preview.css"),
   "GET /dash/dash.css": page("/dash/dash.css"),
   "GET /dash/dash.js": page("/dash/dash.js"),
@@ -443,7 +448,8 @@ describe("before the account agrees to the site's terms", () => {
       if (e.kind === "page") {
         const bare = await fire(w.deps, e.sample!, null);
         expect(r.status, key).toBe(key === "GET /" ? 302 : 200);
-        expect(r.calls, `${key}: database calls`).toBe(0);
+        // The clip editor's worker reads the app's static files once (on Cloudflare the ASSETS binding); no page calls the database or the store.
+        expect(r.calls, `${key}: database calls`).toBe(key === "GET /dash/:file{clip-worker\\.[0-9a-f]{16}\\.js}" ? 1 : 0);
         if (key !== "GET /") expect(r.text, key).toBe(bare.text);
       }
       // The sample download address names a ticket nobody has: its own refusal, not the terms'.

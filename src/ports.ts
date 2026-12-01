@@ -303,7 +303,18 @@ export type Deps = {
    * Read it through directObjectsOf, which falls back to `direct` (a signer can always remove).
    */
   directObjects?: DirectObjects;
+  /**
+   * The app's own static files (card W4a): files built and committed with a content hash in their
+   * names, served through the app with its own headers: the clip editor's worker (src/clip/assets.ts).
+   * The Node server carries them in its build (src/node/statics.ts), the Worker reads them through its
+   * ASSETS binding (src/cloudflare/statics.ts). Absent: none is served, and the clip editor says this
+   * browser cannot make a clip.
+   */
+  statics?: StaticFiles;
 };
+
+/** The app's own static files by their path, or null for a path that is none of them. */
+export type StaticFiles = { get(path: string): Promise<Uint8Array | null> };
 
 /** The deps' remover of direct objects: `directObjects`, else the signer, else none (files on disk). */
 export function directObjectsOf(deps: Pick<Deps, "direct" | "directObjects">): DirectObjects | undefined {

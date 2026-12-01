@@ -27,6 +27,11 @@
       "migrations_dir": "migrations"
     }
   ],
+  // The app's static files (card W4a): the clip editor's worker, static/dash/clip-worker.<hash>.js,
+  // uploaded by Wrangler with each deploy and read by the Worker through the ASSETS binding
+  // (src/cloudflare/statics.ts). run_worker_first: every request still goes to the Worker first,
+  // which answers the file with the dashboard's headers; nothing is served past it.
+  "assets": { "directory": "./static", "binding": "ASSETS", "run_worker_first": true },
   "r2_buckets": [
     { "binding": "DRAFTS", "bucket_name": "demo-platform-drafts" },
     { "binding": "PUB", "bucket_name": "demo-platform-public" }

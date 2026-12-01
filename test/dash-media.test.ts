@@ -187,7 +187,7 @@ const PAGES: Page[] = [
       NO_BACKUPS,
       ...shareWording("image"),
     ],
-    text: { oneItem: "1 image", items: " images", untitled: "Untitled image", oneNot: "The image was not deleted.", noneDeleted: "No images were deleted.", ...SHARED_TEXT, ...shareText("image") },
+    text: { oneItem: "1 image", items: " images", untitled: "Untitled image", oneNot: "The image was not deleted.", noneDeleted: "No images were deleted.", edit: "Edit", ...SHARED_TEXT, ...shareText("image") },
   },
   {
     name: "GIFs",
@@ -221,7 +221,7 @@ const PAGES: Page[] = [
       NO_BACKUPS,
       ...shareWording("clip"),
     ],
-    text: { oneItem: "1 GIF", items: " GIFs", untitled: "Untitled GIF", oneNot: "The GIF was not deleted.", noneDeleted: "No GIFs were deleted.", ...SHARED_TEXT, ...shareText("clip") },
+    text: { oneItem: "1 GIF", items: " GIFs", untitled: "Untitled GIF", oneNot: "The GIF was not deleted.", noneDeleted: "No GIFs were deleted.", edit: "Edit", ...SHARED_TEXT, ...shareText("clip") },
   },
 ];
 
@@ -467,7 +467,9 @@ describe("the Images and GIFs pages", () => {
       expect(p.js).toContain("var PATH = /^\\/(?![\\/\\\\])[A-Za-z0-9._~!$&()*+,;=:@%\\/?#-]*$/;");
       expect(p.js).toContain("if (ABSOLUTE.test(it.link)) return it.link;");
       expect(p.js).toContain("if (PATH.test(it.link)) return location.origin + it.link;");
-      expect(p.js.match(/setAttribute\("href"/g), p.path).toHaveLength(1);
+      // The item's link, and the clip editor's own path (card W4a), the one other href.
+      expect(p.js.match(/setAttribute\("href"/g), p.path).toHaveLength(2);
+      expect(p.js).toContain('edit.setAttribute("href", "/" + TOTAL + "/" + encodeURIComponent(it.id) + "/edit");');
       // One helper makes every link to the item (the row's name, and its preview), so they cannot differ.
       expect(p.js).toContain('a.setAttribute("href", link);');
       expect(p.js).toContain('a.setAttribute("target", "_blank");');

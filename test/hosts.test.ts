@@ -2,6 +2,8 @@
 // one-address mode and, in two-address mode, to the tours address, the app address and
 // a host the install does not serve; and with the optional img address set, to it too.
 import { Hono } from "hono";
+import { CLIP_WORKER_PATH } from "../src/clip/assets.ts";
+import { CLIP_WORKER_ROUTE } from "../src/dash/clip-routes.ts";
 import { describe, expect, it } from "vitest";
 import { makeDeps, seedWorkspace } from "#harness";
 import { createApp } from "../src/app.ts";
@@ -231,6 +233,11 @@ const ROWS: Record<string, Row> = {
   "GET /tours/:id/edit": page(`/tours/tour_${"0".repeat(24)}/edit`),
   "GET /dash/editor.js": page("/dash/editor.js"),
   "GET /dash/editor.css": page("/dash/editor.css"),
+  // The clip editor (src/dash/clip-routes.ts): its page, script, stylesheet and worker, on the app address only.
+  "GET /gifs/:id/edit": page(`/gifs/med_${"0".repeat(24)}/edit`),
+  "GET /dash/clip.js": page("/dash/clip.js"),
+  "GET /dash/clip.css": page("/dash/clip.css"),
+  "GET /dash/:file{clip-worker\\.[0-9a-f]{16}\\.js}": page(CLIP_WORKER_PATH),
   // The editor's preview of a draft (src/draft-view.ts): a session alone, on the app address only, where the session lives.
   "GET /tours/:id/preview": session("GET", `/tours/${TOUR}/preview`, 401),
   "GET /dash/preview.css": page("/dash/preview.css"),
@@ -327,7 +334,9 @@ const WIZARD_KEYS = KEYS.filter((k) => k.includes(" /setup"));
 /** The sign-in pages and their stylesheet and script, the invite page and its script, the dashboard's account pages (/account, /account/email), and the terms page. */
 const PAGE_KEYS = KEYS.filter((k) => /^GET \/(?:signin|account|invite|terms)(?:\/|$)/.test(k));
 /** The dashboard's other pages and every file under /dash/ (src/dash/). */
-const DASH_KEYS = KEYS.filter((k) => /^GET \/(?:images|gifs|tours|tours\/:id\/edit|storage|connections|settings|admin|dash\/[a-z][a-z-]*\.(?:js|css|svg))$/.test(k));
+/** The clip editor's worker (src/dash/clip-routes.ts), a dashboard file named by its content. */
+const CLIP_WORKER_KEY = `GET ${CLIP_WORKER_ROUTE}`;
+const DASH_KEYS = KEYS.filter((k) => /^GET \/(?:images|gifs|gifs\/:id\/edit|tours|tours\/:id\/edit|storage|connections|settings|admin|dash\/[a-z][a-z-]*\.(?:js|css|svg))$/.test(k) || k === CLIP_WORKER_KEY);
 /** The brand's files every address serves (rule every), and its pictures only the app address serves (the mark and the wordmark). */
 const BRAND_EVERY_KEYS = KEYS.filter((k) => HOST_RULES[k] === "every");
 const BRAND_APP_KEYS = KEYS.filter((k) => k === "GET /dash/mark.svg" || k.startsWith("GET /dash/wordmark-"));
@@ -452,8 +461,8 @@ describe("the host-routing matrix", () => {
     for (const key of DASH_KEYS) expect(HOST_RULES[key], key).toBe("app");
     expect(HOST_RULES[ROOT_KEY]).toBe("app-redirect");
     expect(PAGE_KEYS.length).toBe(9);
-    // 20: the Settings page and its script joined the 18; 24: the preview's stylesheet (src/draft-view.ts).
-    expect(DASH_KEYS.length).toBe(24);
+    // 20: the Settings page and its script joined the 18; 24: the preview's stylesheet (src/draft-view.ts); 28: the clip editor's page, script, stylesheet and worker (src/dash/clip-routes.ts).
+    expect(DASH_KEYS.length).toBe(28);
     expect(HOST_RULES[PREVIEW_KEY]).toBe("app");
     // Every dashboard page and its script is in one of the two lists, and nothing is in both.
     for (const p of [...DASH_PAGES, ...DASH_LINK_PAGES, TERMS_PAGE]) for (const key of [`GET ${p.path}`, `GET ${p.script.path}`]) expect([PAGE_KEYS.includes(key), DASH_KEYS.includes(key)].filter(Boolean), key).toEqual([true]);

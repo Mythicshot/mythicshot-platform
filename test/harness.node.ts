@@ -11,6 +11,7 @@ import { newId } from "../src/auth.ts";
 import { createWorkspace, workspaceStatements } from "../src/workspaces.ts";
 import { background as trackBackground, checkAtEndOfTest } from "./background.ts";
 import { counted } from "./counting.ts";
+import { nodeStatics } from "../src/node/statics.ts";
 import { FakeMailer } from "./fake-mail.ts";
 import { putPresigned, startStandIn, type StandIn } from "./node-r2-standin.ts";
 
@@ -85,6 +86,8 @@ async function depsWith(config: Partial<Config> | undefined, opts: MakeOptions, 
     now: () => Date.now(),
     ...(opts.mail === false ? {} : { mail }),
     defer: background.defer,
+    // The app's own static files, as the Node server has them (src/node/statics.ts).
+    statics: nodeStatics(),
   };
   rawDbOf.set(deps, db);
   // The test that made these deps fails if it ends with deferred work still running.

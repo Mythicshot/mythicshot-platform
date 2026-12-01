@@ -1,4 +1,5 @@
 import { createApp } from "../app.ts";
+import { AssetStatics } from "./statics.ts";
 import { billingFromSettings, type BillingSettings } from "../billing-rules.ts";
 import { billingAddressProblem } from "../billing.ts";
 import { billingAfterCheck, checkPrice, priceCheckOf, priceProblem, takePriceWarnings, type PriceCheck } from "../billing.ts";
@@ -195,6 +196,8 @@ export function depsFromEnv(
     // Looking at and removing objects under a direct key needs only the binding: always there, so the
     // clean-up and every removal of a handed-out address go on whatever the signing settings say.
     directObjects: new R2DirectObjects(env.DRAFTS),
+    // The app's own static files (src/cloudflare/statics.ts): the clip editor's worker, through the ASSETS binding.
+    ...(env.ASSETS === undefined ? {} : { statics: new AssetStatics(env.ASSETS) }),
     ...(ctx === undefined
       ? {}
       : {

@@ -126,7 +126,7 @@ describe("a clip's file for its signed-in owner", () => {
     }
     const past = await read(deps, clip.id, { ...sa, range: `bytes=${size}-` });
     expect([past.status, past.headers.get("content-range"), past.bytes.length, past.headers.get("cache-control")]).toEqual([416, `bytes */${size}`, 0, "private, no-store"]);
-    for (const headers of [{ range: "bytes=0-1,5-9" }, { range: "items=0-5" }, { range: "bytes=0-9", "if-range": '"x"' }]) {
+    for (const headers of [{ range: "bytes=0-1,5-9" }, { range: "items=0-5" }, { range: "bytes=0-9", "if-range": '"x"' }] as Record<string, string>[]) {
       const r = await read(deps, clip.id, { ...sa, ...headers });
       expect([r.status, r.bytes.length], JSON.stringify(headers)).toEqual([200, size]);
     }

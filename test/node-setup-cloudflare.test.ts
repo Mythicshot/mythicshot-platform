@@ -1732,7 +1732,8 @@ describe("every setting the app reads is known to setup:cloudflare", () => {
     Object.fromEntries(filesUnder(join(REPO, dir)).filter((p) => p.endsWith(".ts") && keep(p)).map((p) => [p, readFileSync(p, "utf8")]));
   const workerSources = () => sourcesUnder("src", (p) => !/[\\/]src[\\/]node[\\/]/.test(p));
   const base = JSON.parse(stripJsonComments(read("wrangler.jsonc")));
-  const bindings = Object.values(base).flatMap((v) => (Array.isArray(v) ? v.filter((x) => x && typeof x.binding === "string").map((x) => x.binding as string) : []));
+  // The bindings of its lists, and an object-shaped one such as assets' ASSETS (card W4a).
+  const bindings = Object.values(base).flatMap((v: any) => (Array.isArray(v) ? v.filter((x) => x && typeof x.binding === "string").map((x) => x.binding as string) : v && typeof v === "object" && typeof v.binding === "string" ? [v.binding as string] : []));
   const known = new Set<string>([...Object.keys(base.vars), ...bindings, ...KEPT_VARS, ...SECRET_NAMES]);
   /** Settings only the Node version reads: it has no Wrangler file, and the Worker never sees them. */
   const NODE_ONLY = [
@@ -1906,6 +1907,30 @@ describe("no binding name twice", () => {
     walk(c, []);
     return out;
   };
+
+  // Card W4a: the app's static files (the clip editor's worker) are the template's own setting, which
+  // names no resource of an install, so the refresh takes it whole on every run.
+  it("takes the template's static files setting (assets, bound as ASSETS) on every run, whatever the install's file had; an install's own ASSETS elsewhere stops the run", async () => {
+    const ASSETS = { directory: "./static", binding: "ASSETS", run_worker_first: true };
+    expect(JSON.parse(stripJsonComments(readFileSync(join(REPO, "wrangler.jsonc"), "utf8"))).assets).toEqual(ASSETS);
+    // A file written before the setting existed gains it.
+    const before = await installThenEdit((c) => delete c.assets);
+    const h = harness(before.account, { root: before.root });
+    expect(await h.run("update", "--yes")).toBe(0);
+    expect(deployed(before.root).assets).toEqual(ASSETS);
+    expect(text(h.out) + text(h.err)).not.toContain("assets");
+    // An install's own, different one: the template's, with a line naming it.
+    const mine = await installThenEdit((c) => (c.assets = { directory: "./mine", binding: "ASSETS" }));
+    const m = harness(mine.account, { root: mine.root });
+    expect(await m.run("update", "--yes")).toBe(0);
+    expect(deployed(mine.root).assets).toEqual(ASSETS);
+    expect(text(m.out) + text(m.err)).toContain(`Your assets in ${DEPLOY_CONFIG} differs from the one in wrangler.jsonc; the template's is used, since the app serves its own files through it.`);
+    // A binding of the install's own named ASSETS: the name would be there twice.
+    const clash = await installThenEdit((c) => (c.kv_namespaces = [{ binding: "ASSETS", id: "abcdef0123456789abcdef0123456789" }]));
+    const k = harness(clash.account, { root: clash.root });
+    expect(await k.run("update", "--yes")).not.toBe(0);
+    expect(text(k.out) + text(k.err)).toContain("The binding ASSETS would be in");
+  });
 
   it("an install that uses the name DB for another kind of binding stops, naming it", async () => {
     const { account, root } = await installThenEdit((c) => {
