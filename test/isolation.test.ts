@@ -70,13 +70,17 @@ import { UPLOAD_MAX_AGE_MS } from "../src/uploads.ts";
 import { VIEW_GATE_HTML } from "../src/view-page.ts";
 import { NOT_FOUND_HTML } from "../src/page.ts";
 import { MEDIA_VIEWER_COOKIE, VIEWER_CODE_MS, VIEWER_COOKIE } from "../src/viewers.ts";
-import { ORIGIN, commit, logoPng, putStep, send, stepImage, type Call, type Json } from "./bundle.ts";
+import { ORIGIN, commit, logoPng, png, putStep, send, sha256Hex, stepImage, type Call, type Json } from "./bundle.ts";
 import { filesOf } from "./zip-reader.ts";
 import { OWNED, SHARED, TRY_BUCKETS, createReplace, dumpOf, inventedIds, manifestOf, mediaPart, namesIn, needlesOf, snapshotOf, tablesOf, world, type Ids, type Side, type World } from "./isolation-world.ts";
 
 // The world holds a restricted tour and a switch in progress as well, so every case runs over more tours.
 // Ten minutes: the editor's duplicate, list of changes and preview (card W1c) took the slowest case past five on a loaded machine.
 const SLOW = { timeout: 600_000 };
+/** A picture the picture edits (src/draft-picture.ts) would take, and its query: its hash, the revision, and what else is asked. */
+const PIC = png(64, 64, 120, 0x5a);
+const PIC_SHA = await sha256Hex(PIC);
+const picQuery = (revision: number, more = "") => `?revision=${revision}&sha256=${PIC_SHA}${more}`;
 const HOSTS: Hosts = { tours: "tours.example.com", app: "app.example.com" };
 const TOURS = "https://tours.example.com";
 const APP = "https://app.example.com";
@@ -273,10 +277,36 @@ const CASES: Record<string, Entry> = {
     { what: "their published step under the caller's own published tour", method: "POST", path: tourPath(m.published.tour, `/steps/${t.published.step}/duplicate`), json: { revision: m.published.revision }, expect: NO_STEP },
     { what: "the caller's own step under their tour", method: "POST", path: tourPath(t.draft.tour, `/steps/${m.draft.step}/duplicate`), json: { revision: t.draft.revision }, expect: NO_TOUR },
   ],
+  // Picture edits (src/draft-picture.ts): as a change of a step, their tours answer as no tour and their
+  // step or chapter under the caller's own tour as no step or no chapter, a hiding change too (which
+  // would change every step of their file), and a step added after one of theirs as no step.
+  "PUT /api/v1/tours/:id/steps/:step_id/image": (t, m) => [
+    ...theirTours(t).map(([what, id]) => ({ what: `${what}, with their draft's step`, method: "PUT", path: tourPath(id, `/steps/${t.draft.step}/image${picQuery(t.draft.revision)}`), bytes: PIC, expect: NO_TOUR })),
+    { what: "their published tour's own step, hidden", method: "PUT", path: tourPath(t.published.tour, `/steps/${t.published.step}/image${picQuery(t.published.revision, "&hide=1")}`), bytes: PIC, expect: NO_TOUR },
+    { what: "their step under the caller's own tour", method: "PUT", path: tourPath(m.draft.tour, `/steps/${t.draft.step}/image${picQuery(m.draft.revision)}`), bytes: PIC, expect: NO_STEP },
+    { what: "their published step under the caller's own published tour, hidden", method: "PUT", path: tourPath(m.published.tour, `/steps/${t.published.step}/image${picQuery(m.published.revision, "&hide=1")}`), bytes: PIC, expect: NO_STEP },
+    { what: "the caller's own step under their tour", method: "PUT", path: tourPath(t.draft.tour, `/steps/${m.draft.step}/image${picQuery(t.draft.revision)}`), bytes: PIC, expect: NO_TOUR },
+  ],
+  "POST /api/v1/tours/:id/chapters/:chapter_id/steps": (t, m) => [
+    ...theirTours(t).map(([what, id]) => ({ what, method: "POST", path: tourPath(id, `/chapters/${t.draft.chapter}/steps${picQuery(t.draft.revision)}`), bytes: PIC, expect: NO_TOUR })),
+    { what: "their chapter under the caller's own tour", method: "POST", path: tourPath(m.draft.tour, `/chapters/${t.draft.chapter}/steps${picQuery(m.draft.revision)}`), bytes: PIC, expect: NO_CHAPTER },
+    { what: "the caller's own chapter, after their step", method: "POST", path: tourPath(m.draft.tour, `/chapters/${m.draft.chapter}/steps${picQuery(m.draft.revision, `&after=${t.draft.step}`)}`), bytes: PIC, expect: NO_STEP },
+    { what: "the caller's own chapter under their tour", method: "POST", path: tourPath(t.draft.tour, `/chapters/${m.draft.chapter}/steps${picQuery(t.draft.revision)}`), bytes: PIC, expect: NO_TOUR },
+  ],
   // What the editor shows of a draft (src/draft-view.ts): their tours' changes answer as no tour,
   // and their preview as the tour pages' own not-found page, the one a tour that never existed gets.
   "GET /api/v1/tours/:id/changes": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: tourPath(id, "/changes"), expect: NO_TOUR })),
   "GET /tours/:id/preview": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: `/tours/${id}/preview`, only: "session" as const, expect: { status: 404, body: NOT_FOUND_HTML } })),
+  // Going back to the previous published version and removing it (src/kept.ts): their tours answer as no tour,
+  // with their kept version's id or the caller's own. Their kept version named for the caller's own tour is refused as no
+  // previous version there (test/publish-go-back.test.ts): this world's workspaces have no paid plan, so the plan answers first.
+  "POST /api/v1/tours/:id/go-back": (t, m) => [
+    ...theirTours(t).flatMap(([what, id]) => [
+      { what: `${what}, back to their kept version`, method: "POST", path: tourPath(id, "/go-back"), json: { version: t.published.keptId }, only: "session" as const, expect: NO_TOUR },
+      { what: `${what}, back to the caller's own kept version`, method: "POST", path: tourPath(id, "/go-back"), json: { version: m.published.keptId }, only: "session" as const, expect: NO_TOUR },
+    ]),
+  ],
+  "DELETE /api/v1/tours/:id/previous": (t) => theirTours(t).map(([what, id]) => ({ what, method: "DELETE", path: tourPath(id, "/previous"), only: "session" as const, expect: NO_TOUR })),
   // Who may view a tour, and its list of addresses: the workspace's own data.
   "GET /api/v1/tours/:id/access": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: tourPath(id, "/access"), expect: NO_TOUR })),
   "PUT /api/v1/tours/:id/access": (t) =>
@@ -970,7 +1000,8 @@ describe("the tables against the route table", () => {
     const mine = inventedIds();
     for (const [key, entry] of Object.entries(CASES)) {
       const [method, path] = key.split(" ");
-      const shape = new RegExp("^" + path.replace(/:[a-z_]+/g, "[^/]+") + "$");
+      // A query may follow the path (the picture edits carry their revision and hash in it).
+      const shape = new RegExp("^" + path.replace(/:[a-z_]+/g, "[^/?]+") + "(?:[?][^/]*)?$");
       const reqs = entry(theirs, mine);
       expect(reqs.length, `${key} has no request`).toBeGreaterThan(0);
       for (const r of reqs) {
@@ -1560,7 +1591,7 @@ describe("one workspace against another", () => {
       "UPDATE workspace SET stripe_customer_id = 'cus_isolation_b', stripe_subscription_id = 'sub_isolation_b', subscription_status = 'active', subscription_period_end = ?, subscription_plan = 'monthly' WHERE id = ?",
       [w.deps.now() + 30 * 86_400_000, w.b.workspaceId],
     );
-    const DRAFT_ROUTES = ["GET /api/v1/tours/:id/draft", "PATCH /api/v1/tours/:id/steps/:step_id", "PATCH /api/v1/tours/:id/settings", "PUT /api/v1/tours/:id/chapters/:chapter_id/steps", "GET /api/v1/tours/:id/logo"];
+    const DRAFT_ROUTES = ["GET /api/v1/tours/:id/draft", "PATCH /api/v1/tours/:id/steps/:step_id", "PATCH /api/v1/tours/:id/settings", "PUT /api/v1/tours/:id/chapters/:chapter_id/steps", "GET /api/v1/tours/:id/logo", "PUT /api/v1/tours/:id/steps/:step_id/image", "POST /api/v1/tours/:id/chapters/:chapter_id/steps"];
     for (const [mine, theirs] of directions(w)) {
       const before = await snapshotOf(w.deps, theirs, w.keys);
       for (const key of DRAFT_ROUTES) {

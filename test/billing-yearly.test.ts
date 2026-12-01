@@ -550,7 +550,7 @@ describe("the plan stored from Stripe", () => {
     expect(Object.keys((await state(s.deps, s.sa.headers)).json)).toEqual(keys);
     await subscribeTo(s, "a", "monthly", { customer: "cus_A", subscription: "sub_A" }, "price_FAKE");
     expect((await rowOf(s.deps, s.a.workspaceId))!.subscription_plan).toBe("monthly");
-    // A subscription's answer also says what it pays (migration 0042), after its plan.
+    // A subscription's answer also says what it pays (migration 0045), after its plan.
     expect(Object.keys((await state(s.deps, s.sa.headers)).json)).toEqual([...keys.slice(0, 2), "price", ...keys.slice(2)]);
     expect((await state(s.deps, s.sa.headers)).json.price).toBe("$7 a month");
   });

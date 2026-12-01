@@ -4,8 +4,10 @@
 //
 // Each workspace ("side") is built through the API as a client would build it, with its
 // own token:
-// - a published tour with a logo, published twice, so it has a live snapshot, live public
-//   pictures and public pictures a re-publish retired that are still inside their grace;
+// - a published tour with a logo, published three times, so it has a live snapshot, live public
+//   pictures, public pictures a re-publish retired that are still inside their grace (the second
+//   publish keeps nothing, keep_previous false) and a kept previous version (the third publish
+//   keeps the second's, src/kept.ts), whose own picture (the logo) no address serves;
 // - a draft-only tour whose chapter was replaced once (a committed replace, whose clean-up
 //   was cut off, so the picture it took out still waits to be removed) and has a second
 //   replace open that reuses one of its pictures by hash;
@@ -58,8 +60,8 @@ type TourIds = { tour: string; chapter: string; step: string; slug: string; revi
  * ids that never existed.
  */
 export type Ids = {
-  /** Published twice: live, with one live and one retired public picture name and the live publish's id. */
-  published: TourIds & { publicName: string; retiredName: string; publishId: string; sha256: string[] };
+  /** Published three times: live, with one live and one retired public picture name, the live publish's id, and the kept previous version's id and its own picture's name. */
+  published: TourIds & { publicName: string; retiredName: string; publishId: string; keptId: string; keptName: string; sha256: string[] };
   /** Never published. `committedUpload` made its chapter, `committedReplace` replaced it; both are gone as uploads. */
   draft: TourIds & { sha256: string[]; committedUpload: string; committedReplace: string };
   /** A publish in progress: `pendingName` is a picture it has already copied to the public store. */
@@ -176,7 +178,7 @@ export function inventedIds(like?: Ids): Ids {
   const name = () => randomHex(32) + ".png";
   const s = sizes(100);
   return {
-    published: { ...tour(), publicName: name(), retiredName: name(), publishId: "pub_" + randomHex(24), sha256: [randomHex(64), randomHex(64)] },
+    published: { ...tour(), publicName: name(), retiredName: name(), publishId: "pub_" + randomHex(24), keptId: "pub_" + randomHex(24), keptName: name(), sha256: [randomHex(64), randomHex(64)] },
     draft: { ...tour(), sha256: [randomHex(64), randomHex(64)], committedUpload: newId("up"), committedReplace: newId("up") },
     publishing: { ...tour(), publishId: "pub_" + randomHex(24), pendingName: name() },
     deleting: { tour: newId("tour") },
@@ -300,10 +302,14 @@ async function side(deps: Deps, name: string, base: number, fill: number, admin:
     }
   };
 
-  // The published tour, published twice: the second publish retires the first one's pictures.
+  // The published tour, published three times: the second publish keeps nothing and retires the
+  // first one's logo (copied at every publish); the third keeps the second version (src/kept.ts).
   const published = await uploadTour(deps, token, manifestOf(s.published, `${name} published tour`, true), { kind: "new" }, fill);
   must(await publishOf(published.tour_id), 200, "the first publish");
-  must(await publishOf(published.tour_id), 200, "the second publish");
+  must(await send(deps, "POST", `/api/v1/tours/${published.tour_id}/publish`, { token, headers: JSON_HEADERS, body: JSON.stringify({ keep_previous: false }) }), 200, "the second publish");
+  // A newer draft (a publish of the very draft that is live keeps nothing new, src/kept.ts).
+  await deps.db.run("UPDATE tour SET draft_version = draft_version + 1 WHERE id = ?", [published.tour_id]);
+  must(await publishOf(published.tour_id), 200, "the third publish");
 
   // The draft tour: its chapter replaced once, and a second replace left open. Both reuse the first picture.
   const draft = await uploadTour(deps, token, manifestOf(s.draft, `${name} draft tour`), { kind: "new" }, fill);
@@ -398,6 +404,8 @@ async function side(deps: Deps, name: string, base: number, fill: number, admin:
       publicName: await nameOf("SELECT image_key FROM snapshot_object WHERE tour_id = ? ORDER BY image_key LIMIT 1", published.tour_id, "live public picture"),
       retiredName: await nameOf("SELECT image_key FROM public_object WHERE tour_id = ? AND state = 'retired' ORDER BY image_key LIMIT 1", published.tour_id, "retired public picture"),
       publishId: live.publish_id,
+      keptId: (await need(deps.db.first<{ publish_id: string }>("SELECT publish_id FROM kept_version WHERE tour_id = ?", [published.tour_id]), "kept version")).publish_id,
+      keptName: await nameOf("SELECT k.image_key FROM kept_object k WHERE k.tour_id = ? AND NOT EXISTS (SELECT 1 FROM snapshot_object o WHERE o.image_key = k.image_key) ORDER BY k.image_key LIMIT 1", published.tour_id, "kept picture"),
     },
     draft: { ...(await tourIds(draft)), committedUpload: "up_" + draft.chapter_id.slice(3), committedReplace: first.json.upload_id },
     publishing: {
@@ -602,6 +610,10 @@ export const OWNED: Readonly<Record<string, string>> = {
   account_removal: "workspace_id = ?",
   // Who agreed to which version of the site's terms (migration 0018): the account's own rows.
   terms_agreement: BY_USER,
+  // The previous published version kept for 30 days, its files, and the marks of steps whose earlier pictures must not be kept (migration 0042).
+  kept_version: BY_TOUR,
+  kept_object: BY_TOUR,
+  publish_forget: BY_TOUR,
 };
 
 /** Tables whose rows belong to no workspace, each with the reason. */

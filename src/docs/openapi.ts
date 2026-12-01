@@ -19,10 +19,11 @@ import { PAGE_CACHE } from "../page.ts";
 import { LIMITS } from "../manifest.ts";
 import { CLIP_MAX_DURATION_MS, CLIP_MAX_SIDE, DEFAULT_MEDIA_LIMITS, LIST_PAGE, MAX_LOOSE_CLAIMS, MAX_OPEN_REPLACES, SWAP_GRACE_MS, MEDIA_MAX_AGE_MS, PART_BYTES, PREVIEW_RULE, TITLE_MAX } from "../media.ts";
 import { MAX_OPEN_PUTS, MAX_PUTS_PER_NUMBER } from "../direct-record.ts";
-import { LIMITS_CONNECT, LIMITS_DRAFT, LIMITS_INVITE, LIMITS_MEDIA, LIMITS_STEPS, LIMITS_VIEWER } from "../rate.ts";
+import { LIMITS_CONNECT, LIMITS_DRAFT, LIMITS_INVITE, LIMITS_KEPT, LIMITS_MEDIA, LIMITS_STEPS, LIMITS_VIEWER } from "../rate.ts";
 import { COPY_BATCH, MAX_PUBLISH_STEPS, MAX_SNAPSHOT_BYTES, PUBLIC_CACHE, STALE_PUBLISH_MS } from "../publish.ts";
 import { LOGO_RULE, STEP_IMAGE_RULE } from "../sniff.ts";
 import { DELETE_FILES_PER_CALL } from "../tours.ts";
+import { GO_BACK_CHECKS, KEEP_MS } from "../kept.ts";
 import { EMAIL_CHANGE_MS } from "../email-change.ts";
 import { DOWNLOAD_URL_MAX } from "../https-address.ts";
 import { MAX_LIMIT_DAYS } from "../lifetimes.ts";
@@ -550,11 +551,12 @@ function schemas(): Record<string, Schema> {
       },
       "The whole tour's settings: the darkening of a spotlight, the look (card style, accent colour, hotspot, progress bar, backdrop, soft spotlight edge), the zoom, the cover card, the always-on button (cta), the end card and autoplay.",
     ),
-    DraftStep: object(["id", "width", "height", "image", "recorded_click", "click", "spotlight", "notes", "card", "advance", "zoom"], {
+    DraftStep: object(["id", "width", "height", "image", "picture", "recorded_click", "click", "spotlight", "notes", "card", "advance", "zoom"], {
       id: { type: "string", pattern: "^st_[0-9a-f]{24}$", description: "The step's id. It stays the same through every change made here; a replace of its chapter gives the chapter new steps." },
       width: whole("The picture's width in pixels.", 1),
       height: whole("The picture's height in pixels.", 1),
       image: { type: "string", pattern: "^/api/v1/tours/tour_[0-9a-f]{24}/steps/st_[0-9a-f]{24}/image$", description: "The address of the draft picture, a path to put after the server address. It answers only the same workspace's token or session, and is never kept by a cache." },
+      picture: { type: "string", pattern: "^[0-9a-f]{16}$", description: "Which picture the step shows: the same for steps that share one picture file (a duplicate), and new whenever the step's picture is replaced. It tells nothing else about the picture." },
       recorded_click: { ...orNull(ref("DraftPoint")), description: "The click the upload gave for this step. No change made with these requests alters it, so sending it as click puts the pulse back where the step was clicked. null for a step whose upload gave no click." },
       click: { ...orNull(ref("DraftPoint")), description: "Where the pulse is: where the step was clicked, unless it was moved. null for a step with no click." },
       spotlight: orNull(ref("DraftBox")),
@@ -581,12 +583,18 @@ function schemas(): Record<string, Schema> {
     StepsChanged: object(["revision", "chapter"], { revision: whole("The tour's revision now."), chapter: ref("DraftChapter") }),
     DuplicateBody: input(["revision"], { revision: whole("The revision the draft was read at, from GET /api/v1/tours/{id}/draft.") }),
     StepDuplicated: object(["revision", "step", "chapter"], { revision: whole("The tour's revision now."), step: ref("DraftStep"), chapter: ref("DraftChapter") }),
+    PictureReplaced: object(["revision", "steps"], {
+      revision: whole("The tour's revision now."),
+      steps: { type: "array", items: ref("DraftStep"), description: "Every step that took the new picture, as it is now: the step named first (unless another change removed it in the moment after this one landed), then, for a change that hides or crops, each other step that showed the same file (a duplicate), in the tour's order." },
+    }),
+    StepAdded: object(["revision", "step", "chapter"], { revision: whole("The tour's revision now."), step: ref("DraftStep"), chapter: ref("DraftChapter") }),
     DraftChanges: object(
-      ["published", "steps", "order", "chapters", "tour"],
+      ["published", "steps", "picture_bytes", "order", "chapters", "tour", "previous", "keeps"],
       {
         published: { type: "boolean", description: "Whether the tour has a live version to compare with. false for a tour never published (or unpublished): everything else is then zero, false and empty." },
-        steps: object(["text", "card", "pulse", "spotlight", "notes", "settings", "added", "removed"], {
+        steps: object(["text", "picture", "card", "pulse", "spotlight", "notes", "settings", "added", "removed"], {
           text: whole("Steps whose card's words (title, text or button label) or notes' words changed."),
+          picture: whole("Steps whose picture changed in the web editor (or was replaced since the live version): told from the picture's key and hash the server holds, never by reading it."),
           card: whole("Steps whose card was added or removed, or now points or sits elsewhere."),
           pulse: whole("Steps whose pulse moved."),
           spotlight: whole("Steps whose spotlight was added, removed, moved or resized."),
@@ -598,8 +606,45 @@ function schemas(): Record<string, Schema> {
         order: { type: "boolean", description: "Whether the steps both versions have come in another order." },
         chapters: { type: "boolean", description: "Whether a chapter both versions have was renamed." },
         tour: { type: "array", items: { type: "string", enum: [...TOUR_SETTINGS] }, description: "Each tour setting that differs, in the order of the editor's Tour tab; theme.* name the parts of the look." },
+        picture_bytes: whole("What the pictures of the steps counted in steps.picture weigh in the draft, in bytes: what publishing copies for them."),
+        previous: orNull(ref("PreviousVersion")),
+        keeps: { type: "boolean", description: "Whether publishing now would keep the version live now (for going back to it): false for a tour not published, one whose draft is the live version, one with a step marked as hiding something, and a public tour of a site whose public pictures are fetched from a bucket's own address. The web editor shows its line about keeping only when true." },
       },
-      "The draft compared with the live version, from what the server holds: no picture is compared.",
+      "The draft compared with the live version, from what the server holds: no picture is read. With the previous version the tour keeps, which POST /api/v1/tours/{id}/go-back puts live again (an older server leaves it out).",
+    ),
+    PreviousVersion: object(
+      ["version", "published_at", "until"],
+      {
+        version: { type: "string", pattern: "^pub_[0-9a-f]{24}$", description: "Its id: send it to POST /api/v1/tours/{id}/go-back." },
+        published_at: whole("When it was published, in milliseconds since 1970."),
+        until: whole(`When it is removed, in milliseconds since 1970: ${KEEP_MS / 86_400_000} days after it stopped being live.`),
+      },
+      `The version that was live before the one live now, kept for ${KEEP_MS / 86_400_000} days and shown to nobody (its own pictures stay reachable for ten minutes after it stopped being live, for a page opened before, then by no address). null when none is kept: the tour was published once, or what was kept expired or was removed, or on a site whose public pictures are fetched from a bucket's own address, for a public tour.`,
+    ),
+    GoBackBody: input(["version"], {
+      version: { type: "string", pattern: "^pub_[0-9a-f]{24}$", description: "The previous version's id, from previous.version in GET /api/v1/tours/{id}/changes." },
+    }),
+    WentBack: object(
+      ["slug", "url", "steps", "access", "viewers", "previous"],
+      {
+        slug: { type: "string" },
+        url: { type: "string", description: "The tour's link as a path, /t/<slug>, to put after the server address." },
+        steps: whole("How many steps the version live now has."),
+        access: ACCESS_FIELD,
+        viewers: VIEWERS_FIELD,
+        previous: { ...orNull(ref("PreviousVersion")), description: "The version that was live until now, kept in its turn, so going back can be undone." },
+      },
+      "The previous version is live.",
+    ),
+    GoBackChecking: object(
+      ["status", "done", "total"],
+      { status: inProgress, done: whole("Pictures of the previous version found in storage so far."), total: whole("Its pictures to look for in all (those the version live now does not share).") },
+      "The previous version's pictures are being looked for in storage. Send the same request again.",
+    ),
+    PreviousRemoving: object(
+      ["status", "detail"],
+      { status: inProgress, detail: { type: "string", description: "What is left to do, in plain words." } },
+      "The previous version is removed, but some of its files are still to be deleted. Send the same request again.",
     ),
     StepChange: object(
       ["revision"],
@@ -648,6 +693,10 @@ function schemas(): Record<string, Schema> {
       access: CREATION_ACCESS("tour", "on the request that starts its first publish (no publish_id), of a tour never published whose setting and list were never set in the dashboard", 1024),
       viewers: CREATION_VIEWERS("tour"),
       pad: CREATION_PAD(1024, 1024 + ACCESS_BODY_BYTES),
+      keep_previous: {
+        type: ["boolean", "null"],
+        description: `false: this publish keeps nothing of the version it replaces, and removes the previous version the tour kept, so nothing can be gone back to; its replaced pictures are removed as before that version. On any request of the publish. Left out, null or true: the version it replaces is kept for ${KEEP_MS / 86_400_000} days. Use false when a picture was changed to hide something. An older server ignores it (and keeps nothing).`,
+      },
     }),
     Published: object(
       ["slug", "url", "steps", "access", "viewers"],
@@ -1625,7 +1674,7 @@ function paths(): OpenApiDoc["paths"] {
       post: {
         tags: ["Tours"],
         summary: "Publish a tour, in steps",
-        description: `Copies the tour's draft into a public version at its link. Send it with no body to start, or to join the publish already in progress for the current draft. A small tour answers 200 at once. A large one answers 202 with a publish_id: send the request again with that id, each request copying up to ${COPY_BATCH} images, until it answers 200. Visitors see the previously published version until the last request, and a publish that did not finish never touches it. A publish works from the draft as it was when it started. A tour of more than ${n(MAX_PUBLISH_STEPS)} steps, or one whose text is over ${n(MAX_SNAPSHOT_BYTES)} bytes, answers 413 on the first request, before anything is copied. A publish with no progress for ${minutes} minutes counts as abandoned, and the next request without a publish_id starts a new one.\n\nWho may view it (since version 0.1.51): the request that starts a tour's FIRST publish may carry access and viewers, as the dashboard's change does. The setting and the start of the publish are written together, before any picture is copied, so a tour made people or me is never public, not for a moment: its pictures go to the private store only, and from the last request on its link shows the tour only to an address it may be viewed by. A tour that has been published before (also one unpublished since) refuses the fields with 409 already_published. One whose setting or list was set in the dashboard refuses a different setting, and any viewers list while it holds one, with 409 access_already_set, also when the list is right: a stated list is compared with the tour's only when the same token wrote that list at the tour's first publish and nobody (no session, no other token) changed the setting or the list since, so a request sent again after a lost answer joins its publish. access alone, the setting the tour has, publishes it as it is set; if the setting changes (even between people and me) while that request runs, it answers 409 access_already_set and publishes nothing. Nothing changes on any refusal. Send pad with access (see the field). access public with no viewers is the same as leaving them out. Making a tour restricted needs a site that can send mail: GET /api/v1/tours/{id}/access says can_restrict. The publish answers carry the setting and how many addresses, never the addresses.`,
+        description: `Copies the tour's draft into a public version at its link. Send it with no body to start, or to join the publish already in progress for the current draft. A small tour answers 200 at once. A large one answers 202 with a publish_id: send the request again with that id, each request copying up to ${COPY_BATCH} images, until it answers 200. Visitors see the previously published version until the last request, and a publish that did not finish never touches it. A publish works from the draft as it was when it started. A tour of more than ${n(MAX_PUBLISH_STEPS)} steps, or one whose text is over ${n(MAX_SNAPSHOT_BYTES)} bytes, answers 413 on the first request, before anything is copied. A publish with no progress for ${minutes} minutes counts as abandoned, and the next request without a publish_id starts a new one.\n\nThe version it replaces: kept for ${KEEP_MS / 86_400_000} days and shown to nobody (its own pictures stay reachable for ten minutes after it stopped being live, for a page opened before, then by no address), so POST /api/v1/tours/{id}/go-back can put it live again; only one version is kept, the one replaced last. A publish of the draft that is live already keeps nothing new and leaves the kept version as it is. Send keep_previous false to keep nothing. A step marked by the web editor as hiding something makes the publish keep nothing too. GET /api/v1/tours/{id}/changes says in keeps whether a publish now would keep the version live now.\n\nWho may view it (since version 0.1.51): the request that starts a tour's FIRST publish may carry access and viewers, as the dashboard's change does. The setting and the start of the publish are written together, before any picture is copied, so a tour made people or me is never public, not for a moment: its pictures go to the private store only, and from the last request on its link shows the tour only to an address it may be viewed by. A tour that has been published before (also one unpublished since) refuses the fields with 409 already_published. One whose setting or list was set in the dashboard refuses a different setting, and any viewers list while it holds one, with 409 access_already_set, also when the list is right: a stated list is compared with the tour's only when the same token wrote that list at the tour's first publish and nobody (no session, no other token) changed the setting or the list since, so a request sent again after a lost answer joins its publish. access alone, the setting the tour has, publishes it as it is set; if the setting changes (even between people and me) while that request runs, it answers 409 access_already_set and publishes nothing. Nothing changes on any refusal. Send pad with access (see the field). access public with no viewers is the same as leaving them out. Making a tour restricted needs a site that can send mail: GET /api/v1/tours/{id}/access says can_restrict. The publish answers carry the setting and how many addresses, never the addresses.`,
         operationId: "publishTour",
         security: TOKEN,
         parameters: [tourId],
@@ -1814,6 +1863,25 @@ function paths(): OpenApiDoc["paths"] {
           "429": { ...refusal(`This workspace made ${n(LIMITS_DRAFT.change.most)} changes of tour drafts in the last hour. Nothing was changed; send it again after retry-after.`, "too_many_changes"), headers: retryAfter },
         },
       },
+      post: {
+        tags: ["Tours"],
+        summary: "Add a step from a picture to a chapter of a tour's draft",
+        description: `The body is the new step's picture, checked as the picture of PUT /api/v1/tours/{id}/steps/{step_id}/image is (a PNG or a JPEG of at most ${n(STEP_IMAGE_RULE.maxBytes)} bytes and ${n(STEP_IMAGE_RULE.maxSide)} pixels on a side, its SHA-256 the sha256 sent); the query holds revision and sha256 as there, and may hold after=STEP_ID, and nothing else. The new step has the picture's size and nothing else yet: no card, pulse, spotlight or notes. It goes right after the step named by after, which must be a step of this chapter, or at the chapter's end. It changes the draft only, needs room for the picture's bytes against the storage allowance, and answers 409 tour_changed as a change of a step does. A tour has at most ${n(MAX_PUBLISH_STEPS)} steps, the most a tour can publish. It counts as one of the workspace's ${n(LIMITS_DRAFT.change.most)} changes of tour drafts an hour.`,
+        operationId: "addDraftStep",
+        security: TOKEN,
+        parameters: [tourId, chapterIdParam],
+        requestBody: { required: true, content: image },
+        responses: {
+          "201": answer("Done: the new step, and its chapter as it is now, with the new revision.", ref("StepAdded")),
+          "400": refusal(`bad_request: the query holds another name, or revision or sha256 is not as described. bad_image: the body is not a PNG or JPEG within the limits, or its SHA-256 is not the sha256 sent. too_many_steps: the tour has ${n(MAX_PUBLISH_STEPS)} steps already. Nothing was changed.`, "bad_request", "bad_image", "too_many_steps"),
+          "401": UNAUTHORIZED,
+          "402": refusal("Only on a site with billing. editor_not_in_plan: the workspace has no paid plan. subscription_ended: its subscription could not be confirmed, so it is read-only for now. Nothing was changed.", "editor_not_in_plan", "subscription_ended"),
+          "404": refusal("No such tour in this workspace (unknown, another workspace's, or already deleted), no such chapter of it (detail: no such chapter), or after is not a step of that chapter (detail: no such step). Nothing was changed.", "not_found"),
+          "409": refusal("The tour's draft changed since it was read. Nothing was changed: read it again.", "tour_changed"),
+          "413": answer(`too_large: the picture is over ${n(STEP_IMAGE_RULE.maxBytes)} bytes. storage_full: the step would take the workspace over its storage allowance; nothing was changed, and the answer carries the numbers in bytes.`, { oneOf: [refusalSchema("too_large"), ref("StorageFull")] }),
+          "429": { ...refusal(`This workspace made ${n(LIMITS_DRAFT.change.most)} changes of tour drafts in the last hour. Nothing was changed; send it again after retry-after.`, "too_many_changes"), headers: retryAfter },
+        },
+      },
     },
     "/api/v1/tours/{id}/steps/{step_id}/duplicate": {
       post: {
@@ -1840,7 +1908,7 @@ function paths(): OpenApiDoc["paths"] {
       get: {
         tags: ["Tours"],
         summary: "List what a tour's draft changes",
-        description: "What publishing the draft now would change for visitors: the draft compared with the live version step by step (a step is the same step by its id) and setting by setting, from what the server holds; no picture is read or compared. A tour never published answers published: false. Only on a paid plan, as the draft read.",
+        description: `What publishing the draft now would change for visitors: the draft compared with the live version step by step (a step is the same step by its id) and setting by setting, from what the server holds; a picture is compared by the key and hash the server recorded, never read. A tour never published answers published: false. previous is the version the last publish replaced, kept for ${KEEP_MS / 86_400_000} days, with its id and until when; POST /api/v1/tours/{id}/go-back puts it live again. Only on a paid plan, as the draft read.`,
         operationId: "draftChanges",
         security: TOKEN,
         parameters: [tourId],
@@ -1849,6 +1917,54 @@ function paths(): OpenApiDoc["paths"] {
           "401": UNAUTHORIZED,
           "402": refusal("The workspace has no paid plan, so it cannot use the web editor (only on a site with billing).", "editor_not_in_plan"),
           "404": noTour,
+        },
+      },
+    },
+    "/api/v1/tours/{id}/go-back": {
+      post: {
+        tags: ["Tours"],
+        summary: "Go back to the previous published version",
+        description: `Puts the previous version live again: the one the last publish replaced, which the tour keeps for ${KEEP_MS / 86_400_000} days after it stopped being live and shows to nobody (its own pictures stay reachable for ten minutes after it stopped being live, for a page opened before, then by no address) (GET /api/v1/tours/{id}/changes gives its id and until when). Visitors see it from the moment this answers 200, at the same link and with the tour's title as it is now. The draft is not touched: it keeps its newer edits, which are then not published (the tour list says unpublished_changes). The version that was live is kept in its turn, for ${KEEP_MS / 86_400_000} days from now, so going back can be undone the same way. Its pictures are first looked for in storage, up to ${GO_BACK_CHECKS} a request: while the answer is 202, send the same request again. Only a signed-in session may send it, with the anti-forgery header. ${NOT_FROM_THE_PAGE} Only on a paid plan, as the web editor. A workspace makes at most ${n(LIMITS_KEPT.request.most)} requests of this and DELETE /api/v1/tours/{id}/previous an hour, a 202 included. Sent again after it answered 200, it answers 200 again and changes nothing. The previous version is removed at once by unpublishing or deleting the tour, by any change of who may view it, by a publish sent with keep_previous false, by the start of the account's removal, and by DELETE /api/v1/tours/{id}/previous. On a site whose public pictures are fetched from a bucket's own address, a public tour cannot go back: 409 no_previous_version.`,
+        operationId: "goBackTour",
+        security: SESSION,
+        parameters: [tourId],
+        requestBody: { required: true, content: json(ref("GoBackBody")) },
+        responses: {
+          "200": answer("The previous version is live; the version that was live is kept. The same answer on any repeat.", ref("WentBack")),
+          "202": answer("Its pictures are being looked for. Send the same request again.", ref("GoBackChecking")),
+          "400": refusal("The body is not {\"version\": \"pub_...\"}. Nothing was changed.", "bad_request"),
+          "401": UNAUTHORIZED,
+          "402": refusal("Only on a site with billing. editor_not_in_plan: the workspace has no paid plan. subscription_ended: its subscription could not be confirmed, so it is read-only for now. Nothing was changed.", "editor_not_in_plan", "subscription_ended"),
+          "403": SESSION_CHANGE_REFUSED,
+          "404": noTour,
+          "409": refusal(
+            "no_previous_version: the tour keeps no such previous version (it was removed, has expired, or a later publish replaced it). previous_incomplete: a picture of the previous version is missing from storage, so it cannot be put back. publish_busy: a publish of the tour is in progress, or the tour changed while going back; try again. access_switching: who may view the tour is being changed; finish that first. Nothing was changed.",
+            "no_previous_version",
+            "previous_incomplete",
+            "publish_busy",
+            "access_switching",
+          ),
+          "413": refusal(`The request body is over ${n(1024)} bytes.`, "too_large"),
+          "429": { ...refusal(`This workspace went back to or removed previous versions ${n(LIMITS_KEPT.request.most)} times in the last hour. Nothing was changed; send it again after retry-after.`, "rate_limited"), headers: retryAfter },
+        },
+      },
+    },
+    "/api/v1/tours/{id}/previous": {
+      delete: {
+        tags: ["Tours"],
+        summary: "Remove the previous published version now",
+        description: `Removes the previous version the tour keeps, and deletes its pictures (those the version live now does not use), at once instead of after ${KEEP_MS / 86_400_000} days. Nothing visitors see changes. Afterwards there is nothing to go back to. Deleting many pictures can take more than one request: send the same request until it answers 204. A tour that keeps no previous version answers 204 too. Only a signed-in session may send it, with the anti-forgery header. ${NOT_FROM_THE_PAGE} It is never refused for the plan. It counts as one of the workspace's ${n(LIMITS_KEPT.request.most)} requests an hour of going back and removing.`,
+        operationId: "removePreviousVersion",
+        security: SESSION,
+        parameters: [tourId],
+        responses: {
+          "204": empty("The tour keeps no previous version, and all its pictures are gone."),
+          "202": answer("The previous version is removed; pictures remain to delete. Send the same request again.", ref("PreviousRemoving")),
+          "401": UNAUTHORIZED,
+          "403": SESSION_CHANGE_REFUSED,
+          "404": noTour,
+          "429": { ...refusal(`This workspace went back to or removed previous versions ${n(LIMITS_KEPT.request.most)} times in the last hour. Nothing was changed; send it again after retry-after.`, "rate_limited"), headers: retryAfter },
+          "500": refusal("The previous version is removed, but some of its pictures could not be deleted yet. They are deleted later by themselves; send the same request again to retry now.", "cleanup_pending"),
         },
       },
     },
@@ -1910,6 +2026,26 @@ function paths(): OpenApiDoc["paths"] {
           },
           "401": UNAUTHORIZED,
           "404": refusal("No such step in this workspace.", "not_found"),
+        },
+      },
+      put: {
+        tags: ["Tours"],
+        summary: "Replace a step's picture in a tour's draft",
+        description: `The body is the new picture itself, a PNG or a JPEG of at most ${n(STEP_IMAGE_RULE.maxBytes)} bytes and ${n(STEP_IMAGE_RULE.maxSide)} pixels on a side, checked as a step's image of an upload is: its type, width and height are read from the file's own bytes, not from the Content-Type, and its SHA-256 must be the sha256 sent. The query holds revision, the whole number GET /api/v1/tours/{id}/draft answered, and sha256, the picture's SHA-256 in 64 lowercase hex characters; and may hold hide=1 or crop=x,y,w,h, and nothing else. The step keeps its id, card, pulse, spotlight, notes, advance and zoom, and takes the new picture and its size. A step and its duplicate share one picture file: a replace changes the step named only, and the old file is deleted once no step uses it. With hide=1 (part of the picture was pixelated or blurred) or crop, the change hides what the old picture showed: every step of the tour that shows the same file takes the new picture, the old file is deleted, and once the tour is published again the live copies of the old picture stop answering at once (other replaced pictures keep answering for a few minutes after a publish, for visitors still on the page). crop is the rectangle kept, in whole pixels of the picture as it is now; the new picture must be exactly that size, and each step's pulse, spotlight, notes, card point and recorded click are moved onto the same content, what falls outside dropped or held to the edge. An app replace of the chapter still being uploaded is cancelled (its upload answers 404). It changes the draft only: visitors see the new picture once the tour is published again. The change needs room for what it adds against the storage allowance: the new picture's bytes for each step that takes it, less what those steps held. It counts as one of the workspace's ${n(LIMITS_DRAFT.change.most)} changes of tour drafts an hour.`,
+        operationId: "replaceDraftStepPicture",
+        security: TOKEN,
+        parameters: [tourId, stepId],
+        requestBody: { required: true, content: image },
+        responses: {
+          "200": answer("Done: every step that took the new picture and still exists, with the new revision. A step removed by another change in the moment after this one landed is left out.", ref("PictureReplaced")),
+          "400": refusal("bad_request: the query holds another name, or revision, sha256, hide or crop is not as described, or the crop is not inside the picture. bad_image: the body is not a PNG or JPEG within the limits, its SHA-256 is not the sha256 sent, or its size is not the crop's. Nothing was changed.", "bad_request", "bad_image"),
+          "401": UNAUTHORIZED,
+          "402": refusal("Only on a site with billing. editor_not_in_plan: the workspace has no paid plan. subscription_ended: its subscription could not be confirmed, so it is read-only for now. Nothing was changed.", "editor_not_in_plan", "subscription_ended"),
+          "404": refusal("No such tour in this workspace (unknown, another workspace's, or already deleted), or no such step of it (detail: no such step). Nothing was changed.", "not_found"),
+          "409": refusal("The tour's draft changed since it was read. Nothing was changed: read it again.", "tour_changed"),
+          "413": answer(`too_large: the picture is over ${n(STEP_IMAGE_RULE.maxBytes)} bytes. storage_full: the change would take the workspace over its storage allowance; nothing was changed, and the answer carries the numbers in bytes.`, { oneOf: [refusalSchema("too_large"), ref("StorageFull")] }),
+          "429": { ...refusal(`This workspace made ${n(LIMITS_DRAFT.change.most)} changes of tour drafts in the last hour. Nothing was changed; send it again after retry-after.`, "too_many_changes"), headers: retryAfter },
+          "503": refusal("hide=1 or crop only: this server's database is not yet upgraded to hide part of a picture. Nothing was changed; try again later.", "upgrade_pending"),
         },
       },
     },

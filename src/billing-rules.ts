@@ -525,10 +525,10 @@ export type BillingRow = {
 };
 
 /**
- * What a subscriber pays, as Stripe's last read-back said it (migration 0042), and the price the
+ * What a subscriber pays, as Stripe's last read-back said it (migration 0045), and the price the
  * Subscribe page showed for the pending checkout. Read apart from BILLING_COLUMNS_SQL (PAID_COLUMNS_SQL,
  * src/billing.ts paidRowOf), so every path that reads a workspace's billing row, an upload's
- * included, runs as before on a database migration 0042 has not reached: there every one is null.
+ * included, runs as before on a database migration 0045 has not reached: there every one is null.
  */
 export type PaidRow = {
   price_id: string | null;
@@ -543,7 +543,7 @@ export const PAID_COLUMNS_SQL =
   "workspace.subscription_price_id AS price_id, workspace.subscription_product_id AS product_id, workspace.subscription_amount AS amount, " +
   "workspace.subscription_currency AS currency, workspace.subscription_interval AS interval, " +
   "(SELECT bc.price_id FROM stripe_checkout bc WHERE bc.id = workspace.checkout_session_id AND bc.workspace_id = workspace.id) AS checkout_price_id";
-/** PaidRow on a database migration 0042 has not reached: nothing paid is known. */
+/** PaidRow on a database migration 0045 has not reached: nothing paid is known. */
 export const NO_PAID: PaidRow = { price_id: null, product_id: null, amount: null, currency: null, interval: null, checkout_price_id: null };
 
 /** The columns of BillingRow, over the row `workspace` in scope. They take no parameter. */

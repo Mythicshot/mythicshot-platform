@@ -40,7 +40,7 @@
 // the price sold now is another, so the amount shown is always the amount charged. The return page's script tells a
 // Personal subscriber its own 1 GB (RETURN_PERSONAL_JS). The Billing card's title of a
 // subscription names its plan and what that subscriber pays, as Stripe's read-back said it (the
-// state's `price`, migration 0042); before a read-back stored it, its plan and period. Every sentence beyond the mockup's and the plan's constants is
+// state's `price`, migration 0045); before a read-back stored it, its plan and period. Every sentence beyond the mockup's and the plan's constants is
 // marked UNAPPROVED wording.
 import { PERSONAL_PLAN_NAME, PLAN_NAME, RETURN_PATH, SUBSCRIBE_PATH, essentialsPriceWords, personalOfferWords, type Offer } from "../billing-rules.ts";
 import { DOWNLOAD_ALL_BUILT } from "../removal-rules.ts";

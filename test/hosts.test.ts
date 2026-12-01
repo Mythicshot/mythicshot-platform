@@ -130,7 +130,12 @@ const ROWS: Record<string, Row> = {
   "PATCH /api/v1/tours/:id/settings": api("PATCH", `/api/v1/tours/${TOUR}/settings`),
   "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": api("PUT", `/api/v1/tours/${TOUR}/chapters/ch_${"0".repeat(24)}/steps`),
   "POST /api/v1/tours/:id/steps/:step_id/duplicate": api("POST", `/api/v1/tours/${TOUR}/steps/${STEP}/duplicate`),
+  "PUT /api/v1/tours/:id/steps/:step_id/image": api("PUT", `/api/v1/tours/${TOUR}/steps/${STEP}/image`),
+  "POST /api/v1/tours/:id/chapters/:chapter_id/steps": api("POST", `/api/v1/tours/${TOUR}/chapters/ch_${"0".repeat(24)}/steps`),
   "GET /api/v1/tours/:id/changes": api("GET", `/api/v1/tours/${TOUR}/changes`),
+  // Going back to the previous published version, and removing it (src/kept.ts): a signed-in session only.
+  "POST /api/v1/tours/:id/go-back": session("POST", `/api/v1/tours/${TOUR}/go-back`, 401),
+  "DELETE /api/v1/tours/:id/previous": session("DELETE", `/api/v1/tours/${TOUR}/previous`, 401),
   // Signing in and the session: on the app address only. Asking for a link answers 200
   // for any well-formed address; a code nobody was given is the one refusal; the rest
   // need a session and answer 401 without one.
@@ -310,7 +315,7 @@ const KEYS = Object.keys(ROWS);
 const DESCRIPTION_KEYS = KEYS.filter((k) => k.includes(" /api/v1/openapi."));
 /** Signing in, the session, looking up and accepting an invite, typing a short code and the workspace's tokens: the app address's own part of the API. */
 // The change of who may view a tour takes a session alone, so it is one of these too.
-const SESSION_KEYS = KEYS.filter((k) => /^[A-Z]+ \/api\/v1\/(?:signin|signout|sessions?|account|invite|connect\/(?:lookup|confirm|refuse)|tokens|terms|workspace)(?:\/|$)/.test(k) || k === "PUT /api/v1/tours/:id/access" || k === "PUT /api/v1/media/:id/access");
+const SESSION_KEYS = KEYS.filter((k) => /^[A-Z]+ \/api\/v1\/(?:signin|signout|sessions?|account|invite|connect\/(?:lookup|confirm|refuse)|tokens|terms|workspace)(?:\/|$)/.test(k) || k === "PUT /api/v1/tours/:id/access" || k === "PUT /api/v1/media/:id/access" || k === "POST /api/v1/tours/:id/go-back" || k === "DELETE /api/v1/tours/:id/previous");
 /** The app's two requests while it connects: no credential, on both addresses. */
 const CONNECT_KEYS = ["POST /api/v1/connect/start", "POST /api/v1/connect/token"];
 /** The site admin's routes. */
@@ -456,8 +461,8 @@ describe("the host-routing matrix", () => {
     // Every dashboard page and its script is in one of the two lists, and nothing is in both.
     for (const p of [...DASH_PAGES, ...DASH_LINK_PAGES, TERMS_PAGE]) for (const key of [`GET ${p.path}`, `GET ${p.script.path}`]) expect([PAGE_KEYS.includes(key), DASH_KEYS.includes(key)].filter(Boolean), key).toEqual([true]);
     for (const key of ["GET /dash/dash.css", "GET /dash/dash.js", "GET /dash/mark.svg"]) expect(DASH_KEYS, key).toContain(key);
-    // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, the two of the credit line's switch, the five of the workspace's brand, and the own stamp's one.
-    expect(SESSION_KEYS.length).toBe(33);
+    // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, the two of the credit line's switch, the five of the workspace's brand, and the own stamp's one; 35: going back to the previous published version and removing it (src/kept.ts).
+    expect(SESSION_KEYS.length).toBe(35);
     // 17: the scheduled jobs card's five (src/jobs-api.ts) joined the 12.
     expect(ADMIN_KEYS.length).toBe(17);
     expect(DESCRIPTION_KEYS.length).toBe(2);
@@ -466,7 +471,8 @@ describe("the host-routing matrix", () => {
     // 31: the three of a part sent straight to storage (src/media-direct.ts); 33: the two of a step picture sent so (src/steps-direct.ts).
     // 37: the four of the web editor's draft (src/draft.ts); 38: its draft logo.
     // 39: the replace of a shared item's file (src/media.ts); 41: a step's duplicate and the list of changes (src/draft-view.ts).
-    expect(API_KEYS.length).toBe(41);
+    // 43: the two picture edits (src/draft-picture.ts).
+    expect(API_KEYS.length).toBe(43);
     expect(WIZARD_KEYS.length).toBe(5);
     // The shared items' routes are the media routes (with the trial stamp's stylesheet, the brand's logo and stylesheet, and the own stamp's script), and the img address has them and health alone.
     expect(MEDIA_KEYS.length).toBe(23);

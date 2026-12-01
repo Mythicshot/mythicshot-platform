@@ -40,6 +40,7 @@ import { DIRECT_SWEEP_PER_RUN, scheduledParts } from "../src/scheduled.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import { usageOf } from "../src/usage.ts";
 import { ORIGIN, createUpload, fixtures, send, uploadTour, type Json } from "./bundle.ts";
+import { AFTER_0043 } from "./migration-names.ts";
 
 const SLOW = { timeout: 300_000 };
 const T0 = Date.UTC(2027, 0, 4, 12, 0);
@@ -895,7 +896,7 @@ describe("a database migration 0034 has not reached yet", () => {
     expect(await removeWorkspacePuts(deps, a.workspaceId, () => true)).toBe("done");
     const usage = await send(deps, "GET", "/api/v1/usage", { token: a.token });
     expect([usage.status, usage.json.used_bytes]).toEqual([200, u.used]);
-    expect(await before.migrate()).toEqual(["0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_subscription_price.sql"]);
+    expect(await before.migrate()).toEqual(["0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql", "0043_hidden_pictures.sql", ...AFTER_0043]);
     expect((await usageOf(deps, a.workspaceId)).used).toBe(u.used);
     expect((await put(deps, a.workspaceId, up, 1)).ok).toBe(true);
   });

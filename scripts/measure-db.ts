@@ -35,6 +35,7 @@ import { claimedStepKey } from "../src/object-keys.ts";
 import { migrate } from "../src/node/migrate.ts";
 import type { Deps } from "../src/ports.ts";
 import { buildSnapshot, type DraftRow } from "../src/publish.ts";
+import { KEEP_MS } from "../src/kept.ts";
 import { LIMITS_BILLING, LIMITS_CONNECT, LIMITS_MEDIA, LIMITS_SIGNIN, LIMITS_VIEWER, SITE_KEY, SITE_QUIET_KEY, hit } from "../src/rate.ts";
 import { SESSION_MS, sessionLabel } from "../src/sessions.ts";
 import {
@@ -77,7 +78,7 @@ export const NOW = Date.UTC(2026, 10, 1);
 const SHOWN_MONTHS = [12, 36];
 
 /**
- * What a subscriber pays and what its checkout showed (migration 0042), as src/billing.ts writes them
+ * What a subscriber pays and what its checkout showed (migration 0045), as src/billing.ts writes them
  * from Stripe's read-back: ids of a real price's and product's length, the amount, currency and period.
  * Fixed values, so no draw of the seeded generator is taken and every other row is as before.
  */
@@ -561,6 +562,19 @@ function fillTours(f: Filler, rng: Rng, p: Profile, ws: string, created: number,
       ]);
       // Where each live file was copied from, as a publish records it (migration 0040).
       for (const c of copies) f.put("snapshot_object", "INSERT INTO snapshot_object (tour_id, image_key, source_key, source_sha256) VALUES (?, ?, ?, ?)", [tourId, c.to, c.from, c.sha256 ?? null]);
+      // The version this one replaced, kept for 30 days (migration 0042, src/kept.ts): its text, every live key it shares, and one changed picture of its own.
+      const keptId = `pub_${rng.hex(24)}`;
+      const keptAt = publishedAt;
+      f.put("kept_version", "INSERT INTO kept_version (tour_id, publish_id, data, private_data, published_at, steps, draft_version, kept_at, keep_until, verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)", [
+        tourId, keptId, restricted ? RESTRICTED_STUB : data, restricted ? data : null, Math.max(0, publishedAt - DAY), draft.length, Math.max(1, chapters - 1), keptAt, keptAt + KEEP_MS,
+      ]);
+      for (const c of copies.slice(1)) f.put("kept_object", "INSERT INTO kept_object (tour_id, publish_id, image_key, source_key, source_sha256) VALUES (?, ?, ?, ?, ?)", [tourId, keptId, c.to, c.from, c.sha256 ?? null]);
+      const own = copies[0];
+      if (own !== undefined) f.put("kept_object", "INSERT INTO kept_object (tour_id, publish_id, image_key, source_key, source_sha256) VALUES (?, ?, ?, ?, ?)", [tourId, keptId, (restricted ? "v/" : "p/") + rng.hex(16) + own.to.slice(own.to.lastIndexOf(".")), own.from, ids.hash(rng)]);
+      // The workspace's last tour (the loop counts down) is published with a picture hidden in the web
+      // editor since, waiting for its next publish (migration 0043): the original's key on its list.
+      // No draw of the generator, so the rest of the fill is as before.
+      if (t === 1 && copies.length > 0) f.exec("UPDATE tour SET hidden_keys = ? WHERE id = ?", [JSON.stringify([copies[0].from]), tourId]);
     }
     if (restricted) {
       const emails = [...new Set(Array.from({ length: Math.max(1, rng.count(p.viewersPerRestrictedTour)) }, () => emailOf(rng, "viewer")))];
@@ -865,7 +879,7 @@ export function workspaceSeed(seed: number, profile: string, months: number, ind
 /** Deletes the tours of one workspace with everything that hangs off them, child rows first. */
 function deleteTours(f: Filler, ws: string): number {
   const owned = "IN (SELECT id FROM tour WHERE workspace_id = ?)";
-  for (const table of ["snapshot_object", "snapshot", "tour_viewer", "step", "chapter"]) f.forget(table, f.exec(`DELETE FROM ${table} WHERE tour_id ${owned}`, [ws]));
+  for (const table of ["kept_object", "kept_version", "snapshot_object", "snapshot", "tour_viewer", "step", "chapter"]) f.forget(table, f.exec(`DELETE FROM ${table} WHERE tour_id ${owned}`, [ws]));
   const n = f.exec("DELETE FROM tour WHERE workspace_id = ?", [ws]);
   f.forget("tour", n);
   return n;

@@ -138,7 +138,7 @@ function tooMany(retryAfterSeconds: number): Response {
 }
 
 
-/** True for the error of a statement that names a column a database migration 0042 has not reached does not have. */
+/** True for the error of a statement that names a column a database migration 0045 has not reached does not have. */
 function beforePaid(err: unknown): boolean {
   for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
     if (/no such column/i.test(e.message)) return true;
@@ -147,8 +147,8 @@ function beforePaid(err: unknown): boolean {
 }
 
 /**
- * A workspace's billing row with what its subscriber pays (PAID_COLUMNS_SQL, migration 0042), in one
- * call; on a database migration 0042 has not reached, once more without them (the row then has no
+ * A workspace's billing row with what its subscriber pays (PAID_COLUMNS_SQL, migration 0045), in one
+ * call; on a database migration 0045 has not reached, once more without them (the row then has no
  * price_id, and storeSubscription reads none: paidRowOf). `sql` makes the statement from the columns.
  */
 async function firstBilled<T>(deps: Deps, sql: (columns: string) => string, params: (string | number | null)[]): Promise<(T & Partial<PaidRow>) | null> {
@@ -160,12 +160,12 @@ async function firstBilled<T>(deps: Deps, sql: (columns: string) => string, para
   }
 }
 
-/** The paid columns a billing row read by firstBilled holds, or null when it holds none (a database before migration 0042, or a row read elsewhere). */
+/** The paid columns a billing row read by firstBilled holds, or null when it holds none (a database before migration 0045, or a row read elsewhere). */
 function paidIn(row: BillingRow): PaidRow | null {
   return "price_id" in row ? (row as unknown as PaidRow) : null;
 }
 
-/** What the workspace's subscriber pays and the price its pending checkout showed (migration 0042), in one call; all null on a database before it. */
+/** What the workspace's subscriber pays and the price its pending checkout showed (migration 0045), in one call; all null on a database before it. */
 async function paidRowOf(deps: Deps, workspaceId: string): Promise<PaidRow> {
   try {
     return (await deps.db.first<PaidRow>(`SELECT ${PAID_COLUMNS_SQL} FROM workspace WHERE workspace.id = ?`, [workspaceId])) ?? NO_PAID;
@@ -545,7 +545,7 @@ async function storeSubscription(deps: Deps, eventId: string | null, row: Billin
   const paid = paidIn(row) ?? (await paidRowOf(deps, row.id));
   const endedAt = sub.endedAt ?? (isEnded(sub.status) ? (isEnded(row.status) && row.ended_at !== null ? row.ended_at : deps.now()) : null);
   const plan = planToStore(deps, { ...row, product_id: paid.product_id }, sub, link);
-  // What the subscriber pays (migration 0042), and whether it differs from what was shown or stored.
+  // What the subscriber pays (migration 0045), and whether it differs from what was shown or stored.
   const facts = paidFacts(paid, sub);
   const factsChanged = facts.priceId !== paid.price_id || facts.productId !== paid.product_id || facts.amount !== paid.amount || facts.currency !== paid.currency || facts.interval !== paid.interval;
   const alerts: Stmt[] = [];
@@ -563,7 +563,7 @@ async function storeSubscription(deps: Deps, eventId: string | null, row: Billin
     alerts.push(mismatchStatement(deps, row.id, "changed", facts, { amount: paid.amount, currency: paid.currency, interval: paid.interval }));
   }
   const tail = [...alerts, ...(extra === null ? [] : [extra]), ...(eventId === null ? [] : [recordEvent(deps, eventId)])];
-  // The paid columns are written only on a database that has them (migration 0042).
+  // The paid columns are written only on a database that has them (migration 0045).
   const hasPaid = paid !== NO_PAID;
   const PAID_SET = hasPaid ? " subscription_price_id = ?, subscription_product_id = ?, subscription_amount = ?, subscription_currency = ?, subscription_interval = ?," : "";
   const paidParams = hasPaid ? [facts.priceId, facts.productId, facts.amount, facts.currency, facts.interval] : [];
@@ -826,7 +826,7 @@ function stateAnswer(s: Standing, row: BillingRow, now: number, used: number, al
     // On a site that sells more than the monthly price; without that only for a subscription stored
     // on a yearly price (the setting removed since), so its title stays its own. Every other answer is the one of before, key for key.
     ...(several || intervalOf(row) === "year" ? { interval: intervalOf(row) } : {}),
-    // What the subscriber pays, as Stripe's last read-back said it (migration 0042), in words; left out before one.
+    // What the subscriber pays, as Stripe's last read-back said it (migration 0045), in words; left out before one.
     ...(row.subscription !== null && paidWords(paid.amount, paid.currency, paid.interval) !== null ? { price: paidWords(paid.amount, paid.currency, paid.interval) } : {}),
     used_bytes: used,
     allowance_bytes: allowance,
@@ -1198,7 +1198,7 @@ export function billingRoutes(app: Hono, deps: Deps): void {
 
     const now = deps.now();
     if (row.checkout_session !== null) {
-      // Offered again only for the price it was made for (a checkout of before migration 0042 is offered again for none).
+      // Offered again only for the price it was made for (a checkout of before migration 0045 is offered again for none).
       const samePrice = (paidIn(row) ?? NO_PAID).checkout_price_id === sold.id && (row.checkout_plan ?? "monthly") === plan;
       if (samePrice && row.checkout_expires_at !== null && now < row.checkout_expires_at - CHECKOUT_REUSE_MARGIN_MS) {
         const reuse = await hitLimit(deps, LIMITS_BILLING.checkoutReuse, await workspaceKey(auth.workspaceId));
@@ -1279,7 +1279,7 @@ export function billingRoutes(app: Hono, deps: Deps): void {
       return deletingAccount();
     }
 
-    // The price the page showed (migration 0042): a pending checkout is offered again only for it, and its completion is compared with what was charged.
+    // The price the page showed (migration 0045): a pending checkout is offered again only for it, and its completion is compared with what was charged.
     const shownColumns = [sold.id, sold.amount, sold.currency, sold.interval];
     // Recorded first, whatever happens next: this record is how its completed notice finds the workspace.
     // With the yearly price sold, its plan too (0.1.76); with the Personal plan sold, its mark too; without either the statement of before.

@@ -78,6 +78,10 @@ export const CHANGES = {
   notPublished: "Not published",
   // mockup
   text: ": text changed",
+  // mockup: "1 step: picture changed (212 KB)", the size the server's own way (sizeText).
+  picture: ": picture changed",
+  sizeBefore: " (",
+  sizeAfter: ")",
   tour: "Tour: ",
   comma: ", ",
   // NEW, in the mockup's style.
@@ -114,6 +118,53 @@ export const DUPLICATE = {
   noRoom: "Your workspace's storage has no room for a copy of this step. Delete something you no longer need, then try again.",
 } as const;
 
+/** The picture tools (card W3): `mockup` verbatim from the approved mockup, the rest NEW for the owner's yes. */
+export const PICTURE = {
+  // NEW: the hint over the picture for each tool of the Draw group, in the mockup's style; the Obfuscate one is the mockup's own.
+  hintArrow: "Drag from where the arrow starts to what it points at. Enter to apply, Esc to cancel.",
+  hintRect: "Drag to draw a rectangle. Enter to apply, Esc to cancel.",
+  hintHighlight: "Drag over what should stand out. Enter to apply, Esc to cancel.",
+  // mockup
+  hintHide: "Drag over what should be hidden. Enter to apply, Esc to cancel.",
+  hintCrop: "Drag over the part to keep. Enter to apply, Esc to cancel.",
+  // NEW: the line under a crop: what it removes from the step ("Cropping removes the pulse and 2 notes."), and the card's spot held to the edge.
+  removes: "Cropping removes ",
+  lostPulse: "the pulse",
+  lostSpotlight: "the spotlight",
+  oneNote: "1 note",
+  notes: " notes",
+  end: ".",
+  movesCard: "The card's spot moves to the edge of the picture.",
+  // NEW: after a change that hid part of a picture other steps show too ("The same picture on steps 4 and 6 was changed too.").
+  sharedOne: "The same picture on step ",
+  sharedMany: "The same picture on steps ",
+  sharedAfterOne: " was changed too.",
+  sharedAfterMany: " was changed too.",
+  // NEW: what the page says while it works and when it is done.
+  making: "Making the new picture…",
+  done: "The new picture is in your draft. This cannot be undone; visitors see it once you publish.",
+  added: "The new step is in your draft. Visitors see it once you publish.",
+  // NEW: a file the author chose that cannot be used, said before anything is sent.
+  fileTooBig: "This file is over 2 MB. Choose a PNG or JPG of up to 2 MB.",
+  notPicture: "This file is not a PNG or JPG picture.",
+  tooWide: "This picture is more than 4096 pixels wide or high.",
+  unreadable: "This picture could not be read.",
+  // NEW: answers of the picture routes the page words itself (never the API's detail).
+  tooBig: "The new picture would be over 2 MB, even as a JPG, so it was not saved.",
+  noRoom: "Your workspace's storage has no room for this picture. Delete something you no longer need, then try again.",
+  tooManySteps: "A tour has at most 400 steps, so no step can be added.",
+  upgrade: "This site cannot hide part of a picture until it is updated. Try again later.",
+  refused: "The picture could not be saved.",
+  unsure: "No answer came, so the tour was loaded again. Look at the picture to see whether it changed.",
+  // NEW: the parts a conflict names ("the picture of step 3", "the new step").
+  part: "the picture of step ",
+  newStep: "the new step",
+  // NEW (review of W3): under a crop of a picture other steps show too.
+  sharedCrop: "Other steps that show this picture may lose marks outside the crop.",
+  // NEW (review of W3): a drawing whose step or picture changed while it waited for the saves.
+  stale: "The picture of this step changed while your drawing waited, so it was not applied. Draw again on the picture as it is now.",
+} as const;
+
 /** NEW: the browser kept Preview from opening its tab. */
 export const PREVIEW = {
   blocked: "Your browser blocked the preview's tab. Allow pop-ups for this site, then try again.",
@@ -137,14 +188,28 @@ export const SETTING_NAMES: Readonly<Record<string, string>> = {
   autoplay: "autoplay",
 };
 
-const STEP_KINDS = ["text", "card", "pulse", "spotlight", "notes", "settings"] as const;
+const STEP_KINDS = ["text", "picture", "card", "pulse", "spotlight", "notes", "settings"] as const;
+
+/** "1.2 MB", "212 KB": sizes as the server writes them (formatBytes, src/usage.ts; test/editor-picture.test.ts holds the two equal). */
+export function sizeText(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return "0 bytes";
+  if (n < 1024) return n === 1 ? "1 byte" : `${n} bytes`;
+  const units = ["KB", "MB", "GB"];
+  let value = n;
+  for (let i = 0; i < units.length; i++) {
+    value /= 1024;
+    const rounded = Math.round(value * 10) / 10;
+    if (rounded < 1024 || i === units.length - 1) return `${rounded} ${units[i]}`;
+  }
+  return `${n} bytes`;
+}
 
 /**
  * The list's lines for an answer of GET /api/v1/tours/{id}/changes, or null when the answer is not
  * of its shape: "Not published" for a tour never published; else one line per kind of step change
- * ("3 steps: text changed"), the steps added and removed ("1 step removed"), the order, the
- * chapters' names, and the tour's settings on one line ("Tour: accent colour, end card"). None for
- * a published tour with nothing changed.
+ * ("3 steps: text changed", "1 step: picture changed (212 KB)"), the steps added and removed ("1 step
+ * removed"), the order, the chapters' names, and the tour's settings on one line ("Tour: accent
+ * colour, end card"). None for a published tour with nothing changed.
  */
 export function changesText(data: unknown): string[] | null {
   const o = data !== null && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
@@ -154,7 +219,11 @@ export function changesText(data: unknown): string[] | null {
   const count = (n: number) => (n === 1 ? CHANGES.oneStep : n + CHANGES.steps);
   const n = (k: string) => (typeof steps[k] === "number" && Number.isSafeInteger(steps[k]) && (steps[k] as number) > 0 ? (steps[k] as number) : 0);
   const out: string[] = [];
-  for (const k of STEP_KINDS) if (n(k) > 0) out.push(count(n(k)) + CHANGES[k]);
+  const bytes = typeof o.picture_bytes === "number" && Number.isSafeInteger(o.picture_bytes) && o.picture_bytes > 0 ? o.picture_bytes : 0;
+  for (const k of STEP_KINDS) {
+    if (n(k) === 0) continue;
+    out.push(count(n(k)) + CHANGES[k] + (k === "picture" && bytes > 0 ? CHANGES.sizeBefore + sizeText(bytes) + CHANGES.sizeAfter : ""));
+  }
   if (n("added") > 0) out.push(count(n("added")) + CHANGES.added);
   if (n("removed") > 0) out.push(count(n("removed")) + CHANGES.removed);
   if (o.order === true) out.push(CHANGES.order);
@@ -260,3 +329,34 @@ export function controlOf(kind: "step" | "settings" | "steps", detail: string | 
 export function refusedText(control: string, stepNo: number): string {
   return REFUSED.before + control + (stepNo > 0 ? REFUSED.onStep + stepNo : "") + REFUSED.after;
 }
+
+/**
+ * Going back to the previous version (card W5, src/kept.ts). The Publish dialog's line is the
+ * mockup's own (src/dash/editor.ts, publishHint); every word here is NEW, for the owner's yes, in the
+ * mockup's style: the mockup shows no way back.
+ */
+export const GO_BACK = {
+  // NEW: under the mockup's line in the Publish dialog, while a previous version is kept.
+  action: "Go back to the previous version",
+  // NEW: the confirmation's title, its text and its line of until when, its two buttons beside "Keep editing" (the mockup's).
+  title: "Go back to the previous version?",
+  text: "Viewers see the previous version again as soon as you go back. Your draft keeps its newer edits; publish again to show them.",
+  untilBefore: "The previous version is kept until ",
+  untilAfter: ".",
+  go: "Go back",
+  remove: "Remove the previous version now",
+  // NEW: while the server checks the previous version's pictures (a large version takes several requests).
+  checking: "Going back…",
+  // NEW: the message line after each outcome.
+  done: "Viewers see the previous version again. Your draft keeps its newer edits.",
+  removed: "The previous version was removed.",
+  gone: "There is no previous version to go back to any more.",
+  incomplete: "A picture of the previous version is missing, so it cannot be put back. Nothing was changed.",
+  busy: "This tour is being published, or who may view it is changing. Try again in a moment.",
+  // NEW: Go back, or Remove, still answered "working" after all its tries; pressing the button again goes on.
+  stillWorking: "This is taking longer than usual. It is still going on: press the button again in a moment.",
+  // NEW: the confirmation of "Remove the previous version now": its title, its text and its button beside "Keep it" (the Tours page's).
+  removeTitle: "Remove the previous version now?",
+  removeText: "It is deleted for good, and you can no longer go back to it. Viewers keep seeing the version live now.",
+  removeGo: "Remove it",
+} as const;

@@ -44,7 +44,8 @@
 // billing_removal_stopped (a billing problem on the Admin page), and no sweep continues it. Audit
 // rows: billing_removal_started (counts), billing_removal_step (files left after each pass), the
 // deletion's own account_deleted, and billing_removal_finished, with ids and counts only.
-import { CALLS_AT_THE_END, FILES_SQL, aloneIn, filesParams, readTarget, work } from "./account-removal.ts";
+import { CALLS_AT_THE_END, DISABLED_TOURS, aloneIn, filesParams, filesSql, readTarget, work } from "./account-removal.ts";
+import { beforeKeptToo, discardKeptStatements } from "./kept.ts";
 import { exportInProgress, exportStreaming } from "./export.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { auditStatement } from "./audit.ts";
@@ -153,7 +154,7 @@ export type SweepSummary = {
   publicBucket: boolean;
   wouldRemove: string[];
   stoppedEarly: boolean;
-  /** Live subscriptions whose stored price was compared with Stripe's read-back this run (migration 0042). */
+  /** Live subscriptions whose stored price was compared with Stripe's read-back this run (migration 0045). */
   pricesChecked: number;
 };
 
@@ -442,7 +443,7 @@ async function sweepUnderLock(
     if (page.length < PAGE) break;
   }
 
-  // What each live subscription pays, compared with Stripe once a day (migration 0042): the ones
+  // What each live subscription pays, compared with Stripe once a day (migration 0045): the ones
   // compared longest ago first, at most PRICE_CHECKS_PER_RUN a run. A difference of the same plan's
   // price is stored and recorded once (recheckPrice); the next pass finds none. Not in a dry run.
   if (s.dryRun) return;
@@ -455,7 +456,7 @@ async function sweepUnderLock(
       [deps.now() - PRICE_CHECK_EVERY_MS, PRICE_CHECKS_PER_RUN],
     );
   } catch (err) {
-    // A database migration 0042 has not reached keeps no price: nothing to compare.
+    // A database migration 0045 has not reached keeps no price: nothing to compare.
     if (/no such column/i.test(String((err as Error)?.message ?? ""))) return;
     throw err;
   }
@@ -585,12 +586,17 @@ async function heldBack(deps: Deps, c: Candidate, busy: (deps: Deps, ws: string)
  * nothing was written.
  */
 async function startRemoval(deps: Deps, c: Candidate, clock: Clock): Promise<boolean> {
+  // With the kept versions' files in the count and their removal (src/kept.ts), or on a database before migration 0042 without them.
+  return beforeKeptToo(() => startRemovalAt(deps, c, clock, true), () => startRemovalAt(deps, c, clock, false));
+}
+
+async function startRemovalAt(deps: Deps, c: Candidate, clock: Clock, k: boolean): Promise<boolean> {
   const ws = c.id;
   const uid = c.user_id!;
   const now = deps.now();
   const counts = await deps.db.first<{ files: number; tours: number; items: number }>(
-    `SELECT (${FILES_SQL}) AS files, (SELECT count(*) FROM tour WHERE workspace_id = ?) AS tours, (SELECT count(*) FROM media WHERE workspace_id = ?) AS items`,
-    [...filesParams(ws), ws, ws],
+    `SELECT (${filesSql(k)}) AS files, (SELECT count(*) FROM tour WHERE workspace_id = ?) AS tours, (SELECT count(*) FROM media WHERE workspace_id = ?) AS items`,
+    [...filesParams(ws, k), ws, ws],
   );
   try {
     await deps.db.batch([
@@ -611,14 +617,16 @@ async function startRemoval(deps: Deps, c: Candidate, clock: Clock): Promise<boo
       { sql: "UPDATE signin_code SET used_at = ? WHERE user_id = ? AND used_at IS NULL", params: [now, uid] },
       { sql: "UPDATE email_change SET used_at = ? WHERE user_id = ? AND used_at IS NULL", params: [now, uid] },
       {
-        sql: `INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at) SELECT ?, ?, ?, ${FILES_SQL}, ? WHERE NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.user_id = ?)`,
-        params: [uid, ws, SWEEP_ACTOR, ...filesParams(ws), now, uid],
+        sql: `INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at) SELECT ?, ?, ?, ${filesSql(k)}, ? WHERE NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.user_id = ?)`,
+        params: [uid, ws, SWEEP_ACTOR, ...filesParams(ws, k), now, uid],
       },
       auditStatement(
         deps,
         { event: "billing_removal_started", workspaceId: ws, subject: uid, detail: { kind: clock.kind, files: counts?.files ?? 0, tours: counts?.tours ?? 0, items: counts?.items ?? 0 } },
         { onlyAfterOneChange: true },
       ),
+      // The workspace's removal has begun: its kept previous versions go at once (src/kept.ts).
+      ...(k ? discardKeptStatements(DISABLED_TOURS, [ws, uid], now) : []),
     ]);
   } catch (err) {
     if (isNotNullViolation(err)) return false;
@@ -728,7 +736,8 @@ async function continueRemoval(
     // The pass's audit row with the files left (two calls), when the invocation still has them;
     // a pass cut off at the very end of the budget is counted in the next pass's row.
     if (calls === undefined || room(0)) {
-      const left = await deps.db.first<{ left: number }>(`SELECT ${FILES_SQL} AS left`, filesParams(ws));
+      const leftOf = (k: boolean) => deps.db.first<{ left: number }>(`SELECT ${filesSql(k)} AS left`, filesParams(ws, k));
+      const left = await beforeKeptToo(() => leftOf(true), () => leftOf(false));
       await deps.db.batch([auditStatement(deps, { event: "billing_removal_step", workspaceId: ws, subject: userId, detail: { left: left?.left ?? 0 } })]);
     }
     if (calls !== undefined) return room(1) ? "more" : "out_of_budget";

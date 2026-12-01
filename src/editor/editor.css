@@ -119,7 +119,9 @@
 @media (max-width: 900px) {
   .ed { height: auto; min-height: 0; }
   .ed { grid-template: "top" auto "rail" auto "canvas" minmax(240px, auto) "strip" auto "props" auto / minmax(0, 1fr); }
-  .rail { flex-direction: row; gap: 4px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); touch-action: pan-x; }
+  /* The rail wraps rather than scroll, so no tool is ever out of sight; the Draw group starts a row of its own. */
+  .rail { flex-direction: row; flex-wrap: wrap; gap: 4px; overflow: visible; border-right: 0; border-bottom: 1px solid var(--border); }
+  .rail h3 { flex: 1 1 100%; margin: 4px 0 0; text-align: left; }
   .tool { flex: none; min-width: 64px; }
   .canvas { padding: 12px; }
   .hint-pill { bottom: 6px; padding: 4px 10px; font-size: 11px; line-height: 14px; }
@@ -132,3 +134,28 @@
   .ed .dp-ring.pulse::after { animation: none; display: none; }
 }
 .ed .dp-cta { pointer-events: none; }
+
+/* The picture tools (card W3): the rail's Draw group with its "picture" tag, the Draw panel, the strip's
+   "+ Add step", and what is drawn over the picture until it is applied. While a tool of the group is
+   chosen the picture is shown whole (no zoom) and the card, the marks and the notes step aside. */
+.rail h3 { margin: 8px 0 2px; font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); text-align: center; }
+.tool .px { color: var(--caution-text); font-size: 10px; }
+.props .note { margin: 10px 0 0; padding: 8px 10px; border: 1px solid var(--caution-border); border-radius: var(--radius-md); background: var(--caution-tint); color: var(--caution-text); font-size: 13px; }
+.props .two { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 14px; }
+.props #ed-replace { margin-top: 2px; }
+.th.add { display: flex; align-items: center; justify-content: center; border-style: dashed; background: transparent; color: var(--text-muted); font: inherit; font-size: 13px; font-weight: 700; touch-action: manipulation; }
+.th.add:hover:not(:disabled) { color: var(--text); border-color: var(--text-muted); }
+.th.add:disabled { opacity: .45; cursor: not-allowed; }
+.ed .dp.drawing .dp-card, .ed .dp.drawing .dp-ring, .ed .dp.drawing .ed-spot, .ed .dp.drawing .ed-aim, .ed .dp.drawing .dp-dim, .ed .dp.drawing .dp-layer, .ed .dp.drawing .dp-cta { display: none; }
+.ed-draw { position: absolute; z-index: 6; inset: 0; cursor: crosshair; touch-action: none; outline: none; }
+.ed-draw:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.ed-draw svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.ed-shape { position: absolute; padding: 0; margin: 0; border: 0; background: transparent; cursor: move; touch-action: none; }
+.ed-shape:focus-visible, .ed-shape[aria-current="true"] { outline: 2px dashed var(--focus); outline-offset: 2px; }
+.ed-shape.hide { background: repeating-conic-gradient(#b9bfcc 0 25%, #d9dde6 0 50%) 0 0 / 14px 14px; outline: 2px dashed var(--primary); outline-offset: 2px; }
+.ed-shape.highlight { background: rgba(255, 213, 0, .35); }
+.ed-shape.rect, .ed-shape.arrow { background: transparent; }
+.ed-crop { position: absolute; padding: 0; margin: 0; border: 2px dashed #ffffff; background: transparent; box-shadow: 0 0 0 1px rgba(12, 10, 20, .7), 0 0 0 200vmax rgba(12, 10, 20, .55); cursor: move; touch-action: none; }
+.ed-crop:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.ed-crop .ed-grip, .ed-shape .ed-grip { position: absolute; right: -6px; bottom: -6px; width: 12px; height: 12px; border-radius: 2px; background: #ffffff; box-shadow: 0 0 0 1px var(--primary); cursor: nwse-resize; }
+.ed .dp-frame { overflow: hidden; }
