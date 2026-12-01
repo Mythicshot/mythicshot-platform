@@ -11,8 +11,9 @@ describe("the editor build", () => {
 
   it("the bundle carries the player's own drawing and rules, and exposes no global", async () => {
     const { js } = await bundleEditor();
-    expect(js.startsWith('"use strict";\n(() => {') || js.startsWith("(() => {")).toBe(true);
-    for (const name of ["placeCard", "bubblePath", "stepCardKids", "noteElements", "holeLook"]) expect(js, name).toContain(name);
+    expect(js.startsWith('"use strict";(()=>{') || js.startsWith("(()=>{")).toBe(true);
+    // The shared rules (src/player/vendor/tour-core.js) by the names their callers reach them by, and the player's own parts.
+    for (const name of ["placeCard", "cleanText", "parseBold", "dp-c-foot", "dp-notch", "dp-bubble", "200vmax"]) expect(js, name).toContain(name);
   }, 30_000);
 
   it("takes the player stylesheet's stage section only, and fails loudly when its markers move", () => {

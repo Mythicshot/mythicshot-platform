@@ -150,9 +150,9 @@ describe("the editor page: its words and its markup", () => {
   });
 
   it("its stylesheet is the player's stage rules then its own, with no other origin", () => {
-    expect(EDITOR_CSS).toContain(".dp-card.dark {");
-    expect(EDITOR_CSS).toContain(".dp-ring.pulse::after");
-    expect(EDITOR_CSS).toContain(".ed-spot {");
+    expect(EDITOR_CSS).toContain(".dp-card.dark{");
+    expect(EDITOR_CSS).toMatch(/\.dp-ring\.pulse::?after/);
+    expect(EDITOR_CSS).toContain(".ed-spot{");
     expect(EDITOR_CSS).not.toMatch(/url\(|@import|https?:/);
   });
 });

@@ -4,10 +4,10 @@
 // fails when it is stale. Made as the player's are (scripts/player-bundle.ts): src/editor/main.ts
 // bundled with esbuild (the player's drawing, src/player/draw.ts, and the shared rules included),
 // and a stylesheet of the player's stage rules (so the editor's preview of a step is drawn as the
-// player draws it) followed by src/editor/editor.css.
+// player draws it) followed by src/editor/editor.css, both minified.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 export const EDITOR_ASSETS_MODULE = fileURLToPath(new URL("../src/editor/assets.ts", import.meta.url));
@@ -39,12 +39,15 @@ export async function bundleEditor(): Promise<{ js: string; css: string }> {
     target: "es2020",
     platform: "browser",
     charset: "ascii",
+    // Minified, unlike the player: the Worker's script carries it, and every byte there is paid for on a cold start.
+    minify: true,
     legalComments: "none",
     write: false,
     logLevel: "silent",
   });
   const js = out.outputFiles[0].text;
-  const css = stageCss(read("../src/player/player.css")) + "\n" + read("../src/editor/editor.css");
+  const source = stageCss(read("../src/player/player.css")) + "\n" + read("../src/editor/editor.css");
+  const css = (await transform(source, { loader: "css", minify: true, charset: "ascii", legalComments: "none" })).code;
   return { js, css };
 }
 
