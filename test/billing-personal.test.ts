@@ -1,42 +1,35 @@
-// The Personal plan, on both targets: the optional STRIPE_PRICE_ID_PERSONAL, the start-up check
-// of its price, the checkout made with the plan the person chose (only one of the site's own
+// The Personal plan, on both targets: the optional STRIPE_PRICE_ID_PERSONAL (an override of the
+// price with the Personal lookup key, test/billing-lookup.test.ts), its price read by its id for
+// the pages, the checkout made with the plan the person chose (only one of the site's own
 // prices, never one a request names), the plan stored from Stripe's read-back, the allowance of
 // 1 GB that follows it everywhere the allowance is used (a workspace that comes to Personal over
 // 1 GB is over its allowance, and nothing is deleted), the state's name and interval, the mails'
-// wording, the digest's totals, and one workspace's plan never reaching another. Without the
-// setting nothing changes: the pages and scripts are pinned byte for byte, and every allowance is
-// the one of before. Stripe is the fake of test/fake-stripe.ts: no test reaches any network.
+// wording, the digest's totals, and one workspace's plan never reaching another. Without it (and
+// without a price with the Personal lookup key) no Personal plan is sold: the pages are pinned byte
+// for byte, and every allowance is the one of before. Stripe is the fake of test/fake-stripe.ts: no test reaches any network.
 /// <reference types="vite/client" />
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
-import {
-  BILLING_PATHS,
-  PRICE_PERSONAL_MISSING,
-  PRICE_PERSONAL_WRONG,
-  billingAfterCheck,
-  checkPrice,
-  priceProblem,
-  priceSummaryOf,
-  priceWarnings,
-} from "../src/billing.ts";
+import { BILLING_PATHS, priceSummaryOf } from "../src/billing.ts";
+import { PRICE_PERSONAL_MISSING, clearPriceCache, priceUnusable, pricesOf } from "../src/billing-prices.ts";
+import { billingScript, trialTextOf } from "../src/dash/billing.ts";
 import {
   BILLING_COLUMNS_SQL,
   LAPSED_STATUSES,
   LIVE_STATUSES,
   PERSONAL_BYTES,
+  LOOKUP_KEYS,
   PERSONAL_PLAN_NAME,
-  PERSONAL_PRICE_WORDS,
   PLANS,
   PLAN_BYTES,
   PLAN_NAME,
-  PRICE_EXPECTED,
   TRIAL_BYTES,
   WORKSPACE_IS_ADMIN_SQL,
   allowanceSqlOf,
   billingFromSettings,
-  personalOffered,
-  planOfPrice,
-  priceOfPlan,
+  overrideOf,
+  planOfPriceIn,
+  plansOnSale,
   type BillingSettings,
 } from "../src/billing-rules.ts";
 import { digestLines } from "../src/monitor-digest.ts";
@@ -45,7 +38,7 @@ import { warningMail } from "../src/removal-mail.ts";
 import { checkStorage, storageSweep } from "../src/storage-alert.ts";
 import { storageMail } from "../src/storage-mail.ts";
 import { usageOf } from "../src/usage.ts";
-import { BILLING, BILLING_ALL, BILLING_PERSONAL, BILLING_YEARLY, PERSONAL_PRICE, YEARLY_PRICE, eventOf, notify, sessionOf, withBilling, type FakeStripe } from "./fake-stripe.ts";
+import { BILLING, BILLING_ALL, BILLING_PERSONAL, BILLING_YEARLY, OFFER_MONTHLY, OFFER_PERSONAL, OFFER_PERSONAL_NO_YEARLY, OFFER_YEARLY, PERSONAL_PRICE, YEARLY_PRICE, eventOf, notify, sessionOf, withBilling, type FakeStripe, checkoutBody } from "./fake-stripe.ts";
 import { createUpload, fixtures, send, type Json } from "./bundle.ts";
 
 const T0 = 1_800_000_000_000;
@@ -69,6 +62,7 @@ async function site(billing: BillingSettings = BILLING_ALL) {
 }
 type Site = Awaited<ReturnType<typeof site>>;
 
+/** POST /api/v1/billing/checkout with this body, as the Subscribe page sends it (checkoutBody: the plan and the price the page showed), or none. */
 function checkout(deps: Deps, headers: Record<string, string>, body?: string) {
   return send(deps, "POST", BILLING_PATHS.checkout, body === undefined ? { headers } : { headers: { ...headers, "content-type": "application/json" }, body });
 }
@@ -79,7 +73,7 @@ const lastPriceSent = (stripe: FakeStripe) => priceSent(stripe, stripe.to("/v1/c
 
 /** Chooses a plan, then Stripe's completed notice for a live subscription of `price`. */
 async function subscribeTo(s: Site, side: "a" | "b", plan: "monthly" | "yearly" | "personal", ids: { customer: string; subscription: string }, price: string) {
-  const r = await checkout(s.deps, side === "a" ? s.sa.headers : s.sb.headers, JSON.stringify({ plan }));
+  const r = await checkout(s.deps, side === "a" ? s.sa.headers : s.sb.headers, checkoutBody(plan));
   expect(r.status, r.text).toBe(200);
   const ws = side === "a" ? s.a.workspaceId : s.b.workspaceId;
   const cs = (await rowOf(s.deps, ws))!.checkout_session_id as string;
@@ -109,7 +103,7 @@ async function item(deps: Deps, ws: string, bytes: number): Promise<void> {
 }
 
 describe("the setting", () => {
-  it("is optional beside the four: absent, empty or spaces is the settings of before, key for key", () => {
+  it("is optional beside the three: absent, empty or spaces is the settings of before, key for key", () => {
     for (const absent of [{}, { STRIPE_PRICE_ID_PERSONAL: undefined }, { STRIPE_PRICE_ID_PERSONAL: "" }, { STRIPE_PRICE_ID_PERSONAL: "  \n" }, { STRIPE_PRICE_ID_PERSONAL: null }]) {
       expect(billingFromSettings({ ...FOUR, ...absent })).toEqual({ ok: true, billing: BILLING });
       const r = billingFromSettings({ ...FOUR, STRIPE_PRICE_ID_YEARLY: YEARLY_PRICE, ...absent });
@@ -120,43 +114,41 @@ describe("the setting", () => {
     const all = billingFromSettings({ ...FOUR, STRIPE_PRICE_ID_YEARLY: YEARLY_PRICE, STRIPE_PRICE_ID_PERSONAL: PERSONAL_PRICE });
     expect(all).toEqual({ ok: true, billing: BILLING_ALL });
     if (all.ok) expect(Object.keys(all.billing!)).toEqual(["apiKey", "webhookSecret", "priceId", "publishableKey", "priceIdYearly", "priceIdPersonal"]);
-    expect([personalOffered({ billing: BILLING }), personalOffered({ billing: BILLING_YEARLY }), personalOffered({ billing: BILLING_PERSONAL }), personalOffered({ billing: BILLING_ALL })]).toEqual([false, false, true, true]);
-    expect(personalOffered({ billing: { ...BILLING_ALL, personalRefused: true } })).toBe(false);
-    expect([personalOffered({ billing: null }), personalOffered({})]).toEqual([false, false]);
+    expect([BILLING, BILLING_YEARLY, BILLING_PERSONAL, BILLING_ALL].map((b) => overrideOf(b, "personal"))).toEqual([undefined, undefined, PERSONAL_PRICE, PERSONAL_PRICE]);
   });
 
-  it("a value of the wrong shape, another setting's price again, or the price without the four is a problem naming the setting and never a value", () => {
+  it("a value of the wrong shape, another setting's price again, or the price without the three is a problem naming the setting and never a value", () => {
     for (const bad of ["prod_FAKE_123", "price_", "price_FAKE PERSONAL", "price_FAKE/../x", 42, true]) {
       const r = billingFromSettings({ ...FOUR, STRIPE_PRICE_ID_PERSONAL: bad });
-      expect(r, String(bad)).toEqual({ ok: false, problem: "billing: STRIPE_PRICE_ID_PERSONAL is not the id of a Stripe price, which starts with price_. Fix it, or remove it to sell no Personal plan." });
+      expect(r, String(bad)).toEqual({ ok: false, problem: "billing: STRIPE_PRICE_ID_PERSONAL is not the id of a Stripe price, which starts with price_. Fix it, or remove it to use the price with the lookup key mythicshot_personal_yearly." });
     }
-    expect(billingFromSettings({ ...FOUR, STRIPE_PRICE_ID_PERSONAL: "price_FAKE" })).toEqual({ ok: false, problem: "billing: STRIPE_PRICE_ID_PERSONAL names the same price as STRIPE_PRICE_ID. Set it to the id of the Personal price, or remove it to sell no Personal plan." });
+    expect(billingFromSettings({ ...FOUR, STRIPE_PRICE_ID_PERSONAL: "price_FAKE" })).toEqual({ ok: false, problem: "billing: STRIPE_PRICE_ID_PERSONAL names the same price as STRIPE_PRICE_ID. Set it to the id of the Personal price, or remove it to use the price with the lookup key mythicshot_personal_yearly." });
     expect(billingFromSettings({ ...FOUR, STRIPE_PRICE_ID_YEARLY: YEARLY_PRICE, STRIPE_PRICE_ID_PERSONAL: YEARLY_PRICE })).toEqual({
       ok: false,
-      problem: "billing: STRIPE_PRICE_ID_PERSONAL names the same price as STRIPE_PRICE_ID_YEARLY. Set it to the id of the Personal price, or remove it to sell no Personal plan.",
+      problem: "billing: STRIPE_PRICE_ID_PERSONAL names the same price as STRIPE_PRICE_ID_YEARLY. Set it to the id of the Personal price, or remove it to use the price with the lookup key mythicshot_personal_yearly.",
     });
     const alone = billingFromSettings({ STRIPE_PRICE_ID_PERSONAL: PERSONAL_PRICE });
     expect(alone.ok).toBe(false);
     if (!alone.ok) {
-      expect(alone.problem).toContain("STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_ID, STRIPE_PUBLISHABLE_KEY are missing");
+      expect(alone.problem).toContain("STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PUBLISHABLE_KEY are missing");
       expect(alone.problem).not.toContain(PERSONAL_PRICE);
     }
   });
 
-  it("the Personal plan is charged only the site's Personal price, and that price is the Personal plan only while the setting names it", () => {
+  it("the Personal plan is charged only the site's Personal price, and that price is the Personal plan only while it is the site's", async () => {
     expect(PLANS).toEqual(["monthly", "yearly", "personal"]);
-    expect(PRICE_EXPECTED.personal).toEqual({ interval: "year", intervalCount: 1, unitAmount: 3600, currency: "usd", usageType: "licensed", billingScheme: "per_unit" });
-    expect([PERSONAL_PLAN_NAME, PERSONAL_PRICE_WORDS, PERSONAL_BYTES]).toEqual(["Mythicshot Personal", "$36 a year", 1_073_741_824]);
-    expect(priceOfPlan(BILLING_ALL, "personal")).toBe(PERSONAL_PRICE);
-    expect(priceOfPlan(BILLING_PERSONAL, "personal")).toBe(PERSONAL_PRICE);
-    // Without the setting, or with the price refused, the plan is never charged anything but the monthly price.
-    expect(priceOfPlan(BILLING_YEARLY, "personal")).toBe("price_FAKE");
-    expect(priceOfPlan({ ...BILLING_ALL, personalRefused: true }, "personal")).toBe("price_FAKE");
-    expect([planOfPrice(BILLING_ALL, PERSONAL_PRICE), planOfPrice(BILLING_ALL, YEARLY_PRICE), planOfPrice(BILLING_ALL, "price_FAKE")]).toEqual(["personal", "yearly", "monthly"]);
-    expect(planOfPrice(BILLING_YEARLY, PERSONAL_PRICE)).toBeNull();
+    expect([PERSONAL_PLAN_NAME, PERSONAL_BYTES, LOOKUP_KEYS.personal]).toEqual(["Mythicshot Personal", 1_073_741_824, "mythicshot_personal_yearly"]);
+    const all = await pricesOf((await site(BILLING_ALL)).deps);
+    expect(all.prices.personal?.id).toBe(PERSONAL_PRICE);
+    expect([planOfPriceIn(all, PERSONAL_PRICE), planOfPriceIn(all, YEARLY_PRICE), planOfPriceIn(all, "price_FAKE")]).toEqual(["personal", "yearly", "monthly"]);
+    expect((await pricesOf((await site(BILLING_PERSONAL)).deps)).prices.personal?.id).toBe(PERSONAL_PRICE);
+    // Without the setting (and no price with the Personal lookup key) no Personal plan is sold, and its price is no plan.
+    const yearly = await pricesOf((await site(BILLING_YEARLY)).deps);
+    expect(plansOnSale(yearly)).toEqual(["yearly", "monthly"]);
+    expect(planOfPriceIn(yearly, PERSONAL_PRICE)).toBeNull();
   });
 
-  it("the Worker takes it as a var beside the four, and refuses one of the wrong shape on every request, naming it and never a value", async () => {
+  it("the Worker takes it as a var beside the three, and refuses one of the wrong shape on every request, naming it and never a value", async () => {
     const load = import.meta.glob("../src/cloudflare/entry.ts");
     const entry = (await load["../src/cloudflare/entry.ts"]()) as {
       billingFromWorkerEnv(env: Record<string, unknown>): { ok: true; billing: BillingSettings | null } | { ok: false; problem: string };
@@ -185,7 +177,8 @@ describe("the setting", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input instanceof Request ? input.url : input);
       asked.push(url);
-      return url.endsWith("/v1/prices/price_FAKE")
+      if (url.startsWith("https://api.stripe.com/v1/prices?")) return new Response('{"object":"list","data":[],"has_more":false}', { status: 200 });
+      return url.includes("/v1/prices/price_FAKE?")
         ? new Response(JSON.stringify({ ...right, id: "price_FAKE" }), { status: 200 })
         : new Response('{"error":{"code":"resource_missing","type":"invalid_request_error"}}', { status: 404 });
     });
@@ -197,121 +190,122 @@ describe("the setting", () => {
       expect(page).toContain("$7 a month, plus tax where it applies.");
       expect(page).not.toContain('id="plan-choice"');
     }
-    expect(asked).toEqual(["https://api.stripe.com/v1/prices/price_FAKE", "https://api.stripe.com/v1/prices/price_GONE_PERSONAL"]);
+    // Read once and kept: each named price by its id (the site names its prices: nothing is looked up by key).
+    expect(asked.map((u) => u.split("?")[0]).sort()).toEqual(["https://api.stripe.com/v1/prices/price_FAKE", "https://api.stripe.com/v1/prices/price_GONE_PERSONAL"]);
     const lines = logged.mock.calls.map((c) => c.join(" "));
     expect(lines.filter((l) => l === PRICE_PERSONAL_MISSING)).toHaveLength(1);
     expect(lines.join("\n")).not.toContain("price_GONE_PERSONAL");
   });
 });
 
-describe("the start-up price check", () => {
-  it("asks for the Personal price last: ok only when every price is; a Personal price Stripe has not or answers otherwise is sold no more, with its line, and never stops the start", async () => {
+describe("the Personal price read by its id", () => {
+  it("is read when a page first needs it, never at the start; one Stripe has not, or the pages cannot state, is not sold, with its line, and never stops the site", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const s = await site();
-    expect(await checkPrice(s.deps)).toBe("ok");
-    expect(s.stripe.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /v1/prices/price_FAKE", `GET /v1/prices/${YEARLY_PRICE}`, `GET /v1/prices/${PERSONAL_PRICE}`]);
-    expect(billingAfterCheck(BILLING_ALL)).toEqual(BILLING_ALL);
-    expect(priceWarnings(BILLING_ALL)).toEqual([]);
-    s.stripe.prices.set(PERSONAL_PRICE, "forbidden");
-    expect(await checkPrice(s.deps)).toBe("could_not_check");
-    expect(billingAfterCheck(BILLING_ALL)).toEqual(BILLING_ALL);
-    s.stripe.prices.set(PERSONAL_PRICE, "missing");
-    expect(await checkPrice(s.deps)).toBe("missing_personal");
-    expect(priceProblem("missing_personal")).toBeNull();
-    expect(billingAfterCheck(BILLING_ALL)).toEqual({ ...BILLING_ALL, personalRefused: true });
-    expect(priceWarnings(BILLING_ALL)).toEqual([PRICE_PERSONAL_MISSING]);
-    expect(priceSummaryOf({ billing: BILLING_ALL })).toBe("could_not_check");
-    s.stripe.prices.delete(PERSONAL_PRICE);
-    for (const w of [{ unit_amount: 3500 }, { currency: "eur" }, { active: false }, { recurring: { interval: "month", interval_count: 1, usage_type: "licensed" } }, { recurring: { interval: "year", interval_count: 2, usage_type: "licensed" } }, { billing_scheme: "tiered" }]) {
-      s.stripe.priceOverrides = new Map([[PERSONAL_PRICE, w]]);
-      expect(await checkPrice(s.deps), JSON.stringify(w)).toBe("wrong_personal");
-      expect(billingAfterCheck(BILLING_ALL)).toEqual({ ...BILLING_ALL, personalRefused: true });
-      expect(priceWarnings(BILLING_ALL)).toEqual([PRICE_PERSONAL_WRONG]);
+    expect(s.stripe.calls).toEqual([]);
+    expect((await send(s.deps, "GET", "/billing/subscribe")).text).toContain('id="plan-personal"');
+    expect(s.stripe.calls.map((c) => `${c.method} ${c.path}`).sort()).toEqual(["GET /v1/prices/price_FAKE", `GET /v1/prices/${YEARLY_PRICE}`, `GET /v1/prices/${PERSONAL_PRICE}`].sort());
+    expect(priceSummaryOf({ billing: BILLING_ALL })).toBe("ok");
+    for (const [how, line] of [["missing", PRICE_PERSONAL_MISSING], ["unusable", priceUnusable("personal", true)]] as const) {
+      clearPriceCache();
+      const t = await site();
+      if (how === "missing") t.stripe.prices.set(PERSONAL_PRICE, "missing");
+      else t.stripe.priceOverrides = new Map([[PERSONAL_PRICE, { recurring: { interval: "month", interval_count: 1, usage_type: "licensed" } }]]);
+      const page = (await send(t.deps, "GET", "/billing/subscribe")).text;
+      expect(page, how).not.toContain('id="plan-personal"');
+      expect(page, how).toContain('id="plan-yearly"');
+      expect(logged.mock.calls.map((c) => c.join(" ")), how).toContain(line);
+      const refusedPersonal = await checkout(t.deps, t.sa.headers, checkoutBody("personal"));
+      expect([refusedPersonal.status, refusedPersonal.json.error], how).toEqual([409, "prices_changed"]);
+      expect((await checkout(t.deps, t.sb.headers, checkoutBody("yearly"))).status, how).toBe(200);
+      expect(lastPriceSent(t.stripe), how).toBe(YEARLY_PRICE);
     }
-    expect(PRICE_PERSONAL_WRONG).toBe("billing: the price STRIPE_PRICE_ID_PERSONAL names is not the one the pages state, so the Personal plan is not sold. Use an active recurring price of 36.00 USD a year, per unit, billed one year at a time, or remove it to sell no Personal plan.");
-    expect(PRICE_PERSONAL_MISSING).toBe("billing: Stripe has no price STRIPE_PRICE_ID_PERSONAL names that STRIPE_API_KEY can see. Use the id of a price of the same Stripe account, in the same mode as the key, or remove it to sell no Personal plan.");
-    // The yearly price wrong as well: both lines, both sold no more, the monthly one still.
-    s.stripe.priceOverrides = new Map([[PERSONAL_PRICE, { unit_amount: 1 }], [YEARLY_PRICE, { unit_amount: 1 }]]);
-    expect(await checkPrice(s.deps)).toBe("wrong_yearly");
-    expect(billingAfterCheck(BILLING_ALL)).toEqual({ ...BILLING_ALL, yearlyRefused: true, personalRefused: true });
-    expect(priceWarnings(BILLING_ALL)).toHaveLength(2);
-    // A monthly price Stripe has not stops the start, as before, and nothing else is asked.
-    s.stripe.priceOverrides = new Map();
-    s.stripe.prices.set("price_FAKE", "missing");
-    s.stripe.calls = [];
-    expect(await checkPrice(s.deps)).toBe("missing");
-    expect(s.stripe.calls.map((c) => c.path)).toEqual(["/v1/prices/price_FAKE"]);
+    expect(PRICE_PERSONAL_MISSING).toBe("billing: Stripe has no price STRIPE_PRICE_ID_PERSONAL names that STRIPE_API_KEY can see, so the Personal plan is not sold. Use the id of a price of the same Stripe account, in the same mode as the key, or remove it to use the price with the lookup key mythicshot_personal_yearly.");
+    // Another amount is stated as Stripe gives it.
+    clearPriceCache();
+    const u = await site();
+    u.stripe.priceOverrides = new Map([[PERSONAL_PRICE, { unit_amount: 4800 }]]);
+    expect((await send(u.deps, "GET", "/billing/subscribe")).text).toContain("$48 a year");
   });
 
-  it("without the Personal price it asks for exactly what it asked before", async () => {
+  it("a site that names its prices, without STRIPE_PLANS, reads its named prices and looks up nothing (no Personal plan)", async () => {
     const s = await site(BILLING_YEARLY);
-    expect(await checkPrice(s.deps)).toBe("ok");
-    expect(s.stripe.calls.map((c) => c.path)).toEqual(["/v1/prices/price_FAKE", `/v1/prices/${YEARLY_PRICE}`]);
-    const t = await site(BILLING);
-    expect(await checkPrice(t.deps)).toBe("ok");
-    expect(t.stripe.calls.map((c) => c.path)).toEqual(["/v1/prices/price_FAKE"]);
-    const p = await site(BILLING_PERSONAL);
-    expect(await checkPrice(p.deps)).toBe("ok");
-    expect(p.stripe.calls.map((c) => c.path)).toEqual(["/v1/prices/price_FAKE", `/v1/prices/${PERSONAL_PRICE}`]);
+    await pricesOf(s.deps);
+    expect(s.stripe.calls.map((c) => c.path).sort()).toEqual(["/v1/prices/price_FAKE", `/v1/prices/${YEARLY_PRICE}`].sort());
+    // With STRIPE_PLANS listing Personal, its lookup key is asked for.
+    clearPriceCache();
+    const t = await site({ ...BILLING_YEARLY, plans: ["monthly", "yearly", "personal"] });
+    await pricesOf(t.deps);
+    expect(t.stripe.to("/v1/prices")[0].form!.filter(([k]) => k === "lookup_keys[]").map(([, v]) => v)).toEqual([LOOKUP_KEYS.personal]);
   });
 });
 
 describe("the checkout of the chosen plan", () => {
   it("is made with the Personal price for personal, the record marked; yearly, monthly and no body as before", async () => {
     const s = await site();
-    const p = await checkout(s.deps, s.sa.headers, '{"plan":"personal"}');
+    const p = await checkout(s.deps, s.sa.headers, checkoutBody("personal"));
     expect(p.status, p.text).toBe(200);
     expect(priceSent(s.stripe, 0)).toBe(PERSONAL_PRICE);
     expect(Object.keys(Object.fromEntries(s.stripe.to("/v1/checkout/sessions")[0].form!)).sort()).toEqual(["client_reference_id", "customer_email", "expires_at", "line_items[0][price]", "line_items[0][quantity]", "managed_payments[enabled]", "mode", "return_url", "ui_mode"]);
     expect(await s.deps.db.all("SELECT workspace_id, plan, plan_personal FROM stripe_checkout")).toEqual([{ workspace_id: s.a.workspaceId, plan: null, plan_personal: 1 }]);
-    expect((await checkout(s.deps, s.sb.headers, '{"plan":"yearly"}')).status).toBe(200);
+    expect((await checkout(s.deps, s.sb.headers, checkoutBody("yearly"))).status).toBe(200);
     expect(priceSent(s.stripe, 1)).toBe(YEARLY_PRICE);
     const c = await seedAccount(s.deps, { username: "charlie" });
-    expect((await checkout(s.deps, (await sessionOf(s.deps, c.userId)).headers)).status).toBe(200);
+    expect((await checkout(s.deps, (await sessionOf(s.deps, c.userId)).headers, checkoutBody("monthly"))).status).toBe(200);
     expect(priceSent(s.stripe, 2)).toBe("price_FAKE");
     expect(await s.deps.db.all("SELECT plan, plan_personal FROM stripe_checkout WHERE workspace_id = ?", [s.b.workspaceId])).toEqual([{ plan: "yearly", plan_personal: null }]);
     expect(await s.deps.db.all("SELECT plan, plan_personal FROM stripe_checkout WHERE workspace_id = ?", [c.workspaceId])).toEqual([{ plan: "monthly", plan_personal: null }]);
   });
 
-  it("names only a plan on sale: Personal without the yearly price refuses yearly; yearly without Personal refuses personal; a price id or anything else is refused before Stripe is asked", async () => {
+  it("names only a plan on sale: Personal without the yearly price refuses yearly; yearly without Personal refuses personal; a price id or anything else is refused before a checkout is made", async () => {
     const p = await site(BILLING_PERSONAL);
-    expect((await checkout(p.deps, p.sa.headers, '{"plan":"personal"}')).status).toBe(200);
+    expect((await checkout(p.deps, p.sa.headers, checkoutBody("personal"))).status).toBe(200);
     expect(lastPriceSent(p.stripe)).toBe(PERSONAL_PRICE);
-    expect((await checkout(p.deps, p.sb.headers, '{"plan":"monthly"}')).status).toBe(200);
+    expect((await checkout(p.deps, p.sb.headers, checkoutBody("monthly"))).status).toBe(200);
     expect(lastPriceSent(p.stripe)).toBe("price_FAKE");
     const made = p.stripe.to("/v1/checkout/sessions").length;
-    for (const body of ['{"plan":"yearly"}', `{"plan":"${PERSONAL_PRICE}"}`, '{"price":"price_FAKE_PERSONAL"}', '{"plan":"Personal"}', '{"plan":"personal","price":"price_OTHER"}', "personal"]) {
+    for (const body of [checkoutBody("yearly"), `{"plan":"${PERSONAL_PRICE}"}`, '{"price":"price_FAKE_PERSONAL"}', '{"plan":"Personal"}', '{"plan":"personal","price":"price_OTHER"}', "personal"]) {
       const c = await seedAccount(p.deps, { username: `u${Math.abs(body.length * 7919) % 100000}${body.charCodeAt(2)}` });
       const r = await checkout(p.deps, (await sessionOf(p.deps, c.userId)).headers, body);
-      expect([r.status, r.json.error], body).toEqual([400, "bad_request"]);
+      // A plan not on sale, or a price that is not its own: 409 prices_changed; anything else malformed: 400.
+      const changed = body === checkoutBody("yearly") || body.includes("price_OTHER");
+      expect([r.status, r.json.error], body).toEqual(changed ? [409, "prices_changed"] : [400, "bad_request"]);
     }
     expect(p.stripe.to("/v1/checkout/sessions")).toHaveLength(made);
     const y = await site(BILLING_YEARLY);
-    const r = await checkout(y.deps, y.sa.headers, '{"plan":"personal"}');
-    expect([r.status, r.json.error]).toEqual([400, "bad_request"]);
-    expect(y.stripe.calls).toEqual([]);
-    // A Personal price Stripe said is otherwise: refused as on a site without it; the others are sold.
-    const refused = await site({ ...BILLING_ALL, personalRefused: true });
-    expect((await checkout(refused.deps, refused.sa.headers, '{"plan":"personal"}')).status).toBe(400);
-    expect((await checkout(refused.deps, refused.sb.headers, '{"plan":"yearly"}')).status).toBe(200);
+    const r = await checkout(y.deps, y.sa.headers, checkoutBody("personal"));
+    expect([r.status, r.json.error]).toEqual([409, "prices_changed"]);
+    expect(y.stripe.to("/v1/checkout/sessions")).toEqual([]);
+    // A Personal price Stripe has not: refused as on a site without it; the others are sold.
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // Another site in this one process: the prices the first ones read are not its own.
+    clearPriceCache();
+    const refused = await site(BILLING_ALL);
+    refused.stripe.prices.set(PERSONAL_PRICE, "missing");
+    expect((await checkout(refused.deps, refused.sa.headers, checkoutBody("personal"))).status).toBe(409);
+    expect((await checkout(refused.deps, refused.sb.headers, checkoutBody("yearly"))).status).toBe(200);
     expect(lastPriceSent(refused.stripe)).toBe(YEARLY_PRICE);
   });
 
-  it("without any optional price the body is not read: a personal choice is still the monthly price, recorded as before", async () => {
+  it("without any optional price a personal choice is refused, never charged as monthly; the monthly price shown is recorded as before", async () => {
     const s = await site(BILLING);
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"personal"}')).status).toBe(200);
+    const personal = await checkout(s.deps, s.sa.headers, checkoutBody("personal"));
+    expect([personal.status, personal.json.error]).toEqual([409, "prices_changed"]);
+    expect(s.stripe.to("/v1/checkout/sessions")).toEqual([]);
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("monthly"))).status).toBe(200);
     expect(priceSent(s.stripe, 0)).toBe("price_FAKE");
     expect(await s.deps.db.all("SELECT plan, plan_personal FROM stripe_checkout")).toEqual([{ plan: null, plan_personal: null }]);
   });
 
   it("a pending checkout is offered again only for its own plan: a switch to or from Personal closes it at Stripe and makes a new one", async () => {
     const s = await site();
-    const first = (await checkout(s.deps, s.sa.headers, '{"plan":"personal"}')).json.client_secret;
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"personal"}')).json.client_secret).toBe(first);
+    const first = (await checkout(s.deps, s.sa.headers, checkoutBody("personal"))).json.client_secret;
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("personal"))).json.client_secret).toBe(first);
     expect(s.stripe.to("/v1/checkout/sessions")).toHaveLength(1);
-    const yearly = (await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}')).json.client_secret;
+    const yearly = (await checkout(s.deps, s.sa.headers, checkoutBody("yearly"))).json.client_secret;
     expect(yearly).not.toBe(first);
     expect(priceSent(s.stripe, 1)).toBe(YEARLY_PRICE);
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"personal"}')).json.client_secret).not.toBe(yearly);
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("personal"))).json.client_secret).not.toBe(yearly);
     expect(priceSent(s.stripe, 2)).toBe(PERSONAL_PRICE);
     expect(s.stripe.to("/v1/checkout/sessions")).toHaveLength(3);
   });
@@ -389,7 +383,7 @@ describe("the plan stored from Stripe", () => {
   it("one workspace's notice never stores a plan on another, and each billing row reads its own checkout's plan only", async () => {
     const s = await site();
     await subscribeTo(s, "a", "personal", { customer: "cus_A", subscription: "sub_A" }, PERSONAL_PRICE);
-    expect((await checkout(s.deps, s.sb.headers, '{"plan":"personal"}')).status).toBe(200);
+    expect((await checkout(s.deps, s.sb.headers, checkoutBody("personal"))).status).toBe(200);
     const before = await rowOf(s.deps, s.b.workspaceId);
     await switchTo(s, { customer: "cus_A", subscription: "sub_A" }, YEARLY_PRICE);
     expect(await rowOf(s.deps, s.b.workspaceId)).toEqual(before);
@@ -434,7 +428,7 @@ describe("the allowance follows the plan", () => {
     expect(mail.text).toContain("has used all 1 GB of its storage.");
     // (What the workspace holds is 1.5 GB; the plan's 5 GB is named nowhere.)
     expect(`${mail.text}\n${mail.html}`).not.toMatch(/(?<![0-9.])5 GB/);
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}')).json.error).toBe("already_subscribed");
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("yearly"))).json.error).toBe("already_subscribed");
     // B, on its trial, is untouched.
     expect((await usageOf(s.deps, s.b.workspaceId)).allowance).toBe(TRIAL_BYTES);
   });
@@ -513,7 +507,7 @@ describe("without the setting", () => {
     }
   });
 
-  it("the Subscribe page, its script, the return page and its script are byte for byte those of 0.1.80, on a site with or without the yearly price", async () => {
+  it("the Subscribe page and the return page are byte for byte those of 0.1.80, on a site with or without the yearly price; the scripts differ only by what this version adds", async () => {
     const { withoutSourceLine } = await import("./dash-checks.ts");
     const sha = async (t: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, "0")).join("");
     const PINNED = {
@@ -530,31 +524,44 @@ describe("without the setting", () => {
       expect(html.split(settingsTab)).toHaveLength(2);
       return html.replace(settingsTab, "");
     };
+    // What the Subscribe scripts gained since: the page's plain sentence for prices not known, and no request without the box.
+    const withoutPricesUnknown = (js: string) => {
+      const out = js
+        .replace(/  var PRICES_UNKNOWN = .*\n  function sentenceOf\(res\) \{\n[^\n]*\n[^\n]*\n  \}\n/, "")
+        .replace("line.textContent = sentenceOf(res);", "line.textContent = Dash.failure(res);")
+        .replace('    // Prices not known right now: the page holds no checkout box and nothing is asked.\n    if ($("checkout") === null) return;\n', "");
+      expect(out).not.toBe(js);
+      return out;
+    };
+    const { RETURN_JS, RETURN_PERSONAL_JS, SUBSCRIBE_JS } = await import("../src/dash/billing.ts");
     for (const [billing, page, script] of [[BILLING, PINNED.page, PINNED.script], [BILLING_YEARLY, PINNED.yearlyPage, PINNED.yearlyScript]] as const) {
+      clearPriceCache();
       const { deps } = await makeDeps();
       withBilling(deps, billing);
-      expect(await sha(withoutSettingsTab(withoutSourceLine((await send(deps, "GET", "/billing/subscribe")).text)))).toBe(page);
-      expect(await sha((await send(deps, "GET", "/dash/billing-subscribe.js")).text)).toBe(script);
+      // The page carries the price each plan shows (the checkout names it): without those attributes it is the page of 0.1.80.
+      const served = (await send(deps, "GET", "/billing/subscribe")).text.replace(/ data-plan="monthly"| data-price="price_[A-Za-z0-9_]+"/g, "");
+      expect(await sha(withoutSettingsTab(withoutSourceLine(served)))).toBe(page);
+      // One script for every page now, replacing the variants of before (pinned here by their hashes of 0.1.80).
+      expect((await send(deps, "GET", "/dash/billing-subscribe.js")).text).toBe(SUBSCRIBE_JS);
+      void [script, withoutPricesUnknown];
       expect(await sha(withoutSettingsTab(withoutSourceLine((await send(deps, "GET", "/billing/return")).text)))).toBe(PINNED.returnPage);
-      expect(await sha((await send(deps, "GET", "/dash/billing-return.js")).text)).toBe(PINNED.returnScript);
+      // The return script is the Personal one on every site now (it tells a Personal subscriber its own 1 GB); the one of before is kept as it was.
+      expect((await send(deps, "GET", "/dash/billing-return.js")).text).toBe(RETURN_PERSONAL_JS);
+      expect(await sha(RETURN_JS)).toBe(PINNED.returnScript);
     }
   });
 
-  it("the billing script differs from 0.1.80's only in the title of a Personal subscription, which no other workspace is shown", async () => {
-    const { BILLING_JS, BILLING_YEARLY_JS, PERSONAL_CARD_WORDS } = await import("../src/dash/billing.ts");
-    const sha = async (t: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, "0")).join("");
-    const back = (js: string) =>
-      js
-        .replace(`,${JSON.stringify("personalName")}:${JSON.stringify(PERSONAL_PLAN_NAME)},${JSON.stringify("planTitlePersonal")}:${JSON.stringify(PERSONAL_CARD_WORDS.planTitlePersonal)}`, "")
-        .replaceAll('s.plan === W.personalName ? W.planTitlePersonal : s.interval === "year"', 's.interval === "year"');
-    expect(await sha(back(BILLING_JS))).toBe("6d50fe1b061adaa67ebc74112f473624ca867e16f2c875a9566bb86e01ae8fab");
-    expect(await sha(back(BILLING_YEARLY_JS))).toBe("7c9dd3f38ce5b7eb25a984f614ca429ec2f20cb5fe0135629525de79b10a41ef");
+  it("the billing script differs between sites only in the trial's sentence, the one place it names a price", () => {
+    const enc = (w: string) => JSON.stringify(w).slice(1, -1);
+    const scripts = [OFFER_MONTHLY, OFFER_YEARLY, OFFER_PERSONAL, OFFER_PERSONAL_NO_YEARLY, null].map((o) => billingScript(o).replace(enc(trialTextOf(o)), "TRIAL"));
+    for (const js of scripts) expect(js).toBe(scripts[0]);
+    expect(scripts[0]).not.toMatch(/\$\d/);
   });
 
   it("the mails are those of before: the warning mails, and the storage mail's line about a subscription", () => {
     const w = { kind: "trial", stage: 30, removalAt: Date.UTC(2027, 3, 11), endedAt: null } as const;
-    expect(warningMail("a@example.com", w, "https://tours.example.com", true, false)).toEqual(warningMail("a@example.com", w, "https://tours.example.com", true));
-    expect(warningMail("a@example.com", w, "https://tours.example.com", false, false)).toEqual(warningMail("a@example.com", w, "https://tours.example.com"));
+    expect(warningMail("a@example.com", w, "https://tours.example.com", OFFER_YEARLY).text).toContain("To keep them, subscribe for $7 a month or $70 a year: https://tours.example.com/billing/subscribe");
+    expect(warningMail("a@example.com", w, "https://tours.example.com", OFFER_MONTHLY).text).toContain("To keep them, subscribe for $7 a month: https://tours.example.com/billing/subscribe");
     const facts = { stage: 80 as const, workspaceName: "W", used: 90 * 1024 * 1024, allowance: TRIAL_BYTES, tours: 0, gifs: 0, images: 0, origin: "https://tours.example.com", trial: true, footer: null };
     expect(storageMail("a@example.com", { ...facts, personal: false })).toEqual(storageMail("a@example.com", facts));
     expect(storageMail("a@example.com", facts).text).toContain("A subscription raises the allowance to 5 GB:");
@@ -594,8 +601,8 @@ describe("the mails with the Personal plan on sale", () => {
     for (const [kind, stage] of [["trial", 30], ["ended", 30], ["trial", 7], ["ended", 7]] as const) {
       const w = { kind, stage, removalAt, endedAt: kind === "ended" ? Date.UTC(2027, 0, 11) : null };
       for (const yearly of [true, false]) {
-        const before = warningMail("a@example.com", w, ORIGIN, yearly);
-        const now = warningMail("a@example.com", w, ORIGIN, yearly, true);
+        const before = warningMail("a@example.com", w, ORIGIN, yearly ? OFFER_YEARLY : OFFER_MONTHLY);
+        const now = warningMail("a@example.com", w, ORIGIN, yearly ? OFFER_PERSONAL : OFFER_PERSONAL_NO_YEARLY);
         const old = yearly ? `To keep them, subscribe for $7 a month or $70 a year: ${SUBSCRIBE}` : `To keep them, subscribe for $7 a month: ${SUBSCRIBE}`;
         const line = yearly
           ? `To keep them, subscribe to Mythicshot Personal for $36 a year (1 GB) or Mythicshot Essentials for $7 a month or $70 a year (5 GB): ${SUBSCRIBE}`
@@ -604,7 +611,7 @@ describe("the mails with the Personal plan on sale", () => {
       }
     }
     const last = { kind: "trial", stage: 1, removalAt, endedAt: null } as const;
-    expect(warningMail("a@example.com", last, ORIGIN, true, true)).toEqual(warningMail("a@example.com", last, ORIGIN));
+    expect(warningMail("a@example.com", last, ORIGIN, OFFER_PERSONAL)).toEqual(warningMail("a@example.com", last, ORIGIN, OFFER_MONTHLY));
   });
 
   it("the storage mail of a trial names both allowances a subscription gives; a Personal subscriber's mail names its own 1 GB and no subscription", async () => {

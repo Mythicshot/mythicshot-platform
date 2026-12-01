@@ -110,13 +110,14 @@ describe("the monitor's core", () => {
       ["restore-test", "urgent", "ok"],
       ["timer-jobs", "urgent", "ok"],
       ["outgoing-mail", "urgent", "ok"],
+      ["billing-prices", "urgent", "ok"],
       ["monitor", "urgent", "ok"],
       ["sign-up-digest", "info", "ok"],
     ]);
     expect((await m.result("safety-copy"))?.text).toBe("not set up");
     expect((await m.result("monitor"))?.text).toBe("the monitor ran in full");
     expect(m.sent()).toEqual([]);
-    expect((await m.deps.db.all("SELECT name FROM monitor_history")).length).toBe(6);
+    expect((await m.deps.db.all("SELECT name FROM monitor_history")).length).toBe(7);
     expect(await m.deps.db.first("SELECT last_ran_at, last_ended_at FROM job_run WHERE job = 'monitor'")).toEqual({ last_ran_at: m.now(), last_ended_at: m.now() });
     expect(monitorLines(s)[0]).toBe("Monitor run done.");
   });
@@ -356,6 +357,29 @@ describe("the monitor's core", () => {
 });
 
 describe("urgent mails", () => {
+  it("a group with a silent end (billing-prices) mails its failure once, and its end not at all", async () => {
+    const m = await setup();
+    const sw = switchable();
+    const groups = { [sw.check.name]: { ...sw.groups[sw.check.name], silentEnd: true } };
+    const run = () => m.run({ checks: [sw.check], groups });
+    await run();
+    sw.set(true);
+    m.tick(HOUR);
+    await run();
+    expect(m.subjects()).toEqual(["down"]);
+    sw.set(false);
+    for (let i = 0; i < 5; i++) {
+      m.tick(HOUR);
+      await run();
+    }
+    expect(m.subjects()).toEqual(["down"]);
+    // A new failure later is a new incident, mailed at once.
+    sw.set(true);
+    m.tick(HOUR);
+    await run();
+    expect(m.subjects()).toEqual(["down", "down"]);
+  });
+
   it("mails a failure at once, again at most once per 24 hours while it lasts, and once when it is over (after two passing runs)", async () => {
     const m = await setup();
     const sw = switchable();

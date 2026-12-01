@@ -14,7 +14,7 @@ import type { Stripe } from "../src/stripe.ts";
 import { removalDayOf } from "../src/removal-rules.ts";
 import { emailSha256 } from "../src/removal-store.ts";
 import { send, type Json } from "./bundle.ts";
-import { eventOf, notify, sessionOf } from "./fake-stripe.ts";
+import { eventOf, notify, sessionOf, checkoutBody } from "./fake-stripe.ts";
 const BILLING_POST = "POST";
 import { dumpOf } from "./isolation-world.ts";
 import { FakeDocument, type FakeElement } from "./pages-dom.ts";
@@ -176,7 +176,7 @@ describe("H2: a sweep's removal is re-checked before every pass, and stops for g
     const s = await site();
     const h = (await sessionOf(s.deps, s.a.userId)).headers;
     await s.deps.db.run("INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at) VALUES (?, ?, ?, 0, ?)", [s.a.userId, s.a.workspaceId, s.admin.userId, s.now()]);
-    const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: h });
+    const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(h), "content-type": "application/json" }, body: checkoutBody("monthly") });
     expect([r.status, r.json.error]).toEqual([409, "deleting"]);
     expect(s.stripe.calls.filter((c) => c.path === "/v1/checkout/sessions")).toEqual([]);
     // A removal that began while Stripe made the checkout: no secret handed out, the checkout expired, none pending.
@@ -191,7 +191,7 @@ describe("H2: a sweep's removal is re-checked before every pass, and stops for g
         ]);
       }
     };
-    const late = await send(t.deps, "POST", BILLING_PATHS.checkout, { headers: ht });
+    const late = await send(t.deps, "POST", BILLING_PATHS.checkout, { headers: { ...(ht), "content-type": "application/json" }, body: checkoutBody("monthly") });
     expect([late.status, late.json.error]).toEqual([409, "deleting"]);
     expect(late.text).not.toContain("secret");
     expect([...t.stripe.sessions.values()].map((x) => x.status)).toEqual(["expired"]);
@@ -391,7 +391,7 @@ describe("the low items", () => {
     await s.deps.db.run("UPDATE workspace SET storage_allowance_bytes = 1000000000 WHERE id = ?", [s.a.workspaceId]);
     const state = (await send(s.deps, "GET", "/api/v1/billing", { headers: (await sessionOf(s.deps, s.a.userId)).headers })).json;
     expect([state.state, state.ended_at, state.links_until, state.removed_at]).toEqual(["ended", ENDED_AT, null, null]);
-    const { BILLING_JS } = await import("../src/dash/billing.ts");
+    const BILLING_JS = (await import("../src/dash/billing.ts")).billingScript({ monthly: "$7 a month" });
     expect(BILLING_JS).toContain("num(s.links_until) !== null");
   });
 
@@ -623,7 +623,7 @@ describe("round 4: the download wired in", () => {
   });
 
   it("the trial notice always names the real removal day and where to download everything, whatever BILLING_REMOVAL says", async () => {
-    const { BILLING_JS } = await import("../src/dash/billing.ts");
+    const BILLING_JS = (await import("../src/dash/billing.ts")).billingScript({ monthly: "$7 a month" });
     const state = { state: "trial", days_left: 62, used_bytes: 38 * 1024 * 1024, allowance_bytes: 104_857_600, removed_at: REMOVAL_DAY, trial_ends_at: TRIAL_END, manage: false };
     expect(await stripText(BILLING_JS, state)).toBe(
       "Trial: 62 days left. You're using 38 MB of 100 MB. On 11 April 2027 your content is permanently removed unless you subscribe. You can download everything from your Account page.Subscribe",
@@ -673,7 +673,7 @@ describe("round 5", () => {
     await s.deps.db.run("UPDATE workspace SET billing_trial = 0 WHERE id = ?", [s.a.workspaceId]);
     s.at(T0 + DAY);
     const h = (await sessionOf(s.deps, s.b.userId)).headers;
-    expect((await send(s.deps, BILLING_POST, BILLING_PATHS.checkout, { headers: h })).status).toBe(200);
+    expect((await send(s.deps, BILLING_POST, BILLING_PATHS.checkout, { headers: { ...(h), "content-type": "application/json" }, body: checkoutBody("monthly") })).status).toBe(200);
     const checkoutId = (await s.deps.db.first<{ id: string }>("SELECT checkout_session_id AS id FROM workspace WHERE id = ?", [s.b.workspaceId]))!.id;
     s.stripe.subscription("sub_B", "cus_B", "active", { periodEnd: Math.floor((T0 + 31 * DAY) / 1000) });
     s.stripe.complete(checkoutId, "cus_B", "sub_B");

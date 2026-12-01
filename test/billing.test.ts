@@ -11,7 +11,7 @@ import type { Deps } from "../src/ports.ts";
 import { removalDayOf } from "../src/removal-rules.ts";
 import { STRIPE_API_VERSION, stripeOverFetch } from "../src/stripe.ts";
 import { usageOf } from "../src/usage.ts";
-import { BILLING, BILLING_CONFIG, FakeStripe, eventOf, notify, sessionOf, v1Of, CS, SECRET, withBilling } from "./fake-stripe.ts";
+import { BILLING, BILLING_CONFIG, FakeStripe, eventOf, notify, sessionOf, v1Of, CS, SECRET, withBilling, checkoutBody } from "./fake-stripe.ts";
 import { clone, fixtures, send, uploadTour, type Json } from "./bundle.ts";
 
 const T0 = 1_800_000_000_000;
@@ -34,7 +34,9 @@ async function site(opts: { billing?: boolean; config?: Record<string, unknown> 
   return { ...ctx, stripe: stripe as FakeStripe, admin, a, b, sa, sb, advance: (ms: number) => (now += ms), at: (ms: number) => (now = ms) };
 }
 
-const asSession = (deps: Deps, method: string, path: string, headers: Record<string, string>) => send(deps, method, path, { headers });
+/** A request as the session's own page sends it; the checkout with the plan and price the Subscribe page shows (the fake's monthly price). */
+const asSession = (deps: Deps, method: string, path: string, headers: Record<string, string>) =>
+  path === BILLING_PATHS.checkout && method === "POST" ? send(deps, method, path, { headers: { ...headers, "content-type": "application/json" }, body: checkoutBody("monthly") }) : send(deps, method, path, { headers });
 const rowOf = (deps: Deps, id: string) => deps.db.first<Json>("SELECT * FROM workspace WHERE id = ?", [id]);
 
 function manifest(title = "Billing"): Json {
@@ -56,15 +58,20 @@ async function subscribe(deps: Deps, stripe: FakeStripe, workspaceId: string, he
 }
 
 describe("the settings switch", () => {
-  it("billing is on only with all four settings, each of its shape; a missing one is off, a wrong one a problem naming the setting and never the value", () => {
+  it("billing is on only with all three settings, each of its shape, the price setting optional; a missing one is a problem, a wrong one a problem naming the setting and never the value", () => {
     const all = { STRIPE_API_KEY: "rk_test_FAKE", STRIPE_WEBHOOK_SECRET: "whsec_FAKE", STRIPE_PRICE_ID: "price_FAKE", STRIPE_PUBLISHABLE_KEY: "pk_test_FAKE" };
     expect(billingFromSettings(all)).toEqual({ ok: true, billing: BILLING });
     expect(billingFromSettings({ ...all, STRIPE_API_KEY: " sk_test_FAKE \n" })).toEqual({ ok: true, billing: { ...BILLING, apiKey: "sk_test_FAKE" } });
     expect(billingFromSettings({})).toEqual({ ok: true, billing: null });
     for (const name of Object.keys(all) as (keyof typeof all)[]) {
-      // Three of four (0.1.58): a problem naming the missing one, never billing off.
+      // Some but not all of the three (0.1.58): a problem naming the missing one, never billing off.
+      // The price setting is an optional override: without it the monthly price is found by its lookup key.
       for (const gap of [undefined, "  "]) {
         const partial = billingFromSettings({ ...all, [name]: gap });
+        if (name === "STRIPE_PRICE_ID") {
+          expect(partial).toEqual({ ok: true, billing: { apiKey: "rk_test_FAKE", webhookSecret: "whsec_FAKE", publishableKey: "pk_test_FAKE" } });
+          continue;
+        }
         expect(partial.ok, name).toBe(false);
         if (!partial.ok) expect(partial.problem, name).toContain(name);
       }

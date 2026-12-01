@@ -15,6 +15,7 @@ import { migrate } from "../src/node/migrate.ts";
 import type { Deps } from "../src/ports.ts";
 import { createWorkspace } from "../src/workspaces.ts";
 import { BILLING } from "./fake-stripe.ts";
+import { AFTER_0043 } from "./migration-names.ts";
 
 const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations/", import.meta.url));
 const NAME = "0044_open_signup.sql";
@@ -27,7 +28,7 @@ describe("migration 0044", () => {
       const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith(".sql")).sort();
       const at = files.indexOf(NAME);
       expect(files[at - 1]).toBe("0043_hidden_pictures.sql");
-      expect(files.at(-1)).toBe(NAME);
+      expect(files.slice(at)).toEqual(AFTER_0043);
       const before = join(root, "before");
       const upTo = join(root, "upto");
       await mkdir(before);

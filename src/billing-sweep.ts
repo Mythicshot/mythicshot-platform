@@ -49,8 +49,9 @@ import { beforeKeptToo, discardKeptStatements } from "./kept.ts";
 import { exportInProgress, exportStreaming } from "./export.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { auditStatement } from "./audit.ts";
-import { billingColumnsSql, trialEndToo, trialUsedBefore, DAY, LAPSED_STATUSES, LIVE_STATUSES, REMOVAL_MS, WORKSPACE_IS_ADMIN_SQL, trialEndSql, billingConfigured, isFinal, isLive, personalOffered, yearlyOffered, type BillingRow } from "./billing-rules.ts";
-import { checkoutBeforeRemoval, prepareDeletion, repairPaidCheckout, subscriptionBeforeRemoval } from "./billing.ts";
+import { BILLING_COLUMNS_SQL, PAID_COLUMNS_SQL, billingColumnsSql, trialEndToo, trialUsedBefore, DAY, LAPSED_STATUSES, LIVE_STATUSES, PLANS, REMOVAL_MS, WORKSPACE_IS_ADMIN_SQL, trialEndSql, billingConfigured, isFinal, isLive, offerOf, type BillingRow } from "./billing-rules.ts";
+import { isBeforePaid, lookupForm, pricesOf } from "./billing-prices.ts";
+import { checkoutBeforeRemoval, prepareDeletion, recheckPrice, repairPaidCheckout, subscriptionBeforeRemoval } from "./billing.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { linkOrigin } from "./mail.ts";
 import { canMailLinks, isNotNullViolation, mailOf, type Config, type Db, type Deps } from "./ports.ts";
@@ -153,6 +154,8 @@ export type SweepSummary = {
   publicBucket: boolean;
   wouldRemove: string[];
   stoppedEarly: boolean;
+  /** Live subscriptions whose stored price was compared with Stripe's read-back this run (migration 0045). */
+  pricesChecked: number;
 };
 
 type Candidate = BillingRow & { site: number; removing: number; alone: number; user_id: string | null; email: string | null; user_status: string | null; user_admin: number | null; warnings: string };
@@ -212,6 +215,7 @@ function emptySummary(billing: boolean, opts: SweepOptions, publicBucket: boolea
     publicBucket,
     wouldRemove: [],
     stoppedEarly: false,
+    pricesChecked: 0,
   };
 }
 
@@ -274,7 +278,9 @@ export async function billingSweep(input: Deps, opts: SweepOptions): Promise<Swe
     return true;
   };
   try {
-    await sweepUnderLock(deps, opts, s, room, calls, () => lastDate, keepLock);
+    // The removals and the mails leave PRICE_STEP_RESERVE calls; the price comparison runs after them whatever they did.
+    await sweepUnderLock(deps, opts, s, (cost) => room(cost + PRICE_STEP_RESERVE), calls, () => lastDate, keepLock);
+    await comparePrices(deps, s, room);
   } finally {
     if (held !== 0) await deps.db.run("DELETE FROM rate_counter WHERE bucket = ? AND key = ? AND window_start = ?", [LOCK_BUCKET, LOCK_KEY, held]);
   }
@@ -319,7 +325,9 @@ async function sweepUnderLock(
       let date = lastDate();
       if (date === null && deps.stripe !== undefined && deps.config.billing) {
         try {
-          date = (await deps.stripe.call("GET", `/v1/prices/${deps.config.billing.priceId}`)).date ?? null;
+          // Any answer of Stripe carries its Date: the monthly price a setting names, else the lookup of the prices.
+          const named = deps.config.billing.priceId;
+          date = (named !== undefined ? await deps.stripe.call("GET", `/v1/prices/${named}`) : await deps.stripe.call("GET", "/v1/prices", lookupForm(PLANS))).date ?? null;
         } catch {
           date = null;
         }
@@ -439,6 +447,45 @@ async function sweepUnderLock(
   }
 }
 
+/**
+ * The sweep's own step after the removals and the mails, run even when they stopped on the budget:
+ * what each live subscription pays, compared with Stripe once a day (migration 0045), the ones
+ * compared longest ago first, at most PRICE_CHECKS_PER_RUN a run, within the share of the budget
+ * the earlier steps leave it (PRICE_STEP_RESERVE). A difference of the same plan's price is stored
+ * and recorded once (recheckPrice); the next pass finds none. Not in a dry run.
+ */
+async function comparePrices(deps: Deps, s: SweepSummary, room: (cost: number) => boolean): Promise<void> {
+  if (s.dryRun) return;
+  if (!room(1)) return void stop(s);
+  let due: BillingRow[];
+  try {
+    due = await deps.db.all<BillingRow>(
+      `SELECT ${BILLING_COLUMNS_SQL}, ${PAID_COLUMNS_SQL} FROM workspace WHERE workspace.stripe_subscription_id IS NOT NULL AND workspace.subscription_status IN (${quoted([...LIVE_STATUSES])})` +
+        " AND (workspace.subscription_price_checked_at IS NULL OR workspace.subscription_price_checked_at <= ?) ORDER BY coalesce(workspace.subscription_price_checked_at, 0), workspace.id LIMIT ?",
+      [deps.now() - PRICE_CHECK_EVERY_MS, PRICE_CHECKS_PER_RUN],
+    );
+  } catch (err) {
+    // A database migration 0045 has not reached keeps no price: nothing to compare.
+    if (isBeforePaid(err)) return;
+    throw err;
+  }
+  for (const row of due) {
+    if (!room(6)) return void stop(s);
+    await recheckPrice(deps, row);
+    await deps.db.run("UPDATE workspace SET subscription_price_checked_at = ? WHERE id = ?", [deps.now(), row.id]);
+    s.pricesChecked += 1;
+  }
+}
+
+/** The calls the earlier steps of a sweep leave for the price comparison: one subscription's, at least. */
+export const PRICE_STEP_RESERVE = 7;
+export { CALLS_AT_THE_END };
+
+/** How many live subscriptions one sweep compares with Stripe at most. */
+export const PRICE_CHECKS_PER_RUN = 25;
+/** How long after its last comparison a subscription is compared again: a little under a day, so a daily sweep reaches each. */
+export const PRICE_CHECK_EVERY_MS = 20 * 3_600_000;
+
 type Outcome = "deleted" | "more" | "held" | "stopped" | "out_of_budget";
 
 function count(s: SweepSummary, outcome: Outcome): void {
@@ -468,7 +515,9 @@ async function sendWarning(deps: Deps, s: SweepSummary, c: Candidate, clock: Clo
     s.mailOff = true;
     return false;
   }
-  const mail = warningMail(c.email, { kind: clock.kind, stage: due.stage, removalAt: due.namedAt, endedAt: clock.kind === "ended" ? clock.started : null, trialUsed: clock.kind === "trial" && trialUsedBefore(c) }, origin, yearlyOffered(deps.config), personalOffered(deps.config));
+  // The prices the mail names are the ones Stripe gives now (kept a short time); none known, no amount.
+  const offer = offerOf(await pricesOf(deps));
+  const mail = warningMail(c.email, { kind: clock.kind, stage: due.stage, removalAt: due.namedAt, endedAt: clock.kind === "ended" ? clock.started : null, trialUsed: clock.kind === "trial" && trialUsedBefore(c) }, origin, offer);
   if (s.dryRun) {
     s.mailsWouldSend += 1;
     return true;
@@ -782,6 +831,8 @@ export function sweepLines(s: SweepSummary): string[] {
   }
   if (s.removalsStopped > 0) lines.push(`Removals stopped for good, for the admin to look at (billing_removal_stopped): ${s.removalsStopped}.`);
   lines.push(`Held back (Stripe, a checkout, an export or a change meanwhile): ${s.held}. Over the cap of this run or day: ${s.capped}.`);
+  // UNAPPROVED wording
+  if (s.pricesChecked > 0) lines.push(`Subscriptions whose price was compared with Stripe: ${s.pricesChecked}.`);
   if (s.stoppedEarly) lines.push("The sweep stopped at its call budget; the next sweep goes on.");
   return lines;
 }

@@ -2,6 +2,18 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.110 (2026-12-01)
+
+- Prices are found in Stripe by lookup key (`mythicshot_essentials_monthly`, `mythicshot_essentials_yearly`, `mythicshot_personal_yearly`), so billing is on with the API key, the publishable key and the webhook secret alone, and a price change is made in Stripe: create the new price and move the lookup key to it. The `STRIPE_PRICE_ID*` settings still work and win; a site that sets any of them sells exactly those plans unless `STRIPE_PLANS` lists more.
+- The key now needs Prices: Read. Without it nothing is sold, and the log says so.
+- The site no longer asks Stripe anything at start, and no price problem stops it from starting. Pages show the amounts Stripe reports; no amount is written in the code.
+- The amount shown is the amount charged: the Subscribe page tells the checkout which price it showed, and a different price now is refused (`409 prices_changed`) and the page shows the new amount.
+- The Billing card shows what that subscriber pays. Each subscription's price, amount and period are stored from Stripe and refreshed with every notice.
+- A checkout charged at another price than the page showed, or a subscription whose amount changes from what was stored, is recorded (`billing_price_mismatch`), listed in the monitor's digest and mailed to the admin once by the new `billing-prices` check. The daily billing pass compares up to 25 subscriptions with Stripe.
+- Open sign-up: every limit now counts every request the same way whatever the address has, and reaching one holds back only the sign-up mail; signing in keeps its own limits. One cap of 300 link mails an hour covers both kinds on an open site.
+- A workspace whose trial was over when it was made is treated so everywhere: its links, the storage mail and the stamp rules.
+- Migration 0045.
+
 ## 0.1.109 (2026-12-01)
 
 - Open sign-up, as a site setting: with `SIGNUP=open` anyone can make an account from the sign-in page with their email address. The page sends one email: a sign-in link to an address with an account, a link that makes the account to a new one. The answer is the same for every address. Unset or `invite`, the site is invite-only exactly as before.

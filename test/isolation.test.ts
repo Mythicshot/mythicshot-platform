@@ -59,7 +59,7 @@ import { hashToken, newId, newToken } from "../src/auth.ts";
 import { EXPORT_PATH, FAILURE_SENTENCE, TICKET_MS } from "../src/export.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import { openapi, type OpenApiDoc } from "../src/docs/openapi.ts";
-import { BILLING_CONFIG, eventOf, notify, withBilling, type FakeStripe } from "./fake-stripe.ts";
+import { BILLING_CONFIG, eventOf, notify, withBilling, type FakeStripe, checkoutBody } from "./fake-stripe.ts";
 import { EVERY_ROUTE_CONFIG, SIGNUP_ROUTE_KEYS, withSignup } from "./signup-kit.ts";
 import { TRIAL_BYTES } from "../src/billing-rules.ts";
 import type { Hosts } from "../src/hosts.ts";
@@ -1706,7 +1706,7 @@ describe("one workspace against another", () => {
     for (const [mine, theirs] of directions(w)) {
       const before = await snapshotOf(w.deps, theirs, w.keys);
       w.tick();
-      const started = await fire(w.deps, { method: "POST", path: "/api/v1/billing/checkout" }, BY_SESSION.of(mine));
+      const started = await fire(w.deps, { method: "POST", path: "/api/v1/billing/checkout", json: JSON.parse(checkoutBody("monthly")) }, BY_SESSION.of(mine));
       expect(started.status, started.text).toBe(200);
       expect(await checkoutOf(mine)).toMatch(/^cs_test_/);
       // Manage subscription without a customer of its own: refused, whatever the other has.

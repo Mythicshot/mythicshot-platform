@@ -52,16 +52,20 @@ services:
       # SIGNUP_DAILY_LIMIT new accounts a day (200 when empty). Empty or invite: invite-only.
       SIGNUP: ${SIGNUP:-}
       SIGNUP_DAILY_LIMIT: ${SIGNUP_DAILY_LIMIT:-}
-      # Billing (optional, all four or none): a Stripe restricted key, the listener's signing
-      # secret, the plan's price and the publishable key. Without all four there is no billing.
+      # Billing (optional, all three or none): a Stripe restricted key, the listener's signing
+      # secret and the publishable key. Without all three there is no billing. The prices are
+      # found in Stripe by their lookup keys (see the README's Billing section).
       STRIPE_API_KEY: ${STRIPE_API_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
-      STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
       STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
-      # Optional, beside the four: the plan's yearly price. Empty: the monthly price only.
+      # Optional overrides, beside the three: a plan's price by its id. Empty: the price with the
+      # plan's lookup key (monthly, yearly, Personal).
+      STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
       STRIPE_PRICE_ID_YEARLY: ${STRIPE_PRICE_ID_YEARLY:-}
-      # Optional, beside the four: the Personal plan's price. Empty: no Personal plan.
       STRIPE_PRICE_ID_PERSONAL: ${STRIPE_PRICE_ID_PERSONAL:-}
+      # Optional: the plans sold (monthly,yearly,personal), monthly among them. Empty: every plan
+      # whose lookup key finds a price, or exactly the named ones on a site that names any.
+      STRIPE_PLANS: ${STRIPE_PLANS:-}
       # Where the files are kept: disk (the default) or r2, and the five R2 settings, all
       # five or none. R2_SECRET_ACCESS_KEY is a secret, like SETUP_CODE: it lives in .env only.
       FILE_STORE: ${FILE_STORE:-}

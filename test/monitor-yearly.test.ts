@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { BILLING_PATHS } from "../src/billing.ts";
 import { digestLines } from "../src/monitor-digest.ts";
-import { BILLING_YEARLY, YEARLY_PRICE, eventOf, notify, sessionOf, withBilling } from "./fake-stripe.ts";
+import { BILLING_YEARLY, YEARLY_PRICE, eventOf, notify, sessionOf, withBilling, checkoutBody } from "./fake-stripe.ts";
 import { send, type Json } from "./bundle.ts";
 
 const T0 = 1_800_000_000_000;
@@ -22,7 +22,7 @@ describe("a switch from monthly to yearly, stored by billing, named by the diges
     const a = await seedAccount(ctx.deps, { username: "alpha" });
     const sa = await sessionOf(ctx.deps, a.userId);
     // Subscribes monthly.
-    const r = await send(ctx.deps, "POST", BILLING_PATHS.checkout, { headers: { ...sa.headers, "content-type": "application/json" }, body: JSON.stringify({ plan: "monthly" }) });
+    const r = await send(ctx.deps, "POST", BILLING_PATHS.checkout, { headers: { ...sa.headers, "content-type": "application/json" }, body: checkoutBody("monthly") });
     expect(r.status, r.text).toBe(200);
     const cs = (await ctx.deps.db.first<Json>("SELECT checkout_session_id FROM workspace WHERE id = ?", [a.workspaceId]))!.checkout_session_id as string;
     stripe.subscription("sub_A", "cus_A", "active", { price: "price_FAKE", periodEnd: (T0 + 30 * DAY) / 1000 });

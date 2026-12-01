@@ -1,4 +1,4 @@
-// What the Subscribe page's script with the choice of plan (SUBSCRIBE_YEARLY_JS, 0.1.76) does:
+// What the Subscribe page's one script (SUBSCRIBE_JS) does on a page with the choice of plan (0.1.76):
 // run in a fresh Node `vm` context against a stand-in Stripe, Dash and page, it asks for the
 // yearly plan's checkout at the start (the plan chosen in the page), asks for the other plan's
 // after a change and takes the first form out of the box before, sends one request at a time
@@ -10,7 +10,7 @@
 // frees the box for the next form in a browser; only a browser against a Stripe sandbox shows it.
 import vm from "node:vm";
 import { describe, expect, it } from "vitest";
-import { SUBSCRIBE_YEARLY_JS } from "../src/dash/billing.ts";
+import { SUBSCRIBE_JS as SUBSCRIBE_YEARLY_JS } from "../src/dash/billing.ts";
 
 type Listener = () => void;
 
@@ -20,10 +20,12 @@ function page(opts: { stripe?: "missing" | "mounts"; answer?: (plan: string) => 
   const line = { textContent: "", hidden: true };
   const radios: Record<string, { checked: boolean; listeners: Listener[]; addEventListener: (t: string, f: Listener) => void }> = {};
   for (const [id, checked] of [["plan-yearly", true], ["plan-monthly", false]] as const) {
-    const r = { checked: checked as boolean, listeners: [] as Listener[], addEventListener: (t: string, f: Listener) => { if (t === "change") r.listeners.push(f); } };
+    // Each option carries the price id the page states beside it.
+    const r = { checked: checked as boolean, listeners: [] as Listener[], addEventListener: (t: string, f: Listener) => { if (t === "change") r.listeners.push(f); }, getAttribute: (n: string) => (n === "data-price" ? `price_${id.slice(5)}` : null) };
     radios[id] = r;
   }
   const checkoutEl = {
+    getAttribute: () => null,
     classList: {
       add: (c: string) => { box.classes.add(c); events.push(`add ${c}`); },
       remove: (c: string) => { box.classes.delete(c); },
@@ -101,7 +103,7 @@ function page(opts: { stripe?: "missing" | "mounts"; answer?: (plan: string) => 
 describe("the Subscribe page's choice of plan", () => {
   it("asks for the yearly plan at the start, by name only, and frames the box once its form is mounted", async () => {
     const p = page();
-    expect(p.asked).toEqual([["POST", "/api/v1/billing/checkout", { plan: "yearly" }]]);
+    expect(p.asked).toEqual([["POST", "/api/v1/billing/checkout", { plan: "yearly", price: "price_yearly" }]]);
     await p.answerNext();
     expect(p.events).toEqual(["mount secret_yearly_1 #checkout", "add mounted"]);
     expect([...p.box.classes]).toEqual(["checkout", "mounted"]);
@@ -111,7 +113,7 @@ describe("the Subscribe page's choice of plan", () => {
     const p = page();
     await p.answerNext();
     await p.choose("monthly");
-    expect(p.asked.at(-1)).toEqual(["POST", "/api/v1/billing/checkout", { plan: "monthly" }]);
+    expect(p.asked.at(-1)).toEqual(["POST", "/api/v1/billing/checkout", { plan: "monthly", price: "price_monthly" }]);
     expect(p.events.at(-1)).toBe("destroy secret_yearly_1");
     expect([...p.box.classes]).toEqual(["checkout"]);
     await p.answerNext();
@@ -131,7 +133,7 @@ describe("the Subscribe page's choice of plan", () => {
     // The yearly answer comes: monthly is chosen now, so it is not mounted and monthly is asked for.
     await p.answerNext();
     expect(p.events).toEqual([]);
-    expect(p.asked.at(-1)).toEqual(["POST", "/api/v1/billing/checkout", { plan: "monthly" }]);
+    expect(p.asked.at(-1)).toEqual(["POST", "/api/v1/billing/checkout", { plan: "monthly", price: "price_monthly" }]);
     await p.answerNext();
     expect(p.events).toEqual(["mount secret_monthly_2 #checkout", "add mounted"]);
     expect(p.asked).toHaveLength(2);
@@ -157,7 +159,7 @@ describe("the Subscribe page's choice of plan", () => {
     expect(p.asked).toHaveLength(1);
     expect(p.timers()).toEqual([400]);
     await p.settle();
-    expect(p.asked.slice(1)).toEqual([["POST", "/api/v1/billing/checkout", { plan: "monthly" }]]);
+    expect(p.asked.slice(1)).toEqual([["POST", "/api/v1/billing/checkout", { plan: "monthly", price: "price_monthly" }]]);
   });
 
   it("when the server says the workspace is subscribed already (a payment completed just before a change) it goes to the Account page, with no failure sentence", async () => {
@@ -184,7 +186,7 @@ describe("the Subscribe page's choice of plan", () => {
     await p.choose("yearly", false);
     expect(p.events.filter((e) => e.startsWith("mount"))).toHaveLength(1);
     await p.settle();
-    expect(p.asked.at(-1)).toEqual(["POST", "/api/v1/billing/checkout", { plan: "yearly" }]);
+    expect(p.asked.at(-1)).toEqual(["POST", "/api/v1/billing/checkout", { plan: "yearly", price: "price_yearly" }]);
     await p.answerNext();
     expect(p.events.slice(-2)).toEqual(["mount secret_yearly_2 #checkout", "add mounted"]);
   });

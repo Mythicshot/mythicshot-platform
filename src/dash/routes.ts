@@ -13,13 +13,18 @@
 // that names no live session lands on /tours, whose script finds no session and sends the
 // browser on to /signin. The answer depends only on the request's own cookie, never on
 // any account, so it tells nobody anything, and it costs no database call.
+//
+// The one exception to fixed text: on a site with billing, the Subscribe page, its script and the
+// billing script are made per request from the plans' prices as Stripe gives them
+// (src/billing-prices.ts, kept in memory a short time), never from a constant. They still read no
+// database and nothing about anyone.
 import type { Hono } from "hono";
 import { MARK_SMALL_SVG, WORDMARK_DARK_PNG, WORDMARK_LIGHT_PNG } from "../brand-assets.ts";
 import { PICTURE_CSP } from "../brand-routes.ts";
 import { MARK_PATH, WORDMARK_DARK_PATH, WORDMARK_LIGHT_PATH, withHome } from "../brand.ts";
 import { withSource } from "../source.ts";
 import { ACCOUNT_PAGE_HEADERS } from "../pages.ts";
-import type { Config } from "../ports.ts";
+import type { Config, Deps } from "../ports.ts";
 import { sessionCookiePresent } from "../sessions.ts";
 import { DASH_JS } from "./script.ts";
 import { DASH_CSS } from "./style.ts";
@@ -34,24 +39,9 @@ import { CONNECTIONS_HTML, CONNECTIONS_JS } from "./connections.ts";
 import { SETTINGS_HTML, SETTINGS_JS } from "./settings.ts";
 import { ACCOUNT_EMAIL_HTML, ACCOUNT_EMAIL_JS } from "./account-email.ts";
 import { TERMS_HTML, TERMS_JS } from "./terms.ts";
-import {
-  BILLING_JS,
-  BILLING_PERSONAL_JS,
-  BILLING_PERSONAL_NO_YEARLY_JS,
-  BILLING_YEARLY_JS,
-  RETURN_HTML,
-  RETURN_JS,
-  RETURN_PERSONAL_JS,
-  SUBSCRIBE_HTML,
-  SUBSCRIBE_JS,
-  SUBSCRIBE_PERSONAL_HTML,
-  SUBSCRIBE_PERSONAL_JS,
-  SUBSCRIBE_PERSONAL_NO_YEARLY_HTML,
-  SUBSCRIBE_PERSONAL_NO_YEARLY_JS,
-  SUBSCRIBE_YEARLY_HTML,
-  SUBSCRIBE_YEARLY_JS,
-} from "./billing.ts";
-import { RETURN_PATH, SUBSCRIBE_PATH, billingConfigured, personalOffered, yearlyOffered } from "../billing-rules.ts";
+import { RETURN_HTML, RETURN_PERSONAL_JS, SUBSCRIBE_JS, billingScript, subscribeHtml } from "./billing.ts";
+import { RETURN_PATH, SUBSCRIBE_PATH, billingConfigured, offerOf } from "../billing-rules.ts";
+import { cachedPrices, pricesOf, refreshSoon } from "../billing-prices.ts";
 
 /** One dashboard page: where it is served, its document, and its own script. */
 export type DashPage = { path: string; html: string; script: { path: string; body: string } };
@@ -101,40 +91,17 @@ export const TERMS_PAGE: DashPage = { path: "/terms", html: TERMS_HTML, script: 
 
 /**
  * The billing pages (src/dash/billing.ts), registered only on a site with billing switched on:
- * the return page and the Subscribe page, each with its own script, and the shared billing
- * script the dashboard loads when the session says billing is on. Kept apart from DASH_PAGES:
- * no tab leads to them.
+ * the Subscribe page and the return page, each with its own script, and the shared billing script
+ * the dashboard loads when the session says billing is on. Kept apart from DASH_PAGES: no tab
+ * leads to them. The paths are these; the Subscribe page, its script and the billing script are
+ * made per request from the prices (here the Subscribe page as it is while they are not known).
+ * The return page's script tells a Personal subscriber its own 1 GB on every site.
  */
 export const BILLING_PAGES: readonly DashPage[] = [
-  { path: SUBSCRIBE_PATH, html: SUBSCRIBE_HTML, script: { path: "/dash/billing-subscribe.js", body: SUBSCRIBE_JS } },
-  { path: RETURN_PATH, html: RETURN_HTML, script: { path: "/dash/billing-return.js", body: RETURN_JS } },
+  { path: SUBSCRIBE_PATH, html: subscribeHtml(null), script: { path: "/dash/billing-subscribe.js", body: SUBSCRIBE_JS } },
+  { path: RETURN_PATH, html: RETURN_HTML, script: { path: "/dash/billing-return.js", body: RETURN_PERSONAL_JS } },
 ];
 export const BILLING_SCRIPT_PATH = "/dash/billing.js";
-
-/**
- * The same pages on a site that sells the yearly price too (STRIPE_PRICE_ID_YEARLY, 0.1.76): the
- * Subscribe page and its script with the choice of plan, at the same paths. The return page is
- * the same.
- */
-export const BILLING_YEARLY_PAGES: readonly DashPage[] = [
-  { path: SUBSCRIBE_PATH, html: SUBSCRIBE_YEARLY_HTML, script: { path: "/dash/billing-subscribe.js", body: SUBSCRIBE_YEARLY_JS } },
-  { path: RETURN_PATH, html: RETURN_HTML, script: { path: "/dash/billing-return.js", body: RETURN_JS } },
-];
-
-/**
- * The same pages on a site that sells the Personal plan too (STRIPE_PRICE_ID_PERSONAL), with and
- * without the yearly price: the Subscribe page and its script with the approved choice of plans,
- * and the return page with the script that tells a Personal subscriber its own allowance, at the
- * same paths. The return page itself is the same.
- */
-export const BILLING_PERSONAL_PAGES: readonly DashPage[] = [
-  { path: SUBSCRIBE_PATH, html: SUBSCRIBE_PERSONAL_HTML, script: { path: "/dash/billing-subscribe.js", body: SUBSCRIBE_PERSONAL_JS } },
-  { path: RETURN_PATH, html: RETURN_HTML, script: { path: "/dash/billing-return.js", body: RETURN_PERSONAL_JS } },
-];
-export const BILLING_PERSONAL_NO_YEARLY_PAGES: readonly DashPage[] = [
-  { path: SUBSCRIBE_PATH, html: SUBSCRIBE_PERSONAL_NO_YEARLY_HTML, script: { path: "/dash/billing-subscribe.js", body: SUBSCRIBE_PERSONAL_NO_YEARLY_JS } },
-  { path: RETURN_PATH, html: RETURN_HTML, script: { path: "/dash/billing-return.js", body: RETURN_PERSONAL_JS } },
-];
 
 /**
  * The Subscribe page's policy: the pages' own (ACCOUNT_PAGE_HEADERS) with only what Stripe's
@@ -158,9 +125,11 @@ function sendTo(path: "/tours" | "/signin"): Response {
 
 /**
  * `config.homeUrl` is the HOME_URL setting as checked at the start: the pages' brand links to it.
- * `config.sourceUrl` is the SOURCE_URL setting: the pages' source line links to it.
+ * `config.sourceUrl` is the SOURCE_URL setting: the pages' source line links to it. With billing
+ * on, the billing pages ask `deps` for the plans' prices (pricesOf).
  */
-export function dashRoutes(app: Hono, config: Pick<Config, "homeUrl" | "sourceUrl" | "billing" | "hosts" | "embedding" | "siteHost">): void {
+export function dashRoutes(app: Hono, deps: Deps): void {
+  const config = deps.config;
   const serve = (body: string, type: string) => () => new Response(body, { status: 200, headers: { ...ACCOUNT_PAGE_HEADERS, "content-type": type } });
   // A page is made when it is asked for, so a request makes only its own.
   const dressed = (html: string) => withHome(withSource(html, config.sourceUrl), config.homeUrl);
@@ -187,15 +156,24 @@ export function dashRoutes(app: Hono, config: Pick<Config, "homeUrl" | "sourceUr
   app.get(TERMS_PAGE.script.path, serve(TERMS_PAGE.script.body, JS));
   // Billing's pages and script: only with billing switched on, else no such path.
   if (billingConfigured(config)) {
-    const yearly = yearlyOffered(config);
-    const personal = personalOffered(config);
-    const pages = personal ? (yearly ? BILLING_PERSONAL_PAGES : BILLING_PERSONAL_NO_YEARLY_PAGES) : yearly ? BILLING_YEARLY_PAGES : BILLING_PAGES;
-    for (const p of pages) {
-      const headers = p.path === SUBSCRIBE_PATH ? { ...ACCOUNT_PAGE_HEADERS, "content-security-policy": SUBSCRIBE_CSP, "content-type": HTML } : { ...ACCOUNT_PAGE_HEADERS, "content-type": HTML };
-      app.get(p.path, () => new Response(dressed(p.html), { status: 200, headers }));
-      app.get(p.script.path, serve(p.script.body, JS));
-    }
-    app.get(BILLING_SCRIPT_PATH, serve(personal ? (yearly ? BILLING_PERSONAL_JS : BILLING_PERSONAL_NO_YEARLY_JS) : yearly ? BILLING_YEARLY_JS : BILLING_JS, JS));
+    // The plans on sale with the prices Stripe gives, or null while they are not known right now.
+    const offer = async () => offerOf(await pricesOf(deps));
+    const subscribeHeaders = { ...ACCOUNT_PAGE_HEADERS, "content-security-policy": SUBSCRIBE_CSP, "content-type": HTML };
+    const jsHeaders = { ...ACCOUNT_PAGE_HEADERS, "content-type": JS };
+    // `?changed=1`: opened again after a checkout was refused for a price that changed (its sentence above the prices of now).
+    app.get(SUBSCRIBE_PATH, async (c) => new Response(dressed(subscribeHtml(await offer(), c.req.query("changed") === "1")), { status: 200, headers: subscribeHeaders }));
+    // One script for every Subscribe page: it works from the page itself (the plans and prices it carries).
+    app.get("/dash/billing-subscribe.js", serve(SUBSCRIBE_JS, JS));
+    app.get(RETURN_PATH, page(RETURN_HTML));
+    app.get("/dash/billing-return.js", serve(RETURN_PERSONAL_JS, JS));
+    // The billing script is loaded on every dashboard page, so it never waits for Stripe: it answers
+    // from the prices kept (whatever their age; none kept, without amounts), and when they are not
+    // fresh it reads them after its answer, for the next page.
+    app.get(BILLING_SCRIPT_PATH, () => {
+      const kept = cachedPrices(config.billing!);
+      refreshSoon(deps);
+      return new Response(billingScript(kept === null ? null : offerOf(kept)), { status: 200, headers: jsHeaders });
+    });
   }
   // The brand's small mark, the same file as the tab icon, and the wordmark's two pictures:
   // the pages' own headers, but a picture's policy, so a picture opened on its own runs

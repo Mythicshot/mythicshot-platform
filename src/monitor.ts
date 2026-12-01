@@ -178,6 +178,11 @@ export type AlertGroup = {
   over?(ctx: CheckContext): Promise<boolean>;
   /** The order in which failing checks choose the failure mail. Default: the order of the checks. */
   prefer?: string[];
+  /**
+   * True: an incident of this group ends with no mail ("back to normal" or "was down"): one mail per
+   * incident. For a check whose failure is an event that passes by itself (billing-prices), not a state.
+   */
+  silentEnd?: boolean;
 };
 
 /** A group of no special words: the "needs a look" and "back to normal" pattern with its title. */
@@ -203,6 +208,8 @@ export const ALERT_GROUPS: Readonly<Record<string, AlertGroup>> = {
   "timer-jobs": plainGroup("timer-jobs"),
   "outgoing-mail": plainGroup("outgoing-mail"),
   monitor: plainGroup("monitor"),
+  // A price difference is an event, not a state: mailed once, and its end not at all.
+  "billing-prices": { ...plainGroup("billing-prices"), silentEnd: true },
 };
 
 /** The sign-up digest's check (info): its result is what the digest did. */
@@ -781,6 +788,11 @@ async function alertGroup(ctx: CheckContext, name: string, group: AlertGroup, ur
     const recovery = row.told === "down" ? 1 : row.tried > 0 ? 2 : 0;
     row = { ...row, closed_at: now, recovery, ok_runs: okRuns };
     await deps.db.run("UPDATE monitor_alert SET closed_at = ?, recovery = ?, ok_runs = ? WHERE grp = ? AND opened_at = ? AND closed_at IS NULL", [now, recovery, Math.min(okRuns, 1000), name, row.opened_at]);
+  }
+  if (group.silentEnd === true && row.closed_at !== null && row.recovery !== 0) {
+    // Its end is not mailed (silentEnd): the incident is over, and nothing more is sent of it.
+    await deps.db.run("UPDATE monitor_alert SET recovery = 0, told = 'up', mailed_key = '' WHERE grp = ? AND closed_at = ?", [name, row.closed_at]);
+    return;
   }
   if (row.recovery === 0 || send === null || row.closed_at === null) return;
   if (row.recovery === 1 && !overAllowed(row, now)) return;

@@ -1,7 +1,6 @@
 import { createApp } from "../app.ts";
 import { billingFromSettings, type BillingSettings } from "../billing-rules.ts";
 import { billingAddressProblem } from "../billing.ts";
-import { billingAfterCheck, checkPrice, priceCheckOf, priceProblem, takePriceWarnings, type PriceCheck } from "../billing.ts";
 import { stripeOverFetch } from "../stripe.ts";
 import { mediaLimitsProblem } from "../limits.ts";
 import { SUBREQUEST_BUDGET, withBudget } from "../budget.ts";
@@ -41,10 +40,11 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * SIGNUP, which an install sets to open to let anyone make an account, with SIGNUP_DAILY_LIMIT, or
  * the three sign-in lifetimes, SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and
  * CONNECTION_MAX_DAYS (src/lifetimes.ts), which an install may add to change a default, nor
- * the four billing settings (src/billing-rules.ts): STRIPE_API_KEY and STRIPE_WEBHOOK_SECRET
- * as secrets, STRIPE_PRICE_ID and STRIPE_PUBLISHABLE_KEY as vars, only on an install that bills,
- * and the optional fifth, STRIPE_PRICE_ID_YEARLY, a var, only on one that also sells the yearly price,
- * and the optional sixth, STRIPE_PRICE_ID_PERSONAL, a var, only on one that also sells the Personal plan.
+ * the three billing settings (src/billing-rules.ts): STRIPE_API_KEY and STRIPE_WEBHOOK_SECRET
+ * as secrets and STRIPE_PUBLISHABLE_KEY as a var, only on an install that bills, and the three
+ * optional price overrides, STRIPE_PRICE_ID, STRIPE_PRICE_ID_YEARLY and STRIPE_PRICE_ID_PERSONAL,
+ * vars, only on one that names its prices instead of finding them by their lookup keys, and the
+ * optional STRIPE_PLANS, a var, the list of the plans sold.
  * Nor the mail settings (src/cloudflare/mail.ts): MAIL_MODE, MAIL_FROM, SMTP_HOST, SMTP_PORT and
  * SMTP_USER as vars and SMTP_PASSWORD as a secret, and the optional second server's SMTP2_HOST,
  * SMTP2_PORT and SMTP2_USER as vars and SMTP2_PASSWORD as a secret, only on an install that mails.
@@ -240,8 +240,8 @@ export function sourceUrlFromWorkerEnv(env: { SOURCE_URL?: unknown }): ReturnTyp
   return sourceUrlSetting(env.SOURCE_URL);
 }
 
-/** The billing settings from the Worker's secrets and vars (billingFromSettings): all four, or billing is off; and the optional yearly and Personal prices beside them. */
-export function billingFromWorkerEnv(env: { STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown }): ReturnType<typeof billingFromSettings> {
+/** The billing settings from the Worker's secrets and vars (billingFromSettings): all three, or billing is off; and the optional price overrides beside them. */
+export function billingFromWorkerEnv(env: { STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; STRIPE_PLANS?: unknown }): ReturnType<typeof billingFromSettings> {
   return billingFromSettings({
     STRIPE_API_KEY: env.STRIPE_API_KEY,
     STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET,
@@ -249,14 +249,8 @@ export function billingFromWorkerEnv(env: { STRIPE_API_KEY?: unknown; STRIPE_WEB
     STRIPE_PUBLISHABLE_KEY: env.STRIPE_PUBLISHABLE_KEY,
     STRIPE_PRICE_ID_YEARLY: env.STRIPE_PRICE_ID_YEARLY,
     STRIPE_PRICE_ID_PERSONAL: env.STRIPE_PRICE_ID_PERSONAL,
+    STRIPE_PLANS: env.STRIPE_PLANS,
   });
-}
-
-/** The price check of this isolate (src/billing.ts, checkPrice): asked on the first request with billing on, then kept. */
-function checkedPrice(deps: Deps): Promise<PriceCheck> {
-  if (!deps.config.billing) return Promise.resolve("not_checked");
-  const known = priceCheckOf(deps.config);
-  return known === "not_checked" ? checkPrice(deps) : Promise.resolve(known);
 }
 
 /** Whether this isolate has said the line for a DOWNLOAD_URL that cannot be used. */
@@ -593,22 +587,9 @@ export default {
       console.error(media);
       return misconfigured();
     }
-    // Without billing, as before: nothing more is asked.
-    if (!deps.config.billing) return withBudget(deps, request.method, async (metered) => createApp(metered).fetch(request, env, ctx));
-    // With billing, Stripe is asked once per isolate, on its first request, for the configured
-    // price: a definite "no such price" closes every path; anything else leaves the site serving.
-    return checkedPrice(deps).then((price) => {
-      const problem = priceProblem(price);
-      if (problem !== null) {
-        console.error(problem);
-        return misconfigured();
-      }
-      // 0.1.76: a price Stripe answers otherwise than the pages state is sold no more, with its
-      // line once per isolate; every other path serves.
-      const billing = deps.config.billing!;
-      for (const line of takePriceWarnings(billing)) console.error(line);
-      deps.config = { ...deps.config, billing: billingAfterCheck(billing) };
-      return withBudget(deps, request.method, async (metered) => createApp(metered).fetch(request, env, ctx));
-    });
+    // With billing on or off, nothing more is asked here: the plans' prices are read from Stripe
+    // when a page or a checkout first needs them (src/billing-prices.ts), kept in this isolate's
+    // memory a short time, so no request waits on Stripe or fails for it before it is needed.
+    return withBudget(deps, request.method, async (metered) => createApp(metered).fetch(request, env, ctx));
   },
 } satisfies ExportedHandler<WorkerEnv>;

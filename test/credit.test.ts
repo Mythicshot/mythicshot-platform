@@ -21,7 +21,8 @@ import type { Config, Deps } from "../src/ports.ts";
 import { STAMP_CSS, STAMP_LABEL, STAMP_SITE, STAMP_WORDMARK_PATH, stampHtml } from "../src/stamp.ts";
 import { fixtures, png, send, uploadTour, type Call, type Json } from "./bundle.ts";
 import { BILLING_PATHS } from "../src/billing.ts";
-import { BILLING_ALL, sessionOf, withBilling } from "./fake-stripe.ts";
+import { BILLING_ALL, sessionOf, withBilling, checkoutBody } from "./fake-stripe.ts";
+import { AFTER_0043 } from "./migration-names.ts";
 
 const SLOW = { timeout: 600_000 };
 const T0 = Date.UTC(2026, 10, 29, 12);
@@ -473,7 +474,7 @@ describe("the workspace's switch, PUT and GET /api/v1/workspace/credit-line", ()
   it("the locks the Settings page links to the plans for get a checkout there; Personal, which it does not link, is refused one", SLOW, async () => {
     const { deps, a } = await site({ billing: true });
     const s = await sessionOf(deps, a.userId);
-    const checkout = () => send(deps, "POST", BILLING_PATHS.checkout, { headers: { ...s.headers, "content-type": "application/json" }, body: '{"plan":"monthly"}' });
+    const checkout = () => send(deps, "POST", BILLING_PATHS.checkout, { headers: { ...s.headers, "content-type": "application/json" }, body: checkoutBody("monthly") });
     for (const [standing, pastDays, locked, ok] of [
       ["trial", false, "trial", true],
       ["trial", true, "trial", true],
@@ -548,7 +549,7 @@ describe("a database migration 0031 has not reached yet", () => {
       const i = await imagePage(deps, link);
       expect([i.status, imageShows(i)], what).toEqual([200, { line: true, stamp: false }]);
       expect((await tourForServing(deps, { slug }))?.credit, what).toBe(0);
-      expect(await before.migrate(), what).toEqual(["0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql", "0043_hidden_pictures.sql", "0044_open_signup.sql"]);
+      expect(await before.migrate(), what).toEqual(["0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql", "0043_hidden_pictures.sql", ...AFTER_0043]);
       const after = await pageOf(deps, slug);
       expect([after.status, after.calls], what).toEqual([200, 1]);
     }

@@ -17,6 +17,9 @@ import { ACCOUNT, DOWNLOAD, ON_TIME, ORIGIN, REMOVAL_DAY, SUBSCRIBE, T0, TRIAL_E
 
 afterEach(() => vi.restoreAllMocks());
 
+/** The offer of a site whose monthly price Stripe gives as 7.00 USD, the one the mails name. */
+const M7 = { monthly: "$7 a month" };
+
 describe("the clock", () => {
   it("a trial's removal day is the first full UTC day after its 90 days; an ended subscription's is 90 days after it ended, its links down after 30", async () => {
     const s = await site();
@@ -86,13 +89,13 @@ describe("the clock", () => {
 describe("the warning mails", () => {
   it("each of the six mails, in its exact words and dates", () => {
     const removalAt = REMOVAL_DAY;
-    const trial30 = warningMail("a@example.com", { kind: "trial", stage: 30, removalAt, endedAt: null }, ORIGIN);
+    const trial30 = warningMail("a@example.com", { kind: "trial", stage: 30, removalAt, endedAt: null }, ORIGIN, M7);
     expect(trial30).toEqual({
       to: "a@example.com",
       subject: "Your Mythicshot trial ends in 30 days",
       text: `Your trial ends on 10 April 2027. If you haven't subscribed by then, your tours, images and clips are removed and your account is closed.\n\nTo keep them, subscribe for $7 a month: ${SUBSCRIBE}\n\n${DOWNLOAD}\n`,
     });
-    const ended30 = warningMail("a@example.com", { kind: "ended", stage: 30, removalAt: Date.UTC(2027, 4, 14), endedAt: Date.UTC(2027, 1, 12, 9) }, ORIGIN);
+    const ended30 = warningMail("a@example.com", { kind: "ended", stage: 30, removalAt: Date.UTC(2027, 4, 14), endedAt: Date.UTC(2027, 1, 12, 9) }, ORIGIN, M7);
     expect(ended30).toEqual({
       to: "a@example.com",
       subject: "Your Mythicshot content is removed in 30 days",
@@ -103,17 +106,17 @@ describe("the warning mails", () => {
     const seven = { trial: `On 11 April 2027 your tours, images and clips are removed and the links to them stop working.${rest7}`, ended: `On 11 April 2027 your tours, images and clips are removed.${rest7}` };
     const one = `This is the last reminder. Tomorrow, 11 April 2027, your tours, images and clips are removed. This can't be undone.\n\nTo keep them, subscribe today: ${SUBSCRIBE}\n\n${DOWNLOAD}\n`;
     for (const kind of ["trial", "ended"] as const) {
-      expect(warningMail("a@example.com", { kind, stage: 7, removalAt, endedAt: kind === "ended" ? Date.UTC(2027, 0, 11) : null }, ORIGIN)).toEqual({ to: "a@example.com", subject: "7 days left to keep your Mythicshot content", text: seven[kind] });
-      expect(warningMail("a@example.com", { kind, stage: 1, removalAt, endedAt: kind === "ended" ? Date.UTC(2027, 0, 11) : null }, ORIGIN)).toEqual({ to: "a@example.com", subject: "Tomorrow your Mythicshot content is removed", text: one });
+      expect(warningMail("a@example.com", { kind, stage: 7, removalAt, endedAt: kind === "ended" ? Date.UTC(2027, 0, 11) : null }, ORIGIN, M7)).toEqual({ to: "a@example.com", subject: "7 days left to keep your Mythicshot content", text: seven[kind] });
+      expect(warningMail("a@example.com", { kind, stage: 1, removalAt, endedAt: kind === "ended" ? Date.UTC(2027, 0, 11) : null }, ORIGIN, M7)).toEqual({ to: "a@example.com", subject: "Tomorrow your Mythicshot content is removed", text: one });
     }
     // Five distinct texts (trial 30, ended 30, trial 7, ended 7, and the shared 1-day mail); four subjects; no tracking, no picture, no markup.
     const all = [
       trial30,
       ended30,
-      warningMail("x@example.com", { kind: "trial", stage: 7, removalAt, endedAt: null }, ORIGIN),
-      warningMail("x@example.com", { kind: "ended", stage: 7, removalAt, endedAt: Date.UTC(2027, 0, 11) }, ORIGIN),
-      warningMail("x@example.com", { kind: "trial", stage: 1, removalAt, endedAt: null }, ORIGIN),
-      warningMail("x@example.com", { kind: "ended", stage: 1, removalAt, endedAt: Date.UTC(2027, 0, 11) }, ORIGIN),
+      warningMail("x@example.com", { kind: "trial", stage: 7, removalAt, endedAt: null }, ORIGIN, M7),
+      warningMail("x@example.com", { kind: "ended", stage: 7, removalAt, endedAt: Date.UTC(2027, 0, 11) }, ORIGIN, M7),
+      warningMail("x@example.com", { kind: "trial", stage: 1, removalAt, endedAt: null }, ORIGIN, M7),
+      warningMail("x@example.com", { kind: "ended", stage: 1, removalAt, endedAt: Date.UTC(2027, 0, 11) }, ORIGIN, M7),
     ];
     expect(new Set(all.map((m) => m.text.replaceAll("x@example.com", ""))).size).toBe(5);
     expect(new Set(all.map((m) => m.subject)).size).toBe(4);
@@ -708,7 +711,8 @@ describe("undoing a delete that removed nothing yet", () => {
 
 describe("the dashboard's notices", () => {
   it("say where to download everything, now that the build has the download, and write dates as the UTC day", async () => {
-    const { BILLING_JS, DOWNLOAD_SENTENCE } = await import("../src/dash/billing.ts");
+    const { billingScript, DOWNLOAD_SENTENCE } = await import("../src/dash/billing.ts");
+    const BILLING_JS = billingScript({ monthly: "$7 a month" });
     const { DOWNLOAD_ALL_BUILT } = await import("../src/removal-rules.ts");
     // 0.1.62 with 0.1.60 merged: the download exists, so the notices say where; "Account page" links to its card.
     expect(DOWNLOAD_ALL_BUILT).toBe(true);

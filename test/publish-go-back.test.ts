@@ -18,6 +18,7 @@ import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../
 import { usageOf } from "../src/usage.ts";
 import { ORIGIN, clone, commit, createUpload, fixtures, putStep, send, sha256Hex, stepImage, type Call, type Json } from "./bundle.ts";
 import { BILLING_ALL, withBilling } from "./fake-stripe.ts";
+import { AFTER_0043 } from "./migration-names.ts";
 
 const SLOW = { timeout: 300_000 };
 const JSON_HEADERS = { "content-type": "application/json" };
@@ -750,7 +751,7 @@ describe("counting and older databases", () => {
     await listed(s.deps, s.a.token, t.tour_id);
     expect((await send(s.deps, "POST", `/api/v1/tours/${t.tour_id}/unpublish`, { token: s.a.token })).status).toBe(204);
     await publishAll(s.deps, s.a.token, t.tour_id);
-    expect(await before.migrate()).toEqual(["0042_kept_version.sql", "0043_hidden_pictures.sql", "0044_open_signup.sql"]);
+    expect(await before.migrate()).toEqual(["0042_kept_version.sql", "0043_hidden_pictures.sql", ...AFTER_0043]);
     await editCaption(s.deps, t.tour_id, 0, "After the migration");
     await publishAll(s.deps, s.a.token, t.tour_id);
     expect((await keptRows(s.deps, t.tour_id)).length).toBe(1);

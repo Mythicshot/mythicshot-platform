@@ -24,6 +24,7 @@ Examples use `tours.example.com` for your own address, `images.example.com` for 
 - [If the setup wizard's answer was lost](#if-the-setup-wizards-answer-was-lost)
 - [Removal](#removal)
 - [Costs](#costs)
+- [Billing prices](#billing-prices)
 - [Accounts and mail](#accounts-and-mail)
 - [Mail](#mail)
 - [Troubleshooting by symptom](#troubleshooting-by-symptom)
@@ -389,9 +390,11 @@ Shared images and clips: from 0.1.47 their pages and files are sent with `Cache-
 
 ### Going back to an earlier version
 
-Going back below the version with the Personal plan on a site that sells it: remove `STRIPE_PRICE_ID_PERSONAL` first, deploy and wait 35 minutes, so every Personal checkout has expired. The older version reads a Personal subscriber as a monthly Essentials one: 5 GB, and "$7 a month" in the plan's title, while Stripe keeps charging $36 a year. Coming forward again, a Personal subscriber the older version took a notice for reads as Essentials (the larger allowance) until the next notice or read-back from Stripe stores its plan again.
+Going back below the version that finds prices by their lookup keys, on a site with billing: older versions need `STRIPE_PRICE_ID` (with `STRIPE_PRICE_ID_YEARLY` and `STRIPE_PRICE_ID_PERSONAL` for the plans they sell) and check each price's amount against the one their pages state (7.00 USD a month, 70.00 USD a year, 36.00 USD a year). Before going back, set those vars to the ids of the prices that carry the lookup keys and deploy; a price of another amount is not sold by the older version.
 
-Going back below 0.1.76 on a site that sells the yearly price: remove `STRIPE_PRICE_ID_YEARLY` first, restart (on Cloudflare, deploy) and wait 35 minutes, so every checkout made for a plan has expired. The older version offers the open pending checkout again whatever its plan, so a person who chose monthly could be shown a yearly checkout still open. Yearly subscribers keep paying their yearly price at Stripe; the older version's Account page shows them "$7 a month" in the plan's title.
+Going back below the version with the Personal plan on a site that sells it: remove `STRIPE_PRICE_ID_PERSONAL` first, deploy and wait 35 minutes, so every Personal checkout has expired. The older version reads a Personal subscriber as a monthly Essentials one: 5 GB, and the monthly price in the plan's title, while Stripe keeps charging the Personal price. Coming forward again, a Personal subscriber the older version took a notice for reads as Essentials (the larger allowance) until the next notice or read-back from Stripe stores its plan again.
+
+Going back below 0.1.76 on a site that sells the yearly price: remove `STRIPE_PRICE_ID_YEARLY` first, restart (on Cloudflare, deploy) and wait 35 minutes, so every checkout made for a plan has expired. The older version offers the open pending checkout again whatever its plan, so a person who chose monthly could be shown a yearly checkout still open. Yearly subscribers keep paying their yearly price at Stripe; the older version's Account page shows them the monthly price in the plan's title.
 
 Going back to a version before 0.1.38 is refused once a tour is restricted: on cPanel, `cpanel.sh` refuses it (unless `--no-restricted-tours-checked-by-hand` states that someone checked by hand, and only when it cannot read the database). On this route nothing checks it for you before you deploy an earlier version: only the database stands in the way, whose triggers make an earlier version's publish or rename of a restricted tour fail instead of making it public. Version 0.1.38 brings who may view a tour. A version before it does not know that setting, so once any tour has been made `people` or `me`, or is being changed to or from that, never deploy an earlier version on the same database: it could show that tour to anyone.
 
@@ -798,6 +801,51 @@ The API documentation page (`/docs`, see [API documentation](../README.md#api-do
 **Unconfirmed:** whether the Free plan's 10 ms of CPU time allows the first answer of the viewer's script. That file is 1,685,697 bytes, and the Worker turns it into bytes once, on the first request for it after a start, then keeps them: in plain Node on a desktop computer that first answer took about 20 ms and every later one about 0.5 ms; the page itself took under 2 ms the first time. A browser asks for the file once and then keeps it for a year, so the request is rare. If Cloudflare refuses it for CPU (error 1102 on `/docs/viewer.<hash>.js`, and a documentation page without its reference), the rest of the site is not affected: say so before changing anything, since the way out is to serve these files as static assets, which is not built.
 
 **Unconfirmed:** the Worker's startup time. With the viewer built in, every cold start parses a script of about 2.3 MB before it answers anything, and that is true for a tour page and an API request as much as for the documentation page. It has not been measured on Cloudflare: at the first deploy of this version, check that the deploy is accepted (Cloudflare refuses a Worker whose startup takes too long; the [Workers limits page](https://developers.cloudflare.com/workers/platform/limits/) gives the time allowed) and that the first tour page after a quiet period opens as quickly as before. If either this or the CPU limit above is hit, the follow-up is the same: serve the documentation page's four files (the viewer's script and stylesheet, and the page's own two) as static assets instead of from the Worker's script.
+
+## Billing prices
+
+Only for a site with billing (the three Stripe settings `STRIPE_API_KEY`, `STRIPE_WEBHOOK_SECRET` and `STRIPE_PUBLISHABLE_KEY`; see [Billing](../README.md#billing-optional) in the README). The prices are not settings: each plan is sold at the active price in Stripe that carries the plan's lookup key, and the site reads them from Stripe, never at its start.
+
+| Plan | Lookup key |
+|---|---|
+| Essentials, monthly (required: without it nothing is sold) | `mythicshot_essentials_monthly` |
+| Essentials, yearly (optional: without it there is no yearly choice) | `mythicshot_essentials_yearly` |
+| Personal (optional: without it there is no Personal plan) | `mythicshot_personal_yearly` |
+
+The restricted key `STRIPE_API_KEY` needs Prices: read for this.
+
+> [!WARNING]
+> Upgrading to this version: give `STRIPE_API_KEY` Prices: read first, or nothing is sold after the update (the log says `billing: STRIPE_API_KEY may not read prices`).
+
+### Give a price its lookup key
+
+1. In Stripe's dashboard, in the same mode as `STRIPE_API_KEY` (test or live), open the plan's product and its price.
+2. Edit the price, fill in the plan's lookup key from the table above, and save. Through Stripe's API it is the price's `lookup_key`.
+3. The price must be active, recurring, of one amount per unit (not tiered, not metered), and billed one period at a time: a month for the monthly price, a year for the other two.
+
+**How to tell it worked:** within 10 minutes the Subscribe page (`/billing/subscribe`) shows the price's amount, and the Admin page's summary request (`GET /api/v1/admin/summary`) answers `billing_price: "ok"`.
+
+### Change a price
+
+1. In Stripe, create the new price on the same product.
+2. Set the plan's lookup key on the new price and choose to transfer it from the old one (`transfer_lookup_key=true` through the API). The old price then has no key.
+3. Nothing to do on the site: no setting, no deploy. Within 10 minutes every page and mail states the new amount, and new checkouts use the new price. A checkout started from a page that still showed the old price is refused (409 prices_changed) and the page opens again with the new amount: nobody is charged an amount they were not shown.
+
+Existing subscribers stay on their old price at Stripe and keep their plan. If they should pay the new price, move their subscriptions in Stripe.
+
+**How to tell it worked:** the Subscribe page shows the new amount within 10 minutes.
+
+### When a price differs from what was shown
+
+The monitor's `billing-prices` check fails (and mails at once) when a checkout was charged at another price than the Subscribe page showed, or a subscription's price of its plan changed from what the site stored. Its line names the workspace's id, the subscription's id and both amounts. Look at the subscription in Stripe: a price changed there without moving its lookup key to it, or a subscription moved to a price the site does not sell the plan at; move the key to the price you mean to sell. Moving subscribers to the price that carries the key raises no alarm. One mail per difference; the check passes again by itself after 20 hours, with no "back to normal" mail. Run the monitor at least every hour, as it is meant to: a difference is mailed only by a run within 20 hours of it (the digest lists it either way).
+
+### When the page says prices can't be loaded
+
+The Subscribe page says "Prices can't be loaded right now. Try again in a few minutes." and shows no payment form while the site cannot read the monthly price: Stripe could not be reached (it asks again after 30 seconds at the earliest), or no active price carries `mythicshot_essentials_monthly` in the key's mode. Everything else keeps working. Look in the Worker's log (`npx wrangler tail`) for a line that starts with `billing:`: it names the lookup key or the setting, never a value. The Admin page's summary request answers `billing_price: "missing"` when Stripe answered without a monthly price, `"could_not_check"` when it gave no answer.
+
+### Sites that name their prices
+
+`STRIPE_PRICE_ID`, `STRIPE_PRICE_ID_YEARLY` and `STRIPE_PRICE_ID_PERSONAL`, the settings of earlier versions, are optional overrides: a price one of them names is that plan's price, and no lookup is made for it. Without `STRIPE_PLANS` such a site sells exactly the plans it names, as before, though its pages now state the amounts Stripe gives and its key needs Prices: read (above). `STRIPE_PLANS` (such as `monthly,yearly,personal`) lists the plans sold: the ones it lists that no setting names are found by their lookup keys. A price change on a site that names its prices still needs its setting changed. To change prices in Stripe alone, give the prices their lookup keys first, then remove those settings (the vars of your install's settings) and deploy.
 
 ## Accounts and mail
 

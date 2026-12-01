@@ -3,7 +3,6 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "../app.ts";
 import { stripeOverFetch } from "../stripe.ts";
-import { billingAfterCheck, checkPrice, priceProblem, priceWarnings } from "../billing.ts";
 import { withBudget } from "../budget.ts";
 import { setClientAddress } from "../client.ts";
 import { downloadUrlSetting, homeUrlSetting } from "../https-address.ts";
@@ -135,16 +134,8 @@ async function main(): Promise<void> {
     deps.directObjects = direct;
   }
 
-  // With billing on: Stripe is asked once for the configured price with the configured key. A
-  // definite "no such price" stops the start; a key that may not read prices, or no answer, does
-  // not (the admin's summary says it could not be checked).
-  if (config.billing) {
-    const problem = priceProblem(await checkPrice(deps));
-    if (problem !== null) throw new Error(problem);
-    // 0.1.76: a price Stripe answers otherwise than the pages state is sold no more, with its line; the site starts.
-    for (const line of priceWarnings(config.billing)) console.error(line);
-    deps.config = { ...deps.config, billing: billingAfterCheck(config.billing) };
-  }
+  // With billing on, the start asks Stripe nothing, so it never waits for it nor fails on it: the
+  // plans' prices are read when a page or a checkout first needs them (src/billing-prices.ts).
 
   // Each request gets its own metered ports, as on Cloudflare, so one that goes over the
   // call budget is logged here too. Building the route table per request is cheap.

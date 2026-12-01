@@ -23,6 +23,7 @@ import { SIGNUP_DAILY_DEFAULT, TRIAL_USED_KEPT_MS, signupSetting, trialAddressHa
 import { OPEN_SIGNIN_WORDS, SIGNUP_LIMIT_UNUSABLE, SIGNUP_LINES, SIGNUP_SAYS, SIGNUP_UNUSABLE, TRIAL_USED_MAIL_WORDS } from "../src/signup-words.ts";
 import { ORIGIN, send, type Call, type SendOptions } from "./bundle.ts";
 import { BILLING, FakeStripe, sessionOf } from "./fake-stripe.ts";
+import { AFTER_0043 } from "./migration-names.ts";
 
 const NOW = 1_800_000_000_000;
 const DAY = 86_400_000;
@@ -751,7 +752,7 @@ describe("on a database before migration 0044, with billing on", () => {
     // Billing's own reads take the text of before.
     const session = await sessionOf(deps, a.userId);
     expect((await send(deps, "GET", "/api/v1/billing", { headers: session.headers })).status).toBe(200);
-    expect(await before.migrate()).toEqual(["0044_open_signup.sql"]);
+    expect(await before.migrate()).toEqual([...AFTER_0043]);
     expect(await countOf(deps, "trial_used")).toBe(0);
   });
 });

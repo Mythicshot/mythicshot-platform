@@ -309,7 +309,7 @@ export const KEPT_VARS = [
   // the key pair, which is two secrets, never vars.
   "R2_ACCOUNT_ID", "R2_PRIVATE_BUCKET",
   // The billing vars (src/billing-rules.ts), beside the two Stripe keys, which are secrets.
-  "STRIPE_PRICE_ID", "STRIPE_PUBLISHABLE_KEY", "STRIPE_PRICE_ID_YEARLY", "STRIPE_PRICE_ID_PERSONAL",
+  "STRIPE_PRICE_ID", "STRIPE_PUBLISHABLE_KEY", "STRIPE_PRICE_ID_YEARLY", "STRIPE_PRICE_ID_PERSONAL", "STRIPE_PLANS",
   // The removal switch of the billing sweep (src/removal-rules.ts).
   "BILLING_REMOVAL",
   // The audit trim (src/audit-trim.ts).
