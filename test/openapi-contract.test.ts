@@ -746,6 +746,100 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     expect([kept.json.access, kept.json.can_restrict]).toEqual(["people", false]);
   });
 
+  it("every answer of the web editor's draft requests is as documented, on a site without billing and on one with it", async () => {
+    const { deps, a, b } = await setup();
+    const api = client(deps);
+    const t = await api.upload(a.token, v3);
+    const theirs = await api.upload(b.token, small(1, "Theirs"), NEW, [7]);
+    const body = (token: string | null, value: unknown) => ({ token, body: typeof value === "string" ? value : JSON.stringify(value), headers: JSON_HEADERS });
+    const draft = (token: string | null, tourId: string) => api.call("GET", `/api/v1/tours/${tourId}/draft`, { token });
+    const editStep = (token: string | null, tourId: string, stepId: string, value: unknown) => api.call("PATCH", `/api/v1/tours/${tourId}/steps/${stepId}`, body(token, value));
+    const editSettings = (token: string | null, tourId: string, value: unknown) => api.call("PATCH", `/api/v1/tours/${tourId}/settings`, body(token, value));
+    const setSteps = (token: string | null, tourId: string, chapterId: string, value: unknown) => api.call("PUT", `/api/v1/tours/${tourId}/chapters/${chapterId}/steps`, body(token, value));
+    const read = await draft(a.token, t.tour_id);
+    expect(read.status, read.text).toBe(200);
+    const [s1, s2, s3] = read.json.chapters[0].steps.map((s: Json) => s.id) as string[];
+    const theirStep = (await stepIds(deps, theirs.tour_id))[0];
+    let rev = read.json.revision as number;
+    refused(await draft(null, t.tour_id), 401, "unauthorized");
+    refused(await draft(a.token, theirs.tour_id), 404, "not_found");
+
+    const step = await editStep(a.token, t.tour_id, s1, { revision: rev, card: { title: "Edited" }, notes: [{ kind: "bubble", x: 1, y: 1, w: 10, h: 10, tail: { x: 2, y: 2 }, text: "Hi", size: 3, color: "#000000", fill: "#ffffff" }] });
+    expect(step.status, step.text).toBe(200);
+    rev = step.json.revision;
+    refused(await editStep(null, t.tour_id, s1, { revision: rev }), 401, "unauthorized");
+    refused(await editStep(a.token, t.tour_id, s1, "[1]"), 400, "bad_request");
+    refused(await editStep(a.token, t.tour_id, s1, { revision: rev, card: { title: "x".repeat(81) } }), 400, "bad_field");
+    refused(await editStep(a.token, t.tour_id, theirStep, { revision: rev, zoom: true }), 404, "not_found");
+    refused(await editStep(a.token, theirs.tour_id, theirStep, { revision: rev, zoom: true }), 404, "not_found");
+    refused(await editStep(a.token, t.tour_id, s1, { revision: rev - 1, zoom: true }), 409, "tour_changed");
+    refused(await editStep(a.token, t.tour_id, s1, JSON.stringify({ revision: rev, pad: "x".repeat(270_000) })), 413, "too_large");
+
+    const set = await editSettings(a.token, t.tour_id, { revision: rev, theme: { accent: "#0f766e" }, cta: null, cover: { title: "Hello", logo: null } });
+    expect(set.status, set.text).toBe(200);
+    rev = set.json.revision;
+    refused(await editSettings(null, t.tour_id, { revision: rev }), 401, "unauthorized");
+    refused(await editSettings(a.token, t.tour_id, { theme: {} }), 400, "bad_request");
+    refused(await editSettings(a.token, t.tour_id, { revision: rev, zoom: { percent: 200 } }), 400, "bad_field");
+    refused(await editSettings(a.token, theirs.tour_id, { revision: rev, zoom: { percent: 120 } }), 404, "not_found");
+    refused(await editSettings(a.token, t.tour_id, { revision: rev - 1, zoom: { percent: 120 } }), 409, "tour_changed");
+    refused(await editSettings(a.token, t.tour_id, JSON.stringify({ revision: rev, pad: "x".repeat(270_000) })), 413, "too_large");
+
+    const order = await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [s3, s1] });
+    expect(order.status, order.text).toBe(200);
+    expect(order.json.chapter.steps.map((s: Json) => s.id)).toEqual([s3, s1]);
+    rev = order.json.revision;
+    refused(await setSteps(null, t.tour_id, t.chapter_id, { revision: rev, steps: [s3] }), 401, "unauthorized");
+    refused(await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [s3, s3] }), 400, "bad_request");
+    refused(await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [] }), 400, "last_step");
+    refused(await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [s2] }), 404, "not_found");
+    refused(await setSteps(a.token, t.tour_id, theirs.chapter_id, { revision: rev, steps: [theirStep] }), 404, "not_found");
+    refused(await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev - 1, steps: [s1] }), 409, "tour_changed");
+    refused(await setSteps(a.token, t.tour_id, t.chapter_id, JSON.stringify({ revision: rev, steps: [s1], pad: "x".repeat(20_000) })), 413, "too_large");
+    // The tour still publishes, as the draft is now.
+    expect((await api.publishAll(a.token, t.tour_id)).json.steps).toBe(2);
+    // The draft logo: the tour's, and none for another workspace's tour or one without a logo.
+    expect(read.json.logo_image).toBe(`/api/v1/tours/${t.tour_id}/logo`);
+    const logo = await api.call("GET", read.json.logo_image, { token: a.token });
+    expect(logo.status).toBe(200);
+    // A JPEG logo answers as a JPEG.
+    const jpegCover = clone(v3);
+    jpegCover.cover = { ...jpegCover.cover, logo: "logo.jpg" };
+    const jpegUp = (await api.create(a.token, jpegCover)).json.upload_id as string;
+    for (let i = 0; i < jpegCover.steps.length; i++) expect((await api.step(a.token, jpegUp, i + 1, stepImage(jpegCover.steps[i]))).status).toBe(204);
+    expect((await api.logo(a.token, jpegUp, jpeg(64, 64, 1000))).status).toBe(204);
+    const withJpeg = (await api.commit(a.token, jpegUp)).json;
+    const jpegLogo = await api.call("GET", `/api/v1/tours/${withJpeg.tour_id}/logo`, { token: a.token });
+    expect([jpegLogo.status, jpegLogo.headers.get("content-type")]).toEqual([200, "image/jpeg"]);
+    refused(await api.call("GET", `/api/v1/tours/${theirs.tour_id}/logo`, { token: a.token }), 404, "not_found");
+    refused(await api.call("GET", `/api/v1/tours/${t.tour_id}/logo`, { token: null }), 401, "unauthorized");
+    // Past the workspace's count of changes in an hour, each change answers 429 with retry-after.
+    const { LIMITS_DRAFT: draftLimit } = await import("../src/rate.ts");
+    const hour = deps.now() - (deps.now() % draftLimit.change.windowMs);
+    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [draftLimit.change.bucket, await workspaceKey(a.workspaceId), hour, draftLimit.change.most]);
+    refused(await editStep(a.token, t.tour_id, s1, { revision: rev, zoom: true }), 429, "too_many_changes");
+    refused(await editSettings(a.token, t.tour_id, { revision: rev, zoom: { percent: 120 } }), 429, "too_many_changes");
+    refused(await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [s1, s3] }), 429, "too_many_changes");
+    await deps.db.run("DELETE FROM rate_counter WHERE bucket = ?", [draftLimit.change.bucket]);
+
+    // With billing: a trial has no editor; a subscription its payment service could not confirm is read-only.
+    withBilling(deps);
+    const now = deps.now();
+    await deps.db.run("UPDATE workspace SET billing_trial = 1, created_at = ? WHERE id = ?", [now, a.workspaceId]);
+    refused(await draft(a.token, t.tour_id), 402, "editor_not_in_plan");
+    refused(await editStep(a.token, t.tour_id, s1, { revision: rev, zoom: true }), 402, "editor_not_in_plan");
+    refused(await editSettings(a.token, t.tour_id, { revision: rev, zoom: { percent: 120 } }), 402, "editor_not_in_plan");
+    refused(await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [s1, s3] }), 402, "editor_not_in_plan");
+    await deps.db.run(
+      "UPDATE workspace SET stripe_customer_id = 'cus_X', stripe_subscription_id = 'sub_X', subscription_status = 'active', subscription_period_end = ?, subscription_plan = 'monthly', billing_checked_at = ?, billing_check_ok = 0 WHERE id = ?",
+      [now - 10 * 86_400_000, now - 1000, a.workspaceId],
+    );
+    expect((await draft(a.token, t.tour_id)).status).toBe(200);
+    refused(await editStep(a.token, t.tour_id, s1, { revision: rev, zoom: true }), 402, "subscription_ended");
+    refused(await editSettings(a.token, t.tour_id, { revision: rev, zoom: { percent: 120 } }), 402, "subscription_ended");
+    refused(await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [s1, s3] }), 402, "subscription_ended");
+  });
+
   it("every answer of a tour's chapters is as documented, and a replace refused because they changed", async () => {
     const { deps, a, b } = await setup();
     const api = client(deps);
@@ -2206,7 +2300,7 @@ describe("the error codes in the code", () => {
     };
     const inCode = new Set<string>();
     let calls = 0;
-    for (const file of ["tours.ts", "uploads.ts", "publish.ts", "access.ts", "viewing.ts", "media-access.ts", "chapters.ts", "media-direct.ts", "steps-direct.ts"]) {
+    for (const file of ["tours.ts", "uploads.ts", "publish.ts", "access.ts", "viewing.ts", "media-access.ts", "chapters.ts", "draft.ts", "media-direct.ts", "steps-direct.ts"]) {
       const literal = [...source(file).matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
       // Every call names its status and code in place, so none escapes this reading.
       expect(literal.length, `${file}: an apiError call without a literal status and code`).toBe([...source(file).matchAll(/\bapiError\(/g)].length);
@@ -2315,7 +2409,7 @@ describe("the error codes in the code", () => {
     expect(Object.keys(UNDOCUMENTED_ROUTES)).toEqual(expect.arrayContaining(["GET /api/v1/workspace/brand", "PUT /api/v1/workspace/brand", "GET /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/logo", "DELETE /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/stamp"]));
     // These are the only modules that answer with apiError (src/http.ts defines it).
     const callers = Object.keys(SOURCES).filter((path) => /\bapiError\(/.test(SOURCES[path])).sort();
-    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/email-change.ts", "../src/export.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
+    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
 
     // The one refusal that carries numbers is built in src/usage.ts, as plain JSON with its
     // status and code in place; nothing else there answers an error.

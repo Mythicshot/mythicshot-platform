@@ -88,6 +88,12 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   // A tour's chapters: a token or a session, like rename and delete.
   "GET /api/v1/tours/:id/chapters": "both",
   "PUT /api/v1/tours/:id/chapters": "both",
+  // Editing a tour's draft in place (src/draft.ts): a token or a session, like the chapters.
+  "GET /api/v1/tours/:id/draft": "both",
+  "GET /api/v1/tours/:id/logo": "both",
+  "PATCH /api/v1/tours/:id/steps/:step_id": "both",
+  "PATCH /api/v1/tours/:id/settings": "both",
+  "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": "both",
   // Who may view a tour: read with a token or a session, like the tour list; changed with a
   // session alone, which counts on the app address only, so the change answers there only.
   "GET /api/v1/tours/:id/access": "both",

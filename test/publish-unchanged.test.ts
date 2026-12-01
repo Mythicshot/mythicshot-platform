@@ -1,11 +1,11 @@
 // A publish copies only the pictures that changed since the tour's live version (src/publish.ts,
-// migration 0039), on both targets: a picture that is unchanged keeps its published file and its
+// migration 0040), on both targets: a picture that is unchanged keeps its published file and its
 // address, a changed one always gets a new address, and nothing about the answers changes. The
 // clean-up of old published files never deletes a file the new version still uses, through a
 // publish that fails midway and is retried, a newer draft that stops a publish in progress, two
 // starts at once, unpublish, delete and an access switch. "Unchanged" is decided from what the
 // server holds (the step's draft key and its confirmed SHA-256), never by reading the pictures,
-// only within one tour of one workspace, and a database before migration 0039 copies everything.
+// only within one tour of one workspace, and a database before migration 0040 copies everything.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
 import type { Deps } from "../src/ports.ts";
@@ -543,8 +543,8 @@ describe("what counts as unchanged", () => {
     expect(await imagesOf(s.deps, t.tour_id)).toEqual(now);
   });
 
-  it("on a database migration 0039 has not reached, every publish copies every picture, as before", SLOW, async () => {
-    const before = await makeDepsBefore((n) => n < "0039", { retiredGraceMs: 0, siteHost: "tours.example.com" });
+  it("on a database migration 0040 has not reached, every publish copies every picture, as before", SLOW, async () => {
+    const before = await makeDepsBefore((n) => n < "0040", { retiredGraceMs: 0, siteHost: "tours.example.com" });
     const s = await site(0, before);
     const t = await uploadPics(s.deps, s.a.token, [1, 2, 3, 4, 5]);
     await publishAll(s.deps, s.a.token, t.tour_id);
@@ -557,7 +557,7 @@ describe("what counts as unchanged", () => {
     for (const k of now) expect(old).not.toContain(k);
     expect(await publishedFiles(s)).toEqual([...now].sort());
 
-    expect(await before.migrate()).toEqual(["0039_publish_reuse.sql"]);
+    expect(await before.migrate()).toEqual(["0040_publish_reuse.sql"]);
     writes.keys.length = 0;
     await editCaption(s.deps, t.tour_id, 1, "Edited");
     await publishAll(s.deps, s.a.token, t.tour_id);

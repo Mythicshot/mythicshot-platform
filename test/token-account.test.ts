@@ -44,13 +44,13 @@ describe("the token account migration across an upgrade", () => {
     const at24 = await makeDepsBefore((n) => n < "0025");
     expect((await at24.applied()).at(-1)).toBe("0024_billing_removal.sql");
     // 0026 (0.1.66, the low storage mails), 0027 (0.1.76, the subscription's plan), 0028 (the monitor), 0029 (0.1.78, the audit holds), 0030 (the Personal plan) 0031 (the credit line's switch), 0032 (the brand), 0033 (the own stamp), 0034 (the record of upload addresses) and 0035 (the own stamp's shape) follow it.
-    expect(await at24.migrate()).toEqual([MINE, "0026_storage_mail.sql", "0027_subscription_plan.sql", "0028_monitor.sql", "0029_audit_hold.sql", "0030_personal_plan.sql", "0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_publish_reuse.sql"]);
+    expect(await at24.migrate()).toEqual([MINE, "0026_storage_mail.sql", "0027_subscription_plan.sql", "0028_monitor.sql", "0029_audit_hold.sql", "0030_personal_plan.sql", "0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql"]);
     expect(await at24.migrate()).toEqual([]);
-    expect((await at24.applied()).at(-1)).toBe("0039_publish_reuse.sql");
+    expect((await at24.applied()).at(-1)).toBe("0040_publish_reuse.sql");
 
     const at22 = await makeDepsBefore((n) => n < "0023");
     expect((await at22.applied()).at(-1)).toBe("0022_billing_checks.sql");
-    expect(await at22.migrate()).toEqual(["0024_billing_removal.sql", MINE, "0026_storage_mail.sql", "0027_subscription_plan.sql", "0028_monitor.sql", "0029_audit_hold.sql", "0030_personal_plan.sql", "0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_publish_reuse.sql"]);
+    expect(await at22.migrate()).toEqual(["0024_billing_removal.sql", MINE, "0026_storage_mail.sql", "0027_subscription_plan.sql", "0028_monitor.sql", "0029_audit_hold.sql", "0030_personal_plan.sql", "0031_credit_line.sql", "0032_brand.sql", "0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql"]);
     expect((await at22.applied()).filter((n) => n.startsWith("0023_"))).toEqual([]);
   });
 

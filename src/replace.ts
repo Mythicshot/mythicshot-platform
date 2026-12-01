@@ -11,8 +11,10 @@
 //   and the chapter records the upload as its revision. The chapter keeps its id, title
 //   and position; the tour keeps its title, slug, status and snapshot. So the public page
 //   changes only when the tour is published again.
-// - The batch takes effect only while the upload is open, the chapter is still the tour's
-//   and its revision is the one the upload was created against. Otherwise the first step
+// - The batch takes effect only while the upload is open, the chapter is still the tour's,
+//   its revision is the one the upload was created against, and no picture it reuses is waiting
+//   in replaced_object (queued for deletion by a removal of steps in the web editor, src/draft.ts;
+//   the create already refuses to reuse a picture that is no longer a step's, src/uploads.ts). Otherwise the first step
 //   insert fails (NOT NULL) and the whole batch rolls back: two replaces of one chapter
 //   can never mix, and a replace built on pictures another replace took away never lands.
 // - A repeated commit finds its result by the chapter's revision.
@@ -191,7 +193,9 @@ export function replaceStatements(deps: Deps, auth: Auth, up: ReplaceUpload, m: 
   const tourId = up.tour_id ?? "";
   const chapterId = up.replaces_chapter_id ?? "";
   const guardedTour = `(SELECT t.id FROM upload u JOIN tour t ON t.id = u.tour_id JOIN chapter c ON c.id = u.replaces_chapter_id AND c.tour_id = t.id
-                         WHERE u.id = ? AND u.workspace_id = ? AND u.closing_at IS NULL AND t.workspace_id = ? AND c.revision IS u.base_revision)`;
+                         WHERE u.id = ? AND u.workspace_id = ? AND u.closing_at IS NULL AND t.workspace_id = ? AND c.revision IS u.base_revision
+                           AND NOT EXISTS (SELECT 1 FROM upload_step us JOIN replaced_object ro ON ro.tour_id = t.id AND ro.image_key = us.image_key
+                                            WHERE us.upload_id = u.id AND us.reused = 1))`;
   const stmts: Stmt[] = [
     // The draft moves on by one version: the version that orphans the pictures recorded next.
     { sql: "UPDATE tour SET updated_at = ?, draft_version = draft_version + 1 WHERE id = ? AND workspace_id = ?", params: [now, tourId, ws] },

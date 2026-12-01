@@ -47,6 +47,7 @@ import {
   STRIPE_STATUSES,
   CONFIRMED_FOR_MS,
   HEAL_EVERY_MS,
+  PLANS,
   billingConfigured,
   planNameOf,
   planOfPrice,
@@ -601,6 +602,35 @@ export async function readOnlyRefusal(deps: Deps, workspaceId: string, narrows?:
   if (!isReadOnly(standing)) return null;
   if (narrows !== undefined && (await narrows())) return null;
   return apiError(SUBSCRIPTION_ENDED.status, SUBSCRIPTION_ENDED.error, SUBSCRIPTION_ENDED.detail);
+}
+
+/**
+ * Which plans carry the web editor of a tour's draft (Plan 18, decided by the owner on
+ * 2026-11-30: paid plans only). Every plan offered is paid, so all carry it; a later plan that
+ * does not is one line here.
+ */
+export const EDITOR_BY_PLAN: Readonly<Record<Plan, boolean>> = { monthly: true, yearly: true, personal: true };
+
+/**
+ * Where a workspace stands for the web editor (src/draft.ts), the one rule for every one of its
+ * requests: "allowed"; "not_in_plan" for a workspace with no paid plan (on its trial, running or
+ * past its days, a lapsed subscription, or a plan EDITOR_BY_PLAN leaves out); or, for a `change`
+ * only, "read_only" for a subscription whose live status could not be confirmed for too long
+ * (readOnlyRefusal's case, decided the same way). Exempt workspaces (made while billing was off,
+ * the admin's, an allowance set by hand) have it. Without billing it is "allowed" at once and
+ * makes no call; with billing, one database call, and for a change of a stale live status the
+ * two more readOnlyRefusal makes. A read never asks Stripe.
+ */
+export async function editorStanding(deps: Deps, workspaceId: string, change: boolean): Promise<"allowed" | "not_in_plan" | "read_only"> {
+  if (!billingConfigured(deps.config)) return "allowed";
+  const row = await billingRowOf(deps, workspaceId);
+  if (row === null) return "not_in_plan";
+  const { row: now, standing } = change ? await trusted(deps, row) : { row, standing: standingOf(row, deps.now()) };
+  if (standing.kind === "exempt") return "allowed";
+  if (standing.kind !== "subscribed") return "not_in_plan";
+  const plan = (PLANS as readonly string[]).includes(now.plan ?? "") ? (now.plan as Plan) : null;
+  if (plan !== null && !EDITOR_BY_PLAN[plan]) return "not_in_plan";
+  return change && isReadOnly(standing) ? "read_only" : "allowed";
 }
 
 const ACCESS_RANK: Record<string, number> = { me: 0, people: 1, public: 2 };

@@ -5,11 +5,11 @@
 // the cover logo) into the public store under a new random name. The player reads only
 // the snapshot, so nothing done to the draft afterwards reaches it until the next publish.
 //
-// Except a picture that is unchanged since the live version (migration 0039): a step whose
+// Except a picture that is unchanged since the live version (migration 0040): a step whose
 // draft key and confirmed SHA-256 are those a live file of the same tour was copied from
 // keeps that file and its name, so a publish after a text edit copies nothing. It is decided
 // from those two recorded values only, never by reading a picture; a picture whose hash is not
-// known, the logo, and every file of a version published before 0039 or moved by an access
+// known, the logo, and every file of a version published before 0040 or moved by an access
 // switch are copied as before. A changed picture always gets a new name, so a viewer never
 // gets old bytes under a name it holds. The kept names stay in snapshot_object throughout and
 // are never retired, so no clean-up can reach a file the new version uses; the job lists them
@@ -301,7 +301,7 @@ function cleanLink(v: unknown): Link | null {
 
 /**
  * One picture to copy. `sha256`, on a publish's copy of a step picture: the step's confirmed hash
- * read with the draft, recorded with the live file it becomes (migration 0039) so a later publish
+ * read with the draft, recorded with the live file it becomes (migration 0040) so a later publish
  * can tell the picture unchanged; null or absent when it is not known (the logo, an access switch).
  */
 export type Copy = { from: string; to: string; sha256?: string | null };
@@ -610,12 +610,12 @@ async function stopPublish(deps: Deps, tourId: string, publishId: string, writte
  * Otherwise the whole batch rolls back.
  */
 function commitStatements(auth: Auth, tourId: string, publishId: string, justCopied: string[], now: number, graceMs: number, reuse = true): Stmt[] {
-  if (!reuse) return commitStatementsBefore0039(auth, tourId, publishId, justCopied, now, graceMs);
-  // The live files the job keeps (migration 0039): its list, read inside the batch while the job exists.
+  if (!reuse) return commitStatementsBefore0040(auth, tourId, publishId, justCopied, now, graceMs);
+  // The live files the job keeps (migration 0040): its list, read inside the batch while the job exists.
   const kept = "SELECT value FROM json_each(coalesce((SELECT reused FROM publish_job WHERE publish_id = ? AND tour_id = ?), '[]'))";
   return [
     {
-      // As before 0039, and: the job's total counts its copies and the live files it keeps, every
+      // As before 0040, and: the job's total counts its copies and the live files it keeps, every
       // one of which must still be in this tour's live version (snapshot_object names a key for one
       // tour only), in the store the setting says. So a file that was taken out of the live version
       // since the job began (unpublish, delete, a switch, a takedown) is never put live again, and
@@ -660,8 +660,8 @@ function commitStatements(auth: Auth, tourId: string, publishId: string, justCop
   ];
 }
 
-/** The commit on a database migration 0039 has not reached: every key of the job was copied, and the whole previous version retires. */
-function commitStatementsBefore0039(auth: Auth, tourId: string, publishId: string, justCopied: string[], now: number, graceMs: number): Stmt[] {
+/** The commit on a database migration 0040 has not reached: every key of the job was copied, and the whole previous version retires. */
+function commitStatementsBefore0040(auth: Auth, tourId: string, publishId: string, justCopied: string[], now: number, graceMs: number): Stmt[] {
   return [
     {
       // draft_version is the draft the job's snapshot was built from, so a later replace of a
@@ -784,7 +784,7 @@ async function readPublishBody(req: Request): Promise<{ publishId: string | null
 const BEFORE_REUSE = /(?:(?:^|: )no such column: (?:[a-z]{1,9}\.)?(?:source_key|source_sha256|reused)|has no column named (?:source_key|source_sha256|reused))(?:$|:| at offset )/;
 
 /**
- * True for the failure of a statement on a database migration 0039 has not reached: one of its
+ * True for the failure of a statement on a database migration 0040 has not reached: one of its
  * columns by name, read or written, as the two runtimes write it. Any other failure is a real one.
  */
 export function isBeforeReuse(err: unknown): boolean {
@@ -794,7 +794,7 @@ export function isBeforeReuse(err: unknown): boolean {
   return false;
 }
 
-/** A statement with migration 0039's columns, and on a database that lacks them the same without. */
+/** A statement with migration 0040's columns, and on a database that lacks them the same without. */
 async function beforeReuseToo<T>(withColumns: () => Promise<T>, without: () => Promise<T>): Promise<T> {
   try {
     return await withColumns();
@@ -805,10 +805,10 @@ async function beforeReuseToo<T>(withColumns: () => Promise<T>, without: () => P
 }
 
 /**
- * The live files of this tour that a publish may keep (migration 0039): those its live version
+ * The live files of this tour that a publish may keep (migration 0040): those its live version
  * copied from a draft picture whose confirmed hash was known, in the store `restricted` says. Read
  * through the tour row with the workspace, so only this tour's own files are ever offered. Empty on
- * a database migration 0039 has not reached, and then every picture is copied as before. One call.
+ * a database migration 0040 has not reached, and then every picture is copied as before. One call.
  */
 async function liveFiles(deps: Deps, auth: Auth, tourId: string, restricted: boolean): Promise<LiveFiles> {
   const files: LiveFiles = new Map();
@@ -908,11 +908,11 @@ async function startPublish(deps: Deps, auth: Auth, tourId: string, restricted: 
         },
   ];
   try {
-    // On a database migration 0039 has not reached, nothing can have been kept (liveFiles found
+    // On a database migration 0040 has not reached, nothing can have been kept (liveFiles found
     // nothing), and the job is recorded as before.
     await beforeReuseToo(
       () => deps.db.batch(statements(true)),
-      () => (reused.length > 0 ? Promise.reject(new Error("publish: kept files without migration 0039")) : deps.db.batch(statements(false))),
+      () => (reused.length > 0 ? Promise.reject(new Error("publish: kept files without migration 0040")) : deps.db.batch(statements(false))),
     );
   } catch (err) {
     if (isUniqueViolation(err)) return { kind: "joined" };
@@ -1101,7 +1101,7 @@ export function publishRoutes(app: Hono, deps: Deps): void {
     }
 
     try {
-      // On a database migration 0039 has not reached, the commit of before (no file can have been kept).
+      // On a database migration 0040 has not reached, the commit of before (no file can have been kept).
       await beforeReuseToo(
         () => d.db.batch(commitStatements(auth, tour.id, publishId, written, d.now(), graceOf(d))),
         () => d.db.batch(commitStatements(auth, tour.id, publishId, written, d.now(), graceOf(d), false)),

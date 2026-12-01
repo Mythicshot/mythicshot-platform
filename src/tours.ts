@@ -1,5 +1,5 @@
 // The workspace name, the tour list the desktop app shows, renaming and deleting a tour,
-// and draft step images. Every query is scoped by the workspace of the authenticated
+// and draft step images and logos. Every query is scoped by the workspace of the authenticated
 // token; another workspace's tour or step answers 404.
 //
 // Rename changes the title only: the slug, and so the public link, stays. The public page
@@ -64,11 +64,11 @@ export const DELETE_FILES_PER_CALL = 250;
  * uploader's Content-Type are never used. Nothing may cache it but the browser that
  * asked, and only for this response.
  */
-function draftImageHeaders(type: "png" | "jpg", size: number): Record<string, string> {
+function draftImageHeaders(type: "png" | "jpg", size: number, name: "step" | "logo" = "step"): Record<string, string> {
   return {
     "content-type": type === "png" ? "image/png" : "image/jpeg",
     "content-length": String(size),
-    "content-disposition": `inline; filename="step.${type}"`,
+    "content-disposition": `inline; filename="${name}.${type}"`,
     "cache-control": "private, no-store",
     "x-content-type-options": "nosniff",
     "content-security-policy": "default-src 'none'; sandbox",
@@ -421,5 +421,21 @@ export function tourRoutes(app: Hono, deps: Deps): void {
     const file = await deps.drafts.get(step.image_key);
     if (file === null) return apiError(404, "not_found", "no such step");
     return new Response(file.body, { status: 200, headers: draftImageHeaders(step.image_type, file.size) });
+  });
+
+  // The tour's draft logo, for the web editor's cover card (src/draft.ts names this address as
+  // logo_image): the same check on every request as a step's picture, the workspace's own tour
+  // only, and the same headers. A tour of another workspace, an unknown one and one without a
+  // logo all answer the one 404.
+  app.get("/api/v1/tours/:id/logo", async (c) => {
+    const auth = await requireAuth(c.req.raw, deps);
+    if (auth instanceof Response) return auth;
+    const tourId = c.req.param("id");
+    if (!TOUR_ID.test(tourId)) return apiError(404, "not_found", "no such logo");
+    const tour = await deps.db.first<{ logo_key: string | null; logo_type: "png" | "jpg" | null }>("SELECT logo_key, logo_type FROM tour WHERE id = ? AND workspace_id = ?", [tourId, auth.workspaceId]);
+    if (tour === null || tour.logo_key === null || (tour.logo_type !== "png" && tour.logo_type !== "jpg")) return apiError(404, "not_found", "no such logo");
+    const file = await deps.drafts.get(tour.logo_key);
+    if (file === null) return apiError(404, "not_found", "no such logo");
+    return new Response(file.body, { status: 200, headers: draftImageHeaders(tour.logo_type, file.size, "logo") });
   });
 }

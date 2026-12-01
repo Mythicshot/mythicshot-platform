@@ -38,7 +38,7 @@ async function publishAll(deps: Deps, token: string, tourId: string): Promise<{ 
 
 /**
  * Makes every picture of the tour count as changed for the publishes that follow: its confirmed
- * hash is no longer known, so a publish keeps no live file of it (src/publish.ts, migration 0039)
+ * hash is no longer known, so a publish keeps no live file of it (src/publish.ts, migration 0040)
  * and copies every picture again, which the tests of replaced images are about.
  */
 async function everyPictureChanged(deps: Deps, tourId: string): Promise<void> {

@@ -537,7 +537,7 @@ function fillTours(f: Filler, rng: Rng, p: Profile, ws: string, created: number,
       f.put("snapshot", "INSERT INTO snapshot (tour_id, data, private_data, published_at, publish_id, steps, draft_version) VALUES (?, ?, ?, ?, ?, ?, ?)", [
         tourId, restricted ? RESTRICTED_STUB : data, restricted ? data : null, publishedAt, `pub_${rng.hex(24)}`, draft.length, chapters,
       ]);
-      // Where each live file was copied from, as a publish records it (migration 0039).
+      // Where each live file was copied from, as a publish records it (migration 0040).
       for (const c of copies) f.put("snapshot_object", "INSERT INTO snapshot_object (tour_id, image_key, source_key, source_sha256) VALUES (?, ?, ?, ?)", [tourId, c.to, c.from, c.sha256 ?? null]);
     }
     if (restricted) {

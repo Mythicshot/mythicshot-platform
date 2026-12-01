@@ -251,7 +251,7 @@ describe("publishing, unpublishing and deleting a restricted tour", () => {
     const spy = counting(s.deps.pub);
     s.deps.pub = spy.store;
     await publishAll(s.deps, s.owner.token, t.id);
-    // Every picture counted as changed (its hash no longer known), so the re-publish keeps no file (src/publish.ts, migration 0039).
+    // Every picture counted as changed (its hash no longer known), so the re-publish keeps no file (src/publish.ts, migration 0040).
     await s.deps.db.run("UPDATE step SET sha256 = NULL WHERE tour_id = ?", [t.id]);
     await publishAll(s.deps, s.owner.token, t.id); // a re-publish retires the first version's private pictures
     const live = await namedKeys(s.deps, t.id);
