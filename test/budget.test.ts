@@ -570,7 +570,7 @@ describe("the call budget, route by route", () => {
     expect(fresh.calls).toBe(17 + 2 * fresh.json.done + 2);
     // One copy fewer than before card W5: housekeeping's batch of the kept versions due to go takes a call.
     expect(fresh.json.done).toBe(8);
-    // Losing twice answers 409 after 2 + 4 + 1 + 2 + 1 + 2 + 1 calls and copies nothing.
+    // Losing twice answers 409 after 2 + 5 + 1 + 2 + 1 + 2 + 1 calls and copies nothing.
     expect((await call(deps, "POST", `/api/v1/tours/${tourId}/unpublish`, { token: a.token })).status).toBeLessThan(300);
     let lost = 0;
     deps.db.batch = async (stmts) => {
@@ -581,7 +581,8 @@ describe("the call budget, route by route", () => {
     deps.db.batch = realBatch;
     expect(lost).toBe(2);
     expect([twice.status, twice.json.error]).toEqual([409, "publish_busy"]);
-    expect(twice.calls).toBe(13);
+    // And one more since card W5: housekeeping's batch of the kept versions due to go.
+    expect(twice.calls).toBe(14);
   }, 600_000);
 
   it("manage: rename with a publish in progress near the snapshot cap; delete of a 400-step tour published twice, with open uploads into it, an abandoned publish and plenty to sweep", async () => {

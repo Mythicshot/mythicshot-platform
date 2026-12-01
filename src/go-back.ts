@@ -177,14 +177,15 @@ export function keptRoutes(app: Hono, deps: Deps): void {
     if (version instanceof Response) return version;
     const id = c.req.param("id");
     if (!TOUR_ID.test(id)) return notFound();
-    const limited = await rateLimited(d, auth.workspaceId);
-    if (limited !== null) return limited;
     // Housekeeping first, as a publish does: a kept version past its 30 days is removed, and an
     // abandoned publish of this workspace no longer counts as one in progress.
     await housekeeping(d, auth.workspaceId, id, 1);
     let st = await readState(d, auth, id, version);
     // A workspace a disabled account hides answers as the public routes answer it: as no such tour.
     if (st === null || st.hidden === 1) return notFound();
+    // Counted only for the workspace's own tour, so a request naming another's writes nothing at all.
+    const limited = await rateLimited(d, auth.workspaceId);
+    if (limited !== null) return limited;
     const refused = await planRefusal(d, auth, true);
     if (refused !== null) return refused;
 
@@ -234,10 +235,10 @@ export function keptRoutes(app: Hono, deps: Deps): void {
     const id = c.req.param("id");
     if (!TOUR_ID.test(id)) return notFound();
     const ws = auth.workspaceId;
-    const limited = await rateLimited(deps, ws);
-    if (limited !== null) return limited;
     const tour = await deps.db.first<{ id: string }>("SELECT id FROM tour WHERE id = ? AND workspace_id = ?", [id, ws]);
     if (tour === null) return notFound();
+    const limited = await rateLimited(deps, ws);
+    if (limited !== null) return limited;
     await batchWithKept(deps, discardKeptStatements("SELECT id FROM tour WHERE id = ? AND workspace_id = ?", [id, ws], deps.now()));
     try {
       for (let page = 0; page < 2; page++) {
