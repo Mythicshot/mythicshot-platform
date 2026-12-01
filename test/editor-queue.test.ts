@@ -153,7 +153,8 @@ describe("editor queue: sequences", () => {
     reads[0](snap(6, { [`step:${S1}.zoom`]: true, [`step:${S2}.zoom`]: null }));
     await tick();
     expect(saved.map((w) => keyOf(w.target))).toEqual([`step:${S1}`]);
-    expect(resolved).toEqual([]);
+    // The page is shown that draft, and the waiting write, unchanged there, goes on.
+    expect(resolved.map((r) => [r.why, r.dropped])).toEqual([["landed", []]]);
     expect(net.sent[2].req.body).toEqual({ revision: 6, zoom: false });
   });
 
@@ -177,7 +178,7 @@ describe("editor queue: sequences", () => {
     await tick();
     reads[0](snap(9, { [`step:${S1}.zoom`]: null, [`step:${S2}.card`]: { ...card, title: "Theirs" } }));
     await tick();
-    expect(resolved[0].dropped).toEqual([{ target: { kind: "step", stepId: S2 }, fields: ["card"], why: "conflict" }]);
+    expect(resolved[0].dropped).toEqual([{ target: { kind: "step", stepId: S2 }, fields: ["card.title"], why: "conflict" }]);
     expect(net.sent[1].req).toEqual({ method: "PATCH", path: `/api/v1/tours/${TOUR}/steps/${S1}`, body: { revision: 9, zoom: true } });
     net.sent[1].answer({ status: 200, data: { revision: 10 } });
     await tick();
