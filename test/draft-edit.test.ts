@@ -25,6 +25,8 @@ async function setup(opts: { billing?: boolean } = {}) {
   let now = T0;
   ctx.deps.now = () => now;
   if (opts.billing === true) withBilling(ctx.deps, BILLING_ALL);
+  // A site signs nobody in before it has an admin.
+  await seedAccount(ctx.deps, { admin: true });
   const a: Account = await seedAccount(ctx.deps);
   const b: Account = await seedAccount(ctx.deps);
   return { ...ctx, a, b, sa: await sessionOf(ctx.deps, a.userId), advance: (ms: number) => (now += ms) };

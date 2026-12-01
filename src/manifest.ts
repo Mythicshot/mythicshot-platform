@@ -356,18 +356,20 @@ function card(v: unknown, path: string, click: Point | null): Card {
   return { title, body, next_label, anchor, point: pt, placement };
 }
 
-function step(v: unknown, path: string, version: 1 | 2 | 3): ManifestStep {
-  const o = obj(v, path);
-  const image = req(o, "image", path, imageName);
-  const width = req(o, "width", path, (x, p) => int(x, p, 1, LIMITS.imageSide));
-  const height = req(o, "height", path, (x, p) => int(x, p, 1, LIMITS.imageSide));
-  const bytes = req(o, "bytes", path, (x, p) => int(x, p, 1, LIMITS.imageBytes));
+/** A step's `click`: required, null for no click. */
+function clickOf(o: Obj, path: string): Point | null {
   const clickValue = get(o, "click");
   if (clickValue === undefined) throw new Bad(join(path, "click"), "is required (null for no click)");
-  const click = clickValue === null ? null : point(clickValue, join(path, "click"));
-  const t_ms = req(o, "t_ms", path, (x, p) => int(x, p, 0, Number.MAX_SAFE_INTEGER));
-  const out: ManifestStep = { image, width, height, bytes, click, t_ms, spotlight: null, notes: [], card: null, advance: "hotspot", zoom: null };
-  if (version === 1) return out;
+  return clickValue === null ? null : point(clickValue, join(path, "click"));
+}
+
+/**
+ * The fields a step has from version 2 (spotlight, notes) and version 3 (card, advance,
+ * zoom), the card checked against the step's `click`. The one rule for them, for an upload's
+ * manifest and for a change of one step in the web editor (parseStepFields).
+ */
+function laterFields(o: Obj, path: string, version: 2 | 3, click: Point | null): Pick<ManifestStep, "spotlight" | "notes" | "card" | "advance" | "zoom"> {
+  const out: Pick<ManifestStep, "spotlight" | "notes" | "card" | "advance" | "zoom"> = { spotlight: null, notes: [], card: null, advance: "hotspot", zoom: null };
   out.spotlight = nullable(o, "spotlight", path, (x, p) => boxOf(obj(x, p), p));
   out.notes = opt(o, "notes", path, [] as Note[], (x, p) => {
     if (!Array.isArray(x)) throw new Bad(p, "must be a list");
@@ -382,6 +384,19 @@ function step(v: unknown, path: string, version: 1 | 2 | 3): ManifestStep {
   const zoom = get(o, "zoom");
   out.zoom = zoom === undefined || zoom === null ? null : bool(zoom, join(path, "zoom"));
   return out;
+}
+
+function step(v: unknown, path: string, version: 1 | 2 | 3): ManifestStep {
+  const o = obj(v, path);
+  const image = req(o, "image", path, imageName);
+  const width = req(o, "width", path, (x, p) => int(x, p, 1, LIMITS.imageSide));
+  const height = req(o, "height", path, (x, p) => int(x, p, 1, LIMITS.imageSide));
+  const bytes = req(o, "bytes", path, (x, p) => int(x, p, 1, LIMITS.imageBytes));
+  const click = clickOf(o, path);
+  const t_ms = req(o, "t_ms", path, (x, p) => int(x, p, 0, Number.MAX_SAFE_INTEGER));
+  const out: ManifestStep = { image, width, height, bytes, click, t_ms, spotlight: null, notes: [], card: null, advance: "hotspot", zoom: null };
+  if (version === 1) return out;
+  return { ...out, ...laterFields(o, path, version, click) };
 }
 
 function theme(v: unknown, path: string): Theme {
@@ -454,7 +469,7 @@ function manifest(json: unknown): Manifest {
 
   let spotlight_dim: number | null = null;
   if (version >= 2) {
-    spotlight_dim = nullable(o, "spotlight_dim", "", (x, p) => int(x, p, 10, 90));
+    spotlight_dim = spotlightDimOf(o);
     if (spotlight_dim === null && steps.some((s) => s.spotlight !== null)) throw new Bad("spotlight_dim", "is required when a step has a spotlight");
   }
 
@@ -463,19 +478,132 @@ function manifest(json: unknown): Manifest {
     const legacy = legacySettings();
     return { version, generator, title, spotlight_dim, theme: legacy.theme, zoom: legacy.zoom, cover: null, cta: null, end: null, autoplay: legacy.autoplay, steps };
   }
+  return { version, generator, title, spotlight_dim, ...lookOf(o), steps };
+}
+
+/** The tour's `spotlight_dim` (from version 2): absent or null, or a whole percent from 10 to 90. */
+function spotlightDimOf(o: Obj): number | null {
+  return nullable(o, "spotlight_dim", "", (x, p) => int(x, p, 10, 90));
+}
+
+/**
+ * The tour's look and its cards (from version 3): theme, zoom, cover, button, end card and
+ * autoplay, each with its default. The one rule for them, for an upload's manifest and for a
+ * change of the tour's settings in the web editor (parseTourSettings).
+ */
+function lookOf(o: Obj): Pick<Manifest, "theme" | "zoom" | "cover" | "cta" | "end" | "autoplay"> {
   return {
-    version,
-    generator,
-    title,
-    spotlight_dim,
     theme: opt(o, "theme", "", { ...DEFAULT_THEME }, theme),
     zoom: opt(o, "zoom", "", { ...DEFAULT_ZOOM }, zoom),
     cover: nullable(o, "cover", "", cover),
     cta: nullable(o, "cta", "", link),
     end: nullable(o, "end", "", endCard),
     autoplay: opt(o, "autoplay", "", { ...DEFAULT_AUTOPLAY }, autoplay),
-    steps,
   };
+}
+
+// ---- The web editor's changes of a draft (src/draft.ts) ----
+//
+// A change names the fields it changes; the editor merges them into the draft's stored values
+// and the whole result is checked here, by the very functions an upload's manifest is checked
+// with above, so the two can never hold a field to different rules. Unlike a manifest, whose
+// unknown fields are dropped so an older server takes a newer recorder's file, a change refuses
+// a field it does not know (unknownField): a mistyped name must never look like a saved change.
+
+/** The fields of a step the web editor changes: everything the player uses but the picture. */
+export type StepFields = Pick<ManifestStep, "click" | "spotlight" | "notes" | "card" | "advance" | "zoom">;
+export const STEP_FIELDS = ["click", "spotlight", "notes", "card", "advance", "zoom"] as const;
+/** The tour's settings the web editor changes: what a version 3 manifest carries for the whole tour. */
+export type TourSettings = Pick<Manifest, "spotlight_dim" | "theme" | "zoom" | "cover" | "cta" | "end" | "autoplay">;
+export const SETTINGS_FIELDS = ["spotlight_dim", "theme", "zoom", "cover", "cta", "end", "autoplay"] as const;
+
+type Result<T> = { ok: true; value: T } | { ok: false; error: string };
+
+function attempt<T>(run: () => T): Result<T> {
+  try {
+    return { ok: true, value: run() };
+  } catch (e) {
+    if (e instanceof Bad) return { ok: false, error: e.message };
+    throw e;
+  }
+}
+
+/** A step's fields, checked as a version 3 manifest's step is; the error names the field path. */
+export function parseStepFields(json: unknown): Result<StepFields> {
+  return attempt(() => {
+    const o = obj(json, "step");
+    const click = clickOf(o, "");
+    return { click, ...laterFields(o, "", 3, click) };
+  });
+}
+
+/** The tour's settings, checked as a version 3 manifest's are; the error names the field path. */
+export function parseTourSettings(json: unknown): Result<TourSettings> {
+  return attempt(() => {
+    const o = obj(json, "settings");
+    return { spotlight_dim: spotlightDimOf(o), ...lookOf(o) };
+  });
+}
+
+/** What each object of a change may hold: a nested shape, a plain value ("leaf"), or a list of notes. */
+type Shape = { readonly [key: string]: Shape | "leaf" | "notes" };
+const POINT_SHAPE: Shape = { x: "leaf", y: "leaf" };
+const BOX_SHAPE: Shape = { x: "leaf", y: "leaf", w: "leaf", h: "leaf" };
+const LINK_SHAPE: Shape = { label: "leaf", url: "leaf" };
+const TEXT_NOTE_SHAPE: Shape = { kind: "leaf", x: "leaf", y: "leaf", text: "leaf", size: "leaf", color: "leaf" };
+const BUBBLE_NOTE_SHAPE: Shape = { kind: "leaf", x: "leaf", y: "leaf", w: "leaf", h: "leaf", tail: POINT_SHAPE, text: "leaf", size: "leaf", color: "leaf", fill: "leaf" };
+const STEP_SHAPE: Shape = {
+  click: POINT_SHAPE,
+  spotlight: BOX_SHAPE,
+  notes: "notes",
+  card: { title: "leaf", body: "leaf", next_label: "leaf", anchor: "leaf", point: POINT_SHAPE, placement: "leaf" },
+  advance: "leaf",
+  zoom: "leaf",
+};
+const SETTINGS_SHAPE: Shape = {
+  spotlight_dim: "leaf",
+  theme: { card_style: "leaf", accent: "leaf", hotspot: "leaf", progress_bar: "leaf", backdrop: "leaf", spotlight_soft: "leaf" },
+  zoom: { enabled: "leaf", percent: "leaf" },
+  cover: { title: "leaf", body: "leaf", button: "leaf", logo: "leaf" },
+  cta: LINK_SHAPE,
+  end: { text: "leaf", primary: LINK_SHAPE, secondary: LINK_SHAPE, replay: "leaf" },
+  autoplay: { enabled: "leaf", seconds: "leaf" },
+};
+
+/** A field name the refusal may repeat: every known name has this form, so only an unknown one can fail it. */
+const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,39}$/;
+
+/** The refusal's text for the first unknown field: its path, or only where it is when its name is not plain (a request's text is never repeated). */
+function firstUnknown(v: unknown, shape: Shape, path: string): string | null {
+  if (!isObj(v)) return null;
+  for (const key of Object.keys(v)) {
+    const p = join(path, key);
+    if (!Object.hasOwn(shape, key)) return PLAIN_NAME.test(key) ? `${p}: is not a field that can be changed` : `${path === "" ? "the change" : path}: holds a field that cannot be changed`;
+    const sub = shape[key];
+    const value = v[key];
+    if (sub === "leaf") continue;
+    if (sub === "notes") {
+      if (!Array.isArray(value)) continue;
+      for (let i = 0; i < value.length; i++) {
+        const n: unknown = value[i];
+        const found = isObj(n) ? firstUnknown(n, get(n, "kind") === "bubble" ? BUBBLE_NOTE_SHAPE : TEXT_NOTE_SHAPE, `${p}[${i}]`) : null;
+        if (found !== null) return found;
+      }
+      continue;
+    }
+    const found = firstUnknown(value, sub, p);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/**
+ * The first field of a change (of a step, or of the tour's settings) that is not one the
+ * editor may change, at any depth, as the refusal's text ("<path>: ..."); or null. Values are not
+ * looked at here: parseStepFields and parseTourSettings check them.
+ */
+export function unknownField(change: Record<string, unknown>, of: "step" | "settings"): string | null {
+  return firstUnknown(change, of === "step" ? STEP_SHAPE : SETTINGS_SHAPE, "");
 }
 
 /**
