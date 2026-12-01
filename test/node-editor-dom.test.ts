@@ -197,6 +197,9 @@ type Mod = {
   noteSlots: <E>(texts: readonly { index: number; el: E }[], count: number) => (E | null)[];
   emptyNotes: <E>(texts: readonly string[], slots: readonly (E | null)[], keep: E | null) => number[];
   withoutIndexes: <T>(list: readonly T[], gone: readonly number[]) => T[];
+  shapeHandle: (s: unknown, label: string, current: boolean) => El;
+  cropHandle: (c: unknown, label: string) => El;
+  drawnLines: (shapes: unknown[], W: number, H: number, line: number, head: (x1: number, y1: number, x2: number, y2: number) => [number, number][]) => El;
 };
 
 let dir = "";
@@ -205,7 +208,7 @@ let mod: Mod;
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "dp-editor-dom-"));
   const entry = join(dir, "entry.ts");
-  writeFileSync(entry, `export { stepCardKids, cardInfoOf, noteElements } from ${JSON.stringify(join(ROOT, "src/player/draw.ts"))};\nexport { thumbItem, chapterItem, say, editable, makeReadOnly, pictureOf } from ${JSON.stringify(join(ROOT, "src/editor/view.ts"))};\nexport { noteSlots, emptyNotes, withoutIndexes } from ${JSON.stringify(join(ROOT, "src/editor/rules.ts"))};\n`);
+  writeFileSync(entry, `export { stepCardKids, cardInfoOf, noteElements } from ${JSON.stringify(join(ROOT, "src/player/draw.ts"))};\nexport { thumbItem, chapterItem, say, editable, makeReadOnly, pictureOf, shapeHandle, cropHandle, drawnLines } from ${JSON.stringify(join(ROOT, "src/editor/view.ts"))};\nexport { noteSlots, emptyNotes, withoutIndexes } from ${JSON.stringify(join(ROOT, "src/editor/rules.ts"))};\n`);
   const out = await build({ absWorkingDir: ROOT, entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", write: false, logLevel: "silent" });
   const file = join(dir, "bundle.mjs");
   writeFileSync(file, out.outputFiles[0].text);
@@ -228,6 +231,33 @@ function expectOnlyText(node: El, what: string, tags: Set<string> = ALLOWED_TAGS
     }
   }
 }
+
+describe("the picture tools' parts over the picture (card W3)", () => {
+  it("a drawn shape's handle and the crop are buttons named by fixed words, placed by percentages alone; the lines are the picture's own pixels", () => {
+    const rect = mod.shapeHandle({ kind: "hide", x: 10, y: 20, w: 30, h: 40 }, "Obfuscate", true);
+    expect(rect.tagName).toBe("button");
+    expect(rect.type).toBe("button");
+    expect(rect.className).toBe("ed-shape hide");
+    expect(rect.attrs.get("aria-label")).toBe("Obfuscate");
+    expect(rect.attrs.get("aria-current")).toBe("true");
+    expect({ left: rect.style.left, top: rect.style.top, width: rect.style.width, height: rect.style.height }).toEqual({ left: "10%", top: "20%", width: "30%", height: "40%" });
+    expect(rect.children.map((c) => (c as El).className)).toEqual(["ed-grip"]);
+    const arrow = mod.shapeHandle({ kind: "arrow", x1: 50, y1: 10, x2: 20, y2: 30 }, "Arrow", false);
+    expect({ left: arrow.style.left, top: arrow.style.top, width: arrow.style.width, height: arrow.style.height }).toEqual({ left: "20%", top: "10%", width: "max(30%, 24px)", height: "max(20%, 24px)" });
+    expect(arrow.attrs.has("aria-current")).toBe(false);
+    const crop = mod.cropHandle({ x: 5, y: 5, w: 90, h: 50 }, "Crop");
+    expect([crop.tagName, crop.className, crop.attrs.get("aria-label"), crop.style.width]).toEqual(["button", "ed-crop", "Crop", "90%"]);
+    const svg = mod.drawnLines([{ kind: "rect", x: 10, y: 10, w: 20, h: 20 }, { kind: "arrow", x1: 0, y1: 0, x2: 50, y2: 0 }, { kind: "hide", x: 0, y: 0, w: 5, h: 5 }], 200, 100, 4, () => [[100, 0], [80, 11], [80, -11]]);
+    expect(svg.attrs.get("viewBox")).toBe("0 0 200 100");
+    expect(svg.children.map((c) => (c as El).tagName)).toEqual(["rect", "line", "polygon"]);
+    for (const e of [rect, arrow, crop, svg, ...svg.all()]) {
+      for (const [k, v] of e.attrs) {
+        expect(k).toMatch(/^[a-zA-Z][a-zA-Z0-9-]*$/);
+        expect(v).not.toMatch(/[<>"]/);
+      }
+    }
+  });
+});
 
 describe("the editor's writes into the page, with hostile text", () => {
   it("the card's title, body and button label are text nodes, the body's bold parts included", () => {
@@ -413,7 +443,7 @@ describe("the public player's own entry, rendering a step with hostile text", ()
       for (const e of made) {
         expect(e.tagName, "an element of the player's own kinds").toMatch(/^(?:div|span|p|h1|h2|header|footer|section|ol|li|button|img|svg|path|a|strong|script|html|body)$/);
         for (const [k, v] of e.attrs) {
-          expect(k).toMatch(/^[a-zA-Z-]+$/);
+          expect(k).toMatch(/^[a-zA-Z][a-zA-Z0-9-]*$/);
           // A value set as an attribute (a label, an alt text) is text too; only the addresses and styles must hold nothing of it.
           if (["href", "src", "srcset", "style", "action", "formaction"].includes(k)) for (const x of HOSTILE) expect(v, `${e.tagName} ${k}`).not.toContain(x);
         }

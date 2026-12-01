@@ -109,6 +109,28 @@ export const EDITOR_WORDS = {
   locked: "Editing tours in the browser comes with a paid plan.",
   // NEW, for the owner's yes: under the always-on button's link while it is not one the tour can use.
   linkHint: "Use a link that starts with https://.",
+  // mockup (card W3): the rail's Draw group, each tool tagged "picture"; the step's Picture section; the strip's last item; the Obfuscate panel.
+  draw: "Draw",
+  arrow: "Arrow",
+  rectangle: "Rectangle",
+  highlight: "Highlight",
+  obfuscate: "Obfuscate",
+  crop: "Crop",
+  pictureTag: "picture",
+  picture: "Picture",
+  replace: "Replace picture…",
+  replaceLine: "PNG or JPG, up to 2 MB. The step keeps its card, pulse and spotlight.",
+  addStep: "+ Add step",
+  hideAs: "Hide as",
+  pixelate: "Pixelate",
+  blur: "Blur",
+  hiddenGone: "Once published, what was hidden cannot be brought back from the tour.",
+  // The mockup's own word (its clip dialog).
+  cancel: "Cancel",
+  // NEW, for the owner's yes: the Draw panel's note (the mockup's first sentence; the picture is uploaded to the draft at Apply, not at Publish), its Undo line and its button.
+  drawNote: "This changes the picture itself. Your browser makes the new picture and uploads it to your draft when you apply it. The picture your viewers see now stays until you publish.",
+  drawUndo: "Applying it cannot be undone.",
+  apply: "Apply",
 } as const;
 
 /** The accent swatches of the mockup, in its order, each with its name (NEW, for the owner's yes: the swatches' accessible names). */
@@ -134,7 +156,23 @@ const STEP_PANEL = `      <div class="panel" id="panel-step" role="tabpanel" ari
         <h4>${w(W.thisStep)}</h4>
         <label for="f-zoom">${w(W.zoomSpot)}</label><select id="f-zoom">${opt("follow", W.followTour)}${opt("on", W.on)}${opt("off", W.off)}</select>
         <label class="chk"><input type="checkbox" id="f-anywhere"> ${w(W.anywhere)}</label>
+        <h4>${w(W.picture)}</h4>
+        <button type="button" class="tb" id="ed-replace" aria-describedby="ed-replace-line">${w(W.replace)}</button>
+        <p class="muted" id="ed-replace-line">${w(W.replaceLine)}</p>
       </div>`;
+
+/** The Draw group's panel, in the place of the tabs' panels while a tool of it is chosen (the mockup's Obfuscate panel). */
+const DRAW_PANEL = `      <div class="panel" id="panel-draw" role="region" aria-labelledby="draw-title" hidden>
+        <h4 id="draw-title"></h4>
+        <div id="draw-hide" hidden><label for="f-hide">${w(W.hideAs)}</label><select id="f-hide">${opt("pixelate", W.pixelate)}${opt("blur", W.blur)}</select></div>
+        <p class="note">${w(W.drawNote)}</p>
+        <p class="muted" id="draw-gone" hidden>${w(W.hiddenGone)}</p>
+        <p class="muted" id="draw-loss" role="status" aria-live="polite" hidden></p>
+        <p class="muted">${w(W.drawUndo)}</p>
+        <div class="two"><button type="button" class="tb" id="draw-cancel">${w(W.cancel)}</button><button type="button" class="tb primary" id="draw-apply">${w(W.apply)}</button></div>
+      </div>`;
+
+const tool = (id: string, word: string) => `      <button type="button" class="tool" id="${id}"><i></i>${w(word)}<span class="px">${w(W.pictureTag)}</span></button>`;
 
 const TOUR_PANEL = `      <div class="panel" id="panel-tour" role="tabpanel" aria-labelledby="tab-tour" hidden>
         <h4>${w(W.look)}</h4>
@@ -185,6 +223,12 @@ const EDITOR_MAIN = `  <p class="message ed-message" id="ed-message" role="statu
       <button type="button" class="tool" id="tool-spot"><i></i>${w(W.spotlight)}</button>
       <button type="button" class="tool" id="tool-text"><i></i>${w(W.text)}</button>
       <button type="button" class="tool" id="tool-bubble"><i></i>${w(W.bubble)}</button>
+      <h3>${w(W.draw)}</h3>
+${tool("tool-arrow", W.arrow)}
+${tool("tool-rect", W.rectangle)}
+${tool("tool-highlight", W.highlight)}
+${tool("tool-hide", W.obfuscate)}
+${tool("tool-crop", W.crop)}
     </div>
     <div class="canvas" id="ed-canvas">
       <div class="ed-stage-wrap" id="ed-stage-wrap"></div>
@@ -197,15 +241,18 @@ const EDITOR_MAIN = `  <p class="message ed-message" id="ed-message" role="statu
       </div>
 ${STEP_PANEL}
 ${TOUR_PANEL}
+${DRAW_PANEL}
     </div>
     <div class="strip" id="ed-strip">
       <span class="lab" id="ed-count"></span>
       <ol class="ths" id="ed-thumbs"></ol>
+      <button type="button" class="th add" id="ed-add">${w(W.addStep)}</button>
       <span class="sp"></span>
       <button type="button" class="tb ghost" id="ed-copy">${w(W.copyAll)}</button>
       <button type="button" class="tb ghost" id="ed-duplicate">${w(W.duplicate)}</button>
       <button type="button" class="tb ghost" id="ed-remove">${w(W.removeStep)}</button>
     </div>
+    <input type="file" id="ed-file" accept="image/png,image/jpeg" hidden>
   </div>
   <div class="backdrop" id="publish-dialog" hidden>
     <div class="dialog" id="publish-box" aria-modal="true" aria-labelledby="publish-title" aria-describedby="publish-text publish-line publish-list">

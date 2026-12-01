@@ -4,7 +4,7 @@
 // textContent or an attribute set as a value, never as markup; what is typed or pasted is read
 // back as text and pasted or dropped as plain text only. test/node-editor-dom.test.ts holds these
 // and the player's drawing to that with hostile text.
-import { el } from "../player/draw.ts";
+import { el, svgEl } from "../player/draw.ts";
 import { fits, type Step } from "./model.ts";
 import { TEXT } from "./words.ts";
 
@@ -167,6 +167,70 @@ export function editable(e: HTMLElement, o: EditableOpts): void {
   });
   e.addEventListener("input", changed);
   e.addEventListener("blur", () => o.blur?.());
+}
+
+/** A shape over the picture (card W3), as src/editor/picture.ts has it, in percent of the picture. */
+export type DrawnShape = { kind: "arrow"; x1: number; y1: number; x2: number; y2: number } | { kind: "rect" | "highlight" | "hide"; x: number; y: number; w: number; h: number };
+
+/** The red of the arrows and rectangles drawn into a picture (the mockup's own red swatch), and the highlight's yellow. */
+export const DRAW_RED = "#e5484d";
+export const DRAW_HIGHLIGHT = "rgba(255, 213, 0, 0.35)";
+
+/**
+ * One drawn shape's handle over the picture: a button at the shape's box (an arrow's, the box its two
+ * ends span), named by its tool, moved by pointer or keyboard; with a grip to resize a box. Only
+ * fixed words and numbers reach it.
+ */
+export function shapeHandle(s: DrawnShape, label: string, current: boolean): HTMLButtonElement {
+  const b = el("button", "ed-shape " + s.kind);
+  b.type = "button";
+  b.setAttribute("aria-label", label);
+  b.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown Alt+ArrowRight Alt+ArrowDown Delete Enter Escape");
+  if (current) b.setAttribute("aria-current", "true");
+  const box = s.kind === "arrow" ? { x: Math.min(s.x1, s.x2), y: Math.min(s.y1, s.y2), w: Math.abs(s.x2 - s.x1), h: Math.abs(s.y2 - s.y1) } : s;
+  b.style.left = box.x + "%";
+  b.style.top = box.y + "%";
+  // An arrow's handle is never thinner than a finger can take.
+  b.style.width = s.kind === "arrow" ? `max(${box.w}%, 24px)` : box.w + "%";
+  b.style.height = s.kind === "arrow" ? `max(${box.h}%, 24px)` : box.h + "%";
+  if (s.kind !== "arrow") b.append(el("span", "ed-grip"));
+  return b;
+}
+
+/** The part a crop keeps, over the picture, the rest dimmed; with a grip to resize it. */
+export function cropHandle(c: { x: number; y: number; w: number; h: number }, label: string): HTMLButtonElement {
+  const b = el("button", "ed-crop");
+  b.type = "button";
+  b.setAttribute("aria-label", label);
+  b.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown Alt+ArrowRight Alt+ArrowDown Delete Enter Escape");
+  b.style.left = c.x + "%";
+  b.style.top = c.y + "%";
+  b.style.width = c.w + "%";
+  b.style.height = c.h + "%";
+  b.append(el("span", "ed-grip"));
+  return b;
+}
+
+/**
+ * The lines of the drawn arrows and rectangles, in the picture's own pixels (W x H) so they look as
+ * they will be drawn into it: `line` wide, an arrow's head the triangle `head` gives.
+ */
+export function drawnLines(shapes: readonly DrawnShape[], W: number, H: number, line: number, head: (x1: number, y1: number, x2: number, y2: number) => [number, number][]): SVGElement {
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", "aria-hidden": "true", focusable: "false" });
+  for (const s of shapes) {
+    if (s.kind === "rect") svg.append(svgEl("rect", { x: (s.x / 100) * W + line / 2, y: (s.y / 100) * H + line / 2, width: Math.max(0, (s.w / 100) * W - line), height: Math.max(0, (s.h / 100) * H - line), fill: "none", stroke: DRAW_RED, "stroke-width": line }));
+    if (s.kind !== "arrow") continue;
+    const x1 = (s.x1 / 100) * W;
+    const y1 = (s.y1 / 100) * H;
+    const x2 = (s.x2 / 100) * W;
+    const y2 = (s.y2 / 100) * H;
+    const tri = head(x1, y1, x2, y2);
+    const bx = (tri[1][0] + tri[2][0]) / 2;
+    const by = (tri[1][1] + tri[2][1]) / 2;
+    svg.append(svgEl("line", { x1, y1, x2: bx, y2: by, stroke: DRAW_RED, "stroke-width": line, "stroke-linecap": "round" }));
+    svg.append(svgEl("polygon", { points: tri.map((p) => p.join(",")).join(" "), fill: DRAW_RED }));
+  }
+  return svg;
 }
 
 /**
