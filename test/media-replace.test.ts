@@ -8,7 +8,8 @@ import { describe, expect, it } from "vitest";
 import { makeDeps, makeDepsBefore, makeDirectDeps, seedAccount, seedWorkspace } from "#harness";
 import { hashToken, newId, newLinkId } from "../src/auth.ts";
 import { LATE_LANDING_MS, sweepDirect } from "../src/direct-record.ts";
-import { MAX_OPEN_REPLACES, MEDIA_MAX_AGE_MS, PART_BYTES, onlineItemFiles, removeClosing } from "../src/media.ts";
+import { MAX_OPEN_REPLACES, MEDIA_MAX_AGE_MS, PART_BYTES, SWAP_GRACE_MS, onlineItemFiles, removeClosing } from "../src/media.ts";
+import { scheduledParts } from "../src/scheduled.ts";
 import { LIMITS_MEDIA, workspaceKey } from "../src/rate.ts";
 import type { Deps } from "../src/ports.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
@@ -103,6 +104,20 @@ async function orphans(deps: Deps, keys: () => Promise<string[]>): Promise<strin
 
 const mKeys = async (keys: () => Promise<string[]>) => (await keys()).filter((k) => k.startsWith("m/")).sort();
 
+/** A clock of the test's own on these deps, starting now: `pass` moves it on. */
+function clockOn(deps: Deps): { pass: (ms: number) => void } {
+  let t = deps.now();
+  deps.now = () => t;
+  return { pass: (ms) => (t += ms) };
+}
+
+/** The swapped-out files' grace passes, and the workspace's next requests (a list of each kind) remove them. */
+async function afterGrace(deps: Deps, token: string, clock: { pass: (ms: number) => void }): Promise<void> {
+  clock.pass(SWAP_GRACE_MS + 1);
+  expect((await list(deps, token, "image")).status).toBe(200);
+  expect((await list(deps, token, "clip")).status).toBe(200);
+}
+
 /** Every public address of an item and what it answers now: status and body. */
 async function addresses(deps: Deps, letter: "i" | "r", link: string, exts: string[], headers: Record<string, string> = {}): Promise<Record<string, { status: number; bytes: Uint8Array; etag: string | null }>> {
   const out: Record<string, { status: number; bytes: Uint8Array; etag: string | null }> = {};
@@ -129,8 +144,9 @@ async function viewerCookie(deps: Deps, email: string): Promise<string> {
 }
 
 describe("replacing an image's file", () => {
-  it("keeps the id, link, title, date and place in the list; every address serves the new file, the old one is gone from every address and from storage", SLOW, async () => {
+  it("keeps the id, link, title, date and place in the list; every address serves the new file, the old one is gone from every address and, after its grace, from storage", SLOW, async () => {
     const { deps, draftKeys } = await makeDeps();
+    const clock = clockOn(deps);
     const { token } = await seedWorkspace(deps, "Acme");
     const first = await share(deps, token, IMAGE, { title: "Old screen", preview: png(256, 192, 3000, 4) });
     const middle = await share(deps, token, IMAGE, { fill: 2 });
@@ -165,14 +181,17 @@ describe("replacing an image's file", () => {
     expect((await list(deps, token, "image")).json.items.map((i: Json) => i.id)).toEqual(listed);
     expect(listed).toContain(middle.id);
 
-    // Every address: the page names the new file; the old file's address, download and preview answer nothing of it.
+    // Every address: the page names the new file; the file under either extension of its kind, download and preview answer nothing of the old one.
     const now = await addresses(deps, "i", first.link, ["png", "jpg"]);
     expect(now[`/i/${first.link}`].status).toBe(200);
     const page = new TextDecoder().decode(now[`/i/${first.link}`].bytes);
     expect(page).toContain(`src="/i/${first.link}.jpg"`);
     expect(page).toContain('width="800" height="600"');
     expect(page).toContain("Old screen");
-    expect(now[`/i/${first.link}.png`].status).toBe(404);
+    // The old address (.png) keeps working, with the new file and its true type.
+    expect(now[`/i/${first.link}.png`]).toMatchObject({ status: 200, bytes: newFile });
+    expect((await send(deps, "GET", `/i/${first.link}.png`)).headers.get("content-type")).toBe("image/jpeg");
+    expect((await send(deps, "GET", `/i/${first.link}.gif`)).status).toBe(404);
     expect(now[`/i/${first.link}.jpg`]).toMatchObject({ status: 200, bytes: newFile });
     expect(now[`/i/${first.link}/download`]).toMatchObject({ status: 200, bytes: newFile });
     expect(now[`/i/${first.link}/preview`].status).toBe(404);
@@ -182,7 +201,14 @@ describe("replacing an image's file", () => {
     expect(revalidated.bytes).toEqual(newFile);
     expect(now[`/i/${first.link}.jpg`].etag).not.toBe(was[`/i/${first.link}.png`].etag);
 
-    // In storage: the old file and preview are removed, the new file is the item's only object, and nothing is left unnamed.
+    // In storage: the old file and preview are kept for their grace (so a download already under way can finish), still counted;
+    // then the workspace's next request removes them, and the new file is the item's only object.
+    expect(await mKeys(draftKeys)).toEqual(expect.arrayContaining(oldKeys));
+    expect((await usage(deps, token)).counted.images).toBe(NEW_IMAGE.bytes + IMAGE.bytes + IMAGE.bytes + 3000);
+    clock.pass(SWAP_GRACE_MS - 1000);
+    expect((await list(deps, token, "image")).status).toBe(200);
+    expect(await mKeys(draftKeys)).toEqual(expect.arrayContaining(oldKeys));
+    await afterGrace(deps, token, clock);
     const keys = await mKeys(draftKeys);
     for (const k of oldKeys) expect(keys).not.toContain(k);
     expect(keys.filter((k) => k.startsWith(`m/${rid}/`))).toHaveLength(1);
@@ -224,6 +250,7 @@ describe("replacing an image's file", () => {
 describe("replacing a clip's file", () => {
   it("a GIF with a poster becomes an MP4 of three parts with a new one: the page, file, download and poster follow, a range under the old ETag gets the whole new file", SLOW, async () => {
     const { deps, draftKeys } = await makeDeps({ hosts: { tours: "tours.example.com", app: "app.example.com" } });
+    const clock = clockOn(deps);
     const T = "https://tours.example.com";
     const { token } = await seedWorkspace(deps, "Acme");
     const oldPoster = png(256, 160, 2000, 1);
@@ -246,7 +273,10 @@ describe("replacing a clip's file", () => {
     expect(page.text).toContain(`<video id="clip" src="/r/${item.link}.mp4"`);
     expect(page.text).toContain(`poster="/r/${item.link}/preview"`);
     expect(page.text).not.toContain(`/r/${item.link}.gif`);
-    expect((await send(deps, "GET", `/r/${item.link}.gif`, { origin: T })).status).toBe(404);
+    // The old address (.gif) answers the new file, with its true type.
+    const asGif = await send(deps, "GET", `/r/${item.link}.gif`, { origin: T });
+    expect([asGif.status, asGif.headers.get("content-type")]).toEqual([200, "video/mp4"]);
+    expect(asGif.bytes).toEqual(file);
     const whole = await send(deps, "GET", `/r/${item.link}.mp4`, { origin: T });
     expect(whole.bytes).toEqual(file);
     expect((await send(deps, "GET", `/r/${item.link}/download`, { origin: T })).bytes).toEqual(file);
@@ -262,6 +292,7 @@ describe("replacing a clip's file", () => {
     expect(piece.status).toBe(206);
     expect(piece.bytes).toEqual(file.subarray(0, 100));
 
+    await afterGrace(deps, token, clock);
     const keys = await mKeys(draftKeys);
     for (const k of oldKeys) expect(keys).not.toContain(k);
     expect(keys.filter((k) => k.startsWith(`m/${rid}/`))).toHaveLength(4);
@@ -289,6 +320,7 @@ describe("replacing a clip's file", () => {
 describe("what a replace keeps and takes", () => {
   it("a restricted item keeps who may view it and its link; a viewer gets the new file, page and preview, and the old ones nowhere", SLOW, async () => {
     const { deps, draftKeys } = await makeDeps();
+    const clock = clockOn(deps);
     const { token } = await seedWorkspace(deps, "Acme");
     const item = await share(deps, token, IMAGE, { preview: png(128, 96, 1500, 2) });
     // Restricted to one address, as a change of who may view it leaves an item (src/media-access.ts).
@@ -310,7 +342,7 @@ describe("what a replace keeps and takes", () => {
     expect(row).toEqual({ link_id: shownLink, private_link_id: item.link });
 
     const now = await addresses(deps, "i", item.link, ["png", "jpg"], { cookie });
-    expect(now[`/i/${item.link}.png`].status).toBe(404);
+    expect(now[`/i/${item.link}.png`]).toMatchObject({ status: 200, bytes: file });
     expect(now[`/i/${item.link}.jpg`]).toMatchObject({ status: 200, bytes: file });
     expect(now[`/i/${item.link}/download`]).toMatchObject({ status: 200, bytes: file });
     expect(now[`/i/${item.link}/preview`]).toMatchObject({ status: 200, bytes: newPreview });
@@ -323,6 +355,7 @@ describe("what a replace keeps and takes", () => {
     const files = await onlineItemFiles(deps, item.link);
     expect(files?.parts).toEqual([expect.stringMatching(new RegExp(`^m/${rid}/part-000\\.[0-9a-f]{24}$`))]);
     expect(files?.preview?.key).toMatch(new RegExp(`^m/${rid}/preview\\.[0-9a-f]{24}\\.png$`));
+    await afterGrace(deps, token, clock);
     expect(await orphans(deps, draftKeys)).toEqual([]);
   });
 
@@ -386,7 +419,7 @@ describe("what a replace keeps and takes", () => {
     expect((await replace(deps, token, clip.id, { ...big, bytes: 35 * PART_BYTES })).status).toBe(201);
   });
 
-  it("a replacement still uploading cannot be committed half done, and a repeated commit after the swap answers as no item", async () => {
+  it("a replacement still uploading cannot be committed half done, and a repeated commit after the swap answers the item again", async () => {
     const { deps } = await makeDeps();
     const { token } = await seedWorkspace(deps, "Acme");
     const item = await share(deps, token, IMAGE);
@@ -394,14 +427,23 @@ describe("what a replace keeps and takes", () => {
     refused(await commit(deps, token, started.json.id), 409, "incomplete");
     expect((await send(deps, "GET", `/i/${item.link}.png`)).bytes).toEqual(item.file);
     await sendParts(deps, token, started.json.id, fileOf(NEW_IMAGE, 1));
-    expect((await commit(deps, token, started.json.id)).status).toBe(200);
+    const done = await commit(deps, token, started.json.id);
+    expect(done.status).toBe(200);
+    // After a lost answer: the same answer again, while it is the replace last swapped into the item.
+    expect((await commit(deps, token, started.json.id)).json).toEqual(done.json);
+    const next = await sendReplace(deps, token, item.id, IMAGE, { fill: 3 });
+    expect((await commit(deps, token, next.rid)).status).toBe(200);
     expect((await commit(deps, token, started.json.id)).json).toEqual(NO_ITEM);
+    // Another workspace never gets it.
+    const other = await seedWorkspace(deps, "Other");
+    expect((await commit(deps, other.token, next.rid)).json).toEqual(NO_ITEM);
   });
 });
 
 describe("the storage allowance through a replace", () => {
   it("needs room for both files until the commit, refuses with storage_full without it, and counts the new file alone once the old one is removed", async () => {
     const { deps, draftKeys } = await makeDeps({ storageAllowanceBytes: 10_000 });
+    const clock = clockOn(deps);
     const { token } = await seedWorkspace(deps, "Acme");
     const item = await share(deps, token, IMAGE);
     expect((await usage(deps, token)).used_bytes).toBe(5000);
@@ -417,6 +459,9 @@ describe("the storage allowance through a replace", () => {
     await sendParts(deps, token, started.json.id, jpeg(800, 600, 5000, 2));
     expect((await usage(deps, token)).used_bytes).toBe(10_000);
     expect((await commit(deps, token, started.json.id)).status).toBe(200);
+    // The old file is kept for its grace, and counted until it is removed.
+    expect((await usage(deps, token)).used_bytes).toBe(10_000);
+    await afterGrace(deps, token, clock);
     expect((await usage(deps, token)).used_bytes).toBe(5000);
     expect(await orphans(deps, draftKeys)).toEqual([]);
   });
@@ -451,6 +496,7 @@ describe("the storage allowance through a replace", () => {
 describe("a replace against everything else that can happen to the item", () => {
   it("two replaces of one item: the one committed last is served, and the first one's files go when the second takes their place", SLOW, async () => {
     const { deps, draftKeys } = await makeDeps();
+    const clock = clockOn(deps);
     const { token } = await seedWorkspace(deps, "Acme");
     const item = await share(deps, token, IMAGE);
     const one = await sendReplace(deps, token, item.id, NEW_IMAGE, { fill: 1 });
@@ -458,9 +504,10 @@ describe("a replace against everything else that can happen to the item", () => 
     expect((await commit(deps, token, two.rid)).status).toBe(200);
     expect((await send(deps, "GET", `/i/${item.link}.png`)).bytes).toEqual(two.file);
     expect((await commit(deps, token, one.rid)).status).toBe(200);
-    expect((await send(deps, "GET", `/i/${item.link}.png`)).status).toBe(404);
+    expect((await send(deps, "GET", `/i/${item.link}.png`)).bytes).toEqual(one.file);
     expect((await send(deps, "GET", `/i/${item.link}.jpg`)).bytes).toEqual(one.file);
     expect((await send(deps, "GET", `/i/${item.link}/preview`)).status).toBe(404);
+    await afterGrace(deps, token, clock);
     const keys = await mKeys(draftKeys);
     expect(keys.filter((k) => k.startsWith(`m/${two.rid}/`))).toEqual([]);
     expect(keys.filter((k) => k.startsWith(`m/${item.id}/`))).toEqual([]);
@@ -633,7 +680,7 @@ describe("a replace sent straight to storage", () => {
     site.setNow(now);
     await sweepDirect(deps, { limit: 50 });
     expect((await send(deps, "GET", `/r/${item.link}.mp4`)).bytes).toEqual(file);
-    expect((await send(deps, "GET", `/r/${item.link}.gif`)).status).toBe(404);
+    expect((await send(deps, "GET", `/r/${item.link}.gif`)).bytes).toEqual(file);
   });
 });
 
@@ -649,5 +696,187 @@ describe("on a database migration 0041 has not reached", () => {
     refused(await replace(deps, token, item.id, fileFields(NEW_IMAGE)), 409, "replace_unavailable");
     expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media"))?.n).toBe(1);
     expect((await remove(deps, token, item.id)).status).toBe(204);
+  });
+});
+
+describe("after review: what a replace must never do", () => {
+  /** Runs `between` once, right after the first batch of `deps` whose statements match `match`. */
+  function onceAfterBatch(deps: Deps, match: (sql: string) => boolean, between: () => Promise<unknown>): void {
+    const db = deps.db;
+    const batch = db.batch.bind(db);
+    let armed = true;
+    db.batch = (async (stmts: Parameters<typeof batch>[0]) => {
+      const out = await batch(stmts);
+      if (armed && stmts.some((st) => match(st.sql))) {
+        armed = false;
+        await between();
+      }
+      return out;
+    }) as typeof db.batch;
+  }
+  const storesClaim = (sql: string) => sql.includes("SET stored_at = ?, current = 1");
+
+  for (const what of ["part", "preview"] as const) {
+    it(`a ${what} sent again while the commit swaps is the item's file afterwards, never removed by its own clean-up`, async () => {
+      const { deps, draftKeys } = await makeDeps();
+      const { token } = await seedWorkspace(deps, "Acme");
+      const item = await share(deps, token, IMAGE);
+      const { rid } = await sendReplace(deps, token, item.id, NEW_IMAGE, { preview: png(64, 48, 800, 1) });
+      // The commit lands between the send's batch (its claim stored and current) and its read back.
+      onceAfterBatch(deps, storesClaim, async () => expect((await commit(deps, token, rid)).status).toBe(200));
+      const again = what === "part" ? fileOf(NEW_IMAGE, 8) : png(64, 48, 900, 8);
+      const sent = what === "part" ? await putPart(deps, token, rid, 0, again) : await putPreview(deps, token, rid, again);
+      expect(sent.status, sent.text).toBe(204);
+      const served = await send(deps, "GET", what === "part" ? `/i/${item.link}.jpg` : `/i/${item.link}/preview`);
+      expect(served.status).toBe(200);
+      expect(served.bytes).toEqual(again);
+      expect(await orphans(deps, draftKeys)).toEqual([]);
+      const files = await onlineItemFiles(deps, item.link);
+      for (const key of [...files!.parts, files!.preview!.key]) expect(await mKeys(draftKeys)).toContain(key);
+    });
+  }
+
+  it("one request never mixes the old file's fields with the new file's parts: the serving lookup answers nothing rather than a mix", async () => {
+    const { deps } = await makeDeps();
+    const { token } = await seedWorkspace(deps, "Acme");
+    const item = await share(deps, token, IMAGE);
+    const { rid, file } = await sendReplace(deps, token, item.id, NEW_IMAGE);
+    const db = deps.db;
+    const first = db.first.bind(db);
+    let armed = true;
+    db.first = (async (sql: string, params?: unknown[]) => {
+      const out = await first(sql, params as never);
+      if (armed && sql.includes("m.online_at, m.workspace_id")) {
+        armed = false;
+        expect((await commit(deps, token, rid)).status).toBe(200);
+      }
+      return out;
+    }) as typeof db.first;
+    const mixed = await onlineItemFiles(deps, item.link);
+    expect(mixed === null || (mixed.contentType === "image/png" && mixed.bytes === IMAGE.bytes)).toBe(true);
+    expect(mixed).toBeNull();
+    const now = await onlineItemFiles(deps, item.link);
+    expect(now).toMatchObject({ contentType: "image/jpeg", bytes: NEW_IMAGE.bytes });
+    expect((await send(deps, "GET", `/i/${item.link}.jpg`)).bytes).toEqual(file);
+  });
+
+  it("the old files' removal that fails once is finished by the next request of the workspace, and by the scheduled pass with no request at all", async () => {
+    const { deps, draftKeys } = await makeDeps();
+    const clock = clockOn(deps);
+    const { token } = await seedWorkspace(deps, "Acme");
+    const one = await share(deps, token, IMAGE);
+    const two = await share(deps, token, IMAGE, { fill: 2 });
+    const oldOf = async (id: string) => (await mKeys(draftKeys)).filter((k) => k.startsWith(`m/${id}/`));
+    const oldOne = await oldOf(one.id);
+    const oldTwo = await oldOf(two.id);
+    for (const it of [one, two]) {
+      const { rid } = await sendReplace(deps, token, it.id, NEW_IMAGE);
+      expect((await commit(deps, token, rid)).status).toBe(200);
+    }
+    clock.pass(SWAP_GRACE_MS + 1);
+    const del = deps.drafts.delete.bind(deps.drafts);
+    let fail = 1;
+    deps.drafts.delete = async (keys) => {
+      if (fail > 0) {
+        fail -= 1;
+        throw new Error("the store failed");
+      }
+      return del(keys);
+    };
+    // The first request's removal fails: nothing is lost, the files stay named and counted.
+    expect((await list(deps, token, "image")).status).toBe(200);
+    expect((await mKeys(draftKeys)).filter((k) => oldOne.includes(k) || oldTwo.includes(k)).length).toBeGreaterThan(0);
+    expect(await orphans(deps, draftKeys)).toEqual([]);
+    // The next one finishes at least one item; a read of an item is such a request too.
+    expect((await get(deps, token, one.id)).status).toBe(200);
+    // And the scheduled pass finishes the rest, with no request of the workspace.
+    await scheduledParts(deps, { removalSetting: undefined, operatorTo: null, billingSweep: false }, () => {}, () => {}).storage();
+    const keys = await mKeys(draftKeys);
+    for (const k of [...oldOne, ...oldTwo]) expect(keys).not.toContain(k);
+    expect(await orphans(deps, draftKeys)).toEqual([]);
+    expect((await usage(deps, token)).used_bytes).toBe(2 * NEW_IMAGE.bytes);
+  });
+
+  it("the scheduled pass removes an abandoned replace of a workspace that never comes back", async () => {
+    const { deps, draftKeys } = await makeDeps();
+    const clock = clockOn(deps);
+    const { token } = await seedWorkspace(deps, "Acme");
+    const item = await share(deps, token, IMAGE);
+    const { rid } = await sendReplace(deps, token, item.id, NEW_IMAGE, { preview: png(64, 48, 800, 1) });
+    clock.pass(MEDIA_MAX_AGE_MS + 1);
+    await scheduledParts(deps, { removalSetting: undefined, operatorTo: null, billingSweep: false }, () => {}, () => {}).storage();
+    expect(await deps.db.first("SELECT count(*) AS n FROM media WHERE id = ?", [rid])).toEqual({ n: 0 });
+    expect((await mKeys(draftKeys)).filter((k) => k.startsWith(`m/${rid}/`))).toEqual([]);
+    expect((await usage(deps, token)).used_bytes).toBe(IMAGE.bytes);
+  });
+
+  it("a delete answers 204 only when every replace of the item is gone, else cleanup_pending until a repeat finishes; the usage holds nothing after the 204", async () => {
+    const { deps, draftKeys } = await makeDeps();
+    const { token, workspaceId } = await seedWorkspace(deps, "Acme");
+    const item = await share(deps, token, IMAGE);
+    for (let i = 0; i < MAX_OPEN_REPLACES; i++) await sendReplace(deps, token, item.id, NEW_IMAGE, { fill: i });
+    // More replaces than one request removes: closing ones left by an earlier cut-off delete.
+    for (let i = 0; i < 4; i++) {
+      await deps.db.run("INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, state, created_at, replaces) VALUES (?, ?, ?, 'image', 'image/png', 1000, 1, 5, 5, 'closing', ?, ?)", [newId("med"), workspaceId, newLinkId(), deps.now(), item.id]);
+    }
+    const first = await remove(deps, token, item.id);
+    refused(first, 500, "cleanup_pending");
+    expect((await get(deps, token, item.id)).json).toEqual(NO_ITEM);
+    expect((await send(deps, "GET", `/i/${item.link}`)).status).toBe(404);
+    let last = first;
+    for (let i = 0; i < 5 && last.status !== 204; i++) last = await remove(deps, token, item.id);
+    expect(last.status).toBe(204);
+    expect(await deps.db.all("SELECT id FROM media")).toEqual([]);
+    expect(await mKeys(draftKeys)).toEqual([]);
+    expect((await usage(deps, token)).used_bytes).toBe(0);
+  });
+
+  it("restricting an item at the moment a large replace commits never leaves it restricted with more parts than it can serve", async () => {
+    const { deps } = await makeDeps({ mediaClipMaxBytes: 38 * PART_BYTES, siteHost: "tours.example.com" });
+    const a = await seedAccount(deps, { admin: true });
+    const s = await accountSession(deps, a.userId);
+    const clip = await share(deps, a.token, GIF);
+    const big = await replace(deps, a.token, clip.id, { ...fileFields(MP4), bytes: 36 * PART_BYTES });
+    const rid = big.json.id as string;
+    for (let n = 0; n < 36; n++) {
+      await deps.db.run("INSERT INTO media_object (media_id, n, claim, ext, bytes, claimed_at, stored_at, current) VALUES (?, ?, ?, NULL, ?, ?, ?, 1)", [rid, n, newId("med").slice(4), PART_BYTES, deps.now(), deps.now()]);
+    }
+    // The commit lands between the access change's read and its statement.
+    const db = deps.db;
+    const all = db.first.bind(db);
+    let armed = true;
+    db.first = (async (sql: string, params?: unknown[]) => {
+      const out = await all(sql, params as never);
+      if (armed && sql.includes("SELECT m.id, m.access, m.parts")) {
+        armed = false;
+        expect((await commit(deps, a.token, rid)).status).toBe(200);
+      }
+      return out;
+    }) as typeof db.first;
+    const changed = await send(deps, "PUT", `/api/v1/media/${clip.id}/access`, {
+      headers: { ...JSON_HEADERS, cookie: s.cookie, "x-csrf-token": s.csrf, origin: "https://tours.example.com", "sec-fetch-site": "same-origin" },
+      body: JSON.stringify({ access: "me" }),
+    });
+    expect(changed.status).toBe(409);
+    expect(changed.json.error).toBe("too_large_to_restrict");
+    expect((await get(deps, a.token, clip.id)).json).toMatchObject({ access: "public", content_type: "video/mp4" });
+  });
+
+  it("a replace is no item on the other routes: no access, no link or path, not in the largest list (still counted in the totals)", async () => {
+    const { deps } = await makeDeps();
+    const a = await seedAccount(deps, { admin: true });
+    const s = await accountSession(deps, a.userId);
+    const item = await share(deps, a.token, IMAGE);
+    const { rid } = await sendReplace(deps, a.token, item.id, NEW_IMAGE);
+    const headers = { ...JSON_HEADERS, cookie: s.cookie, "x-csrf-token": s.csrf, origin: "https://tours.example.com", "sec-fetch-site": "same-origin" };
+    expect((await send(deps, "GET", `/api/v1/media/${rid}/access`, { token: a.token })).json).toEqual(NO_ITEM);
+    expect((await send(deps, "PUT", `/api/v1/media/${rid}/access`, { headers, body: JSON.stringify({ access: "me" }) })).json).toEqual(NO_ITEM);
+    const read = (await get(deps, a.token, rid)).json;
+    expect(read).toMatchObject({ id: rid, state: "uploading", replaces: item.id });
+    expect(Object.hasOwn(read, "link")).toBe(false);
+    expect(Object.hasOwn(read, "path")).toBe(false);
+    const largest = (await send(deps, "GET", "/api/v1/usage/largest", { token: a.token })).json.largest as Json[];
+    expect(largest.map((e) => e.id)).toEqual([item.id]);
+    expect((await usage(deps, a.token)).used_bytes).toBe(IMAGE.bytes + NEW_IMAGE.bytes);
   });
 });
