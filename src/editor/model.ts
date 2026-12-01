@@ -375,7 +375,11 @@ export function snapshotOf(d: Draft): { revision: number; values: Map<string, un
 
 const MERGED_STEP = ["card"];
 const MERGED_SETTINGS = ["theme", "zoom", "cover", "end", "autoplay"];
-const mergeInto = (merged: readonly string[], key: string, cur: unknown, v: unknown) => (merged.includes(key) && isObj(cur) && isObj(v) ? { ...cur, ...v } : v);
+/** The value a field takes, as a copy: the draft never holds an object a write holds. */
+const mergeInto = (merged: readonly string[], key: string, cur: unknown, v: unknown): unknown => {
+  const val = v === undefined ? v : JSON.parse(JSON.stringify(v));
+  return merged.includes(key) && isObj(cur) && isObj(val) ? { ...cur, ...val } : val;
+};
 
 /** A write the queue kept, applied to a draft read again, as the server will apply it: the draft changed in place. */
 export function applyWrite(d: Draft, w: { target: { kind: string; stepId?: string; chapterId?: string }; body: Record<string, unknown> }): void {

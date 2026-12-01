@@ -420,19 +420,26 @@ export const DASH_JS = `var Dash = (function () {
     });
   }
 
-  // Dash.refresh(): reads the session again and takes its anti-forgery value, which belongs to the
-  // session, so a page can go on with its changes after the person signed in again elsewhere (the
-  // tour editor's held saves). Answers { status, accountId, workspaceId }: the ids empty unless 200.
-  function refresh() {
-    return api("GET", "/api/v1/session").then(function (res) {
+  // Dash.refresh(expected): reads the session again, holding at the terms (it never navigates),
+  // so a page can go on with its changes after the person signed in again elsewhere (the tour
+  // editor's held saves). The session's new anti-forgery value is kept only when its account and
+  // workspace are the ones expected (or none were named), so a page opened for one account never
+  // sends another's changes. Answers { status, error, accountId, workspaceId, kept }.
+  function refresh(expected) {
+    return api("GET", "/api/v1/session", undefined, { terms: "hold" }).then(function (res) {
       var d = res.data;
+      var error = errorOf(res);
       if (res.status !== 200 || d === null || typeof d !== "object" || typeof d.csrf !== "string" || d.account === null || typeof d.account !== "object" || d.workspace === null || typeof d.workspace !== "object") {
-        return { status: res.status === 200 ? 0 : res.status, accountId: "", workspaceId: "" };
+        return { status: res.status === 200 ? 0 : res.status, error: error, accountId: "", workspaceId: "", kept: false };
       }
+      var accountId = typeof d.account.id === "string" ? d.account.id : "";
+      var workspaceId = typeof d.workspace.id === "string" ? d.workspace.id : "";
+      var same = expected === undefined || expected === null || (expected.accountId === accountId && expected.workspaceId === workspaceId);
+      if (!same) return { status: 200, error: "", accountId: accountId, workspaceId: workspaceId, kept: false };
       csrf = d.csrf;
-      return { status: 200, accountId: typeof d.account.id === "string" ? d.account.id : "", workspaceId: typeof d.workspace.id === "string" ? d.workspace.id : "" };
+      return { status: 200, error: "", accountId: accountId, workspaceId: workspaceId, kept: true };
     }, function () {
-      return { status: 0, accountId: "", workspaceId: "" };
+      return { status: 0, error: "", accountId: "", workspaceId: "", kept: false };
     });
   }
 

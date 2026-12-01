@@ -60,7 +60,7 @@ export type Hold = "" | "failures" | "signed_out" | "terms" | "stale_session" | 
 export type Snapshot = { revision: number; values: Map<string, unknown>; steps: Set<string>; chapters: Set<string> };
 
 /** What a draft read gives the queue: the draft, a hold the read was refused for, or null (no answer). */
-export type ReadResult = Snapshot | { hold: "signed_out" | "terms" | "plan" | "gone"; answer: Answer | null } | null;
+export type ReadResult = Snapshot | { hold: "signed_out" | "terms" | "plan" | "gone" | "failures"; answer: Answer | null } | null;
 
 /** Why the page is shown a draft read again: a conflict, a write found to have landed, or a step or chapter found missing. */
 export type ResolveWhy = "conflict" | "landed" | "missing";
@@ -216,6 +216,25 @@ export function answeredValues(w: Write, data: unknown): Map<string, unknown> {
   if (!isPlain(holder)) return out;
   for (const f of Object.keys(w.body)) if (Object.hasOwn(holder, f)) out.set(`${keyOf(t)}.${f}`, holder[f]);
   return out;
+}
+
+/** A deep copy of a JSON value. */
+export function copyOf<T>(v: T): T {
+  return v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T);
+}
+
+/** The part of a retried write the server does not have yet (its fields still as before), or null when none is left. */
+function notLanded(w: Write, base: ReadonlyMap<string, unknown>, snap: Snapshot): Write | null {
+  const k = keyOf(w.target);
+  if (w.target.kind === "steps") return same(snap.values.get(k), base.get(k)) && !same(snap.values.get(k), w.body.steps) ? w : null;
+  const body: Record<string, unknown> = {};
+  for (const f of Object.keys(w.body)) {
+    const fk = `${k}.${f}`;
+    const now = snap.values.get(fk);
+    const was = base.has(fk) ? base.get(fk) : now;
+    if (!same(now, expectedValue(w.target, f, was, w.body[f])) && same(now, was)) body[f] = w.body[f];
+  }
+  return Object.keys(body).length > 0 ? { ...w, body } : null;
 }
 
 function exists(s: Snapshot, t: Target): boolean {
@@ -426,19 +445,19 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
         let writes: Write[] = queue;
         let why: ResolveWhy = extra.length > 0 ? "missing" : "conflict";
         if (checking !== null && checking.rev >= 0) {
+          // A write sent again after no answer: what of it the server has as sent landed; what it
+          // still has as before did not (sent again); what it has otherwise landed and was then
+          // changed by another write (done; never named as lost).
           const w = checking.w;
-          const k = keyOf(w.target);
-          const landed =
-            snap.revision === checking.rev + 1 &&
-            (w.target.kind === "steps" ? same(snap.values.get(k), w.body.steps) : Object.keys(w.body).every((f) => same(snap.values.get(`${k}.${f}`), expectedValue(w.target, f, base.get(`${k}.${f}`), w.body[f]))));
-          if (landed) {
+          const left = notLanded(w, base, snap);
+          if (left === null) {
             for (const fk of fieldKeysOf(w)) base.set(fk, snap.values.get(fk));
             tries = 0;
             resolves = 0;
             flying = null;
             hooks.saved?.(w);
-            why = "landed";
-          } else writes = [w, ...queue];
+            if (snap.revision === checking.rev + 1) why = "landed";
+          } else writes = [left, ...queue];
         } else if (checking !== null) writes = [checking.w, ...queue];
         const { kept, dropped } = resolve(writes, base, snap, removed);
         flying = null;
@@ -451,7 +470,8 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
         for (const q of queue) if (q.target.kind === "steps" && Array.isArray(q.body.known) && Array.isArray(q.body.steps)) for (const id of q.body.known as string[]) if (!(q.body.steps as string[]).includes(id)) removing.add(id);
         for (const id of [...removed]) if (snap.steps.has(id) && !removing.has(id)) removed.delete(id);
         hooks.resolved?.(kept.slice(), [...extra, ...dropped], snap, why);
-        if (why !== "landed") {
+        // Only conflicts that kept something count toward the bound (one that dropped everything leaves nothing to send).
+        if (why !== "landed" && kept.length > 0) {
           resolves++;
           if (resolves >= MAX_RESOLVES && queue.length > 0) return stop("failures", null);
         }
@@ -518,7 +538,8 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
     add(w) {
       if (w.target.kind === "step" && removed.has(w.target.stepId)) return;
       if (why === "plan" || why === "gone") return;
-      queue = enqueue(queue, w);
+      // A copy: nothing the page holds is ever the same object as what the queue holds.
+      queue = enqueue(queue, { ...w, body: copyOf(w.body) });
       if (flying === null && why === "" && !held && !reading) pump();
       else if (st === "idle") set("saving");
     },
@@ -526,6 +547,7 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
       if (why === "" || why === "plan" || why === "gone" || flying !== null) return;
       why = "";
       tries = 0;
+      resolves = 0;
       set("saving");
       pump();
     },

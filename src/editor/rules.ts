@@ -2,7 +2,7 @@
 // (test/editor-rules.test.ts): what typing on a step's card sends, a request's timeout, what may
 // still be sent as the page is left, the publish flow (waiting for the saves, cancelling it, a
 // conflict stopping it), and the pictures (each fetched once, when it comes into view).
-import { LIMITS, cardWith, multiLine, oneLine, type Card, type Point } from "./model.ts";
+import { LIMITS, allSteps, applyWrite, cardWith, multiLine, oneLine, stepNumber, type Card, type Draft, type Point } from "./model.ts";
 
 // ---- Typing on the card ---------------------------------------------------------------------------
 
@@ -226,4 +226,44 @@ export function pictureStore<P extends Picture>(make: (stepId: string) => P) {
       return again;
     },
   };
+}
+
+// ---- After a resolve, a new sign-in, a stale session, leaving the page ------------------------------
+
+/**
+ * The page after a resolve, rebuilt from the draft read again with every write still on its way and
+ * what is being typed put back on it, all as copies: nothing the page held before is kept. The
+ * current step stays when the draft still has it; one removed elsewhere moves the page to the first
+ * step, and `removedStep` is its number before (0 when it was not removed).
+ */
+export function rebuildAfterResolve(before: Draft | null, fresh: Draft, kept: readonly { target: { kind: string; stepId?: string; chapterId?: string }; body: Record<string, unknown> }[], typing: readonly { target: { kind: string; stepId?: string; chapterId?: string }; body: Record<string, unknown> }[], currentId: string): { draft: Draft; currentId: string; removedStep: number } {
+  const draft = JSON.parse(JSON.stringify(fresh)) as Draft;
+  for (const w of kept) applyWrite(draft, w);
+  for (const t of typing) applyWrite(draft, t);
+  const all = allSteps(draft);
+  if (all.some((s) => s.step.id === currentId)) return { draft, currentId, removedStep: 0 };
+  return { draft, currentId: all[0]?.step.id ?? "", removedStep: before !== null ? stepNumber(before, currentId) : 0 };
+}
+
+/** What Dash.refresh answered. */
+export type Refreshed = { status: number; error: string; accountId: string; workspaceId: string };
+
+/** What a refreshed session means for held saves: go on only for the same account and workspace; hold, never navigate, otherwise. */
+export function resumeDecision(r: Refreshed, who: { accountId: string; workspaceId: string }): "resume" | "other_account" | "signed_out" | "terms" | "wait" {
+  if (r.status === 200) return r.accountId === who.accountId && r.workspaceId === who.workspaceId ? "resume" : "other_account";
+  if (r.status === 401) return "signed_out";
+  if (r.status === 403 && r.error === "terms_required") return "terms";
+  return "wait";
+}
+
+/** A stale session: refreshed once for the writes held now; the second time the page says so and waits for Try again. */
+export function onStale(tried: boolean): { refresh: boolean; tried: true } {
+  return { refresh: !tried, tried: true };
+}
+
+/** Whether a request goes with keepalive as the page is left, while the byte budget lasts, and what is left. */
+export function keepaliveFor(leaving: boolean, budget: number, body: unknown): { keep: boolean; left: number } {
+  if (!leaving || body === undefined) return { keep: false, left: budget };
+  const k = keepalive(budget, body);
+  return { keep: k.fits, left: k.left };
 }

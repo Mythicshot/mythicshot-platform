@@ -20,9 +20,9 @@
 // textContent or an attribute set as a value; nothing is parsed as markup.
 import { TourCore, boxOf, cardClassName, cardInfoOf, clickOf, el, holeLook, mix, noteElements, onAccent, placeNotch, rgb, stepCardKids, type Avoid, type CardInfo } from "../player/draw.ts";
 import { ctaCorner, hotspotBox, type Rect } from "../player/layout.ts";
-import { createSaver, keyOf, type Answer, type Dropped, type Hold, type ReadResult, type ResolveWhy, type Saver, type Target, type Write } from "./queue.ts";
+import { copyOf, createSaver, keyOf, type Answer, type Dropped, type Hold, type ReadResult, type ResolveWhy, type Saver, type Target, type Write } from "./queue.ts";
 import * as M from "./model.ts";
-import { KEEPALIVE_BUDGET, cardLeft as cardLeftRule, cardTyped, keepalive, pictureStore, publisher, withTimeout, withoutField } from "./rules.ts";
+import { KEEPALIVE_BUDGET, cardLeft as cardLeftRule, cardTyped, keepaliveFor, onStale, pictureStore, publisher, rebuildAfterResolve, resumeDecision, withTimeout, withoutField } from "./rules.ts";
 import { TEXT, chapterItem, editable, limitInput, makeReadOnly, pictureOf, say, stepOfText, thumbItem } from "./view.ts";
 import { CONFLICT, REFUSED, conflictText, controlOf, refusedText } from "./words.ts";
 
@@ -31,7 +31,7 @@ type Question = { open(o: Record<string, unknown>): boolean; close(refocus: bool
 declare const Dash: {
   api(method: string, path: string, body?: unknown, opts?: { timeout?: number; keepalive?: boolean; terms?: "hold" }): Promise<DashAnswer>;
   start(page: (who: { accountId: string; workspaceId: string }) => unknown): void;
-  refresh(): Promise<{ status: number; accountId: string; workspaceId: string }>;
+  refresh(expected?: { accountId: string; workspaceId: string }): Promise<{ status: number; error: string; accountId: string; workspaceId: string; kept: boolean }>;
   failure(res: unknown): string;
   errorOf(res: unknown): string;
   signedOut(): void;
@@ -117,12 +117,9 @@ const hint = () => (hintEl ??= $("ed-hint"));
 // ---- Requests --------------------------------------------------------------------------------
 
 function api(method: string, path: string, body?: unknown): Promise<Answer> {
-  let keep = false;
-  if (leaving && body !== undefined) {
-    const k = keepalive(keepBudget, body);
-    keep = k.fits;
-    keepBudget = k.left;
-  }
+  const k = keepaliveFor(leaving, keepBudget, body);
+  const keep = k.keep;
+  keepBudget = k.left;
   const asked = Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold", ...(keep ? { keepalive: true } : {}) }).then(
     (res): Answer => ({ status: res.status, data: res.data, retryAfter: res.retryAfter }),
     (): Answer => ({ status: 0, data: null }),
@@ -138,13 +135,15 @@ function readForQueue(): Promise<ReadResult> {
   // What is being typed joins the queue first, so it is checked against the draft with the rest.
   flushAll();
   return api("GET", `${tourPath}/draft`).then((res): ReadResult => {
-    if (res.status === 404) return { hold: "gone", answer: res };
+    // Only the API's own "no such tour" means gone; any other 404 holds.
+    if (res.status === 404) return { hold: (res.data as { detail?: unknown } | null)?.detail === "no such tour" ? "gone" : "failures", answer: res };
     if (res.status === 401) return { hold: "signed_out", answer: res };
     if (res.status === 403 && Dash.errorOf(res) === "terms_required") return { hold: "terms", answer: res };
     if (res.status === 402) return { hold: "plan", answer: res };
     const d = res.status === 200 ? M.draftOf(tourId, res.data) : null;
     if (d === null) return null;
     lastRead = d;
+    retryPictures();
     return M.snapshotOf(d);
   });
 }
@@ -209,16 +208,7 @@ function partsOf(d: M.Draft, x: Dropped): string[] {
   return x.fields.length > 0 ? x.fields.map((f) => controlOf("step", undefined, [f]) + REFUSED.onStep + n) : [CONFLICT.step + n];
 }
 
-/** The field of the part being typed on now, when it is one: its step and "card" or "notes". */
-function typingField(): { stepId: string; field: string } | null {
-  const a = document.activeElement as HTMLElement | null;
-  if (!a || !a.isContentEditable || !parts) return null;
-  if (parts.card.contains(a)) return { stepId: parts.stepId, field: "card" };
-  if (parts.layer.contains(a)) return { stepId: parts.stepId, field: "notes" };
-  return null;
-}
-
-/** Refilling a part from the server's value: its leaving sends nothing. */
+/** The page is being rebuilt after a resolve: a part's leaving sends nothing. */
 let refilling = false;
 
 const hooks = {
@@ -230,38 +220,38 @@ const hooks = {
     published = false;
     staleTried = false;
     waitUntil = 0;
+    retryPictures();
   },
   resolved: (kept: readonly Write[], dropped: readonly Dropped[], _snap: unknown, why: ResolveWhy) => {
     const before = draft;
     const fresh = lastRead;
     if (fresh === null) return;
-    // The draft as read again, with every change still on its way put back on it, and what is
-    // being typed now (it joins the queue after this).
-    const d: M.Draft = JSON.parse(JSON.stringify(fresh));
-    for (const w of kept) M.applyWrite(d, w);
-    for (const t of typing.values()) M.applyWrite(d, t);
+    // A write found to have landed with nothing else changed: the page already shows it.
+    if (why === "landed" && dropped.length === 0) return;
+    // Everything is rebuilt from the draft read again plus what is still on its way (src/editor/rules.ts):
+    // whatever has the focus is let go first (its typing joined the queue before the read), and no
+    // handler keeps a step, an index or an element across this.
+    refilling = true;
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    window.setTimeout(() => (refilling = false), 0);
     const parts = before === null ? [] : dropped.flatMap((x) => partsOf(before, x));
-    draft = d;
-    if (!M.allSteps(d).some((s) => s.step.id === currentId)) currentId = M.allSteps(d)[0]?.step.id ?? "";
-    // A part being typed on whose change was dropped is filled again with what the server has.
-    const f = typingField();
-    const lostHere = f !== null && dropped.some((x) => x.target.kind === "step" && x.target.stepId === f.stepId && (x.fields.length === 0 || x.fields.some((g) => g === f.field || g.startsWith(f.field + "."))));
-    if (lostHere) {
-      // Its leaving sends nothing: the handlers that run after the blur still see this.
-      refilling = true;
-      (document.activeElement as HTMLElement).blur();
-      window.setTimeout(() => (refilling = false), 0);
-    }
-    // Card marks are forgotten, but for the card still being typed on when its change was kept.
-    const keepMark = f !== null && f.field === "card" && !lostHere && emptied.has(f.stepId) ? f.stepId : "";
+    const r = rebuildAfterResolve(before, fresh, kept, [...typing.values()], currentId);
+    draft = r.draft;
+    currentId = r.currentId;
     emptied.clear();
-    if (keepMark !== "") emptied.add(keepMark);
-    if (why !== "landed" || dropped.length > 0) {
-      const text = conflictText(parts);
-      say($("ed-message"), text);
-      publish.conflict(text);
+    // Pictures of steps no longer in the draft are let go.
+    for (const id of [...thumbs.keys()]) {
+      if (stepById(id) !== null) continue;
+      pictures.release(id);
+      const t = thumbs.get(id);
+      if (t) seen?.unobserve(t);
+      thumbs.delete(id);
     }
+    const text = conflictText(parts) + (r.removedStep > 0 ? TEXT.removedBefore + r.removedStep + TEXT.removedAfter : "");
+    say($("ed-message"), text);
+    publish.conflict(text);
     renderAll();
+    renderStage(true);
   },
   refused: (x: Dropped) => {
     if (draft === null) return;
@@ -296,10 +286,9 @@ const hooks = {
     } else if (why === "stale_session") {
       // The anti-forgery value belongs to a session that is no longer this browser's: take the
       // current one once and go on; never reload with changes waiting.
-      if (!staleTried) {
-        staleTried = true;
-        void resume(true);
-      }
+      const once = onStale(staleTried);
+      staleTried = once.tried;
+      if (once.refresh) void resume(true);
     } else if (why === "signed_out") heldLine(TEXT.signedOut, TEXT.signIn, "/signin");
     else if (why === "terms") heldLine(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
     wakeWaiters();
@@ -340,30 +329,34 @@ function resume(force = false): Promise<void> {
   if (saver === null) return Promise.resolve();
   const why = saver.why();
   if (!force && why !== "signed_out" && why !== "terms" && why !== "failures" && why !== "stale_session") return Promise.resolve();
-  return Dash.refresh().then((r) => {
+  // The account and workspace are compared before anything is sent again (src/editor/rules.ts, resumeDecision).
+  return Dash.refresh(who).then((r) => {
     if (saver === null) return;
-    if (r.status !== 200) {
-      if (r.status === 401) heldLine(TEXT.signedOut, TEXT.signIn, "/signin");
-      showState();
-      return;
-    }
-    if (r.accountId !== who.accountId || r.workspaceId !== who.workspaceId) {
+    const next = resumeDecision(r, who);
+    if (next === "signed_out") heldLine(TEXT.signedOut, TEXT.signIn, "/signin");
+    else if (next === "terms") heldLine(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
+    else if (next === "other_account") {
       $("ed-held").hidden = true;
       say($("ed-message"), TEXT.otherAccount);
-      return;
+    } else if (next === "resume") {
+      $("ed-held").hidden = true;
+      retryPictures();
+      saver.retry();
     }
-    $("ed-held").hidden = true;
-    for (const id of pictures.retry()) {
-      thumbs.get(id)?.classList.remove("gone");
-      const st = stepById(id);
-      if (st !== null) {
-        pictures.show(id, st.image);
-        if (currentId === id) renderStage(true);
-      }
-    }
-    saver.retry();
     showState();
   });
+}
+
+/** Pictures that failed, fetched again (after a save or a draft read went through, or on return). */
+function retryPictures(): void {
+  for (const id of pictures.retry()) {
+    thumbs.get(id)?.classList.remove("gone");
+    const st = stepById(id);
+    if (st !== null) {
+      pictures.show(id, st.image);
+      if (currentId === id) renderStage(true);
+    }
+  }
 }
 
 /** A 429 asked to wait at least this long, in milliseconds, before the line says when saving goes on. */
@@ -418,7 +411,8 @@ function change(target: Target, body: Record<string, unknown>, opts: { typed?: b
   if (opts.typed && saver.reading()) opts = { ...opts, typed: false };
   if (opts.typed) {
     if (held) window.clearTimeout(held.timer);
-    const merged = held ? mergeTyped(target, held.body, body) : { ...body };
+    // A copy: the typing waiting never shares an object with the page's draft.
+    const merged = copyOf(held ? mergeTyped(target, held.body, body) : body);
     typing.set(key, { target, body: merged, timer: window.setTimeout(() => flush(key), TYPE_MS) });
     showState();
     return;
@@ -1698,8 +1692,10 @@ function wire(): void {
       void resume();
     }
   });
-  // As the page is left: what is typed joins the queue, and the first write waiting goes with
-  // keepalive (the revision chain sends one at a time; the browser's own question covers the rest).
+  // As the page is left: what is typed joins the queue, and every request that goes out from now
+  // on is sent with keepalive while the byte budget lasts. The queue sends one write at a time, so
+  // that is the write in flight's retry or the next one waiting; the browser's own question covers
+  // the rest, and nothing is sent twice.
   window.addEventListener("pagehide", () => {
     leaving = true;
     keepBudget = KEEPALIVE_BUDGET;
