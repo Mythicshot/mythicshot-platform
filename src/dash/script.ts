@@ -426,8 +426,9 @@ export const DASH_JS = `var Dash = (function () {
   function refresh() {
     return api("GET", "/api/v1/session").then(function (res) {
       var d = res.data;
-      var ok = res.status === 200 && d !== null && typeof d === "object" && typeof d.csrf === "string" && d.account !== null && typeof d.account === "object" && d.workspace !== null && typeof d.workspace === "object";
-      if (!ok) return { status: res.status === 200 ? 0 : res.status, accountId: "", workspaceId: "" };
+      if (res.status !== 200 || d === null || typeof d !== "object" || typeof d.csrf !== "string" || d.account === null || typeof d.account !== "object" || d.workspace === null || typeof d.workspace !== "object") {
+        return { status: res.status === 200 ? 0 : res.status, accountId: "", workspaceId: "" };
+      }
       csrf = d.csrf;
       return { status: 200, accountId: typeof d.account.id === "string" ? d.account.id : "", workspaceId: typeof d.workspace.id === "string" ? d.workspace.id : "" };
     }, function () {
