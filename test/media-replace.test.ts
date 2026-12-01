@@ -737,6 +737,22 @@ describe("after review: what a replace must never do", () => {
     });
   }
 
+  it("two replaces committing together: the one overtaken still answers the item it swapped into, and the last one is served", async () => {
+    const { deps, draftKeys } = await makeDeps();
+    const { token } = await seedWorkspace(deps, "Acme");
+    const item = await share(deps, token, IMAGE);
+    const one = await sendReplace(deps, token, item.id, NEW_IMAGE, { fill: 1 });
+    const two = await sendReplace(deps, token, item.id, IMAGE, { fill: 2 });
+    // The second commit lands right after the first one's swap, before the first one looks at what it did.
+    onceAfterBatch(deps, (sql) => sql.includes("SET (content_type"), async () => expect((await commit(deps, token, two.rid)).status).toBe(200));
+    const first = await commit(deps, token, one.rid);
+    expect([first.status, first.json.id]).toEqual([200, item.id]);
+    expect((await send(deps, "GET", `/i/${item.link}.png`)).bytes).toEqual(two.file);
+    expect((await commit(deps, token, two.rid)).json.id).toBe(item.id);
+    expect((await commit(deps, token, one.rid)).json).toEqual(NO_ITEM);
+    expect(await orphans(deps, draftKeys)).toEqual([]);
+  });
+
   it("one request never mixes the old file's fields with the new file's parts: the serving lookup answers nothing rather than a mix", async () => {
     const { deps } = await makeDeps();
     const { token } = await seedWorkspace(deps, "Acme");

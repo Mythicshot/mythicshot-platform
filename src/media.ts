@@ -1017,7 +1017,11 @@ async function commitReplace(deps: Deps, auth: Auth, r: ItemRow, itemId: string)
     { sql: `DELETE FROM media_viewer WHERE media_id = ? AND ${moved}`, params: [r.id, itemId, r.id] },
     { sql: `DELETE FROM media WHERE id = ? AND workspace_id = ? AND ${moved} AND NOT EXISTS (SELECT 1 FROM media_object WHERE media_id = ?)`, params: [r.id, ws, itemId, r.id, r.id] },
   ]);
-  const swapped = (await deps.db.first<{ n: number }>(`SELECT ${moved} AS n`, [itemId, r.id]))?.n === 1;
+  // Swapped by this batch, or by a commit of the same replace at the same moment: its claims are on the
+  // item (current, or already swapped out again by a later replace, kept for their grace), or the item
+  // records it as its last. So a commit overtaken by another replace's still answers what it did.
+  const swapped =
+    (await deps.db.first<{ n: number }>("SELECT EXISTS (SELECT 1 FROM media_object mv WHERE mv.media_id = ? AND mv.home = ?) OR EXISTS (SELECT 1 FROM media WHERE id = ? AND last_replace = ?) AS n", [itemId, r.id, itemId, r.id]))?.n === 1;
   if (swapped) {
     // The old file and preview are served by no address any more. They are kept SWAP_GRACE_MS, so a
     // download already reading them can finish, and then removed by the workspace's next media

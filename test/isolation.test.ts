@@ -1272,11 +1272,11 @@ describe("one workspace against another", () => {
     // The largest tours are the workspace's own, every one of them here (it has fewer than ten).
     const largestA = JSON.parse(first.a["GET /api/v1/usage/largest by session"].body).tours as Json[];
     expect(largestA.map((t) => t.id).sort()).toEqual([w.a.ids.published.tour, w.a.ids.draft.tour, w.a.ids.publishing.tour, w.a.ids.restricted.tour, w.a.ids.switching.tour].sort());
-    // The largest of every kind: the workspace's own tours and items (the unfinished one and the open replace too), never the other's.
+    // The largest of every kind: the workspace's own tours and items (the unfinished one too; an open replace is no item of the list, its bytes in the totals), never the other's.
     for (const [me, them] of [[w.a, w.b], [w.b, w.a]] as const) {
       const mine = JSON.parse(first[me === w.a ? "a" : "b"]["GET /api/v1/usage/largest by session"].body).largest as Json[];
       expect(mine.map((e) => e.id).sort()).toEqual(
-        [me.ids.published.tour, me.ids.draft.tour, me.ids.publishing.tour, me.ids.restricted.tour, me.ids.switching.tour, me.ids.media.image, me.ids.media.clip, me.ids.media.uploading, me.ids.media.restricted, me.ids.media.replacing].sort(),
+        [me.ids.published.tour, me.ids.draft.tour, me.ids.publishing.tour, me.ids.restricted.tour, me.ids.switching.tour, me.ids.media.image, me.ids.media.clip, me.ids.media.uploading, me.ids.media.restricted].sort(),
       );
       const theirs = new Set([them.ids.published.tour, them.ids.draft.tour, them.ids.publishing.tour, them.ids.restricted.tour, them.ids.switching.tour, them.ids.media.image, them.ids.media.clip, them.ids.media.uploading, them.ids.media.restricted, them.ids.media.replacing]);
       for (const e of mine) expect(theirs.has(e.id as string), String(e.id)).toBe(false);
