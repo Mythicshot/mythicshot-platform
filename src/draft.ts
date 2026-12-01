@@ -45,9 +45,12 @@
 // Duplicating a step (card W1c) puts a copy right after it in its chapter, with an id of its own
 // and every field of its source copied: its card, notes, pulse, spotlight, advance and zoom, the
 // recording's click, and its picture's key, type, size, bytes and confirmed hash. The copy shares
-// its source's picture FILE: nothing is written to storage, the storage count takes a file once
-// however many steps use it (ONE_FILE_SQL, src/usage.ts), a removal above keeps a file while
-// another step uses it, a publish keeps the live file for one of the two and copies the picture for
+// its source's picture FILE: nothing is written to storage, but the copy counts its picture's bytes
+// against the allowance as every step does (src/usage.ts: a publish copies one live file per step,
+// and published copies are not counted), so it needs room for them (413 storage_full, checked before
+// and again inside its batch) and removing it frees them. A removal above keeps a file while
+// another step uses it (and any future replace of one step's picture, card W3, must keep the same
+// "no step still uses this key" rule before it queues the old key, see clearReplaced), a publish keeps the live file for one of the two and copies the picture for
 // the other (each live file is kept by at most one step, src/publish.ts), and a replace of the
 // chapter treats the copy as any step of it. The copy stays in its source's chapter, so a picture's
 // key still belongs to one chapter only (src/replace.ts relies on it). A tour never has more steps
@@ -85,6 +88,7 @@ import { LIMITS_DRAFT, hitLimit, workspaceKey } from "./rate.ts";
 import { REPLACED_FILES_PER_CALL, clearReplaced } from "./replace.ts";
 import { storageMailSoon } from "./storage-alert.ts";
 import { removeClosedReplaces } from "./uploads.ts";
+import { USED_SQL, allowanceOfSqlFor, allowanceParams, beforeBrandBytes, storageFull, usageOf } from "./usage.ts";
 
 const TOUR_ID = /^tour_[0-9a-f]{24}$/;
 const STEP_ID = /^st_[0-9a-f]{24}$/;
@@ -532,8 +536,8 @@ export function draftRoutes(app: Hono, deps: Deps): void {
   });
 
   // A copy of one step, right after it. 2 calls for the credential, 1 read, 1 for the plan, 1 for
-  // the limit, 1 batch (2 on a database before migration 0039), 1 look, 1 read: 8 or 9, and the
-  // plan's read-back when due.
+  // the room, 1 for the limit, 1 batch (more on a database before migrations 0032, 0034 or 0039),
+  // 1 look, 1 read: 9, and the plan's read-back when due; 2 more when the room went meanwhile.
   app.post("/api/v1/tours/:id/steps/:step_id/duplicate", async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
@@ -546,8 +550,8 @@ export function draftRoutes(app: Hono, deps: Deps): void {
     const stepId = c.req.param("step_id");
     if (!TOUR_ID.test(tourId)) return noSuchTour();
     const ws = auth.workspaceId;
-    const row = await deps.db.first<{ revision: number; s_id: string | null; chapter_id: string | null; position: number | null; steps: number }>(
-      `SELECT t.draft_version AS revision, s.id AS s_id, s.chapter_id, s.position, (SELECT count(*) FROM step k WHERE k.tour_id = t.id) AS steps
+    const row = await deps.db.first<{ revision: number; s_id: string | null; chapter_id: string | null; position: number | null; bytes: number | null; steps: number }>(
+      `SELECT t.draft_version AS revision, s.id AS s_id, s.chapter_id, s.position, s.bytes, (SELECT count(*) FROM step k WHERE k.tour_id = t.id) AS steps
          FROM tour t LEFT JOIN step s ON s.id = ? AND s.tour_id = t.id
         WHERE t.id = ? AND t.workspace_id = ?`,
       [stepId, tourId, ws],
@@ -558,13 +562,27 @@ export function draftRoutes(app: Hono, deps: Deps): void {
     const refused = await planRefusal(deps, auth, true);
     if (refused !== null) return refused;
     if (row.steps >= MAX_PUBLISH_STEPS) return apiError(400, "too_many_steps", `the tour has ${MAX_PUBLISH_STEPS} steps, the most a tour can publish`);
+    // The copy counts its picture's bytes as every step does (src/usage.ts): room for them first, as
+    // a step upload needs, checked again inside the batch below.
+    const bytes = row.bytes ?? 0;
+    const full = async (): Promise<Response | null> => {
+      const u = await usageOf(deps, ws);
+      return u.allowance !== null && u.used + bytes > u.allowance ? storageFull(u, bytes, "copy") : null;
+    };
+    const noRoom = await full();
+    if (noRoom !== null) return noRoom;
     const limited = await overLimit(deps, ws);
     if (limited !== null) return limited;
     const copyId = newId("st");
     const chapterId = row.chapter_id;
     const owned = "tour_id IN (SELECT id FROM tour WHERE id = ? AND workspace_id = ?)";
-    const statements = (recorded: boolean): Stmt[] => [
+    const allowance = allowanceOfSqlFor(deps);
+    // Fails NOT NULL, rolling the batch back, unless the workspace still has room for the copy.
+    const roomSql = `UPDATE tour SET draft_version = CASE WHEN ${allowance} IS NULL OR ${USED_SQL} + ? <= ${allowance} THEN draft_version END WHERE id = ? AND workspace_id = ?`;
+    const roomParams = [...allowanceParams(deps, ws), ws, bytes, ...allowanceParams(deps, ws), tourId, ws];
+    const statements = (recorded: boolean, room: string): Stmt[] => [
       guard(ws, tourId, revision, deps.now()),
+      { sql: room, params: roomParams },
       // Room right after the source: the steps after it in its chapter move one place on.
       { sql: `UPDATE step SET position = position + 1 WHERE chapter_id = ? AND position > ? AND ${owned}`, params: [chapterId, row.position, tourId, ws] },
       {
@@ -581,7 +599,12 @@ export function draftRoutes(app: Hono, deps: Deps): void {
           }]
         : []),
     ];
-    const done = await beforeRecordedToo((recorded) => guarded(deps, ws, tourId, statements(recorded)));
+    const done = await beforeRecordedToo((recorded) => beforeBrandBytes(roomSql, (room) => guarded(deps, ws, tourId, statements(recorded, room))));
+    if (done === "changed") {
+      // The draft still at its revision: what failed was the room, taken since the check above.
+      const now = await deps.db.first<{ v: number }>("SELECT draft_version AS v FROM tour WHERE id = ? AND workspace_id = ?", [tourId, ws]);
+      if (now !== null && now.v === revision) return (await full()) ?? storageFull(await usageOf(deps, ws), bytes, "copy");
+    }
     const refusal = notDone(done);
     if (refusal !== null) return refusal;
     const draft = await readDraft(deps, auth, tourId);

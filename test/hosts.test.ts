@@ -432,7 +432,9 @@ describe("the host-routing matrix", () => {
     // The rules the plan gives each group of routes.
     expect(HOST_RULES["GET /healthz"]).toBe("any");
     for (const key of API_KEYS) expect(HOST_RULES[key], key).toBe("both");
-    for (const key of [...WIZARD_KEYS, PLAYER_KEY]) expect(HOST_RULES[key], key).toBe("tours");
+    for (const key of WIZARD_KEYS) expect(HOST_RULES[key], key).toBe("tours");
+    // The player's files are public, on both addresses (the editor's preview loads them on the app address).
+    expect(HOST_RULES[PLAYER_KEY]).toBe("both");
     for (const key of ["GET /t/:slug", "GET /p/:name"]) expect(HOST_RULES[key], key).toBe("tours-redirect");
     for (const key of DESCRIPTION_KEYS) expect(HOST_RULES[key], key).toBe("both");
     for (const key of CONNECT_KEYS) expect(HOST_RULES[key], key).toBe("both");
@@ -759,7 +761,7 @@ describe("two addresses", () => {
       // The app address stays the app address: a redirect, not the page, and no wizard.
       expectRedirect(await send(deps, "GET", "/t/x", { origin: APP, headers }), "https://tours.example.com/t/x", what);
       expectNotHere(await send(deps, "GET", "/setup", { origin: APP, headers }), what);
-      expectNotHere(await send(deps, "GET", "/player.js", { origin: APP, headers }), what);
+      expect((await send(deps, "GET", "/player.js", { origin: APP, headers })).status, what).toBe(200);
       expect((await send(deps, "GET", "/healthz", { origin: APP, headers })).text, what).toBe('{"ok":true,"address":"app"}');
     }
     // A forged header never ends up in the redirect either.

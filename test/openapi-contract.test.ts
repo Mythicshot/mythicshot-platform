@@ -809,6 +809,10 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await duplicate(a.token, theirs.tour_id, theirStep, { revision: rev }), 404, "not_found");
     refused(await duplicate(a.token, t.tour_id, s1, { revision: rev - 1 }), 409, "tour_changed");
     refused(await duplicate(a.token, t.tour_id, s1, JSON.stringify({ revision: rev, pad: "x".repeat(300) })), 413, "too_large");
+    // No room for the copy's bytes: storage_full with the numbers.
+    await deps.db.run("UPDATE workspace SET storage_allowance_bytes = 1 WHERE id = ?", [a.workspaceId]);
+    refused(await duplicate(a.token, t.tour_id, s1, { revision: rev }), 413, "storage_full");
+    await deps.db.run("UPDATE workspace SET storage_allowance_bytes = NULL WHERE id = ?", [a.workspaceId]);
     const back = await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [s3, s1] });
     expect(back.status, back.text).toBe(200);
     rev = back.json.revision;

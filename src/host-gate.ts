@@ -260,7 +260,8 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
 
   // Tour pages, their pictures and the player's files.
   "GET /p/:name": "tours-redirect",
-  "GET /:file{player(?:\\.[0-9a-f]{16})?\\.(?:js|css)}": "tours",
+  // Public files: on the app address too, where the editor's preview of a draft (src/draft-view.ts) loads them.
+  "GET /:file{player(?:\\.[0-9a-f]{16})?\\.(?:js|css)}": "both",
   "GET /t/:slug": "tours-redirect",
   // The workspace's logo in a tour's header (src/workspace-brand.ts), checked on every request:
   // where tour pages are, and 404 elsewhere (never a redirect).

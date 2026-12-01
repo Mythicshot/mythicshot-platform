@@ -83,11 +83,7 @@ export function firstChapterSql(chapterId: string, tourId: string): string {
  * growth as the chapter is at that moment.
  */
 export function replacedBytes(workspaceId: string, tourId: string, chapterId: string, first: boolean): { sql: string; params: Value[] } {
-  // Each file once, as the storage count takes it (ONE_FILE_SQL, src/usage.ts): a picture several of
-  // the chapter's steps share (a step duplicated in the web editor, src/draft.ts) is one file, and a
-  // file a step outside the chapter still uses is not freed by the replace at all.
-  const steps = `(SELECT coalesce(sum(s.bytes), 0) FROM step s JOIN tour t ON t.id = s.tour_id WHERE s.chapter_id = ? AND s.tour_id = ? AND t.workspace_id = ?
-                    AND NOT EXISTS (SELECT 1 FROM step k WHERE k.tour_id = s.tour_id AND k.image_key = s.image_key AND (k.id < s.id OR k.chapter_id <> s.chapter_id)))`;
+  const steps = "(SELECT coalesce(sum(s.bytes), 0) FROM step s JOIN tour t ON t.id = s.tour_id WHERE s.chapter_id = ? AND s.tour_id = ? AND t.workspace_id = ?)";
   if (!first) return { sql: steps, params: [chapterId, tourId, workspaceId] };
   const logo = "coalesce((SELECT t.logo_bytes FROM tour t WHERE t.id = ? AND t.workspace_id = ?), 0)";
   return { sql: `(${steps} + ${logo})`, params: [chapterId, tourId, workspaceId, tourId, workspaceId] };
@@ -339,6 +335,11 @@ export async function replaceAnswer(deps: Deps, auth: Auth, uploadId: string): P
  * already gone is not an error). Three calls at most. Housekeeping only: an error is
  * logged as fixed text and never thrown. Answers how many keys it removed (0 after an
  * error), so a caller with room left can tell whether a full page may have more behind it.
+ *
+ * A key reaches replaced_object only once no step of the tour uses it any more: since a step can
+ * be duplicated in the web editor (src/draft.ts), two steps may share one key. Any future replace
+ * of one step's picture (card W3) must apply the same "no step still uses this key" rule before it
+ * queues the old key here, or the copy's picture would be deleted from under it.
  */
 export async function clearReplaced(deps: Deps, workspaceId: string, tourId: string | null): Promise<number> {
   const free = "NOT EXISTS (SELECT 1 FROM publish_job j WHERE j.tour_id = replaced_object.tour_id AND j.draft_version < replaced_object.draft_version)";

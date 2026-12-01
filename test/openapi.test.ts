@@ -405,9 +405,10 @@ describe("the API description", () => {
     for (const f of fields.slice(2)) expect(full.properties[f], f).toMatchObject({ type: "integer", minimum: 0 });
     expect(res.description).toContain("storage_full");
     expect(res.description).toContain("too_large");
-    // No other request answers storage_full: only starting an upload or a shared item, and
-    // sending an item's preview (whose size is counted when it is sent), is ever refused for storage.
-    const forStorage = ["POST /api/v1/uploads", "POST /api/v1/media", "PUT /api/v1/media/:id/preview"];
+    // No other request answers storage_full: only starting an upload or a shared item, sending an
+    // item's preview (whose size is counted when it is sent), and duplicating a step in the draft
+    // (a copy counts like any step), is ever refused for storage.
+    const forStorage = ["POST /api/v1/uploads", "POST /api/v1/media", "PUT /api/v1/media/:id/preview", "POST /api/v1/tours/:id/steps/:step_id/duplicate"];
     for (const { key, op } of operations(doc)) {
       expect(JSON.stringify(op.responses).includes("StorageFull"), key).toBe(forStorage.includes(key));
     }

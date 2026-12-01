@@ -1772,7 +1772,7 @@ function paths(): OpenApiDoc["paths"] {
       post: {
         tags: ["Tours"],
         summary: "Duplicate a step in a tour's draft",
-        description: `Puts a copy of the step right after it in its chapter, with the revision the draft was read at. The copy has an id of its own and everything of its source: its card, notes, pulse, spotlight, advance and zoom, and the click the upload gave (recorded_click). It shares its source's picture: nothing is uploaded, and the storage count takes a picture once however many steps use it, for as long as any step does; removing one of them keeps the picture, removing the last deletes it. It changes the draft only, and answers 409 tour_changed as a change of a step does. A tour has at most ${n(MAX_PUBLISH_STEPS)} steps, the most a tour can publish. It counts as one of the workspace's ${n(LIMITS_DRAFT.change.most)} changes of tour drafts an hour.`,
+        description: `Puts a copy of the step right after it in its chapter, with the revision the draft was read at. The copy has an id of its own and everything of its source: its card, notes, pulse, spotlight, advance and zoom, and the click the upload gave (recorded_click). It shares its source's picture file (nothing is uploaded), but counts against the storage allowance like any step, since publishing makes one live copy of the picture per step: a copy needs room for its picture's bytes, and removing it frees them. Removing one of two steps that share a picture keeps the file; removing the last deletes it. It changes the draft only, and answers 409 tour_changed as a change of a step does. A tour has at most ${n(MAX_PUBLISH_STEPS)} steps, the most a tour can publish. It counts as one of the workspace's ${n(LIMITS_DRAFT.change.most)} changes of tour drafts an hour.`,
         operationId: "duplicateDraftStep",
         security: TOKEN,
         parameters: [tourId, stepId],
@@ -1784,7 +1784,7 @@ function paths(): OpenApiDoc["paths"] {
           "402": refusal("Only on a site with billing. editor_not_in_plan: the workspace has no paid plan. subscription_ended: its subscription could not be confirmed, so it is read-only for now. Nothing was changed.", "editor_not_in_plan", "subscription_ended"),
           "404": refusal("No such tour in this workspace (unknown, another workspace's, or already deleted), or no such step of it (detail: no such step). Nothing was changed.", "not_found"),
           "409": refusal("The tour's draft changed since it was read. Nothing was changed: read it again.", "tour_changed"),
-          "413": refusal(`The request body is over ${n(DUPLICATE_BODY_BYTES)} bytes.`, "too_large"),
+          "413": answer(`too_large: the request body is over ${n(DUPLICATE_BODY_BYTES)} bytes. storage_full: the copy would take the workspace over its storage allowance; nothing was copied, and the answer carries the numbers in bytes.`, { oneOf: [refusalSchema("too_large"), ref("StorageFull")] }),
           "429": { ...refusal(`This workspace made ${n(LIMITS_DRAFT.change.most)} changes of tour drafts in the last hour. Nothing was changed; send it again after retry-after.`, "too_many_changes"), headers: retryAfter },
         },
       },
