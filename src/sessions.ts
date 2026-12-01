@@ -510,7 +510,7 @@ export async function revokeAll(deps: Deps, userId: string): Promise<void> {
 /**
  * Removes rows nothing can use any more: sessions that expired or are older than
  * SESSION_MAX_DAYS (src/lifetimes.ts), sessions revoked longer
- * ago than REVOKED_KEPT_MS, and sign-in codes that expired longer ago than CODE_KEPT_MS.
+ * ago than REVOKED_KEPT_MS, and sign-in and sign-up codes that expired longer ago than CODE_KEPT_MS.
  * At most SWEEP_PAGE rows of each table per call, in one batch, so it can ride on a
  * request. A live session, a recently revoked one and an unexpired code are never
  * removed, and neither is any audit row.
@@ -524,6 +524,12 @@ export async function sweepSessions(deps: Deps): Promise<void> {
     },
     {
       sql: "DELETE FROM signin_code WHERE id IN (SELECT id FROM signin_code WHERE expires_at <= ? LIMIT ?)",
+      params: [now - CODE_KEPT_MS, SWEEP_PAGE],
+    },
+    // Open sign-up's codes (migration 0043, src/signup.ts) go as sign-in codes do. On an invite-only
+    // site the table is empty, unless sign-up was open before.
+    {
+      sql: "DELETE FROM signup_code WHERE hash IN (SELECT hash FROM signup_code WHERE expires_at <= ? LIMIT ?)",
       params: [now - CODE_KEPT_MS, SWEEP_PAGE],
     },
   ]);

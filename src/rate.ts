@@ -220,6 +220,39 @@ export const LIMITS_INVITE = {
 } as const satisfies Record<string, Limit>;
 
 /**
+ * The limits of open sign-up (src/signup.ts), only on a site with SIGNUP=open, each in a bucket of
+ * its own, apart from sign-in's, so sign-up can neither use up nor hold back the mail sign-in needs.
+ *
+ * Asking for a link for an address with no account is limited per address by sign-in's own two
+ * limits (LIMITS_SIGNIN.linkRecipient and linkRecipientDay, counted for every request whatever the
+ * address), so one mailbox never gets more links than a sign-in would send it. Beside them, per
+ * network (`networkKey`; nothing to count when it is null), only for an address with no account:
+ * `newNetwork` and `newNetworkDay`. A request for an address that has one is counted under
+ * SITE_QUIET_KEY in the same buckets, so every request makes the same calls; nothing is refused on
+ * that key. Over any of them: the usual answer, nothing sent, one line. The sign-up mail has its own
+ * cap for the whole site (`mailSite`), counted under SITE_KEY only for a mail about to be sent.
+ *
+ * Looking a sign-up code up and making the account come from a browser that is not signed in, so
+ * they are counted per network as accepting an invite is, and every caller whose network is not
+ * known together under SITE_KEY. A code is 160 random bits; the counts bound the work.
+ *
+ * The site's ceiling on new accounts a day is not here: its number is a setting
+ * (SIGNUP_DAILY_LIMIT), so src/signup.ts makes that limit from the configuration.
+ */
+export const LIMITS_SIGNUP = {
+  /** Links asked for addresses with no account, from one network, in an hour. */
+  newNetwork: { bucket: "signup_network", windowMs: 3_600_000, most: 5 },
+  /** The same key, over a day. */
+  newNetworkDay: { bucket: "signup_network_day", windowMs: 86_400_000, most: 20 },
+  /** Sign-up mails (a link, or the paused notice) sent by the whole site in an hour. */
+  mailSite: { bucket: "signup_mail_site", windowMs: 3_600_000, most: 100 },
+  /** Look-ups and account makings from one network, keyed by `networkKey`. Over: 429. */
+  codeNetwork: { bucket: "signup_code_network", windowMs: 900_000, most: 30 },
+  /** The same from every caller whose network is not known, together, under SITE_KEY. Over: 429. */
+  codeUnknownNetwork: { bucket: "signup_code_unknown", windowMs: 900_000, most: 300 },
+} as const satisfies Record<string, Limit>;
+
+/**
  * The caps on the mail an account gets once Mythicshot on a computer has collected its token
  * (src/connect-mail.ts), in buckets of their own, apart from sign-in's (LIMITS_SIGNIN.mailSite)
  * and email change's, so these notices can neither use up the mail sign-in needs nor be held
@@ -569,6 +602,21 @@ export async function hitLimit(deps: Deps, limit: Limit, key: string): Promise<{
   const now = deps.now();
   const n = await count(deps, limit.bucket, key, limit.windowMs, now);
   return { over: over(n, limit.most), retryAfterSeconds: Math.ceil((limit.windowMs - (now % limit.windowMs)) / 1000) };
+}
+
+/**
+ * True when `limit` is reached for `key` in the window that holds `deps.now()`: the count is at
+ * least `most`, so the next hit would be over. It reads and adds nothing, for a caller that must
+ * know whether a limit counted elsewhere is used up (open sign-up's ceiling of new accounts a day)
+ * without spending any of it. One database call. Rejects as `hitLimit` does for a bad limit or key.
+ */
+export async function limitReached(deps: Deps, limit: Limit, key: string): Promise<boolean> {
+  if (!Number.isSafeInteger(limit.most) || limit.most < 0) throw new Error("bad limit");
+  if (!nameFits(limit.bucket, MAX_BUCKET_BYTES)) throw new Error("bad bucket");
+  if (!nameFits(key, MAX_KEY_BYTES)) throw new Error("bad key");
+  const now = deps.now();
+  const row = await deps.db.first<{ n: number }>("SELECT coalesce(sum(count), 0) AS n FROM rate_counter WHERE bucket = ? AND key = ? AND window_start = ?", [limit.bucket, key, now - (now % limit.windowMs)]);
+  return (row?.n ?? 0) >= limit.most;
 }
 
 /** A hit that can be given back: the window it was counted in, so a refund lands in that window even after the next has begun. */

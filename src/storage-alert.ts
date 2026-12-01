@@ -33,7 +33,7 @@
 //   address, a name or an id.
 import { parseEmail } from "./accounts.ts";
 import { auditStatement } from "./audit.ts";
-import { BILLING_COLUMNS_SQL, billingConfigured, isReadOnly, personalOffered, standingOf, type BillingRow } from "./billing-rules.ts";
+import { billingColumnsSql, billingConfigured, isReadOnly, personalOffered, standingOf, type BillingRow } from "./billing-rules.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { NO_MAIL, linkOrigin } from "./mail.ts";
@@ -82,7 +82,7 @@ type Row = BillingRow &
  */
 function checkSql(deps: Pick<Deps, "config">): string {
   return (
-    `SELECT ${BILLING_COLUMNS_SQL}, workspace.name AS name, ${allowanceSqlFor(deps)} AS allowance, ${USAGE_COLUMNS},` +
+    `SELECT ${billingColumnsSql(deps.config)}, workspace.name AS name, ${allowanceSqlFor(deps)} AS allowance, ${USAGE_COLUMNS},` +
     " ou.id AS user_id, ou.email AS email, ou.status AS user_status," +
     " EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id) AS removing," +
     " (SELECT json_group_array(json_object('stage', m.stage, 'claimed_at', m.claimed_at, 'sent_at', m.sent_at)) FROM storage_mail m WHERE m.workspace_id = workspace.id) AS mails" +

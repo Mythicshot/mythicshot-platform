@@ -308,9 +308,26 @@ export function testKeys(billing: BillingSettings): boolean {
  * before billing, byte for byte, so the workspace has `billing_trial` 0 (exempt, also if billing
  * is switched on later); with billing on the workspace is put on the trial clock.
  */
-export function newWorkspaceStatement(deps: { config: { billing?: BillingSettings | null } }, id: string, name: string, now: number): { sql: string; params: (string | number)[] } {
+export function newWorkspaceStatement(deps: { config: { billing?: BillingSettings | null } }, id: string, name: string, now: number, opts: { trialOver?: boolean } = {}): { sql: string; params: (string | number)[] } {
   if (!billingConfigured(deps.config)) return { sql: "INSERT INTO workspace (id, name, created_at) VALUES (?, ?, ?)", params: [id, name, now] };
+  // An address that had a trial before (open sign-up, src/signup.ts; migration 0043): its trial ends
+  // the moment the workspace is made, so it can subscribe at once and gets no second trial.
+  if (opts.trialOver === true) return { sql: "INSERT INTO workspace (id, name, created_at, billing_trial, trial_ends_at) VALUES (?, ?, ?, 1, ?)", params: [id, name, now, now] };
   return { sql: "INSERT INTO workspace (id, name, created_at, billing_trial) VALUES (?, ?, ?, 1)", params: [id, name, now] };
+}
+
+/**
+ * The end of the trial of the workspace row `ws` names (an alias of the workspace table, such as
+ * `workspace` or `bw`), as SQL, taking no parameter: TRIAL_MS after its creation, the text of before;
+ * on a site with open sign-up, its own trial end where one is stored first (migration 0043: an address
+ * that signed up again after a removal). Only open sign-up writes that column, and an invite-only site
+ * does not read it, so its statements run on a database before 0043 too.
+ */
+export const trialEndSql = (ws: string, config: { signup?: unknown }) => (config.signup === undefined ? `${ws}.created_at + ${TRIAL_MS}` : `coalesce(${ws}.trial_ends_at, ${ws}.created_at + ${TRIAL_MS})`);
+
+/** The end of the trial of a billing row, as trialEndSql reads it. */
+export function trialEndOf(row: { created_at: number; trial_ends?: number | null }): number {
+  return typeof row.trial_ends === "number" ? row.trial_ends : row.created_at + TRIAL_MS;
 }
 
 /** True when the config has billing switched on. */
@@ -395,6 +412,8 @@ export type BillingRow = {
   /** The two columns `plan` is read from, as stored (subscription_plan and its Personal mark): the store's guard compares these, never `plan`. */
   plan_column: string | null;
   plan_personal: number | null;
+  /** The workspace's own trial end (trial_ends_at, migration 0043), or null for the usual TRIAL_MS from its creation. Absent: null. */
+  trial_ends?: number | null;
 };
 
 /** The columns of BillingRow, over the row `workspace` in scope. They take no parameter. */
@@ -410,6 +429,15 @@ export const BILLING_COLUMNS_SQL =
   `${PLAN_SQL} AS plan, ` +
   "(SELECT CASE WHEN bc.plan_personal = 1 THEN 'personal' ELSE bc.plan END FROM stripe_checkout bc WHERE bc.id = workspace.checkout_session_id AND bc.workspace_id = workspace.id) AS checkout_plan, " +
   "workspace.subscription_plan AS plan_column, workspace.subscription_plan_personal AS plan_personal";
+
+/**
+ * BILLING_COLUMNS_SQL for this site: on a site with open sign-up (SIGNUP=open, src/signup.ts) also the
+ * workspace's own trial end (migration 0043), which only open sign-up writes; on an invite-only site
+ * exactly BILLING_COLUMNS_SQL, the text of before, so it runs on a database before 0043 too.
+ */
+export function billingColumnsSql(config: { signup?: unknown }): string {
+  return config.signup === undefined ? BILLING_COLUMNS_SQL : `${BILLING_COLUMNS_SQL}, workspace.trial_ends_at AS trial_ends`;
+}
 
 export type Standing =
   | { kind: "exempt" }
@@ -448,7 +476,7 @@ export function standingOf(row: BillingRow, now: number): Standing {
   // never had a subscription; once one existed, its end is read-only whatever the allowance.
   if (row.own_allowance !== null && row.subscription === null) return { kind: "exempt" };
   if (isLapsed(row.status)) return { kind: "ended", endedAt: row.ended_at ?? row.cancel_at ?? row.period_end ?? now };
-  const endsAt = row.created_at + TRIAL_MS;
+  const endsAt = trialEndOf(row);
   return now < endsAt ? { kind: "trial", endsAt } : { kind: "trial_over", endedAt: endsAt };
 }
 

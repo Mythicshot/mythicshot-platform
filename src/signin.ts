@@ -28,10 +28,12 @@ import { clientAddressOf } from "./client.ts";
 import { apiError, json, noContent, readCapped } from "./http.ts";
 import { downloadUrlSetting } from "./https-address.ts";
 import { SESSION_AGE_SQL, lifetimesOf, sessionEndsAt, sessionParams } from "./lifetimes.ts";
-import { NO_MAIL, linkOrigin, signInLink, signInMail } from "./mail.ts";
+import { NO_MAIL, linkOrigin, signInLink, signInMail, signupLink, signupMail, signupPausedMail } from "./mail.ts";
 import { recordMailNotSent } from "./audit.ts";
 import { canMailLinks, deferOf, mailOf, type Deps, type Stmt } from "./ports.ts";
-import { LIMITS_SIGNIN, SITE_KEY, SITE_QUIET_KEY, hitLimit, networkKey, recipientKey, sweepCounters, type Limit } from "./rate.ts";
+import { LIMITS_SIGNIN, LIMITS_SIGNUP, SITE_KEY, SITE_QUIET_KEY, hitLimit, limitReached, networkKey, recipientKey, sweepCounters, type Limit } from "./rate.ts";
+import { accountsDayLimit, createSignupCode } from "./signup.ts";
+import { SIGNUP_LINES } from "./signup-words.ts";
 import { clearedCookie, createSignInCodeFor, csrfFor, isBeforeTerms, readSessionCookie, redeemSignInCode, revokeAll, revokeSession, sameOriginChange, sessionCookie, sessionHost, sweepSessions } from "./sessions.ts";
 
 /** The longest body the two sign-in requests read: an address is at most 254 characters, a code 44. */
@@ -145,7 +147,58 @@ export async function networkLimit(req: Request, deps: Deps, limit: Limit): Prom
 }
 
 /** What the job after a link request does: write lines, and for an account that may get a link, make it and mail it. */
-type LinkJob = { overRecipient: boolean; overHour: boolean; link: { userId: string; workspaceId: string; to: string; origin: string } | null };
+type LinkJob = {
+  overRecipient: boolean;
+  overHour: boolean;
+  link: { userId: string; workspaceId: string; to: string; origin: string } | null;
+  /** Open sign-up only (src/signup.ts): an address with no account that is sent a sign-up link, or the paused notice. */
+  signup?: { to: string; origin: string; paused: boolean } | null;
+  /** Open sign-up only: an address with no account was over its network's limit, or over the sign-up mails' hourly cap. */
+  overNetwork?: boolean;
+  overSignupHour?: boolean;
+};
+
+/** A mail client's own fixed word for why a mail failed, or "failed": never an error's text. */
+function mailWordOf(err: unknown): string {
+  const reason = (err as { reason?: unknown } | null)?.reason;
+  return typeof reason === "string" && MAIL_REASONS.includes(reason) ? reason : "failed";
+}
+
+/**
+ * The job of a request for an address with no account on a site with open sign-up, after the
+ * answer: the same database work as every other job (one write, then one batch), then one mail.
+ * With a link: its code is the write (stored only while the address still has no account), and the
+ * batch adds to the pad counter, as a job without an audit row does. Paused: the two pad writes, and
+ * the mail that says sign-up is paused, with no link. Nothing is tried twice.
+ */
+async function signupJob(deps: Deps, job: { to: string; origin: string; paused: boolean }): Promise<void> {
+  let mail;
+  try {
+    if (job.paused) {
+      await crypto.subtle.digest("SHA-256", crypto.getRandomValues(new Uint8Array(24)));
+      const pad = padStatement(deps);
+      await deps.db.run(pad.sql, pad.params);
+      await deps.db.batch([padStatement(deps)]);
+      mail = signupPausedMail(job.to);
+    } else {
+      const code = await createSignupCode(deps, job.to);
+      await deps.db.batch([padStatement(deps)]);
+      // The address got an account between the request and this job: nothing to send.
+      if (code === null) return;
+      mail = signupMail(job.to, signupLink(job.origin, code));
+    }
+  } catch {
+    console.error(SIGNIN_LINES.notMade);
+    return;
+  }
+  try {
+    await mailOf(deps).send(mail);
+  } catch (err) {
+    const word = mailWordOf(err);
+    console.error(`${SIGNUP_LINES.mailFailed} (${word})`);
+    await recordMailNotSent(deps, "signup_link", word);
+  }
+}
 
 /**
  * The work of a link request that runs after the answer, in one job: the fixed lines, and
@@ -166,6 +219,9 @@ async function linkJob(deps: Deps, job: LinkJob): Promise<void> {
   await afterTheAnswer();
   if (job.overRecipient) console.error(SIGNIN_LINES.recipient);
   if (job.overHour) console.error(SIGNIN_LINES.hour);
+  if (job.overNetwork === true) console.error(SIGNUP_LINES.network);
+  if (job.overSignupHour === true) console.error(SIGNUP_LINES.hour);
+  if (job.signup !== undefined && job.signup !== null) return signupJob(deps, job.signup);
   if (job.link === null) {
     try {
       // Making a code waits once for its digest before the write; so does this, so both
@@ -207,6 +263,67 @@ async function linkJob(deps: Deps, job: LinkJob): Promise<void> {
     // The person was told a link is on its way: the failure is kept where a log may not last.
     await recordMailNotSent(deps, "signin_link", word, { userId, workspaceId, subject: userId });
   }
+}
+
+/**
+ * The one read of a link request on a site with open sign-up: the account that may be sent a sign-in
+ * link (as invite-only's read finds it), whether the address has no account of any status at all,
+ * and whether the site has an admin. One row, whatever the address.
+ */
+const OPEN_LOOKUP = `SELECT a.id, a.workspace_id,
+                            NOT EXISTS (SELECT 1 FROM user x WHERE x.email = ?) AS free,
+                            EXISTS (SELECT 1 FROM user y WHERE y.is_admin = 1) AS admin
+                       FROM (SELECT 1) AS one
+                       LEFT JOIN (SELECT u.id, m.workspace_id
+                                    FROM user u
+                                    JOIN membership m ON m.user_id = u.id
+                                   WHERE u.email = ? AND u.status = 'active'
+                                     AND EXISTS (SELECT 1 FROM signin_method s WHERE s.user_id = u.id AND s.kind = 'email_link')) AS a ON 1`;
+
+/**
+ * Asking for a link on a site with open sign-up, once the network's count of link requests has let
+ * it through. Before the answer, the same database calls for every well-formed address, whatever it
+ * has: the two counts per recipient (sign-in's), the one read, with a known network its two counts
+ * of new addresses (under SITE_QUIET_KEY for an address that has an account, so the calls are the
+ * same), the read of the day's new accounts, one mail cap (sign-up's for a mail to a new address,
+ * else sign-in's, as invite-only counts it), and the two sweeps. Then one job for every request.
+ */
+async function openRequest(req: Request, deps: Deps, email: string): Promise<Response> {
+  const recipient = await recipientKey(email);
+  const quarter = await hitLimit(deps, LIMITS_SIGNIN.linkRecipient, recipient);
+  const day = await hitLimit(deps, LIMITS_SIGNIN.linkRecipientDay, recipient);
+
+  const found = await deps.db.first<{ id: string | null; workspace_id: string | null; free: number; admin: number }>(OPEN_LOOKUP, [email, email]);
+  const admin = found !== null && found.admin === 1;
+  const account = admin && found.id !== null && found.workspace_id !== null ? { id: found.id, workspace_id: found.workspace_id } : null;
+  const isNew = admin && found !== null && found.free === 1;
+
+  // New addresses from one network, counted only for a new address; the same two calls for every
+  // request whose network is known.
+  const net = await networkKey(clientAddressOf(req));
+  let overNetwork = false;
+  if (net !== null) {
+    const key = isNew ? net : SITE_QUIET_KEY;
+    const hour = await hitLimit(deps, LIMITS_SIGNUP.newNetwork, key);
+    const netDay = await hitLimit(deps, LIMITS_SIGNUP.newNetworkDay, key);
+    overNetwork = isNew && (hour.over || netDay.over);
+  }
+  // Whether the day's new accounts are used up: read for every request, nothing counted.
+  const paused = await limitReached(deps, accountsDayLimit(deps.config), SITE_KEY);
+
+  const origin = linkOrigin(deps.config);
+  const canMail = origin !== null && mailOf(deps) !== NO_MAIL && !quarter.over && !day.over;
+  const wanted = account !== null && canMail;
+  const wantedNew = isNew && canMail && !overNetwork;
+  const cap = wantedNew ? await hitLimit(deps, LIMITS_SIGNUP.mailSite, SITE_KEY) : await hitLimit(deps, LIMITS_SIGNIN.mailSite, wanted ? SITE_KEY : SITE_QUIET_KEY);
+
+  await sweepSessions(deps).catch(() => {});
+  await sweepCounters(deps);
+
+  const link = wanted && !cap.over && account !== null && origin !== null ? { userId: account.id, workspaceId: account.workspace_id, to: email, origin } : null;
+  const signup = wantedNew && !cap.over && origin !== null ? { to: email, origin, paused } : null;
+  deferOf(deps)(linkJob(deps, { overRecipient: quarter.over || day.over, overHour: wanted && cap.over, link, signup, overNetwork, overSignupHour: wantedNew && cap.over }));
+  return json(200, { ok: true });
 }
 
 /** The session answer's one read; `/*terms*\/` is where the agreement's two columns go, or nothing. */
@@ -253,6 +370,9 @@ export function signinRoutes(app: Hono, deps: Deps): void {
 
     const limited = await networkLimit(req, deps, LIMITS_SIGNIN.linkNetwork);
     if (limited !== null) return limited;
+
+    // Open sign-up (src/signup.ts): its own path. Invite-only, the default, goes on exactly as before.
+    if (deps.config.signup !== undefined) return openRequest(req, deps, email);
 
     // Both limits per recipient are counted for every request, whatever the first says.
     const recipient = await recipientKey(email);

@@ -19,7 +19,7 @@ import { PAGE_CACHE } from "../page.ts";
 import { LIMITS } from "../manifest.ts";
 import { CLIP_MAX_DURATION_MS, CLIP_MAX_SIDE, DEFAULT_MEDIA_LIMITS, LIST_PAGE, MAX_LOOSE_CLAIMS, MAX_OPEN_REPLACES, SWAP_GRACE_MS, MEDIA_MAX_AGE_MS, PART_BYTES, PREVIEW_RULE, TITLE_MAX } from "../media.ts";
 import { MAX_OPEN_PUTS, MAX_PUTS_PER_NUMBER } from "../direct-record.ts";
-import { LIMITS_CONNECT, LIMITS_DRAFT, LIMITS_INVITE, LIMITS_KEPT, LIMITS_MEDIA, LIMITS_STEPS, LIMITS_VIEWER } from "../rate.ts";
+import { LIMITS_CONNECT, LIMITS_DRAFT, LIMITS_INVITE, LIMITS_KEPT, LIMITS_MEDIA, LIMITS_SIGNUP, LIMITS_STEPS, LIMITS_VIEWER } from "../rate.ts";
 import { COPY_BATCH, MAX_PUBLISH_STEPS, MAX_SNAPSHOT_BYTES, PUBLIC_CACHE, STALE_PUBLISH_MS } from "../publish.ts";
 import { LOGO_RULE, STEP_IMAGE_RULE } from "../sniff.ts";
 import { DELETE_FILES_PER_CALL } from "../tours.ts";
@@ -92,6 +92,8 @@ export const UNDOCUMENTED_ROUTES: Readonly<Record<string, string>> = {
   "GET /signin/signin.js": "the sign-in pages' own script",
   "GET /invite": "the page an invite's link opens, for people in a browser; it calls the invite check and accept requests described here",
   "GET /invite/invite.js": "the invite page's own script",
+  "GET /signup": "the page a sign-up link opens (only with SIGNUP=open), for people in a browser; it calls the sign-up requests described here",
+  "GET /signup/signup.js": "the sign-up page's own script",
   "GET /": "sends a browser on to the dashboard or the sign-in page; not part of the API",
   "GET /tours": "the dashboard's Tours page, for people in a browser; it calls the tour requests described here",
   "GET /dash/tours.js": "the Tours page's own script",
@@ -332,7 +334,9 @@ function introduction(): string {
     "",
     `A signed-in person changes the account's email address in two steps: POST /api/v1/account/email mails a link to the new address, and POST /api/v1/account/email/confirm, sent with the code in that link from the same account's session, makes the change, once and within ${EMAIL_CHANGE_MS / 60_000} minutes. The old address is then sent a notice. Both need the session; a token cannot change an address.`,
     "",
-    `Nobody signs up: the site's admin invites an address (POST /api/v1/admin/invites), which mails a link that works once and for ${INVITE_MS / 86_400_000} days. The page the link opens looks the code up (POST /api/v1/invite/check) and accepts it with the username the person chooses (POST /api/v1/invite/accept), which makes the account, an empty workspace of its own and a session, and sets the session cookie as finishing a sign-in does. The code is only ever sent in a request body, never in an address. Both requests take no credential: one that carries a token answers \`400 credentials_not_allowed\`, and a browser signed in to any account answers \`409 signed_in\`. Every code that cannot be used, whether unknown, used, cancelled, replaced by a newer invite or expired, answers the one \`404 invite_invalid\`.`,
+    `On a site with the setting SIGNUP=open, anyone can make an account: POST /api/v1/signin/request mails an address that has no account a sign-up link instead of a sign-in link (the answer is the same either way), which works once and for ${SIGNIN_CODE_MS / 60_000} minutes. The page it opens looks the code up (POST /api/v1/signup/check) and makes the account with the username the person chooses (POST /api/v1/signup/complete), as accepting an invite does. Both answer 404 not_found on a site without the setting, which is invite-only.`,
+    "",
+    `On an invite-only site (the default) nobody signs up: the site's admin invites an address (POST /api/v1/admin/invites), which mails a link that works once and for ${INVITE_MS / 86_400_000} days. The page the link opens looks the code up (POST /api/v1/invite/check) and accepts it with the username the person chooses (POST /api/v1/invite/accept), which makes the account, an empty workspace of its own and a session, and sets the session cookie as finishing a sign-in does. The code is only ever sent in a request body, never in an address. Both requests take no credential: one that carries a token answers \`400 credentials_not_allowed\`, and a browser signed in to any account answers \`409 signed_in\`. Every code that cannot be used, whether unknown, used, cancelled, replaced by a newer invite or expired, answers the one \`404 invite_invalid\`.`,
     "",
     `A tour may be shared with a list of addresses. A visitor proves an address on the tours address (on a server with one address, on that address), with no account: POST /api/v1/view/request, with the address and the tour's slug, answers the same \`202\` whatever the tour or the address, and mails a link only when the tour is shared with that address. The link works once and for ${VIEWER_CODE_MS / 60_000} minutes; POST /api/v1/view/check looks its code up without using it, and POST /api/v1/view/complete turns it into a viewer session, a cookie of its own, ${VIEWER_COOKIE}, which lasts ${VIEWER_IDLE_MS / 86_400_000} days from its last use and at most ${VIEWER_MAX_MS / 86_400_000} days. It is no account and no credential of any other request: it only tells the tour pages which address the browser proved (GET /api/v1/view/session), until POST /api/v1/view/signout ends it. These requests carry no token (one that does answers \`400 credentials_not_allowed\`), and every code that cannot be used, whether unknown, used or expired, answers the one \`404 view_link_invalid\`.`,
     "",
@@ -1030,6 +1034,19 @@ function schemas(): Record<string, Schema> {
         expires_at: whole("When the link stops working, in milliseconds since 1970."),
       },
       "What the page shows before the account is made.",
+    ),
+    SignupCheck: input(["code"], { code: { type: "string", pattern: "^dpn_[0-9a-f]{40}$", description: "The code of the sign-up link, the part after # in its address." } }),
+    SignupComplete: input(["code", "username"], {
+      code: { type: "string", pattern: "^dpn_[0-9a-f]{40}$", description: "The code of the sign-up link, the part after # in its address." },
+      username: { type: "string", description: "The username the person chooses, by the rule of accepting an invite. It cannot be changed later." },
+    }),
+    SignupFound: object(
+      ["email", "expires_at"],
+      {
+        email: { type: "string", description: "The address the link was mailed to, which the account will have." },
+        expires_at: whole("When the link stops working, in milliseconds since 1970."),
+      },
+      "What the sign-up page shows before the account is made.",
     ),
     ViewerRequest: input(["email", "slug"], {
       email: text(254, "The visitor's address. Spaces around it are dropped and capitals do not count. Anything else answers the same, and nothing is sent."),
@@ -2497,7 +2514,7 @@ function paths(): OpenApiDoc["paths"] {
       post: {
         tags: ["Accounts"],
         summary: "Ask for a sign-in link",
-        description: `Mails a sign-in link to the address, when it belongs to an account that may sign in, the site has an admin and mail is on. The answer is the same in every case, so it does not tell whether the address has an account, and it does not wait for the mail. The link works once and for ${SIGNIN_CODE_MS / 60_000} minutes. Needs no credential, but must come from a page of the address it is sent to, as JSON. One address gets at most a few links in a quarter hour and in a day; past that the answer is the same and no mail is sent.`,
+        description: `Mails a sign-in link to the address, when it belongs to an account that may sign in, the site has an admin and mail is on; on a site with SIGNUP=open, an address that has no account at all is mailed a sign-up link instead (or, once the day's new accounts are used up, that sign-up is paused). The answer is the same in every case, so it does not tell whether the address has an account, and it does not wait for the mail. The link works once and for ${SIGNIN_CODE_MS / 60_000} minutes. Needs no credential, but must come from a page of the address it is sent to, as JSON. One address gets at most a few links in a quarter hour and in a day; past that the answer is the same and no mail is sent.`,
         operationId: "requestSignInLink",
         security: [],
         requestBody: { required: true, content: json(ref("SignInRequest")) },
@@ -2522,6 +2539,42 @@ function paths(): OpenApiDoc["paths"] {
           "400": answer("bad_request: the body is not a JSON object sent as application/json. bad_code, with no detail: code is not a sign-in code.", someDetail("bad_request", "bad_code")),
           "403": refusal("bad_origin: the request did not come from a page of this address. link_invalid: the link has expired or was already used; ask for a new one.", "bad_origin", "link_invalid"),
           "429": { description: "Too many tries from this network. Nothing was looked at.", headers: retryAfter, content: json(bare("rate_limited")) },
+        },
+      },
+    },
+    "/api/v1/signup/check": {
+      post: {
+        tags: ["Accounts"],
+        summary: "Look up a sign-up link",
+        description: `Only with SIGNUP=open; elsewhere 404 not_found. For the page a sign-up link opens: the address it was mailed to and when it stops working. It changes nothing, so opening the link uses nothing up. Needs no credential, but must come from a page of the address it is sent to, as JSON; a token is refused, and so is a browser signed in to any account. Every code that cannot be used gets the one answer signup_invalid. A network may look up and use sign-up links ${LIMITS_SIGNUP.codeNetwork.most} times in ${LIMITS_SIGNUP.codeNetwork.windowMs / 60_000} minutes.`,
+        operationId: "checkSignup",
+        security: [],
+        requestBody: { required: true, content: json(ref("SignupCheck")) },
+        responses: {
+          "200": answer("The sign-up link.", ref("SignupFound")),
+          "400": refusal("bad_request: the body is not a JSON object sent as application/json. credentials_not_allowed: the request carries a token.", "bad_request", "credentials_not_allowed"),
+          "403": refusal("The request did not come from a page of this address.", "bad_origin"),
+          "404": refusal("The link cannot be used: unknown, already used or expired. They cannot be told apart.", "signup_invalid"),
+          "409": refusal("signed_in: the browser is signed in; sign out first. has_account: the address has an account by now; sign in instead.", "signed_in", "has_account"),
+          "429": { description: "Too many tries from this network. Nothing was looked at.", headers: retryAfter, content: json(refusalSchema("rate_limited")) },
+        },
+      },
+    },
+    "/api/v1/signup/complete": {
+      post: {
+        tags: ["Accounts"],
+        summary: "Make an account from a sign-up link",
+        description: "Only with SIGNUP=open; elsewhere 404 not_found. Makes the account the link is for, with the username chosen, exactly as accepting an invite does: the address, an empty workspace of its own named after the username, and a session, at once, and sets the session cookie. It is all made together or not at all, and of two requests for one address (two links, or one link twice) only one makes an account. Once the site has made as many accounts today as its SIGNUP_DAILY_LIMIT allows, it answers signup_paused and makes nothing. A refused request uses nothing up. Needs no credential, but must come from a page of the address it is sent to, as JSON; a token is refused, and so is a browser signed in to any account. The answer never repeats the code.",
+        operationId: "completeSignup",
+        security: [],
+        requestBody: { required: true, content: json(ref("SignupComplete")) },
+        responses: {
+          "200": { ...answer("The account is made, and this browser is signed in to it.", ref("Ok")), headers: setCookie("The session cookie: host-only, Secure, HttpOnly and SameSite=Lax.") },
+          "400": refusal("bad_request: the body is not a JSON object sent as application/json. credentials_not_allowed: the request carries a token. bad_username: the username breaks the rule. reserved_username: the username is one the site holds back. A link that cannot be used answers 404 whatever the username.", "bad_request", "credentials_not_allowed", "bad_username", "reserved_username"),
+          "403": refusal("The request did not come from a page of this address.", "bad_origin"),
+          "404": refusal("The link cannot be used: unknown, already used or expired. They cannot be told apart.", "signup_invalid"),
+          "409": refusal("signed_in: the browser is signed in; sign out first. has_account: the address has an account by now; sign in instead. username_taken: another account has the username; choose another. signup_paused: the site has made as many accounts today as it takes; try again tomorrow. Nothing was made.", "signed_in", "has_account", "username_taken", "signup_paused"),
+          "429": { description: "Too many tries from this network. Nothing was looked at.", headers: retryAfter, content: json(refusalSchema("rate_limited")) },
         },
       },
     },

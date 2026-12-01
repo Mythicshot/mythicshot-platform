@@ -1281,6 +1281,21 @@ DOWNLOAD_URL=https://downloads.example.com/mythicshot/
 
 **How to tell it worked:** the Account page shows the card "Mythicshot for Windows" with "Open the download page". A value that cannot be used never stops the app: the card is not shown, and `docker compose logs app` has the line `download page: off, because DOWNLOAD_URL is not a usable https address. The site runs; the dashboard shows no download link.` To take the link away, remove the line and recreate the container.
 
+### Open sign-up
+
+By default the site is invite-only. To let anyone make an account from the sign-in page with their email address (see [Open sign-up](../README.md#open-sign-up) in the README), add these lines to `.env`, then recreate the container as above. Mail must be on, or nobody gets a link.
+
+```text
+SIGNUP=open
+SIGNUP_DAILY_LIMIT=200
+```
+
+`SIGNUP_DAILY_LIMIT` is the most accounts sign-up makes in a day (UTC); leave it out for 200, or set `0` to pause sign-up. Both routes hand them on: the direct stack passes the whole `.env`, and the tunnel stack names both among the settings it passes. A tunnel install set up before this version runs `sudo bash install.sh install` once before they take effect: `update` does not rewrite the stack file.
+
+**How to tell it worked:** the sign-in page says "Sign in or sign up" and no longer says the site is invite-only. A value the app cannot use never stops it: the site stays invite-only (or the limit is 200), and `docker compose logs app` shows `signup: invite-only, because SIGNUP is neither invite nor open. The site runs; nobody can sign up without an invite.` or `signup: SIGNUP_DAILY_LIMIT is not a whole number from 0 to 100000, so it is 200. The site runs.` To go back to invite-only, remove the line `SIGNUP=open` and recreate the container; accounts made meanwhile stay. Behind a proxy, set `CLIENT_ADDRESS_HEADER` so the per-network limit knows each visitor's address; without it only the per-address limits and the site-wide caps apply.
+
+In the log, `signup: a network asked for more sign-up links than its limit; none was sent` and `signup: the hourly limit of sign-up mails was reached; none was sent` say a limit held a mail back, and `mail: a sign-up mail could not be sent` with a word in brackets is read as the sign-in mail's line below.
+
 ### Link the logo to your home page
 
 The mark and the name "Mythicshot" at the top of the dashboard, the sign-in pages and the invite page can be one link to your site's home page (see [The brand and the home page](../README.md#the-brand-and-the-home-page) in the README). Add a line to `.env` with that page's `https://` address, then recreate the container as above. Both routes hand it on: the direct stack passes the whole `.env`, and the tunnel stack names `HOME_URL` among the settings it passes. The address rule is in [Settings](../README.md#settings) in the README.
@@ -1350,6 +1365,7 @@ It prints the last rows, oldest first: 20 without `--last`, and at most 1000. Ea
 | `invite_sent` | The admin invited an address; the subject is the invite, and the detail says whether it replaced an open invite to the same address, `{"replaced":1}`, or not, `{"replaced":0}`. The address is not recorded |
 | `invite_resent` | The admin sent an invite again with a new link; the subject is the invite |
 | `invite_cancelled` | The admin cancelled an invite; the subject is the invite |
+| `signup_completed` | Someone followed a sign-up link and made an account (`SIGNUP=open`); the account and the workspace are the new ones. A `signin` row for the new session comes with it. The address is not recorded |
 | `invite_accepted` | An invite was accepted and its account made; the account and the workspace are the new ones, and the subject is the invite. A `signin` row for the new session comes with it |
 | `account_disabled` | The admin disabled an account; the account is the admin, the subject the disabled account. On a site with billing a disable does not cancel the workspace's subscription (it can be undone); only deleting the account does |
 | `account_enabled` | The admin enabled a disabled account again; the account is the admin, the subject the enabled account |

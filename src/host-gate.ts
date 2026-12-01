@@ -186,6 +186,10 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   // the new account in, so both live where the session cookie does, as signing in does.
   "POST /api/v1/invite/check": "app",
   "POST /api/v1/invite/accept": "app",
+  // Open sign-up's two requests (src/signup.ts), registered only with SIGNUP=open: making the account
+  // signs it in, so both live where the session cookie does, as an invite's do.
+  "POST /api/v1/signup/check": "app",
+  "POST /api/v1/signup/complete": "app",
   // A visitor proving an address (src/viewers.ts): the viewer cookie belongs to the tours
   // address alone, where tours are shown, so none of these answers on the app or img address.
   "POST /api/v1/view/request": "tours",
@@ -217,6 +221,9 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   // they live where the session cookie does.
   "GET /invite": "app",
   "GET /invite/invite.js": "app",
+  // The page a sign-up link opens and its script (src/signin/signup-page.ts), only with SIGNUP=open.
+  "GET /signup": "app",
+  "GET /signup/signup.js": "app",
 
   // The dashboard (src/dash/), on the app address where the session cookie lives. The
   // tours address sends / on to the app address, which then sends a person to /tours or

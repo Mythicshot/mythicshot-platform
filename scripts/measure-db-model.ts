@@ -481,6 +481,9 @@ export const TABLE_PLAN: Record<string, TablePlan> = {
   connect_key: { kind: "site", why: "one row, written by migration 0011: the key user codes are digested with" },
   terms_version: { kind: "site", why: "the published versions of the terms, with their full text" },
   invite: { kind: "site", why: "open invites of the whole site (capped at 100, accepted ones deleted)" },
+  // Open sign-up (migration 0043, src/signup.ts): links to addresses with no account, 15 minutes each and swept a day later.
+  signup_code: { kind: "window", windowDays: 1, why: "sign-up links of SIGNUP=open; swept a day after their 15 minutes run out" },
+  trial_used: { kind: "grows", why: "one keyed digest per address whose account was deleted while on a trial; never deleted" },
   connect_request: { kind: "transient", why: "a desktop connection in progress: 10 minutes, then swept" },
   publish_job: { kind: "transient", why: "a publish in progress: deleted at its commit" },
   publish_forget: { kind: "transient", why: "steps the web editor marked as hiding something, cleared by the next publish" },

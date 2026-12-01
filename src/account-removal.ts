@@ -45,6 +45,7 @@ import { abortUpload } from "./uploads.ts";
 import { BRAND_LOGO_KEY_SQL, beforeBrandToo } from "./workspace-brand.ts";
 import { beforeDirectToo, removeWorkspacePuts } from "./direct-record.ts";
 import { usageOf } from "./usage.ts";
+import { trialAddressHash, trialUsedStatement } from "./signup.ts";
 
 /** Tours one batch of a delete removes as rows (each recorded with its files, as a tour's own delete does). */
 export const TOURS_PER_BATCH = 5;
@@ -200,6 +201,11 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
     { sql: "DELETE FROM invite WHERE email = ?", params: [t.email] },
     { sql: "UPDATE invite SET invited_by = NULL WHERE invited_by = ?", params: [uid] },
   ];
+  // One trial per address (open sign-up, src/signup.ts; migration 0043): with billing on, a workspace
+  // made on a trial leaves a keyed digest of its address and when the trial started, never the
+  // address, so signing up again gives an account whose trial is over. Without billing nothing.
+  const trialHash = await trialAddressHash(deps.config, t.email);
+  const trial: Stmt[] = trialHash === null ? [] : [trialUsedStatement(trialHash, ws)];
   // Wherever the private store is object storage (directObjectsOf: the Worker always, Node with its files
   // on R2, signing settings or not), the rows of upload addresses (migration 0034) are left too: each is
   // removed with its file before (removeWorkspacePuts), so none may be left. Only on a site whose files
@@ -235,6 +241,8 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
       { sql: "DELETE FROM storage_mail WHERE workspace_id = ?", params: [ws] },
       // The record of its upload addresses (migration 0034), before the workspace it names.
       ...(direct ? [{ sql: "DELETE FROM direct_put WHERE workspace_id = ?", params: [ws] }] : []),
+      // Its trial, if it had one, read from the workspace before it goes (migration 0043).
+      ...trial,
       { sql: "DELETE FROM workspace WHERE id = ?", params: [ws] },
     ];
   };
