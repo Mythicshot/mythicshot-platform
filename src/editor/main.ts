@@ -148,7 +148,8 @@ const hooks = {
   state: () => {
     // After the hooks above, so the line knows why the queue stopped.
     void Promise.resolve().then(showState);
-    if (saver !== null && !saver.busy()) {
+    // A publish waiting for the saves goes on once they are done, or stopped (it then says so).
+    if (saver !== null && (!saver.busy() || saver.state() === "stopped")) {
       const w = idleWaiters;
       idleWaiters = [];
       w.forEach((f) => f());
