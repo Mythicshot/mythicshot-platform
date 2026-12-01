@@ -1,10 +1,11 @@
 // Billing against what Stripe's sandbox really sent (0.1.59): the client secret of an embedded
 // checkout is long and percent-encoded, the notices of a payment come in Stripe's own order, a
 // cancellation in the portal sets cancel_at and leaves the flag false, an answer the platform
-// refuses for its shape leaves a trace for the admin, and the configured price is checked once.
+// refuses for its shape leaves a trace for the admin, and the prices are read when needed.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
-import { BILLING_PATHS, checkPrice, priceCheckOf } from "../src/billing.ts";
+import { BILLING_PATHS, priceSummaryOf } from "../src/billing.ts";
+import { PRICE_CACHE_MS, pricesOf } from "../src/billing-prices.ts";
 import type { Deps } from "../src/ports.ts";
 import { send, type Json } from "./bundle.ts";
 import { BILLING, CS, REAL, SECRET, eventOf, notify, sessionOf, withBilling } from "./fake-stripe.ts";
@@ -128,22 +129,32 @@ describe("the shapes Stripe really sends", () => {
   });
 });
 
-describe("the configured price is checked once", () => {
-  it("ok, could not be checked, or a definite no such price; the admin's summary says which", async () => {
+describe("the prices are read when they are needed, never at the start", () => {
+  it("the admin's summary says what the last read found: not checked, ok, could not be checked, or no monthly price", async () => {
     const s = await site();
-    expect(await checkPrice(s.deps)).toBe("ok");
-    expect(s.stripe.to(`/v1/prices/${BILLING.priceId}`)).toHaveLength(1);
     let summary = await send(s.deps, "GET", "/api/v1/admin/summary", { headers: await h(s.deps, s.admin.userId) });
+    expect(summary.json.billing_price).toBe("not_checked");
+    expect(s.stripe.calls).toEqual([]);
+    await pricesOf(s.deps);
+    expect(s.stripe.to(`/v1/prices/${BILLING.priceId}`)).toHaveLength(1);
+    summary = await send(s.deps, "GET", "/api/v1/admin/summary", { headers: await h(s.deps, s.admin.userId) });
     expect(summary.json.billing_price).toBe("ok");
+    expect(priceSummaryOf(s.deps.config)).toBe("ok");
     s.stripe.price = "forbidden";
-    expect(await checkPrice(s.deps)).toBe("could_not_check");
+    s.advance(PRICE_CACHE_MS + 1);
+    await pricesOf(s.deps);
+    expect(priceSummaryOf(s.deps.config)).toBe("could_not_check");
+    s.stripe.price = "ok";
     s.stripe.down = true;
-    expect(await checkPrice(s.deps)).toBe("could_not_check");
+    s.advance(PRICE_CACHE_MS + 1);
+    await pricesOf(s.deps);
     s.stripe.down = false;
     summary = await send(s.deps, "GET", "/api/v1/admin/summary", { headers: await h(s.deps, s.admin.userId) });
     expect(summary.json.billing_price).toBe("could_not_check");
+    vi.spyOn(console, "error").mockImplementation(() => {});
     s.stripe.price = "missing";
-    expect(await checkPrice(s.deps)).toBe("missing");
-    expect(priceCheckOf(s.deps.config)).toBe("missing");
+    s.advance(PRICE_CACHE_MS + 1);
+    await pricesOf(s.deps);
+    expect(priceSummaryOf(s.deps.config)).toBe("missing");
   });
 });

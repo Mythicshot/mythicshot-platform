@@ -8,13 +8,15 @@
 // column at the card's width, its own expired screen), which only a browser with Stripe shows.
 import vm from "node:vm";
 import { describe, expect, it } from "vitest";
-import { SUBSCRIBE_HTML, SUBSCRIBE_JS } from "../src/dash/billing.ts";
+import { PRICES_UNKNOWN, SUBSCRIBE_JS, subscribeHtml } from "../src/dash/billing.ts";
+
+const SUBSCRIBE_HTML = subscribeHtml({ monthly: "$7 a month" });
 import { DASH_CSS } from "../src/dash/style.ts";
 
 type Box = { classes: Set<string>; mountedAt: number | null };
 
 /** Runs the Subscribe page's script with Stripe answering as `stripe` says and the server as `answer`. */
-async function run(opts: { stripe: "missing" | "mounts" | "rejects" | "throws"; answer: "ok" | "error" | "network" }) {
+async function run(opts: { stripe: "missing" | "mounts" | "rejects" | "throws"; answer: "ok" | "error" | "network" | "unknown"; noBox?: boolean }) {
   const box: Box = { classes: new Set(["checkout"]), mountedAt: null };
   const line = { textContent: "", hidden: true };
   const events: string[] = [];
@@ -24,7 +26,8 @@ async function run(opts: { stripe: "missing" | "mounts" | "rejects" | "throws"; 
     contains: (c: string) => box.classes.has(c),
   };
   const checkoutEl = { id: "checkout", classList };
-  const document = { getElementById: (id: string) => (id === "checkout" ? checkoutEl : id === "subscribe-message" ? line : null) };
+  const document = { getElementById: (id: string) => (id === "checkout" ? (opts.noBox === true ? null : checkoutEl) : id === "subscribe-message" ? line : null) };
+  let asked = 0;
   const window: Record<string, unknown> = {};
   if (opts.stripe !== "missing") {
     window.Stripe = () => ({
@@ -38,15 +41,23 @@ async function run(opts: { stripe: "missing" | "mounts" | "rejects" | "throws"; 
   const Dash = {
     start: (fn: () => void) => fn(),
     failure: () => "FAILED",
-    api: () =>
-      opts.answer === "network"
+    api: () => {
+      asked += 1;
+      return opts.answer === "network"
         ? Promise.reject(new Error("offline"))
-        : Promise.resolve(opts.answer === "ok" ? { status: 200, data: { client_secret: "cs_x_secret_y", publishable_key: "pk_x" } } : { status: 500, data: { error: "internal" } }),
+        : Promise.resolve(
+            opts.answer === "ok"
+              ? { status: 200, data: { client_secret: "cs_x_secret_y", publishable_key: "pk_x" } }
+              : opts.answer === "unknown"
+                ? { status: 503, data: { error: "prices_unknown", detail: "x" } }
+                : { status: 500, data: { error: "internal" } },
+          );
+    },
   };
   const ctx = vm.createContext({ window, document, Dash, Promise });
   vm.runInContext(SUBSCRIBE_JS, ctx);
   for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
-  return { box, line, events };
+  return { box, line, events, asked };
 }
 
 describe("the Subscribe page's box for Stripe's form", () => {
@@ -75,6 +86,15 @@ describe("the Subscribe page's box for Stripe's form", () => {
       expect(events, JSON.stringify(opts)).not.toContain("add mounted");
       expect([line.hidden, line.textContent], JSON.stringify(opts)).toEqual([false, "FAILED"]);
     }
+  });
+
+  it("a checkout refused while the prices are not known shows the page's plain sentence; a page with no box asks nothing", async () => {
+    const unknown = await run({ stripe: "mounts", answer: "unknown" });
+    expect([unknown.line.hidden, unknown.line.textContent]).toEqual([false, PRICES_UNKNOWN]);
+    expect([...unknown.box.classes]).toEqual(["checkout"]);
+    const none = await run({ stripe: "mounts", answer: "ok", noBox: true });
+    expect(none.asked).toBe(0);
+    expect(none.events).toEqual([]);
   });
 
   it("the stylesheet draws the card only on the framed box: centred, 480px at most, the page's border, white inside", () => {

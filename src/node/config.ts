@@ -109,10 +109,10 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
   if (!hosts.ok) throw new Error(hosts.problem);
   const allowance = allowanceFromSetting(env.STORAGE_ALLOWANCE_BYTES);
   if (!allowance.ok) throw new Error(allowance.problem);
-  // Billing: all four settings, or none of it. A setting of the wrong shape stops the start
+  // Billing: all three settings, or none of it. A setting of the wrong shape stops the start
   // with a line that names it and never its value. Read by name: env.STRIPE_API_KEY,
-  // env.STRIPE_WEBHOOK_SECRET, env.STRIPE_PRICE_ID, env.STRIPE_PUBLISHABLE_KEY, and the optional
-  // yearly price beside them, env.STRIPE_PRICE_ID_YEARLY, and the optional Personal plan's price, env.STRIPE_PRICE_ID_PERSONAL.
+  // env.STRIPE_WEBHOOK_SECRET, env.STRIPE_PUBLISHABLE_KEY, and the optional price overrides beside
+  // them, env.STRIPE_PRICE_ID, env.STRIPE_PRICE_ID_YEARLY and env.STRIPE_PRICE_ID_PERSONAL.
   const billing = billingFromSettings({
     STRIPE_API_KEY: env.STRIPE_API_KEY,
     STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET,

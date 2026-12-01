@@ -10,7 +10,7 @@
 // Six mails, five distinct texts: the 30-day and the 7-day mail of a trial and of an ended
 // subscription (the ended 7-day mail without "and the links to them stop working", approved by the
 // owner on 2026-11-24), and the 1-day mail, the same for both.
-import { BOTH_PRICES_WORDS, DAY, SUBSCRIBE_PATH, personalOfferWords } from "./billing-rules.ts";
+import { DAY, SUBSCRIBE_PATH, essentialsPriceWords, personalOfferWords, type Offer } from "./billing-rules.ts";
 import type { Mail } from "./mail.ts";
 import { fullDate, type WarningStage } from "./removal-rules.ts";
 
@@ -30,17 +30,22 @@ function isOrigin(origin: unknown): origin is string {
  * Error("bad origin"), and the sweep sends nothing then. For a trial the 30-day mail names the
  * day before the removal day as the trial's end ("If you haven't subscribed by then"): the
  * trial's own end when the mail went on time, and never a day the content is gone by.
- * `yearly` (0.1.76): the site sells the yearly price too (STRIPE_PRICE_ID_YEARLY), and the line
- * that names the price names both, in the owner's approved words; without it every mail is the
- * one of before, byte for byte. `personal`: the site sells the Personal plan too
- * (STRIPE_PRICE_ID_PERSONAL), and that line names every plan on sale with its prices and its
- * allowance instead (personalOfferWords); without it the mails are those of before.
+ * `offer`: the plans on sale with the prices Stripe gives (src/billing-prices.ts), never a
+ * constant. The line that names the price names the monthly one, both Essentials prices where the
+ * yearly one is sold too (the owner's approved words), or every plan with its prices and its
+ * allowance where the Personal plan is sold (personalOfferWords). With none (the prices not known
+ * when the mail goes) the line names no amount.
  */
-export function warningMail(to: string, w: WarningOf, origin: string, yearly = false, personal = false): Mail {
+export function warningMail(to: string, w: WarningOf, origin: string, offer: Offer | null = null): Mail {
   if (!isOrigin(origin)) throw new Error("bad origin");
-  // UNAPPROVED wording (the line with the Personal plan, parallel to the approved one that names both prices)
-  const keep = personal ? `To keep them, subscribe to ${personalOfferWords(yearly)}: ${origin}${SUBSCRIBE_PATH}` : yearly ? `To keep them, subscribe for ${BOTH_PRICES_WORDS}: ${origin}${SUBSCRIBE_PATH}` : null;
   const subscribe = `${origin}${SUBSCRIBE_PATH}`;
+  // UNAPPROVED wording (the line with the Personal plan, parallel to the approved one that names both prices, and the line with no amount)
+  const keep =
+    offer === null
+      ? `To keep them, subscribe: ${subscribe}`
+      : offer.personal !== undefined
+        ? `To keep them, subscribe to ${personalOfferWords(offer)}: ${subscribe}`
+        : `To keep them, subscribe for ${essentialsPriceWords(offer)}: ${subscribe}`;
   const download = `You can download everything in your account first: ${origin}${ACCOUNT_PATH}`;
   const removed = fullDate(w.removalAt);
   let subject: string;
@@ -49,7 +54,7 @@ export function warningMail(to: string, w: WarningOf, origin: string, yearly = f
     subject = "Your Mythicshot trial ends in 30 days";
     lines = [
       `Your trial ends on ${fullDate(w.removalAt - DAY)}. If you haven't subscribed by then, your tours, images and clips are removed and your account is closed.`,
-      keep ?? `To keep them, subscribe for $7 a month: ${subscribe}`,
+      keep,
       download,
     ];
   } else if (w.stage === 30) {
@@ -57,7 +62,7 @@ export function warningMail(to: string, w: WarningOf, origin: string, yearly = f
     subject = "Your Mythicshot content is removed in 30 days";
     lines = [
       `Your subscription ended on ${fullDate(w.endedAt)}. On ${removed} your tours, images and clips are removed and your account is closed.`,
-      keep ?? `To keep them, subscribe for $7 a month: ${subscribe}`,
+      keep,
       download,
     ];
   } else if (w.stage === 7) {
@@ -65,7 +70,7 @@ export function warningMail(to: string, w: WarningOf, origin: string, yearly = f
     lines = [
       // An ended subscription's links came down 60 days earlier, so its mail drops that clause (owner, 2026-11-24).
       w.kind === "trial" ? `On ${removed} your tours, images and clips are removed and the links to them stop working.` : `On ${removed} your tours, images and clips are removed.`,
-      keep ?? `To keep them, subscribe for $7 a month: ${subscribe}`,
+      keep,
       "If you'd rather leave, there's nothing you need to do.",
       download,
     ];

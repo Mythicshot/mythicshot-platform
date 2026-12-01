@@ -25,6 +25,7 @@ Examples use `tours.example.com` for the platform's address, `203.0.113.10` and 
 - [11. Uninstall](#11-uninstall)
 - [Behind a Cloudflare Tunnel](#behind-a-cloudflare-tunnel)
 - [Two addresses](#two-addresses)
+- [Billing prices](#billing-prices)
 - [Accounts and mail](#accounts-and-mail)
 - [Troubleshooting by symptom](#troubleshooting-by-symptom)
 - [Pages this runbook relies on](#pages-this-runbook-relies-on)
@@ -405,9 +406,11 @@ Keeping Debian and Docker patched is yours to do, for example with `apt-get upda
 
 ### Going back to an earlier version
 
-Going back below the version with the Personal plan on a site that sells it: remove `STRIPE_PRICE_ID_PERSONAL` first, restart and wait 35 minutes, so every Personal checkout has expired. The older version reads a Personal subscriber as a monthly Essentials one: 5 GB, and "$7 a month" in the plan's title, while Stripe keeps charging $36 a year. Coming forward again, a Personal subscriber the older version took a notice for reads as Essentials (the larger allowance) until the next notice or read-back from Stripe stores its plan again.
+Going back below the version that finds prices by their lookup keys, on a site with billing: older versions need `STRIPE_PRICE_ID` (with `STRIPE_PRICE_ID_YEARLY` and `STRIPE_PRICE_ID_PERSONAL` for the plans they sell) and check each price's amount against the one their pages state (7.00 USD a month, 70.00 USD a year, 36.00 USD a year). Before going back, set those settings to the ids of the prices that carry the lookup keys; a price of another amount is not sold by the older version.
 
-Going back below 0.1.76 on a site that sells the yearly price: remove `STRIPE_PRICE_ID_YEARLY` first, restart and wait 35 minutes, so every checkout made for a plan has expired. The older version offers the open pending checkout again whatever its plan, so a person who chose monthly could be shown a yearly checkout still open. Yearly subscribers keep paying their yearly price at Stripe; the older version's Account page shows them "$7 a month" in the plan's title.
+Going back below the version with the Personal plan on a site that sells it: remove `STRIPE_PRICE_ID_PERSONAL` first, restart and wait 35 minutes, so every Personal checkout has expired. The older version reads a Personal subscriber as a monthly Essentials one: 5 GB, and the monthly price in the plan's title, while Stripe keeps charging the Personal price. Coming forward again, a Personal subscriber the older version took a notice for reads as Essentials (the larger allowance) until the next notice or read-back from Stripe stores its plan again.
+
+Going back below 0.1.76 on a site that sells the yearly price: remove `STRIPE_PRICE_ID_YEARLY` first, restart and wait 35 minutes, so every checkout made for a plan has expired. The older version offers the open pending checkout again whatever its plan, so a person who chose monthly could be shown a yearly checkout still open. Yearly subscribers keep paying their yearly price at Stripe; the older version's Account page shows them the monthly price in the plan's title.
 
 Going back to a version before 0.1.38 is refused once a tour is restricted: on cPanel, `cpanel.sh` refuses it (unless `--no-restricted-tours-checked-by-hand` states that someone checked by hand, and only when it cannot read the database). On this route nothing checks it for you before you start an earlier image: only the database stands in the way, whose triggers make an earlier version's publish or rename of a restricted tour fail instead of making it public. Version 0.1.38 brings who may view a tour. A version before it does not know that setting, so once any tour has been made `people` or `me`, or is being changed to or from that, never start an earlier image on the same data: it could show that tour to anyone.
 
@@ -1171,6 +1174,44 @@ sudo bash install.sh install
 ### Two addresses on the other routes
 
 The server guides in [docs/hosting](hosting/README.md) install through this runbook, so this section holds for them as it is. The [Fly.io guide](hosting/fly.md) does not use `install.sh`, and its steps for two addresses wait for a later version. Shared cPanel hosting has its own steps, in [A second address for the app](hosting/cpanel.md#14-a-second-address-for-the-app), and so has Cloudflare, in [Two addresses](runbook-cloudflare.md#two-addresses) of that runbook.
+
+## Billing prices
+
+Only for a site with billing (the three Stripe settings `STRIPE_API_KEY`, `STRIPE_WEBHOOK_SECRET` and `STRIPE_PUBLISHABLE_KEY`; see [Billing](../README.md#billing-optional) in the README). The prices are not settings: each plan is sold at the active price in Stripe that carries the plan's lookup key, and the site reads them from Stripe, never at its start.
+
+| Plan | Lookup key |
+|---|---|
+| Essentials, monthly (required: without it nothing is sold) | `mythicshot_essentials_monthly` |
+| Essentials, yearly (optional: without it there is no yearly choice) | `mythicshot_essentials_yearly` |
+| Personal (optional: without it there is no Personal plan) | `mythicshot_personal_yearly` |
+
+The restricted key `STRIPE_API_KEY` needs Prices: read for this.
+
+### Give a price its lookup key
+
+1. In Stripe's dashboard, in the same mode as `STRIPE_API_KEY` (test or live), open the plan's product and its price.
+2. Edit the price, fill in the plan's lookup key from the table above, and save. Through Stripe's API it is the price's `lookup_key`.
+3. The price must be active, recurring, of one amount per unit (not tiered, not metered), and billed one period at a time: a month for the monthly price, a year for the other two.
+
+**How to tell it worked:** within 10 minutes the Subscribe page (`/billing/subscribe`) shows the price's amount, and the Admin page's summary request (`GET /api/v1/admin/summary`) answers `billing_price: "ok"`.
+
+### Change a price
+
+1. In Stripe, create the new price on the same product.
+2. Set the plan's lookup key on the new price and choose to transfer it from the old one (`transfer_lookup_key=true` through the API). The old price then has no key.
+3. Nothing to do on the site: no setting, no restart. Within 10 minutes every page and mail states the new amount, and new checkouts use the new price. A checkout started with the old price a moment before the change, if you archive that price, is refused by Stripe; the site then reads the prices again at once and makes the checkout with the new one.
+
+Existing subscribers stay on their old price at Stripe and keep their plan. If they should pay the new price, move their subscriptions in Stripe.
+
+**How to tell it worked:** the Subscribe page shows the new amount within 10 minutes.
+
+### When the page says prices can't be loaded
+
+The Subscribe page says "Prices can't be loaded right now. Try again in a few minutes." and shows no payment form while the site cannot read the monthly price: Stripe could not be reached (it asks again after 30 seconds at the earliest), or no active price carries `mythicshot_essentials_monthly` in the key's mode. Everything else keeps working. Look in the app's log for a line that starts with `billing:`: it names the lookup key or the setting, never a value. The Admin page's summary request answers `billing_price: "missing"` when Stripe answered without a monthly price, `"could_not_check"` when it gave no answer.
+
+### Sites that name their prices
+
+`STRIPE_PRICE_ID`, `STRIPE_PRICE_ID_YEARLY` and `STRIPE_PRICE_ID_PERSONAL`, the settings of earlier versions, are optional overrides: a price one of them names is that plan's price, and no lookup is made for it, so a site set up with them keeps working unchanged. A price change on such a site still needs its setting changed. To change prices in Stripe alone, give the prices their lookup keys first, then remove those settings from the site's settings and restart.
 
 ## Accounts and mail
 

@@ -1,27 +1,31 @@
-// The rules of billing (0.1.57, Plan 2l items 1, 2, 3 and 9): the four settings that switch it
-// on, the plan's and the trial's allowances, and where a workspace stands. Pure: it imports
-// nothing, so src/usage.ts (which every upload loads) and the settings of both targets can use
-// it whatever the order the modules load in. The routes are in src/billing.ts.
+// The rules of billing (0.1.57, Plan 2l items 1, 2, 3 and 9): the three settings that switch it
+// on, the plans and their prices as Stripe gives them, the plan's and the trial's allowances, and
+// where a workspace stands. Pure: it imports nothing, so src/usage.ts (which every upload loads)
+// and the settings of both targets can use it whatever the order the modules load in. The routes
+// are in src/billing.ts; the prices are read from Stripe by src/billing-prices.ts.
 //
-// Billing exists only when all four settings are present: STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET,
-// STRIPE_PRICE_ID and STRIPE_PUBLISHABLE_KEY. With any of them missing `config.billing` is
-// absent, and nothing in this file changes anything: the allowance is the one of the version
-// before it, byte for byte, no route of src/billing.ts is registered, and no workspace is ever
-// read-only.
+// Billing exists only when all three settings are present: STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET
+// and STRIPE_PUBLISHABLE_KEY. With any of them missing `config.billing` is absent, and nothing in
+// this file changes anything: the allowance is the one of the version before it, byte for byte,
+// no route of src/billing.ts is registered, and no workspace is ever read-only.
 //
-// Beside the four, STRIPE_PRICE_ID_YEARLY (0.1.76) is optional: with it the plan is sold at a yearly
-// price too (yearlyOffered), without it at the monthly price only, as before. Without it two things
-// still differ from the version before, neither of them shown: the shared stylesheet holds the
-// choice's .plan-* rules, and an existing subscription's record takes subscription_plan 'monthly'
-// at its next notice from Stripe.
+// The prices are not settings. Each plan's price is the active price in Stripe with the plan's
+// fixed lookup key (LOOKUP_KEYS): mythicshot_essentials_monthly, mythicshot_essentials_yearly and
+// mythicshot_personal_yearly. A price change is made in Stripe alone: create the new price and
+// transfer the lookup key to it; the site reads it within PRICE_CACHE_MS (src/billing-prices.ts),
+// and a subscriber on the old price keeps it and keeps the plan stored for it. A plan whose key
+// has no active price is not sold; without the monthly Essentials price nothing is sold (the pages
+// say so plainly) though billing stays on: workspaces keep their trials and subscriptions, and the
+// notices are taken. The start never asks Stripe, so whether a price exists is known only once a
+// page or a checkout has asked (the admin's summary says what was found).
 //
-// Beside them, STRIPE_PRICE_ID_PERSONAL is optional too: with it a second plan, Mythicshot
-// Personal, is sold at a yearly price of its own (personalOffered), with an allowance of
-// PERSONAL_BYTES in place of PLAN_BYTES; without it no Personal plan is sold and nothing shown or
-// charged changes. A subscription stored as Personal while the setting was there keeps its plan,
-// its name and its allowance once the setting is removed, as a yearly one keeps its title. Its
-// mark is a column of its own (subscription_plan_personal, migration 0030), read with
-// subscription_plan as one plan (BILLING_COLUMNS_SQL, PLAN_SQL).
+// The three price settings of before, STRIPE_PRICE_ID, STRIPE_PRICE_ID_YEARLY (0.1.76) and
+// STRIPE_PRICE_ID_PERSONAL, stay as optional overrides: a price a setting names is that plan's
+// price, and no lookup is made for it, so an install set up with them works unchanged. Mythicshot
+// Personal is a second plan with an allowance of PERSONAL_BYTES in place of PLAN_BYTES. A
+// subscription stored as Personal keeps its plan, its name and its allowance once the plan is
+// sold no more. Its mark is a column of its own (subscription_plan_personal, migration 0030), read
+// with subscription_plan as one plan (BILLING_COLUMNS_SQL, PLAN_SQL).
 //
 // With billing on, a workspace stands in one of these places (standingOf), in this order:
 // - subscribed: Stripe says `active`, `trialing` or `past_due` (Stripe retries a failed renewal
@@ -54,48 +58,128 @@ export const RETURN_PATH = "/billing/return";
 
 /** The plan's name, as the approved screens write it. */
 export const PLAN_NAME = "Mythicshot Essentials";
-/** The Personal plan's name, price and allowance, as the approved design states them: sold only with STRIPE_PRICE_ID_PERSONAL. */
+/** The Personal plan's name and allowance, as the approved design states them: sold only while it has a price. */
 export const PERSONAL_PLAN_NAME = "Mythicshot Personal";
-export const PERSONAL_PRICE_WORDS = "$36 a year";
 /** 1 GiB: the allowance of a workspace subscribed to the Personal plan, so "1 GB" on the dashboard is never less. */
 export const PERSONAL_BYTES = 1_073_741_824;
-/** The plan's two prices as the approved screens write them: monthly (always sold), and yearly (only with STRIPE_PRICE_ID_YEARLY). */
-export const MONTHLY_PRICE_WORDS = "$7 a month";
-export const YEARLY_PRICE_WORDS = "$70 a year";
-/**
- * What each price must be at Stripe for the words above to be true (0.1.76): the start-up check
- * (checkPrice, src/billing.ts) asks for each configured price, and one Stripe definitely says is
- * otherwise is sold no more (checkoutsRefused, yearlyRefused), with a line in the log; the site
- * keeps running. The words are constants of the product, the same on every install, so the
- * prices are too.
- */
-export const PRICE_EXPECTED = {
-  monthly: { interval: "month", intervalCount: 1, unitAmount: 700, currency: "usd", usageType: "licensed", billingScheme: "per_unit" },
-  yearly: { interval: "year", intervalCount: 1, unitAmount: 7000, currency: "usd", usageType: "licensed", billingScheme: "per_unit" },
-  personal: { interval: "year", intervalCount: 1, unitAmount: 3600, currency: "usd", usageType: "licensed", billingScheme: "per_unit" },
-} as const;
-/** Both prices in one phrase (approved by the owner), where a sentence names the price and both are sold. */
-export const BOTH_PRICES_WORDS = `${MONTHLY_PRICE_WORDS} or ${YEARLY_PRICE_WORDS}`;
 
 /**
- * Every plan on sale in one phrase, where a sentence names the prices and the Personal plan is
- * sold: each plan by its name, its price or prices and its allowance. `yearly`: the yearly price is
- * sold too.
- */
-export function personalOfferWords(yearly: boolean): string {
-  // UNAPPROVED wording
-  return `${PERSONAL_PLAN_NAME} for ${PERSONAL_PRICE_WORDS} (1 GB) or ${PLAN_NAME} for ${yearly ? BOTH_PRICES_WORDS : MONTHLY_PRICE_WORDS} (5 GB)`;
-}
-
-/**
- * Which of the site's prices a subscription is on (0.1.76): "monthly" (STRIPE_PRICE_ID),
- * "yearly" (STRIPE_PRICE_ID_YEARLY) or "personal" (STRIPE_PRICE_ID_PERSONAL, the Personal plan).
- * Stored on the workspace as Stripe's read-back says it (subscription_plan, migration 0027, and
- * for "personal" subscription_plan_personal, migration 0030); a subscription stored before then,
- * or of a price the settings do not name, has none and reads as the monthly plan it was.
+ * Which plan a subscription is on (0.1.76): "monthly" or "yearly" (Mythicshot Essentials at its
+ * monthly or yearly price) or "personal" (Mythicshot Personal, yearly). Stored on the workspace as
+ * Stripe's read-back says it (subscription_plan, migration 0027, and for "personal"
+ * subscription_plan_personal, migration 0030); a subscription stored before then has none and
+ * reads as the monthly plan it was.
  */
 export type Plan = "monthly" | "yearly" | "personal";
 export const PLANS = ["monthly", "yearly", "personal"] as const;
+
+/**
+ * The fixed lookup key of each plan's price in Stripe: the price the site sells a plan at is the
+ * active price that carries its key (src/billing-prices.ts). Constants of the product, the same on
+ * every install. A price change is a new price in Stripe with the key transferred to it.
+ */
+export const LOOKUP_KEYS: Readonly<Record<Plan, string>> = {
+  monthly: "mythicshot_essentials_monthly",
+  yearly: "mythicshot_essentials_yearly",
+  personal: "mythicshot_personal_yearly",
+};
+/** The billing period each plan's price must have, one period at a time. */
+export const PLAN_INTERVAL: Readonly<Record<Plan, "month" | "year">> = { monthly: "month", yearly: "year", personal: "year" };
+
+/** A plan's price as the site knows it: its id, and as Stripe gives them its amount (smallest unit), currency and period, or null where not read. */
+export type KnownPrice = { id: string; amount: number | null; currency: string | null; interval: "month" | "year" | null };
+/** A price whose amount, currency and period are known: one the pages can state. */
+export type StatedPrice = KnownPrice & { amount: number; currency: string; interval: "month" | "year" };
+/**
+ * The prices of the plans as the site knows them now. `state` "unknown" when a read of Stripe
+ * gave no definite answer, so the plans that needed it are missing from `prices`; "known" when
+ * every read did (a plan missing then has no usable price in Stripe).
+ */
+export type PriceList = { state: "known" | "unknown"; prices: Partial<Record<Plan, KnownPrice>> };
+
+/** True for a price the pages can state. */
+export function isStated(p: KnownPrice | undefined): p is StatedPrice {
+  return p !== undefined && p.amount !== null && p.currency !== null && p.interval !== null;
+}
+
+/** The order the Subscribe page offers the plans in: Personal, yearly, monthly. */
+const OFFER_ORDER = ["personal", "yearly", "monthly"] as const;
+
+/** The plans whose price is stated, in the Subscribe page's order; none without the monthly one (it is required). */
+export function plansOnSale(list: PriceList): Plan[] {
+  if (!isStated(list.prices.monthly)) return [];
+  return OFFER_ORDER.filter((p) => isStated(list.prices[p]));
+}
+
+/** The plans a checkout may be made for (a price id known), in the same order; none without the monthly one. */
+export function plansChargeable(list: PriceList): Plan[] {
+  if (list.prices.monthly === undefined) return [];
+  return OFFER_ORDER.filter((p) => list.prices[p] !== undefined);
+}
+
+/** The plan whose price in this list has this id, or null. */
+export function planOfPriceIn(list: PriceList | null, id: string): Plan | null {
+  if (list === null) return null;
+  for (const plan of PLANS) if (list.prices[plan]?.id === id) return plan;
+  return null;
+}
+
+/**
+ * An amount as a sentence writes it, from what Stripe gives (never a constant): "$7 a month",
+ * "$9.50 a month", "€70 a year". Whole amounts have no decimals. The amount is in the currency's
+ * smallest unit, as Stripe gives it.
+ */
+export function priceWordsOf(p: { amount: number; currency: string; interval: "month" | "year" }): string {
+  const code = p.currency.toUpperCase();
+  let text: string;
+  try {
+    const digits = new Intl.NumberFormat("en-US", { style: "currency", currency: code }).resolvedOptions().maximumFractionDigits ?? 2;
+    const value = p.amount / 10 ** digits;
+    const whole = Number.isInteger(value);
+    text = new Intl.NumberFormat("en-US", { style: "currency", currency: code, minimumFractionDigits: whole ? 0 : digits, maximumFractionDigits: digits }).format(value);
+  } catch {
+    text = `${(p.amount / 100).toFixed(2)} ${code}`;
+  }
+  return `${text} a ${p.interval}`;
+}
+
+/**
+ * The plans on sale as the pages and mails state them: each price in words, and how many months
+ * of the monthly price the yearly one saves when that is a whole number of at least one (the note
+ * beside the yearly choice). offerOf gives null when nothing is on sale (prices not known right
+ * now, or no monthly price).
+ */
+export type Offer = { monthly: string; yearly?: string; personal?: string; monthsFree?: number };
+
+export function offerOf(list: PriceList): Offer | null {
+  const sale = plansOnSale(list);
+  if (sale.length === 0) return null;
+  const m = list.prices.monthly as StatedPrice;
+  const offer: Offer = { monthly: priceWordsOf(m) };
+  const y = list.prices.yearly;
+  if (sale.includes("yearly") && isStated(y)) {
+    offer.yearly = priceWordsOf(y);
+    const saved = 12 * m.amount - y.amount;
+    if (y.currency === m.currency && m.amount > 0 && saved > 0 && saved % m.amount === 0) offer.monthsFree = saved / m.amount;
+  }
+  const p = list.prices.personal;
+  if (sale.includes("personal") && isStated(p)) offer.personal = priceWordsOf(p);
+  return offer;
+}
+
+/** Both Essentials prices in one phrase (the owner's approved form, "<monthly> or <yearly>"), or the monthly one alone. */
+export function essentialsPriceWords(offer: Offer): string {
+  return offer.yearly !== undefined ? `${offer.monthly} or ${offer.yearly}` : offer.monthly;
+}
+
+/**
+ * Every plan on sale in one phrase, where a sentence names the prices and the Personal plan is
+ * sold: each plan by its name, its price or prices and its allowance.
+ */
+export function personalOfferWords(offer: Offer): string {
+  // UNAPPROVED wording
+  return `${PERSONAL_PLAN_NAME} for ${offer.personal} (1 GB) or ${PLAN_NAME} for ${essentialsPriceWords(offer)} (5 GB)`;
+}
 /** 5 GiB: the allowance of a workspace subscribed to Mythicshot Essentials, so "5 GB" on the dashboard is never less. */
 export const PLAN_BYTES = 5_368_709_120;
 /** 100 MB (1024 × 1024 × 100): the allowance of a workspace on its trial. */
@@ -136,149 +220,120 @@ export const STRIPE_STATUSES = [...LIVE_STATUSES, ...ENDED_STATUSES, "incomplete
 export type StripeStatus = (typeof STRIPE_STATUSES)[number];
 
 /**
- * The four settings, as checked at the start. The key and the signing secret are never logged,
+ * The settings, as checked at the start. The key and the signing secret are never logged,
  * answered or put in an error; the publishable key is public by design (Stripe's page in the
  * browser needs it) and is handed to the Subscribe page by the checkout route.
  */
 export type BillingSettings = {
   apiKey: string;
   webhookSecret: string;
-  priceId: string;
   publishableKey: string;
   /**
-   * The yearly price (0.1.76), from the optional STRIPE_PRICE_ID_YEARLY. Absent (the key is
-   * not there at all): the site sells the monthly price only, as before (the README lists what still differs).
+   * The three optional overrides of a plan's price (STRIPE_PRICE_ID, STRIPE_PRICE_ID_YEARLY and
+   * STRIPE_PRICE_ID_PERSONAL): a price named here is that plan's price, and no lookup is made for
+   * it. Absent (the key is not there at all): the plan's price is the one with its lookup key.
    */
+  priceId?: string;
   priceIdYearly?: string;
-  /**
-   * The Personal plan's price, from the optional STRIPE_PRICE_ID_PERSONAL. Absent (the key is not
-   * there at all): no Personal plan is sold, and the settings are those of before.
-   */
   priceIdPersonal?: string;
-  /**
-   * Set by the entries only, after the start-up price check (0.1.76), never by a setting:
-   * `checkoutsRefused` when Stripe definitely says the monthly price is not the one the pages
-   * state (no new checkout is made; everything else works), `yearlyRefused` when it says so of the
-   * yearly price, or that there is none (the site sells the monthly price only, as without the
-   * setting; a subscription already on the yearly price keeps its plan). Absent: as configured.
-   */
-  checkoutsRefused?: true;
-  yearlyRefused?: true;
-  /** Set by the entries only, as yearlyRefused is: Stripe says the Personal price is not the one the pages state, or that there is none. No Personal plan is sold. */
-  personalRefused?: true;
 };
 
-/** The names of the four settings, in the order they are checked. */
-export const BILLING_SETTINGS = ["STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_ID", "STRIPE_PUBLISHABLE_KEY"] as const;
-/** The optional fifth setting (0.1.76): the yearly price, beside the four. */
+/** The names of the three settings that switch billing on, in the order they are checked. */
+export const BILLING_SETTINGS = ["STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PUBLISHABLE_KEY"] as const;
+/** The optional overrides of the plans' prices, each beside the three. */
+export const MONTHLY_PRICE_SETTING = "STRIPE_PRICE_ID";
 export const YEARLY_PRICE_SETTING = "STRIPE_PRICE_ID_YEARLY";
-/** The optional sixth setting: the Personal plan's price, beside the four. */
 export const PERSONAL_PRICE_SETTING = "STRIPE_PRICE_ID_PERSONAL";
+/** Each plan's override setting. */
+export const PRICE_SETTING_OF = { monthly: MONTHLY_PRICE_SETTING, yearly: YEARLY_PRICE_SETTING, personal: PERSONAL_PRICE_SETTING } as const;
 /** The shape of a price id as the settings take it. */
 const PRICE_ID = /^price_[A-Za-z0-9_]{1,250}$/;
 
 const SHAPES: Record<(typeof BILLING_SETTINGS)[number], { test: (v: string) => boolean; says: string }> = {
   STRIPE_API_KEY: { test: (v) => v.startsWith("rk_") || v.startsWith("sk_"), says: "a Stripe key, which starts with rk_ (a restricted key) or sk_" },
   STRIPE_WEBHOOK_SECRET: { test: (v) => v.startsWith("whsec_"), says: "the listener's signing secret, which starts with whsec_" },
-  STRIPE_PRICE_ID: { test: (v) => v.startsWith("price_"), says: "the id of a Stripe price, which starts with price_" },
   STRIPE_PUBLISHABLE_KEY: { test: (v) => v.startsWith("pk_"), says: "a Stripe publishable key, which starts with pk_" },
 };
 
+type RawBilling = Partial<Record<(typeof BILLING_SETTINGS)[number] | (typeof PRICE_SETTING_OF)[Plan], unknown>>;
+
 /**
- * The billing settings from the four raw values. Each is trimmed. A value that is unset,
- * empty or only spaces is missing. With all four missing billing is off (`billing` null) and
- * nothing else is said; with some but not all, it is a problem naming the missing ones. The two
- * keys must be of one mode, both test or both live. A value that is present but not of its shape (or not text at all) is a
- * problem: one fixed line that names the setting and never repeats its value, for the entry to
- * refuse to start with. Nothing about a key is checked but its prefix.
+ * The billing settings from the raw values. Each is trimmed. A value that is unset, empty or only
+ * spaces is missing. With all three missing (and no price setting) billing is off (`billing`
+ * null) and nothing else is said; with some but not all, it is a problem naming the missing ones.
+ * The two keys must be of one mode, both test or both live. A value that is present but not of
+ * its shape (or not text at all) is a problem: one fixed line that names the setting and never
+ * repeats its value, for the entry to refuse to start with. Nothing about a key is checked but its
+ * prefix. The three price settings are optional overrides, each of a price id's shape, no two the
+ * same price. Nothing here asks Stripe: whether a price exists is known only once a page or a
+ * checkout has asked (src/billing-prices.ts).
  */
-export function billingFromSettings(raw: Partial<Record<(typeof BILLING_SETTINGS)[number] | typeof YEARLY_PRICE_SETTING | typeof PERSONAL_PRICE_SETTING, unknown>>): { ok: true; billing: BillingSettings | null } | { ok: false; problem: string } {
+export function billingFromSettings(raw: RawBilling): { ok: true; billing: BillingSettings | null } | { ok: false; problem: string } {
   const values: Partial<Record<(typeof BILLING_SETTINGS)[number], string>> = {};
   for (const name of BILLING_SETTINGS) {
     const v = raw[name];
     if (v === undefined || v === null) continue;
-    if (typeof v !== "string") return { ok: false, problem: `billing: ${name} is not ${SHAPES[name].says}. Fix it, or remove all four Stripe settings to run without billing.` };
+    if (typeof v !== "string") return { ok: false, problem: `billing: ${name} is not ${SHAPES[name].says}. Fix it, or remove all three Stripe settings to run without billing.` };
     const text = v.trim();
     if (text === "") continue;
-    if (!SHAPES[name].test(text)) return { ok: false, problem: `billing: ${name} is not ${SHAPES[name].says}. Fix it, or remove all four Stripe settings to run without billing.` };
+    if (!SHAPES[name].test(text)) return { ok: false, problem: `billing: ${name} is not ${SHAPES[name].says}. Fix it, or remove all three Stripe settings to run without billing.` };
     values[name] = text;
   }
-  const { STRIPE_API_KEY: apiKey, STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_PRICE_ID: priceId, STRIPE_PUBLISHABLE_KEY: publishableKey } = values;
+  const { STRIPE_API_KEY: apiKey, STRIPE_WEBHOOK_SECRET: webhookSecret, STRIPE_PUBLISHABLE_KEY: publishableKey } = values;
   const missing = BILLING_SETTINGS.filter((name) => values[name] === undefined);
-  // The optional yearly price (0.1.76): unset, empty or only spaces is not there at all.
-  const yearly = yearlyFrom(raw[YEARLY_PRICE_SETTING]);
-  if (yearly !== null && !yearly.ok) return yearly;
-  // The optional Personal price, the same way.
-  const personal = personalFrom(raw[PERSONAL_PRICE_SETTING]);
-  if (personal !== null && !personal.ok) return personal;
-  // None at all: billing is off, exactly as before billing existed. A yearly or Personal price alone is not billing.
-  if (missing.length === BILLING_SETTINGS.length && yearly === null && personal === null) return { ok: true, billing: null };
-  if (apiKey === undefined || webhookSecret === undefined || priceId === undefined || publishableKey === undefined) {
-    return { ok: false, problem: `billing: ${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} missing. Set all four Stripe settings to switch billing on, or none of them to leave it off.` };
+  // The optional overrides: unset, empty or only spaces is not there at all.
+  const prices: Partial<Record<Plan, string>> = {};
+  for (const plan of PLANS) {
+    const found = priceFrom(plan, raw[PRICE_SETTING_OF[plan]]);
+    if (found !== null && !found.ok) return found;
+    if (found !== null) prices[plan] = found.price;
+  }
+  // None at all: billing is off, exactly as before billing existed. A price setting alone is not billing.
+  if (missing.length === BILLING_SETTINGS.length && Object.keys(prices).length === 0) return { ok: true, billing: null };
+  if (apiKey === undefined || webhookSecret === undefined || publishableKey === undefined) {
+    return { ok: false, problem: `billing: ${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} missing. Set all three Stripe settings to switch billing on, or none of them to leave it off.` };
   }
   const apiMode = keyMode(apiKey);
   if (apiMode === null || apiMode !== keyMode(publishableKey)) {
     return { ok: false, problem: "billing: STRIPE_API_KEY and STRIPE_PUBLISHABLE_KEY must both be test keys (rk_test_ or sk_test_ with pk_test_) or both live keys (rk_live_ or sk_live_ with pk_live_)." };
   }
-  if (yearly !== null && yearly.price === priceId) return { ok: false, problem: `billing: ${YEARLY_PRICE_SETTING} names the same price as STRIPE_PRICE_ID. Set it to the id of the yearly price, or remove it to sell the monthly price only.` };
-  // UNAPPROVED wording (the two lines below, parallel to the yearly price's)
-  if (personal !== null && personal.price === priceId) return { ok: false, problem: `billing: ${PERSONAL_PRICE_SETTING} names the same price as STRIPE_PRICE_ID. Set it to the id of the Personal price, or remove it to sell no Personal plan.` };
-  if (personal !== null && yearly !== null && personal.price === yearly.price) return { ok: false, problem: `billing: ${PERSONAL_PRICE_SETTING} names the same price as ${YEARLY_PRICE_SETTING}. Set it to the id of the Personal price, or remove it to sell no Personal plan.` };
-  const settings: BillingSettings = yearly === null ? { apiKey, webhookSecret, priceId, publishableKey } : { apiKey, webhookSecret, priceId, publishableKey, priceIdYearly: yearly.price };
-  return { ok: true, billing: personal === null ? settings : { ...settings, priceIdPersonal: personal.price } };
+  // No two plans at one price.
+  for (const [a, b] of [["yearly", "monthly"], ["personal", "monthly"], ["personal", "yearly"]] as const) {
+    if (prices[a] !== undefined && prices[a] === prices[b]) {
+      // UNAPPROVED wording (generalised from the approved line for the yearly price)
+      return { ok: false, problem: `billing: ${PRICE_SETTING_OF[a]} names the same price as ${PRICE_SETTING_OF[b]}. Set it to the id of the ${a === "personal" ? "Personal" : "yearly"} price, or remove it to use the price with the lookup key ${LOOKUP_KEYS[a]}.` };
+    }
+  }
+  return {
+    ok: true,
+    billing: {
+      apiKey,
+      webhookSecret,
+      ...(prices.monthly !== undefined ? { priceId: prices.monthly } : {}),
+      publishableKey,
+      ...(prices.yearly !== undefined ? { priceIdYearly: prices.yearly } : {}),
+      ...(prices.personal !== undefined ? { priceIdPersonal: prices.personal } : {}),
+    },
+  };
 }
 
 /**
- * The optional yearly price from its raw value: null when unset, empty or only spaces; the price
+ * One optional price setting from its raw value: null when unset, empty or only spaces; the price
  * when it is of a price id's shape; else the one fixed line that names the setting and never the value.
  */
-function yearlyFrom(v: unknown): { ok: true; price: string } | { ok: false; problem: string } | null {
+function priceFrom(plan: Plan, v: unknown): { ok: true; price: string } | { ok: false; problem: string } | null {
   if (v === undefined || v === null) return null;
-  const problem = { ok: false as const, problem: `billing: ${YEARLY_PRICE_SETTING} is not the id of a Stripe price, which starts with price_. Fix it, or remove it to sell the monthly price only.` };
+  // UNAPPROVED wording (the end of the line: a price setting is now an override)
+  const problem = { ok: false as const, problem: `billing: ${PRICE_SETTING_OF[plan]} is not the id of a Stripe price, which starts with price_. Fix it, or remove it to use the price with the lookup key ${LOOKUP_KEYS[plan]}.` };
   if (typeof v !== "string") return problem;
   const text = v.trim();
   if (text === "") return null;
   return PRICE_ID.test(text) ? { ok: true, price: text } : problem;
 }
 
-/** The optional Personal price from its raw value, as yearlyFrom reads the yearly one. */
-function personalFrom(v: unknown): { ok: true; price: string } | { ok: false; problem: string } | null {
-  if (v === undefined || v === null) return null;
-  // UNAPPROVED wording
-  const problem = { ok: false as const, problem: `billing: ${PERSONAL_PRICE_SETTING} is not the id of a Stripe price, which starts with price_. Fix it, or remove it to sell no Personal plan.` };
-  if (typeof v !== "string") return problem;
-  const text = v.trim();
-  if (text === "") return null;
-  return PRICE_ID.test(text) ? { ok: true, price: text } : problem;
-}
-
-/** True when the site sells the yearly price beside the monthly one (STRIPE_PRICE_ID_YEARLY set). */
-export function yearlyOffered(config: { billing?: BillingSettings | null }): boolean {
-  return config.billing !== undefined && config.billing !== null && typeof config.billing.priceIdYearly === "string" && config.billing.yearlyRefused !== true;
-}
-
-/** True when the site sells the Personal plan (STRIPE_PRICE_ID_PERSONAL set, and its price not refused at the start). */
-export function personalOffered(config: { billing?: BillingSettings | null }): boolean {
-  return config.billing !== undefined && config.billing !== null && typeof config.billing.priceIdPersonal === "string" && config.billing.personalRefused !== true;
-}
-
-/** The plans on sale, in the order the Subscribe page offers them: Personal, yearly, monthly; the monthly one always. */
-export function plansOffered(config: { billing?: BillingSettings | null }): Plan[] {
-  return [...(personalOffered(config) ? (["personal"] as const) : []), ...(yearlyOffered(config) ? (["yearly"] as const) : []), "monthly"];
-}
-
-/** The price id the site charges for a plan: the yearly or Personal one only where the site sells it, else the monthly one. */
-export function priceOfPlan(billing: BillingSettings, plan: Plan): string {
-  if (plan === "personal" && personalOffered({ billing })) return billing.priceIdPersonal!;
-  return plan === "yearly" && yearlyOffered({ billing }) ? billing.priceIdYearly! : billing.priceId;
-}
-
-/** The plan a configured price id is the price of, or null for a price the settings do not name. */
-export function planOfPrice(billing: BillingSettings, price: string): Plan | null {
-  if (price === billing.priceId) return "monthly";
-  if (typeof billing.priceIdYearly === "string" && price === billing.priceIdYearly) return "yearly";
-  if (typeof billing.priceIdPersonal === "string" && price === billing.priceIdPersonal) return "personal";
-  return null;
+/** The price a setting names for this plan (an override), or undefined. */
+export function overrideOf(billing: BillingSettings, plan: Plan): string | undefined {
+  return plan === "monthly" ? billing.priceId : plan === "yearly" ? billing.priceIdYearly : billing.priceIdPersonal;
 }
 
 /** The name of a stored plan: PERSONAL_PLAN_NAME for "personal", PLAN_NAME for any other or none. */

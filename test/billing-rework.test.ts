@@ -7,7 +7,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { BILLING_PATHS } from "../src/billing.ts";
 import { PLAN_BYTES, TRIAL_BYTES, TRIAL_MS } from "../src/billing-rules.ts";
-import { BILLING_JS, RETURN_JS, TRIAL_OVER_WORDS } from "../src/dash/billing.ts";
+import { RETURN_JS, TRIAL_OVER_WORDS, billingScript } from "../src/dash/billing.ts";
+
+/** The billing script as a site whose monthly price Stripe gives as 7.00 USD serves it. */
+const BILLING_JS = billingScript({ monthly: "$7 a month" });
 import type { Deps } from "../src/ports.ts";
 import { usageOf } from "../src/usage.ts";
 import { clone, fixtures, send, uploadTour, type Json } from "./bundle.ts";

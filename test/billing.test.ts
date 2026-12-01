@@ -56,15 +56,20 @@ async function subscribe(deps: Deps, stripe: FakeStripe, workspaceId: string, he
 }
 
 describe("the settings switch", () => {
-  it("billing is on only with all four settings, each of its shape; a missing one is off, a wrong one a problem naming the setting and never the value", () => {
+  it("billing is on only with all three settings, each of its shape, the price setting optional; a missing one is a problem, a wrong one a problem naming the setting and never the value", () => {
     const all = { STRIPE_API_KEY: "rk_test_FAKE", STRIPE_WEBHOOK_SECRET: "whsec_FAKE", STRIPE_PRICE_ID: "price_FAKE", STRIPE_PUBLISHABLE_KEY: "pk_test_FAKE" };
     expect(billingFromSettings(all)).toEqual({ ok: true, billing: BILLING });
     expect(billingFromSettings({ ...all, STRIPE_API_KEY: " sk_test_FAKE \n" })).toEqual({ ok: true, billing: { ...BILLING, apiKey: "sk_test_FAKE" } });
     expect(billingFromSettings({})).toEqual({ ok: true, billing: null });
     for (const name of Object.keys(all) as (keyof typeof all)[]) {
-      // Three of four (0.1.58): a problem naming the missing one, never billing off.
+      // Some but not all of the three (0.1.58): a problem naming the missing one, never billing off.
+      // The price setting is an optional override: without it the monthly price is found by its lookup key.
       for (const gap of [undefined, "  "]) {
         const partial = billingFromSettings({ ...all, [name]: gap });
+        if (name === "STRIPE_PRICE_ID") {
+          expect(partial).toEqual({ ok: true, billing: { apiKey: "rk_test_FAKE", webhookSecret: "whsec_FAKE", publishableKey: "pk_test_FAKE" } });
+          continue;
+        }
         expect(partial.ok, name).toBe(false);
         if (!partial.ok) expect(partial.problem, name).toContain(name);
       }

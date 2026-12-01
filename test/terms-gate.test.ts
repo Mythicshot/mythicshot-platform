@@ -383,12 +383,12 @@ const REFUSED = '{"error":"terms_required","detail":"agree to the site\'s terms 
 
 async function world() {
   const ctx = await makeDeps();
-  withBilling(ctx.deps);
+  const stripe = withBilling(ctx.deps);
   let now = T0;
   ctx.deps.now = () => now;
   const admin = await seedAccount(ctx.deps, { username: "owner", admin: true });
   const member = await seedAccount(ctx.deps, { username: "member" });
-  return { ...ctx, admin, member, tick: () => void (now += 10) };
+  return { ...ctx, stripe, admin, member, tick: () => void (now += 10) };
 }
 
 describe("before the account agrees to the site's terms", () => {
@@ -435,12 +435,15 @@ describe("before the account agrees to the site's terms", () => {
       // A fresh session for each, so a sign-out ends only its own.
       const pending = await signIn(w.deps, w.member.userId);
       w.tick();
+      const asked = w.stripe.calls.length;
       const r = await fire(w.deps, e.sample!, pending);
       expect(r.json?.error, `${key}: ${r.status} ${r.text}`).not.toBe("terms_required");
       if (e.kind === "page") {
+        // The billing pages' only calls are Stripe's, for the plans' prices (kept a short time after).
+        const stripeCalls = w.stripe.calls.length - asked;
         const bare = await fire(w.deps, e.sample!, null);
         expect(r.status, key).toBe(key === "GET /" ? 302 : 200);
-        expect(r.calls, `${key}: database calls`).toBe(0);
+        expect(r.calls - stripeCalls, `${key}: database calls`).toBe(0);
         if (key !== "GET /") expect(r.text, key).toBe(bare.text);
       }
       // The sample download address names a ticket nobody has: its own refusal, not the terms'.

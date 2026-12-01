@@ -167,13 +167,15 @@ describe("N4, N5: the settings", () => {
     }
   });
 
-  it("one, two or three of the four settings stop the start, naming the missing ones; none is off, all four on", () => {
+  it("one or two of the three settings stop the start, naming the missing ones; none is off, all three on", () => {
     expect(billingFromSettings({})).toEqual({ ok: true, billing: null });
-    const names = Object.keys(all) as (keyof typeof all)[];
-    for (let n = 1; n <= 3; n++) {
-      for (let start = 0; start < 4; start++) {
-        const present = names.filter((_, i) => (i - start + 4) % 4 < n);
-        const r = billingFromSettings(Object.fromEntries(present.map((k) => [k, all[k]])));
+    const { STRIPE_PRICE_ID: _named, ...three } = all;
+    expect(billingFromSettings(three).ok).toBe(true);
+    const names = Object.keys(three) as (keyof typeof three)[];
+    for (let n = 1; n <= 2; n++) {
+      for (let start = 0; start < 3; start++) {
+        const present = names.filter((_, i) => (i - start + 3) % 3 < n);
+        const r = billingFromSettings(Object.fromEntries(present.map((k) => [k, three[k]])));
         expect(r.ok, present.join(",")).toBe(false);
         if (r.ok) continue;
         for (const k of names) expect(r.problem.includes(k), `${present.join(",")}: ${k}`).toBe(!present.includes(k));

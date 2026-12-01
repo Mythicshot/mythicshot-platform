@@ -244,7 +244,7 @@ export type Config = {
   lifetimes?: Partial<Lifetimes> | null;
   /**
    * Billing (src/billing-rules.ts, src/billing.ts), from STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET
-   * and STRIPE_PRICE_ID (with the optional STRIPE_PRICE_ID_YEARLY) as billingFromSettings checked them. Absent or null: billing is off, and
+   * and STRIPE_PUBLISHABLE_KEY (with the optional price overrides) as billingFromSettings checked them. Absent or null: billing is off, and
    * the site is as it was before billing in every answer. Never logged, answered or put in an error.
    */
   billing?: BillingSettings | null;

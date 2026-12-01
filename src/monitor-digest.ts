@@ -23,7 +23,8 @@
 //
 // Only an address and a plan name go into the digest: no name, username, payment detail, file
 // or tour.
-import { PLANS, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, isEnded, isLive, LIVE_STATUSES, plansOffered } from "./billing-rules.ts";
+import { PLANS, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, isEnded, isLive, LIVE_STATUSES } from "./billing-rules.ts";
+import { plansKnown } from "./billing-prices.ts";
 import { DIGEST_LINES_AT_MOST, MEMBER_PLAN, type DigestLines } from "./monitor-mail.ts";
 import type { Deps } from "./ports.ts";
 
@@ -73,7 +74,7 @@ export function paidPlanNames(): string[] {
   return [...PLANS.slice(1)].reverse().concat(PLANS[0]);
 }
 function splitTotals(config: Deps["config"], paying: PlanRow[]): boolean {
-  return plansOffered(config).length > 1 || paying.some((p) => planName(p) !== PLANS[0]);
+  return (config.billing ? plansKnown(config.billing) : ["monthly"]).length > 1 || paying.some((p) => planName(p) !== PLANS[0]);
 }
 
 /** A stored address as it may stand on one line of the digest: nothing that could end or hide in a line. */
@@ -161,7 +162,7 @@ export async function digestLines(deps: Deps, dayStart: number): Promise<DigestL
   const paying = await deps.db.all<PlanRow>(
     `SELECT ${PLAN_COLUMNS_SQL} FROM workspace WHERE workspace.subscription_status IN (${LIVE_STATUSES.map((s) => `'${s}'`).join(", ")}) LIMIT 100000`,
   );
-  const sold: string[] = plansOffered(deps.config);
+  const sold: string[] = deps.config.billing ? plansKnown(deps.config.billing) : ["monthly"];
   const byPlan = paidPlanNames()
     .map((plan) => ({ plan, n: paying.filter((p) => planName(p) === plan).length }))
     .filter((p) => p.n > 0 || sold.includes(p.plan));

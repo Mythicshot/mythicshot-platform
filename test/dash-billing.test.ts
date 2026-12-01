@@ -3,7 +3,7 @@
 // approved wording pinned, and scripts that hold no key, no inline handler and no inline script.
 import { describe, expect, it } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
-import { BILLING_JS, RETURN_HTML, RETURN_JS, SUBSCRIBE_HTML, SUBSCRIBE_JS, SUBSCRIBE_WORDS } from "../src/dash/billing.ts";
+import { PRICES_UNKNOWN, RETURN_HTML, RETURN_JS, SUBSCRIBE_JS, SUBSCRIBE_WORDS, billingScript, subscribeHtml, subscribeSummary } from "../src/dash/billing.ts";
 import { BILLING_PAGES, DASH_LINK_PAGES, DASH_PAGES, SUBSCRIBE_CSP, TERMS_PAGE } from "../src/dash/routes.ts";
 import { DASH_JS } from "../src/dash/script.ts";
 import { ACCOUNT_PAGE_HEADERS } from "../src/pages.ts";
@@ -13,6 +13,11 @@ import { STRIPE_JS_URL } from "../src/stripe.ts";
 import { send, uploadTour, clone, fixtures, type Json } from "./bundle.ts";
 import { withoutSourceLine } from "./dash-checks.ts";
 import { BILLING, withBilling } from "./fake-stripe.ts";
+
+/** The page and the billing script as a site whose monthly price Stripe gives as 7.00 USD serves them (the fake's price). */
+const M7 = { monthly: "$7 a month" };
+const SUBSCRIBE_HTML = subscribeHtml(M7);
+const BILLING_JS = billingScript(M7);
 
 const POLICY = "default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -79,9 +84,10 @@ describe("the billing pages", () => {
   it("the Subscribe page loads Stripe's script before the page's own, with the approved words, and no script holds a key", () => {
     expect(STRIPE_JS_URL).toBe("https://js.stripe.com/endive/stripe.js");
     expect(SUBSCRIBE_HTML).toContain(`<script src="${STRIPE_JS_URL}" defer></script>\n<script src="/dash/dash.js" defer></script>`);
+    expect(subscribeSummary(M7)).toBe("$7 a month, plus tax where it applies. 5 GB for tours, images and clips. Cancel any time.");
+    expect(SUBSCRIBE_HTML).toContain(subscribeSummary(M7));
     expect(SUBSCRIBE_WORDS).toEqual({
       heading: "Subscribe to Mythicshot Essentials",
-      summary: "$7 a month, plus tax where it applies. 5 GB for tours, images and clips. Cancel any time.",
       seller: "The payment form below is run by Stripe. The seller is Link, a Stripe company, so your receipt and card statement show Link, not Mythicshot. We never see your card.",
       back: "Back to your account",
     });
@@ -115,9 +121,10 @@ describe("the billing pages", () => {
     expect(SUBSCRIBE_HTML.split(settingsTab)).toHaveLength(2);
     const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(withoutSourceLine(SUBSCRIBE_HTML).replace(settingsTab, "")))), (b) => b.toString(16).padStart(2, "0")).join("");
     expect(digest).toBe("5c1b3f6e282d55f0e0261fb4000e8a4e46bcd315726f6ed3432e8c4c7fa1cfb9");
-    // Every string the script holds: ids, types, the request, and the frame's class, none of them shown.
+    // Every string the script holds: ids, types, the request, the frame's class, none of them shown,
+    // and the one sentence it may write, the page's own for a checkout refused while the prices are not known.
     expect([...new Set(SUBSCRIBE_JS.match(/"[^"]*"/g))].sort()).toEqual(
-      ['"#checkout"', '"/api/v1/billing/checkout"', '"POST"', '"add"', '"checkout"', '"function"', '"mounted"', '"object"', '"remove"', '"string"', '"subscribe-message"', '"use strict"'].sort(),
+      ['"#checkout"', '"/api/v1/billing/checkout"', '"POST"', '"add"', '"checkout"', '"function"', '"mounted"', '"object"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"prices_unknown"', JSON.stringify(PRICES_UNKNOWN)].sort(),
     );
     expect(SUBSCRIBE_JS).not.toMatch(/textContent\s*=\s*"|createTextNode|innerText/);
   });
@@ -150,7 +157,7 @@ describe("the billing pages", () => {
       "After that",
       "Your content is removed",
       "Subscribe for $7 a month to get 5 GB and keep everything.",
-      "Mythicshot Essentials, $7 a month",
+      "Mythicshot Essentials, monthly",
       "Next payment",
       "Sold by",
       "Link, a Stripe company",

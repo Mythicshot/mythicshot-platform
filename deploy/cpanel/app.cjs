@@ -42,13 +42,12 @@
 // lifetimes in whole days, SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and CONNECTION_MAX_DAYS
 // (0 or off switches one off; a value the app cannot use is its default, with one line in
 // the log), MAIL_FOOTER (the operator's line at the foot of a designed mail, such as a
-// company's name and town; a value the mail cannot use is left out), and billing's four, which go together or not at all: STRIPE_API_KEY (a Stripe
-// restricted key), STRIPE_WEBHOOK_SECRET (the listener's signing secret), STRIPE_PRICE_ID
-// and STRIPE_PUBLISHABLE_KEY (the app refuses a setting of the wrong shape, with a line that
-// names it and never its value), with the optional fifth beside them, STRIPE_PRICE_ID_YEARLY
-// (the plan's yearly price; without it the site sells the monthly price only), and the optional
-// sixth, STRIPE_PRICE_ID_PERSONAL (the Personal plan's price; without it no Personal plan is
-// sold). Where the files are kept is passed on the same way:
+// company's name and town; a value the mail cannot use is left out), and billing's three, which go together or not at all: STRIPE_API_KEY (a Stripe
+// restricted key), STRIPE_WEBHOOK_SECRET (the listener's signing secret) and
+// STRIPE_PUBLISHABLE_KEY (the app refuses a setting of the wrong shape, with a line that
+// names it and never its value), with the three optional price overrides beside them,
+// STRIPE_PRICE_ID, STRIPE_PRICE_ID_YEARLY and STRIPE_PRICE_ID_PERSONAL (without them each plan's
+// price is the one with its lookup key in Stripe). Where the files are kept is passed on the same way:
 // FILE_STORE (disk, the default, or r2) and the five R2 settings, all five or none:
 // R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_PRIVATE_BUCKET and
 // R2_PUBLIC_BUCKET, and DIRECT_UPLOADS (exactly on lets a site with its files on R2 hand out

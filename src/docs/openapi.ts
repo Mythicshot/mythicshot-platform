@@ -1266,8 +1266,8 @@ function schemas(): Record<string, Schema> {
         ),
         billing_price: {
           type: "string",
-          enum: ["ok", "could_not_check", "not_checked"],
-          description: "Only on a site with billing switched on: whether Stripe answered the configured price with the configured key when the site started (on Cloudflare, on the isolate's first request). could_not_check: the key may not read prices (give it Prices: read), or Stripe did not answer; not_checked: not asked yet. A price Stripe says does not exist stops the start instead.",
+          enum: ["ok", "could_not_check", "not_checked", "missing"],
+          description: "Only on a site with billing switched on: what the last read of the plans' prices from Stripe found (the prices are found by their lookup keys, or named by a setting, and read when a page or a checkout first needs them, never at the start). ok: the monthly price was found; missing: Stripe answered and has no monthly price, so nothing is sold; could_not_check: Stripe gave no answer, or the key may not read prices (give it Prices: read); not_checked: not read yet since the site started.",
         },
       },
       "The site's storage in all. Three numbers, nothing of any workspace, and on a site with billing its billing problems.",

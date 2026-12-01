@@ -1,15 +1,15 @@
 // The Personal plan's storage, after review, on both targets: a row with both plan columns set
 // (an older version wrote subscription_plan while the Personal mark stayed) reads as the larger
-// allowance and is put right by the next read-back, notice or heal; the plan of a price the
-// settings do not name is decided by what Stripe says was paid (the price's own period and amount,
-// then the paid checkout's plan, then the stored plan), and anything else is stored as the plan with
-// the larger allowance with one fixed line in the log; an exempt workspace is never lowered by
+// allowance and is put right by the next read-back, notice or heal; the plan of a price the site
+// does not know is decided by the price's lookup key, then the paid checkout's plan, then the plan
+// stored (never by an amount), and a price of another period than the plan stored is stored as
+// Essentials of its period with one fixed line in the log; an exempt workspace is never lowered by
 // subscribing to Personal; and migration 0030 on a database that already holds billing rows.
 // Stripe is the fake of test/fake-stripe.ts: no test reaches any network.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
 import { BILLING_PATHS, PRICE_UNKNOWN_PLAN } from "../src/billing.ts";
-import { BILLING_COLUMNS_SQL, PERSONAL_BYTES, PERSONAL_PLAN_NAME, PLAN_BYTES, PLAN_NAME, type BillingSettings } from "../src/billing-rules.ts";
+import { BILLING_COLUMNS_SQL, LOOKUP_KEYS, PERSONAL_BYTES, PERSONAL_PLAN_NAME, PLAN_BYTES, PLAN_NAME, type BillingSettings } from "../src/billing-rules.ts";
 import type { Deps } from "../src/ports.ts";
 import { usageOf } from "../src/usage.ts";
 import { BILLING, BILLING_ALL, BILLING_YEARLY, PERSONAL_PRICE, YEARLY_PRICE, eventOf, notify, sessionOf, withBilling, type FakeStripe } from "./fake-stripe.ts";
@@ -39,7 +39,7 @@ const columns = async (deps: Deps, ws: string) => {
   const r = (await deps.db.first<Json>("SELECT subscription_plan AS plan, subscription_plan_personal AS mark FROM workspace WHERE id = ?", [ws]))!;
   return [r.plan, r.mark];
 };
-type Price = string | { id: string } | { id: string; interval: "month" | "year"; amount: number | null };
+type Price = string | { id: string } | { id: string; interval: "month" | "year"; amount: number | null; lookupKey?: string | null };
 
 /** A checkout of `plan`, and Stripe's completed notice for a live subscription of `price`. */
 async function subscribe(s: Site, plan: string, price: Price, period = T0 + 300 * DAY) {
@@ -125,7 +125,7 @@ describe("a row with both plan columns set (after a rollback)", () => {
 });
 
 describe("the plan of a price the settings do not name", () => {
-  it("a Personal checkout paid after the setting was removed is Personal, from the price's own year and amount", async () => {
+  it("a Personal checkout paid after the setting was removed is Personal, from the checkout's own plan", async () => {
     const s = await site();
     const r = await send(s.deps, "POST", BILLING_PATHS.checkout, { headers: { ...s.sa.headers, "content-type": "application/json" }, body: '{"plan":"personal"}' });
     expect(r.status).toBe(200);
@@ -154,48 +154,53 @@ describe("the plan of a price the settings do not name", () => {
     expect(await columns(t.deps, t.a.workspaceId)).toEqual([null, 1]);
   });
 
-  it("a switch at Stripe to a price the site does not know is decided by its amount, each way", async () => {
+  it("a switch at Stripe to a price the site does not know is decided by its lookup key, each way, and never by its amount", async () => {
     const s = await site();
     await subscribe(s, "personal", PERSONAL_PRICE);
-    expect(await stripeSays(s, { id: "price_OTHER_ESSENTIALS_YEAR", interval: "year", amount: 7000 })).toBe(200);
+    // Essentials' old yearly amount, without a key: the plan stored stands, Personal (a year either way).
+    expect(await stripeSays(s, { id: "price_OTHER_YEAR", interval: "year", amount: 7000, lookupKey: null })).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual([null, 1]);
+    expect(await stripeSays(s, { id: "price_OTHER_ESSENTIALS_YEAR", interval: "year", amount: 3600, lookupKey: LOOKUP_KEYS.yearly })).toBe(200);
     expect(await columns(s.deps, s.a.workspaceId)).toEqual(["yearly", null]);
     expect((await usageOf(s.deps, s.a.workspaceId)).allowance).toBe(PLAN_BYTES);
-    expect(await stripeSays(s, { id: "price_OTHER_PERSONAL", interval: "year", amount: 3600 })).toBe(200);
+    expect(await stripeSays(s, { id: "price_OTHER_PERSONAL", interval: "year", amount: 9900, lookupKey: LOOKUP_KEYS.personal })).toBe(200);
     expect(await columns(s.deps, s.a.workspaceId)).toEqual([null, 1]);
-    expect(await stripeSays(s, { id: "price_OTHER_MONTHLY", interval: "month", amount: 700 })).toBe(200);
+    expect(await stripeSays(s, { id: "price_OTHER_MONTHLY", interval: "month", amount: 700, lookupKey: LOOKUP_KEYS.monthly })).toBe(200);
     expect(await columns(s.deps, s.a.workspaceId)).toEqual(["monthly", null]);
   });
 
-  it("an amount of no plan is stored as the plan with the larger allowance, with one fixed line in the log and no value in it", async () => {
+  it("a price of no key and another period than the plan stored is stored as Essentials of its period, with one fixed line in the log and no value in it", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const s = await site();
     await subscribe(s, "personal", PERSONAL_PRICE);
-    expect(await stripeSays(s, { id: "price_ODD_AMOUNT", interval: "year", amount: 4200 })).toBe(200);
-    expect(await columns(s.deps, s.a.workspaceId)).toEqual(["yearly", null]);
     expect(await stripeSays(s, { id: "price_ODD_MONTH", interval: "month", amount: 900 })).toBe(200);
     expect(await columns(s.deps, s.a.workspaceId)).toEqual(["monthly", null]);
+    expect(await stripeSays(s, { id: "price_ODD_AMOUNT", interval: "year", amount: 4200 })).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual(["yearly", null]);
+    // The same period as the plan stored: kept, with no line.
+    expect(await stripeSays(s, { id: "price_ODD_AMOUNT_2", interval: "year", amount: 4300 })).toBe(200);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual(["yearly", null]);
     const lines = logged.mock.calls.map((c) => c.join(" "));
     expect(lines.filter((l) => l === PRICE_UNKNOWN_PLAN)).toHaveLength(2);
     expect(lines.join("\n")).not.toMatch(/price_ODD|4200|900|cus_|sub_|ws_/);
-    expect(PRICE_UNKNOWN_PLAN).toBe("billing: a subscription's price is none the settings name and of no plan's amount, so it is stored as Mythicshot Essentials, the plan with the larger allowance. Look at the subscription's price in Stripe.");
+    expect(PRICE_UNKNOWN_PLAN).toBe("billing: a subscription's price is none the site sells and has no plan's lookup key, and its billing period is not the one of the plan stored, so it is stored as Mythicshot Essentials of its period. Look at the subscription's price in Stripe.");
   });
 
-  it("a price object with no usable amount (tiered, or a decimal amount only) does not keep a stored Personal: Essentials of its period, with the line", async () => {
+  it("a price object with no usable amount (tiered, or a decimal amount only) is decided as any other: no amount is read", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const s = await site(BILLING_YEARLY);
     await subscribe(s, "yearly", YEARLY_PRICE);
     await s.deps.db.run("UPDATE workspace SET subscription_plan = NULL, subscription_plan_personal = 1 WHERE id = ?", [s.a.workspaceId]);
-    // Tiered: Stripe gives unit_amount null.
+    // Tiered (Stripe gives unit_amount null), of the stored Personal plan's period: kept.
     expect(await stripeSays(s, { id: "price_TIERED_YEAR", interval: "year", amount: null })).toBe(200);
-    expect(await columns(s.deps, s.a.workspaceId)).toEqual(["yearly", null]);
-    expect((await usageOf(s.deps, s.a.workspaceId)).allowance).toBe(PLAN_BYTES);
-    // A decimal amount only, on a monthly price.
-    await s.deps.db.run("UPDATE workspace SET subscription_plan = NULL, subscription_plan_personal = 1 WHERE id = ?", [s.a.workspaceId]);
+    expect(await columns(s.deps, s.a.workspaceId)).toEqual([null, 1]);
+    expect((await usageOf(s.deps, s.a.workspaceId)).allowance).toBe(PERSONAL_BYTES);
+    // A decimal amount only, on a monthly price: a month is never Personal.
     s.stripe.subscription(A.subscription, A.customer, "active", { price: { id: "price_DECIMAL_MONTH", interval: "month", amount: null }, periodEnd: (T0 + 300 * DAY) / 1000 });
     (s.stripe.subscriptions.get(A.subscription)!.items.data[0].price as Json).unit_amount_decimal = "699.5";
     expect((await notify(s.deps, eventOf("customer.subscription.updated", { id: A.subscription, customer: A.customer }))).status).toBe(200);
     expect(await columns(s.deps, s.a.workspaceId)).toEqual(["monthly", null]);
-    expect(logged.mock.calls.map((c) => c.join(" ")).filter((l) => l === PRICE_UNKNOWN_PLAN)).toHaveLength(2);
+    expect(logged.mock.calls.map((c) => c.join(" ")).filter((l) => l === PRICE_UNKNOWN_PLAN)).toHaveLength(1);
     // The price by its id alone still keeps the stored Personal.
     await s.deps.db.run("UPDATE workspace SET subscription_plan = NULL, subscription_plan_personal = 1 WHERE id = ?", [s.a.workspaceId]);
     expect(await stripeSays(s, { id: "price_ONLY_ID" })).toBe(200);

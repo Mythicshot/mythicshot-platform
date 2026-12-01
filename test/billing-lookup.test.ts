@@ -261,7 +261,8 @@ describe("Stripe unreachable", () => {
       throw new TypeError("network down");
     });
     const env = { DB: {}, DRAFTS: {}, PUB: {}, PUBLIC_IMAGE_BASE: "", SITE_HOST: "tours.example.com", ...THREE };
-    const health = await entry.default.fetch(new Request("https://tours.example.com/healthz"), env, {});
+    // A page that needs no price: served, and Stripe not asked.
+    const health = await entry.default.fetch(new Request("https://tours.example.com/billing/return"), env, {});
     expect(health.status).toBe(200);
     expect(fetched).toEqual([]);
     const res = await entry.default.fetch(new Request("https://tours.example.com/billing/subscribe"), env, {});

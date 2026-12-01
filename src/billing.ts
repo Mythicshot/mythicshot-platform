@@ -4,7 +4,7 @@
 // allowance, who is read-only) are src/billing-rules.ts; the screens are src/dash/billing.ts.
 //
 // None of these routes exists unless billing is configured (billingConfigured): without the
-// four settings `billingRoutes` registers nothing, so each answers the app's own 404 as any
+// three settings `billingRoutes` registers nothing, so each answers the app's own 404 as any
 // path that never existed, on every address.
 //
 // Data isolation:
@@ -41,7 +41,7 @@ import { constantTimeEqual, requireAuth } from "./auth.ts";
 import {
   BILLING_COLUMNS_SQL,
   LINKS_GRACE_MS,
-  PRICE_EXPECTED,
+  LOOKUP_KEYS,
   REMOVAL_MS,
   RETURN_PATH,
   STRIPE_STATUSES,
@@ -50,11 +50,9 @@ import {
   PLANS,
   billingConfigured,
   planNameOf,
-  planOfPrice,
-  plansOffered,
-  priceOfPlan,
+  planOfPriceIn,
+  plansOnSale,
   testKeys,
-  yearlyOffered,
   type Plan,
   type BillingSettings,
   isEnded,
@@ -72,6 +70,7 @@ import { linkOrigin } from "./mail.ts";
 import { isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
 import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import type { StripeForm } from "./stripe.ts";
+import { lastKnownPrices, plansKnown, pricesOf } from "./billing-prices.ts";
 import { usageOf } from "./usage.ts";
 
 /** The paths of billing's routes. */
@@ -293,11 +292,8 @@ export type Subscription = {
   price: string | null;
   /** Stripe's own billing period of that price (price.recurring.interval), when the answer gives it. */
   interval: "month" | "year" | null;
-  /** That price's amount in its currency's smallest unit (unit_amount), and its currency, when the answer gives them. */
-  amount: number | null;
-  /** True when the answer gives the price as Stripe's object (its facts can be read), false for its id alone. */
-  priceObject: boolean;
-  currency: string | null;
+  /** That price's lookup key (price.lookup_key), when the answer gives the price as Stripe's object and it has one. */
+  lookupKey: string | null;
 };
 
 /**
@@ -344,9 +340,7 @@ function subscriptionOf(b: Obj, id: string): Subscription | null {
     endedAt: msOf(b.ended_at),
     price: idOf(first?.price, "price"),
     interval: intervalOfPrice(first?.price),
-    amount: isObj(first?.price) && Number.isSafeInteger(first.price.unit_amount) ? (first.price.unit_amount as number) : null,
-    priceObject: isObj(first?.price),
-    currency: isObj(first?.price) && typeof first.price.currency === "string" ? first.price.currency : null,
+    lookupKey: isObj(first?.price) && typeof first.price.lookup_key === "string" ? first.price.lookup_key : null,
   };
 }
 
@@ -361,68 +355,53 @@ function intervalOfPrice(price: unknown): "month" | "year" | null {
 /** The workspace's own subscription as ended now: what is stored when Stripe no longer has it. */
 function goneSubscription(row: BillingRow, now: number): Subscription | null {
   if (row.subscription === null || row.customer === null) return null;
-  return { id: row.subscription, customer: row.customer, status: "canceled", periodEnd: row.period_end, cancelAt: row.cancel_at, cancelAtPeriodEnd: row.cancel_at_period_end === 1 ? 1 : 0, endedAt: isEnded(row.status) && row.ended_at !== null ? row.ended_at : now, price: null, interval: null, amount: null, currency: null, priceObject: false };
+  return { id: row.subscription, customer: row.customer, status: "canceled", periodEnd: row.period_end, cancelAt: row.cancel_at, cancelAtPeriodEnd: row.cancel_at_period_end === 1 ? 1 : 0, endedAt: isEnded(row.status) && row.ended_at !== null ? row.ended_at : now, price: null, interval: null, lookupKey: null };
 }
 
 const asPlan = (v: string | null): Plan | null => (v === "monthly" || v === "yearly" || v === "personal" ? v : null);
 
-/**
- * The plan whose price is of these facts (PRICE_EXPECTED, the constants of the product), or null.
- * `personal` only where Personal may be meant (`personal`): else a yearly price of Personal's
- * amount is no Personal plan.
- */
-function planOfFacts(sub: Subscription, personal: boolean): Plan | null {
-  for (const plan of personal ? (["monthly", "yearly", "personal"] as const) : (["monthly", "yearly"] as const)) {
-    const e = PRICE_EXPECTED[plan];
-    if (sub.interval === e.interval && sub.amount === e.unitAmount && (sub.currency === null || sub.currency === e.currency)) return plan;
-  }
+/** The plan whose lookup key this is, or null. */
+function planOfLookupKey(key: string | null): Plan | null {
+  if (key === null) return null;
+  for (const plan of PLANS) if (LOOKUP_KEYS[plan] === key) return plan;
   return null;
 }
 
 /**
- * The plan to store for what Stripe says (0.1.76; after review, by what was paid). Only the first
- * item is read, here and for the period's end: every subscription this site makes has one line
- * item (its checkout sends line_items[0] alone). In this order:
+ * The plan to store for what Stripe says. Only the first item is read, here and for the period's
+ * end: every subscription this site makes has one line item (its checkout sends line_items[0]
+ * alone). No amount decides anything: a price's amount is Stripe's to change. In this order:
  * 1. an answer that names no price: the plan stored before;
- * 2. a price one of the settings names (planOfPrice);
- * 3. a price no setting names (one removed, or pointed at a new price, or a switch at Stripe to a
- *    price of its own) whose answer gives its period and amount: the plan of exactly those facts
- *    (PRICE_EXPECTED: 7.00 a month monthly, 70.00 a year yearly, 36.00 a year Personal). Personal
- *    only where it may be meant: the site has a Personal price setting, the plan stored is
- *    Personal, or the paid checkout being linked was made for it; elsewhere a yearly price of
- *    Personal's amount is yearly, as before the Personal plan;
- * 4. the plan the paid checkout being linked was made for (stripe_checkout's plan, by `link`);
- * 5. when the answer gives the price by its id alone (no facts to read): the plan stored before,
- *    unless Stripe's own period of the price says otherwise (a month is never yearly or Personal,
- *    a year never monthly), then the Essentials plan of that period; with nothing stored, that plan;
- * 6. a price object of no plan's amount, or with no usable amount (tiered, or a decimal amount
- *    only): the Essentials plan of its period, the larger allowance, never a stored Personal kept
- *    nor a guess toward 1 GB, with PRICE_UNKNOWN_PLAN in the log when that changes what is stored.
+ * 2. a price the site sells a plan at now (lastKnownPrices: a STRIPE_PRICE_ID* setting's, or the
+ *    one its lookup key found at the last read): that plan;
+ * 3. a price that carries one of the plans' lookup keys (price.lookup_key, in the read-back): that
+ *    plan, whatever its amount (a price made after the site's last read);
+ * 4. the plan the paid checkout being linked was made for (stripe_checkout's plan, by `link`),
+ *    which is how a subscription's plan is first written when its price is not known by 2 or 3;
+ * 5. the plan stored before: a subscriber on a price replaced since (its lookup key transferred to
+ *    the new price, so the old one has none) keeps the plan it pays for, Personal included, unless
+ *    Stripe's own period of the price says otherwise (a month is never yearly or Personal, a year
+ *    never monthly): then the Essentials plan of that period, with PRICE_UNKNOWN_PLAN in the log;
+ * 6. nothing stored: the Essentials plan of the price's period, or none when the answer gives none.
  * Every read-back stores it, so whichever notice comes last, or twice, the plan follows Stripe.
- * The read-back is the one GET of the subscription each notice already makes: the price's facts
- * come in it (items.data[0].price), so this makes no call more.
+ * The read-back is the one GET of the subscription each notice already makes: the price and its
+ * lookup key come in it (items.data[0].price), so this makes no call more.
  */
 function planToStore(deps: Deps, row: BillingRow, sub: Subscription, link: string | null): Plan | null {
   const billing = deps.config.billing;
   const before = asPlan(row.plan);
   if (sub.price === null) return before;
-  const named = billing === undefined || billing === null ? null : planOfPrice(billing, sub.price);
-  if (named !== null) return named;
+  const known = billing === undefined || billing === null ? null : planOfPriceIn(lastKnownPrices(billing), sub.price);
+  if (known !== null) return known;
+  const keyed = planOfLookupKey(sub.lookupKey);
+  if (keyed !== null) return keyed;
   const checkout = link !== null && link === row.checkout_session ? asPlan(row.checkout_plan) : null;
-  const personalMeant = typeof billing?.priceIdPersonal === "string" || before === "personal" || checkout === "personal";
-  const facts = planOfFacts(sub, personalMeant);
-  if (facts !== null) return facts;
-  const ofPeriod: Plan | null = sub.interval === "year" ? "yearly" : sub.interval === "month" ? "monthly" : null;
-  // Personal's amount on a site where Personal is not meant: the yearly plan, as before it, with no line.
-  if (!personalMeant && planOfFacts(sub, true) === "personal") return "yearly";
   if (checkout !== null) return checkout;
-  if (!sub.priceObject) {
-    if (before === null || ofPeriod === null) return before ?? ofPeriod;
-    return (sub.interval === "month") === (before === "monthly") ? before : ofPeriod;
-  }
-  const larger = ofPeriod ?? "monthly";
-  if (larger !== before) console.error(PRICE_UNKNOWN_PLAN);
-  return larger;
+  const ofPeriod: Plan | null = sub.interval === "year" ? "yearly" : sub.interval === "month" ? "monthly" : null;
+  if (before === null || ofPeriod === null) return before ?? ofPeriod;
+  if ((sub.interval === "month") === (before === "monthly")) return before;
+  console.error(PRICE_UNKNOWN_PLAN);
+  return ofPeriod;
 }
 
 /** A plan as its two columns store it (migration 0030): subscription_plan, and the Personal mark. */
@@ -980,8 +959,8 @@ function checkoutBody(offered: readonly Plan[]): string {
  * price): an empty body is the monthly plan, as every request of before; `{"plan": "<plan>"}` is
  * that plan when it is one on sale (`offered`: monthly, and yearly or personal where the site
  * sells them); anything else (another key, another value, a plan not on sale, a price id, a body
- * too large or not JSON) is null, refused before Stripe is asked. Only the plan's name comes from
- * the request: the price is the site's own setting for it.
+ * too large or not JSON) is null, refused before a checkout is made. Only the plan's name comes
+ * from the request: the price is the site's own for it (src/billing-prices.ts).
  */
 async function chosenPlan(req: Request, offered: readonly Plan[]): Promise<Plan | null> {
   const raw = await readCapped(req, CHECKOUT_BODY_MAX);
@@ -1037,7 +1016,7 @@ export function billingRoutes(app: Hono, deps: Deps): void {
       checkout = (await checkoutNow(deps, asked))?.status ?? "unknown";
     }
     const removal = await removalShown(deps, row, standing, auth.session?.userId ?? "", now);
-    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, plansOffered(deps.config).length > 1), checkout });
+    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, plansKnown(deps.config.billing!).length > 1), checkout });
   });
 
   /**
@@ -1068,15 +1047,18 @@ export function billingRoutes(app: Hono, deps: Deps): void {
     const stripe = deps.stripe;
     const origin = appOrigin(deps);
     if (stripe === undefined || origin === null) return stripeUnavailable();
+    // The plans on sale (src/billing-prices.ts), exactly as the Subscribe page offers them: a price a
+    // setting names, else the one its lookup key finds, each one the pages can state (kept a short
+    // time). Without the monthly price nothing is sold.
+    let prices = await pricesOf(deps);
+    const offered = plansOnSale(prices);
+    if (offered.length === 0) return pricesUnknown();
     // The plan the person chose (0.1.76), only on a site that sells more than the monthly price; else the monthly one, the body unread as before.
-    const offered = plansOffered(deps.config);
     const plan = offered.length > 1 ? await chosenPlan(req, offered) : "monthly";
     if (plan === null) return apiError(400, "bad_request", checkoutBody(offered));
     const row = await rowWithEmail(deps, auth.workspaceId, auth.session.userId);
     if (row === null) return apiError(404, "not_found", "no such workspace");
     if (isLive(row.status)) return alreadySubscribed();
-    // 0.1.76: no new checkout while Stripe says the monthly price is not the one the pages state.
-    if (settings.checkoutsRefused === true) return checkoutsRefused();
     // 0.1.62: no checkout for an account being removed (or one that is not active).
     if (await closing(deps, auth.workspaceId, auth.session.userId)) return deletingAccount();
 
@@ -1107,25 +1089,46 @@ export function billingRoutes(app: Hono, deps: Deps): void {
 
     // Stripe takes whole seconds; on a minute's boundary, so two presses in one minute send one key.
     const expiresAt = Math.floor(now / 60_000) * 60 + CHECKOUT_LIFE_S;
-    const form: [string, string][] = [
-      ["mode", "subscription"],
-      // Only one of the site's own two prices, by the plan's name: never a price a request names.
-      ["line_items[0][price]", priceOfPlan(settings, plan)],
-      ["line_items[0][quantity]", "1"],
-      ["managed_payments[enabled]", "true"],
-      ["ui_mode", "embedded_page"],
-      // Stripe puts the checkout's id in place of the braces when it sends the person back.
-      ["return_url", `${origin}${RETURN_PATH}?session_id={CHECKOUT_SESSION_ID}`],
-      ["expires_at", String(expiresAt)],
-      ["client_reference_id", auth.workspaceId],
-    ];
-    if (row.customer !== null) form.push(["customer", row.customer]);
-    else if (typeof row.email === "string" && row.email !== "") form.push(["customer_email", row.email]);
-    const key = `checkout_${auth.workspaceId}_${row.checkout_session ?? "none"}_${(await sha256Hex(JSON.stringify(form))).slice(0, 32)}`;
+    const make = async (price: string) => {
+      const form: [string, string][] = [
+        ["mode", "subscription"],
+        // Only the site's own price of the plan, by the plan's name: never a price a request names.
+        ["line_items[0][price]", price],
+        ["line_items[0][quantity]", "1"],
+        ["managed_payments[enabled]", "true"],
+        ["ui_mode", "embedded_page"],
+        // Stripe puts the checkout's id in place of the braces when it sends the person back.
+        ["return_url", `${origin}${RETURN_PATH}?session_id={CHECKOUT_SESSION_ID}`],
+        ["expires_at", String(expiresAt)],
+        ["client_reference_id", auth.workspaceId],
+      ];
+      if (row.customer !== null) form.push(["customer", row.customer]);
+      else if (typeof row.email === "string" && row.email !== "") form.push(["customer_email", row.email]);
+      const key = `checkout_${auth.workspaceId}_${row.checkout_session ?? "none"}_${(await sha256Hex(JSON.stringify(form))).slice(0, 32)}`;
+      return stripe.call("POST", "/v1/checkout/sessions", form as StripeForm, key);
+    };
 
     let created;
     try {
-      created = await stripe.call("POST", "/v1/checkout/sessions", form as StripeForm, key);
+      created = await make(prices.prices[plan]!.id);
+      // Stripe refused the price (archived or deleted since the prices were read): they are read
+      // again at once, and when the plan's lookup key now finds another price, the checkout is made
+      // with that one, once. A price a setting names is never replaced, nor one read again that is
+      // still the same: the plain refusal, with an audit row for the admin.
+      if (priceRefused(created.status, created.body)) {
+        const was = prices.prices[plan]!.id;
+        prices = await pricesOf(deps, { fresh: true });
+        const found = prices.prices[plan]?.id;
+        if (found === undefined || found === was) {
+          await refused(deps, "checkout_create", "price", auth.workspaceId);
+          return pricesUnknown();
+        }
+        created = await make(found);
+        if (priceRefused(created.status, created.body)) {
+          await refused(deps, "checkout_create", "price", auth.workspaceId);
+          return pricesUnknown();
+        }
+      }
     } catch {
       return stripeUnavailable();
     }
@@ -1154,7 +1157,7 @@ export function billingRoutes(app: Hono, deps: Deps): void {
     if (offered.includes("personal")) {
       const [planColumn, personal] = planColumns(plan);
       await deps.db.run("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, plan, plan_personal) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING", [sessionId, auth.workspaceId, now, expiresAt * 1000, planColumn, personal]);
-    } else if (yearlyOffered(deps.config)) {
+    } else if (offered.includes("yearly")) {
       await deps.db.run("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, plan) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING", [sessionId, auth.workspaceId, now, expiresAt * 1000, plan]);
     } else {
       await deps.db.run("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING", [sessionId, auth.workspaceId, now, expiresAt * 1000]);
@@ -1540,162 +1543,26 @@ export async function billingProblems(deps: Deps): Promise<{ count: number; rece
   return { count: rows[0]?.n ?? 0, recent: rows.map((r) => ({ event: r.event, workspace_id: r.workspace_id, at: r.at })) };
 }
 
-// ---- The configured price ----
+// ---- The plans' prices ----
 
-export type PriceCheck = "ok" | "could_not_check" | "missing" | "wrong" | "missing_yearly" | "wrong_yearly" | "missing_personal" | "wrong_personal" | "not_checked";
-/** What Stripe said of one price: as the pages state it, no such price, otherwise, or no definite answer. */
-type Verdict = "ok" | "missing" | "wrong" | "could_not_check";
-type Checked = { found: PriceCheck; monthly: Verdict; yearly: Verdict | null; personal: Verdict | null; said: boolean };
-/** What the check found, per set of key and prices, for the life of the process (or the Worker's isolate). Held in memory only. */
-const priceChecks = new Map<string, Checked>();
-const priceKey = (b: BillingSettings) => `${b.priceId}\u0000${b.priceIdYearly ?? ""}\u0000${b.priceIdPersonal ?? ""}\u0000${b.apiKey}`;
+/** The admin summary's billing_price, from what the last read of the prices found (src/billing-prices.ts). */
+export { priceSummaryOf } from "./billing-prices.ts";
 
-/** What checkPrice found for these settings, or "not_checked". */
-export function priceCheckOf(config: { billing?: BillingSettings | null }): PriceCheck {
-  return config.billing === undefined || config.billing === null ? "not_checked" : (priceChecks.get(priceKey(config.billing))?.found ?? "not_checked");
+/** True for Stripe's refusal of a new checkout's price (400 on line_items[0][price]): archived or deleted since it was read. */
+function priceRefused(status: number, body: unknown): boolean {
+  return status === 400 && isObj(body) && isObj(body.error) && typeof body.error.param === "string" && body.error.param.startsWith("line_items[0][price]");
 }
 
 /**
- * The admin summary's `billing_price` (src/admin-api.ts), in its documented three words: a price
- * Stripe answered otherwise than the pages state, or a yearly price it has not (0.1.76), is said
- * as "could_not_check", the word that asks the admin to look; the log holds the fixed line.
+ * The refusal of a checkout while the plans' prices are not known: Stripe could not be asked, or
+ * has no monthly Essentials price, or refused the price it gave (src/billing-prices.ts). Nothing was
+ * made. The Subscribe page shows its plain sentence (PRICES_UNKNOWN, src/dash/billing.ts).
  */
-export function priceSummaryOf(config: { billing?: BillingSettings | null }): "ok" | "could_not_check" | "not_checked" | "missing" {
-  const found = priceCheckOf(config);
-  return found === "wrong" || found === "wrong_yearly" || found === "missing_yearly" || found === "wrong_personal" || found === "missing_personal" ? "could_not_check" : found;
+function pricesUnknown(): Response {
+  // UNAPPROVED wording
+  return apiError(503, "prices_unknown", "the plans' prices could not be read from Stripe just now; no checkout was made, try again in a few minutes");
 }
 
-/**
- * The billing settings as the site runs with them after the price check (0.1.76): a monthly price
- * Stripe definitely says is otherwise than the pages state makes no new checkout
- * (`checkoutsRefused`); a yearly one that is otherwise, or that Stripe has not, is sold no more
- * (`yearlyRefused`: monthly only). Each key only when it applies, so settings whose prices are
- * right, or could not be checked, are the settings as read.
- */
-export function billingAfterCheck(billing: BillingSettings): BillingSettings {
-  const checked = priceChecks.get(priceKey(billing));
-  if (checked === undefined) return billing;
-  const refuse = checked.monthly === "wrong";
-  const noYearly = checked.yearly === "wrong" || checked.yearly === "missing";
-  const noPersonal = checked.personal === "wrong" || checked.personal === "missing";
-  if (!refuse && !noYearly && !noPersonal) return billing;
-  return { ...billing, ...(refuse ? { checkoutsRefused: true as const } : {}), ...(noYearly ? { yearlyRefused: true as const } : {}), ...(noPersonal ? { personalRefused: true as const } : {}) };
-}
-
-/** The lines the start writes for prices that are sold no more (0.1.76): fixed text, the setting and what is expected. None stops the start. */
-export function priceWarnings(billing: BillingSettings): string[] {
-  const checked = priceChecks.get(priceKey(billing));
-  if (checked === undefined) return [];
-  return linesOf(checked);
-}
-
-/** priceWarnings once per check (the Worker's isolate says them on its first request only), then none. */
-export function takePriceWarnings(billing: BillingSettings): string[] {
-  const checked = priceChecks.get(priceKey(billing));
-  if (checked === undefined || checked.said) return [];
-  checked.said = true;
-  return linesOf(checked);
-}
-
-function linesOf(checked: Checked): string[] {
-  return [
-    ...(checked.monthly === "wrong" ? [PRICE_WRONG] : []),
-    ...(checked.yearly === "missing" ? [PRICE_YEARLY_MISSING] : []),
-    ...(checked.yearly === "wrong" ? [PRICE_YEARLY_WRONG] : []),
-    ...(checked.personal === "missing" ? [PRICE_PERSONAL_MISSING] : []),
-    ...(checked.personal === "wrong" ? [PRICE_PERSONAL_WRONG] : []),
-  ];
-}
-
-/**
- * Asks Stripe once for the configured price with the configured key (GET /v1/prices/<id>): it
- * proves the key belongs to the account that owns the price. "ok" when Stripe answers it as the
- * pages state it; "missing" when Stripe says there is no such price (a start-up error, naming the
- * two settings, as before 0.1.76); "could_not_check" for anything else, a key that may not read
- * prices or no answer, which does not stop the site. The Node server asks at its start, the
- * Worker on its first request. Since 0.1.76 it also asks for the yearly price, and a price Stripe
- * answers otherwise than the pages state ("wrong", "wrong_yearly"), or a yearly price Stripe has
- * not ("missing_yearly"), never stops the site: billingAfterCheck sells it no more and
- * priceWarnings gives the lines to log.
- */
-export async function checkPrice(deps: Deps): Promise<PriceCheck> {
-  const billing = deps.config.billing;
-  if (billing === undefined || billing === null || deps.stripe === undefined) return "not_checked";
-  const monthly = await askPrice(deps, billing.priceId, PRICE_EXPECTED.monthly);
-  // The yearly price (0.1.76), when the site sells it, the same way, after the monthly one, unless
-  // the monthly one stops the start. "ok" only when both are.
-  const yearly = monthly !== "missing" && typeof billing.priceIdYearly === "string" ? await askPrice(deps, billing.priceIdYearly, PRICE_EXPECTED.yearly) : null;
-  // The Personal price, when the site sells it, last, the same way.
-  const personal = monthly !== "missing" && typeof billing.priceIdPersonal === "string" ? await askPrice(deps, billing.priceIdPersonal, PRICE_EXPECTED.personal) : null;
-  let found: PriceCheck = monthly;
-  if (monthly === "ok" || monthly === "could_not_check") {
-    if (yearly === "missing") found = "missing_yearly";
-    else if (yearly === "wrong") found = "wrong_yearly";
-    else if (personal === "missing") found = "missing_personal";
-    else if (personal === "wrong") found = "wrong_personal";
-    else if (yearly === "could_not_check" || personal === "could_not_check") found = "could_not_check";
-  }
-  priceChecks.set(priceKey(billing), { found, monthly, yearly, personal, said: false });
-  return found;
-}
-
-/**
- * One price asked of Stripe: "ok"; "missing" (Stripe says there is none); "wrong" (0.1.76: Stripe
- * answered the price, and it is not the one the pages state: an active recurring price of this
- * amount and currency, one period of this length at a time); or "could_not_check".
- */
-async function askPrice(deps: Deps, price: string, expected: (typeof PRICE_EXPECTED)[keyof typeof PRICE_EXPECTED]): Promise<"ok" | "missing" | "wrong" | "could_not_check"> {
-  if (deps.stripe === undefined) return "could_not_check";
-  try {
-    const a = await deps.stripe.call("GET", `/v1/prices/${price}`);
-    if (a.status === 200 && isObj(a.body) && a.body.id === price) {
-      const b = a.body;
-      const r = isObj(b.recurring) ? b.recurring : null;
-      const right =
-        b.active === true &&
-        b.type === "recurring" &&
-        r !== null &&
-        r.interval === expected.interval &&
-        r.interval_count === expected.intervalCount &&
-        r.usage_type === expected.usageType &&
-        b.billing_scheme === expected.billingScheme &&
-        b.unit_amount === expected.unitAmount &&
-        b.currency === expected.currency;
-      return right ? "ok" : "wrong";
-    }
-    if (isMissing(a.status, a.body)) return "missing";
-  } catch {
-    // No answer: could not be checked.
-  }
-  return "could_not_check";
-}
-
-/** The start-up line for a price Stripe says does not exist. Fixed text: it names the settings, never a value. */
-export const PRICE_MISSING = "billing: Stripe has no price STRIPE_PRICE_ID names that STRIPE_API_KEY can see. Use the id of a price of the same Stripe account, in the same mode as the key.";
-/** The same for the yearly price (0.1.76). Fixed text: it names the settings, never a value. */
-export const PRICE_YEARLY_MISSING = "billing: Stripe has no price STRIPE_PRICE_ID_YEARLY names that STRIPE_API_KEY can see. Use the id of a price of the same Stripe account, in the same mode as the key, or remove it to sell the monthly price only.";
-
-/**
- * The lines for a price Stripe answered that is not the one the pages state (0.1.76), written to
- * the log at the start; the site keeps running, and that price is sold no more. Fixed text: the
- * setting and what is expected, never a value.
- */
-export const PRICE_WRONG = "billing: the price STRIPE_PRICE_ID names is not the one the pages state, so no checkout is made. Use an active recurring price of 7.00 USD a month, per unit, billed one month at a time.";
-export const PRICE_YEARLY_WRONG = "billing: the price STRIPE_PRICE_ID_YEARLY names is not the one the pages state, so only the monthly price is sold. Use an active recurring price of 70.00 USD a year, per unit, billed one year at a time, or remove it to sell the monthly price only.";
-/** The same two lines for the Personal price. Fixed text: the setting and what is expected, never a value. */
-// UNAPPROVED wording (the two lines below, parallel to the yearly price's)
-export const PRICE_PERSONAL_MISSING = "billing: Stripe has no price STRIPE_PRICE_ID_PERSONAL names that STRIPE_API_KEY can see. Use the id of a price of the same Stripe account, in the same mode as the key, or remove it to sell no Personal plan.";
-/** The line for a subscription whose price no setting names and no plan's amount is (planToStore). Fixed text: never an id or an amount. */
+/** The line for a subscription whose price is none the site sells, of no plan's lookup key, and of another period than the plan stored (planToStore). Fixed text: never an id or an amount. */
 // UNAPPROVED wording
-export const PRICE_UNKNOWN_PLAN = "billing: a subscription's price is none the settings name and of no plan's amount, so it is stored as Mythicshot Essentials, the plan with the larger allowance. Look at the subscription's price in Stripe.";
-export const PRICE_PERSONAL_WRONG = "billing: the price STRIPE_PRICE_ID_PERSONAL names is not the one the pages state, so the Personal plan is not sold. Use an active recurring price of 36.00 USD a year, per unit, billed one year at a time, or remove it to sell no Personal plan.";
-
-/** The start-up line for what checkPrice found when it stops the start (a monthly price Stripe has not, as before 0.1.76), or null. */
-export function priceProblem(found: PriceCheck): string | null {
-  return found === "missing" ? PRICE_MISSING : null;
-}
-
-/** The refusal of a new checkout while the monthly price is not the one the pages state (0.1.76). The Subscribe page shows its failure sentence. */
-function checkoutsRefused(): Response {
-  return apiError(503, "price_unavailable", "the plan's price at Stripe is not the one this site states; no checkout was made");
-}
+export const PRICE_UNKNOWN_PLAN = "billing: a subscription's price is none the site sells and has no plan's lookup key, and its billing period is not the one of the plan stored, so it is stored as Mythicshot Essentials of its period. Look at the subscription's price in Stripe.";

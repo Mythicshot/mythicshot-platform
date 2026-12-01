@@ -1,4 +1,4 @@
-// Billing's four settings on the Node server (configFromEnv): all four or none, and a setting
+// Billing's three settings on the Node server (configFromEnv): all three or none (a price setting is an optional override), and a setting
 // of the wrong shape stops the start with a line that names it and never its value.
 import { describe, expect, it } from "vitest";
 import { configFromEnv } from "../src/node/config.ts";
@@ -7,14 +7,15 @@ const HOST = { SITE_HOST: "app.example.com" };
 const FOUR = { ...HOST, STRIPE_API_KEY: "rk_test_FAKE", STRIPE_WEBHOOK_SECRET: "whsec_FAKE", STRIPE_PRICE_ID: "price_FAKE", STRIPE_PUBLISHABLE_KEY: "pk_test_FAKE" };
 
 describe("billing on the Node server", () => {
-  it("is on with all four, off with none (the config as before, with no such key), and some but not all stop the start naming the missing ones", () => {
+  it("is on with the three (with or without a price setting), off with none (the config as before, with no such key), and some but not all stop the start naming the missing ones", () => {
     expect(configFromEnv({ ...FOUR }).billing).toEqual({ apiKey: "rk_test_FAKE", webhookSecret: "whsec_FAKE", priceId: "price_FAKE", publishableKey: "pk_test_FAKE" });
-    for (const name of Object.keys(FOUR).filter((k) => k !== "SITE_HOST")) expect(() => configFromEnv({ ...FOUR, [name]: "" }), name).toThrow(new RegExp(name));
+    expect(configFromEnv({ ...FOUR, STRIPE_PRICE_ID: "" }).billing).toEqual({ apiKey: "rk_test_FAKE", webhookSecret: "whsec_FAKE", publishableKey: "pk_test_FAKE" });
+    for (const name of Object.keys(FOUR).filter((k) => k !== "SITE_HOST" && k !== "STRIPE_PRICE_ID")) expect(() => configFromEnv({ ...FOUR, [name]: "" }), name).toThrow(new RegExp(name));
     expect(() => configFromEnv({ STRIPE_PRICE_ID: "price_FAKE" })).toThrow(/STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PUBLISHABLE_KEY are missing/);
     expect("billing" in configFromEnv({ SITE_HOST: "app.example.com" })).toBe(false);
   });
 
-  it("takes the optional yearly price beside the four (0.1.76): without it the settings of before; one of the wrong shape, or alone, stops the start naming it and never a value", () => {
+  it("takes the optional yearly price beside the three (0.1.76): without it the settings of before; one of the wrong shape, or alone, stops the start naming it and never a value", () => {
     expect(configFromEnv({ ...FOUR, STRIPE_PRICE_ID_YEARLY: "price_FAKE_YEARLY" }).billing).toEqual({ apiKey: "rk_test_FAKE", webhookSecret: "whsec_FAKE", priceId: "price_FAKE", publishableKey: "pk_test_FAKE", priceIdYearly: "price_FAKE_YEARLY" });
     expect("priceIdYearly" in configFromEnv({ ...FOUR, STRIPE_PRICE_ID_YEARLY: "" }).billing!).toBe(false);
     let message = "";
@@ -28,7 +29,7 @@ describe("billing on the Node server", () => {
     expect(() => configFromEnv({ ...HOST, STRIPE_PRICE_ID_YEARLY: "price_FAKE_YEARLY" })).toThrow(/are missing/);
   });
 
-  it("takes the optional Personal price beside the four: without it the settings of before; one of the wrong shape, or alone, stops the start naming it and never a value", () => {
+  it("takes the optional Personal price beside the three: without it the settings of before; one of the wrong shape, or alone, stops the start naming it and never a value", () => {
     expect(configFromEnv({ ...FOUR, STRIPE_PRICE_ID_PERSONAL: "price_FAKE_PERSONAL" }).billing).toEqual({ apiKey: "rk_test_FAKE", webhookSecret: "whsec_FAKE", priceId: "price_FAKE", publishableKey: "pk_test_FAKE", priceIdPersonal: "price_FAKE_PERSONAL" });
     expect("priceIdPersonal" in configFromEnv({ ...FOUR, STRIPE_PRICE_ID_PERSONAL: "" }).billing!).toBe(false);
     let message = "";

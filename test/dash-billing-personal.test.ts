@@ -7,29 +7,37 @@
 import { describe, expect, it } from "vitest";
 import { makeDeps } from "#harness";
 import {
-  BILLING_JS,
-  BILLING_PERSONAL_JS,
-  BILLING_PERSONAL_NO_YEARLY_JS,
-  BILLING_YEARLY_JS,
-  PERSONAL_CARD_WORDS,
   RETURN_HTML,
   RETURN_JS,
   RETURN_PERSONAL_DONE,
   RETURN_PERSONAL_JS,
-  SUBSCRIBE_HTML,
-  SUBSCRIBE_PERSONAL_HTML,
   SUBSCRIBE_PERSONAL_JS,
-  SUBSCRIBE_PERSONAL_NO_YEARLY_HTML,
   SUBSCRIBE_PERSONAL_NO_YEARLY_JS,
   SUBSCRIBE_PERSONAL_WORDS,
   SUBSCRIBE_WORDS,
   SUBSCRIBE_YEARLY_JS,
+  billingScript,
+  monthsFreeWords,
+  subscribeHtml,
+  subscribeSummary,
+  trialTextOf,
 } from "../src/dash/billing.ts";
 import { SUBSCRIBE_CSP } from "../src/dash/routes.ts";
 import { ACCOUNT_PAGE_HEADERS } from "../src/pages.ts";
 import { send } from "./bundle.ts";
 import { withoutSourceLine } from "./dash-checks.ts";
-import { BILLING_ALL, BILLING_PERSONAL, PERSONAL_PRICE, YEARLY_PRICE, withBilling } from "./fake-stripe.ts";
+import { vi } from "vitest";
+import { BILLING_ALL, BILLING_PERSONAL, OFFER_MONTHLY, OFFER_PERSONAL, OFFER_PERSONAL_NO_YEARLY, OFFER_YEARLY, PERSONAL_PRICE, YEARLY_PRICE, withBilling } from "./fake-stripe.ts";
+
+// The pages and scripts as a site serves them for the fake's prices: made from what Stripe gives, never a constant.
+const SUBSCRIBE_HTML = subscribeHtml(OFFER_MONTHLY);
+const SUBSCRIBE_PERSONAL_HTML = subscribeHtml(OFFER_PERSONAL);
+const SUBSCRIBE_PERSONAL_NO_YEARLY_HTML = subscribeHtml(OFFER_PERSONAL_NO_YEARLY);
+const BILLING_JS = billingScript(OFFER_MONTHLY);
+const BILLING_YEARLY_JS = billingScript(OFFER_YEARLY);
+const BILLING_PERSONAL_JS = billingScript(OFFER_PERSONAL);
+const BILLING_PERSONAL_NO_YEARLY_JS = billingScript(OFFER_PERSONAL_NO_YEARLY);
+const MONTHLY_SUMMARY = subscribeSummary(OFFER_MONTHLY);
 import { FakeDocument, type FakeElement } from "./pages-dom.ts";
 
 type Json = Record<string, any>;
@@ -62,15 +70,13 @@ describe("the Subscribe page with the Personal plan", () => {
       heading: "Subscribe to Mythicshot",
       summary: "Choose a plan. Tax is added where it applies. Cancel any time.",
       personal: "Personal",
-      personalPrice: "$36 a year",
       personalNote: "1 GB",
       yearly: "Essentials, yearly",
-      yearlyPrice: "$70 a year",
       essentialsNote: "5 GB",
-      yearlyNote: "2 months free",
       monthly: "Essentials, monthly",
-      monthlyPrice: "$7 a month",
     });
+    // The prices beside them are Stripe's (here the fake's), and the yearly note says the months it saves.
+    expect(monthsFreeWords(2)).toBe("2 months free");
   });
 
   it("is the mockup: its heading, its summary and its three options in its order, the yearly one chosen, above the box; otherwise the page of before", () => {
@@ -81,8 +87,8 @@ describe("the Subscribe page with the Personal plan", () => {
     expect(html.indexOf('id="subscribe-message"')).toBeLessThan(html.indexOf('id="plan-choice"'));
     expect(html.indexOf('id="plan-choice"')).toBeLessThan(html.indexOf('<div class="checkout" id="checkout"></div>'));
     // Everything else is the page without the setting.
-    expect(html.replace(MOCKUP_CHOICE, "").replace(">Subscribe to Mythicshot<", `>${SUBSCRIBE_WORDS.heading}<`).replace(SUBSCRIBE_PERSONAL_WORDS.summary, SUBSCRIBE_WORDS.summary)).toBe(SUBSCRIBE_HTML);
-    expect(texts(html)).not.toContain(SUBSCRIBE_WORDS.summary);
+    expect(html.replace(MOCKUP_CHOICE, "").replace(">Subscribe to Mythicshot<", `>${SUBSCRIBE_WORDS.heading}<`).replace(SUBSCRIBE_PERSONAL_WORDS.summary, MONTHLY_SUMMARY)).toBe(SUBSCRIBE_HTML);
+    expect(texts(html)).not.toContain(MONTHLY_SUMMARY);
   });
 
   it("without the yearly price shows the two that exist, Personal and monthly, monthly chosen, in the mockup's words", () => {
@@ -163,15 +169,15 @@ async function cardText(js: string, state: Json): Promise<string> {
 describe("the Billing card", () => {
   const subscribed = { state: "subscribed", used_bytes: 10, allowance_bytes: 1_073_741_824, next_payment_at: Date.UTC(2027, 1, 21), manage: true };
 
-  it("titles a Personal subscription with its own name and price on every site, and every other subscription as before", async () => {
-    for (const js of [BILLING_JS, BILLING_YEARLY_JS, BILLING_PERSONAL_JS, BILLING_PERSONAL_NO_YEARLY_JS]) {
-      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Personal", interval: "year" })).toMatch(/^Mythicshot Personal, \$36 a year/);
-      expect(await cardText(js, { ...subscribed, state: "ending", ends_at: Date.UTC(2027, 1, 21), plan: "Mythicshot Personal", interval: "year" })).toMatch(/^Mythicshot Personal, \$36 a year/);
-      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Essentials", interval: "year" })).toMatch(/^Mythicshot Essentials, \$70 a year/);
-      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Essentials", interval: "month" })).toMatch(/^Mythicshot Essentials, \$7 a month/);
-      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Essentials" })).toMatch(/^Mythicshot Essentials, \$7 a month/);
+  it("titles a Personal subscription with its own name and period on every site, and every other subscription by its plan and period, never an amount", async () => {
+    for (const js of [BILLING_JS, BILLING_YEARLY_JS, BILLING_PERSONAL_JS, BILLING_PERSONAL_NO_YEARLY_JS, billingScript(null)]) {
+      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Personal", interval: "year" })).toMatch(/^Mythicshot Personal, yearly/);
+      expect(await cardText(js, { ...subscribed, state: "ending", ends_at: Date.UTC(2027, 1, 21), plan: "Mythicshot Personal", interval: "year" })).toMatch(/^Mythicshot Personal, yearly/);
+      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Essentials", interval: "year" })).toMatch(/^Mythicshot Essentials, yearly/);
+      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Essentials", interval: "month" })).toMatch(/^Mythicshot Essentials, monthly/);
+      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Essentials" })).toMatch(/^Mythicshot Essentials, monthly/);
+      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Essentials" })).not.toMatch(/\$\d/);
     }
-    expect(PERSONAL_CARD_WORDS.planTitlePersonal).toBe("Mythicshot Personal, $36 a year");
   });
 
   it("the trial card on a site that sells Personal names every plan on sale; without Personal it is the sentence of before", async () => {
@@ -182,8 +188,10 @@ describe("the Billing card", () => {
     expect(await cardText(BILLING_JS, trial)).toContain("Subscribe for $7 a month to get 5 GB and keep everything.");
     // The Personal scripts are the yearly and monthly ones with that sentence alone in place.
     const enc = (w: string) => JSON.stringify(w).slice(1, -1);
-    expect(BILLING_PERSONAL_JS.replace(enc(PERSONAL_CARD_WORDS.trialText), enc("Subscribe for $7 a month or $70 a year to get 5 GB and keep everything."))).toBe(BILLING_YEARLY_JS);
-    expect(BILLING_PERSONAL_NO_YEARLY_JS.replace(enc(PERSONAL_CARD_WORDS.trialTextNoYearly), enc("Subscribe for $7 a month to get 5 GB and keep everything."))).toBe(BILLING_JS);
+    expect(BILLING_PERSONAL_JS.replace(enc(trialTextOf(OFFER_PERSONAL)), enc("Subscribe for $7 a month or $70 a year to get 5 GB and keep everything."))).toBe(BILLING_YEARLY_JS);
+    expect(BILLING_PERSONAL_NO_YEARLY_JS.replace(enc(trialTextOf(OFFER_PERSONAL_NO_YEARLY)), enc("Subscribe for $7 a month to get 5 GB and keep everything."))).toBe(BILLING_JS);
+    // With the prices not known right now, the sentence names no amount.
+    expect(await cardText(billingScript(null), trial)).toContain("Subscribe to keep everything.");
   });
 });
 
@@ -231,11 +239,14 @@ describe("the routes with the Personal plan", () => {
     }
   });
 
-  it("a Personal price sold no more serves the pages of a site without it", async () => {
+  it("a Personal price Stripe does not have serves the pages of a site without it; the return script still knows a Personal subscriber", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
     const { deps } = await makeDeps();
-    withBilling(deps, { ...BILLING_ALL, personalRefused: true });
+    const stripe = withBilling(deps, BILLING_ALL);
+    stripe.prices.set(PERSONAL_PRICE, "missing");
     expect((await send(deps, "GET", "/dash/billing-subscribe.js")).text).toBe(SUBSCRIBE_YEARLY_JS);
     expect((await send(deps, "GET", "/dash/billing.js")).text).toBe(BILLING_YEARLY_JS);
-    expect((await send(deps, "GET", "/dash/billing-return.js")).text).toBe(RETURN_JS);
+    expect((await send(deps, "GET", "/dash/billing-return.js")).text).toBe(RETURN_PERSONAL_JS);
+    vi.restoreAllMocks();
   });
 });

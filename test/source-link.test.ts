@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { BILLING_PAGES, DASH_LINK_PAGES, DASH_PAGES, TERMS_PAGE } from "../src/dash/routes.ts";
+import { subscribeHtml } from "../src/dash/billing.ts";
 import { DASH_CSS } from "../src/dash/style.ts";
 import { docsHtml } from "../src/docs/page.ts";
 import type { Hosts } from "../src/hosts.ts";
@@ -184,11 +185,15 @@ describe("the pages that carry the line", () => {
 
   it("the billing pages carry it too, with the setting's address", async () => {
     const { deps } = await makeDeps({ sourceUrl: CUSTOM });
-    withBilling(deps);
+    const stripe = withBilling(deps);
     for (const p of BILLING_PAGES) {
+      const asked = stripe.calls.length;
       const r = await send(deps, "GET", p.path);
-      expect([r.status, r.calls], p.path).toEqual([200, 0]);
-      expect(r.text, p.path).toBe(p.html.replace(FOOTER, sourceFooterHtml(CUSTOM)));
+      // No database or storage call; the Subscribe page's only calls are Stripe's, for the prices.
+      expect([r.status, r.calls - (stripe.calls.length - asked)], p.path).toEqual([200, 0]);
+      // The Subscribe page is made from the prices Stripe gives (the fake's monthly price at 7.00 USD).
+      const html = p.path === "/billing/subscribe" ? subscribeHtml({ monthly: "$7 a month" }) : p.html;
+      expect(r.text, p.path).toBe(html.replace(FOOTER, sourceFooterHtml(CUSTOM)));
     }
   });
 

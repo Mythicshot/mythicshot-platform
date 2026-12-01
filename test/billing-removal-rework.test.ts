@@ -391,7 +391,7 @@ describe("the low items", () => {
     await s.deps.db.run("UPDATE workspace SET storage_allowance_bytes = 1000000000 WHERE id = ?", [s.a.workspaceId]);
     const state = (await send(s.deps, "GET", "/api/v1/billing", { headers: (await sessionOf(s.deps, s.a.userId)).headers })).json;
     expect([state.state, state.ended_at, state.links_until, state.removed_at]).toEqual(["ended", ENDED_AT, null, null]);
-    const { BILLING_JS } = await import("../src/dash/billing.ts");
+    const BILLING_JS = (await import("../src/dash/billing.ts")).billingScript({ monthly: "$7 a month" });
     expect(BILLING_JS).toContain("num(s.links_until) !== null");
   });
 
@@ -623,7 +623,7 @@ describe("round 4: the download wired in", () => {
   });
 
   it("the trial notice always names the real removal day and where to download everything, whatever BILLING_REMOVAL says", async () => {
-    const { BILLING_JS } = await import("../src/dash/billing.ts");
+    const BILLING_JS = (await import("../src/dash/billing.ts")).billingScript({ monthly: "$7 a month" });
     const state = { state: "trial", days_left: 62, used_bytes: 38 * 1024 * 1024, allowance_bytes: 104_857_600, removed_at: REMOVAL_DAY, trial_ends_at: TRIAL_END, manage: false };
     expect(await stripText(BILLING_JS, state)).toBe(
       "Trial: 62 days left. You're using 38 MB of 100 MB. On 11 April 2027 your content is permanently removed unless you subscribe. You can download everything from your Account page.Subscribe",

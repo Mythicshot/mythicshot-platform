@@ -1,7 +1,7 @@
 // A fake Stripe for the billing tests: it keeps every call, answers the handful of requests the
 // platform makes from objects a test puts in it, and reaches no network. Every value in here is
 // an obviously fake one (rk_test_FAKE, whsec_FAKE, price_FAKE, pk_test_FAKE).
-import type { BillingSettings } from "../src/billing-rules.ts";
+import type { BillingSettings, Offer } from "../src/billing-rules.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import type { Deps } from "../src/ports.ts";
 import type { Stripe, StripeAnswer, StripeForm } from "../src/stripe.ts";
@@ -15,6 +15,15 @@ export const BILLING_YEARLY: BillingSettings = { ...BILLING, priceIdYearly: YEAR
 export const PERSONAL_PRICE = "price_FAKE_PERSONAL";
 export const BILLING_PERSONAL: BillingSettings = { ...BILLING, priceIdPersonal: PERSONAL_PRICE };
 export const BILLING_ALL: BillingSettings = { ...BILLING, priceIdYearly: YEARLY_PRICE, priceIdPersonal: PERSONAL_PRICE };
+/**
+ * The plans on sale as the pages state them for the fake's prices (7.00 USD a month, 70.00 USD a
+ * year, 36.00 USD a year): what a site with BILLING, BILLING_YEARLY, BILLING_ALL or
+ * BILLING_PERSONAL serves its pages from (src/billing-rules.ts, offerOf).
+ */
+export const OFFER_MONTHLY: Offer = { monthly: "$7 a month" };
+export const OFFER_YEARLY: Offer = { monthly: "$7 a month", yearly: "$70 a year", monthsFree: 2 };
+export const OFFER_PERSONAL: Offer = { ...OFFER_YEARLY, personal: "$36 a year" };
+export const OFFER_PERSONAL_NO_YEARLY: Offer = { monthly: "$7 a month", personal: "$36 a year" };
 /** The settings of a site that names no price: every plan's price is found by its lookup key. */
 export const BILLING_LOOKUP: BillingSettings = { apiKey: "rk_test_FAKE", webhookSecret: "whsec_FAKE", publishableKey: "pk_test_FAKE" };
 
@@ -161,7 +170,8 @@ export class FakeStripe implements Stripe {
     }
     if (method === "GET" && parts[2] === "prices") {
       const how = this.prices.get(parts[3]) ?? this.price;
-      if (how === "missing" || (parts[3] !== BILLING.priceId && parts[3] !== YEARLY_PRICE && parts[3] !== PERSONAL_PRICE)) return { status: 404, body: { error: { code: "resource_missing", type: "invalid_request_error" } } };
+      // A price of another id exists only when a test gives it facts (priceOverrides).
+      if (how === "missing" || (parts[3] !== BILLING.priceId && parts[3] !== YEARLY_PRICE && parts[3] !== PERSONAL_PRICE && !this.priceOverrides.has(parts[3]))) return { status: 404, body: { error: { code: "resource_missing", type: "invalid_request_error" } } };
       if (how === "forbidden") return { status: 403, body: { error: { type: "invalid_request_error", code: "secret_key_required" } } };
       // As Stripe answers a price: the site's monthly one at 7.00 USD a month, the yearly one at 70.00 USD a year, the Personal one at 36.00 USD a year.
       const yearly = parts[3] === YEARLY_PRICE;

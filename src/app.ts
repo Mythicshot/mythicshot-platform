@@ -86,7 +86,7 @@ export function createApp(deps: Deps): Hono {
   // Only with the three Stripe settings: without them no billing route exists.
   billingRoutes(app, deps);
   pageRoutesForAccounts(app, deps);
-  dashRoutes(app, deps.config);
+  dashRoutes(app, deps);
   publishRoutes(app, deps);
   // A restricted tour's pictures and the pages around it; its page is GET /t/<slug>, which
   // asks restrictedAnswer only when its public lookup found nothing.

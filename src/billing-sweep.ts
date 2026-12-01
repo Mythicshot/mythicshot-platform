@@ -48,7 +48,8 @@ import { CALLS_AT_THE_END, FILES_SQL, aloneIn, filesParams, readTarget, work } f
 import { exportInProgress, exportStreaming } from "./export.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { auditStatement } from "./audit.ts";
-import { BILLING_COLUMNS_SQL, DAY, LAPSED_STATUSES, LIVE_STATUSES, REMOVAL_MS, TRIAL_MS, WORKSPACE_IS_ADMIN_SQL, billingConfigured, isFinal, isLive, personalOffered, yearlyOffered, type BillingRow } from "./billing-rules.ts";
+import { BILLING_COLUMNS_SQL, DAY, LAPSED_STATUSES, LIVE_STATUSES, PLANS, REMOVAL_MS, TRIAL_MS, WORKSPACE_IS_ADMIN_SQL, billingConfigured, isFinal, isLive, offerOf, type BillingRow } from "./billing-rules.ts";
+import { lookupForm, pricesOf } from "./billing-prices.ts";
 import { checkoutBeforeRemoval, prepareDeletion, repairPaidCheckout, subscriptionBeforeRemoval } from "./billing.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { linkOrigin } from "./mail.ts";
@@ -318,7 +319,9 @@ async function sweepUnderLock(
       let date = lastDate();
       if (date === null && deps.stripe !== undefined && deps.config.billing) {
         try {
-          date = (await deps.stripe.call("GET", `/v1/prices/${deps.config.billing.priceId}`)).date ?? null;
+          // Any answer of Stripe carries its Date: the monthly price a setting names, else the lookup of the prices.
+          const named = deps.config.billing.priceId;
+          date = (named !== undefined ? await deps.stripe.call("GET", `/v1/prices/${named}`) : await deps.stripe.call("GET", "/v1/prices", lookupForm(PLANS))).date ?? null;
         } catch {
           date = null;
         }
@@ -466,7 +469,9 @@ async function sendWarning(deps: Deps, s: SweepSummary, c: Candidate, clock: Clo
     s.mailOff = true;
     return false;
   }
-  const mail = warningMail(c.email, { kind: clock.kind, stage: due.stage, removalAt: due.namedAt, endedAt: clock.kind === "ended" ? clock.started : null }, origin, yearlyOffered(deps.config), personalOffered(deps.config));
+  // The prices the mail names are the ones Stripe gives now (kept a short time); none known, no amount.
+  const offer = offerOf(await pricesOf(deps));
+  const mail = warningMail(c.email, { kind: clock.kind, stage: due.stage, removalAt: due.namedAt, endedAt: clock.kind === "ended" ? clock.started : null }, origin, offer);
   if (s.dryRun) {
     s.mailsWouldSend += 1;
     return true;
