@@ -17,8 +17,16 @@
 //   again replaces it.
 // - PUT .../preview stores the optional preview picture, checked like a logo.
 // - POST .../commit checks that every part is stored and that they add up to the declared
-//   bytes, and puts the item online. From then on none of the bytes it serves can change.
-// - DELETE removes the item in any state, its rows and every object it wrote.
+//   bytes, and puts the item online. From then on none of the bytes it serves can change,
+//   but by a replace.
+// - POST .../replace (Plan 7d, card P7) starts the replacement of an online item's file: an
+//   item row of its own in state 'uploading' that names the item (`replaces`, migration 0041),
+//   made by the create's own code and sent through the routes above as any item. Its commit
+//   swaps the item's files in one batch (commitReplace): the item's current claims stop being
+//   current, the replacement's claim rows move onto the item, and its row goes. A replacement
+//   is never online itself, so no serving route ever finds it.
+// - DELETE removes the item in any state, its rows and every object it wrote, and its open
+//   replaces with it.
 // An item not committed within MEDIA_MAX_AGE_MS answers as one that was swept, whether or
 // not a sweep has run yet, and is swept by the workspace's next create.
 //
@@ -33,18 +41,24 @@
 //     older than CLAIM_LIFETIME_MS, longer than any request lives. The item row goes only
 //     with its last claim row; a younger claim keeps it closing until a later delete, a
 //     later sweep, or that request's own clean-up finishes it.
-// (b) Once online, none of the bytes an item serves can change. The object a part or the
-//     preview serves is its `current` claim, made current only by the statement that marks
-//     that claim stored, which takes effect only while the item is uploading. A request that
-//     lost or came late writes under its own key, so it can never overwrite what is served,
+// (b) Once online, none of the bytes an item serves can change but by a replace's commit. The
+//     object a part or the preview serves is its `current` claim, made current only by the
+//     statement that marks that claim stored, which takes effect only while the item is
+//     uploading, or by a replace's commit, which moves claims that were current on the
+//     replacement and puts every claim the item had out of current in the same batch. A request
+//     that lost or came late writes under its own key, so it can never overwrite what is served,
 //     and deletes its own object. Only claims that are no longer current are ever deleted
 //     while an item is online, and a claim that was current once never becomes current again.
+//     A moved claim keeps its object where it was written: its `home` names the replacement
+//     whose id the key carries (objectKey), and every read that derives a key reads it.
 // (c) An item's bytes count toward the allowance until its row is removed, which happens
 //     only with its last object: the usage counts every item row, closing ones too, and
 //     every claim row but the current part claims, which the item's bytes already hold
 //     (src/usage.ts). A delete frees the room when it answers 204; one answered
 //     cleanup_pending (a store that failed, or a send still under way) counts until it is
-//     finished by a later delete, the sweep, or that send's own clean-up.
+//     finished by a later delete, the sweep, or that send's own clean-up. An open replace
+//     counts its declared bytes beside the item's, so it needs room for both files, until its
+//     commit, after which the item's old claims count until they are removed.
 // A send that dies after its object landed leaves a claim that is not current: it counts,
 // an item may hold at most MAX_LOOSE_CLAIMS of them before a further send is refused with
 // 429, and every later send, commit and sweep that meets one older than CLAIM_LIFETIME_MS
@@ -738,7 +752,10 @@ export type OnlineItemFiles = {
  * item is online: the keys are its current claims, which change only while uploading.
  * (Three, on a database migration 0031 has not reached: the first again without the credit
  * line's switch, beforeCreditLineToo in src/credit.ts, for every input alike; and on one migration
- * 0038 has not reached, the first again without the item's stamp flag, beforeStampedToo.)
+ * 0038 has not reached, the first again without the item's stamp flag, beforeStampedToo; on one
+ * 0041 has not reached, each of the two again without its columns, atItemLevel and withHome.)
+ * A part or preview a replace moved onto the item is read with its home, so its key is the one
+ * its object was written under.
  */
 export async function onlineItemFiles(deps: Deps, linkId: string): Promise<OnlineItemFiles | null> {
   const wellFormed = /^[a-z2-7]{20}$/.test(linkId);

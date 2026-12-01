@@ -458,7 +458,7 @@ async function serveFile(c: Context, deps: Deps, item: ShareItem, attachment: bo
     // No ETag and no 304: every answer comes after the viewer check.
     headers = fileHeaders(type, item, attachment, true);
   } else {
-    // The ETag names this exact set of objects: their keys hold the claims, which never change while the item is online.
+    // The ETag names this exact set of objects: their keys hold the claims, which change only when a replace swaps the item's file (src/media.ts), and then every key is new, so a copy kept under the old ETag is never answered as still good.
     etag = await digestTag(`file:${item.contentType}:${item.bytes}:${item.parts.join(",")}`);
     headers = { ...fileHeaders(type, item, attachment), "cache-control": SHARE_ITEM_CACHE, etag };
     if (matchesEtag(c.req.header("if-none-match") ?? null, etag)) return new Response(null, { status: 304, headers });

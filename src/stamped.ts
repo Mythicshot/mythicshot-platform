@@ -9,7 +9,9 @@
 // nor, after the workspace subscribes, its own (brandFor, src/workspace-brand.ts), since the file
 // carries a stamp already.
 //
-// Where it is kept: media.stamped per item; upload.stamped until the commit copies it to the
+// Where it is kept: media.stamped per item (a replace of its file, POST /api/v1/media/:id/replace,
+// stores the flag on its own row by the same rule, and its commit gives the item that flag with the
+// file, absent being false); upload.stamped until the commit copies it to the
 // chapter it makes or replaces (chapter.stamped). A replace sets the chapter's flag to what it
 // stored, absent being false, so clean pictures over stamped ones clear it; and a replace whose
 // flag differs from the chapter's reuses none of its pictures (src/uploads.ts), so a flag never
