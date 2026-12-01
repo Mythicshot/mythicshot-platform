@@ -470,6 +470,21 @@ export async function copyOne(deps: Deps, c: Copy): Promise<void> {
 
 export const keyList = (keys: string[]) => JSON.stringify(keys);
 
+/**
+ * A picture route found a live key's row but not its file (src/publish.ts /p/, src/restricted.ts):
+ * the live file is gone, so the next publish must not keep it. Its recorded hash is forgotten, one
+ * write scoped to that key on that rare path only, and the next publish copies the picture again.
+ * Never fails the request: on a database before migration 0040 (no such column), or if the write
+ * fails, the answer is the same 404, and the file is copied anyway once its picture changes.
+ */
+export async function forgetLostFile(deps: Deps, key: string): Promise<void> {
+  try {
+    await deps.db.run("UPDATE snapshot_object SET source_sha256 = NULL WHERE image_key = ? AND source_sha256 IS NOT NULL", [key]);
+  } catch {
+    console.error("publish: could not mark a missing live picture for copying again");
+  }
+}
+
 const graceOf = (deps: Deps) => deps.config.retiredGraceMs ?? DEFAULT_RETIRED_GRACE_MS;
 
 const WORKSPACE_TOURS = "SELECT id FROM tour WHERE workspace_id = ?";
@@ -717,18 +732,31 @@ type TourState = {
   job_version: number | null;
   live_id: string | null;
   live_steps: number | null;
+  /**
+   * Whether the database has migration 0040, told by this very read (it names publish_job.reused),
+   * so the request knows which statements to write and never tries one that fails: on a database
+   * before it this read alone takes a second call, before any copy, where the request's budget
+   * counts it.
+   */
+  reuse: boolean;
 };
 
-const TOUR_STATE_SQL = `
+const tourStateSql = (reuse: boolean) => `
   SELECT t.id, t.slug, t.access, (SELECT count(*) FROM tour_viewer v WHERE v.tour_id = t.id) AS viewers,
          EXISTS (SELECT 1 FROM access_switch w WHERE w.tour_id = t.id) AS switching,
          t.draft_version, j.publish_id AS job_id, j.total AS job_total, j.steps AS job_steps, j.draft_version AS job_version,
-         s.publish_id AS live_id, s.steps AS live_steps
+         s.publish_id AS live_id, s.steps AS live_steps${reuse ? ", j.reused IS NOT NULL AS job_keeps" : ""}
     FROM tour t LEFT JOIN publish_job j ON j.tour_id = t.id LEFT JOIN snapshot s ON s.tour_id = t.id
    WHERE t.id = ? AND t.workspace_id = ?`;
 
 async function tourState(deps: Deps, auth: Auth, id: string): Promise<TourState | null> {
-  return deps.db.first<TourState>(TOUR_STATE_SQL, [id, auth.workspaceId]);
+  const read = async (reuse: boolean) => {
+    const row = await deps.db.first<Omit<TourState, "reuse"> & { job_keeps?: number | null }>(tourStateSql(reuse), [id, auth.workspaceId]);
+    if (row === null) return null;
+    const { job_keeps: _k, ...rest } = row;
+    return { ...rest, reuse };
+  };
+  return beforeReuseToo(() => read(true), () => read(false));
 }
 
 const publishFailed = () => apiError(500, "publish_failed", "the tour could not be published; what was published before is unchanged");
@@ -832,7 +860,12 @@ async function liveFiles(deps: Deps, auth: Auth, tourId: string, restricted: boo
   return files;
 }
 
-type Started = { kind: "started"; publishId: string; total: number; left: number; steps: number; copies: Copy[] } | { kind: "joined" } | { kind: "changed" } | { kind: "answer"; res: Response };
+type Started =
+  | { kind: "started"; publishId: string; total: number; left: number; steps: number; copies: Copy[] }
+  | { kind: "committed"; steps: number }
+  | { kind: "joined" }
+  | { kind: "changed" }
+  | { kind: "answer"; res: Response };
 
 /**
  * Reads the draft once, builds the snapshot and records the job (with the draft version
@@ -851,7 +884,16 @@ type Started = { kind: "started"; publishId: string; total: number; left: number
  * dashboard after the decision answers "changed", and the caller decides again from the tour
  * as it is then (src/publish.ts refuses a stated setting the tour no longer has).
  */
-async function startPublish(deps: Deps, auth: Auth, tourId: string, restricted: boolean, head: Stmt[] = [], exactly: AccessBody["access"] | null = null, live = false): Promise<Started> {
+async function startPublish(
+  deps: Deps,
+  auth: Auth,
+  tourId: string,
+  restricted: boolean,
+  head: Stmt[] = [],
+  exactly: AccessBody["access"] | null = null,
+  live = false,
+  reuse = true,
+): Promise<Started> {
   // On a database migration 0038 has not reached, the same read without the chapters' stamp flags (src/stamped.ts).
   const read = (stamped: boolean) => deps.db.all<DraftRow>(draftSql(stamped), [tourId, auth.workspaceId, MAX_PUBLISH_STEPS + 1]);
   const rows = await beforeStampedToo(() => read(true), () => read(false));
@@ -861,7 +903,7 @@ async function startPublish(deps: Deps, auth: Auth, tourId: string, restricted: 
   for (const r of rows) if (!chapterIds.has(r.c_id)) chapterIds.set(r.c_id, await publicChapterId(r.c_id));
   // A tour that has a live version may keep the files of its unchanged pictures (one more call);
   // whether it still has them is checked again by the commit, inside its batch.
-  const kept = live ? await liveFiles(deps, auth, tourId, restricted) : new Map<string, string[]>();
+  const kept = live && reuse ? await liveFiles(deps, auth, tourId, restricted) : new Map<string, string[]>();
   const { snapshot, copies, reused } = buildSnapshot(rows, chapterIds, restricted, rows[0], kept);
   const data = JSON.stringify(snapshot);
   if (utf8Length(data) > MAX_SNAPSHOT_BYTES) return { kind: "answer", res: apiError(413, "too_large", "the tour is too large to publish") };
@@ -907,18 +949,20 @@ async function startPublish(deps: Deps, auth: Auth, tourId: string, restricted: 
           params: [publishId, now, JSON.stringify(copies.map((c) => [c.to, c.from])), tourId, auth.workspaceId],
         },
   ];
+  // Nothing to copy (every picture kept): the job is recorded and committed in ONE batch, so no
+  // moment exists in which it has no pending row for another request's housekeeping to take
+  // for abandoned (DROP_ABANDONED_JOBS_SQL). A job with copies has pending rows, copied or not,
+  // until its commit removes them, so that clause never drops it. A guard of the commit that
+  // fails (a kept file left the live version meanwhile) fails the whole batch as "changed".
+  const allKept = reuse && copies.length === 0;
   try {
-    // On a database migration 0040 has not reached, nothing can have been kept (liveFiles found
-    // nothing), and the job is recorded as before.
-    await beforeReuseToo(
-      () => deps.db.batch(statements(true)),
-      () => (reused.length > 0 ? Promise.reject(new Error("publish: kept files without migration 0040")) : deps.db.batch(statements(false))),
-    );
+    await deps.db.batch([...statements(reuse), ...(allKept ? commitStatements(auth, tourId, publishId, [], now, graceOf(deps)) : [])]);
   } catch (err) {
     if (isUniqueViolation(err)) return { kind: "joined" };
     if (isNotNullViolation(err)) return { kind: "changed" }; // deleted, its draft or setting changed, or a switch began, since the draft was read
     throw err;
   }
+  if (allKept) return { kind: "committed", steps: rows.length };
   return { kind: "started", publishId, total, left: copies.length, steps: rows.length, copies };
 }
 
@@ -1022,8 +1066,8 @@ export function publishRoutes(app: Hono, deps: Deps): void {
       const exactly = body.access === null ? null : body.access.access;
       let started =
         plan === null
-          ? await startPublish(d, auth, tour.id, tour.access !== "public", [], exactly, tour.live_id !== null)
-          : await startPublish(d, auth, tour.id, isRestricted(plan.access), plan.stmts, exactly, tour.live_id !== null);
+          ? await startPublish(d, auth, tour.id, tour.access !== "public", [], exactly, tour.live_id !== null, tour.reuse)
+          : await startPublish(d, auth, tour.id, isRestricted(plan.access), plan.stmts, exactly, tour.live_id !== null, tour.reuse);
       if (started.kind === "changed") {
         // The tour is gone, or its draft moved on while the publish was starting (an upload
         // or a chapter replace committed), or its setting changed or a switch began. Nothing
@@ -1043,11 +1087,20 @@ export function publishRoutes(app: Hono, deps: Deps): void {
         Object.assign(s, plan === null ? shown(again) : { access: plan.access, viewers: plan.viewers });
         started =
           plan === null
-            ? await startPublish(d, auth, tour.id, again.access !== "public", [], exactly, again.live_id !== null)
-            : await startPublish(d, auth, tour.id, isRestricted(plan.access), plan.stmts, exactly, again.live_id !== null);
+            ? await startPublish(d, auth, tour.id, again.access !== "public", [], exactly, again.live_id !== null, again.reuse)
+            : await startPublish(d, auth, tour.id, isRestricted(plan.access), plan.stmts, exactly, again.live_id !== null, again.reuse);
         if (started.kind === "changed") return (await tourState(d, auth, tour.id)) === null ? notFound() : draftMoved();
       }
       if (started.kind === "answer") return started.res;
+      if (started.kind === "committed") {
+        // Every picture kept: live already, as a last call's commit leaves it.
+        try {
+          await clearDuePage(d, auth.workspaceId, tour.id, 0);
+        } catch {
+          console.error(`publish: could not remove the previous public images of ${tour.id}; will retry later`);
+        }
+        return done(tour.slug, started.steps, s);
+      }
       // A stated setting's batch also cancels any job before it records its own, so another
       // start cannot have won it; should one have all the same, nothing of this request was
       // written, and its setting is not joined to a publish that may be of another store.
@@ -1101,11 +1154,8 @@ export function publishRoutes(app: Hono, deps: Deps): void {
     }
 
     try {
-      // On a database migration 0040 has not reached, the commit of before (no file can have been kept).
-      await beforeReuseToo(
-        () => d.db.batch(commitStatements(auth, tour.id, publishId, written, d.now(), graceOf(d))),
-        () => d.db.batch(commitStatements(auth, tour.id, publishId, written, d.now(), graceOf(d), false)),
-      );
+      // On a database migration 0040 has not reached (the state read told), the commit of before.
+      await d.db.batch(commitStatements(auth, tour.id, publishId, written, d.now(), graceOf(d), tour.reuse));
     } catch {
       // The batch may have committed and only its answer been lost, or a second call of
       // the same publish may have committed it: look before undoing.
@@ -1224,7 +1274,10 @@ export function publishRoutes(app: Hono, deps: Deps): void {
     const live = await beforeAccountsToo(() => lookup(` AND t.access = 'public' AND ${noDisabledAccount("t.workspace_id")}${linksUp}`), () => lookup(""));
     if (live === null) return missing();
     const file = await deps.pub.get(key);
-    if (file === null) return missing();
+    if (file === null) {
+      await forgetLostFile(deps, key);
+      return missing();
+    }
     return new Response(file.body, {
       status: 200,
       headers: {
