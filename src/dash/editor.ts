@@ -117,6 +117,9 @@ export const EDITOR_WORDS = {
   goBackText: GO_BACK.text,
   goBackGo: GO_BACK.go,
   goBackRemove: GO_BACK.remove,
+  removePreviousTitle: GO_BACK.removeTitle,
+  removePreviousText: GO_BACK.removeText,
+  removePreviousGo: GO_BACK.removeGo,
 } as const;
 
 /** The accent swatches of the mockup, in its order, each with its name (NEW, for the owner's yes: the swatches' accessible names). */
@@ -239,6 +242,17 @@ ${TOUR_PANEL}
       <div class="two">
         <button type="button" class="btn quiet" id="goback-keep">${w(W.keepEditing)}</button>
         <button type="button" class="btn" id="goback-go">${w(W.goBackGo)}</button>
+      </div>
+    </div>
+  </div>
+  <div class="backdrop" id="dropprev-dialog" hidden>
+    <div class="dialog" id="dropprev-box" aria-modal="true" aria-labelledby="dropprev-title" aria-describedby="dropprev-text">
+      <h2 id="dropprev-title" tabindex="-1">${w(W.removePreviousTitle)}</h2>
+      <p class="sub" id="dropprev-text">${w(W.removePreviousText)}</p>
+      <p class="message" id="dropprev-message" role="status" aria-live="polite" hidden></p>
+      <div class="two">
+        <button type="button" class="btn quiet" id="dropprev-keep">${w(W.keepIt)}</button>
+        <button type="button" class="btn danger" id="dropprev-go">${w(W.removePreviousGo)}</button>
       </div>
     </div>
   </div>

@@ -26,7 +26,7 @@ import { KEEPALIVE_BUDGET, cardLeft as cardLeftRule, cardTyped, emptyNotes, keep
 import { TEXT, chapterItem, editable, limitInput, makeReadOnly, pictureOf, say, stepOfText, thumbItem } from "./view.ts";
 import { CONFLICT, GO_BACK, REFUSED, changesText, conflictText, controlOf, refusedText } from "./words.ts";
 import { createHistory, fieldKey, typesText } from "./history.ts";
-import { announce, canDuplicate, changesView, copyThere, cutAfter, duplicateMessage, duplicateOutcome, goBackMessage, goBackOutcome, goBackText, keyDecision, messageAfterResolve, placeOf, previewDecision, previousView, removeOutcome, rereadText, type PreviousView } from "./decide.ts";
+import { announce, canDuplicate, changesView, copyThere, cutAfter, duplicateMessage, duplicateOutcome, goBackMessage, goBackOutcome, goBackText, pollUntilDone, keyDecision, messageAfterResolve, placeOf, previewDecision, previousView, removeOutcome, rereadText, type PreviousView } from "./decide.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
 type Question = { open(o: Record<string, unknown>): boolean; close(refocus: boolean): void; dismiss(): void; say(text: string): void; isOpen(): boolean };
@@ -2024,6 +2024,8 @@ const publish = publisher(
 // ---- Going back to the previous version (card W5) ------------------------------------------------
 
 let gobackQ: Question | null = null;
+/** The confirmation of "Remove the previous version now". */
+let dropQ: Question | null = null;
 /** The previous version the Publish dialog last offered, or null. */
 let previousBack: { version: string; until: number } | null = null;
 let goingBack = false;
@@ -2050,9 +2052,9 @@ function askGoBack(): void {
   gobackQ?.open({ focus: "goback-go", fallback: "ed-publish" });
 }
 
-function goBackBusy(on: boolean, button: "goback-go" | "goback-remove"): void {
+function goBackBusy(on: boolean, button: "goback-go" | "dropprev-go"): void {
   goingBack = on;
-  for (const id of ["goback-go", "goback-remove", "goback-keep"]) $<HTMLButtonElement>(id).disabled = on;
+  for (const id of ["goback-go", "goback-remove", "goback-keep", "dropprev-go", "dropprev-keep"]) $<HTMLButtonElement>(id).disabled = on;
   const b = $<HTMLButtonElement>(button);
   if (on) {
     b.dataset.label = b.textContent ?? "";
@@ -2070,44 +2072,50 @@ function goBackProblem(o: ReturnType<typeof goBackOutcome>, res: Answer): string
   return goBackMessage(o) ?? Dash.failure(res.status === 0 ? null : res);
 }
 
-/** POST .../go-back until it is no longer checking pictures (as many requests as a large version takes), then says how it went. */
+/** Sends a request again while it answers 202, waiting longer each time (src/editor/decide.ts, pollUntilDone). */
+function poll(send: () => Promise<Answer>): Promise<Answer | null> {
+  return pollUntilDone(send, (ms) => new Promise<void>((done) => void window.setTimeout(done, ms)));
+}
+
+/** "Go back": POST .../go-back while the server checks the pictures, then says how it went. */
 function goBack(): void {
   const back = previousBack;
   if (back === null || goingBack) return;
   goBackBusy(true, "goback-go");
-  let rounds = 0;
-  const next = (): Promise<void> =>
-    api("POST", `${tourPath}/go-back`, { version: back.version }).then((res) => {
-      const o = goBackOutcome(res);
-      if (o === "checking" && ++rounds < MAX_ROUNDS) return next();
-      goBackBusy(false, "goback-go");
-      if (o !== "done") return gobackQ?.say(goBackProblem(o, res));
-      previousBack = null;
-      gobackQ?.close(true);
-      // The draft was not touched: what it holds beyond the version now live is not published.
-      published = false;
-      showState();
-      say($("ed-message"), GO_BACK.done, true);
-    });
-  void next();
+  void poll(() => api("POST", `${tourPath}/go-back`, { version: back.version })).then((res) => {
+    goBackBusy(false, "goback-go");
+    if (res === null) return gobackQ?.say(GO_BACK.stillWorking);
+    const o = goBackOutcome(res);
+    if (o !== "done") return gobackQ?.say(goBackProblem(o, res));
+    previousBack = null;
+    gobackQ?.close(true);
+    // The draft was not touched: what it holds beyond the version now live is not published.
+    published = false;
+    showState();
+    say($("ed-message"), GO_BACK.done, true);
+  });
 }
 
-/** "Remove the previous version now": at once, sent again while files are left to delete. */
+/** "Remove the previous version now": the confirmation takes the place of the go-back dialog. */
+function askRemovePrevious(): void {
+  if (goingBack) return;
+  gobackQ?.close(false);
+  dropQ?.open({ focus: "dropprev-keep", fallback: "ed-publish" });
+}
+
+/** Removes it, sending again while pictures are left to delete; a removal whose pictures could not all be deleted yet counts as done. */
 function removePrevious(): void {
   if (goingBack) return;
-  goBackBusy(true, "goback-remove");
-  let rounds = 0;
-  const next = (): Promise<void> =>
-    api("DELETE", `${tourPath}/previous`).then((res) => {
-      const o = removeOutcome(res);
-      if (o === "more" && ++rounds < MAX_ROUNDS) return next();
-      goBackBusy(false, "goback-remove");
-      if (o !== "done" && o !== "more") return gobackQ?.say(o === "terms" ? TEXT.terms : o === "signed_out" ? TEXT.signedOut : o === "gone_tour" ? TEXT.gone : Dash.failure(res.status === 0 ? null : res));
-      previousBack = null;
-      gobackQ?.close(true);
-      say($("ed-message"), GO_BACK.removed, true);
-    });
-  void next();
+  goBackBusy(true, "dropprev-go");
+  void poll(() => api("DELETE", `${tourPath}/previous`)).then((res) => {
+    goBackBusy(false, "dropprev-go");
+    if (res === null) return dropQ?.say(GO_BACK.stillWorking);
+    const o = removeOutcome(res);
+    if (o !== "done" && o !== "more") return dropQ?.say(o === "terms" ? TEXT.terms : o === "signed_out" ? TEXT.signedOut : o === "gone_tour" ? TEXT.gone : Dash.failure(res.status === 0 ? null : res));
+    previousBack = null;
+    dropQ?.close(true);
+    say($("ed-message"), GO_BACK.removed, true);
+  });
 }
 
 // ---- Wiring ---------------------------------------------------------------------------------------
@@ -2121,7 +2129,10 @@ function wire(): void {
   $("publish-back").addEventListener("click", askGoBack);
   $("goback-keep").addEventListener("click", () => gobackQ?.dismiss());
   $("goback-go").addEventListener("click", goBack);
-  $("goback-remove").addEventListener("click", removePrevious);
+  $("goback-remove").addEventListener("click", askRemovePrevious);
+  dropQ = Dash.question({ backdrop: "dropprev-dialog", box: "dropprev-box", role: "alertdialog", title: "dropprev-title", message: "dropprev-message", behind: BEHIND, buttons: ["dropprev-keep", "dropprev-go"], beforeDismiss: () => !goingBack });
+  $("dropprev-keep").addEventListener("click", () => dropQ?.dismiss());
+  $("dropprev-go").addEventListener("click", removePrevious);
   $("remove-keep").addEventListener("click", () => removeQ.dismiss());
   $("remove-go").addEventListener("click", removeStep);
   $("publish-keep").addEventListener("click", () => publish.cancel());

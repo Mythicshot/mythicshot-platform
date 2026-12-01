@@ -201,15 +201,15 @@ const VERSION = /^pub_[0-9a-f]{24}$/;
 
 /**
  * What the Publish dialog shows of the previous version, from GET .../changes (null: no answer): the
- * mockup's line ("The version live now is kept for 30 days, …") for a published tour only, since there
- * is no live version otherwise; and "Go back to the previous version" only while one is kept. A failed
- * read shows neither; an older server, which says nothing of a previous version, the line alone.
+ * mockup's line ("The version live now is kept for 30 days, …") only when the server says this publish
+ * keeps the version live now (`keeps`); and "Go back to the previous version" only while one is kept.
+ * A failed read, or an older server, which says neither, shows neither.
  */
 export function previousView(a: Answer | null): PreviousView {
   if (a === null || a.status !== 200 || !isObj(a.data) || a.data.published !== true) return { hint: false, back: null };
   const p = a.data.previous;
   const back = isObj(p) && typeof p.version === "string" && VERSION.test(p.version) && typeof p.until === "number" && Number.isSafeInteger(p.until) && p.until > 0 ? { version: p.version, until: p.until } : null;
-  return { hint: true, back };
+  return { hint: a.data.keeps === true, back };
 }
 
 export type GoBackOutcome = "done" | "checking" | "gone" | "incomplete" | "busy" | "plan" | "ended" | "signed_out" | "terms" | "gone_tour" | "failed";
@@ -246,9 +246,38 @@ export function goBackText(until: string): string {
 
 export type RemoveOutcome = "done" | "more" | "signed_out" | "terms" | "gone_tour" | "failed";
 
-/** What an answer to "Remove the previous version now" leads to: 202 has files still to delete, sent again by the page. */
+/**
+ * How long the page waits before it sends a request again while the answer is 202 (`round` from 0):
+ * 300 ms, growing by half each time, to at most 2 seconds.
+ */
+export function pollDelay(round: number): number {
+  return Math.min(POLL_MAX_MS, Math.round(POLL_FIRST_MS * 1.5 ** Math.max(0, round)));
+}
+export const POLL_FIRST_MS = 300;
+export const POLL_MAX_MS = 2000;
+/** How many times the page sends Go back or Remove again while the answer is 202, before it says it is still working. */
+export const POLL_ROUNDS = 40;
+
+/**
+ * Sends a request again while it answers 202, waiting pollDelay between tries (`wait` does the
+ * waiting), at most `rounds` requests in all: the last answer, or null when every one answered 202
+ * (the page then says it is still working and the button tries again).
+ */
+export function pollUntilDone<A extends { status: number }>(send: () => Promise<A>, wait: (ms: number) => Promise<void>, rounds = POLL_ROUNDS): Promise<A | null> {
+  let round = 0;
+  const next = (): Promise<A | null> =>
+    send().then((res) => {
+      if (res.status !== 202) return res;
+      if (++round >= rounds) return null;
+      return wait(pollDelay(round - 1)).then(next);
+    });
+  return next();
+}
+
+/** What an answer to "Remove the previous version now" leads to: 202 has files still to delete, sent again by the page; 500 cleanup_pending counts as removed. */
 export function removeOutcome(a: Answer): RemoveOutcome {
-  if (a.status === 204) return "done";
+  // 500 cleanup_pending: the version is removed, only some of its pictures are left to delete (later, by themselves).
+  if (a.status === 204 || (a.status === 500 && errorOf(a) === "cleanup_pending")) return "done";
   if (a.status === 202) return "more";
   if (a.status === 401) return "signed_out";
   if (a.status === 403 && errorOf(a) === "terms_required") return "terms";

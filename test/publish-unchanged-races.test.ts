@@ -79,13 +79,7 @@ async function editCaption(deps: Deps, tourId: string, n: number, text: string):
   ]);
 }
 
-/**
- * This suite is about the publish that keeps nothing of the version it replaces (keep_previous false,
- * card W5): its replaced files retire with the grace period as before that card. A publish that keeps
- * the previous version for 30 days is test/publish-go-back.test.ts.
- */
-const KEEP_NOTHING = JSON.stringify({ keep_previous: false });
-const publish = (deps: Deps, token: string, tourId: string) => send(deps, "POST", `/api/v1/tours/${tourId}/publish`, { token, headers: JSON_HEADERS, body: KEEP_NOTHING });
+const publish = (deps: Deps, token: string, tourId: string) => send(deps, "POST", `/api/v1/tours/${tourId}/publish`, { token });
 const resume = (deps: Deps, token: string, tourId: string, publishId: string) =>
   send(deps, "POST", `/api/v1/tours/${tourId}/publish`, { token, headers: JSON_HEADERS, body: JSON.stringify({ publish_id: publishId }) });
 async function publishAll(deps: Deps, token: string, tourId: string): Promise<Call[]> {
@@ -104,8 +98,23 @@ async function snapshotOf(deps: Deps, tourId: string): Promise<(Snapshot & { pub
 }
 const imagesOf = async (deps: Deps, tourId: string) => (await snapshotOf(deps, tourId))!.chapters.flatMap((c) => c.steps.map((s) => s.image));
 const served = async (deps: Deps, key: string) => (await send(deps, "GET", `/${key}`)).status;
+/**
+ * The published files of both stores (`p/` public, `v/` private), sorted, less those a kept previous
+ * version holds of its own (card W5, src/kept.ts: kept for 30 days, served by no address after the
+ * grace; these tests remove some files on purpose, so a kept one may be missing). So a file is either live, retired, or a kept version's:
+ * none is left that no row names.
+ */
 async function publishedFiles(s: Made): Promise<string[]> {
-  return [...(await s.publicKeys()), ...(await s.draftKeys()).filter((k) => k.startsWith("v/"))].sort();
+  const stored = [...(await s.publicKeys()), ...(await s.draftKeys()).filter((k) => k.startsWith("v/"))].sort();
+  const own = await keptOwn(s.deps);
+  return stored.filter((k) => !own.includes(k));
+}
+/** The files kept previous versions hold of their own: named by kept_object and by no live version. */
+async function keptOwn(deps: Deps): Promise<string[]> {
+  const rows = await deps.db
+    .all<{ image_key: string }>("SELECT DISTINCT image_key FROM kept_object k WHERE NOT EXISTS (SELECT 1 FROM snapshot_object s WHERE s.image_key = k.image_key) ORDER BY image_key")
+    .catch((err: unknown) => (/no such table: kept_object/.test(String(err)) ? [] : Promise.reject(err)));
+  return rows.map((r) => r.image_key);
 }
 function countWrites(deps: Deps): { keys: string[] } {
   const keys: string[] = [];

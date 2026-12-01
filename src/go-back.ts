@@ -6,9 +6,11 @@ import { requireAuth, type Auth } from "./auth.ts";
 import { metered, SUBREQUEST_BUDGET } from "./budget.ts";
 import { planRefusal } from "./draft.ts";
 import { apiError, json, noContent, readCapped } from "./http.ts";
-import { GO_BACK_CHECKS, KEEP_MS, KEPT_SWEEP_LIMIT, PREVIOUS_SQL, batchWithKept, discardKeptStatements, isBeforeKept, previousOf, type Previous } from "./kept.ts";
+import { GO_BACK_CHECKS, KEEP_MS, KEPT_SWEEP_LIMIT, PREVIOUS_SQL, batchWithKept, beforeKeptToo, discardKeptStatements, isBeforeKept, previousOf, type Previous } from "./kept.ts";
 import { isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
-import { clearDuePage, housekeeping, storeOfKey } from "./publish.ts";
+import { clearDuePage, housekeeping, randomHex, storeOfKey } from "./publish.ts";
+import { noDisabledAccount } from "./accounts.ts";
+import { LIMITS_KEPT, hitLimit, workspaceKey } from "./rate.ts";
 
 const TOUR_ID = /^tour_[0-9a-f]{24}$/;
 const VERSION = /^pub_[0-9a-f]{24}$/;
@@ -55,6 +57,8 @@ type State = {
   /** The kept version's own files (none the live version names), in key order, as JSON; null when that version is not kept. */
   own: string | null;
   previous: string | null;
+  /** 1 when an account of the workspace is disabled, which hides all of it (src/accounts.ts): nothing may be put live then. */
+  hidden: number;
 };
 
 /** The tour as a go-back sees it, in one read; null for a tour not of this workspace. On a database before 0042, as one that keeps nothing. */
@@ -63,7 +67,8 @@ async function readState(deps: Deps, auth: Auth, id: string, version: string): P
   const head = `SELECT t.slug, t.access, (SELECT count(*) FROM tour_viewer v WHERE v.tour_id = t.id) AS viewers,
                        EXISTS (SELECT 1 FROM access_switch w WHERE w.tour_id = t.id) AS switching,
                        EXISTS (SELECT 1 FROM publish_job j WHERE j.tour_id = t.id) AS busy,
-                       CASE WHEN t.status = 'published' THEN s.publish_id END AS live_id, s.steps AS live_steps, s.published_at AS live_published_at`;
+                       CASE WHEN t.status = 'published' THEN s.publish_id END AS live_id, s.steps AS live_steps, s.published_at AS live_published_at,
+                       NOT (${noDisabledAccount("t.workspace_id")}) AS hidden`;
   try {
     return await deps.db.first<State>(
       `${head}, k.steps AS kept_steps, k.verified,
@@ -150,6 +155,15 @@ async function present(deps: Deps, key: string): Promise<boolean> {
   return true;
 }
 
+/** The workspace's limit on these two routes (LIMITS_KEPT): 429 rate_limited with retry-after once it is reached. One call. */
+async function rateLimited(deps: Deps, workspaceId: string): Promise<Response | null> {
+  const hit = await hitLimit(deps, LIMITS_KEPT.request, await workspaceKey(workspaceId));
+  if (!hit.over) return null;
+  const res = apiError(429, "rate_limited", `this workspace went back to or removed previous versions ${LIMITS_KEPT.request.most} times in the last hour; try again later`);
+  res.headers.set("retry-after", String(hit.retryAfterSeconds));
+  return res;
+}
+
 export function keptRoutes(app: Hono, deps: Deps): void {
   // Go back. 2 calls for the session, 4 housekeeping, 1 read, the plan (0 without billing, else 1 to
   // 3), up to GO_BACK_CHECKS store reads, then 1 write (202) or the swap's batch, and after a failed
@@ -163,11 +177,14 @@ export function keptRoutes(app: Hono, deps: Deps): void {
     if (version instanceof Response) return version;
     const id = c.req.param("id");
     if (!TOUR_ID.test(id)) return notFound();
+    const limited = await rateLimited(d, auth.workspaceId);
+    if (limited !== null) return limited;
     // Housekeeping first, as a publish does: a kept version past its 30 days is removed, and an
     // abandoned publish of this workspace no longer counts as one in progress.
     await housekeeping(d, auth.workspaceId, id, 1);
     let st = await readState(d, auth, id, version);
-    if (st === null) return notFound();
+    // A workspace a disabled account hides answers as the public routes answer it: as no such tour.
+    if (st === null || st.hidden === 1) return notFound();
     const refused = await planRefusal(d, auth, true);
     if (refused !== null) return refused;
 
@@ -175,7 +192,8 @@ export function keptRoutes(app: Hono, deps: Deps): void {
     // answer finds its version live and answers as it did.
     const decide = (s: State): Response | null => {
       if (s.live_id === version) return liveAnswer(s, s.live_steps ?? 0, previousOf(s.previous));
-      if (s.own === null || s.live_id === null) return noPrevious();
+      // On a site with PUBLIC_IMAGE_BASE a public tour keeps nothing (src/kept.ts): what is left of one is removed by housekeeping.
+      if (s.own === null || s.live_id === null || (s.access === "public" && d.config.publicImageBase !== "")) return noPrevious();
       if (s.busy === 1) return busy();
       if (s.switching === 1) return switching();
       return null;
@@ -202,7 +220,7 @@ export function keptRoutes(app: Hono, deps: Deps): void {
       if (!isNotNullViolation(err)) throw err;
       // Something changed since the read (another go-back, a publish, a switch, the version removed): say what.
       st = await readState(d, auth, id, version);
-      if (st === null) return notFound();
+      if (st === null || st.hidden === 1) return notFound();
       return decide(st) ?? busy();
     }
     return liveAnswer(st, st.kept_steps ?? 0, { version: live, published_at: st.live_published_at ?? 0, until: now + KEEP_MS });
@@ -216,6 +234,8 @@ export function keptRoutes(app: Hono, deps: Deps): void {
     const id = c.req.param("id");
     if (!TOUR_ID.test(id)) return notFound();
     const ws = auth.workspaceId;
+    const limited = await rateLimited(deps, ws);
+    if (limited !== null) return limited;
     const tour = await deps.db.first<{ id: string }>("SELECT id FROM tour WHERE id = ? AND workspace_id = ?", [id, ws]);
     if (tour === null) return notFound();
     await batchWithKept(deps, discardKeptStatements("SELECT id FROM tour WHERE id = ? AND workspace_id = ?", [id, ws], deps.now()));
@@ -234,32 +254,37 @@ export function keptRoutes(app: Hono, deps: Deps): void {
 /**
  * The scheduled share of the clean-up of published files (src/scheduled.ts on the Worker and its
  * tick, storage-sweep on Node), across every workspace, so nothing waits for a workspace's next
- * request: up to `max` workspaces that have a kept version past its 30 days or a retired file past
- * its grace, the most overdue first, each through that workspace's own housekeeping (src/publish.ts:
- * one batch, then one page of due files). `room(cost)` says whether `cost` more calls fit; it stops
- * there, and what is left waits for the next pass. Idempotent: what is done is not found again.
- * Answers how many workspaces it cleaned.
+ * request: up to `max` workspaces that have a kept version due to go (past its 30 days, or of a public
+ * tour on a site with PUBLIC_IMAGE_BASE) or a retired file past its grace, each through that
+ * workspace's own housekeeping (src/publish.ts: its batch, the expiry's batch, one page of due files).
+ * The order starts at a random workspace id and wraps round, so a workspace whose clean-up keeps
+ * failing never takes the first place every run; each is tried once a run, and one that failed is
+ * left for the next. `room(cost)` says whether `cost` more calls fit: the budget, not a count, decides
+ * how many are cleaned, and what is left waits for the next pass. Idempotent: what is done is not
+ * found again. Answers how many workspaces it cleaned.
  */
 export async function publishedHousekeeping(deps: Deps, room: (cost: number) => boolean, max = KEPT_SWEEP_LIMIT): Promise<number> {
   if (!room(1)) return 0;
   const now = deps.now();
-  const retired = "SELECT t.workspace_id AS ws, min(o.delete_after) AS due FROM public_object o JOIN tour t ON t.id = o.tour_id WHERE o.state = 'retired' AND o.delete_after <= ? GROUP BY t.workspace_id";
-  const pick = (parts: string) => `SELECT ws FROM (${parts}) GROUP BY ws ORDER BY min(due), ws LIMIT ?`;
-  let rows: { ws: string }[];
-  try {
-    rows = await deps.db.all<{ ws: string }>(
-      pick(`SELECT t.workspace_id AS ws, min(k.keep_until) AS due FROM kept_version k JOIN tour t ON t.id = k.tour_id WHERE k.keep_until <= ? GROUP BY t.workspace_id UNION ALL ${retired}`),
-      [now, now, max],
-    );
-  } catch (err) {
-    if (!isBeforeKept(err)) throw err;
-    rows = await deps.db.all<{ ws: string }>(pick(retired), [now, max]);
-  }
+  const start = "ws_" + randomHex(12);
+  const retired = "SELECT t.workspace_id AS ws FROM public_object o JOIN tour t ON t.id = o.tour_id WHERE o.state = 'retired' AND o.delete_after <= ?";
+  const pick = (parts: string) => `SELECT DISTINCT ws FROM (${parts}) ORDER BY CASE WHEN ws >= ? THEN 0 ELSE 1 END, ws LIMIT ?`;
+  const rows = await beforeKeptToo(
+    () =>
+      deps.db.all<{ ws: string }>(
+        pick(`SELECT t.workspace_id AS ws FROM kept_version k JOIN tour t ON t.id = k.tour_id WHERE k.keep_until <= ? OR (? = 1 AND t.access = 'public') UNION ALL ${retired}`),
+        [now, deps.config.publicImageBase !== "" ? 1 : 0, now, start, max],
+      ),
+    () => deps.db.all<{ ws: string }>(pick(retired), [now, start, max]),
+  );
   let done = 0;
   for (const r of rows) {
-    if (!room(4)) break;
-    await housekeeping(deps, r.ws, null, 1);
-    done += 1;
+    // Housekeeping: its batch, the expiry's batch, and one page of due files (3 calls).
+    if (!room(HOUSEKEEPING_CALLS)) break;
+    if ((await housekeeping(deps, r.ws, null, 1)) !== "failed") done += 1;
   }
   return done;
 }
+
+/** The most calls one workspace's housekeeping of one page makes (src/publish.ts). */
+const HOUSEKEEPING_CALLS = 5;

@@ -11,7 +11,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
 import type { Deps } from "../src/ports.ts";
 import { publishedHousekeeping } from "../src/go-back.ts";
-import { KEEP_MS, forgetStatement } from "../src/kept.ts";
+import { GO_BACK_CHECKS, KEEP_MS, forgetStatement } from "../src/kept.ts";
+import { LIMITS_KEPT, workspaceKey } from "../src/rate.ts";
 import type { Snapshot } from "../src/publish.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import { usageOf } from "../src/usage.ts";
@@ -204,8 +205,11 @@ describe("a publish keeps the version it replaces, and serves it nowhere", () =>
     expect(await liveKeys(s.deps, t.tour_id)).toEqual(sorted(b.images));
     expect(await rowsOf(s.deps, t.tour_id)).toEqual([]);
     expect(await publishedFiles(s)).toEqual(sorted([...a.images, ...b.images]));
-    // Never served, not even inside the grace a replaced file used to have.
+    // Served within the grace a replaced file has, for a page of A cached before B went live; after it, never.
+    for (const k of aOnly) expect(await served(s.deps, k), k).toBe(200);
+    s.clock.now += 10 * MIN;
     for (const k of aOnly) expect(await served(s.deps, k), k).toBe(404);
+    s.clock.now -= 10 * MIN;
     for (const k of b.images) expect(await served(s.deps, k), k).toBe(200);
     const page = await send(s.deps, "GET", `/t/${(await listed(s.deps, s.a.token, t.tour_id)).slug}`);
     for (const k of aOnly) expect(page.text).not.toContain(k.slice(2));
@@ -257,7 +261,7 @@ describe("going back", () => {
     expect(r.status, r.text).toBe(200);
     expect(r.json).toMatchObject({ steps: 5, access: "public", viewers: 0, previous: { version: b.id, until: s.clock.now + KEEP_MS } });
     expect(r.json.url).toBe(`/t/${r.json.slug}`);
-    // A is live: its snapshot, its files; B's own file is kept and served nowhere.
+    // A is live: its snapshot, its files; B's own file is kept, served within the grace for a page of B cached before, then nowhere.
     const live = await snapshotOf(s.deps, t.tour_id);
     expect(live!.publish_id).toBe(a.id);
     expect(live!.chapters[0].steps[0].caption).not.toBe("Edited in B");
@@ -265,6 +269,8 @@ describe("going back", () => {
     expect(await liveKeys(s.deps, t.tour_id)).toEqual(sorted(a.images));
     for (const k of a.images) expect(await served(s.deps, k), k).toBe(200);
     const bOnly = b.images.filter((k) => !a.images.includes(k));
+    for (const k of bOnly) expect(await served(s.deps, k), k).toBe(200);
+    s.clock.now += 10 * MIN + 1;
     for (const k of bOnly) expect(await served(s.deps, k), k).toBe(404);
     expect((await keptRows(s.deps, t.tour_id)).map((x) => x.publish_id)).toEqual([b.id]);
     expect(await keptKeys(s.deps, t.tour_id)).toEqual(sorted(b.images));
@@ -344,7 +350,7 @@ describe("going back", () => {
     const first = await goBackOnce(s.deps, s.a, t.tour_id, a.id);
     expect(first.status, first.text).toBe(202);
     expect(first.json).toMatchObject({ status: "in_progress", total: 40 });
-    expect(first.json.done).toBeGreaterThan(0);
+    expect(first.json.done).toBe(GO_BACK_CHECKS);
     expect((await snapshotOf(s.deps, t.tour_id))!.chapters[0].steps.map((x) => x.image)).toEqual(b);
     const done = await goBack(s.deps, s.a, t.tour_id, a.id);
     expect(done.status, done.text).toBe(200);
@@ -585,14 +591,21 @@ describe("the takedown paths remove the kept version at once and leave nothing i
     });
   }
 
-  it("an account disabled by the admin: its kept versions go at once, and the scheduled pass removes their files with nobody signed in", SLOW, async () => {
+  it("an account disabled by the admin: nothing is deleted (a disable can be undone), nothing is served, and nobody of the workspace can go back until it is enabled", SLOW, async () => {
     const s = await site(10 * MIN);
-    const { t, b } = await aThenB(s);
+    const { t, a, b } = await aThenB(s);
     const off = await asOwner(s.deps, s.admin, "POST", `/api/v1/admin/accounts/${s.a.userId}/disable`);
     expect(off.status, off.text).toBe(204);
-    expect(await keptRows(s.deps, t.tour_id)).toEqual([]);
+    expect((await keptRows(s.deps, t.tour_id)).map((x) => x.publish_id)).toEqual([a.id]);
     await publishedHousekeeping(s.deps, () => true);
-    expect(await publishedFiles(s)).toEqual(sorted(b.images));
+    expect(await publishedFiles(s)).toEqual(sorted([...a.images, ...b.images]));
+    for (const k of [...a.images, ...b.images]) expect(await served(s.deps, k), k).toBe(404);
+    // Nobody of the workspace can go back meanwhile: its account's sessions are ended (and the route answers a hidden workspace as no such tour).
+    const refused = await goBack(s.deps, s.a, t.tour_id, a.id);
+    expect(refused.status).toBe(401);
+    expect((await asOwner(s.deps, s.admin, "POST", `/api/v1/admin/accounts/${s.a.userId}/enable`)).status).toBe(204);
+    await signIn(s.deps, s.a);
+    expect((await goBack(s.deps, s.a, t.tour_id, a.id)).status).toBe(200);
   });
 
   it("an account deleted by the admin: nothing of its kept versions is left", SLOW, async () => {
@@ -648,7 +661,7 @@ describe("hidden means gone: a publish that keeps nothing", () => {
     const s = await site(0);
     const { t, b } = await aThenB(s);
     const steps = (await s.deps.db.all<{ id: string }>("SELECT id FROM step WHERE tour_id = ? ORDER BY position", [t.tour_id])).map((r) => r.id);
-    await s.deps.db.batch([forgetStatement(t.tour_id, steps[2])]);
+    await s.deps.db.batch([forgetStatement(s.a.workspaceId, t.tour_id, steps[2])]);
     await editCaption(s.deps, t.tour_id, 2, "Hidden part");
     await publishAll(s.deps, s.a.token, t.tour_id);
     expect(await keptRows(s.deps, t.tour_id)).toEqual([]);
@@ -661,7 +674,7 @@ describe("hidden means gone: a publish that keeps nothing", () => {
     await editCaption(s.deps, t.tour_id, 0, "Kept again");
     await publishAll(s.deps, s.a.token, t.tour_id);
     expect((await keptRows(s.deps, t.tour_id)).length).toBe(1);
-    await s.deps.db.batch([forgetStatement(t.tour_id, steps[4])]);
+    await s.deps.db.batch([forgetStatement(s.a.workspaceId, t.tour_id, steps[4])]);
     const put = await send(s.deps, "PUT", `/api/v1/tours/${t.tour_id}/chapters/${t.chapter_id}/steps`, {
       token: s.a.token,
       headers: JSON_HEADERS,
@@ -684,7 +697,7 @@ describe("hidden means gone: a publish that keeps nothing", () => {
     const first = await publish(s.deps, s.a.token, t.tour_id);
     expect(first.status).toBe(202);
     const step = (await s.deps.db.first<{ id: string }>("SELECT id FROM step WHERE tour_id = ? ORDER BY position LIMIT 1", [t.tour_id]))!.id;
-    await s.deps.db.batch([forgetStatement(t.tour_id, step)]);
+    await s.deps.db.batch([forgetStatement(s.a.workspaceId, t.tour_id, step)]);
     let r = first;
     while (r.status === 202) r = await publish(s.deps, s.a.token, t.tour_id, { publish_id: r.json.publish_id });
     expect(r.status).toBe(200);
@@ -746,5 +759,207 @@ describe("counting and older databases", () => {
     while (r.status === 202);
     expect(r.status).toBe(200);
     expect(await publishedFiles(s)).toEqual([]);
+  });
+});
+
+describe("the review's rework", () => {
+  it("keep_previous false with a grace while a version is kept: the replaced live files are served within the grace, the discarded kept version's own files are due at once", SLOW, async () => {
+    const s = await site(10 * MIN);
+    const { t, a, b } = await aThenB(s);
+    const aOnly = a.images.filter((k) => !b.images.includes(k));
+    await replaceChapter(s.deps, s.a.token, t, [1, 2, 3, 8, 5]);
+    await publishAll(s.deps, s.a.token, t.tour_id, { keep_previous: false });
+    const c = await imagesOf(s.deps, t.tour_id);
+    const bReplaced = b.images.filter((k) => !c.includes(k));
+    expect(bReplaced.length).toBeGreaterThan(0);
+    expect(await keptRows(s.deps, t.tour_id)).toEqual([]);
+    for (const k of bReplaced) expect(await served(s.deps, k), k).toBe(200);
+    for (const k of aOnly.filter((k) => !c.includes(k))) expect(await served(s.deps, k), k).toBe(404);
+    expect((await rowsOf(s.deps, t.tour_id)).map((r) => r.image_key)).toEqual(sorted(bReplaced));
+    expect(await publishedFiles(s)).toEqual(sorted([...c, ...bReplaced]));
+  });
+
+  it("a publish of the draft that is live already neither removes the version kept nor keeps the live one", SLOW, async () => {
+    const s = await site();
+    const { t, a } = await aThenB(s);
+    expect((await changes(s.deps, s.a, t.tour_id)).json.keeps).toBe(false);
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    expect((await keptRows(s.deps, t.tour_id)).map((x) => x.publish_id)).toEqual([a.id]);
+    expect(await keptKeys(s.deps, t.tour_id)).toEqual(sorted(a.images));
+    expect(await publishedFiles(s)).toEqual(sorted([...a.images, ...(await imagesOf(s.deps, t.tour_id))]));
+    // With keep_previous false it removes the version kept all the same.
+    await publishAll(s.deps, s.a.token, t.tour_id, { keep_previous: false });
+    expect(await keptRows(s.deps, t.tour_id)).toEqual([]);
+  });
+
+  it("the changes answer says whether the next publish keeps the version live now", SLOW, async () => {
+    const s = await site();
+    const t = await uploadPics(s.deps, s.a.token, [1, 2]);
+    expect((await changes(s.deps, s.a, t.tour_id)).json.keeps).toBe(false);
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    expect((await changes(s.deps, s.a, t.tour_id)).json.keeps).toBe(false);
+    await editCaption(s.deps, t.tour_id, 0, "Edited");
+    expect((await changes(s.deps, s.a, t.tour_id)).json.keeps).toBe(true);
+    const step = (await s.deps.db.first<{ id: string }>("SELECT id FROM step WHERE tour_id = ? LIMIT 1", [t.tour_id]))!.id;
+    await s.deps.db.batch([forgetStatement(s.a.workspaceId, t.tour_id, step)]);
+    expect((await changes(s.deps, s.a, t.tour_id)).json.keeps).toBe(false);
+    await s.deps.db.run("DELETE FROM publish_forget");
+    s.deps.config.publicImageBase = "https://images.example.com";
+    expect((await changes(s.deps, s.a, t.tour_id)).json.keeps).toBe(false);
+  });
+
+  it("a mark is written only for a tour of the workspace named; the step need not exist", SLOW, async () => {
+    const s = await site();
+    const t = await uploadPics(s.deps, s.a.token, [1]);
+    await s.deps.db.batch([forgetStatement(s.b.workspaceId, t.tour_id, "st_" + "0".repeat(24))]);
+    expect((await s.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM publish_forget"))!.n).toBe(0);
+    await s.deps.db.batch([forgetStatement(s.a.workspaceId, t.tour_id, "st_" + "0".repeat(24))]);
+    expect((await s.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM publish_forget"))!.n).toBe(1);
+  });
+
+  it("keep_previous false on a call of a publish that has committed already removes the kept version before the answer", SLOW, async () => {
+    const s = await site();
+    const { t } = await aThenB(s);
+    const live = (await snapshotOf(s.deps, t.tour_id))!.publish_id;
+    expect((await keptRows(s.deps, t.tour_id)).length).toBe(1);
+    const again = await publish(s.deps, s.a.token, t.tour_id, { publish_id: live, keep_previous: false });
+    expect(again.status, again.text).toBe(200);
+    expect(await keptRows(s.deps, t.tour_id)).toEqual([]);
+    expect(await publishedFiles(s)).toEqual(sorted(await imagesOf(s.deps, t.tour_id)));
+  });
+
+  it("both routes are limited per workspace; a check that answers 202 counts", SLOW, async () => {
+    const s = await site();
+    const { t, a } = await aThenB(s);
+    const window = s.clock.now - (s.clock.now % LIMITS_KEPT.request.windowMs);
+    await s.deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?)", [LIMITS_KEPT.request.bucket, await workspaceKey(s.a.workspaceId), window, LIMITS_KEPT.request.most]);
+    const r = await goBackOnce(s.deps, s.a, t.tour_id, a.id);
+    expect([r.status, r.json.error]).toEqual([429, "rate_limited"]);
+    expect(Number(r.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect((await removePrevious(s.deps, s.a, t.tour_id)).status).toBe(429);
+    expect((await keptRows(s.deps, t.tour_id)).map((x) => x.publish_id)).toEqual([a.id]);
+    // Another workspace's count is its own.
+    const theirs = await aThenB(s, s.b);
+    expect((await goBack(s.deps, s.b, theirs.t.tour_id, theirs.a.id)).status).toBe(200);
+  });
+
+  it("with PUBLIC_IMAGE_BASE set, a public tour cannot go back, and housekeeping removes what it kept from before", SLOW, async () => {
+    const s = await site();
+    const { t, a, b } = await aThenB(s);
+    s.deps.config.publicImageBase = "https://images.example.com";
+    const r = await goBack(s.deps, s.a, t.tour_id, a.id);
+    expect([r.status, r.json.error]).toEqual([409, "no_previous_version"]);
+    expect((await changes(s.deps, s.a, t.tour_id)).json.previous).toBeNull();
+    await listed(s.deps, s.a.token, t.tour_id);
+    expect(await keptRows(s.deps, t.tour_id)).toEqual([]);
+    expect(await publishedFiles(s)).toEqual(sorted(b.images));
+  });
+
+  it("the scheduled pass: a workspace whose clean-up fails never holds up the others, and the call budget sets how many are cleaned", SLOW, async () => {
+    const s = await site();
+    const one = await aThenB(s, s.a);
+    const two = await aThenB(s, s.b);
+    s.clock.now += KEEP_MS + MIN;
+    const realBatch = s.deps.db.batch.bind(s.deps.db);
+    s.deps.db.batch = async (stmts) => {
+      if (stmts.some((x) => (x.params ?? []).includes(s.a.workspaceId) && x.sql.includes("publish_job"))) throw new Error("this workspace's clean-up fails");
+      return realBatch(stmts);
+    };
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Room for one workspace a run: within a few runs the one that does not fail is cleaned.
+    for (let run = 0; run < 20 && (await keptRows(s.deps, two.t.tour_id)).length > 0; run++) {
+      let calls = 0;
+      await publishedHousekeeping(s.deps, (cost) => (calls += cost) <= 6);
+    }
+    s.deps.db.batch = realBatch;
+    log.mockRestore();
+    expect(await keptRows(s.deps, two.t.tour_id)).toEqual([]);
+    expect((await keptRows(s.deps, one.t.tour_id)).length).toBe(1);
+    // With room enough, one run takes every workspace due.
+    expect(await publishedHousekeeping(s.deps, () => true)).toBe(1);
+    expect(await keptRows(s.deps, one.t.tour_id)).toEqual([]);
+  });
+
+  it("expiry removes at most 50 kept versions a batch", SLOW, async () => {
+    const s = await site();
+    for (let i = 0; i < 51; i++) {
+      const id = "tour_" + i.toString(16).padStart(24, "e");
+      await s.deps.db.run("INSERT INTO tour (id, workspace_id, title, slug, status, created_at, updated_at) VALUES (?, ?, 'Old', ?, 'published', 1, 1)", [id, s.a.workspaceId, "zzzzzzzz" + "abcdefghijklmnopqrstuvwxyz234567"[i >> 5] + "abcdefghijklmnopqrstuvwxyz234567"[i & 31]]);
+      await s.deps.db.run("INSERT INTO kept_version (tour_id, publish_id, data, published_at, kept_at, keep_until) VALUES (?, ?, '{}', 1, 1, 2)", [id, "pub_" + i.toString(16).padStart(24, "0")]);
+    }
+    const count = async () => (await s.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM kept_version"))!.n;
+    await send(s.deps, "GET", "/api/v1/tours", { token: s.a.token });
+    expect(await count()).toBe(1);
+    await send(s.deps, "GET", "/api/v1/tours", { token: s.a.token });
+    expect(await count()).toBe(0);
+  });
+
+  it("a commit whose answer is lost with a version kept: the publish looks, finds itself live, and the kept version is the one it replaced", SLOW, async () => {
+    const s = await site();
+    const { t, b } = await aThenB(s);
+    await replaceChapter(s.deps, s.a.token, t, [1, 2, 9, 4, 6]);
+    const realBatch = s.deps.db.batch.bind(s.deps.db);
+    let lost = false;
+    s.deps.db.batch = async (stmts) => {
+      await realBatch(stmts);
+      if (!lost && stmts.some((x) => x.sql.includes("INSERT INTO snapshot "))) {
+        lost = true;
+        throw new Error("connection lost after commit");
+      }
+    };
+    const r = await publish(s.deps, s.a.token, t.tour_id);
+    s.deps.db.batch = realBatch;
+    expect(lost).toBe(true);
+    expect(r.status, r.text).toBe(200);
+    expect((await keptRows(s.deps, t.tour_id)).map((x) => x.publish_id)).toEqual([b.id]);
+    expect(await keptKeys(s.deps, t.tour_id)).toEqual(sorted(b.images));
+    expect(await publishedFiles(s)).toEqual(sorted([...b.images, ...(await imagesOf(s.deps, t.tour_id))]));
+  });
+
+  it("a commit that is undone leaves the kept version as it was", SLOW, async () => {
+    const s = await site();
+    const { t, a, b } = await aThenB(s);
+    await replaceChapter(s.deps, s.a.token, t, [1, 2, 9, 4, 6]);
+    const realBatch = s.deps.db.batch.bind(s.deps.db);
+    s.deps.db.batch = async (stmts) => {
+      if (stmts.some((x) => x.sql.includes("INSERT INTO snapshot "))) throw new Error("database unavailable");
+      return realBatch(stmts);
+    };
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const r = await publish(s.deps, s.a.token, t.tour_id);
+    s.deps.db.batch = realBatch;
+    expect([409, 500]).toContain(r.status);
+    expect((await snapshotOf(s.deps, t.tour_id))!.publish_id).toBe(b.id);
+    expect((await keptRows(s.deps, t.tour_id)).map((x) => x.publish_id)).toEqual([a.id]);
+    expect(await publishedFiles(s)).toEqual(sorted([...a.images, ...b.images]));
+  });
+
+  it("a restricted tour goes back with its text in private_data, the stub in data, and the title as it is now", SLOW, async () => {
+    const s = await site();
+    const t = await uploadPics(s.deps, s.a.token, [1, 2, 3]);
+    await switchTo(s.deps, s.a, t.tour_id, { access: "me" });
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    const a = (await snapshotOf(s.deps, t.tour_id))!;
+    await replaceChapter(s.deps, s.a.token, t, [1, 9, 3]);
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    const renamed = await send(s.deps, "PATCH", `/api/v1/tours/${t.tour_id}`, { token: s.a.token, headers: JSON_HEADERS, body: JSON.stringify({ title: "Private and renamed" }) });
+    expect(renamed.status).toBe(200);
+    expect((await goBack(s.deps, s.a, t.tour_id, a.publish_id)).status).toBe(200);
+    const row = (await s.deps.db.first<{ data: string; private_data: string; publish_id: string }>("SELECT data, private_data, publish_id FROM snapshot WHERE tour_id = ?", [t.tour_id]))!;
+    expect(row.publish_id).toBe(a.publish_id);
+    expect(row.data).toBe('{"restricted":true}');
+    expect(JSON.parse(row.private_data).title).toBe("Private and renamed");
+    for (const k of await liveKeys(s.deps, t.tour_id)) expect(k.startsWith("v/")).toBe(true);
+  });
+
+  it("a live version without a publish id of today's shape (published before them) is not kept: its files retire as before", SLOW, async () => {
+    const s = await site();
+    const t = await uploadPics(s.deps, s.a.token, [1, 2]);
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    await s.deps.db.run("UPDATE snapshot SET publish_id = NULL WHERE tour_id = ?", [t.tour_id]);
+    await replaceChapter(s.deps, s.a.token, t, [1, 9]);
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    expect(await keptRows(s.deps, t.tour_id)).toEqual([]);
+    expect(await publishedFiles(s)).toEqual(sorted(await imagesOf(s.deps, t.tour_id)));
   });
 });

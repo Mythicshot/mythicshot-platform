@@ -836,6 +836,13 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const more = await remove(a.session, big.tour_id);
     expect(more.status, more.text).toBe(202);
     expect((await remove(a.session, big.tour_id)).status).toBe(204);
+    // The workspace's limit on the two routes.
+    const { LIMITS_KEPT, workspaceKey } = await import("../src/rate.ts");
+    const window = deps.now() - (deps.now() % LIMITS_KEPT.request.windowMs);
+    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [LIMITS_KEPT.request.bucket, await workspaceKey(a.workspaceId), window, LIMITS_KEPT.request.most]);
+    refused(await goBack(a.session, t.tour_id, { version: previous.version }), 429, "rate_limited");
+    refused(await remove(a.session, t.tour_id), 429, "rate_limited");
+    await deps.db.run("DELETE FROM rate_counter WHERE bucket = ?", [LIMITS_KEPT.request.bucket]);
     // The store fails: the version is removed, its pictures wait.
     await republish(big.tour_id);
     const realDelete = deps.pub.delete.bind(deps.pub);
@@ -922,7 +929,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await changes(a.token, theirs.tour_id), 404, "not_found");
     // The tour still publishes, as the draft is now.
     expect((await api.publishAll(a.token, t.tour_id)).json.steps).toBe(2);
-    expect((await changes(a.token, t.tour_id)).json).toEqual({ published: true, steps: { text: 0, card: 0, pulse: 0, spotlight: 0, notes: 0, settings: 0, added: 0, removed: 0 }, order: false, chapters: false, tour: [], previous: null });
+    expect((await changes(a.token, t.tour_id)).json).toEqual({ published: true, steps: { text: 0, card: 0, pulse: 0, spotlight: 0, notes: 0, settings: 0, added: 0, removed: 0 }, order: false, chapters: false, tour: [], previous: null, keeps: false });
     // A tour as large as a publish takes cannot take another step.
     const full = await api.upload(a.token, small(1, "Full"), NEW, [9]);
     const fullStep = (await stepIds(deps, full.tour_id))[0];

@@ -76,14 +76,8 @@ const publishPath = (tourId: string) => `/api/v1/tours/${tourId}/publish`;
 const resumeOpts = (token: string, id: string) => ({ token, body: JSON.stringify({ publish_id: id }), headers: { "content-type": "application/json" } });
 
 /** Runs a publish to the end, noting every call. */
-/**
- * This suite is about the publish that keeps nothing of the version it replaces (keep_previous false,
- * card W5): its replaced files retire with the grace period as before that card. A publish that keeps
- * the previous version for 30 days is test/publish-go-back.test.ts.
- */
-const KEEP_NOTHING = JSON.stringify({ keep_previous: false });
 async function publishAll(deps: Deps, token: string, tourId: string): Promise<Call[]> {
-  let r = await call(deps, "POST", publishPath(tourId), { token, body: KEEP_NOTHING, headers: { "content-type": "application/json" } });
+  let r = await call(deps, "POST", publishPath(tourId), { token });
   const calls = [r];
   while (r.status === 202) {
     r = await call(deps, "POST", publishPath(tourId), resumeOpts(token, r.json.publish_id));
@@ -570,11 +564,12 @@ describe("the call budget, route by route", () => {
     expect(raced).toBe(1);
     expect(fresh.status).toBe(202);
     expect(fresh.json.total).toBe(401);
-    // 2 authentication, 4 housekeeping, the state, 4 to stop the old publish, 2 for the start
+    // 2 authentication, 5 housekeeping, the state, 4 to stop the old publish, 2 for the start
     // that lost, one look, 2 for the start that won, then copies sized from what is left
     // (each a read and a write) and the 2 that mark them.
-    expect(fresh.calls).toBe(16 + 2 * fresh.json.done + 2);
-    expect(fresh.json.done).toBe(9);
+    expect(fresh.calls).toBe(17 + 2 * fresh.json.done + 2);
+    // One copy fewer than before card W5: housekeeping's batch of the kept versions due to go takes a call.
+    expect(fresh.json.done).toBe(8);
     // Losing twice answers 409 after 2 + 4 + 1 + 2 + 1 + 2 + 1 calls and copies nothing.
     expect((await call(deps, "POST", `/api/v1/tours/${tourId}/unpublish`, { token: a.token })).status).toBeLessThan(300);
     let lost = 0;

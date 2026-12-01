@@ -5,7 +5,7 @@
 // anything).
 import { describe, expect, it } from "vitest";
 import { MAX_PUBLISH_STEPS } from "../src/publish.ts";
-import { MOST_STEPS, announce, canDuplicate, changesView, copyThere, cutAfter, duplicateMessage, duplicateOutcome, goBackMessage, goBackOutcome, goBackText, keyDecision, messageAfterResolve, placeOf, previewDecision, previousView, removeOutcome, rereadText } from "../src/editor/decide.ts";
+import { MOST_STEPS, announce, canDuplicate, changesView, copyThere, cutAfter, duplicateMessage, duplicateOutcome, goBackMessage, goBackOutcome, goBackText, keyDecision, POLL_ROUNDS, pollDelay, pollUntilDone, messageAfterResolve, placeOf, previewDecision, previousView, removeOutcome, rereadText } from "../src/editor/decide.ts";
 import { createHistory } from "../src/editor/history.ts";
 import type { Target } from "../src/editor/queue.ts";
 import { CHANGES, DUPLICATE, GO_BACK, PREVIEW, TEXT, UNDO } from "../src/editor/words.ts";
@@ -202,12 +202,15 @@ describe("going back to the previous version (card W5)", () => {
   const V = `pub_${"a".repeat(24)}`;
   const answer = (data: Record<string, unknown>) => ({ status: 200, data: { published: true, steps: none, order: false, chapters: false, tour: [], ...data } });
 
-  it("the mockup's line shows for a published tour only; the way back only when a previous version is kept", () => {
-    expect(previousView(answer({ previous: null }))).toEqual({ hint: true, back: null });
-    expect(previousView(answer({ previous: { version: V, published_at: 5, until: 1_800_000_000_000 } }))).toEqual({ hint: true, back: { version: V, until: 1_800_000_000_000 } });
-    expect(previousView({ status: 200, data: { published: false, steps: none, order: false, chapters: false, tour: [], previous: null } })).toEqual({ hint: false, back: null });
-    // An older server says nothing of a previous version: the line, and no way back.
-    expect(previousView(answer({}))).toEqual({ hint: true, back: null });
+  it("the mockup's line shows only when this publish keeps the version live now; the way back only when a previous version is kept", () => {
+    expect(previousView(answer({ previous: null, keeps: true }))).toEqual({ hint: true, back: null });
+    expect(previousView(answer({ previous: null, keeps: false }))).toEqual({ hint: false, back: null });
+    expect(previousView(answer({ previous: { version: V, published_at: 5, until: 1_800_000_000_000 }, keeps: true }))).toEqual({ hint: true, back: { version: V, until: 1_800_000_000_000 } });
+    expect(previousView(answer({ previous: { version: V, published_at: 5, until: 1_800_000_000_000 }, keeps: false }))).toEqual({ hint: false, back: { version: V, until: 1_800_000_000_000 } });
+    expect(previousView({ status: 200, data: { published: false, steps: none, order: false, chapters: false, tour: [], previous: null, keeps: false } })).toEqual({ hint: false, back: null });
+    // An older server says neither: no line, and no way back.
+    expect(previousView(answer({}))).toEqual({ hint: false, back: null });
+    expect(previousView(answer({ keeps: "yes" }))).toEqual({ hint: false, back: null });
   });
 
   it("a failed read, or a previous version of another shape, offers no way back", () => {
@@ -255,7 +258,28 @@ describe("going back to the previous version (card W5)", () => {
     expect(removeOutcome({ status: 401, data: null })).toBe("signed_out");
     expect(removeOutcome({ status: 403, data: { error: "terms_required" } })).toBe("terms");
     expect(removeOutcome({ status: 404, data: { error: "not_found", detail: "no such tour" } })).toBe("gone_tour");
-    for (const r of [{ status: 0, data: null }, { status: 500, data: { error: "cleanup_pending" } }]) expect(removeOutcome(r)).toBe("failed");
+    // Removed, only some of its pictures not deleted yet (they go by themselves later): done.
+    expect(removeOutcome({ status: 500, data: { error: "cleanup_pending" } })).toBe("done");
+    for (const r of [{ status: 0, data: null }, { status: 500, data: { error: "internal" } }]) expect(removeOutcome(r)).toBe("failed");
+  });
+
+  it("polling backs off from 300 ms to at most 2 seconds, and gives up after its rounds with null, so the page says it is still working", async () => {
+    expect([0, 1, 2, 3, 4, 5, 6, 20].map(pollDelay)).toEqual([300, 450, 675, 1013, 1519, 2000, 2000, 2000]);
+    const waits: number[] = [];
+    const wait = (ms: number) => (waits.push(ms), Promise.resolve());
+    // Answers 202 twice, then 200: three requests, two waits, the 200 back.
+    let n = 0;
+    const done = await pollUntilDone(() => Promise.resolve(++n < 3 ? { status: 202 } : { status: 200 }), wait);
+    expect([done, n, waits]).toEqual([{ status: 200 }, 3, [300, 450]]);
+    // Always 202: POLL_ROUNDS requests, then null.
+    let m = 0;
+    waits.length = 0;
+    expect(await pollUntilDone(() => (m++, Promise.resolve({ status: 202 })), wait)).toBeNull();
+    expect(m).toBe(POLL_ROUNDS);
+    expect(waits.length).toBe(POLL_ROUNDS - 1);
+    // A refusal ends it at once.
+    expect(await pollUntilDone(() => Promise.resolve({ status: 409 }), wait)).toEqual({ status: 409 });
+    expect(GO_BACK.stillWorking).toContain("still going on");
   });
 
   it("the mockup's line names the 30 days the server keeps a version for", () => {

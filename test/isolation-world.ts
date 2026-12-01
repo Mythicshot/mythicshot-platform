@@ -307,6 +307,8 @@ async function side(deps: Deps, name: string, base: number, fill: number, admin:
   const published = await uploadTour(deps, token, manifestOf(s.published, `${name} published tour`, true), { kind: "new" }, fill);
   must(await publishOf(published.tour_id), 200, "the first publish");
   must(await send(deps, "POST", `/api/v1/tours/${published.tour_id}/publish`, { token, headers: JSON_HEADERS, body: JSON.stringify({ keep_previous: false }) }), 200, "the second publish");
+  // A newer draft (a publish of the very draft that is live keeps nothing new, src/kept.ts).
+  await deps.db.run("UPDATE tour SET draft_version = draft_version + 1 WHERE id = ?", [published.tour_id]);
   must(await publishOf(published.tour_id), 200, "the third publish");
 
   // The draft tour: its chapter replaced once, and a second replace left open. Both reuse the first picture.

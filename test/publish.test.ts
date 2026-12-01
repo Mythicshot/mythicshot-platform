@@ -19,13 +19,7 @@ async function setup(config?: Parameters<typeof makeDeps>[0]): Promise<Ctx> {
   return { ...ctx, a, b };
 }
 
-/**
- * This suite is about the publish that keeps nothing of the version it replaces (keep_previous false,
- * card W5): its replaced files retire with the grace period as before that card. A publish that keeps
- * the previous version for 30 days is test/publish-go-back.test.ts.
- */
-const KEEP_NOTHING = JSON.stringify({ keep_previous: false });
-const publish = (deps: Deps, token: string | null, tourId: string) => send(deps, "POST", `/api/v1/tours/${tourId}/publish`, { token, body: KEEP_NOTHING, headers: { "content-type": "application/json" } });
+const publish = (deps: Deps, token: string | null, tourId: string) => send(deps, "POST", `/api/v1/tours/${tourId}/publish`, { token });
 const unpublish = (deps: Deps, token: string | null, tourId: string) => send(deps, "POST", `/api/v1/tours/${tourId}/unpublish`, { token });
 /** A later call of a publish in progress, naming it. */
 const resume = (deps: Deps, token: string, tourId: string, publishId: string) =>
@@ -101,8 +95,8 @@ function snapshotKeys(s: Snapshot): string[] {
  */
 async function expectConsistent(ctx: Ctx): Promise<void> {
   const live = await liveKeys(ctx.deps);
-  // A kept previous version's own files (card W5, src/kept.ts) are named by its rows.
-  const other = (await ctx.deps.db.all<{ image_key: string }>("SELECT image_key FROM public_object UNION SELECT image_key FROM kept_object")).map((r) => r.image_key);
+  // A kept previous version's own files (card W5, src/kept.ts) are named by its rows; those it shares with the live version are the live version's.
+  const other = (await ctx.deps.db.all<{ image_key: string }>("SELECT image_key FROM public_object UNION SELECT image_key FROM kept_object k WHERE NOT EXISTS (SELECT 1 FROM snapshot_object s WHERE s.image_key = k.image_key)")).map((r) => r.image_key);
   const stored = (await ctx.publicKeys()).filter((k) => PUBLIC_KEY.test(k));
   for (const k of stored) expect(live.includes(k) || other.includes(k), `unrecorded ${k}`).toBe(true);
   for (const k of live) expect(stored).toContain(k);

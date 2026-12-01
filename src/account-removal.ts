@@ -37,8 +37,7 @@ import { CLAIM_LIFETIME_MS, removeClosing } from "./media.ts";
 import { directObjectsOf, isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
 import { accountKey, pairKey, workspaceKey } from "./rate.ts";
 import { clearDeletionPage, removeTourStatements } from "./tours.ts";
-import { batchWithKept, discardKeptStatements } from "./kept.ts";
-import { housekeeping } from "./publish.ts";
+import { batchWithKept, beforeKeptToo } from "./kept.ts";
 
 /** The tours of the workspaces a disabled account hides (src/accounts.ts, noDisabledAccount): its own, and those it is a member of. Parameters: its workspace, its id. */
 export const DISABLED_TOURS = "SELECT id FROM tour WHERE workspace_id IN (SELECT ? UNION SELECT workspace_id FROM membership WHERE user_id = ?)";
@@ -123,10 +122,11 @@ export async function readTarget(deps: Deps, id: string): Promise<Target | null>
  * The files a workspace holds in the two stores, counted from the rows that name them: its
  * tours' pictures, logos, replaced pictures and public pictures (live, pending or retired),
  * its unfinished uploads' pictures and logos, the files of its tours being deleted, and its
- * shared items' parts and previews. The delete's progress counts these. Nine parameters,
- * each the workspace id.
+ * shared items' parts and previews, and (`kept`, migration 0042) the files a kept previous version
+ * has of its own (src/kept.ts). The delete's progress counts these; filesParams gives the
+ * parameters, each the workspace id. On a database before 0042, `kept` is false (beforeKeptToo).
  */
-export const FILES_SQL = [
+const FILES_PARTS = [
   "(SELECT count(*) FROM step s JOIN tour t ON t.id = s.tour_id WHERE t.workspace_id = ?)",
   "(SELECT count(*) FROM tour t WHERE t.workspace_id = ? AND t.logo_key IS NOT NULL)",
   "(SELECT count(*) FROM replaced_object o JOIN tour t ON t.id = o.tour_id WHERE t.workspace_id = ?)",
@@ -136,8 +136,11 @@ export const FILES_SQL = [
   "(SELECT count(*) FROM upload u WHERE u.workspace_id = ? AND u.logo_key IS NOT NULL)",
   "(SELECT count(*) FROM deleted_object o JOIN tour_deletion d ON d.tour_id = o.tour_id WHERE d.workspace_id = ?)",
   "(SELECT count(*) FROM media_object o JOIN media m ON m.id = o.media_id WHERE m.workspace_id = ?)",
-].join(" + ");
-export const filesParams = (ws: string) => Array<string>(9).fill(ws);
+];
+const KEPT_FILES =
+  "(SELECT count(*) FROM kept_object k JOIN tour t ON t.id = k.tour_id WHERE t.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM snapshot_object s WHERE s.image_key = k.image_key) AND NOT EXISTS (SELECT 1 FROM public_object p WHERE p.image_key = k.image_key))";
+export const filesSql = (kept: boolean) => (kept ? [...FILES_PARTS, KEPT_FILES] : FILES_PARTS).join(" + ");
+export const filesParams = (ws: string, kept: boolean) => Array<string>(kept ? FILES_PARTS.length + 1 : FILES_PARTS.length).fill(ws);
 
 /** The account's id from a request that passed `requireAuth` with `admin`, which only a session does. */
 function adminOf(auth: { session?: { userId: string } }): string | null {
@@ -387,7 +390,7 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     if (t.is_admin === 1 && t.other_admins === 0) return lastAdmin();
     const now = deps.now();
     try {
-      await batchWithKept(deps, [
+      await deps.db.batch([
         {
           sql: `UPDATE user SET status = CASE WHEN is_admin = 1 AND NOT EXISTS (SELECT 1 FROM user a WHERE a.is_admin = 1 AND a.status = 'active' AND a.id <> user.id) THEN NULL ELSE 'disabled' END
                  WHERE id = ? AND status = 'active'`,
@@ -397,10 +400,6 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
         { sql: "UPDATE session SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", params: [now, id] },
         { sql: "UPDATE signin_code SET used_at = ? WHERE user_id = ? AND used_at IS NULL", params: [now, id] },
         { sql: "UPDATE email_change SET used_at = ? WHERE user_id = ? AND used_at IS NULL", params: [now, id] },
-        // The kept previous versions of every workspace the account hides go at once (src/kept.ts): their own
-        // files become due; one page of them goes below, and the scheduled pass deletes the rest (a workspace
-        // makes no request while it is hidden).
-        ...discardKeptStatements(DISABLED_TOURS, [t.workspace_id, id], now),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err)) throw err;
@@ -412,8 +411,6 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
       if (now2.is_admin === 1 && now2.other_admins === 0) return lastAdmin();
       throw err;
     }
-    // Housekeeping: never fails the request, and the scheduled pass finishes what it leaves.
-    await housekeeping(deps, t.workspace_id, null, 1);
     return noContent();
   });
 
@@ -483,10 +480,12 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     // enabled again is warned afresh before the sweep may remove it, and the audit row says so. A
     // removal the sweep STOPPED (second review N3) may be undone even after files went: nothing is
     // restored, and the answer and the audit row give how many files had been removed.
-    const record = await deps.db.first<{ by_sweep: number; stopped: number; removed: number }>(
-      `SELECT started_by = ? AS by_sweep, stopped_at IS NOT NULL AS stopped, max(0, total - (${FILES_SQL})) AS removed FROM account_removal WHERE user_id = ? AND workspace_id = ?`,
-      [SWEEP_ACTOR, ...filesParams(t.workspace_id), id, t.workspace_id],
-    );
+    const recordOf = (k: boolean) =>
+      deps.db.first<{ by_sweep: number; stopped: number; removed: number; kept: number }>(
+        `SELECT started_by = ? AS by_sweep, stopped_at IS NOT NULL AS stopped, max(0, total - (${filesSql(k)})) AS removed, ${k ? 1 : 0} AS kept FROM account_removal WHERE user_id = ? AND workspace_id = ?`,
+        [SWEEP_ACTOR, ...filesParams(t.workspace_id, k), id, t.workspace_id],
+      );
+    const record = await beforeKeptToo(() => recordOf(true), () => recordOf(false));
     if (record === null) return notDeleting();
     const bySweep = record.by_sweep === 1;
     const stopped = record.stopped === 1;
@@ -496,8 +495,8 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
         stopped
           ? { sql: "DELETE FROM account_removal WHERE user_id = ? AND workspace_id = ? AND stopped_at IS NOT NULL", params: [id, t.workspace_id] }
           : {
-              sql: `DELETE FROM account_removal WHERE user_id = ? AND workspace_id = ? AND work_started_at IS NULL AND total = (${FILES_SQL})`,
-              params: [id, t.workspace_id, ...filesParams(t.workspace_id)],
+              sql: `DELETE FROM account_removal WHERE user_id = ? AND workspace_id = ? AND work_started_at IS NULL AND total = (${filesSql(record.kept === 1)})`,
+              params: [id, t.workspace_id, ...filesParams(t.workspace_id, record.kept === 1)],
             },
         auditStatement(deps, { event: "account_removal_undone", userId: adminId, workspaceId: t.workspace_id, subject: id, ...(Object.keys(detail).length > 0 ? { detail } : {}) }, { onlyAfterOneChange: true }),
         ...(bySweep ? [{ sql: "DELETE FROM billing_warning WHERE workspace_id = ?", params: [t.workspace_id] }] : []),
@@ -569,13 +568,14 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
       // Recorded only while the account is still disabled and no delete of it is recorded,
       // with the workspace's file count for the progress. From then on it cannot be enabled
       // (enable refuses while this row exists), so it stays disabled until the last batch.
-      const started = await d.db.run(
+      const start = (k: boolean) => d.db.run(
         `INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at)
-         SELECT u.id, m.workspace_id, ?, ${FILES_SQL}, ? FROM user u JOIN membership m ON m.user_id = u.id
+         SELECT u.id, m.workspace_id, ?, ${filesSql(k)}, ? FROM user u JOIN membership m ON m.user_id = u.id
           WHERE u.id = ? AND m.workspace_id = ? AND u.status = 'disabled' AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.user_id = u.id)
             AND ${aloneIn("m.workspace_id", "u.id")}`,
-        [adminId, ...filesParams(t.workspace_id), d.now(), id, t.workspace_id],
+        [adminId, ...filesParams(t.workspace_id, k), d.now(), id, t.workspace_id],
       );
+      const started = await beforeKeptToo(() => start(true), () => start(false));
       if (started.changes === 0) {
         // Another delete request recorded it a moment before (go on), or the account was
         // enabled, or another account joined its workspace, since the read (then nothing may
@@ -606,10 +606,8 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     if (outcome === "deleted") return json(200, { deleted: true });
     // Undone while this request asked Stripe: nothing was removed, and nothing is recorded now.
     if (outcome === "undone") return notDeleting();
-    const progress = await d.db.first<{ total: number; left: number }>(`SELECT r.total, ${FILES_SQL} AS left FROM account_removal r WHERE r.user_id = ?`, [
-      ...filesParams(t.workspace_id),
-      id,
-    ]);
+    const progressOf = (k: boolean) => d.db.first<{ total: number; left: number }>(`SELECT r.total, ${filesSql(k)} AS left FROM account_removal r WHERE r.user_id = ?`, [...filesParams(t.workspace_id, k), id]);
+    const progress = await beforeKeptToo(() => progressOf(true), () => progressOf(false));
     // The record is gone only with the account: another delete request finished it meanwhile.
     if (progress === null) return notFound();
     const shown = { status: "in_progress", done: Math.min(progress.total, Math.max(0, progress.total - progress.left)), total: progress.total };

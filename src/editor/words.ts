@@ -284,4 +284,10 @@ export const GO_BACK = {
   gone: "There is no previous version to go back to any more.",
   incomplete: "A picture of the previous version is missing, so it cannot be put back. Nothing was changed.",
   busy: "This tour is being published, or who may view it is changing. Try again in a moment.",
+  // NEW: Go back, or Remove, still answered "working" after all its tries; pressing the button again goes on.
+  stillWorking: "This is taking longer than usual. It is still going on: press the button again in a moment.",
+  // NEW: the confirmation of "Remove the previous version now": its title, its text and its button beside "Keep it" (the Tours page's).
+  removeTitle: "Remove the previous version now?",
+  removeText: "It is deleted for good, and you can no longer go back to it. Viewers keep seeing the version live now.",
+  removeGo: "Remove it",
 } as const;

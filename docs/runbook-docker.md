@@ -444,7 +444,7 @@ db.close();
 EOF
 ```
 
-It prints a number, which must be `0`.
+It prints a number, which must be `0`. Run it again right after the older image has started: a publish this version finished in between may have kept a version.
 
 Going back below 0.1.51 has one more catch for tours whose first publish was started with a list and never finished: a change to the list made by the older version does not end the token's comparison of that list, so do not run an older version while such a publish is unfinished, and after coming forward again save each unpublished restricted tour's setting once in the dashboard (see [Who may view a tour](../README.md#who-may-view-a-tour) in the README).
 

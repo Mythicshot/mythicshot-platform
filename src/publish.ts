@@ -88,7 +88,7 @@ import { legacySettings, safeUrl, type Autoplay, type Box, type Card, type Cover
 import { isNotNullViolation, isUniqueViolation, type Deps, type FileStore, type Stmt } from "./ports.ts";
 import { ACCESS_BODY_BYTES, creationAccess, hasAccessFields, isRestricted, type AccessBody } from "./viewing.ts";
 import { beforeStampedToo } from "./stamped.ts";
-import { NOT_KEPT_SQL, batchWithKept, clearMarksStatement, discardKeptStatements, expireKeptStatements, isBeforeKept, keepOnCommitStatements } from "./kept.ts";
+import { NOT_KEPT_SQL, batchWithKept, beforeKeptToo, clearMarksStatement, discardKeptStatements, expireKeptStatements, isBeforeKept, keepOnCommitStatements } from "./kept.ts";
 
 export type SnapshotStep = {
   id: string;
@@ -543,7 +543,7 @@ export const DROP_ABANDONED_JOBS_SQL = `DELETE FROM publish_job WHERE tour_id IN
     AND (touched_at < ? OR NOT EXISTS (SELECT 1 FROM public_object o WHERE o.publish_id = publish_job.publish_id AND o.state = 'pending'))`;
 
 /**
- * Housekeeping, in at most 1 + 3 x `pages` calls, scoped to one workspace: retires the
+ * Housekeeping, in at most 2 + 3 x `pages` calls (the second: the kept versions due to go, src/kept.ts), scoped to one workspace: retires the
  * pending rows of every publish of the workspace that has made no progress for
  * STALE_PUBLISH_MS (its job's heartbeat is older, or it has no job) and drops those jobs
  * (one batch), then deletes due keys a page at a time, this tour's first (if `tourId` is
@@ -553,19 +553,21 @@ export const DROP_ABANDONED_JOBS_SQL = `DELETE FROM publish_job WHERE tour_id IN
  * thrown. Answers "failed" if anything failed, "more" if this tour still has due keys,
  * else "clean".
  */
-export async function housekeeping(deps: Deps, workspaceId: string, tourId: string | null, pages: number, carry = 0): Promise<"clean" | "more" | "failed"> {
+export async function housekeeping(deps: Deps, workspaceId: string, tourId: string | null, pages: number, carry = 0, expire = true): Promise<"clean" | "more" | "failed"> {
   try {
     const now = deps.now();
     const stale = now - STALE_PUBLISH_MS;
-    await batchWithKept(deps, [
+    await deps.db.batch([
       { sql: RETIRE_ABANDONED_SQL, params: [now, workspaceId, stale, stale] },
       { sql: DROP_ABANDONED_JOBS_SQL, params: [workspaceId, stale] },
-      // Kept versions past their 30 days (src/kept.ts): their own files become due now, and go with the pages below.
-      ...expireKeptStatements(workspaceId, now),
       // 0.1.62 (second review N1): checkout records are no longer cleared here by age. A record
       // past its expiry may be of a checkout that was paid and never linked; only the billing
       // sweep clears one, once Stripe has confirmed that checkout expired (src/billing-sweep.ts).
     ]);
+    // Kept versions past their 30 days, or of a public tour on a site with PUBLIC_IMAGE_BASE (src/kept.ts):
+    // at most EXPIRE_PER_BATCH, in a batch of their own; their own files become due now and go with the pages below.
+    // An upload's create, the tightest of the callers on calls, leaves it to the others (`expire` false).
+    if (expire) await batchWithKept(deps, expireKeptStatements(workspaceId, now, deps.config.publicImageBase !== ""));
     let result: "clean" | "more" = "more";
     for (let page = 0; page < pages; page++) {
       const r = await clearDuePage(deps, workspaceId, tourId, SWEEP_TOURS);
@@ -1104,7 +1106,19 @@ export function publishRoutes(app: Hono, deps: Deps): void {
     const asked = body.publishId;
     // A publish that went live answers the same however often it is asked.
     const s = plan === null ? shown(tour) : { access: plan.access, viewers: plan.viewers };
-    if (asked !== null && tour.live_id === asked) return done(tour.slug, tour.live_steps ?? 0, s);
+    if (asked !== null && tour.live_id === asked) {
+      // Committed already (by another call of it, or before a lost answer): keep_previous false on this
+      // call still holds, so the version kept is removed before the answer (src/kept.ts).
+      if (!body.keepPrevious && tour.kept) {
+        await batchWithKept(d, discardKeptStatements("SELECT id FROM tour WHERE id = ? AND workspace_id = ?", [tour.id, auth.workspaceId], d.now()));
+        try {
+          await clearDuePage(d, auth.workspaceId, tour.id, 0);
+        } catch {
+          console.error(`publish: could not remove the previous version's images of ${tour.id} yet; will retry later`);
+        }
+      }
+      return done(tour.slug, tour.live_steps ?? 0, s);
+    }
     if (asked !== null && tour.job_id !== asked) return publishStopped();
     // A switch of the live pictures between the stores must finish first (it cancelled any
     // publish when it began, so there is no job to drive).
@@ -1332,14 +1346,28 @@ export function publishRoutes(app: Hono, deps: Deps): void {
     // workspace is part of the same statement, through the tour row each name already has.
     // `known`: a live key whose recorded hash is set (migration 0040), so a missing file is worth
     // the write that forgets it; 0 for a retired name and on a database before 0040.
-    const lookupWith = (condition: string, reuse: boolean) =>
+    // `kept`: a file of a kept version (src/kept.ts, migration 0042) is served for the same grace as a
+    // retired one, counted from when its version stopped being live, so a viewer still on the page of
+    // that version keeps its pictures; after that, never. Removing a kept version removes its rows, so
+    // every takedown stops this at once.
+    const lookupWith = (condition: string, reuse: boolean, kept: boolean) =>
       deps.db.first<{ tour: string; known: number }>(
         `SELECT t.id AS tour, ${reuse ? "o.source_sha256 IS NOT NULL" : "0"} AS known FROM snapshot_object o JOIN tour t ON t.id = o.tour_id WHERE o.image_key = ?${condition}
          UNION ALL SELECT t.id AS tour, 0 AS known FROM public_object o JOIN tour t ON t.id = o.tour_id
-                    WHERE o.image_key = ? AND o.state = 'retired' AND o.delete_after > ?${condition} LIMIT 1`,
-        [key, key, deps.now()],
+                    WHERE o.image_key = ? AND o.state = 'retired' AND o.delete_after > ?${condition}${
+                      kept
+                        ? `
+         UNION ALL SELECT t.id AS tour, 0 AS known FROM kept_object k JOIN kept_version v ON v.tour_id = k.tour_id AND v.publish_id = k.publish_id JOIN tour t ON t.id = k.tour_id
+                    WHERE k.image_key = ? AND v.kept_at > ?${condition}`
+                        : ""
+                    } LIMIT 1`,
+        kept ? [key, key, deps.now(), key, deps.now() - graceOf(deps)] : [key, key, deps.now()],
       );
-    const lookup = (condition: string) => beforeReuseToo(() => lookupWith(condition, true), () => lookupWith(condition, false));
+    const lookup = (condition: string) =>
+      beforeReuseToo(
+        () => beforeKeptToo(() => lookupWith(condition, true, true), () => lookupWith(condition, true, false)),
+        () => lookupWith(condition, false, false),
+      );
     // A database the accounts migration has not reached has no account to be disabled (nor
     // a tour that is restricted, which came later still). A restricted tour, or one becoming
     // restricted, answers as an unknown name, its retired names inside their grace too: its

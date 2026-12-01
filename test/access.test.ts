@@ -84,15 +84,9 @@ async function untilDone(deps: Deps, token: string, tourId: string, body: unknow
   throw new Error("the change does not finish");
 }
 
-/**
- * This suite is about the publish that keeps nothing of the version it replaces (keep_previous false,
- * card W5): its replaced files retire with the grace period as before that card. A publish that keeps
- * the previous version for 30 days is test/publish-go-back.test.ts.
- */
-const KEEP_NOTHING = JSON.stringify({ keep_previous: false });
 async function publishAll(deps: Deps, token: string, tourId: string): Promise<Call[]> {
   const calls: Call[] = [];
-  let r = await send(deps, "POST", `/api/v1/tours/${tourId}/publish`, { token, headers: JSON_HEADERS, body: KEEP_NOTHING });
+  let r = await send(deps, "POST", `/api/v1/tours/${tourId}/publish`, { token });
   calls.push(r);
   for (let i = 0; r.status === 202; i++) {
     if (i > 60) throw new Error("publish does not finish");

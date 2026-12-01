@@ -73,7 +73,7 @@ async function smallTour(deps: Deps, token: string, pics: number[], title = "Sma
 }
 
 const NONE = { text: 0, card: 0, pulse: 0, spotlight: 0, notes: 0, settings: 0, added: 0, removed: 0 };
-const NOTHING = { published: true, steps: NONE, order: false, chapters: false, tour: [], previous: null };
+const NOTHING = { published: true, steps: NONE, order: false, chapters: false, tour: [], previous: null, keeps: false };
 
 /** The data block of a page the player reads. */
 function dataOf(html: string): Json {
@@ -88,7 +88,7 @@ describe("changes: what the Publish dialog lists", SLOW, () => {
     const t = await smallTour(deps, a.token, [1, 2]);
     const r = await changes(deps, a, t.tour_id);
     expect(r.status, r.text).toBe(200);
-    expect(r.json).toEqual({ published: false, steps: NONE, order: false, chapters: false, tour: [], previous: null });
+    expect(r.json).toEqual({ published: false, steps: NONE, order: false, chapters: false, tour: [], previous: null, keeps: false });
     expect(r.headers.get("cache-control")).toBe("no-store");
   });
 
@@ -133,6 +133,7 @@ describe("changes: what the Publish dialog lists", SLOW, () => {
       chapters: false,
       tour: ["theme.accent", "end"],
       previous: null,
+      keeps: true,
     });
 
     await publishAll(deps, a.token, tourId);
