@@ -2,6 +2,15 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.103 (2026-12-01)
+
+- A tour's draft can be read and changed in place through the API, for the web editor: `GET /api/v1/tours/{id}/draft`, `PATCH /api/v1/tours/{id}/steps/{step_id}`, `PATCH /api/v1/tours/{id}/settings` and `PUT /api/v1/tours/{id}/chapters/{chapter_id}/steps` (reorder and remove). Nothing a viewer sees changes until the tour is published.
+- Every change names the draft revision it was made from and is refused with `tour_changed` when the draft has moved on, so two editors cannot overwrite each other without knowing. An upload from the app sees web edits as other changes.
+- The editor is for paid plans on a site with billing (`editor_not_in_plan` on a trial) and for everyone on a site without it.
+- Each step remembers the click its upload gave (`recorded_click`), so a moved pulse can be put back. `GET /api/v1/tours/{id}/logo` gives the signed-in owner the draft's logo.
+- Removing a step never removes a picture that a published tour, another step or an upload under way still uses. A replace whose reused picture was removed meanwhile answers `chapter_changed` and starts again.
+- Changes are limited to 7,200 an hour per workspace (`too_many_changes`).
+
 ## 0.1.102 (2026-11-30)
 
 - `GET /api/v1/me` answers `stamp_uploads`: true while the workspace's pages show the Mythicshot stamp, by the same rule the pages use. A client can then draw the stamp into the files it uploads.

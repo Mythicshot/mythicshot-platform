@@ -672,7 +672,7 @@ describe("replace: retries and races", { timeout: 60_000 }, () => {
     const whole = { steps: await stepRows(deps, t.chapter_id), chapter: await chapterRow(deps, t.chapter_id), tour: await tourRow(deps, t.tour_id) };
     const late = await commit(deps, a.token, two.id);
     expect(late.status).toBe(409);
-    expect(late.json).toEqual({ error: "chapter_changed", detail: "the chapter was changed by another upload since this one started; start again" });
+    expect(late.json).toEqual({ error: "chapter_changed", detail: "the chapter changed while this upload was in progress; start again" });
     expect((await commit(deps, a.token, two.id)).status).toBe(409); // however often it asks
     expect({ steps: await stepRows(deps, t.chapter_id), chapter: await chapterRow(deps, t.chapter_id), tour: await tourRow(deps, t.tour_id) }).toEqual(whole);
     expect(whole.steps.map((s) => s.image_key)).toEqual([`u/${one.id}/step-001.png`, `u/${one.id}/step-002.png`]);

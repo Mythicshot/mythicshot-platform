@@ -10,6 +10,7 @@ import { creditRoutes } from "./credit.ts";
 import { workspaceBrandRoutes } from "./workspace-brand.ts";
 import { dashRoutes } from "./dash/routes.ts";
 import { docsRoutes } from "./docs/page.ts";
+import { draftRoutes } from "./draft.ts";
 import { emailChangeRoutes } from "./email-change.ts";
 import { exportRoutes } from "./export.ts";
 import { hostGate } from "./host-gate.ts";
@@ -59,6 +60,8 @@ export function createApp(deps: Deps): Hono {
   mediaAccessRoutes(app, deps);
   tourRoutes(app, deps);
   chapterRoutes(app, deps);
+  // Editing a tour's draft in place: the web editor's requests (src/draft.ts).
+  draftRoutes(app, deps);
   accessRoutes(app, deps);
   usageRoutes(app, deps);
   signinRoutes(app, deps);

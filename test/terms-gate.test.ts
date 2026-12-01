@@ -93,6 +93,12 @@ const GATE: Record<string, Entry> = {
   "POST /api/v1/tours/:id/unpublish": held("POST", `/api/v1/tours/${TOUR}/unpublish`),
   "GET /api/v1/tours/:id/chapters": held("GET", `/api/v1/tours/${TOUR}/chapters`),
   "PUT /api/v1/tours/:id/chapters": held("PUT", `/api/v1/tours/${TOUR}/chapters`, { revision: 1, chapters: [`ch_${Z24}`] }),
+  // Editing a tour's draft in place (src/draft.ts).
+  "GET /api/v1/tours/:id/draft": held("GET", `/api/v1/tours/${TOUR}/draft`),
+  "GET /api/v1/tours/:id/logo": held("GET", `/api/v1/tours/${TOUR}/logo`),
+  "PATCH /api/v1/tours/:id/steps/:step_id": held("PATCH", `/api/v1/tours/${TOUR}/steps/${STEP}`, { revision: 1, advance: "anywhere" }),
+  "PATCH /api/v1/tours/:id/settings": held("PATCH", `/api/v1/tours/${TOUR}/settings`, { revision: 1, theme: { accent: "#000000" } }),
+  "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": held("PUT", `/api/v1/tours/${TOUR}/chapters/ch_${Z24}/steps`, { revision: 1, steps: [STEP] }),
   "GET /api/v1/tours/:id/access": held("GET", `/api/v1/tours/${TOUR}/access`),
   "PUT /api/v1/tours/:id/access": held("PUT", `/api/v1/tours/${TOUR}/access`, { access: "me" }),
   "GET /api/v1/media/:id/access": held("GET", `/api/v1/media/${MEDIA}/access`),
@@ -388,7 +394,8 @@ describe("before the account agrees to the site's terms", () => {
     // 65: the three of a part sent straight to storage (src/media-direct.ts).
     // 70: the scheduled jobs card's five (src/jobs-api.ts).
     // 72: the two of a step picture sent straight to storage (src/steps-direct.ts).
-    expect(heldKeys.length).toBe(72);
+    // 76: the four of the web editor's draft (src/draft.ts); 77: the draft logo (src/tours.ts).
+    expect(heldKeys.length).toBe(77);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);

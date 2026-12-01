@@ -153,7 +153,7 @@ describe("the API description", () => {
       expect(declared, key).toEqual(inPath);
       for (const name of inPath) seen.add(name);
     }
-    expect([...seen].sort()).toEqual(["id", "job", "n", "step_id"]);
+    expect([...seen].sort()).toEqual(["chapter_id", "id", "job", "n", "step_id"]);
   });
 
   it("the version and every limit come from the code", () => {
@@ -275,6 +275,11 @@ describe("the API description", () => {
       "Change who may view a tour",
       "List a tour's chapters",
       "Reorder and remove a tour's chapters",
+      "Read a tour's draft",
+      "Change one step of a tour's draft",
+      "Change a tour's settings in its draft",
+      "Reorder and remove the steps of a chapter in a tour's draft",
+      "Get a tour's draft logo",
       "Unpublish a tour",
       "Get a draft step's image",
       "Start an upload",
