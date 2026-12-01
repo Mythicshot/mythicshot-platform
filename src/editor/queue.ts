@@ -107,6 +107,8 @@ export function mergeBodies(t: Target, a: Record<string, unknown>, b: Record<str
   const out: Record<string, unknown> = { ...a };
   const merged = mergedFor(t);
   for (const k of Object.keys(b)) out[k] = merged.includes(k) && isPlain(a[k]) && isPlain(b[k]) ? { ...(a[k] as object), ...(b[k] as object) } : b[k];
+  // Two lists of a chapter's steps: the later list, made from the list the earlier one was made from, so every removal of both is still known.
+  if (t.kind === "steps" && Array.isArray(a.known)) out.known = a.known;
   return out;
 }
 
@@ -232,96 +234,147 @@ export function copyOf<T>(v: T): T {
   return v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T);
 }
 
-/** Whether any field of a step differs between the queue's base and a draft read again. */
-function stepChanged(id: string, base: ReadonlyMap<string, unknown>, snap: Snapshot): boolean {
+/** Whether any field of a step differs between two sets of values (the queue's base and the server's, as judging has reached them). */
+function stepChanged(id: string, base: ReadonlyMap<string, unknown>, now: ReadonlyMap<string, unknown>): boolean {
   const prefix = `step:${id}.`;
-  const keys = new Set([...base.keys(), ...snap.values.keys()].filter((k) => k.startsWith(prefix)));
-  for (const k of keys) if (!same(base.get(k), snap.values.get(k))) return true;
+  const keys = new Set([...base.keys(), ...now.keys()].filter((k) => k.startsWith(prefix)));
+  for (const k of keys) if (!same(base.get(k), now.get(k))) return true;
   return false;
-}
-
-/**
- * The base after a write sent before, for judging the writes that wait behind it: every field (or
- * merged object's key) of it found on the server as sent is the server's value now, so its own
- * landed value is never taken for another editor's change; its other fields keep the old base.
- */
-export function baseAfter(w: Write, base: ReadonlyMap<string, unknown>, snap: Snapshot): Map<string, unknown> {
-  const out = new Map(base);
-  const k = keyOf(w.target);
-  if (w.target.kind === "steps") {
-    if (same(snap.values.get(k), w.body.steps)) out.set(k, snap.values.get(k));
-    return out;
-  }
-  for (const f of Object.keys(w.body)) {
-    const fk = `${k}.${f}`;
-    const now = snap.values.get(fk);
-    const was = base.has(fk) ? base.get(fk) : now;
-    const sent = w.body[f];
-    if (mergedFor(w.target).includes(f) && isPlain(sent) && isPlain(was) && isPlain(now)) {
-      const part: Record<string, unknown> = { ...was };
-      for (const key of Object.keys(sent)) if (same(now[key], sent[key])) part[key] = now[key];
-      out.set(fk, part);
-    } else if (same(now, expectedValue(w.target, f, was, sent))) out.set(fk, now);
-  }
-  return out;
 }
 
 function exists(s: Snapshot, t: Target): boolean {
   return t.kind === "step" ? s.steps.has(t.stepId) : t.kind === "steps" ? s.chapters.has(t.chapterId) : true;
 }
 
+/** The fields a write names, a merged field given as an object by each of its keys ("card.title"): how a dropped write is named. */
+export function fieldNamesOf(w: Write): string[] {
+  if (w.target.kind === "steps") return [];
+  const merged = mergedFor(w.target);
+  return Object.keys(w.body).flatMap((f) => (merged.includes(f) && isPlain(w.body[f]) ? Object.keys(w.body[f] as object).map((k) => `${f}.${k}`) : [f]));
+}
+
+/** How one write came out of a resolve: what of it is sent again (null: nothing), what of it is dropped, and whether the server already has all of it as sent. */
+export type Judged = { kept: Write | null; dropped: Dropped[]; done: boolean };
+
+/** A list of steps that only leaves steps out of the one it was made from, keeping their order. */
+const onlyRemoves = (steps: readonly string[], known: readonly string[]) => same(steps, known.filter((id) => steps.includes(id)));
+
 /**
- * Every write checked against a draft read again: a field the server has as the queue last saw it
- * is kept, one the server already has as sent is done, and one changed elsewhere is dropped. A
- * write about a step or chapter that is no longer there is dropped whole (silently when the page
- * removed that step itself).
+ * Every write checked, in order, against a draft read again, as a sequence: each is judged against
+ * the server as it will be once the writes before it that are kept have been sent again, and against
+ * the base those leave. A field the server has as the queue last saw it is kept (sent again), one it
+ * already has as sent is done, one changed elsewhere is dropped; a merged object key by key. So a
+ * write that landed never makes a later write of the same field look like another editor's change,
+ * and a later write that sets a field back (an undo) is sent after the earlier one it undoes.
+ *
+ * A list of a chapter's steps is judged by what its PUT would delete now: a list the server has
+ * changed elsewhere is dropped (naming each removal it carried that is not already done, or the
+ * order); otherwise it is made again from the server's list, leaving out only the steps it removes,
+ * and a removed step that was edited elsewhere is kept and its removal named. A write about a step
+ * or chapter that is no longer there is dropped whole; one about a step the page removed itself is
+ * judged (for the base) but neither sent nor named.
  */
-export function resolve(writes: readonly Write[], base: ReadonlyMap<string, unknown>, snap: Snapshot, removed: ReadonlySet<string>): { kept: Write[]; dropped: Dropped[] } {
-  const kept: Write[] = [];
-  const dropped: Dropped[] = [];
+export function judge(writes: readonly Write[], base: ReadonlyMap<string, unknown>, snap: Snapshot, removed: ReadonlySet<string>): Judged[] {
+  const b = new Map(base);
+  const now = new Map(snap.values);
+  const out: Judged[] = [];
   for (const w of writes) {
-    if (w.target.kind === "step" && removed.has(w.target.stepId)) continue;
+    const quiet = w.target.kind === "step" && removed.has(w.target.stepId);
     if (!exists(snap, w.target)) {
-      dropped.push({ target: w.target, fields: w.target.kind === "steps" ? [] : Object.keys(w.body), why: "missing" });
+      out.push({ kept: null, dropped: quiet ? [] : [{ target: w.target, fields: fieldNamesOf(w), why: "missing" }], done: false });
       continue;
     }
     const k = keyOf(w.target);
     if (w.target.kind === "steps") {
-      const now = snap.values.get(k);
-      if (same(now, w.body.steps)) continue;
-      // A list that removed steps names them, so the page can say which removal was not saved.
-      const gone = Array.isArray(w.body.known) && Array.isArray(w.body.steps) ? (w.body.known as string[]).filter((id) => !(w.body.steps as string[]).includes(id)) : [];
-      // A removal is sent again only while every removed step is as the queue last saw it: never over another editor's edit of it.
-      if (same(now, base.get(k)) && !gone.some((id) => stepChanged(id, base, snap))) kept.push({ ...w, body: { ...w.body, known: now } });
-      else dropped.push({ target: w.target, fields: gone, why: "conflict" });
+      const cur = Array.isArray(now.get(k)) ? (now.get(k) as string[]) : [];
+      const was = Array.isArray(b.get(k)) ? (b.get(k) as string[]) : cur;
+      const steps = Array.isArray(w.body.steps) ? (w.body.steps as string[]) : [];
+      const known = Array.isArray(w.body.known) ? (w.body.known as string[]) : was;
+      const removes = known.filter((id) => !steps.includes(id));
+      if (same(cur, steps)) {
+        b.set(k, cur);
+        out.push({ kept: null, dropped: [], done: true });
+        continue;
+      }
+      const pure = onlyRemoves(steps, known);
+      if (!same(cur, was)) {
+        // Changed elsewhere: dropped, naming each removal not already done (never one another editor made), or the order.
+        const still = removes.filter((id) => cur.includes(id));
+        const dropped: Dropped[] = [];
+        if (still.length > 0) dropped.push({ target: w.target, fields: still, why: "conflict" });
+        if (!pure) dropped.push({ target: w.target, fields: [], why: "conflict" });
+        if (dropped.length === 0) b.set(k, cur);
+        out.push({ kept: null, dropped, done: dropped.length === 0 });
+        continue;
+      }
+      // As before: made again from the server's list, deleting only what this write removes, and never a step edited elsewhere.
+      const deletes = cur.filter((id) => removes.includes(id));
+      const held = deletes.filter((id) => stepChanged(id, b, now));
+      const gone = deletes.filter((id) => !held.includes(id));
+      const list = pure ? cur.filter((id) => !gone.includes(id)) : [...steps.filter((id) => cur.includes(id)), ...cur.filter((id) => !steps.includes(id) && !gone.includes(id))];
+      const dropped: Dropped[] = held.length > 0 ? [{ target: w.target, fields: held, why: "conflict" }] : [];
+      if (same(list, cur)) {
+        out.push({ kept: null, dropped, done: dropped.length === 0 });
+        continue;
+      }
+      now.set(k, list);
+      b.set(k, list);
+      out.push({ kept: { ...w, body: { ...w.body, steps: list, known: cur } }, dropped, done: false });
       continue;
     }
     const body: Record<string, unknown> = {};
     const lost: string[] = [];
     for (const f of Object.keys(w.body)) {
       const fk = `${k}.${f}`;
-      const now = snap.values.get(fk);
-      const was = base.has(fk) ? base.get(fk) : now;
+      const cur = now.get(fk);
+      const was = b.has(fk) ? b.get(fk) : cur;
       const sent = w.body[f];
-      if (mergedFor(w.target).includes(f) && isPlain(sent) && isPlain(was) && isPlain(now)) {
-        // A part of a merged object: each of its keys on its own.
+      if (mergedFor(w.target).includes(f) && isPlain(sent) && (isPlain(cur) || isPlain(was))) {
+        // A part of a merged object: each of its keys on its own (an object the server lacks has none of them).
+        const c = isPlain(cur) ? cur : {};
+        const v = isPlain(was) ? was : {};
         const part: Record<string, unknown> = {};
+        // Keys found as sent take the server's value; an object the base lacked is the server's whole (it was made from this write).
+        const doneBase: Record<string, unknown> = isPlain(was) ? { ...v } : { ...c };
         for (const key of Object.keys(sent)) {
-          if (same(now[key], sent[key])) continue;
-          if (same(now[key], was[key])) part[key] = sent[key];
+          if (same(c[key], sent[key])) doneBase[key] = c[key];
+          else if (same(c[key], v[key])) part[key] = sent[key];
           else lost.push(`${f}.${key}`);
         }
-        if (Object.keys(part).length > 0) body[f] = part;
+        if (Object.keys(part).length > 0) {
+          body[f] = part;
+          if (!quiet) {
+            now.set(fk, { ...c, ...part });
+            Object.assign(doneBase, part);
+          }
+        }
+        b.set(fk, doneBase);
         continue;
       }
-      if (same(now, expectedValue(w.target, f, was, sent))) continue;
-      if (same(now, was)) body[f] = sent;
-      else lost.push(f);
+      const expected = expectedValue(w.target, f, was, sent);
+      if (same(cur, expected)) b.set(fk, cur);
+      else if (same(cur, was)) {
+        body[f] = sent;
+        if (!quiet) {
+          now.set(fk, expected);
+          b.set(fk, expected);
+        }
+      } else lost.push(f);
     }
-    if (lost.length > 0) dropped.push({ target: w.target, fields: lost, why: "conflict" });
-    if (Object.keys(body).length > 0) kept.push({ ...w, body });
+    const done = Object.keys(body).length === 0 && lost.length === 0;
+    if (quiet) {
+      out.push({ kept: null, dropped: [], done });
+      continue;
+    }
+    out.push({ kept: Object.keys(body).length > 0 ? { ...w, body } : null, dropped: lost.length > 0 ? [{ target: w.target, fields: lost, why: "conflict" }] : [], done });
   }
-  return { kept, dropped };
+  return out;
+}
+
+/** Every write checked against a draft read again (judge), as what is sent again and what is dropped. */
+export function resolve(writes: readonly Write[], base: ReadonlyMap<string, unknown>, snap: Snapshot, removed: ReadonlySet<string>): { kept: Write[]; dropped: Dropped[] } {
+  const all = judge(writes, base, snap, removed);
+  return { kept: all.flatMap((j) => (j.kept !== null ? [j.kept] : [])), dropped: all.flatMap((j) => j.dropped) };
 }
 
 export type SaverHooks = {
@@ -485,29 +538,27 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
         let rebuild = true;
         let kept: Write[];
         let dropped: Dropped[];
-        if (checking !== null && checking.rev >= 0) {
-          const mineOut = resolve([checking.w], base, snap, removed);
-          // The writes waiting behind it are judged against the base with its landed fields as they are now.
-          const rest = resolve(queue, baseAfter(checking.w, base, snap), snap, removed);
-          kept = [...mineOut.kept, ...rest.kept];
-          // Its fields found neither as sent nor as before are "replaced"; a removal held back over an edit of the removed step keeps "conflict" (its list was as before, so it never landed).
+        // The write in flight first, then the waiting ones, judged as one sequence (judge).
+        const all = judge(checking !== null ? [checking.w, ...queue] : queue, base, snap, removed);
+        const mineOut = checking !== null ? all[0] : null;
+        const rest = checking !== null ? all.slice(1) : all;
+        const restDropped = rest.flatMap((j) => j.dropped);
+        kept = all.flatMap((j) => (j.kept !== null ? [j.kept] : []));
+        dropped = [...(mineOut?.dropped ?? []), ...restDropped];
+        if (checking !== null && mineOut !== null && checking.rev >= 0) {
+          // A write sent before: its fields found neither as sent nor as before are "replaced"; a list held back over a removed step edited elsewhere keeps "conflict" (its list was as before, so it never landed).
           const listAsBefore = (d: Dropped) => d.target.kind === "steps" && same(snap.values.get(keyOf(d.target)), base.get(keyOf(d.target)));
-          dropped = [...mineOut.dropped.map((d): Dropped => (d.why === "conflict" && !listAsBefore(d) ? { ...d, why: "replaced" } : d)), ...rest.dropped];
-          const done = mineOut.kept.length === 0 && mineOut.dropped.length === 0;
-          if (mineOut.kept.length === 0 && !mineOut.dropped.some((d) => d.why === "missing")) {
+          dropped = [...mineOut.dropped.map((d): Dropped => (d.why === "conflict" && !listAsBefore(d) ? { ...d, why: "replaced" } : d)), ...restDropped];
+          const done = mineOut.done;
+          // Saved when nothing of it is sent again: all of it found as sent, or what is not was replaced (and named).
+          if (mineOut.kept === null && (done || mineOut.dropped.length > 0) && !mineOut.dropped.some((d) => d.why === "missing")) {
             tries = 0;
             resolves = 0;
             hooks.saved?.(checking.w);
           }
           if (done) why = "landed";
-          rebuild = !(done && snap.revision === checking.rev + 1 && rest.dropped.length === 0 && extra.length === 0);
-        } else if (checking !== null) {
-          // Refused at once: it never landed, but what of it the server already has (another editor made the same change) is done, so the writes behind it are judged as above.
-          const mineOut = resolve([checking.w], base, snap, removed);
-          const rest = resolve(queue, baseAfter(checking.w, base, snap), snap, removed);
-          kept = [...mineOut.kept, ...rest.kept];
-          dropped = [...mineOut.dropped, ...rest.dropped];
-        } else ({ kept, dropped } = resolve(queue, base, snap, removed));
+          rebuild = !(done && snap.revision === checking.rev + 1 && restDropped.length === 0 && extra.length === 0);
+        }
         flying = null;
         rev = snap.revision;
         base = new Map(snap.values);
@@ -556,7 +607,7 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
         return reread(mine, { w: f.w, rev: -1 });
       case "missing":
         flying = null;
-        return reread(mine, null, [{ target: f.w.target, fields, why: "missing" }]);
+        return reread(mine, null, [{ target: f.w.target, fields: fieldNamesOf(f.w), why: "missing" }]);
       case "hold":
         // A 404 that is not the API's own word for a step or a chapter: nothing is dropped on it.
         return stop("failures", f.w, a);
