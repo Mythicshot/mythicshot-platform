@@ -895,7 +895,7 @@ describe("a database migration 0034 has not reached yet", () => {
     expect(await removeWorkspacePuts(deps, a.workspaceId, () => true)).toBe("done");
     const usage = await send(deps, "GET", "/api/v1/usage", { token: a.token });
     expect([usage.status, usage.json.used_bytes]).toEqual([200, u.used]);
-    expect(await before.migrate()).toEqual(["0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0041_media_replace.sql"]);
+    expect(await before.migrate()).toEqual(["0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql"]);
     expect((await usageOf(deps, a.workspaceId)).used).toBe(u.used);
     expect((await put(deps, a.workspaceId, up, 1)).ok).toBe(true);
   });

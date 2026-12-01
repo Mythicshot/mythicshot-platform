@@ -26,6 +26,7 @@ describe("migration 0041", () => {
       const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith(".sql")).sort();
       const at = files.indexOf(NAME);
       expect(at).toBeGreaterThan(0);
+      expect(files[at - 1]).toBe("0040_publish_reuse.sql");
       expect(files.at(-1)).toBe(NAME);
       const before = join(root, "before");
       const upTo = join(root, "upto");
