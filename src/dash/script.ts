@@ -405,6 +405,7 @@ export const DASH_JS = `var Dash = (function () {
         email: typeof who.email === "string" ? who.email : "",
         sessionId: typeof d.session.id === "string" ? d.session.id : "",
         accountId: typeof who.id === "string" ? who.id : "",
+        workspaceId: typeof d.workspace.id === "string" ? d.workspace.id : "",
         emailChange: d.email_change === true,
         download: download !== "",
         agreed: agreedOf(d.terms_agreed),
@@ -419,6 +420,21 @@ export const DASH_JS = `var Dash = (function () {
     });
   }
 
-  return { api: api, errorOf: errorOf, failure: failure, formatBytes: formatBytes, dateOf: dateOf, signedOut: signedOut, reload: reload, staleSession: staleSession, start: start, question: question, downloadLink: downloadLink, saveFile: saveFile, TEXT: TEXT };
+  // Dash.refresh(): reads the session again and takes its anti-forgery value, which belongs to the
+  // session, so a page can go on with its changes after the person signed in again elsewhere (the
+  // tour editor's held saves). Answers { status, accountId, workspaceId }: the ids empty unless 200.
+  function refresh() {
+    return api("GET", "/api/v1/session").then(function (res) {
+      var d = res.data;
+      var ok = res.status === 200 && d !== null && typeof d === "object" && typeof d.csrf === "string" && d.account !== null && typeof d.account === "object" && d.workspace !== null && typeof d.workspace === "object";
+      if (!ok) return { status: res.status === 200 ? 0 : res.status, accountId: "", workspaceId: "" };
+      csrf = d.csrf;
+      return { status: 200, accountId: typeof d.account.id === "string" ? d.account.id : "", workspaceId: typeof d.workspace.id === "string" ? d.workspace.id : "" };
+    }, function () {
+      return { status: 0, accountId: "", workspaceId: "" };
+    });
+  }
+
+  return { api: api, refresh: refresh, errorOf: errorOf, failure: failure, formatBytes: formatBytes, dateOf: dateOf, signedOut: signedOut, reload: reload, staleSession: staleSession, start: start, question: question, downloadLink: downloadLink, saveFile: saveFile, TEXT: TEXT };
 })();
 `;

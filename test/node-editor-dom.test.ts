@@ -126,8 +126,9 @@ class El {
   querySelector() {
     return null;
   }
-  querySelectorAll() {
-    return [];
+  querySelectorAll(sel: string) {
+    const attr = /^\[([a-z-]+)\]$/.exec(sel);
+    return attr ? this.all().filter((e) => e !== this && e.attrs.has(attr[1])) : [];
   }
   closest() {
     return null;
@@ -191,6 +192,8 @@ type Mod = {
   chapterItem: (title: string) => El;
   say: (line: El, text: string) => void;
   editable: (e: El, o: { label: string; multi: boolean; max: number; raw: () => string; put: (v: string) => void }) => void;
+  makeReadOnly: (ed: El, parts: El[], publish: El) => void;
+  pictureOf: (src: string, cls: string, broken: () => void) => El;
 };
 
 let dir = "";
@@ -199,7 +202,7 @@ let mod: Mod;
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "dp-editor-dom-"));
   const entry = join(dir, "entry.ts");
-  writeFileSync(entry, `export { stepCardKids, cardInfoOf, noteElements } from ${JSON.stringify(join(ROOT, "src/player/draw.ts"))};\nexport { thumbItem, chapterItem, say, editable } from ${JSON.stringify(join(ROOT, "src/editor/view.ts"))};\n`);
+  writeFileSync(entry, `export { stepCardKids, cardInfoOf, noteElements } from ${JSON.stringify(join(ROOT, "src/player/draw.ts"))};\nexport { thumbItem, chapterItem, say, editable, makeReadOnly, pictureOf } from ${JSON.stringify(join(ROOT, "src/editor/view.ts"))};\n`);
   const out = await build({ absWorkingDir: ROOT, entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", write: false, logLevel: "silent" });
   const file = join(dir, "bundle.mjs");
   writeFileSync(file, out.outputFiles[0].text);
@@ -307,6 +310,26 @@ describe("the editor's writes into the page, with hostile text", () => {
     e.textContent = "abcdefgh";
     e.fire("input");
     expect([e.textContent, e.getAttribute("aria-invalid"), put]).toEqual(["abc", "true", []]);
+  });
+});
+
+describe("the editor's read-only state and its pictures", () => {
+  it("read-only: faded, every part inert, nothing typed on any more, Publish off", () => {
+    const ed = doc.createElement("div");
+    const rail = doc.createElement("div");
+    const props = doc.createElement("div");
+    const typed = doc.createElement("div");
+    typed.setAttribute("contenteditable", "true");
+    const publish = doc.createElement("button");
+    ed.append(rail, props, typed);
+    mod.makeReadOnly(ed, [rail, props], publish);
+    expect([ed.className, rail.hasAttribute("inert"), props.hasAttribute("inert"), typed.getAttribute("contenteditable"), publish.disabled]).toEqual(["ro", true, true, "false", true]);
+  });
+
+  it("a picture made before it is to be seen has no address yet (an empty one would count as failed)", () => {
+    const img = mod.pictureOf("", "dp-shot", () => {});
+    expect(img.hasAttribute("src")).toBe(false);
+    expect(mod.pictureOf(`/api/v1/tours/${TOUR}/steps/${STEP}/image`, "", () => {}).getAttribute("src")).toBe(`/api/v1/tours/${TOUR}/steps/${STEP}/image`);
   });
 });
 

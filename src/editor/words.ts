@@ -10,6 +10,13 @@ export const TEXT = {
   saved: "Saved.",
   // NEW: a save that got no answer (or the server asked to wait), tried again by itself.
   retrying: "Not saved yet. Trying again…",
+  // NEW: the server asked to wait a while (429): when saving goes on, as this computer's clock shows it ("… at 14:05.").
+  waitBefore: "Not saved yet. Saving goes on at ",
+  waitAfter: ".",
+  // NEW: after the gone or the subscription-ended sentence, when changes were still waiting.
+  lastLost: " Your last changes were not saved.",
+  // NEW: after a new sign-in elsewhere as another account or workspace: nothing is saved here, nothing is lost from the screen.
+  otherAccount: "You signed in as another account, so these changes cannot be saved here. They are still on this page.",
   // NEW: the saves stopped after several failures; the button tries again.
   notSaved: "Not saved. Your changes are still on this page.",
   // NEW: the button beside it.

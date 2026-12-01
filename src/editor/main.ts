@@ -20,16 +20,18 @@
 // textContent or an attribute set as a value; nothing is parsed as markup.
 import { TourCore, boxOf, cardClassName, cardInfoOf, clickOf, el, holeLook, mix, noteElements, onAccent, placeNotch, rgb, stepCardKids, type Avoid, type CardInfo } from "../player/draw.ts";
 import { ctaCorner, hotspotBox, type Rect } from "../player/layout.ts";
-import { createSaver, keyOf, type Answer, type Dropped, type Hold, type Saver, type Snapshot, type Target, type Write } from "./queue.ts";
+import { createSaver, keyOf, type Answer, type Dropped, type Hold, type ReadResult, type ResolveWhy, type Saver, type Target, type Write } from "./queue.ts";
 import * as M from "./model.ts";
-import { TEXT, chapterItem, editable, limitInput, pictureOf, say, stepOfText, thumbItem } from "./view.ts";
-import { CONFLICT, conflictText, controlOf, refusedText } from "./words.ts";
+import { KEEPALIVE_BUDGET, cardLeft as cardLeftRule, cardTyped, keepalive, pictureStore, publisher, withTimeout, withoutField } from "./rules.ts";
+import { TEXT, chapterItem, editable, limitInput, makeReadOnly, pictureOf, say, stepOfText, thumbItem } from "./view.ts";
+import { CONFLICT, REFUSED, conflictText, controlOf, refusedText } from "./words.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
 type Question = { open(o: Record<string, unknown>): boolean; close(refocus: boolean): void; dismiss(): void; say(text: string): void; isOpen(): boolean };
 declare const Dash: {
   api(method: string, path: string, body?: unknown, opts?: { timeout?: number; keepalive?: boolean; terms?: "hold" }): Promise<DashAnswer>;
-  start(page: (who: unknown) => unknown): void;
+  start(page: (who: { accountId: string; workspaceId: string }) => unknown): void;
+  refresh(): Promise<{ status: number; accountId: string; workspaceId: string }>;
   failure(res: unknown): string;
   errorOf(res: unknown): string;
   signedOut(): void;
@@ -54,8 +56,6 @@ const DEFAULT_DIM = 60;
 const MAX_NOTES = 20;
 /** A publish is driven by at most this many requests, as on the Tours page. */
 const MAX_ROUNDS = 1000;
-/** The largest body sent with keepalive as the page is left (the browser's limit is 64 KB in all). */
-const KEEPALIVE_MAX = 60_000;
 const L = M.LIMITS;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -67,6 +67,12 @@ const tourId = match ? match[1] : "";
 const tourPath = `/api/v1/tours/${tourId}`;
 
 let draft: M.Draft | null = null;
+/** Who the page was opened for: saving resumes after a new sign-in only for the same account and workspace. */
+let who = { accountId: "", workspaceId: "" };
+/** Whether a stale session was already refreshed once for the writes held now. */
+let staleTried = false;
+/** What may still be kept alive as the page is left, in bytes. */
+let keepBudget = KEEPALIVE_BUDGET;
 /** The draft as last read, for the queue's resolve to start from. */
 let lastRead: M.Draft | null = null;
 let currentId = "";
@@ -74,11 +80,6 @@ let saver: Saver | null = null;
 let closed: "" | "plan" | "gone" = "";
 let everSaved = false;
 let published = false;
-/** Raised by each publish and its cancel, so a cancelled one changes nothing when it ends. */
-let publishRun = 0;
-let publishing = false;
-/** A publish is waiting for the saves to finish (it has not asked the server yet). */
-let publishWaiting = false;
 let tab: "step" | "tour" = "step";
 let leaving = false;
 let dragging = false;
@@ -86,10 +87,29 @@ let dragging = false;
 const typing = new Map<string, { target: Target; body: Record<string, unknown>; timer: number }>();
 /** Resolved when the queue is next idle, or holds. */
 let idleWaiters: (() => void)[] = [];
-/** Each step's picture over the stage and in the strip, made once. */
-const pictures = new Map<string, HTMLImageElement>();
+/** Each step's picture, made once and fetched once it is to be seen (src/editor/rules.ts), and its small drawing in the strip. */
+const pictures = pictureStore((id) => {
+  const img = pictureOf("", "dp-shot", () => {
+    pictures.fail(id);
+    thumbs.get(id)?.classList.add("gone");
+    if (currentId === id) renderStage(true);
+  });
+  img.addEventListener("load", () => paintThumb(id));
+  return img;
+});
 const thumbs = new Map<string, HTMLCanvasElement>();
-const broken = new Set<string>();
+/** Shows a strip picture's step once its drawing comes into view (all at once where the browser cannot tell). */
+const seen = typeof IntersectionObserver === "function"
+  ? new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        const id = (e.target as HTMLElement).dataset.step ?? "";
+        const st = stepById(id);
+        if (st !== null) pictures.show(id, st.image);
+        seen?.unobserve(e.target);
+      }
+    }, { rootMargin: "200px" })
+  : null;
 /** The hint over the picture: one element of the page, moved into each step's frame. */
 let hintEl: HTMLElement | null = null;
 const hint = () => (hintEl ??= $("ed-hint"));
@@ -97,24 +117,31 @@ const hint = () => (hintEl ??= $("ed-hint"));
 // ---- Requests --------------------------------------------------------------------------------
 
 function api(method: string, path: string, body?: unknown): Promise<Answer> {
-  const keepalive = leaving && body !== undefined && JSON.stringify(body).length < KEEPALIVE_MAX;
-  return Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold", ...(keepalive ? { keepalive: true } : {}) }).then(
-    (res) => ({ status: res.status, data: res.data, retryAfter: res.retryAfter }),
-    () => ({ status: 0, data: null }),
+  let keep = false;
+  if (leaving && body !== undefined) {
+    const k = keepalive(keepBudget, body);
+    keep = k.fits;
+    keepBudget = k.left;
+  }
+  const asked = Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold", ...(keep ? { keepalive: true } : {}) }).then(
+    (res): Answer => ({ status: res.status, data: res.data, retryAfter: res.retryAfter }),
+    (): Answer => ({ status: 0, data: null }),
   );
+  // Where fetch cannot be given a timeout, the answer is not waited for longer either.
+  return withTimeout(asked, TIMEOUT_MS + 1000, { status: 0, data: null }, (ms, then) => void window.setTimeout(then, ms));
 }
 
 // ---- Reading the draft -----------------------------------------------------------------------
 
-/** The draft read again for the queue: its snapshot, or null (a gone tour closes the queue). */
-function readForQueue(): Promise<Snapshot | null> {
+/** The draft read again for the queue: its snapshot, a hold its refusal means, or null (no answer). */
+function readForQueue(): Promise<ReadResult> {
   // What is being typed joins the queue first, so it is checked against the draft with the rest.
   flushAll();
-  return api("GET", `${tourPath}/draft`).then((res) => {
-    if (res.status === 404) {
-      saver?.close("gone");
-      return null;
-    }
+  return api("GET", `${tourPath}/draft`).then((res): ReadResult => {
+    if (res.status === 404) return { hold: "gone", answer: res };
+    if (res.status === 401) return { hold: "signed_out", answer: res };
+    if (res.status === 403 && Dash.errorOf(res) === "terms_required") return { hold: "terms", answer: res };
+    if (res.status === 402) return { hold: "plan", answer: res };
     const d = res.status === 200 ? M.draftOf(tourId, res.data) : null;
     if (d === null) return null;
     lastRead = d;
@@ -161,24 +188,34 @@ function locked(): void {
 function readOnly(why: "plan" | "gone"): void {
   closed = why;
   dropTyping();
-  const ed = $("ed");
-  ed.classList.add("ro");
-  for (const id of ["ed-rail", "ed-props", "ed-strip", "ed-stage-wrap"]) $(id).setAttribute("inert", "");
-  ed.querySelectorAll<HTMLElement>("[contenteditable]").forEach((e) => e.setAttribute("contenteditable", "false"));
-  $<HTMLButtonElement>("ed-publish").disabled = true;
-  if (publishQ?.isOpen()) publishQ.close(false);
+  publish.cancel();
+  makeReadOnly($("ed"), ["ed-rail", "ed-props", "ed-strip", "ed-stage-wrap"].map((id) => $(id)), $<HTMLButtonElement>("ed-publish"));
   showState();
 }
 
 // ---- Saving ------------------------------------------------------------------------------------
 
-/** The part of the tour a dropped change is named by. */
-function partOf(d: M.Draft, t: Target): string {
-  if (t.kind === "settings") return CONFLICT.tour;
-  if (t.kind === "steps") return CONFLICT.order;
+/** The parts of the tour a dropped change is named by: the control and its step where it can ("Card on step 3"), else the step, the Tour tab or the order. */
+function partsOf(d: M.Draft, x: Dropped): string[] {
+  const t = x.target;
+  if (t.kind === "steps") return [CONFLICT.order];
+  if (t.kind === "settings") return x.fields.length > 0 ? x.fields.map((f) => controlOf("settings", undefined, [f])) : [CONFLICT.tour];
   const n = M.stepNumber(d, t.stepId);
-  return n > 0 ? CONFLICT.step + n : CONFLICT.step.trim();
+  if (n === 0) return [CONFLICT.step.trim()];
+  return x.fields.length > 0 ? x.fields.map((f) => controlOf("step", undefined, [f]) + REFUSED.onStep + n) : [CONFLICT.step + n];
 }
+
+/** The field of the part being typed on now, when it is one: its step and "card" or "notes". */
+function typingField(): { stepId: string; field: string } | null {
+  const a = document.activeElement as HTMLElement | null;
+  if (!a || !a.isContentEditable || !parts) return null;
+  if (parts.card.contains(a)) return { stepId: parts.stepId, field: "card" };
+  if (parts.layer.contains(a)) return { stepId: parts.stepId, field: "notes" };
+  return null;
+}
+
+/** Refilling a part from the server's value: its leaving sends nothing. */
+let refilling = false;
 
 const hooks = {
   send: (r: { method: string; path: string; body: Record<string, unknown> }) => api(r.method, r.path, r.body),
@@ -187,55 +224,80 @@ const hooks = {
   saved: () => {
     everSaved = true;
     published = false;
+    staleTried = false;
+    waitUntil = 0;
   },
-  resolved: (kept: readonly Write[], dropped: readonly Dropped[]) => {
+  resolved: (kept: readonly Write[], dropped: readonly Dropped[], _snap: unknown, why: ResolveWhy) => {
     const before = draft;
     const fresh = lastRead;
     if (fresh === null) return;
-    // The draft as read again, with every change still on its way put back on it.
+    // The draft as read again, with every change still on its way put back on it, and what is
+    // being typed now (it joins the queue after this).
     const d: M.Draft = JSON.parse(JSON.stringify(fresh));
     for (const w of kept) M.applyWrite(d, w);
-    const parts = before === null ? [] : dropped.map((x) => partOf(before, x.target));
+    for (const t of typing.values()) M.applyWrite(d, t);
+    const parts = before === null ? [] : dropped.flatMap((x) => partsOf(before, x));
     draft = d;
     if (!M.allSteps(d).some((s) => s.step.id === currentId)) currentId = M.allSteps(d)[0]?.step.id ?? "";
-    const text = conflictText(parts);
-    say($("ed-message"), text);
-    if (publishQ?.isOpen()) {
-      // A publish still waiting for the saves stops here: the author sees what changed before publishing it.
-      if (publishWaiting) {
-        publishRun++;
-        publishWaiting = false;
-        publishBusy(false);
-      }
-      publishQ.say(text);
+    // A part being typed on whose change was dropped is filled again with what the server has.
+    const f = typingField();
+    const lostHere = f !== null && dropped.some((x) => x.target.kind === "step" && x.target.stepId === f.stepId && (x.fields.length === 0 || x.fields.some((g) => g === f.field || g.startsWith(f.field + "."))));
+    if (lostHere) {
+      // Its leaving sends nothing: the handlers that run after the blur still see this.
+      refilling = true;
+      (document.activeElement as HTMLElement).blur();
+      window.setTimeout(() => (refilling = false), 0);
+    }
+    // Card marks are forgotten, but for the card still being typed on when its change was kept.
+    const keepMark = f !== null && f.field === "card" && !lostHere && emptied.has(f.stepId) ? f.stepId : "";
+    emptied.clear();
+    if (keepMark !== "") emptied.add(keepMark);
+    if (why !== "landed" || dropped.length > 0) {
+      const text = conflictText(parts);
+      say($("ed-message"), text);
+      publish.conflict(text);
     }
     renderAll();
   },
   refused: (x: Dropped) => {
     if (draft === null) return;
-    // What the site refused goes back to what it has.
+    // What the site refused goes back to what it has, field by field (a merged object's part on its own); a refused order to the order it has.
     const k = keyOf(x.target);
-    const back: Record<string, unknown> = {};
-    for (const f of x.fields) back[f] = saver?.base(`${k}.${f}`);
-    if (x.fields.length > 0) M.applyWrite(draft, { target: x.target, body: back });
+    if (x.target.kind === "steps") {
+      const ids = saver?.base(k);
+      if (Array.isArray(ids)) M.applyWrite(draft, { target: x.target, body: { steps: ids } });
+    } else {
+      const back: Record<string, unknown> = {};
+      for (const f of x.fields) back[f] = saver?.base(`${k}.${f}`);
+      if (x.fields.length > 0) M.applyWrite(draft, { target: x.target, body: back });
+    }
     const n = x.target.kind === "step" ? M.stepNumber(draft, x.target.stepId) : 0;
     say($("ed-message"), x.target.kind === "steps" || x.error === undefined || x.error === "" ? Dash.failure(null) : refusedText(controlOf(x.target.kind, x.error, x.fields), n));
     renderAll();
   },
-  held: (why: Hold, a: Answer | null) => {
+  held: (why: Hold, a: Answer | null, waiting: number) => {
+    const lost = waiting > 0 ? TEXT.lastLost : "";
     if (why === "plan") {
       if (a !== null && Dash.errorOf(a) === "editor_not_in_plan") locked();
-      else say($("ed-message"), TEXT.ended);
+      else say($("ed-message"), TEXT.ended + lost);
       readOnly("plan");
     } else if (why === "gone") {
-      say($("ed-message"), TEXT.gone);
+      say($("ed-message"), TEXT.gone + lost);
       readOnly("gone");
     } else if (why === "stale_session") {
-      // Another account signed in in this browser: the dashboard's own way, the page loaded again (the browser asks first while a change waits).
-      Dash.reload();
+      // The anti-forgery value belongs to a session that is no longer this browser's: take the
+      // current one once and go on; never reload with changes waiting.
+      if (!staleTried) {
+        staleTried = true;
+        void resume(true);
+      }
     } else if (why === "signed_out") heldLine(TEXT.signedOut, TEXT.signIn, "/signin");
     else if (why === "terms") heldLine(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
     wakeWaiters();
+    showState();
+  },
+  waiting: (ms: number) => {
+    waitUntil = ms >= LONG_WAIT_MS ? Date.now() + ms : 0;
     showState();
   },
   state: () => {
@@ -259,14 +321,51 @@ function heldLine(text: string, link: string, href: string): void {
   $("ed-held").hidden = false;
 }
 
-/** Back on the page (its tab shown again, or focused): a held queue tries again. */
-function resume(): void {
-  if (saver === null) return;
+/**
+ * Back on the page (its tab shown again, or focused), or Try again: the session is read again
+ * first, since its anti-forgery value changes with a new sign-in. The same account and workspace
+ * go on saving (and pictures that failed are fetched again); another account does not, and the page
+ * says so, keeping everything on screen.
+ */
+function resume(force = false): Promise<void> {
+  if (saver === null) return Promise.resolve();
   const why = saver.why();
-  if (why === "signed_out" || why === "terms" || why === "failures") {
+  if (!force && why !== "signed_out" && why !== "terms" && why !== "failures" && why !== "stale_session") return Promise.resolve();
+  return Dash.refresh().then((r) => {
+    if (saver === null) return;
+    if (r.status !== 200) {
+      if (r.status === 401) heldLine(TEXT.signedOut, TEXT.signIn, "/signin");
+      showState();
+      return;
+    }
+    if (r.accountId !== who.accountId || r.workspaceId !== who.workspaceId) {
+      $("ed-held").hidden = true;
+      say($("ed-message"), TEXT.otherAccount);
+      return;
+    }
     $("ed-held").hidden = true;
+    for (const id of pictures.retry()) {
+      thumbs.get(id)?.classList.remove("gone");
+      const st = stepById(id);
+      if (st !== null) {
+        pictures.show(id, st.image);
+        if (currentId === id) renderStage(true);
+      }
+    }
     saver.retry();
-  }
+    showState();
+  });
+}
+
+/** A 429 asked to wait at least this long, in milliseconds, before the line says when saving goes on. */
+const LONG_WAIT_MS = 10_000;
+/** When saving goes on after a long wait (0: none). */
+let waitUntil = 0;
+
+/** "14:05", the time a long wait ends, as the clock on this computer shows it. */
+function clockOf(ms: number): string {
+  const d = new Date(ms);
+  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
 }
 
 let shownState = "";
@@ -284,7 +383,7 @@ function showState(): void {
     text = TEXT.notSaved;
     bad = true;
   } else if (typing.size > 0 || st === "saving") text = TEXT.saving;
-  else if (st === "retrying") text = TEXT.retrying;
+  else if (st === "retrying") text = waitUntil > Date.now() ? TEXT.waitBefore + clockOf(waitUntil) + TEXT.waitAfter : TEXT.retrying;
   else if (published) text = TEXT.published;
   else if (everSaved) text = TEXT.saved;
   const key = text + "|" + bad + "|" + why;
@@ -295,7 +394,7 @@ function showState(): void {
   line.classList.toggle("bad", bad);
   const retry = $("ed-retry");
   retry.textContent = TEXT.tryAgain;
-  retry.hidden = !(st === "stopped" || (st === "held" && why !== "stale_session"));
+  retry.hidden = !(st === "stopped" || (st === "held" && (why !== "stale_session" || staleTried)));
 }
 
 /** Sends a change now (merged into what waits), or once typing pauses. */
@@ -306,6 +405,8 @@ function change(target: Target, body: Record<string, unknown>, opts: { typed?: b
   say($("ed-message"), "");
   const key = keyOf(target);
   const held = typing.get(key);
+  // While the draft is read again, what is typed joins the queue at once, so it is checked against that draft with the rest.
+  if (opts.typed && saver.reading()) opts = { ...opts, typed: false };
   if (opts.typed) {
     if (held) window.clearTimeout(held.timer);
     const merged = held ? mergeTyped(target, held.body, body) : { ...body };
@@ -346,6 +447,16 @@ function flushAll(): void {
   [...typing.keys()].forEach(flush);
 }
 
+/** Takes one field out of a step's typing (emptying the card drops its card typing, never the rest). */
+function dropTypingField(stepId: string, field: string): void {
+  const key = `step:${stepId}`;
+  const t = typing.get(key);
+  if (!t) return;
+  const rest = withoutField(t.body, field);
+  if (rest === null) dropTyping(key);
+  else t.body = rest;
+}
+
 function dropTyping(key?: string): void {
   for (const [k, t] of typing) {
     if (key !== undefined && k !== key) continue;
@@ -374,6 +485,17 @@ function editSettings(c: Partial<M.Settings>, typed = false): void {
   change({ kind: "settings" }, { ...c }, { typed });
 }
 
+/** A step of the draft as it is now, by id: every handler looks it up again, so none writes to a draft a conflict replaced. */
+function stepById(id: string): M.Step | null {
+  if (draft === null) return null;
+  for (const c of draft.chapters) for (const s of c.steps) if (s.id === id) return s;
+  return null;
+}
+
+function chapterById(id: string): M.Chapter | null {
+  return draft?.chapters.find((c) => c.id === id) ?? null;
+}
+
 function setSteps(ch: M.Chapter, steps: M.Step[]): void {
   const known = ch.steps.map((s) => s.id);
   ch.steps = steps;
@@ -381,10 +503,11 @@ function setSteps(ch: M.Chapter, steps: M.Step[]): void {
 }
 
 /** Resolves once nothing is waiting or in flight, or the queue holds. */
-function whenIdle(): Promise<void> {
+function whenIdle(): Promise<"idle" | "held"> {
   flushAll();
-  if (saver === null || !saver.busy() || saver.state() === "held" || saver.state() === "stopped" || saver.state() === "closed") return Promise.resolve();
-  return new Promise((resolve) => idleWaiters.push(resolve));
+  const held = () => (saver === null || saver.state() === "held" || saver.state() === "stopped" || saver.state() === "closed" ? "held" : "idle");
+  if (saver === null || !saver.busy() || held() === "held") return Promise.resolve(held());
+  return new Promise((resolve) => idleWaiters.push(() => resolve(held())));
 }
 
 // ---- The current step ---------------------------------------------------------------------------
@@ -445,28 +568,12 @@ function fit(st: M.Step): { w: number; h: number } {
   return { w: Math.max(1, Math.floor(st.width * k)), h: Math.max(1, Math.floor(st.height * k)) };
 }
 
-/** The step's picture: one element per step, made once and moved into the stage when it is the current step. */
-function pictureFor(st: M.Step): HTMLImageElement {
-  let img = pictures.get(st.id);
-  if (!img) {
-    const made = pictureOf(st.image, "dp-shot", () => {
-      broken.add(st.id);
-      thumbs.get(st.id)?.classList.add("gone");
-      if (currentId === st.id) renderStage(true);
-    });
-    made.addEventListener("load", () => paintThumb(st.id));
-    pictures.set(st.id, made);
-    img = made;
-  }
-  return img;
-}
-
-/** The step's picture over the stage, or the player's placeholder when it could not be loaded. */
+/** The step's picture over the stage (fetched now: it is to be seen), or the player's placeholder when it could not be loaded. */
 function shotOf(st: M.Step): HTMLElement {
-  return broken.has(st.id) ? el("div", "dp-missing", TEXT.missing) : pictureFor(st);
+  return pictures.failed(st.id) ? el("div", "dp-missing", TEXT.missing) : pictures.show(st.id, st.image);
 }
 
-/** The step's picture in the strip: a small drawing of the same picture, so the strip downloads nothing of its own. */
+/** The step's picture in the strip: a small drawing of the same picture, fetched once its place comes into view. */
 function thumbOf(st: M.Step): HTMLCanvasElement {
   let c = thumbs.get(st.id);
   if (!c) {
@@ -474,8 +581,11 @@ function thumbOf(st: M.Step): HTMLCanvasElement {
     c.width = 96;
     c.height = 60;
     c.setAttribute("aria-hidden", "true");
+    c.dataset.step = st.id;
     thumbs.set(st.id, c);
-    pictureFor(st);
+    pictures.get(st.id, st.image);
+    if (seen !== null) seen.observe(c);
+    else pictures.show(st.id, st.image);
     paintThumb(st.id);
   }
   return c;
@@ -483,7 +593,8 @@ function thumbOf(st: M.Step): HTMLCanvasElement {
 
 /** Draws a step's picture into its strip drawing, cropped to fill it, once the picture has loaded. */
 function paintThumb(stepId: string): void {
-  const img = pictures.get(stepId);
+  if (!pictures.has(stepId)) return;
+  const img = pictures.get(stepId, "");
   const c = thumbs.get(stepId);
   const g = c?.getContext("2d");
   if (!img || !c || !g || !img.complete || img.naturalWidth === 0) return;
@@ -593,7 +704,7 @@ function refresh(): void {
   if (!typingNote) {
     const notes = noteElements(st);
     p.layer.replaceChildren(notes.shapes, ...notes.texts.map((t) => t.el));
-    notes.texts.forEach((t) => noteHandle(st, t.index, t.el));
+    notes.texts.forEach((t) => noteHandle(st.id, t.index, t.el));
   }
   p.ring.classList.toggle("pulse", s.theme.hotspot === "pulse");
   p.ring.classList.toggle("ed-ghost", s.theme.hotspot === "none");
@@ -602,7 +713,7 @@ function refresh(): void {
   p.cta.hidden = s.cta === null;
   if (s.cta !== null && p.cta.textContent !== s.cta.label) p.cta.textContent = s.cta.label;
   // The card, made again unless it is being typed on.
-  if (!p.card.contains(document.activeElement)) fillCard(st, here.at, here.chapter.steps.length);
+  if (!p.card.contains(document.activeElement)) fillCard(st.id, here.at, here.chapter.steps.length);
   placeMarks();
   placeCard();
 }
@@ -656,9 +767,10 @@ function placeMarks(): void {
 /** Card typing that waits: a card whose words are all gone stays (where it points, sits and its label) while it has the focus. */
 const emptied = new Set<string>();
 
-/** The card the player shows for the step, its words typed on in place; an empty one to type on when the step has none. */
-function fillCard(st: M.Step, at: number, n: number): void {
-  if (draft === null || parts === null) return;
+/** The card the player shows for the step, its words typed on in place; an empty one to type on when the step has none. Its handlers look the step up by id. */
+function fillCard(stepId: string, at: number, n: number): void {
+  const st = stepById(stepId);
+  if (draft === null || parts === null || st === null) return;
   const card = parts.card;
   const s = draft.settings;
   const has = st.card !== null;
@@ -695,61 +807,59 @@ function fillCard(st: M.Step, at: number, n: number): void {
   const blurCard = () =>
     window.setTimeout(() => {
       if (card.contains(document.activeElement)) return;
-      cardLeft(st);
+      if (!refilling) cardLeft(stepId);
       refresh();
     }, 0);
-  if (title !== null && !compact) editable(title, { label: TEXT.title, multi: false, max: L.cardTitle, raw: () => (emptied.has(st.id) ? "" : st.card?.title ?? ""), put: (v) => cardText(st, "title", v, title!, body), blur: blurCard });
-  if (body !== null) editable(body, { label: TEXT.text, multi: true, max: L.cardBody, raw: () => (emptied.has(st.id) ? "" : st.card?.body ?? ""), put: (v) => cardText(st, "body", v, title, body!), blur: blurCard });
-  editable(next, { label: TEXT.label, multi: false, max: L.nextLabel, raw: () => st.card?.next_label ?? TEXT.next, put: (v) => cardLabel(st, v), blur: blurCard });
+  const textOf = (e: HTMLElement | null) => (e !== null ? (e.innerText ?? e.textContent ?? "") : "");
+  const raw = (f: "title" | "body") => () => (emptied.has(stepId) ? "" : (stepById(stepId)?.card?.[f] ?? ""));
+  if (title !== null && !compact) editable(title, { label: TEXT.title, multi: false, max: L.cardTitle, raw: raw("title"), put: (v) => cardText(stepId, "title", v, textOf(body)), blur: blurCard });
+  if (body !== null) editable(body, { label: TEXT.text, multi: true, max: L.cardBody, raw: raw("body"), put: (v) => cardText(stepId, "body", v, textOf(title)), blur: blurCard });
+  editable(next, { label: TEXT.label, multi: false, max: L.nextLabel, raw: () => stepById(stepId)?.card?.next_label ?? TEXT.next, put: (v) => cardLabel(stepId, v), blur: blurCard });
 }
 
-/** A card's title or body typed: only that part is sent (the server merges it into the card it has); a card is made whole the first time. */
-function cardText(st: M.Step, f: "title" | "body", v: string, title: HTMLElement | null, body: HTMLElement | null): void {
-  const otherEl = f === "title" ? body : title;
-  const other = otherEl !== null ? (otherEl.innerText ?? otherEl.textContent ?? "").trim() : "";
-  const text = f === "title" ? M.oneLine(v, L.cardTitle) : M.multiLine(v, L.cardBody);
+/** A card's title or body typed (src/editor/rules.ts, cardTyped): only that part is sent while the server has the card; every word gone waits until the card is left. */
+function cardText(stepId: string, f: "title" | "body", v: string, other: string): void {
+  const st = stepById(stepId);
+  if (st === null) return;
   placeCard();
-  if (text.trim() === "" && other === "") {
-    // Every word gone while it is typed on: the card stays as it is until the card is left.
-    emptied.add(st.id);
-    dropTyping(`step:${st.id}`);
+  const onServer = saver?.base(`step:${stepId}.card`) ?? null;
+  const got = cardTyped(st.card, st.click, onServer !== null, emptied.has(stepId), f, v, other);
+  if (got.kind === "hold") {
+    emptied.add(stepId);
+    // Only the card's typing waits; the step's notes and other fields go on.
+    dropTypingField(stepId, "card");
     showState();
     return;
   }
-  const wasEmptied = emptied.delete(st.id);
-  const onServer = saver?.base(`step:${st.id}.card`) ?? null;
-  if (st.card === null) {
-    const made = M.cardWith(null, st.click, { [f]: text });
-    if (made !== null) editStep(st, { card: made }, { typed: true });
-    return;
-  }
-  st.card = { ...st.card, [f]: text };
-  if (wasEmptied) st.card = { ...st.card, [f === "title" ? "body" : "title"]: f === "title" ? M.multiLine(other, L.cardBody) : M.oneLine(other, L.cardTitle) };
-  const partOnly = onServer !== null && !wasEmptied;
-  change({ kind: "step", stepId: st.id }, { card: partOnly ? { [f]: text } : { ...st.card } }, { typed: true });
+  emptied.delete(stepId);
+  st.card = got.card;
+  change({ kind: "step", stepId }, got.body, { typed: true });
 }
 
-function cardLabel(st: M.Step, v: string): void {
-  if (st.card === null) return;
+function cardLabel(stepId: string, v: string): void {
+  const st = stepById(stepId);
+  if (st === null || st.card === null) return;
   const label = M.oneLine(v, L.nextLabel);
   placeCard();
   if (label.trim() === "") return;
   editCard(st, { next_label: label }, { typed: true });
 }
 
-/** The card left: every word gone removes it, once; an empty label is "Next" again. */
-function cardLeft(st: M.Step): void {
-  if (st.card === null) return;
-  if (emptied.has(st.id)) {
-    emptied.delete(st.id);
-    dropTyping(`step:${st.id}`);
+/** The card left (src/editor/rules.ts, cardLeft): every word gone removes it, once; an empty label is "Next" again. */
+function cardLeft(stepId: string): void {
+  const st = stepById(stepId);
+  if (st === null) return;
+  const send = cardLeftRule(st.card, emptied.has(stepId));
+  emptied.delete(stepId);
+  if (send !== null && send.card === null) {
+    dropTypingField(stepId, "card");
     editStep(st, { card: null });
     renderStepPanel();
     renderStrip();
     return;
   }
-  if (st.card.next_label.trim() === "") editCard(st, { next_label: TEXT.next });
-  flush(`step:${st.id}`);
+  if (send !== null) editCard(st, send.card);
+  flush(`step:${stepId}`);
 }
 
 /** Where the card sits, as the player places it after the zoom: clear of the spotlight or the spot it points at, docked under a picture too small; and the always-on button in a free corner. */
@@ -992,27 +1102,38 @@ function cardHandle(card: HTMLElement): void {
   });
 }
 
-/** A note: typed on in place, dragged to move, or moved with Alt and the arrow keys; emptied, it goes when it is left. */
-function noteHandle(st: M.Step, index: number, e: HTMLElement): void {
-  const n = st.notes[index];
+/** A note: typed on in place, dragged to move, or moved with Alt and the arrow keys; emptied, it goes when it is left. Its handlers look the step up by id. */
+function noteHandle(stepId: string, index: number, e: HTMLElement): void {
+  const first = stepById(stepId);
+  if (first === null) return;
+  const n = first.notes[index];
   e.classList.add("ed-note");
   e.setAttribute("aria-keyshortcuts", "Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown");
-  const save = (typed: boolean) => editStep(st, { notes: st.notes.slice() }, { typed });
+  const save = (typed: boolean) => {
+    const st = stepById(stepId);
+    if (st !== null) editStep(st, { notes: st.notes.slice() }, { typed });
+  };
+  const note = () => stepById(stepId)?.notes[index];
+  const put = (m: M.Note) => {
+    const st = stepById(stepId);
+    if (st !== null) st.notes[index] = m;
+  };
   editable(e, {
     label: n.kind === "bubble" ? TEXT.bubble : TEXT.text,
     multi: true,
     max: L.noteText,
-    raw: () => st.notes[index]?.text ?? "",
+    raw: () => note()?.text ?? "",
     put: (v) => {
-      const cur = st.notes[index];
+      const cur = note();
       if (!cur) return;
-      st.notes[index] = { ...cur, text: M.noteText(v) };
-      if (st.notes[index].text.trim() !== "") save(true);
+      put({ ...cur, text: M.noteText(v) });
+      if (M.noteText(v).trim() !== "") save(true);
     },
     blur: () =>
       window.setTimeout(() => {
-        const cur = st.notes[index];
-        if (cur && cur.text.trim() === "") {
+        const st = stepById(stepId);
+        const cur = note();
+        if (!refilling && st !== null && cur && cur.text.trim() === "") {
           st.notes.splice(index, 1);
           save(false);
           renderStrip();
@@ -1025,10 +1146,10 @@ function noteHandle(st: M.Step, index: number, e: HTMLElement): void {
   draggable(
     e,
     (dx, dy) => {
-      if (from === null) from = st.notes[index] ?? null;
+      if (from === null) from = note() ?? null;
       if (from === null) return;
       const m = M.moveNote(from, dx, dy);
-      st.notes[index] = m;
+      put(m);
       e.style.left = m.x + "%";
       e.style.top = m.y + "%";
     },
@@ -1044,12 +1165,13 @@ function noteHandle(st: M.Step, index: number, e: HTMLElement): void {
   e.addEventListener("keydown", (ev) => {
     if (!ev.altKey) return;
     const d = arrow(ev);
-    const cur = st.notes[index];
+    const cur = note();
     if (d === null || !cur) return;
     ev.preventDefault();
-    st.notes[index] = M.moveNote(cur, d[0], d[1]);
-    e.style.left = st.notes[index].x + "%";
-    e.style.top = st.notes[index].y + "%";
+    const m = M.moveNote(cur, d[0], d[1]);
+    put(m);
+    e.style.left = m.x + "%";
+    e.style.top = m.y + "%";
     save(true);
   });
 }
@@ -1161,7 +1283,7 @@ function renderStrip(): void {
     if (movingId === s.step.id) button.classList.add("moving");
     button.addEventListener("click", () => {
       if (thumbDragged) return;
-      if (movingId !== "") return dropMoving(s.chapter, s.step);
+      if (movingId !== "") return dropMoving(s.chapter.id, s.step.id);
       go(s.step.id);
     });
     button.addEventListener("keydown", (ev) => {
@@ -1173,10 +1295,12 @@ function renderStrip(): void {
       }
       if (!ev.altKey || (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight")) return;
       ev.preventDefault();
-      reorder(s.chapter, s.at, s.at + (ev.key === "ArrowLeft" ? -1 : 1));
+      const ch = chapterById(s.chapter.id);
+      const at = ch ? ch.steps.findIndex((x) => x.id === s.step.id) : -1;
+      if (ch && at >= 0) reorder(ch, at, at + (ev.key === "ArrowLeft" ? -1 : 1));
       focusThumb(s.step.id);
     });
-    thumbDrag(button, s.chapter, s.step);
+    thumbDrag(button, s.chapter.id, s.step.id);
     items.push(li);
   });
   list.replaceChildren(...items);
@@ -1188,7 +1312,7 @@ let thumbDragged = false;
 let movingId = "";
 
 /** A step dragged along the strip with a mouse lands where it is let go; a finger swipes the strip, and a long press picks a step up. */
-function thumbDrag(b: HTMLButtonElement, ch: M.Chapter, st: M.Step): void {
+function thumbDrag(b: HTMLButtonElement, chapterId: string, stepId: string): void {
   b.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0 || closed !== "") return;
     if (ev.pointerType === "touch") {
@@ -1196,7 +1320,7 @@ function thumbDrag(b: HTMLButtonElement, ch: M.Chapter, st: M.Step): void {
       let still = true;
       const timer = window.setTimeout(() => {
         if (!still) return;
-        movingId = movingId === st.id ? "" : st.id;
+        movingId = movingId === stepId ? "" : stepId;
         thumbDragged = true;
         window.setTimeout(() => (thumbDragged = false), 600);
         renderStrip();
@@ -1233,11 +1357,13 @@ function thumbDrag(b: HTMLButtonElement, ch: M.Chapter, st: M.Step): void {
       if (!moved) return;
       thumbDragged = true;
       window.setTimeout(() => (thumbDragged = false), 0);
+      const ch = chapterById(chapterId);
+      if (ch === null) return;
       const middles = ch.steps.map((s) => {
         const x = document.querySelector<HTMLElement>(`#ed-thumbs .th[data-step="${s.id}"]`);
         return x ? x.getBoundingClientRect().left + x.getBoundingClientRect().width / 2 : 0;
       });
-      const from = ch.steps.findIndex((s) => s.id === st.id);
+      const from = ch.steps.findIndex((s) => s.id === stepId);
       reorder(ch, from, M.dropIndex(middles, u.clientX, from));
     };
     b.addEventListener("pointermove", onMove);
@@ -1247,12 +1373,13 @@ function thumbDrag(b: HTMLButtonElement, ch: M.Chapter, st: M.Step): void {
 }
 
 /** The step picked up goes where the tapped one is, in its chapter; tapped itself, it is put down. */
-function dropMoving(ch: M.Chapter, target: M.Step): void {
-  const from = ch.steps.findIndex((s) => s.id === movingId);
-  const to = ch.steps.findIndex((s) => s.id === target.id);
+function dropMoving(chapterId: string, targetId: string): void {
+  const ch = chapterById(chapterId);
+  const from = ch ? ch.steps.findIndex((s) => s.id === movingId) : -1;
+  const to = ch ? ch.steps.findIndex((s) => s.id === targetId) : -1;
   const id = movingId;
   movingId = "";
-  if (from >= 0 && to >= 0 && from !== to) reorder(ch, from, to);
+  if (ch && from >= 0 && to >= 0 && from !== to) reorder(ch, from, to);
   else renderStrip();
   focusThumb(id);
 }
@@ -1299,6 +1426,11 @@ function removeStep(): void {
   const next = steps[Math.min(here.at, steps.length - 1)];
   setSteps(here.chapter, steps);
   saver.removeStep(gone);
+  // Its picture is let go.
+  pictures.release(gone);
+  const t = thumbs.get(gone);
+  if (t) seen?.unobserve(t);
+  thumbs.delete(gone);
   currentId = next.id;
   removeQ.close(false);
   renderAll();
@@ -1321,12 +1453,12 @@ function copyToAll(): void {
 }
 
 /** POST .../publish until it is no longer in progress, as the Tours page drives it; the last answer, or null once cancelled. */
-function runPublish(run: number): Promise<Answer | null> {
+function runPublish(alive: () => boolean): Promise<Answer | null> {
   let rounds = 0;
   const next = (body?: unknown): Promise<Answer | null> => {
     rounds++;
     return api("POST", `${tourPath}/publish`, body).then((res) => {
-      if (run !== publishRun) return null;
+      if (!alive()) return null;
       if (res.status !== 202 || rounds >= MAX_ROUNDS) return res;
       const id = res.data !== null && typeof res.data === "object" ? (res.data as { publish_id?: unknown }).publish_id : null;
       return typeof id === "string" ? next({ publish_id: id }) : res;
@@ -1336,78 +1468,52 @@ function runPublish(run: number): Promise<Answer | null> {
 }
 
 function publishProblem(res: Answer): string {
+  if (res.status === 401) return TEXT.signedOut;
   if (res.status === 400 && Dash.errorOf(res) === "empty_tour") return TEXT.emptyTour;
   if (res.status === 402) return TEXT.ended;
   return Dash.failure(res.status === 0 ? null : res);
 }
 
 function publishBusy(on: boolean): void {
-  publishing = on;
   const go = $<HTMLButtonElement>("publish-go");
   go.disabled = on;
-  go.textContent = on ? TEXT.publishing : $("publish-go").dataset.label ?? go.textContent;
+  go.textContent = on ? TEXT.publishing : (go.dataset.label ?? go.textContent);
   if (on) go.setAttribute("aria-busy", "true");
   else go.removeAttribute("aria-busy");
 }
 
-function publish(): void {
-  if (publishing || saver === null || publishQ === null) return;
-  const run = ++publishRun;
-  const q = publishQ;
-  q.say("");
-  publishBusy(true);
-  publishWaiting = true;
-  void whenIdle().then(() => {
-    if (run !== publishRun || saver === null) return;
-    publishWaiting = false;
-    if (saver.state() === "held" || saver.state() === "stopped" || saver.state() === "closed") {
-      publishBusy(false);
-      q.say(closed === "gone" ? TEXT.gone : TEXT.notSaved);
-      return;
-    }
-    saver.hold(true);
-    return runPublish(run).then((res) => {
-      if (run !== publishRun) return;
-      saver?.hold(false);
-      publishBusy(false);
-      if (res === null) return;
-      if (res.status === 401) return q.say(TEXT.signedOut);
-      if (res.status !== 200) return q.say(publishProblem(res));
+/** "Publish changes" (src/editor/rules.ts, publisher): waits for the saves, publishes, and can be cancelled at any moment. */
+const publish = publisher(
+  { busy: publishBusy, say: (t) => publishQ?.say(t), close: () => publishQ?.close(true) },
+  {
+    whenIdle,
+    hold: (on) => saver?.hold(on),
+    run: (alive) => runPublish(alive).then((res) => (res === null ? null : { ok: res.status === 200, problem: res.status === 200 ? "" : publishProblem(res) })),
+    heldText: () => (closed === "gone" ? TEXT.gone : TEXT.notSaved),
+    done: () => {
       published = !(saver?.busy() ?? false);
       everSaved = false;
-      q.close(true);
       showState();
-    });
-  });
-}
-
-/** Keep editing: a publish waiting or running is let go (the page stops driving it), and the dialog closes. */
-function cancelPublish(): void {
-  publishWaiting = false;
-  if (publishing) {
-    publishRun++;
-    publishBusy(false);
-    saver?.hold(false);
-  }
-  publishQ?.close(true);
-}
+    },
+  },
+);
 
 // ---- Wiring ---------------------------------------------------------------------------------------
 
 function wire(): void {
   removeQ = Dash.question({ backdrop: "remove-dialog", box: "remove-box", role: "alertdialog", title: "remove-title", message: "remove-message", behind: BEHIND, buttons: ["remove-keep", "remove-go"] });
-  publishQ = Dash.question({ backdrop: "publish-dialog", box: "publish-box", role: "dialog", title: "publish-title", message: "publish-message", behind: BEHIND, buttons: ["publish-keep", "publish-go"], beforeDismiss: () => (cancelPublish(), false) });
+  publishQ = Dash.question({ backdrop: "publish-dialog", box: "publish-box", role: "dialog", title: "publish-title", message: "publish-message", behind: BEHIND, buttons: ["publish-keep", "publish-go"], beforeDismiss: () => (publish.cancel(), false) });
   $("publish-go").dataset.label = $("publish-go").textContent ?? "";
   $("remove-keep").addEventListener("click", () => removeQ.dismiss());
   $("remove-go").addEventListener("click", removeStep);
-  $("publish-keep").addEventListener("click", cancelPublish);
-  $("publish-go").addEventListener("click", publish);
+  $("publish-keep").addEventListener("click", () => publish.cancel());
+  $("publish-go").addEventListener("click", () => publish.start());
   $("ed-publish").addEventListener("click", () => {
     if (removeQ.isOpen() || publishQ?.isOpen() || closed !== "") return;
     flushAll();
     publishQ?.open({ focus: "publish-go", fallback: "ed-publish" });
   });
-  $("ed-retry").addEventListener("click", resume);
+  $("ed-retry").addEventListener("click", () => void resume(true));
   $("ed-remove").addEventListener("click", askRemove);
   $("ed-copy").addEventListener("click", copyToAll);
 
@@ -1578,15 +1684,19 @@ function wire(): void {
       leaving = true;
       flushAll();
     } else {
+      keepBudget = KEEPALIVE_BUDGET;
       leaving = false;
-      resume();
+      void resume();
     }
   });
+  // As the page is left: what is typed joins the queue, and the first write waiting goes with
+  // keepalive (the revision chain sends one at a time; the browser's own question covers the rest).
   window.addEventListener("pagehide", () => {
     leaving = true;
+    keepBudget = KEEPALIVE_BUDGET;
     flushAll();
   });
-  window.addEventListener("focus", resume);
+  window.addEventListener("focus", () => void resume());
   let resize = 0;
   window.addEventListener("resize", () => {
     window.clearTimeout(resize);
@@ -1606,7 +1716,8 @@ function fitTop(): void {
 
 if (tourId === "") say($("ed-message"), TEXT.gone);
 else
-  Dash.start(() => {
+  Dash.start((w) => {
+    who = { accountId: w.accountId, workspaceId: w.workspaceId };
     wire();
     return open();
   });

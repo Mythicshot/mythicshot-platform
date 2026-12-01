@@ -1,0 +1,229 @@
+// The tour editor page's rules that need no document, so they are tested on their own
+// (test/editor-rules.test.ts): what typing on a step's card sends, a request's timeout, what may
+// still be sent as the page is left, the publish flow (waiting for the saves, cancelling it, a
+// conflict stopping it), and the pictures (each fetched once, when it comes into view).
+import { LIMITS, cardWith, multiLine, oneLine, type Card, type Point } from "./model.ts";
+
+// ---- Typing on the card ---------------------------------------------------------------------------
+
+/** What one change of a card's title or body does: wait (every word gone while it is typed on), or send this body, with the card the page now shows. */
+export type CardTyped = { kind: "hold" } | { kind: "send"; body: { card: Partial<Card> | Card }; card: Card };
+
+/**
+ * A card's title or body typed. Every word gone while the card is typed on sends nothing and keeps
+ * the card as it is (where it points, sits, its label) until the card is left. Otherwise only the
+ * changed part is sent while the server has a card (it merges it into its own); a card the server
+ * does not have, or one whose words came back after they had all gone, is sent whole.
+ */
+export function cardTyped(local: Card | null, click: Point | null, serverHasCard: boolean, wasEmptied: boolean, field: "title" | "body", value: string, other: string): CardTyped {
+  const text = field === "title" ? oneLine(value, LIMITS.cardTitle) : multiLine(value, LIMITS.cardBody);
+  if (text.trim() === "" && other.trim() === "") return { kind: "hold" };
+  if (local === null) {
+    const made = cardWith(null, click, { [field]: text });
+    return made === null ? { kind: "hold" } : { kind: "send", body: { card: made }, card: made };
+  }
+  const card: Card = { ...local, [field]: text };
+  if (wasEmptied) {
+    // The other part is as it shows now (it was emptied too, or typed again).
+    if (field === "title") card.body = multiLine(other, LIMITS.cardBody);
+    else card.title = oneLine(other, LIMITS.cardTitle);
+  }
+  return { kind: "send", body: { card: serverHasCard && !wasEmptied ? { [field]: text } : { ...card } }, card };
+}
+
+/** What leaving the card sends: its removal once every word is gone, "Next" for an empty label, else nothing. */
+export function cardLeft(local: Card | null, emptied: boolean): { card: null } | { card: { next_label: string } } | null {
+  if (local === null) return null;
+  if (emptied) return { card: null };
+  if (local.next_label.trim() === "") return { card: { next_label: "Next" } };
+  return null;
+}
+
+/** The typing waiting for a step with one field taken out (emptying the card drops its card typing only): null when nothing is left. */
+export function withoutField(body: Record<string, unknown>, field: string): Record<string, unknown> | null {
+  const rest = { ...body };
+  delete rest[field];
+  return Object.keys(rest).length > 0 ? rest : null;
+}
+
+// ---- Requests -----------------------------------------------------------------------------------
+
+/** The request's answer, or `fallback` once `ms` have passed (for browsers whose fetch cannot be given a timeout). */
+export function withTimeout<T>(p: Promise<T>, ms: number, fallback: T, wait: (ms: number, then: () => void) => void): Promise<T> {
+  return new Promise((resolve) => {
+    let done = false;
+    wait(ms, () => {
+      if (!done) {
+        done = true;
+        resolve(fallback);
+      }
+    });
+    p.then(
+      (v) => {
+        if (!done) {
+          done = true;
+          resolve(v);
+        }
+      },
+      () => {
+        if (!done) {
+          done = true;
+          resolve(fallback);
+        }
+      },
+    );
+  });
+}
+
+/** A body's size in bytes as sent (UTF-8). */
+export function bytesOf(body: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(body)).length;
+}
+
+/** All the bodies kept alive past a page together may be at most 64 KB; the editor keeps some room under it. */
+export const KEEPALIVE_BUDGET = 60_000;
+
+/** Whether a body still fits what may be kept alive, and what is left after it. */
+export function keepalive(budget: number, body: unknown): { fits: boolean; left: number } {
+  const n = bytesOf(body);
+  return n <= budget ? { fits: true, left: budget - n } : { fits: false, left: budget };
+}
+
+// ---- Publishing ---------------------------------------------------------------------------------
+
+export type PublishUi = {
+  busy: (on: boolean) => void;
+  say: (text: string) => void;
+  close: () => void;
+};
+
+export type PublishSteps = {
+  /** Resolves "idle" once nothing waits, or "held" when the saves cannot go on. */
+  whenIdle: () => Promise<"idle" | "held">;
+  /** Holds new writes back while the publish runs. */
+  hold: (on: boolean) => void;
+  /** Drives the publish; `alive()` turns false once it was cancelled. Resolves with the last answer's status and the sentence for a failure, or null when it was cancelled. */
+  run: (alive: () => boolean) => Promise<{ ok: boolean; problem: string } | null>;
+  /** What to say when the saves hold. */
+  heldText: () => string;
+  done: () => void;
+};
+
+/**
+ * "Publish changes": wait for the saves, then publish, holding new writes meanwhile. Keep editing
+ * cancels it at any moment (the page stops driving it; the dialog is never stuck busy), and a
+ * conflict while it waits stops it with the conflict's sentence, so the author sees what changed.
+ */
+export function publisher(ui: PublishUi, steps: PublishSteps) {
+  let run = 0;
+  let phase: "" | "waiting" | "publishing" = "";
+  return {
+    phase: () => phase,
+    start(): void {
+      if (phase !== "") return;
+      const mine = ++run;
+      phase = "waiting";
+      ui.say("");
+      ui.busy(true);
+      void steps.whenIdle().then((got) => {
+        if (mine !== run) return;
+        if (got === "held") {
+          phase = "";
+          ui.busy(false);
+          ui.say(steps.heldText());
+          return;
+        }
+        phase = "publishing";
+        steps.hold(true);
+        return steps.run(() => mine === run).then((res) => {
+          if (mine !== run) return;
+          steps.hold(false);
+          phase = "";
+          ui.busy(false);
+          if (res === null) return;
+          if (!res.ok) return ui.say(res.problem);
+          ui.close();
+          steps.done();
+        });
+      });
+    },
+    cancel(): void {
+      if (phase === "publishing") steps.hold(false);
+      if (phase !== "") {
+        run++;
+        phase = "";
+        ui.busy(false);
+      }
+      ui.close();
+    },
+    /** A conflict was resolved: a publish still waiting stops and says it. */
+    conflict(text: string): void {
+      if (phase === "waiting") {
+        run++;
+        phase = "";
+        ui.busy(false);
+      }
+      ui.say(text);
+    },
+  };
+}
+
+// ---- Pictures -----------------------------------------------------------------------------------
+
+/** A picture element as the store needs it. */
+export type Picture = { setAttribute(name: string, value: string): void };
+
+/**
+ * Each step's picture: one element, made when first asked for, its address set only once it is to
+ * be seen (its strip item or the stage came into view), so a step's picture is fetched once. A
+ * removed step's is let go; one that failed is made again (fetched again) when asked to retry.
+ */
+export function pictureStore<P extends Picture>(make: (stepId: string) => P) {
+  const els = new Map<string, P>();
+  const shown = new Set<string>();
+  const failed = new Set<string>();
+  const srcs = new Map<string, string>();
+  const get = (id: string, src: string): P => {
+    let p = els.get(id);
+    if (!p) {
+      p = make(id);
+      els.set(id, p);
+      srcs.set(id, src);
+    }
+    return p;
+  };
+  return {
+    get,
+    /** Sets the picture's address, once: it is now to be seen. */
+    show(id: string, src: string): P {
+      const p = get(id, src);
+      if (!shown.has(id)) {
+        shown.add(id);
+        p.setAttribute("src", srcs.get(id) ?? src);
+      }
+      return p;
+    },
+    has: (id: string) => els.has(id),
+    shown: (id: string) => shown.has(id),
+    failed: (id: string) => failed.has(id),
+    fail(id: string): void {
+      failed.add(id);
+    },
+    release(id: string): void {
+      els.delete(id);
+      shown.delete(id);
+      failed.delete(id);
+      srcs.delete(id);
+    },
+    /** The pictures that failed, made again: each is fetched again when next shown. */
+    retry(): string[] {
+      const again = [...failed];
+      for (const id of again) {
+        els.delete(id);
+        shown.delete(id);
+        failed.delete(id);
+      }
+      return again;
+    },
+  };
+}
