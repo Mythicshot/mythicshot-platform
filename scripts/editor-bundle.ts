@@ -17,8 +17,8 @@ const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.met
 /** The first and last marker of the player stylesheet's stage section, the part of it the editor takes whole. */
 export const STAGE_FROM = "/* ---- Stage: the picture, its layer and the card ---- */";
 export const STAGE_UNTIL = "/* The credit line under the tour";
-/** The stage's own font, colours and focus, and its buttons' font, from the player's shell section. */
-const STAGE_LINES = [/^\.dp-stage \{ font-family:/, /^\.dp\[data-scheme="light"\] \.dp-stage \{/, /^\.dp-stage :focus-visible \{/, /^\.dp button, \.dp a \{/];
+/** The stage's own font, colours and focus, its buttons' font, and the always-on button in the picture's corner, from the player's shell section. */
+const STAGE_LINES = [/^\.dp-stage \{ font-family:/, /^\.dp\[data-scheme="light"\] \.dp-stage \{/, /^\.dp-stage :focus-visible \{/, /^\.dp button, \.dp a \{/, /^\.dp-cta \{/, /^\.dp-frame > \.dp-cta( \{|\.left \{|\.bottom \{)/];
 
 /** The player's stage rules, as player.css has them. */
 export function stageCss(playerCss: string): string {
@@ -26,7 +26,7 @@ export function stageCss(playerCss: string): string {
   const until = playerCss.indexOf(STAGE_UNTIL);
   if (from < 0 || until < from) throw new Error("player.css: the stage section's markers are not where the editor expects them");
   const lines = playerCss.split("\n").filter((l) => STAGE_LINES.some((r) => r.test(l)));
-  if (lines.length !== STAGE_LINES.length) throw new Error("player.css: the stage's shell lines are not where the editor expects them");
+  if (!STAGE_LINES.every((r) => lines.some((l) => r.test(l)))) throw new Error("player.css: the stage's shell lines are not where the editor expects them");
   return "/* The player's stage (src/player/player.css), so the editor draws a step as the player does. */\n" + lines.join("\n") + "\n" + playerCss.slice(from, until);
 }
 

@@ -2,11 +2,13 @@
 // API's shape, and each edit becomes a whole value the server takes (checked here against the
 // manifest's own rules, parseStepFields and parseTourSettings).
 import { describe, expect, it } from "vitest";
-import { cardForClick, cardWith, colourOf, ctaFrom, draftOf, dropIndex, endWith, moveBox, moveNote, moved, multiLine, newCard, newCover, newNote, newSpotlight, oneLine, pulseChoice, resizeBox, type Step } from "../src/editor/model.ts";
+import { applyWrite, cardForClick, cardWith, codePoints, colourOf, ctaFrom, draftOf, dropIndex, endWith, fits, moveBox, moveNote, moved, multiLine, newCard, newCover, newNote, newSpotlight, oneLine, pulseChoice, resizeBox, snapshotOf, stepNumber, type Step } from "../src/editor/model.ts";
+import { conflictText, controlOf, refusedText } from "../src/editor/words.ts";
 import { parseStepFields, parseTourSettings } from "../src/manifest.ts";
 
 const TOUR = "tour_" + "a".repeat(24);
 const S1 = "st_" + "1".repeat(24);
+const S2 = "st_" + "2".repeat(24);
 const CH = "ch_" + "c".repeat(24);
 
 const settings = {
@@ -29,6 +31,7 @@ const stepAnswer = (over: Record<string, unknown> = {}) => ({
   card: { title: "<img src=x onerror=alert(1)>", body: "**b**", next_label: "Next", anchor: "hotspot", point: null, placement: "auto" },
   advance: "hotspot",
   zoom: null,
+  recorded_click: { x: 40, y: 50 },
   ...over,
 });
 const answer = (step: Record<string, unknown> = stepAnswer()) => ({ revision: 3, title: "</title><script>x</script>", logo: null, settings, chapters: [{ id: CH, title: "Chapter <b>", steps: [step] }] });
@@ -39,7 +42,8 @@ describe("editor model: reading the draft", () => {
     expect(d).not.toBeNull();
     expect(d!.title).toBe("</title><script>x</script>");
     expect(d!.chapters[0].steps[0].card?.title).toBe("<img src=x onerror=alert(1)>");
-    expect(d!.chapters[0].steps[0].recorded_click).toBeUndefined();
+    expect(d!.chapters[0].steps[0].recorded_click).toEqual({ x: 40, y: 50 });
+    expect(pulseChoice(d!.chapters[0].steps[0])).toBe("recorded");
   });
 
   it("refuses a picture address that is not the app's own route for that very step, and any field of the wrong shape", () => {
@@ -51,9 +55,13 @@ describe("editor model: reading the draft", () => {
     expect(draftOf(TOUR, answer(stepAnswer({ notes: [{ kind: "text", x: 1, y: 1, text: "a", size: 3, color: "red" }] })))).toBeNull();
     expect(draftOf(TOUR, { ...answer(), settings: { ...settings, cta: { label: "Go", url: "javascript:alert(1)" } } })).toBeNull();
     expect(draftOf("tour_bad", answer())).toBeNull();
+    // The logo's address too: exactly the app's own route for this tour, or none.
+    expect(draftOf(TOUR, { ...answer(), logo: "logo.png", logo_image: `/api/v1/tours/${TOUR}/logo` })!.logo_image).toBe(`/api/v1/tours/${TOUR}/logo`);
+    expect(draftOf(TOUR, answer())!.logo_image).toBeNull();
+    for (const logo_image of ["https://bucket.example.com/logo.png", `/api/v1/tours/tour_${"b".repeat(24)}/logo`, "javascript:x"]) expect(draftOf(TOUR, { ...answer(), logo: "logo.png", logo_image }), logo_image).toBeNull();
   });
 
-  it("takes the recording's own click when the server gives one, and an absent one as not known", () => {
+  it("takes the recording's own click as the server gives it, and an absent one as not known", () => {
     const d = draftOf(TOUR, answer(stepAnswer({ recorded_click: { x: 10, y: 20 } })))!;
     const st = d.chapters[0].steps[0];
     expect(st.recorded_click).toEqual({ x: 10, y: 20 });
@@ -120,5 +128,55 @@ describe("editor model: each edit is a whole value the server takes", () => {
     expect(dropIndex([10, 30, 50], 35, 0)).toBe(1);
     expect(dropIndex([10, 30, 50], 5, 2)).toBe(0);
     expect(dropIndex([10, 30, 50], 60, 0)).toBe(2);
+  });
+});
+
+describe("editor model: the draft as the queue sees it, and what the page says", () => {
+  const two = () => ({ revision: 4, title: "t", logo: null, settings, chapters: [{ id: CH, title: "c", steps: [stepAnswer(), stepAnswer({ id: S2, image: `/api/v1/tours/${TOUR}/steps/${S2}/image` })] }] });
+
+  it("a snapshot holds every field by key, the steps and the chapters", () => {
+    const snap = snapshotOf(draftOf(TOUR, two())!);
+    expect(snap.revision).toBe(4);
+    expect(snap.values.get(`step:${S1}.advance`)).toBe("hotspot");
+    expect(snap.values.get("settings.theme")).toEqual(settings.theme);
+    expect(snap.values.get(`steps:${CH}`)).toEqual([S1, S2]);
+    expect([...snap.steps]).toEqual([S1, S2]);
+  });
+
+  it("a kept write goes back on a draft read again as the server applies it: the card and the look one level, the rest whole, the order by ids", () => {
+    const d = draftOf(TOUR, two())!;
+    applyWrite(d, { target: { kind: "step", stepId: S2 }, body: { card: { title: "New" }, zoom: true } });
+    applyWrite(d, { target: { kind: "settings" }, body: { theme: { accent: "#123456" }, cta: null } });
+    applyWrite(d, { target: { kind: "steps", chapterId: CH }, body: { steps: [S2, S1] } });
+    expect(d.chapters[0].steps.map((s) => s.id)).toEqual([S2, S1]);
+    expect(d.chapters[0].steps[0].card).toMatchObject({ title: "New", body: "**b**", anchor: "hotspot" });
+    expect(d.chapters[0].steps[0].zoom).toBe(true);
+    expect(d.settings.theme).toEqual({ ...settings.theme, accent: "#123456" });
+    expect(stepNumber(d, S1)).toBe(2);
+  });
+
+  it("limits are counted as the server counts them (code points), and what the server refuses is never sent, joiners included", () => {
+    const smile = String.fromCodePoint(0x1f600);
+    const zwj = String.fromCharCode(0x200d);
+    const rlo = String.fromCharCode(0x202e);
+    expect(codePoints(smile + smile)).toBe(2);
+    expect(fits(smile.repeat(24), 24)).toBe(true);
+    expect(fits(smile.repeat(25), 24)).toBe(false);
+    // The server refuses format characters, the zero-width joiner among them, so the editor leaves them out.
+    expect(parseStepFields({ click: null, spotlight: null, notes: [], card: { title: "a" + zwj + "b", body: "", next_label: "Next", anchor: "none", point: null, placement: "auto" }, advance: "hotspot", zoom: null }).ok).toBe(false);
+    expect(oneLine("a" + zwj + "b" + rlo + "c", 10)).toBe("abc");
+  });
+
+  it("names what was dropped or refused plainly: by step, by the Tour tab, or by the mockup's control", () => {
+    expect(conflictText([])).toBe("This tour was changed somewhere else, so it was loaded again. Your changes were kept.");
+    expect(conflictText(["step 3"])).toBe("This tour was changed somewhere else, so it was loaded again. Your change to step 3 was not saved; your other changes were kept.");
+    expect(conflictText(["step 2", "step 5", "the Tour tab", "step 2"])).toContain("Your change to step 2, step 5 and the Tour tab was not saved");
+    expect(controlOf("settings", "theme.accent: must be a colour like #rrggbb", ["theme"])).toBe("Accent colour");
+    expect(controlOf("settings", "spotlight_dim: must be a whole number from 10 to 90", ["spotlight_dim"])).toBe("Darken");
+    expect(controlOf("step", "card.title: must be at most 80 characters", ["card"])).toBe("Card");
+    expect(controlOf("step", "notes[2].text: must not be empty", ["notes"])).toBe("Text");
+    expect(controlOf("step", "<script>", ["click"])).toBe("Pulse");
+    expect(refusedText("Darken", 0)).toBe("Your change to Darken was not saved.");
+    expect(refusedText("Card", 3)).toBe("Your change to Card on step 3 was not saved.");
   });
 });

@@ -39,7 +39,8 @@ export type Step = {
   zoom: boolean | null;
 };
 export type Chapter = { id: string; title: string; steps: Step[] };
-export type Draft = { revision: number; title: string; logo: "logo.png" | "logo.jpg" | null; settings: Settings; chapters: Chapter[] };
+/** `logo_image` is the app's own address of the tour's draft logo (GET /api/v1/tours/<id>/logo), checked to be exactly that, or null. */
+export type Draft = { revision: number; title: string; logo: "logo.png" | "logo.jpg" | null; logo_image: string | null; settings: Settings; chapters: Chapter[] };
 
 const TOUR_ID = /^tour_[0-9a-f]{24}$/;
 const STEP_ID = /^st_[0-9a-f]{24}$/;
@@ -170,7 +171,11 @@ export function draftOf(tourId: string, v: unknown): Draft | null {
     }
     chapters.push({ id: c.id, title: c.title, steps });
   }
-  return { revision: v.revision, title: v.title, logo: v.logo, settings, chapters };
+  // The logo's address is made here from the tour's id, and the answer's must be exactly it (absent: none).
+  const logoImage = `/api/v1/tours/${tourId}/logo`;
+  const li = Object.hasOwn(v, "logo_image") ? v.logo_image : null;
+  if (!(li === null || li === logoImage)) return null;
+  return { revision: v.revision, title: v.title, logo: v.logo, logo_image: li === null ? null : logoImage, settings, chapters };
 }
 
 // ---- Text ----
@@ -344,4 +349,72 @@ export function allSteps(d: Draft): { chapter: Chapter; step: Step; at: number }
   const out: { chapter: Chapter; step: Step; at: number }[] = [];
   for (const chapter of d.chapters) chapter.steps.forEach((step, at) => out.push({ chapter, step, at }));
   return out;
+}
+
+// ---- The draft as the save queue sees it ----
+
+/** The fields of a step the queue tracks, by name. */
+export const STEP_FIELDS = ["click", "spotlight", "notes", "card", "advance", "zoom"] as const;
+export const SETTINGS_FIELDS = ["spotlight_dim", "theme", "zoom", "cover", "cta", "end", "autoplay"] as const;
+
+/** The draft as src/editor/queue.ts compares it: every field's value by key, and the steps and chapters it has. */
+export function snapshotOf(d: Draft): { revision: number; values: Map<string, unknown>; steps: Set<string>; chapters: Set<string> } {
+  const values = new Map<string, unknown>();
+  const steps = new Set<string>();
+  const chapters = new Set<string>();
+  for (const f of SETTINGS_FIELDS) values.set(`settings.${f}`, d.settings[f]);
+  for (const c of d.chapters) {
+    chapters.add(c.id);
+    values.set(`steps:${c.id}`, c.steps.map((s) => s.id));
+    for (const st of c.steps) {
+      steps.add(st.id);
+      for (const f of STEP_FIELDS) values.set(`step:${st.id}.${f}`, st[f]);
+    }
+  }
+  return { revision: d.revision, values, steps, chapters };
+}
+
+const MERGED_STEP = ["card"];
+const MERGED_SETTINGS = ["theme", "zoom", "cover", "end", "autoplay"];
+const mergeInto = (merged: readonly string[], key: string, cur: unknown, v: unknown) => (merged.includes(key) && isObj(cur) && isObj(v) ? { ...cur, ...v } : v);
+
+/** A write the queue kept, applied to a draft read again, as the server will apply it: the draft changed in place. */
+export function applyWrite(d: Draft, w: { target: { kind: string; stepId?: string; chapterId?: string }; body: Record<string, unknown> }): void {
+  if (w.target.kind === "settings") {
+    const s = d.settings as Record<string, unknown>;
+    for (const k of Object.keys(w.body)) s[k] = mergeInto(MERGED_SETTINGS, k, s[k], w.body[k]);
+    return;
+  }
+  if (w.target.kind === "steps") {
+    const ch = d.chapters.find((c) => c.id === w.target.chapterId);
+    const ids = Array.isArray(w.body.steps) ? (w.body.steps as string[]) : null;
+    if (!ch || ids === null) return;
+    const byId = new Map(ch.steps.map((s) => [s.id, s]));
+    ch.steps = ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
+    return;
+  }
+  for (const c of d.chapters) {
+    const st = c.steps.find((s) => s.id === w.target.stepId) as Record<string, unknown> | undefined;
+    if (!st) continue;
+    for (const k of Object.keys(w.body)) st[k] = mergeInto(MERGED_STEP, k, st[k], w.body[k]);
+  }
+}
+
+/** The step's number in the whole tour, from 1, or 0 when it is not there. */
+export function stepNumber(d: Draft, stepId: string): number {
+  return allSteps(d).findIndex((s) => s.step.id === stepId) + 1;
+}
+
+// ---- Limits, counted as the server counts them ----
+
+export { LIMITS, safeUrl };
+
+/** Characters as the server counts them: Unicode code points. */
+export function codePoints(s: string): number {
+  return Array.from(s).length;
+}
+
+/** Whether a field's new text is within its limit (the server's, counted as it counts). */
+export function fits(s: string, max: number): boolean {
+  return codePoints(s) <= max;
 }

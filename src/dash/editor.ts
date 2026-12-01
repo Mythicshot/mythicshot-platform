@@ -105,8 +105,14 @@ export const EDITOR_WORDS = {
   linkHint: "Use a link that starts with https://.",
 } as const;
 
-/** The accent swatches of the mockup, in its order. */
-export const EDITOR_SWATCHES = ["#6d4ae8", "#2f7df6", "#12a37f", "#e8b84a", "#e5484d"] as const;
+/** The accent swatches of the mockup, in its order, each with its name (NEW, for the owner's yes: the swatches' accessible names). */
+export const EDITOR_SWATCHES = [
+  { colour: "#6d4ae8", name: "Purple" },
+  { colour: "#2f7df6", name: "Blue" },
+  { colour: "#12a37f", name: "Green" },
+  { colour: "#e8b84a", name: "Yellow" },
+  { colour: "#e5484d", name: "Red" },
+] as const;
 
 const w = (s: string) => escapeHtml(s);
 const W = EDITOR_WORDS;
@@ -128,7 +134,7 @@ const TOUR_PANEL = `      <div class="panel" id="panel-tour" role="tabpanel" ari
         <h4>${w(W.look)}</h4>
         <label for="f-style">${w(W.cardStyle)}</label><select id="f-style">${opt("dark", W.dark)}${opt("light", W.light)}${opt("compact", W.compact)}${opt("auto", W.matchViewer)}</select>
         <span class="lbl" id="l-accent">${w(W.accent)}</span>
-        <div class="swatches" role="group" aria-labelledby="l-accent">${EDITOR_SWATCHES.map((c) => `<button type="button" class="sw" data-colour="${c}" aria-label="${c}" aria-pressed="false"></button>`).join("")}<input type="text" class="code" id="f-accent" maxlength="7" autocomplete="off" spellcheck="false" aria-label="${w(W.accentCode)}"></div>
+        <div class="swatches" role="group" aria-labelledby="l-accent">${EDITOR_SWATCHES.map((s) => `<button type="button" class="sw" data-colour="${s.colour}" aria-label="${w(s.name)}" aria-pressed="false"></button>`).join("")}<input type="text" class="code" id="f-accent" maxlength="7" autocomplete="off" spellcheck="false" aria-label="${w(W.accentCode)}"></div>
         <label for="f-hotspot">${w(W.hotspot)}</label><select id="f-hotspot">${opt("pulse", W.pulse)}${opt("dot", W.hotspotDot)}${opt("none", W.none)}</select>
         <label for="f-backdrop">${w(W.backdrop)}</label><select id="f-backdrop">${opt("auto", W.auto)}${opt("pick", W.pickColour)}</select>
         <input type="color" class="colour" id="f-backdrop-colour" aria-label="${w(W.backdrop)}" hidden>
@@ -141,11 +147,11 @@ const TOUR_PANEL = `      <div class="panel" id="panel-tour" role="tabpanel" ari
         <h4>${w(W.coverCard)}</h4>
         <label class="chk"><input type="checkbox" id="f-cover"> ${w(W.showCover)}</label>
         <h4>${w(W.alwaysOn)}</h4>
-        <label for="f-cta-label">${w(W.label)}</label><input type="text" id="f-cta-label" maxlength="48" autocomplete="off">
-        <label for="f-cta-url">${w(W.link)}</label><input type="text" id="f-cta-url" inputmode="url" maxlength="1000" autocomplete="off" spellcheck="false" aria-describedby="f-cta-hint">
+        <label for="f-cta-label">${w(W.label)}</label><input type="text" id="f-cta-label" autocomplete="off">
+        <label for="f-cta-url">${w(W.link)}</label><input type="text" id="f-cta-url" inputmode="url" autocomplete="off" spellcheck="false" aria-describedby="f-cta-hint">
         <p class="muted" id="f-cta-hint" hidden>${w(W.linkHint)}</p>
         <h4>${w(W.endCard)}</h4>
-        <label for="f-end-text">${w(W.text)}</label><input type="text" id="f-end-text" maxlength="400" autocomplete="off">
+        <label for="f-end-text">${w(W.text)}</label><input type="text" id="f-end-text" autocomplete="off">
         <label class="chk"><input type="checkbox" id="f-replay"> ${w(W.replay)}</label>
         <h4>${w(W.autoplay)}</h4>
         <label class="chk"><input type="checkbox" id="f-autoplay"> ${w(W.moveOn)}</label>
@@ -153,6 +159,7 @@ const TOUR_PANEL = `      <div class="panel" id="panel-tour" role="tabpanel" ari
 
 /** The page's body: fixed text only. The script fills the tour's name, its picture and its steps through textContent and safe attributes. */
 const EDITOR_MAIN = `  <p class="message ed-message" id="ed-message" role="status" aria-live="polite" hidden></p>
+  <p class="message ed-message" id="ed-held" role="status" aria-live="polite" hidden><span id="ed-held-text"></span> <a id="ed-held-link" target="_blank" rel="noopener noreferrer"></a></p>
   <p class="hint lock ed-locked" id="ed-locked" hidden><span>${w(W.locked)}</span> <a href="${w(SUBSCRIBE_PATH)}" id="ed-plans">${w(W.plans)}</a></p>
   <div class="ed" id="ed" hidden>
     <div class="ed-top">
@@ -164,7 +171,7 @@ const EDITOR_MAIN = `  <p class="message ed-message" id="ed-message" role="statu
       <button type="button" class="tb primary" id="ed-publish">${w(W.publish)}</button>
     </div>
     <div class="rail" id="ed-rail">
-      <button type="button" class="tool" id="tool-select" aria-pressed="true"><i></i>${w(W.select)}</button>
+      <button type="button" class="tool" id="tool-select"><i></i>${w(W.select)}</button>
       <button type="button" class="tool" id="tool-card"><i></i>${w(W.card)}</button>
       <button type="button" class="tool" id="tool-spot"><i></i>${w(W.spotlight)}</button>
       <button type="button" class="tool" id="tool-text"><i></i>${w(W.text)}</button>

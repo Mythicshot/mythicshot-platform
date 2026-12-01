@@ -1,33 +1,45 @@
 // The tour editor's script (Plan 18, W1), served as /dash/editor.js after the dashboard's shared
 // script, on the page src/dash/editor.ts serves. It reads the tour's id from the address, the
 // draft from GET /api/v1/tours/{id}/draft, and draws the current step with the player's own
-// drawing (src/player/draw.ts) and stage rules, with handles to move the pulse, the spotlight, the
-// card's spot and the notes by pointer or keyboard, and the card's words typed on the card itself.
+// drawing (src/player/draw.ts, src/player/layout.ts) and stage rules: the backdrop, the step's
+// zoom, the spotlight, the notes, the hotspot, the card and the always-on button, with handles to
+// move the pulse, the spotlight, the card's spot and the notes by pointer or keyboard, and the
+// card's words typed on the card itself.
+//
 // Every change goes to the draft through one queue (src/editor/queue.ts): one write at a time,
-// later edits merged, the revision chained. A conflict reads the draft again and says so; a failed
-// save keeps everything on screen and tries again. "Publish changes" uses the existing publish.
+// edits merged, the revision chained, conflicts resolved field by field, failures retried. The
+// rule: an author never loses what they typed without being told exactly what, and is never stuck.
+// Typing is saved once it pauses, and at once when the tab is hidden or left.
+//
+// Drawing: each step's picture is one <img>, made once and reused (the picture route answers
+// no-store, so a new element would download it again); a slider tick, typing, a change of the
+// look or a resize redraws only what lies over the picture, and the strip reuses its pictures.
 //
 // Every request goes through Dash.api (the session, and the anti-forgery header on a change), to
-// this tour's own paths only. Every value from the draft reaches the page through textContent or
-// an attribute set as a value; nothing is parsed as markup. Pictures are only the draft's own
-// addresses, which src/editor/model.ts checks are exactly the app's route for each step.
-import { TourCore, boxOf, cardClassName, cardInfoOf, clickOf, el, holeLook, noteElements, onAccent, placeNotch, rgb, stepCardKids, type Avoid, type CardInfo } from "../player/draw.ts";
-import { createSaver, type Saver, type Target, type Write } from "./queue.ts";
+// this tour's own paths only, with a timeout. Every value from the draft reaches the page through
+// textContent or an attribute set as a value; nothing is parsed as markup.
+import { TourCore, boxOf, cardClassName, cardInfoOf, clickOf, el, holeLook, mix, noteElements, onAccent, placeNotch, rgb, stepCardKids, type Avoid, type CardInfo } from "../player/draw.ts";
+import { ctaCorner, hotspotBox, type Rect } from "../player/layout.ts";
+import { createSaver, keyOf, type Answer, type Dropped, type Hold, type Saver, type Snapshot, type Target, type Write } from "./queue.ts";
 import * as M from "./model.ts";
-import { TEXT, chapterItem, say, stepOfText, thumbItem } from "./view.ts";
+import { TEXT, chapterItem, editable, limitInput, pictureOf, say, stepOfText, thumbItem } from "./view.ts";
+import { CONFLICT, conflictText, controlOf, refusedText } from "./words.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
-type Question = { open(o: Record<string, unknown>): boolean; close(refocus: boolean): void; dismiss(): void; say(text: string): void; busy(on: boolean, button?: string, label?: string): void; isOpen(): boolean; isWorking(): boolean };
+type Question = { open(o: Record<string, unknown>): boolean; close(refocus: boolean): void; dismiss(): void; say(text: string): void; isOpen(): boolean };
 declare const Dash: {
-  api(method: string, path: string, body?: unknown): Promise<DashAnswer>;
+  api(method: string, path: string, body?: unknown, opts?: { timeout?: number; keepalive?: boolean; terms?: "hold" }): Promise<DashAnswer>;
   start(page: (who: unknown) => unknown): void;
   failure(res: unknown): string;
   errorOf(res: unknown): string;
   signedOut(): void;
+  reload(): void;
   question(o: Record<string, unknown>): Question;
 };
 
 const TOUR_PATH = /^\/tours\/(tour_[0-9a-f]{24})\/edit$/;
+/** How long a request may take before it counts as no answer, in milliseconds. */
+const TIMEOUT_MS = 20_000;
 /** How long typing waits before it is saved, in milliseconds. */
 const TYPE_MS = 600;
 /** How far an arrow key moves a mark, in percent of the picture; with Shift, BIG. */
@@ -35,11 +47,16 @@ const NUDGE = 0.5;
 const BIG = 5;
 /** How far a pointer moves before a press becomes a drag, in pixels. */
 const DRAG_PX = 4;
+/** How long a finger rests on a step in the strip before it is picked up to move, in milliseconds. */
+const LONG_PRESS_MS = 450;
 /** The darkening a spotlight gets when the tour had none, as the player's own default. */
 const DEFAULT_DIM = 60;
 const MAX_NOTES = 20;
 /** A publish is driven by at most this many requests, as on the Tours page. */
 const MAX_ROUNDS = 1000;
+/** The largest body sent with keepalive as the page is left (the browser's limit is 64 KB in all). */
+const KEEPALIVE_MAX = 60_000;
+const L = M.LIMITS;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const input = (id: string) => $<HTMLInputElement>(id);
@@ -50,57 +67,88 @@ const tourId = match ? match[1] : "";
 const tourPath = `/api/v1/tours/${tourId}`;
 
 let draft: M.Draft | null = null;
+/** The draft as last read, for the queue's resolve to start from. */
+let lastRead: M.Draft | null = null;
 let currentId = "";
 let saver: Saver | null = null;
-let stopped: "" | "conflict" | "gone" | "plan" | "signed_out" | "refused" = "";
+let closed: "" | "plan" | "gone" = "";
 let everSaved = false;
 let published = false;
+/** Raised by each publish and its cancel, so a cancelled one changes nothing when it ends. */
+let publishRun = 0;
 let publishing = false;
+/** A publish is waiting for the saves to finish (it has not asked the server yet). */
+let publishWaiting = false;
 let tab: "step" | "tour" = "step";
+let leaving = false;
+let dragging = false;
 /** Edits being typed, by the key of what they change: saved once typing pauses. */
 const typing = new Map<string, { target: Target; body: Record<string, unknown>; timer: number }>();
-/** The hint over the picture: one element of the page, moved into each step's frame as it is drawn. */
+/** Resolved when the queue is next idle, or holds. */
+let idleWaiters: (() => void)[] = [];
+/** Each step's picture over the stage and in the strip, made once. */
+const pictures = new Map<string, HTMLImageElement>();
+const thumbs = new Map<string, HTMLCanvasElement>();
+const broken = new Set<string>();
+/** The hint over the picture: one element of the page, moved into each step's frame. */
 let hintEl: HTMLElement | null = null;
 const hint = () => (hintEl ??= $("ed-hint"));
-/** Resolved when the queue is next idle. */
-let idleWaiters: (() => void)[] = [];
 
-// ---- Reading the draft -----------------------------------------------------------------
+// ---- Requests --------------------------------------------------------------------------------
 
-function load(first: boolean): Promise<void> {
-  return Promise.all([Dash.api("GET", `${tourPath}/draft`), first ? Dash.api("GET", "/api/v1/tours") : Promise.resolve(null)]).then(
-    ([res, list]) => {
-      if (res.status === 401) return Dash.signedOut();
-      if (res.status === 402 && Dash.errorOf(res) === "editor_not_in_plan") return locked();
-      if (res.status === 404) return fail(TEXT.gone);
-      const d = res.status === 200 ? M.draftOf(tourId, res.data) : null;
-      if (d === null) return fail(Dash.failure(res));
-      draft = d;
-      if (list !== null) published = isPublished(list);
-      const all = M.allSteps(d);
-      if (!all.some((s) => s.step.id === currentId)) currentId = all.length > 0 ? all[0].step.id : "";
-      if (saver === null) saver = createSaver(tourId, d.revision, hooks);
-      else saver.reset(d.revision);
-      stopped = "";
-      $("ed").hidden = false;
-      fitTop();
-      renderAll();
-      showState();
-    },
-    () => fail(Dash.failure(null)),
+function api(method: string, path: string, body?: unknown): Promise<Answer> {
+  const keepalive = leaving && body !== undefined && JSON.stringify(body).length < KEEPALIVE_MAX;
+  return Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold", ...(keepalive ? { keepalive: true } : {}) }).then(
+    (res) => ({ status: res.status, data: res.data, retryAfter: res.retryAfter }),
+    () => ({ status: 0, data: null }),
   );
 }
 
+// ---- Reading the draft -----------------------------------------------------------------------
+
+/** The draft read again for the queue: its snapshot, or null (a gone tour closes the queue). */
+function readForQueue(): Promise<Snapshot | null> {
+  // What is being typed joins the queue first, so it is checked against the draft with the rest.
+  flushAll();
+  return api("GET", `${tourPath}/draft`).then((res) => {
+    if (res.status === 404) {
+      saver?.close("gone");
+      return null;
+    }
+    const d = res.status === 200 ? M.draftOf(tourId, res.data) : null;
+    if (d === null) return null;
+    lastRead = d;
+    return M.snapshotOf(d);
+  });
+}
+
+function open(): Promise<void> {
+  return Promise.all([api("GET", `${tourPath}/draft`), api("GET", "/api/v1/tours")]).then(([res, list]) => {
+    if (res.status === 401) return Dash.signedOut();
+    if (res.status === 402 && Dash.errorOf(res) === "editor_not_in_plan") return locked();
+    if (res.status === 404) return say($("ed-message"), TEXT.gone);
+    const d = res.status === 200 ? M.draftOf(tourId, res.data) : null;
+    if (d === null) return say($("ed-message"), Dash.failure(res));
+    const all = M.allSteps(d);
+    if (all.length === 0) return say($("ed-message"), TEXT.emptyTour);
+    draft = d;
+    lastRead = d;
+    published = isPublished(list);
+    currentId = all[0].step.id;
+    saver = createSaver(tourId, M.snapshotOf(d), hooks);
+    $("ed").hidden = false;
+    fitTop();
+    renderAll();
+    showState();
+  });
+}
+
 /** Whether the tours list says this tour is published with nothing waiting. */
-function isPublished(list: DashAnswer): boolean {
+function isPublished(list: Answer): boolean {
   const d = list.data as { tours?: unknown } | null;
   if (list.status !== 200 || d === null || typeof d !== "object" || !Array.isArray(d.tours)) return false;
   const t = (d.tours as Record<string, unknown>[]).find((x) => x !== null && typeof x === "object" && x.id === tourId);
   return !!t && t.status === "published" && t.unpublished_changes !== true;
-}
-
-function fail(text: string): void {
-  say($("ed-message"), text);
 }
 
 /** A workspace without a paid plan: the lock line with the way to the plans, and no editor. */
@@ -109,87 +157,158 @@ function locked(): void {
   $("ed-locked").hidden = false;
 }
 
-// ---- Saving ------------------------------------------------------------------------------
+/** After the plan refused a change or the tour is gone: everything visibly read-only, nothing quietly ignored. */
+function readOnly(why: "plan" | "gone"): void {
+  closed = why;
+  dropTyping();
+  const ed = $("ed");
+  ed.classList.add("ro");
+  for (const id of ["ed-rail", "ed-props", "ed-strip", "ed-stage-wrap"]) $(id).setAttribute("inert", "");
+  ed.querySelectorAll<HTMLElement>("[contenteditable]").forEach((e) => e.setAttribute("contenteditable", "false"));
+  $<HTMLButtonElement>("ed-publish").disabled = true;
+  if (publishQ?.isOpen()) publishQ.close(false);
+  showState();
+}
+
+// ---- Saving ------------------------------------------------------------------------------------
+
+/** The part of the tour a dropped change is named by. */
+function partOf(d: M.Draft, t: Target): string {
+  if (t.kind === "settings") return CONFLICT.tour;
+  if (t.kind === "steps") return CONFLICT.order;
+  const n = M.stepNumber(d, t.stepId);
+  return n > 0 ? CONFLICT.step + n : CONFLICT.step.trim();
+}
 
 const hooks = {
-  send: (r: { method: string; path: string; body: Record<string, unknown> }) =>
-    Dash.api(r.method, r.path, r.body).then(
-      (res) => ({ status: res.status, data: res.data }),
-      () => ({ status: 0, data: null }),
-    ),
+  send: (r: { method: string; path: string; body: Record<string, unknown> }) => api(r.method, r.path, r.body),
   wait: (ms: number, then: () => void) => void window.setTimeout(then, ms),
+  read: readForQueue,
   saved: () => {
     everSaved = true;
     published = false;
-    // A message about an earlier change goes once a later one is saved.
-    say($("ed-message"), "");
   },
-  stopped: (why: Exclude<typeof stopped, "">, _w: Write, a: { status: number; data: unknown }) => {
-    stopped = why;
-    if (why === "conflict") {
-      everSaved = false;
-      dropTyping();
-      say($("ed-message"), TEXT.changed);
-      void load(false);
+  resolved: (kept: readonly Write[], dropped: readonly Dropped[]) => {
+    const before = draft;
+    const fresh = lastRead;
+    if (fresh === null) return;
+    // The draft as read again, with every change still on its way put back on it.
+    const d: M.Draft = JSON.parse(JSON.stringify(fresh));
+    for (const w of kept) M.applyWrite(d, w);
+    const parts = before === null ? [] : dropped.map((x) => partOf(before, x.target));
+    draft = d;
+    if (!M.allSteps(d).some((s) => s.step.id === currentId)) currentId = M.allSteps(d)[0]?.step.id ?? "";
+    const text = conflictText(parts);
+    say($("ed-message"), text);
+    if (publishQ?.isOpen()) {
+      // A publish still waiting for the saves stops here: the author sees what changed before publishing it.
+      if (publishWaiting) {
+        publishRun++;
+        publishWaiting = false;
+        publishBusy(false);
+      }
+      publishQ.say(text);
+    }
+    renderAll();
+  },
+  refused: (x: Dropped) => {
+    if (draft === null) return;
+    // What the site refused goes back to what it has.
+    const k = keyOf(x.target);
+    const back: Record<string, unknown> = {};
+    for (const f of x.fields) back[f] = saver?.base(`${k}.${f}`);
+    if (x.fields.length > 0) M.applyWrite(draft, { target: x.target, body: back });
+    const n = x.target.kind === "step" ? M.stepNumber(draft, x.target.stepId) : 0;
+    say($("ed-message"), x.target.kind === "steps" || x.error === undefined || x.error === "" ? Dash.failure(null) : refusedText(controlOf(x.target.kind, x.error, x.fields), n));
+    renderAll();
+  },
+  held: (why: Hold, a: Answer | null) => {
+    if (why === "plan") {
+      if (a !== null && Dash.errorOf(a) === "editor_not_in_plan") locked();
+      else say($("ed-message"), TEXT.ended);
+      readOnly("plan");
     } else if (why === "gone") {
       say($("ed-message"), TEXT.gone);
-    } else if (why === "plan") {
-      if (Dash.errorOf(a) === "editor_not_in_plan") locked();
-      else say($("ed-message"), TEXT.ended);
-    } else if (why === "signed_out") {
-      Dash.signedOut();
-    } else {
-      dropTyping();
-      say($("ed-message"), Dash.failure(a));
-      void load(false);
-    }
+      readOnly("gone");
+    } else if (why === "stale_session") {
+      // Another account signed in in this browser: the dashboard's own way, the page loaded again (the browser asks first while a change waits).
+      Dash.reload();
+    } else if (why === "signed_out") heldLine(TEXT.signedOut, TEXT.signIn, "/signin");
+    else if (why === "terms") heldLine(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
+    wakeWaiters();
     showState();
   },
   state: () => {
-    // After the hooks above, so the line knows why the queue stopped.
     void Promise.resolve().then(showState);
-    // A publish waiting for the saves goes on once they are done, or stopped (it then says so).
-    if (saver !== null && (!saver.busy() || saver.state() === "stopped")) {
-      const w = idleWaiters;
-      idleWaiters = [];
-      w.forEach((f) => f());
-    }
+    if (saver !== null && (!saver.busy() || saver.state() === "held" || saver.state() === "stopped" || saver.state() === "closed")) wakeWaiters();
   },
 };
 
-/** The saved/saving line under the tour's name, and Try again while the saves stopped for failures. */
-function showState(): void {
-  const line = $("ed-state");
-  const retry = $("ed-retry");
-  retry.hidden = true;
-  line.classList.remove("bad");
-  const st = saver?.state() ?? "idle";
-  let text = "";
-  if (typing.size > 0 || st === "saving") text = TEXT.saving;
-  else if (st === "retrying") text = TEXT.retrying;
-  else if (st === "stopped" && stopped === "") {
-    text = TEXT.notSaved;
-    line.classList.add("bad");
-    retry.textContent = TEXT.tryAgain;
-    retry.hidden = false;
-  } else if (st === "idle" && published) text = TEXT.published;
-  else if (st === "idle" && everSaved) text = TEXT.saved;
-  line.textContent = text;
+function wakeWaiters(): void {
+  const w = idleWaiters;
+  idleWaiters = [];
+  w.forEach((f) => f());
 }
 
-function keyOf(t: Target): string {
-  return t.kind === "step" ? `step:${t.stepId}` : t.kind === "steps" ? `steps:${t.chapterId}` : "settings";
+/** The line for a held queue, with its link in a new tab; saving goes on when the person is back. */
+function heldLine(text: string, link: string, href: string): void {
+  $("ed-held-text").textContent = text;
+  const a = $<HTMLAnchorElement>("ed-held-link");
+  a.textContent = link;
+  a.setAttribute("href", href);
+  $("ed-held").hidden = false;
+}
+
+/** Back on the page (its tab shown again, or focused): a held queue tries again. */
+function resume(): void {
+  if (saver === null) return;
+  const why = saver.why();
+  if (why === "signed_out" || why === "terms" || why === "failures") {
+    $("ed-held").hidden = true;
+    saver.retry();
+  }
+}
+
+let shownState = "";
+/** The saved/saving line under the tour's name, changed only when its words change; Try again while the saves hold. */
+function showState(): void {
+  const st = saver?.state() ?? "idle";
+  const why = saver?.why() ?? "";
+  let text = "";
+  let bad = false;
+  if (closed !== "") text = "";
+  else if (st === "stopped") {
+    text = TEXT.notSaved;
+    bad = true;
+  } else if (st === "held") {
+    text = TEXT.notSaved;
+    bad = true;
+  } else if (typing.size > 0 || st === "saving") text = TEXT.saving;
+  else if (st === "retrying") text = TEXT.retrying;
+  else if (published) text = TEXT.published;
+  else if (everSaved) text = TEXT.saved;
+  const key = text + "|" + bad + "|" + why;
+  if (key === shownState) return;
+  shownState = key;
+  const line = $("ed-state");
+  line.textContent = text;
+  line.classList.toggle("bad", bad);
+  const retry = $("ed-retry");
+  retry.textContent = TEXT.tryAgain;
+  retry.hidden = !(st === "stopped" || (st === "held" && why !== "stale_session"));
 }
 
 /** Sends a change now (merged into what waits), or once typing pauses. */
-function change(target: Target, body: Record<string, unknown>, typed = false): void {
-  if (saver === null || stopped === "gone" || stopped === "plan") return;
+function change(target: Target, body: Record<string, unknown>, opts: { typed?: boolean; after?: string[]; paced?: boolean } = {}): void {
+  if (saver === null || closed !== "") return;
   published = false;
+  // A message about an earlier change goes with the next one.
+  say($("ed-message"), "");
   const key = keyOf(target);
   const held = typing.get(key);
-  if (typed) {
+  if (opts.typed) {
     if (held) window.clearTimeout(held.timer);
-    const merged = { ...(held?.body ?? {}), ...body };
+    const merged = held ? mergeTyped(target, held.body, body) : { ...body };
     typing.set(key, { target, body: merged, timer: window.setTimeout(() => flush(key), TYPE_MS) });
     showState();
     return;
@@ -197,10 +316,21 @@ function change(target: Target, body: Record<string, unknown>, typed = false): v
   if (held) {
     window.clearTimeout(held.timer);
     typing.delete(key);
-    body = { ...held.body, ...body };
+    saver.add({ target, body: held.body });
   }
-  saver.add({ target, body });
+  saver.add({ target, body, ...(opts.after ? { after: opts.after } : {}), ...(opts.paced ? { paced: true } : {}) });
   showState();
+}
+
+/** Typing merged as the queue merges: the card's parts one level. */
+function mergeTyped(t: Target, a: Record<string, unknown>, b: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...a };
+  for (const k of Object.keys(b)) {
+    const x = a[k];
+    const y = b[k];
+    out[k] = t.kind === "step" && k === "card" && x !== null && typeof x === "object" && y !== null && typeof y === "object" ? { ...x, ...y } : y;
+  }
+  return out;
 }
 
 function flush(key: string): void {
@@ -216,22 +346,32 @@ function flushAll(): void {
   [...typing.keys()].forEach(flush);
 }
 
-function dropTyping(): void {
-  typing.forEach((t) => window.clearTimeout(t.timer));
-  typing.clear();
+function dropTyping(key?: string): void {
+  for (const [k, t] of typing) {
+    if (key !== undefined && k !== key) continue;
+    window.clearTimeout(t.timer);
+    typing.delete(k);
+  }
 }
 
 type StepChange = Partial<Pick<M.Step, "click" | "spotlight" | "notes" | "card" | "advance" | "zoom">>;
 
-function editStep(st: M.Step, c: StepChange, typed = false): void {
+function editStep(st: M.Step, c: StepChange, opts: { typed?: boolean; after?: string[]; paced?: boolean } = {}): void {
   Object.assign(st, c);
-  change({ kind: "step", stepId: st.id }, { ...c }, typed);
+  change({ kind: "step", stepId: st.id }, { ...c }, opts);
+}
+
+/** A part of a step's card (where it points, sits, its label): only that part is sent, the server merging it into the card it has. */
+function editCard(st: M.Step, part: Partial<M.Card>, opts: { typed?: boolean; paced?: boolean } = {}): void {
+  if (st.card === null) return;
+  st.card = { ...st.card, ...part };
+  change({ kind: "step", stepId: st.id }, { card: part }, opts);
 }
 
 function editSettings(c: Partial<M.Settings>, typed = false): void {
   if (draft === null) return;
   Object.assign(draft.settings, c);
-  change({ kind: "settings" }, { ...c }, typed);
+  change({ kind: "settings" }, { ...c }, { typed });
 }
 
 function setSteps(ch: M.Chapter, steps: M.Step[]): void {
@@ -240,14 +380,14 @@ function setSteps(ch: M.Chapter, steps: M.Step[]): void {
   change({ kind: "steps", chapterId: ch.id }, { steps: steps.map((s) => s.id), known });
 }
 
-/** Resolves once nothing is waiting or in flight (or the queue stopped). */
+/** Resolves once nothing is waiting or in flight, or the queue holds. */
 function whenIdle(): Promise<void> {
   flushAll();
-  if (saver === null || !saver.busy() || saver.state() === "stopped") return Promise.resolve();
+  if (saver === null || !saver.busy() || saver.state() === "held" || saver.state() === "stopped" || saver.state() === "closed") return Promise.resolve();
   return new Promise((resolve) => idleWaiters.push(resolve));
 }
 
-// ---- The current step ----------------------------------------------------------------------
+// ---- The current step ---------------------------------------------------------------------------
 
 function located(): { chapter: M.Chapter; step: M.Step; at: number; index: number; total: number } | null {
   if (draft === null) return null;
@@ -262,7 +402,7 @@ function scheme(style: M.Theme["card_style"]): "dark" | "light" {
   return style === "dark" ? "dark" : "light";
 }
 
-// ---- Drawing --------------------------------------------------------------------------------
+// ---- Drawing ---------------------------------------------------------------------------------------
 
 function renderAll(): void {
   if (draft === null) return;
@@ -273,17 +413,26 @@ function renderAll(): void {
   renderStage();
 }
 
-/** The stage's parts for the current step, kept to move them while dragging without drawing again. */
+/** The stage of the current step, kept to redraw what lies over the picture without making it again. */
 let parts: {
+  stepId: string;
+  size: { w: number; h: number };
   root: HTMLElement;
   stage: HTMLElement;
-  card: HTMLElement;
+  frame: HTMLElement;
+  view: HTMLElement;
+  shot: HTMLElement;
+  dim: HTMLElement;
+  hole: HTMLElement;
+  layer: HTMLElement;
   ring: HTMLButtonElement;
   spot: HTMLButtonElement;
   aim: HTMLButtonElement;
-  hole: HTMLElement;
-  dim: HTMLElement;
-  size: { w: number; h: number };
+  bar: HTMLElement;
+  fill: HTMLElement;
+  cta: HTMLElement;
+  card: HTMLElement;
+  zoom: { k: number; tx: number; ty: number };
 } | null = null;
 
 function fit(st: M.Step): { w: number; h: number } {
@@ -296,7 +445,56 @@ function fit(st: M.Step): { w: number; h: number } {
   return { w: Math.max(1, Math.floor(st.width * k)), h: Math.max(1, Math.floor(st.height * k)) };
 }
 
-function renderStage(): void {
+/** The step's picture: one element per step, made once and moved into the stage when it is the current step. */
+function pictureFor(st: M.Step): HTMLImageElement {
+  let img = pictures.get(st.id);
+  if (!img) {
+    const made = pictureOf(st.image, "dp-shot", () => {
+      broken.add(st.id);
+      thumbs.get(st.id)?.classList.add("gone");
+      if (currentId === st.id) renderStage(true);
+    });
+    made.addEventListener("load", () => paintThumb(st.id));
+    pictures.set(st.id, made);
+    img = made;
+  }
+  return img;
+}
+
+/** The step's picture over the stage, or the player's placeholder when it could not be loaded. */
+function shotOf(st: M.Step): HTMLElement {
+  return broken.has(st.id) ? el("div", "dp-missing", TEXT.missing) : pictureFor(st);
+}
+
+/** The step's picture in the strip: a small drawing of the same picture, so the strip downloads nothing of its own. */
+function thumbOf(st: M.Step): HTMLCanvasElement {
+  let c = thumbs.get(st.id);
+  if (!c) {
+    c = el("canvas", "thumb");
+    c.width = 96;
+    c.height = 60;
+    c.setAttribute("aria-hidden", "true");
+    thumbs.set(st.id, c);
+    pictureFor(st);
+    paintThumb(st.id);
+  }
+  return c;
+}
+
+/** Draws a step's picture into its strip drawing, cropped to fill it, once the picture has loaded. */
+function paintThumb(stepId: string): void {
+  const img = pictures.get(stepId);
+  const c = thumbs.get(stepId);
+  const g = c?.getContext("2d");
+  if (!img || !c || !g || !img.complete || img.naturalWidth === 0) return;
+  const k = Math.max(c.width / img.naturalWidth, c.height / img.naturalHeight);
+  const w = img.naturalWidth * k;
+  const h = img.naturalHeight * k;
+  g.drawImage(img, (c.width - w) / 2, (c.height - h) / 2, w, h);
+}
+
+/** Makes the stage for the current step when the step or the room changed (or `again`); then redraws what lies over it. */
+function renderStage(again = false): void {
   const wrap = $("ed-stage-wrap");
   const here = located();
   if (draft === null || here === null) {
@@ -305,126 +503,167 @@ function renderStage(): void {
     return;
   }
   const st = here.step;
-  const s = draft.settings;
-  const accent = TourCore.color(s.theme.accent, "#5dcaa5");
+  const size = fit(st);
+  if (again || parts === null || parts.stepId !== st.id || parts.size.w !== size.w || parts.size.h !== size.h) build(st, size);
+  refresh();
+}
+
+function build(st: M.Step, size: { w: number; h: number }): void {
   const root = el("div", "dp");
-  root.dataset.scheme = scheme(s.theme.card_style);
-  root.style.setProperty("--accent", accent);
-  root.style.setProperty("--on-accent", onAccent(accent));
-  root.style.setProperty("--accent-soft", "rgba(" + rgb(accent).join(", ") + ", .2)");
   const stage = el("div", "dp-stage");
   const frame = el("div", "dp-frame");
   const view = el("div", "dp-view");
-  const size = fit(st);
-  const shot = el("img", "dp-shot");
-  shot.alt = stepOfText(here.index + 1, here.total);
-  shot.decoding = "async";
-  shot.draggable = false;
+  const shot = shotOf(st);
   shot.style.width = size.w + "px";
   shot.style.height = size.h + "px";
-  shot.setAttribute("src", st.image);
-
-  // The spotlight's darkening and hole, as the player draws them.
   const dim = el("div", "dp-dim");
   const hole = el("div", "dp-hole");
   dim.append(hole);
-  const box = boxOf(st);
-  dim.hidden = box === null;
-  if (box !== null) {
-    holeLook(hole, box, s.theme.spotlight_soft, (s.spotlight_dim ?? DEFAULT_DIM) / 100);
-    dim.classList.add("on");
-  }
-
-  // The notes, as the player draws them, each one typed on and moved here.
   const layer = el("div", "dp-layer");
-  const notes = noteElements(st);
-  layer.append(notes.shapes, ...notes.texts.map((t) => t.el));
-  notes.texts.forEach((t) => noteHandle(st, t.index, t.el));
-
   // The pulse: the player's hotspot, a handle here.
   const ring = el("button", "dp-ring");
   ring.type = "button";
   ring.setAttribute("aria-label", TEXT.pulse);
-  ring.classList.toggle("pulse", s.theme.hotspot === "pulse");
-  ring.classList.toggle("ed-ghost", s.theme.hotspot === "none");
-  ring.hidden = st.click === null;
-  if (st.click !== null) {
-    ring.style.left = st.click.x + "%";
-    ring.style.top = st.click.y + "%";
-  }
-
   const spot = el("button", "ed-spot");
   spot.type = "button";
   spot.setAttribute("aria-label", TEXT.spotlight);
   spot.setAttribute("aria-keyshortcuts", "Alt+ArrowRight Alt+ArrowDown Delete");
   spot.append(el("span", "ed-grip"));
-  spot.hidden = st.spotlight === null;
-  placeSpot(spot, st.spotlight);
-
   const aim = el("button", "ed-aim");
   aim.type = "button";
   aim.setAttribute("aria-label", TEXT.spot);
-  placeAim(aim, st);
-
-  view.append(shot, dim, layer, ring);
+  view.append(shot, dim, layer, ring, spot, aim);
   const bar = el("div", "dp-bar");
   const fill = el("div", "dp-bar-fill");
   bar.append(fill);
-  bar.hidden = !s.theme.progress_bar;
   bar.setAttribute("aria-hidden", "true");
-  fill.style.transform = `scaleX(${(here.at + 1) / here.chapter.steps.length})`;
-  frame.append(view, bar, spot, aim, hint());
-
-  const card = buildCard(st, here.at, here.chapter.steps.length);
+  // The always-on button, as the player shows it in a corner of the picture; not a link here.
+  const cta = el("span", "dp-cta");
+  cta.setAttribute("aria-hidden", "true");
+  frame.append(view, bar, cta, hint());
+  const card = el("div", "dp-card");
   stage.append(frame, card);
   root.append(stage);
-  wrap.replaceChildren(root);
-  parts = { root, stage, card, ring, spot, aim, hole, dim, size };
+  $("ed-stage-wrap").replaceChildren(root);
+  parts = { stepId: st.id, size, root, stage, frame, view, shot, dim, hole, layer, ring, spot, aim, bar, fill, cta, card, zoom: { k: 1, tx: 0, ty: 0 } };
 
-  pointHandle(ring, () => st.click, (p, done) => {
-    st.click = p;
-    ring.style.left = p.x + "%";
-    ring.style.top = p.y + "%";
+  pointHandle(ring, () => current()?.click ?? null, (p, done) => {
+    const s = current();
+    if (s === null) return;
+    s.click = p;
+    placeMarks();
     placeCard();
     if (done) {
-      editStep(st, { click: p });
+      editStep(s, { click: p });
       renderStepPanel();
     }
   });
-  pointHandle(aim, () => st.card?.point ?? null, (p, done) => {
-    if (st.card === null) return;
-    st.card = { ...st.card, point: p };
-    placeAim(aim, st);
+  pointHandle(aim, () => current()?.card?.point ?? null, (p, done) => {
+    const s = current();
+    if (s === null || s.card === null) return;
+    s.card = { ...s.card, point: p };
+    placeMarks();
     placeCard();
-    if (done) editStep(st, { card: st.card });
+    if (done) editCard(s, { point: p });
   });
-  spotHandle(st, spot);
-  cardHandle(st, card);
+  spotHandle(spot);
+  cardHandle(card);
+}
+
+const current = (): M.Step | null => located()?.step ?? null;
+
+/** Redraws everything that lies over the picture, keeping the picture itself. */
+function refresh(): void {
+  const here = located();
+  if (draft === null || here === null || parts === null) return;
+  const st = here.step;
+  const s = draft.settings;
+  const p = parts;
+  const sc = scheme(s.theme.card_style);
+  const accent = TourCore.color(s.theme.accent, "#5dcaa5");
+  p.root.dataset.scheme = sc;
+  p.root.style.setProperty("--accent", accent);
+  p.root.style.setProperty("--on-accent", onAccent(accent));
+  p.root.style.setProperty("--accent-soft", "rgba(" + rgb(accent).join(", ") + ", .2)");
+  // The backdrop, as the player draws it: the tour's colour, or a calm tint of its page colour toward the accent.
+  $("ed-canvas").style.background = s.theme.backdrop === "auto" ? mix(sc === "light" ? "#eeede8" : "#131518", accent, 0.06) : s.theme.backdrop;
+  if (p.shot instanceof HTMLImageElement) p.shot.alt = stepOfText(here.index + 1, here.total);
+  // The notes, as the player draws them; kept while one is typed on.
+  const typingNote = p.layer.contains(document.activeElement);
+  if (!typingNote) {
+    const notes = noteElements(st);
+    p.layer.replaceChildren(notes.shapes, ...notes.texts.map((t) => t.el));
+    notes.texts.forEach((t) => noteHandle(st, t.index, t.el));
+  }
+  p.ring.classList.toggle("pulse", s.theme.hotspot === "pulse");
+  p.ring.classList.toggle("ed-ghost", s.theme.hotspot === "none");
+  p.bar.hidden = !s.theme.progress_bar;
+  p.fill.style.transform = `scaleX(${(here.at + 1) / here.chapter.steps.length})`;
+  p.cta.hidden = s.cta === null;
+  if (s.cta !== null && p.cta.textContent !== s.cta.label) p.cta.textContent = s.cta.label;
+  // The card, made again unless it is being typed on.
+  if (!p.card.contains(document.activeElement)) fillCard(st, here.at, here.chapter.steps.length);
+  placeMarks();
   placeCard();
 }
 
-function placeSpot(spot: HTMLElement, b: M.Box | null): void {
-  if (b === null) return;
-  spot.style.left = b.x + "%";
-  spot.style.top = b.y + "%";
-  spot.style.width = b.w + "%";
-  spot.style.height = b.h + "%";
+/** The step's zoom, as the player computes it (TourCore.zoomOffset), held still while a mark is dragged. */
+function zoomOf(st: M.Step, sz: { w: number; h: number }): { k: number; tx: number; ty: number } {
+  if (draft === null) return { k: 1, tx: 0, ty: 0 };
+  const z = draft.settings.zoom;
+  const on = st.zoom === true || (st.zoom !== false && z.enabled);
+  const b = boxOf(st);
+  const f = b ? [b[0] + b[2] / 2, b[1] + b[3] / 2] : clickOf(st);
+  if (!on || !f) return { k: 1, tx: 0, ty: 0 };
+  const k = TourCore.num(z.percent, 105, 140, 118) / 100;
+  const o = TourCore.zoomOffset(sz.w, sz.h, (f[0] / 100) * sz.w, (f[1] / 100) * sz.h, k);
+  return { k, tx: o.tx, ty: o.ty };
 }
 
-function placeAim(aim: HTMLElement, st: M.Step): void {
-  const p = st.card !== null && st.card.anchor === "point" ? st.card.point : null;
-  aim.hidden = p === null;
-  if (p !== null) {
-    aim.style.left = p.x + "%";
-    aim.style.top = p.y + "%";
+/** The spotlight, the pulse and the card's spot where the step has them. */
+function placeMarks(): void {
+  const st = current();
+  if (draft === null || st === null || parts === null) return;
+  const p = parts;
+  if (!dragging) {
+    p.zoom = zoomOf(st, p.size);
+    p.view.style.transform = `translate(${p.zoom.tx}px, ${p.zoom.ty}px) scale(${p.zoom.k})`;
+  }
+  const b = boxOf(st);
+  p.dim.hidden = b === null;
+  p.spot.hidden = st.spotlight === null;
+  if (b !== null && st.spotlight !== null) {
+    holeLook(p.hole, b, draft.settings.theme.spotlight_soft, (draft.settings.spotlight_dim ?? DEFAULT_DIM) / 100);
+    p.dim.classList.add("on");
+    p.spot.style.left = st.spotlight.x + "%";
+    p.spot.style.top = st.spotlight.y + "%";
+    p.spot.style.width = st.spotlight.w + "%";
+    p.spot.style.height = st.spotlight.h + "%";
+  }
+  p.ring.hidden = st.click === null;
+  if (st.click !== null) {
+    p.ring.style.left = st.click.x + "%";
+    p.ring.style.top = st.click.y + "%";
+  }
+  const pt = st.card !== null && st.card.anchor === "point" ? st.card.point : null;
+  p.aim.hidden = pt === null;
+  if (pt !== null) {
+    p.aim.style.left = pt.x + "%";
+    p.aim.style.top = pt.y + "%";
   }
 }
 
+/** Card typing that waits: a card whose words are all gone stays (where it points, sits and its label) while it has the focus. */
+const emptied = new Set<string>();
+
 /** The card the player shows for the step, its words typed on in place; an empty one to type on when the step has none. */
-function buildCard(st: M.Step, at: number, n: number): HTMLElement {
-  const s = draft!.settings;
+function fillCard(st: M.Step, at: number, n: number): void {
+  if (draft === null || parts === null) return;
+  const card = parts.card;
+  const s = draft.settings;
   const has = st.card !== null;
   const info: CardInfo = has ? cardInfoOf(st) : { title: "", body: "", next: TEXT.next, point: clickOf(st), picked: false, placement: "auto", caption: false };
+  if (st.card !== null && emptied.has(st.id)) Object.assign(info, { title: "", body: "" });
   const compact = s.theme.card_style === "compact" && has;
   const back = el("button", "dp-c-back", TEXT.back);
   back.type = "button";
@@ -433,17 +672,14 @@ function buildCard(st: M.Step, at: number, n: number): HTMLElement {
   back.setAttribute("aria-hidden", "true");
   const count = el("span", "dp-c-count", `${at + 1}${TEXT.count}${n}`);
   const next = el("span", "dp-c-next", info.next);
-  const kids = stepCardKids(info, back, count, next, compact);
-  const card = el("div", "dp-card");
+  card.replaceChildren(...stepCardKids(info, back, count, next, compact));
   card.setAttribute("role", "group");
   card.setAttribute("aria-label", TEXT.card);
   card.tabIndex = 0;
   card.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown ArrowLeft ArrowRight");
-  card.replaceChildren(...kids);
   let title = card.querySelector<HTMLElement>(".dp-c-title");
   let body = card.querySelector<HTMLElement>(".dp-c-body");
   if (!compact) {
-    // Both are there to type on, even while empty.
     const foot = card.querySelector(".dp-c-foot");
     if (title === null) {
       title = el("div", "dp-c-title");
@@ -456,68 +692,72 @@ function buildCard(st: M.Step, at: number, n: number): HTMLElement {
   }
   const palette = s.theme.card_style === "compact" ? "light" : scheme(s.theme.card_style);
   card.className = cardClassName(compact ? "compact" : "guide", palette, false) + " in" + (has ? "" : " ed-empty");
-  const cardOf = (c: Partial<M.Card>) => M.cardWith(st.card, st.click, c);
-  if (title !== null && !compact) {
-    editable(title, TEXT.title, false, () => st.card?.title ?? "", (v) => {
-      editStep(st, { card: cardOf({ title: v }) }, true);
-      placeCard();
-    });
-  }
-  if (body !== null) {
-    editable(body, TEXT.text, true, () => st.card?.body ?? "", (v) => {
-      editStep(st, { card: cardOf({ body: v }) }, true);
-      placeCard();
-    });
-  }
-  editable(next, TEXT.label, false, () => st.card?.next_label ?? TEXT.next, (v) => {
-    if (st.card === null) return;
-    editStep(st, { card: cardOf({ next_label: v }) }, true);
-    placeCard();
-  });
-  return card;
-}
-
-/**
- * An element of the card or a note typed on in place: plain text only (the browser's own
- * plain-text editing where it has it), its words read back as text. A card body shows its
- * bold parts and is typed on as written, with its ** markers.
- */
-function editable(e: HTMLElement, label: string, multi: boolean, raw: () => string, put: (v: string) => void, after?: () => void): void {
-  e.setAttribute("contenteditable", "plaintext-only");
-  if (e.contentEditable !== "plaintext-only") e.setAttribute("contenteditable", "true");
-  e.setAttribute("role", "textbox");
-  e.setAttribute("aria-label", label);
-  if (multi) e.setAttribute("aria-multiline", "true");
-  e.spellcheck = true;
-  e.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-  e.addEventListener("focus", () => {
-    if (e.textContent !== raw()) e.textContent = raw();
-  });
-  e.addEventListener("keydown", (ev) => {
-    ev.stopPropagation();
-    if (ev.key === "Enter" && !multi) {
-      ev.preventDefault();
-      e.blur();
-    }
-    if (ev.key === "Escape") e.blur();
-  });
-  e.addEventListener("input", () => put(e.innerText.replace(/\n$/, "")));
-  e.addEventListener("blur", () => {
-    if (after) after();
-    else window.setTimeout(() => {
-      // Drawn again once the focus has settled elsewhere, unless it moved to another part being typed on.
-      const a = document.activeElement as HTMLElement | null;
-      if (!(a && a.isContentEditable && parts?.card.contains(a))) renderStage();
+  const blurCard = () =>
+    window.setTimeout(() => {
+      if (card.contains(document.activeElement)) return;
+      cardLeft(st);
+      refresh();
     }, 0);
-  });
+  if (title !== null && !compact) editable(title, { label: TEXT.title, multi: false, max: L.cardTitle, raw: () => (emptied.has(st.id) ? "" : st.card?.title ?? ""), put: (v) => cardText(st, "title", v, title!, body), blur: blurCard });
+  if (body !== null) editable(body, { label: TEXT.text, multi: true, max: L.cardBody, raw: () => (emptied.has(st.id) ? "" : st.card?.body ?? ""), put: (v) => cardText(st, "body", v, title, body!), blur: blurCard });
+  editable(next, { label: TEXT.label, multi: false, max: L.nextLabel, raw: () => st.card?.next_label ?? TEXT.next, put: (v) => cardLabel(st, v), blur: blurCard });
 }
 
-/** Where the card sits, as the player places it: clear of the spotlight or the spot it points at, docked under a picture too small. */
-function placeCard(): void {
+/** A card's title or body typed: only that part is sent (the server merges it into the card it has); a card is made whole the first time. */
+function cardText(st: M.Step, f: "title" | "body", v: string, title: HTMLElement | null, body: HTMLElement | null): void {
+  const otherEl = f === "title" ? body : title;
+  const other = otherEl !== null ? (otherEl.innerText ?? otherEl.textContent ?? "").trim() : "";
+  const text = f === "title" ? M.oneLine(v, L.cardTitle) : M.multiLine(v, L.cardBody);
+  placeCard();
+  if (text.trim() === "" && other === "") {
+    // Every word gone while it is typed on: the card stays as it is until the card is left.
+    emptied.add(st.id);
+    dropTyping(`step:${st.id}`);
+    showState();
+    return;
+  }
+  const wasEmptied = emptied.delete(st.id);
+  const onServer = saver?.base(`step:${st.id}.card`) ?? null;
+  if (st.card === null) {
+    const made = M.cardWith(null, st.click, { [f]: text });
+    if (made !== null) editStep(st, { card: made }, { typed: true });
+    return;
+  }
+  st.card = { ...st.card, [f]: text };
+  if (wasEmptied) st.card = { ...st.card, [f === "title" ? "body" : "title"]: f === "title" ? M.multiLine(other, L.cardBody) : M.oneLine(other, L.cardTitle) };
+  const partOnly = onServer !== null && !wasEmptied;
+  change({ kind: "step", stepId: st.id }, { card: partOnly ? { [f]: text } : { ...st.card } }, { typed: true });
+}
+
+function cardLabel(st: M.Step, v: string): void {
+  if (st.card === null) return;
+  const label = M.oneLine(v, L.nextLabel);
+  placeCard();
+  if (label.trim() === "") return;
+  editCard(st, { next_label: label }, { typed: true });
+}
+
+/** The card left: every word gone removes it, once; an empty label is "Next" again. */
+function cardLeft(st: M.Step): void {
+  if (st.card === null) return;
+  if (emptied.has(st.id)) {
+    emptied.delete(st.id);
+    dropTyping(`step:${st.id}`);
+    editStep(st, { card: null });
+    renderStepPanel();
+    renderStrip();
+    return;
+  }
+  if (st.card.next_label.trim() === "") editCard(st, { next_label: TEXT.next });
+  flush(`step:${st.id}`);
+}
+
+/** Where the card sits, as the player places it after the zoom: clear of the spotlight or the spot it points at, docked under a picture too small; and the always-on button in a free corner. */
+function placeCard(dock = false): void {
   const here = located();
-  if (parts === null || here === null) return;
+  if (parts === null || here === null || draft === null) return;
   const st = here.step;
-  const { card, stage, size } = parts;
+  const { card, stage, size, zoom: z } = parts;
   const W = size.w;
   const H = size.h;
   const compact = card.classList.contains("compact");
@@ -528,7 +768,7 @@ function placeCard(): void {
   const info = st.card !== null ? cardInfoOf(st) : null;
   const point = info?.point ?? clickOf(st);
   const b = boxOf(st);
-  const at = (px: number, py: number): [number, number] => [(px / 100) * W, (py / 100) * H];
+  const at = (px: number, py: number): [number, number] => [(px / 100) * W * z.k + z.tx, (py / 100) * H * z.k + z.ty];
   let avoid: Avoid | null = null;
   if (b) {
     const p0 = at(b[0], b[1]);
@@ -539,18 +779,19 @@ function placeCard(): void {
     avoid = { x0: Math.max(0, p[0] - 22), y0: Math.max(0, p[1] - 22), x1: Math.min(W, p[0] + 22), y1: Math.min(H, p[1] + 22) };
   }
   if (avoid && !(avoid.x1 > avoid.x0 && avoid.y1 > avoid.y0)) avoid = null;
-  const aim = avoid && info?.picked && info.point ? { x: (info.point[0] / 100) * W, y: (info.point[1] / 100) * H } : null;
+  let aim: { x: number; y: number } | null = null;
+  if (avoid && info?.picked && info.point) {
+    const a = at(info.point[0], info.point[1]);
+    if (a[0] >= 0 && a[0] <= W && a[1] >= 0 && a[1] <= H) aim = { x: a[0], y: a[1] };
+  }
   let x = 8;
   let y = 8;
   let side: string;
   if (compact) {
     side = "bottom";
     y = H - h - 8;
-  } else {
-    const p = TourCore.placeCard(W, H, w, h, avoid, info?.placement ?? "auto", aim ?? undefined);
-    ({ x, y, side } = p);
-  }
-  if (h > H - 16) side = "docked";
+  } else ({ x, y, side } = TourCore.placeCard(W, H, w, h, avoid, info?.placement ?? "auto", aim ?? undefined));
+  if (h > H - 16 || dock) side = "docked";
   if (side === "docked") {
     card.style.width = W + "px";
     h = card.offsetHeight;
@@ -562,26 +803,40 @@ function placeCard(): void {
   card.style.top = Math.round(y) + "px";
   card.classList.toggle("docked", side === "docked");
   placeNotch(card, side, avoid, aim, x, y, w, h);
+  if (!dock) placeCta(side === "docked" ? null : { x0: x, y0: y, x1: x + w, y1: y + h }, avoid);
 }
 
-// ---- Handles ------------------------------------------------------------------------------
+/** The always-on button in its corner, as the player chooses it (layout.ts, ctaCorner); the card docks when no corner is free of it. */
+function placeCta(cardBox: Rect | null, avoid: Avoid | null): void {
+  const st = current();
+  if (parts === null || st === null || parts.cta.hidden) return;
+  const { cta, size, zoom: z } = parts;
+  const c = clickOf(st);
+  const hot = c ? hotspotBox((c[0] / 100) * size.w * z.k + z.tx, (c[1] / 100) * size.h * z.k + z.ty, z.k) : null;
+  const inset = window.matchMedia("(max-width: 640px)").matches ? 9 : 12;
+  let corner = ctaCorner(size.w, size.h, cta.offsetWidth, cta.offsetHeight, inset, cardBox, [hot, avoid]);
+  if (corner === null) {
+    placeCard(true);
+    corner = ctaCorner(size.w, size.h, cta.offsetWidth, cta.offsetHeight, inset, null, [hot, avoid]) ?? { left: false, bottom: false };
+  }
+  cta.classList.toggle("left", corner.left);
+  cta.classList.toggle("bottom", corner.bottom);
+}
 
-/** The pointer's place over the picture, in percent, kept on it. */
+// ---- Handles --------------------------------------------------------------------------------------
+
+/** The pointer's place over the picture, in percent, kept on it (the zoom included: the picture's own box). */
 function pctAt(ev: PointerEvent): M.Point | null {
-  const img = parts?.root.querySelector<HTMLElement>(".dp-shot");
-  if (!img) return null;
-  const r = img.getBoundingClientRect();
+  if (parts === null) return null;
+  const r = parts.shot.getBoundingClientRect();
   if (r.width === 0 || r.height === 0) return null;
   return { x: M.clampPct(((ev.clientX - r.left) / r.width) * 100), y: M.clampPct(((ev.clientY - r.top) / r.height) * 100) };
 }
 
-/**
- * A press that becomes a drag once the pointer moves: move(dx, dy, at) in percent of the
- * picture as it goes, end(moved) when it is let go.
- */
-function dragging(e: HTMLElement, move: (dx: number, dy: number, at: M.Point) => void, end: (moved: boolean) => void, startIf: (ev: PointerEvent) => boolean = () => true): void {
+/** A press that becomes a drag once the pointer moves: move(dx, dy, at) in percent of the picture as it goes, end(moved) when it is let go. */
+function draggable(e: HTMLElement, move: (dx: number, dy: number, at: M.Point) => void, end: (moved: boolean) => void, startIf: (ev: PointerEvent) => boolean = () => true): void {
   e.addEventListener("pointerdown", (ev) => {
-    if (ev.button !== 0 || !startIf(ev)) return;
+    if (ev.button !== 0 || closed !== "" || !startIf(ev)) return;
     const start = pctAt(ev);
     if (start === null) return;
     const sx = ev.clientX;
@@ -592,7 +847,7 @@ function dragging(e: HTMLElement, move: (dx: number, dy: number, at: M.Point) =>
       if (!moved && Math.hypot(m.clientX - sx, m.clientY - sy) < DRAG_PX) return;
       if (!moved) {
         moved = true;
-        // A drag is never a focus or a selection of text.
+        dragging = true;
         m.preventDefault();
       }
       const p = pctAt(m);
@@ -602,6 +857,7 @@ function dragging(e: HTMLElement, move: (dx: number, dy: number, at: M.Point) =>
       e.removeEventListener("pointermove", onMove);
       e.removeEventListener("pointerup", onUp);
       e.removeEventListener("pointercancel", onUp);
+      dragging = false;
       end(moved);
     };
     e.addEventListener("pointermove", onMove);
@@ -610,7 +866,6 @@ function dragging(e: HTMLElement, move: (dx: number, dy: number, at: M.Point) =>
   });
 }
 
-/** The arrow keys' move in percent: (dx, dy), or null for another key. */
 function arrow(ev: KeyboardEvent): [number, number] | null {
   const d = ev.shiftKey ? BIG : NUDGE;
   if (ev.key === "ArrowLeft") return [-d, 0];
@@ -623,7 +878,7 @@ function arrow(ev: KeyboardEvent): [number, number] | null {
 /** A mark at a point (the pulse, the card's spot): dragged, or moved with the arrow keys. */
 function pointHandle(e: HTMLElement, get: () => M.Point | null, set: (p: M.Point, done: boolean) => void): void {
   let from: M.Point | null = null;
-  dragging(
+  draggable(
     e,
     (dx, dy) => {
       if (from === null) from = get();
@@ -633,6 +888,7 @@ function pointHandle(e: HTMLElement, get: () => M.Point | null, set: (p: M.Point
       const p = get();
       if (moved && p !== null) set(p, true);
       from = null;
+      refresh();
     },
   );
   e.addEventListener("keydown", (ev) => {
@@ -645,26 +901,30 @@ function pointHandle(e: HTMLElement, get: () => M.Point | null, set: (p: M.Point
 }
 
 /** The spotlight: dragged to move, its corner dragged to resize; the arrow keys move it, with Alt they resize it; Delete removes it. */
-function spotHandle(st: M.Step, spot: HTMLButtonElement): void {
+function spotHandle(spot: HTMLButtonElement): void {
   let from: M.Box | null = null;
   let resizing = false;
   const show = (b: M.Box, done: boolean) => {
+    const st = current();
+    if (st === null) return;
     st.spotlight = b;
-    placeSpot(spot, b);
-    if (parts) holeLook(parts.hole, [b.x, b.y, b.w, b.h], draft!.settings.theme.spotlight_soft, (draft!.settings.spotlight_dim ?? DEFAULT_DIM) / 100);
+    placeMarks();
     placeCard();
     if (done) editStep(st, { spotlight: b });
   };
-  dragging(
+  draggable(
     spot,
     (dx, dy) => {
-      if (from === null) from = st.spotlight;
+      const st = current();
+      if (from === null) from = st?.spotlight ?? null;
       if (from !== null) show(resizing ? M.resizeBox(from, dx, dy) : M.moveBox(from, dx, dy), false);
     },
     (moved) => {
-      if (moved && st.spotlight !== null) show(st.spotlight, true);
+      const st = current();
+      if (moved && st?.spotlight) show(st.spotlight, true);
       from = null;
       resizing = false;
+      refresh();
     },
     (ev) => {
       resizing = (ev.target as HTMLElement).classList.contains("ed-grip");
@@ -672,48 +932,50 @@ function spotHandle(st: M.Step, spot: HTMLButtonElement): void {
     },
   );
   spot.addEventListener("keydown", (ev) => {
-    if (st.spotlight === null) return;
+    const st = current();
+    if (st === null || st.spotlight === null) return;
     if (ev.key === "Delete" || ev.key === "Backspace") {
       ev.preventDefault();
       editStep(st, { spotlight: null });
-      renderStage();
-      $("ed-canvas").focus();
+      refresh();
+      // The focus goes to the tool that brings it back.
+      $("tool-spot").focus();
       return;
     }
     const d = arrow(ev);
     if (d === null) return;
     ev.preventDefault();
     show(ev.altKey ? M.resizeBox(st.spotlight, d[0], d[1]) : M.moveBox(st.spotlight, d[0], d[1]), true);
+    refresh();
   });
 }
 
 /** The card: dragged to a side of what it points at, or moved there with the arrow keys; either sets where it sits. */
-function cardHandle(st: M.Step, card: HTMLElement): void {
+function cardHandle(card: HTMLElement): void {
   const sideOf = (dx: number, dy: number): M.Card["placement"] => (Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "bottom" : "top");
-  const anchor = (): M.Point => {
+  const anchor = (st: M.Step): M.Point => {
     const info = st.card !== null ? cardInfoOf(st) : null;
-    const b = st.spotlight;
     if (info?.point) return { x: info.point[0], y: info.point[1] };
-    if (b) return { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+    if (st.spotlight) return { x: st.spotlight.x + st.spotlight.w / 2, y: st.spotlight.y + st.spotlight.h / 2 };
     return st.click ?? { x: 50, y: 50 };
   };
   const setSide = (side: M.Card["placement"]) => {
-    if (st.card === null) return;
-    st.card = { ...st.card, placement: side };
-    editStep(st, { card: st.card });
+    const st = current();
+    if (st === null || st.card === null) return;
+    editCard(st, { placement: side });
     placeCard();
     renderStepPanel();
   };
   let last: M.Point | null = null;
-  dragging(
+  draggable(
     card,
     (_dx, _dy, at) => {
       last = at;
     },
     (moved) => {
-      // Only a real drag changes the side: dropped on the side of what the card points at.
-      if (moved && last !== null) {
-        const a = anchor();
+      const st = current();
+      if (moved && last !== null && st !== null) {
+        const a = anchor(st);
         setSide(sideOf(last.x - a.x, last.y - a.y));
       }
       last = null;
@@ -723,45 +985,44 @@ function cardHandle(st: M.Step, card: HTMLElement): void {
   card.addEventListener("keydown", (ev) => {
     if (ev.target !== card) return;
     const side = ({ ArrowUp: "top", ArrowDown: "bottom", ArrowLeft: "left", ArrowRight: "right" } as Record<string, M.Card["placement"]>)[ev.key];
-    if (!side || st.card === null) return;
+    if (!side) return;
     ev.preventDefault();
     setSide(side);
-    parts?.card.focus();
+    card.focus();
   });
 }
 
-/** A note: typed on in place, dragged to move, or moved with Alt and the arrow keys; emptied, it goes. */
+/** A note: typed on in place, dragged to move, or moved with Alt and the arrow keys; emptied, it goes when it is left. */
 function noteHandle(st: M.Step, index: number, e: HTMLElement): void {
   const n = st.notes[index];
   e.classList.add("ed-note");
   e.setAttribute("aria-keyshortcuts", "Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown");
-  const save = (typed: boolean) => editStep(st, { notes: st.notes.slice() }, typed);
-  editable(
-    e,
-    n.kind === "bubble" ? TEXT.bubble : TEXT.text,
-    true,
-    () => st.notes[index]?.text ?? "",
-    (v) => {
+  const save = (typed: boolean) => editStep(st, { notes: st.notes.slice() }, { typed });
+  editable(e, {
+    label: n.kind === "bubble" ? TEXT.bubble : TEXT.text,
+    multi: true,
+    max: L.noteText,
+    raw: () => st.notes[index]?.text ?? "",
+    put: (v) => {
       const cur = st.notes[index];
       if (!cur) return;
       st.notes[index] = { ...cur, text: M.noteText(v) };
       if (st.notes[index].text.trim() !== "") save(true);
     },
-    () => {
+    blur: () =>
       window.setTimeout(() => {
         const cur = st.notes[index];
         if (cur && cur.text.trim() === "") {
           st.notes.splice(index, 1);
           save(false);
+          renderStrip();
+          renderStepPanel();
         }
-        renderStage();
-        renderStrip();
-      }, 0);
-    },
-  );
+        refresh();
+      }, 0),
+  });
   let from: M.Note | null = null;
-  // Dragged only while it is not being typed on; a press without a move puts the caret in it.
-  dragging(
+  draggable(
     e,
     (dx, dy) => {
       if (from === null) from = st.notes[index] ?? null;
@@ -774,7 +1035,7 @@ function noteHandle(st: M.Step, index: number, e: HTMLElement): void {
     (moved) => {
       if (moved) {
         save(false);
-        renderStage();
+        refresh();
       }
       from = null;
     },
@@ -793,32 +1054,31 @@ function noteHandle(st: M.Step, index: number, e: HTMLElement): void {
   });
 }
 
-// ---- The tools ------------------------------------------------------------------------------
+// ---- The tools -----------------------------------------------------------------------------------
 
 function addSpotlight(): void {
-  const here = located();
-  if (here === null || draft === null) return;
-  const st = here.step;
+  const st = current();
+  if (st === null || draft === null) return;
   if (st.spotlight === null) {
-    // A spotlight needs the tour's darkening: given first, in the same queue, so it is saved first.
-    if (draft.settings.spotlight_dim === null) editSettings({ spotlight_dim: DEFAULT_DIM });
-    editStep(st, { spotlight: M.newSpotlight(st.click) });
-    renderStage();
+    // A spotlight needs the tour's darkening: given first, and the step's write waits for it.
+    const needs = draft.settings.spotlight_dim === null;
+    if (needs) editSettings({ spotlight_dim: DEFAULT_DIM });
+    editStep(st, { spotlight: M.newSpotlight(st.click) }, needs ? { after: ["settings"] } : {});
+    refresh();
     renderTourPanel();
   }
   parts?.spot.focus();
 }
 
 function addNote(kind: "text" | "bubble"): void {
-  const here = located();
-  if (here === null) return;
-  const st = here.step;
-  if (st.notes.length >= MAX_NOTES) return;
+  const st = current();
+  if (st === null || st.notes.length >= MAX_NOTES) return;
   st.notes = [...st.notes, M.newNote(kind, TEXT.text)];
   editStep(st, { notes: st.notes.slice() });
-  renderStage();
+  refresh();
   renderStrip();
-  const notes = parts?.root.querySelectorAll<HTMLElement>(".ed-note");
+  renderStepPanel();
+  const notes = parts?.layer.querySelectorAll<HTMLElement>(".ed-note");
   const last = notes && notes.length > 0 ? notes[notes.length - 1] : null;
   if (last) {
     last.focus();
@@ -835,12 +1095,11 @@ function focusCard(): void {
   t?.focus();
 }
 
-// ---- The panels -----------------------------------------------------------------------------
+// ---- The panels ----------------------------------------------------------------------------------
 
 function renderStepPanel(): void {
-  const here = located();
-  if (here === null) return;
-  const st = here.step;
+  const st = current();
+  if (st === null) return;
   const points = select("f-points");
   const side = select("f-side");
   const has = st.card !== null;
@@ -865,7 +1124,6 @@ function renderTourPanel(): void {
   select("f-style").value = s.theme.card_style;
   document.querySelectorAll<HTMLButtonElement>(".swatches .sw").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.colour === s.theme.accent)));
   if (document.activeElement !== input("f-accent")) input("f-accent").value = s.theme.accent;
-  input("f-accent").removeAttribute("aria-invalid");
   select("f-hotspot").value = s.theme.hotspot;
   select("f-backdrop").value = s.theme.backdrop === "auto" ? "auto" : "pick";
   const colour = input("f-backdrop-colour");
@@ -887,19 +1145,23 @@ function renderTourPanel(): void {
   input("f-autoplay").checked = s.autoplay.enabled;
 }
 
+/** The strip: its items made again, its pictures reused. */
 function renderStrip(): void {
   const here = located();
   if (draft === null || here === null) return;
   $("ed-count").textContent = stepOfText(here.index + 1, here.total);
   const list = $("ed-thumbs");
-  list.textContent = "";
+  const items: HTMLElement[] = [];
   const all = M.allSteps(draft);
   const many = draft.chapters.length > 1;
   all.forEach((s, i) => {
-    if (many && s.at === 0) list.append(chapterItem(s.chapter.title));
-    const { li, button } = thumbItem(s.step, i + 1, all.length, i === all.length - 1, s.step.id === currentId);
+    if (many && s.at === 0) items.push(chapterItem(s.chapter.title));
+    const { li, button } = thumbItem(s.step, thumbOf(s.step), i + 1, all.length, i === all.length - 1, s.step.id === currentId);
+    button.dataset.step = s.step.id;
+    if (movingId === s.step.id) button.classList.add("moving");
     button.addEventListener("click", () => {
       if (thumbDragged) return;
+      if (movingId !== "") return dropMoving(s.chapter, s.step);
       go(s.step.id);
     });
     button.addEventListener("keydown", (ev) => {
@@ -915,18 +1177,44 @@ function renderStrip(): void {
       focusThumb(s.step.id);
     });
     thumbDrag(button, s.chapter, s.step);
-    list.append(li);
+    items.push(li);
   });
-  const removeBtn = $<HTMLButtonElement>("ed-remove");
-  removeBtn.disabled = here.chapter.steps.length <= 1;
+  list.replaceChildren(...items);
+  $<HTMLButtonElement>("ed-remove").disabled = here.chapter.steps.length <= 1;
 }
 
 let thumbDragged = false;
+/** A step picked up by a long press (on a touch screen), to be put where the next step tapped is. */
+let movingId = "";
 
-/** A step dragged along the strip lands among its chapter's steps where it is let go. */
+/** A step dragged along the strip with a mouse lands where it is let go; a finger swipes the strip, and a long press picks a step up. */
 function thumbDrag(b: HTMLButtonElement, ch: M.Chapter, st: M.Step): void {
   b.addEventListener("pointerdown", (ev) => {
-    if (ev.button !== 0) return;
+    if (ev.button !== 0 || closed !== "") return;
+    if (ev.pointerType === "touch") {
+      const sx = ev.clientX;
+      let still = true;
+      const timer = window.setTimeout(() => {
+        if (!still) return;
+        movingId = movingId === st.id ? "" : st.id;
+        thumbDragged = true;
+        window.setTimeout(() => (thumbDragged = false), 600);
+        renderStrip();
+      }, LONG_PRESS_MS);
+      const cancel = (m: PointerEvent) => {
+        if (m.type !== "pointermove" || Math.abs(m.clientX - sx) > DRAG_PX * 2) {
+          still = false;
+          window.clearTimeout(timer);
+          b.removeEventListener("pointermove", cancel);
+          b.removeEventListener("pointerup", cancel);
+          b.removeEventListener("pointercancel", cancel);
+        }
+      };
+      b.addEventListener("pointermove", cancel);
+      b.addEventListener("pointerup", cancel);
+      b.addEventListener("pointercancel", cancel);
+      return;
+    }
     const sx = ev.clientX;
     const sy = ev.clientY;
     let moved = false;
@@ -945,8 +1233,10 @@ function thumbDrag(b: HTMLButtonElement, ch: M.Chapter, st: M.Step): void {
       if (!moved) return;
       thumbDragged = true;
       window.setTimeout(() => (thumbDragged = false), 0);
-      const buttons = ch.steps.map((s) => document.querySelector<HTMLElement>(`#ed-thumbs .th[data-step="${s.id}"]`));
-      const middles = buttons.map((x) => (x ? x.getBoundingClientRect().left + x.getBoundingClientRect().width / 2 : 0));
+      const middles = ch.steps.map((s) => {
+        const x = document.querySelector<HTMLElement>(`#ed-thumbs .th[data-step="${s.id}"]`);
+        return x ? x.getBoundingClientRect().left + x.getBoundingClientRect().width / 2 : 0;
+      });
       const from = ch.steps.findIndex((s) => s.id === st.id);
       reorder(ch, from, M.dropIndex(middles, u.clientX, from));
     };
@@ -954,14 +1244,24 @@ function thumbDrag(b: HTMLButtonElement, ch: M.Chapter, st: M.Step): void {
     b.addEventListener("pointerup", onUp);
     b.addEventListener("pointercancel", onUp);
   });
-  b.dataset.step = st.id;
+}
+
+/** The step picked up goes where the tapped one is, in its chapter; tapped itself, it is put down. */
+function dropMoving(ch: M.Chapter, target: M.Step): void {
+  const from = ch.steps.findIndex((s) => s.id === movingId);
+  const to = ch.steps.findIndex((s) => s.id === target.id);
+  const id = movingId;
+  movingId = "";
+  if (from >= 0 && to >= 0 && from !== to) reorder(ch, from, to);
+  else renderStrip();
+  focusThumb(id);
 }
 
 function reorder(ch: M.Chapter, from: number, to: number): void {
-  if (to < 0 || to >= ch.steps.length || from === to) return;
+  if (to < 0 || to >= ch.steps.length || from === to || closed !== "") return;
   setSteps(ch, M.moved(ch.steps, from, to));
   renderStrip();
-  renderStage();
+  refresh();
 }
 
 function focusThumb(id: string): void {
@@ -976,125 +1276,152 @@ function go(id: string): void {
   renderStage();
 }
 
-// ---- Removing a step, copying to all, publishing ---------------------------------------------
+// ---- Removing a step, copying to all, publishing --------------------------------------------------
 
 const BEHIND = ["dash-top", "ed"];
 let removeQ: Question;
-let publishQ: Question;
+let publishQ: Question | null = null;
 
 function askRemove(): void {
   const here = located();
-  if (here === null || here.chapter.steps.length <= 1 || removeQ.isOpen() || publishQ.isOpen()) return;
+  if (here === null || here.chapter.steps.length <= 1 || removeQ.isOpen() || publishQ?.isOpen() || closed !== "") return;
   removeQ.open({ focus: "remove-keep", fallback: "ed-remove" });
 }
 
 function removeStep(): void {
   const here = located();
-  if (here === null || here.chapter.steps.length <= 1) return removeQ.close(true);
-  const steps = here.chapter.steps.filter((s) => s.id !== here.step.id);
+  if (here === null || here.chapter.steps.length <= 1 || saver === null) return removeQ.close(true);
+  const gone = here.step.id;
+  // What was being typed on it goes with it, and nothing about it is sent from now on.
+  dropTyping(`step:${gone}`);
+  emptied.delete(gone);
+  const steps = here.chapter.steps.filter((s) => s.id !== gone);
   const next = steps[Math.min(here.at, steps.length - 1)];
   setSteps(here.chapter, steps);
+  saver.removeStep(gone);
   currentId = next.id;
   removeQ.close(false);
   renderAll();
   focusThumb(currentId);
 }
 
-/** The current step's own settings (zoom, a click anywhere) and its card's side, given to every other step. */
+/** The current step's own settings (zoom, a click anywhere) and its card's side, given to every other step, paced. */
 function copyToAll(): void {
-  const here = located();
-  if (here === null || draft === null) return;
-  const src = here.step;
+  const st = current();
+  if (st === null || draft === null) return;
   for (const { step } of M.allSteps(draft)) {
-    if (step.id === src.id) continue;
+    if (step.id === st.id) continue;
     const c: StepChange = {};
-    if (step.zoom !== src.zoom) c.zoom = src.zoom;
-    if (step.advance !== src.advance) c.advance = src.advance;
-    if (step.card !== null && src.card !== null && step.card.placement !== src.card.placement) c.card = { ...step.card, placement: src.card.placement };
-    if (Object.keys(c).length > 0) editStep(step, c);
+    if (step.zoom !== st.zoom) c.zoom = st.zoom;
+    if (step.advance !== st.advance) c.advance = st.advance;
+    if (Object.keys(c).length > 0) editStep(step, c, { paced: true });
+    if (step.card !== null && st.card !== null && step.card.placement !== st.card.placement) editCard(step, { placement: st.card.placement }, { paced: true });
   }
   renderStrip();
 }
 
-/** POST .../publish until it is no longer in progress, as the Tours page drives it; the last answer. */
-function runPublish(): Promise<DashAnswer | null> {
+/** POST .../publish until it is no longer in progress, as the Tours page drives it; the last answer, or null once cancelled. */
+function runPublish(run: number): Promise<Answer | null> {
   let rounds = 0;
-  const next = (body?: unknown): Promise<DashAnswer | null> => {
+  const next = (body?: unknown): Promise<Answer | null> => {
     rounds++;
-    return Dash.api("POST", `${tourPath}/publish`, body).then((res) => {
+    return api("POST", `${tourPath}/publish`, body).then((res) => {
+      if (run !== publishRun) return null;
       if (res.status !== 202 || rounds >= MAX_ROUNDS) return res;
       const id = res.data !== null && typeof res.data === "object" ? (res.data as { publish_id?: unknown }).publish_id : null;
       return typeof id === "string" ? next({ publish_id: id }) : res;
     });
   };
-  return next(undefined).then(null, () => null);
+  return next(undefined);
 }
 
-function publishProblem(res: DashAnswer | null): string {
-  if (res !== null && res.status === 400 && Dash.errorOf(res) === "empty_tour") return TEXT.emptyTour;
-  if (res !== null && res.status === 402) return TEXT.ended;
-  return Dash.failure(res);
+function publishProblem(res: Answer): string {
+  if (res.status === 400 && Dash.errorOf(res) === "empty_tour") return TEXT.emptyTour;
+  if (res.status === 402) return TEXT.ended;
+  return Dash.failure(res.status === 0 ? null : res);
+}
+
+function publishBusy(on: boolean): void {
+  publishing = on;
+  const go = $<HTMLButtonElement>("publish-go");
+  go.disabled = on;
+  go.textContent = on ? TEXT.publishing : $("publish-go").dataset.label ?? go.textContent;
+  if (on) go.setAttribute("aria-busy", "true");
+  else go.removeAttribute("aria-busy");
 }
 
 function publish(): void {
-  if (publishing || saver === null) return;
-  publishing = true;
-  publishQ.say("");
-  publishQ.busy(true, "publish-go", TEXT.publishing);
+  if (publishing || saver === null || publishQ === null) return;
+  const run = ++publishRun;
+  const q = publishQ;
+  q.say("");
+  publishBusy(true);
+  publishWaiting = true;
   void whenIdle().then(() => {
-    if (saver === null || saver.state() === "stopped") {
-      publishing = false;
-      publishQ.busy(false, "publish-go");
-      publishQ.say(stopped === "gone" ? TEXT.gone : Dash.failure(null));
+    if (run !== publishRun || saver === null) return;
+    publishWaiting = false;
+    if (saver.state() === "held" || saver.state() === "stopped" || saver.state() === "closed") {
+      publishBusy(false);
+      q.say(closed === "gone" ? TEXT.gone : TEXT.notSaved);
       return;
     }
     saver.hold(true);
-    return runPublish().then((res) => {
+    return runPublish(run).then((res) => {
+      if (run !== publishRun) return;
       saver?.hold(false);
-      publishing = false;
-      publishQ.busy(false, "publish-go");
-      if (res !== null && res.status === 401) return Dash.signedOut();
-      if (res === null || res.status !== 200) {
-        publishQ.say(publishProblem(res));
-        return;
-      }
+      publishBusy(false);
+      if (res === null) return;
+      if (res.status === 401) return q.say(TEXT.signedOut);
+      if (res.status !== 200) return q.say(publishProblem(res));
       published = !(saver?.busy() ?? false);
       everSaved = false;
-      publishQ.close(true);
+      q.close(true);
       showState();
     });
   });
 }
 
-// ---- Wiring ---------------------------------------------------------------------------------
+/** Keep editing: a publish waiting or running is let go (the page stops driving it), and the dialog closes. */
+function cancelPublish(): void {
+  publishWaiting = false;
+  if (publishing) {
+    publishRun++;
+    publishBusy(false);
+    saver?.hold(false);
+  }
+  publishQ?.close(true);
+}
+
+// ---- Wiring ---------------------------------------------------------------------------------------
 
 function wire(): void {
   removeQ = Dash.question({ backdrop: "remove-dialog", box: "remove-box", role: "alertdialog", title: "remove-title", message: "remove-message", behind: BEHIND, buttons: ["remove-keep", "remove-go"] });
-  publishQ = Dash.question({ backdrop: "publish-dialog", box: "publish-box", role: "dialog", title: "publish-title", message: "publish-message", behind: BEHIND, buttons: ["publish-keep", "publish-go"] });
+  publishQ = Dash.question({ backdrop: "publish-dialog", box: "publish-box", role: "dialog", title: "publish-title", message: "publish-message", behind: BEHIND, buttons: ["publish-keep", "publish-go"], beforeDismiss: () => (cancelPublish(), false) });
+  $("publish-go").dataset.label = $("publish-go").textContent ?? "";
   $("remove-keep").addEventListener("click", () => removeQ.dismiss());
   $("remove-go").addEventListener("click", removeStep);
-  $("publish-keep").addEventListener("click", () => publishQ.dismiss());
+  $("publish-keep").addEventListener("click", cancelPublish);
   $("publish-go").addEventListener("click", publish);
   $("ed-publish").addEventListener("click", () => {
-    if (removeQ.isOpen() || publishQ.isOpen()) return;
+    if (removeQ.isOpen() || publishQ?.isOpen() || closed !== "") return;
     flushAll();
-    publishQ.open({ focus: "publish-go", fallback: "ed-publish" });
+    publishQ?.open({ focus: "publish-go", fallback: "ed-publish" });
   });
-  $("ed-retry").addEventListener("click", () => {
-    saver?.retry();
-    showState();
-  });
+  $("ed-retry").addEventListener("click", resume);
   $("ed-remove").addEventListener("click", askRemove);
   $("ed-copy").addEventListener("click", copyToAll);
 
-  // The rail.
-  $("tool-select").addEventListener("click", () => (document.activeElement as HTMLElement | null)?.blur());
+  // The rail: each tool is an action (Select ends any typing).
+  $("tool-select").addEventListener("click", () => {
+    const a = document.activeElement as HTMLElement | null;
+    if (a && a.isContentEditable) a.blur();
+  });
   $("tool-card").addEventListener("click", focusCard);
   $("tool-spot").addEventListener("click", addSpotlight);
   $("tool-text").addEventListener("click", () => addNote("text"));
   $("tool-bubble").addEventListener("click", () => addNote("bubble"));
 
-  // The tabs, with the arrow keys between them.
+  // The tabs, with the arrow keys, Home and End between them.
   const tabs = [$("tab-step"), $("tab-tour")];
   const show = (which: "step" | "tour", focus: boolean) => {
     tab = which;
@@ -1110,58 +1437,63 @@ function wire(): void {
   tabs.forEach((t) => {
     t.addEventListener("click", () => show(t.id === "tab-step" ? "step" : "tour", false));
     t.addEventListener("keydown", (ev) => {
-      if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+      const to = ev.key === "Home" ? "step" : ev.key === "End" ? "tour" : ev.key === "ArrowLeft" || ev.key === "ArrowRight" ? (tab === "step" ? "tour" : "step") : null;
+      if (to === null) return;
       ev.preventDefault();
-      show(tab === "step" ? "tour" : "step", true);
+      show(to, true);
     });
   });
 
   // This step.
-  const cur = () => located()?.step ?? null;
   select("f-points").addEventListener("change", () => {
-    const st = cur();
+    const st = current();
     if (st === null || st.card === null) return;
-    editStep(st, { card: M.cardWith(st.card, st.click, { anchor: select("f-points").value as M.Card["anchor"] }) });
-    renderStage();
+    const c = M.cardWith(st.card, st.click, { anchor: select("f-points").value as M.Card["anchor"] });
+    if (c === null) return;
+    editCard(st, { anchor: c.anchor, point: c.point });
+    refresh();
   });
   select("f-side").addEventListener("change", () => {
-    const st = cur();
+    const st = current();
     if (st === null || st.card === null) return;
-    editStep(st, { card: M.cardWith(st.card, st.click, { placement: select("f-side").value as M.Card["placement"] }) });
+    editCard(st, { placement: select("f-side").value as M.Card["placement"] });
     placeCard();
   });
   select("f-pulse").addEventListener("change", () => {
-    const st = cur();
+    const st = current();
     if (st === null) return;
     if (select("f-pulse").value === "recorded") {
       const rec = st.recorded_click;
       if (rec === undefined || rec === null) return renderStepPanel();
       editStep(st, { click: rec });
-    } else if (st.click === null) {
-      editStep(st, { click: { x: 50, y: 50 } });
-    }
-    renderStage();
+    } else if (st.click === null) editStep(st, { click: { x: 50, y: 50 } });
+    refresh();
     renderStepPanel();
     if (select("f-pulse").value === "picked") parts?.ring.focus();
   });
   select("f-zoom").addEventListener("change", () => {
-    const st = cur();
+    const st = current();
     const v = select("f-zoom").value;
     if (st !== null) editStep(st, { zoom: v === "follow" ? null : v === "on" });
+    refresh();
   });
   input("f-anywhere").addEventListener("change", () => {
-    const st = cur();
+    const st = current();
     if (st !== null) editStep(st, { advance: input("f-anywhere").checked ? "anywhere" : "hotspot" });
   });
 
   // The tour.
   const theme = (c: Partial<M.Theme>, typed = false) => {
     if (draft === null) return;
-    editSettings({ theme: { ...draft.settings.theme, ...c } }, typed);
+    draft.settings.theme = { ...draft.settings.theme, ...c };
+    change({ kind: "settings" }, { theme: c }, { typed });
     renderTourPanel();
-    renderStage();
+    refresh();
   };
-  select("f-style").addEventListener("change", () => theme({ card_style: select("f-style").value as M.Theme["card_style"] }));
+  select("f-style").addEventListener("change", () => {
+    theme({ card_style: select("f-style").value as M.Theme["card_style"] });
+    renderStage(true);
+  });
   document.querySelectorAll<HTMLButtonElement>(".swatches .sw").forEach((b) => {
     const c = M.colourOf(b.dataset.colour ?? "");
     if (c !== null) b.style.background = c;
@@ -1169,8 +1501,8 @@ function wire(): void {
       if (c !== null) theme({ accent: c });
     });
   });
-  input("f-accent").addEventListener("input", () => {
-    const c = M.colourOf(input("f-accent").value);
+  limitInput(input("f-accent"), 7, (v) => {
+    const c = M.colourOf(v);
     if (c === null) return input("f-accent").setAttribute("aria-invalid", "true");
     input("f-accent").removeAttribute("aria-invalid");
     theme({ accent: c }, true);
@@ -1178,7 +1510,7 @@ function wire(): void {
   select("f-hotspot").addEventListener("change", () => theme({ hotspot: select("f-hotspot").value as M.Theme["hotspot"] }));
   select("f-backdrop").addEventListener("change", () => {
     const pick = select("f-backdrop").value === "pick";
-    theme({ backdrop: pick ? M.colourOf(input("f-backdrop-colour").value) ?? "#131518" : "auto" });
+    theme({ backdrop: pick ? (M.colourOf(input("f-backdrop-colour").value) ?? "#131518") : "auto" });
     if (pick) input("f-backdrop-colour").focus();
   });
   input("f-backdrop-colour").addEventListener("input", () => {
@@ -1187,36 +1519,43 @@ function wire(): void {
   });
   input("f-bar").addEventListener("change", () => theme({ progress_bar: input("f-bar").checked }));
   input("f-soft").addEventListener("change", () => theme({ spotlight_soft: input("f-soft").checked }));
-  input("f-zoom-on").addEventListener("change", () => {
-    if (draft !== null) editSettings({ zoom: { ...draft.settings.zoom, enabled: input("f-zoom-on").checked } });
-  });
-  input("f-amount").addEventListener("input", () => {
+  const zoomSet = (c: Partial<M.Settings["zoom"]>, typed = false) => {
     if (draft === null) return;
+    draft.settings.zoom = { ...draft.settings.zoom, ...c };
+    change({ kind: "settings" }, { zoom: c }, { typed });
+    refresh();
+  };
+  input("f-zoom-on").addEventListener("change", () => zoomSet({ enabled: input("f-zoom-on").checked }));
+  input("f-amount").addEventListener("input", () => {
     const v = M.within(Number(input("f-amount").value), 105, 140);
     $("f-amount-v").textContent = v + "%";
-    editSettings({ zoom: { ...draft.settings.zoom, percent: v } }, true);
+    zoomSet({ percent: v }, true);
   });
   input("f-darken").addEventListener("input", () => {
     const v = M.within(Number(input("f-darken").value), 10, 90);
     $("f-darken-v").textContent = v + "%";
     editSettings({ spotlight_dim: v }, true);
-    renderStage();
+    refresh();
   });
   input("f-cover").addEventListener("change", () => {
     if (draft === null) return;
-    editSettings({ cover: input("f-cover").checked ? draft.settings.cover ?? M.newCover(draft.title, draft.logo) : null });
+    editSettings({ cover: input("f-cover").checked ? (draft.settings.cover ?? M.newCover(draft.title, draft.logo)) : null });
   });
   const cta = () => {
+    const url = input("f-cta-url").value.trim();
     const v = M.ctaFrom(input("f-cta-label").value, input("f-cta-url").value);
-    const bad = v === undefined;
-    input("f-cta-url").toggleAttribute("aria-invalid", bad && input("f-cta-url").value.trim() !== "" && input("f-cta-url").value.trim() !== "https://");
-    $("f-cta-hint").hidden = !input("f-cta-url").hasAttribute("aria-invalid");
-    if (!bad) editSettings({ cta: v }, true);
+    const bad = v === undefined && url !== "" && url !== "https://" && M.safeUrl(url) === null;
+    input("f-cta-url").toggleAttribute("aria-invalid", bad);
+    $("f-cta-hint").hidden = !bad;
+    if (v !== undefined) {
+      editSettings({ cta: v }, true);
+      refresh();
+    }
   };
-  input("f-cta-label").addEventListener("input", cta);
-  input("f-cta-url").addEventListener("input", cta);
-  input("f-end-text").addEventListener("input", () => {
-    if (draft !== null) editSettings({ end: M.endWith(draft.settings.end, { text: input("f-end-text").value }) }, true);
+  limitInput(input("f-cta-label"), L.buttonLabel, cta);
+  limitInput(input("f-cta-url"), L.link, cta);
+  limitInput(input("f-end-text"), L.endText, (v) => {
+    if (draft !== null) editSettings({ end: M.endWith(draft.settings.end, { text: v }) }, true);
   });
   input("f-replay").addEventListener("change", () => {
     if (draft !== null) editSettings({ end: M.endWith(draft.settings.end, { replay: input("f-replay").checked }) });
@@ -1225,13 +1564,29 @@ function wire(): void {
     if (draft !== null) editSettings({ autoplay: { ...draft.settings.autoplay, enabled: input("f-autoplay").checked } });
   });
 
-  // Leaving with a change not yet saved asks first (the browser's own question).
+  // Leaving with a change not yet saved asks first (the browser's own question); hiding the tab
+  // or leaving it sends what is being typed at once, kept alive past the page where it can be.
   window.addEventListener("beforeunload", (ev) => {
-    if (typing.size > 0 || (saver !== null && saver.busy())) {
+    flushAll();
+    if (saver !== null && saver.busy()) {
       ev.preventDefault();
       ev.returnValue = "";
     }
   });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      leaving = true;
+      flushAll();
+    } else {
+      leaving = false;
+      resume();
+    }
+  });
+  window.addEventListener("pagehide", () => {
+    leaving = true;
+    flushAll();
+  });
+  window.addEventListener("focus", resume);
   let resize = 0;
   window.addEventListener("resize", () => {
     window.clearTimeout(resize);
@@ -1240,7 +1595,7 @@ function wire(): void {
       renderStage();
     }, 120);
   });
-  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => renderStage());
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => refresh());
 }
 
 /** The editor fills the window under the dashboard's top bar. */
@@ -1249,11 +1604,9 @@ function fitTop(): void {
   $("ed").style.setProperty("--ed-top", (top ? top.offsetHeight : 64) + "px");
 }
 
-if (tourId === "") {
-  say($("ed-message"), TEXT.gone);
-} else {
+if (tourId === "") say($("ed-message"), TEXT.gone);
+else
   Dash.start(() => {
     wire();
-    return load(true);
+    return open();
   });
-}
