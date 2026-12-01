@@ -287,6 +287,11 @@ const tourId: OpenApiParameter = { name: "id", in: "path", required: true, descr
 const uploadId: OpenApiParameter = { name: "id", in: "path", required: true, description: "The upload's id, from the answer that started it.", schema: { type: "string", pattern: "^up_[0-9a-f]{24}$" } };
 const stepId: OpenApiParameter = { name: "step_id", in: "path", required: true, description: "The step's id.", schema: { type: "string", pattern: "^st_[0-9a-f]{24}$" } };
 const accountId: OpenApiParameter = { name: "id", in: "path", required: true, description: "The account's id, as the list of accounts gives it in id.", schema: { type: "string", pattern: "^usr_[0-9a-f]{24}$" } };
+/** The optional `stamped` field of a create (src/stamped.ts). */
+const STAMPED_CREATE =
+  "Optional, default false: true says the files this request sends already carry the Mythicshot stamp drawn into them, as GET /api/v1/me's stamp_uploads asks for. The pages then draw no second Mythicshot stamp over them; a workspace's own stamp is drawn as before. Only true or false is taken. The server cannot check the files: it takes this as said, for this workspace's own items only. A server that does not know the field ignores it, and its answer then has no stamped.";
+/** The `stamped` field of a create's answer. */
+const STAMPED_ANSWER = "Only when the request sent stamped: what was stored, true or false. false although the request said true means the server could not store it yet (its database is not updated): the pages draw the stamp as before.";
 const workspaceId: OpenApiParameter = { name: "id", in: "path", required: true, description: "The workspace's id, as the list of accounts gives it in workspace_id.", schema: { type: "string", pattern: "^ws_[0-9a-f]{24}$" } };
 const mediaId: OpenApiParameter = { name: "id", in: "path", required: true, description: "The item's id, from the answer that started it.", schema: { type: "string", pattern: "^med_[0-9a-f]{24}$" } };
 const tokenIdParam: OpenApiParameter = { name: "id", in: "path", required: true, description: "The token's id, as the list of tokens gives it.", schema: { type: "string", pattern: "^tok_[0-9a-f]{24}$" } };
@@ -442,6 +447,11 @@ function schemas(): Record<string, Schema> {
             "The size of the first picture visitors see, for a published tour anyone with the link can view: on a site with embedding switched on, the dashboard works out from it the shape of the frame that shows the tour in another website. null for a draft and for a restricted tour.",
           ),
         ),
+        stamped: {
+          type: "boolean",
+          description:
+            "true when every chapter of the draft was uploaded with stamped: true, so its pictures carry the Mythicshot stamp. The tour's pages then draw no second one, from the next publish on: until then the page shows the pictures published before, with the stamp they had. false as soon as one chapter was not. An older server leaves it out.",
+        },
       },
     ),
     TourList: object(["tours"], { tours: { type: "array", items: ref("Tour"), description: "Most recently changed first." } }),
@@ -456,13 +466,14 @@ function schemas(): Record<string, Schema> {
       },
       "A stopped removal was undone; what it had removed stays removed.",
     ),
-    Chapter: object(["id", "title", "position", "steps", "pictures", "uploaded_at"], {
+    Chapter: object(["id", "title", "position", "steps", "pictures", "uploaded_at", "stamped"], {
       id: { type: "string", pattern: "^ch_[0-9a-f]{24}$", description: "The chapter's id." },
       title: { type: "string", description: "The chapter's title, as its upload named it." },
       position: whole("Its place in the tour, from 0: visitors see the chapters in this order."),
       steps: whole("How many steps it has."),
       pictures: whole("How many picture files its steps use (two steps may share one); removing the chapter deletes them."),
       uploaded_at: { type: ["integer", "null"], minimum: 0, description: "When it was last uploaded (a new chapter or a replace of it), in milliseconds since 1970. null when that is not known: when it was before version 0.1.55, which is so for every chapter but the one a tour was made with, and (since version 0.1.56) when the last replace was made by an earlier version, 0.1.55 included, run on the same database after it was updated to 0.1.56: such a chapter has no upload time until version 0.1.56 or later replaces it again." },
+      stamped: { type: "boolean", description: "true when the upload that made the chapter, or last replaced it, said stamped: true: its pictures carry the Mythicshot stamp. A replace sets it to what the replace says, so one without stamped clears it. An older server leaves it out." },
     }),
     ChapterList: object(["revision", "chapters"], {
       revision: whole("The tour's revision: every upload, replace or change of the chapters moves it on. Send it back with a change."),
@@ -565,7 +576,7 @@ function schemas(): Record<string, Schema> {
       "The live pictures are moving between the stores. Send the same request again.",
     ),
     Me: object(
-      ["workspace", "workspace_id", "account_id", "version"],
+      ["workspace", "workspace_id", "account_id", "version", "stamp_uploads"],
       {
         workspace: { type: "string", description: "The workspace's name." },
         workspace_id: { type: "string", pattern: "^ws_[0-9a-f]{24}$", description: "The id of the workspace the credential belongs to, the same for every token and session of it. An older server leaves it out." },
@@ -581,6 +592,11 @@ function schemas(): Record<string, Schema> {
           { tours: { type: "string", description: "The host name tour links use." }, app: { type: "string", description: "The host name of the app address." } },
           "Only on a server with two addresses: both host names, without a scheme. Absent means: use the address you were given.",
         ),
+        stamp_uploads: {
+          type: "boolean",
+          description:
+            "true when the public pages of this workspace show the Mythicshot stamp today (a workspace on its trial), so the app is to draw the stamp into the files it uploads and send stamped: true with them. false for every other workspace (a subscriber, one exempt from billing, a lapsed subscription), for a workspace that shows its own stamp or none, and on a server without billing. It is the pages' own rule, so the two always agree; it changes when the workspace's plan does. An older server leaves it out.",
+        },
       },
     ),
     Usage: object(
@@ -653,6 +669,7 @@ function schemas(): Record<string, Schema> {
         access: CREATION_ACCESS("item", "in this request that creates it", 4096),
         viewers: CREATION_VIEWERS("item"),
         pad: CREATION_PAD(4096, 4096 + ACCESS_BODY_BYTES),
+        stamped: { type: "boolean", description: STAMPED_CREATE },
       },
     ),
     MediaCreated: object(["id", "parts", "part_bytes"], {
@@ -664,6 +681,7 @@ function schemas(): Record<string, Schema> {
         description: "Only when the request stated access (since version 0.1.51): the setting the item was created with. Missing although the request stated one means a server before 0.1.51, which ignored it: the item is public, so delete it before sending any part.",
       },
       viewers: whole(`Only when the request stated access: how many addresses the item's list holds (at most ${MAX_VIEWERS}), never the addresses.`),
+      stamped: { type: "boolean", description: STAMPED_ANSWER },
     }),
     MediaCommitted: object(["id", "link_id", "kind", "path", "link"], {
       id: { type: "string", pattern: "^med_[0-9a-f]{24}$" },
@@ -698,7 +716,7 @@ function schemas(): Record<string, Schema> {
     DirectLanded: input(["address_id"], {
       address_id: { type: "string", pattern: "^put_[0-9a-f]{24}$", description: "The address_id of the address the part was written with." },
     }),
-    MediaItem: object(["id", "link_id", "kind", "title", "content_type", "bytes", "width", "height", "duration_ms", "created_at", "has_preview", "path", "link", "access", "viewers"], {
+    MediaItem: object(["id", "link_id", "kind", "title", "content_type", "bytes", "width", "height", "duration_ms", "created_at", "has_preview", "path", "link", "access", "viewers", "stamped"], {
       id: { type: "string", pattern: "^med_[0-9a-f]{24}$" },
       link_id: { type: "string", pattern: "^[a-z2-7]{20}$" },
       kind: { type: "string", enum: ["image", "clip"] },
@@ -714,8 +732,9 @@ function schemas(): Record<string, Schema> {
       link: { type: "string", description: "The public address in full, from the server's settings; the same as path when they name no address." },
       access: { ...ACCESS_FIELD, description: "Who may view the item: public (anyone with the link), people (the addresses on its list and the workspace's account) or me (the workspace's account alone)." },
       viewers: ITEM_VIEWERS_FIELD,
+      stamped: { type: "boolean", description: "true when the item was created with stamped: true: its file carries the Mythicshot stamp, and its page draws no second one. An older server leaves it out." },
     }),
-    MediaItemState: object(["id", "link_id", "kind", "title", "content_type", "bytes", "width", "height", "duration_ms", "created_at", "has_preview", "path", "link", "access", "viewers", "state"], {
+    MediaItemState: object(["id", "link_id", "kind", "title", "content_type", "bytes", "width", "height", "duration_ms", "created_at", "has_preview", "path", "link", "access", "viewers", "stamped", "state"], {
       id: { type: "string", pattern: "^med_[0-9a-f]{24}$" },
       link_id: { type: "string", pattern: "^[a-z2-7]{20}$" },
       kind: { type: "string", enum: ["image", "clip"] },
@@ -731,6 +750,7 @@ function schemas(): Record<string, Schema> {
       link: { type: "string", description: "The public address in full, from the server's settings; the same as path when they name no address." },
       access: { ...ACCESS_FIELD, description: "Who may view the item: public (anyone with the link), people (the addresses on its list and the workspace's account) or me (the workspace's account alone)." },
       viewers: ITEM_VIEWERS_FIELD,
+      stamped: { type: "boolean", description: "true when the item was created with stamped: true: its file carries the Mythicshot stamp, and its page draws no second one. An older server leaves it out." },
       state: { type: "string", enum: ["uploading", "online"], description: "uploading until the item is finished, then online." },
     }),
     MediaList: object(["items", "next"], {
@@ -1190,11 +1210,15 @@ function schemas(): Record<string, Schema> {
           maximum: LOGO_RULE.maxBytes,
           description: `Optional: the length in bytes of the logo this upload will send. It counts only for an upload that takes a logo (a new tour, or the replacement of a tour's first chapter) and whose manifest names one; any other upload ignores it. The logo sent must then have exactly this length, and on a workspace with a storage allowance the upload needs this much room for the logo. Without it a logo of any allowed length is taken, and the upload needs ${n(LOGO_RULE.maxBytes)} bytes of room for it.`,
         },
+        stamped: {
+          type: "boolean",
+          description: `${STAMPED_CREATE} For a tour it is the chapter's: the new tour's first chapter, the new chapter, or the replaced chapter, whose flag it sets to what this request says, so a replace without stamped clears it. A tour carries the stamp while every chapter does, and its pages change at its next publish.`,
+        },
       },
     ),
     UploadCreated: object(
       ["upload_id", "steps"],
-      { upload_id: { type: "string", pattern: "^up_[0-9a-f]{24}$" }, steps: whole("How many step images the upload expects.", 1) },
+      { upload_id: { type: "string", pattern: "^up_[0-9a-f]{24}$" }, steps: whole("How many step images the upload expects.", 1), stamped: { type: "boolean", description: STAMPED_ANSWER } },
       "The answer for the targets new and chapter.",
     ),
     ReplaceCreated: object(
@@ -1204,6 +1228,7 @@ function schemas(): Record<string, Schema> {
         steps: whole("How many steps the manifest has.", 1),
         have: { type: "array", items: { type: "integer", minimum: 1 }, description: "The step numbers whose image the chapter already has; do not send them. Empty without sha256." },
         settings: { type: "boolean", description: "true when the chapter is the tour's first: the commit then also replaces the tour's settings and logo with the manifest's." },
+        stamped: { type: "boolean", description: STAMPED_ANSWER },
       },
       "The answer for the target replace.",
     ),
@@ -1555,7 +1580,7 @@ function paths(): OpenApiDoc["paths"] {
           "402": SUBSCRIPTION_ENDED_REFUSED,
           "201": answer("The upload exists. For the target replace the answer also has have and settings.", { oneOf: [ref("UploadCreated"), ref("ReplaceCreated")] }),
           "400": refusal(
-            `bad_request: the body is not a JSON object, or sha256 is not one 64-character lowercase hex text per step, or comes with another target than replace, or logo_bytes is not a whole number from 1 to ${n(LOGO_RULE.maxBytes)}. bad_manifest: the manifest breaks a rule; the detail names the field. bad_target: the target is missing or its kind is not new, chapter or replace.`,
+            `bad_request: the body is not a JSON object, or sha256 is not one 64-character lowercase hex text per step, or comes with another target than replace, or logo_bytes is not a whole number from 1 to ${n(LOGO_RULE.maxBytes)}, or stamped is not true or false. bad_manifest: the manifest breaks a rule; the detail names the field. bad_target: the target is missing or its kind is not new, chapter or replace.`,
             "bad_request",
             "bad_manifest",
             "bad_target",
@@ -1727,7 +1752,7 @@ function paths(): OpenApiDoc["paths"] {
           "402": SUBSCRIPTION_ENDED_REFUSED,
           "201": answer("The item exists. Send its parts.", ref("MediaCreated")),
           "400": refusal(
-            `bad_request: the body is not a JSON object, or a field breaks its rule (viewers that is not a list included); the detail names it. bad_access: access is not public, people or me, or viewers came without it. bad_viewer: an entry of viewers is not an email address; the detail gives its position. too_many_viewers: more than ${MAX_VIEWERS} different addresses. Nothing was made.`,
+            `bad_request: the body is not a JSON object, or a field breaks its rule (viewers that is not a list, and stamped that is not true or false, included); the detail names it. bad_access: access is not public, people or me, or viewers came without it. bad_viewer: an entry of viewers is not an email address; the detail gives its position. too_many_viewers: more than ${MAX_VIEWERS} different addresses. Nothing was made.`,
             "bad_request",
             "bad_access",
             "bad_viewer",
@@ -1975,7 +2000,7 @@ function paths(): OpenApiDoc["paths"] {
       get: {
         tags: ["Workspace"],
         summary: "The workspace and the server version",
-        description: "The name and id of the token's workspace, the id of the account the token belongs to (null when none is recorded), and the version of the server: the request to test a connection with, and to tell which account and workspace a token is for. It describes the caller's own credential and nothing else. On a server with two addresses the answer also has addresses, the two host names.",
+        description: "The name and id of the token's workspace, the id of the account the token belongs to (null when none is recorded), and the version of the server: the request to test a connection with, and to tell which account and workspace a token is for. Also whether the app is to draw the Mythicshot stamp into this workspace's uploads (stamp_uploads). It describes the caller's own credential and nothing else. On a server with two addresses the answer also has addresses, the two host names.",
         operationId: "getMe",
         security: TOKEN,
         responses: { "200": answer("The workspace and the version.", ref("Me")), "401": UNAUTHORIZED, "404": refusal("The token's workspace no longer exists.", "not_found") },

@@ -40,8 +40,8 @@ describe("tour list", () => {
     const slug = async (id: string) => (await deps.db.first<{ slug: string }>("SELECT slug FROM tour WHERE id = ?", [id]))!.slug;
     expect(r.json).toEqual({
       tours: [
-        { id: older.tour_id, title: "Send an invoice", status: "draft", slug: await slug(older.tour_id), url: null, chapters: 2, steps: 4, bytes: bytesOf(v2) + bytesOf(short), updated_at: 1_800_000_003_000, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null },
-        { id: newer.tour_id, title: "Short one", status: "draft", slug: await slug(newer.tour_id), url: null, chapters: 1, steps: 1, bytes: bytesOf(short), updated_at: 1_800_000_001_000, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null },
+        { id: older.tour_id, title: "Send an invoice", status: "draft", slug: await slug(older.tour_id), url: null, chapters: 2, steps: 4, bytes: bytesOf(v2) + bytesOf(short), updated_at: 1_800_000_003_000, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null, stamped: false },
+        { id: newer.tour_id, title: "Short one", status: "draft", slug: await slug(newer.tour_id), url: null, chapters: 1, steps: 1, bytes: bytesOf(short), updated_at: 1_800_000_001_000, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null, stamped: false },
       ],
     });
     // The fields the desktop app's picker has always read are all still there.
@@ -232,7 +232,7 @@ describe("me", () => {
     await seedWorkspace(deps, "Other");
     const r = await send(deps, "GET", "/api/v1/me", { token: a.token });
     expect(r.status).toBe(200);
-    expect(r.json).toEqual({ workspace: "Acme </script> Tours", workspace_id: a.workspaceId, account_id: expect.stringMatching(/^usr_[0-9a-f]{24}$/), version: VERSION });
+    expect(r.json).toEqual({ workspace: "Acme </script> Tours", workspace_id: a.workspaceId, account_id: expect.stringMatching(/^usr_[0-9a-f]{24}$/), version: VERSION, stamp_uploads: false });
     expect((await send(deps, "GET", "/api/v1/me")).status).toBe(401);
   });
 
@@ -250,12 +250,12 @@ describe("me", () => {
     const legacy = newToken();
     await deps.db.run("INSERT INTO api_token (id, workspace_id, name, hash, created_at) VALUES (?, ?, ?, ?, ?)", [newId("tok"), a.workspaceId, "Old", await hashToken(legacy), deps.now()]);
     const old = await send(deps, "GET", "/api/v1/me", { token: legacy });
-    expect(old.json).toEqual({ workspace: "Acme", workspace_id: a.workspaceId, account_id: null, version: VERSION });
+    expect(old.json).toEqual({ workspace: "Acme", workspace_id: a.workspaceId, account_id: null, version: VERSION, stamp_uploads: false });
     // A token whose row names an account of another workspace never names it.
     const odd = newToken();
     await deps.db.run("INSERT INTO api_token (id, workspace_id, name, hash, created_at, user_id) VALUES (?, ?, ?, ?, ?, ?)", [newId("tok"), a.workspaceId, "Odd", await hashToken(odd), deps.now(), ownerB]);
     const r = await send(deps, "GET", "/api/v1/me", { token: odd });
-    expect(r.json).toEqual({ workspace: "Acme", workspace_id: a.workspaceId, account_id: null, version: VERSION });
+    expect(r.json).toEqual({ workspace: "Acme", workspace_id: a.workspaceId, account_id: null, version: VERSION, stamp_uploads: false });
     expect(r.text).not.toContain(ownerB);
     expect(r.text).not.toContain(b.workspaceId);
   });

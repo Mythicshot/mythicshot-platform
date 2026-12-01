@@ -119,8 +119,8 @@ describe("chapters: the list", { timeout: 60_000 }, () => {
     expect(r.json).toEqual({
       revision: (await tourRow(deps, first.tour_id)).draft_version,
       chapters: [
-        { id: first.chapter_id, title: "First", position: 0, steps: 3, pictures: 3, uploaded_at: made },
-        { id: second.chapter_id, title: "Second", position: 1, steps: 1, pictures: 1, uploaded_at: made + 60_000 },
+        { id: first.chapter_id, title: "First", position: 0, steps: 3, pictures: 3, uploaded_at: made, stamped: false },
+        { id: second.chapter_id, title: "Second", position: 1, steps: 1, pictures: 1, uploaded_at: made + 60_000, stamped: false },
       ],
     });
     // A replace is an upload of the chapter: its time is the replace's, and two steps that
@@ -130,7 +130,7 @@ describe("chapters: the list", { timeout: 60_000 }, () => {
     expect(rep.json.have).toEqual([1, 2]);
     expect((await commit(deps, a.token, rep.json.upload_id)).status).toBe(201);
     const after = await list(deps, a.token, first.tour_id);
-    expect(after.json.chapters[0]).toEqual({ id: first.chapter_id, title: "First", position: 0, steps: 2, pictures: 1, uploaded_at: made + 120_000 });
+    expect(after.json.chapters[0]).toEqual({ id: first.chapter_id, title: "First", position: 0, steps: 2, pictures: 1, uploaded_at: made + 120_000, stamped: false });
     expect(after.json.revision).toBe(r.json.revision + 1);
   });
 
