@@ -94,6 +94,7 @@ import { beforeCreditLineToo, creditSql, isBeforeCreditLine } from "./credit.ts"
 import { brandLevels, brandSql } from "./workspace-brand.ts";
 import type { BrandLevel } from "./brand-db.ts";
 import { linksUpSql } from "./removal-rules.ts";
+import { trialEndToo } from "./billing-rules.ts";
 import { itemCreationAccess } from "./media-access.ts";
 import { ACCESS_BODY_BYTES, creationAccess, hasAccessFields, type Access } from "./viewing.ts";
 import { STAMPED_NEEDS, beforeStampedToo, isBeforeStamped, stampedField } from "./stamped.ts";
@@ -949,11 +950,16 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
     `SELECT ${itemColumns(level)}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id", column)} AS credit, ${brandSql(deps.config, "m.workspace_id", brand)} AS brand FROM media m
       WHERE ((m.link_id = ? AND m.access = 'public') OR (m.private_link_id = ? AND m.access <> 'public')) AND m.state = 'online'
         AND NOT EXISTS (SELECT 1 FROM user u WHERE u.status = 'disabled'
-                          AND (u.workspace_id = m.workspace_id OR u.id IN (SELECT ms.user_id FROM membership ms WHERE ms.workspace_id = m.workspace_id)))${linksUpSql(deps.config, "m.workspace_id", deps.now())}`,
+                          AND (u.workspace_id = m.workspace_id OR u.id IN (SELECT ms.user_id FROM membership ms WHERE ms.workspace_id = m.workspace_id)))${linksUpSql(deps.config, "m.workspace_id", deps.now(), withEnd)}`,
     [asked, asked],
   );
   const levels = (level: ItemLevel) => beforeCreditLineToo(() => brandLevels((brand) => lookup(level, true, brand)), () => lookup(level, false));
-  const item = await atItemLevel(levels);
+  // A database migration 0044 has not reached has no trial end of its own: all of it again without it (trialEndToo).
+  let withEnd = true;
+  const item = await trialEndToo((w) => {
+    withEnd = w;
+    return atItemLevel(levels);
+  });
   // The second call is made for every input, with "" when there is no item, which finds nothing. It
   // reads the item's file fields, its current parts and its preview in ONE statement, so what it
   // answers is one file: a replace's commit between the two calls changes the fields (and the record

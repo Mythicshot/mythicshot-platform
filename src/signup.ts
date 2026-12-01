@@ -125,8 +125,9 @@ export function trialFingerprint(email: string): string {
   const at = text.lastIndexOf("@");
   let local = text.slice(0, at);
   let domain = text.slice(at + 1);
+  // A "+tag" goes, unless nothing would be left before the @ (an address that starts with "+").
   const plus = local.indexOf("+");
-  if (plus >= 0) local = local.slice(0, plus);
+  if (plus > 0) local = local.slice(0, plus);
   if (domain === "gmail.com" || domain === "googlemail.com") {
     local = local.replace(/\./g, "");
     domain = "gmail.com";

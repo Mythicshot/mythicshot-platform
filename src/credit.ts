@@ -31,7 +31,7 @@
 import type { Hono } from "hono";
 import { requireAuth } from "./auth.ts";
 import { auditStatement } from "./audit.ts";
-import { BILLING_COLUMNS_SQL, LAPSED_STATUSES, LIVE_STATUSES, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, billingConfigured, standingOf, type BillingRow, type BillingSettings } from "./billing-rules.ts";
+import { BILLING_COLUMNS_SQL, LAPSED_STATUSES, billingColumnsSql, trialEndToo, LIVE_STATUSES, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, billingConfigured, standingOf, type BillingRow, type BillingSettings } from "./billing-rules.ts";
 import { apiError, json } from "./http.ts";
 import { isNotNullViolation, type Deps } from "./ports.ts";
 import { hitLimit, workspaceKey, type Limit } from "./rate.ts";
@@ -181,10 +181,10 @@ type Row = { off: number | null } & Partial<BillingRow>;
 /** The caller's own workspace's flag and, with billing on, its billing row: one call. */
 async function rowOf(deps: Deps, workspaceId: string): Promise<{ off: boolean; rule: CreditRule } | null> {
   const billing = billingConfigured(deps.config);
-  const sql = billing
-    ? `SELECT workspace.credit_line_off AS off, ${BILLING_COLUMNS_SQL} FROM workspace WHERE workspace.id = ?`
-    : "SELECT workspace.credit_line_off AS off FROM workspace WHERE workspace.id = ?";
-  const row = await deps.db.first<Row>(sql, [workspaceId]);
+  // With billing, the workspace's own trial end too (migration 0044); on a database before it, the text of before (trialEndToo).
+  const sql = (withEnd: boolean) =>
+    billing ? `SELECT workspace.credit_line_off AS off, ${billingColumnsSql(deps.config, withEnd)} FROM workspace WHERE workspace.id = ?` : "SELECT workspace.credit_line_off AS off FROM workspace WHERE workspace.id = ?";
+  const row = await trialEndToo((withEnd) => deps.db.first<Row>(sql(withEnd), [workspaceId]));
   if (row === null) return null;
   return { off: row.off === 1, rule: creditRuleOf(deps.config, billing ? (row as BillingRow) : null, deps.now()) };
 }

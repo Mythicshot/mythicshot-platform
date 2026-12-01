@@ -225,16 +225,16 @@ export const LIMITS_INVITE = {
  *
  * Asking for a link is limited per address by sign-in's own two limits (LIMITS_SIGNIN.linkRecipient
  * and linkRecipientDay, counted for every request whatever the address), so one mailbox never gets
- * more links than a sign-in would send it. Beside them, per network (`wideNetworkKey`: an IPv4
- * address, or an IPv6 /48), `newNetwork` and `newNetworkDay` count EVERY well-formed request, whatever
- * the address has, and hold back both kinds of mail when over: the counters a request moves never
- * depend on whether its address has an account. A request whose network is not known sends no sign-up
- * mail at all. Per mail domain, for an address with no account (its key is a digest of the domain),
- * `domainDay`, or `bigDomainDay` for the very large public providers (src/signup.ts,
- * BIG_MAIL_DOMAINS); a request for an address that has an account is counted under SITE_QUIET_KEY in
- * the same bucket, so every request makes the same calls. Over any of them: the usual answer, nothing
- * sent, one line. The sign-up mail has its own cap for the whole site (`mailSite`), counted under
- * SITE_KEY only for a mail about to be sent.
+ * more links than a sign-in would send it, and per network by sign-in's own linkNetwork (a 429). Beside
+ * them, every well-formed request is counted under its network (`wideNetworkKey`: an IPv4 address, or
+ * an IPv6 /48) in `newNetwork` and `newNetworkDay`, and under its address's mail domain (a digest of
+ * the domain) in `domainDay`, or `bigDomainDay` for the very large public providers (src/signup.ts,
+ * BIG_MAIL_DOMAINS), whatever the address has, so the counters a request moves never depend on whether
+ * its address has an account. Over any of them only a sign-up mail is held back: a sign-in link keeps
+ * the limits it has on an invite-only site. A request whose network is not known sends no sign-up mail
+ * at all. One cap for the whole site counts the link mails of both kinds (`linkMailSite`), under
+ * SITE_KEY for a mail about to be sent, else under SITE_QUIET_KEY. Over any: the usual answer, nothing
+ * sent, one line.
  *
  * Looking a sign-up code up and making the account come from a browser that is not signed in, so
  * they are counted per network (`codeNetwork`); a caller whose network is not known is refused.
@@ -247,12 +247,12 @@ export const LIMITS_SIGNUP = {
   newNetwork: { bucket: "signup_network", windowMs: 3_600_000, most: 10 },
   /** The same key, over a day. */
   newNetworkDay: { bucket: "signup_network_day", windowMs: 86_400_000, most: 40 },
-  /** Sign-up mails to the addresses of one mail domain in a day. */
-  domainDay: { bucket: "signup_domain_day", windowMs: 86_400_000, most: 20 },
+  /** Link requests for the addresses of one mail domain in a day, whatever each address has; over, no sign-up mail. */
+  domainDay: { bucket: "signup_domain_day", windowMs: 86_400_000, most: 50 },
   /** The same for one of the very large public mail providers. */
   bigDomainDay: { bucket: "signup_big_domain_day", windowMs: 86_400_000, most: 2000 },
-  /** Sign-up mails (a link, or the paused notice) sent by the whole site in an hour. */
-  mailSite: { bucket: "signup_mail_site", windowMs: 3_600_000, most: 100 },
+  /** Link mails of both kinds (a sign-in link, a sign-up link or the paused notice) sent by the whole site in an hour, on a site with open sign-up (in place of LIMITS_SIGNIN.mailSite there). */
+  linkMailSite: { bucket: "open_link_mail_site", windowMs: 3_600_000, most: 300 },
   /** Look-ups and account makings from one network, keyed by `wideNetworkKey`. Over: 429. */
   codeNetwork: { bucket: "signup_code_network", windowMs: 900_000, most: 30 },
 } as const satisfies Record<string, Limit>;

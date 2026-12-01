@@ -15,6 +15,10 @@ import { LIMITS_SIGNIN, LIMITS_SIGNUP } from "../src/rate.ts";
 import { SESSION_COOKIE, SIGNIN_CODE_MS } from "../src/sessions.ts";
 import { SIGNIN_HTML } from "../src/signin/page.ts";
 import { OPEN_SIGNIN_HTML } from "../src/signin/signup-page.ts";
+import { forgetUnknownNetworkLine, UNKNOWN_SAY_EVERY_MS } from "../src/signin.ts";
+import { checkStorage } from "../src/storage-alert.ts";
+import { linksUpSql } from "../src/removal-rules.ts";
+import { claimFirstAdmin } from "../src/admin.ts";
 import { SIGNUP_DAILY_DEFAULT, TRIAL_USED_KEPT_MS, signupSetting, trialAddressHash, trialFingerprint } from "../src/signup.ts";
 import { OPEN_SIGNIN_WORDS, SIGNUP_LIMIT_UNUSABLE, SIGNUP_LINES, SIGNUP_SAYS, SIGNUP_UNUSABLE, TRIAL_USED_MAIL_WORDS } from "../src/signup-words.ts";
 import { ORIGIN, send, type Call, type SendOptions } from "./bundle.ts";
@@ -280,8 +284,9 @@ describe("asking for a link with open sign-up", () => {
     expect(await countOf(deps, "signup_code")).toBe(0);
   });
 
-  it("a caller whose network the site cannot tell gets the same answer and no sign-up mail, one line at most an hour; an account still gets its sign-in link", async () => {
+  it("a caller whose network the site cannot tell gets the same answer and no sign-up mail, one line an hour per process; an account still gets its sign-in link", async () => {
     const { deps, mail, a, clock } = await site();
+    forgetUnknownNetworkLine();
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     const none = from(null);
     expect(seen(await ask(deps, NEWCOMER, { app: none }))).toEqual(seen(await ask(deps, a.email, { app: none })));
@@ -289,10 +294,14 @@ describe("asking for a link with open sign-up", () => {
     expect(mail.sent.map((m) => m.to)).toEqual([a.email]);
     expect(await countOf(deps, "signup_code")).toBe(0);
     const lines = () => errors.mock.calls.filter((c) => c[0] === SIGNUP_LINES.unknownNetwork).length;
-    expect(lines()).toBeLessThanOrEqual(1);
-    clock.now += 3_600_000;
+    // Exactly one line for the two new addresses, and none for the account.
+    expect(lines()).toBe(1);
+    clock.now += UNKNOWN_SAY_EVERY_MS - 1;
     await ask(deps, "third@example.com", { app: none });
-    expect(lines()).toBeLessThanOrEqual(2);
+    expect(lines()).toBe(1);
+    clock.now += 1;
+    await ask(deps, "fourth@example.com", { app: none });
+    expect(lines()).toBe(2);
     expect(SIGNUP_LINES.unknownNetwork).toContain("CLIENT_ADDRESS_HEADER");
   });
 });
@@ -441,7 +450,7 @@ describe("the limits", () => {
     expect(mail.sent).toHaveLength(9);
   });
 
-  it("one network: every request counts, whatever the address; over ten an hour or forty a day neither kind of mail goes; IPv6 counts as its /48", async () => {
+  it("one network: every request counts, whatever the address; over ten an hour or forty a day only the sign-up mail is held back, and an account still gets its sign-in link; IPv6 counts as its /48", async () => {
     const { deps, mail, clock, a } = await site();
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     clock.now = NOW - (NOW % DAY);
@@ -454,17 +463,18 @@ describe("the limits", () => {
       await ask(deps, `new@n${i}.example`, { app: here });
     }
     expect(mail.sent).toHaveLength(10);
-    // The eleventh and twelfth of the hour: neither the account's sign-in link nor a sign-up link.
+    // The eleventh and twelfth of the hour: the account still gets its sign-in link; the new address no sign-up mail.
     step();
     await ask(deps, a.email, { app: here });
     step();
     await ask(deps, "eleventh@n11.example", { app: here });
-    expect(mail.sent).toHaveLength(10);
-    expect(errors.mock.calls.filter((c) => c[0] === SIGNUP_LINES.network)).toHaveLength(2);
+    expect(mail.sent.map((m) => m.to).slice(10)).toEqual([a.email]);
+    expect(mail.sent.at(-1)!.text).toMatch(/\/signin\/link#c=dpl_/);
+    expect(errors.mock.calls.filter((c) => c[0] === SIGNUP_LINES.network)).toHaveLength(1);
     // Another network is not held back.
     await ask(deps, "elsewhere@example.com", { app: from("198.51.100.4") });
     expect(mail.sent.at(-1)!.to).toBe("elsewhere@example.com");
-    // Forty a day: three more hours of ten each, then nothing.
+    // Forty a day: twelve were counted in the first hour; ten an hour after that reach forty during the fourth.
     for (let h = 1; h <= 4; h++) {
       clock.now = NOW - (NOW % DAY) + h * 3_600_000;
       for (let i = 0; i < 10; i++) {
@@ -472,8 +482,12 @@ describe("the limits", () => {
         await ask(deps, `new@h${h}-${i}.example`, { app: here });
       }
     }
-    const fromHere = mail.sent.filter((m) => m.to !== "elsewhere@example.com");
-    expect(fromHere).toHaveLength(LIMITS_SIGNUP.newNetworkDay.most - 2);
+    const signups = mail.sent.filter((m) => m.to.startsWith("new@h"));
+    expect(signups).toHaveLength(LIMITS_SIGNUP.newNetworkDay.most - 12);
+    // Past the day's forty the account still gets its sign-in link.
+    step();
+    await ask(deps, a.email, { app: here });
+    expect(mail.sent.at(-1)!.to).toBe(a.email);
     // Two addresses in one IPv6 /48 share the count; another /48 does not.
     const v6 = await site();
     for (let i = 0; i < 10; i++) await ask(v6.deps, `v6-${i}@example.com`, { app: from(`2001:db8:1:${i.toString(16)}::1`) });
@@ -482,32 +496,47 @@ describe("the limits", () => {
     expect(v6.mail.sent.map((m) => m.to)).toEqual([...Array.from({ length: 10 }, (_, i) => `v6-${i}@example.com`), "v6-other@example.com"]);
   });
 
-  it("one mail domain gets at most twenty sign-up mails a day; the very large providers far more; an account's domain is not counted", async () => {
+  it("every request counts under its mail domain, whatever the address; over fifty a day only the sign-up mail is held back; the very large providers far more", async () => {
     const { deps, mail, clock, a } = await site();
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     clock.now = NOW - (NOW % DAY);
-    for (let i = 0; i < 22; i++) await ask(deps, `staff${i}@company.example`);
+    // An account and a new address of one domain move its one counter alike.
+    const domainCounter = async () => (await counters(deps)).filter((c) => c.bucket === LIMITS_SIGNUP.domainDay.bucket);
+    await ask(deps, a.email);
+    const afterAccount = await domainCounter();
+    await ask(deps, NEWCOMER);
+    const afterNew = await domainCounter();
+    expect(afterAccount).toHaveLength(1);
+    expect(afterNew).toEqual([{ ...afterAccount[0], count: afterAccount[0].count + 1 }]);
+    for (let i = 0; i < LIMITS_SIGNUP.domainDay.most + 2; i++) await ask(deps, `staff${i}@company.example`);
     expect(mail.sent.filter((m) => m.to.endsWith("@company.example"))).toHaveLength(LIMITS_SIGNUP.domainDay.most);
     expect(errors.mock.calls.filter((c) => c[0] === SIGNUP_LINES.domain)).toHaveLength(2);
-    for (let i = 0; i < 22; i++) await ask(deps, `person${i}@gmail.com`);
-    expect(mail.sent.filter((m) => m.to.endsWith("@gmail.com"))).toHaveLength(22);
+    for (let i = 0; i < LIMITS_SIGNUP.domainDay.most + 2; i++) await ask(deps, `person${i}@gmail.com`);
+    expect(mail.sent.filter((m) => m.to.endsWith("@gmail.com"))).toHaveLength(LIMITS_SIGNUP.domainDay.most + 2);
     expect(LIMITS_SIGNUP.bigDomainDay.most).toBeGreaterThan(LIMITS_SIGNUP.domainDay.most * 10);
-    // The account (example.com) still gets its link, and example.com's count did not move for it.
-    await ask(deps, a.email);
-    expect(mail.sent.at(-1)!.to).toBe(a.email);
-    expect((await counters(deps)).filter((c) => c.bucket === LIMITS_SIGNUP.domainDay.bucket).map((c) => c.count).sort((x, y) => y - x)[0]).toBe(22);
+    // An account of a domain over its count still gets its sign-in link.
+    const staff = await seedAccount(deps, {});
+    await deps.db.run("UPDATE user SET email = 'boss@company.example' WHERE id = ?", [staff.userId]);
+    await ask(deps, "boss@company.example");
+    expect(mail.sent.at(-1)!.to).toBe("boss@company.example");
   });
 
-  it("the sign-up mails have an hourly cap of their own, apart from sign-in's", async () => {
+  it("one cap of link mails for the whole site, moved alike by a sign-in link and a sign-up mail; over it, neither goes", async () => {
     const { deps, mail, clock, a } = await site();
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     clock.now = NOW - (NOW % 3_600_000);
-    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, 'site', ?, ?)", [LIMITS_SIGNUP.mailSite.bucket, clock.now, LIMITS_SIGNUP.mailSite.most]);
-    expect((await ask(deps, NEWCOMER)).text).toBe(OK);
-    expect(mail.sent).toEqual([]);
-    expect(errors.mock.calls).toEqual([[SIGNUP_LINES.hour]]);
+    const cap = async () => (await counters(deps)).filter((c) => c.bucket === LIMITS_SIGNUP.linkMailSite.bucket && c.key === "site").map((c) => c.count);
+    await ask(deps, NEWCOMER);
+    expect(await cap()).toEqual([1]);
     await ask(deps, a.email);
-    expect(mail.sent.map((m) => m.to)).toEqual([a.email]);
+    expect(await cap()).toEqual([2]);
+    expect(LIMITS_SIGNUP.linkMailSite.most).toBe(300);
+    await deps.db.run("UPDATE rate_counter SET count = ? WHERE bucket = ? AND key = 'site'", [LIMITS_SIGNUP.linkMailSite.most, LIMITS_SIGNUP.linkMailSite.bucket]);
+    const before = mail.sent.length;
+    expect((await ask(deps, "late@example.com")).text).toBe(OK);
+    expect((await ask(deps, a.email)).text).toBe(OK);
+    expect(mail.sent.length).toBe(before);
+    expect(errors.mock.calls.filter((c) => c[0] === SIGNUP_LINES.hour)).toHaveLength(2);
   });
 
   it("the day's accounts used up: a new address is mailed that sign-up is paused, the answer stays the same, accounts still sign in, and an earlier link is paused at the look-up and the making", async () => {
@@ -570,6 +599,9 @@ describe("one trial per address", () => {
     expect(trialFingerprint("Ma.Ra+work@GoogleMail.com")).toBe("mara@gmail.com");
     expect(trialFingerprint("ma.ra@gmail.com")).toBe("mara@gmail.com");
     expect(trialFingerprint("ma.ra+x@example.com")).toBe("ma.ra@example.com");
+    // A "+tag" that is all there is before the @ stays: nothing would be left.
+    expect(trialFingerprint("+tag@example.com")).toBe("+tag@example.com");
+    expect(trialFingerprint("+@gmail.com")).toBe("+@gmail.com");
   });
 
   it("a removed address signs up again to an account whose trial is already over; only a keyed digest is kept, for 12 months", async () => {
@@ -650,6 +682,29 @@ describe("one trial per address", () => {
     expect(state.state).toBe("trial_over");
   });
 
+  it("a returning workspace is trial-over everywhere: its links are down from the first minute, and the storage mail treats it as read-only", async () => {
+    const { deps, mail, clock, admin } = await billingSite();
+    const first = await signUp(deps, mail, NEWCOMER, "newcomer");
+    await removeAccount(deps, admin!.userId, first.userId, "newcomer");
+    await signUp(deps, mail, NEWCOMER, "newcomer-again");
+    const fresh = await signUp(deps, mail, "fresh@example.com", "fresh");
+    void fresh;
+    const wsOf = async (email: string) => (await deps.db.first<{ id: string }>("SELECT m.workspace_id AS id FROM membership m JOIN user u ON u.id = m.user_id WHERE u.email = ?", [email]))!.id;
+    const up = async (email: string) => (await deps.db.first(`SELECT 1 AS x FROM workspace t WHERE t.id = ?${linksUpSql(deps.config, "t.id", clock.now)}`, [await wsOf(email)])) !== null;
+    expect(await up(NEWCOMER)).toBe(false);
+    expect(await up("fresh@example.com")).toBe(true);
+    // Both over 80% of the trial's allowance: the fresh trial would be mailed, the returning one is read-only and is not.
+    for (const email of [NEWCOMER, "fresh@example.com"]) {
+      const ws = await wsOf(email);
+      const tour = "tour_" + (email === NEWCOMER ? "1" : "2").repeat(24);
+      await deps.db.run("INSERT INTO tour (id, workspace_id, title, slug, status, created_at, updated_at) VALUES (?, ?, 'T', ?, 'draft', ?, ?)", [tour, ws, (email === NEWCOMER ? "a" : "b").repeat(10), clock.now, clock.now]);
+      await deps.db.run("INSERT INTO chapter (id, tour_id, title, position) VALUES (?, ?, 'C', 0)", ["ch_" + tour.slice(5), tour]);
+      await deps.db.run("INSERT INTO step (id, tour_id, chapter_id, position, image_key, image_type, width, height, bytes, click_x, click_y, notes) VALUES (?, ?, ?, 0, 'u/s.png', 'png', 10, 10, ?, 1, 1, '[]')", ["st_" + tour.slice(5), tour, "ch_" + tour.slice(5), 95 * 1024 * 1024]);
+    }
+    expect((await checkStorage(deps, await wsOf(NEWCOMER), { dryRun: true })).did).toBe("skipped");
+    expect((await checkStorage(deps, await wsOf("fresh@example.com"), { dryRun: true })).did).toBe("would_send");
+  });
+
   it("without billing nothing is kept at a removal", async () => {
     const { deps, mail, admin } = await site();
     const first = await signUp(deps, mail, NEWCOMER, "newcomer");
@@ -698,5 +753,61 @@ describe("on a database before migration 0044, with billing on", () => {
     expect((await send(deps, "GET", "/api/v1/billing", { headers: session.headers })).status).toBe(200);
     expect(await before.migrate()).toEqual(["0044_open_signup.sql"]);
     expect(await countOf(deps, "trial_used")).toBe(0);
+  });
+});
+
+describe("usernames equal but for hyphens, when the guard of migration 0044 decides in a race", () => {
+  /** Deps whose next batch first gives another account `name`, as a request landing between the read and the write would. */
+  function racing(deps: Deps, otherId: string, name: string): void {
+    const db = deps.db;
+    let done = false;
+    deps.db = {
+      ...db,
+      all: (sql, params) => db.all(sql, params),
+      first: (sql, params) => db.first(sql, params),
+      run: (sql, params) => db.run(sql, params),
+      batch: async (stmts) => {
+        if (!done && stmts.some((x) => /INSERT INTO user|UPDATE user SET email = \?, username = \?/.test(x.sql))) {
+          done = true;
+          await db.run("UPDATE user SET username = ? WHERE id = ?", [name, otherId]);
+        }
+        return db.batch(stmts);
+      },
+    };
+  }
+
+  it("accepting an invite answers username_taken, and nothing is made", async () => {
+    const { deps, mail, admin } = await site();
+    const headers = { ...(await sessionOf(deps, admin!.userId)).headers, "content-type": "application/json" };
+    expect((await send(deps, "POST", "/api/v1/admin/invites", { headers, body: JSON.stringify({ email: "invitee@example.com" }) })).status).toBe(201);
+    const code = (mail.sent.at(-1)!.text.match(/dpi_[0-9a-f]{40}/) ?? [""])[0];
+    const other = await seedAccount(deps, {});
+    racing(deps, other.userId, "new-comer");
+    const r = await post(deps, "/api/v1/invite/accept", { code, username: "newcomer" });
+    expect([r.status, r.json.error]).toEqual([409, "username_taken"]);
+    expect(await deps.db.first("SELECT 1 AS x FROM user WHERE email = 'invitee@example.com'")).toBeNull();
+  });
+
+  it("making an account from a sign-up link answers username_taken, and gives the day's count back", async () => {
+    const { deps, mail } = await site();
+    await ask(deps, NEWCOMER);
+    const code = lastCode(mail, NEWCOMER);
+    const other = await seedAccount(deps, {});
+    racing(deps, other.userId, "new-comer");
+    const r = await complete(deps, code, "newcomer");
+    expect([r.status, r.json.error]).toEqual([409, "username_taken"]);
+    expect((await deps.db.first<{ n: number }>("SELECT coalesce(sum(count), 0) AS n FROM rate_counter WHERE bucket = 'signup_accounts_day'"))!.n).toBe(0);
+  });
+
+  it("the first admin's claim answers username_taken, for a name taken before the read and one taken in the race", async () => {
+    const { deps } = await site(INVITE, { admin: false });
+    const owner = await seedAccount(deps, {});
+    await deps.db.run("INSERT INTO setup (id, workspace_id, completed_at) VALUES (1, ?, ?)", [owner.workspaceId, NOW]);
+    const other = await seedAccount(deps, {});
+    await deps.db.run("UPDATE user SET username = 'ma-ra' WHERE id = ?", [other.userId]);
+    expect(await claimFirstAdmin(deps, { email: "owner@example.com", username: "mara" })).toEqual({ ok: false, problem: "username_taken" });
+    racing(deps, other.userId, "rob-in");
+    expect(await claimFirstAdmin(deps, { email: "owner@example.com", username: "robin" })).toEqual({ ok: false, problem: "username_taken" });
+    expect(await deps.db.first("SELECT 1 AS x FROM user WHERE is_admin = 1")).toBeNull();
   });
 });
