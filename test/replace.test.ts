@@ -1397,7 +1397,9 @@ describe("replace: a publish that is starting", { timeout: 60_000 }, () => {
     expect(await bytesOf(deps.pub, steps[1].image)).toEqual(picture(manifest, 1, 8));
     expect(await count(deps, "publish_job")).toBe(0);
     expect(await count(deps, "public_object")).toBe(0);
-    expect(await ctx.publicKeys()).toHaveLength(2);
+    // The two live pictures, and the three of the version it replaced, kept for 30 days and served nowhere (card W5, src/kept.ts).
+    expect(await ctx.publicKeys()).toHaveLength(5);
+    expect(await count(deps, "kept_object")).toBe(3);
   });
 
   it("a chapter uploaded while a publish is starting is published whole, never half", async () => {

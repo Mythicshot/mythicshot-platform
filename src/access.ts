@@ -106,6 +106,7 @@ import { apiError, json } from "./http.ts";
 import { canMailLinks, isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
 import { COPY_BATCH, MissingSource, STALE_PUBLISH_MS, clearDuePage, copyOne, deleteKeys, keyList, liveKey, mime, nextBatch, randomHex, runLimited, typeOfKey, type Copy } from "./publish.ts";
 import * as viewing from "./viewing.ts";
+import { batchWithKept, discardKeptStatements } from "./kept.ts";
 import { MAX_VIEWERS, isRestricted, readAccessBody, sameList, type Access, type AccessBody, type ListPlace } from "./viewing.ts";
 
 /** The settings, the list's limit and the body's cap: shared with shared items (src/viewing.ts). */
@@ -457,6 +458,8 @@ function startStatements(deps: Deps, auth: Auth, st: State, body: AccessBody, li
     stmts.push(changeAudit(deps, auth, id, st.access, st.access, st.viewers.length, list.length, false));
   }
   stmts.push(expediteRetired(id, ws, now), ...cancelPublish(id, ws, now));
+  // The kept previous version goes (src/kept.ts): its files are of the store the tour is leaving, and it may not outlive a change of who may view the tour.
+  stmts.push(...discardKeptStatements(OWNED, [id, ws], now));
   const sources = JSON.stringify(sw.copies.map((c) => c.from));
   stmts.push({
     sql: `INSERT INTO access_switch (tour_id, switch_id, target, from_publish, data, total, created_at, touched_at)
@@ -916,7 +919,7 @@ async function putAccess(r: Run, id: string, body: AccessBody): Promise<Response
       }
       const sw = { id: "sw_" + randomHex(12), toPrivate, from: snap.publish_id, data: plan.data, copies: plan.copies };
       try {
-        await d.db.batch(startStatements(d, auth, st, body, list, sw, now));
+        await batchWithKept(d, startStatements(d, auth, st, body, list, sw, now));
       } catch (err) {
         if (isNotNullViolation(err) || isUniqueViolation(err)) continue;
         throw err;
@@ -946,10 +949,13 @@ async function putAccess(r: Run, id: string, body: AccessBody): Promise<Response
       stmts.push(changeAudit(d, auth, id, st.access, st.access, st.viewers.length, list.length, false));
     }
     if (listChanged) stmts.push(...viewerStatements(id, ws, list, now));
+    // Any change of who may view the tour, its setting or its list, removes the kept previous version
+    // at once (src/kept.ts), so going back never shows a version under a setting it was not live with.
+    if (stmts.length > 0) stmts.push(...discardKeptStatements(OWNED, [id, ws], now));
     if (stmts.length > 0) stmts.push(notSetAtCreation(id, ws));
     if (stmts.length > 0) {
       try {
-        await d.db.batch(stmts);
+        await batchWithKept(d, stmts);
       } catch (err) {
         if (isNotNullViolation(err)) continue;
         throw err;
@@ -960,7 +966,8 @@ async function putAccess(r: Run, id: string, body: AccessBody): Promise<Response
     // due pictures (the old private ones of a move to public whose last answer was lost) go
     // too, but the state is final already, so the answer is 200 either way.
     const strays = isRestricted(body.access) && (cross || st.stray > 0);
-    if (strays || st.due > 0) {
+    // A change that removed a kept previous version made its own files due: they go now too.
+    if (strays || st.due > 0 || stmts.length > 0) {
       const clean = await clearTour(d, ws, id);
       if (strays && !clean) return progress(0, Math.max(1, st.stray), "restricted");
     }

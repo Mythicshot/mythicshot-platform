@@ -432,6 +432,20 @@ Anything but `0` means restore, not go back. An older version also cannot fully 
 
 Never start an image older than 0.1.71 while `.env` says `FILE_STORE=r2`: such a version knows only files on disk and would find none of the site's files, and nothing on this route checks it for you. Bring the files back first, as [Keep the files on R2](#keep-the-files-on-r2) describes under the way back (the reverse copy with the app stopped, then `FILE_STORE='disk'`), check the site, and only then go back. Do not restore a database backup instead: the files deleted from R2 since it was taken would be missing.
 
+Going back below the version that keeps the last published version for 30 days (`POST /api/v1/tours/{id}/go-back`, migration 0042): an older version never serves a kept version, but it does not remove one either. Its unpublish, delete and account removal leave a kept version's pictures in storage, and its delete of a tour that keeps one is refused by the database every time. So remove every kept version first; the pictures this frees are deleted by the older version's own clean-up at each workspace's next request. It also forgets which steps the web editor marked as hiding something: after coming forward again, publish such a tour once with `keep_previous` false. Nothing checks it for you on this route. Before you start the older image, from a root shell in `/opt/demo-platform`:
+
+```sh
+docker compose exec -T app node - <<'EOF'
+const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+const db = new DatabaseSync("/data/db.sqlite");
+db.exec("INSERT INTO public_object (image_key, tour_id, publish_id, state, created_at, delete_after) SELECT k.image_key, k.tour_id, 'rollback', 'retired', 0, 0 FROM kept_object k WHERE NOT EXISTS (SELECT 1 FROM snapshot_object s WHERE s.image_key = k.image_key) AND NOT EXISTS (SELECT 1 FROM public_object p WHERE p.image_key = k.image_key) GROUP BY k.image_key; DELETE FROM kept_object; DELETE FROM kept_version; DELETE FROM publish_forget;");
+console.log(db.prepare("SELECT (SELECT count(*) FROM kept_version) + (SELECT count(*) FROM kept_object) + (SELECT count(*) FROM publish_forget) AS n").get().n);
+db.close();
+EOF
+```
+
+It prints a number, which must be `0`. Run it again right after the older image has started: a publish this version finished in between may have kept a version.
+
 Going back below 0.1.51 has one more catch for tours whose first publish was started with a list and never finished: a change to the list made by the older version does not end the token's comparison of that list, so do not run an older version while such a publish is unfinished, and after coming forward again save each unpublished restricted tour's setting once in the dashboard (see [Who may view a tour](../README.md#who-may-view-a-tour) in the README).
 
 ### Make yourself the admin

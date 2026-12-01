@@ -277,6 +277,16 @@ const CASES: Record<string, Entry> = {
   // and their preview as the tour pages' own not-found page, the one a tour that never existed gets.
   "GET /api/v1/tours/:id/changes": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: tourPath(id, "/changes"), expect: NO_TOUR })),
   "GET /tours/:id/preview": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: `/tours/${id}/preview`, only: "session" as const, expect: { status: 404, body: NOT_FOUND_HTML } })),
+  // Going back to the previous published version and removing it (src/kept.ts): their tours answer as no tour,
+  // with their kept version's id or the caller's own. Their kept version named for the caller's own tour is refused as no
+  // previous version there (test/publish-go-back.test.ts): this world's workspaces have no paid plan, so the plan answers first.
+  "POST /api/v1/tours/:id/go-back": (t, m) => [
+    ...theirTours(t).flatMap(([what, id]) => [
+      { what: `${what}, back to their kept version`, method: "POST", path: tourPath(id, "/go-back"), json: { version: t.published.keptId }, only: "session" as const, expect: NO_TOUR },
+      { what: `${what}, back to the caller's own kept version`, method: "POST", path: tourPath(id, "/go-back"), json: { version: m.published.keptId }, only: "session" as const, expect: NO_TOUR },
+    ]),
+  ],
+  "DELETE /api/v1/tours/:id/previous": (t) => theirTours(t).map(([what, id]) => ({ what, method: "DELETE", path: tourPath(id, "/previous"), only: "session" as const, expect: NO_TOUR })),
   // Who may view a tour, and its list of addresses: the workspace's own data.
   "GET /api/v1/tours/:id/access": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: tourPath(id, "/access"), expect: NO_TOUR })),
   "PUT /api/v1/tours/:id/access": (t) =>

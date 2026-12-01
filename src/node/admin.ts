@@ -49,6 +49,7 @@ import { AUDIT_KEEP_SETTING, AUDIT_TRIM_SETTING, HOLD_NOT_HELD, NODE_MAX_BATCHES
 import { billingSweep, clearClaim, clearClaimLine, sweepLines, youngWarningClaims } from "../billing-sweep.ts";
 import { clearStorageClaim, clearStorageClaimLine, storageSweep, storageSweepLines, youngStorageClaims } from "../storage-alert.ts";
 import { mediaHousekeeping } from "../media.ts";
+import { publishedHousekeeping } from "../go-back.ts";
 import type { Mailer } from "../mail.ts";
 import { recordingMailer } from "../mail-record.ts";
 import { monitorLines, runMonitor, underRunLock } from "../monitor.ts";
@@ -925,6 +926,12 @@ async function storageRun(dryRun: boolean, db: NodeDb, config: Config, env: Node
       await mediaHousekeeping(deps, () => true, 100);
     } catch {
       console.error("storage sweep: the shared items' clean-up could not run; the next run tries again");
+    }
+    // The published files' share (src/kept.ts): kept previous versions past their 30 days and retired files past their grace.
+    try {
+      await publishedHousekeeping(deps, () => true, 100);
+    } catch {
+      console.error("storage sweep: the published files' clean-up could not run; the next run tries again");
     }
   }
   return { code: 0, counts: storageCounts(summary) };

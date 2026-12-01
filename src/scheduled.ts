@@ -23,6 +23,7 @@ import { directObjectsOf, type Deps } from "./ports.ts";
 import { removalSwitchedOn } from "./removal-rules.ts";
 import { storageSweep, storageSweepLines, type StorageSweepSummary } from "./storage-alert.ts";
 import { mediaHousekeeping } from "./media.ts";
+import { publishedHousekeeping } from "./go-back.ts";
 
 export type ScheduledOptions = {
   /** BILLING_REMOVAL as the Worker's vars hold it (removalSwitchedOn). */
@@ -112,6 +113,13 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
           await mediaHousekeeping(meter.deps, (cost) => used() + cost + CALLS_KEPT + reserved <= SUBREQUEST_BUDGET);
         } catch {
           error("storage sweep: the shared items' clean-up could not run; the next run tries again");
+        }
+        // The published files' share (src/kept.ts): kept previous versions past their 30 days and retired
+        // files past their grace, of workspaces that make no request; with what the budget leaves.
+        try {
+          await publishedHousekeeping(meter.deps, (cost) => used() + cost + CALLS_KEPT + reserved <= SUBREQUEST_BUDGET);
+        } catch {
+          error("storage sweep: the published files' clean-up could not run; the next run tries again");
         }
       }
       return s;
