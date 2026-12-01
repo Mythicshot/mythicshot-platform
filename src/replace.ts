@@ -210,6 +210,16 @@ export function replaceStatements(deps: Deps, auth: Auth, up: ReplaceUpload, m: 
                AND s.image_key NOT IN (SELECT image_key FROM upload_step WHERE upload_id = ?)`,
       params: [now, chapterId, tourId, ws, up.id],
     },
+    // A picture this replace reuses takes its hash from the chapter's step as it is now, not as
+    // it was when the replace was created: a late resend that rewrote the file meanwhile made the
+    // step's hash unknown (src/uploads.ts), and it stays unknown here, so no publish keeps a live
+    // file for it (src/publish.ts). Read before the old steps go, in the same batch.
+    {
+      sql: `UPDATE upload_step SET sha256 = NULL
+             WHERE upload_id = ? AND reused = 1 AND sha256 IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM step s WHERE s.chapter_id = ? AND s.tour_id = ? AND s.image_key = upload_step.image_key AND s.sha256 = upload_step.sha256)`,
+      params: [up.id, chapterId, tourId],
+    },
     {
       sql: "DELETE FROM step WHERE chapter_id = ? AND tour_id IN (SELECT id FROM tour WHERE id = ? AND workspace_id = ?)",
       params: [chapterId, tourId, ws],

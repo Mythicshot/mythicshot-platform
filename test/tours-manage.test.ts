@@ -353,6 +353,8 @@ describe("delete", { timeout: 60_000 }, () => {
     await publishAll(deps, a.token, t.tour_id);
     const first = await publicKeysOf(deps, t.tour_id);
     advance(1000);
+    // Every picture counted as changed (its hash no longer known), so the re-publish replaces them all (src/publish.ts, migration 0040).
+    await deps.db.run("UPDATE step SET sha256 = NULL WHERE tour_id = ?", [t.tour_id]);
     await publishAll(deps, a.token, t.tour_id);
     expect(await publicKeysOf(deps, t.tour_id)).toHaveLength(6);
     expect((await send(deps, "GET", "/" + first[0])).status).toBe(200); // in grace: still served
@@ -459,6 +461,8 @@ describe("delete", { timeout: 60_000 }, () => {
     const keep = await uploadTour(deps, a.token, v3, { kind: "new" }, 9);
     const url = (await publishAll(deps, a.token, t.tour_id)).json.url as string;
     advance(1000);
+    // Every picture counted as changed (its hash no longer known), so the re-publish copies them all (src/publish.ts, migration 0040).
+    await deps.db.run("UPDATE step SET sha256 = NULL WHERE tour_id = ?", [t.tour_id]);
     await publishAll(deps, a.token, t.tour_id); // a second set, still in its grace
     const keepUrl = (await publishAll(deps, a.token, keep.tour_id)).json.url as string;
     const keepDrafts = await draftKeysOf(deps, keep.tour_id);

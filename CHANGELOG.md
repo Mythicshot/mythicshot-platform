@@ -2,6 +2,13 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.104 (2026-12-01)
+
+- Publishing a tour copies only the pictures that changed. A picture that is the same as the one already published keeps its file and its address, so publishing after a text edit writes nothing to storage and answers at once. A changed picture always gets a new address.
+- Nothing else about publishing changes: the same requests and answers, the same progress numbers, and a removed or replaced picture is retired exactly as before.
+- A published picture whose file has gone missing is copied again at the next publish.
+- A tour published before this version, or whose access was switched since, copies everything once more and then keeps unchanged pictures from there on.
+
 ## 0.1.103 (2026-12-01)
 
 - A tour's draft can be read and changed in place through the API, for the web editor: `GET /api/v1/tours/{id}/draft`, `PATCH /api/v1/tours/{id}/steps/{step_id}`, `PATCH /api/v1/tours/{id}/settings` and `PUT /api/v1/tours/{id}/chapters/{chapter_id}/steps` (reorder and remove). Nothing a viewer sees changes until the tour is published.

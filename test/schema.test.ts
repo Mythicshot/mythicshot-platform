@@ -28,11 +28,19 @@ const UPLOAD_TIME_TRIGGER =
  */
 const STAMPED_TRIGGER =
   "CREATE TRIGGER chapter_stamped_follows_revision AFTER UPDATE OF revision ON chapter WHEN NEW.revision IS NOT OLD.revision BEGIN UPDATE chapter SET stamped = 0 WHERE id = NEW.id; END";
-const WRITING_TRIGGERS = ["chapter_stamped_follows_revision", "chapter_uploaded_follows_revision"];
+/**
+ * The third trigger that writes (migration 0039): when a step is inserted it copies that same
+ * row's click into its recorded click, so the web editor can put a moved pulse back, and nothing
+ * else. Held to this exact text too.
+ */
+const RECORDED_CLICK_TRIGGER =
+  "CREATE TRIGGER step_records_click AFTER INSERT ON step BEGIN UPDATE step SET recorded_x = NEW.click_x, recorded_y = NEW.click_y WHERE rowid = NEW.rowid; END";
+const WRITING_TRIGGERS = ["chapter_stamped_follows_revision", "chapter_uploaded_follows_revision", "step_records_click"];
 async function guardTriggers(deps: Deps): Promise<string[]> {
   const all = await deps.db.all<{ name: string; sql: string }>("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name");
   expect(all.filter((r) => r.name === "chapter_uploaded_follows_revision").map((r) => r.sql)).toEqual([UPLOAD_TIME_TRIGGER]);
   expect(all.filter((r) => r.name === "chapter_stamped_follows_revision").map((r) => r.sql)).toEqual([STAMPED_TRIGGER]);
+  expect(all.filter((r) => r.name === "step_records_click").map((r) => r.sql)).toEqual([RECORDED_CLICK_TRIGGER]);
   const rows = all.filter((r) => !WRITING_TRIGGERS.includes(r.name));
   for (const r of rows) {
     const body = r.sql.slice(r.sql.toUpperCase().indexOf("BEGIN"));

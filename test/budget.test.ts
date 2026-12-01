@@ -407,6 +407,8 @@ describe("the call budget, route by route", () => {
     const { deps, a, now, advance } = await clocked();
     const tourId = await tour400(deps, a.token);
     await seedLeftovers(deps, a.workspaceId, tourId, 5, 1500, now());
+    // Every picture counted as changed (its hash no longer known), so every re-publish copies all of them, the most work it can do (src/publish.ts, migration 0040).
+    await deps.db.run("UPDATE step SET sha256 = NULL WHERE tour_id = ?", [tourId]);
     const calls = await publishAll(deps, a.token, tourId);
     expect(calls.at(-1)!.status).toBe(200);
     expect(calls.at(-1)!.json.steps).toBe(400);
@@ -585,6 +587,8 @@ describe("the call budget, route by route", () => {
     const { deps, a, now, advance } = await clocked();
     const tourId = await tour400(deps, a.token);
     const tourPath = `/api/v1/tours/${tourId}`;
+    // Every picture counted as changed (its hash no longer known), so every re-publish copies all of them, the most work it can do (src/publish.ts, migration 0040).
+    await deps.db.run("UPDATE step SET sha256 = NULL WHERE tour_id = ?", [tourId]);
     expect((await publishAll(deps, a.token, tourId)).at(-1)!.status).toBe(200);
     advance(1000);
     expect((await publishAll(deps, a.token, tourId)).at(-1)!.status).toBe(200);
