@@ -114,6 +114,17 @@ export async function beforeCreditLineToo<T>(withColumn: () => Promise<T>, witho
   }
 }
 
+/**
+ * What a page shows over an item whose file already carries the trial stamp (`stamped`, migration
+ * 0038, src/stamped.ts): the same credit without the stamp, so the page draws no second one; the
+ * line is untouched. Without the flag the credit itself, so the page is the one of before, byte
+ * for byte. The workspace's own stamp is not a credit (src/workspace-brand.ts) and never reaches
+ * this: a page with the trial stamp never has one (pageStamp, src/stamp.ts).
+ */
+export function creditFor(credit: Credit, stamped: boolean): Credit {
+  return stamped && credit.stamp ? { line: credit.line, stamp: false } : credit;
+}
+
 /** What a page shows for creditSql's value (null or anything not a whole number: no row, the line and no stamp). */
 export function creditOf(config: CreditConfig, value: unknown): Credit {
   const code = typeof value === "number" && Number.isInteger(value) ? value : 0;

@@ -31,7 +31,7 @@
 // whole snapshot malformed, which answers the same 404 as an unknown slug.
 import type { Hono } from "hono";
 import { beforeAccountsToo, noDisabledAccount } from "./accounts.ts";
-import { NO_CREDIT, beforeCreditLineToo, creditOf, creditSql, type Credit } from "./credit.ts";
+import { NO_CREDIT, beforeCreditLineToo, creditFor, creditOf, creditSql, type Credit } from "./credit.ts";
 import { linksUpSql } from "./removal-rules.ts";
 import { brandLabel, brandLevels, brandLogoPath, brandOf, brandSql, type Brand } from "./workspace-brand.ts";
 import type { BrandLevel } from "./brand-db.ts";
@@ -506,14 +506,25 @@ function playerFile(path: string, ifNoneMatch: string | undefined): Response | n
   return new Response(body, { status: 200, headers });
 }
 
-function parseTour(data: string): PageTour {
+/**
+ * Whether a parsed snapshot says its pictures carry the Mythicshot stamp: its own `stamped` field,
+ * exactly true (src/publish.ts writes it only so). Anything else, a snapshot from before migration
+ * 0038 included, is false: the page draws the stamp as it always did. pageTour never copies it to
+ * the page.
+ */
+export function snapshotStamped(snapshot: unknown): boolean {
+  return isObj(snapshot) && own(snapshot, "stamped") === true;
+}
+
+/** The page's copy of the snapshot text, and its stamp flag (snapshotStamped), from one parse. */
+export function parseTour(data: string): { tour: PageTour; stamped: boolean } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(data);
   } catch {
     throw new MalformedSnapshot();
   }
-  return pageTour(parsed);
+  return { tour: pageTour(parsed), stamped: snapshotStamped(parsed) };
 }
 
 /**
@@ -551,14 +562,16 @@ export function pageRoutes(app: Hono, deps: Deps, restricted?: RestrictedAnswer)
     // Not a public tour: perhaps a restricted one, which only src/restricted.ts may serve.
     if (row === null) return (restricted === undefined ? null : await restricted(c.req.raw, deps, slug)) ?? notFoundPage(base, ancestors);
     let tour: PageTour;
+    let stamped: boolean;
     try {
-      tour = parseTour(row.data);
+      ({ tour, stamped } = parseTour(row.data));
     } catch (err) {
       if (!(err instanceof MalformedSnapshot)) throw err;
       // Fixed text only: neither the slug nor anything from the row.
       console.error("page: a published snapshot is malformed; answering 404");
       return notFoundPage(base, ancestors);
     }
-    return renderPage(tour, base, c.req.header("if-none-match") ?? null, creditOf(deps.config, row.credit), brandOf(row.brand), ancestors);
+    // A tour whose live pictures already carry the stamp (src/stamped.ts) gets no second one drawn over them.
+    return renderPage(tour, base, c.req.header("if-none-match") ?? null, creditFor(creditOf(deps.config, row.credit), stamped), brandOf(row.brand), ancestors);
   });
 }

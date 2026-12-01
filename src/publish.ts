@@ -75,6 +75,7 @@ import { apiError, json, noContent, readCapped } from "./http.ts";
 import { legacySettings, safeUrl, type Autoplay, type Box, type Card, type Cover, type EndCard, type Link, type Note, type Theme, type Zoom } from "./manifest.ts";
 import { isNotNullViolation, isUniqueViolation, type Deps, type FileStore, type Stmt } from "./ports.ts";
 import { ACCESS_BODY_BYTES, creationAccess, hasAccessFields, isRestricted, type AccessBody } from "./viewing.ts";
+import { beforeStampedToo } from "./stamped.ts";
 
 export type SnapshotStep = {
   id: string;
@@ -110,6 +111,13 @@ export type Snapshot = {
   end: EndCard | null;
   autoplay: Autoplay;
   chapters: SnapshotChapter[];
+  /**
+   * Present, and true, only when every chapter's pictures carry the Mythicshot stamp (migration
+   * 0038, src/stamped.ts): the tour's pages then draw no second one (snapshotStamped, src/page.ts).
+   * Absent otherwise, so every other snapshot is the text of before. Never on a page itself:
+   * pageTour leaves it out.
+   */
+  stamped?: true;
 };
 
 /** Published names are never reused, so a published file never changes. */
@@ -207,7 +215,7 @@ export async function deleteKeys(deps: Deps, keys: string[]): Promise<void> {
 
 const notFound = () => apiError(404, "not_found", "no such tour");
 
-/** One row of DRAFT_SQL: a step, with its chapter's and its tour's columns. src/export.ts builds the same rows. */
+/** One row of draftSql: a step, with its chapter's and its tour's columns. src/export.ts builds the same rows. */
 export type DraftRow = {
   title: string;
   slug: string;
@@ -224,6 +232,8 @@ export type DraftRow = {
   c_id: string;
   c_title: string;
   c_description: string | null;
+  /** 1 when the chapter's pictures carry the Mythicshot stamp (migration 0038); absent or 0 otherwise (src/export.ts builds rows without it). */
+  c_stamped?: number;
   s_id: string;
   image_key: string;
   image_type: ImageType;
@@ -242,11 +252,12 @@ export type DraftRow = {
 
 /**
  * The whole draft in ONE statement, so it is a consistent read: an upload's commit that
- * lands at the same moment is either wholly in it or wholly out of it.
+ * lands at the same moment is either wholly in it or wholly out of it. Each chapter's stamp flag
+ * comes with it (migration 0038); `stamped` false, for a database before it, reads 0 in its place.
  */
-const DRAFT_SQL = `
+const draftSql = (stamped: boolean) => `
   SELECT t.title, t.slug, t.draft_version, t.spotlight_dim, t.theme, t.zoom AS t_zoom, t.cover, t.cta, t.end_card, t.autoplay, t.logo_key, t.logo_type,
-         c.id AS c_id, c.title AS c_title, c.description AS c_description,
+         c.id AS c_id, c.title AS c_title, c.description AS c_description, ${stamped ? "c.stamped" : "0"} AS c_stamped,
          s.id AS s_id, s.image_key, s.image_type, s.width, s.height, s.click_x, s.click_y, s.click_size, s.caption,
          s.spotlight, s.notes, s.card, s.advance, s.zoom AS s_zoom
     FROM tour t
@@ -345,6 +356,9 @@ export function buildSnapshot(rows: DraftRow[], chapterIds: Map<string, string>,
     autoplay: parse<Autoplay>(t.autoplay) ?? legacy.autoplay,
     chapters,
   };
+  // Every chapter of the read carries the stamp: the snapshot says so, last, so a page built from it
+  // draws no second stamp. A tour with a chapter that does not (or of no step) has no such field.
+  if (rows.length > 0 && rows.every((r) => r.c_stamped === 1)) snapshot.stamped = true;
   return { snapshot, copies };
 }
 
@@ -682,7 +696,9 @@ type Started = { kind: "started"; publishId: string; total: number; steps: numbe
  * as it is then (src/publish.ts refuses a stated setting the tour no longer has).
  */
 async function startPublish(deps: Deps, auth: Auth, tourId: string, restricted: boolean, head: Stmt[] = [], exactly: AccessBody["access"] | null = null): Promise<Started> {
-  const rows = await deps.db.all<DraftRow>(DRAFT_SQL, [tourId, auth.workspaceId, MAX_PUBLISH_STEPS + 1]);
+  // On a database migration 0038 has not reached, the same read without the chapters' stamp flags (src/stamped.ts).
+  const read = (stamped: boolean) => deps.db.all<DraftRow>(draftSql(stamped), [tourId, auth.workspaceId, MAX_PUBLISH_STEPS + 1]);
+  const rows = await beforeStampedToo(() => read(true), () => read(false));
   if (rows.length === 0) return { kind: "answer", res: apiError(400, "empty_tour", "a tour with no steps cannot be published") };
   if (rows.length > MAX_PUBLISH_STEPS) return { kind: "answer", res: apiError(413, "too_large", `a tour of more than ${MAX_PUBLISH_STEPS} steps cannot be published`) };
   const chapterIds = new Map<string, string>();

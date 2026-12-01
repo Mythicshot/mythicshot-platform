@@ -59,6 +59,7 @@ import { isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
 import { REPLACED_FILES_PER_CALL, clearReplaced } from "./replace.ts";
 import { MAX_CHAPTERS, removeClosedReplaces } from "./uploads.ts";
 import { storageMailSoon } from "./storage-alert.ts";
+import { beforeStampedToo } from "./stamped.ts";
 
 /**
  * The most ids one PUT lists: the most chapters a tour has, which uploads hold it to
@@ -76,7 +77,8 @@ const CLOSED_REMOVED = 4;
 const TOUR_ID = /^tour_[0-9a-f]{24}$/;
 
 /** One chapter as both routes answer it. `pictures` counts its distinct picture files, which removing it deletes. */
-export type ChapterInfo = { id: string; title: string; position: number; steps: number; pictures: number; uploaded_at: number | null };
+/** `stamped`: the chapter's pictures carry the Mythicshot stamp, as the upload that made or last replaced it said (migration 0038, src/stamped.ts). */
+export type ChapterInfo = { id: string; title: string; position: number; steps: number; pictures: number; uploaded_at: number | null; stamped: boolean };
 export type ChapterList = { revision: number; chapters: ChapterInfo[] };
 
 const noSuchTour = () => apiError(404, "not_found", "no such tour");
@@ -88,20 +90,23 @@ const changed = () => apiError(409, "tour_changed", "the tour changed since its 
  * numbered from 0, in ONE statement, for a tour of this workspace; null for any other.
  */
 export async function readChapters(deps: Deps, auth: Auth, tourId: string): Promise<ChapterList | null> {
-  const rows = await deps.db.all<{ revision: number; id: string | null; title: string | null; uploaded_at: number | null; steps: number; pictures: number }>(
-    `SELECT t.draft_version AS revision, c.id, c.title, c.uploaded_at,
+  type Row = { revision: number; id: string | null; title: string | null; uploaded_at: number | null; steps: number; pictures: number; stamped: number | null };
+  // On a database migration 0038 has not reached, the same read without the flag: false.
+  const sql = (column: boolean) => `SELECT t.draft_version AS revision, c.id, c.title, c.uploaded_at, ${column ? "c.stamped" : "0"} AS stamped,
             (SELECT count(*) FROM step s WHERE s.chapter_id = c.id AND s.tour_id = t.id) AS steps,
             (SELECT count(DISTINCT s.image_key) FROM step s WHERE s.chapter_id = c.id AND s.tour_id = t.id) AS pictures
        FROM tour t LEFT JOIN chapter c ON c.tour_id = t.id
       WHERE t.id = ? AND t.workspace_id = ?
-      ORDER BY c.position, c.id`,
-    [tourId, auth.workspaceId],
+      ORDER BY c.position, c.id`;
+  const rows = await beforeStampedToo(
+    () => deps.db.all<Row>(sql(true), [tourId, auth.workspaceId]),
+    () => deps.db.all<Row>(sql(false), [tourId, auth.workspaceId]),
   );
   if (rows.length === 0) return null;
   const chapters: ChapterInfo[] = [];
   for (const r of rows) {
     if (r.id === null) continue;
-    chapters.push({ id: r.id, title: r.title ?? "", position: chapters.length, steps: r.steps, pictures: r.pictures, uploaded_at: r.uploaded_at ?? null });
+    chapters.push({ id: r.id, title: r.title ?? "", position: chapters.length, steps: r.steps, pictures: r.pictures, uploaded_at: r.uploaded_at ?? null, stamped: r.stamped === 1 });
   }
   return { revision: rows[0].revision, chapters };
 }

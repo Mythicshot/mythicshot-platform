@@ -180,7 +180,7 @@ export function reusedStatement(workspaceId: string, uploadId: string, reused: R
  * With `up.settings` (the chapter is the tour's first) the tour's settings and logo are
  * replaced from the manifest too, and the previous logo is recorded for removal.
  */
-export function replaceStatements(deps: Deps, auth: Auth, up: ReplaceUpload, m: Manifest, stamped = true): Stmt[] {
+export function replaceStatements(deps: Deps, auth: Auth, up: ReplaceUpload, m: Manifest, stamped = true, mark = true): Stmt[] {
   const now = deps.now();
   const ws = auth.workspaceId;
   const tourId = up.tour_id ?? "";
@@ -263,6 +263,11 @@ export function replaceStatements(deps: Deps, auth: Auth, up: ReplaceUpload, m: 
       params: [now, chapterId, up.id, tourId, ws],
     });
   }
+  // With `mark` the chapter takes the replace's flag that its pictures carry the Mythicshot stamp
+  // (migration 0038, src/stamped.ts), absent being false, in a statement of its own after the
+  // revision's too: that migration's trigger clears the flag whenever the revision changes, so a
+  // replace by a build that does not know the column leaves clean pictures with no flag.
+  if (mark) stmts.push(chapterStampedStatement(ws, up.id, chapterId, tourId, true));
   stmts.push({ sql: "DELETE FROM upload_step WHERE upload_id IN (SELECT id FROM upload WHERE id = ? AND workspace_id = ?)", params: [up.id, ws] });
   stmts.push({ sql: "DELETE FROM upload WHERE id = ? AND workspace_id = ?", params: [up.id, ws] });
   return stmts;
@@ -337,6 +342,21 @@ export async function clearReplaced(deps: Deps, workspaceId: string, tourId: str
  * has not reached (a build started before its migration ran): a commit then runs again
  * without the time, as before.
  */
+/**
+ * The statement that gives the chapter `chapterId` of the tour `tourId` the stamp flag of the
+ * upload `uploadId` (migration 0038, src/stamped.ts): the upload's and the tour's rows of the
+ * workspace `ws` only, so no other workspace's flag can be read or set. With `replaced`, only
+ * while the chapter's revision is this upload's (the replace's own). Never null: an upload not
+ * found gives 0, though a commit's batch never gets this far without its upload.
+ */
+export function chapterStampedStatement(ws: string, uploadId: string, chapterId: string, tourId: string, replaced = false): Stmt {
+  return {
+    sql: `UPDATE chapter SET stamped = coalesce((SELECT u.stamped FROM upload u WHERE u.id = ? AND u.workspace_id = ?), 0)
+           WHERE id = ?${replaced ? " AND revision = ?" : ""} AND tour_id IN (SELECT id FROM tour WHERE id = ? AND workspace_id = ?)`,
+    params: [uploadId, ws, chapterId, ...(replaced ? [uploadId] : []), tourId, ws],
+  };
+}
+
 export function chapterTimesMissing(err: unknown): boolean {
   for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
     if (/(?:no such column: (?:chapter\.)?uploaded_at|has no column named uploaded_at)(?:$|:| at offset |\s)/.test(e.message)) return true;

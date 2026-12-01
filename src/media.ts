@@ -82,6 +82,7 @@ import type { BrandLevel } from "./brand-db.ts";
 import { linksUpSql } from "./removal-rules.ts";
 import { itemCreationAccess } from "./media-access.ts";
 import { ACCESS_BODY_BYTES, creationAccess, hasAccessFields, type Access } from "./viewing.ts";
+import { STAMPED_NEEDS, beforeStampedToo, stampedField } from "./stamped.ts";
 
 /** The longest request body (a part: every part but the last is exactly this long), and the most parts an item may have. */
 export { MAX_PARTS, PART_BYTES, mediaLimitsProblem };
@@ -209,6 +210,8 @@ export type ItemRow = {
   preview_type: ImageType | null;
   preview_bytes: number | null;
   preview_claim: string | null;
+  /** Its file carries the Mythicshot stamp, as its create said (migration 0038, src/stamped.ts): 1 or 0, and 0 on a database before it. */
+  stamped: number;
 };
 
 /** The current preview claim of the item row `m` in scope, one column of it. */
@@ -216,16 +219,18 @@ const currentPreview = (column: string) => `(SELECT o.${column} FROM media_objec
 /**
  * An item's columns. Its link id is its real one: a restricted item's is in private_link_id,
  * and its link_id then holds a name nothing ever gives out (migration 0016), which no answer
- * of this build carries.
+ * of this build carries. `stamped` false: for a database migration 0038 has not reached, 0 in
+ * the place of the flag (beforeStampedToo).
  */
-const ITEM_COLUMNS = `m.id, coalesce(m.private_link_id, m.link_id) AS link_id, m.kind, m.content_type, m.bytes, m.parts, m.width, m.height, m.duration_ms, m.title, m.state, m.created_at,
+const itemColumns = (stamped: boolean) => `m.id, coalesce(m.private_link_id, m.link_id) AS link_id, m.kind, m.content_type, m.bytes, m.parts, m.width, m.height, m.duration_ms, m.title, m.state, m.created_at,
   m.access, (SELECT count(*) FROM media_viewer v WHERE v.media_id = m.id) AS viewers,
-  ${currentPreview("ext")} AS preview_type, ${currentPreview("bytes")} AS preview_bytes, ${currentPreview("claim")} AS preview_claim`;
+  ${currentPreview("ext")} AS preview_type, ${currentPreview("bytes")} AS preview_bytes, ${currentPreview("claim")} AS preview_claim, ${stamped ? "m.stamped" : "0"} AS stamped`;
 
 /** An item of this workspace that requests may still act on: not closing, and not left unfinished past MEDIA_MAX_AGE_MS. */
 export async function loadItem(deps: Deps, auth: Auth, id: string): Promise<ItemRow | null> {
   if (!ITEM_ID.test(id)) return null;
-  const row = await deps.db.first<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM media m WHERE m.id = ? AND m.workspace_id = ?`, [id, auth.workspaceId]);
+  const read = (stamped: boolean) => deps.db.first<ItemRow>(`SELECT ${itemColumns(stamped)} FROM media m WHERE m.id = ? AND m.workspace_id = ?`, [id, auth.workspaceId]);
+  const row = await beforeStampedToo(() => read(true), () => read(false));
   if (row === null || row.state === "closing") return null;
   if (row.state === "uploading" && row.created_at < deps.now() - MEDIA_MAX_AGE_MS) return null;
   return row;
@@ -262,6 +267,7 @@ function itemOut(deps: Deps, row: ItemRow) {
     link: mediaLink(deps.config, row),
     access: row.access,
     viewers: row.viewers,
+    stamped: row.stamped === 1,
   };
 }
 
@@ -564,7 +570,8 @@ export async function removeLooseAfterStore(deps: Deps, itemId: string, n: numbe
   }
 }
 
-type Declared = { kind: MediaKind; contentType: string; bytes: number; width: number; height: number; durationMs: number | null; title: string | null };
+/** `stamped`: the optional field saying the file carries the Mythicshot stamp (src/stamped.ts), and whether the body stated it. */
+type Declared = { kind: MediaKind; contentType: string; bytes: number; width: number; height: number; durationMs: number | null; title: string | null; stamped: { stated: boolean; value: boolean } };
 
 const isWhole = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v);
 
@@ -602,7 +609,9 @@ function parseCreate(raw: unknown, config: Config): Declared | Response {
     if ([...t].length > TITLE_MAX) return bad(`title must be at most ${TITLE_MAX} characters`);
     title = t === "" ? null : t;
   }
-  return { kind, contentType, bytes: b.bytes, width: b.width, height: b.height, durationMs, title };
+  const stamped = stampedField(b);
+  if (stamped === null) return bad(STAMPED_NEEDS);
+  return { kind, contentType, bytes: b.bytes, width: b.width, height: b.height, durationMs, title, stamped };
 }
 
 /** The headers a preview picture is answered with: its sniffed type and nothing a browser could run. */
@@ -661,6 +670,8 @@ export type OnlineItemFiles = {
   credit: number;
   /** Its workspace's brand, brandSql's value (src/workspace-brand.ts), read in the same call; brandOf reads it. Never answered. */
   brand: unknown;
+  /** Its file carries the Mythicshot stamp (migration 0038, src/stamped.ts), so its page draws no second one (creditFor, src/credit.ts). */
+  stamped: boolean;
 };
 
 /**
@@ -672,7 +683,8 @@ export type OnlineItemFiles = {
  * the work done does not tell which ids exist. What it answers cannot change while the
  * item is online: the keys are its current claims, which change only while uploading.
  * (Three, on a database migration 0031 has not reached: the first again without the credit
- * line's switch, beforeCreditLineToo in src/credit.ts, for every input alike.)
+ * line's switch, beforeCreditLineToo in src/credit.ts, for every input alike; and on one migration
+ * 0038 has not reached, the first again without the item's stamp flag, beforeStampedToo.)
  */
 export async function onlineItemFiles(deps: Deps, linkId: string): Promise<OnlineItemFiles | null> {
   const wellFormed = /^[a-z2-7]{20}$/.test(linkId);
@@ -682,14 +694,16 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
   // On a database migration 0031 has not reached, the same call without the switch (src/credit.ts).
   // On one 0032 has not reached, without the brand (src/workspace-brand.ts), which comes after the credit.
   // On one 0033 has not reached, without the own stamp (brandLevels, src/brand-db.ts).
-  const lookup = (column: boolean, brand: boolean | BrandLevel = column) => deps.db.first<ItemRow & { online_at: number | null; workspace_id: string; credit: number | null; brand: unknown }>(
-    `SELECT ${ITEM_COLUMNS}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id", column)} AS credit, ${brandSql(deps.config, "m.workspace_id", brand)} AS brand FROM media m
+  // On one 0038 has not reached, without the item's stamp flag (src/stamped.ts), around all of these.
+  const lookup = (stamped: boolean, column: boolean, brand: boolean | BrandLevel = column) => deps.db.first<ItemRow & { online_at: number | null; workspace_id: string; credit: number | null; brand: unknown }>(
+    `SELECT ${itemColumns(stamped)}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id", column)} AS credit, ${brandSql(deps.config, "m.workspace_id", brand)} AS brand FROM media m
       WHERE ((m.link_id = ? AND m.access = 'public') OR (m.private_link_id = ? AND m.access <> 'public')) AND m.state = 'online'
         AND NOT EXISTS (SELECT 1 FROM user u WHERE u.status = 'disabled'
                           AND (u.workspace_id = m.workspace_id OR u.id IN (SELECT ms.user_id FROM membership ms WHERE ms.workspace_id = m.workspace_id)))${linksUpSql(deps.config, "m.workspace_id", deps.now())}`,
     [asked, asked],
   );
-  const item = await beforeCreditLineToo(() => brandLevels((level) => lookup(true, level)), () => lookup(false));
+  const levels = (stamped: boolean) => beforeCreditLineToo(() => brandLevels((level) => lookup(stamped, true, level)), () => lookup(stamped, false));
+  const item = await beforeStampedToo(() => levels(true), () => levels(false));
   // The second call is made for every input, with "" when there is no item, which finds nothing.
   const parts = await deps.db.all<{ n: number; claim: string }>("SELECT n, claim FROM media_object WHERE media_id = ? AND current = 1 AND n >= 0 ORDER BY n", [item?.id ?? ""]);
   if (item === null) return null;
@@ -710,6 +724,7 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
     preview: item.preview_claim === null || item.preview_type === null ? null : { key: objectKey(item.id, { n: PREVIEW, claim: item.preview_claim, ext: item.preview_type }), type: item.preview_type },
     credit: typeof item.credit === "number" ? item.credit : 0,
     brand: item.brand ?? null,
+    stamped: item.stamped === 1,
   };
 }
 
@@ -769,29 +784,42 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     // restricted, its link id kept apart), and the audit row and the list follow in the same
     // batch: the audit row fails the batch unless the row was written.
     const now = deps.now();
+    // The stamp flag goes into the row only when it is true, so every other create writes the
+    // statement of before; on a database migration 0038 has not reached it is left out, and the
+    // answer says false, which is what is stored (src/stamped.ts).
+    let stamped = d.stamped.value;
     for (let attempt = 1; ; attempt++) {
       const id = newId("med");
       const access = stated === null ? null : attempt === 1 ? stated : itemCreationAccess(deps, asked, parts);
       if (access instanceof Response) return access; // cannot happen: decided above, and nothing it reads changed
-      const insert: Stmt = {
-        sql: `INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, duration_ms, title, state, created_at${access === null ? "" : ", access, private_link_id"})
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?${access === null ? "" : ", ?, ?"}
+      const linkId = access === null ? newLinkId() : access.rowLinkId;
+      const insertOf = (mark: boolean): Stmt => ({
+        sql: `INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, duration_ms, title, state, created_at${access === null ? "" : ", access, private_link_id"}${mark ? ", stamped" : ""})
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?${access === null ? "" : ", ?, ?"}${mark ? ", 1" : ""}
              FROM (SELECT ${USED_SQL} AS used, ${allowanceOfSqlFor(deps)} AS allowance) r
             WHERE r.allowance IS NULL OR r.used + ? <= r.allowance`,
         params: [
-          id, auth.workspaceId, access === null ? newLinkId() : access.rowLinkId, d.kind, d.contentType, d.bytes, parts, d.width, d.height, d.durationMs, d.title, now,
+          id, auth.workspaceId, linkId, d.kind, d.contentType, d.bytes, parts, d.width, d.height, d.durationMs, d.title, now,
           ...(access === null ? [] : [access.access, access.privateLinkId]),
           auth.workspaceId, ...allowanceParams(deps, auth.workspaceId), d.bytes,
         ],
-      };
-      let made: boolean;
-      try {
-        // On a database migration 0032 has not reached, the same statement without the workspace's own logo (beforeBrandBytes).
-        made = await beforeBrandBytes(insert.sql, async (sql) => {
+      });
+      // On a database migration 0032 has not reached, the same statement without the workspace's own logo (beforeBrandBytes).
+      const write = (insert: Stmt) =>
+        beforeBrandBytes(insert.sql, async (sql) => {
           if (access === null) return (await deps.db.run(sql, insert.params)).changes === 1;
           await deps.db.batch([{ sql, params: insert.params }, ...access.after(deps, auth, id, now)]);
           return true;
         });
+      let made: boolean;
+      try {
+        made = await beforeStampedToo(
+          () => write(insertOf(stamped)),
+          () => {
+            stamped = false;
+            return write(insertOf(false));
+          },
+        );
       } catch (err) {
         // A link id (or, far less likely, an id) another item has: try again with fresh ones.
         if (isUniqueViolation(err) && attempt < LINK_ATTEMPTS) continue;
@@ -799,7 +827,8 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
         if (access !== null && isNotNullViolation(err)) made = false;
         else throw err;
       }
-      if (made) return json(201, { id, parts, part_bytes: PART_BYTES, ...(access === null ? (asked === null ? {} : { access: "public", viewers: 0 }) : { access: access.access, viewers: access.viewers }) });
+      // `stamped` only when the request stated it, after everything else, so every other answer is the one of before.
+      if (made) return json(201, { id, parts, part_bytes: PART_BYTES, ...(access === null ? (asked === null ? {} : { access: "public", viewers: 0 }) : { access: access.access, viewers: access.viewers }), ...(d.stamped.stated ? { stamped } : {}) });
       // A refused statement does not say why, so the usage is read. The storage answer is
       // given only when the item does not fit at the moment of the look; otherwise room
       // appeared in between (something was deleted at that moment) and the statement is
@@ -999,10 +1028,12 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     const cursor = cursorText === undefined || cursorText === "" ? null : decodeCursor(cursorText);
     if (cursor === null && cursorText !== undefined && cursorText !== "") return apiError(400, "bad_cursor", "the cursor is not one this list gave");
     const after = cursor === null ? "" : " AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))";
-    const rows = await deps.db.all<ItemRow>(
-      `SELECT ${ITEM_COLUMNS} FROM media m WHERE m.workspace_id = ? AND m.kind = ? AND m.state = 'online'${after} ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
-      [auth.workspaceId, kind, ...(cursor === null ? [] : [cursor.createdAt, cursor.createdAt, cursor.id]), LIST_PAGE + 1],
-    );
+    const read = (stamped: boolean) =>
+      deps.db.all<ItemRow>(
+        `SELECT ${itemColumns(stamped)} FROM media m WHERE m.workspace_id = ? AND m.kind = ? AND m.state = 'online'${after} ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
+        [auth.workspaceId, kind, ...(cursor === null ? [] : [cursor.createdAt, cursor.createdAt, cursor.id]), LIST_PAGE + 1],
+      );
+    const rows = await beforeStampedToo(() => read(true), () => read(false));
     const page = rows.slice(0, LIST_PAGE);
     const last = page.at(-1);
     const next = rows.length > LIST_PAGE && last !== undefined ? encodeCursor(last.created_at, last.id) : null;

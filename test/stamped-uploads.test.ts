@@ -55,6 +55,8 @@ const chapters = (deps: Deps, token: string, tourId: string) => send(deps, "GET"
 const publish = (deps: Deps, token: string, tourId: string) => send(deps, "POST", `/api/v1/tours/${tourId}/publish`, { token });
 const pageOf = (deps: Deps, slug: string) => send(deps, "GET", `/t/${slug}`);
 const dataOf = (r: Call): PageData => JSON.parse(DATA_BLOCK.exec(r.text)![1]);
+/** The origin a shared item's page writes, from configuration only, as src/media-page.ts takes it. */
+const originOf = (deps: Deps) => mediaOrigin({ hosts: deps.config.hosts ?? null, ...(typeof deps.config.siteHost === "string" ? { siteHost: deps.config.siteHost } : {}) });
 
 const IMAGE = { kind: "image", content_type: "image/png", bytes: 3000, width: 400, height: 250 };
 const CLIP = { kind: "clip", content_type: "image/gif", bytes: 3000, width: 400, height: 250, duration_ms: 2000 };
@@ -136,8 +138,9 @@ describe("GET /api/v1/me: stamp_uploads", () => {
     const { deps, a, b } = await site();
     await deps.db.run(MONTHLY, [T0 + 30 * DAY, b.workspaceId]);
     expect([(await me(deps, a.token)).json.stamp_uploads, (await me(deps, b.token)).json.stamp_uploads]).toEqual([true, false]);
-    await deps.db.run(MONTHLY, [T0 + 30 * DAY, a.workspaceId]);
     await deps.db.run(TRIAL, [b.workspaceId]);
+    await deps.db.run("UPDATE workspace SET stripe_customer_id = NULL WHERE id = ?", [b.workspaceId]);
+    await deps.db.run(MONTHLY, [T0 + 30 * DAY, a.workspaceId]);
     expect([(await me(deps, a.token)).json.stamp_uploads, (await me(deps, b.token)).json.stamp_uploads]).toEqual([false, true]);
   });
 });
@@ -197,7 +200,7 @@ describe("images and clips", () => {
     const clip = await shareWith(deps, a.token, CLIP, { stamped: true });
     const before = async (link: string) => {
       const item = (await onlineItemFiles(deps, link))!;
-      return sharePageHtml({ ...item, link }, mediaOrigin({ hosts: deps.config.hosts ?? null }), undefined, creditOf(deps.config, item.credit), brandOf(item.brand));
+      return sharePageHtml({ ...item, link }, originOf(deps), undefined, creditOf(deps.config, item.credit), brandOf(item.brand));
     };
     const plainPage = await send(deps, "GET", `/i/${plain.link}`);
     // Without the flag: the stamp, and exactly the page the rule drew before.
@@ -209,9 +212,9 @@ describe("images and clips", () => {
       expect(page.text).not.toContain('class="ms-trial"');
       expect(page.text).not.toContain("/s/stamp.css");
       // The credit line stays: only the stamp goes.
-      expect(page.text).toContain("dp-made");
+      expect(page.text).toContain('<footer class="foot">');
       const files = (await onlineItemFiles(deps, item.link))!;
-      expect(page.text).toBe(sharePageHtml({ ...files, link: item.link }, mediaOrigin({ hosts: deps.config.hosts ?? null }), undefined, { line: true, stamp: false }, brandOf(files.brand)));
+      expect(page.text).toBe(sharePageHtml({ ...files, link: item.link }, originOf(deps), undefined, { line: true, stamp: false }, brandOf(files.brand)));
     }
     // A subscriber's pages draw no trial stamp, flag or not, and are as before.
     await deps.db.run(MONTHLY, [T0 + 30 * DAY, a.workspaceId]);
@@ -230,7 +233,7 @@ describe("images and clips", () => {
     const page = await send(deps, "GET", `/i/${marked.link}`);
     expect(page.text).toContain("ms-own ms-tr");
     const files = (await onlineItemFiles(deps, marked.link))!;
-    expect(page.text).toBe(sharePageHtml({ ...files, link: marked.link }, mediaOrigin({ hosts: deps.config.hosts ?? null }), undefined, creditOf(deps.config, files.credit), brandOf(files.brand)));
+    expect(page.text).toBe(sharePageHtml({ ...files, link: marked.link }, originOf(deps), undefined, creditOf(deps.config, files.credit), brandOf(files.brand)));
   });
 });
 

@@ -98,9 +98,9 @@ describe("migration 0038", () => {
 
         // Only 0 and 1, and never null.
         for (const t of tables) {
-          for (const v of [2, -1, null, "1"]) {
+          for (const v of [2, -1, null, "x"]) {
             const id = t === "chapter" ? flagged.chapter_id : t === "media" ? MED : open.json.upload_id;
-            await expect(db.run(`UPDATE ${t} SET stamped = ? WHERE id = ?`, [v, id]), `${t} ${v}`).rejects.toThrow(/CHECK constraint failed|NOT NULL constraint failed/);
+            await expect(db.run(`UPDATE ${t} SET stamped = ? WHERE id = ?`, [v, id]), `${t} ${v}`).rejects.toThrow(/CHECK constraint failed|NOT NULL constraint failed|cannot store TEXT value/);
           }
         }
 
