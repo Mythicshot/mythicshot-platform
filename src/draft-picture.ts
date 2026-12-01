@@ -22,7 +22,7 @@
 // means gone: every step of the tour that shows the same file takes the new picture, so the original
 // is no step's any more and its file is removed at once (or once a publish of an older draft that
 // still copies from it is done); the original's key goes on the tour's list of hidden pictures
-// (migration 0042, src/hidden.ts) while a live file came from it, and the publish that puts the new
+// (migration 0043, src/hidden.ts) while a live file came from it, and the publish that puts the new
 // picture live retires those live files with no grace: their addresses answer as unknown at once.
 // Until that publish, visitors see the live version, as with every change of a draft. A crop gives
 // the picture the crop's size, and every step that takes it has its pulse, spotlight, notes, card
@@ -56,6 +56,7 @@ import { newId, requireAuth } from "./auth.ts";
 import { cropOk, cropPoint, cropStep, type Crop } from "./crop.ts";
 import { beforeRecordedToo, fieldsOf, guard, guarded, notDone, overLimit, pictureId, planRefusal, readDraft, stepCols, type DraftStep, type StepCols } from "./draft.ts";
 import { HIDDEN_ADD_SQL, hiddenToo, isBeforeHidden } from "./hidden.ts";
+import { discardKeptStatements, forgetStatement, isBeforeKept } from "./kept.ts";
 import { apiError, json, readCapped } from "./http.ts";
 import { parseStepFields, type Point } from "./manifest.ts";
 import { stepKey } from "./object-keys.ts";
@@ -158,7 +159,7 @@ async function store(deps: Deps, ws: string, tourId: string, data: Uint8Array, i
   // Step number 000, which no upload gives: the list of changes tells a picture the editor made by it (src/draft-view.ts).
   const key = stepKey(newId("up"), 0, info.type);
   // The row carries the file's size, which counts against the allowance until the row goes (src/usage.ts);
-  // on a database migration 0042 has not reached, the row without it, as a replaced picture's.
+  // on a database migration 0043 has not reached, the row without it, as a replaced picture's.
   const marked = await hiddenToo((has) =>
     deps.db.run(
       `INSERT INTO replaced_object (tour_id, image_key, draft_version, created_at${has ? ", pending_bytes" : ""}) SELECT t.id, ?, t.draft_version, ?${has ? ", ?" : ""} FROM tour t WHERE t.id = ? AND t.workspace_id = ?`,
@@ -344,6 +345,11 @@ export function pictureRoutes(app: Hono, deps: Deps): void {
         stmts.push({ sql: `UPDATE tour SET hidden_keys = ${HIDDEN_ADD_SQL} WHERE id = ? AND workspace_id = ?`, params: [JSON.stringify([oldKey]), tourId, ws] });
         // A publish begun before this change copies from the original: it is cancelled, so it can never put it live.
         stmts.push(...cancelPublish(ws, tourId, now));
+        // The version kept for going back (migration 0042, src/kept.ts) holds the original: it goes now, so going back
+        // can never put it live again, its own files due at once; and every step that takes the new picture is marked,
+        // so the next publish keeps nothing and removes any version kept by then.
+        stmts.push(...discardKeptStatements(`SELECT id FROM tour WHERE id = ? AND workspace_id = ?`, [tourId, ws], now));
+        for (const s of affected) stmts.push(forgetStatement(ws, tourId, s.id));
       }
       const picture = [key, info.type, info.width, info.height, data.byteLength, q.sha256];
       if (crop === null) {
@@ -364,8 +370,8 @@ export function pictureRoutes(app: Hono, deps: Deps): void {
     try {
       done = await runChange((stamped, recorded, room) => guarded(deps, ws, tourId, statements(stamped, recorded, room)), roomSql);
     } catch (err) {
-      // On a database migration 0042 has not reached a picture cannot be hidden yet: said, and nothing kept.
-      if (!isBeforeHidden(err)) throw err;
+      // On a database migration 0043 (or 0042) has not reached a picture cannot be hidden yet: said, and nothing kept.
+      if (!isBeforeHidden(err) && !isBeforeKept(err)) throw err;
       await forgetStored(deps, ws, tourId, key);
       return apiError(503, "upgrade_pending", "this server cannot hide part of a picture until its database is upgraded; try again later");
     }

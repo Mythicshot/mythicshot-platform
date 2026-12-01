@@ -133,6 +133,14 @@ export const LIMITS_STEPS = {
  * editor saving every second or two, in two tabs at once, never meets it; it stops a runaway
  * client from writing to the database without end. Reads are not counted.
  */
+/**
+ * Going back to a tour's previous published version and removing it (src/go-back.ts), counted per
+ * workspace, keyed by `workspaceKey`: every request of either, a 202 while pictures are checked too.
+ */
+export const LIMITS_KEPT = {
+  request: { bucket: "kept_request", windowMs: 3_600_000, most: 600 },
+} as const satisfies Record<string, Limit>;
+
 export const LIMITS_DRAFT = {
   change: { bucket: "draft_change", windowMs: 3_600_000, most: 7200 },
 } as const satisfies Record<string, Limit>;

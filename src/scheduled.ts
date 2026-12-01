@@ -24,6 +24,7 @@ import { removalSwitchedOn } from "./removal-rules.ts";
 import { storageSweep, storageSweepLines, type StorageSweepSummary } from "./storage-alert.ts";
 import { mediaHousekeeping } from "./media.ts";
 import { replacedHousekeeping } from "./replace.ts";
+import { publishedHousekeeping } from "./go-back.ts";
 
 export type ScheduledOptions = {
   /** BILLING_REMOVAL as the Worker's vars hold it (removalSwitchedOn). */
@@ -117,6 +118,13 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
         // And the tours' replaced pictures of every workspace (src/replace.ts), a few workspaces a pass: among
         // them the files the web editor was storing when its request was cut off. It never throws.
         await replacedHousekeeping(meter.deps, (cost) => used() + cost + CALLS_KEPT + reserved <= SUBREQUEST_BUDGET);
+        // The published files' share (src/kept.ts): kept previous versions past their 30 days and retired
+        // files past their grace, of workspaces that make no request; with what the budget leaves.
+        try {
+          await publishedHousekeeping(meter.deps, (cost) => used() + cost + CALLS_KEPT + reserved <= SUBREQUEST_BUDGET);
+        } catch {
+          error("storage sweep: the published files' clean-up could not run; the next run tries again");
+        }
       }
       return s;
     },

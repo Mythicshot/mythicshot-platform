@@ -39,6 +39,7 @@ import { apiError, json, readCapped } from "./http.ts";
 import { parseTitle } from "./manifest.ts";
 import { CARRY_CALLS } from "./access.ts";
 import { housekeeping } from "./publish.ts";
+import { batchWithKept, keptOnly } from "./kept.ts";
 import { clearReplaced } from "./replace.ts";
 import type { Deps, Stmt } from "./ports.ts";
 import { TOUR_BYTES_SQL } from "./usage.ts";
@@ -131,12 +132,17 @@ export function removeTourStatements(ws: string, id: string, now: number): Stmt[
     // retired or left pending, each in its own store.
     recordLive("o.image_key FROM snapshot_object o WHERE o.tour_id = ?"),
     recordLive("o.image_key FROM public_object o WHERE o.tour_id = ?"),
+    // And the kept previous version's (src/kept.ts, migration 0042): a file it shares with the live version is recorded once.
+    keptOnly(recordLive("o.image_key FROM kept_object o WHERE o.tour_id = ?")),
     { sql: `UPDATE tour_deletion SET total = (SELECT count(*) FROM deleted_object WHERE tour_id = ?) WHERE tour_id = ? AND ${live}`, params: [id, id, id, ws] },
     // The rows, children before parents (foreign keys never cascade). Removing the snapshot
     // and the object rows is what stops the page and the images being served.
     remove("snapshot_object", "tour_id = ?"),
     remove("snapshot", "tour_id = ?"),
     remove("public_object", "tour_id = ?"),
+    keptOnly(remove("kept_object", "tour_id = ?")),
+    keptOnly(remove("kept_version", "tour_id = ?")),
+    keptOnly(remove("publish_forget", "tour_id = ?")),
     // Its viewing list and a switch of its live pictures in progress (whose request, if one
     // is still running, finds its rows gone and deletes what it wrote).
     remove("tour_viewer", "tour_id = ?"),
@@ -386,7 +392,7 @@ export function tourRoutes(app: Hono, deps: Deps): void {
       if (state.tour && state.job) return publishBusy();
     }
     if (state.tour) {
-      await deps.db.batch(removeTourStatements(auth.workspaceId, id, deps.now()));
+      await batchWithKept(deps, removeTourStatements(auth.workspaceId, id, deps.now()));
       state = await deletionState(deps, auth, id);
       // Still there: a publish started between the look and the batch, which then did nothing.
       if (state.tour) return publishBusy();

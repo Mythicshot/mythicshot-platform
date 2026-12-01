@@ -24,6 +24,7 @@ import { originOf, type Hosts } from "../hosts.ts";
 import { normaliseHost } from "../hosts.ts";
 import { escapeHtml } from "../signin/invite.ts";
 import { dashHtml } from "./shell.ts";
+import { GO_BACK } from "../editor/words.ts";
 
 /** The page's path pattern: one tour, by the API's own id shape. */
 export const EDITOR_PATH = /^\/tours\/(tour_[0-9a-f]{24})\/edit$/;
@@ -98,6 +99,7 @@ export const EDITOR_WORDS = {
   publishText: "Viewers see the new version as soon as you publish. The link and any embeds stay the same.",
   keepEditing: "Keep editing",
   publishGo: "Publish",
+  publishHint: "The version live now is kept for 30 days, so you can go back to it.",
   // The Tours page's delete question (src/dash/tours.ts).
   keepIt: "Keep it",
   // The Settings page's lock line (src/dash/settings.ts).
@@ -131,6 +133,15 @@ export const EDITOR_WORDS = {
   drawNote: "This changes the picture itself. Your browser makes the new picture and uploads it to your draft when you apply it. The picture your viewers see now stays until you publish.",
   drawUndo: "Applying it cannot be undone.",
   apply: "Apply",
+  // NEW, for the owner's yes (card W5, src/editor/words.ts GO_BACK): the way back under the mockup's line, and its confirmation.
+  goBack: GO_BACK.action,
+  goBackTitle: GO_BACK.title,
+  goBackText: GO_BACK.text,
+  goBackGo: GO_BACK.go,
+  goBackRemove: GO_BACK.remove,
+  removePreviousTitle: GO_BACK.removeTitle,
+  removePreviousText: GO_BACK.removeText,
+  removePreviousGo: GO_BACK.removeGo,
 } as const;
 
 /** The accent swatches of the mockup, in its order, each with its name (NEW, for the owner's yes: the swatches' accessible names). */
@@ -255,15 +266,40 @@ ${DRAW_PANEL}
     <input type="file" id="ed-file" accept="image/png,image/jpeg" hidden>
   </div>
   <div class="backdrop" id="publish-dialog" hidden>
-    <div class="dialog" id="publish-box" aria-modal="true" aria-labelledby="publish-title" aria-describedby="publish-text publish-line publish-list">
+    <div class="dialog" id="publish-box" aria-modal="true" aria-labelledby="publish-title" aria-describedby="publish-text publish-line publish-list publish-hint">
       <h2 id="publish-title" tabindex="-1">${w(W.publishTitle)}</h2>
       <p class="sub" id="publish-text">${w(W.publishText)}</p>
       <p class="sub" id="publish-line" hidden></p>
       <ul class="changes" id="publish-list" hidden></ul>
+      <p class="hint" id="publish-hint" hidden>${w(W.publishHint)}</p>
+      <p class="hint" id="publish-back-line" hidden><button type="button" class="link-button" id="publish-back" disabled>${w(W.goBack)}</button></p>
       <p class="message" id="publish-message" role="status" aria-live="polite" hidden></p>
       <div class="two">
         <button type="button" class="btn quiet" id="publish-keep">${w(W.keepEditing)}</button>
         <button type="button" class="btn" id="publish-go">${w(W.publishGo)}</button>
+      </div>
+    </div>
+  </div>
+  <div class="backdrop" id="goback-dialog" hidden>
+    <div class="dialog" id="goback-box" aria-modal="true" aria-labelledby="goback-title" aria-describedby="goback-text">
+      <h2 id="goback-title" tabindex="-1">${w(W.goBackTitle)}</h2>
+      <p class="sub" id="goback-text">${w(W.goBackText)}</p>
+      <p class="message" id="goback-message" role="status" aria-live="polite" hidden></p>
+      <p class="hint"><button type="button" class="link-button" id="goback-remove">${w(W.goBackRemove)}</button></p>
+      <div class="two">
+        <button type="button" class="btn quiet" id="goback-keep">${w(W.keepEditing)}</button>
+        <button type="button" class="btn" id="goback-go">${w(W.goBackGo)}</button>
+      </div>
+    </div>
+  </div>
+  <div class="backdrop" id="dropprev-dialog" hidden>
+    <div class="dialog" id="dropprev-box" aria-modal="true" aria-labelledby="dropprev-title" aria-describedby="dropprev-text">
+      <h2 id="dropprev-title" tabindex="-1">${w(W.removePreviousTitle)}</h2>
+      <p class="sub" id="dropprev-text">${w(W.removePreviousText)}</p>
+      <p class="message" id="dropprev-message" role="status" aria-live="polite" hidden></p>
+      <div class="two">
+        <button type="button" class="btn quiet" id="dropprev-keep">${w(W.keepIt)}</button>
+        <button type="button" class="btn danger" id="dropprev-go">${w(W.removePreviousGo)}</button>
       </div>
     </div>
   </div>

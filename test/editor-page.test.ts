@@ -122,7 +122,7 @@ describe("the editor page: its words and its markup", () => {
     ]);
     for (const t of texts) expect(allowed.has(t.trim()), t).toBe(true);
     // Each of the mockup's words that W1 builds is on the page.
-    for (const word of ["Publish changes", "This step", "Tour", "Points at", "Sits", "Where it fits best", "Where I clicked", "Zoom to the spotlight", "Continue on a click anywhere", "Card style", "Accent colour", "Backdrop", "Progress bar", "Zoom toward each step's spot", "Soft edge", "Darken", "Show a cover card first", "Always-on button", "End card", "Show Replay", "Move on by itself", "Copy to all steps", "Remove step", "Publish these changes?", "Keep editing", "Undo", "Redo", "Preview", "Duplicate"]) {
+    for (const word of ["Publish changes", "This step", "Tour", "Points at", "Sits", "Where it fits best", "Where I clicked", "Zoom to the spotlight", "Continue on a click anywhere", "Card style", "Accent colour", "Backdrop", "Progress bar", "Zoom toward each step's spot", "Soft edge", "Darken", "Show a cover card first", "Always-on button", "End card", "Show Replay", "Move on by itself", "Copy to all steps", "Remove step", "Publish these changes?", "Keep editing", "Undo", "Redo", "Preview", "Duplicate", "The version live now is kept for 30 days, so you can go back to it."]) {
       expect(texts.map((t) => t.trim()), word).toContain(word);
     }
     // The top bar and the strip in the mockup's order (card W1c); Undo and Redo start off, with their keys named.
@@ -134,7 +134,11 @@ describe("the editor page: its words and its markup", () => {
     expect(EDITOR_HTML).toMatch(/id="ed-undo" aria-keyshortcuts="Control\+Z Meta\+Z" disabled>/);
     expect(EDITOR_HTML).toMatch(/id="ed-redo" aria-keyshortcuts="Control\+Y Control\+Shift\+Z Meta\+Shift\+Z" disabled>/);
     // The list of changes, or its one line, is part of the dialog's description; the removal's sentence is true in every case.
-    expect(EDITOR_HTML).toContain('aria-describedby="publish-text publish-line publish-list"');
+    expect(EDITOR_HTML).toContain('aria-describedby="publish-text publish-line publish-list publish-hint"');
+    // Card W5: the mockup's line, shown for a published tour only, and the way back under it while a previous version is kept.
+    expect(EDITOR_HTML).toContain(`<p class="hint" id="publish-hint" hidden>${EDITOR_WORDS.publishHint}</p>`);
+    expect(EDITOR_HTML).toContain(`<p class="hint" id="publish-back-line" hidden><button type="button" class="link-button" id="publish-back" disabled>${EDITOR_WORDS.goBack}</button></p>`);
+    expect(EDITOR_HTML).toContain('id="goback-box" aria-modal="true" aria-labelledby="goback-title" aria-describedby="goback-text"');
     expect(EDITOR_HTML).toContain('<p class="sub" id="publish-line" hidden></p>');
     expect(EDITOR_HTML).toContain('<ul class="changes" id="publish-list" hidden></ul>');
     expect(EDITOR_WORDS.removeText).toBe("This cannot be undone. Visitors keep seeing the tour as it is until you publish.");
@@ -150,7 +154,7 @@ describe("the editor page: its words and its markup", () => {
     // The file picker takes PNG and JPEG only, and is the page's own (hidden) control.
     expect(EDITOR_HTML).toContain('<input type="file" id="ed-file" accept="image/png,image/jpeg" hidden>');
     // What belongs to later pieces is left out, with no placeholder.
-    for (const word of ["The version live now is kept for 30 days, so you can go back to it.", "Save as a new clip", "Replace this clip"]) {
+    for (const word of ["Save as a new clip", "Replace this clip"]) {
       expect(EDITOR_HTML, word).not.toContain(`>${word}<`);
     }
   });

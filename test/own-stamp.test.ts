@@ -452,7 +452,7 @@ describe("a database migration 0033 has not reached yet", () => {
     expect((await getBrand(deps, sa)).json).toMatchObject({ allowed: true, stamp: false, corner: "br", stamp_shown: false });
     const r = await putStamp(deps, sa, { stamp: true, corner: "tl" });
     expect([r.status, r.json?.error, typeof r.json?.detail]).toEqual([503, "stamp_unavailable", "string"]);
-    expect(await before.migrate()).toEqual(["0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_hidden_pictures.sql"]);
+    expect(await before.migrate()).toEqual(["0033_brand_stamp.sql", "0034_direct_put.sql", "0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql", "0043_hidden_pictures.sql"]);
     const after = await pageOf(deps, slug);
     expect([after.status, after.calls, after.text]).toEqual([200, 1, t.text]);
     expect((await putStamp(deps, sa, { stamp: true, corner: "tl" })).status).toBe(200);
@@ -703,7 +703,7 @@ describe("a database migration 0035 has not reached yet", () => {
     expect([t.status, dataOf(t).own?.corner, "shape" in (dataOf(t).own ?? {}), t.calls]).toEqual([200, "tl", false, 2]);
     const i = await send(deps, "GET", `/i/${link}`);
     expect([i.status, i.text.includes('class="ms-stamp ms-own ms-tl"'), i.text.includes("ms-rect")]).toEqual([200, true, false]);
-    expect(await before.migrate()).toEqual(["0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_hidden_pictures.sql"]);
+    expect(await before.migrate()).toEqual(["0035_stamp_shape.sql", "0036_direct_checking.sql", "0037_jobs.sql", "0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql", "0043_hidden_pictures.sql"]);
     const after = await pageOf(deps, slug);
     expect([after.status, after.calls, after.text]).toEqual([200, 1, t.text]);
     expect((await send(deps, "GET", `/i/${link}`)).text).toBe(i.text);

@@ -107,6 +107,9 @@ const GATE: Record<string, Entry> = {
   // What the editor shows of a draft (src/draft-view.ts): the list of changes, and the preview page, which reads the session too.
   "GET /api/v1/tours/:id/changes": held("GET", `/api/v1/tours/${TOUR}/changes`),
   "GET /tours/:id/preview": held("GET", `/tours/${TOUR}/preview`),
+  // Going back to the previous published version, and removing it (src/kept.ts).
+  "POST /api/v1/tours/:id/go-back": held("POST", `/api/v1/tours/${TOUR}/go-back`, { version: "pub_" + Z24 }),
+  "DELETE /api/v1/tours/:id/previous": held("DELETE", `/api/v1/tours/${TOUR}/previous`),
   "GET /api/v1/tours/:id/access": held("GET", `/api/v1/tours/${TOUR}/access`),
   "PUT /api/v1/tours/:id/access": held("PUT", `/api/v1/tours/${TOUR}/access`, { access: "me" }),
   "GET /api/v1/media/:id/access": held("GET", `/api/v1/media/${MEDIA}/access`),
@@ -409,8 +412,8 @@ describe("before the account agrees to the site's terms", () => {
     // 76: the four of the web editor's draft (src/draft.ts); 77: the draft logo (src/tours.ts).
     // 78: the replace of a shared item's file (src/media.ts).
     // 81: a step's duplicate (src/draft.ts), the list of changes and the preview (src/draft-view.ts).
-    // 83: the two picture edits (src/draft-picture.ts).
-    expect(heldKeys.length).toBe(83);
+    // 83: the two picture edits (src/draft-picture.ts); 85: going back to the previous published version and removing it (src/kept.ts).
+    expect(heldKeys.length).toBe(85);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);

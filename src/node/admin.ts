@@ -50,6 +50,7 @@ import { billingSweep, clearClaim, clearClaimLine, sweepLines, youngWarningClaim
 import { clearStorageClaim, clearStorageClaimLine, storageSweep, storageSweepLines, youngStorageClaims } from "../storage-alert.ts";
 import { mediaHousekeeping } from "../media.ts";
 import { replacedHousekeeping } from "../replace.ts";
+import { publishedHousekeeping } from "../go-back.ts";
 import type { Mailer } from "../mail.ts";
 import { recordingMailer } from "../mail-record.ts";
 import { monitorLines, runMonitor, underRunLock } from "../monitor.ts";
@@ -929,6 +930,12 @@ async function storageRun(dryRun: boolean, db: NodeDb, config: Config, env: Node
     }
     // And the tours' replaced pictures of every workspace (src/replace.ts); it never throws.
     await replacedHousekeeping(deps, () => true, 100);
+    // The published files' share (src/kept.ts): kept previous versions past their 30 days and retired files past their grace.
+    try {
+      await publishedHousekeeping(deps, () => true, 100);
+    } catch {
+      console.error("storage sweep: the published files' clean-up could not run; the next run tries again");
+    }
   }
   return { code: 0, counts: storageCounts(summary) };
 }

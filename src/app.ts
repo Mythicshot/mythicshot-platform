@@ -13,6 +13,7 @@ import { docsRoutes } from "./docs/page.ts";
 import { draftRoutes } from "./draft.ts";
 import { pictureRoutes } from "./draft-picture.ts";
 import { draftViewRoutes } from "./draft-view.ts";
+import { keptRoutes } from "./go-back.ts";
 import { emailChangeRoutes } from "./email-change.ts";
 import { exportRoutes } from "./export.ts";
 import { hostGate } from "./host-gate.ts";
@@ -68,6 +69,8 @@ export function createApp(deps: Deps): Hono {
   pictureRoutes(app, deps);
   // What the editor shows of a draft without changing it: the Publish dialog's list of changes and the preview (src/draft-view.ts).
   draftViewRoutes(app, deps);
+  // Going back to the previous published version, and removing it (src/go-back.ts, src/kept.ts).
+  keptRoutes(app, deps);
   accessRoutes(app, deps);
   usageRoutes(app, deps);
   signinRoutes(app, deps);

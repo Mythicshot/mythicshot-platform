@@ -71,6 +71,9 @@ const TABLES = [
   "job_run",
   "job_schedule",
   "job_tick",
+  // The last published version kept for 30 days, and its files (migration 0042, src/kept.ts).
+  "kept_object",
+  "kept_version",
   "mail_outcome",
   "media",
   "media_object",
@@ -84,6 +87,8 @@ const TABLES = [
   "monitor_mail",
   "monitor_note",
   "public_object",
+  // The steps whose earlier pictures must not be kept (migration 0042, src/kept.ts).
+  "publish_forget",
   "publish_job",
   "rate_counter",
   "replaced_object",
@@ -834,6 +839,25 @@ describe("schema", () => {
     await rejection(deps.db.run("INSERT INTO invite (id, email, code_hash, created_at, expires_at) VALUES (? || char(0) || 'x', 'a@example.com', ?, 1, 2)", ["inv_" + "0".repeat(24), HASH_B]));
     expect(await count(deps, "invite")).toBe(0);
   });
+
+  // The kept previous version (migration 0042).
+  it("the kept version's tables are strict, cascade nothing, name the tour, and are found by their due time and by a file's key", async () => {
+    const { deps } = await makeDeps();
+    for (const name of ["kept_version", "kept_object", "publish_forget"]) {
+      const t = (await appTables(deps)).find((x) => x.name === name);
+      expect(t?.sql, name).toMatch(/\)\s*STRICT$/);
+      expect(t?.sql, name).not.toMatch(/cascade|set null|set default/i);
+      expect(t?.sql, name).toMatch(/tour_id TEXT NOT NULL REFERENCES tour \(id\)/);
+    }
+    const names = async (table: string) => (await deps.db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL ORDER BY name", [table])).map((i) => i.name);
+    // kept_version_due: the versions past their 30 days, for housekeeping and the scheduled pass; kept_object_key: whether a file is named by a kept version.
+    expect(await names("kept_version")).toEqual(["kept_version_due"]);
+    expect(await names("kept_object")).toEqual(["kept_object_key"]);
+    expect(await names("publish_forget")).toEqual([]);
+    const triggers = await deps.db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN ('kept_version', 'kept_object', 'publish_forget')");
+    expect(triggers).toEqual([]);
+  });
+
   // Shared items (migration 0010).
 
   it("an item and its parts are strict, cascade nothing, and take only the shapes the routes write", async () => {

@@ -813,7 +813,7 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
       ]);
     try {
       // On a database migration 0034 has not reached, the same batch without the upload addresses in the sum (src/direct-record.ts).
-      // And on one migration 0042 has not reached, without the pictures the web editor is storing (src/usage.ts).
+      // And on one migration 0043 has not reached, without the pictures the web editor is storing (src/usage.ts).
       await withoutPendingToo(setSql, (sql) =>
         beforeDirectToo(
           () => setBatch(sql),

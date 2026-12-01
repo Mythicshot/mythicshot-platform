@@ -462,7 +462,8 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       console.error("sweep: could not look for abandoned uploads; will retry later");
     }
     // And the publish housekeeping of the workspace (at most 4 calls; it never throws).
-    await housekeeping(deps, auth.workspaceId, null, 1);
+    // Without the kept versions' expiry (src/kept.ts), which the workspace's other requests and the scheduled pass do: this request is the closest to the call budget.
+    await housekeeping(deps, auth.workspaceId, null, 1, 0, false);
     // And the workspace's unused upload addresses (src/direct-record.ts): at most 3 + CREATE_SWEEP_PUTS
     // calls, none on a site whose files are on disk, and none on a request whose billing check had to
     // ask Stripe (that request is near the call budget already); it never throws.
