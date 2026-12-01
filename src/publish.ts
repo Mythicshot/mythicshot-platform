@@ -960,6 +960,11 @@ async function startPublish(
   } catch (err) {
     if (isUniqueViolation(err)) return { kind: "joined" };
     if (isNotNullViolation(err)) return { kind: "changed" }; // deleted, its draft or setting changed, or a switch began, since the draft was read
+    // The one batch may have committed and only its answer been lost: look before failing.
+    if (allKept) {
+      const live = await deps.db.first<{ id: string | null }>("SELECT publish_id AS id FROM snapshot WHERE tour_id = ?", [tourId]).catch(() => null);
+      if (live?.id === publishId) return { kind: "committed", steps: rows.length };
+    }
     throw err;
   }
   if (allKept) return { kind: "committed", steps: rows.length };
