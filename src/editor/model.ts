@@ -224,12 +224,6 @@ export function cardWith(current: Card | null, click: Point | null, change: Part
   return c;
 }
 
-/** A step's card once its click changes: a card on the hotspot of a step that no longer has one points at nothing. */
-export function cardForClick(card: Card | null, click: Point | null): Card | null {
-  if (card === null || card.anchor !== "hotspot" || click !== null) return card;
-  return { ...card, anchor: "none" };
-}
-
 /** The pulse's choice in the panel: where the recording clicked, while the click is that one; else a spot picked. */
 export function pulseChoice(step: Step): "recorded" | "picked" {
   const rec = step.recorded_click;

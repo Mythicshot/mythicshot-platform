@@ -2,7 +2,7 @@
 // API's shape, and each edit becomes a whole value the server takes (checked here against the
 // manifest's own rules, parseStepFields and parseTourSettings).
 import { describe, expect, it } from "vitest";
-import { applyWrite, cardForClick, cardWith, codePoints, colourOf, ctaFrom, draftOf, dropIndex, endWith, fits, moveBox, moveNote, moved, multiLine, newCard, newCover, newNote, newSpotlight, oneLine, pulseChoice, resizeBox, snapshotOf, stepNumber, type Step } from "../src/editor/model.ts";
+import { applyWrite, cardWith, codePoints, colourOf, ctaFrom, draftOf, dropIndex, endWith, fits, moveBox, moveNote, moved, multiLine, newCard, newCover, newNote, newSpotlight, oneLine, pulseChoice, resizeBox, snapshotOf, stepNumber, type Step } from "../src/editor/model.ts";
 import { conflictText, controlOf, refusedText } from "../src/editor/words.ts";
 import { parseStepFields, parseTourSettings } from "../src/manifest.ts";
 
@@ -92,8 +92,8 @@ describe("editor model: each edit is a whole value the server takes", () => {
     expect(pointed.point).toEqual(base.click);
     valid({ ...base, card: pointed });
     expect(cardWith(pointed, base.click, { anchor: "none" })!.point).toBeNull();
-    expect(cardForClick(base.card, null)!.anchor).toBe("none");
-    valid({ ...base, click: null, card: cardForClick(base.card, null) });
+    // A card on the hotspot of a step with no click points at nothing.
+    expect(cardWith(base.card, null, {})!.anchor).toBe("none");
     expect(oneLine("a\nb\u0007c", 10)).toBe("a bc");
     expect(multiLine("a\r\nb", 10)).toBe("a\nb");
   });

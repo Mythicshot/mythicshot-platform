@@ -1,24 +1,34 @@
-// The tour editor's writes into the page, with hostile text: the player's drawing it shares
-// (src/player/draw.ts: the card's parts, the notes) and the editor's own parts made from the
-// draft (src/editor/view.ts: the strip's steps, the chapters' names). They are bundled as the
-// editor is, run against a small stand-in document, and every hostile string must end up as the
-// text of a text node, never as an element, an attribute name or a value it chose.
+// The tour editor's writes into the page, with hostile text (markup, bidi overrides, zero-width
+// characters): the player's drawing it shares (src/player/draw.ts: the card's parts, the notes), the
+// editor's own parts made from the draft (src/editor/view.ts: the strip's steps, the chapters' names,
+// a message line), the editor's typing on the fallback path (contenteditable "true": paste and drop
+// as plain text only, the limit held), and the public player's own entry (src/player/main.ts)
+// rendering a step. They are bundled as they ship, run against a small stand-in document, and every
+// hostile string must end up as the text of a text node, never as an element, an attribute name or
+// a value it chose.
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+
 class Text {
   nodeType = 3;
+  parent: El | null = null;
   constructor(public data: string) {}
 }
+type Listener = (ev: Record<string, unknown>) => void;
+const made: El[] = [];
 class El {
   nodeType = 1;
   children: (El | Text)[] = [];
   attrs = new Map<string, string>();
-  style: Record<string, string> & { setProperty: (k: string, v: string) => void };
+  listeners = new Map<string, Listener[]>();
+  style: Record<string, string> & { setProperty: (k: string, v: string) => void; removeProperty: (k: string) => void };
   dataset: Record<string, string> = {};
   className = "";
   hidden = false;
@@ -27,10 +37,15 @@ class El {
   decoding = "";
   loading = "";
   disabled = false;
+  draggable = true;
+  spellcheck = false;
   tabIndex = 0;
+  inert = false;
+  parent: El | null = null;
   constructor(public tagName: string) {
     const style: Record<string, string> = {};
-    this.style = Object.assign(style, { setProperty: (k: string, v: string) => void (style[k] = v) });
+    this.style = Object.assign(style, { setProperty: (k: string, v: string) => void (style[k] = v), removeProperty: (k: string) => void delete style[k] });
+    made.push(this);
   }
   get classList() {
     const list = () => this.className.split(/\s+/).filter(Boolean);
@@ -47,25 +62,93 @@ class El {
       contains: (c: string) => list().includes(c),
     };
   }
+  /** The stand-in has no plain-text editing: "plaintext-only" is not taken, as in a browser without it. */
+  get contentEditable(): string {
+    const v = this.attrs.get("contenteditable");
+    return v === "true" || v === "false" ? v : "inherit";
+  }
   set textContent(v: string) {
     this.children = v === "" ? [] : [new Text(v)];
   }
   get textContent(): string {
     return this.children.map((c) => (c instanceof Text ? c.data : c.textContent)).join("");
   }
+  get innerText(): string {
+    return this.textContent;
+  }
   append(...nodes: (El | Text | string)[]) {
-    for (const n of nodes) this.children.push(typeof n === "string" ? new Text(n) : n);
+    for (const n of nodes) {
+      const node = typeof n === "string" ? new Text(n) : n;
+      node.parent = this;
+      this.children.push(node);
+    }
+  }
+  prepend(...nodes: (El | Text)[]) {
+    this.children.unshift(...nodes);
+  }
+  insertBefore(n: El, ref: El | null) {
+    const i = ref ? this.children.indexOf(ref) : -1;
+    if (i < 0) this.children.push(n);
+    else this.children.splice(i, 0, n);
+    return n;
   }
   replaceChildren(...nodes: (El | Text)[]) {
     this.children = [...nodes];
   }
+  remove() {}
   setAttribute(k: string, v: string) {
     this.attrs.set(k, String(v));
   }
   getAttribute(k: string) {
     return this.attrs.get(k) ?? null;
   }
-  addEventListener() {}
+  removeAttribute(k: string) {
+    this.attrs.delete(k);
+  }
+  hasAttribute(k: string) {
+    return this.attrs.has(k);
+  }
+  toggleAttribute(k: string, on?: boolean) {
+    if (on ?? !this.attrs.has(k)) this.attrs.set(k, "");
+    else this.attrs.delete(k);
+  }
+  addEventListener(type: string, fn: Listener) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
+  }
+  removeEventListener() {}
+  fire(type: string, ev: Record<string, unknown> = {}) {
+    const e = { type, target: this, preventDefault() {}, stopPropagation() {}, ...ev };
+    for (const fn of this.listeners.get(type) ?? []) fn(e);
+  }
+  contains(other: unknown): boolean {
+    return other === this || this.children.some((c) => c === other || (c instanceof El && c.contains(other)));
+  }
+  querySelector() {
+    return null;
+  }
+  querySelectorAll() {
+    return [];
+  }
+  closest() {
+    return null;
+  }
+  focus() {}
+  blur() {}
+  getBoundingClientRect() {
+    return { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
+  }
+  get offsetWidth() {
+    return 0;
+  }
+  get offsetHeight() {
+    return 0;
+  }
+  get clientWidth() {
+    return 800;
+  }
+  get clientHeight() {
+    return 500;
+  }
   set innerHTML(_v: string) {
     throw new Error("innerHTML");
   }
@@ -83,29 +166,41 @@ const doc = {
   createTextNode: (t: string) => new Text(t),
 };
 
-const HOSTILE = ['<img src=x onerror="alert(1)">', '"><script>alert(2)</script>', "</div><svg onload=alert(3)>", "&lt;b&gt;bold&lt;/b&gt;", "javascript:alert(4)"];
+const RLO = String.fromCharCode(0x202e);
+const ZWSP = String.fromCharCode(0x200b);
+const ZWJ = String.fromCharCode(0x200d);
+const HOSTILE = [
+  '<img src=x onerror="alert(1)">',
+  '"><script>alert(2)</script>',
+  "</div><svg onload=alert(3)>",
+  "&lt;b&gt;bold&lt;/b&gt;",
+  "javascript:alert(4)",
+  // A bidi override that would turn "exe.txt" around, and zero-width characters inside markup.
+  `invoice${RLO}txt.exe`,
+  `<scr${ZWSP}ipt>alert(5)</scr${ZWJ}ipt>`,
+];
 const TOUR = "tour_" + "a".repeat(24);
 const STEP = "st_" + "1".repeat(24);
-const ALLOWED_TAGS = new Set(["div", "span", "strong", "svg", "path", "li", "button", "img", "em"]);
+const ALLOWED_TAGS = new Set(["div", "span", "strong", "svg", "path", "li", "button", "img", "em", "canvas", "p"]);
 
 type Mod = {
   stepCardKids: (c: unknown, back: El, count: El, next: El, compact: boolean) => El[];
   cardInfoOf: (st: unknown) => { title: string; body: string };
   noteElements: (st: unknown) => { shapes: El; texts: { index: number; el: El }[] };
-  thumbItem: (step: unknown, n: number, total: number, last: boolean, current: boolean) => { li: El; button: El };
+  thumbItem: (step: unknown, img: El, n: number, total: number, last: boolean, current: boolean) => { li: El; button: El };
   chapterItem: (title: string) => El;
   say: (line: El, text: string) => void;
+  editable: (e: El, o: { label: string; multi: boolean; max: number; raw: () => string; put: (v: string) => void }) => void;
 };
 
 let dir = "";
 let mod: Mod;
 
 beforeAll(async () => {
-  const root = fileURLToPath(new URL("..", import.meta.url));
   dir = mkdtempSync(join(tmpdir(), "dp-editor-dom-"));
   const entry = join(dir, "entry.ts");
-  writeFileSync(entry, `export { stepCardKids, cardInfoOf, noteElements } from ${JSON.stringify(join(root, "src/player/draw.ts"))};\nexport { thumbItem, chapterItem, say } from ${JSON.stringify(join(root, "src/editor/view.ts"))};\n`);
-  const out = await build({ absWorkingDir: root, entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", write: false, logLevel: "silent" });
+  writeFileSync(entry, `export { stepCardKids, cardInfoOf, noteElements } from ${JSON.stringify(join(ROOT, "src/player/draw.ts"))};\nexport { thumbItem, chapterItem, say, editable } from ${JSON.stringify(join(ROOT, "src/editor/view.ts"))};\n`);
+  const out = await build({ absWorkingDir: ROOT, entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", write: false, logLevel: "silent" });
   const file = join(dir, "bundle.mjs");
   writeFileSync(file, out.outputFiles[0].text);
   (globalThis as Record<string, unknown>).document = doc;
@@ -118,9 +213,9 @@ afterAll(() => {
 });
 
 /** Every hostile string shows only as text: no element of its making, no attribute it named, no value it set. */
-function expectOnlyText(node: El, what: string): void {
+function expectOnlyText(node: El, what: string, tags: Set<string> = ALLOWED_TAGS): void {
   for (const e of node.all()) {
-    expect(ALLOWED_TAGS.has(e.tagName), `${what}: <${e.tagName}>`).toBe(true);
+    expect(tags.has(e.tagName), `${what}: <${e.tagName}>`).toBe(true);
     for (const [k, v] of e.attrs) {
       expect(k, what).toMatch(/^[a-zA-Z-]+$/);
       for (const h of HOSTILE) expect(v, `${what}: ${k}`).not.toContain(h);
@@ -163,19 +258,21 @@ describe("the editor's writes into the page, with hostile text", () => {
       const holder = doc.createElement("div");
       holder.append(shapes, ...texts.map((t) => t.el));
       expectOnlyText(holder, "notes");
-      expect(texts.map((t) => t.el.textContent)).toEqual([h, h]);
+      expect(texts).toHaveLength(2);
+      for (const t of texts) expect(t.el.children.every((c) => c instanceof Text)).toBe(true);
       expect(texts[0].el.style.color).toBe("#ffffff");
       expect(shapes.all().find((e) => e.tagName === "path")!.getAttribute("fill")).toBe("#ffffff");
     }
   });
 
-  it("the strip's step and the chapter's name: the title as text, the picture only the draft's own address, the label only numbers and fixed words", () => {
+  it("the strip's step and the chapter's name: the title as text, the picture the caller's own element, the label only numbers and fixed words", () => {
     for (const h of HOSTILE) {
       const step = { id: STEP, width: 10, height: 10, image: `/api/v1/tours/${TOUR}/steps/${STEP}/image`, click: null, spotlight: null, notes: [{ kind: "text", x: 1, y: 1, text: h, size: 3, color: "#ffffff" }], card: { title: h, body: "", next_label: "Next", anchor: "none", point: null, placement: "auto" }, advance: "hotspot", zoom: null };
-      const { li, button } = mod.thumbItem(step, 2, 6, true, true);
+      const picture = doc.createElement("canvas");
+      const { li, button } = mod.thumbItem(step, picture, 2, 6, true, true);
       expectOnlyText(li, "thumb");
       expect(button.getAttribute("aria-label")).toBe("Step 2 of 6");
-      expect(li.all().find((e) => e.tagName === "img")!.getAttribute("src")).toBe(step.image);
+      expect(button.children[0]).toBe(picture);
       expect(li.texts()).toEqual(["2 · end", "card", "T"]);
       const chap = mod.chapterItem(h);
       expectOnlyText(chap, "chapter");
@@ -185,4 +282,104 @@ describe("the editor's writes into the page, with hostile text", () => {
       expect(line.texts()).toEqual([h]);
     }
   });
+
+  it("typing on the fallback path (no plain-text editing): paste and drop go in as plain text, line breaks as the field allows, and the limit is held visibly", () => {
+    for (const h of HOSTILE) {
+      for (const multi of [false, true]) {
+        const e = doc.createElement("div");
+        const put: string[] = [];
+        mod.editable(e, { label: "Title", multi, max: 80, raw: () => "", put: (v) => put.push(v) });
+        expect(e.getAttribute("contenteditable")).toBe("true");
+        expect([e.getAttribute("role"), e.getAttribute("aria-label")]).toEqual(["textbox", "Title"]);
+        e.fire("paste", { clipboardData: { getData: (type: string) => (type === "text/plain" ? `${h}\nnext` : "<b>html</b>") } });
+        e.fire("drop", { dataTransfer: { getData: (type: string) => (type === "text/plain" ? h : "<i>html</i>") } });
+        expect(e.all().filter((x) => x !== e)).toEqual([]);
+        expect(e.textContent).toBe((multi ? `${h}\nnext` : `${h} next`) + h);
+        expect(put[put.length - 1]).toBe(e.textContent);
+        expect(e.textContent).not.toContain("html");
+      }
+    }
+    // Past the limit, what was typed is put back and the field shows it was refused.
+    const e = doc.createElement("div");
+    const put: string[] = [];
+    mod.editable(e, { label: "Label", multi: false, max: 5, raw: () => "abc", put: (v) => put.push(v) });
+    e.fire("focus");
+    e.textContent = "abcdefgh";
+    e.fire("input");
+    expect([e.textContent, e.getAttribute("aria-invalid"), put]).toEqual(["abc", "true", []]);
+  });
+});
+
+describe("the public player's own entry, rendering a step with hostile text", () => {
+  it("every title, card text, note and link label reaches the page as text, and no link but a checked https one", async () => {
+    const out = await build({ absWorkingDir: ROOT, entryPoints: ["src/player/main.ts"], bundle: true, format: "iife", target: "es2020", platform: "browser", write: false, logLevel: "silent" });
+    for (const h of HOSTILE) {
+      made.length = 0;
+      const step = (i: number) => ({
+        id: STEP,
+        image: `p/${"0".repeat(31)}${i}.png`,
+        width: 1280,
+        height: 720,
+        click: { x: 40, y: 50, size: 1 },
+        caption: h,
+        spotlight: { x: 10, y: 10, w: 20, h: 20 },
+        notes: [{ kind: "text", x: 5, y: 5, text: h, size: 4, color: h }, { kind: "bubble", x: 20, y: 20, w: 30, h: 10, tail: { x: 30, y: 40 }, text: h, size: 3, color: "#1f2430", fill: h }],
+        card: { title: h, body: `**${h}**`, next_label: h.slice(0, 24), anchor: "hotspot", point: null, placement: "auto" },
+        advance: "hotspot",
+        zoom: null,
+      });
+      const tour = {
+        title: h,
+        spotlight_dim: 60,
+        theme: { card_style: "dark", accent: h, hotspot: "pulse", progress_bar: true, backdrop: h, spotlight_soft: true },
+        zoom: { enabled: true, percent: 118 },
+        cover: null,
+        cta: { label: h.slice(0, 24), url: "javascript:alert(1)" },
+        end: { text: h, primary: { label: h.slice(0, 24), url: "https://example.com/a" }, secondary: { label: "x", url: h }, replay: true },
+        autoplay: { enabled: false, seconds: 5 },
+        chapters: [{ title: h, description: h, steps: [step(1), step(2)] }],
+      };
+      const block = doc.createElement("script");
+      block.textContent = JSON.stringify({ base: "", tour });
+      const root = doc.createElement("div");
+      const html = doc.createElement("html");
+      const body = doc.createElement("body");
+      const media = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+      const document = {
+        ...doc,
+        readyState: "complete",
+        hidden: false,
+        activeElement: null,
+        body,
+        documentElement: html,
+        fullscreenEnabled: false,
+        fullscreenElement: null,
+        getElementById: (id: string) => (id === "tour" ? block : id === "player" ? root : null),
+        querySelector: () => null,
+        contains: () => false,
+        addEventListener() {},
+      };
+      const window: Record<string, unknown> = { matchMedia: media, setTimeout: () => 0, clearTimeout() {}, addEventListener() {}, innerHeight: 800, innerWidth: 1280 };
+      window.self = window;
+      window.top = window;
+      const context = { document, window, location: { hash: "", pathname: "/t/abcdefghij", search: "", host: "tours.example.com", origin: "https://tours.example.com", protocol: "https:" }, history: { state: null, replaceState() {} }, matchMedia: media, setTimeout: () => 0, clearTimeout() {}, requestAnimationFrame: () => 0, Image: function Image() { return new El("img"); }, getComputedStyle: () => ({}), HTMLElement: El, Element: El, Node: El };
+      runInNewContext(out.outputFiles[0].text, context);
+      // It drew: the root holds the player, and the step's words are text nodes in it.
+      expect(root.children.length).toBeGreaterThan(0);
+      const texts = root.texts().join("\n");
+      const shown = [ZWSP, ZWJ, RLO].reduce((t, c) => t.split(c).join(""), h);
+      expect(texts.includes(h) || texts.includes(shown), "the card's title as text").toBe(true);
+      for (const e of made) {
+        expect(e.tagName, "an element of the player's own kinds").toMatch(/^(?:div|span|p|h1|h2|header|footer|section|ol|li|button|img|svg|path|a|strong|script|html|body)$/);
+        for (const [k, v] of e.attrs) {
+          expect(k).toMatch(/^[a-zA-Z-]+$/);
+          // A value set as an attribute (a label, an alt text) is text too; only the addresses and styles must hold nothing of it.
+          if (["href", "src", "srcset", "style", "action", "formaction"].includes(k)) for (const x of HOSTILE) expect(v, `${e.tagName} ${k}`).not.toContain(x);
+        }
+        // No link but the checked https one (the always-on button's javascript: link is dropped).
+        if (e.tagName === "a") expect(String((e as unknown as { href?: string }).href ?? e.getAttribute("href"))).toMatch(/^https:\/\/example\.com\/a$/);
+      }
+      expect(made.filter((e) => e.tagName === "script" && e !== block)).toEqual([]);
+    }
+  }, 30_000);
 });

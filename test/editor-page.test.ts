@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { EDITOR_HTML, EDITOR_SWATCHES, EDITOR_WORDS, editorCsp } from "../src/dash/editor.ts";
 import { EDITOR_CSS, EDITOR_JS } from "../src/editor/assets.ts";
-import { TEXT } from "../src/editor/words.ts";
+import { CONFLICT, REFUSED, TEXT } from "../src/editor/words.ts";
 import type { Hosts } from "../src/hosts.ts";
 import { SESSION_COOKIE, createSignInCode, redeemSignInCode } from "../src/sessions.ts";
 import { clone, fixtures, send, uploadTour } from "./bundle.ts";
@@ -136,7 +136,10 @@ describe("the editor page: its words and its markup", () => {
     expect(html).not.toMatch(/<script(?![^>]*\bsrc=")/);
     expect(html).not.toMatch(/\sstyle=|\son[a-z]+=/i);
     for (const m of html.matchAll(/\s(?:href|src)="([^"]*)"/g)) expect(m[1], m[1]).toMatch(/^\/(?!\/)/);
-    for (const c of EDITOR_SWATCHES) expect(html).toContain(`data-colour="${c}"`);
+    // The swatches, named by colour.
+    for (const c of EDITOR_SWATCHES) expect(html).toContain(`data-colour="${c.colour}" aria-label="${c.name}"`);
+    // The tools are actions: none holds a pressed state.
+    expect(html).not.toMatch(/class="tool"[^>]*aria-pressed/);
   });
 
   it("its script makes no markup of anything and asks for nothing but this site's own paths", () => {
@@ -146,13 +149,15 @@ describe("the editor page: its words and its markup", () => {
     expect([...EDITOR_JS.matchAll(/https?:\/\/[^"'\s)]+/g)].map((m) => m[0])).toEqual(["http://www.w3.org/2000/svg"]);
     // Every word the script shows is in its TEXT, listed with its source.
     const decoded = EDITOR_JS.replace(/\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})/g, (_m, x: string | undefined, u: string | undefined) => String.fromCharCode(parseInt(x ?? u ?? "0", 16)));
-    for (const word of Object.values(TEXT)) expect(decoded, word).toContain(word);
+    for (const word of [...Object.values(TEXT), ...Object.values(CONFLICT), ...Object.values(REFUSED)]) expect(decoded, word).toContain(word);
   });
 
   it("its stylesheet is the player's stage rules then its own, with no other origin", () => {
     expect(EDITOR_CSS).toContain(".dp-card.dark{");
     expect(EDITOR_CSS).toMatch(/\.dp-ring\.pulse::?after/);
     expect(EDITOR_CSS).toContain(".ed-spot{");
+    // The always-on button's own look, in the picture's corner, as the player has it.
+    expect(EDITOR_CSS).toContain(".dp-frame>.dp-cta{");
     expect(EDITOR_CSS).not.toMatch(/url\(|@import|https?:/);
   });
 });
