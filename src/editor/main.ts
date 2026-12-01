@@ -22,7 +22,7 @@ import { TourCore, boxOf, cardClassName, cardInfoOf, clickOf, el, holeLook, mix,
 import { ctaCorner, hotspotBox, type Rect } from "../player/layout.ts";
 import { copyOf, createSaver, keyOf, type Answer, type Dropped, type Hold, type ReadResult, type ResolveWhy, type Saver, type Target, type Write } from "./queue.ts";
 import * as M from "./model.ts";
-import { KEEPALIVE_BUDGET, cardLeft as cardLeftRule, cardTyped, keepaliveFor, onStale, pictureStore, publisher, rebuildAfterResolve, resumeDecision, withTimeout, withoutField } from "./rules.ts";
+import { KEEPALIVE_BUDGET, cardLeft as cardLeftRule, cardTyped, emptyNotes, keepaliveFor, noteSlots, onStale, pictureStore, publisher, rebuildAfterResolve, releaseFocus, removeQuestionStands, resumeDecision, typedWaits, withTimeout, withoutField, withoutIndexes, type Focused } from "./rules.ts";
 import { TEXT, chapterItem, editable, limitInput, makeReadOnly, pictureOf, say, stepOfText, thumbItem } from "./view.ts";
 import { CONFLICT, REFUSED, changesText, conflictText, controlOf, refusedText } from "./words.ts";
 import { createHistory, fieldKey, shortcutOf, typesText } from "./history.ts";
@@ -84,6 +84,10 @@ let published = false;
 let tab: "step" | "tour" = "step";
 let leaving = false;
 let dragging = false;
+/** Raised by every rebuild: a drag that began before it ends without a write. */
+let dragGen = 0;
+/** The step "Remove this step?" was asked about. */
+let removeAsked = "";
 /** Edits being typed, by the key of what they change: saved once typing pauses. */
 const typing = new Map<string, { target: Target; body: Record<string, unknown>; timer: number }>();
 /** Resolved when the queue is next idle, or holds. */
@@ -143,8 +147,15 @@ function api(method: string, path: string, body?: unknown): Promise<Answer> {
 
 /** The draft read again for the queue: its snapshot, a hold its refusal means, or null (no answer). */
 function readForQueue(): Promise<ReadResult> {
-  // What is being typed joins the queue first, so it is checked against the draft with the rest.
+  // What is being typed joins the queue first, so it is checked against the draft with the rest; so
+  // does the removal of an emptied card or note that has the focus (the rebuild that may follow lets
+  // go of the focus without the leave handlers). The page itself is left as it is: typing on goes on.
   flushAll();
+  if (draft !== null) releaseFocus(draft, JSON.parse(JSON.stringify(draft)) as M.Draft, focusedPart(), (w) => {
+    if (w.body.card === null) dropTypingField(w.target.stepId, "card");
+    flush(keyOf(w.target));
+    saver?.add(w);
+  }, () => {});
   return api("GET", `${tourPath}/draft`).then((res): ReadResult => {
     // Only the API's own "no such tour" means gone; any other 404 holds.
     if (res.status === 404) return { hold: (res.data as { detail?: unknown } | null)?.detail === "no such tour" ? "gone" : "failures", answer: res };
@@ -237,25 +248,38 @@ const hooks = {
     waitUntil = 0;
     retryPictures();
   },
-  resolved: (kept: readonly Write[], dropped: readonly Dropped[], _snap: unknown, why: ResolveWhy) => {
+  resolved: (kept: readonly Write[], dropped: readonly Dropped[], _snap: unknown, _why: ResolveWhy, rebuild: boolean) => {
     const before = draft;
     const fresh = lastRead;
     if (fresh === null) return;
-    // A write found to have landed with nothing else changed: the page already shows it.
-    if (why === "landed" && dropped.length === 0) return;
+    // The queue says whether the page is rebuilt: not only for a write found landed exactly at its
+    // revision + 1, nothing of it kept or dropped (the page already shows that draft).
+    if (!rebuild) return;
     // Everything is rebuilt from the draft read again plus what is still on its way (src/editor/rules.ts):
-    // whatever has the focus is let go first (its typing joined the queue before the read), and no
-    // handler keeps a step, an index or an element across this.
+    // whatever has the focus is let go (its typing joined the queue before the read), an emptied card
+    // or note being queued for removal first, and no handler keeps a step, an index or an element
+    // across this (a drag under way ends).
     refilling = true;
-    (document.activeElement as HTMLElement | null)?.blur?.();
-    window.setTimeout(() => (refilling = false), 0);
-    const parts = before === null ? [] : dropped.flatMap((x) => partsOf(before, x));
+    dragGen++;
+    const parts = before === null ? [] : dropped.filter((x) => x.why !== "replaced").flatMap((x) => partsOf(before, x));
+    const replaced = before === null ? [] : dropped.filter((x) => x.why === "replaced").flatMap((x) => partsOf(before, x));
     const r = rebuildAfterResolve(before, fresh, kept, [...typing.values()], currentId);
+    if (before !== null) {
+      releaseFocus(before, r.draft, focusedPart(), (w) => {
+        if (w.body.card === null) dropTypingField(w.target.stepId, "card");
+        // Taken out of the typing that waits for the same step first, then queued as a normal write.
+        flush(keyOf(w.target));
+        saver?.add(w);
+      }, () => (document.activeElement as HTMLElement | null)?.blur?.());
+    } else (document.activeElement as HTMLElement | null)?.blur?.();
+    window.setTimeout(() => (refilling = false), 0);
     draft = r.draft;
     currentId = r.currentId;
     emptied.clear();
     // The history keeps only what still applies to the draft as read again: no undo puts an old value over another editor's change.
     historyFrom(r.draft);
+    // "Remove this step?" goes when the step it asked about is gone or no longer the one shown.
+    if (removeQ.isOpen() && !removeQuestionStands(removeAsked, currentId, stepById(removeAsked) !== null)) removeQ.dismiss();
     // Pictures of steps no longer in the draft are let go.
     for (const id of [...thumbs.keys()]) {
       if (stepById(id) !== null) continue;
@@ -264,7 +288,7 @@ const hooks = {
       if (t) seen?.unobserve(t);
       thumbs.delete(id);
     }
-    const text = conflictText(parts) + (r.removedStep > 0 ? TEXT.removedBefore + r.removedStep + TEXT.removedAfter : "");
+    const text = conflictText(parts, replaced) + (r.removedStep > 0 ? TEXT.removedBefore + r.removedStep + TEXT.removedAfter : "");
     say($("ed-message"), text);
     publish.conflict(text);
     renderAll();
@@ -428,7 +452,7 @@ function change(target: Target, body: Record<string, unknown>, opts: { typed?: b
   const key = keyOf(target);
   const held = typing.get(key);
   // While the draft is read again, what is typed joins the queue at once, so it is checked against that draft with the rest.
-  if (opts.typed && saver.reading()) opts = { ...opts, typed: false };
+  if (opts.typed && !typedWaits(true, saver.reading())) opts = { ...opts, typed: false };
   if (opts.typed) {
     if (held) window.clearTimeout(held.timer);
     // A copy: the typing waiting never shares an object with the page's draft.
@@ -824,6 +848,7 @@ function refresh(): void {
   if (!typingNote) {
     const notes = noteElements(st);
     p.layer.replaceChildren(notes.shapes, ...notes.texts.map((t) => t.el));
+    noteAt = { stepId: st.id, els: noteSlots(notes.texts, st.notes.length) };
     notes.texts.forEach((t) => noteHandle(st.id, t.index, t.el));
   }
   p.ring.classList.toggle("pulse", s.theme.hotspot === "pulse");
@@ -886,6 +911,32 @@ function placeMarks(): void {
 
 /** Card typing that waits: a card whose words are all gone stays (where it points, sits and its label) while it has the focus. */
 const emptied = new Set<string>();
+
+/** The current step's note elements by note index, as last drawn (src/editor/rules.ts, noteSlots): every note handler finds its index here when it is used. */
+let noteAt: { stepId: string; els: (HTMLElement | null)[] } = { stepId: "", els: [] };
+
+/** What has the focus, for a rebuild letting go of it: the current step's card or one of its notes. */
+function focusedPart(): Focused {
+  const a = document.activeElement as HTMLElement | null;
+  if (parts === null || a === null) return null;
+  if (parts.card.contains(a)) return { kind: "card", stepId: parts.stepId, emptied: emptied.has(parts.stepId) };
+  if (parts.layer.contains(a)) return { kind: "note", stepId: parts.stepId, index: noteAt.stepId === parts.stepId ? noteAt.els.indexOf(a) : -1 };
+  return null;
+}
+
+/** A step's emptied notes go as a note is left, never the one being typed in; the elements' indexes follow. Answers whether any went. */
+function dropEmptyNotes(stepId: string, keep: HTMLElement | null): boolean {
+  const st = stepById(stepId);
+  if (st === null) return false;
+  const slots = noteAt.stepId === stepId ? noteAt.els : [];
+  const gone = emptyNotes(st.notes.map((n) => n.text), slots, keep);
+  if (gone.length === 0) return false;
+  for (const i of gone) slots[i]?.remove();
+  st.notes = withoutIndexes(st.notes, gone);
+  if (noteAt.stepId === stepId) noteAt = { stepId, els: withoutIndexes(slots, gone) };
+  editStep(st, { notes: st.notes.slice() });
+  return true;
+}
 
 /** The card the player shows for the step, its words typed on in place; an empty one to type on when the step has none. Its handlers look the step up by id. */
 function fillCard(stepId: string, at: number, n: number): void {
@@ -1072,8 +1123,19 @@ function draggable(e: HTMLElement, move: (dx: number, dy: number, at: M.Point) =
     const sx = ev.clientX;
     const sy = ev.clientY;
     let moved = false;
+    // A rebuild under way of the drag ends it: nothing from this press is put on the page or sent.
+    const gen = dragGen;
     e.setPointerCapture(ev.pointerId);
+    const stale = () => {
+      if (gen === dragGen) return false;
+      e.removeEventListener("pointermove", onMove);
+      e.removeEventListener("pointerup", onUp);
+      e.removeEventListener("pointercancel", onUp);
+      dragging = false;
+      return true;
+    };
     const onMove = (m: PointerEvent) => {
+      if (stale()) return;
       if (!moved && Math.hypot(m.clientX - sx, m.clientY - sy) < DRAG_PX) return;
       if (!moved) {
         moved = true;
@@ -1084,6 +1146,7 @@ function draggable(e: HTMLElement, move: (dx: number, dy: number, at: M.Point) =
       if (p !== null) move(p.x - start.x, p.y - start.y, p);
     };
     const onUp = () => {
+      if (stale()) return;
       e.removeEventListener("pointermove", onMove);
       e.removeEventListener("pointerup", onUp);
       e.removeEventListener("pointercancel", onUp);
@@ -1222,21 +1285,30 @@ function cardHandle(card: HTMLElement): void {
   });
 }
 
-/** A note: typed on in place, dragged to move, or moved with Alt and the arrow keys; emptied, it goes when it is left. Its handlers look the step up by id. */
-function noteHandle(stepId: string, index: number, e: HTMLElement): void {
+/**
+ * A note: typed on in place, dragged to move, or moved with Alt and the arrow keys; emptied, it goes
+ * when it is left. Its handlers look the step up by id and the note's index up by the element's
+ * place among the step's note elements at the time of use (another note removed meanwhile moves it).
+ */
+function noteHandle(stepId: string, drawnAt: number, e: HTMLElement): void {
   const first = stepById(stepId);
   if (first === null) return;
-  const n = first.notes[index];
+  const n = first.notes[drawnAt];
   e.classList.add("ed-note");
   e.setAttribute("aria-keyshortcuts", "Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown");
   const save = (typed: boolean) => {
     const st = stepById(stepId);
     if (st !== null) editStep(st, { notes: st.notes.slice() }, { typed });
   };
-  const note = () => stepById(stepId)?.notes[index];
+  const index = () => (noteAt.stepId === stepId ? noteAt.els.indexOf(e) : -1);
+  const note = () => {
+    const i = index();
+    return i < 0 ? undefined : stepById(stepId)?.notes[i];
+  };
   const put = (m: M.Note) => {
     const st = stepById(stepId);
-    if (st !== null) st.notes[index] = m;
+    const i = index();
+    if (st !== null && i >= 0) st.notes[i] = m;
   };
   editable(e, {
     label: n.kind === "bubble" ? TEXT.bubble : TEXT.text,
@@ -1251,11 +1323,9 @@ function noteHandle(stepId: string, index: number, e: HTMLElement): void {
     },
     blur: () =>
       window.setTimeout(() => {
-        const st = stepById(stepId);
-        const cur = note();
-        if (!refilling && st !== null && cur && cur.text.trim() === "") {
-          st.notes.splice(index, 1);
-          save(false);
+        // Every emptied note of the step goes, except one being typed in now (its element and index with it).
+        const typingIn = parts !== null && parts.layer.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+        if (!refilling && dropEmptyNotes(stepId, typingIn)) {
           renderStrip();
           renderStepPanel();
         }
@@ -1318,8 +1388,10 @@ function addSpotlight(): void {
 function addNote(kind: "text" | "bubble"): void {
   const st = current();
   if (st === null || st.notes.length >= MAX_NOTES) return;
-  // A note being typed in is let go first, so the layer is drawn again with the new one.
+  // A note being typed in is let go first, so the layer is drawn again with the new one; an emptied
+  // one goes now, before the new note is sent (its own leave handler then finds nothing to do).
   (document.activeElement as HTMLElement | null)?.blur?.();
+  dropEmptyNotes(st.id, null);
   st.notes = [...st.notes, M.newNote(kind, TEXT.text)];
   editStep(st, { notes: st.notes.slice() });
   refresh();
@@ -1539,12 +1611,15 @@ let publishQ: Question | null = null;
 function askRemove(): void {
   const here = located();
   if (here === null || here.chapter.steps.length <= 1 || removeQ.isOpen() || publishQ?.isOpen() || closed !== "" || duplicating) return;
+  removeAsked = here.step.id;
   removeQ.open({ focus: "remove-keep", fallback: "ed-remove" });
 }
 
 function removeStep(): void {
   const here = located();
-  if (here === null || here.chapter.steps.length <= 1 || saver === null) return removeQ.close(true);
+  // Only the step the question was asked about, and only while it is the one shown.
+  if (here === null || !removeQuestionStands(removeAsked, here.step.id, stepById(removeAsked) !== null)) return removeQ.dismiss();
+  if (here.chapter.steps.length <= 1 || saver === null) return removeQ.close(true);
   const gone = here.step.id;
   // What was being typed on it goes with it, and nothing about it is sent from now on.
   dropTyping(`step:${gone}`);

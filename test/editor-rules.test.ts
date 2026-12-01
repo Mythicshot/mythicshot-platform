@@ -4,7 +4,7 @@
 // waiting publish, a hold) and the pictures (each fetched once, a removed step's let go, a failed
 // one fetched again on retry).
 import { describe, expect, it } from "vitest";
-import { KEEPALIVE_BUDGET, bytesOf, cardLeft, cardTyped, keepalive, keepaliveFor, onStale, pictureStore, publisher, rebuildAfterResolve, resumeDecision, withTimeout, withoutField } from "../src/editor/rules.ts";
+import { KEEPALIVE_BUDGET, bytesOf, cardLeft, cardTyped, emptyNotes, keepalive, keepaliveFor, noteSlots, onStale, pictureStore, publisher, rebuildAfterResolve, releaseFocus, removeQuestionStands, resumeDecision, typedWaits, withTimeout, withoutField, withoutIndexes } from "../src/editor/rules.ts";
 import { draftOf, type Card } from "../src/editor/model.ts";
 
 const card: Card = { title: "T", body: "B", next_label: "Next", anchor: "point", point: { x: 10, y: 20 }, placement: "left" };
@@ -218,5 +218,81 @@ describe("editor rules: the third re-check", () => {
     const r = rebuildAfterResolve(before, after, [], [], S2);
     expect(r.draft.settings.cta).toEqual({ label: "Theirs", url: "https://example.com/" });
     expect([r.currentId, r.removedStep]).toEqual([S1, 2]);
+  });
+});
+
+describe("editor rules: the fourth review", () => {
+  const TOUR = "tour_" + "a".repeat(24);
+  const S1 = "st_" + "1".repeat(24);
+  const S2 = "st_" + "2".repeat(24);
+  const CH = "ch_" + "c".repeat(24);
+  const note = (text: string) => ({ kind: "text", x: 1, y: 1, text, size: 3, color: "#ffffff" });
+  const settings = { spotlight_dim: 60, theme: { card_style: "dark", accent: "#5dcaa5", hotspot: "pulse", progress_bar: true, backdrop: "auto", spotlight_soft: true }, zoom: { enabled: true, percent: 118 }, cover: null, cta: null, end: null, autoplay: { enabled: false, seconds: 5 } };
+  const step = (id: string, notes: unknown[], c: unknown = null) => ({ id, width: 10, height: 10, image: `/api/v1/tours/${TOUR}/steps/${id}/image`, recorded_click: null, click: null, spotlight: null, notes, card: c, advance: "hotspot", zoom: null });
+  const draft = (steps: unknown[]) => draftOf(TOUR, { revision: 9, title: "t", logo: null, settings, chapters: [{ id: CH, title: "c", steps }] })!;
+
+  it("a rebuild letting go of an emptied card or an emptied note queues its removal first, then blurs; never over what another editor changed there", () => {
+    const page = () => {
+      const d = draft([step(S1, [note("keep"), note("x")], card), step(S2, [])]);
+      // The note's text emptied on the page (typing an empty note saves nothing, so the draft read again still has "x").
+      d.chapters[0].steps[0].notes[1].text = "";
+      return d;
+    };
+    const same = () => draft([step(S1, [note("keep"), note("x")], card), step(S2, [])]);
+    const theirs = () => draft([step(S1, [note("theirs"), note("x")], { ...card, placement: "right" }), step(S2, [])]);
+    for (const [focus, rebuilt, want] of [
+      [{ kind: "card", stepId: S1, emptied: true }, same, [{ target: { kind: "step", stepId: S1 }, body: { card: null } }]],
+      [{ kind: "card", stepId: S1, emptied: true }, theirs, []],
+      [{ kind: "card", stepId: S1, emptied: false }, same, []],
+      [{ kind: "note", stepId: S1, index: 1 }, same, [{ target: { kind: "step", stepId: S1 }, body: { notes: [note("keep")] } }]],
+      [{ kind: "note", stepId: S1, index: 1 }, theirs, []],
+      [{ kind: "note", stepId: S1, index: 0 }, same, []],
+      [{ kind: "note", stepId: S1, index: -1 }, same, []],
+      [null, same, []],
+    ] as const) {
+      const log: string[] = [];
+      const r = rebuilt();
+      const got = releaseFocus(page(), r, focus, (w) => log.push("add " + JSON.stringify(w.body)), () => log.push("blur"));
+      const what = JSON.stringify(focus) + (rebuilt === theirs ? " theirs" : "");
+      expect(got, what).toEqual(want);
+      expect(log, what).toEqual([...want.map((w) => "add " + JSON.stringify(w.body)), "blur"]);
+      // The removal is on the rebuilt draft too.
+      if (want.length > 0 && focus?.kind === "card") expect(r.chapters[0].steps[0].card, what).toBeNull();
+      if (want.length > 0 && focus?.kind === "note") expect(r.chapters[0].steps[0].notes.map((n) => n.text), what).toEqual(["keep"]);
+    }
+    // A card the step no longer has is not removed again.
+    expect(releaseFocus(page(), draft([step(S1, []), step(S2, [])]), { kind: "card", stepId: S1, emptied: true }, () => {}, () => {})).toEqual([]);
+  });
+
+  it("a note's index is worked out when it is used, from its element's place among the step's notes; an emptied note is removed, never the one being typed in", () => {
+    const [a, b, c] = [{ n: "a" }, { n: "b" }, { n: "c" }];
+    // Note 1 has no element (its text is empty, so the player draws none).
+    const slots = noteSlots([{ index: 0, el: a }, { index: 2, el: c }], 3);
+    expect(slots).toEqual([a, null, c]);
+    expect(slots.indexOf(c)).toBe(2);
+    // Note a emptied and left while c is typed in: a (and the drawn-less empty note) go; c is now note 0.
+    const texts = ["", "", "typing"];
+    const gone = emptyNotes(texts, slots, c);
+    expect(gone).toEqual([0, 1]);
+    const after = withoutIndexes(slots, gone);
+    expect(after.indexOf(c)).toBe(0);
+    expect(after.indexOf(a)).toBe(-1);
+    // The note being typed in is never removed, even emptied.
+    expect(emptyNotes(["", "x"], [a, b], a)).toEqual([]);
+    expect(emptyNotes(["", "x"], [a, b], null)).toEqual([0]);
+    expect(withoutIndexes(["p", "q", "r"], [1])).toEqual(["p", "r"]);
+  });
+
+  it("the Remove this step? question stands only while the step it asked about is still there and still the one shown", () => {
+    expect(removeQuestionStands(S1, S1, true)).toBe(true);
+    expect(removeQuestionStands(S1, S2, true)).toBe(false);
+    expect(removeQuestionStands(S1, S1, false)).toBe(false);
+    expect(removeQuestionStands("", S1, true)).toBe(false);
+  });
+
+  it("what is typed while the draft is read again goes to the queue at once, not to the typing that waits", () => {
+    expect(typedWaits(true, false)).toBe(true);
+    expect(typedWaits(true, true)).toBe(false);
+    expect(typedWaits(false, false)).toBe(false);
   });
 });

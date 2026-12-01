@@ -267,3 +267,73 @@ export function keepaliveFor(leaving: boolean, budget: number, body: unknown): {
   const k = keepalive(budget, body);
   return { keep: k.fits, left: k.left };
 }
+
+// ---- Letting go of the focus for a rebuild, the notes' indexes, the remove question --------------------
+
+/** What has the focus as a rebuild lets go of it: a step's card (with its `emptied` mark), one of a step's notes by index (-1: not found), or nothing that matters. */
+export type Focused = { kind: "card"; stepId: string; emptied: boolean } | { kind: "note"; stepId: string; index: number } | null;
+
+type StepWrite = { target: { kind: "step"; stepId: string }; body: Record<string, unknown> };
+
+/**
+ * A rebuild lets go of the focus without the leave handlers, which are the only place an emptied
+ * card or an emptied note turns into its removal. So first the removal is queued as a normal write
+ * (`add`) and put on the rebuilt draft, and only then the focus is let go (`blur`). The removal is
+ * made from the rebuilt draft (the draft read again plus what is on its way), and only where that
+ * still has the card or the notes as the page had them: what another editor changed there is shown,
+ * never removed over. Answers what was queued.
+ */
+export function releaseFocus(page: Draft, rebuilt: Draft, focus: Focused, add: (w: StepWrite) => void, blur: () => void): StepWrite[] {
+  const out: StepWrite[] = [];
+  const find = (d: Draft, id: string) => allSteps(d).find((s) => s.step.id === id)?.step ?? null;
+  const mine = focus === null ? null : find(page, focus.stepId);
+  const now = focus === null ? null : find(rebuilt, focus.stepId);
+  if (focus !== null && mine !== null && now !== null) {
+    if (focus.kind === "card" && focus.emptied && mine.card !== null && now.card !== null && sameJson(mine.card, now.card)) out.push({ target: { kind: "step", stepId: now.id }, body: { card: null } });
+    const i = focus.kind === "note" ? focus.index : -1;
+    if (i >= 0 && i < mine.notes.length && mine.notes[i].text.trim() === "" && now.notes.length === mine.notes.length && now.notes.every((n, k) => k === i || sameJson(n, mine.notes[k]))) {
+      out.push({ target: { kind: "step", stepId: now.id }, body: { notes: JSON.parse(JSON.stringify(now.notes.filter((_, k) => k !== i))) } });
+    }
+  }
+  for (const w of out) {
+    add(JSON.parse(JSON.stringify(w)));
+    applyWrite(rebuilt, w);
+  }
+  blur();
+  return out;
+}
+
+const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** Each of a step's notes' elements by the note's index, as drawn (null where the player drew none: an empty or unreadable note). */
+export function noteSlots<E>(texts: readonly { index: number; el: E }[], count: number): (E | null)[] {
+  const out: (E | null)[] = Array.from({ length: count }, () => null);
+  for (const t of texts) if (t.index >= 0 && t.index < count) out[t.index] = t.el;
+  return out;
+}
+
+/** The notes to remove as a note is left: every one whose text is empty, except the one being typed in (`keep`). Ascending. */
+export function emptyNotes<E>(texts: readonly string[], slots: readonly (E | null)[], keep: E | null): number[] {
+  const out: number[] = [];
+  texts.forEach((t, i) => {
+    if (t.trim() !== "") return;
+    if (keep !== null && slots[i] === keep) return;
+    out.push(i);
+  });
+  return out;
+}
+
+/** A list without the given indexes. */
+export function withoutIndexes<T>(list: readonly T[], gone: readonly number[]): T[] {
+  return list.filter((_, i) => !gone.includes(i));
+}
+
+/** Whether "Remove this step?" still stands: the step it asked about is still there and is still the one shown. */
+export function removeQuestionStands(asked: string, currentId: string, stillThere: boolean): boolean {
+  return asked !== "" && asked === currentId && stillThere;
+}
+
+/** Whether a typed change waits for a pause in typing: not while the draft is read again (it joins the queue at once, so it is judged against that draft). */
+export function typedWaits(typed: boolean, reading: boolean): boolean {
+  return typed && !reading;
+}
