@@ -106,6 +106,16 @@ export const PRICES_UNKNOWN = "Prices can't be loaded right now. Try again in a 
 export const PRICES_CHANGED = "The price changed since this page was opened. Check the price below, then choose again.";
 
 /**
+ * On the page opened again after a price changed, when the checkout is refused once more (the price
+ * changed again, or the page is older than its script): this sentence and a "Try again" button that
+ * opens the page again once, on a click; never a loop of reloads.
+ */
+// UNAPPROVED wording
+export const PRICES_AGAIN = "The price changed again while this page was open. Try again to see the price now.";
+// UNAPPROVED wording
+export const TRY_AGAIN = "Try again";
+
+/**
  * A trial that has run out (wording approved by the owner on 2026-11-23): the notice strip's sentences
  * (the first in bold, as every notice's lead) and the Billing card's row in place of "Trial ends".
  */
@@ -527,6 +537,29 @@ export const SUBSCRIBE_JS = `(function () {
   var $ = function (id) { return document.getElementById(id); };
 ${UNKNOWN_PART}
   var CHANGED = ${JSON.stringify(`${SUBSCRIBE_PATH}?changed=1`)};
+  var AGAIN = ${JSON.stringify(PRICES_AGAIN)};
+  var TRY_AGAIN = ${JSON.stringify(TRY_AGAIN)};
+  // Refused again on the page opened again: the sentence, and a button that reloads once, on a click.
+  var tried = false;
+  function stuck() {
+    framed(false);
+    var line = $("subscribe-message");
+    line.textContent = AGAIN;
+    line.hidden = false;
+    if ($("subscribe-again") !== null) return;
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn";
+    b.id = "subscribe-again";
+    b.textContent = TRY_AGAIN;
+    b.addEventListener("click", function () {
+      if (tried) return;
+      tried = true;
+      b.disabled = true;
+      location.reload();
+    });
+    line.parentNode.insertBefore(b, line.nextSibling);
+  }
   // The box is framed as a light card (class "mounted", src/dash/style.ts) only while Stripe's
   // form is in it: never while the page waits, and never around the failure sentence.
   function framed(on) {
@@ -589,15 +622,18 @@ ${UNKNOWN_PART}
     $("subscribe-message").hidden = true;
     Dash.api("POST", "/api/v1/billing/checkout", { plan: c.plan, price: c.price }).then(function (res) {
       var d = res.data;
-      var error = res.status === 409 && d !== null && typeof d === "object" ? d.error : null;
-      if (error === "already_subscribed") {
+      var error = d !== null && typeof d === "object" ? d.error : null;
+      if (res.status === 409 && error === "already_subscribed") {
         busy = false;
         location.replace("/account");
         return;
       }
-      if (error === "prices_changed") {
+      // The price changed (409), or the page is older than this script (400): the page again, once;
+      // on the page opened again (it holds the sentence), the sentence and the button instead.
+      if ((res.status === 409 && error === "prices_changed") || (res.status === 400 && error === "bad_request")) {
         busy = false;
-        location.replace(CHANGED);
+        if ($("subscribe-changed") === null) location.replace(CHANGED);
+        else stuck();
         return;
       }
       if (res.status !== 200 || d === null || typeof d !== "object" || typeof d.client_secret !== "string" || typeof d.publishable_key !== "string") {

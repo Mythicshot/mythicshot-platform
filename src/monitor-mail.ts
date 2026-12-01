@@ -255,12 +255,12 @@ export type DigestLines = {
 
 /**
  * One price difference as the digest and the billing-prices check write it: the workspace's and the
- * subscription's ids, both amounts, and the usual cause. Ids and amounts only, never an address.
+ * subscription's ids, both amounts, and where to look (the subscription's price in Stripe). Ids and amounts only, never an address.
  */
 // UNAPPROVED wording
 export function priceMismatchLine(p: DigestLines["prices"][number]): string {
   const what = p.kind === "checkout" ? `Stripe charged ${p.now} where the Subscribe page showed ${p.was}` : `the subscription's price is now ${p.now}, it was ${p.was}`;
-  return `workspace ${p.workspace}, subscription ${p.subscription}: ${what}. Usually a price was changed in Stripe without moving its lookup key to it.`;
+  return `workspace ${p.workspace}, subscription ${p.subscription}: ${what}. Check the subscription's price in Stripe: this happens when a price is changed there without moving its lookup key to it, or when a subscription is moved to another price.`;
 }
 /** The heading of the digest's section of price differences. */
 // UNAPPROVED wording

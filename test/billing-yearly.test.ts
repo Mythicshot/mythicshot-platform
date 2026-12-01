@@ -15,7 +15,7 @@ import { LIMITS_BILLING } from "../src/rate.ts";
 import { BILLING_COLUMNS_SQL, billingFromSettings, overrideOf, planOfPriceIn, plansChargeable, type BillingSettings } from "../src/billing-rules.ts";
 import type { Deps } from "../src/ports.ts";
 import { warningMail } from "../src/removal-mail.ts";
-import { BILLING, BILLING_YEARLY, CS, OFFER_MONTHLY, OFFER_YEARLY, SECRET, YEARLY_PRICE, eventOf, notify, sessionOf, withBilling, type FakeStripe, withShownPrice } from "./fake-stripe.ts";
+import { BILLING, BILLING_YEARLY, CS, OFFER_MONTHLY, OFFER_YEARLY, SECRET, YEARLY_PRICE, eventOf, notify, sessionOf, withBilling, type FakeStripe, checkoutBody } from "./fake-stripe.ts";
 import { send, type Json } from "./bundle.ts";
 
 const T0 = 1_800_000_000_000;
@@ -41,9 +41,9 @@ async function site(opts: { yearly?: boolean } = {}) {
 }
 
 /** POST /api/v1/billing/checkout as this session, with this body (none when undefined). */
-/** POST /api/v1/billing/checkout as the Subscribe page sends it: a plan named alone (or none, monthly) gets the price the page shows for it (withShownPrice). */
+/** POST /api/v1/billing/checkout with this body, as the Subscribe page sends it (checkoutBody: the plan and the price the page showed), or none. */
 function checkout(deps: Deps, headers: Record<string, string>, body?: string) {
-  return send(deps, "POST", BILLING_PATHS.checkout, { headers: { ...headers, "content-type": "application/json" }, body: withShownPrice(body) });
+  return send(deps, "POST", BILLING_PATHS.checkout, body === undefined ? { headers } : { headers: { ...headers, "content-type": "application/json" }, body });
 }
 const state = (deps: Deps, headers: Record<string, string>) => send(deps, "GET", BILLING_PATHS.state, { headers });
 const rowOf = (deps: Deps, id: string) => deps.db.first<Json>("SELECT * FROM workspace WHERE id = ?", [id]);
@@ -51,7 +51,7 @@ const priceSent = (stripe: FakeStripe, n: number) => Object.fromEntries(stripe.t
 
 /** Chooses a plan, then Stripe's completed notice for a live subscription of `price`. */
 async function subscribeTo(s: Awaited<ReturnType<typeof site>>, side: "a" | "b", plan: "monthly" | "yearly", ids: { customer: string; subscription: string }, price: string) {
-  const r = await checkout(s.deps, side === "a" ? s.sa.headers : s.sb.headers, JSON.stringify({ plan }));
+  const r = await checkout(s.deps, side === "a" ? s.sa.headers : s.sb.headers, checkoutBody(plan));
   expect(r.status, r.text).toBe(200);
   const ws = side === "a" ? s.a.workspaceId : s.b.workspaceId;
   const cs = (await rowOf(s.deps, ws))!.checkout_session_id as string;
@@ -205,7 +205,7 @@ describe("the prices the settings name", () => {
       const s = await site();
       s.stripe.priceOverrides = new Map([["price_FAKE", w]]);
       expect((await send(s.deps, "GET", "/billing/subscribe")).text, kind).toContain(PRICES_UNKNOWN);
-      expect((await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}')).json.error, kind).toBe("prices_unknown");
+      expect((await checkout(s.deps, s.sa.headers, checkoutBody("yearly"))).json.error, kind).toBe("prices_unknown");
       expect(s.stripe.to("/v1/checkout/sessions"), kind).toEqual([]);
       // The yearly price: the monthly one alone.
       // Another site of the same settings in this one process: its prices kept in memory are not this one's.
@@ -232,7 +232,7 @@ describe("the prices the settings name", () => {
     expect(page).toContain("€9 a month or €84 a year, plus tax where it applies.");
     // Twelve months' worth: no note of months free.
     expect(page).not.toContain("months free");
-    expect((await checkout(u.deps, u.sa.headers, '{"plan":"yearly"}')).status).toBe(200);
+    expect((await checkout(u.deps, u.sa.headers, checkoutBody("yearly"))).status).toBe(200);
   }, 120_000);
 
   it("a named price Stripe has not: the yearly one is not sold, with its line; the monthly one sells nothing, with its line; the start never stops", async () => {
@@ -259,7 +259,7 @@ describe("a site whose price is not sold", () => {
     await subscribeTo(s, "b", "yearly", { customer: "cus_B", subscription: "sub_B" }, YEARLY_PRICE);
     s.stripe.priceOverrides = new Map([["price_FAKE", { billing_scheme: "tiered", unit_amount: null }]]);
     s.advance(11 * 60_000);
-    for (const body of [undefined, '{"plan":"monthly"}', '{"plan":"yearly"}']) {
+    for (const body of [checkoutBody("monthly"), checkoutBody("yearly")]) {
       const r = await checkout(s.deps, s.sa.headers, body);
       expect([r.status, r.json.error], String(body)).toEqual([503, "prices_unknown"]);
     }
@@ -280,9 +280,9 @@ describe("a site whose price is not sold", () => {
     s.stripe.prices.set(YEARLY_PRICE, "missing");
     s.advance(11 * 60_000);
     // A yearly choice is refused (never charged as monthly); the monthly price shown is charged.
-    const yearly = await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}');
+    const yearly = await checkout(s.deps, s.sa.headers, checkoutBody("yearly"));
     expect([yearly.status, yearly.json.error]).toEqual([409, "prices_changed"]);
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"monthly"}')).status).toBe(200);
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("monthly"))).status).toBe(200);
     expect(priceSent(s.stripe, s.stripe.to("/v1/checkout/sessions").length - 1)).toBe("price_FAKE");
     expect(Object.keys((await state(s.deps, s.sa.headers)).json)).not.toContain("interval");
     // The yearly subscriber's next notice keeps yearly, and its answer its year.
@@ -297,18 +297,18 @@ describe("a site whose price is not sold", () => {
 describe("the checkout of the chosen plan", () => {
   it("is made with the yearly price for yearly and the monthly one for monthly or no body, the plan recorded with the checkout", async () => {
     const s = await site();
-    const y = await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}');
+    const y = await checkout(s.deps, s.sa.headers, checkoutBody("yearly"));
     expect([y.status, y.json]).toEqual([200, { client_secret: SECRET(1), publishable_key: "pk_test_FAKE" }]);
     expect(priceSent(s.stripe, 0)).toBe(YEARLY_PRICE);
     // Every other parameter is the one of before.
     expect(Object.keys(Object.fromEntries(s.stripe.to("/v1/checkout/sessions")[0].form!)).sort()).toEqual(["client_reference_id", "customer_email", "expires_at", "line_items[0][price]", "line_items[0][quantity]", "managed_payments[enabled]", "mode", "return_url", "ui_mode"]);
     expect(await s.deps.db.all("SELECT id, workspace_id, plan FROM stripe_checkout")).toEqual([{ id: CS(1), workspace_id: s.a.workspaceId, plan: "yearly" }]);
-    const m = await checkout(s.deps, s.sb.headers, '{"plan":"monthly"}');
+    const m = await checkout(s.deps, s.sb.headers, checkoutBody("monthly"));
     expect(m.status).toBe(200);
     expect(priceSent(s.stripe, 1)).toBe("price_FAKE");
     // No body: the monthly price, as every request of before.
     const c = await seedAccount(s.deps, { username: "charlie" });
-    const none = await checkout(s.deps, (await sessionOf(s.deps, c.userId)).headers);
+    const none = await checkout(s.deps, (await sessionOf(s.deps, c.userId)).headers, checkoutBody("monthly"));
     expect(none.status).toBe(200);
     expect(priceSent(s.stripe, 2)).toBe("price_FAKE");
     expect(await s.deps.db.all("SELECT plan FROM stripe_checkout ORDER BY created_at, id")).toHaveLength(3);
@@ -333,7 +333,7 @@ describe("the checkout of the chosen plan", () => {
 
   it("without the yearly price a yearly choice is refused, never charged as monthly; the monthly price shown is recorded as before with no plan", async () => {
     const s = await site({ yearly: false });
-    for (const [body, want] of [['{"plan":"yearly"}', 409], [`{"plan":"${YEARLY_PRICE}"}`, 400], ["not json", 400], ['{"plan":"monthly"}', 200]] as const) {
+    for (const [body, want] of [[checkoutBody("yearly"), 409], [`{"plan":"${YEARLY_PRICE}"}`, 400], ["not json", 400], [checkoutBody("monthly"), 200]] as const) {
       const r = await checkout(s.deps, s.sa.headers, body);
       expect(r.status, body).toBe(want);
     }
@@ -343,20 +343,20 @@ describe("the checkout of the chosen plan", () => {
 
   it("a pending checkout is offered again only for its own plan: another plan closes it at Stripe first and makes a new one", async () => {
     const s = await site();
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}')).json.client_secret).toBe(SECRET(1));
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("yearly"))).json.client_secret).toBe(SECRET(1));
     // The same plan again: the same checkout, Stripe only asked whether it is still open.
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}')).json.client_secret).toBe(SECRET(1));
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("yearly"))).json.client_secret).toBe(SECRET(1));
     expect(s.stripe.to("/v1/checkout/sessions")).toHaveLength(1);
     // Monthly: the yearly one is expired at Stripe, then the monthly one made and stored in its place.
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"monthly"}')).json.client_secret).toBe(SECRET(2));
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("monthly"))).json.client_secret).toBe(SECRET(2));
     expect(s.stripe.to(`/v1/checkout/sessions/${CS(1)}/expire`)).toHaveLength(1);
     expect(s.stripe.sessions.get(CS(1))!.status).toBe("expired");
     expect(priceSent(s.stripe, 1)).toBe("price_FAKE");
     expect((await rowOf(s.deps, s.a.workspaceId))!.checkout_session_id).toBe(CS(2));
     // No body is the monthly plan: that one again.
-    expect((await checkout(s.deps, s.sa.headers)).json.client_secret).toBe(SECRET(2));
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("monthly"))).json.client_secret).toBe(SECRET(2));
     // And back to yearly.
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}')).json.client_secret).toBe(SECRET(3));
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("yearly"))).json.client_secret).toBe(SECRET(3));
     expect(priceSent(s.stripe, 2)).toBe(YEARLY_PRICE);
     expect(await s.deps.db.all("SELECT id, plan FROM stripe_checkout ORDER BY created_at, id")).toEqual(
       [{ id: CS(1), plan: "yearly" }, { id: CS(2), plan: "monthly" }, { id: CS(3), plan: "yearly" }].sort((x, y) => (x.id < y.id ? -1 : 1)),
@@ -364,7 +364,7 @@ describe("the checkout of the chosen plan", () => {
     // A checkout of another plan that Stripe says was paid meanwhile is linked, never replaced.
     s.stripe.complete(CS(3), "cus_A", "sub_A");
     s.stripe.subscription("sub_A", "cus_A", "active", { price: YEARLY_PRICE });
-    const paid = await checkout(s.deps, s.sa.headers, '{"plan":"monthly"}');
+    const paid = await checkout(s.deps, s.sa.headers, checkoutBody("monthly"));
     expect([paid.status, paid.json.error]).toEqual([409, "already_subscribed"]);
     expect((await rowOf(s.deps, s.a.workspaceId))!.subscription_plan).toBe("yearly");
     expect(s.stripe.to("/v1/checkout/sessions")).toHaveLength(3);
@@ -375,29 +375,29 @@ describe("the checkout of the chosen plan", () => {
     const most = LIMITS_BILLING.checkout.most;
     expect(most).toBe(20);
     // The open checkout, asked for many more times than the count: never refused by it.
-    for (let i = 0; i < most + 5; i++) expect((await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}')).status).toBe(200);
+    for (let i = 0; i < most + 5; i++) expect((await checkout(s.deps, s.sa.headers, checkoutBody("yearly"))).status).toBe(200);
     expect(LIMITS_BILLING.checkoutReuse.most).toBeGreaterThan(5 * most);
     expect(s.stripe.to("/v1/checkout/sessions")).toHaveLength(1);
     // Each switch of plan makes a new checkout and is counted: one made already, so 19 more, then refused.
-    const plans = ["monthly", "yearly"];
-    for (let i = 0; i < most - 1; i++) expect((await checkout(s.deps, s.sa.headers, `{"plan":"${plans[i % 2]}"}`)).status, String(i)).toBe(200);
-    const over = await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}');
+    const plans = ["monthly", "yearly"] as const;
+    for (let i = 0; i < most - 1; i++) expect((await checkout(s.deps, s.sa.headers, checkoutBody(plans[i % 2]))).status, String(i)).toBe(200);
+    const over = await checkout(s.deps, s.sa.headers, checkoutBody("yearly"));
     expect([over.status, over.json.error]).toEqual([429, "rate_limited"]);
     expect(Number(over.headers.get("retry-after"))).toBeGreaterThan(0);
     expect(s.stripe.to("/v1/checkout/sessions")).toHaveLength(most);
     // Refused before Stripe is asked to close anything: the open checkout is still the stored one, and still offered.
     expect((await rowOf(s.deps, s.a.workspaceId))!.checkout_session_id).toBe(CS(most));
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"monthly"}')).status).toBe(200);
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("monthly"))).status).toBe(200);
     // Another workspace's count is its own.
-    expect((await checkout(s.deps, s.sb.headers, '{"plan":"yearly"}')).status).toBe(200);
+    expect((await checkout(s.deps, s.sb.headers, checkoutBody("yearly"))).status).toBe(200);
   });
 
   it("a checkout of before the plan was recorded counts as the monthly one", async () => {
     const s = await site();
-    expect((await checkout(s.deps, s.sa.headers)).status).toBe(200);
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("monthly"))).status).toBe(200);
     await s.deps.db.run("UPDATE stripe_checkout SET plan = NULL WHERE id = ?", [CS(1)]);
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"monthly"}')).json.client_secret).toBe(SECRET(1));
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}')).json.client_secret).toBe(SECRET(2));
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("monthly"))).json.client_secret).toBe(SECRET(1));
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("yearly"))).json.client_secret).toBe(SECRET(2));
   });
 });
 
@@ -421,7 +421,7 @@ describe("the plan stored from Stripe", () => {
 
   it("notices out of order or twice end as Stripe says now: held before its checkout, then yearly; a repeat or a read-back without a price keeps it; a change of price follows it", async () => {
     const s = await site();
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}')).status).toBe(200);
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("yearly"))).status).toBe(200);
     s.stripe.subscription("sub_A", "cus_A", "active", { price: YEARLY_PRICE });
     const early = eventOf("customer.subscription.created", { id: "sub_A", customer: "cus_A", created: T0 / 1000 });
     expect((await notify(s.deps, early)).status).toBe(500);
@@ -483,7 +483,7 @@ describe("the plan stored from Stripe", () => {
 
   it("a yearly checkout paid after the yearly setting was removed is stored yearly from Stripe's own period", async () => {
     const s = await site();
-    expect((await checkout(s.deps, s.sa.headers, '{"plan":"yearly"}')).status).toBe(200);
+    expect((await checkout(s.deps, s.sa.headers, checkoutBody("yearly"))).status).toBe(200);
     s.deps.config = { ...s.deps.config, billing: BILLING };
     s.stripe.subscription("sub_A", "cus_A", "active", { price: YEARLY_PRICE });
     expect((await notify(s.deps, eventOf("checkout.session.completed", { id: CS(1), client_reference_id: s.a.workspaceId, customer: "cus_A", subscription: "sub_A", payment_status: "paid" }))).status).toBe(200);
@@ -527,7 +527,7 @@ describe("the plan stored from Stripe", () => {
   it("one workspace's notice never stores a plan on another, and the billing row reads the plan of its own checkout only", async () => {
     const s = await site();
     await subscribeTo(s, "a", "yearly", { customer: "cus_A", subscription: "sub_A" }, YEARLY_PRICE);
-    expect((await checkout(s.deps, s.sb.headers, '{"plan":"monthly"}')).status).toBe(200);
+    expect((await checkout(s.deps, s.sb.headers, checkoutBody("monthly"))).status).toBe(200);
     // A notice for A's subscription changes nothing of B's record.
     const before = await rowOf(s.deps, s.b.workspaceId);
     s.stripe.subscription("sub_A", "cus_A", "active", { price: "price_FAKE" });

@@ -1303,7 +1303,7 @@ function schemas(): Record<string, Schema> {
               items: object(
                 ["event", "workspace_id", "at"],
                 {
-                  event: { type: "string", enum: ["billing_checkout_unmatched", "billing_second_subscription", "billing_checkout_mismatch", "billing_answer_refused", "billing_price_mismatch"], description: "What happened: a paid checkout no workspace stored, a second paid subscription of one workspace, a paid checkout that named a workspace's checkout but not its reference or customer, an answer of Stripe the site refused for its shape (the audit row names the call and the field), or a price charged that differs from the one the Subscribe page showed or the one stored for the subscription (usually a price changed in Stripe without moving its lookup key)." },
+                  event: { type: "string", enum: ["billing_checkout_unmatched", "billing_second_subscription", "billing_checkout_mismatch", "billing_answer_refused", "billing_price_mismatch"], description: "What happened: a paid checkout no workspace stored, a second paid subscription of one workspace, a paid checkout that named a workspace's checkout but not its reference or customer, an answer of Stripe the site refused for its shape (the audit row names the call and the field), or a price charged that differs from the one the Subscribe page showed or the one stored for the subscription (a price changed in Stripe without moving its lookup key, or a subscription moved to another price)." },
                   workspace_id: { type: ["string", "null"], description: "The workspace it was about, or null when no workspace could be told." },
                   at: whole("When, in milliseconds since 1970."),
                 },

@@ -14,7 +14,10 @@
 //   that time and no more. A checkout whose price Stripe refuses reads again at once (fresh).
 // - Only settled answers are shared between requests, never a read in progress: on the Worker a
 //   request cannot wait on another's I/O, and a read that hangs must not hold the next request.
-//   Each read gives up after PRICE_READ_MS. An answer never replaces one read after it started.
+//   One read per instance at a time: while one is under way (a "reading since" mark, at most
+//   PRICE_READ_MS old), another request answers from what is kept, however old, or without the
+//   prices, and neither asks Stripe nor writes a line. Each read gives up after PRICE_READ_MS. An
+//   answer never replaces one read after it started.
 // - Nothing here runs at the start: the start never asks Stripe, so it can neither wait for nor
 //   fail on it.
 // - A plan whose key has no active price, or whose price the pages cannot state (not recurring,
@@ -25,7 +28,7 @@
 // Nothing of Stripe's answer is logged: the lines are fixed text naming a setting or a lookup key,
 // never an id or an amount. The key is never logged or put in an error.
 import { LOOKUP_KEYS, PLANS, PLAN_INTERVAL, PRICE_SETTING_OF, overrideOf, plansChargeable, plansWanted, type BillingSettings, type KnownPrice, type Plan, type PriceList } from "./billing-rules.ts";
-import type { Deps } from "./ports.ts";
+import { deferOf, type Deps } from "./ports.ts";
 import type { StripeForm } from "./stripe.ts";
 
 /** How long an answer of Stripe about the prices is kept before it is read again: 10 minutes. */
@@ -107,12 +110,14 @@ type Kept<T> = { at: number; seq: number; until: number; value: T };
 /** The order reads start in: an answer never replaces one whose read started later, whatever the clock says. */
 let seqNow = 0;
 
-/** What the one lookup call found: each plan's price, or "failed" when there was no definite answer. */
-type Looked = Partial<Record<Plan, KnownPrice>> | "failed";
-/** What a read of one named price found. */
-type Read = KnownPrice | "missing" | "unusable" | "failed";
+/** What the one lookup call found: each plan's price, "failed" when there was no definite answer, or "busy" when another read was under way and nothing was kept. */
+type Looked = Partial<Record<Plan, KnownPrice>> | "failed" | "busy";
+/** What a read of one named price found (or "busy", as above). */
+type Read = KnownPrice | "missing" | "unusable" | "failed" | "busy";
 
 const lookups = new Map<string, Kept<Looked>>();
+/** Reads under way, by their key: when each started. A request that finds one answers without asking Stripe. */
+const reading = new Map<string, number>();
 const reads = new Map<string, Kept<Read>>();
 /** The last list each set of settings gave (for the admin's summary), and the last one with a lookup that answered (for a plan's identity). */
 const lastLists = new Map<string, { at: number; seq: number; list: PriceList }>();
@@ -125,6 +130,7 @@ const settingsKey = (b: BillingSettings) => `${b.apiKey}\u0000${b.priceId ?? ""}
 export function clearPriceCache(): void {
   lookups.clear();
   reads.clear();
+  reading.clear();
   lastLists.clear();
   lastGood.clear();
 }
@@ -154,6 +160,19 @@ async function timed<T>(call: () => Promise<T>): Promise<T | "timeout"> {
   }
 }
 
+/**
+ * Marks a read under way for `key`, or says another is (then null): one read per instance at a
+ * time, without sharing it. A mark older than PRICE_READ_MS is taken over (its read has given up).
+ */
+function startReading(key: string, now: number): (() => void) | null {
+  const since = reading.get(key);
+  if (since !== undefined && now >= since && now - since < PRICE_READ_MS) return null;
+  reading.set(key, now);
+  return () => {
+    if (reading.get(key) === now) reading.delete(key);
+  };
+}
+
 /** The line for a read that failed: Stripe refused the key (401, 403), or gave no answer. */
 function failedLine(status: number | null): string {
   return status === 401 || status === 403 ? PRICE_READ_FORBIDDEN : PRICE_READ_FAILED;
@@ -166,6 +185,16 @@ async function lookUp(deps: Deps, plans: Plan[], fresh: boolean): Promise<Looked
   const seq = ++seqNow;
   const kept = lookups.get(key);
   if (!fresh && kept !== undefined && started < kept.until && started >= kept.at) return kept.value;
+  const done = startReading(`lookup\u0000${key}`, started);
+  if (done === null) return kept?.value ?? "busy";
+  try {
+    return await lookUpNow(deps, key, plans, started, seq);
+  } finally {
+    done();
+  }
+}
+
+async function lookUpNow(deps: Deps, key: string, plans: Plan[], started: number, seq: number): Promise<Looked> {
   let value: Looked = "failed";
   let status: number | null = null;
   const stripe = deps.stripe;
@@ -205,6 +234,16 @@ async function readNamed(deps: Deps, plan: Plan, id: string, fresh: boolean): Pr
   const seq = ++seqNow;
   const kept = reads.get(key);
   if (!fresh && kept !== undefined && started < kept.until && started >= kept.at) return kept.value;
+  const done = startReading(`read\u0000${key}`, started);
+  if (done === null) return kept?.value ?? "busy";
+  try {
+    return await readNamedNow(deps, key, plan, id, started, seq);
+  } finally {
+    done();
+  }
+}
+
+async function readNamedNow(deps: Deps, key: string, plan: Plan, id: string, started: number, seq: number): Promise<Read> {
   let value: Read = "failed";
   let status: number | null = null;
   const stripe = deps.stripe;
@@ -257,7 +296,7 @@ export async function pricesOf(deps: Deps, opts: { amounts?: boolean; fresh?: bo
       return [plan, await readNamed(deps, plan, id, fresh)];
     }),
   ]);
-  if (found === "failed") known = false;
+  if (found === "failed" || found === "busy") known = false;
   else Object.assign(prices, found);
   for (const n of named) {
     if (n === null) continue;
@@ -265,7 +304,7 @@ export async function pricesOf(deps: Deps, opts: { amounts?: boolean; fresh?: bo
     const id = overrideOf(billing, plan)!;
     if (read === "missing" || read === "unusable") continue;
     // A named price whose amount could not be read is still the plan's price, but the pages cannot state it: not sold now.
-    if (read === "failed") {
+    if (read === "failed" || read === "busy") {
       known = false;
       prices[plan] = { id, amount: null, currency: null, interval: null };
     } else {
@@ -277,8 +316,18 @@ export async function pricesOf(deps: Deps, opts: { amounts?: boolean; fresh?: bo
   const last = lastLists.get(k);
   if (last === undefined || last.seq < seq) lastLists.set(k, { at: started, seq, list });
   const good = lastGood.get(k);
-  if (found !== "failed" && (good === undefined || good.seq < seq)) lastGood.set(k, { at: started, seq, list });
+  if (found !== "failed" && found !== "busy" && (good === undefined || good.seq < seq)) lastGood.set(k, { at: started, seq, list });
   return list;
+}
+
+/**
+ * For what must answer without waiting on Stripe (the billing state, the dashboard's billing script):
+ * when the prices kept are not fresh, reads them after the answer (the request's deferred work), for
+ * the next one; one read per instance at a time (startReading).
+ */
+export function refreshSoon(deps: Deps): void {
+  if (!deps.config.billing || pricesFresh(deps)) return;
+  deferOf(deps)(pricesOf(deps));
 }
 
 /** The prices this site read last (whatever their age), or null before any read: for what must answer without waiting on Stripe. */

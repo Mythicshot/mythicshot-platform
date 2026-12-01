@@ -357,6 +357,29 @@ describe("the monitor's core", () => {
 });
 
 describe("urgent mails", () => {
+  it("a group with a silent end (billing-prices) mails its failure once, and its end not at all", async () => {
+    const m = await setup();
+    const sw = switchable();
+    const groups = { [sw.check.name]: { ...sw.groups[sw.check.name], silentEnd: true } };
+    const run = () => m.run({ checks: [sw.check], groups });
+    await run();
+    sw.set(true);
+    m.tick(HOUR);
+    await run();
+    expect(m.subjects()).toEqual(["down"]);
+    sw.set(false);
+    for (let i = 0; i < 5; i++) {
+      m.tick(HOUR);
+      await run();
+    }
+    expect(m.subjects()).toEqual(["down"]);
+    // A new failure later is a new incident, mailed at once.
+    sw.set(true);
+    m.tick(HOUR);
+    await run();
+    expect(m.subjects()).toEqual(["down", "down"]);
+  });
+
   it("mails a failure at once, again at most once per 24 hours while it lasts, and once when it is over (after two passing runs)", async () => {
     const m = await setup();
     const sw = switchable();

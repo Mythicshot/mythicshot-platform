@@ -278,7 +278,9 @@ export async function billingSweep(input: Deps, opts: SweepOptions): Promise<Swe
     return true;
   };
   try {
-    await sweepUnderLock(deps, opts, s, room, calls, () => lastDate, keepLock);
+    // The removals and the mails leave PRICE_STEP_RESERVE calls; the price comparison runs after them whatever they did.
+    await sweepUnderLock(deps, opts, s, (cost) => room(cost + PRICE_STEP_RESERVE), calls, () => lastDate, keepLock);
+    await comparePrices(deps, s, room);
   } finally {
     if (held !== 0) await deps.db.run("DELETE FROM rate_counter WHERE bucket = ? AND key = ? AND window_start = ?", [LOCK_BUCKET, LOCK_KEY, held]);
   }
@@ -442,10 +444,16 @@ async function sweepUnderLock(
     }
     if (page.length < PAGE) break;
   }
+}
 
-  // What each live subscription pays, compared with Stripe once a day (migration 0045): the ones
-  // compared longest ago first, at most PRICE_CHECKS_PER_RUN a run. A difference of the same plan's
-  // price is stored and recorded once (recheckPrice); the next pass finds none. Not in a dry run.
+/**
+ * The sweep's own step after the removals and the mails, run even when they stopped on the budget:
+ * what each live subscription pays, compared with Stripe once a day (migration 0045), the ones
+ * compared longest ago first, at most PRICE_CHECKS_PER_RUN a run, within the share of the budget
+ * the earlier steps leave it (PRICE_STEP_RESERVE). A difference of the same plan's price is stored
+ * and recorded once (recheckPrice); the next pass finds none. Not in a dry run.
+ */
+async function comparePrices(deps: Deps, s: SweepSummary, room: (cost: number) => boolean): Promise<void> {
   if (s.dryRun) return;
   if (!room(1)) return void stop(s);
   let due: BillingRow[];
@@ -467,6 +475,10 @@ async function sweepUnderLock(
     s.pricesChecked += 1;
   }
 }
+
+/** The calls the earlier steps of a sweep leave for the price comparison: one subscription's, at least. */
+export const PRICE_STEP_RESERVE = 7;
+export { CALLS_AT_THE_END };
 
 /** How many live subscriptions one sweep compares with Stripe at most. */
 export const PRICE_CHECKS_PER_RUN = 25;

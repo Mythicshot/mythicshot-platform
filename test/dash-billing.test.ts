@@ -3,7 +3,7 @@
 // approved wording pinned, and scripts that hold no key, no inline handler and no inline script.
 import { describe, expect, it } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
-import { PRICES_UNKNOWN, RETURN_HTML, RETURN_JS, SUBSCRIBE_JS, SUBSCRIBE_WORDS, billingScript, subscribeHtml, subscribeSummary } from "../src/dash/billing.ts";
+import { PRICES_AGAIN, PRICES_UNKNOWN, TRY_AGAIN, RETURN_HTML, RETURN_JS, SUBSCRIBE_JS, SUBSCRIBE_WORDS, billingScript, subscribeHtml, subscribeSummary } from "../src/dash/billing.ts";
 import { BILLING_PAGES, DASH_LINK_PAGES, DASH_PAGES, SUBSCRIBE_CSP, TERMS_PAGE } from "../src/dash/routes.ts";
 import { DASH_JS } from "../src/dash/script.ts";
 import { ACCOUNT_PAGE_HEADERS } from "../src/pages.ts";
@@ -127,7 +127,7 @@ describe("the billing pages", () => {
     // frame's class and the two addresses, none of them shown, and the one sentence it may write,
     // the page's own for a checkout refused while the prices are not known.
     expect([...new Set(SUBSCRIBE_JS.match(/"[^"]*"/g))].sort()).toEqual(
-      ['"#checkout"', '"/account"', '"/api/v1/billing/checkout"', '"/billing/subscribe?changed=1"', '"POST"', '"add"', '"already_subscribed"', '"change"', '"checkout"', '"data-plan"', '"data-price"', '"function"', '"monthly"', '"mounted"', '"object"', '"pageshow"', '"personal"', '"plan-monthly"', '"plan-personal"', '"plan-yearly"', '"prices_changed"', '"prices_unknown"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"yearly"', '" "', '""', JSON.stringify(PRICES_UNKNOWN)].sort(),
+      ['"#checkout"', '"/account"', '"/api/v1/billing/checkout"', '"/billing/subscribe?changed=1"', '"POST"', '"add"', '"already_subscribed"', '"change"', '"checkout"', '"data-plan"', '"data-price"', '"function"', '"monthly"', '"mounted"', '"object"', '"pageshow"', '"personal"', '"plan-monthly"', '"plan-personal"', '"plan-yearly"', '"prices_changed"', '"prices_unknown"', '"remove"', '"string"', '"subscribe-message"', '"use strict"', '"yearly"', '" "', '""', '"bad_request"', '"btn"', '"button"', '"click"', '"subscribe-again"', '"subscribe-changed"', JSON.stringify(PRICES_UNKNOWN), JSON.stringify(PRICES_AGAIN), JSON.stringify(TRY_AGAIN)].sort(),
     );
     expect(SUBSCRIBE_JS).not.toMatch(/textContent\s*=\s*"|createTextNode|innerText/);
   });

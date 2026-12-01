@@ -248,7 +248,7 @@ describe("a failed price read", () => {
     for (const l of [PRICE_READ_FAILED, PRICE_READ_FORBIDDEN]) expect(l).not.toMatch(/rk_|price_[A-Z]/);
   });
 
-  it("a read that hangs poisons nothing: it ends within the read's time, and another request makes its own read", async () => {
+  it("a read that hangs poisons nothing: it ends within the read's time, another request meanwhile answers at once without asking Stripe, and the next read after it reads again", async () => {
     const s = await site();
     keyAll(s.stripe);
     let first = true;
@@ -260,10 +260,16 @@ describe("a failed price read", () => {
     };
     const started = Date.now();
     const stuck = page(s.deps);
+    // One read per instance at a time, never shared: this one answers without the prices, at once.
     const other = await page(s.deps);
-    expect(other).toContain("$7 a month");
+    expect(other).toContain(PRICES_UNKNOWN);
+    expect(Date.now() - started).toBeLessThan(2500);
     expect(await stuck).toContain(PRICES_UNKNOWN);
     expect(Date.now() - started).toBeLessThan(10_000);
+    // The hung read gave up (its no answer kept the usual 30 seconds); then Stripe is asked again.
+    s.advance(PRICE_RETRY_MS + 1);
+    expect(await page(s.deps)).toContain("$7 a month");
+    expect(s.stripe.to("/v1/prices")).toHaveLength(2);
   }, 20_000);
 
   it("prices the pages cannot state are not sold: a quantity transform, a zero amount, other currencies", async () => {

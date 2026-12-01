@@ -75,7 +75,7 @@ import { linkOrigin } from "./mail.ts";
 import { isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
 import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import type { StripeForm } from "./stripe.ts";
-import { lastKnownPrices, plansSold, pricesOf, productOf } from "./billing-prices.ts";
+import { lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
 import { usageOf } from "./usage.ts";
 
 /** The paths of billing's routes. */
@@ -163,6 +163,24 @@ async function firstBilled<T>(deps: Deps, sql: (columns: string) => string, para
 /** The paid columns a billing row read by firstBilled holds, or null when it holds none (a database before migration 0045, or a row read elsewhere). */
 function paidIn(row: BillingRow): PaidRow | null {
   return "price_id" in row ? (row as unknown as PaidRow) : null;
+}
+
+/**
+ * The price the Subscribe page showed for a checkout of this workspace, and the plan it was made for
+ * (one call); null for none, and on a database migration 0045 has not reached (nothing shown was kept).
+ */
+async function shownOf(deps: Deps, checkout: string, workspaceId: string): Promise<{ price_id: string | null; price_amount: number | null; price_currency: string | null; price_interval: string | null; plan: Plan } | null> {
+  try {
+    const r = await deps.db.first<{ price_id: string | null; price_amount: number | null; price_currency: string | null; price_interval: string | null; plan: string | null; plan_personal: number | null }>(
+      "SELECT price_id, price_amount, price_currency, price_interval, plan, plan_personal FROM stripe_checkout WHERE id = ? AND workspace_id = ?",
+      [checkout, workspaceId],
+    );
+    if (r === null) return null;
+    return { ...r, plan: r.plan_personal === 1 ? "personal" : r.plan === "yearly" ? "yearly" : "monthly" };
+  } catch (err) {
+    if (beforePaid(err)) return null;
+    throw err;
+  }
 }
 
 /** What the workspace's subscriber pays and the price its pending checkout showed (migration 0045), in one call; all null on a database before it. */
@@ -549,17 +567,26 @@ async function storeSubscription(deps: Deps, eventId: string | null, row: Billin
   const facts = paidFacts(paid, sub);
   const factsChanged = facts.priceId !== paid.price_id || facts.productId !== paid.product_id || facts.amount !== paid.amount || facts.currency !== paid.currency || facts.interval !== paid.interval;
   const alerts: Stmt[] = [];
-  if (link !== null && row.checkout_session === link && facts.amount !== null) {
-    // The checkout being linked: what was charged against the price the Subscribe page showed for it.
-    const shown = await deps.db.first<{ price_id: string | null; price_amount: number | null; price_currency: string | null; price_interval: string | null }>(
-      "SELECT price_id, price_amount, price_currency, price_interval FROM stripe_checkout WHERE id = ? AND workspace_id = ?",
-      [link, row.id],
-    );
-    if (shown !== null && shown.price_id !== null && (shown.price_id !== facts.priceId || shown.price_amount !== facts.amount || shown.price_currency !== facts.currency || shown.price_interval !== facts.interval)) {
+  // A checkout linked now (its first link: the pending one, or one that brings another subscription,
+  // such as the sweep's repair of a resubscribe): what was charged against the price the Subscribe
+  // page showed for it, unless the subscription is on another plan than the checkout was made for
+  // (a switch at Stripe before a late notice is no difference of price).
+  const firstLink = link !== null && (row.subscription !== sub.id || row.checkout_session === link);
+  if (firstLink && facts.amount !== null) {
+    const shown = await shownOf(deps, link, row.id);
+    if (shown !== null && shown.price_id !== null && shown.plan === plan && (shown.price_id !== facts.priceId || shown.price_amount !== facts.amount || shown.price_currency !== facts.currency || shown.price_interval !== facts.interval)) {
       alerts.push(mismatchStatement(deps, row.id, "checkout", facts, { amount: shown.price_amount, currency: shown.price_currency, interval: shown.price_interval }));
     }
-  } else if (paid.amount !== null && facts.amount !== null && plan === (row.plan ?? null) && (facts.amount !== paid.amount || facts.currency !== paid.currency || facts.interval !== paid.interval)) {
-    // The same plan at another amount than stored: a price changed in Stripe.
+  } else if (
+    // The same subscription on the same plan at another amount than stored, on a price that is not the
+    // one the site sells the plan at now (an owner moving subscribers to the new price is no alarm).
+    row.subscription === sub.id &&
+    paid.amount !== null &&
+    facts.amount !== null &&
+    plan === (row.plan ?? null) &&
+    (facts.amount !== paid.amount || facts.currency !== paid.currency || facts.interval !== paid.interval) &&
+    !(deps.config.billing && plan !== null && lastKnownPrices(deps.config.billing).prices[plan]?.id === facts.priceId)
+  ) {
     alerts.push(mismatchStatement(deps, row.id, "changed", facts, { amount: paid.amount, currency: paid.currency, interval: paid.interval }));
   }
   const tail = [...alerts, ...(extra === null ? [] : [extra]), ...(eventId === null ? [] : [recordEvent(deps, eventId)])];
@@ -567,6 +594,9 @@ async function storeSubscription(deps: Deps, eventId: string | null, row: Billin
   const hasPaid = paid !== NO_PAID;
   const PAID_SET = hasPaid ? " subscription_price_id = ?, subscription_product_id = ?, subscription_amount = ?, subscription_currency = ?, subscription_interval = ?," : "";
   const paidParams = hasPaid ? [facts.priceId, facts.productId, facts.amount, facts.currency, facts.interval] : [];
+  // And in the guard, as read: two writers cannot both record, nor an older read-back overwrite a newer one.
+  const PAID_GUARD = hasPaid ? " AND subscription_price_id IS ? AND subscription_product_id IS ? AND subscription_amount IS ? AND subscription_currency IS ? AND subscription_interval IS ?" : "";
+  const paidWas = hasPaid ? [paid.price_id, paid.product_id, paid.amount, paid.currency, paid.interval] : [];
   const others =
     row.subscription !== sub.id ||
     row.customer !== sub.customer ||
@@ -596,12 +626,14 @@ async function storeSubscription(deps: Deps, eventId: string | null, row: Billin
         " checkout_created_at = CASE WHEN checkout_session_id IS ? THEN NULL ELSE checkout_created_at END," +
         " checkout_session_id = CASE WHEN checkout_session_id IS ? THEN NULL ELSE checkout_session_id END" +
         " WHERE id = ? AND stripe_customer_id IS ? AND stripe_subscription_id IS ? AND subscription_status IS ? AND subscription_period_end IS ?" +
-        " AND subscription_cancel_at IS ? AND subscription_cancel_at_period_end = ? AND subscription_ended_at IS ? AND checkout_session_id IS ? AND subscription_plan IS ? AND subscription_plan_personal IS ?",
+        " AND subscription_cancel_at IS ? AND subscription_cancel_at_period_end = ? AND subscription_ended_at IS ? AND checkout_session_id IS ? AND subscription_plan IS ? AND subscription_plan_personal IS ?" +
+        PAID_GUARD,
       params: [
         sub.customer, sub.id, sub.status, sub.periodEnd, sub.cancelAt, sub.cancelAtPeriodEnd, endedAt, planNow, personalNow,
         ...paidParams,
         link, link,
         row.id, row.customer, row.subscription, row.status, row.period_end, row.cancel_at, row.cancel_at_period_end, row.ended_at, row.checkout_session, planWas, personalWas,
+        ...paidWas,
       ],
     };
     // A change of the plan alone (a subscription stored before 0.1.76 taking its plan) changes no access: no audit row.
@@ -1143,7 +1175,11 @@ export function billingRoutes(app: Hono, deps: Deps): void {
       checkout = (await checkoutNow(deps, asked))?.status ?? "unknown";
     }
     const removal = await removalShown(deps, row, standing, auth.session?.userId ?? "", now);
-    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, (await plansSold(deps)).length > 1, paidIn(row) ?? NO_PAID), checkout });
+    // Whether more than the monthly plan is sold, from the prices kept: this answer never waits for
+    // Stripe (the dashboard asks it on every page); stale or none kept, they are read after it.
+    const several = plansKnown(deps.config.billing!).length > 1;
+    refreshSoon(deps);
+    return json(200, { ...stateAnswer(standing, row, now, usage.used, usage.allowance, removal, several, paidIn(row) ?? NO_PAID), checkout });
   });
 
   /**
@@ -1189,7 +1225,12 @@ export function billingRoutes(app: Hono, deps: Deps): void {
     // plan, never another amount than the one shown).
     const plan = asked.plan;
     const sold = prices.prices[plan];
-    if (!offered.includes(plan) || sold === undefined || sold.id !== asked.price) return pricesChanged();
+    if (!offered.includes(plan) || sold === undefined || sold.id !== asked.price) {
+      // Counted like every checkout, so a page that asks again and again is held as any other.
+      const limit = await hitLimit(deps, LIMITS_BILLING.checkout, await workspaceKey(auth.workspaceId));
+      if (limit.over) return tooMany(limit.retryAfterSeconds);
+      return pricesChanged();
+    }
     const row = await rowWithEmail(deps, auth.workspaceId, auth.session.userId);
     if (row === null) return apiError(404, "not_found", "no such workspace");
     if (isLive(row.status)) return alreadySubscribed();
@@ -1281,15 +1322,25 @@ export function billingRoutes(app: Hono, deps: Deps): void {
 
     // The price the page showed (migration 0045): a pending checkout is offered again only for it, and its completion is compared with what was charged.
     const shownColumns = [sold.id, sold.amount, sold.currency, sold.interval];
+    // The record with the price shown; on a database migration 0045 has not reached, the statement of before.
+    const withShown = async (sql: string, params: (string | number | null)[]) => {
+      const withPrice = sql.replace(") VALUES (", ", price_id, price_amount, price_currency, price_interval) VALUES (").replace(") ON CONFLICT", ", ?, ?, ?, ?) ON CONFLICT");
+      try {
+        await deps.db.run(withPrice, [...params, ...shownColumns]);
+      } catch (err) {
+        if (!beforePaid(err)) throw err;
+        await deps.db.run(sql, params);
+      }
+    };
     // Recorded first, whatever happens next: this record is how its completed notice finds the workspace.
     // With the yearly price sold, its plan too (0.1.76); with the Personal plan sold, its mark too; without either the statement of before.
     if (offered.includes("personal")) {
       const [planColumn, personal] = planColumns(plan);
-      await deps.db.run("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, plan, plan_personal, price_id, price_amount, price_currency, price_interval) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING", [sessionId, auth.workspaceId, now, expiresAt * 1000, planColumn, personal, ...shownColumns]);
+      await withShown("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, plan, plan_personal) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING", [sessionId, auth.workspaceId, now, expiresAt * 1000, planColumn, personal]);
     } else if (offered.includes("yearly")) {
-      await deps.db.run("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, plan, price_id, price_amount, price_currency, price_interval) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING", [sessionId, auth.workspaceId, now, expiresAt * 1000, plan, ...shownColumns]);
+      await withShown("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, plan) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING", [sessionId, auth.workspaceId, now, expiresAt * 1000, plan]);
     } else {
-      await deps.db.run("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, price_id, price_amount, price_currency, price_interval) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING", [sessionId, auth.workspaceId, now, expiresAt * 1000, ...shownColumns]);
+      await withShown("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING", [sessionId, auth.workspaceId, now, expiresAt * 1000]);
     }
     try {
       await deps.db.batch([

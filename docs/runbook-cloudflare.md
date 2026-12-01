@@ -837,7 +837,7 @@ Existing subscribers stay on their old price at Stripe and keep their plan. If t
 
 ### When a price differs from what was shown
 
-The monitor's `billing-prices` check fails (and mails at once) when a checkout was charged at another price than the Subscribe page showed, or a subscription's price of its plan changed from what the site stored. Its line names the workspace's id, the subscription's id and both amounts. The usual cause is a price changed in Stripe without moving its lookup key to it: look at the subscription in Stripe, and move the key to the price you mean to sell.
+The monitor's `billing-prices` check fails (and mails at once) when a checkout was charged at another price than the Subscribe page showed, or a subscription's price of its plan changed from what the site stored. Its line names the workspace's id, the subscription's id and both amounts. Look at the subscription in Stripe: a price changed there without moving its lookup key to it, or a subscription moved to a price the site does not sell the plan at; move the key to the price you mean to sell. Moving subscribers to the price that carries the key raises no alarm. One mail per difference; the check passes again by itself after 20 hours, with no "back to normal" mail. Run the monitor at least every hour, as it is meant to: a difference is mailed only by a run within 20 hours of it (the digest lists it either way).
 
 ### When the page says prices can't be loaded
 

@@ -92,7 +92,7 @@ describe("the Subscribe page with the yearly price", () => {
     expect(SUBSCRIBE_JS).toContain('checkout.mount("#checkout")');
     expect(SUBSCRIBE_JS).not.toMatch(/\.value\b|textContent\s*=\s*"|createTextNode|innerText/);
     // The navigations: to the Account page when the workspace is subscribed already, the page again when the price changed, and a reload from the browser's cache.
-    expect(SUBSCRIBE_JS.match(/location\.[a-z]+\([^)]*\)/g)).toEqual(['location.replace("/account")', "location.replace(CHANGED)", "location.reload()"]);
+    expect(SUBSCRIBE_JS.match(/location\.[a-z]+\([^)]*\)/g)).toEqual(["location.reload()", 'location.replace("/account")', "location.replace(CHANGED)", "location.reload()"]);
     expect(SUBSCRIBE_JS).toContain('var CHANGED = "/billing/subscribe?changed=1";');
     expect(SUBSCRIBE_JS).not.toMatch(/localStorage|sessionStorage|history|location\.(?:href|search|hash)/);
   });

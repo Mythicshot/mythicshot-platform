@@ -41,8 +41,7 @@ import { ACCOUNT_EMAIL_HTML, ACCOUNT_EMAIL_JS } from "./account-email.ts";
 import { TERMS_HTML, TERMS_JS } from "./terms.ts";
 import { RETURN_HTML, RETURN_PERSONAL_JS, SUBSCRIBE_JS, billingScript, subscribeHtml } from "./billing.ts";
 import { RETURN_PATH, SUBSCRIBE_PATH, billingConfigured, offerOf } from "../billing-rules.ts";
-import { cachedPrices, pricesFresh, pricesOf } from "../billing-prices.ts";
-import { deferOf } from "../ports.ts";
+import { cachedPrices, pricesOf, refreshSoon } from "../billing-prices.ts";
 
 /** One dashboard page: where it is served, its document, and its own script. */
 export type DashPage = { path: string; html: string; script: { path: string; body: string } };
@@ -172,7 +171,7 @@ export function dashRoutes(app: Hono, deps: Deps): void {
     // fresh it reads them after its answer, for the next page.
     app.get(BILLING_SCRIPT_PATH, () => {
       const kept = cachedPrices(config.billing!);
-      if (!pricesFresh(deps)) deferOf(deps)(pricesOf(deps));
+      refreshSoon(deps);
       return new Response(billingScript(kept === null ? null : offerOf(kept)), { status: 200, headers: jsHeaders });
     });
   }
