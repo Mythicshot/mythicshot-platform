@@ -2,8 +2,8 @@
 // at the version before it (Node only: the shared harness always applies every migration to an empty
 // database). Two columns with no default but null: every existing row reads null and keeps everything
 // else; the statements of the version before still run; a replacement can never be online, a moved
-// claim's home is never its own item, and both hold only an item id; a second application stops at its
-// first statement.
+// claim's home is never its own item, a claim is retired only out of current, an item's last replace is
+// never itself, and the ids hold only an item id; a second application stops at its first statement.
 import { copyFile, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +20,7 @@ const REP = "med_" + "d".repeat(24);
 const CLAIM = "e".repeat(24);
 
 describe("migration 0041", () => {
-  it("adds media.replaces and media_object.home, changes no row, lets the version before run on, holds their rules, and cannot run twice", async () => {
+  it("adds media.replaces and last_replace and media_object.home and retired_at, changes no row, lets the version before run on, holds their rules, and cannot run twice", async () => {
     const root = await mkdtemp(join(tmpdir(), "dp-migrate-"));
     try {
       const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith(".sql")).sort();
@@ -48,8 +48,8 @@ describe("migration 0041", () => {
         // Every existing row reads null in the new columns and keeps everything else.
         const media = await db.all<Record<string, unknown>>("SELECT * FROM media");
         const objects = await db.all<Record<string, unknown>>("SELECT * FROM media_object");
-        expect(media.map(({ replaces, ...rest }) => [replaces, rest])).toEqual(rowsBefore.media.map((r) => [null, r]));
-        expect(objects.map(({ home, ...rest }) => [home, rest])).toEqual(rowsBefore.objects.map((r) => [null, r]));
+        expect(media.map(({ replaces, last_replace, ...rest }) => [replaces, last_replace, rest])).toEqual(rowsBefore.media.map((r) => [null, null, r]));
+        expect(objects.map(({ home, retired_at, ...rest }) => [home, retired_at, rest])).toEqual(rowsBefore.objects.map((r) => [null, null, r]));
 
         // The version before's statements, which never name the columns, still run.
         await item("med_" + "f".repeat(24), "bbbbbbbbbbbbbbbbbbbb", "uploading");
@@ -64,6 +64,11 @@ describe("migration 0041", () => {
         await db.run("UPDATE media_object SET home = ? WHERE media_id = ?", [REP, MED]);
         await expect(db.run("UPDATE media_object SET home = media_id WHERE media_id = ?", [MED])).rejects.toThrow(/CHECK/);
         await expect(db.run("UPDATE media_object SET home = 'x' WHERE media_id = ?", [MED])).rejects.toThrow(/CHECK/);
+        // A claim is retired only once it is out of current; an item names a replace other than itself as its last.
+        await expect(db.run("UPDATE media_object SET retired_at = 5 WHERE media_id = ?", [MED])).rejects.toThrow(/CHECK/);
+        await db.run("UPDATE media_object SET current = 0, retired_at = 5 WHERE media_id = ?", [MED]);
+        await db.run("UPDATE media SET last_replace = ? WHERE id = ?", [REP, MED]);
+        await expect(db.run("UPDATE media SET last_replace = id WHERE id = ?", [MED])).rejects.toThrow(/CHECK/);
 
         // A second application stops at its first statement.
         const again = join(root, "again");

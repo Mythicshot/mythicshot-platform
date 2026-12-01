@@ -89,7 +89,7 @@ import { checkImage, mediaInfo, type ImageType, type MediaType } from "./sniff.t
 import { allowanceOfSqlFor, USED_SQL, allowanceParams, beforeBrandBytes, storageFull, usageOf } from "./usage.ts";
 import { readOnlyRefusal } from "./billing.ts";
 import { storageMailSoon } from "./storage-alert.ts";
-import { forget, sweepDirectOnCreate } from "./direct-record.ts";
+import { FORGET_LIMIT, forget, sweepDirectOnCreate } from "./direct-record.ts";
 import { beforeCreditLineToo, creditSql, isBeforeCreditLine } from "./credit.ts";
 import { brandLevels, brandSql } from "./workspace-brand.ts";
 import type { BrandLevel } from "./brand-db.ts";
@@ -97,7 +97,9 @@ import { linksUpSql } from "./removal-rules.ts";
 import { itemCreationAccess } from "./media-access.ts";
 import { ACCESS_BODY_BYTES, creationAccess, hasAccessFields, type Access } from "./viewing.ts";
 import { STAMPED_NEEDS, beforeStampedToo, isBeforeStamped, stampedField } from "./stamped.ts";
-import { REPLACE_UNAVAILABLE, isBeforeReplace, withHome } from "./media-replace.ts";
+import { REPLACE_UNAVAILABLE, at0041, isBeforeReplace, withHome } from "./media-replace.ts";
+import { deferOf, directObjectsOf } from "./ports.ts";
+import { SUBREQUEST_BUDGET } from "./budget.ts";
 import { RESTRICTED_SERVED_PARTS } from "./limits.ts";
 import { matchesEtag } from "./page.ts";
 import { isRestricted } from "./viewing.ts";
@@ -144,6 +146,12 @@ const CREATE_BODY_BYTES = 4096;
 const LINK_ATTEMPTS = 5;
 /** The part number a preview's claim row carries. */
 const PREVIEW = -1;
+/**
+ * How long a file a replace swapped out is kept after its commit before it is removed: it is served
+ * by no address from the commit on (every serving route reads the current claims on each request),
+ * and the grace lets a download or an export already reading it finish. Counted until removed.
+ */
+export const SWAP_GRACE_MS = 5 * 60 * 1000;
 
 export const ITEM_ID = /^med_[0-9a-f]{24}$/;
 const PART_NUMBER = /^(0|[1-9][0-9]{0,2})$/;
@@ -239,6 +247,8 @@ export type ItemRow = {
   stamped: number;
   /** On a replacement (migration 0041), the id of the online item whose file it replaces; null on every other item and on a database before it. */
   replaces: string | null;
+  /** On an item (migration 0041), the id of the replace last swapped into it, or null. */
+  last_replace: string | null;
 };
 
 /**
@@ -272,7 +282,7 @@ const currentPreview = (column: string) => `(SELECT o.${column} FROM media_objec
 const itemColumns = (level: ItemLevel) => `m.id, coalesce(m.private_link_id, m.link_id) AS link_id, m.kind, m.content_type, m.bytes, m.parts, m.width, m.height, m.duration_ms, m.title, m.state, m.created_at,
   m.access, (SELECT count(*) FROM media_viewer v WHERE v.media_id = m.id) AS viewers,
   ${currentPreview("ext")} AS preview_type, ${currentPreview("bytes")} AS preview_bytes, ${currentPreview("claim")} AS preview_claim, ${level === "before" ? "0" : "m.stamped"} AS stamped,
-  ${level === "replace" ? "m.replaces" : "NULL"} AS replaces, ${level === "replace" ? currentPreview("home") : "NULL"} AS preview_home`;
+  ${level === "replace" ? "m.replaces" : "NULL"} AS replaces, ${level === "replace" ? currentPreview("home") : "NULL"} AS preview_home, ${level === "replace" ? "m.last_replace" : "NULL"} AS last_replace`;
 
 /** An item of this workspace that requests may still act on: not closing, and not left unfinished past MEDIA_MAX_AGE_MS. */
 export async function loadItem(deps: Deps, auth: Auth, id: string): Promise<ItemRow | null> {
@@ -299,7 +309,7 @@ const tooMany = (limit: Limit, what: string, retryAfter: number) => {
 
 /** What every answer about one item says: the fields of the list, from its row. */
 function itemOut(deps: Deps, row: ItemRow) {
-  return {
+  const out = {
     id: row.id,
     link_id: row.link_id,
     kind: row.kind,
@@ -319,6 +329,10 @@ function itemOut(deps: Deps, row: ItemRow) {
     // Only on a replacement (migration 0041), so every other answer is the one of before.
     ...(row.replaces === null ? {} : { replaces: row.replaces }),
   };
+  if (row.replaces === null) return out;
+  // A replace is no item of its own: its link is never served, so none is given.
+  const { path: _path, link: _link, ...replace } = out;
+  return replace;
 }
 
 /** The commit's answer, the same each time it is asked. */
@@ -326,8 +340,44 @@ function committedOut(deps: Deps, row: ItemRow) {
   return { id: row.id, link_id: row.link_id, kind: row.kind, path: mediaPath(row), link: mediaLink(deps.config, row) };
 }
 
-/** One claim row as the clean-ups read it; `home` (migration 0041) only where it is read, null or absent for a claim never moved. */
-type ClaimRow = { n: number; claim: string; ext: ImageType | null; stored_at: number | null; claimed_at: number; home?: string | null };
+/**
+ * One claim row as the clean-ups read it, with migration 0041's two columns: `home`, the replace whose
+ * id its key carries (a claim a replace moved), and `retired_at`, when a replace's commit took it out
+ * of current. Both null for a claim never moved or swapped out, and on a database before 0041.
+ */
+type ClaimRow = { n: number; claim: string; ext: ImageType | null; stored_at: number | null; claimed_at: number; home: string | null; retired_at: number | null };
+
+/** The select list of a claim row aliased `o`, with or without migration 0041's columns. */
+const claimColumns = (has: boolean) => `o.n, o.claim, o.ext, o.stored_at, o.claimed_at, o.current, ${has ? "o.home, o.retired_at" : "NULL AS home, NULL AS retired_at"}`;
+
+/**
+ * The claim rows of an item or of a replace (`id`), `where` holding more conditions on `o`: those
+ * whose row is the item's, and those a replace's commit moved off it (their home is `id`), so a send
+ * still under way for a replace finds its own claim wherever the commit put it. One call (two on a
+ * database before 0041, which has no moved claim). Every key a clean-up derives comes from these rows
+ * through objectKey, which reads their home.
+ */
+function claimRowsOf(deps: Deps, id: string, where: string, params: unknown[]): Promise<(ClaimRow & { current: number })[]> {
+  return at0041((has) =>
+    deps.db.all<ClaimRow & { current: number }>(`SELECT ${claimColumns(has)} FROM media_object o WHERE (o.media_id = ?${has ? " OR o.home = ?" : ""}) AND ${where}`, [
+      id,
+      ...(has ? [id] : []),
+      ...(params as never[]),
+    ]),
+  );
+}
+
+/** Removes claim rows by claim of an item or a replace (`id`, its own rows and those moved off it), `where` holding more conditions. One call. */
+function deleteClaimRows(deps: Deps, id: string, claims: string[], where: string, params: unknown[] = []) {
+  return at0041((has) =>
+    deps.db.run(`DELETE FROM media_object WHERE (media_id = ?${has ? " OR home = ?" : ""}) AND ${where} AND claim IN (SELECT value FROM json_each(?))`, [
+      id,
+      ...(has ? [id] : []),
+      ...(params as never[]),
+      JSON.stringify(claims),
+    ]),
+  );
+}
 
 /**
  * Removes what it can of an item of this workspace that is already closing: deletes the
@@ -342,9 +392,9 @@ type ClaimRow = { n: number; claim: string; ext: ImageType | null; stored_at: nu
  */
 export async function removeClosing(deps: Deps, workspaceId: string, id: string): Promise<boolean> {
   const floor = deps.now() - CLAIM_LIFETIME_MS;
-  const rows = await withHome((home) =>
+  const rows = await at0041((has) =>
     deps.db.all<ClaimRow>(
-      `SELECT o.n, o.claim, o.ext, o.stored_at, o.claimed_at, ${home} AS home FROM media_object o JOIN media m ON m.id = o.media_id WHERE o.media_id = ? AND m.workspace_id = ? AND m.state = 'closing'`,
+      `SELECT ${claimColumns(has)} FROM media_object o JOIN media m ON m.id = o.media_id WHERE o.media_id = ? AND m.workspace_id = ? AND m.state = 'closing'`,
       [id, workspaceId],
     ),
   );
@@ -365,12 +415,23 @@ export async function removeClosing(deps: Deps, workspaceId: string, id: string)
 
 /**
  * The claims of an item that are not current and can no longer become so or see their
- * object written: stored (a newer claim took their place), or older than the floor (their
- * request is gone). Of `rows`, the claim rows of one item.
+ * object written: stored (a newer claim took their place), or older than CLAIM_LIFETIME_MS
+ * (their request is gone); a claim a replace swapped out only once SWAP_GRACE_MS has passed
+ * since (a download already reading it may still be under way). Of `rows`, the claim rows of
+ * one item, at the time `now`.
  */
-function looseClaims<T extends ClaimRow & { current: number }>(rows: T[], floor: number): T[] {
-  return rows.filter((r) => r.current === 0 && (r.stored_at !== null || r.claimed_at < floor));
+function looseClaims<T extends ClaimRow & { current: number }>(rows: T[], now: number): T[] {
+  const floor = now - CLAIM_LIFETIME_MS;
+  return rows.filter((r) => r.current === 0 && (r.stored_at !== null || r.claimed_at < floor) && (r.retired_at === null || r.retired_at < now - SWAP_GRACE_MS));
 }
+
+/**
+ * The condition, over an item row `m` in scope, that it holds a claim looseClaims would remove now:
+ * one parameter (the claim floor) and, with migration 0041's columns (`has`), a second (the grace floor).
+ */
+const holdsLoose = (has: boolean) =>
+  `EXISTS (SELECT 1 FROM media_object o WHERE o.media_id = m.id AND o.current = 0 AND (o.stored_at IS NOT NULL OR o.claimed_at < ?)${has ? " AND (o.retired_at IS NULL OR o.retired_at < ?)" : ""})`;
+const holdsLooseParams = (has: boolean, now: number) => [now - CLAIM_LIFETIME_MS, ...(has ? [now - SWAP_GRACE_MS] : [])];
 
 /**
  * Removes the loose claims of an item of this workspace (see looseClaims), in any state but
@@ -378,15 +439,16 @@ function looseClaims<T extends ClaimRow & { current: number }>(rows: T[], floor:
  * while it is still loose. Three calls at most. The number removed.
  */
 async function pruneClaims(deps: Deps, workspaceId: string, id: string): Promise<number> {
-  const floor = deps.now() - CLAIM_LIFETIME_MS;
-  const rows = await withHome((home) =>
+  const now = deps.now();
+  const floor = now - CLAIM_LIFETIME_MS;
+  const rows = await at0041((has) =>
     deps.db.all<ClaimRow & { current: number }>(
-      `SELECT o.n, o.claim, o.ext, o.stored_at, o.claimed_at, o.current, ${home} AS home FROM media_object o JOIN media m ON m.id = o.media_id
+      `SELECT ${claimColumns(has)} FROM media_object o JOIN media m ON m.id = o.media_id
         WHERE o.media_id = ? AND m.workspace_id = ? AND m.state <> 'closing' AND o.current = 0`,
       [id, workspaceId],
     ),
   );
-  const loose = looseClaims(rows, floor);
+  const loose = looseClaims(rows, now);
   if (loose.length === 0) return 0;
   await deps.drafts.delete(loose.map((o) => objectKey(id, o)));
   await deps.db.run(
@@ -394,6 +456,102 @@ async function pruneClaims(deps: Deps, workspaceId: string, id: string): Promise
     [id, floor, JSON.stringify(loose.map((o) => o.claim))],
   );
   return loose.length;
+}
+
+/**
+ * Removes the loose claims (looseClaims) of up to `limit` online items of the workspace, the oldest
+ * first: those a send that died left, and the files a replace swapped out once their grace is over.
+ * Each item on its own: one that fails is left to the next touch. One call, and three for each item.
+ */
+async function pruneOnline(deps: Deps, workspaceId: string, limit: number): Promise<void> {
+  const now = deps.now();
+  const online = await at0041((has) =>
+    deps.db.all<{ id: string }>(`SELECT m.id FROM media m WHERE m.workspace_id = ? AND m.state = 'online' AND ${holdsLoose(has)} ORDER BY m.created_at, m.id LIMIT ?`, [
+      workspaceId,
+      ...holdsLooseParams(has, now),
+      limit,
+    ]),
+  );
+  for (const item of online) {
+    try {
+      await pruneClaims(deps, workspaceId, item.id);
+    } catch {
+      console.error(`media: could not remove the loose files of an item ${item.id}; will retry later`);
+    }
+  }
+}
+
+/** The most replaces, and the most items, one scheduled pass of mediaHousekeeping takes on, each. */
+export const HOUSEKEEPING_LIMIT = 4;
+
+/**
+ * The media share of the scheduled storage pass (src/scheduled.ts on the Worker and its tick,
+ * storage-sweep on Node), across every workspace, so nothing waits on a workspace coming back:
+ * 1. replaces left unfinished past MEDIA_MAX_AGE_MS are closed (one statement);
+ * 2. up to `max` closing replaces are removed, files first (removeClosing), one a send still holds
+ *    a young claim on left for later;
+ * 3. the loose files of up to `max` online items are removed (pruneClaims): what a replace swapped
+ *    out once its grace is over, and what a send that died left.
+ * `room(cost)` says whether `cost` more calls fit; every step stops at it, and what is left waits for
+ * the next pass or the workspace's next request. Each item on its own: one that fails is left. On a
+ * database migration 0041 has not reached, the replaces' steps find none. Answers how many replaces
+ * and items it finished.
+ */
+export async function mediaHousekeeping(deps: Deps, room: (cost: number) => boolean, max = HOUSEKEEPING_LIMIT): Promise<{ replaces: number; items: number }> {
+  const done = { replaces: 0, items: 0 };
+  const now = deps.now();
+  if (!room(2)) return done;
+  const closing = await at0041(async (has) => {
+    if (!has) return [] as { id: string; workspace_id: string }[];
+    await deps.db.run("UPDATE media SET state = 'closing' WHERE replaces IS NOT NULL AND state = 'uploading' AND created_at < ?", [now - MEDIA_MAX_AGE_MS]);
+    return deps.db.all<{ id: string; workspace_id: string }>(
+      `SELECT m.id, m.workspace_id FROM media m WHERE m.replaces IS NOT NULL AND m.state = 'closing'
+          AND NOT EXISTS (SELECT 1 FROM media_object o WHERE o.media_id = m.id AND o.stored_at IS NULL AND o.claimed_at >= ?)
+        ORDER BY m.created_at, m.id LIMIT ?`,
+      [now - CLAIM_LIFETIME_MS, max],
+    );
+  });
+  for (const r of closing) {
+    if (!room(3)) return done;
+    try {
+      if (await removeClosing(deps, r.workspace_id, r.id)) done.replaces += 1;
+    } catch {
+      console.error(`media housekeeping: could not remove a closing replace ${r.id}; will retry later`);
+    }
+  }
+  if (!room(1)) return done;
+  const online = await at0041((has) =>
+    deps.db.all<{ id: string; workspace_id: string }>(`SELECT m.id, m.workspace_id FROM media m WHERE m.state = 'online' AND ${holdsLoose(has)} ORDER BY m.created_at, m.id LIMIT ?`, [...holdsLooseParams(has, now), max]),
+  );
+  for (const item of online) {
+    if (!room(3)) return done;
+    try {
+      await pruneClaims(deps, item.workspace_id, item.id);
+      done.items += 1;
+    } catch {
+      console.error(`media housekeeping: could not remove the loose files of an item ${item.id}; will retry later`);
+    }
+  }
+  return done;
+}
+
+/**
+ * The workspace's own tidying on its media requests that do not write (the list, a read of an item):
+ * the loose files of up to PRUNE_LIMIT online items, after the answer, so the files a replace swapped
+ * out go at the workspace's next request once their grace is over, and a removal that failed is tried
+ * again. Never delays or fails the request. One call, and three for each item it finds.
+ */
+function tidySoon(deps: Deps, workspaceId: string): void {
+  deferOf(deps)(
+    (async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      try {
+        await pruneOnline(deps, workspaceId, PRUNE_LIMIT);
+      } catch {
+        console.error("media: could not look for loose files; a later request or the scheduled pass removes them");
+      }
+    })(),
+  );
 }
 
 /**
@@ -423,19 +581,7 @@ async function sweep(deps: Deps, workspaceId: string): Promise<void> {
       console.error(`sweep: could not remove a closing item ${item.id}; will retry later`);
     }
   }
-  const online = await deps.db.all<{ id: string }>(
-    `SELECT m.id FROM media m WHERE m.workspace_id = ? AND m.state = 'online'
-        AND EXISTS (SELECT 1 FROM media_object o WHERE o.media_id = m.id AND o.current = 0 AND (o.stored_at IS NOT NULL OR o.claimed_at < ?))
-      ORDER BY m.created_at, m.id LIMIT ?`,
-    [workspaceId, floor, PRUNE_LIMIT],
-  );
-  for (const item of online) {
-    try {
-      await pruneClaims(deps, workspaceId, item.id);
-    } catch {
-      console.error(`sweep: could not remove the loose files of an item ${item.id}; will retry later`);
-    }
-  }
+  await pruneOnline(deps, workspaceId, PRUNE_LIMIT);
 }
 
 /**
@@ -534,17 +680,19 @@ async function storeClaim(
         params: [deps.now(), item.id, token, fresh, item.id, auth.workspaceId, floor],
       },
     ]);
-    const rows = await deps.db.all<ClaimRow & { current: number }>("SELECT n, claim, ext, stored_at, claimed_at, current FROM media_object WHERE media_id = ? AND (n = ? OR current = 0)", [item.id, o.n]);
+    // Read wherever the claim is now: a replace's commit may have moved it onto its item meanwhile
+    // (claimRowsOf), stored and current there, the item's file, which must never be removed here.
+    const rows = await claimRowsOf(deps, item.id, "(o.n = ? OR o.current = 0)", [o.n]);
     if (rows.some((r) => r.claim === token && r.current === 1)) {
       phase = "stored";
       // What this claim replaced is served no more and can never be served again, and a
       // claim older than its lifetime has no request left: both go. Housekeeping: a failure
       // leaves them to the next touch, and this answer stands.
       try {
-        const gone = looseClaims(rows.filter((r) => r.claim !== token), deps.now() - CLAIM_LIFETIME_MS);
+        const gone = looseClaims(rows.filter((r) => r.claim !== token), deps.now());
         if (gone.length > 0) {
           await deps.drafts.delete(gone.map((r) => objectKey(item.id, r)));
-          await deps.db.run("DELETE FROM media_object WHERE media_id = ? AND current = 0 AND claim IN (SELECT value FROM json_each(?))", [item.id, JSON.stringify(gone.map((r) => r.claim))]);
+          await deleteClaimRows(deps, item.id, gone.map((r) => r.claim), "current = 0");
         }
       } catch {
         console.error("media: could not remove replaced files; a later send, commit or sweep removes them");
@@ -573,12 +721,14 @@ async function storeClaim(
 async function dropClaim(deps: Deps, auth: Auth, itemId: string, token: string, key: string, sent: boolean): Promise<void> {
   try {
     if (sent) {
-      const row = await deps.db.first<{ stored_at: number | null }>("SELECT stored_at FROM media_object WHERE media_id = ? AND claim = ?", [itemId, token]);
-      if (row !== null && row.stored_at !== null) return;
+      // Wherever the claim is now: on the item or replace it was made for, or moved onto an item by
+      // a replace's commit (its home is this id). Stored there, it may be served: left alone.
+      const rows = await claimRowsOf(deps, itemId, "o.claim = ?", [token]);
+      if (rows.some((r) => r.stored_at !== null)) return;
     }
     await deps.drafts.delete([key]);
+    await deleteClaimRows(deps, itemId, [token], "stored_at IS NULL");
     await deps.db.batch([
-      { sql: "DELETE FROM media_object WHERE media_id = ? AND claim = ? AND stored_at IS NULL", params: [itemId, token] },
       { sql: "DELETE FROM media WHERE id = ? AND workspace_id = ? AND state = 'closing' AND NOT EXISTS (SELECT 1 FROM media_object WHERE media_id = ?)", params: [itemId, auth.workspaceId, itemId] },
     ]);
   } catch {
@@ -612,11 +762,11 @@ export function partZeroProblem(item: Pick<ItemRow, "content_type" | "width" | "
  */
 export async function removeLooseAfterStore(deps: Deps, itemId: string, n: number, claim: string): Promise<number> {
   try {
-    const rows = await deps.db.all<ClaimRow & { current: number }>("SELECT n, claim, ext, stored_at, claimed_at, current FROM media_object WHERE media_id = ? AND (n = ? OR current = 0)", [itemId, n]);
-    const gone = looseClaims(rows.filter((r) => r.claim !== claim), deps.now() - CLAIM_LIFETIME_MS);
+    const rows = await claimRowsOf(deps, itemId, "(o.n = ? OR o.current = 0)", [n]);
+    const gone = looseClaims(rows.filter((r) => r.claim !== claim), deps.now());
     if (gone.length > 0) {
       await deps.drafts.delete(gone.map((r) => objectKey(itemId, r)));
-      await deps.db.run("DELETE FROM media_object WHERE media_id = ? AND current = 0 AND claim IN (SELECT value FROM json_each(?))", [itemId, JSON.stringify(gone.map((r) => r.claim))]);
+      await deleteClaimRows(deps, itemId, gone.map((r) => r.claim), "current = 0");
     }
     return gone.length;
   } catch {
@@ -748,8 +898,9 @@ export type OnlineItemFiles = {
  * item of a workspace with a disabled account (the same condition the token lookup holds,
  * src/auth.ts). Exactly two database calls and no store call for every input, a malformed
  * link id and one no item has included (each is looked up as "", which finds nothing), so
- * the work done does not tell which ids exist. What it answers cannot change while the
- * item is online: the keys are its current claims, which change only while uploading.
+ * the work done does not tell which ids exist. The keys are the item's current claims, read
+ * in one statement with the file's fields; they change only by a replace's commit, and an
+ * answer that would mix the two files is null.
  * (Three, on a database migration 0031 has not reached: the first again without the credit
  * line's switch, beforeCreditLineToo in src/credit.ts, for every input alike; and on one migration
  * 0038 has not reached, the first again without the item's stamp flag, beforeStampedToo; on one
@@ -775,13 +926,27 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
   );
   const levels = (level: ItemLevel) => beforeCreditLineToo(() => brandLevels((brand) => lookup(level, true, brand)), () => lookup(level, false));
   const item = await atItemLevel(levels);
-  // The second call is made for every input, with "" when there is no item, which finds nothing.
-  // A part a replace moved here keeps its object under the replacement's id (its home, migration 0041).
-  const parts = await withHome((home) =>
-    deps.db.all<{ n: number; claim: string; home: string | null }>(`SELECT o.n, o.claim, ${home} AS home FROM media_object o WHERE o.media_id = ? AND o.current = 1 AND o.n >= 0 ORDER BY o.n`, [item?.id ?? ""]),
+  // The second call is made for every input, with "" when there is no item, which finds nothing. It
+  // reads the item's file fields, its current parts and its preview in ONE statement, so what it
+  // answers is one file: a replace's commit between the two calls changes the fields (and the record
+  // of the replace last swapped in), and the answer is then null for this one request, never the old
+  // file's type or size with the new file's parts. A part or the preview a replace moved here keeps
+  // its object under the replace's id (its home, migration 0041).
+  type Files = Pick<ItemRow, "content_type" | "bytes" | "parts" | "width" | "height" | "duration_ms" | "last_replace" | "preview_type" | "preview_claim" | "preview_home"> & { objects: string };
+  const files = await at0041((has) =>
+    deps.db.first<Files>(
+      `SELECT m.content_type, m.bytes, m.parts, m.width, m.height, m.duration_ms, ${has ? "m.last_replace" : "NULL"} AS last_replace,
+              ${currentPreview("ext")} AS preview_type, ${currentPreview("claim")} AS preview_claim, ${has ? currentPreview("home") : "NULL"} AS preview_home,
+              json((SELECT json_group_array(json_array(o.n, o.claim, o.bytes, ${has ? "o.home" : "NULL"})) FROM media_object o WHERE o.media_id = m.id AND o.current = 1 AND o.n >= 0)) AS objects
+         FROM media m WHERE m.id = ?`,
+      [item?.id ?? ""],
+    ),
   );
-  if (item === null) return null;
-  if (parts.length !== item.parts || parts.some((p, i) => p.n !== i)) return null;
+  if (item === null || files === null) return null;
+  const same = (["content_type", "bytes", "parts", "width", "height", "duration_ms", "last_replace"] as const).every((k) => files[k] === item[k]);
+  if (!same) return null;
+  const parts = (JSON.parse(files.objects) as [number, string, number, string | null][]).map(([n, claim, bytes, home]) => ({ n, claim, bytes, home })).sort((a, b) => a.n - b.n);
+  if (parts.length !== item.parts || parts.some((p, i) => p.n !== i) || parts.reduce((sum, p) => sum + p.bytes, 0) !== item.bytes) return null;
   return {
     id: item.id,
     workspaceId: item.workspace_id,
@@ -795,7 +960,7 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
     sharedAt: item.online_at ?? item.created_at,
     access: item.access,
     parts: parts.map((p) => objectKey(item.id, { n: p.n, claim: p.claim, ext: null, home: p.home })),
-    preview: item.preview_claim === null || item.preview_type === null ? null : { key: objectKey(item.id, { n: PREVIEW, claim: item.preview_claim, ext: item.preview_type, home: item.preview_home }), type: item.preview_type },
+    preview: files.preview_claim === null || files.preview_type === null ? null : { key: objectKey(item.id, { n: PREVIEW, claim: files.preview_claim, ext: files.preview_type, home: files.preview_home }), type: files.preview_type },
     credit: typeof item.credit === "number" ? item.credit : 0,
     brand: item.brand ?? null,
     stamped: item.stamped === 1,
@@ -826,8 +991,9 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
  * When the batch did not take effect: an item deleted, closed or no longer online answers as no item,
  * and its replacement is closed and removed with it (a deleted item stays deleted); a restricted item
  * that cannot serve that many parts answers too_large_to_restrict and the replacement stays open; a
- * part sent again at that moment answers incomplete, as an item's commit does. At most 29 calls with
- * the caller's 4, and the low storage mail after the answer.
+ * part sent again at that moment answers incomplete, as an item's commit does. At most 30 calls with
+ * the caller's 4 (the batch, the look, the replace's own loose claims 3, its addresses 3 + FORGET_LIMIT,
+ * the item's read), and the low storage mail after the answer.
  */
 async function commitReplace(deps: Deps, auth: Auth, r: ItemRow, itemId: string): Promise<Response> {
   const ws = auth.workspaceId;
@@ -840,9 +1006,10 @@ async function commitReplace(deps: Deps, auth: Auth, r: ItemRow, itemId: string)
   // True only once this batch (or an earlier one) moved the replacement's current claims onto the item.
   const moved = "EXISTS (SELECT 1 FROM media_object mv WHERE mv.media_id = ? AND mv.home = ? AND mv.current = 1)";
   await deps.db.batch([
-    { sql: `UPDATE media_object SET current = 0 WHERE media_id = ? AND current = 1 AND ${ready}`, params: [itemId, ...readyParams] },
+    // Out of current, and marked when, so the files are kept SWAP_GRACE_MS before they are removed.
+    { sql: `UPDATE media_object SET current = 0, retired_at = ? WHERE media_id = ? AND current = 1 AND ${ready}`, params: [deps.now(), itemId, ...readyParams] },
     {
-      sql: `UPDATE media SET (content_type, bytes, parts, width, height, duration_ms, stamped) = (SELECT rp.content_type, rp.bytes, rp.parts, rp.width, rp.height, rp.duration_ms, rp.stamped FROM media rp WHERE rp.id = ?)
+      sql: `UPDATE media SET (content_type, bytes, parts, width, height, duration_ms, stamped, last_replace) = (SELECT rp.content_type, rp.bytes, rp.parts, rp.width, rp.height, rp.duration_ms, rp.stamped, rp.id FROM media rp WHERE rp.id = ?)
              WHERE id = ? AND workspace_id = ? AND ${ready}`,
       params: [r.id, itemId, ws, ...readyParams],
     },
@@ -852,11 +1019,14 @@ async function commitReplace(deps: Deps, auth: Auth, r: ItemRow, itemId: string)
   ]);
   const swapped = (await deps.db.first<{ n: number }>(`SELECT ${moved} AS n`, [itemId, r.id]))?.n === 1;
   if (swapped) {
-    // The old file and preview are served by no address any more, and go now (objects first).
+    // The old file and preview are served by no address any more. They are kept SWAP_GRACE_MS, so a
+    // download already reading them can finish, and then removed by the workspace's next media
+    // request (tidySoon, the create's sweep) or the scheduled pass (mediaHousekeeping); what the
+    // replace's own sends left behind goes now.
     try {
       await pruneClaims(deps, ws, itemId);
     } catch {
-      console.error("media: could not remove the replaced files of an item; the sweep removes them");
+      console.error("media: could not remove the replaced files of an item; a later request or the scheduled pass removes them");
     }
     // The replacement's upload addresses: none can be taken any more; those not taken are claimed and their files removed.
     try {
@@ -885,6 +1055,20 @@ async function commitReplace(deps: Deps, auth: Auth, r: ItemRow, itemId: string)
   }
   if (isRestricted(target.access) && r.parts > RESTRICTED_SERVED_PARTS) return tooLargeRestricted();
   return apiError(409, "incomplete", "a part was being sent again while finishing; finish it once more");
+}
+
+/**
+ * The commit of an id that is no item of the workspace any more: when it is the replace last swapped
+ * into one of the workspace's online items (migration 0041, last_replace), that item's answer, so a
+ * commit sent again after a lost answer gets it again; else no item, as for any id. One call, none
+ * for a malformed id, and the item's read when found.
+ */
+async function swappedAnswer(deps: Deps, auth: Auth, id: string): Promise<Response> {
+  if (!ITEM_ID.test(id)) return noItem();
+  const into = await at0041((has) => (has ? deps.db.first<{ id: string }>("SELECT id FROM media WHERE workspace_id = ? AND last_replace = ? AND state = 'online'", [auth.workspaceId, id]) : Promise.resolve(null)));
+  if (into === null) return noItem();
+  const item = await loadItem(deps, auth, into.id);
+  return item === null || item.state !== "online" ? noItem() : json(200, committedOut(deps, item));
 }
 
 /** The online item of the caller's workspace a replace names: its kind and who may view it. */
@@ -1202,7 +1386,7 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
     const item = await loadItem(deps, auth, c.req.param("id"));
-    if (item === null) return noItem();
+    if (item === null) return swappedAnswer(deps, auth, c.req.param("id"));
     if (item.state === "online") return json(200, committedOut(deps, item));
     const incomplete = (detail: string) => apiError(409, "incomplete", detail);
     const rows = await deps.db.all<{ n: number; bytes: number }>(
@@ -1255,15 +1439,15 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     if (auth instanceof Response) return auth;
     const id = c.req.param("id");
     if (!ITEM_ID.test(id)) return noItem();
-    // The item, and how many open replaces of its file it has (migration 0041; on a database before
-    // it there are none, and the same read is made without the column).
+    // The item, and how many replaces of its file it has in any state (migration 0041; on a database
+    // before it there are none, and the same read is made without the column).
     let withReplaces = true;
     const read = (w: boolean) =>
-      deps.db.first<{ id: string; state: string; open_replaces: number }>(
-        `SELECT id, state, ${w ? "(SELECT count(*) FROM media r WHERE r.workspace_id = media.workspace_id AND r.replaces = media.id AND r.state <> 'closing')" : "0"} AS open_replaces FROM media WHERE id = ? AND workspace_id = ?`,
+      deps.db.first<{ id: string; state: string; replaces: number }>(
+        `SELECT id, state, ${w ? "(SELECT count(*) FROM media r WHERE r.workspace_id = media.workspace_id AND r.replaces = media.id)" : "0"} AS replaces FROM media WHERE id = ? AND workspace_id = ?`,
         [id, auth.workspaceId],
       );
-    let item: { id: string; state: string; open_replaces: number } | null;
+    let item: { id: string; state: string; replaces: number } | null;
     try {
       item = await read(true);
     } catch (err) {
@@ -1277,12 +1461,41 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     // close in the same statement: a replace started after it finds the item closing and is
     // refused (its insert holds the item online), and no commit can swap a file into a closing
     // item, so a deleted item stays deleted.
-    if (item.state !== "closing" || item.open_replaces > 0) {
+    if (item.state !== "closing" || item.replaces > 0) {
       await deps.db.run(`UPDATE media SET state = 'closing' WHERE workspace_id = ? AND (id = ?${withReplaces ? " OR (replaces = ? AND state = 'uploading')" : ""})`, [
         auth.workspaceId,
         item.id,
         ...(withReplaces ? [item.id] : []),
       ]);
+    }
+    const pending = () => apiError(500, "cleanup_pending", "the item is deleted, but some of its files could not be removed yet; delete it again to retry");
+    // What this request may still spend, after auth (up to 3), the read, the close and the low
+    // storage mail after the answer (2): the item's own clean-up (its addresses, then its files)
+    // and each replace's cost the same, so the request stays within SUBREQUEST_BUDGET.
+    const forgetCost = directObjectsOf(deps) === undefined ? 0 : 3 + FORGET_LIMIT;
+    const ownCost = forgetCost + 3;
+    let room = SUBREQUEST_BUDGET - 3 - 1 - 1 - 2;
+    // Its replaces first, every one of them while the budget holds (one read, then for each its
+    // addresses and its files): the item's row is removed only once none is left, so a delete that
+    // answers 204 leaves nothing of the item counted, and one cut short answers cleanup_pending and
+    // finishes when it is sent again (the item, closing, is still found by it). On a site whose files
+    // are on disk that is ten replaces a request; with object storage one, the worst case of an upload
+    // address clean-up being as long as it is.
+    if (item.replaces > 0) {
+      room -= 1;
+      const fit = Math.floor(room / ownCost);
+      const rows = await deps.db.all<{ id: string }>("SELECT id FROM media WHERE workspace_id = ? AND replaces = ? AND state = 'closing' ORDER BY created_at DESC, id LIMIT ?", [auth.workspaceId, item.id, fit + 1]);
+      let left = rows.length;
+      for (const r of rows.slice(0, fit)) {
+        room -= ownCost;
+        try {
+          if (forgetCost > 0) await forget(deps, auth.workspaceId, { kind: "media", id: r.id });
+          if (await removeClosing(deps, auth.workspaceId, r.id)) left -= 1;
+        } catch {
+          console.error("delete: could not remove a replace of a deleted item; the next delete call retries");
+        }
+      }
+      if (left > 0 || room < ownCost) return pending();
     }
     // Its upload addresses (src/direct-record.ts, src/media-direct.ts): closing, it takes no new
     // one and no write lands for it any more; each one not taken is claimed and its file removed
@@ -1294,20 +1507,6 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     } catch {
       console.error("delete: could not clean up the upload addresses of a deleted item; the clean-up removes them");
     }
-    // Every open replace is removed now with its files: an item has at most MAX_OPEN_REPLACES open
-    // (the replace's insert holds the bound), so one read and three calls each, the newest first. A
-    // replace already past its age, which answered as gone, may be left to the sweep as before, and
-    // the replaces' unused upload addresses to the clean-up. Housekeeping: a failure leaves them to
-    // the sweep. No call at all for an item that had none.
-    if (item.open_replaces > 0) {
-      try {
-        const open = await deps.db.all<{ id: string }>("SELECT id FROM media WHERE workspace_id = ? AND replaces = ? AND state = 'closing' ORDER BY created_at DESC, id LIMIT ?", [auth.workspaceId, item.id, MAX_OPEN_REPLACES]);
-        for (const r of open) await removeClosing(deps, auth.workspaceId, r.id);
-      } catch {
-        console.error("delete: could not remove an open replace of a deleted item; the sweep removes it");
-      }
-    }
-    const pending = () => apiError(500, "cleanup_pending", "the item is deleted, but some of its files could not be removed yet; delete it again to retry");
     let gone: boolean;
     try {
       // When a send still holds a young claim, the row stays (closing, and counted) until
@@ -1341,6 +1540,8 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     const page = rows.slice(0, LIST_PAGE);
     const last = page.at(-1);
     const next = rows.length > LIST_PAGE && last !== undefined ? encodeCursor(last.created_at, last.id) : null;
+    // After the answer: the files a replace swapped out, once their grace is over (tidySoon).
+    tidySoon(deps, auth.workspaceId);
     return json(200, { items: page.map((r) => itemOut(deps, r)), next });
   });
 
@@ -1350,6 +1551,7 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     if (auth instanceof Response) return auth;
     const item = await loadItem(deps, auth, c.req.param("id"));
     if (item === null) return noItem();
+    tidySoon(deps, auth.workspaceId);
     return json(200, { ...itemOut(deps, item), state: item.state });
   });
 

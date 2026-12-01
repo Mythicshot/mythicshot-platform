@@ -9,9 +9,14 @@
 // every read that names `home` is made again with null in its place.
 
 /** The columns migration 0041 adds: media.replaces and media_object.home. */
-export const REPLACE_COLUMNS = ["replaces", "home"] as const;
+export const REPLACE_COLUMNS = ["replaces", "home", "retired_at", "last_replace"] as const;
 
-const BEFORE_REPLACE = /(?:(?:^|: )no such column: (?:[a-z]{1,9}\.)?(?:replaces|home)|has no column named (?:replaces|home))(?:$|:| at offset )/;
+/**
+ * A column of migration 0041 by name, with exactly the aliases this build reads it under (o and mv for
+ * a claim row, m, r, rp and o for an item row), read or written, as the two runtimes write it.
+ */
+const BEFORE_REPLACE =
+  /(?:(?:^|: )no such column: (?:(?:(?:o|mv)\.)?(?:home|retired_at)|(?:(?:m|r|rp|o)\.)?replaces|(?:m\.)?last_replace)|has no column named (?:replaces|home|retired_at|last_replace))(?:$|:| at offset )/;
 
 /**
  * True for the failure of a statement on a database migration 0041 has not reached: one of its
@@ -35,6 +40,19 @@ export async function withHome<T>(run: (home: string) => Promise<T>, alias = "o"
   } catch (err) {
     if (!isBeforeReplace(err)) throw err;
     return run("NULL");
+  }
+}
+
+/**
+ * Runs `run` with true, and on a database migration 0041 has not reached once more with false: a
+ * statement that names its columns in more than its select list builds both forms from the flag.
+ */
+export async function at0041<T>(run: (has: boolean) => Promise<T>): Promise<T> {
+  try {
+    return await run(true);
+  } catch (err) {
+    if (!isBeforeReplace(err)) throw err;
+    return run(false);
   }
 }
 

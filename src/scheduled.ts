@@ -22,6 +22,7 @@ import { monitorLines, runMonitor, type MonitorSummary } from "./monitor.ts";
 import { directObjectsOf, type Deps } from "./ports.ts";
 import { removalSwitchedOn } from "./removal-rules.ts";
 import { storageSweep, storageSweepLines, type StorageSweepSummary } from "./storage-alert.ts";
+import { mediaHousekeeping } from "./media.ts";
 
 export type ScheduledOptions = {
   /** BILLING_REMOVAL as the Worker's vars hold it (removalSwitchedOn). */
@@ -95,6 +96,16 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
     async storage(o = {}) {
       const s = await storageSweep(swept, { calls: used, ...(o.dryRun === true ? { dryRun: true } : {}) });
       for (const line of storageSweepLines(s)) log(line);
+      // The shared items' share of the pass (src/media.ts): abandoned replaces and the files a replace
+      // swapped out, with what the budget leaves, on every site whether or not it can mail. Never a dry
+      // run's, never a line of its own, and a failure never fails the storage sweep.
+      if (o.dryRun !== true) {
+        try {
+          await mediaHousekeeping(meter.deps, (cost) => used() + cost + CALLS_KEPT <= SUBREQUEST_BUDGET);
+        } catch {
+          error("storage sweep: the shared items' clean-up could not run; the next run tries again");
+        }
+      }
       return s;
     },
     // The clean-up of unused upload addresses, last, with what the others left: wherever the private

@@ -1511,6 +1511,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await preview(a.token, id, png(32, 24, 500)), 409, "already_online");
     const got = await api.call("GET", `/api/v1/media/${id}/preview`, { token: a.token });
     expect([got.status, got.headers.get("content-type")]).toEqual([200, "image/png"]);
+    expect((await api.call("GET", `/api/v1/media/${id}/preview`, { token: a.token, headers: { "if-none-match": got.headers.get("etag")! } })).status).toBe(304);
     expect((await api.call("GET", `/api/v1/media/${id}`, { token: a.token })).json).toMatchObject({ state: "online", has_preview: true, title: "A shared image" });
     expect((await api.call("GET", "/api/v1/media?kind=image", { token: a.token })).json.items.map((i: Json) => i.id)).toEqual([id]);
 

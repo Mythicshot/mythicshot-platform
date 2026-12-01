@@ -11,16 +11,27 @@
 -- puts its files online, and then on the item it names.
 -- media_object.home: the item whose id a claim's object key carries (m/<home>/...), when that is not
 -- the row the claim belongs to now: a claim moved by a replace keeps its object where it was written,
--- since an object is never renamed. Null on every claim that was never moved.
+-- since an object is never renamed. Null on every claim that was never moved. Indexed, as a send still
+-- under way for a replace finds its own claim by it after the swap moved it.
+-- media_object.retired_at: when a replace's commit took the claim out of current. Such an object is
+-- served by no address from that moment, and is kept a short grace (src/media.ts, SWAP_GRACE_MS) so a
+-- download already under way can finish, then removed. Null on every other claim.
+-- media.last_replace: on an item, the id of the replace last swapped into it, so a commit sent again
+-- after a lost answer answers the item again. Null until the item's first replace.
 --
 -- Columns with no default but null, so every row written before this migration reads null (no
 -- replacement, no moved claim) and the statements of the versions before it, which never name them,
--- still run. A site rolled back keeps the columns: no row of the version before is a replacement,
--- and a moved claim's object would be looked for under the item's own id and not found, so such an
--- item answers as gone there rather than serving anything else. Nothing is dropped or rebuilt.
+-- still run. Nothing is dropped or rebuilt.
+--
+-- Rollback: once an item's file has been replaced, do not go back to a version before this one. Such
+-- a version looks for a moved claim's object under the item's own id: it answers the item as gone, and
+-- when the item is deleted it leaves the item's files behind in storage.
 --
 -- The first statement fails on a database that already has this migration (a duplicate column), so a
 -- second application stops before it changes anything.
 ALTER TABLE media ADD COLUMN replaces TEXT CHECK (replaces IS NULL OR (length(replaces) = 28 AND length(CAST(replaces AS BLOB)) = 28 AND substr(replaces, 1, 4) = 'med_' AND substr(replaces, 5) NOT GLOB '*[^0-9a-f]*' AND replaces <> id AND state <> 'online'));
 ALTER TABLE media_object ADD COLUMN home TEXT CHECK (home IS NULL OR (length(home) = 28 AND length(CAST(home AS BLOB)) = 28 AND substr(home, 1, 4) = 'med_' AND substr(home, 5) NOT GLOB '*[^0-9a-f]*' AND home <> media_id));
+ALTER TABLE media_object ADD COLUMN retired_at INTEGER CHECK (retired_at IS NULL OR (retired_at >= 0 AND current = 0));
+ALTER TABLE media ADD COLUMN last_replace TEXT CHECK (last_replace IS NULL OR (length(last_replace) = 28 AND length(CAST(last_replace AS BLOB)) = 28 AND substr(last_replace, 1, 4) = 'med_' AND substr(last_replace, 5) NOT GLOB '*[^0-9a-f]*' AND last_replace <> id));
 CREATE INDEX media_replaces ON media (workspace_id, replaces) WHERE replaces IS NOT NULL;
+CREATE INDEX media_object_home ON media_object (home) WHERE home IS NOT NULL;

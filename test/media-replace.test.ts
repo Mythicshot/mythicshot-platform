@@ -595,7 +595,8 @@ describe("a replace against everything else that can happen to the item", () => 
     const item = await share(deps, token, GIF, { preview: png(64, 40, 700, 1) });
     const done = await sendReplace(deps, token, item.id, MP4, { preview: png(64, 36, 700, 2) });
     expect((await commit(deps, token, done.rid)).status).toBe(200);
-    expect((await mKeys(draftKeys)).length).toBe(4);
+    // The new file's three parts and poster, and the old file and poster kept for their grace.
+    expect((await mKeys(draftKeys)).length).toBe(6);
     expect((await remove(deps, token, item.id)).status).toBe(204);
     expect(await mKeys(draftKeys)).toEqual([]);
     expect(await deps.db.all("SELECT media_id FROM media_object")).toEqual([]);
@@ -816,7 +817,7 @@ describe("after review: what a replace must never do", () => {
     const item = await share(deps, token, IMAGE);
     for (let i = 0; i < MAX_OPEN_REPLACES; i++) await sendReplace(deps, token, item.id, NEW_IMAGE, { fill: i });
     // More replaces than one request removes: closing ones left by an earlier cut-off delete.
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 12; i++) {
       await deps.db.run("INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, state, created_at, replaces) VALUES (?, ?, ?, 'image', 'image/png', 1000, 1, 5, 5, 'closing', ?, ?)", [newId("med"), workspaceId, newLinkId(), deps.now(), item.id]);
     }
     const first = await remove(deps, token, item.id);
