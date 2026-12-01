@@ -10,9 +10,10 @@ import { TEXT } from "./words.ts";
 
 export { TEXT };
 
-/** A message line: its text, hidden while it has nothing to say. */
-export function say(line: HTMLElement, text: string): void {
+/** A message line: its text, hidden while it has nothing to say; `plain` for a line that only informs (the text colour), else a failure's colour. */
+export function say(line: HTMLElement, text: string, plain = false): void {
   if (line.textContent !== text) line.textContent = text;
+  line.classList.toggle("plain", plain);
   line.hidden = text === "";
 }
 

@@ -583,7 +583,7 @@ function undoRedo(which: "undo" | "redo"): void {
   // A field it rewrote has not been typed in since: the page's undo goes on working there.
   typedSinceFocus = false;
   // What it did, in the message line, which a screen reader hears too.
-  say($("ed-message"), announce(which, e, (id) => (draft === null ? 0 : M.stepNumber(draft, id))));
+  say($("ed-message"), announce(which, e, (id) => (draft === null ? 0 : M.stepNumber(draft, id))), true);
 }
 
 /** Shows the This step or the Tour tab (set by wire). */
@@ -1553,11 +1553,25 @@ function renderStrip(): void {
     items.push(li);
   });
   list.replaceChildren(...items);
+  // The current step's picture is scrolled into the strip's view when the step changes.
+  if (stripShown !== currentId) {
+    stripShown = currentId;
+    const cur = list.querySelector<HTMLElement>(`.th[data-step="${currentId}"]`);
+    const li = cur?.parentElement;
+    if (li) {
+      const left = li.offsetLeft;
+      const right = left + li.offsetWidth;
+      if (left < list.scrollLeft) list.scrollLeft = left - 4;
+      else if (right > list.scrollLeft + list.clientWidth) list.scrollLeft = right - list.clientWidth + 4;
+    }
+  }
   $<HTMLButtonElement>("ed-remove").disabled = here.chapter.steps.length <= 1 || duplicating;
   // Off while a copy is on its way, and ahead of time once the draft has as many steps as a tour can publish.
   $<HTMLButtonElement>("ed-duplicate").disabled = duplicating || !canDuplicate(all.length);
 }
 
+/** The step whose picture the strip last scrolled into view. */
+let stripShown = "";
 let thumbDragged = false;
 /** A step picked up by a long press (on a touch screen), to be put where the next step tapped is. */
 let movingId = "";
@@ -1762,7 +1776,7 @@ function duplicateStep(): void {
       if (outcome === "made") {
         if (duplicated(s, chapterId, res)) {
           s.hold(false);
-          say($("ed-message"), duplicateCut);
+          say($("ed-message"), duplicateCut, true);
           return done(true);
         }
         // A 201 the page cannot use: as a lost answer, the draft read again says whether the copy is there.
@@ -1846,7 +1860,8 @@ function duplicateReread(s: Saver, chapterId: string, source: { id: string; widt
     if (!M.allSteps(draft).some((x) => x.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
     const cut = historyFrom(draft);
     renderStage(true);
-    say($("ed-message"), andThen(rereadText(n, found.there), cut));
+    // "Was made" only informs; "was not made" is a failure.
+    say($("ed-message"), andThen(rereadText(n, found.there), cut), found.there);
     s.hold(false);
     flushAll();
     return found.there;
@@ -2233,8 +2248,9 @@ function wire(): void {
 
 /** The editor fills the window under the dashboard's top bar. */
 function fitTop(): void {
-  const top = document.getElementById("dash-top");
-  $("ed").style.setProperty("--ed-top", (top ? top.offsetHeight : 64) + "px");
+  // Everything above the editor: the top bar and the message line's kept room.
+  const top = $("ed").getBoundingClientRect().top + window.scrollY;
+  $("ed").style.setProperty("--ed-top", Math.max(64, Math.round(top)) + "px");
 }
 
 if (tourId === "") say($("ed-message"), TEXT.gone);
