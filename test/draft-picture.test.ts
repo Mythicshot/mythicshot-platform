@@ -689,3 +689,132 @@ describe("rework (review of card W3)", SLOW, () => {
     expect((await deps.db.first<{ s: number }>("SELECT stamped AS s FROM chapter WHERE tour_id = ?", [t.tour_id]))!.s).toBe(0);
   });
 });
+
+describe("hidden means gone, with the previous version kept for going back (card W5)", SLOW, () => {
+  const liveImages = async (deps: Deps, tourId: string) => new Map((await snapshotOf(deps, tourId)).chapters.flatMap((c: Json) => c.steps.map((s: Json) => [s.id, s.image])) as [string, string][]);
+  const goBack = (deps: Deps, as: As, tourId: string, version: string) => send(deps, "POST", `/api/v1/tours/${tourId}/go-back`, opts(as, { version }));
+  const keptRows = async (deps: Deps, tourId: string) => deps.db.all<{ image_key: string; source_key: string | null }>("SELECT image_key, source_key FROM kept_object WHERE tour_id = ?", [tourId]);
+
+  it("a: a kept version holding the original goes the moment the picture is hidden (its own files unreachable at once), going back is refused, and after Publish no address serves the original", async () => {
+    const ctx = await setup({ grace: GRACE });
+    const { deps, a, sa } = ctx;
+    const t = await smallTour(deps, a.token, [1, 2]);
+    const d0 = (await readDraft(deps, a, t.tour_id)).json;
+    const s1 = d0.chapters[0].steps[0].id as string;
+    await publishAll(deps, a.token, t.tour_id);
+    const first = (await liveImages(deps, t.tour_id)).get(s1)!;
+    const original = (await keyOf(deps, s1))!;
+    // An arrow drawn on step 1, published: the first live file is kept for going back, its own (served in its grace).
+    const arrow = await replacePicture(deps, a, t.tour_id, s1, smallPicture(0x21), { revision: d0.revision });
+    await publishAll(deps, a.token, t.tour_id);
+    const second = (await liveImages(deps, t.tour_id)).get(s1)!;
+    const arrowKey = (await keyOf(deps, s1))!;
+    expect((await changes(deps, a, t.tour_id)).previous).not.toBeNull();
+    expect((await send(deps, "GET", `/${first}`)).status).toBe(200);
+    // Hidden: the kept version is discarded in the same batch.
+    const h = await replacePicture(deps, a, t.tour_id, s1, smallPicture(0x22), { revision: arrow.json.revision, hide: "1" });
+    expect(h.status, h.text).toBe(200);
+    const c = await changes(deps, a, t.tour_id);
+    expect([c.previous, c.keeps]).toEqual([null, false]);
+    expect(await keptRows(deps, t.tour_id)).toEqual([]);
+    const versions = await deps.db.all<{ publish_id: string }>("SELECT publish_id FROM kept_version WHERE tour_id = ?", [t.tour_id]);
+    expect(versions).toEqual([]);
+    expect((await send(deps, "GET", `/${first}`)).status).toBe(404);
+    const back = await goBack(deps, sa, t.tour_id, "pub_" + "0".repeat(24));
+    expect([back.status, back.json.error]).toEqual([409, "no_previous_version"]);
+    // Viewers see the live version until Publish; then nothing serves either old file, and nothing is kept.
+    expect((await send(deps, "GET", `/${second}`)).status).toBe(200);
+    await publishAll(deps, a.token, t.tour_id);
+    for (const image of [first, second]) expect((await send(deps, "GET", `/${image}`)).status, image).toBe(404);
+    expect((await changes(deps, a, t.tour_id)).previous).toBeNull();
+    expect(await keptRows(deps, t.tour_id)).toEqual([]);
+    const all = JSON.stringify(await everything(ctx));
+    for (const k of [original, arrowKey, first, second]) expect(all).not.toContain(k);
+  });
+
+  it("c: the publish after the hide keeps nothing; a later publish keeps the hidden version as usual, and the original is in no kept or live row", async () => {
+    const ctx = await setup({ grace: GRACE });
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1, 2]);
+    const d0 = (await readDraft(deps, a, t.tour_id)).json;
+    const s1 = d0.chapters[0].steps[0].id as string;
+    await publishAll(deps, a.token, t.tour_id);
+    const original = (await keyOf(deps, s1))!;
+    const firstLive = (await liveImages(deps, t.tour_id)).get(s1)!;
+    const h = await replacePicture(deps, a, t.tour_id, s1, smallPicture(0x23), { revision: d0.revision, hide: "1" });
+    await publishAll(deps, a.token, t.tour_id);
+    expect((await changes(deps, a, t.tour_id)).previous).toBeNull();
+    expect(await deps.db.all("SELECT * FROM publish_forget WHERE tour_id = ?", [t.tour_id])).toEqual([]);
+    const hiddenLive = (await liveImages(deps, t.tour_id)).get(s1)!;
+    const edited = await editStep(deps, a, t.tour_id, s1, { revision: h.json.revision, card: { title: "After the hide", anchor: "none" } });
+    expect(edited.status, edited.text).toBe(200);
+    expect((await changes(deps, a, t.tour_id)).keeps).toBe(true);
+    await publishAll(deps, a.token, t.tour_id);
+    const c = await changes(deps, a, t.tour_id);
+    expect(c.previous).not.toBeNull();
+    const kept = await keptRows(deps, t.tour_id);
+    expect(kept.map((k) => k.image_key)).toContain(hiddenLive);
+    for (const k of kept) {
+      expect(k.image_key).not.toBe(firstLive);
+      expect(k.source_key).not.toBe(original);
+    }
+    const live = await deps.db.all<{ image_key: string; source_key: string | null }>("SELECT image_key, source_key FROM snapshot_object WHERE tour_id = ?", [t.tour_id]);
+    for (const l of live) expect(l.source_key).not.toBe(original);
+  });
+
+  it("d: a publish running when the picture is hidden is cancelled, and the marks hold for the next publish, which keeps nothing and clears them", async () => {
+    const ctx = await setup();
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, Array.from({ length: 14 }, (_, i) => i + 1));
+    await publishAll(deps, a.token, t.tour_id);
+    const d = (await readDraft(deps, a, t.tour_id)).json;
+    const s1 = d.chapters[0].steps[0].id as string;
+    const edited = await editStep(deps, a, t.tour_id, d.chapters[0].steps[1].id, { revision: d.revision, card: { title: "Edited", anchor: "none" } });
+    // The live files' sources forgotten, so the next publish copies every picture: it is running when the hide lands.
+    const changedPic = await replacePicture(deps, a, t.tour_id, d.chapters[0].steps[2].id, smallPicture(0x30), { revision: edited.json.revision });
+    await deps.db.run("UPDATE snapshot_object SET source_sha256 = NULL WHERE tour_id = ?", [t.tour_id]);
+    const started = await publish(deps, a.token, t.tour_id);
+    expect(started.status, started.text).toBe(202);
+    const h = await replacePicture(deps, a, t.tour_id, s1, smallPicture(0x31), { revision: changedPic.json.revision, hide: "1" });
+    expect(h.status, h.text).toBe(200);
+    expect(await deps.db.all("SELECT * FROM publish_job WHERE tour_id = ?", [t.tour_id])).toEqual([]);
+    expect((await deps.db.all("SELECT * FROM publish_forget WHERE tour_id = ?", [t.tour_id])).length).toBe(1);
+    expect((await changes(deps, a, t.tour_id)).keeps).toBe(false);
+    await publishAll(deps, a.token, t.tour_id);
+    expect((await changes(deps, a, t.tour_id)).previous).toBeNull();
+    expect(await deps.db.all("SELECT * FROM publish_forget WHERE tour_id = ?", [t.tour_id])).toEqual([]);
+  });
+
+  it("e: a tour whose list of hidden pictures holds anything keeps nothing at its publish, even when no mark tells the job so (as an older build would leave it)", async () => {
+    const ctx = await setup({ grace: GRACE });
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1, 2]);
+    await publishAll(deps, a.token, t.tour_id);
+    const d = (await readDraft(deps, a, t.tour_id)).json;
+    const s1 = d.chapters[0].steps[0].id as string;
+    const live = await liveImages(deps, t.tour_id);
+    const h = await replacePicture(deps, a, t.tour_id, s1, smallPicture(0x41), { revision: d.revision, hide: "1" });
+    expect(h.status, h.text).toBe(200);
+    await deps.db.run("DELETE FROM publish_forget WHERE tour_id = ?", [t.tour_id]);
+    expect((await changes(deps, a, t.tour_id)).keeps).toBe(true);
+    await publishAll(deps, a.token, t.tour_id);
+    expect((await changes(deps, a, t.tour_id)).previous).toBeNull();
+    expect(await keptRows(deps, t.tour_id)).toEqual([]);
+    // The hidden step's old file answers 404 at once; the unchanged step keeps its live file.
+    expect((await send(deps, "GET", `/${live.get(s1)}`)).status).toBe(404);
+    expect((await send(deps, "GET", `/${live.get(d.chapters[0].steps[1].id)}`)).status).toBe(200);
+  });
+
+  it("f: the list of changes says keeps false while a hide waits for its publish, so the dialog's 30-day line is not shown", async () => {
+    const ctx = await setup();
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1, 2]);
+    await publishAll(deps, a.token, t.tour_id);
+    const d = (await readDraft(deps, a, t.tour_id)).json;
+    const edited = await editStep(deps, a, t.tour_id, d.chapters[0].steps[1].id, { revision: d.revision, card: { title: "Edited", anchor: "none" } });
+    expect((await changes(deps, a, t.tour_id)).keeps).toBe(true);
+    await replacePicture(deps, a, t.tour_id, d.chapters[0].steps[0].id, smallPicture(0x51), { revision: edited.json.revision, hide: "1" });
+    const c = await changes(deps, a, t.tour_id);
+    expect([c.keeps, c.steps.picture]).toEqual([false, 1]);
+  });
+});
