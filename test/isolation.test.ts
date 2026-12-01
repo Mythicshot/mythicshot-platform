@@ -351,6 +351,16 @@ const CASES: Record<string, Entry> = {
     { what: "the preview of their online image", method: "GET", path: mediaPath(t.media.image, "/preview"), expect: NO_ITEM },
     { what: "the preview of their unfinished item", method: "GET", path: mediaPath(t.media.uploading, "/preview"), expect: NO_ITEM },
   ],
+  // A clip's own file for the clip editor (src/media-file.ts): a session's route, and every item of
+  // theirs (their clip, their restricted clip, their image, their unfinished item, their open replace)
+  // answers exactly as one that never existed; never their bytes.
+  "GET /api/v1/media/:id/file": (t) => [
+    { what: "the file of their online clip", method: "GET", path: mediaPath(t.media.clip, "/file"), only: "session" as const, expect: NO_ITEM },
+    { what: "the file of their restricted item", method: "GET", path: mediaPath(t.media.restricted, "/file"), only: "session" as const, expect: NO_ITEM },
+    { what: "the file of their online image", method: "GET", path: mediaPath(t.media.image, "/file"), only: "session" as const, expect: NO_ITEM },
+    { what: "the file of their unfinished item", method: "GET", path: mediaPath(t.media.uploading, "/file"), only: "session" as const, expect: NO_ITEM },
+    { what: "the file of their open replace", method: "GET", path: mediaPath(t.media.replacing, "/file"), only: "session" as const, expect: NO_ITEM },
+  ],
   // Replacing an item's file (Plan 7d, card P7): every item of theirs answers as one that never
   // existed, with a body that would be accepted for the caller's own, and so does their open replace.
   "POST /api/v1/media/:id/replace": (t) =>

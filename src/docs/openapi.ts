@@ -37,6 +37,7 @@ import { LARGEST_TOURS } from "../usage.ts";
 import { VERSION } from "../version.ts";
 import { MEDIA_VIEWER_COOKIE, VIEWER_CODE_MS, VIEWER_COOKIE, VIEWER_IDLE_MS, VIEWER_MAX_MS } from "../viewers.ts";
 import { RESTRICTED_MAX_BYTES } from "../media-access.ts";
+import { FILE_ANSWER_PARTS } from "../media-file.ts";
 import { TERMS_LIMITS } from "../terms.ts";
 
 export type OpenApiParameter = { name: string; in: "path"; required: true; description: string; schema: Record<string, unknown> };
@@ -2323,6 +2324,25 @@ function paths(): OpenApiDoc["paths"] {
         security: TOKEN,
         parameters: [mediaId],
         responses: { "200": { description: "The preview.", content: image }, "304": empty("The preview is the one the If-None-Match header names: use the copy kept."), "401": UNAUTHORIZED, "404": noMedia(", or it has no preview") },
+      },
+    },
+    "/api/v1/media/{id}/file": {
+      get: {
+        tags: ["Items"],
+        summary: "Get a clip's file",
+        description: `The file of a finished clip of the workspace (an MP4 or a GIF), for the dashboard's clip editor, which makes the edited clip in the browser from it: the server never opens a clip. With a session only, never kept by a cache, and not to be embedded by another site. Range is honoured: one range of bytes (a suffix and an open end too) is answered 206 with Content-Range, a first byte past the end 416, and a list of ranges, a malformed header or an If-Range header the whole file. One answer holds at most ${n(FILE_ANSWER_PARTS)} parts of ${n(PART_BYTES)} bytes: a longer range is shortened, and a request without Range for a longer clip is answered as the range from its first byte (206); ask again from the byte after the last one Content-Range names. An image, an unfinished clip and a replace in progress are no clip here. Only on a paid plan: on a site with billing, a workspace without one (on its trial, or whose subscription ended) is answered 402 editor_not_in_plan for its own clips; a site without billing has it for every workspace. ${NOT_FROM_THE_PAGE}`,
+        operationId: "getMediaFile",
+        security: SESSION,
+        parameters: [mediaId],
+        responses: {
+          "200": { description: "The whole file.", content: { "video/mp4": { schema: { type: "string", format: "binary" } }, "image/gif": { schema: { type: "string", format: "binary" } } } },
+          "206": { description: "The bytes Content-Range names.", content: { "video/mp4": { schema: { type: "string", format: "binary" } }, "image/gif": { schema: { type: "string", format: "binary" } } } },
+          "401": UNAUTHORIZED,
+          "402": refusal("The workspace has no paid plan, so it cannot use the clip editor (only on a site with billing).", "editor_not_in_plan"),
+          "404": noMedia(", or it is not a finished clip"),
+          "416": empty("The range starts past the end of the file; Content-Range gives its size."),
+          "500": refusal("A part of the file cannot be read right now; try again later.", "file_unavailable"),
+        },
       },
     },
     "/api/v1/media/{id}/replace": {

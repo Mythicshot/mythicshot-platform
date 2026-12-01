@@ -83,6 +83,8 @@ const GATE: Record<string, Entry> = {
   "GET /api/v1/media": held("GET", "/api/v1/media?kind=image"),
   "GET /api/v1/media/:id": held("GET", `/api/v1/media/${MEDIA}`),
   "GET /api/v1/media/:id/preview": held("GET", `/api/v1/media/${MEDIA}/preview`),
+  // A clip's own file for the clip editor (src/media-file.ts): a session's route, held like the rest.
+  "GET /api/v1/media/:id/file": held("GET", `/api/v1/media/${MEDIA}/file`),
   "GET /api/v1/me": held("GET", "/api/v1/me"),
   "GET /api/v1/usage": held("GET", "/api/v1/usage"),
   "GET /api/v1/usage/largest": held("GET", "/api/v1/usage/largest"),
@@ -406,7 +408,8 @@ describe("before the account agrees to the site's terms", () => {
     // 76: the four of the web editor's draft (src/draft.ts); 77: the draft logo (src/tours.ts).
     // 78: the replace of a shared item's file (src/media.ts).
     // 81: a step's duplicate (src/draft.ts), the list of changes and the preview (src/draft-view.ts).
-    expect(heldKeys.length).toBe(81);
+    // 82: a clip's own file for the clip editor (src/media-file.ts).
+    expect(heldKeys.length).toBe(82);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);

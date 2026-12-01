@@ -12,6 +12,7 @@ import { dashRoutes } from "./dash/routes.ts";
 import { docsRoutes } from "./docs/page.ts";
 import { draftRoutes } from "./draft.ts";
 import { draftViewRoutes } from "./draft-view.ts";
+import { mediaFileRoutes } from "./media-file.ts";
 import { emailChangeRoutes } from "./email-change.ts";
 import { exportRoutes } from "./export.ts";
 import { hostGate } from "./host-gate.ts";
@@ -56,6 +57,8 @@ export function createApp(deps: Deps): Hono {
   docsRoutes(app, deps);
   uploadRoutes(app, deps);
   mediaRoutes(app, deps);
+  // A clip's own file for its signed-in owner, which the clip editor reads (src/media-file.ts).
+  mediaFileRoutes(app, deps);
   mediaDirectRoutes(app, deps);
   stepsDirectRoutes(app, deps);
   mediaAccessRoutes(app, deps);

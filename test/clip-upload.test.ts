@@ -1,0 +1,250 @@
+// Sending the new clip (src/clip/upload.ts, card W4a) against a stand-in of the media routes: every
+// path ends either confirmed (a replace only when the item names it as its last) or with nothing
+// half-done (what the run created is deleted), with the reason the page shows.
+import { describe, expect, it } from "vitest";
+import { PART_SIZE, TRIES, failureOf, upload, type Api, type UploadInput } from "../src/clip/upload.ts";
+import { PART_BYTES } from "../src/limits.ts";
+
+const ITEM = `med_${"a".repeat(24)}`;
+
+type Fault = {
+  create?: { status: number; error: string; retryAfter?: string };
+  part?: { n: number; status: number; error: string; times?: number };
+  dropPart?: { n: number; times: number };
+  preview?: { status: number; error: string };
+  commit?: { status: number; error: string; times?: number };
+  /** The commit takes effect but its answer never arrives, this many times. */
+  commitLost?: number;
+  /** The commit never takes effect and never answers. */
+  commitDead?: boolean;
+  /** Reading the item fails with no answer. */
+  readDead?: boolean;
+  /** Another replace is swapped in right after ours. */
+  overtaken?: boolean;
+};
+
+/** A stand-in of the site: the item, the uploads this run makes, and a log of every request. */
+function site(fault: Fault = {}) {
+  const uploads = new Map<string, { parts: Map<number, number>; preview: boolean; replaces: string | null; online: boolean; bytes: number; body: Record<string, unknown> }>();
+  const item = { last_replace: null as string | null, state: "online" };
+  const log: string[] = [];
+  let seq = 0;
+  let partFaults = fault.part?.times ?? 1;
+  let drops = fault.dropPart?.times ?? 0;
+  let commitFaults = fault.commit?.times ?? 1;
+  let lost = fault.commitLost ?? 0;
+  const ok = (status: number, data: unknown = null, retryAfter: string | null = null) => Promise.resolve({ status, data, retryAfter });
+  const err = (status: number, error: string, retryAfter: string | null = null) => ok(status, { error, detail: "x" }, retryAfter);
+  const api: Api = async (method, path, body) => {
+    log.push(`${method} ${path.replace(/med_[0-9a-f]{24}/g, (m) => (m === ITEM ? ":item" : ":new"))}`);
+    let m: RegExpExecArray | null;
+    if (method === "POST" && (path === "/api/v1/media" || path === `/api/v1/media/${ITEM}/replace`)) {
+      if (fault.create) return err(fault.create.status, fault.create.error, fault.create.retryAfter ?? null);
+      const id = `med_${(++seq).toString(16).padStart(24, "0")}`;
+      const b = body as Record<string, unknown>;
+      uploads.set(id, { parts: new Map(), preview: false, replaces: path.endsWith("/replace") ? ITEM : null, online: false, bytes: b.bytes as number, body: b });
+      return ok(201, { id, parts: Math.ceil((b.bytes as number) / PART_BYTES), part_bytes: PART_BYTES });
+    }
+    if (method === "PUT" && (m = /^\/api\/v1\/media\/(med_\w+)\/parts\/(\d+)$/.exec(path))) {
+      const u = uploads.get(m[1]);
+      if (!u) return err(404, "not_found");
+      const n = Number(m[2]);
+      if (fault.dropPart && fault.dropPart.n === n && drops > 0) {
+        drops--;
+        throw new TypeError("network");
+      }
+      if (fault.part && fault.part.n === n && partFaults > 0) {
+        partFaults--;
+        return err(fault.part.status, fault.part.error, fault.part.status === 429 ? "120" : null);
+      }
+      u.parts.set(n, (body as Blob).size);
+      return ok(204);
+    }
+    if (method === "PUT" && (m = /^\/api\/v1\/media\/(med_\w+)\/preview$/.exec(path))) {
+      const u = uploads.get(m[1]);
+      if (!u) return err(404, "not_found");
+      if (fault.preview) return err(fault.preview.status, fault.preview.error);
+      u.preview = true;
+      return ok(204);
+    }
+    if (method === "POST" && (m = /^\/api\/v1\/media\/(med_\w+)\/commit$/.exec(path))) {
+      const id = m[1];
+      const u = uploads.get(id);
+      if (!u) return item.last_replace === id ? ok(200, { id: ITEM, last_replace: id }) : err(404, "not_found");
+      if (fault.commitDead) throw new TypeError("network");
+      if (fault.commit && commitFaults > 0) {
+        commitFaults--;
+        return err(fault.commit.status, fault.commit.error);
+      }
+      const sum = [...u.parts.values()].reduce((a, b) => a + b, 0);
+      if (sum !== u.bytes) return err(409, "incomplete");
+      if (u.replaces !== null) {
+        uploads.delete(id);
+        item.last_replace = fault.overtaken ? "med_" + "f".repeat(24) : id;
+      } else u.online = true;
+      if (lost > 0) {
+        lost--;
+        throw new TypeError("network");
+      }
+      return ok(200, u.replaces !== null ? { id: ITEM, last_replace: id } : { id });
+    }
+    if (method === "GET" && (m = /^\/api\/v1\/media\/(med_\w+)$/.exec(path))) {
+      if (fault.readDead) throw new TypeError("network");
+      if (m[1] === ITEM) return ok(200, { id: ITEM, state: item.state, last_replace: item.last_replace });
+      const u = uploads.get(m[1]);
+      return u ? ok(200, { id: m[1], state: u.online ? "online" : "uploading" }) : err(404, "not_found");
+    }
+    if (method === "DELETE" && (m = /^\/api\/v1\/media\/(med_\w+)$/.exec(path))) {
+      return uploads.delete(m[1]) ? ok(204) : err(404, "not_found");
+    }
+    return err(400, "bad_request");
+  };
+  /** What is left of this run on the site that is not finished: must be nothing at the end of every run. */
+  const leftovers = () => [...uploads.values()].filter((u) => !u.online).length;
+  return { api, log, item, uploads, leftovers };
+}
+
+const input = (mode: "replace" | "new", bytes = 2 * PART_SIZE + 123, access = "public"): UploadInput => ({
+  mode,
+  itemId: ITEM,
+  title: "Timeline pop out, short",
+  access,
+  stamped: false,
+  mp4: new Blob([new Uint8Array(bytes)]),
+  preview: new Blob([new Uint8Array(500)]),
+  width: 1280,
+  height: 752,
+  durationMs: 9900,
+});
+const fast = { sleep: () => Promise.resolve() };
+
+describe("sending the new clip", () => {
+  it("a replace: create, every part through the site in 2 MB parts, the preview, the commit, then the item read back", async () => {
+    const s = site();
+    const sent: number[] = [];
+    let committing = 0;
+    const r = await upload(s.api, input("replace"), { ...fast, progress: (n) => sent.push(n), committing: () => committing++ });
+    expect(r).toEqual({ ok: true, id: ITEM });
+    expect(s.log).toEqual(["POST /api/v1/media/:item/replace", "PUT /api/v1/media/:new/parts/0", "PUT /api/v1/media/:new/parts/1", "PUT /api/v1/media/:new/parts/2", "PUT /api/v1/media/:new/preview", "POST /api/v1/media/:new/commit", "GET /api/v1/media/:item"]);
+    expect(sent).toEqual([0, PART_SIZE, 2 * PART_SIZE, 2 * PART_SIZE + 123]);
+    expect([committing, s.leftovers(), s.item.last_replace]).toEqual([1, 0, `med_${"1".padStart(24, "0")}`]);
+    expect(PART_SIZE).toBe(PART_BYTES);
+  });
+
+  it("the replace's body is the file's fields alone; a new clip takes the title, and is public only when the original is", async () => {
+    const s = site();
+    await upload(s.api, { ...input("replace"), stamped: true }, fast);
+    expect([...s.uploads.values()]).toEqual([]);
+    const n = site();
+    expect((await upload(n.api, input("new"), fast)).ok).toBe(true);
+    expect([...n.uploads.values()][0].body).toEqual({ kind: "clip", content_type: "video/mp4", bytes: 2 * PART_SIZE + 123, width: 1280, height: 752, duration_ms: 9900, stamped: false, title: "Timeline pop out, short" });
+    const p = site();
+    await upload(p.api, input("new", 100, "people"), fast);
+    expect([...p.uploads.values()][0].body).toMatchObject({ access: "me", viewers: [] });
+  });
+
+  it("a new clip: no read of the old item, the new id as the answer", async () => {
+    const s = site();
+    const r = await upload(s.api, input("new"), fast);
+    expect(r).toEqual({ ok: true, id: `med_${"1".padStart(24, "0")}` });
+    expect(s.log.at(-1)).toBe("POST /api/v1/media/:new/commit");
+  });
+
+  it("each refusal of the create is its own reason, and nothing was made", async () => {
+    const cases: [number, string, string][] = [
+      [413, "storage_full", "storage_full"],
+      [413, "media_too_large", "too_large"],
+      [409, "too_large_to_restrict", "too_large_to_restrict"],
+      [409, "too_many_replaces", "too_many_replaces"],
+      [429, "too_many_items", "rate_limited"],
+      [402, "subscription_ended", "read_only"],
+      [404, "not_found", "gone"],
+      [400, "bad_request", "failed"],
+    ];
+    for (const [status, error, reason] of cases) {
+      const s = site({ create: { status, error, retryAfter: "30" } });
+      const r = await upload(s.api, input("replace"), fast);
+      expect(r, error).toEqual({ ok: false, reason, retryAfter: 30 });
+      expect(s.log.length).toBe(1);
+    }
+  });
+
+  it("a refused part, a refused preview and a refused commit give their reason and delete the replace", async () => {
+    const faults: [Fault, string][] = [
+      [{ part: { n: 1, status: 429, error: "too_many_items" } }, "rate_limited"],
+      [{ part: { n: 0, status: 413, error: "storage_full" } }, "storage_full"],
+      [{ part: { n: 2, status: 400, error: "bad_part" } }, "failed"],
+      [{ preview: { status: 413, error: "storage_full" } }, "storage_full"],
+      [{ commit: { status: 409, error: "too_large_to_restrict" } }, "too_large_to_restrict"],
+    ];
+    for (const [fault, reason] of faults) {
+      const s = site(fault);
+      const r = await upload(s.api, input("replace"), fast);
+      expect([r.ok, !r.ok && r.reason], JSON.stringify(fault)).toEqual([false, reason]);
+      expect(s.leftovers(), JSON.stringify(fault)).toBe(0);
+      expect(s.log.at(-1)).toBe("DELETE /api/v1/media/:new");
+      expect(s.item.last_replace).toBeNull();
+    }
+  });
+
+  it("a part sent while the connection drops is sent again; one that never gets through gives up and deletes the replace", async () => {
+    const s = site({ dropPart: { n: 1, times: TRIES - 1 } });
+    expect((await upload(s.api, input("replace"), fast)).ok).toBe(true);
+    const t = site({ dropPart: { n: 1, times: TRIES } });
+    expect(await upload(t.api, input("replace"), fast)).toEqual({ ok: false, reason: "failed", retryAfter: null });
+    expect(t.leftovers()).toBe(0);
+  });
+
+  it("Cancel at every step before the commit stops the run and deletes the replace; after the commit has gone it cannot", async () => {
+    for (let at = 0; at < 6; at++) {
+      const s = site();
+      let asked = 0;
+      const r = await upload(s.api, input("replace"), { ...fast, cancelled: () => asked++ >= at });
+      if (at < 5) {
+        expect(r, String(at)).toEqual({ ok: false, reason: "cancelled", retryAfter: null });
+        expect(s.leftovers()).toBe(0);
+        expect(s.item.last_replace).toBeNull();
+      } else {
+        expect(r.ok).toBe(true);
+      }
+    }
+  });
+
+  it("a commit whose answer is lost is sent again and answers the same; the item then names this replace", async () => {
+    const s = site({ commitLost: 1 });
+    expect(await upload(s.api, input("replace"), fast)).toEqual({ ok: true, id: ITEM });
+    // Every try lost: the item itself says it was replaced.
+    const t = site({ commitLost: TRIES });
+    expect(await upload(t.api, input("replace"), fast)).toEqual({ ok: true, id: ITEM });
+    // A new clip whose commit answer is lost: found finished.
+    const n = site({ commitLost: TRIES });
+    expect((await upload(n.api, input("new"), fast)).ok).toBe(true);
+  });
+
+  it("a commit that never took effect, with the item unchanged, gives the replace up; with no way to read the item, it says it could not confirm", async () => {
+    const s = site({ commitDead: true });
+    expect(await upload(s.api, input("replace"), fast)).toEqual({ ok: false, reason: "failed", retryAfter: null });
+    expect(s.leftovers()).toBe(0);
+    const t = site({ commitDead: true, readDead: true });
+    expect(await upload(t.api, input("replace"), fast)).toEqual({ ok: false, reason: "unconfirmed", retryAfter: null });
+  });
+
+  it("a commit answered incomplete is sent again after a pause", async () => {
+    const s = site({ commit: { status: 409, error: "incomplete", times: 1 } });
+    expect((await upload(s.api, input("replace"), fast)).ok).toBe(true);
+  });
+
+  it("an item deleted meanwhile is gone; another replace swapped in after ours is not this run's", async () => {
+    const s = site({ commit: { status: 404, error: "not_found", times: TRIES } });
+    expect(await upload(s.api, input("replace"), fast)).toMatchObject({ ok: false, reason: "gone" });
+    const t = site({ overtaken: true });
+    expect(await upload(t.api, input("replace"), fast)).toMatchObject({ ok: false });
+    expect(t.leftovers()).toBe(0);
+  });
+
+  it("failureOf reads the code, then the status", () => {
+    expect(failureOf({ status: 500, data: null, retryAfter: null })).toBe("failed");
+    expect(failureOf({ status: 429, data: { error: "too_many_items" }, retryAfter: "5" })).toBe("rate_limited");
+    expect(failureOf({ status: 413, data: { error: "too_large" }, retryAfter: null })).toBe("too_large");
+  });
+});

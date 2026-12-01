@@ -121,6 +121,8 @@ const ROWS: Record<string, Row> = {
   "PUT /api/v1/tours/:id/access": session("PUT", `/api/v1/tours/${TOUR}/access`, 401),
   "GET /api/v1/media/:id/access": api("GET", `/api/v1/media/med_${"0".repeat(24)}/access`),
   "PUT /api/v1/media/:id/access": session("PUT", `/api/v1/media/med_${"0".repeat(24)}/access`, 401),
+  // A clip's own file for the clip editor (src/media-file.ts): a session alone, so on the app address only.
+  "GET /api/v1/media/:id/file": session("GET", `/api/v1/media/med_${"0".repeat(24)}/file`, 401),
   "POST /api/v1/tours/:id/unpublish": api("POST", `/api/v1/tours/${TOUR}/unpublish`),
   "GET /api/v1/tours/:id/chapters": api("GET", `/api/v1/tours/${TOUR}/chapters`),
   "PUT /api/v1/tours/:id/chapters": api("PUT", `/api/v1/tours/${TOUR}/chapters`),
@@ -310,7 +312,7 @@ const KEYS = Object.keys(ROWS);
 const DESCRIPTION_KEYS = KEYS.filter((k) => k.includes(" /api/v1/openapi."));
 /** Signing in, the session, looking up and accepting an invite, typing a short code and the workspace's tokens: the app address's own part of the API. */
 // The change of who may view a tour takes a session alone, so it is one of these too.
-const SESSION_KEYS = KEYS.filter((k) => /^[A-Z]+ \/api\/v1\/(?:signin|signout|sessions?|account|invite|connect\/(?:lookup|confirm|refuse)|tokens|terms|workspace)(?:\/|$)/.test(k) || k === "PUT /api/v1/tours/:id/access" || k === "PUT /api/v1/media/:id/access");
+const SESSION_KEYS = KEYS.filter((k) => /^[A-Z]+ \/api\/v1\/(?:signin|signout|sessions?|account|invite|connect\/(?:lookup|confirm|refuse)|tokens|terms|workspace)(?:\/|$)/.test(k) || k === "PUT /api/v1/tours/:id/access" || k === "PUT /api/v1/media/:id/access" || k === "GET /api/v1/media/:id/file");
 /** The app's two requests while it connects: no credential, on both addresses. */
 const CONNECT_KEYS = ["POST /api/v1/connect/start", "POST /api/v1/connect/token"];
 /** The site admin's routes. */
@@ -456,8 +458,8 @@ describe("the host-routing matrix", () => {
     // Every dashboard page and its script is in one of the two lists, and nothing is in both.
     for (const p of [...DASH_PAGES, ...DASH_LINK_PAGES, TERMS_PAGE]) for (const key of [`GET ${p.path}`, `GET ${p.script.path}`]) expect([PAGE_KEYS.includes(key), DASH_KEYS.includes(key)].filter(Boolean), key).toEqual([true]);
     for (const key of ["GET /dash/dash.css", "GET /dash/dash.js", "GET /dash/mark.svg"]) expect(DASH_KEYS, key).toContain(key);
-    // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, the two of the credit line's switch, the five of the workspace's brand, and the own stamp's one.
-    expect(SESSION_KEYS.length).toBe(33);
+    // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, the two of the credit line's switch, the five of the workspace's brand, and the own stamp's one; 34: a clip's own file for the clip editor (src/media-file.ts).
+    expect(SESSION_KEYS.length).toBe(34);
     // 17: the scheduled jobs card's five (src/jobs-api.ts) joined the 12.
     expect(ADMIN_KEYS.length).toBe(17);
     expect(DESCRIPTION_KEYS.length).toBe(2);

@@ -106,6 +106,8 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   // Who may view a shared item: the same rules as a tour's.
   "GET /api/v1/media/:id/access": "both",
   "PUT /api/v1/media/:id/access": "app",
+  // A clip's own file for the clip editor (src/media-file.ts): a session alone, which counts on the app address only.
+  "GET /api/v1/media/:id/file": "app",
 
   // Signing in and the session. The session cookie belongs to the app address alone, so
   // none of these answers on the tours address, which holds what users publish.
