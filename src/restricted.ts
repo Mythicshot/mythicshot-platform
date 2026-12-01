@@ -286,7 +286,7 @@ export function restrictedRoutes(app: Hono, deps: Deps): void {
     const file = await deps.drafts.get(picture.key);
     if (file === null) {
       // The live file is gone: the next publish copies it again (src/publish.ts, forgetLostFile).
-      await forgetLostFile(deps, picture.key);
+      await forgetLostFile(deps, picture.key, tour.id);
       return missing();
     }
     return new Response(file.body, {
