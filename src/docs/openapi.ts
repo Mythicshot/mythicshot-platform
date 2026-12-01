@@ -421,7 +421,7 @@ function schemas(): Record<string, Schema> {
       "The tour is unpublished, but some of its public images are still to be removed. Send the same request again.",
     ),
     Tour: object(
-      ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture"],
+      ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "stamped"],
       {
         id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" },
         title: { type: "string" },
