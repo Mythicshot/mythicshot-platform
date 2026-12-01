@@ -88,6 +88,7 @@ const notFound = (what: string): Expect => ({ status: 404, body: { error: "not_f
 const NO_TOUR = notFound("tour");
 const NO_CHAPTER = notFound("chapter");
 const NO_STEP = notFound("step");
+const NO_LOGO = notFound("logo");
 const NO_UPLOAD = notFound("upload");
 const NO_SESSION = notFound("session");
 const NO_ITEM = notFound("item");
@@ -249,6 +250,8 @@ const CASES: Record<string, Entry> = {
     { what: "their published step under the caller's own published tour", method: "PATCH", path: tourPath(m.published.tour, `/steps/${t.published.step}`), json: { revision: m.published.revision, zoom: true }, expect: NO_STEP },
     { what: "the caller's own step under their tour", method: "PATCH", path: tourPath(t.draft.tour, `/steps/${m.draft.step}`), json: { revision: t.draft.revision, zoom: true }, expect: NO_TOUR },
   ],
+  // A tour's draft logo (src/tours.ts), for the editor: their tours' logos answer as a tour with no logo.
+  "GET /api/v1/tours/:id/logo": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: tourPath(id, "/logo"), expect: NO_LOGO })),
   "PATCH /api/v1/tours/:id/settings": (t) =>
     theirTours(t).map(([what, id]) => ({ what, method: "PATCH", path: tourPath(id, "/settings"), json: { revision: t.draft.revision, theme: { accent: "#000000" }, cover: null }, expect: NO_TOUR })),
   "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": (t, m) => [
@@ -1519,8 +1522,29 @@ describe("one workspace against another", () => {
 
   it("the web editor's changes of the caller's own draft (a step, the settings, steps reordered and removed) reach nothing of the other workspace, and its read and answers name nothing of the other", SLOW, async () => {
     const w = await build();
-    // The editor is for paid plans (src/draft.ts): the second side's workspace is on its trial here, so it is made exempt.
-    await w.deps.db.run("UPDATE workspace SET billing_trial = 0 WHERE id = ?", [w.b.workspaceId]);
+    // The editor is for paid plans (src/draft.ts): the second side's workspace is on its trial here, so it is given a
+    // live subscription (the first side's is the admin's, exempt), and each side names the other's ids on every draft route.
+    await w.deps.db.run(
+      "UPDATE workspace SET stripe_customer_id = 'cus_isolation_b', stripe_subscription_id = 'sub_isolation_b', subscription_status = 'active', subscription_period_end = ?, subscription_plan = 'monthly' WHERE id = ?",
+      [w.deps.now() + 30 * 86_400_000, w.b.workspaceId],
+    );
+    const DRAFT_ROUTES = ["GET /api/v1/tours/:id/draft", "PATCH /api/v1/tours/:id/steps/:step_id", "PATCH /api/v1/tours/:id/settings", "PUT /api/v1/tours/:id/chapters/:chapter_id/steps", "GET /api/v1/tours/:id/logo"];
+    for (const [mine, theirs] of directions(w)) {
+      const before = await snapshotOf(w.deps, theirs, w.keys);
+      for (const key of DRAFT_ROUTES) {
+        const real = CASES[key](theirs.ids, mine.ids);
+        const invented = CASES[key](inventedIds(theirs.ids), mine.ids);
+        for (const credential of CREDENTIALS) {
+          for (let i = 0; i < real.length; i++) {
+            const what = label(key, real[i], credential.name, mine);
+            const r = await fire(w.deps, real[i], credential.of(mine));
+            expectAnswer(r, real[i], what, credential.name);
+            expect(seen(r), what).toEqual(seen(await fire(w.deps, invented[i], credential.of(mine))));
+          }
+        }
+      }
+      expect(await snapshotOf(w.deps, theirs, w.keys), `${mine.name}'s draft requests naming ${theirs.name}'s ids changed something`).toEqual(before);
+    }
     for (const [mine, theirs] of directions(w)) {
       for (const credential of CREDENTIALS) {
         const what = `(as ${mine.name}, by ${credential.name})`;

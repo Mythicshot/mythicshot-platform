@@ -5,7 +5,8 @@
 // request goes through test/bundle.ts, which holds each one to the call budget.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
-import type { Deps } from "../src/ports.ts";
+import type { Deps, Stmt } from "../src/ports.ts";
+import { LIMITS_DRAFT, workspaceKey } from "../src/rate.ts";
 import { clone, commit, createUpload, fixtures, putStep, send, sha256Hex, stepImage, uploadTour, type Call, type Json } from "./bundle.ts";
 import { BILLING_ALL, sessionOf, withBilling } from "./fake-stripe.ts";
 
@@ -24,12 +25,12 @@ async function setup(opts: { billing?: boolean } = {}) {
   const ctx = await makeDeps({ retiredGraceMs: 0 });
   let now = T0;
   ctx.deps.now = () => now;
-  if (opts.billing === true) withBilling(ctx.deps, BILLING_ALL);
+  const stripe = opts.billing === true ? withBilling(ctx.deps, BILLING_ALL) : null;
   // A site signs nobody in before it has an admin.
   await seedAccount(ctx.deps, { admin: true });
   const a: Account = await seedAccount(ctx.deps);
   const b: Account = await seedAccount(ctx.deps);
-  return { ...ctx, a, b, sa: await sessionOf(ctx.deps, a.userId), advance: (ms: number) => (now += ms) };
+  return { ...ctx, a, b, stripe, sa: await sessionOf(ctx.deps, a.userId), advance: (ms: number) => (now += ms) };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -106,6 +107,7 @@ describe("draft: the read", SLOW, () => {
       revision,
       title: "Send an invoice",
       logo: "logo.png",
+      logo_image: `/api/v1/tours/${t.tour}/logo`,
       settings: {
         spotlight_dim: 60,
         theme: v3.theme,
@@ -120,15 +122,15 @@ describe("draft: the read", SLOW, () => {
           id: t.first,
           title: "Send an invoice",
           steps: [
-            { id: s1, width: 1280, height: 720, image: image(s1), click: v3.steps[0].click, spotlight: v3.steps[0].spotlight, notes: v3.steps[0].notes, card: v3.steps[0].card, advance: "anywhere", zoom: false },
-            { id: s2, width: 1280, height: 720, image: image(s2), click: v3.steps[1].click, spotlight: null, notes: v3.steps[1].notes, card: v3.steps[1].card, advance: "hotspot", zoom: null },
-            { id: s3, width: 1280, height: 720, image: image(s3), click: null, spotlight: null, notes: [], card: v3.steps[2].card, advance: "hotspot", zoom: null },
+            { id: s1, width: 1280, height: 720, image: image(s1), recorded_click: v3.steps[0].click, click: v3.steps[0].click, spotlight: v3.steps[0].spotlight, notes: v3.steps[0].notes, card: v3.steps[0].card, advance: "anywhere", zoom: false },
+            { id: s2, width: 1280, height: 720, image: image(s2), recorded_click: v3.steps[1].click, click: v3.steps[1].click, spotlight: null, notes: v3.steps[1].notes, card: v3.steps[1].card, advance: "hotspot", zoom: null },
+            { id: s3, width: 1280, height: 720, image: image(s3), recorded_click: null, click: null, spotlight: null, notes: [], card: v3.steps[2].card, advance: "hotspot", zoom: null },
           ],
         },
         {
           id: t.second,
           title: "Second",
-          steps: of(t.second).map((id) => ({ id, width: 64, height: 64, image: image(id), click: v2.steps[1].click, spotlight: null, notes: v2.steps[1].notes, card: null, advance: "hotspot", zoom: null })),
+          steps: of(t.second).map((id) => ({ id, width: 64, height: 64, image: image(id), recorded_click: v2.steps[1].click, click: v2.steps[1].click, spotlight: null, notes: v2.steps[1].notes, card: null, advance: "hotspot", zoom: null })),
         },
       ],
     });
@@ -152,7 +154,7 @@ describe("draft: the read", SLOW, () => {
     const { deps, a } = await setup();
     const t = await uploadTour(deps, a.token, clone(v2));
     const r = await readDraft(deps, a, t.tour_id);
-    expect(r.json.logo).toBeNull();
+    expect([r.json.logo, r.json.logo_image]).toEqual([null, null]);
     expect(r.json.settings).toEqual({
       spotlight_dim: v2.spotlight_dim ?? null,
       theme: { card_style: "dark", accent: "#5dcaa5", hotspot: "pulse", progress_bar: false, backdrop: "auto", spotlight_soft: true },
@@ -543,12 +545,225 @@ describe("draft: publishing an edited draft", SLOW, () => {
   });
 });
 
+describe("draft: rework (second review)", SLOW, () => {
+  it("keeps where the recording's click was: the read gives it beside the pulse, an edit never changes it, the pulse can be put back on it, and the published snapshot carries no new field", async () => {
+    const { deps, a } = await setup();
+    const t = await richTour(deps, a.token);
+    const d = (await readDraft(deps, a, t.tour)).json;
+    const step = d.chapters[0].steps[0];
+    expect(step.recorded_click).toEqual(v3.steps[0].click);
+    const moved = await editStep(deps, a, t.tour, step.id, { revision: d.revision, click: { x: 5, y: 6 } });
+    expect([moved.json.step.click, moved.json.step.recorded_click]).toEqual([{ x: 5, y: 6 }, v3.steps[0].click]);
+    const again = (await readDraft(deps, a, t.tour)).json.chapters[0].steps[0];
+    expect([again.click, again.recorded_click]).toEqual([{ x: 5, y: 6 }, v3.steps[0].click]);
+    // Unknown to a change: it is never written by the editor.
+    const refusedChange = await editStep(deps, a, t.tour, step.id, { revision: moved.json.revision, recorded_click: { x: 1, y: 1 } });
+    expect([refusedChange.status, refusedChange.json.error]).toEqual([400, "bad_field"]);
+    const back = await editStep(deps, a, t.tour, step.id, { revision: moved.json.revision, click: again.recorded_click });
+    expect(back.json.step.click).toEqual(v3.steps[0].click);
+    // A replace from the app records its own clicks.
+    const m = smallManifest([1, 2], "Replaced");
+    m.steps[0].click = { x: 33, y: 44 };
+    const created = await createUpload(deps, a.token, m, { kind: "replace", tour_id: t.tour, chapter_id: t.second });
+    for (let i = 0; i < 2; i++) expect((await putStep(deps, a.token, created.json.upload_id, i + 1, stepImage(m.steps[i], i + 1))).status).toBe(204);
+    expect((await commit(deps, a.token, created.json.upload_id)).status).toBe(201);
+    const replaced = (await readDraft(deps, a, t.tour)).json.chapters[1].steps[0];
+    expect([replaced.click, replaced.recorded_click]).toEqual([{ x: 33, y: 44 }, { x: 33, y: 44 }]);
+    // The snapshot's steps hold exactly the fields they always held.
+    await publishAll(deps, a.token, t.tour);
+    for (const ch of (await snapshotOf(deps, t.tour)).chapters as Json[]) {
+      for (const st of ch.steps as Json[]) expect(Object.keys(st)).toEqual(["id", "image", "width", "height", "click", "caption", "spotlight", "notes", "card", "advance", "zoom"]);
+    }
+  });
+
+  it("serves the tour's draft logo to the signed-in editor alone, privately, as a step's picture is served", async () => {
+    const { deps, a, b, sa } = await setup();
+    const t = await richTour(deps, a.token);
+    const plain = await smallTour(deps, a.token, [1]);
+    const theirs = await uploadTour(deps, b.token, clone(v3));
+    const logo = `/api/v1/tours/${t.tour}/logo`;
+    for (const as of [a, sa] as As[]) {
+      const r = await send(deps, "GET", logo, opts(as));
+      expect(r.status).toBe(200);
+      expect(r.headers.get("content-type")).toBe("image/png");
+      expect(r.headers.get("cache-control")).toBe("private, no-store");
+      expect(r.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(r.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+      expect(r.headers.get("content-disposition")).toBe('inline; filename="logo.png"');
+    }
+    const none = { error: "not_found", detail: "no such logo" };
+    for (const path of [`/api/v1/tours/${theirs.tour_id}/logo`, `/api/v1/tours/${plain.tour_id}/logo`, `/api/v1/tours/tour_${"0".repeat(24)}/logo`, "/api/v1/tours/nonsense/logo"]) {
+      const r = await send(deps, "GET", path, opts(a));
+      expect([r.status, r.json], path).toEqual([404, none]);
+    }
+    expect((await send(deps, "GET", logo, {})).status).toBe(401);
+  });
+
+  it("refuses __proto__, constructor and prototype at the top of a change like any field it does not know, and changes nothing", async () => {
+    const ctx = await setup();
+    const { deps, a } = ctx;
+    const t = await richTour(deps, a.token);
+    const d = (await readDraft(deps, a, t.tour)).json;
+    const step = d.chapters[0].steps[0].id;
+    const snap = await everything(ctx);
+    for (const name of ["__proto__", "constructor", "prototype"]) {
+      for (const inner of ['{"card":{"title":"Sneaked"}}', '{"accent":"#000000"}', "null", "1"]) {
+        const raw = `{"revision":${d.revision},"${name}":${inner}}`;
+        for (const r of [await editStep(deps, a, t.tour, step, raw), await editSettings(deps, a, t.tour, raw)]) {
+          expect([r.status, r.json.error], raw).toEqual([400, "bad_field"]);
+          expect(r.json.detail, raw).toBe(`${name}: is not a field that can be changed`);
+        }
+      }
+    }
+    expect(await everything(ctx)).toEqual(snap);
+  });
+
+  it("a step of another of the caller's own tours answers as no step, in a change of a step and in a chapter's list", async () => {
+    const ctx = await setup();
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1, 2]);
+    const other = await smallTour(deps, a.token, [3], "Other tour");
+    const d = (await readDraft(deps, a, t.tour_id)).json;
+    const mine = d.chapters[0].steps.map((x: Json) => x.id);
+    const foreign = (await readDraft(deps, a, other.tour_id)).json.chapters[0].steps[0].id;
+    const snap = await everything(ctx);
+    const one = await editStep(deps, a, t.tour_id, foreign, { revision: d.revision, zoom: true });
+    expect([one.status, one.json]).toEqual([404, { error: "not_found", detail: "no such step" }]);
+    const list = await setSteps(deps, a, t.tour_id, t.chapter_id, { revision: d.revision, steps: [...mine, foreign] });
+    expect([list.status, list.json]).toEqual([404, { error: "not_found", detail: "no such step" }]);
+    const swap = await setSteps(deps, a, t.tour_id, t.chapter_id, { revision: d.revision, steps: [mine[0], foreign] });
+    expect([swap.status, swap.json]).toEqual([404, { error: "not_found", detail: "no such step" }]);
+    expect(await everything(ctx)).toEqual(snap);
+  });
+
+  it("a change of a chapter's steps answers the revision it made, never one read afterwards", async () => {
+    const { deps, a } = await setup();
+    const t = await smallTour(deps, a.token, [1, 2]);
+    const d = (await readDraft(deps, a, t.tour_id)).json;
+    const ids = d.chapters[0].steps.map((x: Json) => x.id);
+    const real = deps.db.batch.bind(deps.db);
+    deps.db.batch = async (stmts: Stmt[]) => {
+      await real(stmts);
+      // Another change lands right after this one.
+      await deps.db.run("UPDATE tour SET draft_version = draft_version + 1 WHERE id = ?", [t.tour_id]);
+    };
+    const r = await setSteps(deps, a, t.tour_id, t.chapter_id, { revision: d.revision, steps: [ids[1], ids[0]] });
+    deps.db.batch = real;
+    expect([r.status, r.json.revision]).toEqual([200, d.revision + 1]);
+    const now = (await readDraft(deps, a, t.tour_id)).json.revision;
+    expect(now).toBe(d.revision + 2);
+    const same = await setSteps(deps, a, t.tour_id, t.chapter_id, { revision: now, steps: [ids[1], ids[0]] });
+    expect([same.status, same.json.revision]).toEqual([200, now]);
+  });
+
+  it("a change to a tour deleted between its read and its batch answers 404 and changes nothing", async () => {
+    const { deps, a } = await setup();
+    for (const which of ["step", "settings", "steps"] as const) {
+      const t = await smallTour(deps, a.token, [1, 2], `Gone ${which}`);
+      const d = (await readDraft(deps, a, t.tour_id)).json;
+      const ids = d.chapters[0].steps.map((x: Json) => x.id);
+      const real = deps.db.batch.bind(deps.db);
+      deps.db.batch = async (stmts: Stmt[]) => {
+        deps.db.batch = real;
+        for (const sql of ["DELETE FROM step WHERE tour_id = ?", "DELETE FROM chapter WHERE tour_id = ?", "DELETE FROM tour WHERE id = ?"]) await real([{ sql, params: [t.tour_id] }]);
+        await real(stmts);
+      };
+      const r =
+        which === "step"
+          ? await editStep(deps, a, t.tour_id, ids[0], { revision: d.revision, zoom: true })
+          : which === "settings"
+            ? await editSettings(deps, a, t.tour_id, { revision: d.revision, theme: { accent: "#000000" } })
+            : await setSteps(deps, a, t.tour_id, t.chapter_id, { revision: d.revision, steps: [ids[1]] });
+      deps.db.batch = real;
+      expect([r.status, r.json], which).toEqual([404, { error: "not_found", detail: "no such tour" }]);
+      expect(await deps.db.all("SELECT id FROM step WHERE tour_id = ?", [t.tour_id]), which).toEqual([]);
+    }
+  });
+
+  it("a removal of steps that lands while a replace of the chapter is being created makes that create refuse, so no replace can commit a picture going away", async () => {
+    const ctx = await setup();
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1, 2, 3]);
+    const d = (await readDraft(deps, a, t.tour_id)).json;
+    const ids = d.chapters[0].steps.map((x: Json) => x.id) as string[];
+    const going = (await deps.db.first<{ k: string }>("SELECT image_key AS k FROM step WHERE id = ?", [ids[0]]))!.k;
+    // The replace sends picture 1 again, which the chapter has: it would reuse the file that goes.
+    const m = smallManifest([1, 9], "Replace");
+    const sha256 = await Promise.all([1, 9].map((p, i) => sha256Hex(stepImage(m.steps[i], p))));
+    const real = deps.db.all.bind(deps.db);
+    let fired = false;
+    deps.db.all = (async (sql: string, params?: unknown[]) => {
+      const rows = await real(sql, params as never);
+      if (!fired && sql.includes("s.sha256 IS NOT NULL AND s.sha256 <> ''")) {
+        fired = true;
+        // The editor removes step 1 between the read of the chapter's pictures and the create's insert.
+        const removed = await setSteps(deps, a, t.tour_id, t.chapter_id, { revision: d.revision, steps: ids.slice(1) });
+        expect(removed.status, removed.text).toBe(200);
+      }
+      return rows;
+    }) as typeof deps.db.all;
+    const created = await send(deps, "POST", "/api/v1/uploads", { token: a.token, body: JSON.stringify({ manifest: m, target: { kind: "replace", tour_id: t.tour_id, chapter_id: t.chapter_id }, sha256 }), headers: JSON_HEADERS });
+    deps.db.all = real;
+    expect(fired).toBe(true);
+    expect([created.status, created.json.error]).toEqual([409, "chapter_changed"]);
+    expect(await deps.db.all("SELECT id FROM upload")).toEqual([]);
+    expect(await ctx.draftKeys()).not.toContain(going);
+    // Started again, it reuses nothing that is gone and commits.
+    const again = await send(deps, "POST", "/api/v1/uploads", { token: a.token, body: JSON.stringify({ manifest: m, target: { kind: "replace", tour_id: t.tour_id, chapter_id: t.chapter_id }, sha256 }), headers: JSON_HEADERS });
+    expect([again.status, again.json.have]).toEqual([201, []]);
+  });
+
+  it("a replace whose reused picture was queued for removal can never commit, even when nothing else stops it", async () => {
+    const ctx = await setup();
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1, 2]);
+    const m = smallManifest([1, 9], "Replace");
+    const sha256 = await Promise.all([1, 9].map((p, i) => sha256Hex(stepImage(m.steps[i], p))));
+    const created = await send(deps, "POST", "/api/v1/uploads", { token: a.token, body: JSON.stringify({ manifest: m, target: { kind: "replace", tour_id: t.tour_id, chapter_id: t.chapter_id }, sha256 }), headers: JSON_HEADERS });
+    expect(created.json.have).toEqual([1]);
+    expect((await putStep(deps, a.token, created.json.upload_id, 2, stepImage(m.steps[1], 9))).status).toBe(204);
+    // Seeded as an interleaving no request makes on its own: the reused picture is waiting for removal.
+    const reused = (await deps.db.first<{ k: string }>("SELECT image_key AS k FROM upload_step WHERE upload_id = ? AND reused = 1", [created.json.upload_id]))!.k;
+    await deps.db.run("INSERT INTO replaced_object (tour_id, image_key, draft_version, created_at) VALUES (?, ?, 999, ?)", [t.tour_id, reused, T0]);
+    const before = await everything(ctx);
+    const done = await commit(deps, a.token, created.json.upload_id);
+    expect([done.status, done.json.error]).toEqual([409, "chapter_changed"]);
+    expect(await everything(ctx)).toEqual(before);
+  });
+
+  it("counts a workspace's changes in an hour, far above an editor saving every second, and refuses past it with retry-after; reads are not counted", async () => {
+    const { deps, a, b } = await setup();
+    expect(LIMITS_DRAFT.change.windowMs).toBe(3_600_000);
+    expect(LIMITS_DRAFT.change.most).toBeGreaterThanOrEqual(3600);
+    const t = await smallTour(deps, a.token, [1, 2]);
+    const theirs = await smallTour(deps, b.token, [3]);
+    const d = (await readDraft(deps, a, t.tour_id)).json;
+    const ids = d.chapters[0].steps.map((x: Json) => x.id);
+    const window = T0 - (T0 % LIMITS_DRAFT.change.windowMs);
+    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?)", [LIMITS_DRAFT.change.bucket, await workspaceKey(a.workspaceId), window, LIMITS_DRAFT.change.most]);
+    for (const r of [
+      await editStep(deps, a, t.tour_id, ids[0], { revision: d.revision, zoom: true }),
+      await editSettings(deps, a, t.tour_id, { revision: d.revision, theme: { accent: "#000000" } }),
+      await setSteps(deps, a, t.tour_id, t.chapter_id, { revision: d.revision, steps: [ids[1], ids[0]] }),
+    ]) {
+      expect([r.status, r.json.error]).toEqual([429, "too_many_changes"]);
+      expect(Number(r.headers.get("retry-after"))).toBeGreaterThan(0);
+    }
+    expect((await readDraft(deps, a, t.tour_id)).json.revision).toBe(d.revision);
+    // The other workspace's count is its own.
+    const td = (await readDraft(deps, b, theirs.tour_id)).json;
+    expect((await editSettings(deps, b, theirs.tour_id, { revision: td.revision, theme: { accent: "#000000" } })).status).toBe(200);
+  });
+});
+
 /** The standings the paid-plan rule tells apart (the SQL as test/workspace-brand.test.ts sets them). */
 const STANDINGS: Record<string, { sql: string; params?: number[]; read: boolean; write: "ok" | "editor_not_in_plan" | "subscription_ended" }> = {
   trial: { sql: "UPDATE workspace SET billing_trial = 1 WHERE id = ?", read: false, write: "editor_not_in_plan" },
   trial_over: { sql: "UPDATE workspace SET billing_trial = 1, created_at = ? WHERE id = ?", params: [T0 - 200 * DAY], read: false, write: "editor_not_in_plan" },
   lapsed: { sql: "UPDATE workspace SET billing_trial = 1, stripe_customer_id = 'cus_X', stripe_subscription_id = 'sub_X', subscription_status = 'canceled', subscription_period_end = ?, subscription_ended_at = ?, subscription_plan = 'monthly' WHERE id = ?", params: [T0 - DAY, T0 - DAY], read: false, write: "editor_not_in_plan" },
   monthly: { sql: "UPDATE workspace SET billing_trial = 1, stripe_customer_id = 'cus_X', stripe_subscription_id = 'sub_X', subscription_status = 'active', subscription_period_end = ?, subscription_plan = 'monthly' WHERE id = ?", params: [T0 + 30 * DAY], read: true, write: "ok" },
+  yearly: { sql: "UPDATE workspace SET billing_trial = 1, stripe_customer_id = 'cus_X', stripe_subscription_id = 'sub_X', subscription_status = 'active', subscription_period_end = ?, subscription_plan = 'yearly' WHERE id = ?", params: [T0 + 300 * DAY], read: true, write: "ok" },
+  past_due: { sql: "UPDATE workspace SET billing_trial = 1, stripe_customer_id = 'cus_X', stripe_subscription_id = 'sub_X', subscription_status = 'past_due', subscription_period_end = ?, subscription_plan = 'monthly' WHERE id = ?", params: [T0 + 2 * DAY], read: true, write: "ok" },
   personal: { sql: "UPDATE workspace SET billing_trial = 1, stripe_customer_id = 'cus_X', stripe_subscription_id = 'sub_X', subscription_status = 'active', subscription_period_end = ?, subscription_plan = NULL, subscription_plan_personal = 1 WHERE id = ?", params: [T0 + 30 * DAY], read: true, write: "ok" },
   exempt: { sql: "UPDATE workspace SET billing_trial = 0 WHERE id = ?", read: true, write: "ok" },
   allowance: { sql: "UPDATE workspace SET billing_trial = 1, storage_allowance_bytes = 1000000000 WHERE id = ?", read: true, write: "ok" },
@@ -559,7 +774,7 @@ const STANDINGS: Record<string, { sql: string; params?: number[]; read: boolean;
 describe("draft: paid plans only", SLOW, () => {
   it("on a site with billing, a trial and a workspace without a paid plan get editor_not_in_plan from every route, a read-only one subscription_ended from the changes, and nothing changes", async () => {
     const ctx = await setup({ billing: true });
-    const { deps, a } = ctx;
+    const { deps, a, stripe } = ctx;
     const t = await smallTour(deps, a.token, [1, 2]);
     const reset = "UPDATE workspace SET billing_trial = 1, created_at = ?, storage_allowance_bytes = NULL, stripe_customer_id = NULL, stripe_subscription_id = NULL, subscription_status = NULL, subscription_period_end = NULL, subscription_ended_at = NULL, subscription_plan = NULL, subscription_plan_personal = NULL, billing_checked_at = NULL, billing_check_ok = NULL WHERE id = ?";
     for (const [name, s] of Object.entries(STANDINGS)) {
@@ -571,23 +786,34 @@ describe("draft: paid plans only", SLOW, () => {
       const read = await readDraft(deps, a, t.tour_id);
       expect(read.status, name).toBe(s.read ? 200 : 402);
       if (!s.read) expect(read.json.error, name).toBe("editor_not_in_plan");
+      if (s.write === "ok") {
+        // Each change passes the plan check and is made, each at the revision the one before it answered.
+        const one = await editStep(deps, a, t.tour_id, steps[0].id, { revision: rev, card: { title: name, anchor: "none" } });
+        expect([one.status, one.json.revision], name).toEqual([200, rev + 1]);
+        const two = await editSettings(deps, a, t.tour_id, { revision: one.json.revision, theme: { accent: "#000000" }, end: { text: name } });
+        expect([two.status, two.json.revision], name).toEqual([200, rev + 2]);
+        const three = await setSteps(deps, a, t.tour_id, t.chapter_id, { revision: two.json.revision, steps: [steps[1].id, steps[0].id] });
+        expect([three.status, three.json.revision], name).toEqual([200, rev + 3]);
+        continue;
+      }
       const writes = [
         await editStep(deps, a, t.tour_id, steps[0].id, { revision: rev, card: { title: name, anchor: "none" } }),
         await editSettings(deps, a, t.tour_id, { revision: rev, theme: { accent: "#000000" } }),
         await setSteps(deps, a, t.tour_id, t.chapter_id, { revision: rev, steps: [steps[1].id, steps[0].id] }),
       ];
-      if (s.write === "ok") {
-        // Each change is made against the revision before it; the first moves it on, so the rest are refused as stale.
-        expect(writes.map((w) => w.status), name).toEqual([200, 409, 409]);
-        continue;
-      }
       for (const w of writes) expect([w.status, w.json.error], name).toEqual([402, s.write]);
       // The plan is asked about the caller's own tour only: a tour that is not one answers as it always does.
       expect((await readDraft(deps, a, "tour_" + "0".repeat(24))).json, name).toEqual({ error: "not_found", detail: "no such tour" });
       expect((await editSettings(deps, a, "tour_" + "0".repeat(24), { revision: rev, theme: { accent: "#000000" } })).status, name).toBe(404);
       expect(await everything(ctx), name).toEqual(snap);
     }
-    // The payment service is never asked: every standing is decided from the workspace's row.
+    // The payment service was never asked: every standing above is decided from the workspace's row.
+    expect(stripe!.calls).toEqual([]);
+    // A live status whose period ended long ago and is due to be read back: a read still never asks it.
+    await deps.db.run(reset, [T0, a.workspaceId]);
+    await deps.db.run(STANDINGS.stale.sql, [T0 - 10 * DAY, null, a.workspaceId]);
+    expect((await readDraft(deps, a, t.tour_id)).status).toBe(200);
+    expect(stripe!.calls).toEqual([]);
   });
 
   it("a site without billing has the editor for every workspace", async () => {

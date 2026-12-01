@@ -798,6 +798,20 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await setSteps(a.token, t.tour_id, t.chapter_id, JSON.stringify({ revision: rev, steps: [s1], pad: "x".repeat(20_000) })), 413, "too_large");
     // The tour still publishes, as the draft is now.
     expect((await api.publishAll(a.token, t.tour_id)).json.steps).toBe(2);
+    // The draft logo: the tour's, and none for another workspace's tour or one without a logo.
+    expect(read.json.logo_image).toBe(`/api/v1/tours/${t.tour_id}/logo`);
+    const logo = await api.call("GET", read.json.logo_image, { token: a.token });
+    expect(logo.status).toBe(200);
+    refused(await api.call("GET", `/api/v1/tours/${theirs.tour_id}/logo`, { token: a.token }), 404, "not_found");
+    refused(await api.call("GET", `/api/v1/tours/${t.tour_id}/logo`, { token: null }), 401, "unauthorized");
+    // Past the workspace's count of changes in an hour, each change answers 429 with retry-after.
+    const { LIMITS_DRAFT: draftLimit } = await import("../src/rate.ts");
+    const hour = deps.now() - (deps.now() % draftLimit.change.windowMs);
+    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?)", [draftLimit.change.bucket, await workspaceKey(a.workspaceId), hour, draftLimit.change.most]);
+    refused(await editStep(a.token, t.tour_id, s1, { revision: rev, zoom: true }), 429, "too_many_changes");
+    refused(await editSettings(a.token, t.tour_id, { revision: rev, zoom: { percent: 120 } }), 429, "too_many_changes");
+    refused(await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [s1, s3] }), 429, "too_many_changes");
+    await deps.db.run("DELETE FROM rate_counter WHERE bucket = ?", [draftLimit.change.bucket]);
 
     // With billing: a trial has no editor; a subscription its payment service could not confirm is read-only.
     withBilling(deps);
