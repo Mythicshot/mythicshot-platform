@@ -12,5 +12,5 @@
     "noEmit": true,
     "types": []
   },
-  "include": ["src/player/main.ts", "src/player/vendor/tour-core.d.ts"]
+  "include": ["src/player/main.ts", "src/player/draw.ts", "src/editor/main.ts", "src/editor/view.ts", "src/player/vendor/tour-core.d.ts"]
 }
