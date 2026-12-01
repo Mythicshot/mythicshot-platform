@@ -3,7 +3,7 @@
 // and says, when the history is cut, the keyboard rule, what each answer to Duplicate leads to,
 // Preview's cases, and the Publish dialog's list of changes. src/editor/main.ts only carries them out.
 import type { Entry, History } from "./history.ts";
-import { CHANGES, CONTROLS, DUPLICATE, PREVIEW, REFUSED, UNDO, changesText, listText } from "./words.ts";
+import { CHANGES, CONTROLS, DUPLICATE, PREVIEW, REFUSED, TEXT, UNDO, changesText, listText } from "./words.ts";
 
 type Answer = { status: number; data: unknown };
 
@@ -58,15 +58,19 @@ export function placeOf(e: Pick<Entry, "parts">): { step: string | null; tab: "s
 }
 
 /**
- * After the draft was read again, an edit refused, or a copy made: when any entry no longer applies
- * to the draft as it is (`values`), the whole history goes, so the next Undo can never jump back to
- * an older edit; the page says so once (UNDO.cut). When everything still applies, nothing changes
- * and nothing is said.
+ * After the draft was read again, an edit refused, or a copy made: when an entry that could be
+ * undone no longer applies to the draft as it is (`values`), the whole history goes, so the next
+ * Undo can never jump back to an older edit, and the page says so once (UNDO.cut). What could be
+ * redone goes silently when its fields no longer hold its values before, and stays otherwise; an
+ * undo of the author's own is never a reason to cut.
  */
 export function cutAfter(h: History, values: ReadonlyMap<string, unknown>): string {
-  if (h.prune(values) === 0) return "";
-  h.cut();
-  return UNDO.cut;
+  if (h.undoBroken(values)) {
+    h.cut();
+    return UNDO.cut;
+  }
+  h.dropStaleRedos(values);
+  return "";
 }
 
 /** The conflict sentence about a copy stays when a later read again only says the changes were kept. */
@@ -126,6 +130,26 @@ export function rereadText(stepNo: number, present: boolean): string {
 /** The most steps a tour can publish (MAX_PUBLISH_STEPS, src/publish.ts; test/editor-decide.test.ts holds the two equal). */
 export const MOST_STEPS = 400;
 
+/** The page's own sentence for an answer that has one (storage full, too many steps); null for the generic failure line. */
+export function duplicateMessage(o: DuplicateOutcome): string | null {
+  if (o === "storage_full") return DUPLICATE.noRoom;
+  if (o === "too_many") return TEXT.tooManySteps;
+  return null;
+}
+
+type StepLike = { id: string; width: number; height: number; card: unknown };
+
+/**
+ * After a lost answer and the draft read again: the copy is there only when the step right after the
+ * source in the chapter as read is new to the page and has the source's picture size and card.
+ */
+export function copyThere(fresh: readonly StepLike[], source: StepLike, known: ReadonlySet<string>): { there: boolean; id: string | null } {
+  const at = fresh.findIndex((s) => s.id === source.id);
+  const next = at >= 0 ? fresh[at + 1] : undefined;
+  if (next === undefined || known.has(next.id) || next.width !== source.width || next.height !== source.height || !same(next.card, source.card)) return { there: false, id: null };
+  return { there: true, id: next.id };
+}
+
 /** Duplicate is on only while the draft has fewer steps than a tour can publish. */
 export function canDuplicate(totalSteps: number): boolean {
   return totalSteps < MOST_STEPS;
@@ -143,25 +167,26 @@ export function previewDecision(s: { stage: "click" | "saved" | "held"; closed: 
   if (s.win === null) return { action: "say", text: PREVIEW.blocked };
   if (s.closed === "gone") return { action: "close", text: "" };
   if (s.win.closed) return { action: "none", text: "" };
-  if (s.stage === "held") return { action: "close", text: "held" };
+  if (s.stage === "held") return { action: "close", text: TEXT.notSaved + " " + PREVIEW.notOpened };
   if (s.stage === "saved" || s.closed === "plan") return { action: "open", text: "" };
   return { action: "wait", text: "" };
 }
 
 // ---- The list of changes ------------------------------------------------------------------------
 
-export type ChangesView = { kind: "list"; lines: string[]; canPublish: true } | { kind: "line"; text: string; canPublish: boolean } | { kind: "none"; canPublish: true };
+export type ChangesView = { kind: "list"; lines: string[]; canPublish: true } | { kind: "line"; text: string; canPublish: true } | { kind: "none"; canPublish: true };
 
 /**
  * What the Publish dialog shows from GET .../changes (null: no answer): the list; one line for a
- * tour never published (the Tours page's words) or for one with nothing changed (and Publish off,
- * as it would do nothing); nothing at all when the read failed, which never stops Publish.
+ * tour never published (the Tours page's words) or for one with nothing changed; nothing at all
+ * when the read failed. Publish is never stopped by it.
  */
 export function changesView(a: Answer | null): ChangesView {
   if (a === null || a.status !== 200) return { kind: "none", canPublish: true };
   const lines = changesText(a.data);
   if (lines === null) return { kind: "none", canPublish: true };
   if (isObj(a.data) && a.data.published === false) return { kind: "line", text: CHANGES.notPublished, canPublish: true };
-  if (lines.length === 0) return { kind: "line", text: CHANGES.nothing, canPublish: false };
+  // Publishing an unchanged draft is harmless, and the comparison can be stale: Publish stays on.
+  if (lines.length === 0) return { kind: "line", text: CHANGES.nothing, canPublish: true };
   return { kind: "list", lines, canPublish: true };
 }

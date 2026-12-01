@@ -144,6 +144,26 @@ export function createHistory(opts: { mergeMs?: number; max?: number } = {}) {
       }
       return was - undos.length;
     },
+    /**
+     * Whether an entry that could be undone no longer applies to the draft as it is (`values`): a
+     * field it touches no longer holds what the history expects. Changes nothing.
+     */
+    undoBroken(values: ReadonlyMap<string, unknown>): boolean {
+      const expected = new Map<string, unknown>();
+      for (const e of undos) for (const p of e.parts) for (const f of Object.keys(p.after)) expected.set(fieldKey(p.target, f), p.after[f]);
+      for (const [k, v] of expected) if (!values.has(k) || !same(values.get(k), v)) return true;
+      return false;
+    },
+    /** What could be redone goes, silently, unless every field it touches still holds the value it would be redone from. */
+    dropStaleRedos(values: ReadonlyMap<string, unknown>): void {
+      const expected = new Map<string, unknown>();
+      // The next redo is the last one: its values before are what the fields hold now.
+      for (const e of redos) for (const p of e.parts) for (const f of Object.keys(p.before)) expected.set(fieldKey(p.target, f), p.before[f]);
+      for (const [k, v] of expected) if (!values.has(k) || !same(values.get(k), v)) {
+        redos = [];
+        return;
+      }
+    },
     size: () => ({ undo: undos.length, redo: redos.length }),
   };
 }

@@ -603,7 +603,11 @@ export function draftRoutes(app: Hono, deps: Deps): void {
     if (done === "changed") {
       // The draft still at its revision: what failed was the room, taken since the check above.
       const now = await deps.db.first<{ v: number }>("SELECT draft_version AS v FROM tour WHERE id = ? AND workspace_id = ?", [tourId, ws]);
-      if (now !== null && now.v === revision) return (await full()) ?? storageFull(await usageOf(deps, ws), bytes, "copy");
+      if (now !== null && now.v === revision) {
+        const noRoomNow = await full();
+        if (noRoomNow !== null) return noRoomNow;
+      }
+      // Otherwise (the room is back, or the draft moved on) the answer is the one any change gets: tour_changed.
     }
     const refusal = notDone(done);
     if (refusal !== null) return refusal;

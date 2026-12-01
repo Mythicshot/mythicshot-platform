@@ -84,8 +84,8 @@ export const CHANGES = {
   card: ": card changed",
   pulse: ": pulse moved",
   spotlight: ": spotlight changed",
-  notes: ": notes moved or restyled",
-  settings: ": zoom or click anywhere changed",
+  notes: ": notes added, removed, moved or restyled",
+  settings: ": Zoom to the spotlight or Continue on a click anywhere changed",
   added: " added",
   removed: " removed",
   order: "Steps: order changed",
@@ -106,10 +106,20 @@ export const UNDO = {
 } as const;
 
 /** NEW: what the page says when Duplicate's answer was lost and the draft was read again: "The copy of step 3 was made." */
-export const DUPLICATE = { before: "The copy of step ", made: " was made.", notMade: " was not made." } as const;
+export const DUPLICATE = {
+  before: "The copy of step ",
+  made: " was made.",
+  notMade: " was not made. Try again.",
+  // NEW: Duplicate refused for the workspace's storage allowance (the page's own words, never the API's detail).
+  noRoom: "Your workspace's storage has no room for a copy of this step. Delete something you no longer need, then try again.",
+} as const;
 
 /** NEW: the browser kept Preview from opening its tab. */
-export const PREVIEW = { blocked: "Your browser blocked the preview's tab. Allow pop-ups for this site, then try again." } as const;
+export const PREVIEW = {
+  blocked: "Your browser blocked the preview's tab. Allow pop-ups for this site, then try again.",
+  // NEW: after "Not saved. …" when the saves held and the preview's tab was closed.
+  notOpened: "The preview was not opened.",
+} as const;
 
 /** The tour settings the list names, by the server's names: "accent colour" and "end card" the mockup's own, the rest NEW, the Tour tab's labels in the same style. */
 export const SETTING_NAMES: Readonly<Record<string, string>> = {

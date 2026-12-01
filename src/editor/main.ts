@@ -26,7 +26,7 @@ import { KEEPALIVE_BUDGET, cardLeft as cardLeftRule, cardTyped, emptyNotes, keep
 import { TEXT, chapterItem, editable, limitInput, makeReadOnly, pictureOf, say, stepOfText, thumbItem } from "./view.ts";
 import { CONFLICT, REFUSED, changesText, conflictText, controlOf, refusedText } from "./words.ts";
 import { createHistory, fieldKey, typesText } from "./history.ts";
-import { announce, canDuplicate, changesView, cutAfter, duplicateOutcome, keyDecision, messageAfterResolve, placeOf, previewDecision, rereadText } from "./decide.ts";
+import { announce, canDuplicate, changesView, copyThere, cutAfter, duplicateMessage, duplicateOutcome, keyDecision, messageAfterResolve, placeOf, previewDecision, rereadText } from "./decide.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
 type Question = { open(o: Record<string, unknown>): boolean; close(refocus: boolean): void; dismiss(): void; say(text: string): void; isOpen(): boolean };
@@ -297,6 +297,8 @@ const hooks = {
     emptied.clear();
     // The history goes once anything of it no longer applies to the draft as read again: no undo puts an old value over another editor's change.
     const cut = historyFrom(r.draft);
+    // The page is rebuilt from the draft read again: nothing it shows has been typed in since.
+    typedSinceFocus = false;
     // "Remove this step?" goes when the step it asked about is gone or no longer the one shown.
     if (removeQ.isOpen() && !removeQuestionStands(removeAsked, currentId, stepById(removeAsked) !== null)) removeQ.dismiss();
     // Pictures of steps no longer in the draft are let go.
@@ -578,6 +580,8 @@ function undoRedo(which: "undo" | "redo"): void {
   if (!M.allSteps(draft).some((s) => s.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
   renderAll();
   syncUndo();
+  // A field it rewrote has not been typed in since: the page's undo goes on working there.
+  typedSinceFocus = false;
   // What it did, in the message line, which a screen reader hears too.
   say($("ed-message"), announce(which, e, (id) => (draft === null ? 0 : M.stepNumber(draft, id))));
 }
@@ -1730,6 +1734,7 @@ function duplicateStep(): void {
   const chapterId = here.chapter.id;
   const n = here.index + 1;
   const before = new Set(here.chapter.steps.map((x) => x.id));
+  const source = { id: here.step.id, width: here.step.width, height: here.step.height, card: copyOf(here.step.card) };
   duplicating = true;
   say($("ed-message"), "");
   renderStrip();
@@ -1738,8 +1743,11 @@ function duplicateStep(): void {
     duplicating = false;
     renderAll();
     syncUndo();
-    if (focusCopy) focusThumb(currentId);
-    else $("ed-duplicate").focus();
+    if (focusCopy) return focusThumb(currentId);
+    // Back to Duplicate; in read-only (or with it off) to a control that is on.
+    const dup = $<HTMLButtonElement>("ed-duplicate");
+    const preview = $<HTMLButtonElement>("ed-preview");
+    (closed === "" && !dup.disabled ? dup : !preview.disabled ? preview : (document.querySelector<HTMLElement>(".ed-top .back") ?? preview)).focus();
   };
   void whenIdle().then((got) => {
     const s = saver;
@@ -1760,7 +1768,7 @@ function duplicateStep(): void {
         // A 201 the page cannot use: as a lost answer, the draft read again says whether the copy is there.
         outcome = "reread";
       }
-      if (outcome === "reread") return duplicateReread(s, chapterId, before, n).then((made) => done(made));
+      if (outcome === "reread") return duplicateReread(s, chapterId, source, before, n).then((made) => done(made));
       if (outcome === "conflict") return duplicateConflict(s, n).then(() => done());
       s.hold(false);
       if (outcome === "gone") s.close("gone");
@@ -1770,9 +1778,7 @@ function duplicateStep(): void {
       } else if (outcome === "ended") s.close("plan");
       else if (outcome === "signed_out") heldLine(TEXT.signedOut, TEXT.signIn, "/signin");
       else if (outcome === "terms") heldLine(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
-      else if (outcome === "too_many") say($("ed-message"), TEXT.tooManySteps);
-      else if (outcome === "storage_full") say($("ed-message"), typeof (res.data as { detail?: unknown } | null)?.detail === "string" ? Dash.failure(res) : Dash.failure(null));
-      else say($("ed-message"), Dash.failure(res.status === 0 ? null : res));
+      else say($("ed-message"), duplicateMessage(outcome) ?? Dash.failure(res.status === 0 ? null : res));
       done();
     });
   });
@@ -1817,11 +1823,13 @@ function duplicated(s: Saver, chapterId: string, res: Answer): boolean {
 }
 
 /**
- * No answer came, or one the page cannot use: the draft is read again (with nothing waiting, it
- * becomes the page's), and the page says plainly whether the copy is there: a step of that chapter
- * the page did not have before. Resolves whether it is.
+ * No answer came, or one the page cannot use: the draft is read again and shown (with nothing
+ * waiting it becomes the queue's start too; with writes waiting they are put back on it and meet the
+ * change themselves), and the page says plainly whether the copy is there: the step right after the
+ * source, new to the page, with the source's picture size and card (src/editor/decide.ts, copyThere);
+ * otherwise it was not made, and the sentence says to try again. Resolves whether it is there.
  */
-function duplicateReread(s: Saver, chapterId: string, before: ReadonlySet<string>, n: number): Promise<boolean> {
+function duplicateReread(s: Saver, chapterId: string, source: { id: string; width: number; height: number; card: unknown }, before: ReadonlySet<string>, n: number): Promise<boolean> {
   return readForQueue().then((got) => {
     if (got === null || "hold" in got || lastRead === null) {
       say($("ed-message"), Dash.failure(null));
@@ -1829,24 +1837,21 @@ function duplicateReread(s: Saver, chapterId: string, before: ReadonlySet<string
       return false;
     }
     const fresh = lastRead.chapters.find((c) => c.id === chapterId);
-    const copy = fresh?.steps.find((x) => !before.has(x.id));
-    const present = copy !== undefined;
-    let cut = "";
+    const found = copyThere(fresh?.steps ?? [], source, before);
     if (s.pending().length === 0 && typing.size === 0) {
       s.reset(got);
       draft = copyOf(lastRead);
-      if (present) currentId = copy.id;
-      if (!M.allSteps(draft).some((x) => x.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
-      cut = historyFrom(draft);
-      renderStage(true);
-    }
-    say($("ed-message"), andThen(rereadText(n, present), cut));
+    } else draft = rebuildAfterResolve(draft, lastRead, s.pending(), [...typing.values()], currentId).draft;
+    if (found.id !== null) currentId = found.id;
+    if (!M.allSteps(draft).some((x) => x.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
+    const cut = historyFrom(draft);
+    renderStage(true);
+    say($("ed-message"), andThen(rereadText(n, found.there), cut));
     s.hold(false);
     flushAll();
-    return present;
+    return found.there;
   });
 }
-
 /**
  * A duplicate that met a change made somewhere else: nothing was copied. With writes waiting, they
  * go and meet the change themselves (the queue reads the draft again and keeps what it can); with
@@ -1893,7 +1898,7 @@ function openPreview(): void {
     if (d.action === "say") return say($("ed-message"), d.text);
     if (d.action === "close") {
       win?.close();
-      if (d.text === "held") say($("ed-message"), TEXT.notSaved);
+      if (d.text !== "") say($("ed-message"), d.text);
       return;
     }
     if (d.action === "open" && win !== null) {
@@ -1927,10 +1932,13 @@ function openPublish(): void {
   const button = $<HTMLButtonElement>("ed-publish");
   if (button.getAttribute("aria-busy") === "true") return;
   const mine = ++changesRun;
+  // Working, with the buttons' own busy look, until the dialog opens.
   button.setAttribute("aria-busy", "true");
+  button.disabled = true;
   flushAll();
   const show = (view: ReturnType<typeof changesView>) => {
     button.removeAttribute("aria-busy");
+    button.disabled = closed !== "";
     if (mine !== changesRun || closed !== "" || removeQ.isOpen() || publishQ?.isOpen()) return;
     const list = $("publish-list");
     const line = $("publish-line");
@@ -1938,7 +1946,7 @@ function openPublish(): void {
     list.hidden = view.kind !== "list";
     say(line, view.kind === "line" ? view.text : "");
     $<HTMLButtonElement>("publish-go").disabled = !view.canPublish;
-    publishQ?.open({ focus: view.canPublish ? "publish-go" : "publish-keep", fallback: "ed-publish" });
+    publishQ?.open({ focus: "publish-go", fallback: "ed-publish" });
   };
   void whenIdle().then((got) => {
     if (got === "held") return show({ kind: "none", canPublish: true });
