@@ -234,6 +234,7 @@ describe("draft: one step's fields", SLOW, () => {
       ["no revision", withClick.id, { advance: "hotspot" }, 400, "bad_request"],
       ["a revision that is not a whole number", withClick.id, { revision: "1" }, 400, "bad_request"],
       ["an unknown field", withClick.id, { revision: rev, image: "step-009.png" }, 400, "bad_field", /^image: /],
+      ["an unknown field whose name is not plain, which is never repeated", withClick.id, { revision: rev, "a b<i>": 1 }, 400, "bad_field", /^the change: holds a field that cannot be changed$/],
       ["an unknown field of the card", withClick.id, { revision: rev, card: { colour: "#ffffff" } }, 400, "bad_field", /^card\.colour: /],
       ["an unknown field of a note", withClick.id, { revision: rev, notes: [{ kind: "text", x: 1, y: 1, text: "a", size: 1, color: "#000000", w: 3 }] }, 400, "bad_field", /^notes\[0\]\.w: /],
       ["a card title over its limit", withClick.id, { revision: rev, card: { title: "x".repeat(81) } }, 400, "bad_field", /^card\.title: must be at most 80 characters/],
