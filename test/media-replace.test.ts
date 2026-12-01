@@ -659,7 +659,8 @@ describe("a replace sent straight to storage", () => {
   it("an item whose replaces hold upload addresses is deleted to the end, the addresses' files and rows with it, repeating on cleanup_pending", SLOW, async () => {
     const site = await makeDirectDeps();
     const { deps } = site;
-    site.setNow(Date.now());
+    let now = Date.now();
+    site.setNow(now);
     const { token } = await seedWorkspace(deps, "Acme");
     const item = await share(deps, token, GIF);
     const rids: string[] = [];
@@ -678,7 +679,12 @@ describe("a replace sent straight to storage", () => {
     }
     expect(gone.status).toBe(204);
     expect(await deps.db.all("SELECT id FROM media")).toEqual([]);
+    // Every address is claimed and its file removed; its row counts only until no late write can land
+    // (as any removed address does), and the addresses' own clean-up then takes it.
     expect(await deps.db.all("SELECT id FROM direct_put WHERE removed_at IS NULL AND landed_at IS NULL")).toEqual([]);
+    now += LATE_LANDING_MS + 300_000;
+    site.setNow(now);
+    await sweepDirect(deps, { limit: 50 });
     expect((await usage(deps, token)).used_bytes).toBe(0);
   });
 
@@ -917,7 +923,7 @@ describe("after review: what a replace must never do", () => {
     expect(LIMITS_MEDIA.replacePart.most).toBeGreaterThanOrEqual(LIMITS_MEDIA.replace.most * Math.ceil(50 * 1024 * 1024 / PART_BYTES));
     expect(LIMITS_MEDIA.replacePreview.most).toBeGreaterThanOrEqual(LIMITS_MEDIA.replace.most);
     // At their own limit, a replace's parts are refused alike.
-    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?)", [LIMITS_MEDIA.replacePart.bucket, key, now - (now % LIMITS_MEDIA.replacePart.windowMs), LIMITS_MEDIA.replacePart.most]);
+    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [LIMITS_MEDIA.replacePart.bucket, key, now - (now % LIMITS_MEDIA.replacePart.windowMs), LIMITS_MEDIA.replacePart.most]);
     const next = (await replace(deps, token, item.id, fileFields(IMAGE))).json.id as string;
     refused(await putPart(deps, token, next, 0, fileOf(IMAGE, 2)), 429, "too_many_items");
   });
@@ -938,17 +944,17 @@ describe("after review: what a replace must never do", () => {
     const orphanRow = newId("med");
     await deps.db.run("INSERT INTO media (id, workspace_id, link_id, kind, content_type, bytes, parts, width, height, state, created_at) VALUES (?, ?, ?, 'image', 'image/png', 700, 1, 5, 5, 'closing', ?)", [orphanRow, workspaceId, newLinkId(), deps.now()]);
     clock.pass(SWAP_GRACE_MS + 1);
-    // The first item's old files can never be removed: the store refuses them.
-    const stuck = old.get(items[0].id)!;
+    // The first four items' old files (as many as one pass takes on) can never be removed: the store refuses them.
+    const stuck = items.slice(0, 4).flatMap((it) => old.get(it.id)!);
     const del = deps.drafts.delete.bind(deps.drafts);
     deps.drafts.delete = async (keys) => {
       if (keys.some((k) => stuck.includes(k))) throw new Error("the store failed");
       return del(keys);
     };
     const pass = () => scheduledParts(deps, { removalSetting: undefined, operatorTo: null, billingSweep: false }, () => {}, () => {}).storage();
-    for (let i = 0; i < 4; i++) await pass();
+    await pass();
     const keys = await mKeys(draftKeys);
-    for (const it of items.slice(1)) for (const k of old.get(it.id)!) expect(keys).not.toContain(k);
+    for (const it of items.slice(4)) for (const k of old.get(it.id)!) expect(keys).not.toContain(k);
     for (const k of stuck) expect(keys).toContain(k);
     expect(await deps.db.first("SELECT count(*) AS n FROM media WHERE id = ?", [orphanRow])).toEqual({ n: 0 });
     expect(await orphans(deps, draftKeys)).toEqual([]);

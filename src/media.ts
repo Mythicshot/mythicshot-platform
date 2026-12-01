@@ -459,22 +459,38 @@ async function pruneClaims(deps: Deps, workspaceId: string, id: string): Promise
 }
 
 /**
- * Removes the loose claims (looseClaims) of up to `limit` online items of the workspace, the oldest
- * first: those a send that died left, and the files a replace swapped out once their grace is over.
- * Each item on its own: one that fails is left to the next touch. One call, and three for each item.
+ * An ORDER BY over item rows `m` that starts at a random item id and wraps around: each clean-up pass
+ * starts somewhere else, so items whose clean-up keeps failing can never stay at the head and hold up
+ * the others. One parameter, the starting id.
+ */
+const ROTATED = "ORDER BY CASE WHEN m.id >= ? THEN 0 ELSE 1 END, m.id";
+const rotationStart = () => newId("med");
+
+/** How many candidates a clean-up looks at for each item it may finish: one that fails does not use up a turn. */
+const CANDIDATES_PER_TURN = 4;
+
+/**
+ * Removes the loose claims (looseClaims) of up to `limit` online items of the workspace: those a send
+ * that died left, and the files a replace swapped out once their grace is over. It looks at up to
+ * CANDIDATES_PER_TURN times as many, from a random place (ROTATED), and one that fails does not count,
+ * so a stuck item never holds up the rest. One call, and at most three for each item it looks at.
  */
 async function pruneOnline(deps: Deps, workspaceId: string, limit: number): Promise<void> {
   const now = deps.now();
   const online = await at0041((has) =>
-    deps.db.all<{ id: string }>(`SELECT m.id FROM media m WHERE m.workspace_id = ? AND m.state = 'online' AND ${holdsLoose(has)} ORDER BY m.created_at, m.id LIMIT ?`, [
+    deps.db.all<{ id: string }>(`SELECT m.id FROM media m WHERE m.workspace_id = ? AND m.state = 'online' AND ${holdsLoose(has)} ${ROTATED} LIMIT ?`, [
       workspaceId,
       ...holdsLooseParams(has, now),
-      limit,
+      rotationStart(),
+      limit * CANDIDATES_PER_TURN,
     ]),
   );
+  let done = 0;
   for (const item of online) {
+    if (done >= limit) return;
     try {
       await pruneClaims(deps, workspaceId, item.id);
+      done += 1;
     } catch {
       console.error(`media: could not remove the loose files of an item ${item.id}; will retry later`);
     }
@@ -488,42 +504,49 @@ export const HOUSEKEEPING_LIMIT = 4;
  * The media share of the scheduled storage pass (src/scheduled.ts on the Worker and its tick,
  * storage-sweep on Node), across every workspace, so nothing waits on a workspace coming back:
  * 1. replaces left unfinished past MEDIA_MAX_AGE_MS are closed (one statement);
- * 2. up to `max` closing replaces are removed, files first (removeClosing), one a send still holds
- *    a young claim on left for later;
+ * 2. up to `max` closing items are removed, files first (removeClosing): those replaces, and any item
+ *    whose delete was cut off and never sent again (a send's own clean-up may have left its row); one
+ *    a send still holds a young claim on is left for later;
  * 3. the loose files of up to `max` online items are removed (pruneClaims): what a replace swapped
  *    out once its grace is over, and what a send that died left.
- * `room(cost)` says whether `cost` more calls fit; every step stops at it, and what is left waits for
- * the next pass or the workspace's next request. Each item on its own: one that fails is left. On a
- * database migration 0041 has not reached, the replaces' steps find none. Answers how many replaces
- * and items it finished.
+ * Each step looks at up to CANDIDATES_PER_TURN times `max`, from a random place (ROTATED), and one
+ * that fails uses no turn, so items whose clean-up keeps failing never hold up the rest. `room(cost)`
+ * says whether `cost` more calls fit; every step stops at it, and what is left waits for the next pass
+ * or the workspace's next request. On a database migration 0041 has not reached, step 1 finds none.
+ * Answers how many closing items and online items it finished.
  */
-export async function mediaHousekeeping(deps: Deps, room: (cost: number) => boolean, max = HOUSEKEEPING_LIMIT): Promise<{ replaces: number; items: number }> {
-  const done = { replaces: 0, items: 0 };
+export async function mediaHousekeeping(deps: Deps, room: (cost: number) => boolean, max = HOUSEKEEPING_LIMIT): Promise<{ closing: number; items: number }> {
+  const done = { closing: 0, items: 0 };
   const now = deps.now();
   if (!room(2)) return done;
-  const closing = await at0041(async (has) => {
-    if (!has) return [] as { id: string; workspace_id: string }[];
-    await deps.db.run("UPDATE media SET state = 'closing' WHERE replaces IS NOT NULL AND state = 'uploading' AND created_at < ?", [now - MEDIA_MAX_AGE_MS]);
-    return deps.db.all<{ id: string; workspace_id: string }>(
-      `SELECT m.id, m.workspace_id FROM media m WHERE m.replaces IS NOT NULL AND m.state = 'closing'
-          AND NOT EXISTS (SELECT 1 FROM media_object o WHERE o.media_id = m.id AND o.stored_at IS NULL AND o.claimed_at >= ?)
-        ORDER BY m.created_at, m.id LIMIT ?`,
-      [now - CLAIM_LIFETIME_MS, max],
-    );
+  await at0041(async (has) => {
+    if (has) await deps.db.run("UPDATE media SET state = 'closing' WHERE replaces IS NOT NULL AND state = 'uploading' AND created_at < ?", [now - MEDIA_MAX_AGE_MS]);
   });
+  const closing = await deps.db.all<{ id: string; workspace_id: string }>(
+    `SELECT m.id, m.workspace_id FROM media m WHERE m.state = 'closing'
+        AND NOT EXISTS (SELECT 1 FROM media_object o WHERE o.media_id = m.id AND o.stored_at IS NULL AND o.claimed_at >= ?)
+      ${ROTATED} LIMIT ?`,
+    [now - CLAIM_LIFETIME_MS, rotationStart(), max * CANDIDATES_PER_TURN],
+  );
   for (const r of closing) {
+    if (done.closing >= max) break;
     if (!room(3)) return done;
     try {
-      if (await removeClosing(deps, r.workspace_id, r.id)) done.replaces += 1;
+      if (await removeClosing(deps, r.workspace_id, r.id)) done.closing += 1;
     } catch {
-      console.error(`media housekeeping: could not remove a closing replace ${r.id}; will retry later`);
+      console.error(`media housekeeping: could not remove a closing item ${r.id}; will retry later`);
     }
   }
   if (!room(1)) return done;
   const online = await at0041((has) =>
-    deps.db.all<{ id: string; workspace_id: string }>(`SELECT m.id, m.workspace_id FROM media m WHERE m.state = 'online' AND ${holdsLoose(has)} ORDER BY m.created_at, m.id LIMIT ?`, [...holdsLooseParams(has, now), max]),
+    deps.db.all<{ id: string; workspace_id: string }>(`SELECT m.id, m.workspace_id FROM media m WHERE m.state = 'online' AND ${holdsLoose(has)} ${ROTATED} LIMIT ?`, [
+      ...holdsLooseParams(has, now),
+      rotationStart(),
+      max * CANDIDATES_PER_TURN,
+    ]),
   );
   for (const item of online) {
+    if (done.items >= max) break;
     if (!room(3)) return done;
     try {
       await pruneClaims(deps, item.workspace_id, item.id);
@@ -1318,8 +1341,10 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
       const problem = partZeroProblem(item, data);
       if (problem !== null) return problem;
     }
-    const limit = await hitLimit(deps, LIMITS_MEDIA.part, await workspaceKey(auth.workspaceId));
-    if (limit.over) return tooMany(LIMITS_MEDIA.part, "sent parts", limit.retryAfterSeconds);
+    // A replace's parts have a count of their own (LIMITS_MEDIA.replacePart), so a bulk replace and new items never hold each other up.
+    const partRule = item.replaces === null ? LIMITS_MEDIA.part : LIMITS_MEDIA.replacePart;
+    const limit = await hitLimit(deps, partRule, await workspaceKey(auth.workspaceId));
+    if (limit.over) return tooMany(partRule, "sent parts", limit.retryAfterSeconds);
 
     return storeClaim(
       deps,
@@ -1349,8 +1374,9 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     const checked = checkImage(data, PREVIEW_RULE);
     if (!checked.ok) return apiError(400, "bad_image", `preview: ${checked.error}`);
     const type = checked.info.type;
-    const limit = await hitLimit(deps, LIMITS_MEDIA.preview, await workspaceKey(auth.workspaceId));
-    if (limit.over) return tooMany(LIMITS_MEDIA.preview, "sent previews", limit.retryAfterSeconds);
+    const previewRule = item.replaces === null ? LIMITS_MEDIA.preview : LIMITS_MEDIA.replacePreview;
+    const limit = await hitLimit(deps, previewRule, await workspaceKey(auth.workspaceId));
+    if (limit.over) return tooMany(previewRule, "sent previews", limit.retryAfterSeconds);
 
     // The claim row is written in one statement with the allowance: its size counts as used
     // from here on (src/usage.ts counts every preview claim), and it is let in when what is
@@ -1465,42 +1491,60 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     // close in the same statement: a replace started after it finds the item closing and is
     // refused (its insert holds the item online), and no commit can swap a file into a closing
     // item, so a deleted item stays deleted.
+    // The statement's own count tells whether a replace was started between the read and the close
+    // (its insert held the item online, so it ran before the close, and the close took it too): the
+    // item's row is always one of the rows, so any more were replaces. After the close no replace can
+    // start, so the read's count and this one together know every replace there is.
+    let closedReplaces = 0;
     if (item.state !== "closing" || item.replaces > 0) {
-      await deps.db.run(`UPDATE media SET state = 'closing' WHERE workspace_id = ? AND (id = ?${withReplaces ? " OR (replaces = ? AND state = 'uploading')" : ""})`, [
+      const closed = await deps.db.run(`UPDATE media SET state = 'closing' WHERE workspace_id = ? AND (id = ?${withReplaces ? " OR (replaces = ? AND state = 'uploading')" : ""})`, [
         auth.workspaceId,
         item.id,
         ...(withReplaces ? [item.id] : []),
       ]);
+      closedReplaces = Math.max(0, closed.changes - 1);
     }
     const pending = () => apiError(500, "cleanup_pending", "the item is deleted, but some of its files could not be removed yet; delete it again to retry");
     // What this request may still spend, after auth (up to 3), the read, the close and the low
-    // storage mail after the answer (2): the item's own clean-up (its addresses, then its files)
-    // and each replace's cost the same, so the request stays within SUBREQUEST_BUDGET.
-    const forgetCost = directObjectsOf(deps) === undefined ? 0 : 3 + FORGET_LIMIT;
-    const ownCost = forgetCost + 3;
+    // storage mail after the answer (2), so the request stays within SUBREQUEST_BUDGET. On object
+    // storage an upload address clean-up (forget) costs 3 + FORGET_LIMIT calls at most, and it is
+    // charged only to an item or replace that has address rows; without any it is two calls for the
+    // item, none for a replace.
+    const direct = directObjectsOf(deps) !== undefined;
+    const forgetCost = (puts: number) => (!direct ? 0 : puts === 1 ? 3 + FORGET_LIMIT : 0);
     let room = SUBREQUEST_BUDGET - 3 - 1 - 1 - 2;
+    let itemPuts = direct ? 1 : 0;
     // Its replaces first, every one of them while the budget holds (one read, then for each its
     // addresses and its files): the item's row is removed only once none is left, so a delete that
     // answers 204 leaves nothing of the item counted, and one cut short answers cleanup_pending and
     // finishes when it is sent again (the item, closing, is still found by it). On a site whose files
-    // are on disk that is ten replaces a request; with object storage one, the worst case of an upload
-    // address clean-up being as long as it is.
-    if (item.replaces > 0) {
+    // are on disk that is ten replaces a request; with object storage as many, but one for each replace
+    // that holds upload addresses.
+    if (item.replaces > 0 || closedReplaces > 0) {
       room -= 1;
-      const fit = Math.floor(room / ownCost);
-      const rows = await deps.db.all<{ id: string }>("SELECT id FROM media WHERE workspace_id = ? AND replaces = ? AND state = 'closing' ORDER BY created_at DESC, id LIMIT ?", [auth.workspaceId, item.id, fit + 1]);
+      const putsOf = (owner: string) =>
+        `EXISTS (SELECT 1 FROM direct_put d WHERE d.workspace_id = m.workspace_id AND d.owner_kind = 'media' AND d.owner_id = ${owner} AND d.removed_at IS NULL)`;
+      const rows = await deps.db.all<{ id: string; puts: number; item_puts: number }>(
+        `SELECT m.id, ${direct ? putsOf("m.id") : "0"} AS puts, ${direct ? putsOf("m.replaces") : "0"} AS item_puts
+           FROM media m WHERE m.workspace_id = ? AND m.replaces = ? AND m.state = 'closing' ORDER BY m.created_at DESC, m.id LIMIT 30`,
+        [auth.workspaceId, item.id],
+      );
+      itemPuts = rows[0]?.item_puts ?? itemPuts;
       let left = rows.length;
-      for (const r of rows.slice(0, fit)) {
-        room -= ownCost;
+      for (const r of rows) {
+        const cost = forgetCost(r.puts) + 3;
+        if (room < cost) break;
+        room -= cost;
         try {
-          if (forgetCost > 0) await forget(deps, auth.workspaceId, { kind: "media", id: r.id });
+          if (r.puts === 1) await forget(deps, auth.workspaceId, { kind: "media", id: r.id });
           if (await removeClosing(deps, auth.workspaceId, r.id)) left -= 1;
         } catch {
           console.error("delete: could not remove a replace of a deleted item; the next delete call retries");
         }
       }
-      if (left > 0 || room < ownCost) return pending();
+      if (left > 0) return pending();
     }
+    if (room < (direct ? (itemPuts === 1 ? 3 + FORGET_LIMIT : 2) : 0) + 3) return pending();
     // Its upload addresses (src/direct-record.ts, src/media-direct.ts): closing, it takes no new
     // one and no write lands for it any more; each one not taken is claimed and its file removed
     // now, and the ones taken are forgotten (their files are its claims', removed just below).

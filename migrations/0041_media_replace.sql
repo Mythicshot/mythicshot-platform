@@ -23,9 +23,13 @@
 -- replacement, no moved claim) and the statements of the versions before it, which never name them,
 -- still run. Nothing is dropped or rebuilt.
 --
--- Rollback: once an item's file has been replaced, do not go back to a version before this one. Such
--- a version looks for a moved claim's object under the item's own id: it answers the item as gone, and
--- when the item is deleted it leaves the item's files behind in storage.
+-- Rollback: once any replace exists, finished or not, do not go back to a version before this one.
+-- Such a version still answers a replaced item's page, but its file, download and preview are broken
+-- (it looks for a moved claim's object under the item's own id); an open replace can never be
+-- committed and is not closed by its item's delete; and its clean-ups leave moved and swapped-out
+-- files in storage. Both must be 0 before going back:
+--   SELECT count(*) FROM media WHERE replaces IS NOT NULL
+--   SELECT count(*) FROM media_object WHERE home IS NOT NULL
 --
 -- The first statement fails on a database that already has this migration (a duplicate column), so a
 -- second application stops before it changes anything.

@@ -95,9 +95,15 @@ export const LIMITS_EMAIL_CHANGE = {
  */
 export const LIMITS_MEDIA = {
   create: { bucket: "media_create", windowMs: 3_600_000, most: 60 },
-  // Replacing an item's file (POST /api/v1/media/:id/replace): its own count, sized for replacing
-  // every stamped upload of a workspace at once after it subscribes, and never taken from the creates.
+  // Replacing an item's file (POST /api/v1/media/:id/replace): counts of its own, never taken from new
+  // items', sized so 600 replaces an hour are reachable (a workspace replacing every stamped upload at
+  // once after it subscribes): the starts; their parts, for clips of the largest default size (27 parts
+  // of 50 MB) each; their previews; and the reports of their parts sent straight to storage, twice the
+  // parts as for new items.
   replace: { bucket: "media_replace", windowMs: 3_600_000, most: 600 },
+  replacePart: { bucket: "media_replace_part", windowMs: 3_600_000, most: 16_200 },
+  replacePreview: { bucket: "media_replace_preview", windowMs: 3_600_000, most: 600 },
+  replaceLanded: { bucket: "media_replace_landed", windowMs: 3_600_000, most: 32_400 },
   part: { bucket: "media_part", windowMs: 3_600_000, most: 2000 },
   preview: { bucket: "media_preview", windowMs: 3_600_000, most: 240 },
   // A part sent straight to storage (src/media-direct.ts): each report that a part was written,
