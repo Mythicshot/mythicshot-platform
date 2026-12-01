@@ -24,7 +24,8 @@ import { createSaver, keyOf, type Answer, type Dropped, type Hold, type ReadResu
 import * as M from "./model.ts";
 import { KEEPALIVE_BUDGET, cardLeft as cardLeftRule, cardTyped, keepalive, pictureStore, publisher, withTimeout, withoutField } from "./rules.ts";
 import { TEXT, chapterItem, editable, limitInput, makeReadOnly, pictureOf, say, stepOfText, thumbItem } from "./view.ts";
-import { CONFLICT, REFUSED, conflictText, controlOf, refusedText } from "./words.ts";
+import { CONFLICT, REFUSED, changesText, conflictText, controlOf, refusedText } from "./words.ts";
+import { createHistory, fieldKey, shortcutOf, typesText } from "./history.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
 type Question = { open(o: Record<string, unknown>): boolean; close(refocus: boolean): void; dismiss(): void; say(text: string): void; isOpen(): boolean };
@@ -110,6 +111,16 @@ const seen = typeof IntersectionObserver === "function"
       }
     }, { rootMargin: "200px" })
   : null;
+/** Undo and Redo (src/editor/history.ts): the author's own edits in this page session, in memory only. */
+const history = createHistory();
+/** Every field's value as the history last saw it, by key: what an edit changed it from. */
+let shadow = new Map<string, unknown>();
+/** An undo or a redo being applied: its edits go to the queue as any edit, but are not recorded again. */
+let replaying = false;
+/** A duplicate on its way: the strip's changes wait for it. */
+let duplicating = false;
+/** Raised by every opening of the Publish dialog, so a late list of changes is not shown in another. */
+let changesRun = 0;
 /** The hint over the picture: one element of the page, moved into each step's frame. */
 let hintEl: HTMLElement | null = null;
 const hint = () => (hintEl ??= $("ed-hint"));
@@ -163,6 +174,7 @@ function open(): Promise<void> {
     published = isPublished(list);
     currentId = all[0].step.id;
     saver = createSaver(tourId, M.snapshotOf(d), hooks);
+    shadowFrom(d);
     $("ed").hidden = false;
     fitTop();
     renderAll();
@@ -190,6 +202,9 @@ function readOnly(why: "plan" | "gone"): void {
   dropTyping();
   publish.cancel();
   makeReadOnly($("ed"), ["ed-rail", "ed-props", "ed-strip", "ed-stage-wrap"].map((id) => $(id)), $<HTMLButtonElement>("ed-publish"));
+  // Nothing more can be saved, so nothing can be undone either; the preview of what was saved stays.
+  history.cut();
+  syncUndo();
   showState();
 }
 
@@ -256,6 +271,8 @@ const hooks = {
     const keepMark = f !== null && f.field === "card" && !lostHere && emptied.has(f.stepId) ? f.stepId : "";
     emptied.clear();
     if (keepMark !== "") emptied.add(keepMark);
+    // The history keeps only what still applies to the draft as read again: no undo puts an old value over another editor's change.
+    historyFrom(d);
     if (why !== "landed" || dropped.length > 0) {
       const text = conflictText(parts);
       say($("ed-message"), text);
@@ -280,6 +297,8 @@ const hooks = {
       }
       if (x.fields.length > 0) M.applyWrite(draft, { target: x.target, body: back });
     }
+    // An edit the site refused, and what was built on it, can no longer be undone.
+    historyFrom(draft);
     const n = x.target.kind === "step" ? M.stepNumber(draft, x.target.stepId) : 0;
     say($("ed-message"), x.target.kind === "steps" || x.error === undefined || x.error === "" ? Dash.failure(null) : refusedText(controlOf(x.target.kind, x.error, x.fields), n));
     renderAll();
@@ -412,6 +431,7 @@ function change(target: Target, body: Record<string, unknown>, opts: { typed?: b
   published = false;
   // A message about an earlier change goes with the next one.
   say($("ed-message"), "");
+  recordEdit(target, body);
   const key = keyOf(target);
   const held = typing.get(key);
   // While the draft is read again, what is typed joins the queue at once, so it is checked against that draft with the rest.
@@ -430,6 +450,104 @@ function change(target: Target, body: Record<string, unknown>, opts: { typed?: b
   }
   saver.add({ target, body, ...(opts.after ? { after: opts.after } : {}), ...(opts.paced ? { paced: true } : {}) });
   showState();
+}
+
+// ---- Undo and Redo ------------------------------------------------------------------------------
+
+const copyOf = <T>(v: T): T => (v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T));
+
+/** The whole value a field has in the page's draft now (a copy), by its target and name; undefined when the step or chapter is not there. */
+function valueNow(t: Target, f: string): unknown {
+  if (draft === null) return undefined;
+  if (t.kind === "steps") return chapterById(t.chapterId)?.steps.map((s) => s.id);
+  if (t.kind === "settings") return copyOf((draft.settings as Record<string, unknown>)[f]);
+  const st = stepById(t.stepId);
+  return st === null ? undefined : copyOf((st as Record<string, unknown>)[f]);
+}
+
+/** The fields an edit changes, by name: a chapter's order is its one field, "steps". */
+const fieldsOf = (t: Target, body: Record<string, unknown>) => (t.kind === "steps" ? ["steps"] : Object.keys(body));
+
+/**
+ * An edit joins the history (src/editor/history.ts) as the whole value of each field it changed,
+ * before (as the history last saw it) and after (as the page's draft has it now: every edit sets
+ * the draft before it is sent). An undo or a redo being applied is not recorded again.
+ */
+function recordEdit(target: Target, body: Record<string, unknown>): void {
+  const before: Record<string, unknown> = {};
+  const after: Record<string, unknown> = {};
+  for (const f of fieldsOf(target, body)) {
+    const k = fieldKey(target, f);
+    const now = valueNow(target, f);
+    before[f] = copyOf(shadow.get(k));
+    after[f] = now;
+    shadow.set(k, copyOf(now));
+  }
+  if (!replaying) history.record(target, before, after, Date.now());
+  syncUndo();
+}
+
+/** Every field's value as the page's draft has it, by key, as the history last saw it. */
+function shadowFrom(d: M.Draft): void {
+  shadow = new Map(M.snapshotOf(d).values);
+}
+
+/** After the draft was read again, or an edit refused: the history keeps what still applies to `d`, and starts again from it. */
+function historyFrom(d: M.Draft): void {
+  history.prune(M.snapshotOf(d).values);
+  shadowFrom(d);
+  syncUndo();
+}
+
+function syncUndo(): void {
+  const off = closed !== "" || saver === null;
+  $<HTMLButtonElement>("ed-undo").disabled = off || !history.canUndo();
+  $<HTMLButtonElement>("ed-redo").disabled = off || !history.canRedo();
+}
+
+/**
+ * Undo or Redo: a new edit that sets each field the entry changed back to its value before (or
+ * again to its value after), through the same queue as any edit, so it is checked against the
+ * draft's revision and can itself meet a conflict. A chapter's order is set back only while it
+ * holds the same steps: an undo never adds or removes a step.
+ */
+function undoRedo(which: "undo" | "redo"): void {
+  if (saver === null || closed !== "" || draft === null || duplicating || removeQ.isOpen() || publishQ?.isOpen()) return;
+  // What is being typed is an edit of its own, and joins the history and the queue first.
+  flushAll();
+  const e = which === "undo" ? history.undo() : history.redo();
+  if (e === null) return syncUndo();
+  replaying = true;
+  try {
+    for (const p of which === "undo" ? [...e.parts].reverse() : e.parts) setValues(p.target, which === "undo" ? p.before : p.after);
+  } finally {
+    replaying = false;
+  }
+  if (!M.allSteps(draft).some((s) => s.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
+  renderAll();
+  syncUndo();
+}
+
+/** Sets fields to values the history kept, as an edit. */
+function setValues(t: Target, values: Record<string, unknown>): void {
+  if (draft === null) return;
+  if (t.kind === "steps") {
+    const ch = chapterById(t.chapterId);
+    const ids = values.steps;
+    const have = ch?.steps.map((s) => s.id) ?? [];
+    if (ch === null || !Array.isArray(ids) || ids.length !== have.length || !ids.every((id) => have.includes(id as string))) return;
+    const byId = new Map(ch.steps.map((s) => [s.id, s]));
+    return setSteps(ch, ids.map((id) => byId.get(id as string) as M.Step));
+  }
+  const body: Record<string, unknown> = {};
+  for (const f of Object.keys(values)) if (values[f] !== undefined) body[f] = copyOf(values[f]);
+  if (Object.keys(body).length === 0) return;
+  if (t.kind === "settings") return editSettings(body as Partial<M.Settings>);
+  const st = stepById(t.stepId);
+  if (st === null) return;
+  emptied.delete(st.id);
+  // A spotlight set again follows the tour's darkening when that is set again too.
+  editStep(st, body as StepChange, body.spotlight !== undefined && body.spotlight !== null ? { after: ["settings"] } : {});
 }
 
 /** Typing merged as the queue merges: the card's parts one level. */

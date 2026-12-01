@@ -21,6 +21,8 @@
 .ed-top .state { color: var(--text-muted); font-size: 13px; }
 .ed-top .state.bad { color: var(--danger-text); }
 .ed-top .sp { flex: 1; }
+/* The Publish dialog's list of changes (card W1c): the mockup's list, held to the dialog. */
+.dialog ul.changes { margin: 8px 0; padding-left: 18px; max-height: 40vh; overflow-y: auto; overflow-wrap: anywhere; }
 .tb { flex: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
 .tb:hover:not(:disabled) { border-color: var(--text-muted); }
 .tb.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }

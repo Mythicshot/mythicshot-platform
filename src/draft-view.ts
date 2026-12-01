@@ -30,11 +30,12 @@
 // workspace's logo in the header and its own stamp (pictures of the tours address that this page
 // may not load) and the trial stamp, which no workspace with the editor has (it needs a paid plan).
 //
-// Only the tour's owner may see it: the same credential check as every draft route, the same answer
-// for another workspace's tour as for none (the tour pages' own not-found page), the paid-plan rule
-// asked only of the caller's own tour. Not signed in goes to /signin as the dashboard's GET / sends
-// a visitor; a workspace without a paid plan goes to the editor page, which says the editor comes
-// with one. Every answer is private, no-store and never indexed (x-robots-tag and the robots meta);
+// Only the tour's owner may see it: a signed-in person's session (the editor opens it in a tab of its
+// own), refused as every draft route refuses (401 without one, a token included; 403 while the terms
+// wait), the same answer for another workspace's tour as for none (the tour pages' own not-found
+// page), the paid-plan rule asked only of the caller's own tour. A workspace without a paid plan
+// goes to the editor page, which says the editor comes with one. Every answer of its own is private,
+// no-store and never indexed (x-robots-tag and the robots meta);
 // it may not be framed, sends no referrer, and its policy allows the player's two files, the bar's
 // stylesheet, the fonts and pictures of this tour's API path alone, and no connection at all.
 import type { Hono } from "hono";
@@ -160,8 +161,15 @@ function liveOf(data: string): Snapshot | null {
 
 // ---- The preview page ----
 
-/** The answers' shared headers: never kept by any cache, never indexed, never framed, no referrer. */
-const PRIVATE = { "cache-control": "private, no-store", "x-robots-tag": "noindex, nofollow", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "x-frame-options": "DENY" } as const;
+/** The answers' shared headers: never kept by any cache, never indexed, never framed, no referrer, a browsing context of its own as the dashboard's pages have. */
+const PRIVATE = {
+  "cache-control": "private, no-store",
+  "x-robots-tag": "noindex, nofollow",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "cross-origin-opener-policy": "same-origin",
+} as const;
 
 /**
  * The preview's policy: the player's two files and the bar's stylesheet, the fonts, and pictures
@@ -223,9 +231,10 @@ export function draftViewRoutes(app: Hono, deps: Deps): void {
   const notFound = () => new Response(NOT_FOUND_HTML, { status: 404, headers: { ...PRIVATE, "content-type": "text/html; charset=utf-8", "content-security-policy": previewCsp(deps.config, null) } });
   const sendTo = (location: string) => new Response(null, { status: 302, headers: { ...PRIVATE, location } });
   app.get("/tours/:id/preview", async (c) => {
-    const auth = await requireAuth(c.req.raw, deps);
-    // Not signed in: to the sign-in page. The terms waiting and any other refusal answer as every draft route does.
-    if (auth instanceof Response) return auth.status === 401 ? sendTo("/signin") : auth;
+    // A signed-in person's session alone, which counts on the app address only: a token, no
+    // credential, the terms waiting and every other refusal answer exactly as the draft routes do.
+    const auth = await requireAuth(c.req.raw, deps, { only: "session" });
+    if (auth instanceof Response) return auth;
     const id = c.req.param("id");
     if (!PREVIEW_PATH.test(new URL(c.req.url).pathname)) return notFound();
     const row = await readTourOf(deps, auth, id);

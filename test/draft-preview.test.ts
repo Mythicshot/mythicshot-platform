@@ -235,7 +235,7 @@ describe("preview: the draft as a viewer would see it", SLOW, () => {
     expect((await preview(deps, sa, fresh.tour_id)).status).toBe(200);
   });
 
-  it("answers another workspace's tour exactly as one that does not exist, sends a visitor to sign in, and a workspace without a paid plan to the editor's lock line", async () => {
+  it("answers another workspace's tour exactly as one that does not exist, refuses anyone but a signed-in person, and sends a workspace without a paid plan to the editor's lock line", async () => {
     const ctx = await setup({ billing: true });
     const { deps, a, b, sa } = ctx;
     const mine = await smallTour(deps, a.token, [1]);
@@ -249,9 +249,11 @@ describe("preview: the draft as a viewer would see it", SLOW, () => {
       expect([...r.headers.entries()]).toEqual([...nobody.headers.entries()]);
     }
     expect(nobody.text).not.toContain(theirs.tour_id);
-    // Not signed in: to the sign-in page, as the dashboard's own GET / sends a visitor.
+    // Not signed in, or a token: refused as every draft route refuses; the preview takes a signed-in person's session alone.
     const out = await preview(deps, null, mine.tour_id);
-    expect([out.status, out.headers.get("location"), out.headers.get("cache-control")]).toEqual([302, "/signin", "private, no-store"]);
+    expect([out.status, out.text]).toEqual([401, '{"error":"unauthorized"}']);
+    const token = await preview(deps, a, mine.tour_id);
+    expect([token.status, token.text]).toEqual([401, '{"error":"unauthorized"}']);
     // A trial: to the editor, which says the editor comes with a paid plan; the draft is not shown.
     await deps.db.run("UPDATE workspace SET billing_trial = 1, storage_allowance_bytes = NULL WHERE id = ?", [a.workspaceId]);
     const trial = await preview(deps, sa, mine.tour_id);

@@ -59,7 +59,78 @@ export const TEXT = {
   label: "Label",
   // NEW: the name of the card's title as it is typed on.
   title: "Title",
+  // NEW: Duplicate on a tour that has as many steps as a tour can publish.
+  tooManySteps: "A tour has at most 400 steps, so this step cannot be copied.",
 } as const;
+
+/**
+ * The Publish dialog's list of changes, from GET /api/v1/tours/{id}/changes (src/draft-view.ts):
+ * `mockup` the mockup's own phrases, the step count and "Not published" the Tours page's, and the
+ * rest NEW, in the mockup's style ("3 steps: text changed", "Tour: accent colour, end card").
+ */
+export const CHANGES = {
+  // The Tours page's (src/dash/tours.ts): a count of steps, and a tour never published.
+  oneStep: "1 step",
+  steps: " steps",
+  notPublished: "Not published",
+  // mockup
+  text: ": text changed",
+  tour: "Tour: ",
+  comma: ", ",
+  // NEW, in the mockup's style.
+  card: ": card changed",
+  pulse: ": pulse moved",
+  spotlight: ": spotlight changed",
+  notes: ": notes changed",
+  settings: ": settings changed",
+  added: " added",
+  removed: " removed",
+  order: "Steps: order changed",
+  chapters: "Chapters: names changed",
+} as const;
+
+/** The tour settings the list names, by the server's names: "accent colour" and "end card" the mockup's own, the rest NEW, the Tour tab's labels in the same style. */
+export const SETTING_NAMES: Readonly<Record<string, string>> = {
+  spotlight_dim: "darken",
+  "theme.card_style": "card style",
+  "theme.accent": "accent colour",
+  "theme.hotspot": "hotspot",
+  "theme.backdrop": "backdrop",
+  "theme.progress_bar": "progress bar",
+  "theme.spotlight_soft": "soft edge",
+  zoom: "zoom",
+  cover: "cover card",
+  cta: "always-on button",
+  end: "end card",
+  autoplay: "autoplay",
+};
+
+const STEP_KINDS = ["text", "card", "pulse", "spotlight", "notes", "settings"] as const;
+
+/**
+ * The list's lines for an answer of GET /api/v1/tours/{id}/changes, or null when the answer is not
+ * of its shape: "Not published" for a tour never published; else one line per kind of step change
+ * ("3 steps: text changed"), the steps added and removed ("1 step removed"), the order, the
+ * chapters' names, and the tour's settings on one line ("Tour: accent colour, end card"). None for
+ * a published tour with nothing changed.
+ */
+export function changesText(data: unknown): string[] | null {
+  const o = data !== null && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+  const steps = o !== null && o.steps !== null && typeof o.steps === "object" ? (o.steps as Record<string, unknown>) : null;
+  if (o === null || typeof o.published !== "boolean" || steps === null || !Array.isArray(o.tour)) return null;
+  if (!o.published) return [CHANGES.notPublished];
+  const count = (n: number) => (n === 1 ? CHANGES.oneStep : n + CHANGES.steps);
+  const n = (k: string) => (typeof steps[k] === "number" && Number.isSafeInteger(steps[k]) && (steps[k] as number) > 0 ? (steps[k] as number) : 0);
+  const out: string[] = [];
+  for (const k of STEP_KINDS) if (n(k) > 0) out.push(count(n(k)) + CHANGES[k]);
+  if (n("added") > 0) out.push(count(n("added")) + CHANGES.added);
+  if (n("removed") > 0) out.push(count(n("removed")) + CHANGES.removed);
+  if (o.order === true) out.push(CHANGES.order);
+  if (o.chapters === true) out.push(CHANGES.chapters);
+  const names = (o.tour as unknown[]).flatMap((t) => (typeof t === "string" && Object.hasOwn(SETTING_NAMES, t) ? [SETTING_NAMES[t]] : []));
+  if (names.length > 0) out.push(CHANGES.tour + names.join(CHANGES.comma));
+  return out;
+}
 
 /** NEW: a conflict (the draft changed elsewhere): the draft was read again, the changes kept that still could be, and what could not, named. */
 export const CONFLICT = {
@@ -73,6 +144,8 @@ export const CONFLICT = {
   order: "the order of the steps",
   // NEW: a removal that lost a conflict ("the removal of step 2").
   removal: "the removal of step ",
+  // NEW: a duplicate that met a conflict ("the copy of step 2").
+  copy: "the copy of step ",
   and: " and ",
   comma: ", ",
 } as const;

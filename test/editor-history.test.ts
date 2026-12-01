@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { MAX_ENTRIES, MERGE_MS, createHistory, fieldKey, shortcutOf, typesText } from "../src/editor/history.ts";
 import type { Target } from "../src/editor/queue.ts";
+import { changesText } from "../src/editor/words.ts";
 
 const S1 = `st_${"1".repeat(24)}`;
 const S2 = `st_${"2".repeat(24)}`;
@@ -172,6 +173,33 @@ describe("history: what cuts it", () => {
     h.record(order, { steps: [S1, S2] }, { steps: [S2, S1] }, 5000);
     expect(h.prune(new Map<string, unknown>([[fieldKey(step(S1), "zoom"), true], [fieldKey(order, "steps"), [S2, S1]]]))).toBe(0);
     expect(h.size().undo).toBe(2);
+  });
+});
+
+describe("the Publish dialog's list of changes, in words", () => {
+  const none = { text: 0, card: 0, pulse: 0, spotlight: 0, notes: 0, settings: 0, added: 0, removed: 0 };
+  it("says the mockup's phrases, one line per kind, the step counts as the Tours page writes them, and the tour's settings on one line", () => {
+    expect(changesText({ published: true, steps: { ...none, text: 3 }, order: false, chapters: false, tour: ["theme.accent", "end"] })).toEqual(["3 steps: text changed", "Tour: accent colour, end card"]);
+    expect(changesText({ published: true, steps: { text: 1, card: 2, pulse: 1, spotlight: 4, notes: 1, settings: 2, added: 1, removed: 2 }, order: true, chapters: true, tour: ["spotlight_dim", "cta"] })).toEqual([
+      "1 step: text changed",
+      "2 steps: card changed",
+      "1 step: pulse moved",
+      "4 steps: spotlight changed",
+      "1 step: notes changed",
+      "2 steps: settings changed",
+      "1 step added",
+      "2 steps removed",
+      "Steps: order changed",
+      "Chapters: names changed",
+      "Tour: darken, always-on button",
+    ]);
+  });
+
+  it("a tour never published says so; nothing changed lists nothing; an answer of another shape, or a setting it does not know, is not shown", () => {
+    expect(changesText({ published: false, steps: none, order: false, chapters: false, tour: [] })).toEqual(["Not published"]);
+    expect(changesText({ published: true, steps: none, order: false, chapters: false, tour: [] })).toEqual([]);
+    for (const bad of [null, [], "x", { published: "yes", steps: none, tour: [] }, { published: true, tour: [] }, { published: true, steps: none }]) expect(changesText(bad), JSON.stringify(bad)).toBeNull();
+    expect(changesText({ published: true, steps: { ...none, text: -1, card: 1.5, notes: "2" }, order: "yes", chapters: 1, tour: ["__proto__", "theme.accent", 7] })).toEqual(["Tour: accent colour"]);
   });
 });
 

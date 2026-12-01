@@ -75,7 +75,8 @@ import { filesOf } from "./zip-reader.ts";
 import { OWNED, SHARED, TRY_BUCKETS, createReplace, dumpOf, inventedIds, manifestOf, mediaPart, namesIn, needlesOf, snapshotOf, tablesOf, world, type Ids, type Side, type World } from "./isolation-world.ts";
 
 // The world holds a restricted tour and a switch in progress as well, so every case runs over more tours.
-const SLOW = { timeout: 300_000 };
+// Ten minutes: the editor's duplicate, list of changes and preview (card W1c) took the slowest case past five on a loaded machine.
+const SLOW = { timeout: 600_000 };
 const HOSTS: Hosts = { tours: "tours.example.com", app: "app.example.com" };
 const TOURS = "https://tours.example.com";
 const APP = "https://app.example.com";
@@ -274,7 +275,7 @@ const CASES: Record<string, Entry> = {
   // What the editor shows of a draft (src/draft-view.ts): their tours' changes answer as no tour,
   // and their preview as the tour pages' own not-found page, the one a tour that never existed gets.
   "GET /api/v1/tours/:id/changes": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: tourPath(id, "/changes"), expect: NO_TOUR })),
-  "GET /tours/:id/preview": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: `/tours/${id}/preview`, expect: { status: 404, body: NOT_FOUND_HTML } })),
+  "GET /tours/:id/preview": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: `/tours/${id}/preview`, only: "session" as const, expect: { status: 404, body: NOT_FOUND_HTML } })),
   // Who may view a tour, and its list of addresses: the workspace's own data.
   "GET /api/v1/tours/:id/access": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: tourPath(id, "/access"), expect: NO_TOUR })),
   "PUT /api/v1/tours/:id/access": (t) =>

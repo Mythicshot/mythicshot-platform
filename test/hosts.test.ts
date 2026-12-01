@@ -228,8 +228,8 @@ const ROWS: Record<string, Row> = {
   "GET /tours/:id/edit": page(`/tours/tour_${"0".repeat(24)}/edit`),
   "GET /dash/editor.js": page("/dash/editor.js"),
   "GET /dash/editor.css": page("/dash/editor.css"),
-  // The editor's preview of a draft (src/draft-view.ts): on the app address only, where the session lives; without one, to the sign-in page.
-  "GET /tours/:id/preview": { method: "GET", path: `/tours/${TOUR}/preview`, one: 302, tours: 404, app: 302, unknown: 421, img: 404 },
+  // The editor's preview of a draft (src/draft-view.ts): a session alone, on the app address only, where the session lives.
+  "GET /tours/:id/preview": session("GET", `/tours/${TOUR}/preview`, 401),
   "GET /dash/preview.css": page("/dash/preview.css"),
   "GET /dash/dash.css": page("/dash/dash.css"),
   "GET /dash/dash.js": page("/dash/dash.js"),
@@ -328,7 +328,7 @@ const DASH_KEYS = KEYS.filter((k) => /^GET \/(?:images|gifs|tours|tours\/:id\/ed
 const BRAND_EVERY_KEYS = KEYS.filter((k) => HOST_RULES[k] === "every");
 const BRAND_APP_KEYS = KEYS.filter((k) => k === "GET /dash/mark.svg" || k.startsWith("GET /dash/wordmark-"));
 const ROOT_KEY = "GET /";
-/** The editor's preview of a draft: a page of the app address that reads the session, so it sends a visitor without one to the sign-in page. */
+/** The editor's preview of a draft: a page of the app address that takes a session alone, refused without one as the session's routes are. */
 const PREVIEW_KEY = "GET /tours/:id/preview";
 const PLAYER_KEY = KEYS.find((k) => k.startsWith("GET /:file"))!;
 const DOCS_PAGE_KEY = "GET /docs";
@@ -504,9 +504,9 @@ describe("the host-routing matrix", () => {
       expect(answers["GET /p/:name"].text).toBe(NOT_FOUND);
       expect(answers["GET /p/:name"].headers.get("content-type")).toBe("application/json");
       expect(answers[PLAYER_KEY].headers.get("content-type")).toBe("text/javascript; charset=utf-8");
-      for (const key of KEYS) if (key !== ROOT_KEY && key !== PREVIEW_KEY) expect(answers[key].headers.get("location"), key).toBeNull();
+      for (const key of KEYS) if (key !== ROOT_KEY) expect(answers[key].headers.get("location"), key).toBeNull();
       expect(answers[ROOT_KEY].headers.get("location")).toBe("/signin");
-      expect(answers[PREVIEW_KEY].headers.get("location")).toBe("/signin");
+      expect(answers[PREVIEW_KEY].text).toBe('{"error":"unauthorized"}');
     }
     expect(await count(deps, "workspace")).toBe(0);
   });
@@ -550,8 +550,9 @@ describe("the host-routing matrix", () => {
       expect(answers[key].status, key).toBe(200);
       expect(answers[key].headers.get("location"), key).toBeNull();
     }
-    // GET / and the preview send a browser without a session cookie to the sign-in page, on this address.
-    expect([answers[PREVIEW_KEY].status, answers[PREVIEW_KEY].headers.get("location")]).toEqual([302, "/signin"]);
+    // The preview refuses a request without a session, as the session's routes do.
+    expect([answers[PREVIEW_KEY].status, answers[PREVIEW_KEY].text]).toEqual([401, '{"error":"unauthorized"}']);
+    // GET / sends a browser without a session cookie to the sign-in page, on this address.
     expect([answers[ROOT_KEY].status, answers[ROOT_KEY].headers.get("location"), answers[ROOT_KEY].calls]).toEqual([302, "/signin", 0]);
     expect(await count(deps, "workspace")).toBe(0);
   });

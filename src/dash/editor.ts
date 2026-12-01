@@ -4,7 +4,9 @@
 // draft requests (src/draft.ts): the card's text and where it points and sits, the pulse, the
 // spotlight, text and bubble notes, each step's zoom and "continue on a click anywhere", the whole
 // tour's look, zoom and spotlight, cover card, always-on button, end card and autoplay, reordering
-// and removing steps, and "Publish changes" through the existing publish.
+// and removing steps, and "Publish changes" through the existing publish; card W1c adds Undo and
+// Redo, Preview (the draft in the player, src/draft-view.ts, in a tab of its own), Duplicate, and
+// the list of changes in the Publish dialog.
 //
 // The page is a dashboard page (src/dash/shell.ts): the top bar and the session through the
 // shared script, the same anti-forgery header on every change, the same headers but its own
@@ -88,6 +90,10 @@ export const EDITOR_WORDS = {
   moveOn: "Move on by itself",
   copyAll: "Copy to all steps",
   removeStep: "Remove step",
+  undo: "Undo",
+  redo: "Redo",
+  preview: "Preview",
+  duplicate: "Duplicate",
   publishTitle: "Publish these changes?",
   publishText: "Viewers see the new version as soon as you publish. The link and any embeds stay the same.",
   keepEditing: "Keep editing",
@@ -168,6 +174,9 @@ const EDITOR_MAIN = `  <p class="message ed-message" id="ed-message" role="statu
       <span class="state" id="ed-state" role="status" aria-live="polite"></span>
       <button type="button" class="tb ghost" id="ed-retry" hidden></button>
       <span class="sp"></span>
+      <button type="button" class="tb ghost" id="ed-undo" aria-keyshortcuts="Control+Z Meta+Z" disabled>${w(W.undo)}</button>
+      <button type="button" class="tb ghost" id="ed-redo" aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" disabled>${w(W.redo)}</button>
+      <button type="button" class="tb" id="ed-preview">${w(W.preview)}</button>
       <button type="button" class="tb primary" id="ed-publish">${w(W.publish)}</button>
     </div>
     <div class="rail" id="ed-rail">
@@ -194,6 +203,7 @@ ${TOUR_PANEL}
       <ol class="ths" id="ed-thumbs"></ol>
       <span class="sp"></span>
       <button type="button" class="tb ghost" id="ed-copy">${w(W.copyAll)}</button>
+      <button type="button" class="tb ghost" id="ed-duplicate">${w(W.duplicate)}</button>
       <button type="button" class="tb ghost" id="ed-remove">${w(W.removeStep)}</button>
     </div>
   </div>
@@ -201,6 +211,7 @@ ${TOUR_PANEL}
     <div class="dialog" id="publish-box" aria-modal="true" aria-labelledby="publish-title" aria-describedby="publish-text">
       <h2 id="publish-title" tabindex="-1">${w(W.publishTitle)}</h2>
       <p class="sub" id="publish-text">${w(W.publishText)}</p>
+      <ul class="changes" id="publish-list" aria-labelledby="publish-title" hidden></ul>
       <p class="message" id="publish-message" role="status" aria-live="polite" hidden></p>
       <div class="two">
         <button type="button" class="btn quiet" id="publish-keep">${w(W.keepEditing)}</button>
