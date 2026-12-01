@@ -54,6 +54,7 @@ import { allowanceSqlOf } from "./billing-rules.ts";
 import { beforeBrandToo } from "./brand-db.ts";
 import { DIRECT_UPLOAD_BYTES_SQL, beforeDirectToo, directMediaBytesSql, withoutDirectBytes } from "./direct-record.ts";
 import { at0041 } from "./media-replace.ts";
+import { isBeforeHidden } from "./hidden.ts";
 
 /** The line shown when STORAGE_ALLOWANCE_BYTES cannot be used. It never repeats the value. */
 const BAD_SETTING = "STORAGE_ALLOWANCE_BYTES is not a number of bytes. Write digits only, such as 1073741824, or leave it out for no limit.";
@@ -99,6 +100,10 @@ const LOGOS = `((SELECT coalesce(sum(t.logo_bytes), 0) FROM tour t WHERE t.works
  * src/direct-record.ts). One call on a database with both; more only on one without.
  */
 export function beforeBrandBytes<T>(sql: string, run: (sql: string) => Promise<T>): Promise<T> {
+  return withoutPendingToo(sql, (text) => beforeBrandBytesOf(text, run));
+}
+
+function beforeBrandBytesOf<T>(sql: string, run: (sql: string) => Promise<T>): Promise<T> {
   const withBrand = (text: string) =>
     beforeBrandToo(
       () => run(text),
@@ -109,8 +114,25 @@ export function beforeBrandBytes<T>(sql: string, run: (sql: string) => Promise<T
     () => withBrand(withoutDirectBytes(sql)),
   );
 }
-// The open uploads' reservations, and the upload addresses of uploads that are closing or gone (src/direct-record.ts).
-const UPLOADS = `((SELECT coalesce(sum(u.reserved_bytes), 0) FROM upload u WHERE u.workspace_id = p.ws AND u.closing_at IS NULL) + ${DIRECT_UPLOAD_BYTES_SQL})`;
+/**
+ * The pictures the web editor is storing right now (migration 0042, src/draft-picture.ts): each one's
+ * size on its row, counted until the row goes (its change's batch takes it, or the clean-up with the
+ * file of a request that was cut off). One distinct piece of text, so that on a database 0042 has not
+ * reached a statement can be made again with it as 0 (beforeBrandBytes, withoutPendingToo).
+ */
+export const PENDING_PICTURE_BYTES_SQL = "(SELECT coalesce(sum(pr.pending_bytes), 0) FROM replaced_object pr JOIN tour pt ON pt.id = pr.tour_id WHERE pt.workspace_id = p.ws AND pr.pending_bytes IS NOT NULL)";
+// The open uploads' reservations, the upload addresses of uploads that are closing or gone (src/direct-record.ts), and the pictures being stored.
+const UPLOADS = `((SELECT coalesce(sum(u.reserved_bytes), 0) FROM upload u WHERE u.workspace_id = p.ws AND u.closing_at IS NULL) + ${DIRECT_UPLOAD_BYTES_SQL} + ${PENDING_PICTURE_BYTES_SQL})`;
+
+/** Runs a statement holding PENDING_PICTURE_BYTES_SQL, and on a database migration 0042 has not reached once more with it as 0. */
+export async function withoutPendingToo<T>(sql: string, run: (sql: string) => Promise<T>): Promise<T> {
+  try {
+    return await run(sql);
+  } catch (err) {
+    if (!isBeforeHidden(err)) throw err;
+    return run(sql.split(PENDING_PICTURE_BYTES_SQL).join("0"));
+  }
+}
 /**
  * Which of an item's claim rows (`o`, of media_object) count beside its declared bytes:
  * every claim that is not current, and the current preview (n = -1). The current parts are

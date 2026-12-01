@@ -54,8 +54,8 @@
 import type { Hono } from "hono";
 import { newId, requireAuth } from "./auth.ts";
 import { cropOk, cropPoint, cropStep, type Crop } from "./crop.ts";
-import { beforeRecordedToo, fieldsOf, guard, guarded, notDone, overLimit, planRefusal, readDraft, stepCols, type DraftStep, type StepCols } from "./draft.ts";
-import { HIDDEN_ADD_SQL, isBeforeHidden } from "./hidden.ts";
+import { beforeRecordedToo, fieldsOf, guard, guarded, notDone, overLimit, pictureId, planRefusal, readDraft, stepCols, type DraftStep, type StepCols } from "./draft.ts";
+import { HIDDEN_ADD_SQL, hiddenToo, isBeforeHidden } from "./hidden.ts";
 import { apiError, json, readCapped } from "./http.ts";
 import { parseStepFields, type Point } from "./manifest.ts";
 import { stepKey } from "./object-keys.ts";
@@ -157,9 +157,13 @@ async function noRoom(deps: Deps, ws: string, delta: number): Promise<Response |
 async function store(deps: Deps, ws: string, tourId: string, data: Uint8Array, info: ImageInfo): Promise<string | Response> {
   // Step number 000, which no upload gives: the list of changes tells a picture the editor made by it (src/draft-view.ts).
   const key = stepKey(newId("up"), 0, info.type);
-  const marked = await deps.db.run(
-    "INSERT INTO replaced_object (tour_id, image_key, draft_version, created_at) SELECT t.id, ?, t.draft_version, ? FROM tour t WHERE t.id = ? AND t.workspace_id = ?",
-    [key, deps.now() + PENDING_PICTURE_MS, tourId, ws],
+  // The row carries the file's size, which counts against the allowance until the row goes (src/usage.ts);
+  // on a database migration 0042 has not reached, the row without it, as a replaced picture's.
+  const marked = await hiddenToo((has) =>
+    deps.db.run(
+      `INSERT INTO replaced_object (tour_id, image_key, draft_version, created_at${has ? ", pending_bytes" : ""}) SELECT t.id, ?, t.draft_version, ?${has ? ", ?" : ""} FROM tour t WHERE t.id = ? AND t.workspace_id = ?`,
+      [key, deps.now() + PENDING_PICTURE_MS, ...(has ? [data.byteLength] : []), tourId, ws],
+    ),
   );
   if (marked.changes !== 1) return noSuchTour();
   try {
@@ -168,8 +172,17 @@ async function store(deps: Deps, ws: string, tourId: string, data: Uint8Array, i
     await forgetStored(deps, ws, tourId, key);
     throw err;
   }
+  // A tour deleted while the file was being written: its delete may have missed the row, so the file goes now.
+  const still = await deps.db.first<{ x: number }>("SELECT 1 AS x FROM tour WHERE id = ? AND workspace_id = ?", [tourId, ws]);
+  if (still === null) {
+    await forgetStored(deps, ws, tourId, key);
+    return noSuchTour();
+  }
   return key;
 }
+
+/** How long before its time the row of a file being stored stops letting its change land: a change cut that fine is refused, never raced with the clean-up. */
+export const PENDING_MARGIN_MS = 60_000;
 
 /** A stored picture no step came to name: its file, then its row. Housekeeping: a failure leaves the row, and the clean-up takes both later. */
 async function forgetStored(deps: Deps, ws: string, tourId: string, key: string): Promise<void> {
@@ -181,24 +194,36 @@ async function forgetStored(deps: Deps, ws: string, tourId: string, key: string)
   }
 }
 
-/** The statements every picture change's batch starts with: the guard, the row of the new file still there and still ahead, and the room. */
+/**
+ * The statements every picture change's batch starts with: the guard, the row of the new file still
+ * there and more than PENDING_MARGIN_MS ahead, that row gone (so its size is no longer counted), and
+ * the room.
+ */
 function head(deps: Deps, ws: string, tourId: string, revision: number, key: string, delta: number, room: string | null): Stmt[] {
   const now = deps.now();
   const stmts: Stmt[] = [
     guard(ws, tourId, revision, now),
     {
       sql: "UPDATE tour SET draft_version = CASE WHEN EXISTS (SELECT 1 FROM replaced_object r WHERE r.tour_id = tour.id AND r.image_key = ? AND r.created_at > ?) THEN draft_version END WHERE id = ? AND workspace_id = ?",
-      params: [key, now, tourId, ws],
+      params: [key, now + PENDING_MARGIN_MS, tourId, ws],
     },
+    { sql: `DELETE FROM replaced_object WHERE image_key = ? AND ${OWNED}`, params: [key, tourId, ws] },
   ];
   if (delta > 0 && room !== null) stmts.push({ sql: room, params: roomStatement(deps, ws, tourId, delta).params });
-  stmts.push({ sql: `DELETE FROM replaced_object WHERE image_key = ? AND ${OWNED}`, params: [key, tourId, ws] });
   return stmts;
 }
 
-/** The chapter's pictures no longer all carry the stamp (migration 0038); left out on a database before it. */
-const unstamped = (ws: string, tourId: string, chapterId: string, stamped: boolean): Stmt[] =>
-  stamped ? [{ sql: `UPDATE chapter SET stamped = 0 WHERE id = ? AND ${OWNED}`, params: [chapterId, tourId, ws] }] : [];
+/** The pictures of every chapter that has a step of `ids` (a JSON list) no longer all carry the stamp (migration 0038); left out on a database before it. */
+const unstamped = (ws: string, tourId: string, ids: string, stamped: boolean): Stmt[] =>
+  stamped
+    ? [{ sql: `UPDATE chapter SET stamped = 0 WHERE id IN (SELECT chapter_id FROM step WHERE tour_id = ? AND id IN (SELECT value FROM json_each(?))) AND ${OWNED}`, params: [tourId, ids, tourId, ws] }]
+    : [];
+
+/** A publish of the tour in progress is cancelled, as an access switch cancels one: its rows retired and due now, its job dropped, so it never commits. */
+const cancelPublish = (ws: string, tourId: string, now: number): Stmt[] => [
+  { sql: `UPDATE public_object SET state = 'retired', delete_after = ? WHERE state = 'pending' AND ${OWNED}`, params: [now, tourId, ws] },
+  { sql: `DELETE FROM publish_job WHERE ${OWNED}`, params: [tourId, ws] },
+];
 
 /**
  * A change's batch, with the database's optional columns as far as it has them: the stamp flag (0038),
@@ -315,7 +340,11 @@ export function pictureRoutes(app: Hono, deps: Deps): void {
           params: [oldKey, now, tourId, ws, oldKey, ids],
         },
       );
-      if (hiding) stmts.push({ sql: `UPDATE tour SET hidden_keys = ${HIDDEN_ADD_SQL} WHERE id = ? AND workspace_id = ?`, params: [JSON.stringify([oldKey]), tourId, ws] });
+      if (hiding) {
+        stmts.push({ sql: `UPDATE tour SET hidden_keys = ${HIDDEN_ADD_SQL} WHERE id = ? AND workspace_id = ?`, params: [JSON.stringify([oldKey]), tourId, ws] });
+        // A publish begun before this change copies from the original: it is cancelled, so it can never put it live.
+        stmts.push(...cancelPublish(ws, tourId, now));
+      }
       const picture = [key, info.type, info.width, info.height, data.byteLength, q.sha256];
       if (crop === null) {
         stmts.push({ sql: `UPDATE step SET image_key = ?, image_type = ?, width = ?, height = ?, bytes = ?, sha256 = ? WHERE id IN (SELECT value FROM json_each(?)) AND ${OWNED}`, params: [...picture, ids, tourId, ws] });
@@ -328,7 +357,7 @@ export function pictureRoutes(app: Hono, deps: Deps): void {
           });
         }
       }
-      stmts.push(...unstamped(ws, tourId, chapterId, stamped));
+      stmts.push(...unstamped(ws, tourId, ids, stamped));
       return stmts;
     };
     let done: "done" | "changed" | "gone";
@@ -351,10 +380,13 @@ export function pictureRoutes(app: Hono, deps: Deps): void {
     const draft = await readDraft(deps, auth, tourId);
     if (draft === null) return noSuchTour();
     const byId = new Map(draft.chapters.flatMap((ch) => ch.steps.map((s) => [s.id, s] as const)));
-    const steps = affected.map((s) => byId.get(s.id));
-    // Made, but a change made by someone else in the moment after it already removed a step: read again.
-    if (steps.some((s) => s === undefined)) return changed();
-    return json(200, { revision: q.revision + 1, steps: steps as DraftStep[] });
+    // Made: the steps that took the picture and still exist (a change made by someone else in the moment
+    // after it may already have removed one), never a refusal for a change that was made.
+    const steps = affected.flatMap((s) => {
+      const st = byId.get(s.id);
+      return st === undefined ? [] : [st];
+    });
+    return json(200, { revision: q.revision + 1, steps: steps satisfies DraftStep[] });
   });
 
   // Add a step from a picture. 2 calls for the credential, 1 read, 1 for the plan, 1 for the room, 1
@@ -405,7 +437,7 @@ export function pictureRoutes(app: Hono, deps: Deps): void {
               SELECT ?, t.id, ?, ?, ?, ?, ?, ?, ?, '[]', ? FROM tour t WHERE t.id = ? AND t.workspace_id = ?`,
         params: [newIdOf, chapterId, position, key, info.type, info.width, info.height, data.byteLength, q.sha256, tourId, ws],
       });
-      stmts.push(...unstamped(ws, tourId, chapterId, stamped));
+      stmts.push(...unstamped(ws, tourId, JSON.stringify([newIdOf]), stamped));
       return stmts;
     };
     const done = await runChange((stamped, _recorded, room) => guarded(deps, ws, tourId, statements(stamped, room)), roomSql);
@@ -419,7 +451,15 @@ export function pictureRoutes(app: Hono, deps: Deps): void {
     if (draft === null) return noSuchTour();
     const chapter = draft.chapters.find((ch) => ch.id === chapterId);
     const step = chapter?.steps.find((s) => s.id === newIdOf);
-    if (chapter === undefined || step === undefined) return changed();
+    // Made, but removed by someone else in the moment after (with its chapter, perhaps): the step as it was
+    // made, and the chapter as it is now; never a refusal for a change that was made.
+    if (chapter === undefined || step === undefined) {
+      const made: DraftStep = {
+        id: newIdOf, width: info.width, height: info.height, image: `/api/v1/tours/${tourId}/steps/${newIdOf}/image`, picture: pictureId(key),
+        recorded_click: null, click: null, spotlight: null, notes: [], card: null, advance: "hotspot", zoom: null,
+      };
+      return json(201, { revision: q.revision + 1, step: made, chapter: chapter ?? { id: chapterId, title: "", steps: [] } });
+    }
     return json(201, { revision: q.revision + 1, step, chapter });
   });
 }

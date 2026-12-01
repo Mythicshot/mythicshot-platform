@@ -84,7 +84,9 @@ describe("migration 0042", () => {
         const after = await dump();
         for (const row of after.tour as Json[]) expect(row.hidden_keys).toBeNull();
         expect((after.tour as Json[]).map(({ hidden_keys: _h, ...rest }) => rest)).toEqual(old.tour);
-        for (const n of Object.keys(old)) if (n !== "tour") expect(after[n], n).toEqual(old[n]);
+        for (const row of after.replaced_object as Json[]) expect(row.pending_bytes).toBeNull();
+        expect((after.replaced_object as Json[]).map(({ pending_bytes: _p, ...rest }) => rest)).toEqual(old.replaced_object);
+        for (const n of Object.keys(old)) if (n !== "tour" && n !== "replaced_object") expect(after[n], n).toEqual(old[n]);
         expect(Object.keys(after)).toEqual(Object.keys(old));
 
         // After it: hiding works, and the next publish retires the original's live file with no grace.
@@ -101,6 +103,7 @@ describe("migration 0042", () => {
 
         // Only a JSON list.
         for (const v of ["not json", '{"a":1}', '"x"']) await expect(db.run("UPDATE tour SET hidden_keys = ? WHERE id = ?", [v, t.tour_id]), v).rejects.toThrow(/CHECK constraint failed/);
+        await expect(db.run("INSERT INTO replaced_object (tour_id, image_key, draft_version, created_at, pending_bytes) VALUES (?, 'k', 1, 1, -1)", [t.tour_id])).rejects.toThrow(/CHECK constraint failed/);
 
         expect(await migrate(db, upTo)).toEqual([]);
         const sql = await readFile(join(MIGRATIONS_DIR, NAME), "utf8");
@@ -115,13 +118,14 @@ describe("migration 0042", () => {
     }
   });
 
-  it("is plain and additive: one nullable column and nothing else", async () => {
+  it("is plain and additive: two nullable columns and nothing else", async () => {
     const sql = (await readFile(join(MIGRATIONS_DIR, NAME), "utf8"))
       .split("\n")
       .filter((l) => !l.trimStart().startsWith("--"))
       .join("\n");
     expect([...sql.matchAll(/\bALTER TABLE (\w+) ADD COLUMN (\w+) TEXT\b/g)].map((m) => `${m[1]}.${m[2]}`)).toEqual(["tour.hidden_keys"]);
-    expect([...sql.matchAll(/\bALTER\b/g)]).toHaveLength(1);
+    expect([...sql.matchAll(/\bALTER TABLE (\w+) ADD COLUMN (\w+) INTEGER\b/g)].map((m) => `${m[1]}.${m[2]}`)).toEqual(["replaced_object.pending_bytes"]);
+    expect([...sql.matchAll(/\bALTER\b/g)]).toHaveLength(2);
     expect(sql).not.toMatch(/\b(DROP|RENAME|DELETE|INSERT|UPDATE|VIEW|TRIGGER|CREATE TABLE|INDEX|NOT NULL|DEFAULT)\b/i);
   });
 });

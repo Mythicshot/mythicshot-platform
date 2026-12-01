@@ -550,11 +550,12 @@ function schemas(): Record<string, Schema> {
       },
       "The whole tour's settings: the darkening of a spotlight, the look (card style, accent colour, hotspot, progress bar, backdrop, soft spotlight edge), the zoom, the cover card, the always-on button (cta), the end card and autoplay.",
     ),
-    DraftStep: object(["id", "width", "height", "image", "recorded_click", "click", "spotlight", "notes", "card", "advance", "zoom"], {
+    DraftStep: object(["id", "width", "height", "image", "picture", "recorded_click", "click", "spotlight", "notes", "card", "advance", "zoom"], {
       id: { type: "string", pattern: "^st_[0-9a-f]{24}$", description: "The step's id. It stays the same through every change made here; a replace of its chapter gives the chapter new steps." },
       width: whole("The picture's width in pixels.", 1),
       height: whole("The picture's height in pixels.", 1),
       image: { type: "string", pattern: "^/api/v1/tours/tour_[0-9a-f]{24}/steps/st_[0-9a-f]{24}/image$", description: "The address of the draft picture, a path to put after the server address. It answers only the same workspace's token or session, and is never kept by a cache." },
+      picture: { type: "string", pattern: "^[0-9a-f]{16}$", description: "Which picture the step shows: the same for steps that share one picture file (a duplicate), and new whenever the step's picture is replaced. It tells nothing else about the picture." },
       recorded_click: { ...orNull(ref("DraftPoint")), description: "The click the upload gave for this step. No change made with these requests alters it, so sending it as click puts the pulse back where the step was clicked. null for a step whose upload gave no click." },
       click: { ...orNull(ref("DraftPoint")), description: "Where the pulse is: where the step was clicked, unless it was moved. null for a step with no click." },
       spotlight: orNull(ref("DraftBox")),
@@ -583,7 +584,7 @@ function schemas(): Record<string, Schema> {
     StepDuplicated: object(["revision", "step", "chapter"], { revision: whole("The tour's revision now."), step: ref("DraftStep"), chapter: ref("DraftChapter") }),
     PictureReplaced: object(["revision", "steps"], {
       revision: whole("The tour's revision now."),
-      steps: { type: "array", minItems: 1, items: ref("DraftStep"), description: "Every step that took the new picture, as it is now: the step named first, then, for a change that hides or crops, each other step that showed the same file (a duplicate), in the tour's order." },
+      steps: { type: "array", items: ref("DraftStep"), description: "Every step that took the new picture, as it is now: the step named first (unless another change removed it in the moment after this one landed), then, for a change that hides or crops, each other step that showed the same file (a duplicate), in the tour's order." },
     }),
     StepAdded: object(["revision", "step", "chapter"], { revision: whole("The tour's revision now."), step: ref("DraftStep"), chapter: ref("DraftChapter") }),
     DraftChanges: object(
@@ -1947,7 +1948,7 @@ function paths(): OpenApiDoc["paths"] {
         parameters: [tourId, stepId],
         requestBody: { required: true, content: image },
         responses: {
-          "200": answer("Done: every step that took the new picture, with the new revision.", ref("PictureReplaced")),
+          "200": answer("Done: every step that took the new picture and still exists, with the new revision. A step removed by another change in the moment after this one landed is left out.", ref("PictureReplaced")),
           "400": refusal("bad_request: the query holds another name, or revision, sha256, hide or crop is not as described, or the crop is not inside the picture. bad_image: the body is not a PNG or JPEG within the limits, its SHA-256 is not the sha256 sent, or its size is not the crop's. Nothing was changed.", "bad_request", "bad_image"),
           "401": UNAUTHORIZED,
           "402": refusal("Only on a site with billing. editor_not_in_plan: the workspace has no paid plan. subscription_ended: its subscription could not be confirmed, so it is read-only for now. Nothing was changed.", "editor_not_in_plan", "subscription_ended"),

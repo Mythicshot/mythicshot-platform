@@ -49,6 +49,7 @@ import { AUDIT_KEEP_SETTING, AUDIT_TRIM_SETTING, HOLD_NOT_HELD, NODE_MAX_BATCHES
 import { billingSweep, clearClaim, clearClaimLine, sweepLines, youngWarningClaims } from "../billing-sweep.ts";
 import { clearStorageClaim, clearStorageClaimLine, storageSweep, storageSweepLines, youngStorageClaims } from "../storage-alert.ts";
 import { mediaHousekeeping } from "../media.ts";
+import { replacedHousekeeping } from "../replace.ts";
 import type { Mailer } from "../mail.ts";
 import { recordingMailer } from "../mail-record.ts";
 import { monitorLines, runMonitor, underRunLock } from "../monitor.ts";
@@ -926,6 +927,8 @@ async function storageRun(dryRun: boolean, db: NodeDb, config: Config, env: Node
     } catch {
       console.error("storage sweep: the shared items' clean-up could not run; the next run tries again");
     }
+    // And the tours' replaced pictures of every workspace (src/replace.ts); it never throws.
+    await replacedHousekeeping(deps, () => true, 100);
   }
   return { code: 0, counts: storageCounts(summary) };
 }

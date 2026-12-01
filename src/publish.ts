@@ -88,7 +88,7 @@ import { legacySettings, safeUrl, type Autoplay, type Box, type Card, type Cover
 import { isNotNullViolation, isUniqueViolation, type Deps, type FileStore, type Stmt } from "./ports.ts";
 import { ACCESS_BODY_BYTES, creationAccess, hasAccessFields, isRestricted, type AccessBody } from "./viewing.ts";
 import { beforeStampedToo } from "./stamped.ts";
-import { HIDDEN_PRUNE_SQL, hiddenSourceSql, hiddenToo } from "./hidden.ts";
+import { HIDDEN_PRUNE_SQL, hiddenToo, tourHidesSql } from "./hidden.ts";
 
 export type SnapshotStep = {
   id: string;
@@ -663,12 +663,16 @@ function commitStatements(auth: Auth, tourId: string, publishId: string, justCop
       params: [tourId, RESTRICTED_STUB, now, publishId, publishId, publishId, publishId, tourId, publishId, tourId, keyList(justCopied), tourId, auth.workspaceId, tourId],
     },
     // The previous version's files retire, but for those the new version keeps: they stay named by their live rows, so no clean-up ever reaches them.
-    // With `hidden` (migration 0042, src/hidden.ts) a file copied from a picture the web editor hid retires with no grace: unreachable at once.
+    // With `hidden` (migration 0042, src/hidden.ts): while the tour's list of hidden pictures holds anything, every old file
+    // retires with no grace, and every file an earlier publish retired becomes due now: no copy of a hidden original stays served.
     {
       sql: `INSERT INTO public_object (image_key, tour_id, publish_id, state, created_at, delete_after)
-            SELECT image_key, tour_id, ?, 'retired', ?, ${hidden ? `CASE WHEN ${hiddenSourceSql("snapshot_object")} THEN ? ELSE ? END` : "?"} FROM snapshot_object WHERE tour_id = ? AND image_key NOT IN (${kept})`,
+            SELECT image_key, tour_id, ?, 'retired', ?, ${hidden ? `CASE WHEN ${tourHidesSql("snapshot_object.tour_id")} THEN ? ELSE ? END` : "?"} FROM snapshot_object WHERE tour_id = ? AND image_key NOT IN (${kept})`,
       params: [publishId, now, ...(hidden ? [now] : []), now + graceMs, tourId, publishId, tourId],
     },
+    ...(hidden
+      ? [{ sql: `UPDATE public_object SET delete_after = ? WHERE tour_id = ? AND state = 'retired' AND delete_after > ? AND ${tourHidesSql("public_object.tour_id")}`, params: [now, tourId, now] }]
+      : []),
     { sql: `DELETE FROM snapshot_object WHERE tour_id = ? AND image_key NOT IN (${kept})`, params: [tourId, publishId, tourId] },
     {
       sql: "INSERT INTO snapshot_object (tour_id, image_key, source_key, source_sha256) SELECT tour_id, image_key, source_key, source_sha256 FROM public_object WHERE publish_id = ? AND state = 'pending' AND tour_id = ?",

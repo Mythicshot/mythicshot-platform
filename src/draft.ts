@@ -111,7 +111,21 @@ const CLOSED_REMOVED = 2;
  * which no change made here alters, so "where I clicked" can put the pulse (`click`) back on it;
  * null for a step whose upload gave no click, and on a database that migration has not reached.
  */
-export type DraftStep = { id: string; width: number; height: number; image: string; recorded_click: Point | null } & StepFields;
+export type DraftStep = { id: string; width: number; height: number; image: string; picture: string; recorded_click: Point | null } & StepFields;
+
+/**
+ * A step's picture as the editor tells pictures apart (card W3): 16 hex characters made one way from
+ * the picture's draft key, the same for steps that share one file and new whenever a step's picture is
+ * replaced. Never the key itself, which is never answered.
+ */
+export function pictureId(key: string): string {
+  let h = 0xcbf29ce484222325n;
+  for (const ch of "demo-platform picture:" + key) {
+    h ^= BigInt(ch.codePointAt(0) as number);
+    h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return h.toString(16).padStart(16, "0");
+}
 export type DraftChapter = { id: string; title: string; steps: DraftStep[] };
 /** `logo_image` is the app's own address for the tour's draft logo (GET /api/v1/tours/:id/logo, src/tours.ts), null when it has none. */
 export type Draft = { revision: number; title: string; logo: "logo.png" | "logo.jpg" | null; logo_image: string | null; settings: TourSettings; chapters: DraftChapter[] };
@@ -143,10 +157,10 @@ function parse<T>(text: string | null): T | null {
 type TourCols = { spotlight_dim: number | null; theme: string | null; t_zoom: string | null; cover: string | null; cta: string | null; end_card: string | null; autoplay: string | null; logo_key: string | null; logo_type: "png" | "jpg" | null };
 const TOUR_COLS = "t.spotlight_dim, t.theme, t.zoom AS t_zoom, t.cover, t.cta, t.end_card, t.autoplay, t.logo_key, t.logo_type";
 /** A step's columns a draft read takes. */
-export type StepCols = { s_id: string | null; width: number; height: number; click_x: number | null; click_y: number | null; recorded_x: number | null; recorded_y: number | null; spotlight: string | null; notes: string | null; card: string | null; advance: string | null; s_zoom: number | null };
+export type StepCols = { s_id: string | null; s_key: string | null; width: number; height: number; click_x: number | null; click_y: number | null; recorded_x: number | null; recorded_y: number | null; spotlight: string | null; notes: string | null; card: string | null; advance: string | null; s_zoom: number | null };
 /** The step's columns; `recorded` false, on a database migration 0039 has not reached, reads its recorded click as null (beforeRecordedToo). */
 export const stepCols = (recorded: boolean) =>
-  `s.id AS s_id, s.width, s.height, s.click_x, s.click_y, ${recorded ? "s.recorded_x, s.recorded_y" : "NULL AS recorded_x, NULL AS recorded_y"}, s.spotlight, s.notes, s.card, s.advance, s.zoom AS s_zoom`;
+  `s.id AS s_id, s.image_key AS s_key, s.width, s.height, s.click_x, s.click_y, ${recorded ? "s.recorded_x, s.recorded_y" : "NULL AS recorded_x, NULL AS recorded_y"}, s.spotlight, s.notes, s.card, s.advance, s.zoom AS s_zoom`;
 
 const BEFORE_RECORDED = /(?:(?:^|: )no such column: (?:s\.)?recorded_[xy])(?:$|:| at offset |\s)/;
 
@@ -198,6 +212,7 @@ export const stepOf = (tourId: string, s: StepCols & { s_id: string }): DraftSte
   width: s.width,
   height: s.height,
   image: imagePath(tourId, s.s_id),
+  picture: pictureId(s.s_key ?? ""),
   recorded_click: s.recorded_x === null || s.recorded_y === null ? null : { x: s.recorded_x, y: s.recorded_y },
   ...fieldsOf(s),
 });

@@ -121,7 +121,8 @@ describe("replace a step's picture", SLOW, () => {
     const r = await replacePicture(deps, a, t.tour_id, s1.id, pic, { revision: carded.json.revision });
     expect(r.status, r.text).toBe(200);
     expect(r.json.revision).toBe(carded.json.revision + 1);
-    expect(r.json.steps).toEqual([{ ...before, width: 80, height: 40 }]);
+    expect(r.json.steps).toEqual([{ ...before, width: 80, height: 40, picture: r.json.steps[0].picture }]);
+    expect(r.json.steps[0].picture).not.toBe(before.picture);
     const row = (await rowOf(deps, s1.id))!;
     expect(row).toEqual({ image_key: row.image_key, image_type: "jpg", width: 80, height: 40, bytes: 300, sha256: await sha256Hex(pic) });
     expect(row.image_key).toMatch(/^u\/up_[0-9a-f]{24}\/step-000\.jpg$/);
@@ -456,7 +457,7 @@ describe("add a step from a picture", SLOW, () => {
     const r = await addStep(deps, a, t.tour_id, t.chapter_id, pic, { revision: d.revision, after: s1 });
     expect(r.status, r.text).toBe(201);
     const made = r.json.step as Json;
-    expect(made).toEqual({ id: made.id, width: 100, height: 50, image: `/api/v1/tours/${t.tour_id}/steps/${made.id}/image`, recorded_click: null, click: null, spotlight: null, notes: [], card: null, advance: "hotspot", zoom: null });
+    expect(made).toEqual({ id: made.id, width: 100, height: 50, image: `/api/v1/tours/${t.tour_id}/steps/${made.id}/image`, picture: expect.stringMatching(/^[0-9a-f]{16}$/), recorded_click: null, click: null, spotlight: null, notes: [], card: null, advance: "hotspot", zoom: null });
     expect(r.json.revision).toBe(d.revision + 1);
     expect(r.json.chapter.steps.map((s: Json) => s.id)).toEqual([s1, made.id, s2]);
     expect((await send(deps, "GET", made.image, opts(a))).bytes).toEqual(pic);

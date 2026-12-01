@@ -367,6 +367,36 @@ export async function clearReplaced(deps: Deps, workspaceId: string, tourId: str
   }
 }
 
+/** Workspaces whose replaced pictures one scheduled pass removes on the Worker (three calls each); later passes take the rest. */
+export const REPLACED_SWEEP_WORKSPACES = 3;
+
+/**
+ * The scheduled pass's share of the replaced pictures' clean-up (src/scheduled.ts, and the hosting's
+ * storage sweep): a page of due files for each of up to `max` workspaces that have any, whatever
+ * workspace asks for nothing meanwhile. Among them the files of a picture the web editor was storing
+ * when its request was cut off, once their moment has passed (src/draft-picture.ts). One call to find
+ * them, then three per workspace while `room` allows. Housekeeping: never throws. Answers the files removed.
+ */
+export async function replacedHousekeeping(deps: Deps, room: (cost: number) => boolean, max = REPLACED_SWEEP_WORKSPACES): Promise<number> {
+  if (!room(1)) return 0;
+  let removed = 0;
+  try {
+    const rows = await deps.db.all<{ ws: string }>(
+      `SELECT DISTINCT t.workspace_id AS ws FROM replaced_object r JOIN tour t ON t.id = r.tour_id
+        WHERE r.created_at <= ? AND NOT EXISTS (SELECT 1 FROM publish_job j WHERE j.tour_id = r.tour_id AND j.draft_version < r.draft_version)
+        ORDER BY t.workspace_id LIMIT ?`,
+      [deps.now(), max],
+    );
+    for (const r of rows) {
+      if (!room(3)) break;
+      removed += await clearReplaced(deps, r.ws, null);
+    }
+  } catch {
+    console.error("replace: the scheduled clean-up of replaced pictures could not run; the next run tries again");
+  }
+  return removed;
+}
+
 /**
  * True for the error of a statement naming chapter.uploaded_at on a database migration 0019
  * has not reached (a build started before its migration ran): a commit then runs again

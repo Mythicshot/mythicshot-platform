@@ -152,6 +152,8 @@ export function picturesChanged(live: Snapshot, pictures: readonly DraftPicture[
   const from = new Map(sources.map((o) => [o.image_key, o]));
   let steps = 0;
   let bytes = 0;
+  // A file two steps share is copied once per step, but weighs what it weighs once.
+  const counted = new Set<string>();
   for (const p of pictures) {
     const image = liveImage.get(p.id);
     if (image === undefined) continue;
@@ -159,7 +161,8 @@ export function picturesChanged(live: Snapshot, pictures: readonly DraftPicture[
     const changed = src === undefined || src.source_key === null || src.source_sha256 === null ? isEditorPicture(p.image_key) : src.source_key !== p.image_key || src.source_sha256 !== p.sha256;
     if (changed) {
       steps++;
-      bytes += p.bytes;
+      if (!counted.has(p.image_key)) bytes += p.bytes;
+      counted.add(p.image_key);
     }
   }
   return { steps, bytes };

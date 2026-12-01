@@ -23,6 +23,7 @@ import { directObjectsOf, type Deps } from "./ports.ts";
 import { removalSwitchedOn } from "./removal-rules.ts";
 import { storageSweep, storageSweepLines, type StorageSweepSummary } from "./storage-alert.ts";
 import { mediaHousekeeping } from "./media.ts";
+import { replacedHousekeeping } from "./replace.ts";
 
 export type ScheduledOptions = {
   /** BILLING_REMOVAL as the Worker's vars hold it (removalSwitchedOn). */
@@ -113,6 +114,9 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
         } catch {
           error("storage sweep: the shared items' clean-up could not run; the next run tries again");
         }
+        // And the tours' replaced pictures of every workspace (src/replace.ts), a few workspaces a pass: among
+        // them the files the web editor was storing when its request was cut off. It never throws.
+        await replacedHousekeeping(meter.deps, (cost) => used() + cost + CALLS_KEPT + reserved <= SUBREQUEST_BUDGET);
       }
       return s;
     },
