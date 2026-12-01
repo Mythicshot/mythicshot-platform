@@ -153,6 +153,7 @@ const theirItems = (t: Ids): [string, string][] => [
   ["their online clip", t.media.clip],
   ["their unfinished item", t.media.uploading],
   ["their restricted image", t.media.restricted],
+  ["their open replace of their image's file", t.media.replacing],
 ];
 /** Each of the other workspace's tours, in every state a tour can be in. */
 const theirTours = (t: Ids): [string, string][] => [
@@ -290,6 +291,7 @@ const CASES: Record<string, Entry> = {
     { what: "a part number their unfinished item does not have", method: "PUT", path: mediaPath(t.media.uploading, "/parts/1"), bytes: mediaPart(t.pictures.media, t.fill), expect: NO_ITEM },
     { what: "the part of their online image", method: "PUT", path: mediaPath(t.media.image, "/parts/0"), bytes: mediaPart(t.pictures.media, t.fill), expect: NO_ITEM },
     { what: "the part of their online clip", method: "PUT", path: mediaPath(t.media.clip, "/parts/0"), bytes: mediaPart(t.pictures.media, t.fill), expect: NO_ITEM },
+    { what: "the part their open replace still waits for, with bytes it would accept", method: "PUT", path: mediaPath(t.media.replacing, "/parts/0"), bytes: mediaPart(t.pictures.media, t.fill), expect: NO_ITEM },
   ],
   // A part sent straight to storage (src/media-direct.ts): their items answer as no item, before
   // anything else is read; their address id named for the caller's own item finds nothing.
@@ -298,29 +300,35 @@ const CASES: Record<string, Entry> = {
     { what: "an address for a part number their unfinished item does not have", method: "POST", path: mediaPath(t.media.uploading, "/parts/1/address"), json: { bytes: t.pictures.media.bytes, sha256: "ab".repeat(32) }, expect: NO_ITEM },
     { what: "an address for the part of their online image", method: "POST", path: mediaPath(t.media.image, "/parts/0/address"), json: { bytes: t.pictures.media.bytes, sha256: "ab".repeat(32) }, expect: NO_ITEM },
     { what: "an address for the part of their online clip", method: "POST", path: mediaPath(t.media.clip, "/parts/0/address"), json: { bytes: t.pictures.media.bytes, sha256: "ab".repeat(32) }, expect: NO_ITEM },
+    { what: "an address for the part their open replace still waits for", method: "POST", path: mediaPath(t.media.replacing, "/parts/0/address"), json: { bytes: t.pictures.media.bytes, sha256: "ab".repeat(32) }, expect: NO_ITEM },
   ],
   "POST /api/v1/media/:id/parts/:n/landed": (t, m) => [
     { what: "their unfinished item's part, with their own address id", method: "POST", path: mediaPath(t.media.uploading, "/parts/0/landed"), json: { address_id: t.mediaPut }, expect: NO_ITEM },
     { what: "their online image's part, with their address id", method: "POST", path: mediaPath(t.media.image, "/parts/0/landed"), json: { address_id: t.mediaPut }, expect: NO_ITEM },
+    { what: "their open replace's part, with their address id", method: "POST", path: mediaPath(t.media.replacing, "/parts/0/landed"), json: { address_id: t.mediaPut }, expect: NO_ITEM },
     { what: "their address id, named for the part of the caller's own online image", method: "POST", path: mediaPath(m.media.image, "/parts/0/landed"), json: { address_id: t.mediaPut }, field: "address_id", expect: ALREADY_ONLINE },
   ],
   "PUT /api/v1/media/:id/preview": (t) => [
     { what: "a preview for their unfinished item", method: "PUT", path: mediaPath(t.media.uploading, "/preview"), bytes: logoPng(), expect: NO_ITEM },
     { what: "a preview for their online image", method: "PUT", path: mediaPath(t.media.image, "/preview"), bytes: logoPng(), expect: NO_ITEM },
+    { what: "a preview for their open replace", method: "PUT", path: mediaPath(t.media.replacing, "/preview"), bytes: logoPng(), expect: NO_ITEM },
   ],
   "POST /api/v1/media/:id/commit": (t) => [
     { what: "their unfinished item, which its owner could commit", method: "POST", path: mediaPath(t.media.uploading, "/commit"), expect: NO_ITEM },
     { what: "their online image, whose commit answers its owner again", method: "POST", path: mediaPath(t.media.image, "/commit"), expect: NO_ITEM },
+    { what: "their open replace, whose commit would swap their image's file", method: "POST", path: mediaPath(t.media.replacing, "/commit"), expect: NO_ITEM },
   ],
   "DELETE /api/v1/media/:id": (t) => [
     { what: "their unfinished item", method: "DELETE", path: mediaPath(t.media.uploading), expect: NO_ITEM },
     { what: "their online image", method: "DELETE", path: mediaPath(t.media.image), expect: NO_ITEM },
     { what: "their online clip", method: "DELETE", path: mediaPath(t.media.clip), expect: NO_ITEM },
+    { what: "their open replace", method: "DELETE", path: mediaPath(t.media.replacing), expect: NO_ITEM },
   ],
   "GET /api/v1/media/:id": (t) => [
     { what: "their online image", method: "GET", path: mediaPath(t.media.image), expect: NO_ITEM },
     { what: "their online clip", method: "GET", path: mediaPath(t.media.clip), expect: NO_ITEM },
     { what: "their unfinished item", method: "GET", path: mediaPath(t.media.uploading), expect: NO_ITEM },
+    { what: "their open replace", method: "GET", path: mediaPath(t.media.replacing), expect: NO_ITEM },
   ],
   "PATCH /api/v1/tokens/:id": (t) => theirTokens(t).map(([what, id]) => ({ what, method: "PATCH", path: `/api/v1/tokens/${id}`, json: { name: "Taken over" }, only: "session" as const, expect: NO_TOKEN })),
   "DELETE /api/v1/tokens/:id": (t) => theirTokens(t).map(([what, id]) => ({ what, method: "DELETE", path: `/api/v1/tokens/${id}`, only: "session" as const, expect: NO_TOKEN })),
@@ -328,6 +336,10 @@ const CASES: Record<string, Entry> = {
     { what: "the preview of their online image", method: "GET", path: mediaPath(t.media.image, "/preview"), expect: NO_ITEM },
     { what: "the preview of their unfinished item", method: "GET", path: mediaPath(t.media.uploading, "/preview"), expect: NO_ITEM },
   ],
+  // Replacing an item's file (Plan 7d, card P7): every item of theirs answers as one that never
+  // existed, with a body that would be accepted for the caller's own, and so does their open replace.
+  "POST /api/v1/media/:id/replace": (t) =>
+    theirItems(t).map(([what, id]) => ({ what, method: "POST", path: mediaPath(id, "/replace"), json: { content_type: "image/png", ...t.pictures.media }, expect: NO_ITEM })),
 };
 
 /** A create for the open upload's own pictures, into `target`. */

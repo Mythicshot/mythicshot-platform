@@ -136,7 +136,7 @@ describe("an item's life", () => {
     expect(p.headers.get("content-type")).toBe("image/png");
     expect(p.headers.get("x-content-type-options")).toBe("nosniff");
     expect(p.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
-    expect(p.headers.get("cache-control")).toBe("private, max-age=3600");
+    expect(p.headers.get("cache-control")).toBe("private, no-cache");
   });
 
   it("a clip of several parts: every part but the last is 2,000,000 bytes, and the size and duration of an MP4 are as declared", async () => {

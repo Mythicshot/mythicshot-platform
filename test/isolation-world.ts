@@ -75,7 +75,7 @@ export type Ids = {
   /** An open upload that replaces the draft tour's chapter: step 1 reused, step 2 not sent. */
   replaceUpload: string;
   /** Shared items: an online image (with a preview), an online clip, and an unfinished image (its part and preview sent); each with its link id. */
-  media: { image: string; clip: string; uploading: string; imageLink: string; clipLink: string; uploadingLink: string; restricted: string; restrictedLink: string };
+  media: { image: string; clip: string; uploading: string; imageLink: string; clipLink: string; uploadingLink: string; restricted: string; restrictedLink: string; replacing: string };
   /**
    * The manifest steps of the two open uploads and of the draft chapter as it is now, and
    * the declared shape of the unfinished item, to build pictures that would be accepted.
@@ -184,7 +184,7 @@ export function inventedIds(like?: Ids): Ids {
     switching: { ...tour(), publicName: name(), movedName: name() },
     upload: newId("up"),
     replaceUpload: newId("up"),
-    media: { image: newId("med"), clip: newId("med"), uploading: newId("med"), imageLink: newLinkId(), clipLink: newLinkId(), uploadingLink: newLinkId(), restricted: newId("med"), restrictedLink: newLinkId() },
+    media: { image: newId("med"), clip: newId("med"), uploading: newId("med"), imageLink: newLinkId(), clipLink: newLinkId(), uploadingLink: newLinkId(), restricted: newId("med"), restrictedLink: newLinkId(), replacing: newId("med") },
     pictures: like?.pictures ?? {
       upload: manifestOf(s.upload, "x", true).steps,
       replaceUpload: manifestOf(s.openReplace, "x").steps,
@@ -377,6 +377,9 @@ async function side(deps: Deps, name: string, base: number, fill: number, admin:
     "restricting an item",
   );
   deps.config = config;
+  // An open replace of the online image's file (Plan 7d, card P7): its own upload, of the unfinished
+  // item's shape, nothing sent yet, so a part of that shape would be accepted from its owner.
+  const replacing = must(await send(deps, "POST", `/api/v1/media/${image.id}/replace`, { token, body: JSON.stringify({ content_type: "image/png", ...mediaSpec }), headers: JSON_HEADERS }), 201, "an open replace of an item's file");
 
   const tourIds = async (t: { tour_id: string; chapter_id: string }): Promise<TourIds & { sha256: string[] }> => {
     const { slug, draft_version: revision } = await need(deps.db.first<{ slug: string; draft_version: number }>("SELECT slug, draft_version FROM tour WHERE id = ?", [t.tour_id]), "tour");
@@ -416,7 +419,7 @@ async function side(deps: Deps, name: string, base: number, fill: number, admin:
     },
     upload,
     replaceUpload: second.json.upload_id,
-    media: { image: image.id, clip: clip.id, uploading: unfinished.id, imageLink: image.link, clipLink: clip.link, uploadingLink: unfinished.link, restricted: shut.id, restrictedLink: shut.link },
+    media: { image: image.id, clip: clip.id, uploading: unfinished.id, imageLink: image.link, clipLink: clip.link, uploadingLink: unfinished.link, restricted: shut.id, restrictedLink: shut.link, replacing: replacing.json.id },
     pictures: { upload: uploading.steps, replaceUpload: openReplace.steps, draft: replaced.steps, media: mediaSpec },
     fill,
     session: "",

@@ -77,6 +77,7 @@ const GATE: Record<string, Entry> = {
   "POST /api/v1/media/:id/parts/:n/address": held("POST", `/api/v1/media/${MEDIA}/parts/0/address`, { bytes: 100, sha256: "a".repeat(64) }),
   "POST /api/v1/media/:id/parts/:n/landed": held("POST", `/api/v1/media/${MEDIA}/parts/0/landed`, { address_id: `put_${"0".repeat(24)}` }),
   "PUT /api/v1/media/:id/preview": held("PUT", `/api/v1/media/${MEDIA}/preview`),
+  "POST /api/v1/media/:id/replace": held("POST", `/api/v1/media/${MEDIA}/replace`, { content_type: "image/png", bytes: 100, width: 8, height: 8 }),
   "POST /api/v1/media/:id/commit": held("POST", `/api/v1/media/${MEDIA}/commit`),
   "DELETE /api/v1/media/:id": held("DELETE", `/api/v1/media/${MEDIA}`),
   "GET /api/v1/media": held("GET", "/api/v1/media?kind=image"),
