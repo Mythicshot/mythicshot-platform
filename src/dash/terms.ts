@@ -357,3 +357,22 @@ export const TERMS_JS = `(function () {
   load(false);
 })();
 `;
+
+/** The agreement's navigation in TERMS_JS, exactly as built. */
+const AGREED = `      if (res.status === 204) { location.replace(next()); return; }`;
+
+/**
+ * The terms screen's script on a site with SIGNUP_NEXT_URL (src/signup.ts): the same, and when agreeing
+ * answers 200 with where to go (a new account a sign-up made, once; the server takes it from the setting
+ * alone), a plain navigation there. TERMS_JS itself is served when unset.
+ */
+export const TERMS_JS_NEXT = (() => {
+  const at = TERMS_JS.indexOf(AGREED);
+  if (at < 0 || TERMS_JS.indexOf(AGREED, at + 1) >= 0) throw new Error("terms page: the agreement's navigation is not where it was");
+  return (
+    TERMS_JS.slice(0, at + AGREED.length) +
+    `
+      if (res.status === 200 && res.data !== null && typeof res.data === "object" && typeof res.data.next === "string" && res.data.next !== "") { location.assign(res.data.next); return; }` +
+    TERMS_JS.slice(at + AGREED.length)
+  );
+})();

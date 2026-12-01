@@ -1607,6 +1607,24 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     for (let i = 0; i < 30; i++) await check({ code: dead }, { app: network });
     refused(await check({ code: dead }, { app: network }), 429, "rate_limited");
     refused(await complete({ code: dead, username: "someone" }, { app: network }), 429, "rate_limited");
+
+    // With SIGNUP_NEXT_URL: on a site without terms the making names where to go; with terms, agreeing does, once.
+    const next = "https://www.example.com/download/windows";
+    for (const terms of [false, true]) {
+      const site2 = await makeDeps({ siteHost: "tours.example.com", signup: { dailyLimit: 200 }, signupNextUrl: next });
+      site2.deps.now = () => 1_800_000_000_000;
+      const api2 = client(site2.deps);
+      await seedAccount(site2.deps, { admin: true, username: "boss" });
+      if (terms) await site2.deps.db.run("INSERT INTO terms_version (id, seq, title, version_label, points, links, body, sha256, published_at) VALUES (?, 1, 'Terms', 'v1', '[]', '[]', 'Terms.', ?, ?)", ["trm_" + "0".repeat(24), "a".repeat(64), 1]);
+      expect((await api2.call("POST", "/api/v1/signin/request", { app: own(), body: JSON.stringify({ email: "landing@example.com" }), headers: page })).json).toEqual({ ok: true });
+      const landingCode = (site2.mail.sent.at(-1)?.text.match(/dpn_[0-9a-f]{40}/) ?? [""])[0];
+      const made2 = await api2.call("POST", "/api/v1/signup/complete", { app: own(), body: JSON.stringify({ code: landingCode, username: "landing" }), headers: page });
+      expect(made2.json).toEqual(terms ? { ok: true } : { ok: true, next });
+      if (!terms) continue;
+      const secret = /^__Host-dp_session=(dps_[0-9a-f]{64});/.exec(made2.headers.get("set-cookie") ?? "")![1];
+      const agreed = await api2.call("POST", "/api/v1/terms/agree", { body: JSON.stringify({ terms: "trm_" + "0".repeat(24) }), headers: { "content-type": JSON_TYPE, origin: SITE, cookie: `${SESSION_COOKIE}=${secret}`, "x-csrf-token": await csrfFor(secret) } });
+      expect([agreed.status, agreed.json]).toEqual([200, { next }]);
+    }
   });
 
   it("every answer of a visitor proving an address is as documented", async () => {

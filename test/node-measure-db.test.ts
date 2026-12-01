@@ -242,6 +242,7 @@ describe("the fill", () => {
   const STAYS_NULL = new Set([
     "tour.end_text", "tour.end_button_label", "tour.end_button_url", // the version 1 end card, before end_card JSON
     "tour.access_set_by", // set only when a token states the access at a first publish over the API
+    "session.first_landing", // set only on the session a sign-up made with SIGNUP_NEXT_URL and terms, until it agrees to them (migration 0046)
     "chapter.description", "chapter.revision", "chapter.replaced_version", "chapter.replaced_from", // set by a replace of a chapter
     "step.caption", // the version 1 caption; no current writer
     "replaced_object.pending_bytes", // a picture the web editor is storing at this very moment (migration 0042)

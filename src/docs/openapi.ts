@@ -1048,6 +1048,8 @@ function schemas(): Record<string, Schema> {
       code: { type: "string", pattern: "^dpn_[0-9a-f]{40}$", description: "The code of the sign-up link, the part after # in its address." },
       username: { type: "string", description: "The username the person chooses, by the rule of accepting an invite. It cannot be changed later." },
     }),
+    SignupMade: object(["ok"], { ok: { type: "boolean", const: true }, next: { type: "string", description: "Only on a site with SIGNUP_NEXT_URL and no terms: the operator's configured address, where the new account goes once. Never anything taken from a request." } }, "The account is made."),
+    TermsAgreedNext: object(["next"], { next: { type: "string", description: "The operator's configured SIGNUP_NEXT_URL, where the new account goes once. Never anything taken from a request." } }, "Agreed, and where a new account goes first."),
     SignupFound: object(
       ["email", "expires_at"],
       {
@@ -2616,7 +2618,7 @@ function paths(): OpenApiDoc["paths"] {
         security: [],
         requestBody: { required: true, content: json(ref("SignupComplete")) },
         responses: {
-          "200": { ...answer("The account is made, and this browser is signed in to it.", ref("Ok")), headers: setCookie("The session cookie: host-only, Secure, HttpOnly and SameSite=Lax.") },
+          "200": { ...answer("The account is made, and this browser is signed in to it. On a site with SIGNUP_NEXT_URL and no terms to agree to, next is that address, where the page goes once; with terms, agreeing to them answers it instead.", ref("SignupMade")), headers: setCookie("The session cookie: host-only, Secure, HttpOnly and SameSite=Lax.") },
           "400": refusal("bad_request: the body is not a JSON object sent as application/json. credentials_not_allowed: the request carries a token. bad_username: the username breaks the rule. reserved_username: the username is one the site holds back. A link that cannot be used answers 404 whatever the username.", "bad_request", "credentials_not_allowed", "bad_username", "reserved_username"),
           "403": refusal("bad_origin: the request did not come from a page of this address. network_unknown: the site cannot tell which network the request comes from (behind a proxy, its operator sets CLIENT_ADDRESS_HEADER); nothing was looked at.", "bad_origin", "network_unknown"),
           "404": refusal("The link cannot be used: unknown, already used or expired. They cannot be told apart.", "signup_invalid"),
@@ -2777,6 +2779,7 @@ function paths(): OpenApiDoc["paths"] {
         requestBody: { required: true, content: json(ref("TermsAgree")) },
         responses: {
           "204": empty("Agreed: from now on the session works as before."),
+          "200": answer("Agreed, by a new account a sign-up made on a site with SIGNUP_NEXT_URL: next is where it goes, once. The agreement is recorded first; any later agreement answers 204.", ref("TermsAgreedNext")),
           "400": refusal("The body is not a JSON object with the one field terms, an id of a version's shape.", "bad_request"),
           "401": UNAUTHORIZED,
           "403": SESSION_CHANGE_REFUSED,

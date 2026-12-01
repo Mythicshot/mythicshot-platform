@@ -784,7 +784,10 @@ nano ~/apps/tours-config.env
 ```text
 SIGNUP=open
 SIGNUP_DAILY_LIMIT=200
+SIGNUP_NEXT_URL=<the page new accounts go to first, such as your download page>
 ```
+
+`SIGNUP_NEXT_URL` is optional: the address beginning with https that a brand-new account lands on once; leave the line out to keep the dashboard.
 
 2. Restart the app, so that it reads the new lines.
 

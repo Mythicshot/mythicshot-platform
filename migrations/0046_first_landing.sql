@@ -1,0 +1,13 @@
+-- Open sign-up's first landing (the SIGNUP_NEXT_URL setting, src/signup.ts): where a brand-new account
+-- made by sign-up goes once, right after it agrees to the site's terms.
+--
+-- session.first_landing: 1 on the session a sign-up made, on a site with SIGNUP_NEXT_URL set and terms
+-- to agree to, until agreeing to them answers the configured address once (POST /api/v1/terms/agree),
+-- which clears it in the same request; null on every other session. It holds no address: the
+-- destination is only ever the setting, never anything stored from a request.
+--
+-- Additive only: one column with no default but null, so the version before this one, which never
+-- names it, still runs on a database that has it (it then sends such an account to the dashboard, as
+-- before). The statement fails on a database that already has this migration, so a second application
+-- stops before it changes anything.
+ALTER TABLE session ADD COLUMN first_landing INTEGER CHECK (first_landing IS NULL OR first_landing = 1);

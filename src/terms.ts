@@ -49,6 +49,7 @@ import { httpsAddressFrom } from "./https-address.ts";
 import { isNotNullViolation, type Deps } from "./ports.ts";
 import { csrfFor, readSessionCookie } from "./sessions.ts";
 import { ownJsonBody } from "./signin.ts";
+import { firstLanding } from "./signup.ts";
 
 /** The caps of a terms file, all checked by parseTerms. Characters are Unicode code points. */
 export const TERMS_LIMITS = {
@@ -564,7 +565,13 @@ export function termsRoutes(app: Hono, deps: Deps): void {
       );
     const before = await state();
     if (before === null || before.current !== shown) return apiError(409, "terms_changed", TERMS_DETAILS.changed);
-    if (before.agreed === 1) return noContent();
+    // Agreed: 204, or once, for a new account a sign-up made on a site with SIGNUP_NEXT_URL, 200 with
+    // where it goes first (firstLanding, src/signup.ts), the agreement recorded before the answer.
+    const agreed = async (): Promise<Response> => {
+      const next = await firstLanding(deps, auth.session!.id);
+      return next === null ? noContent() : json(200, { next });
+    };
+    if (before.agreed === 1) return agreed();
     try {
       await deps.db.batch([
         {
@@ -579,8 +586,8 @@ export function termsRoutes(app: Hono, deps: Deps): void {
     } catch (err) {
       if (!isNotNullViolation(err)) throw err;
       const after = await state();
-      return after !== null && after.agreed === 1 ? noContent() : apiError(409, "terms_changed", TERMS_DETAILS.changed);
+      return after !== null && after.agreed === 1 ? agreed() : apiError(409, "terms_changed", TERMS_DETAILS.changed);
     }
-    return noContent();
+    return agreed();
   });
 }

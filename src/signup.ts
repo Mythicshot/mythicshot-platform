@@ -41,8 +41,9 @@ import { clientAddressOf } from "./client.ts";
 import { apiError, json, ownJsonBody, withHeader } from "./http.ts";
 import { isNotNullViolation, isUniqueViolation, type Config, type Deps, type Stmt } from "./ports.ts";
 import { LIMITS_SIGNUP, SITE_KEY, hitLimit, hitLimitRefundable, limitReached, refundStatement, wideNetworkKey, type Limit } from "./rate.ts";
-import { SIGNIN_CODE_MS, firstEnd, resolveSession, sessionCookie, sessionCookiePresent, sessionLabel } from "./sessions.ts";
-import { SIGNUP_LIMIT_UNUSABLE, SIGNUP_SAYS, SIGNUP_UNUSABLE } from "./signup-words.ts";
+import { SIGNIN_CODE_MS, firstEnd, isBeforeTerms, resolveSession, sessionCookie, sessionCookiePresent, sessionLabel } from "./sessions.ts";
+import { SIGNUP_LIMIT_UNUSABLE, SIGNUP_NEXT_UNUSABLE, SIGNUP_SAYS, SIGNUP_UNUSABLE } from "./signup-words.ts";
+import { httpsAddressFrom, localHttpAddressFrom } from "./https-address.ts";
 import { PLAIN_TAKEN_SQL, isPlainUsernameTaken, parseUsername } from "./usernames.ts";
 
 /** The site setting that opens sign-up, and the one that caps new accounts a day. */
@@ -80,6 +81,30 @@ export function signupSetting(raw: unknown, rawLimit: unknown): { signup: { dail
   if (typeof rawLimit === "number" && Number.isSafeInteger(rawLimit) && rawLimit >= 0 && rawLimit <= SIGNUP_DAILY_MAX) return { signup: { dailyLimit: rawLimit }, problems: [] };
   if (typeof rawLimit === "string" && /^[0-9]{1,6}$/.test(rawLimit) && Number(rawLimit) <= SIGNUP_DAILY_MAX) return { signup: { dailyLimit: Number(rawLimit) }, problems: [] };
   return { signup: { dailyLimit: SIGNUP_DAILY_DEFAULT }, problems: [SIGNUP_LIMIT_UNUSABLE] };
+}
+
+export { SIGNUP_NEXT_UNUSABLE };
+
+/** The longest SIGNUP_NEXT_URL taken, in characters. */
+export const SIGNUP_NEXT_MAX = 300;
+
+/**
+ * SIGNUP_NEXT_URL: where a brand-new account made by open sign-up lands once (src/signup.ts above
+ * signupRoutes, and POST /api/v1/terms/agree in src/terms.ts). An https address of the strict shape
+ * DOWNLOAD_URL takes (no user name or password, no fragment), or an http one on localhost, of at most
+ * SIGNUP_NEXT_MAX characters, trimmed. Unset or empty: none, said nothing. Anything else: none, with
+ * SIGNUP_NEXT_UNUSABLE as the line to write; it never stops the start.
+ */
+export function signupNextUrlSetting(raw: unknown): { url: string | null; problem: string | null } {
+  if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) return { url: null, problem: null };
+  if (typeof raw !== "string") return { url: null, problem: SIGNUP_NEXT_UNUSABLE };
+  const text = raw.trim();
+  const url = /^http:\/\//i.test(text)
+    ? text.length <= SIGNUP_NEXT_MAX && /^[\x21-\x7e]+$/.test(text)
+      ? localHttpAddressFrom(text, SIGNUP_NEXT_MAX)
+      : null
+    : httpsAddressFrom(text, { maxChars: SIGNUP_NEXT_MAX, strict: true });
+  return url === null ? { url: null, problem: SIGNUP_NEXT_UNUSABLE } : { url, problem: null };
 }
 
 /** True on a site whose open sign-up takes no new account at all (SIGNUP_DAILY_LIMIT=0). */
@@ -278,6 +303,11 @@ export function signupRoutes(app: Hono, deps: Deps): void {
     // A returning address (billing on, a trial used before a removal): its trial is over at once.
     const returning = await hadTrial(deps, found.email);
 
+    // Where the new account lands first (SIGNUP_NEXT_URL): with terms to agree to, its session is marked
+    // and agreeing answers the address once (src/terms.ts); without, this answer gives it. Unset: nothing read.
+    const next = deps.config.signupNextUrl;
+    const termsFirst = next !== undefined && (await hasTerms(deps));
+
     // The site's ceiling: counted now, given back below when no account was made after all.
     const day = await hitLimitRefundable(deps, accountsDayLimit(deps.config), SITE_KEY);
     if (day.over) return apiError(409, "signup_paused", SIGNUP_SAYS.paused);
@@ -302,10 +332,15 @@ export function signupRoutes(app: Hono, deps: Deps): void {
         },
         { sql: "INSERT INTO membership (workspace_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)", params: [workspaceId, userId, now] },
         { sql: "INSERT INTO signin_method (user_id, kind, created_at) VALUES (?, 'email_link', ?)", params: [userId, now] },
-        {
-          sql: "INSERT INTO session (id, user_id, hash, label, created_at, last_used_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-          params: [sessionId, userId, await hashToken(secret), sessionLabel(req.headers.get("user-agent")), now, now, firstEnd(deps, now)],
-        },
+        termsFirst
+          ? {
+              sql: "INSERT INTO session (id, user_id, hash, label, created_at, last_used_at, expires_at, first_landing) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
+              params: [sessionId, userId, await hashToken(secret), sessionLabel(req.headers.get("user-agent")), now, now, firstEnd(deps, now)],
+            }
+          : {
+              sql: "INSERT INTO session (id, user_id, hash, label, created_at, last_used_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+              params: [sessionId, userId, await hashToken(secret), sessionLabel(req.headers.get("user-agent")), now, now, firstEnd(deps, now)],
+            },
         auditStatement(deps, { event: "signin", userId, workspaceId, subject: sessionId }),
       ]);
     } catch (err) {
@@ -320,6 +355,30 @@ export function signupRoutes(app: Hono, deps: Deps): void {
       if (again?.taken != null) return apiError(409, "username_taken", SIGNUP_SAYS.usernameTaken);
       throw err;
     }
-    return withHeader(json(200, { ok: true }), "set-cookie", sessionCookie(secret));
+    // The cookie comes with this answer, so the session is the browser's before it goes anywhere.
+    return withHeader(json(200, next !== undefined && !termsFirst ? { ok: true, next } : { ok: true }), "set-cookie", sessionCookie(secret));
   });
+}
+
+/** True when the site has terms to agree to (src/terms.ts); false on a database before them. One call. */
+async function hasTerms(deps: Deps): Promise<boolean> {
+  try {
+    return (await deps.db.first("SELECT 1 AS x FROM terms_version LIMIT 1")) !== null;
+  } catch (err) {
+    if (!isBeforeTerms(err)) throw err;
+    return false;
+  }
+}
+
+/**
+ * After the account agreed to the site's terms (POST /api/v1/terms/agree, src/terms.ts): the configured
+ * SIGNUP_NEXT_URL once, for the session a sign-up marked (session.first_landing, migration 0046), which
+ * is cleared in the same call; else null, and the agreement answers as it always did. Nothing of the
+ * request is read: the address is only ever the setting. No call when the setting is unset.
+ */
+export async function firstLanding(deps: Deps, sessionId: string): Promise<string | null> {
+  const next = deps.config.signupNextUrl;
+  if (next === undefined) return null;
+  const used = await deps.db.run("UPDATE session SET first_landing = NULL WHERE id = ? AND first_landing = 1", [sessionId]);
+  return used.changes === 1 ? next : null;
 }
