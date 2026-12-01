@@ -527,3 +527,164 @@ describe("the list of changes", SLOW, () => {
     expect([after.steps.picture, after.picture_bytes, after.steps.added]).toEqual([0, 0, 0]);
   });
 });
+
+describe("rework (review of card W3)", SLOW, () => {
+  const liveOf = async (deps: Deps, tourId: string) => (await snapshotOf(deps, tourId)).chapters.flatMap((c: Json) => c.steps.map((s: Json) => [s.id, s.image])) as [string, string][];
+
+  it("S1: an older live copy of the hidden picture, retired by an earlier publish and still in its grace, stops answering at the publish after the hide", async () => {
+    const ctx = await setup({ grace: GRACE });
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1, 2]);
+    const d0 = (await readDraft(deps, a, t.tour_id)).json;
+    const [s1, s2] = d0.chapters[0].steps.map((s: Json) => s.id) as string[];
+    const dup = await duplicate(deps, a, t.tour_id, s1, { revision: d0.revision });
+    const copy = dup.json.step.id as string;
+    await publishAll(deps, a.token, t.tour_id);
+    const first = new Map(await liveOf(deps, t.tour_id));
+    // The copy goes and the tour is published: the copy's live file of the original is retired, in its grace.
+    const removed = await setSteps(deps, a, t.tour_id, t.chapter_id, { revision: dup.json.revision, steps: [s1, s2] });
+    await publishAll(deps, a.token, t.tour_id);
+    expect((await send(deps, "GET", `/${first.get(copy)}`)).status).toBe(200);
+    // Hidden, then published within that grace: both old addresses of the original answer 404 at once.
+    const h = await replacePicture(deps, a, t.tour_id, s1, smallPicture(0x33), { revision: removed.json.revision, hide: "1" });
+    expect(h.status, h.text).toBe(200);
+    await publishAll(deps, a.token, t.tour_id);
+    expect((await send(deps, "GET", `/${first.get(s1)}`)).status).toBe(404);
+    expect((await send(deps, "GET", `/${first.get(copy)}`)).status).toBe(404);
+  });
+
+  it("S1: live files whose source is not known (as an access switch leaves them) retire with no grace at the publish after a hide", async () => {
+    const ctx = await setup({ grace: GRACE });
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1, 2]);
+    await publishAll(deps, a.token, t.tour_id);
+    const live = await liveOf(deps, t.tour_id);
+    await deps.db.run("UPDATE snapshot_object SET source_key = NULL, source_sha256 = NULL WHERE tour_id = ?", [t.tour_id]);
+    const d = (await readDraft(deps, a, t.tour_id)).json;
+    expect((await replacePicture(deps, a, t.tour_id, live[0][0], smallPicture(0x44), { revision: d.revision, hide: "1" })).status).toBe(200);
+    await publishAll(deps, a.token, t.tour_id);
+    for (const [, image] of live) expect((await send(deps, "GET", `/${image}`)).status, image).toBe(404);
+  });
+
+  it("S2: a publish started before a hide can never finish and put the original live", async () => {
+    const ctx = await setup();
+    const { deps, a } = ctx;
+    const pics = Array.from({ length: 14 }, (_, i) => i + 1);
+    const t = await smallTour(deps, a.token, pics);
+    const d = (await readDraft(deps, a, t.tour_id)).json;
+    const s1 = d.chapters[0].steps[0].id as string;
+    const started = await publish(deps, a.token, t.tour_id);
+    expect(started.status, started.text).toBe(202);
+    const h = await replacePicture(deps, a, t.tour_id, s1, smallPicture(0x55), { revision: d.revision, hide: "1" });
+    expect(h.status, h.text).toBe(200);
+    // The job was cancelled: driving it on puts nothing live.
+    let r = await publish(deps, a.token, t.tour_id, started.json.publish_id);
+    for (let i = 0; r.status === 202 && i < 20; i++) r = await publish(deps, a.token, t.tour_id, r.json.publish_id);
+    expect(await deps.db.first("SELECT tour_id FROM snapshot WHERE tour_id = ?", [t.tour_id])).toBeNull();
+    // A fresh publish puts the hidden picture live.
+    await publishAll(deps, a.token, t.tour_id);
+    const now = new Map(await liveOf(deps, t.tour_id));
+    expect((await send(deps, "GET", `/${now.get(s1)}`)).bytes).toEqual(smallPicture(0x55));
+  });
+
+  it("S3: a picture being stored counts against the allowance until its row goes, and the scheduled clean-up removes a left file once its moment has passed", async () => {
+    const ctx = await setup();
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1]);
+    const d = (await readDraft(deps, a, t.tour_id)).json;
+    const before = (await usage(deps, a.token)).used_bytes;
+    const real = deps.db.batch.bind(deps.db);
+    const spy = vi.spyOn(deps.db, "batch").mockImplementationOnce(async () => {
+      throw new Error("cut off");
+    });
+    expect((await replacePicture(deps, a, t.tour_id, d.chapters[0].steps[0].id, png(64, 64, 500, 9), { revision: d.revision })).status).toBe(500);
+    spy.mockImplementation(real);
+    expect((await usage(deps, a.token)).used_bytes).toBe(before + 500);
+    const keys = await ctx.draftKeys();
+    ctx.advance(PENDING_PICTURE_MS + 1);
+    const { scheduledParts } = await import("../src/scheduled.ts");
+    await scheduledParts(deps, { removalSetting: undefined, operatorTo: null, billingSweep: false }, () => {}, () => {}).storage();
+    expect((await ctx.draftKeys()).length).toBe(keys.length - 1);
+    expect(await deps.db.all("SELECT * FROM replaced_object")).toEqual([]);
+    expect((await usage(deps, a.token)).used_bytes).toBe(before);
+  });
+
+  it("S4: a change whose stored file's row is within a minute of its time is refused, and its file goes", async () => {
+    const ctx = await setup();
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1]);
+    const d = (await readDraft(deps, a, t.tour_id)).json;
+    const keys = await ctx.draftKeys();
+    const real = deps.drafts.put.bind(deps.drafts);
+    vi.spyOn(deps.drafts, "put").mockImplementation(async (k, b, m) => {
+      await real(k, b, m);
+      ctx.advance(PENDING_PICTURE_MS - 30_000);
+    });
+    const r = await replacePicture(deps, a, t.tour_id, d.chapters[0].steps[0].id, smallPicture(9), { revision: d.revision });
+    expect([r.status, r.json.error]).toEqual([409, "tour_changed"]);
+    expect(await ctx.draftKeys()).toEqual(keys);
+    expect((await readDraft(deps, a, t.tour_id)).json.revision).toBe(d.revision);
+  });
+
+  it("S7: a tour deleted while its picture was being stored leaves no file", async () => {
+    const ctx = await setup();
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1]);
+    const d = (await readDraft(deps, a, t.tour_id)).json;
+    const real = deps.drafts.put.bind(deps.drafts);
+    vi.spyOn(deps.drafts, "put").mockImplementation(async (k, b, m) => {
+      await real(k, b, m);
+      // The tour row goes in the moment after the file landed (its delete's rows with it).
+      await deps.db.batch([
+        { sql: "DELETE FROM replaced_object WHERE tour_id = ?", params: [t.tour_id] },
+        { sql: "DELETE FROM step WHERE tour_id = ?", params: [t.tour_id] },
+        { sql: "DELETE FROM chapter WHERE tour_id = ?", params: [t.tour_id] },
+        { sql: "DELETE FROM tour WHERE id = ?", params: [t.tour_id] },
+      ]);
+    });
+    const r = await replacePicture(deps, a, t.tour_id, d.chapters[0].steps[0].id, smallPicture(9), { revision: d.revision });
+    expect(r.status).toBe(404);
+    for (const k of await ctx.draftKeys()) expect(k).not.toMatch(/step-000/);
+  });
+
+  it("B4: the draft names each step's picture, the same for steps that share one; a change that landed answers 200 with the steps that still exist when one went meanwhile", async () => {
+    const ctx = await setup();
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1, 2]);
+    const d0 = (await readDraft(deps, a, t.tour_id)).json;
+    const [s1] = d0.chapters[0].steps.map((s: Json) => s.id) as string[];
+    const dup = await duplicate(deps, a, t.tour_id, s1, { revision: d0.revision });
+    const copy = dup.json.step.id as string;
+    const d1 = (await readDraft(deps, a, t.tour_id)).json;
+    const pic = (id: string) => (d1.chapters[0].steps as Json[]).find((s) => s.id === id)!.picture;
+    expect(pic(s1)).toMatch(/^[0-9a-f]{16}$/);
+    expect(pic(copy)).toBe(pic(s1));
+    expect(pic(d1.chapters[0].steps[2].id)).not.toBe(pic(s1));
+    // The copy is removed by someone else right after the hide lands (while its old file is cleaned up).
+    const realDelete = deps.drafts.delete.bind(deps.drafts);
+    vi.spyOn(deps.drafts, "delete").mockImplementationOnce(async (keys) => {
+      await deps.db.run("DELETE FROM step WHERE id = ?", [copy]);
+      return realDelete(keys);
+    });
+    const r = await replacePicture(deps, a, t.tour_id, s1, smallPicture(0x66), { revision: dup.json.revision, hide: "1" });
+    expect(r.status, r.text).toBe(200);
+    expect(r.json.steps.map((s: Json) => s.id)).toEqual([s1]);
+    expect(r.json.steps[0].picture).not.toBe(pic(s1));
+  });
+
+  it("B7 and B11: picture_bytes counts a file shared by two steps once; the stamp flag goes from the chapter of every step that took the picture", async () => {
+    const ctx = await setup();
+    const { deps, a } = ctx;
+    const t = await smallTour(deps, a.token, [1, 2]);
+    const d0 = (await readDraft(deps, a, t.tour_id)).json;
+    const s1 = d0.chapters[0].steps[0].id as string;
+    const dup = await duplicate(deps, a, t.tour_id, s1, { revision: d0.revision });
+    await publishAll(deps, a.token, t.tour_id);
+    await deps.db.run("UPDATE chapter SET stamped = 1 WHERE tour_id = ?", [t.tour_id]);
+    const r = await replacePicture(deps, a, t.tour_id, s1, png(64, 64, 4000, 2), { revision: dup.json.revision, hide: "1" });
+    expect(r.status, r.text).toBe(200);
+    const c = await changes(deps, a, t.tour_id);
+    expect([c.steps.picture, c.picture_bytes]).toEqual([2, 4000]);
+    expect((await deps.db.first<{ s: number }>("SELECT stamped AS s FROM chapter WHERE tour_id = ?", [t.tour_id]))!.s).toBe(0);
+  });
+});
