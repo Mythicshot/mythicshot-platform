@@ -473,13 +473,15 @@ export const keyList = (keys: string[]) => JSON.stringify(keys);
 /**
  * A picture route found a live key's row but not its file (src/publish.ts /p/, src/restricted.ts):
  * the live file is gone, so the next publish must not keep it. Its recorded hash is forgotten, one
- * write scoped to that key on that rare path only, and the next publish copies the picture again.
+ * write scoped to that key of that tour on that rare path only, and the next publish copies the
+ * picture again; a publish already running that keeps it fails its commit (the kept-count guard
+ * asks for a known hash). The public route skips the write when its lookup shows the hash unknown.
  * Never fails the request: on a database before migration 0040 (no such column), or if the write
  * fails, the answer is the same 404, and the file is copied anyway once its picture changes.
  */
-export async function forgetLostFile(deps: Deps, key: string): Promise<void> {
+export async function forgetLostFile(deps: Deps, key: string, tourId: string): Promise<void> {
   try {
-    await deps.db.run("UPDATE snapshot_object SET source_sha256 = NULL WHERE image_key = ? AND source_sha256 IS NOT NULL", [key]);
+    await deps.db.run("UPDATE snapshot_object SET source_sha256 = NULL WHERE image_key = ? AND tour_id = ? AND source_sha256 IS NOT NULL", [key, tourId]);
   } catch {
     console.error("publish: could not mark a missing live picture for copying again");
   }
@@ -642,6 +644,7 @@ function commitStatements(auth: Auth, tourId: string, publishId: string, justCop
                          WHERE j.publish_id = ? AND j.tour_id = ?
                            AND (SELECT count(*) FROM snapshot_object so
                                  WHERE so.tour_id = j.tour_id AND so.image_key IN (SELECT value FROM json_each(coalesce(j.reused, '[]')))
+                                   AND so.source_sha256 IS NOT NULL
                                    AND (substr(so.image_key, 1, 2) = 'p/') = (SELECT access = 'public' FROM tour WHERE id = j.tour_id))
                                = json_array_length(coalesce(j.reused, '[]'))
                            AND (SELECT count(*) FROM public_object o
@@ -964,6 +967,8 @@ async function startPublish(
     if (allKept) {
       const live = await deps.db.first<{ id: string | null }>("SELECT publish_id AS id FROM snapshot WHERE tour_id = ?", [tourId]).catch(() => null);
       if (live?.id === publishId) return { kind: "committed", steps: rows.length };
+      // Not live: nothing of the batch took effect, as when a two-step publish fails.
+      return { kind: "answer", res: publishFailed() };
     }
     throw err;
   }
@@ -1262,13 +1267,16 @@ export function publishRoutes(app: Hono, deps: Deps): void {
     const key = "p/" + name;
     // One call, as before the accounts could be disabled: the condition on the tour's
     // workspace is part of the same statement, through the tour row each name already has.
-    const lookup = (condition: string) =>
-      deps.db.first(
-        `SELECT 1 AS x FROM snapshot_object o JOIN tour t ON t.id = o.tour_id WHERE o.image_key = ?${condition}
-         UNION ALL SELECT 1 AS x FROM public_object o JOIN tour t ON t.id = o.tour_id
+    // `known`: a live key whose recorded hash is set (migration 0040), so a missing file is worth
+    // the write that forgets it; 0 for a retired name and on a database before 0040.
+    const lookupWith = (condition: string, reuse: boolean) =>
+      deps.db.first<{ tour: string; known: number }>(
+        `SELECT t.id AS tour, ${reuse ? "o.source_sha256 IS NOT NULL" : "0"} AS known FROM snapshot_object o JOIN tour t ON t.id = o.tour_id WHERE o.image_key = ?${condition}
+         UNION ALL SELECT t.id AS tour, 0 AS known FROM public_object o JOIN tour t ON t.id = o.tour_id
                     WHERE o.image_key = ? AND o.state = 'retired' AND o.delete_after > ?${condition} LIMIT 1`,
         [key, key, deps.now()],
       );
+    const lookup = (condition: string) => beforeReuseToo(() => lookupWith(condition, true), () => lookupWith(condition, false));
     // A database the accounts migration has not reached has no account to be disabled (nor
     // a tour that is restricted, which came later still). A restricted tour, or one becoming
     // restricted, answers as an unknown name, its retired names inside their grace too: its
@@ -1280,7 +1288,7 @@ export function publishRoutes(app: Hono, deps: Deps): void {
     if (live === null) return missing();
     const file = await deps.pub.get(key);
     if (file === null) {
-      await forgetLostFile(deps, key);
+      if (live.known === 1) await forgetLostFile(deps, key, live.tour);
       return missing();
     }
     return new Response(file.body, {
