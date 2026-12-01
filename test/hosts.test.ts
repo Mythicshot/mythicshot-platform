@@ -130,6 +130,8 @@ const ROWS: Record<string, Row> = {
   "PATCH /api/v1/tours/:id/settings": api("PATCH", `/api/v1/tours/${TOUR}/settings`),
   "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": api("PUT", `/api/v1/tours/${TOUR}/chapters/ch_${"0".repeat(24)}/steps`),
   "POST /api/v1/tours/:id/steps/:step_id/duplicate": api("POST", `/api/v1/tours/${TOUR}/steps/${STEP}/duplicate`),
+  "PUT /api/v1/tours/:id/steps/:step_id/image": api("PUT", `/api/v1/tours/${TOUR}/steps/${STEP}/image`),
+  "POST /api/v1/tours/:id/chapters/:chapter_id/steps": api("POST", `/api/v1/tours/${TOUR}/chapters/ch_${"0".repeat(24)}/steps`),
   "GET /api/v1/tours/:id/changes": api("GET", `/api/v1/tours/${TOUR}/changes`),
   // Signing in and the session: on the app address only. Asking for a link answers 200
   // for any well-formed address; a code nobody was given is the one refusal; the rest
@@ -466,7 +468,8 @@ describe("the host-routing matrix", () => {
     // 31: the three of a part sent straight to storage (src/media-direct.ts); 33: the two of a step picture sent so (src/steps-direct.ts).
     // 37: the four of the web editor's draft (src/draft.ts); 38: its draft logo.
     // 39: the replace of a shared item's file (src/media.ts); 41: a step's duplicate and the list of changes (src/draft-view.ts).
-    expect(API_KEYS.length).toBe(41);
+    // 43: the two picture edits (src/draft-picture.ts).
+    expect(API_KEYS.length).toBe(43);
     expect(WIZARD_KEYS.length).toBe(5);
     // The shared items' routes are the media routes (with the trial stamp's stylesheet, the brand's logo and stylesheet, and the own stamp's script), and the img address has them and health alone.
     expect(MEDIA_KEYS.length).toBe(23);

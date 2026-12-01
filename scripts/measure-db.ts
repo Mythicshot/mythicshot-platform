@@ -551,6 +551,10 @@ function fillTours(f: Filler, rng: Rng, p: Profile, ws: string, created: number,
       ]);
       // Where each live file was copied from, as a publish records it (migration 0040).
       for (const c of copies) f.put("snapshot_object", "INSERT INTO snapshot_object (tour_id, image_key, source_key, source_sha256) VALUES (?, ?, ?, ?)", [tourId, c.to, c.from, c.sha256 ?? null]);
+      // The workspace's last tour (the loop counts down) is published with a picture hidden in the web
+      // editor since, waiting for its next publish (migration 0042): the original's key on its list.
+      // No draw of the generator, so the rest of the fill is as before.
+      if (t === 1 && copies.length > 0) f.exec("UPDATE tour SET hidden_keys = ? WHERE id = ?", [JSON.stringify([copies[0].from]), tourId]);
     }
     if (restricted) {
       const emails = [...new Set(Array.from({ length: Math.max(1, rng.count(p.viewersPerRestrictedTour)) }, () => emailOf(rng, "viewer")))];

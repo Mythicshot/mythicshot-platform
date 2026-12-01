@@ -27,7 +27,7 @@ describe("migration 0041", () => {
       const at = files.indexOf(NAME);
       expect(at).toBeGreaterThan(0);
       expect(files[at - 1]).toBe("0040_publish_reuse.sql");
-      expect(files.at(-1)).toBe(NAME);
+      expect(files[at + 1]).toBe("0042_hidden_pictures.sql");
       const before = join(root, "before");
       const upTo = join(root, "upto");
       await mkdir(before);

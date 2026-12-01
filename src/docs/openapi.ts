@@ -581,12 +581,18 @@ function schemas(): Record<string, Schema> {
     StepsChanged: object(["revision", "chapter"], { revision: whole("The tour's revision now."), chapter: ref("DraftChapter") }),
     DuplicateBody: input(["revision"], { revision: whole("The revision the draft was read at, from GET /api/v1/tours/{id}/draft.") }),
     StepDuplicated: object(["revision", "step", "chapter"], { revision: whole("The tour's revision now."), step: ref("DraftStep"), chapter: ref("DraftChapter") }),
+    PictureReplaced: object(["revision", "steps"], {
+      revision: whole("The tour's revision now."),
+      steps: { type: "array", minItems: 1, items: ref("DraftStep"), description: "Every step that took the new picture, as it is now: the step named first, then, for a change that hides or crops, each other step that showed the same file (a duplicate), in the tour's order." },
+    }),
+    StepAdded: object(["revision", "step", "chapter"], { revision: whole("The tour's revision now."), step: ref("DraftStep"), chapter: ref("DraftChapter") }),
     DraftChanges: object(
-      ["published", "steps", "order", "chapters", "tour"],
+      ["published", "steps", "picture_bytes", "order", "chapters", "tour"],
       {
         published: { type: "boolean", description: "Whether the tour has a live version to compare with. false for a tour never published (or unpublished): everything else is then zero, false and empty." },
-        steps: object(["text", "card", "pulse", "spotlight", "notes", "settings", "added", "removed"], {
+        steps: object(["text", "picture", "card", "pulse", "spotlight", "notes", "settings", "added", "removed"], {
           text: whole("Steps whose card's words (title, text or button label) or notes' words changed."),
+          picture: whole("Steps whose picture changed in the web editor (or was replaced since the live version): told from the picture's key and hash the server holds, never by reading it."),
           card: whole("Steps whose card was added or removed, or now points or sits elsewhere."),
           pulse: whole("Steps whose pulse moved."),
           spotlight: whole("Steps whose spotlight was added, removed, moved or resized."),
@@ -598,8 +604,9 @@ function schemas(): Record<string, Schema> {
         order: { type: "boolean", description: "Whether the steps both versions have come in another order." },
         chapters: { type: "boolean", description: "Whether a chapter both versions have was renamed." },
         tour: { type: "array", items: { type: "string", enum: [...TOUR_SETTINGS] }, description: "Each tour setting that differs, in the order of the editor's Tour tab; theme.* name the parts of the look." },
+        picture_bytes: whole("What the pictures of the steps counted in steps.picture weigh in the draft, in bytes: what publishing copies for them."),
       },
-      "The draft compared with the live version, from what the server holds: no picture is compared.",
+      "The draft compared with the live version, from what the server holds: no picture is read.",
     ),
     StepChange: object(
       ["revision"],
@@ -1814,6 +1821,25 @@ function paths(): OpenApiDoc["paths"] {
           "429": { ...refusal(`This workspace made ${n(LIMITS_DRAFT.change.most)} changes of tour drafts in the last hour. Nothing was changed; send it again after retry-after.`, "too_many_changes"), headers: retryAfter },
         },
       },
+      post: {
+        tags: ["Tours"],
+        summary: "Add a step from a picture to a chapter of a tour's draft",
+        description: `The body is the new step's picture, checked as the picture of PUT /api/v1/tours/{id}/steps/{step_id}/image is (a PNG or a JPEG of at most ${n(STEP_IMAGE_RULE.maxBytes)} bytes and ${n(STEP_IMAGE_RULE.maxSide)} pixels on a side, its SHA-256 the sha256 sent); the query holds revision and sha256 as there, and may hold after=STEP_ID, and nothing else. The new step has the picture's size and nothing else yet: no card, pulse, spotlight or notes. It goes right after the step named by after, which must be a step of this chapter, or at the chapter's end. It changes the draft only, needs room for the picture's bytes against the storage allowance, and answers 409 tour_changed as a change of a step does. A tour has at most ${n(MAX_PUBLISH_STEPS)} steps, the most a tour can publish. It counts as one of the workspace's ${n(LIMITS_DRAFT.change.most)} changes of tour drafts an hour.`,
+        operationId: "addDraftStep",
+        security: TOKEN,
+        parameters: [tourId, chapterIdParam],
+        requestBody: { required: true, content: image },
+        responses: {
+          "201": answer("Done: the new step, and its chapter as it is now, with the new revision.", ref("StepAdded")),
+          "400": refusal(`bad_request: the query holds another name, or revision or sha256 is not as described. bad_image: the body is not a PNG or JPEG within the limits, or its SHA-256 is not the sha256 sent. too_many_steps: the tour has ${n(MAX_PUBLISH_STEPS)} steps already. Nothing was changed.`, "bad_request", "bad_image", "too_many_steps"),
+          "401": UNAUTHORIZED,
+          "402": refusal("Only on a site with billing. editor_not_in_plan: the workspace has no paid plan. subscription_ended: its subscription could not be confirmed, so it is read-only for now. Nothing was changed.", "editor_not_in_plan", "subscription_ended"),
+          "404": refusal("No such tour in this workspace (unknown, another workspace's, or already deleted), no such chapter of it (detail: no such chapter), or after is not a step of that chapter (detail: no such step). Nothing was changed.", "not_found"),
+          "409": refusal("The tour's draft changed since it was read. Nothing was changed: read it again.", "tour_changed"),
+          "413": answer(`too_large: the picture is over ${n(STEP_IMAGE_RULE.maxBytes)} bytes. storage_full: the step would take the workspace over its storage allowance; nothing was changed, and the answer carries the numbers in bytes.`, { oneOf: [refusalSchema("too_large"), ref("StorageFull")] }),
+          "429": { ...refusal(`This workspace made ${n(LIMITS_DRAFT.change.most)} changes of tour drafts in the last hour. Nothing was changed; send it again after retry-after.`, "too_many_changes"), headers: retryAfter },
+        },
+      },
     },
     "/api/v1/tours/{id}/steps/{step_id}/duplicate": {
       post: {
@@ -1840,7 +1866,7 @@ function paths(): OpenApiDoc["paths"] {
       get: {
         tags: ["Tours"],
         summary: "List what a tour's draft changes",
-        description: "What publishing the draft now would change for visitors: the draft compared with the live version step by step (a step is the same step by its id) and setting by setting, from what the server holds; no picture is read or compared. A tour never published answers published: false. Only on a paid plan, as the draft read.",
+        description: "What publishing the draft now would change for visitors: the draft compared with the live version step by step (a step is the same step by its id) and setting by setting, from what the server holds; a picture is compared by the key and hash the server recorded, never read. A tour never published answers published: false. Only on a paid plan, as the draft read.",
         operationId: "draftChanges",
         security: TOKEN,
         parameters: [tourId],
@@ -1910,6 +1936,26 @@ function paths(): OpenApiDoc["paths"] {
           },
           "401": UNAUTHORIZED,
           "404": refusal("No such step in this workspace.", "not_found"),
+        },
+      },
+      put: {
+        tags: ["Tours"],
+        summary: "Replace a step's picture in a tour's draft",
+        description: `The body is the new picture itself, a PNG or a JPEG of at most ${n(STEP_IMAGE_RULE.maxBytes)} bytes and ${n(STEP_IMAGE_RULE.maxSide)} pixels on a side, checked as a step's image of an upload is: its type, width and height are read from the file's own bytes, not from the Content-Type, and its SHA-256 must be the sha256 sent. The query holds revision, the whole number GET /api/v1/tours/{id}/draft answered, and sha256, the picture's SHA-256 in 64 lowercase hex characters; and may hold hide=1 or crop=x,y,w,h, and nothing else. The step keeps its id, card, pulse, spotlight, notes, advance and zoom, and takes the new picture and its size. A step and its duplicate share one picture file: a replace changes the step named only, and the old file is deleted once no step uses it. With hide=1 (part of the picture was pixelated or blurred) or crop, the change hides what the old picture showed: every step of the tour that shows the same file takes the new picture, the old file is deleted, and once the tour is published again the live copies of the old picture stop answering at once (other replaced pictures keep answering for a few minutes after a publish, for visitors still on the page). crop is the rectangle kept, in whole pixels of the picture as it is now; the new picture must be exactly that size, and each step's pulse, spotlight, notes, card point and recorded click are moved onto the same content, what falls outside dropped or held to the edge. An app replace of the chapter still being uploaded is cancelled (its upload answers 404). It changes the draft only: visitors see the new picture once the tour is published again. The change needs room for what it adds against the storage allowance: the new picture's bytes for each step that takes it, less what those steps held. It counts as one of the workspace's ${n(LIMITS_DRAFT.change.most)} changes of tour drafts an hour.`,
+        operationId: "replaceDraftStepPicture",
+        security: TOKEN,
+        parameters: [tourId, stepId],
+        requestBody: { required: true, content: image },
+        responses: {
+          "200": answer("Done: every step that took the new picture, with the new revision.", ref("PictureReplaced")),
+          "400": refusal("bad_request: the query holds another name, or revision, sha256, hide or crop is not as described, or the crop is not inside the picture. bad_image: the body is not a PNG or JPEG within the limits, its SHA-256 is not the sha256 sent, or its size is not the crop's. Nothing was changed.", "bad_request", "bad_image"),
+          "401": UNAUTHORIZED,
+          "402": refusal("Only on a site with billing. editor_not_in_plan: the workspace has no paid plan. subscription_ended: its subscription could not be confirmed, so it is read-only for now. Nothing was changed.", "editor_not_in_plan", "subscription_ended"),
+          "404": refusal("No such tour in this workspace (unknown, another workspace's, or already deleted), or no such step of it (detail: no such step). Nothing was changed.", "not_found"),
+          "409": refusal("The tour's draft changed since it was read. Nothing was changed: read it again.", "tour_changed"),
+          "413": answer(`too_large: the picture is over ${n(STEP_IMAGE_RULE.maxBytes)} bytes. storage_full: the change would take the workspace over its storage allowance; nothing was changed, and the answer carries the numbers in bytes.`, { oneOf: [refusalSchema("too_large"), ref("StorageFull")] }),
+          "429": { ...refusal(`This workspace made ${n(LIMITS_DRAFT.change.most)} changes of tour drafts in the last hour. Nothing was changed; send it again after retry-after.`, "too_many_changes"), headers: retryAfter },
+          "503": refusal("hide=1 or crop only: this server's database is not yet upgraded to hide part of a picture. Nothing was changed; try again later.", "upgrade_pending"),
         },
       },
     },
