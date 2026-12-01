@@ -90,6 +90,7 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "PUT /api/v1/tours/:id/chapters": "both",
   // Editing a tour's draft in place (src/draft.ts): a token or a session, like the chapters.
   "GET /api/v1/tours/:id/draft": "both",
+  "GET /api/v1/tours/:id/logo": "both",
   "PATCH /api/v1/tours/:id/steps/:step_id": "both",
   "PATCH /api/v1/tours/:id/settings": "both",
   "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": "both",

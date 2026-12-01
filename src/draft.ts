@@ -52,14 +52,22 @@
 //
 // Draft pictures are never given an address of their own: each step names the app's existing
 // GET /api/v1/tours/:id/steps/:step_id/image (src/tours.ts), which checks the caller's
-// workspace on every request and answers private, no-store.
+// workspace on every request and answers private, no-store; the tour's logo, the same way,
+// GET /api/v1/tours/:id/logo (logo_image).
+//
+// Each step also reads `recorded_click`, where the recording's click was (migration 0039 records
+// it as a step is inserted; nothing here writes it), so the editor can put the pulse back there.
+//
+// A workspace makes at most LIMITS_DRAFT.change changes an hour (src/rate.ts), counted once a
+// change has passed every check and is about to be made: 429 too_many_changes with retry-after.
 import type { Hono } from "hono";
 import { requireAuth, type Auth } from "./auth.ts";
 import { SUBSCRIPTION_ENDED, editorStanding } from "./billing.ts";
 import { apiError, json, readCapped } from "./http.ts";
-import { LIMITS, legacySettings, parseStepFields, parseTourSettings, unknownField, type Box, type Card, type Note, type StepFields, type TourSettings } from "./manifest.ts";
+import { LIMITS, legacySettings, parseStepFields, parseTourSettings, unknownField, type Box, type Card, type Note, type Point, type StepFields, type TourSettings } from "./manifest.ts";
 import { isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
 import { MAX_PUBLISH_STEPS } from "./publish.ts";
+import { LIMITS_DRAFT, hitLimit, workspaceKey } from "./rate.ts";
 import { REPLACED_FILES_PER_CALL, clearReplaced } from "./replace.ts";
 import { storageMailSoon } from "./storage-alert.ts";
 import { removeClosedReplaces } from "./uploads.ts";
@@ -77,10 +85,16 @@ const CLEAR_PAGES = 2;
 /** Closed replaces one change of a chapter's steps removes; the sweep removes any others once they are old. */
 const CLOSED_REMOVED = 2;
 
-/** One step as the editor reads it. `image` is the app's own address for the draft picture, checked on every request. */
-export type DraftStep = { id: string; width: number; height: number; image: string } & StepFields;
+/**
+ * One step as the editor reads it. `image` is the app's own address for the draft picture, checked
+ * on every request. `recorded_click` is where the recording's click was (migration 0039), which no
+ * change made here alters, so "where I clicked" can put the pulse (`click`) back on it; null for a
+ * step whose recording had no click, and for one stored before that migration (not known).
+ */
+export type DraftStep = { id: string; width: number; height: number; image: string; recorded_click: Point | null } & StepFields;
 export type DraftChapter = { id: string; title: string; steps: DraftStep[] };
-export type Draft = { revision: number; title: string; logo: "logo.png" | "logo.jpg" | null; settings: TourSettings; chapters: DraftChapter[] };
+/** `logo_image` is the app's own address for the tour's draft logo (GET /api/v1/tours/:id/logo, src/tours.ts), null when it has none. */
+export type Draft = { revision: number; title: string; logo: "logo.png" | "logo.jpg" | null; logo_image: string | null; settings: TourSettings; chapters: DraftChapter[] };
 
 const noSuchTour = () => apiError(404, "not_found", "no such tour");
 const noSuchStep = () => apiError(404, "not_found", "no such step");
@@ -109,8 +123,27 @@ function parse<T>(text: string | null): T | null {
 type TourCols = { spotlight_dim: number | null; theme: string | null; t_zoom: string | null; cover: string | null; cta: string | null; end_card: string | null; autoplay: string | null; logo_key: string | null; logo_type: "png" | "jpg" | null };
 const TOUR_COLS = "t.spotlight_dim, t.theme, t.zoom AS t_zoom, t.cover, t.cta, t.end_card, t.autoplay, t.logo_key, t.logo_type";
 /** A step's columns a draft read takes. */
-type StepCols = { s_id: string | null; width: number; height: number; click_x: number | null; click_y: number | null; spotlight: string | null; notes: string | null; card: string | null; advance: string | null; s_zoom: number | null };
-const STEP_COLS = "s.id AS s_id, s.width, s.height, s.click_x, s.click_y, s.spotlight, s.notes, s.card, s.advance, s.zoom AS s_zoom";
+type StepCols = { s_id: string | null; width: number; height: number; click_x: number | null; click_y: number | null; recorded_x: number | null; recorded_y: number | null; spotlight: string | null; notes: string | null; card: string | null; advance: string | null; s_zoom: number | null };
+/** The step's columns; `recorded` false, on a database migration 0039 has not reached, reads its recorded click as null (beforeRecordedToo). */
+const stepCols = (recorded: boolean) =>
+  `s.id AS s_id, s.width, s.height, s.click_x, s.click_y, ${recorded ? "s.recorded_x, s.recorded_y" : "NULL AS recorded_x, NULL AS recorded_y"}, s.spotlight, s.notes, s.card, s.advance, s.zoom AS s_zoom`;
+
+const BEFORE_RECORDED = /(?:(?:^|: )no such column: (?:s\.)?recorded_[xy])(?:$|:| at offset |\s)/;
+
+/**
+ * A read with the recorded click, and on a database migration 0039 has not reached (the code
+ * started before its migrations ran) the same read without it. Any other failure is a failure.
+ */
+async function beforeRecordedToo<T>(read: (recorded: boolean) => Promise<T>): Promise<T> {
+  try {
+    return await read(true);
+  } catch (err) {
+    let before = false;
+    for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) if (BEFORE_RECORDED.test(e.message)) before = true;
+    if (!before) throw err;
+    return read(false);
+  }
+}
 
 /** The settings as stored, with the defaults a publish gives a tour that has none (buildSnapshot, src/publish.ts). */
 function settingsOf(t: TourCols): TourSettings {
@@ -140,7 +173,14 @@ function fieldsOf(s: StepCols): StepFields {
 }
 
 const imagePath = (tourId: string, stepId: string) => `/api/v1/tours/${tourId}/steps/${stepId}/image`;
-const stepOf = (tourId: string, s: StepCols & { s_id: string }): DraftStep => ({ id: s.s_id, width: s.width, height: s.height, image: imagePath(tourId, s.s_id), ...fieldsOf(s) });
+const stepOf = (tourId: string, s: StepCols & { s_id: string }): DraftStep => ({
+  id: s.s_id,
+  width: s.width,
+  height: s.height,
+  image: imagePath(tourId, s.s_id),
+  recorded_click: s.recorded_x === null || s.recorded_y === null ? null : { x: s.recorded_x, y: s.recorded_y },
+  ...fieldsOf(s),
+});
 
 /**
  * The whole draft in ONE statement, for a tour of this workspace; null for any other. Chapters
@@ -148,12 +188,14 @@ const stepOf = (tourId: string, s: StepCols & { s_id: string }): DraftStep => ({
  */
 export async function readDraft(deps: Deps, auth: Auth, tourId: string): Promise<Draft | null> {
   type Row = TourCols & StepCols & { revision: number; title: string; c_id: string | null; c_title: string | null };
-  const rows = await deps.db.all<Row>(
-    `SELECT t.draft_version AS revision, t.title, ${TOUR_COLS}, c.id AS c_id, c.title AS c_title, ${STEP_COLS}
-       FROM tour t LEFT JOIN chapter c ON c.tour_id = t.id LEFT JOIN step s ON s.chapter_id = c.id AND s.tour_id = t.id
-      WHERE t.id = ? AND t.workspace_id = ?
-      ORDER BY c.position, c.id, s.position, s.id`,
-    [tourId, auth.workspaceId],
+  const rows = await beforeRecordedToo((recorded) =>
+    deps.db.all<Row>(
+      `SELECT t.draft_version AS revision, t.title, ${TOUR_COLS}, c.id AS c_id, c.title AS c_title, ${stepCols(recorded)}
+         FROM tour t LEFT JOIN chapter c ON c.tour_id = t.id LEFT JOIN step s ON s.chapter_id = c.id AND s.tour_id = t.id
+        WHERE t.id = ? AND t.workspace_id = ?
+        ORDER BY c.position, c.id, s.position, s.id`,
+      [tourId, auth.workspaceId],
+    ),
   );
   if (rows.length === 0) return null;
   const chapters: DraftChapter[] = [];
@@ -167,7 +209,8 @@ export async function readDraft(deps: Deps, auth: Auth, tourId: string): Promise
     if (r.s_id !== null) ch.steps.push(stepOf(tourId, { ...r, s_id: r.s_id }));
   }
   const t = rows[0];
-  return { revision: t.revision, title: t.title, logo: logoOf(t), settings: settingsOf(t), chapters };
+  const logo = logoOf(t);
+  return { revision: t.revision, title: t.title, logo, logo_image: logo === null ? null : `/api/v1/tours/${tourId}/logo`, settings: settingsOf(t), chapters };
 }
 
 /** A body as JSON text, at most `max` bytes, that is an object; or the refusal. */
@@ -197,7 +240,8 @@ async function readChange(req: Request, of: "step" | "settings"): Promise<{ revi
   if (body instanceof Response) return body;
   const revision = revisionOf(body);
   if (revision === null) return apiError(400, "bad_request", "revision must be the whole number GET /api/v1/tours/{id}/draft answered");
-  const change: Record<string, unknown> = {};
+  // With no prototype, so a field named __proto__ is a field like any other (refused below), never the object's prototype.
+  const change: Record<string, unknown> = Object.create(null);
   for (const key of Object.keys(body)) if (key !== "revision") change[key] = body[key];
   const unknown = unknownField(change, of);
   if (unknown !== null) return badField(unknown);
@@ -229,16 +273,38 @@ function guard(ws: string, tourId: string, revision: number, now: number): Stmt 
   return { sql: "UPDATE tour SET draft_version = CASE WHEN draft_version = ? THEN draft_version + 1 END, updated_at = ? WHERE id = ? AND workspace_id = ?", params: [revision, now, tourId, ws] };
 }
 
-/** Runs a change's batch; false when the guard found the draft moved on (nothing took effect). */
-async function guarded(deps: Deps, stmts: Stmt[]): Promise<boolean> {
+/**
+ * Runs a change's batch, whose first statement is `guard`, and answers what happened: "done";
+ * "changed" when the guard found the draft at another revision (NOT NULL failed, nothing took
+ * effect); or "gone" when the tour was deleted between the change's read and its batch. Every
+ * statement of a batch is held to the tour row, so on a deleted tour the batch changes nothing,
+ * and an UPDATE that finds no row fails on neither runtime; the tour's row is therefore looked at
+ * once after the batch (one call), and a tour that is not there answers as no tour. A tour
+ * deleted just after a change that was made answers so too, which tells the editor the truth:
+ * there is no tour any more.
+ */
+async function guarded(deps: Deps, ws: string, tourId: string, stmts: Stmt[]): Promise<"done" | "changed" | "gone"> {
   try {
     await deps.db.batch(stmts);
-    return true;
   } catch (err) {
     if (!isNotNullViolation(err)) throw err;
-    return false;
+    return "changed";
   }
+  const still = await deps.db.first<{ x: number }>("SELECT 1 AS x FROM tour WHERE id = ? AND workspace_id = ?", [tourId, ws]);
+  return still === null ? "gone" : "done";
 }
+
+/** The refusal of a workspace past its count of changes in the hour (LIMITS_DRAFT), or null; one call. Counted only for a change about to be made. */
+async function overLimit(deps: Deps, ws: string): Promise<Response | null> {
+  const hit = await hitLimit(deps, LIMITS_DRAFT.change, await workspaceKey(ws));
+  if (!hit.over) return null;
+  const res = apiError(429, "too_many_changes", `this workspace changed tour drafts ${LIMITS_DRAFT.change.most} times in the last hour; try again later`);
+  res.headers.set("retry-after", String(hit.retryAfterSeconds));
+  return res;
+}
+
+/** The answer when a change's batch did not take effect, or null when it did. */
+const notDone = (r: "done" | "changed" | "gone"): Response | null => (r === "done" ? null : r === "changed" ? changed() : noSuchTour());
 
 /** The PUT body of a chapter's steps, checked for its shape alone; or the refusal. */
 async function readSteps(req: Request): Promise<{ revision: number; steps: string[] } | Response> {
@@ -269,7 +335,7 @@ export function draftRoutes(app: Hono, deps: Deps): void {
     return refused ?? json(200, draft);
   });
 
-  // One step's fields. At most 2 calls for the credential, 1 read, 3 for the plan, 1 batch.
+  // One step's fields. At most 2 calls for the credential, 1 read, 3 for the plan, 1 for the limit, 1 batch, 1 look.
   app.patch("/api/v1/tours/:id/steps/:step_id", async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
@@ -279,11 +345,13 @@ export function draftRoutes(app: Hono, deps: Deps): void {
     const stepId = c.req.param("step_id");
     if (!TOUR_ID.test(tourId)) return noSuchTour();
     const ws = auth.workspaceId;
-    const row = await deps.db.first<StepCols & { revision: number; dim: number | null }>(
-      `SELECT t.draft_version AS revision, t.spotlight_dim AS dim, ${STEP_COLS}
-         FROM tour t LEFT JOIN step s ON s.id = ? AND s.tour_id = t.id
-        WHERE t.id = ? AND t.workspace_id = ?`,
-      [stepId, tourId, ws],
+    const row = await beforeRecordedToo((recorded) =>
+      deps.db.first<StepCols & { revision: number; dim: number | null }>(
+        `SELECT t.draft_version AS revision, t.spotlight_dim AS dim, ${stepCols(recorded)}
+           FROM tour t LEFT JOIN step s ON s.id = ? AND s.tour_id = t.id
+          WHERE t.id = ? AND t.workspace_id = ?`,
+        [stepId, tourId, ws],
+      ),
     );
     if (row === null) return noSuchTour();
     if (row.revision !== body.revision) return changed();
@@ -299,7 +367,9 @@ export function draftRoutes(app: Hono, deps: Deps): void {
       return badField("spotlight: needs the tour's spotlight_dim, as in an upload; set it in the tour's settings first");
     }
     if (same(next, fields)) return json(200, { revision: row.revision, step: current });
-    const ok = await guarded(deps, [
+    const limited = await overLimit(deps, ws);
+    if (limited !== null) return limited;
+    const done = await guarded(deps, ws, tourId, [
       guard(ws, tourId, body.revision, deps.now()),
       {
         sql: `UPDATE step SET click_x = ?, click_y = ?, spotlight = ?, notes = ?, card = ?, advance = ?, zoom = ?
@@ -310,11 +380,12 @@ export function draftRoutes(app: Hono, deps: Deps): void {
         ],
       },
     ]);
-    if (!ok) return changed();
+    const refusal = notDone(done);
+    if (refusal !== null) return refusal;
     return json(200, { revision: body.revision + 1, step: { ...current, ...next } });
   });
 
-  // The tour's settings. At most 2 calls for the credential, 1 read, 3 for the plan, 1 batch.
+  // The tour's settings. At most 2 calls for the credential, 1 read, 3 for the plan, 1 for the limit, 1 batch, 1 look.
   app.patch("/api/v1/tours/:id/settings", async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
@@ -344,20 +415,23 @@ export function draftRoutes(app: Hono, deps: Deps): void {
       return badField(logo === null ? "cover.logo: must be null: the tour has no logo" : `cover.logo: must be null or ${logo}, the tour's own logo`);
     }
     if (same(next, current)) return json(200, { revision: row.revision, settings: current });
-    const ok = await guarded(deps, [
+    const limited = await overLimit(deps, ws);
+    if (limited !== null) return limited;
+    const done = await guarded(deps, ws, tourId, [
       guard(ws, tourId, body.revision, deps.now()),
       {
         sql: "UPDATE tour SET spotlight_dim = ?, theme = ?, zoom = ?, cover = ?, cta = ?, end_card = ?, autoplay = ? WHERE id = ? AND workspace_id = ?",
         params: [next.spotlight_dim, JSON.stringify(next.theme), JSON.stringify(next.zoom), json01(next.cover), json01(next.cta), json01(next.end), JSON.stringify(next.autoplay), tourId, ws],
       },
     ]);
-    if (!ok) return changed();
+    const refusal = notDone(done);
+    if (refusal !== null) return refusal;
     return json(200, { revision: body.revision + 1, settings: next });
   });
 
   // Reorder and remove a chapter's steps. At most 2 calls for the credential, 1 read, 3 for
-  // the plan, 1 batch, 1 + 3 x CLOSED_REMOVED for closed replaces, 3 x CLEAR_PAGES for the
-  // files, 1 read: 21, and the storage check after the answer.
+  // the plan, 1 for the limit, 1 batch, 1 look, 1 + 3 x CLOSED_REMOVED for closed replaces,
+  // 3 x CLEAR_PAGES for the files, 1 read: 23, and the storage check after the answer.
   app.put("/api/v1/tours/:id/chapters/:chapter_id/steps", async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
@@ -386,6 +460,8 @@ export function draftRoutes(app: Hono, deps: Deps): void {
     const unchanged = removed.length === 0 && body.steps.every((stepId, i) => have[i] === stepId);
 
     if (!unchanged) {
+      const limited = await overLimit(deps, ws);
+      if (limited !== null) return limited;
       const now = deps.now();
       const owned = "tour_id IN (SELECT id FROM tour WHERE id = ? AND workspace_id = ?)";
       const gone = JSON.stringify(removed);
@@ -411,7 +487,8 @@ export function draftRoutes(app: Hono, deps: Deps): void {
                WHERE id IN (SELECT value FROM json_each(?)) AND chapter_id = ? AND ${owned}`,
         params: [kept, kept, chapterId, tourId, ws],
       });
-      if (!(await guarded(deps, stmts))) return changed();
+      const refusal = notDone(await guarded(deps, ws, tourId, stmts));
+      if (refusal !== null) return refusal;
       if (removed.length > 0) {
         // Housekeeping only: neither throws, and what is left is done by later requests.
         await removeClosedReplaces(deps, ws, tourId, [chapterId], CLOSED_REMOVED);
@@ -422,9 +499,12 @@ export function draftRoutes(app: Hono, deps: Deps): void {
         storageMailSoon(deps, ws);
       }
     }
+    // The chapter as it is now; the revision is the one this request made (or, for a list that
+    // changed nothing, the one it was sent with), never one a later change made meanwhile.
     const draft = await readDraft(deps, auth, tourId);
     const chapter = draft?.chapters.find((ch) => ch.id === chapterId);
-    if (draft === null || chapter === undefined) return noSuchChapter();
-    return json(200, { revision: draft.revision, chapter });
+    if (draft === null) return noSuchTour();
+    if (chapter === undefined) return noSuchChapter();
+    return json(200, { revision: unchanged ? body.revision : body.revision + 1, chapter });
   });
 }

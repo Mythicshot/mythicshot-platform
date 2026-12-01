@@ -502,12 +502,20 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
     // A replace is written only while its chapter is still the tour's and still is, or is not,
     // the tour's first, as it was read above: a change of the tour's chapters (src/chapters.ts)
     // that lands in between, which closes the open replaces it affects, cannot miss this one.
+    // And only while every picture it reuses is still a step's of the chapter: the web editor's
+    // removal of steps (src/draft.ts) closes the open replaces of the chapter in the batch that
+    // queues the removed pictures for deletion, so one landing between the read of the pictures
+    // above and this statement finds no replace to close, and this statement must not write one
+    // that names a picture on its way out.
+    const keptKeys = reused.length === 0 ? null : JSON.stringify([...new Set(reused.map((r) => r.image_key))]);
     const stillAsRead =
       replaces === null || tourId === null
         ? null
         : {
-            sql: `EXISTS (SELECT 1 FROM chapter sc WHERE sc.id = ? AND sc.tour_id = ?) AND (${firstChapterSql("?", "?")}) = ?`,
-            params: [replaces.chapterId, tourId, replaces.chapterId, tourId, replaces.first ? 1 : 0],
+            sql:
+              `EXISTS (SELECT 1 FROM chapter sc WHERE sc.id = ? AND sc.tour_id = ?) AND (${firstChapterSql("?", "?")}) = ?` +
+              (keptKeys === null ? "" : " AND NOT EXISTS (SELECT 1 FROM json_each(?) rk WHERE NOT EXISTS (SELECT 1 FROM step rs WHERE rs.image_key = rk.value AND rs.chapter_id = ? AND rs.tour_id = ?))"),
+            params: [replaces.chapterId, tourId, replaces.chapterId, tourId, replaces.first ? 1 : 0, ...(keptKeys === null ? [] : [keptKeys, replaces.chapterId, tourId])],
           };
     // The stamp flag goes into the statement only when the request says true, so every other
     // create writes the statement of before. Even then it is stored true only while the
@@ -585,8 +593,9 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
                 ${stillAsRead === null ? "1" : `(${stillAsRead.sql})`} AS as_read`,
         [auth.workspaceId, floor, ...(current?.params ?? []), ...(stillAsRead?.params ?? [])],
       );
-      // The tour's chapters were reordered or removed since the chapter was read: its own
-      // answer, before the room and the cap are looked at. Nothing was written.
+      // The tour's chapters were reordered or removed since the chapter was read, or a picture
+      // it reuses was removed with its step: its own answer, before the room and the cap are
+      // looked at. Nothing was written.
       if (state !== null && state.as_read !== 1) return apiError(409, "chapter_changed", "the tour's chapters were reordered or removed while this upload was being created; start again");
       const needed = Math.max(0, wanted - (state?.held ?? 0));
       const usage = await usageOf(deps, auth.workspaceId);

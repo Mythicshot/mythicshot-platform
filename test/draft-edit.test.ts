@@ -740,7 +740,7 @@ describe("draft: rework (second review)", SLOW, () => {
     const d = (await readDraft(deps, a, t.tour_id)).json;
     const ids = d.chapters[0].steps.map((x: Json) => x.id);
     const window = T0 - (T0 % LIMITS_DRAFT.change.windowMs);
-    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?)", [LIMITS_DRAFT.change.bucket, await workspaceKey(a.workspaceId), window, LIMITS_DRAFT.change.most]);
+    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [LIMITS_DRAFT.change.bucket, await workspaceKey(a.workspaceId), window, LIMITS_DRAFT.change.most]);
     for (const r of [
       await editStep(deps, a, t.tour_id, ids[0], { revision: d.revision, zoom: true }),
       await editSettings(deps, a, t.tour_id, { revision: d.revision, theme: { accent: "#000000" } }),

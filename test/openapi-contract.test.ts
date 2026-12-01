@@ -802,12 +802,21 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     expect(read.json.logo_image).toBe(`/api/v1/tours/${t.tour_id}/logo`);
     const logo = await api.call("GET", read.json.logo_image, { token: a.token });
     expect(logo.status).toBe(200);
+    // A JPEG logo answers as a JPEG.
+    const jpegCover = clone(v3);
+    jpegCover.cover = { ...jpegCover.cover, logo: "logo.jpg" };
+    const jpegUp = (await api.create(a.token, jpegCover)).json.upload_id as string;
+    for (let i = 0; i < jpegCover.steps.length; i++) expect((await api.step(a.token, jpegUp, i + 1, stepImage(jpegCover.steps[i]))).status).toBe(204);
+    expect((await api.logo(a.token, jpegUp, jpeg(64, 64, 1000))).status).toBe(204);
+    const withJpeg = (await api.commit(a.token, jpegUp)).json;
+    const jpegLogo = await api.call("GET", `/api/v1/tours/${withJpeg.tour_id}/logo`, { token: a.token });
+    expect([jpegLogo.status, jpegLogo.headers.get("content-type")]).toEqual([200, "image/jpeg"]);
     refused(await api.call("GET", `/api/v1/tours/${theirs.tour_id}/logo`, { token: a.token }), 404, "not_found");
     refused(await api.call("GET", `/api/v1/tours/${t.tour_id}/logo`, { token: null }), 401, "unauthorized");
     // Past the workspace's count of changes in an hour, each change answers 429 with retry-after.
     const { LIMITS_DRAFT: draftLimit } = await import("../src/rate.ts");
     const hour = deps.now() - (deps.now() % draftLimit.change.windowMs);
-    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?)", [draftLimit.change.bucket, await workspaceKey(a.workspaceId), hour, draftLimit.change.most]);
+    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [draftLimit.change.bucket, await workspaceKey(a.workspaceId), hour, draftLimit.change.most]);
     refused(await editStep(a.token, t.tour_id, s1, { revision: rev, zoom: true }), 429, "too_many_changes");
     refused(await editSettings(a.token, t.tour_id, { revision: rev, zoom: { percent: 120 } }), 429, "too_many_changes");
     refused(await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [s1, s3] }), 429, "too_many_changes");

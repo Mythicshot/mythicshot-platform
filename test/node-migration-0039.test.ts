@@ -108,6 +108,6 @@ describe("migration 0039", () => {
     expect([...sql.matchAll(/\bALTER\b/g)]).toHaveLength(2);
     expect(sql).toContain("CREATE TRIGGER step_records_click AFTER INSERT ON step BEGIN UPDATE step SET recorded_x = NEW.click_x, recorded_y = NEW.click_y WHERE id = NEW.id; END;");
     expect([...sql.matchAll(/\bUPDATE\b/g)]).toHaveLength(1);
-    expect(sql).not.toMatch(/\b(DROP|RENAME|DELETE|INSERT|VIEW|CREATE TABLE|INDEX)\b/i);
+    expect(sql).not.toMatch(/\b(DROP|RENAME|DELETE|INSERT INTO|VIEW|CREATE TABLE|INDEX)\b/i);
   });
 });
