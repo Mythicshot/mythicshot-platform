@@ -542,8 +542,9 @@ describe("a database migration 0031 has not reached yet", () => {
       const what = billing ? "with billing" : "without billing";
       const t = await pageOf(deps, slug);
       expect([t.status, tourShows(t)], what).toEqual([200, { line: true, stamp: false }]);
-      // One call more than on a migrated database, only on such a database: the lookup again without the column.
-      expect(t.calls, what).toBe(2);
+      // One call more than on a migrated database, only on such a database: the lookup again without the column;
+      // with billing, two more again, as that database has no trial end of its own either (migration 0044, trialEndToo).
+      expect(t.calls, what).toBe(billing ? 4 : 2);
       const i = await imagePage(deps, link);
       expect([i.status, imageShows(i)], what).toEqual([200, { line: true, stamp: false }]);
       expect((await tourForServing(deps, { slug }))?.credit, what).toBe(0);
