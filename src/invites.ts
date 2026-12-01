@@ -69,7 +69,8 @@ import { canMailLinks, isNotNullViolation, isUniqueViolation, mailOf, type Deps 
 import { LIMITS_INVITE, SITE_KEY, accountKey, hitLimit, networkKey } from "./rate.ts";
 import { firstEnd, resolveSession, sessionCookie, sessionCookiePresent, sessionLabel } from "./sessions.ts";
 import { MAIL_REASONS, ownJsonBody, withHeader } from "./signin.ts";
-import { parseUsername } from "./usernames.ts";
+import { PLAIN_TAKEN_SQL, isPlainUsernameTaken, parseUsername } from "./usernames.ts";
+import { hadTrial } from "./signup.ts";
 
 /** An invite's link works for 7 days. */
 export const INVITE_MS = 7 * 86_400_000;
@@ -411,7 +412,7 @@ export function inviteRoutes(app: Hono, deps: Deps): void {
     const now = deps.now();
     // The same one read for any username; a name that cannot be stored is looked up as null, which no account has.
     const found = await deps.db.first<{ id: string; email: string; account: number | null; taken: number | null }>(
-      `SELECT i.id, i.email, (SELECT 1 FROM user u WHERE u.email = i.email) AS account, (SELECT 1 FROM user t WHERE t.username = ?) AS taken
+      `SELECT i.id, i.email, (SELECT 1 FROM user u WHERE u.email = i.email) AS account, ${PLAIN_TAKEN_SQL} AS taken
          FROM invite i WHERE i.code_hash = ? AND i.expires_at > ?`,
       [name.ok ? name.username : null, hash, now],
     );
@@ -421,6 +422,9 @@ export function inviteRoutes(app: Hono, deps: Deps): void {
     const username = name.username;
     if (found.taken !== null) return apiError(409, "username_taken", INVITE_SAYS.usernameTaken);
 
+    // An address that had a trial before (billing on, its account removed while on a trial, migration
+    // 0044): its new account's trial is over at once, by an invite as by open sign-up (src/signup.ts).
+    const returning = await hadTrial(deps, found.email);
     const workspaceId = newId("ws");
     const userId = newId("usr");
     const sessionId = newId("ses");
@@ -432,7 +436,7 @@ export function inviteRoutes(app: Hono, deps: Deps): void {
         // Right after it: unless exactly that one row went, this fails and undoes the batch.
         auditStatement(deps, { event: "invite_accepted", userId, workspaceId, subject: found.id }, { onlyAfterOneChange: true }),
         // No allowance of its own (null): the workspace follows the site's standard.
-        newWorkspaceStatement(deps, workspaceId, username, now),
+        newWorkspaceStatement(deps, workspaceId, username, now, { trialOver: returning }),
         {
           sql: "INSERT INTO user (id, workspace_id, email, created_at, username, status, is_admin) VALUES (?, ?, ?, ?, ?, 'active', 0)",
           params: [userId, workspaceId, found.email, now, username],
@@ -448,10 +452,10 @@ export function inviteRoutes(app: Hono, deps: Deps): void {
     } catch (err) {
       // The invite was used, cancelled, replaced or ran out since the read.
       if (isNotNullViolation(err)) return invalid();
-      if (!isUniqueViolation(err)) throw err;
-      // The address or the username was taken since the read: read again to say which.
+      if (!isUniqueViolation(err) && !isPlainUsernameTaken(err)) throw err;
+      // The address or the username (hyphens aside, migration 0044) was taken since the read: read again to say which.
       const now2 = await deps.db.first<{ account: number | null; taken: number | null }>(
-        "SELECT (SELECT 1 FROM user WHERE email = ?) AS account, (SELECT 1 FROM user WHERE username = ?) AS taken",
+        `SELECT (SELECT 1 FROM user WHERE email = ?) AS account, ${PLAIN_TAKEN_SQL} AS taken`,
         [found.email, username],
       );
       if (now2?.account != null) return apiError(409, "has_account", INVITE_SAYS.acceptHasAccount);

@@ -32,6 +32,7 @@ import { publishRoutes } from "./publish.ts";
 import { restrictedAnswer, restrictedRoutes } from "./restricted.ts";
 import { setupRoutes } from "./setup.ts";
 import { signinRoutes } from "./signin.ts";
+import { signupRoutes } from "./signup.ts";
 import { termsRoutes } from "./terms.ts";
 import { tokenRoutes } from "./tokens.ts";
 import { tourRoutes } from "./tours.ts";
@@ -85,6 +86,8 @@ export function createApp(deps: Deps): Hono {
   // The Admin page's scheduled jobs (Plan 7c, src/jobs-api.ts).
   jobsRoutes(app, deps);
   inviteRoutes(app, deps);
+  // Open sign-up's two requests (src/signup.ts): only with SIGNUP=open.
+  signupRoutes(app, deps);
   viewerRoutes(app, deps);
   mediaViewerRoutes(app, deps);
   accountRemovalRoutes(app, deps);

@@ -771,6 +771,29 @@ It prints `The account "yourname" now signs in with new@example.com.` and `Remov
 
 **How to tell it worked:** the command printed the two lines above. The account's open sign-in links stop working, and it signs in with the new address from now on; while mail is off, get it a link as in [step 15](#15-make-yourself-the-admin). When it changes nothing, it says why in one line: `No account has that username. Nothing was changed.`, `That email address belongs to another account. Nothing was changed.`, `That is already the account's email address. Nothing was changed.` or `That is not an email address. Nothing was changed.`
 
+### Open sign-up
+
+The site is invite-only unless you open it (see [Open sign-up](../../README.md#open-sign-up) in the README). With mail working, anyone can then make an account from the sign-in page with their email address.
+
+1. Add these lines to the settings file and save. `SIGNUP_DAILY_LIMIT` is the most accounts sign-up makes in a day; leave it out for 200, or set 0 to close sign-up (the page keeps its open wording; `SIGNUP=invite` brings back the invite-only page). A sign-up link goes only to a visitor whose network address the app can tell; the cPanel startup file passes it on.
+
+```sh
+nano ~/apps/tours-config.env
+```
+
+```text
+SIGNUP=open
+SIGNUP_DAILY_LIMIT=200
+```
+
+2. Restart the app, so that it reads the new lines.
+
+```sh
+touch ~/apps/tours/tmp/restart.txt
+```
+
+**How to tell it worked:** the sign-in page says "Sign in or sign up" and no longer says the site is invite-only. A value the app cannot use never stops the app: the site stays invite-only (or the limit is 200), and the app's log names the setting in one line. To go back to invite-only, remove the line `SIGNUP=open` and restart; accounts made meanwhile stay.
+
 ### Link to the app's download page
 
 The dashboard can point signed-in people to the public page the desktop app is downloaded from (see [The app's download page](../../README.md#the-apps-download-page) in the README).

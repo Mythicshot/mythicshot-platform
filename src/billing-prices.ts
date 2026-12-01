@@ -51,6 +51,18 @@ export const PRICE_READ_FORBIDDEN = "billing: STRIPE_API_KEY may not read prices
 /** The line for a read Stripe gave no answer to (none in time, or an error of its own). Fixed text. */
 export const PRICE_READ_FAILED = `billing: Stripe did not answer when asked for the plans' prices, so a plan whose price it did not give is not sold; it is asked again in ${PRICE_RETRY_MS / 1000} seconds.`;
 
+/**
+ * True for the error of a statement naming a column of migration 0045 (what a subscriber pays, the
+ * price a checkout showed) on a database it has not reached, in the words of both targets. Only those
+ * columns: a database before open sign-up's 0044 has its own fallback (trialEndToo), and the two compose.
+ */
+export function isBeforePaid(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (/no such column: (?:[a-z_]+\.)?(?:subscription_price_id|subscription_product_id|subscription_amount|subscription_currency|subscription_interval|subscription_price_checked_at|price_id|price_amount|price_currency|price_interval)\b/.test(e.message)) return true;
+  }
+  return false;
+}
+
 /** The line for a plan's price that the pages cannot state, so that plan is not sold. Fixed text: the setting or the lookup key, never a value. */
 export function priceUnusable(plan: Plan, named: boolean): string {
   const which = named ? `the price ${PRICE_SETTING_OF[plan]} names` : `the price with the lookup key ${LOOKUP_KEYS[plan]}`;

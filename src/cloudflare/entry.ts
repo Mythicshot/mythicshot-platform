@@ -15,6 +15,7 @@ import { runTick, type JobRunner, type RunnerContext, type TickResult } from "..
 import { setClientAddress } from "../client.ts";
 import { creditLineSetting } from "../credit.ts";
 import { embeddingSetting } from "../embed.ts";
+import { signupSetting } from "../signup.ts";
 import { SOURCE_URL_DEFAULT, downloadUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
 import { DEFAULT_LIFETIMES, LIFETIME_SETTINGS, lifetimesSetting, sameLifetimes, type LifetimeSetting } from "../lifetimes.ts";
 import { HOST_ROLES, hostSettingsFrom, normaliseHost, resolveHosts, settingOf, type Hosts, type HostsResult } from "../hosts.ts";
@@ -36,6 +37,7 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * SOURCE_URL, the address of the copy's source code the pages' source line links to, or
  * CREDIT_LINE, which an install sets to off to show no "Made with Mythicshot" line, or
  * EMBEDDING, which an install sets to on to let tours be shown inside other websites, or
+ * SIGNUP, which an install sets to open to let anyone make an account, with SIGNUP_DAILY_LIMIT, or
  * the three sign-in lifetimes, SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and
  * CONNECTION_MAX_DAYS (src/lifetimes.ts), which an install may add to change a default, nor
  * the three billing settings (src/billing-rules.ts): STRIPE_API_KEY and STRIPE_WEBHOOK_SECRET
@@ -55,7 +57,7 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * exactly `on` lets an install with the four hand out those addresses (src/media-direct.ts); unset,
  * empty or off is off, and any other value is off with its one line, said once per isolate.
  */
-type WorkerEnv = WorkerMailEnv & Env & { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown; OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; DIRECT_UPLOADS?: unknown; EMBEDDING?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = WorkerMailEnv & Env & { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown; OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; DIRECT_UPLOADS?: unknown; EMBEDDING?: unknown; SIGNUP?: unknown; SIGNUP_DAILY_LIMIT?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -170,6 +172,8 @@ export function depsFromEnv(
     ...(creditLineSetting(env.CREDIT_LINE) ? {} : { creditLine: false as const }),
     // Embedding (src/embed.ts): on only with EMBEDDING=on; a var that is not that text is off.
     ...(embeddingSetting(env.EMBEDDING).on ? { embedding: true as const } : {}),
+    // Open sign-up (src/signup.ts): only with SIGNUP=open; a var that is not that text is invite-only.
+    ...signupConfigOf(env),
     // Uploads straight to storage (src/media-direct.ts): on only with DIRECT_UPLOADS=on exactly.
     ...(directUploadsFromWorkerEnv(env) ? { directUploads: true as const } : {}),
     ...(sameLifetimes(lifetimes, DEFAULT_LIFETIMES) ? {} : { lifetimes }),
@@ -255,6 +259,14 @@ let downloadSaid = false;
 let homeSaid = false;
 /** Whether this isolate has said the line for an EMBEDDING that is neither on nor off. */
 let embeddingSaid = false;
+/** Whether this isolate has said the lines for open sign-up's settings that cannot be used. */
+let signupSaid = false;
+
+/** The config's open sign-up key from the Worker's vars, or nothing on an invite-only site. */
+function signupConfigOf(env: { SIGNUP?: unknown; SIGNUP_DAILY_LIMIT?: unknown }): { signup?: { dailyLimit: number } } {
+  const read = signupSetting(env.SIGNUP, env.SIGNUP_DAILY_LIMIT);
+  return read.signup === null ? {} : { signup: read.signup };
+}
 /** Whether this isolate has said the lines for the sign-in lifetimes that cannot be used. */
 let lifetimesSaid = false;
 /** Whether this isolate has said the lines for mail settings that cannot be used. */
@@ -539,6 +551,13 @@ export default {
         embeddingSaid = true;
         console.error(embedding.problem);
       }
+    }
+    // Nor does a SIGNUP that is neither invite nor open (the site stays invite-only), or a
+    // SIGNUP_DAILY_LIMIT that cannot be used (200): each one fixed line, which holds no value, is
+    // written once for the life of the isolate.
+    if (!signupSaid) {
+      signupSaid = true;
+      for (const line of signupSetting(env.SIGNUP, env.SIGNUP_DAILY_LIMIT).problems) console.error(line);
     }
     // Nor do sign-in lifetimes that cannot be used: each is its default, and its one fixed
     // line, which holds no value, is written once for the life of the isolate.

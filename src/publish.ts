@@ -75,7 +75,7 @@
 // as unpublish does. While a switch is in progress a publish is refused (409
 // access_switching); unpublish cancels the switch. The public page and the picture route
 // serve a tour only while its setting is 'public'.
-import { billingConfigured } from "./billing-rules.ts";
+import { billingConfigured, trialEndToo } from "./billing-rules.ts";
 import type { Hono } from "hono";
 import { readOnlyRefusal } from "./billing.ts";
 import { CARRY_CALLS, RESTRICTED_STUB, alreadySet, carryOnSwitch, planFirstPublish, type FirstPublishPlan } from "./access.ts";
@@ -1388,8 +1388,11 @@ export function publishRoutes(app: Hono, deps: Deps): void {
     // pictures are served only by the app's own check (src/access.ts).
     // With billing on, a workspace whose links are down (src/removal-rules.ts) answers as an
     // unknown name too, in the same statement; without billing the statement is as before.
-    const linksUp = linksUpSql(deps.config, "t.workspace_id", deps.now());
-    const live = await beforeAccountsToo(() => lookup(` AND t.access = 'public' AND ${noDisabledAccount("t.workspace_id")}${linksUp}`), () => lookup(""));
+    // A database migration 0044 has not reached has no trial end of its own: the same again without it (trialEndToo).
+    const live = await beforeAccountsToo(
+      () => trialEndToo((withEnd) => lookup(` AND t.access = 'public' AND ${noDisabledAccount("t.workspace_id")}${linksUpSql(deps.config, "t.workspace_id", deps.now(), withEnd)}`)),
+      () => lookup(""),
+    );
     if (live === null) return missing();
     const file = await deps.pub.get(key);
     if (file === null) {

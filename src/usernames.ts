@@ -89,3 +89,18 @@ export function parseUsername(v: unknown): UsernameResult {
   }
   return { ok: true, username };
 }
+
+/**
+ * SQL that is 1 when an account has the username `?` once hyphens are removed from both ("mara" and
+ * "ma-ra" are one name), else null: the read a new account's username is checked with (open sign-up
+ * and invites), beside the guards of migration 0044 that hold it at the write. Takes one parameter.
+ */
+export const PLAIN_TAKEN_SQL = "(SELECT 1 FROM user t WHERE t.username IS NOT NULL AND replace(t.username, '-', '') = replace(?, '-', '') LIMIT 1)";
+
+/** True for the refusal of migration 0044's guards: a username equal to another once hyphens are removed. */
+export function isPlainUsernameTaken(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (/\busername_plain_taken\b/.test(e.message)) return true;
+  }
+  return false;
+}

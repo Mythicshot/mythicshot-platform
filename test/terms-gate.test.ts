@@ -28,7 +28,8 @@ import type { Deps } from "../src/ports.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import { parseTerms, publishTerms } from "../src/terms.ts";
 import { ORIGIN, send, type Call } from "./bundle.ts";
-import { BILLING_CONFIG, withBilling } from "./fake-stripe.ts";
+import { withBilling } from "./fake-stripe.ts";
+import { EVERY_ROUTE_CONFIG, withSignup } from "./signup-kit.ts";
 
 type Kind = "held" | "open" | "page" | "none";
 type Sample = { method: string; path: string; json?: unknown; body?: string };
@@ -182,6 +183,11 @@ const GATE: Record<string, Entry> = {
   "GET /signin/link": page("/signin/link"),
   "GET /signin/signin.css": page("/signin/signin.css"),
   "GET /signin/signin.js": page("/signin/signin.js"),
+  // Open sign-up (src/signup.ts), whose routes exist only with SIGNUP=open: no credential, as an invite's.
+  "POST /api/v1/signup/check": none("POST", "/api/v1/signup/check", { code: "dpn_" + "0".repeat(40) }),
+  "POST /api/v1/signup/complete": none("POST", "/api/v1/signup/complete", { code: "dpn_" + "0".repeat(40), username: "newcomer" }),
+  "GET /signup": page("/signup"),
+  "GET /signup/signup.js": page("/signup/signup.js"),
   "GET /invite": page("/invite"),
   "GET /invite/invite.js": page("/invite/invite.js"),
   "GET /": page("/"),
@@ -306,8 +312,8 @@ function gateProblems(routes: string[], gate: Record<string, Entry> = GATE): str
   return problems;
 }
 
-// With billing on, so its routes are classified too (without the settings they do not exist: test/billing.test.ts).
-const routes = () => routeKeysOf(createApp({ config: BILLING_CONFIG } as Deps));
+// With billing on and sign-up open, so their routes are classified too (without the settings they do not exist: test/billing.test.ts, test/signup.test.ts).
+const routes = () => routeKeysOf(createApp({ config: EVERY_ROUTE_CONFIG } as Deps));
 
 describe("every route is classified for the terms", () => {
   it("every route of the route table is in GATE, and nothing else is", () => {
@@ -340,7 +346,7 @@ describe("every route is classified for the terms", () => {
   });
 
   it("the check itself fails for a new route nobody classified, and for a key left behind", () => {
-    const app = createApp({ config: BILLING_CONFIG } as Deps);
+    const app = createApp({ config: EVERY_ROUTE_CONFIG } as Deps);
     app.get("/api/v1/export", (c) => c.json({}));
     expect(gateProblems(routeKeysOf(app))).toEqual([
       "GET /api/v1/export is not classified: add it to GATE in test/terms-gate.test.ts as held (a session route the terms hold back), open, page or none, with a request that shows it",
@@ -390,6 +396,7 @@ const REFUSED = '{"error":"terms_required","detail":"agree to the site\'s terms 
 async function world() {
   const ctx = await makeDeps();
   const stripe = withBilling(ctx.deps);
+  withSignup(ctx.deps);
   let now = T0;
   ctx.deps.now = () => now;
   const admin = await seedAccount(ctx.deps, { username: "owner", admin: true });

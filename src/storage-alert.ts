@@ -33,7 +33,7 @@
 //   address, a name or an id.
 import { parseEmail } from "./accounts.ts";
 import { auditStatement } from "./audit.ts";
-import { BILLING_COLUMNS_SQL, billingConfigured, isReadOnly, standingOf, type BillingRow } from "./billing-rules.ts";
+import { billingColumnsSql, billingConfigured, trialEndToo, isReadOnly, standingOf, type BillingRow } from "./billing-rules.ts";
 import { plansSold } from "./billing-prices.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
@@ -81,9 +81,9 @@ type Row = BillingRow &
  * uses as the Storage page counts it, its allowance as this site has it, its oldest account
  * (the one the removal warnings write to) and whether a removal is recorded, and its records.
  */
-function checkSql(deps: Pick<Deps, "config">): string {
+function checkSql(deps: Pick<Deps, "config">, withEnd = true): string {
   return (
-    `SELECT ${BILLING_COLUMNS_SQL}, workspace.name AS name, ${allowanceSqlFor(deps)} AS allowance, ${USAGE_COLUMNS},` +
+    `SELECT ${billingColumnsSql(deps.config, withEnd)}, workspace.name AS name, ${allowanceSqlFor(deps)} AS allowance, ${USAGE_COLUMNS},` +
     " ou.id AS user_id, ou.email AS email, ou.status AS user_status," +
     " EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id) AS removing," +
     " (SELECT json_group_array(json_object('stage', m.stage, 'claimed_at', m.claimed_at, 'sent_at', m.sent_at)) FROM storage_mail m WHERE m.workspace_id = workspace.id) AS mails" +
@@ -130,7 +130,8 @@ export type CheckOutcome = { did: "mail_off" | "gone" | "none" | "rearmed" | "sk
 export async function checkStorage(deps: Deps, workspaceId: string, opts: { dryRun?: boolean } = {}): Promise<CheckOutcome> {
   if (mailOf(deps) === NO_MAIL) return { did: "mail_off" };
   // On a database migration 0032 has not reached, without the workspace's own logo (beforeBrandBytes).
-  const row = await beforeBrandBytes(checkSql(deps), (sql) => deps.db.first<Row>(sql, [deps.config.storageAllowanceBytes ?? null, workspaceId]));
+  // And on one 0044 has not reached, without the workspace's own trial end (trialEndToo).
+  const row = await trialEndToo((withEnd) => beforeBrandBytes(checkSql(deps, withEnd), (sql) => deps.db.first<Row>(sql, [deps.config.storageAllowanceBytes ?? null, workspaceId])));
   if (row === null || row.id !== workspaceId) return { did: "gone" };
   const usage = usageFromRow(row);
   const stage = stageOf(usage.used, usage.allowance);

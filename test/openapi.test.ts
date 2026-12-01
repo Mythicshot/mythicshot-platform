@@ -15,7 +15,7 @@ import { DEFAULT_MAX_OPEN_UPLOADS, UPLOAD_MAX_AGE_MS } from "../src/uploads.ts";
 import { OPENAPI_JSON, OPENAPI_JSON_ETAG, OPENAPI_YAML, OPENAPI_YAML_ETAG } from "../src/docs/site-assets.ts";
 import { VERSION } from "../src/version.ts";
 import { send } from "./bundle.ts";
-import { BILLING_CONFIG } from "./fake-stripe.ts";
+import { EVERY_ROUTE_CONFIG } from "./signup-kit.ts";
 
 type Json = Record<string, any>;
 
@@ -40,6 +40,8 @@ const PUBLIC = [
   "POST /api/v1/signin/complete",
   "POST /api/v1/invite/check",
   "POST /api/v1/invite/accept",
+  "POST /api/v1/signup/check",
+  "POST /api/v1/signup/complete",
   "POST /api/v1/connect/start",
   "POST /api/v1/connect/token",
   "POST /api/v1/view/request",
@@ -116,7 +118,7 @@ function walk(node: unknown, visit: (node: Json) => void): void {
 describe("the API description", () => {
   it("every route in the route table is described or listed as left out, and nothing else is", () => {
     // With billing on, so its routes are in the table (each is listed in UNDOCUMENTED_ROUTES).
-    const app = createApp({ config: BILLING_CONFIG } as Deps);
+    const app = createApp({ config: EVERY_ROUTE_CONFIG } as Deps);
     const routes = app.routes.filter((r) => r.method !== "ALL").map((r) => `${r.method} ${r.path}`);
     const described = routeKeys(openapi());
     const leftOut = Object.keys(UNDOCUMENTED_ROUTES);
@@ -317,6 +319,8 @@ describe("the API description", () => {
       "The workspace's ten largest tours, images and GIFs",
       "Ask for a sign-in link",
       "Finish signing in",
+      "Look up a sign-up link",
+      "Make an account from a sign-up link",
       "Look up an invite",
       "Accept an invite",
       "The session and who it is",

@@ -38,7 +38,11 @@
 // Mythicshot" line under tours and on image and clip pages off for the whole site; anything
 // else, or nothing, leaves it on), EMBEDDING (on, exactly, lets tours be shown inside other
 // websites, with the Embed box in the dashboard; anything else, or nothing, leaves it off, with
-// one line in the log for a value that is neither on nor off), and the three sign-in
+// one line in the log for a value that is neither on nor off), SIGNUP (open, exactly, lets anyone
+// make an account from the sign-in page; anything else, or nothing, keeps the site invite-only, with
+// one line in the log for a value that is neither invite nor open) with SIGNUP_DAILY_LIMIT (the most
+// new accounts a day, 200 unless set; a value the app cannot use is 200, with one line in the log),
+// and the three sign-in
 // lifetimes in whole days, SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and CONNECTION_MAX_DAYS
 // (0 or off switches one off; a value the app cannot use is its default, with one line in
 // the log), MAIL_FOOTER (the operator's line at the foot of a designed mail, such as a

@@ -12,7 +12,7 @@ import { originOf } from "./hosts.ts";
 import { linkOrigin, signInLink } from "./mail.ts";
 import { isNotNullViolation, isUniqueViolation, type Deps } from "./ports.ts";
 import { createSignInCode } from "./sessions.ts";
-import { parseUsername } from "./usernames.ts";
+import { isPlainUsernameTaken, parseUsername } from "./usernames.ts";
 
 export type ClaimProblem = "has_admin" | "not_set_up" | "bad_email" | "bad_username" | "reserved" | "email_taken" | "username_taken";
 export type ClaimResult = { ok: true; userId: string } | { ok: false; problem: ClaimProblem };
@@ -34,7 +34,7 @@ function readSite(deps: Deps, email: string, username: string): Promise<SiteStat
             (SELECT workspace_id FROM setup WHERE id = 1) AS workspace_id,
             (SELECT count(*) FROM user WHERE is_admin = 1) AS admins,
             (SELECT id FROM user WHERE email = ?) AS email_owner,
-            (SELECT id FROM user WHERE username = ?) AS username_owner`,
+            (SELECT t.id FROM user t WHERE t.username IS NOT NULL AND replace(t.username, '-', '') = replace(?, '-', '') ORDER BY t.id IN (${OWNER}) LIMIT 1) AS username_owner`,
     [email, username],
   );
 }
@@ -57,7 +57,8 @@ function refusal(site: SiteState | null): ClaimProblem | null {
  * The address goes through `parseEmail` and the name through `parseUsername`; neither
  * reaches the database otherwise. The address replaces the one typed at setup, which was
  * never confirmed and may not even be an address. `email_taken` and `username_taken`
- * mean another account has it.
+ * mean another account has it; for the name, also one equal to it once hyphens are removed
+ * (migration 0044), as a new account's name is checked.
  *
  * One read, then one batch: every account that lacks its membership or its sign-in
  * method is given them (see `healMemberships`), the owner's row is changed, and the
@@ -89,7 +90,8 @@ export async function claimFirstAdmin(deps: Deps, input: { email: string; userna
       auditStatement(deps, { event: "first_admin", userId: owner, workspaceId: site!.workspace_id, subject: owner }),
     ]);
   } catch (err) {
-    if (!isNotNullViolation(err) && !isUniqueViolation(err)) throw err;
+    // A username equal to another once hyphens are removed (migration 0044's guards) is username_taken too.
+    if (!isNotNullViolation(err) && !isUniqueViolation(err) && !isPlainUsernameTaken(err)) throw err;
     // Something changed between the read and the batch. Read again to say what.
     const now = refusal(await readSite(deps, email, name.username));
     if (now === null) throw err;

@@ -1,8 +1,9 @@
 // Mail as the core sees it: one port, the mailer that is off, the texts of the sign-in,
-// email-change, new-connection, invite and viewer mails, and the addresses their links start with. No platform API here: the
+// email-change, new-connection, invite, viewer and sign-up mails, and the addresses their links start with. No platform API here: the
 // SMTP client lives in src/node/smtp.ts, and tests use test/fake-mail.ts.
 import { normaliseHost, originOf } from "./hosts.ts";
 import type { Config } from "./ports.ts";
+import { SIGNUP_MAIL_WORDS } from "./signup-words.ts";
 
 /**
  * A picture carried inside a mail (0.1.66), shown by the HTML part through `cid:<cid>`, so the
@@ -387,4 +388,30 @@ export function emailChangedMail(to: string, username: string | null, newEmail: 
       "",
     ].join("\n"),
   };
+}
+
+/**
+ * The link of one sign-up code (open sign-up, src/signup.ts): the code after the `#` of the
+ * sign-up page, as an invite's link carries its code. Checked as signInLink checks its parts.
+ */
+export function signupLink(origin: string, code: string): string {
+  if (!isOrigin(origin)) throw new Error("bad origin");
+  if (typeof code !== "string" || !CODE_CHARS.test(code)) throw new Error("bad code");
+  return `${origin}/signup#${code}`;
+}
+
+/**
+ * The mail with a sign-up link, sent to an address that has no account (open sign-up). It holds the
+ * link on a line of its own, once, as the sign-in mail does; only the person the mail reaches can
+ * tell it from a sign-in mail. Words in src/signup-words.ts.
+ */
+export function signupMail(to: string, link: string, siteName: string = DEFAULT_SITE_NAME): Mail {
+  const name = siteNameOf(siteName);
+  return { to, subject: SIGNUP_MAIL_WORDS.subject(name), text: [SIGNUP_MAIL_WORDS.open(name), "", link, "", SIGNUP_MAIL_WORDS.works, ""].join("\n") };
+}
+
+/** The mail sent instead of a sign-up link while the site's new accounts for the day are used up: no link. */
+export function signupPausedMail(to: string, siteName: string = DEFAULT_SITE_NAME): Mail {
+  const name = siteNameOf(siteName);
+  return { to, subject: SIGNUP_MAIL_WORDS.pausedSubject(name), text: [SIGNUP_MAIL_WORDS.paused(name), "", SIGNUP_MAIL_WORDS.pausedNotYou, ""].join("\n") };
 }

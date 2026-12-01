@@ -874,7 +874,8 @@ describe("a database migration 0032 has not reached yet", () => {
       const slug = await tourOf(deps, a);
       const { link } = await imageOf(deps, a.workspaceId);
       const t = await pageOf(deps, slug);
-      expect([t.status, dataOf(t).brand, t.calls], what).toEqual([200, undefined, 2]);
+      // With billing, two calls more: that database has no trial end of its own either (migration 0044, trialEndToo).
+      expect([t.status, dataOf(t).brand, t.calls], what).toEqual([200, undefined, billing ? 4 : 2]);
       const i = await imagePage(deps, link);
       expect([i.status, i.text.includes('<span class="brand">Mythicshot</span>')], what).toEqual([200, true]);
       expect((await tourForServing(deps, { slug }))?.brand, what).toBeNull();

@@ -40,8 +40,7 @@ describe("migration 0043", () => {
       const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith(".sql")).sort();
       const at = files.indexOf(NAME);
       expect(files[at - 1]).toBe("0042_kept_version.sql");
-      // Later migrations may follow it (0045 is the subscription price).
-      expect(files.slice(at + 1).every((f) => f > NAME)).toBe(true);
+      expect(files[at + 1]).toBe("0044_open_signup.sql");
       const before = join(root, "before");
       const upTo = join(root, "upto");
       await mkdir(before);

@@ -43,6 +43,8 @@ import {
   NO_PAID,
   PAID_COLUMNS_SQL,
   type PaidRow,
+  billingColumnsSql,
+  trialEndToo,
   LINKS_GRACE_MS,
   LOOKUP_KEYS,
   PLAN_INTERVAL,
@@ -75,7 +77,7 @@ import { linkOrigin } from "./mail.ts";
 import { isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
 import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
 import type { StripeForm } from "./stripe.ts";
-import { lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
+import { isBeforePaid, lastKnownPrices, plansKnown, pricesOf, productOf, refreshSoon } from "./billing-prices.ts";
 import { usageOf } from "./usage.ts";
 
 /** The paths of billing's routes. */
@@ -138,13 +140,8 @@ function tooMany(retryAfterSeconds: number): Response {
 }
 
 
-/** True for the error of a statement that names a column a database migration 0045 has not reached does not have. */
-function beforePaid(err: unknown): boolean {
-  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
-    if (/no such column/i.test(e.message)) return true;
-  }
-  return false;
-}
+/** True for the error of a statement naming a column of migration 0045 on a database it has not reached (isBeforePaid). */
+const beforePaid = isBeforePaid;
 
 /**
  * A workspace's billing row with what its subscriber pays (PAID_COLUMNS_SQL, migration 0045), in one
@@ -152,12 +149,17 @@ function beforePaid(err: unknown): boolean {
  * price_id, and storeSubscription reads none: paidRowOf). `sql` makes the statement from the columns.
  */
 async function firstBilled<T>(deps: Deps, sql: (columns: string) => string, params: (string | number | null)[]): Promise<(T & Partial<PaidRow>) | null> {
-  try {
-    return await deps.db.first<T & PaidRow>(sql(`${BILLING_COLUMNS_SQL}, ${PAID_COLUMNS_SQL}`), params);
-  } catch (err) {
-    if (!beforePaid(err)) throw err;
-    return deps.db.first<T & Partial<PaidRow>>(sql(BILLING_COLUMNS_SQL), params);
-  }
+  // Two fallbacks, each for its own migration's columns only: the trial end (0044, trialEndToo)
+  // outside, what is paid (0045) inside, so a database before both answers whichever it names first.
+  return trialEndToo(async (withEnd) => {
+    const columns = billingColumnsSql(deps.config, withEnd);
+    try {
+      return await deps.db.first<T & PaidRow>(sql(`${columns}, ${PAID_COLUMNS_SQL}`), params);
+    } catch (err) {
+      if (!beforePaid(err)) throw err;
+      return deps.db.first<T & Partial<PaidRow>>(sql(columns), params);
+    }
+  });
 }
 
 /** The paid columns a billing row read by firstBilled holds, or null when it holds none (a database before migration 0045, or a row read elsewhere). */

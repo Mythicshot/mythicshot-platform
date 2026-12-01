@@ -333,6 +333,18 @@ function fillSiteAfter(f: Filler, rng: Rng, ctx: Ctx, site: SiteProfile, adminWo
       ids.of(rng, "inv"), emailOf(rng, "invitee"), ids.hash(rng), adminUser, created, created + 7 * DAY,
     ]);
   }
+  // Open sign-up (migration 0044, src/signup.ts): a site with SIGNUP=open holds a day's sign-up links (a
+  // share of a day's sign-ins, as many as the open invites stand for), and one trial digest per account
+  // deleted while on a trial. A new account made by signing up again after a removal has its trial end set.
+  for (let i = 0; i < Math.min(100, site.openInvites); i++) {
+    const at = timeIn(rng, NOW - DAY, NOW - 60_000);
+    f.put("signup_code", "INSERT INTO signup_code (hash, email, created_at, expires_at, used_at) VALUES (?, ?, ?, ?, ?)", [ids.hash(rng), emailOf(rng, "signup"), at, at + 900_000, rng.chance(0.7) ? at + 40_000 : null], true);
+  }
+  for (let i = 0; i < Math.min(100, site.openInvites); i++) {
+    const started = timeIn(rng, ctx.start, NOW);
+    f.put("trial_used", "INSERT INTO trial_used (address_hash, trial_started_at, expires_at) VALUES (?, ?, ?)", [ids.hash(rng), started, NOW + 365 * DAY], true);
+  }
+  f.exec("UPDATE workspace SET trial_ends_at = created_at WHERE id = (SELECT id FROM workspace ORDER BY created_at DESC LIMIT 1)", []);
   siteCounters(f, rng, ctx);
   fillMonitor(f, rng, ctx);
   fillJobs(f, adminUser);

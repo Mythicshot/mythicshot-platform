@@ -9,6 +9,7 @@
 // or a log line, and a refusal of a malformed address names its position only.
 import { noDisabledAccount, parseEmail } from "./accounts.ts";
 import { linksUpSql } from "./removal-rules.ts";
+import { trialEndToo } from "./billing-rules.ts";
 import { auditStatement, type AuditEvent } from "./audit.ts";
 import type { Auth } from "./auth.ts";
 import { apiError, readCapped } from "./http.ts";
@@ -185,7 +186,8 @@ export async function mayViewIn(deps: Deps, place: ListPlace, id: string, proved
   const email = provedEmail === null ? null : parseEmail(provedEmail);
   // An empty address matches no stored one (every stored address has at least 3 characters).
   const asked = email ?? "";
-  const row = await deps.db.first<{ access: Access; listed: number; owner: number; enabled: number }>(mayViewSql(place, linksUpSql(deps.config, "t.workspace_id", deps.now())) + extra, [asked, asked, id]);
+  // A database migration 0044 has not reached has no trial end of its own: the same again without it (trialEndToo).
+  const row = await trialEndToo((withEnd) => deps.db.first<{ access: Access; listed: number; owner: number; enabled: number }>(mayViewSql(place, linksUpSql(deps.config, "t.workspace_id", deps.now(), withEnd)) + extra, [asked, asked, id]));
   if (row === null || row.enabled !== 1) return false;
   if (row.access === "public") return true;
   if (email === null) return false;

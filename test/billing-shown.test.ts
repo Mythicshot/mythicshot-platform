@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { BILLING_PATHS } from "../src/billing.ts";
 import { PRICE_CACHE_MS, PRICE_READ_FAILED, PRICE_READ_FORBIDDEN, PRICE_RETRY_MS, clearPriceCache, priceUnusable } from "../src/billing-prices.ts";
-import { LOOKUP_KEYS, billingFromSettings, priceWordsOf, stripeDecimals, type BillingSettings } from "../src/billing-rules.ts";
+import { LOOKUP_KEYS, billingFromSettings, priceWordsOf, stripeDecimals, ZERO_DECIMAL_CURRENCIES, type BillingSettings } from "../src/billing-rules.ts";
 import { billingSweep } from "../src/billing-sweep.ts";
 import { PRICES_CHANGED, PRICES_UNKNOWN } from "../src/dash/billing.ts";
 import { billingPricesCheck } from "../src/monitor-checks.ts";
@@ -323,6 +323,17 @@ describe("amounts", () => {
     expect(words(12500, "kwd")).toMatch(/^KWD 12\.500 a month$/);
     expect(words(150000, "huf")).toMatch(/^HUF 1,500 a month$/);
     expect(words(150000, "isk")).toMatch(/^ISK 1,500 a month$/);
+  });
+
+  it("of ISK and UGX are given with two decimals and written in whole units; HUF and TWD keep two", () => {
+    const words = (amount: number, currency: string) => priceWordsOf({ amount, currency, interval: "month" }).replace(/ /g, " ");
+    expect([stripeDecimals("isk"), stripeDecimals("ugx"), stripeDecimals("huf"), stripeDecimals("twd")]).toEqual([2, 2, 2, 2]);
+    expect(ZERO_DECIMAL_CURRENCIES).not.toContain("ugx");
+    expect(words(500000, "ugx")).toMatch(/^UGX 5,000 a month$/);
+    expect(words(500000, "isk")).toMatch(/^ISK 5,000 a month$/);
+    expect(words(500, "ugx")).toMatch(/^UGX 5 a month$/);
+    expect(words(150050, "huf")).toMatch(/^HUF 1,500.50 a month$/);
+    expect(words(29950, "twd")).toBe("NT$299.50 a month");
   });
 });
 

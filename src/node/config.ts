@@ -9,6 +9,7 @@ import { canonicalAddress } from "../client.ts";
 import { creditLineSetting } from "../credit.ts";
 import { directUploadsSetting } from "../direct.ts";
 import { embeddingSetting } from "../embed.ts";
+import { signupSetting } from "../signup.ts";
 import { hasNetwork } from "../rate.ts";
 import { misdirected } from "../host-gate.ts";
 import { hostSettingsFrom, normaliseHost, resolveHosts, type Hosts } from "../hosts.ts";
@@ -40,6 +41,7 @@ export const NODE_SETTINGS: readonly string[] = [
   "CREDIT_LINE",
   "DIRECT_UPLOADS",
   "EMBEDDING",
+  "SIGNUP", "SIGNUP_DAILY_LIMIT",
   "FILE_STORE", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_PRIVATE_BUCKET", "R2_PUBLIC_BUCKET",
   "OPERATOR_MAIL_TO",
 ];
@@ -92,6 +94,10 @@ export const NODE_SETTINGS: readonly string[] = [
  * (embeddingSetting, src/embed.ts); only that exact value is on. Unset, empty, off or anything else
  * is off, and the config then has no such key. It never stops the start: the entry writes the one
  * line for a value that is neither on nor off.
+ * SIGNUP=open lets anyone make an account from the sign-in page, at most SIGNUP_DAILY_LIMIT (200
+ * unless set) new accounts a day (signupSetting, src/signup.ts); only that exact value is open.
+ * Unset, empty, invite or anything else is invite-only, and the config then has no such key. It
+ * never stops the start: the entry writes the one line for a value that cannot be used.
  * DIRECT_UPLOADS=on (exactly) lets a site whose files are on R2 hand out upload addresses for the
  * parts of images and clips (directUploadsSetting, src/direct.ts). Unset, empty or off is off, and
  * the config has no such key; any other value is off too, and the entry writes the one line for
@@ -103,6 +109,12 @@ export const NODE_SETTINGS: readonly string[] = [
  * 0 or off switches one off, and a value that cannot be used is the default; it never stops
  * the start, and the entry writes the one line for each such value.
  */
+/** The config's open sign-up key, or nothing on an invite-only site. */
+function signupConfig(raw: unknown, rawLimit: unknown): { signup?: { dailyLimit: number } } {
+  const read = signupSetting(raw, rawLimit);
+  return read.signup === null ? {} : { signup: read.signup };
+}
+
 export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: boolean } = {}): Config {
   // The settings by name, so the list in NODE_SETTINGS is checked against them:
   // env.TOURS_HOST, env.APP_HOST, env.IMG_HOST.
@@ -166,6 +178,8 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
     ...(embeddingSetting(env.EMBEDDING).on ? { embedding: true as const } : {}),
     // Uploads straight to storage (src/media-direct.ts): on only with DIRECT_UPLOADS=on exactly.
     ...(directUploadsSetting(env.DIRECT_UPLOADS).on ? { directUploads: true as const } : {}),
+    // Open sign-up (src/signup.ts): only with SIGNUP=open, never a reason to stop.
+    ...signupConfig(env.SIGNUP, env.SIGNUP_DAILY_LIMIT),
     ...(sameLifetimes(lifetimes, DEFAULT_LIFETIMES) ? {} : { lifetimes }),
     ...(billing.billing === null ? {} : { billing: billing.billing }),
   };

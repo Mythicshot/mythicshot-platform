@@ -80,6 +80,11 @@
     // the sign-in page, an email address or an https:// address, such as
     // "INVITE_CONTACT": "hello@example.com". Anything else is left out and closes nothing.
     //
+    // SIGNUP: not listed here either. Optional: "SIGNUP": "open" lets anyone make an account from
+    // the sign-in page (src/signup.ts), at most SIGNUP_DAILY_LIMIT new accounts a day ("200" unless
+    // set). Unset, empty or "invite": invite-only, the default. Anything else is invite-only too,
+    // with one line in the log. `npm run setup:cloudflare` keeps both the same way.
+    //
     // OPERATOR_MAIL_TO: not listed here either. Optional: the operator's address for the
     // monitor's mails (src/monitor.ts), read by the scheduled handler only, which sends them
     // through the mail settings below. `npm run setup:cloudflare` keeps it the same way.
