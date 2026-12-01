@@ -22,7 +22,8 @@
 //   200 without one, or 409 for a write sent before: checked against the draft read again.
 //   409 tour_changed: the draft moved on; read again and resolved as above.
 //   404 "no such tour": the tour is gone; the queue closes for good.
-//   404 for a step or a chapter: that write is dropped and the draft read again.
+//   404 "no such step" or "no such chapter": that write is dropped and the draft read again.
+//   any other 404: held, the write kept first, until retry().
 //   402: the paid-plan rule; the queue closes for good.
 //   401, 403 terms_required: held, the write kept first, until retry().
 //   403 bad_csrf or bad_origin: another session holds this browser; held (the page reloads).
@@ -48,7 +49,7 @@ export type Request = { method: "PATCH" | "PUT"; path: string; body: Record<stri
 /** An answer as the page's request function gives it: status 0 when no answer came (or it timed out). */
 export type Answer = { status: number; data: unknown; retryAfter?: string | null };
 
-export type Outcome = "saved" | "verify" | "conflict" | "gone" | "missing" | "plan" | "signed_out" | "terms" | "stale_session" | "busy" | "retry" | "refused";
+export type Outcome = "saved" | "verify" | "conflict" | "gone" | "missing" | "hold" | "plan" | "signed_out" | "terms" | "stale_session" | "busy" | "retry" | "refused";
 
 /** How the queue stands, for the page's saved/saving line. */
 export type SaveState = "idle" | "saving" | "retrying" | "stopped" | "held" | "closed";
@@ -65,8 +66,13 @@ export type ReadResult = Snapshot | { hold: "signed_out" | "terms" | "plan" | "g
 /** Why the page is shown a draft read again: a conflict, a write found to have landed, or a step or chapter found missing. */
 export type ResolveWhy = "conflict" | "landed" | "missing";
 
-/** What was dropped, by target and field (a merged object's part as "card.title"), so the page can say what. */
-export type Dropped = { target: Target; fields: string[]; why: "conflict" | "missing" | "refused"; error?: string };
+/**
+ * What was dropped, by target and field (a merged object's part as "card.title"), so the page can say
+ * what. "replaced": a field of a write sent before, found neither as sent nor as before (landed and
+ * then overwritten, or never landed: the queue cannot tell which); "conflict": a waiting write's field
+ * changed elsewhere.
+ */
+export type Dropped = { target: Target; fields: string[]; why: "conflict" | "replaced" | "missing" | "refused"; error?: string };
 
 export const MAX_TRIES = 6;
 /** Conflicts resolved in a row with no write saved between them before the queue holds (another editor that never stops). */
@@ -177,7 +183,10 @@ export function outcomeOf(a: Answer, again = false): Outcome {
   const code = errorOf(a.data);
   if (a.status === 200) return revisionOf(a.data) === null ? "verify" : "saved";
   if (a.status === 409 && code === "tour_changed") return again ? "verify" : "conflict";
-  if (a.status === 404) return field(a.data, "detail") === "no such tour" ? "gone" : "missing";
+  if (a.status === 404) {
+    const detail = field(a.data, "detail");
+    return detail === "no such tour" ? "gone" : detail === "no such step" || detail === "no such chapter" ? "missing" : "hold";
+  }
   if (a.status === 402) return "plan";
   if (a.status === 401) return "signed_out";
   if (a.status === 403 && code === "terms_required") return "terms";
@@ -221,20 +230,6 @@ export function answeredValues(w: Write, data: unknown): Map<string, unknown> {
 /** A deep copy of a JSON value. */
 export function copyOf<T>(v: T): T {
   return v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T);
-}
-
-/** The part of a retried write the server does not have yet (its fields still as before), or null when none is left. */
-function notLanded(w: Write, base: ReadonlyMap<string, unknown>, snap: Snapshot): Write | null {
-  const k = keyOf(w.target);
-  if (w.target.kind === "steps") return same(snap.values.get(k), base.get(k)) && !same(snap.values.get(k), w.body.steps) ? w : null;
-  const body: Record<string, unknown> = {};
-  for (const f of Object.keys(w.body)) {
-    const fk = `${k}.${f}`;
-    const now = snap.values.get(fk);
-    const was = base.has(fk) ? base.get(fk) : now;
-    if (!same(now, expectedValue(w.target, f, was, w.body[f])) && same(now, was)) body[f] = w.body[f];
-  }
-  return Object.keys(body).length > 0 ? { ...w, body } : null;
 }
 
 function exists(s: Snapshot, t: Target): boolean {
@@ -300,8 +295,13 @@ export type SaverHooks = {
   /** Reads the draft again. */
   read: () => Promise<ReadResult>;
   saved?: (w: Write) => void;
-  /** The draft was read again and every write checked: what is kept and what was dropped, with the draft as read and why it was read. */
-  resolved?: (kept: readonly Write[], dropped: readonly Dropped[], snap: Snapshot, why: ResolveWhy) => void;
+  /**
+   * The draft was read again and every write checked: what is kept and what was dropped, with the
+   * draft as read, why it was read, and whether the page is rebuilt from it (false only for a write
+   * sent before found landed exactly at its revision + 1, nothing of it kept or dropped and no waiting
+   * write dropped: the page already shows that draft).
+   */
+  resolved?: (kept: readonly Write[], dropped: readonly Dropped[], snap: Snapshot, why: ResolveWhy, rebuild: boolean) => void;
   /** A 429 asked to wait this long, in milliseconds, before saving goes on. */
   waiting?: (ms: number) => void;
   /** A write was refused alone and dropped. */
@@ -321,7 +321,7 @@ export type Saver = {
   state: () => SaveState;
   why: () => Hold;
   revision: () => number;
-  /** The value the server last had for a field. */
+  /** The value the server last had for a field (a copy). */
   base: (key: string) => unknown;
   /** Starts over from a draft read again: its revision and values, nothing waiting. */
   reset: (snap: Snapshot) => void;
@@ -346,6 +346,8 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
   let reading = false;
   let lastPaced = false;
   let resolves = 0;
+  // While the page is told of a resolve: a write it adds then waits until the queue has settled.
+  let telling = false;
   const removed = new Set<string>();
   // Raised by reset, so an answer to a request sent before it changes nothing.
   let epoch = 0;
@@ -420,9 +422,10 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
 
   /**
    * Reads the draft and checks every write against it; `checking` is the write in flight, and `rev`
-   * the revision it was sent at when its own landing is in doubt (else -1). A write found to have
-   * landed is saved, and the writes waiting are still checked against that draft (the change it
-   * counts may not have been the only one), which the page is then shown.
+   * the revision it was sent at when its own landing is in doubt (else -1). That write is judged
+   * with the waiting ones, by the same rule, field by field: as sent, done; as before, kept (sent
+   * again); otherwise dropped and named ("replaced"). It counts as saved when none of its fields was
+   * kept.
    */
   function reread(mine: number, checking: { w: Write; rev: number } | null, extra: Dropped[] = []): void {
     reading = true;
@@ -442,24 +445,26 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
           });
         }
         const snap = got;
-        let writes: Write[] = queue;
         let why: ResolveWhy = extra.length > 0 ? "missing" : "conflict";
+        let rebuild = true;
+        let kept: Write[];
+        let dropped: Dropped[];
         if (checking !== null && checking.rev >= 0) {
-          // A write sent again after no answer: what of it the server has as sent landed; what it
-          // still has as before did not (sent again); what it has otherwise landed and was then
-          // changed by another write (done; never named as lost).
-          const w = checking.w;
-          const left = notLanded(w, base, snap);
-          if (left === null) {
-            for (const fk of fieldKeysOf(w)) base.set(fk, snap.values.get(fk));
+          const mineOut = resolve([checking.w], base, snap, removed);
+          const rest = resolve(queue, base, snap, removed);
+          kept = [...mineOut.kept, ...rest.kept];
+          dropped = [...mineOut.dropped.map((d): Dropped => (d.why === "conflict" ? { ...d, why: "replaced" } : d)), ...rest.dropped];
+          const done = mineOut.kept.length === 0 && mineOut.dropped.length === 0;
+          if (mineOut.kept.length === 0 && !mineOut.dropped.some((d) => d.why === "missing")) {
             tries = 0;
             resolves = 0;
-            flying = null;
-            hooks.saved?.(w);
-            if (snap.revision === checking.rev + 1) why = "landed";
-          } else writes = [left, ...queue];
-        } else if (checking !== null) writes = [checking.w, ...queue];
-        const { kept, dropped } = resolve(writes, base, snap, removed);
+            hooks.saved?.(checking.w);
+          }
+          if (done) why = "landed";
+          rebuild = !(done && snap.revision === checking.rev + 1 && rest.dropped.length === 0 && extra.length === 0);
+        } else {
+          ({ kept, dropped } = resolve(checking !== null ? [checking.w, ...queue] : queue, base, snap, removed));
+        }
         flying = null;
         rev = snap.revision;
         base = new Map(snap.values);
@@ -469,7 +474,12 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
         const removing = new Set<string>();
         for (const q of queue) if (q.target.kind === "steps" && Array.isArray(q.body.known) && Array.isArray(q.body.steps)) for (const id of q.body.known as string[]) if (!(q.body.steps as string[]).includes(id)) removing.add(id);
         for (const id of [...removed]) if (snap.steps.has(id) && !removing.has(id)) removed.delete(id);
-        hooks.resolved?.(kept.slice(), [...extra, ...dropped], snap, why);
+        telling = true;
+        try {
+          hooks.resolved?.(kept.slice(), [...extra, ...dropped], snap, why, rebuild);
+        } finally {
+          telling = false;
+        }
         // Only conflicts that kept something count toward the bound (one that dropped everything leaves nothing to send).
         if (why !== "landed" && kept.length > 0) {
           resolves++;
@@ -500,6 +510,9 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
       case "missing":
         flying = null;
         return reread(mine, null, [{ target: f.w.target, fields, why: "missing" }]);
+      case "hold":
+        // A 404 that is not the API's own word for a step or a chapter: nothing is dropped on it.
+        return stop("failures", f.w, a);
       case "gone":
         return stop("gone", f.w, a);
       case "plan":
@@ -540,7 +553,7 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
       if (why === "plan" || why === "gone") return;
       // A copy: nothing the page holds is ever the same object as what the queue holds.
       queue = enqueue(queue, { ...w, body: copyOf(w.body) });
-      if (flying === null && why === "" && !held && !reading) pump();
+      if (flying === null && why === "" && !held && !reading && !telling) pump();
       else if (st === "idle") set("saving");
     },
     retry() {
@@ -556,7 +569,7 @@ export function createSaver(tourId: string, first: Snapshot, hooks: SaverHooks):
     state: () => st,
     why: () => why,
     revision: () => rev,
-    base: (key) => base.get(key),
+    base: (key) => copyOf(base.get(key)),
     reset(snap) {
       epoch++;
       rev = snap.revision;

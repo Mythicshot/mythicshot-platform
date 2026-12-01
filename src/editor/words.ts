@@ -70,6 +70,10 @@ export const CONFLICT = {
   kept: " Your changes were kept.",
   before: " Your change to ",
   after: " was not saved; your other changes were kept.",
+  // NEW: a change sent before, found on the server neither as sent nor as before (it may have landed and been overwritten, or never landed: the page cannot tell).
+  replacedAfter: " was replaced by a change made somewhere else; your other changes were kept.",
+  // NEW: the same, when a change that was not saved is named after it.
+  replacedThen: " was replaced by a change made somewhere else.",
   // The parts a dropped change is named by: "step 3", the Tour tab (its settings), the order of the steps.
   step: "step ",
   tour: "the Tour tab",
@@ -114,9 +118,14 @@ export function listText(items: readonly string[]): string {
   return items.slice(0, -1).join(CONFLICT.comma) + CONFLICT.and + items[items.length - 1];
 }
 
-/** The conflict sentence, naming each dropped change's part (none: all kept). */
-export function conflictText(parts: readonly string[]): string {
-  return CONFLICT.lead + (parts.length === 0 ? CONFLICT.kept : CONFLICT.before + listText([...new Set(parts)]) + CONFLICT.after);
+/** The conflict sentence, naming each dropped change's part and each replaced one (none: all kept). */
+export function conflictText(parts: readonly string[], replaced: readonly string[] = []): string {
+  const lost = [...new Set(parts)];
+  const over = [...new Set(replaced)];
+  if (lost.length === 0 && over.length === 0) return CONFLICT.lead + CONFLICT.kept;
+  if (over.length === 0) return CONFLICT.lead + CONFLICT.before + listText(lost) + CONFLICT.after;
+  if (lost.length === 0) return CONFLICT.lead + CONFLICT.before + listText(over) + CONFLICT.replacedAfter;
+  return CONFLICT.lead + CONFLICT.before + listText(over) + CONFLICT.replacedThen + CONFLICT.before + listText(lost) + CONFLICT.after;
 }
 
 /**

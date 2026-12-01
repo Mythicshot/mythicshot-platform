@@ -231,26 +231,37 @@ describe("editor rules: the fourth review", () => {
   const step = (id: string, notes: unknown[], c: unknown = null) => ({ id, width: 10, height: 10, image: `/api/v1/tours/${TOUR}/steps/${id}/image`, recorded_click: null, click: null, spotlight: null, notes, card: c, advance: "hotspot", zoom: null });
   const draft = (steps: unknown[]) => draftOf(TOUR, { revision: 9, title: "t", logo: null, settings, chapters: [{ id: CH, title: "c", steps }] })!;
 
-  it("a rebuild letting go of an emptied card or an emptied note queues its removal first, then blurs", () => {
-    const d = draft([step(S1, [note("keep"), note("x")], card), step(S2, [])]);
-    // The note's text emptied on the page (typing an empty note saves nothing).
-    d.chapters[0].steps[0].notes[1].text = "";
-    for (const [focus, want] of [
-      [{ kind: "card", stepId: S1, emptied: true }, [{ target: { kind: "step", stepId: S1 }, body: { card: null } }]],
-      [{ kind: "card", stepId: S1, emptied: false }, []],
-      [{ kind: "note", stepId: S1, index: 1 }, [{ target: { kind: "step", stepId: S1 }, body: { notes: [note("keep")] } }]],
-      [{ kind: "note", stepId: S1, index: 0 }, []],
-      [{ kind: "note", stepId: S1, index: -1 }, []],
-      [null, []],
+  it("a rebuild letting go of an emptied card or an emptied note queues its removal first, then blurs; never over what another editor changed there", () => {
+    const page = () => {
+      const d = draft([step(S1, [note("keep"), note("x")], card), step(S2, [])]);
+      // The note's text emptied on the page (typing an empty note saves nothing, so the draft read again still has "x").
+      d.chapters[0].steps[0].notes[1].text = "";
+      return d;
+    };
+    const same = () => draft([step(S1, [note("keep"), note("x")], card), step(S2, [])]);
+    const theirs = () => draft([step(S1, [note("theirs"), note("x")], { ...card, placement: "right" }), step(S2, [])]);
+    for (const [focus, rebuilt, want] of [
+      [{ kind: "card", stepId: S1, emptied: true }, same, [{ target: { kind: "step", stepId: S1 }, body: { card: null } }]],
+      [{ kind: "card", stepId: S1, emptied: true }, theirs, []],
+      [{ kind: "card", stepId: S1, emptied: false }, same, []],
+      [{ kind: "note", stepId: S1, index: 1 }, same, [{ target: { kind: "step", stepId: S1 }, body: { notes: [note("keep")] } }]],
+      [{ kind: "note", stepId: S1, index: 1 }, theirs, []],
+      [{ kind: "note", stepId: S1, index: 0 }, same, []],
+      [{ kind: "note", stepId: S1, index: -1 }, same, []],
+      [null, same, []],
     ] as const) {
       const log: string[] = [];
-      const got = releaseFocus(d, focus, (w) => log.push("add " + JSON.stringify(w.body)), () => log.push("blur"));
-      expect(got, JSON.stringify(focus)).toEqual(want);
-      expect(log, JSON.stringify(focus)).toEqual([...want.map((w) => "add " + JSON.stringify(w.body)), "blur"]);
+      const r = rebuilt();
+      const got = releaseFocus(page(), r, focus, (w) => log.push("add " + JSON.stringify(w.body)), () => log.push("blur"));
+      const what = JSON.stringify(focus) + (rebuilt === theirs ? " theirs" : "");
+      expect(got, what).toEqual(want);
+      expect(log, what).toEqual([...want.map((w) => "add " + JSON.stringify(w.body)), "blur"]);
+      // The removal is on the rebuilt draft too.
+      if (want.length > 0 && focus?.kind === "card") expect(r.chapters[0].steps[0].card, what).toBeNull();
+      if (want.length > 0 && focus?.kind === "note") expect(r.chapters[0].steps[0].notes.map((n) => n.text), what).toEqual(["keep"]);
     }
     // A card the step no longer has is not removed again.
-    const none = draft([step(S1, []), step(S2, [])]);
-    expect(releaseFocus(none, { kind: "card", stepId: S1, emptied: true }, () => {}, () => {})).toEqual([]);
+    expect(releaseFocus(page(), draft([step(S1, []), step(S2, [])]), { kind: "card", stepId: S1, emptied: true }, () => {}, () => {})).toEqual([]);
   });
 
   it("a note's index is worked out when it is used, from its element's place among the step's notes; an emptied note is removed, never the one being typed in", () => {

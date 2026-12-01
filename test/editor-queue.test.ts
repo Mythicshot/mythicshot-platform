@@ -324,12 +324,12 @@ describe("editor queue: the re-check's sequences", () => {
     waits[0].then();
     net.sent[1].answer({ status: 409, data: { error: "tour_changed" } });
     await tick();
-    // The +1 holds our zoom, but the step 2 field was changed too (another editor): its waiting write is dropped, not sent over it.
+    // The +1 holds our zoom, and the step 2 field already as the waiting write has it: that write is done (nothing sent over it), and the page, which shows both, is left as it is.
     reads[0](snap(6, { [`step:${S1}.zoom`]: true, [`step:${S2}.advance`]: "anywhere" }));
     await tick();
     expect(saved.map((w) => keyOf(w.target))).toEqual([`step:${S1}`]);
     expect(resolved).toHaveLength(1);
-    expect(resolved[0]).toMatchObject({ why: "landed", revision: 6, kept: [], rebuild: true });
+    expect(resolved[0]).toMatchObject({ why: "landed", revision: 6, kept: [], dropped: [], rebuild: false });
     expect(net.sent).toHaveLength(2);
     expect(s.busy()).toBe(false);
   });
