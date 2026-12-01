@@ -1,6 +1,7 @@
 // The API description (src/docs/openapi.ts) against the code it describes: the route
 // table, the version and the limits. What each request really answers is checked by the
 // contract tests; this file checks that nothing is missing, invented or hard-coded.
+import { KEEP_MS } from "../src/kept.ts";
 import { describe, expect, it } from "vitest";
 import { makeDeps } from "#harness";
 import { createApp } from "../src/app.ts";
@@ -53,7 +54,7 @@ const PUBLIC = [
 /** The one operation that takes the viewer cookie alone (src/viewers.ts): which address the browser proved. */
 const VIEWER_ONLY = ["GET /api/v1/view/session", "GET /api/v1/media-view/session"];
 /** The operations that take a session and no token. */
-const SESSION_ONLY = ["GET /api/v1/session", "GET /api/v1/sessions", "DELETE /api/v1/sessions/:id", "POST /api/v1/signout", "POST /api/v1/signout/everywhere", "POST /api/v1/account/email", "POST /api/v1/account/email/confirm", "POST /api/v1/connect/lookup", "POST /api/v1/connect/confirm", "POST /api/v1/connect/refuse", "GET /api/v1/tokens", "PATCH /api/v1/tokens/:id", "DELETE /api/v1/tokens/:id", "PUT /api/v1/tours/:id/access", "PUT /api/v1/media/:id/access", "GET /api/v1/terms", "GET /api/v1/terms/agreed", "POST /api/v1/terms/agree"];
+const SESSION_ONLY = ["GET /api/v1/session", "GET /api/v1/sessions", "DELETE /api/v1/sessions/:id", "POST /api/v1/signout", "POST /api/v1/signout/everywhere", "POST /api/v1/account/email", "POST /api/v1/account/email/confirm", "POST /api/v1/connect/lookup", "POST /api/v1/connect/confirm", "POST /api/v1/connect/refuse", "GET /api/v1/tokens", "PATCH /api/v1/tokens/:id", "DELETE /api/v1/tokens/:id", "PUT /api/v1/tours/:id/access", "PUT /api/v1/media/:id/access", "POST /api/v1/tours/:id/go-back", "DELETE /api/v1/tours/:id/previous", "GET /api/v1/terms", "GET /api/v1/terms/agreed", "POST /api/v1/terms/agree"];
 /** The operations that take a token and no session: a token ending itself. */
 const TOKEN_ONLY = ["DELETE /api/v1/token"];
 /** The site admin's operations: an admin's session alone, and a 404 (never a 401) to everyone else. */
@@ -237,6 +238,8 @@ describe("the API description", () => {
     expect(op("POST /api/v1/tours/:id/publish")).toContain(`${COPY_BATCH} images`);
     expect(op("POST /api/v1/tours/:id/publish")).toContain(`${minutes} minutes`);
     expect(op("DELETE /api/v1/tours/:id")).toContain(`${DELETE_FILES_PER_CALL} files`);
+    expect(op("POST /api/v1/tours/:id/go-back")).toContain(`${KEEP_MS / 86_400_000} days`);
+    expect(op("POST /api/v1/tours/:id/publish")).toContain(`${KEEP_MS / 86_400_000} days`);
   });
 
   it("every operation has a tag, a one-line summary, a description, an operationId that is unique, and a 401 unless it is public", () => {
@@ -281,6 +284,8 @@ describe("the API description", () => {
       "Reorder and remove the steps of a chapter in a tour's draft",
       "Duplicate a step in a tour's draft",
       "List what a tour's draft changes",
+      "Go back to the previous published version",
+      "Remove the previous published version now",
       "Get a tour's draft logo",
       "Unpublish a tour",
       "Get a draft step's image",

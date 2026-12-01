@@ -5,10 +5,11 @@
 // anything).
 import { describe, expect, it } from "vitest";
 import { MAX_PUBLISH_STEPS } from "../src/publish.ts";
-import { MOST_STEPS, announce, canDuplicate, changesView, copyThere, cutAfter, duplicateMessage, duplicateOutcome, keyDecision, messageAfterResolve, placeOf, previewDecision, rereadText } from "../src/editor/decide.ts";
+import { MOST_STEPS, announce, canDuplicate, changesView, copyThere, cutAfter, duplicateMessage, duplicateOutcome, goBackMessage, goBackOutcome, goBackText, keyDecision, messageAfterResolve, placeOf, previewDecision, previousView, removeOutcome, rereadText } from "../src/editor/decide.ts";
 import { createHistory } from "../src/editor/history.ts";
 import type { Target } from "../src/editor/queue.ts";
-import { CHANGES, DUPLICATE, PREVIEW, TEXT, UNDO } from "../src/editor/words.ts";
+import { CHANGES, DUPLICATE, GO_BACK, PREVIEW, TEXT, UNDO } from "../src/editor/words.ts";
+import { KEEP_MS } from "../src/kept.ts";
 
 const S1 = `st_${"1".repeat(24)}`;
 const S2 = `st_${"2".repeat(24)}`;
@@ -193,5 +194,71 @@ describe("the Publish dialog's list of changes", () => {
   });
   it("the two phrases say what changed: continue or zoom, and the notes' place or look", () => {
     expect(changesView({ status: 200, data: { published: true, steps: { ...none, settings: 2, notes: 1 }, order: false, chapters: false, tour: [] } })).toEqual({ kind: "list", lines: ["1 step: notes added, removed, moved or restyled", "2 steps: Zoom to the spotlight or Continue on a click anywhere changed"], canPublish: true });
+  });
+});
+
+describe("going back to the previous version (card W5)", () => {
+  const none = { text: 0, card: 0, pulse: 0, spotlight: 0, notes: 0, settings: 0, added: 0, removed: 0 };
+  const V = `pub_${"a".repeat(24)}`;
+  const answer = (data: Record<string, unknown>) => ({ status: 200, data: { published: true, steps: none, order: false, chapters: false, tour: [], ...data } });
+
+  it("the mockup's line shows for a published tour only; the way back only when a previous version is kept", () => {
+    expect(previousView(answer({ previous: null }))).toEqual({ hint: true, back: null });
+    expect(previousView(answer({ previous: { version: V, published_at: 5, until: 1_800_000_000_000 } }))).toEqual({ hint: true, back: { version: V, until: 1_800_000_000_000 } });
+    expect(previousView({ status: 200, data: { published: false, steps: none, order: false, chapters: false, tour: [], previous: null } })).toEqual({ hint: false, back: null });
+    // An older server says nothing of a previous version: the line, and no way back.
+    expect(previousView(answer({}))).toEqual({ hint: true, back: null });
+  });
+
+  it("a failed read, or a previous version of another shape, offers no way back", () => {
+    for (const r of [null, { status: 0, data: null }, { status: 500, data: {} }]) expect(previousView(r), JSON.stringify(r)).toEqual({ hint: false, back: null });
+    for (const p of [{ version: "pub_x", until: 5 }, { version: V, until: -1 }, { version: V, until: "5" }, { version: V }, "x", 5]) expect(previousView(answer({ previous: p })).back, JSON.stringify(p)).toBeNull();
+  });
+
+  it("each answer to Go back leads to one outcome", () => {
+    const err = (status: number, error: string) => ({ status, data: { error } });
+    expect(goBackOutcome({ status: 200, data: {} })).toBe("done");
+    expect(goBackOutcome({ status: 202, data: { status: "in_progress", done: 3, total: 40 } })).toBe("checking");
+    expect(goBackOutcome(err(409, "no_previous_version"))).toBe("gone");
+    expect(goBackOutcome(err(409, "previous_incomplete"))).toBe("incomplete");
+    expect(goBackOutcome(err(409, "publish_busy"))).toBe("busy");
+    expect(goBackOutcome(err(409, "access_switching"))).toBe("busy");
+    expect(goBackOutcome(err(402, "editor_not_in_plan"))).toBe("plan");
+    expect(goBackOutcome(err(402, "subscription_ended"))).toBe("ended");
+    expect(goBackOutcome({ status: 401, data: null })).toBe("signed_out");
+    expect(goBackOutcome(err(403, "terms_required"))).toBe("terms");
+    expect(goBackOutcome({ status: 404, data: { error: "not_found", detail: "no such tour" } })).toBe("gone_tour");
+    for (const r of [{ status: 0, data: null }, { status: 500, data: {} }, { status: 404, data: {} }, err(409, "other")]) expect(goBackOutcome(r), JSON.stringify(r)).toBe("failed");
+  });
+
+  it("says what happened in plain words; the generic failure line is the page's own", () => {
+    expect(goBackMessage("done")).toBe(GO_BACK.done);
+    expect(goBackMessage("gone")).toBe(GO_BACK.gone);
+    expect(goBackMessage("incomplete")).toBe(GO_BACK.incomplete);
+    expect(goBackMessage("busy")).toBe(GO_BACK.busy);
+    expect(goBackMessage("ended")).toBe(TEXT.ended);
+    expect(goBackMessage("signed_out")).toBe(TEXT.signedOut);
+    expect(goBackMessage("gone_tour")).toBe(TEXT.gone);
+    expect(goBackMessage("failed")).toBeNull();
+    expect(GO_BACK.done).toContain("Your draft keeps its newer edits");
+  });
+
+  it("the confirmation says what will happen and until when the previous version is there", () => {
+    expect(goBackText("31 December 2026")).toBe(GO_BACK.text + " " + GO_BACK.untilBefore + "31 December 2026" + GO_BACK.untilAfter);
+    expect(GO_BACK.text).toContain("Viewers see the previous version again");
+    expect(GO_BACK.text).toContain("Your draft keeps its newer edits");
+  });
+
+  it("each answer to Remove the previous version now leads to one outcome", () => {
+    expect(removeOutcome({ status: 204, data: null })).toBe("done");
+    expect(removeOutcome({ status: 202, data: { status: "in_progress" } })).toBe("more");
+    expect(removeOutcome({ status: 401, data: null })).toBe("signed_out");
+    expect(removeOutcome({ status: 403, data: { error: "terms_required" } })).toBe("terms");
+    expect(removeOutcome({ status: 404, data: { error: "not_found", detail: "no such tour" } })).toBe("gone_tour");
+    for (const r of [{ status: 0, data: null }, { status: 500, data: { error: "cleanup_pending" } }]) expect(removeOutcome(r)).toBe("failed");
+  });
+
+  it("the mockup's line names the 30 days the server keeps a version for", () => {
+    expect(KEEP_MS).toBe(30 * 24 * 60 * 60 * 1000);
   });
 });
