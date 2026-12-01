@@ -16,6 +16,7 @@ import { mediaOrigin } from "../src/hosts.ts";
 import { pageHtml, pageTour, snapshotStamped, type PageData } from "../src/page.ts";
 import type { Deps } from "../src/ports.ts";
 import { brandOf } from "../src/workspace-brand.ts";
+import { restrictedSnapshot, type ServableTour } from "../src/restricted.ts";
 import { stampHtml } from "../src/stamp.ts";
 import { fixtures, gif, jpeg, logoPng, png, send, stepImage, type Call, type Json } from "./bundle.ts";
 import { BILLING_ALL, withBilling } from "./fake-stripe.ts";
@@ -312,6 +313,29 @@ describe("tours", () => {
     expect(((await chapters(deps, a.token, tourId)).json.chapters as Json[]).map((c) => c.stamped)).toEqual([true, true, false]);
     const slug = await publishedSlug(deps, a.token, tourId);
     expect(dataOf(await pageOf(deps, slug)).stamp).toBe(true);
+  });
+});
+
+describe("a restricted tour's page", () => {
+  it("reads the flag from the same snapshot text as its page, so it draws no second stamp over stamped pictures", SLOW, async () => {
+    const { deps, a } = await site();
+    for (const [extra, want] of [[{ stamped: true }, true], [{}, false]] as const) {
+      const made = await uploadWith(deps, a.token, fixtures.v2 as Json, { kind: "new" }, extra);
+      await publishedSlug(deps, a.token, made.committed.json.tour_id);
+      // The live text as a restricted tour holds it: the same snapshot, its pictures under v/ names.
+      const snap = JSON.parse((await deps.db.first<{ data: string }>("SELECT data FROM snapshot WHERE tour_id = ?", [made.committed.json.tour_id]))!.data);
+      const pictures = new Map<string, { key: string; contentType: "image/png" }>();
+      for (const ch of snap.chapters) for (const st of ch.steps) {
+        const name = (st.image as string).slice(2);
+        st.image = `v/${name}`;
+        pictures.set(name, { key: `v/${name}`, contentType: "image/png" });
+      }
+      const tour = { data: JSON.stringify(snap), pictures } as unknown as ServableTour;
+      const { page, stamped } = restrictedSnapshot(tour);
+      expect(stamped).toBe(want);
+      expect(page).toEqual(pageTour(snap));
+      expect(JSON.stringify(page)).not.toContain("stamped");
+    }
   });
 });
 
