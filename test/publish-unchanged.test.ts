@@ -95,7 +95,13 @@ async function editCaption(deps: Deps, tourId: string, n: number, text: string):
   ]);
 }
 
-const publish = (deps: Deps, token: string, tourId: string) => send(deps, "POST", `/api/v1/tours/${tourId}/publish`, { token });
+/**
+ * This suite is about the publish that keeps nothing of the version it replaces (keep_previous false,
+ * card W5): its replaced files retire with the grace period as before that card. A publish that keeps
+ * the previous version for 30 days is test/publish-go-back.test.ts.
+ */
+const KEEP_NOTHING = JSON.stringify({ keep_previous: false });
+const publish = (deps: Deps, token: string, tourId: string) => send(deps, "POST", `/api/v1/tours/${tourId}/publish`, { token, headers: JSON_HEADERS, body: KEEP_NOTHING });
 const resume = (deps: Deps, token: string, tourId: string, publishId: string) =>
   send(deps, "POST", `/api/v1/tours/${tourId}/publish`, { token, headers: JSON_HEADERS, body: JSON.stringify({ publish_id: publishId }) });
 
@@ -557,7 +563,7 @@ describe("what counts as unchanged", () => {
     for (const k of now) expect(old).not.toContain(k);
     expect(await publishedFiles(s)).toEqual([...now].sort());
 
-    expect(await before.migrate()).toEqual(["0040_publish_reuse.sql", "0041_media_replace.sql"]);
+    expect(await before.migrate()).toEqual(["0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql"]);
     writes.keys.length = 0;
     await editCaption(s.deps, t.tour_id, 1, "Edited");
     await publishAll(s.deps, s.a.token, t.tour_id);

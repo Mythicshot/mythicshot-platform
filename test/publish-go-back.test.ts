@@ -697,6 +697,21 @@ describe("hidden means gone: a publish that keeps nothing", () => {
   });
 });
 
+describe("a site whose public pictures are fetched from a bucket's own address (PUBLIC_IMAGE_BASE)", () => {
+  it("keeps nothing of a public tour, whose files the app could not stop serving there; a restricted tour's are kept", SLOW, async () => {
+    const s = await site(0, await makeDeps({ retiredGraceMs: 0, siteHost: "tours.example.com", publicImageBase: "https://images.example.com" }));
+    const pub = await aThenB(s);
+    expect(await keptRows(s.deps, pub.t.tour_id)).toEqual([]);
+    expect(await publishedFiles(s)).toEqual(sorted(pub.b.images));
+    const t = await uploadPics(s.deps, s.a.token, [1, 2, 3]);
+    await switchTo(s.deps, s.a, t.tour_id, { access: "me" });
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    await replaceChapter(s.deps, s.a.token, t, [1, 9, 3]);
+    await publishAll(s.deps, s.a.token, t.tour_id);
+    expect((await keptRows(s.deps, t.tour_id)).length).toBe(1);
+  });
+});
+
 describe("counting and older databases", () => {
   it("a kept version changes no usage number", SLOW, async () => {
     const s = await site();

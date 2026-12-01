@@ -451,6 +451,9 @@ export const TABLE_PLAN: Record<string, TablePlan> = {
   step: { kind: "kept", why: "one row per step picture, with its notes and card as JSON" },
   snapshot: { kind: "kept", why: "the published text of each published tour (a stub plus private text when restricted)" },
   snapshot_object: { kind: "kept", why: "one live picture key per published step and logo" },
+  // The last published version kept for 30 days (migration 0042, src/kept.ts): counted for every published tour, an upper bound (only tours published again in the last 30 days hold one).
+  kept_version: { kind: "kept", why: "the previous published text of each published tour, kept 30 days after it stopped being live" },
+  kept_object: { kind: "kept", why: "every picture key the kept version names: those it shares with the live version, and one changed picture of its own" },
   tour_viewer: { kind: "kept", why: "the viewer list of each restricted tour" },
   media: { kind: "kept", why: "shared images and clips" },
   media_object: { kind: "kept", why: "one row per stored part and preview of a shared item" },
@@ -480,6 +483,7 @@ export const TABLE_PLAN: Record<string, TablePlan> = {
   invite: { kind: "site", why: "open invites of the whole site (capped at 100, accepted ones deleted)" },
   connect_request: { kind: "transient", why: "a desktop connection in progress: 10 minutes, then swept" },
   publish_job: { kind: "transient", why: "a publish in progress: deleted at its commit" },
+  publish_forget: { kind: "transient", why: "steps the web editor marked as hiding something, cleared by the next publish" },
   public_object: { kind: "transient", why: "pictures being copied by a publish, or replaced ones in their 10-minute grace: deleted after" },
   access_switch: { kind: "transient", why: "a change of who may see a published tour in progress: deleted when done" },
   replaced_object: { kind: "transient", why: "pictures of a replaced chapter waiting to be deleted" },

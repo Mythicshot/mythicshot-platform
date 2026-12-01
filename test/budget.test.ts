@@ -76,8 +76,14 @@ const publishPath = (tourId: string) => `/api/v1/tours/${tourId}/publish`;
 const resumeOpts = (token: string, id: string) => ({ token, body: JSON.stringify({ publish_id: id }), headers: { "content-type": "application/json" } });
 
 /** Runs a publish to the end, noting every call. */
+/**
+ * This suite is about the publish that keeps nothing of the version it replaces (keep_previous false,
+ * card W5): its replaced files retire with the grace period as before that card. A publish that keeps
+ * the previous version for 30 days is test/publish-go-back.test.ts.
+ */
+const KEEP_NOTHING = JSON.stringify({ keep_previous: false });
 async function publishAll(deps: Deps, token: string, tourId: string): Promise<Call[]> {
-  let r = await call(deps, "POST", publishPath(tourId), { token });
+  let r = await call(deps, "POST", publishPath(tourId), { token, body: KEEP_NOTHING, headers: { "content-type": "application/json" } });
   const calls = [r];
   while (r.status === 202) {
     r = await call(deps, "POST", publishPath(tourId), resumeOpts(token, r.json.publish_id));
@@ -453,7 +459,7 @@ describe("the call budget, route by route", () => {
     while (r.json.done + COPY_BATCH < r.json.total) r = await call(deps, "POST", publishPath(tourId), resumeOpts(a.token, id));
     const realBatch = deps.db.batch.bind(deps.db);
     deps.db.batch = async (stmts) => {
-      if (stmts[0].sql.includes("INSERT INTO snapshot ")) throw new Error("database unavailable");
+      if (stmts.some((x) => x.sql.includes("INSERT INTO snapshot "))) throw new Error("database unavailable");
       return realBatch(stmts);
     };
     expect((await call(deps, "POST", publishPath(tourId), resumeOpts(a.token, id))).status).toBe(500);
@@ -490,7 +496,7 @@ describe("the call budget, route by route", () => {
         raced = true;
         expect((await send(deps, "POST", publishPath(tourId), { token: a.token })).status).toBe(202);
       }
-      if (stmts[0].sql.includes("INSERT INTO snapshot ")) throw new Error("database unavailable");
+      if (stmts.some((x) => x.sql.includes("INSERT INTO snapshot "))) throw new Error("database unavailable");
       return realBatch(stmts);
     };
     const r = await call(deps, "POST", publishPath(tourId), { token: a.token });
@@ -513,7 +519,7 @@ describe("the call budget, route by route", () => {
         await send(deps, "POST", `/api/v1/tours/${tourId}/unpublish`, { token: a.token }); // cancels A
         await send(deps, "POST", publishPath(tourId), { token: a.token }); // start C
       }
-      if (stmts[0].sql.includes("INSERT INTO snapshot ")) throw new Error("database unavailable");
+      if (stmts.some((x) => x.sql.includes("INSERT INTO snapshot "))) throw new Error("database unavailable");
       return realBatch(stmts);
     };
     const r = await call(deps, "POST", publishPath(tourId), { token: a.token });

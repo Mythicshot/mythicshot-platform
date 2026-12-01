@@ -19,7 +19,13 @@ async function setup(config?: Parameters<typeof makeDeps>[0]): Promise<Ctx> {
   return { ...ctx, a, b };
 }
 
-const publish = (deps: Deps, token: string | null, tourId: string) => send(deps, "POST", `/api/v1/tours/${tourId}/publish`, { token });
+/**
+ * This suite is about the publish that keeps nothing of the version it replaces (keep_previous false,
+ * card W5): its replaced files retire with the grace period as before that card. A publish that keeps
+ * the previous version for 30 days is test/publish-go-back.test.ts.
+ */
+const KEEP_NOTHING = JSON.stringify({ keep_previous: false });
+const publish = (deps: Deps, token: string | null, tourId: string) => send(deps, "POST", `/api/v1/tours/${tourId}/publish`, { token, body: KEEP_NOTHING, headers: { "content-type": "application/json" } });
 const unpublish = (deps: Deps, token: string | null, tourId: string) => send(deps, "POST", `/api/v1/tours/${tourId}/unpublish`, { token });
 /** A later call of a publish in progress, naming it. */
 const resume = (deps: Deps, token: string, tourId: string, publishId: string) =>
@@ -89,13 +95,14 @@ function snapshotKeys(s: Snapshot): string[] {
 }
 
 /**
- * Every public object is named by a row (the live snapshot's or public_object's), every
+ * Every public object is named by a row (the live snapshot's, public_object's or a kept version's), every
  * live key exists, and each published tour's snapshot names exactly its live keys. A
  * public_object row may name a key that was never written (recorded before writing).
  */
 async function expectConsistent(ctx: Ctx): Promise<void> {
   const live = await liveKeys(ctx.deps);
-  const other = (await ctx.deps.db.all<{ image_key: string }>("SELECT image_key FROM public_object")).map((r) => r.image_key);
+  // A kept previous version's own files (card W5, src/kept.ts) are named by its rows.
+  const other = (await ctx.deps.db.all<{ image_key: string }>("SELECT image_key FROM public_object UNION SELECT image_key FROM kept_object")).map((r) => r.image_key);
   const stored = (await ctx.publicKeys()).filter((k) => PUBLIC_KEY.test(k));
   for (const k of stored) expect(live.includes(k) || other.includes(k), `unrecorded ${k}`).toBe(true);
   for (const k of live) expect(stored).toContain(k);
@@ -602,7 +609,7 @@ describe("failures half-way", () => {
     const realBatch = deps.db.batch.bind(deps.db);
     deps.db.batch = async (stmts) => {
       await realBatch(stmts);
-      if (stmts[0].sql.includes("INSERT INTO snapshot ")) throw new Error("connection lost after commit");
+      if (stmts.some((x) => x.sql.includes("INSERT INTO snapshot "))) throw new Error("connection lost after commit");
     };
     const r = await publish(deps, a.token, t.tour_id);
     deps.db.batch = realBatch;

@@ -73,7 +73,7 @@ async function smallTour(deps: Deps, token: string, pics: number[], title = "Sma
 }
 
 const NONE = { text: 0, card: 0, pulse: 0, spotlight: 0, notes: 0, settings: 0, added: 0, removed: 0 };
-const NOTHING = { published: true, steps: NONE, order: false, chapters: false, tour: [] };
+const NOTHING = { published: true, steps: NONE, order: false, chapters: false, tour: [], previous: null };
 
 /** The data block of a page the player reads. */
 function dataOf(html: string): Json {
@@ -88,7 +88,7 @@ describe("changes: what the Publish dialog lists", SLOW, () => {
     const t = await smallTour(deps, a.token, [1, 2]);
     const r = await changes(deps, a, t.tour_id);
     expect(r.status, r.text).toBe(200);
-    expect(r.json).toEqual({ published: false, steps: NONE, order: false, chapters: false, tour: [] });
+    expect(r.json).toEqual({ published: false, steps: NONE, order: false, chapters: false, tour: [], previous: null });
     expect(r.headers.get("cache-control")).toBe("no-store");
   });
 
@@ -132,10 +132,12 @@ describe("changes: what the Publish dialog lists", SLOW, () => {
       order: true,
       chapters: false,
       tour: ["theme.accent", "end"],
+      previous: null,
     });
 
     await publishAll(deps, a.token, tourId);
-    expect((await changes(deps, a, tourId)).json).toEqual(NOTHING);
+    // Nothing left to publish; the version that publish replaced is kept for 30 days (card W5, src/kept.ts).
+    expect((await changes(deps, a, tourId)).json).toEqual({ ...NOTHING, previous: { version: expect.stringMatching(/^pub_[0-9a-f]{24}$/), published_at: expect.any(Number), until: expect.any(Number) } });
   });
 
   it("a card added or removed, a note moved and a setting of every part are each named; the logo's live address is never compared", async () => {

@@ -964,6 +964,10 @@ async function startPublish(
   // said keep_previous false or any step of the tour is marked, and the marks it saw are recorded, for
   // its commit to clear exactly those.
   const k = keep.kept && reuse;
+  // With PUBLIC_IMAGE_BASE set, a public tour's files are fetched from the bucket's own address, where the
+  // app cannot stop serving them: a kept version would stay reachable there for 30 days. Such a publish keeps
+  // nothing; a restricted tour's files are in the private store and are kept as anywhere.
+  const previous = keep.previous && (restricted || deps.config.publicImageBase === "");
   const statements = (withColumns: boolean): Stmt[] => [
     // A setting stated at a first publish (src/access.ts, planFirstPublish) goes first, so
     // the job below is recorded only together with it, and its condition reads it.
@@ -989,7 +993,7 @@ async function startPublish(
       params: [
         tourId, auth.workspaceId, rows[0].draft_version, ...(exactly !== null ? [exactly] : []), publishId, data, tourId, auth.workspaceId, rows.length, total, rows[0].draft_version, now, now,
         ...(withColumns ? [reused.length > 0 ? JSON.stringify(reused) : null] : []),
-        ...(k ? [keep.previous ? 1 : 0, tourId, tourId] : []),
+        ...(k ? [previous ? 1 : 0, tourId, tourId] : []),
       ],
     },
     withColumns
