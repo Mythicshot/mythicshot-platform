@@ -10,13 +10,17 @@
 // editor changes nothing or one of ten things, with unrelated changes elsewhere until the draft is
 // 1, 2 or 3 revisions past the one sent; the author has made none, one, an undo, or several more
 // changes waiting (or two removals that merge); and for one kind of each family the other editor
-// changes the same place again between the read and the resend (a second conflict). Once the queue
-// has settled:
+// changes the same place again between the read and the resend (a second conflict). The draft read
+// after the first attempt answers, or fails once, or is refused into a hold until Try again, with a
+// new change of the same place (or another) made during that pause. Once the queue has settled:
 //   (a) every value the author set is on the server, or that very place was named to them;
 //   (b) every value the other editor set is on the server (their change always comes after the
 //       author's first attempt, so being told "yours was replaced" never excuses overwriting theirs);
 //   (n) every place named is one the author set, whose value is not on the server, and that the
 //       other editor changed (that key, its whole field, the step's removal, or the chapter's list);
+//   (e) every change on the server was asked for by the author or made by the other editor (no
+//       step moved, removed or set to a value nobody chose), and `saved` was never called for a write
+//       whose step is gone;
 //   (c) the queue is idle, not held or stuck;
 //   (d) the page (its own edits, rebuilt from the draft plus the kept writes whenever the queue says
 //       so, and left alone when it does not) shows what the server has, once its text is trimmed as
@@ -192,13 +196,17 @@ function theyChanged(p: Path, theirs: readonly Intent[]): boolean {
   });
 }
 
-const KINDS = ["card", "card_new", "card_remove", "notes", "click", "theme", "cta", "reorder", "removal", "edit_remove"] as const;
+const KINDS = ["card", "card2", "card_new", "card_remove", "notes", "click", "theme", "cta", "reorder", "removal", "edit_remove"] as const;
 const FIRSTS = ["landed_lost", "direct_409", "lost_then_409"] as const;
 const OTHERS = ["nothing", "other_key", "same_key", "other_field", "other_step", "replaced_whole", "removed_step", "removed_other_step", "reordered", "card_cleared"] as const;
 const FRESH = [1, 2, 3] as const;
 const WAITING = ["none", "same_field", "undo", "elsewhere", "several", "two_removals"] as const;
 /** The kinds that also get a second change by the other editor between the read and the resend: one of each family. */
 const SECOND_FOR = ["card", "notes", "reorder"];
+/** The draft read after the first attempt: answers, fails once, or is refused into a hold until Try again. */
+const REREAD = ["answers", "fails_once", "held"] as const;
+/** A change made during that pause: none, of the same place, or of another. */
+const PAUSE = ["none", "same", "other"] as const;
 type Kind = (typeof KINDS)[number];
 type Other = (typeof OTHERS)[number];
 
@@ -212,18 +220,21 @@ const P = {
 
 /** What the other editor does for this kind of the author's change, or null where it means nothing for it. */
 function otherOf(kind: Kind, o: Other): { w: W; intent: Intent[] } | null {
-  const onS1 = kind === "card" || kind === "card_remove" || kind === "notes" || kind === "click";
+  const onS1 = kind === "card" || kind === "card2" || kind === "card_remove" || kind === "notes" || kind === "click";
   const onSettings = kind === "theme" || kind === "cta";
-  const isCard = kind === "card" || kind === "card_remove";
+  const isCard = kind === "card" || kind === "card2" || kind === "card_remove";
   const one = (w: W, p: Path, v: unknown) => ({ w, intent: [{ p, v }] });
   switch (o) {
     case "nothing":
       return null;
     case "other_key":
+      if (kind === "card2") return one(stepW(S1, { card: { next_label: "Go" } }), P.step(S1, "card", "next_label"), "Go");
       if (isCard) return one(stepW(S1, { card: { body: "O" } }), P.step(S1, "card", "body"), "O");
       if (kind === "theme") return one(settingsW({ theme: { hotspot: "dot" } }), P.settings("theme", "hotspot"), "dot");
       return null;
     case "same_key":
+      // Two keys of the card at once, both the author's: both must be named.
+      if (kind === "card2") return { w: stepW(S1, { card: { title: "O", body: "P" } }), intent: [{ p: P.step(S1, "card", "title"), v: "O" }, { p: P.step(S1, "card", "body"), v: "P" }] };
       if (isCard) return one(stepW(S1, { card: { title: "O" } }), P.step(S1, "card", "title"), "O");
       if (kind === "theme") return one(settingsW({ theme: { accent: "#999999" } }), P.settings("theme", "accent"), "#999999");
       if (kind === "edit_remove") return one(stepW(S2, { zoom: false }), P.step(S2, "zoom"), false);
@@ -264,7 +275,7 @@ function secondOf(kind: Kind): { w: W; intent: Intent[] } | null {
   return null;
 }
 
-type Case = { kind: Kind; first: (typeof FIRSTS)[number]; other: Other; fresh: number; waiting: (typeof WAITING)[number]; second: boolean };
+type Case = { kind: Kind; first: (typeof FIRSTS)[number]; other: Other; fresh: number; waiting: (typeof WAITING)[number]; second: boolean; reread: (typeof REREAD)[number]; pause: (typeof PAUSE)[number] };
 
 /** Whether a waiting change means anything for a kind. */
 function waitingFits(kind: Kind, w: Case["waiting"]): boolean {
@@ -273,7 +284,7 @@ function waitingFits(kind: Kind, w: Case["waiting"]): boolean {
   return true;
 }
 
-/** Runs one case; answers what broke (empty: nothing), or null when the case cannot happen (the other editor's changes already go past the revision asked for). */
+/** Runs one case; answers what broke (empty: nothing), or null when the case cannot happen (the other editor's changes already go past the revision asked for, or a second conflict found nothing of that place sent again to come before). */
 async function runCase(c: Case): Promise<string[] | null> {
   const server = cloneState(initial());
   let page = cloneState(server);
@@ -287,6 +298,11 @@ async function runCase(c: Case): Promise<string[] | null> {
   let sent = 0;
   let reads = 0;
   let secondArmed = false;
+  let secondFired = false;
+  let pausePending = false;
+  let heldPending = false;
+  const askedLists: string[][] = [[S1, S2, S3]];
+  const savedWrites: Write[] = [];
   let invalid = false;
   let r0 = 0;
   let filler = 0;
@@ -299,6 +315,7 @@ async function runCase(c: Case): Promise<string[] | null> {
     // A change that changed nothing (the server already had it) is not theirs to keep.
     const was = server.rev;
     if (!otherSends(server, o.w) || server.rev === was) return [];
+    if (t.kind === "steps") askedLists.push([...(o.w.body.steps as string[])]);
     const made: Intent[] = [];
     if (before !== undefined && t.kind !== "steps")
       for (const f of Object.keys(o.w.body))
@@ -316,9 +333,10 @@ async function runCase(c: Case): Promise<string[] | null> {
   const s = createSaver(TOUR, snapOf(server), {
     send: (r) => {
       sent++;
-      // The second change comes just before the author's change of that place is sent again.
-      if (secondArmed && second !== null && firstW !== null && r.path === pathOf(firstW) && Object.keys(firstW.body).filter((k) => k !== "known").every((k) => canon(trimmed(r.body[k])) === canon(trimmed(firstW!.body[k])))) {
+      // The second change comes just before anything of that place is sent again after the read.
+      if (secondArmed && second !== null && r.path === pathOf(second.w)) {
         secondArmed = false;
+        secondFired = true;
         theirs.push(...othersChange(second));
       }
       if (sent > 1) return Promise.resolve(serve(server, r));
@@ -333,9 +351,21 @@ async function runCase(c: Case): Promise<string[] | null> {
     },
     wait: (_ms, then) => void waits.push(then),
     read: () => {
-      if (++reads === 1 && second !== null) secondArmed = true;
+      reads++;
+      // The first read fails once (no answer), or is refused into a hold; the author goes on editing meanwhile.
+      if (reads === 1 && c.reread === "fails_once") {
+        pausePending = true;
+        return Promise.resolve(null);
+      }
+      if (reads === 1 && c.reread === "held") {
+        pausePending = true;
+        heldPending = true;
+        return Promise.resolve({ hold: "signed_out" as const, answer: null });
+      }
+      if (second !== null && !secondFired) secondArmed = true;
       return Promise.resolve(snapOf(server));
     },
+    saved: (w) => void savedWrites.push(copy(w)),
     resolved: (kept, d, snap, _why, rebuild) => {
       dropped.push(...d);
       if (rebuild) {
@@ -362,15 +392,18 @@ async function runCase(c: Case): Promise<string[] | null> {
     const known = [...(page.chapters.get(CH) ?? [])];
     const w: W = { target: { kind: "steps", chapterId: CH }, body: { steps: known.filter((x) => x !== id), known } };
     firstW ??= copy(w);
+    askedLists.push([...(w.body.steps as string[])]);
     apply(page, w);
     s.add(copy(w) as Write);
     s.removeStep(id);
     // What was set on that step is moot now, and an order set before is that list less the step.
     mine = mine.filter((x) => !(x.p.t === "step" && x.p.id === id)).map((x) => (x.p.t === "steps" ? { ...x, v: (x.v as string[]).filter((y) => y !== id) } : x));
     mine.push({ p: { t: "gone", id }, v: true });
+    allMine.push({ p: { t: "gone", id }, v: true });
   };
   const reorderOnPage = (steps: string[]) => {
     const known = [...(page.chapters.get(CH) ?? [])];
+    askedLists.push([...steps]);
     author({ target: { kind: "steps", chapterId: CH }, body: { steps, known } }, [{ p: { t: "steps", ch: CH }, v: steps }]);
   };
 
@@ -379,6 +412,13 @@ async function runCase(c: Case): Promise<string[] | null> {
     switch (c.kind) {
       case "card":
         return author(stepW(S1, { card: { title: then === "first" ? "U1" : then === "same" ? " U2 " : "T0" } }), [{ p: P.step(S1, "card", "title"), v: then === "first" ? "U1" : then === "same" ? " U2 " : "T0" }]);
+      case "card2": {
+        const [t, b] = then === "first" ? ["U1", "V1"] : then === "same" ? ["U2", "V2"] : ["T0", "B0"];
+        return author(stepW(S1, { card: { title: t, body: b } }), [
+          { p: P.step(S1, "card", "title"), v: t },
+          { p: P.step(S1, "card", "body"), v: b },
+        ]);
+      }
       case "card_new":
         if (then === "undo") return author(stepW(S3, { card: null }), [{ p: P.step(S3, "card"), v: null }]);
         return author(stepW(S3, { card: { title: then === "first" ? " U1 " : "U2" } }), [{ p: P.step(S3, "card", "title"), v: then === "first" ? "U1" : "U2" }]);
@@ -424,13 +464,25 @@ async function runCase(c: Case): Promise<string[] | null> {
     removeOnPage(S3);
   }
 
+  const pause = () => {
+    pausePending = false;
+    if (c.pause === "same") firstAndThen("same");
+    if (c.pause === "other") author(stepW(S4, { zoom: true }), [{ p: P.step(S4, "zoom"), v: true }]);
+  };
   for (let round = 0; round < 400; round++) {
     for (let i = 0; i < 30; i++) await Promise.resolve();
+    if (heldPending && s.state() === "held") {
+      heldPending = false;
+      pause();
+      s.retry();
+      continue;
+    }
+    if (pausePending && !heldPending) pause();
     const next = waits.shift();
     if (next) next();
     else if (!s.busy()) break;
   }
-  if (invalid) return null;
+  if (invalid || (second !== null && !secondFired)) return null;
 
   // Later intents of the same place replace earlier ones.
   const last = (list: Intent[]) => [...new Map(list.map((x) => [canon(x.p), x])).values()];
@@ -446,12 +498,19 @@ async function runCase(c: Case): Promise<string[] | null> {
     const whole = w === null ? undefined : finalMine.find((x) => samePlace(x.p, w));
     return whole === undefined ? undefined : { v: isPlain(whole.v) && (p.t === "step" || p.t === "settings") ? whole.v[p.k as string] : undefined };
   };
-  const namedAt = (q: Path) => names.some((p) => samePlace(p, q) || (wholeOf(p) !== null && samePlace(wholeOf(p)!, q)));
+  // A field set whole and named by its keys: every key that differs from the server must be named.
+  const namedAt = (q: Path, v: unknown) => {
+    if (names.some((p) => samePlace(p, q))) return true;
+    if (!names.some((p) => wholeOf(p) !== null && samePlace(wholeOf(p)!, q))) return false;
+    const now = valueAt(server, q);
+    const keys = new Set([...(isPlain(v) ? Object.keys(v) : []), ...(isPlain(now) ? Object.keys(now) : [])]);
+    return [...keys].every((k) => sameValue(isPlain(v) ? v[k] : undefined, isPlain(now) ? now[k] : undefined) || names.some((p) => (p.t === "step" || p.t === "settings") && p.k === k && samePlace(wholeOf(p)!, q)));
+  };
   // An order is compared without the steps whose removal by the author was named (they stay, and are said to).
   const shown = (x: Intent): unknown => (x.p.t === "steps" ? (valueAt(server, x.p) as string[] | undefined)?.filter((id) => !names.some((p) => p.t === "gone" && p.id === id)) : valueAt(server, x.p));
-  for (const x of finalMine) if (!sameValue(shown(x), x.v) && !namedAt(x.p)) problems.push(`(a) yours lost unnamed: ${canon(x.p)} = ${canon(x.v)}, server ${canon(valueAt(server, x.p))}`);
-  // Relaxed only where no queue can tell: the other editor made exactly the change the author had made there before (a lost
-  // answer and an identical change elsewhere leave the same draft), so the author's later change of that place goes on.
+  for (const x of finalMine) if (!sameValue(shown(x), x.v) && !namedAt(x.p, x.v)) problems.push(`(a) yours lost unnamed: ${canon(x.p)} = ${canon(x.v)}, server ${canon(valueAt(server, x.p))}`);
+  // Relaxed: the other editor made exactly the change the author had made there before. The author's later change of that place
+  // was made on that very value, so in a three-way sense there is no conflict, and it goes on.
   const sameAsMine = (x: Intent) => mine.some((y) => samePlace(y.p, x.p) && sameValue(y.v, x.v)) || allMine.some((y) => samePlace(y.p, x.p) && sameValue(y.v, x.v));
   for (const x of last(theirs)) if (!sameValue(valueAt(server, x.p), x.v) && !sameAsMine(x)) problems.push(`(b) theirs overwritten: ${canon(x.p)} = ${canon(x.v)}, server ${canon(valueAt(server, x.p))}`);
   for (const p of names) {
@@ -460,6 +519,34 @@ async function runCase(c: Case): Promise<string[] | null> {
     else if (sameValue(valueAt(server, p), set.v)) problems.push(`(n) named a place whose value reached the server: ${canon(p)}`);
     else if (!theyChanged(p, theirs)) problems.push(`(n) named a place no other editor changed: ${canon(p)}`);
   }
+  const asked = [...allMine, ...theirs];
+  const start = initial();
+  const askedAt = (place: Path, v: unknown) => asked.some((x) => samePlace(x.p, place) && sameValue(x.v, v));
+  const checkField = (place: Path & { f: string }, sv: unknown, iv: unknown) => {
+    if (sameValue(sv, iv)) return;
+    const merged = place.t === "step" ? MERGED_STEP.includes(place.f) : MERGED_SETTINGS.includes(place.f);
+    if (merged && isPlain(sv)) {
+      for (const k of new Set([...Object.keys(sv), ...(isPlain(iv) ? Object.keys(iv) : [])])) {
+        const now = sv[k];
+        if (sameValue(now, isPlain(iv) ? iv[k] : undefined)) continue;
+        const kp: Path = place.t === "step" ? P.step(place.id, place.f, k) : P.settings(place.f, k);
+        const ok = askedAt(kp, now) || asked.some((x) => samePlace(x.p, place) && isPlain(x.v) && sameValue(x.v[k], now)) || (!isPlain(iv) && place.f === "card" && sameValue((CARD_DEFAULTS as Rec)[k], now));
+        if (!ok) problems.push(`(e) a change nobody asked for: ${canon(kp)} = ${canon(now)}`);
+      }
+    } else if (!askedAt(place, sv)) problems.push(`(e) a change nobody asked for: ${canon(place)} = ${canon(sv)}`);
+  };
+  for (const [id, st] of start.steps) {
+    const now = server.steps.get(id);
+    if (now === undefined) {
+      if (!asked.some((x) => x.p.t === "gone" && x.p.id === id)) problems.push(`(e) a step removed that nobody removed: ${id}`);
+      continue;
+    }
+    for (const f of new Set([...Object.keys(st), ...Object.keys(now)])) checkField(P.step(id, f) as Path & { f: string }, now[f], st[f]);
+  }
+  for (const f of new Set([...Object.keys(start.settings), ...Object.keys(server.settings)])) checkField(P.settings(f) as Path & { f: string }, server.settings[f], start.settings[f]);
+  const list = server.chapters.get(CH) ?? [];
+  if (!askedLists.some((l) => canon(l.filter((id) => list.includes(id))) === canon(list))) problems.push(`(e) an order nobody asked for: ${canon(list)}`);
+  for (const w of savedWrites) if (w.target.kind === "step" && !server.steps.has(w.target.stepId) && !asked.some((x) => x.p.t === "gone" && x.p.id === (w.target as { stepId: string }).stepId && allMine.includes(x))) problems.push(`(e) saved for a write whose step is gone: ${keyOf(w.target)}`);
   if (s.state() !== "idle" || s.busy() || s.why() !== "") problems.push(`(c) not idle: ${s.state()} ${s.why()} ${s.pending().map((w) => keyOf(w.target)).join(",")}`);
   const a = snapOf(page);
   const b = snapOf(server);
@@ -471,25 +558,37 @@ describe("editor queue: the case table against the draft API's rules", () => {
   for (const kind of KINDS) {
     it(`${kind}: every first attempt, other editor, revision and waiting change keeps the rule`, async () => {
       let ran = 0;
+      let seconds = 0;
+      let unfired = 0;
       const broken: string[] = [];
       for (const first of FIRSTS)
         for (const otherKind of OTHERS) {
           if (otherKind !== "nothing" && otherOf(kind, otherKind) === null) continue;
           for (const fresh of FRESH)
-            for (const waiting of WAITING) {
-              if (!waitingFits(kind, waiting)) continue;
-              for (const second of SECOND_FOR.includes(kind) ? [false, true] : [false]) {
-                const c: Case = { kind, first, other: otherKind, fresh, waiting, second };
-                const got = await runCase(c);
-                if (got === null) continue;
-                ran++;
-                if (got.length > 0) broken.push(`${first} / ${otherKind} / +${fresh} / waiting ${waiting}${second ? " / second conflict" : ""}: ${got.join(" | ")}`);
+            for (const reread of REREAD)
+              for (const waiting of WAITING) {
+                if (!waitingFits(kind, waiting)) continue;
+                // The failed and held reads: with no change or one of the same field waiting, and each change during the pause.
+                if (reread !== "answers" && waiting !== "none" && waiting !== "same_field") continue;
+                for (const pause of reread === "answers" ? (["none"] as const) : PAUSE)
+                  for (const second of SECOND_FOR.includes(kind) && reread === "answers" ? [false, true] : [false]) {
+                    const c: Case = { kind, first, other: otherKind, fresh, waiting, second, reread, pause };
+                    const got = await runCase(c);
+                    if (got === null) {
+                      if (second) unfired++;
+                      continue;
+                    }
+                    ran++;
+                    if (second) seconds++;
+                    if (got.length > 0) broken.push(`${first} / ${otherKind} / +${fresh} / read ${reread}${pause !== "none" ? " pause " + pause : ""} / waiting ${waiting}${second ? " / second conflict" : ""}: ${got.join(" | ")}`);
+                  }
               }
-            }
         }
       // CASES_OUT=<file> writes every broken case there, for looking into a failure.
-      if (process.env.CASES_OUT) (await import("node:fs")).appendFileSync(process.env.CASES_OUT, [`${kind} ${ran} ${broken.length}`, ...broken.map((b) => kind + ": " + b), ""].join("\n"));
+      if (process.env.CASES_OUT) (await import("node:fs")).appendFileSync(process.env.CASES_OUT, [`${kind} ${ran} ${broken.length}`, `${kind} second conflicts that fired ${seconds}, labelled but nothing of that place sent again (not counted) ${unfired}`, ...broken.map((b) => kind + ": " + b), ""].join("\n"));
       expect(ran).toBeGreaterThan(100);
+      // Every case counted as a second conflict had it fire (others are not counted); each family has many.
+      if (SECOND_FOR.includes(kind)) expect(seconds).toBeGreaterThan(100);
       expect(broken.slice(0, 8), `${broken.length} of ${ran} cases broke`).toEqual([]);
     });
   }
