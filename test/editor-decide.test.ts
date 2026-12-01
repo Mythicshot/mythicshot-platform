@@ -4,7 +4,8 @@
 // cases, and the Publish dialog's list of changes (its states, its failure, whether Publish does
 // anything).
 import { describe, expect, it } from "vitest";
-import { announce, canDuplicate, changesView, cutAfter, duplicateOutcome, keyDecision, messageAfterResolve, placeOf, previewDecision, rereadText } from "../src/editor/decide.ts";
+import { MAX_PUBLISH_STEPS } from "../src/publish.ts";
+import { MOST_STEPS, announce, canDuplicate, changesView, cutAfter, duplicateOutcome, keyDecision, messageAfterResolve, placeOf, previewDecision, rereadText } from "../src/editor/decide.ts";
 import { createHistory } from "../src/editor/history.ts";
 import type { Target } from "../src/editor/queue.ts";
 import { CHANGES, DUPLICATE, PREVIEW, UNDO } from "../src/editor/words.ts";
@@ -123,6 +124,7 @@ describe("Duplicate", () => {
 
   it("is off ahead of time once the draft has as many steps as a tour can publish", () => {
     expect([canDuplicate(1), canDuplicate(399), canDuplicate(400), canDuplicate(401)]).toEqual([true, true, false, false]);
+    expect(MOST_STEPS).toBe(MAX_PUBLISH_STEPS);
   });
 });
 

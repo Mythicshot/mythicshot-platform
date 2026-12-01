@@ -19,13 +19,15 @@
 // still holds the value the history expects (the value the latest entry touching it left), so no
 // undo ever puts an old value over a change made somewhere else; dropping an entry drops every
 // entry beneath it that touches its fields too, since their values would no longer chain. What
-// could be redone is dropped then as well.
+// could be redone is dropped then as well. The page goes further: once anything was dropped it cuts
+// the whole history (src/editor/decide.ts, cutAfter), so the next Undo never jumps back to an older,
+// unrelated edit, and says so once.
 import { keyOf, same, type Target } from "./queue.ts";
 
 /** One thing changed: the whole value of each field before and after, by field name ("steps" for a chapter's order). */
 export type Part = { target: Target; before: Record<string, unknown>; after: Record<string, unknown> };
 /** One step of the history: what changed together. */
-export type Entry = { parts: Part[]; at: number };
+export type Entry = { parts: Part[]; at: number; label?: string };
 
 /** Edits of the same fields within this many milliseconds of each other are one entry. */
 export const MERGE_MS = 1000;
@@ -89,8 +91,8 @@ export function createHistory(opts: { mergeMs?: number; max?: number } = {}) {
       }
       push({ parts: [part], at: now });
     },
-    /** Records every edit `run` makes as one entry. */
-    batch(run: () => void, now: number): void {
+    /** Records every edit `run` makes as one entry, by `label` when it has one (the control that made it, "Copy to all steps"). */
+    batch(run: () => void, now: number, label?: string): void {
       if (open !== null) return run();
       open = [];
       try {
@@ -98,7 +100,7 @@ export function createHistory(opts: { mergeMs?: number; max?: number } = {}) {
       } finally {
         const parts = open;
         open = null;
-        push({ parts, at: now });
+        push({ parts, at: now, ...(label !== undefined ? { label } : {}) });
       }
     },
     canUndo: () => undos.length > 0,
@@ -108,14 +110,14 @@ export function createHistory(opts: { mergeMs?: number; max?: number } = {}) {
       const e = undos.pop();
       if (!e) return null;
       redos.push(e);
-      return { parts: e.parts.map((p) => ({ target: p.target, before: copy(p.before), after: copy(p.after) })), at: e.at };
+      return { parts: e.parts.map((p) => ({ target: p.target, before: copy(p.before), after: copy(p.after) })), at: e.at, ...(e.label !== undefined ? { label: e.label } : {}) };
     },
     /** The entry to redo (the page sets each part's `after`), moved back; null when there is none. */
     redo(): Entry | null {
       const e = redos.pop();
       if (!e) return null;
       undos.push(e);
-      return { parts: e.parts.map((p) => ({ target: p.target, before: copy(p.before), after: copy(p.after) })), at: e.at };
+      return { parts: e.parts.map((p) => ({ target: p.target, before: copy(p.before), after: copy(p.after) })), at: e.at, ...(e.label !== undefined ? { label: e.label } : {}) };
     },
     /** Forgets everything: what came before cannot be undone (a step was removed). */
     cut(): void {
@@ -147,20 +149,6 @@ export function createHistory(opts: { mergeMs?: number; max?: number } = {}) {
 }
 
 export type History = ReturnType<typeof createHistory>;
-
-/**
- * Whether a keydown is the editor's Undo or Redo, and which: Ctrl (or Cmd) with Z undoes; with
- * Shift and Z, or with Y, redoes. Never while the focus is in a field that types text (a text box,
- * a text area, a part typed on in place): there the browser's own undo of the typing goes first.
- * Never with Alt, while composing text, or when the key is held down.
- */
-export function shortcutOf(ev: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; isComposing?: boolean; repeat?: boolean }, inText: boolean): "undo" | "redo" | null {
-  if (inText || ev.altKey || ev.isComposing === true || ev.repeat === true || !(ev.ctrlKey || ev.metaKey)) return null;
-  const k = ev.key.toLowerCase();
-  if (k === "z") return ev.shiftKey ? "redo" : "undo";
-  if (k === "y" && !ev.shiftKey) return "redo";
-  return null;
-}
 
 /** Whether an element types text of its own (and so has the browser's own undo): a text-like input, a text area, or a part typed on in place. */
 export function typesText(e: { tagName?: string; type?: string; isContentEditable?: boolean } | null): boolean {

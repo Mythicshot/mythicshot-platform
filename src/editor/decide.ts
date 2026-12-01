@@ -1,0 +1,167 @@
+// The tour editor page's decisions for card W1c that need no document, so they are tested on their
+// own (test/editor-decide.test.ts), as src/editor/rules.ts holds W1's: what an undo or a redo shows
+// and says, when the history is cut, the keyboard rule, what each answer to Duplicate leads to,
+// Preview's cases, and the Publish dialog's list of changes. src/editor/main.ts only carries them out.
+import type { Entry, History } from "./history.ts";
+import { CHANGES, CONTROLS, DUPLICATE, PREVIEW, REFUSED, UNDO, changesText, listText } from "./words.ts";
+
+type Answer = { status: number; data: unknown };
+
+const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+// ---- Undo and Redo ------------------------------------------------------------------------------
+
+/** The names of what one part changed: the mockup's control names, the part of the look or the zoom that differs, on its step. */
+function namesOf(p: Entry["parts"][number], stepNo: (id: string) => number): string[] {
+  const t = p.target;
+  if (t.kind === "steps") return [UNDO.order];
+  const out: string[] = [];
+  for (const f of Object.keys(p.after)) {
+    if (t.kind === "settings") {
+      const b = p.before[f];
+      const a = p.after[f];
+      // The look and the zoom: each part of it that differs, by its own control.
+      if ((f === "theme" || f === "zoom") && isObj(a)) {
+        const keys = Object.keys(a).filter((k) => !same(isObj(b) ? b[k] : undefined, a[k]));
+        const named = keys.map((k) => CONTROLS[`settings.${f}.${k}`]).filter((n): n is string => typeof n === "string");
+        out.push(...(named.length > 0 ? named : [CONTROLS[`settings.${f}`]]));
+      } else out.push(CONTROLS[`settings.${f}`] ?? CONTROLS["settings.theme"]);
+    } else out.push(CONTROLS[f] ?? CONTROLS.card);
+  }
+  if (t.kind === "step") {
+    const n = stepNo(t.stepId);
+    if (n > 0 && out.length > 0) out[out.length - 1] += REFUSED.onStep + n;
+  }
+  return out;
+}
+
+/** What the message line says after an undo or a redo: "Undone: Card on step 2.", "Redone: Copy to all steps." */
+export function announce(which: "undo" | "redo", e: Pick<Entry, "parts" | "label">, stepNo: (id: string) => number): string {
+  const lead = which === "undo" ? UNDO.undone : UNDO.redone;
+  if (e.label !== undefined) return lead + e.label + UNDO.end;
+  const names = [...new Set(e.parts.flatMap((p) => namesOf(p, stepNo)))];
+  return lead + listText(names) + UNDO.end;
+}
+
+/**
+ * Where an undo or a redo goes first, so nothing changes out of sight: an entry of one step goes to
+ * that step on This step; one of the tour's settings alone opens the Tour tab; an entry of several
+ * steps (Copy to all steps) or of the order stays where it is.
+ */
+export function placeOf(e: Pick<Entry, "parts">): { step: string | null; tab: "step" | "tour" | null } {
+  const steps = [...new Set(e.parts.flatMap((p) => (p.target.kind === "step" ? [p.target.stepId] : [])))];
+  if (e.parts.some((p) => p.target.kind === "steps")) return { step: null, tab: null };
+  if (steps.length === 1) return { step: steps[0], tab: "step" };
+  if (steps.length === 0 && e.parts.length > 0) return { step: null, tab: "tour" };
+  return { step: null, tab: null };
+}
+
+/**
+ * After the draft was read again, an edit refused, or a copy made: when any entry no longer applies
+ * to the draft as it is (`values`), the whole history goes, so the next Undo can never jump back to
+ * an older edit; the page says so once (UNDO.cut). When everything still applies, nothing changes
+ * and nothing is said.
+ */
+export function cutAfter(h: History, values: ReadonlyMap<string, unknown>): string {
+  if (h.prune(values) === 0) return "";
+  h.cut();
+  return UNDO.cut;
+}
+
+/** The conflict sentence about a copy stays when a later read again only says the changes were kept. */
+export function messageAfterResolve(pinned: string, text: string, droppedSomething: boolean): string {
+  return pinned !== "" && !droppedSomething ? pinned : text;
+}
+
+// ---- The keyboard -------------------------------------------------------------------------------
+
+export type KeyEvent = { key: string; code?: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; isComposing?: boolean; repeat?: boolean };
+
+/**
+ * Whether a keydown is the page's Undo or Redo: Ctrl or Cmd with Z undoes, with Shift and Z redoes;
+ * Ctrl (not Cmd) with Y redoes. A key whose letter is not Latin is read by its place (KeyZ, KeyY).
+ * In a field that types text, the page's undo runs until the field has been typed in since it got
+ * the focus; from then on the browser's own undo of the typing goes first. Never with Alt, while
+ * composing text, or when the key is held down.
+ */
+export function keyDecision(ev: KeyEvent, focus: { typesText: boolean; typedSinceFocus: boolean }): "undo" | "redo" | null {
+  if ((focus.typesText && focus.typedSinceFocus) || ev.altKey || ev.isComposing === true || ev.repeat === true || !(ev.ctrlKey || ev.metaKey)) return null;
+  const k = ev.key.toLowerCase();
+  const letter = /^[a-z]$/.test(k) ? k : ev.code === "KeyZ" ? "z" : ev.code === "KeyY" ? "y" : "";
+  if (letter === "z") return ev.shiftKey ? "redo" : "undo";
+  if (letter === "y" && ev.ctrlKey && !ev.metaKey && !ev.shiftKey) return "redo";
+  return null;
+}
+
+// ---- Duplicate ----------------------------------------------------------------------------------
+
+export type DuplicateOutcome = "made" | "reread" | "conflict" | "gone" | "plan" | "ended" | "signed_out" | "terms" | "too_many" | "storage_full" | "failed";
+
+const errorOf = (a: Answer) => (isObj(a.data) && typeof a.data.error === "string" ? a.data.error : "");
+
+/**
+ * What an answer to Duplicate leads to. No answer: the draft is read again to see whether the copy
+ * was made (as for a 201 the page cannot use, which main.ts sends to the same path). Only the API's
+ * "no such tour" means the tour is gone; any other 404 is a failure.
+ */
+export function duplicateOutcome(a: Answer): DuplicateOutcome {
+  if (a.status === 201) return "made";
+  if (a.status === 0) return "reread";
+  if (a.status === 409) return "conflict";
+  if (a.status === 404) return isObj(a.data) && a.data.detail === "no such tour" ? "gone" : "failed";
+  if (a.status === 402) return errorOf(a) === "editor_not_in_plan" ? "plan" : "ended";
+  if (a.status === 401) return "signed_out";
+  if (a.status === 403 && errorOf(a) === "terms_required") return "terms";
+  if (a.status === 400 && errorOf(a) === "too_many_steps") return "too_many";
+  if (a.status === 413 && errorOf(a) === "storage_full") return "storage_full";
+  return "failed";
+}
+
+/** After a lost answer and the draft read again: plainly whether the copy is there. */
+export function rereadText(stepNo: number, present: boolean): string {
+  return DUPLICATE.before + stepNo + (present ? DUPLICATE.made : DUPLICATE.notMade);
+}
+
+/** The most steps a tour can publish (MAX_PUBLISH_STEPS, src/publish.ts; test/editor-decide.test.ts holds the two equal). */
+export const MOST_STEPS = 400;
+
+/** Duplicate is on only while the draft has fewer steps than a tour can publish. */
+export function canDuplicate(totalSteps: number): boolean {
+  return totalSteps < MOST_STEPS;
+}
+
+// ---- Preview ------------------------------------------------------------------------------------
+
+/**
+ * Preview's next step. `click`: the tab was just asked for; `saved`: every edit is saved; `held`:
+ * the saves cannot go on. A blocked tab says so at once; a gone tour has nothing to show; in
+ * read-only (the plan refused a change) nothing waits, so what was saved opens at once; a tab the
+ * person closed meanwhile is left alone.
+ */
+export function previewDecision(s: { stage: "click" | "saved" | "held"; closed: "" | "plan" | "gone"; win: { closed: boolean } | null }): { action: "say" | "close" | "wait" | "open" | "none"; text: string } {
+  if (s.win === null) return { action: "say", text: PREVIEW.blocked };
+  if (s.closed === "gone") return { action: "close", text: "" };
+  if (s.win.closed) return { action: "none", text: "" };
+  if (s.stage === "held") return { action: "close", text: "held" };
+  if (s.stage === "saved" || s.closed === "plan") return { action: "open", text: "" };
+  return { action: "wait", text: "" };
+}
+
+// ---- The list of changes ------------------------------------------------------------------------
+
+export type ChangesView = { kind: "list"; lines: string[]; canPublish: true } | { kind: "line"; text: string; canPublish: boolean } | { kind: "none"; canPublish: true };
+
+/**
+ * What the Publish dialog shows from GET .../changes (null: no answer): the list; one line for a
+ * tour never published (the Tours page's words) or for one with nothing changed (and Publish off,
+ * as it would do nothing); nothing at all when the read failed, which never stops Publish.
+ */
+export function changesView(a: Answer | null): ChangesView {
+  if (a === null || a.status !== 200) return { kind: "none", canPublish: true };
+  const lines = changesText(a.data);
+  if (lines === null) return { kind: "none", canPublish: true };
+  if (isObj(a.data) && a.data.published === false) return { kind: "line", text: CHANGES.notPublished, canPublish: true };
+  if (lines.length === 0) return { kind: "line", text: CHANGES.nothing, canPublish: false };
+  return { kind: "list", lines, canPublish: true };
+}

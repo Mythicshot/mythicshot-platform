@@ -25,7 +25,8 @@ import * as M from "./model.ts";
 import { KEEPALIVE_BUDGET, cardLeft as cardLeftRule, cardTyped, emptyNotes, keepaliveFor, noteSlots, onStale, pictureStore, publisher, rebuildAfterResolve, releaseFocus, removeQuestionStands, resumeDecision, typedWaits, withTimeout, withoutField, withoutIndexes, type Focused } from "./rules.ts";
 import { TEXT, chapterItem, editable, limitInput, makeReadOnly, pictureOf, say, stepOfText, thumbItem } from "./view.ts";
 import { CONFLICT, REFUSED, changesText, conflictText, controlOf, refusedText } from "./words.ts";
-import { createHistory, fieldKey, shortcutOf, typesText } from "./history.ts";
+import { createHistory, fieldKey, typesText } from "./history.ts";
+import { announce, canDuplicate, changesView, cutAfter, duplicateOutcome, keyDecision, messageAfterResolve, placeOf, previewDecision, rereadText } from "./decide.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
 type Question = { open(o: Record<string, unknown>): boolean; close(refocus: boolean): void; dismiss(): void; say(text: string): void; isOpen(): boolean };
@@ -125,6 +126,10 @@ let replaying = false;
 let duplicating = false;
 /** Raised by every opening of the Publish dialog, so a late list of changes is not shown in another. */
 let changesRun = 0;
+/** A conflict sentence about a copy, kept when the next read again only says the changes were kept. */
+let pinned = "";
+/** Whether the field with the focus has been typed in since it got it (the browser's own undo goes first then). */
+let typedSinceFocus = false;
 /** The hint over the picture: one element of the page, moved into each step's frame. */
 let hintEl: HTMLElement | null = null;
 const hint = () => (hintEl ??= $("ed-hint"));
@@ -212,7 +217,9 @@ function readOnly(why: "plan" | "gone"): void {
   dropTyping();
   publish.cancel();
   makeReadOnly($("ed"), ["ed-rail", "ed-props", "ed-strip", "ed-stage-wrap"].map((id) => $(id)), $<HTMLButtonElement>("ed-publish"));
-  // Nothing more can be saved, so nothing can be undone either; the preview of what was saved stays.
+  // Nothing more can be saved, so nothing can be undone either; the preview of what was saved stays
+  // (it opens at once, nothing waiting), but a tour that is gone has nothing to show.
+  $<HTMLButtonElement>("ed-preview").disabled = why === "gone";
   history.cut();
   syncUndo();
   showState();
@@ -276,8 +283,8 @@ const hooks = {
     draft = r.draft;
     currentId = r.currentId;
     emptied.clear();
-    // The history keeps only what still applies to the draft as read again: no undo puts an old value over another editor's change.
-    historyFrom(r.draft);
+    // The history goes once anything of it no longer applies to the draft as read again: no undo puts an old value over another editor's change.
+    const cut = historyFrom(r.draft);
     // "Remove this step?" goes when the step it asked about is gone or no longer the one shown.
     if (removeQ.isOpen() && !removeQuestionStands(removeAsked, currentId, stepById(removeAsked) !== null)) removeQ.dismiss();
     // Pictures of steps no longer in the draft are let go.
@@ -288,7 +295,10 @@ const hooks = {
       if (t) seen?.unobserve(t);
       thumbs.delete(id);
     }
-    const text = conflictText(parts, replaced) + (r.removedStep > 0 ? TEXT.removedBefore + r.removedStep + TEXT.removedAfter : "");
+    // A conflict about a copy keeps its own sentence when this read only says the changes were kept.
+    const said = conflictText(parts, replaced) + (r.removedStep > 0 ? TEXT.removedBefore + r.removedStep + TEXT.removedAfter : "");
+    const text = andThen(messageAfterResolve(pinned, said, parts.length + replaced.length + r.removedStep > 0), cut);
+    pinned = "";
     say($("ed-message"), text);
     publish.conflict(text);
     renderAll();
@@ -312,9 +322,9 @@ const hooks = {
       if (x.fields.length > 0) M.applyWrite(draft, { target: x.target, body: back });
     }
     // An edit the site refused, and what was built on it, can no longer be undone.
-    historyFrom(draft);
+    const cut = historyFrom(draft);
     const n = x.target.kind === "step" ? M.stepNumber(draft, x.target.stepId) : 0;
-    say($("ed-message"), x.target.kind === "steps" || x.error === undefined || x.error === "" ? Dash.failure(null) : refusedText(controlOf(x.target.kind, x.error, x.fields), n));
+    say($("ed-message"), andThen(x.target.kind === "steps" || x.error === undefined || x.error === "" ? Dash.failure(null) : refusedText(controlOf(x.target.kind, x.error, x.fields), n), cut));
     renderAll();
   },
   held: (why: Hold, a: Answer | null, waiting: number) => {
@@ -448,6 +458,7 @@ function change(target: Target, body: Record<string, unknown>, opts: { typed?: b
   published = false;
   // A message about an earlier change goes with the next one.
   say($("ed-message"), "");
+  pinned = "";
   recordEdit(target, body);
   const key = keyOf(target);
   const held = typing.get(key);
@@ -508,15 +519,24 @@ function shadowFrom(d: M.Draft): void {
   shadow = new Map(M.snapshotOf(d).values);
 }
 
-/** After the draft was read again, or an edit refused: the history keeps what still applies to `d`, and starts again from it. */
-function historyFrom(d: M.Draft): void {
-  history.prune(M.snapshotOf(d).values);
+/**
+ * After the draft was read again, an edit refused or a copy made: when an entry no longer applies to
+ * `d` the whole history goes (src/editor/decide.ts, cutAfter), and the answer is the sentence that
+ * says so once ("" when nothing went); the history then starts again from `d`.
+ */
+function historyFrom(d: M.Draft): string {
+  const cut = cutAfter(history, M.snapshotOf(d).values);
   shadowFrom(d);
   syncUndo();
+  return cut;
 }
 
+/** A sentence, then another after a space ("" adds nothing). */
+const andThen = (a: string, b: string) => (b === "" ? a : a === "" ? b : a + " " + b);
+
+/** Undo and Redo are off in read-only, before the editor opens, and while a duplicate is on its way. */
 function syncUndo(): void {
-  const off = closed !== "" || saver === null;
+  const off = closed !== "" || saver === null || duplicating;
   $<HTMLButtonElement>("ed-undo").disabled = off || !history.canUndo();
   $<HTMLButtonElement>("ed-redo").disabled = off || !history.canRedo();
 }
@@ -533,6 +553,10 @@ function undoRedo(which: "undo" | "redo"): void {
   flushAll();
   const e = which === "undo" ? history.undo() : history.redo();
   if (e === null) return syncUndo();
+  // Nothing changes out of sight: an entry of one step goes to that step first, one of the tour's settings opens the Tour tab.
+  const place = placeOf(e);
+  if (place.step !== null && stepById(place.step) !== null) go(place.step);
+  if (place.tab !== null) showTab(place.tab, false);
   replaying = true;
   try {
     for (const p of which === "undo" ? [...e.parts].reverse() : e.parts) setValues(p.target, which === "undo" ? p.before : p.after, e.parts.length > 1);
@@ -542,7 +566,12 @@ function undoRedo(which: "undo" | "redo"): void {
   if (!M.allSteps(draft).some((s) => s.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
   renderAll();
   syncUndo();
+  // What it did, in the message line, which a screen reader hears too.
+  say($("ed-message"), announce(which, e, (id) => (draft === null ? 0 : M.stepNumber(draft, id))));
 }
+
+/** Shows the This step or the Tour tab (set by wire). */
+let showTab: (which: "step" | "tour", focus: boolean) => void = () => undefined;
 
 /** Sets fields to values the history kept, as an edit. */
 function setValues(t: Target, values: Record<string, unknown>, paced = false): void {
@@ -1379,6 +1408,7 @@ function addSpotlight(): void {
       if (needs) editSettings({ spotlight_dim: DEFAULT_DIM });
       editStep(st, { spotlight: M.newSpotlight(st.click) }, needs ? { after: ["settings"] } : {});
     }, Date.now());
+    syncUndo();
     refresh();
     renderTourPanel();
   }
@@ -1502,7 +1532,8 @@ function renderStrip(): void {
   });
   list.replaceChildren(...items);
   $<HTMLButtonElement>("ed-remove").disabled = here.chapter.steps.length <= 1 || duplicating;
-  $<HTMLButtonElement>("ed-duplicate").disabled = duplicating;
+  // Off while a copy is on its way, and ahead of time once the draft has as many steps as a tour can publish.
+  $<HTMLButtonElement>("ed-duplicate").disabled = duplicating || !canDuplicate(all.length);
 }
 
 let thumbDragged = false;
@@ -1657,7 +1688,8 @@ function copyToAll(): void {
       if (Object.keys(c).length > 0) editStep(step, c, { paced: true });
       if (step.card !== null && st.card !== null && step.card.placement !== st.card.placement) editCard(step, { placement: st.card.placement }, { paced: true });
     }
-  }, Date.now());
+  }, Date.now(), $("ed-copy").textContent ?? undefined);
+  syncUndo();
   renderStrip();
 }
 
@@ -1665,25 +1697,31 @@ function copyToAll(): void {
 
 /**
  * Duplicate (card W1c): the server makes the copy (POST .../steps/{id}/duplicate), right after the
- * step, sharing its picture. It is sent once every edit before it is saved, with the revision those
- * left, while new writes wait (as for a publish), so it is checked against the draft like any edit.
- * The copy then joins the page and the queue's record of what the server has; the strip's other
- * changes wait for it. A duplicate is not undone (Remove step removes the copy); what the history
- * holds of that chapter's order no longer applies and goes.
+ * step, sharing its picture file. It is sent once every edit before it is saved, with the revision
+ * those left, while new writes wait (as for a publish), so it is checked against the draft like any
+ * edit. Each answer leads to one action (src/editor/decide.ts, duplicateOutcome). The copy then joins
+ * the page and the queue's record of what the server has; Undo, Redo and the strip's other changes
+ * wait for it. A duplicate is not undone (Remove step removes the copy). Focus goes to the copy's
+ * picture in the strip when it is made, else back to Duplicate.
  */
 function duplicateStep(): void {
   const here = located();
-  if (here === null || saver === null || closed !== "" || duplicating || removeQ.isOpen() || publishQ?.isOpen()) return;
+  if (here === null || draft === null || saver === null || closed !== "" || duplicating || removeQ.isOpen() || publishQ?.isOpen()) return;
+  if (!canDuplicate(M.allSteps(draft).length)) return say($("ed-message"), TEXT.tooManySteps);
   const sourceId = here.step.id;
   const chapterId = here.chapter.id;
   const n = here.index + 1;
+  const before = new Set(here.chapter.steps.map((x) => x.id));
   duplicating = true;
   say($("ed-message"), "");
   renderStrip();
-  const done = () => {
+  syncUndo();
+  const done = (focusCopy = false) => {
     duplicating = false;
     renderAll();
     syncUndo();
+    if (focusCopy) focusThumb(currentId);
+    else $("ed-duplicate").focus();
   };
   void whenIdle().then((got) => {
     const s = saver;
@@ -1694,29 +1732,36 @@ function duplicateStep(): void {
     }
     s.hold(true);
     return api("POST", `${tourPath}/steps/${sourceId}/duplicate`, { revision: s.revision() }).then((res) => {
-      if (res.status === 201 && duplicated(s, chapterId, res)) {
-        s.hold(false);
-        done();
-        focusThumb(currentId);
-        return;
+      let outcome = duplicateOutcome(res);
+      if (outcome === "made") {
+        if (duplicated(s, chapterId, res)) {
+          s.hold(false);
+          say($("ed-message"), duplicateCut);
+          return done(true);
+        }
+        // A 201 the page cannot use: as a lost answer, the draft read again says whether the copy is there.
+        outcome = "reread";
       }
-      if (res.status === 201 || res.status === 409 || (res.status === 404 && Dash.errorOf(res) === "not_found" && (res.data as { detail?: unknown } | null)?.detail === "no such step")) {
-        return duplicateConflict(s, n).then(done);
-      }
+      if (outcome === "reread") return duplicateReread(s, chapterId, before, n).then((made) => done(made));
+      if (outcome === "conflict") return duplicateConflict(s, n).then(() => done());
       s.hold(false);
-      if (res.status === 404) {
-        s.close("gone");
-      } else if (res.status === 402) {
-        if (Dash.errorOf(res) === "editor_not_in_plan") locked();
+      if (outcome === "gone") s.close("gone");
+      else if (outcome === "plan") {
+        locked();
         s.close("plan");
-      } else if (res.status === 401) heldLine(TEXT.signedOut, TEXT.signIn, "/signin");
-      else if (res.status === 403 && Dash.errorOf(res) === "terms_required") heldLine(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
-      else if (res.status === 400 && Dash.errorOf(res) === "too_many_steps") say($("ed-message"), TEXT.tooManySteps);
+      } else if (outcome === "ended") s.close("plan");
+      else if (outcome === "signed_out") heldLine(TEXT.signedOut, TEXT.signIn, "/signin");
+      else if (outcome === "terms") heldLine(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
+      else if (outcome === "too_many") say($("ed-message"), TEXT.tooManySteps);
+      else if (outcome === "storage_full") say($("ed-message"), typeof (res.data as { detail?: unknown } | null)?.detail === "string" ? Dash.failure(res) : Dash.failure(null));
       else say($("ed-message"), Dash.failure(res.status === 0 ? null : res));
       done();
     });
   });
 }
+
+/** What making the copy cut from the history, said after it ("" for nothing). */
+let duplicateCut = "";
 
 /**
  * The copy made: its chapter as the server answered it, checked by the model's own rules, joins the
@@ -1725,6 +1770,7 @@ function duplicateStep(): void {
  * keeping every write that waits. False when the answer is not of its shape.
  */
 function duplicated(s: Saver, chapterId: string, res: Answer): boolean {
+  duplicateCut = "";
   if (draft === null) return false;
   const data = res.data !== null && typeof res.data === "object" ? (res.data as Record<string, unknown>) : {};
   const checked = M.draftOf(tourId, { revision: data.revision, title: draft.title, logo: draft.logo, logo_image: draft.logo_image, settings: draft.settings, chapters: [data.chapter] });
@@ -1748,17 +1794,50 @@ function duplicated(s: Saver, chapterId: string, res: Answer): boolean {
   s.reset({ revision: checked.revision, values, steps: local.steps, chapters: local.chapters });
   for (const w of waiting) s.add(w);
   currentId = made.id;
-  historyFrom(draft);
+  duplicateCut = historyFrom(draft);
   return true;
+}
+
+/**
+ * No answer came, or one the page cannot use: the draft is read again (with nothing waiting, it
+ * becomes the page's), and the page says plainly whether the copy is there: a step of that chapter
+ * the page did not have before. Resolves whether it is.
+ */
+function duplicateReread(s: Saver, chapterId: string, before: ReadonlySet<string>, n: number): Promise<boolean> {
+  return readForQueue().then((got) => {
+    if (got === null || "hold" in got || lastRead === null) {
+      say($("ed-message"), Dash.failure(null));
+      s.hold(false);
+      return false;
+    }
+    const fresh = lastRead.chapters.find((c) => c.id === chapterId);
+    const copy = fresh?.steps.find((x) => !before.has(x.id));
+    const present = copy !== undefined;
+    let cut = "";
+    if (s.pending().length === 0 && typing.size === 0) {
+      s.reset(got);
+      draft = copyOf(lastRead);
+      if (present) currentId = copy.id;
+      if (!M.allSteps(draft).some((x) => x.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
+      cut = historyFrom(draft);
+      renderStage(true);
+    }
+    say($("ed-message"), andThen(rereadText(n, present), cut));
+    s.hold(false);
+    flushAll();
+    return present;
+  });
 }
 
 /**
  * A duplicate that met a change made somewhere else: nothing was copied. With writes waiting, they
  * go and meet the change themselves (the queue reads the draft again and keeps what it can); with
- * none, the draft is read again here and the page starts from it. Either way the page says so.
+ * none, the draft is read again here and the page starts from it. Either way the page says so, and
+ * that sentence is not replaced by a later "Your changes were kept." (pinned).
  */
 function duplicateConflict(s: Saver, n: number): Promise<void> {
   const text = conflictText([CONFLICT.copy + n]);
+  pinned = text;
   if (s.pending().length > 0 || typing.size > 0) {
     say($("ed-message"), text);
     s.hold(false);
@@ -1766,14 +1845,15 @@ function duplicateConflict(s: Saver, n: number): Promise<void> {
     return Promise.resolve();
   }
   return readForQueue().then((got) => {
+    let cut = "";
     if (got !== null && !("hold" in got) && lastRead !== null && s.pending().length === 0 && typing.size === 0) {
       s.reset(got);
       draft = copyOf(lastRead);
       if (!M.allSteps(draft).some((x) => x.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
-      historyFrom(draft);
+      cut = historyFrom(draft);
       renderStage(true);
     }
-    say($("ed-message"), text);
+    say($("ed-message"), andThen(text, cut));
     s.hold(false);
   });
 }
@@ -1783,48 +1863,73 @@ function duplicateConflict(s: Saver, n: number): Promise<void> {
 /**
  * Preview (card W1c): the draft as a viewer will see it once published, drawn by the real player on
  * the app's own preview page (src/draft-view.ts), in a tab of its own so this page keeps its state.
- * The tab is opened at once, inside the click, and sent to the preview once every edit is saved;
- * when the saves cannot go on it is closed and the page says why.
+ * The tab is opened at once, inside the click (a blocked one is said at once), and sent to the
+ * preview once every edit is saved; in read-only nothing waits, so what was saved opens at once; a
+ * gone tour has nothing to show (the button is off). Each case: src/editor/decide.ts, previewDecision.
  */
 function openPreview(): void {
-  if (closed !== "" || draft === null) return;
+  if (draft === null) return;
   const win = window.open("", "_blank");
-  flushAll();
-  void whenIdle().then((got) => {
-    if (got === "held") {
+  const go = (stage: "click" | "saved" | "held") => {
+    const d = previewDecision({ stage, closed, win: win === null ? null : { closed: win.closed } });
+    if (d.action === "say") return say($("ed-message"), d.text);
+    if (d.action === "close") {
       win?.close();
-      say($("ed-message"), closed === "gone" ? TEXT.gone : TEXT.notSaved);
+      if (d.text === "held") say($("ed-message"), TEXT.notSaved);
       return;
     }
-    if (win === null) return say($("ed-message"), Dash.failure(null));
-    try {
-      win.opener = null;
-    } catch {
-      // A tab that cannot be told to forget this page is still sent on.
+    if (d.action === "open" && win !== null) {
+      try {
+        win.opener = null;
+      } catch {
+        // A tab that cannot be told to forget this page is still sent on.
+      }
+      win.location.replace(`/tours/${tourId}/preview`);
+      return;
     }
-    win.location.replace(`/tours/${tourId}/preview`);
-  });
+    if (d.action === "wait") {
+      flushAll();
+      void whenIdle().then((got) => go(got === "held" ? "held" : "saved"));
+    }
+  };
+  go("click");
 }
 
 // ---- The list of changes in the Publish dialog ---------------------------------------------------------
 
-/** The Publish dialog's list (GET .../changes, read once every edit is saved): what publishing now changes, in the mockup's words. */
-function showChanges(): void {
-  const list = $("publish-list");
-  list.replaceChildren();
-  list.hidden = true;
+/**
+ * "Publish changes": every edit is saved first, then the list of changes (GET .../changes) is read,
+ * and the dialog opens with it already in place (no jump), as part of its description. A read that
+ * fails or takes too long shows nothing and never stops publishing; a published tour with nothing
+ * changed shows one line and Publish is off (it would do nothing); a tour never published shows the
+ * Tours page's words as a line (src/editor/decide.ts, changesView).
+ */
+function openPublish(): void {
+  if (removeQ.isOpen() || publishQ?.isOpen() || closed !== "" || duplicating) return;
+  const button = $<HTMLButtonElement>("ed-publish");
+  if (button.getAttribute("aria-busy") === "true") return;
   const mine = ++changesRun;
+  button.setAttribute("aria-busy", "true");
+  flushAll();
+  const show = (view: ReturnType<typeof changesView>) => {
+    button.removeAttribute("aria-busy");
+    if (mine !== changesRun || closed !== "" || removeQ.isOpen() || publishQ?.isOpen()) return;
+    const list = $("publish-list");
+    const line = $("publish-line");
+    list.replaceChildren(...(view.kind === "list" ? view.lines.map((t) => el("li", "", t)) : []));
+    list.hidden = view.kind !== "list";
+    say(line, view.kind === "line" ? view.text : "");
+    $<HTMLButtonElement>("publish-go").disabled = !view.canPublish;
+    publishQ?.open({ focus: view.canPublish ? "publish-go" : "publish-keep", fallback: "ed-publish" });
+  };
   void whenIdle().then((got) => {
-    if (got === "held" || mine !== changesRun || !publishQ?.isOpen()) return;
-    return api("GET", `${tourPath}/changes`).then((res) => {
-      if (mine !== changesRun || res.status !== 200 || !publishQ?.isOpen()) return;
-      const lines = changesText(res.data);
-      if (lines === null || lines.length === 0) return;
-      list.replaceChildren(...lines.map((t) => el("li", "", t)));
-      list.hidden = false;
-    });
+    if (got === "held") return show({ kind: "none", canPublish: true });
+    return withTimeout(api("GET", `${tourPath}/changes`), CHANGES_MS, { status: 0, data: null }, (ms, then) => void window.setTimeout(then, ms)).then((res) => show(changesView(res)));
   });
 }
+
+/** How long the list of changes is waited for before the dialog opens without it, in milliseconds. */
+const CHANGES_MS = 4000;
 
 /** POST .../publish until it is no longer in progress, as the Tours page drives it; the last answer, or null once cancelled. */
 function runPublish(alive: () => boolean): Promise<Answer | null> {
@@ -1882,12 +1987,7 @@ function wire(): void {
   $("remove-go").addEventListener("click", removeStep);
   $("publish-keep").addEventListener("click", () => publish.cancel());
   $("publish-go").addEventListener("click", () => publish.start());
-  $("ed-publish").addEventListener("click", () => {
-    if (removeQ.isOpen() || publishQ?.isOpen() || closed !== "") return;
-    flushAll();
-    publishQ?.open({ focus: "publish-go", fallback: "ed-publish" });
-    showChanges();
-  });
+  $("ed-publish").addEventListener("click", openPublish);
   $("ed-retry").addEventListener("click", () => void resume(true));
   $("ed-remove").addEventListener("click", askRemove);
   $("ed-copy").addEventListener("click", copyToAll);
@@ -1895,14 +1995,21 @@ function wire(): void {
   $("ed-preview").addEventListener("click", openPreview);
   $("ed-undo").addEventListener("click", () => undoRedo("undo"));
   $("ed-redo").addEventListener("click", () => undoRedo("redo"));
-  // Ctrl+Z (Cmd+Z) undoes, Ctrl+Y or Ctrl+Shift+Z redoes, anywhere on the page but in a field that
-  // types text, where the browser's own undo of the typing goes first (src/editor/history.ts).
+  // Ctrl+Z (Cmd+Z) undoes, Ctrl+Shift+Z (Cmd+Shift+Z) or Ctrl+Y redoes, anywhere on the page; in a
+  // field that types text only until it is typed in, from when the browser's own undo of the typing
+  // goes first (src/editor/decide.ts, keyDecision). Listened to first (capturing), since a part typed
+  // on in place keeps its keys to itself.
+  document.addEventListener("focusin", () => (typedSinceFocus = false), true);
+  document.addEventListener("input", (ev) => {
+    if (typesText(ev.target as HTMLElement | null)) typedSinceFocus = true;
+  }, true);
   document.addEventListener("keydown", (ev) => {
-    const which = shortcutOf(ev, typesText(document.activeElement as HTMLElement | null));
+    const which = keyDecision(ev, { typesText: typesText(document.activeElement as HTMLElement | null), typedSinceFocus });
     if (which === null || removeQ.isOpen() || publishQ?.isOpen()) return;
     ev.preventDefault();
+    ev.stopPropagation();
     undoRedo(which);
-  });
+  }, true);
 
   // The rail: each tool is an action (Select ends any typing).
   $("tool-select").addEventListener("click", () => {
@@ -1927,6 +2034,7 @@ function wire(): void {
     $("panel-tour").hidden = which !== "tour";
     if (focus) $("tab-" + which).focus();
   };
+  showTab = show;
   tabs.forEach((t) => {
     t.addEventListener("click", () => show(t.id === "tab-step" ? "step" : "tour", false));
     t.addEventListener("keydown", (ev) => {

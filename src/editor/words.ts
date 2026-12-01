@@ -84,13 +84,32 @@ export const CHANGES = {
   card: ": card changed",
   pulse: ": pulse moved",
   spotlight: ": spotlight changed",
-  notes: ": notes changed",
-  settings: ": settings changed",
+  notes: ": notes moved or restyled",
+  settings: ": zoom or click anywhere changed",
   added: " added",
   removed: " removed",
   order: "Steps: order changed",
   chapters: "Chapters: names changed",
+  // NEW: a published tour whose draft changes nothing (Publish is off then).
+  nothing: "Nothing has changed since the last publish.",
 } as const;
+
+/** NEW: what an undo or a redo did, in the message line (which a screen reader hears): "Undone: Card on step 2." */
+export const UNDO = {
+  undone: "Undone: ",
+  redone: "Redone: ",
+  end: ".",
+  // The name of a chapter's order in it.
+  order: "Order of the steps",
+  // Once, when the history was cut by something other than the author's own removal (a change elsewhere, a refused change, a copy).
+  cut: "Earlier changes can no longer be undone.",
+} as const;
+
+/** NEW: what the page says when Duplicate's answer was lost and the draft was read again: "The copy of step 3 was made." */
+export const DUPLICATE = { before: "The copy of step ", made: " was made.", notMade: " was not made." } as const;
+
+/** NEW: the browser kept Preview from opening its tab. */
+export const PREVIEW = { blocked: "Your browser blocked the preview's tab. Allow pop-ups for this site, then try again." } as const;
 
 /** The tour settings the list names, by the server's names: "accent colour" and "end card" the mockup's own, the rest NEW, the Tour tab's labels in the same style. */
 export const SETTING_NAMES: Readonly<Record<string, string>> = {

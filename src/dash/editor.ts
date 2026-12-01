@@ -102,9 +102,9 @@ export const EDITOR_WORDS = {
   keepIt: "Keep it",
   // The Settings page's lock line (src/dash/settings.ts).
   plans: "See the plans",
-  // NEW, for the owner's yes: the remove question's title and line (the line's second sentence is the Chapters box's own).
+  // NEW, for the owner's yes: the remove question's title and line (true for a copy that shares its picture too; the line's second sentence is the Chapters box's own).
   removeTitle: "Remove this step?",
-  removeText: "Its picture is deleted for good. Visitors keep seeing the tour as it is until you publish.",
+  removeText: "This cannot be undone. Visitors keep seeing the tour as it is until you publish.",
   // NEW, for the owner's yes: the lock line of a workspace without a paid plan (every paid plan has the editor).
   locked: "Editing tours in the browser comes with a paid plan.",
   // NEW, for the owner's yes: under the always-on button's link while it is not one the tour can use.
@@ -208,10 +208,11 @@ ${TOUR_PANEL}
     </div>
   </div>
   <div class="backdrop" id="publish-dialog" hidden>
-    <div class="dialog" id="publish-box" aria-modal="true" aria-labelledby="publish-title" aria-describedby="publish-text">
+    <div class="dialog" id="publish-box" aria-modal="true" aria-labelledby="publish-title" aria-describedby="publish-text publish-line publish-list">
       <h2 id="publish-title" tabindex="-1">${w(W.publishTitle)}</h2>
       <p class="sub" id="publish-text">${w(W.publishText)}</p>
-      <ul class="changes" id="publish-list" aria-labelledby="publish-title" hidden></ul>
+      <p class="sub" id="publish-line" hidden></p>
+      <ul class="changes" id="publish-list" hidden></ul>
       <p class="message" id="publish-message" role="status" aria-live="polite" hidden></p>
       <div class="two">
         <button type="button" class="btn quiet" id="publish-keep">${w(W.keepEditing)}</button>

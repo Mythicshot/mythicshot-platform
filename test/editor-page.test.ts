@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { EDITOR_HTML, EDITOR_SWATCHES, EDITOR_WORDS, editorCsp } from "../src/dash/editor.ts";
 import { EDITOR_CSS, EDITOR_JS } from "../src/editor/assets.ts";
-import { CHANGES, CONFLICT, REFUSED, SETTING_NAMES, TEXT } from "../src/editor/words.ts";
+import { CHANGES, CONFLICT, DUPLICATE, PREVIEW, REFUSED, SETTING_NAMES, TEXT, UNDO } from "../src/editor/words.ts";
 import type { Hosts } from "../src/hosts.ts";
 import { SESSION_COOKIE, createSignInCode, redeemSignInCode } from "../src/sessions.ts";
 import { clone, fixtures, send, uploadTour } from "./bundle.ts";
@@ -132,8 +132,12 @@ describe("the editor page: its words and its markup", () => {
     expect(EDITOR_HTML.indexOf(">Copy to all steps<")).toBeLessThan(EDITOR_HTML.indexOf(">Duplicate<"));
     expect(EDITOR_HTML.indexOf(">Duplicate<")).toBeLessThan(EDITOR_HTML.indexOf(">Remove step<"));
     expect(EDITOR_HTML).toMatch(/id="ed-undo" aria-keyshortcuts="Control\+Z Meta\+Z" disabled>/);
-    expect(EDITOR_HTML).toMatch(/id="ed-redo" aria-keyshortcuts="[^"]*Control\+Y[^"]*" disabled>/);
-    expect(EDITOR_HTML).toContain('<ul class="changes" id="publish-list" aria-labelledby="publish-title" hidden></ul>');
+    expect(EDITOR_HTML).toMatch(/id="ed-redo" aria-keyshortcuts="Control\+Y Control\+Shift\+Z Meta\+Shift\+Z" disabled>/);
+    // The list of changes, or its one line, is part of the dialog's description; the removal's sentence is true in every case.
+    expect(EDITOR_HTML).toContain('aria-describedby="publish-text publish-line publish-list"');
+    expect(EDITOR_HTML).toContain('<p class="sub" id="publish-line" hidden></p>');
+    expect(EDITOR_HTML).toContain('<ul class="changes" id="publish-list" hidden></ul>');
+    expect(EDITOR_WORDS.removeText).toBe("This cannot be undone. Visitors keep seeing the tour as it is until you publish.");
     // What belongs to later pieces is left out, with no placeholder.
     for (const word of ["+ Add step", "Replace picture…", "Arrow", "Rectangle", "Highlight", "Obfuscate", "Crop", "Draw", "The version live now is kept for 30 days, so you can go back to it."]) {
       expect(EDITOR_HTML, word).not.toContain(`>${word}<`);
@@ -158,7 +162,7 @@ describe("the editor page: its words and its markup", () => {
     expect([...EDITOR_JS.matchAll(/https?:\/\/[^"'\s)]+/g)].map((m) => m[0])).toEqual(["http://www.w3.org/2000/svg"]);
     // Every word the script shows is in its TEXT, listed with its source.
     const decoded = EDITOR_JS.replace(/\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})/g, (_m, x: string | undefined, u: string | undefined) => String.fromCharCode(parseInt(x ?? u ?? "0", 16)));
-    for (const word of [...Object.values(TEXT), ...Object.values(CONFLICT), ...Object.values(REFUSED), ...Object.values(CHANGES), ...Object.values(SETTING_NAMES)]) expect(decoded, word).toContain(word);
+    for (const word of [...Object.values(TEXT), ...Object.values(CONFLICT), ...Object.values(REFUSED), ...Object.values(CHANGES), ...Object.values(SETTING_NAMES), ...Object.values(UNDO), ...Object.values(DUPLICATE), ...Object.values(PREVIEW)]) expect(decoded, word).toContain(word);
     // The list of changes and the preview are asked of this tour's own paths only.
     expect(decoded).toContain("/changes");
     expect(decoded).toContain("/preview");
