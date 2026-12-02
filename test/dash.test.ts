@@ -657,7 +657,8 @@ describe("the dashboard's pages and files", () => {
     expect(TOURS_JS).toContain('edit.setAttribute("href", "/tours/" + encodeURIComponent(t.id) + "/edit");');
     expect(TOURS_JS).toContain("var list = tours.filter(function (t) { return t !== null && typeof t === \"object\" && typeof t.id === \"string\" && TOUR_ID.test(t.id); });");
     // That link is the tour's name, made by one helper.
-    expect(TOURS_JS).toContain('a.setAttribute("href", link);');
+    // With the fragment that tells the page the dashboard opened it (src/back-link.ts); Copy link copies the link alone.
+    expect(TOURS_JS).toContain('a.setAttribute("href", link + "#from=dashboard");');
     expect(TOURS_JS).toContain('a.setAttribute("target", "_blank");');
     expect(TOURS_JS).toContain('a.setAttribute("rel", "noopener noreferrer");');
     expect(TOURS_JS).not.toContain("TEXT.open");

@@ -11,7 +11,7 @@ import { GIFS_JS, IMAGES_JS } from "../src/dash/media.ts";
 import { TOURS_JS, TOURS_JS_NO_EMBED } from "../src/dash/tours.ts";
 import { SHARE_JS_PATH } from "../src/media-assets.ts";
 import { sharePageHtml, type ShareItem } from "../src/media-page.ts";
-import type { Hosts } from "../src/ports.ts";
+import type { Hosts } from "../src/hosts.ts";
 import { send } from "./bundle.ts";
 
 const TWO: Hosts = { tours: "tours.example.com", app: "app.example.com" };

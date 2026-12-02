@@ -37,6 +37,12 @@ const TOURS_JS_NO_EMBED_PIN = { sha256: "f525ea78e591618921864ee7219699903e2457b
 const TOURS_HTML_NO_EMBED_PIN = { sha256: "3d4fb252ae3d4e13302a665b01ac085f59d9b58618c339aad2b9c6175aad1c4a", length: 7974 };
 
 const hashOf = async (text: string) => ({ sha256: await sha256Hex(new TextEncoder().encode(text)), length: text.length });
+/** The Tours script with its view link's fragment (src/back-link.ts, added later, nothing about embedding) put back to the link alone, for the pins taken before it. */
+const BACK_LINE = '    // The fragment that tells the page it was opened from here (src/back-link.ts); never on a link to share.\n    a.setAttribute("href", link + "#from=dashboard");';
+const withoutBackLink = (js: string) => {
+  expect(js.split(BACK_LINE)).toHaveLength(2);
+  return js.replace(BACK_LINE, '    a.setAttribute("href", link);');
+};
 const page = (deps: Deps, slug: string, origin?: string, headers: Record<string, string> = {}) => send(deps, "GET", `/t/${slug}`, { headers, ...(origin === undefined ? {} : { origin }) });
 
 async function world(config: Partial<Config> = {}) {
@@ -256,7 +262,7 @@ describe("the Tours page", () => {
     // The page carries the version it was built as; the pin was taken at 0.1.92, so the version is put back to that before comparing.
     // And the bar's account menu (test/dash-checks.ts) is put back to the bare username of before.
     expect(await hashOf(withoutAccountMenu(TOURS_HTML).split(VERSION).join("0.1.92"))).toEqual(TOURS_HTML_BEFORE);
-    expect(await hashOf(TOURS_JS)).toEqual(TOURS_JS_BEFORE);
+    expect(await hashOf(withoutBackLink(TOURS_JS))).toEqual(TOURS_JS_BEFORE);
     expect(DASH_PAGES.find((p) => p.path === "/tours")).toEqual({ path: "/tours", html: TOURS_HTML, script: { path: "/dash/tours.js", body: TOURS_JS } });
     expect(dashPagesFor({ embedding: true })).toBe(DASH_PAGES);
     for (const config of [ON, { ...ON, hosts: TWO }]) {
@@ -292,7 +298,7 @@ describe("the Tours page", () => {
     }
     // Byte for byte the page and script of before the size choice (the version put back to the pin's, as above).
     expect(await hashOf(withoutAccountMenu(TOURS_HTML_NO_EMBED).split(VERSION).join("0.1.92"))).toEqual(TOURS_HTML_NO_EMBED_PIN);
-    expect(await hashOf(TOURS_JS_NO_EMBED)).toEqual(TOURS_JS_NO_EMBED_PIN);
+    expect(await hashOf(withoutBackLink(TOURS_JS_NO_EMBED))).toEqual(TOURS_JS_NO_EMBED_PIN);
   });
 
   it("with embedding off, every other dashboard page and file is the same as with it on", async () => {

@@ -14,6 +14,7 @@
 // page whose data block carries the workspace's logo, that logo from this same origin,
 // src/workspace-brand.ts).
 import type { PageBrand, PageChapter, PageData, PageOwnStamp, PageStep, PageTour } from "../page.ts";
+import { BACK_PATHS, BACK_TO_DASHBOARD, FROM_DASHBOARD } from "../back-link.ts";
 import { allSeen, canHit, hashFor, nextUnseen, parseHash, reduce, start, type Action, type Screen, type State } from "./state.ts";
 import { EMBED_CHROME, embedChromePx, ctaCorner, hotspotBox, stampCorner, type Rect } from "./layout.ts";
 import { STAMP_CLASS, STAMP_CORNERS, STAMP_CORNER_CLASS, STAMP_LABEL, STAMP_MARK, STAMP_NEW_TAB, STAMP_SITE, STAMP_WORD, STAMP_WORDMARK_PATH, type StampCorner } from "../stamp.ts";
@@ -98,10 +99,36 @@ function readData(): PageData | null {
   }
 }
 
+/**
+ * Whether the page was opened from the dashboard (src/back-link.ts): its address's fragment is
+ * exactly FROM_DASHBOARD. The fragment is then taken out of the address before the player reads
+ * a step from it, so the tour starts as it would without one and a link copied from the address
+ * is the plain one.
+ */
+function takeDashboardMark(): boolean {
+  if (location.hash !== FROM_DASHBOARD) return false;
+  try {
+    history.replaceState(history.state, "", location.pathname + location.search);
+  } catch {
+    // A page that may not change its address keeps the fragment; the player reads no step from it.
+  }
+  return true;
+}
+
+/** "Back to dashboard" at the top left of the page, above the tour: a plain link to this address's /dashboard/tours. */
+function backLink(root: HTMLElement): void {
+  const p = el("p", "dp-back");
+  const a = el("a", "dp-back-link", BACK_TO_DASHBOARD);
+  a.href = BACK_PATHS.tours;
+  p.append(a);
+  root.before(p);
+}
+
 function boot(): void {
   const root = document.getElementById("player");
   const data = readData();
   if (!root || !data) return;
+  const fromDashboard = takeDashboardMark();
   // Steps that are not objects, and chapters left with no steps, are dropped.
   const chapters: PageChapter[] = data.tour.chapters
     .filter((c) => obj(c) !== null)
@@ -119,6 +146,9 @@ function boot(): void {
   // At most one stamp: the trial stamp wins (src/stamp.ts, pageStamp); the own stamp, like the
   // logo, only on a page the server serves.
   const stamp = data.stamp === true ? stampEl() : base !== null && base !== OFFLINE_BASE ? ownStampEl(data.own) : null;
+  // The way back to the dashboard: on a page the server serves in a window of its own (a public
+  // or a restricted tour's page), never the offline copy, the editor's preview or a frame.
+  if (fromDashboard && base !== null && base !== OFFLINE_BASE && !DRAFT_BASE.test(base) && !framed()) backLink(root);
   player(root, tour, base, stamp, embeddable(data.base) && framed(), brand);
 }
 

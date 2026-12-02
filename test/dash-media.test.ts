@@ -469,7 +469,8 @@ describe("the Images and GIFs pages", () => {
       expect(p.js).toContain("if (PATH.test(it.link)) return location.origin + it.link;");
       expect(p.js.match(/setAttribute\("href"/g), p.path).toHaveLength(1);
       // One helper makes every link to the item (the row's name, and its preview), so they cannot differ.
-      expect(p.js).toContain('a.setAttribute("href", link);');
+      // With the fragment that tells the page the dashboard opened it (src/back-link.ts); Copy link copies the link alone.
+      expect(p.js).toContain('a.setAttribute("href", link + "#from=dashboard");');
       expect(p.js).toContain('a.setAttribute("target", "_blank");');
       expect(p.js).toContain('a.setAttribute("rel", "noopener noreferrer");');
       expect(p.js).not.toContain("TEXT.open");

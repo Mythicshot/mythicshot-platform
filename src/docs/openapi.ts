@@ -161,6 +161,7 @@ export const UNDOCUMENTED_ROUTES: Readonly<Record<string, string>> = {
   "GET /r/:name/preview": "a shared clip's preview picture, for link previews and the clip's poster; not part of the token API",
   "GET /s/share.css": "the shared-item pages' own stylesheet",
   "GET /s/share.js": "the shared-item pages' own script",
+  "GET /dashboard/:kind": "the shared pages' way back to the dashboard for its owner, a redirect to the dashboard's own page; no part of the API",
   "GET /s/logo/:file": "a workspace's logo in the header of its shared items' pages, checked on every request and gone at once when it is removed or replaced",
   "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": "the stylesheet a shared item's page with its workspace's brand links: the logo's box and the colour of its links, written from its address alone",
   "GET /s/stamp.css": "the stylesheet of the trial stamp a shared item's page draws over its picture, fixed text",

@@ -12,6 +12,7 @@ import { SESSION_COOKIE, createSignInCode, redeemSignInCode } from "../src/sessi
 import { fixtures, send, uploadTour, type Json } from "./bundle.ts";
 import { FakeElement } from "./pages-dom.ts";
 import {
+
   APP,
   CSRF,
   FAILED,
@@ -38,6 +39,12 @@ import {
   tour,
   toursAnswer,
 } from "./node-tours-page.ts";
+
+/** A view link the dashboard offers (src/back-link.ts): it ends with the fragment that tells the page the dashboard opened it; the link without it. */
+const view = (href: string | null): string | null => {
+  expect(href, "a view link carries the dashboard's fragment").toMatch(/#from=dashboard$/);
+  return href === null ? null : href.slice(0, -"#from=dashboard".length);
+};
 
 afterEach(checkTabs);
 
@@ -137,7 +144,7 @@ describe("the Tours list shows who can view each tour", () => {
     expect(tab.$("tours-gate").textContent).toBe("Opening a restricted tour asks you for your email address too: the dashboard's sign-in does not carry over to the tour's address.");
     expect(tab.$("tours-hint").textContent).toBe('"Changes waiting" means Mythicshot uploaded a newer version that visitors do not see yet. "More" holds: Sharing, Embed, Chapters, Publish changes, Unpublish, Delete.');
     // The name of a restricted tour is its link, as for any tour (as Open was).
-    expect(nameLinkOf(rows(tab)[1])!.getAttribute("href")).toBe(`${APP}/t/k3f9abcdef`);
+    expect(view(nameLinkOf(rows(tab)[1])!.getAttribute("href"))).toBe(`${APP}/t/k3f9abcdef`);
     expect(nameLinkOf(rows(tab)[1])!.getAttribute("target")).toBe("_blank");
   });
 

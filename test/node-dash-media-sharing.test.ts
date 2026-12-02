@@ -19,6 +19,13 @@ import { gif, png, send } from "./bundle.ts";
 import { FakeElement } from "./pages-dom.ts";
 import { APP, CSRF, FAILED, FIREFOX, TOO_MANY, type Answer, type Responder, type Tab, answers, browser, checkTabs, holding, key, openDash, session } from "./node-tours-page.ts";
 
+/** A view link the dashboard offers (src/back-link.ts): it ends with the fragment that tells the page the dashboard opened it; the link without it. */
+const view = (href: string | null): string | null => {
+  expect(href, "a view link carries the dashboard's fragment").toMatch(/#from=dashboard$/);
+  return href === null ? null : href.slice(0, -"#from=dashboard".length);
+};
+
+
 afterEach(checkTabs);
 
 type Which = "images" | "gifs";
@@ -172,7 +179,7 @@ for (const which of ["images", "gifs"] as Which[]) {
       expect(rows(tab).map((r) => narrow(r).split(" · ").slice(-1)[0])).toEqual(["Anyone with the link", "4 people", "1 person", "Nobody yet", "Only me", "19 Nov", "19 Nov"]);
       // The preview and the name link to the item whatever its setting, restricted ones too (as Open did); then Copy link and More; More holds Sharing… then Delete.
       expect(rows(tab).map((r) => r.all().filter((e) => (e.tagName === "button" || e.tagName === "a") && e.shown).map((e) => e.textContent))).toEqual(list.map((it) => ["", it.title, "Copy link", "More"]));
-      expect(rows(tab).map((r) => r.all().filter((e) => e.tagName === "a").map((a) => [a.className, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel"), a.getAttribute("tabindex"), a.getAttribute("aria-hidden")]))).toEqual(
+      expect(rows(tab).map((r) => r.all().filter((e) => e.tagName === "a").map((a) => [a.className, view(a.getAttribute("href")), a.getAttribute("target"), a.getAttribute("rel"), a.getAttribute("tabindex"), a.getAttribute("aria-hidden")]))).toEqual(
         list.map((it) => [
           ["thumb-link", it.link, "_blank", "noopener noreferrer", "-1", "true"],
           ["t-link", it.link, "_blank", "noopener noreferrer", null, null],
