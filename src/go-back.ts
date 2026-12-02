@@ -262,12 +262,12 @@ export function keptRoutes(app: Hono, deps: Deps): void {
  * failing never takes the first place every run; each is tried once a run, and one that failed is
  * left for the next. `room(cost)` says whether `cost` more calls fit: the budget, not a count, decides
  * how many are cleaned, and what is left waits for the next pass. Idempotent: what is done is not
- * found again. Answers how many workspaces it cleaned.
+ * found again. Answers how many workspaces it cleaned. `start` is where the rotation starts: random
+ * unless given (a test gives it, to fix the order).
  */
-export async function publishedHousekeeping(deps: Deps, room: (cost: number) => boolean, max = KEPT_SWEEP_LIMIT): Promise<number> {
+export async function publishedHousekeeping(deps: Deps, room: (cost: number) => boolean, max = KEPT_SWEEP_LIMIT, start = "ws_" + randomHex(12)): Promise<number> {
   if (!room(1)) return 0;
   const now = deps.now();
-  const start = "ws_" + randomHex(12);
   const retired = "SELECT t.workspace_id AS ws FROM public_object o JOIN tour t ON t.id = o.tour_id WHERE o.state = 'retired' AND o.delete_after <= ?";
   // A workspace with an account removal recorded is left alone (any state), so nothing changes under an undo.
   const pick = (parts: string) => `SELECT DISTINCT ws FROM (${parts}) WHERE ws NOT IN (SELECT a.workspace_id FROM account_removal a) ORDER BY CASE WHEN ws >= ? THEN 0 ELSE 1 END, ws LIMIT ?`;
