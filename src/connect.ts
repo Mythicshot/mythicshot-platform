@@ -46,7 +46,8 @@
 // computer and confirm the same code again before it expires. Meanwhile the app is answered
 // `pending`, as for any request not yet confirmed. The collection checks again, in the statement
 // that makes the token, that the workspace's connected computers are under the limit; a request
-// over it makes no token and is answered as any code that cannot give one.
+// over it makes no token, is settled (refused) at once so it no longer holds a slot, and is
+// answered as any code that cannot give one.
 //
 // Every answer to a device code that cannot give a token (unknown, expired, refused, already
 // collected, or not a device code at all) is the one 410 `expired_code`, byte for byte, after
@@ -412,7 +413,21 @@ export function connectRoutes(app: Hono, deps: Deps): void {
         await deps.db.batch([made(false), ...rest]);
       }
     } catch (err) {
-      if (isNotNullViolation(err) || isUniqueViolation(err)) return expired();
+      if (isNotNullViolation(err) || isUniqueViolation(err)) {
+        // Refused because the workspace's connected computers reached its plan's limit meanwhile:
+        // the request is settled now, refused, with its confirmation taken back (the table never
+        // holds one both confirmed and refused, and its five confirmation fields go together; the
+        // confirmation stays in the audit record), so its slot is no longer held and this answer is
+        // final. One more call, made only on this path, and only for a request still open and over the limit.
+        if (limit !== null) {
+          await deps.db.run(
+            `UPDATE connect_request SET refused_at = ?, confirmed_at = NULL, confirmed_by = NULL, confirmed_session = NULL, workspace_id = NULL, token_id = NULL
+              WHERE id = ? AND collected_at IS NULL AND refused_at IS NULL AND expires_at > ? AND ${liveComputersSql("connect_request.workspace_id")} >= ?`,
+            [now, row.id, now, ...liveComputersParams(deps, now), limit],
+          );
+        }
+        return expired();
+      }
       throw err;
     }
     // Committed, by this collection alone: the confirming account is told, after the answer.

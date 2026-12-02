@@ -204,8 +204,9 @@ describe("the limit on connected computers", () => {
     const p = await poll(deps, third.deviceCode);
     expect([p.status, p.json.error]).toEqual([410, "expired_code"]);
     expect(await liveComputers(deps, a.workspaceId)).toBe(3);
-    // The request is settled at once: its slot is no longer held, and asking again is the same final answer.
-    expect((await deps.db.first<{ refused: number | null }>("SELECT refused_at AS refused FROM connect_request WHERE device_name = 'Three'"))!.refused).toBe(NOW);
+    // The request is settled at once, refused with its confirmation taken back: its slot is no longer
+    // held, and asking again is the same final answer.
+    expect(await deps.db.first("SELECT refused_at, confirmed_at FROM connect_request WHERE device_name = 'Three'")).toEqual({ refused_at: NOW, confirmed_at: null });
     expect((await tokens(deps, s)).json.computers).toEqual({ connected: 3, held: 0, limit: 3 });
     expect((await poll(deps, third.deviceCode)).status).toBe(410);
   });

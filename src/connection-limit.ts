@@ -38,6 +38,12 @@ export async function connectedComputers(deps: Deps, workspaceId: string): Promi
   return row?.n ?? 0;
 }
 
+/** The workspace's confirmed requests the app has not collected yet (still connecting), which hold a slot until collected or expired. One database call. */
+export async function heldSlots(deps: Deps, workspaceId: string): Promise<number> {
+  const row = await deps.db.first<{ n: number }>(`SELECT ${HELD_SLOTS_SQL} AS n`, [workspaceId, deps.now()]);
+  return row?.n ?? 0;
+}
+
 /** Slots in use at confirm: the connected computers and the confirmed requests not yet collected. One database call. */
 export async function slotsInUse(deps: Deps, workspaceId: string, now: number): Promise<number> {
   const row = await deps.db.first<{ n: number }>(`SELECT ${liveComputersSql("?")} + ${HELD_SLOTS_SQL} AS n`, [workspaceId, ...liveComputersParams(deps, now), workspaceId, now]);
@@ -46,6 +52,6 @@ export async function slotsInUse(deps: Deps, workspaceId: string, now: number): 
 
 /** The refusal of a confirm over the limit: 409 `connection_limit`, with the limit. Fixed text but the number. */
 export function connectionLimitRefusal(limit: number): Response {
-  const detail = `this workspace already has ${limit} computers connected, the most its plan allows; disconnect one first, then confirm again (the code works until it expires)`;
+  const detail = `this workspace has reached the most computers its plan allows (${limit}), counting any that are still connecting; disconnect one, or wait a minute, then confirm again (the code works until it expires)`;
   return json(409, { error: "connection_limit", detail, limit });
 }

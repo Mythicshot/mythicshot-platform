@@ -1157,9 +1157,10 @@ function schemas(): Record<string, Schema> {
     TokenList: object(["tokens", "computers"], {
       tokens: { type: "array", description: `The workspace's tokens that are not revoked, expired ones included, newest first, at most ${MAX_TOKENS_LISTED}.`, items: ref("TokenEntry") },
       computers: object(
-        ["connected", "limit"],
+        ["connected", "held", "limit"],
         {
           connected: whole("The workspace's connected computers: its tokens of kind sign_in that are neither revoked nor expired. A setup token is no computer."),
+          held: whole("Computers still connecting: requests confirmed that the app has not collected yet and that have not expired. Each holds a place under the limit until the app collects its token or the request expires."),
           limit: { type: ["integer", "null"], minimum: 0, description: "How many its plan lets it have connected (3 on every plan and on a trial), or null for no limit: a site without billing, or a workspace billing exempts (made while billing was off, the admin's, or one with an allowance set by hand and no subscription)." },
         },
         "The workspace's connected computers, of its plan's limit.",

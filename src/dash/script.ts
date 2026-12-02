@@ -204,8 +204,8 @@ export const DASH_JS = `var Dash = (function () {
 
   // ---- The account menu ----
   //
-  // The name at the top right is a menu button (src/dash/shell.ts): a click, Enter, Space or
-  // ArrowDown opens the menu with the focus on its first item, ArrowUp on its last. In the menu,
+  // The name at the top right is a menu button (src/dash/shell.ts): a click (Enter and Space are a
+  // button's click) or ArrowDown opens the menu with the focus on its first item, ArrowUp on its last. In the menu,
   // ArrowUp and ArrowDown go round its items, Home and End go to the first and the last, Escape
   // closes it and gives the focus back to the button, and Tab closes it and lets the focus go on.
   // A click anywhere outside it closes it. Its items are Account, Help (only with a usable help
@@ -250,8 +250,10 @@ export const DASH_JS = `var Dash = (function () {
       if (isOpen()) close(false);
       else open("first");
     });
+    // Enter and Space are the button's own: the browser turns them into its click, which opens the
+    // menu on its first item, so no browser can open it and then close it again on one press.
     button.addEventListener("keydown", function (ev) {
-      if (ev.key === "Enter" || ev.key === " " || ev.key === "ArrowDown") {
+      if (ev.key === "ArrowDown") {
         ev.preventDefault();
         open("first");
       } else if (ev.key === "ArrowUp") {
