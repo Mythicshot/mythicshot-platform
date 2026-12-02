@@ -22,6 +22,8 @@
 // held or open, and every other one is none.
 import { describe, expect, it } from "vitest";
 import { CLIP_WORKER_PATH } from "../src/clip/assets.ts";
+import { IMAGE_FILES_ROUTE } from "../src/dash/image-editor-routes.ts";
+import { IMAGE_SCRIPT_PATH } from "../src/image/assets.ts";
 import { makeDeps, seedAccount } from "#harness";
 import { createApp } from "../src/app.ts";
 import { openapi } from "../src/docs/openapi.ts";
@@ -85,7 +87,7 @@ const GATE: Record<string, Entry> = {
   "GET /api/v1/media": held("GET", "/api/v1/media?kind=image"),
   "GET /api/v1/media/:id": held("GET", `/api/v1/media/${MEDIA}`),
   "GET /api/v1/media/:id/preview": held("GET", `/api/v1/media/${MEDIA}/preview`),
-  // A clip's own file for the clip editor (src/media-file.ts): a session's route, held like the rest.
+  // An item's own file for the clip and image editors (src/media-file.ts): a session's route, held like the rest.
   "GET /api/v1/media/:id/file": held("GET", `/api/v1/media/${MEDIA}/file`),
   "GET /api/v1/me": held("GET", "/api/v1/me"),
   "GET /api/v1/usage": held("GET", "/api/v1/usage"),
@@ -203,6 +205,8 @@ const GATE: Record<string, Entry> = {
   "GET /dash/clip.js": page("/dash/clip.js"),
   "GET /dash/clip.css": page("/dash/clip.css"),
   "GET /dash/:file{clip-worker\\.[0-9a-f]{16}\\.js}": page(CLIP_WORKER_PATH),
+  "GET /images/:id/edit": page(`/images/med_${"0".repeat(24)}/edit`),
+  [`GET ${IMAGE_FILES_ROUTE}`]: page(IMAGE_SCRIPT_PATH),
   "GET /dash/preview.css": page("/dash/preview.css"),
   "GET /dash/dash.css": page("/dash/dash.css"),
   "GET /dash/dash.js": page("/dash/dash.js"),
@@ -466,8 +470,8 @@ describe("before the account agrees to the site's terms", () => {
         const stripeCalls = w.stripe.calls.length - asked;
         const bare = await fire(w.deps, e.sample!, null);
         expect(r.status, key).toBe(key === "GET /" ? 302 : 200);
-        // The clip editor's worker reads the app's static files once (on Cloudflare the ASSETS binding); no other page calls the database or the store.
-        expect(r.calls - stripeCalls, `${key}: database calls`).toBe(key === "GET /dash/:file{clip-worker\\.[0-9a-f]{16}\\.js}" ? 1 : 0);
+        // The clip editor's worker and the image editor's files read the app's static files once (on Cloudflare the ASSETS binding); no other page calls the database or the store.
+        expect(r.calls - stripeCalls, `${key}: database calls`).toBe(key === "GET /dash/:file{clip-worker\\.[0-9a-f]{16}\\.js}" || key === `GET ${IMAGE_FILES_ROUTE}` ? 1 : 0);
         if (key !== "GET /") expect(r.text, key).toBe(bare.text);
       }
       // The sample download address names a ticket nobody has: its own refusal, not the terms'.

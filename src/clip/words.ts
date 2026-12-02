@@ -33,6 +33,8 @@ export const TEXT = {
   loading: "Loading the clip…",
   // NEW: the outcomes.
   replaced: "The clip is replaced.",
+  // NEW: the replace was saved, but reading the clip back for the editor failed.
+  replacedNotLoaded: "The clip is replaced, but it could not be loaded again. Reload the page to see it.",
   saved: "Saved as a new clip.",
   cancelled: "Cancelled. Nothing was changed.",
   // NEW: the clip has sound; the new one will not.
@@ -97,6 +99,8 @@ export const SEND_FAILED: Record<Exclude<UploadFailure, "cancelled">, string> = 
   too_large: "The new clip is larger than this site takes. Try a smaller scale or a shorter clip. Nothing was changed.",
   too_large_to_restrict: "A clip that only some people may view can be replaced only by one of {mb} MB or less. Try a smaller scale or a shorter clip. Nothing was changed.",
   too_many_replaces: "This clip has other replacements still being sent. Try again later. Nothing was changed.",
+  // NEW: the clip's file was replaced on the site after this page read it (another tab, the app), so this one was not saved over it.
+  changed: "This clip was changed on the site since you opened it, so nothing was saved. Reload the page to see it.",
   rate_limited: "Too many clips were sent in the last hour. Try again later. Nothing was changed.",
   read_only: "This workspace is read-only for now, so nothing can be saved. Nothing was changed.",
   gone: "This clip was deleted meanwhile. Nothing was saved.",

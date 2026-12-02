@@ -21,14 +21,21 @@ type Fault = {
   commitDead?: boolean;
   /** Reading the item fails with no answer. */
   readDead?: boolean;
+  /** Reading the item answers 500 every time. */
+  readFails?: boolean;
   /** Another replace is swapped in right after ours. */
   overtaken?: boolean;
+  /** The commit takes effect, then answers 500 this many times (every try of a run). */
+  commitFailsAfter?: number;
+  /** The item's last_replace before this run (the version an editor opened). */
+  lastReplace?: string | null;
 };
 
 /** A stand-in of the site: the item, the uploads this run makes, and a log of every request. */
 function site(fault: Fault = {}) {
   const uploads = new Map<string, { parts: Map<number, number>; preview: boolean; replaces: string | null; online: boolean; bytes: number; body: Record<string, unknown> }>();
-  const item = { last_replace: null as string | null, state: "online" };
+  const item = { last_replace: (fault.lastReplace ?? null) as string | null, state: "online" };
+  let failsAfter = fault.commitFailsAfter ?? 0;
   const log: string[] = [];
   let seq = 0;
   let partFaults = fault.part?.times ?? 1;
@@ -85,6 +92,8 @@ function site(fault: Fault = {}) {
       }
       const sum = [...u.parts.values()].reduce((a, b) => a + b, 0);
       if (sum !== u.bytes) return err(409, "incomplete");
+      const pre = body as { if_last_replace?: string | null } | undefined;
+      if (u.replaces !== null && pre !== undefined && "if_last_replace" in pre && pre.if_last_replace !== item.last_replace) return err(409, "changed");
       if (u.replaces !== null) {
         uploads.delete(id);
         item.last_replace = fault.overtaken ? "med_" + "f".repeat(24) : id;
@@ -93,10 +102,15 @@ function site(fault: Fault = {}) {
         lost--;
         throw new TypeError("network");
       }
-      return ok(200, u.replaces !== null ? { id: ITEM, last_replace: id } : { id });
+      if (failsAfter > 0) {
+        failsAfter--;
+        return err(500, "internal");
+      }
+      return ok(200, u.replaces !== null ? { id: ITEM, last_replace: item.last_replace } : { id });
     }
     if (method === "GET" && (m = /^\/api\/v1\/media\/(med_\w+)$/.exec(path))) {
       if (fault.readDead) throw new TypeError("network");
+      if (fault.readFails) return err(500, "internal");
       if (m[1] === ITEM) return ok(200, { id: ITEM, state: item.state, last_replace: item.last_replace });
       const u = uploads.get(m[1]);
       return u ? ok(200, { id: m[1], state: u.online ? "online" : "uploading" }) : err(404, "not_found");
@@ -113,11 +127,13 @@ function site(fault: Fault = {}) {
 
 const input = (mode: "replace" | "new", bytes = 2 * PART_SIZE + 123, access = "public"): UploadInput => ({
   mode,
+  kind: "clip",
+  contentType: "video/mp4",
   itemId: ITEM,
   title: "Timeline pop out, short",
   access,
   stamped: false,
-  mp4: new Blob([new Uint8Array(bytes)]),
+  file: new Blob([new Uint8Array(bytes)]),
   preview: new Blob([new Uint8Array(500)]),
   width: 1280,
   height: 752,
@@ -126,13 +142,13 @@ const input = (mode: "replace" | "new", bytes = 2 * PART_SIZE + 123, access = "p
 const fast = { sleep: () => Promise.resolve() };
 
 describe("sending the new clip", () => {
-  it("a replace: create, every part through the site in 2 MB parts, the preview, the commit, then the item read back", async () => {
+  it("a replace: create, every part through the site in 2 MB parts, the preview, the commit, whose answer names this replace as the item's last", async () => {
     const s = site();
     const sent: number[] = [];
     let committing = 0;
     const r = await upload(s.api, input("replace"), { ...fast, progress: (n) => sent.push(n), committing: () => committing++ });
-    expect(r).toEqual({ ok: true, id: ITEM });
-    expect(s.log).toEqual(["POST /api/v1/media/:item/replace", "PUT /api/v1/media/:new/parts/0", "PUT /api/v1/media/:new/parts/1", "PUT /api/v1/media/:new/parts/2", "PUT /api/v1/media/:new/preview", "POST /api/v1/media/:new/commit", "GET /api/v1/media/:item"]);
+    expect(r).toEqual({ ok: true, id: ITEM, replaced: expect.stringMatching(/^med_[0-9a-f]{24}$/) });
+    expect(s.log).toEqual(["POST /api/v1/media/:item/replace", "PUT /api/v1/media/:new/parts/0", "PUT /api/v1/media/:new/parts/1", "PUT /api/v1/media/:new/parts/2", "PUT /api/v1/media/:new/preview", "POST /api/v1/media/:new/commit"]);
     expect(sent).toEqual([0, PART_SIZE, 2 * PART_SIZE, 2 * PART_SIZE + 123]);
     expect([committing, s.leftovers(), s.item.last_replace]).toEqual([1, 0, `med_${"1".padStart(24, "0")}`]);
     expect(PART_SIZE).toBe(PART_BYTES);
@@ -219,10 +235,10 @@ describe("sending the new clip", () => {
 
   it("a commit whose answer is lost is sent again and answers the same; the item then names this replace", async () => {
     const s = site({ commitLost: 1 });
-    expect(await upload(s.api, input("replace"), fast)).toEqual({ ok: true, id: ITEM });
+    expect(await upload(s.api, input("replace"), fast)).toEqual({ ok: true, id: ITEM, replaced: expect.stringMatching(/^med_[0-9a-f]{24}$/) });
     // Every try lost: the item itself says it was replaced.
     const t = site({ commitLost: TRIES });
-    expect(await upload(t.api, input("replace"), fast)).toEqual({ ok: true, id: ITEM });
+    expect(await upload(t.api, input("replace"), fast)).toEqual({ ok: true, id: ITEM, replaced: expect.stringMatching(/^med_[0-9a-f]{24}$/) });
     // A new clip whose commit answer is lost: found finished.
     const n = site({ commitLost: TRIES });
     expect((await upload(n.api, input("new"), fast)).ok).toBe(true);
@@ -294,5 +310,122 @@ describe("sending the new clip", () => {
     expect(failureOf({ status: 500, data: null, retryAfter: null })).toBe("failed");
     expect(failureOf({ status: 429, data: { error: "too_many_items" }, retryAfter: "5" })).toBe("rate_limited");
     expect(failureOf({ status: 413, data: { error: "too_large" }, retryAfter: null })).toBe("too_large");
+  });
+});
+
+// The image editor (card I1) sends its new picture through the same steps: its own kind and type, no
+// duration, and a preview only when the image had one (an image replaced without one then has none).
+describe("sending the image editor's new picture", () => {
+  const image = (mode: "replace" | "new", preview: Blob | null, access = "public"): UploadInput => ({
+    mode,
+    kind: "image",
+    contentType: "image/png",
+    itemId: ITEM,
+    title: "Customers table",
+    access,
+    stamped: true,
+    file: new Blob([new Uint8Array(PART_SIZE + 77)]),
+    preview,
+    width: 1600,
+    height: 1000,
+    durationMs: null,
+  });
+
+  it("a replace without a preview: the parts and the commit, which names it, and no preview sent", async () => {
+    const s = site();
+    const bodies: unknown[] = [];
+    const api: Api = (method, path, body) => (bodies.push(body), s.api(method, path, body));
+    expect(await upload(api, image("replace", null), fast)).toEqual({ ok: true, id: ITEM, replaced: expect.stringMatching(/^med_[0-9a-f]{24}$/) });
+    expect(s.log).toEqual(["POST /api/v1/media/:item/replace", "PUT /api/v1/media/:new/parts/0", "PUT /api/v1/media/:new/parts/1", "POST /api/v1/media/:new/commit"]);
+    expect(bodies[0]).toEqual({ content_type: "image/png", bytes: PART_SIZE + 77, width: 1600, height: 1000, stamped: true });
+  });
+
+  it("a new image with a preview: its kind, its type, no duration, the title, and who may view it no wider than the original", async () => {
+    const s = site();
+    const r = await upload(s.api, image("new", new Blob([new Uint8Array(300)]), "people"), fast);
+    expect(r.ok).toBe(true);
+    expect(s.log).toContain("PUT /api/v1/media/:new/preview");
+    expect([...s.uploads.values()][0].body).toEqual({ kind: "image", content_type: "image/png", bytes: PART_SIZE + 77, width: 1600, height: 1000, stamped: true, title: "Customers table", access: "me", viewers: [] });
+  });
+
+  it("a refused part deletes what it made, so a stopped save leaves nothing behind", async () => {
+    const s = site({ part: { n: 1, status: 413, error: "storage_full" } });
+    expect(await upload(s.api, image("replace", null), fast)).toMatchObject({ ok: false, reason: "storage_full" });
+    expect(s.leftovers()).toBe(0);
+  });
+
+  it("sends the version the editor opened with the commit, and a newer one on the site is 409 changed: the replace is given up and nothing left", async () => {
+    const s = site({ lastReplace: `med_${"9".repeat(24)}` });
+    const bodies: unknown[] = [];
+    const api: Api = (method, path, body) => (method === "POST" && path.endsWith("/commit") && bodies.push(body), s.api(method, path, body));
+    expect(await upload(api, { ...image("replace", null), ifLastReplace: null }, fast)).toMatchObject({ ok: false, reason: "changed" });
+    expect(bodies).toEqual([{ if_last_replace: null }]);
+    expect(s.leftovers()).toBe(0);
+    // From the version on the site: taken, and the answer names the replace now the item's last.
+    const t = site({ lastReplace: `med_${"9".repeat(24)}` });
+    const r = await upload(t.api, { ...image("replace", null), ifLastReplace: `med_${"9".repeat(24)}` }, fast);
+    expect(r).toEqual({ ok: true, id: ITEM, replaced: `med_${"1".padStart(24, "0")}` });
+    // Without the field the commit carries no body, as before.
+    const u = site();
+    const plain: unknown[] = [];
+    await upload((m, p, b) => (m === "POST" && p.endsWith("/commit") && plain.push(b), u.api(m, p, b)), image("replace", null), fast);
+    expect(plain).toEqual([undefined]);
+  });
+
+  it("a new image whose commit took effect but answered 500 every time is decided by reading it, never deleted", async () => {
+    const s = site({ commitFailsAfter: 10 });
+    const r = await upload(s.api, image("new", null), fast);
+    expect(r).toEqual({ ok: true, id: `med_${"1".padStart(24, "0")}` });
+    expect(s.log.some((l) => l.startsWith("DELETE"))).toBe(false);
+    expect([...s.uploads.values()][0].online).toBe(true);
+  });
+
+  it("for a clip and for an image: a commit that answered 200 naming this replace is the outcome, whatever the read after it; a commit with no answer and a failing read is not known, never failed", async () => {
+    for (const inp of [input("replace"), image("replace", null)]) {
+      const s = site({ readFails: true });
+      expect(await upload(s.api, inp, fast), inp.kind).toEqual({ ok: true, id: ITEM, replaced: `med_${"1".padStart(24, "0")}` });
+      expect(s.log.some((l) => l.startsWith("DELETE")), inp.kind).toBe(false);
+      const t = site({ commitDead: true, readFails: true });
+      expect(await upload(t.api, inp, fast), inp.kind).toMatchObject({ ok: false, reason: "unconfirmed" });
+      expect(t.log.some((l) => l.startsWith("DELETE")), inp.kind).toBe(false);
+    }
+  });
+
+  it("asks its pre-commit check after every part: a reason stops the run before the commit and gives it up; null commits", async () => {
+    for (const inp of [input("new"), image("new", null)]) {
+      const s = site();
+      const r = await upload(s.api, inp, { ...fast, beforeCommit: async () => "changed" });
+      expect(r, inp.kind).toMatchObject({ ok: false, reason: "changed" });
+      expect(s.log.some((l) => l.endsWith("/commit")), inp.kind).toBe(false);
+      expect(s.leftovers(), inp.kind).toBe(0);
+      const t = site();
+      let asked = 0;
+      expect((await upload(t.api, inp, { ...fast, beforeCommit: async () => (asked++, null) })).ok, inp.kind).toBe(true);
+      expect(asked).toBe(1);
+      // A check that throws counts as a failure, never as a pass.
+      const u = site();
+      expect(await upload(u.api, inp, { ...fast, beforeCommit: () => Promise.reject(new TypeError("network")) }), inp.kind).toMatchObject({ ok: false, reason: "failed" });
+      expect(u.leftovers()).toBe(0);
+    }
+  });
+
+  it("a Cancel pressed during the pre-commit check is taken: no commit, nothing left, cancelled", async () => {
+    for (const inp of [input("new"), image("new", null)]) {
+      const s = site();
+      let cancel = false;
+      const r = await upload(s.api, inp, { ...fast, cancelled: () => cancel, beforeCommit: async () => ((cancel = true), null) });
+      expect(r, inp.kind).toMatchObject({ ok: false, reason: "cancelled" });
+      expect(s.log.some((l) => l.endsWith("/commit")), inp.kind).toBe(false);
+      expect(s.leftovers(), inp.kind).toBe(0);
+    }
+  });
+
+  it("a pre-commit check that ends signed out or held by the terms still tries to give the new item up", async () => {
+    for (const why of ["signed_out", "terms"] as const) {
+      const s = site();
+      expect(await upload(s.api, input("new"), { ...fast, beforeCommit: async () => why }), why).toMatchObject({ ok: false, reason: why });
+      expect(s.log.some((l) => l.startsWith("DELETE")), why).toBe(true);
+      expect(s.leftovers(), why).toBe(0);
+    }
   });
 });

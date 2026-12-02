@@ -25,9 +25,9 @@ describe("the clip editor's build", () => {
     const b = await bundleClip();
     expect(read(CLIP_ASSETS_MODULE), "run npm run build:clip").toBe(clipAssetsModule(b));
     expect(read(CLIP_WORKER_MODULE), "run npm run build:clip").toBe(clipWorkerModule(b));
-    // The upload folder holds exactly the worker, named by its content.
+    // The upload folder holds exactly one worker, named by its content (beside the image editor's files, test/node-image-editor-build.test.ts).
     expect(readdirSync(STATIC_DIR)).toEqual(["dash"]);
-    expect(readdirSync(STATIC_DASH_DIR)).toEqual([workerFileName(b)]);
+    expect(readdirSync(STATIC_DASH_DIR).filter((f) => f.startsWith("clip-worker"))).toEqual([workerFileName(b)]);
     const file = readFileSync(join(STATIC_DASH_DIR, workerFileName(b)));
     expect(file.toString("utf8")).toBe(b.worker);
     expect(createHash("sha256").update(file).digest("hex")).toBe(CLIP_WORKER_SHA256);

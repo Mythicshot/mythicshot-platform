@@ -112,7 +112,7 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   // Who may view a shared item: the same rules as a tour's.
   "GET /api/v1/media/:id/access": "both",
   "PUT /api/v1/media/:id/access": "app",
-  // A clip's own file for the clip editor (src/media-file.ts): a session alone, which counts on the app address only.
+  // An item's own file for the clip and image editors (src/media-file.ts): a session alone, which counts on the app address only.
   "GET /api/v1/media/:id/file": "app",
 
   // Signing in and the session. The session cookie belongs to the app address alone, so
@@ -246,6 +246,9 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "GET /dash/clip.js": "app",
   "GET /dash/clip.css": "app",
   "GET /dash/:file{clip-worker\\.[0-9a-f]{16}\\.js}": "app",
+  // The image editor (src/dash/image-editor-routes.ts): its page, and its script, stylesheet, font and font licence.
+  "GET /images/:id/edit": "app",
+  "GET /dash/:file{(?:image-editor\\.[0-9a-f]{16}\\.(?:js|css)|annotation\\.[0-9a-f]{16}\\.ttf|annotation-licence\\.[0-9a-f]{16}\\.txt)}": "app",
   "GET /dash/editor.js": "app",
   "GET /dash/editor.css": "app",
   // The editor's preview of a draft (src/draft-view.ts), for the signed-in owner, and its bar's stylesheet.

@@ -2,6 +2,15 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.115 (2026-12-03)
+
+- An image editor in the dashboard, first part: "Edit" next to a PNG or JPEG on the Images page opens it in the browser with the Windows app's editor layout. Select, Rectangle, Arrow, Text, Step and Obfuscate work, with colour, fill, width, text size and shadow, and undo and redo. "Replace this image" keeps the link; "Save as a new image" adds one. The other tools are shown and not available yet.
+- `POST /api/v1/media/{id}/commit` takes an optional body `{"if_last_replace": …}` for a replace: the item's `last_replace` as it was read before the new file was made. The replace is finished only while the item is still at that version; otherwise it answers `409 changed` and nothing is swapped. Without a body a commit behaves as before. Both browser editors send it, so a file made from an older version never takes the place of a newer one.
+- `GET /api/v1/media/{id}/file` also answers the workspace's own PNG and JPEG images, for the image editor.
+- The clip editor: a save holds on to the clip it was made from, saving and editing are blocked while a saved clip is read back, "Save as a new clip" reads the clip again before it sends and before it finishes, and Cancel stops a save at every step before the commit.
+- The editors' content-named static files are served with a long cache time. The annotation font is the one the Windows app uses; its licence is in `THIRD-PARTY-NOTICES.md`.
+- No migration.
+
 ## 0.1.114 (2026-12-02)
 
 - A clip editor in the dashboard, first part: "Edit" next to an MP4 on the GIFs page opens it in the browser, where it can be trimmed at the start and end, have a part cut out, and be made again at another speed or scale. The browser makes the new clip itself, and "Replace this clip" keeps the link while "Save as a new clip" adds one. GIFs cannot be edited there yet.

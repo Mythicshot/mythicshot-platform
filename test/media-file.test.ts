@@ -1,7 +1,8 @@
-// A clip's own file for its signed-in owner (src/media-file.ts, card W4a): GET /api/v1/media/{id}/file,
-// which the clip editor reads the clip through. On both targets: who may read it (a session of the
-// item's workspace only; a token, no credential, another workspace and anything that is not an online
-// clip answer as the API answers them, another workspace's item exactly as one that never existed),
+// An item's own file for its signed-in owner (src/media-file.ts, card W4a; images from card I1): GET
+// /api/v1/media/{id}/file, which the clip editor reads a clip through and the image editor an image.
+// On both targets: who may read it (a session of the item's workspace only; a token, no credential,
+// another workspace and anything that is not an online item answer as the API answers them, another
+// workspace's item exactly as one that never existed),
 // the paid gate on a site with billing, Range, the headers, a 38-part item within the call budget, and
 // a replace: from its commit the route answers the new file. The cross-workspace rows are also in
 // test/isolation.test.ts with every other route's.
@@ -13,7 +14,7 @@ import { SUBREQUEST_BUDGET } from "../src/budget.ts";
 import { MAX_SERVED_PARTS } from "../src/limits.ts";
 import type { Deps } from "../src/ports.ts";
 import { SESSION_COOKIE, createSignInCode, redeemSignInCode } from "../src/sessions.ts";
-import { gif, mp4, png, send } from "./bundle.ts";
+import { gif, jpeg, mp4, png, send } from "./bundle.ts";
 import { BILLING_ALL, withBilling } from "./fake-stripe.ts";
 
 const JSON_HEADERS = { "content-type": "application/json" };
@@ -31,6 +32,7 @@ const CLIP: Spec = { kind: "clip", content_type: "video/mp4", bytes: 2 * PART_BY
 
 function fileOf(spec: Spec, fill: number): Uint8Array {
   if (spec.content_type === "image/png") return png(spec.width, spec.height, spec.bytes, fill);
+  if (spec.content_type === "image/jpeg") return jpeg(spec.width, spec.height, spec.bytes, fill);
   if (spec.content_type === "image/gif") return gif(spec.width, spec.height, spec.bytes, fill);
   return mp4(spec.bytes, fill);
 }
@@ -85,15 +87,29 @@ describe("a clip's file for its signed-in owner", () => {
     expect([hr.status, hr.headers.get("content-range"), hr.headers.get("content-length"), hr.bytes.length, hr.calls <= 6]).toEqual([206, `bytes 10-19/${CLIP.bytes}`, "10", 0, true]);
   });
 
-  it("another workspace's clip, an id nobody has, a malformed id, an image, an unfinished clip and a replace in progress all answer exactly as no item", async () => {
+  it("answers an image (a PNG or a JPEG) to a session of its workspace, whole or by range, with the same headers and its own type (card I1)", async () => {
+    const { deps, a, sa } = await setup();
+    for (const [content_type, name] of [["image/png", "image.png"], ["image/jpeg", "image.jpg"]] as const) {
+      const image = await share(deps, a.token, { kind: "image", content_type, bytes: PART_BYTES + 4321, width: 640, height: 480 }, { fill: 4 });
+      const r = await read(deps, image.id, sa);
+      expect([r.status, Buffer.from(r.bytes).equals(Buffer.from(image.file))], content_type).toEqual([200, true]);
+      const etag = r.headers.get("etag")!;
+      expect(Object.fromEntries(r.headers.entries()), content_type).toEqual({ ...FILE_HEADERS, "content-type": content_type, "content-disposition": `attachment; filename="${name}"`, "content-length": String(PART_BYTES + 4321), etag });
+      const part = await read(deps, image.id, { ...sa, range: `bytes=${PART_BYTES - 5}-${PART_BYTES + 5}` });
+      expect([part.status, part.headers.get("content-type"), part.headers.get("content-range"), Buffer.from(part.bytes).equals(Buffer.from(image.file.slice(PART_BYTES - 5, PART_BYTES + 6)))], content_type).toEqual([206, content_type, `bytes ${PART_BYTES - 5}-${PART_BYTES + 5}/${PART_BYTES + 4321}`, true]);
+    }
+  });
+
+  it("another workspace's clip or image, an id nobody has, a malformed id, an unfinished item and a replace in progress all answer exactly as no item", async () => {
     const { deps, a, b, sa, sb } = await setup();
     const mine = await share(deps, a.token, CLIP);
     const theirs = await share(deps, b.token, CLIP, { fill: 3 });
-    const image = await share(deps, a.token, { kind: "image", content_type: "image/png", bytes: 4000, width: 64, height: 48 });
+    const theirImage = await share(deps, b.token, { kind: "image", content_type: "image/png", bytes: 4000, width: 64, height: 48 });
     const unfinished = await share(deps, a.token, CLIP, { commit: false });
+    const unfinishedImage = await share(deps, a.token, { kind: "image", content_type: "image/png", bytes: 4000, width: 64, height: 48 }, { commit: false });
     const replacing = await share(deps, a.token, CLIP, { commit: false, replaces: mine.id, fill: 9 });
     const answers = new Set<string>();
-    for (const id of [theirs.id, `med_${"0".repeat(24)}`, image.id, unfinished.id, replacing.id]) {
+    for (const id of [theirs.id, theirImage.id, `med_${"0".repeat(24)}`, unfinished.id, unfinishedImage.id, replacing.id]) {
       const r = await read(deps, id, sa);
       answers.add(JSON.stringify([r.status, r.text, [...r.headers.entries()].sort()]));
       expect([r.status, r.text], id).toEqual([404, NO_ITEM]);

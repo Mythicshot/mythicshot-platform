@@ -2239,6 +2239,13 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     expect((await api.call("PUT", `/api/v1/media/${rid}/parts/0`, { token: a.token, body: jpeg(80, 60, 4000) as NonNullable<RequestInit["body"]> })).status).toBe(204);
     expect((await api.call("POST", `/api/v1/media/${rid}/commit`, { token: a.token })).json).toMatchObject({ id, kind: "image", last_replace: rid });
     expect((await api.call("GET", `/api/v1/media/${id}`, { token: a.token })).json).toMatchObject({ id, last_replace: rid });
+    // An editor's precondition (if_last_replace): from an older version, 409 changed and nothing swapped; from the current one, finished.
+    const later = (await replace(a.token, id, { content_type: "image/png", bytes: 3000, width: 64, height: 48 })).json.id as string;
+    expect((await api.call("PUT", `/api/v1/media/${later}/parts/0`, { token: a.token, body: png(64, 48, 3000, 2) as NonNullable<RequestInit["body"]> })).status).toBe(204);
+    refused(await api.call("POST", `/api/v1/media/${later}/commit`, jsonOf(a.token, { if_last_replace: null })), 409, "changed");
+    refused(await api.call("POST", `/api/v1/media/${later}/commit`, jsonOf(a.token, { if_last_replace: 7 })), 400, "bad_request");
+    refused(await api.call("POST", `/api/v1/media/${later}/commit`, jsonOf(a.token, { if_last_replace: null, pad: "x".repeat(2000) })), 413, "too_large");
+    expect((await api.call("POST", `/api/v1/media/${later}/commit`, jsonOf(a.token, { if_last_replace: rid }))).json).toMatchObject({ id, last_replace: later });
     expect((await replace(a.token, id, { ...image, stamped: true })).json).toMatchObject({ replaces: id, stamped: false });
 
     // Refusals: the body, a kept field, nobody, another workspace's item, the request's length, the limits, the allowance.
@@ -2324,7 +2331,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
   });
 });
 
-describe("a clip's own file for its signed-in owner (src/media-file.ts)", { timeout: 120_000 }, () => {
+describe("an item's own file for its signed-in owner (src/media-file.ts): a clip, and an image (card I1)", { timeout: 120_000 }, () => {
   it("answers the whole file, a range, past the end, another workspace's id, and the paid gate, each as described", async () => {
     const { deps } = await makeDeps();
     const api = client(deps);
@@ -2335,16 +2342,20 @@ describe("a clip's own file for its signed-in owner (src/media-file.ts)", { time
     if (made === null) throw new Error("the sign-in was refused");
     const cookie = `${SESSION_COOKIE}=${made.secret}`;
     const share = async (token: string, content_type: string, file: Uint8Array) => {
-      const c = await send(deps, "POST", "/api/v1/media", { token, body: JSON.stringify({ kind: "clip", content_type, bytes: file.length, width: 64, height: 48, duration_ms: 1000 }), headers: JSON_HEADERS });
+      const kind = content_type === "image/png" || content_type === "image/jpeg" ? { kind: "image" } : { kind: "clip", duration_ms: 1000 };
+      const c = await send(deps, "POST", "/api/v1/media", { token, body: JSON.stringify({ ...kind, content_type, bytes: file.length, width: 64, height: 48 }), headers: JSON_HEADERS });
       expect((await send(deps, "PUT", `/api/v1/media/${c.json.id}/parts/0`, { token, body: file as NonNullable<RequestInit["body"]> })).status).toBe(204);
       expect((await send(deps, "POST", `/api/v1/media/${c.json.id}/commit`, { token })).status).toBe(200);
       return c.json.id as string;
     };
     const clip = await share(a.token, "video/mp4", mp4(5000));
     const g = await share(a.token, "image/gif", gif(64, 48, 3000));
+    // The image editor's reads (card I1): a PNG and a JPEG, whole and by range.
+    const pic = await share(a.token, "image/png", png(64, 48, 3000));
+    const photo = await share(a.token, "image/jpeg", jpeg(64, 48, 3000));
     const theirs = await share(b.token, "video/mp4", mp4(4000, 3));
     const get = (id: string, headers: Record<string, string> = {}) => api.call("GET", `/api/v1/media/${id}/file`, { headers: { cookie, ...headers } });
-    for (const id of [clip, g]) {
+    for (const id of [clip, g, pic, photo]) {
       expect((await get(id)).status).toBe(200);
       expect((await get(id, { range: "bytes=0-99" })).status).toBe(206);
     }

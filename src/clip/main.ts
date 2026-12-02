@@ -8,6 +8,7 @@ import { canSave, changed, cutOut, editProblem, endHere, frameAt, itemMode, sour
 import { chooseBitrate, estimatedBytes } from "./encode-rules.ts";
 import { noEdits, outputDuration, outputRate, outputSize, sourceRate, type Edits } from "./plan.ts";
 import { upload, type Api, type UploadFailure } from "./upload.ts";
+import { readSource, sourceNow, stillSource } from "../source-now.ts";
 import { EDIT_PROBLEM, MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, PROBLEM, SEND_FAILED, TEXT, UNSUPPORTED } from "./words.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
@@ -46,6 +47,20 @@ let future: Edits[] = [];
 let mark: number | null = null;
 let busy = false;
 let worker: Worker | null = null;
+/** The page's number for the clip last opened in the worker: a made clip names the one it came from. */
+let sourceNo = 0;
+/** While a replaced clip is read back: no save may start (its file and version are about to change). */
+let reloading = false;
+/** Ends a grip being dragged on the track, keeping where it is (one undo step); set by wire(). */
+let endTrackDrag: () => void = () => {};
+/**
+ * A replace was saved but the clip could not be read back: the page holds the old clip under an item
+ * that is no longer current, so nothing may be saved or edited from it (TEXT.replacedNotLoaded) until
+ * the page is loaded again.
+ */
+let stale = false;
+/** Whether the page takes no edit or save now: a run under way, a read-back, or a clip no longer current. */
+const locked = () => busy || reloading || stale;
 let wake: { release(): Promise<void> } | null = null;
 
 /** The page's message line: a failure in the message's own colour, a line that only informs (`plain`) in the text's. */
@@ -122,8 +137,7 @@ function openInWorker(blob: Blob): Promise<void> {
   const w = worker;
   if (w === null) return Promise.resolve();
   return new Promise<void>((resolve) => {
-    const timer = setTimeout(() => resolve(), PROBE_MS);
-    w.addEventListener("message", function on(e: MessageEvent) {
+    const on = (e: MessageEvent) => {
       const m = e.data as { type: string; info: SourceInfo | null; problem: SourceProblem | null };
       if (m.type !== "opened") return;
       clearTimeout(timer);
@@ -131,8 +145,25 @@ function openInWorker(blob: Blob): Promise<void> {
       info = m.info;
       problem = m.problem;
       resolve();
-    });
-    w.postMessage({ type: "open", file: blob });
+    };
+    const timer = setTimeout(() => {
+      // No answer: nothing of the clip opened before is kept (its length and bounds are not this one's), and the
+      // page says the browser stopped, with its way to start again: a fresh worker, the clip opened once more.
+      w.removeEventListener("message", on);
+      info = null;
+      problem = undefined;
+      say(MAKE_FAILED.codec, () => {
+        void (async () => {
+          support = await newWorker();
+          if (file !== null) await openInWorker(file);
+          render();
+        })();
+      });
+      resolve();
+    }, PROBE_MS);
+    w.addEventListener("message", on);
+    sourceNo++;
+    w.postMessage({ type: "open", file: blob, source: sourceNo });
   });
 }
 
@@ -184,13 +215,18 @@ async function readFile(): Promise<Read> {
   return new Blob(chunks, { type: "video/mp4" });
 }
 
+/** How many times the clip has been loaded in full (its item and its file together). */
+let loads = 0;
+
 async function load(): Promise<void> {
   const answer = await Dash.api("GET", `/api/v1/media/${id}`);
   if (answer.status === 401) return Dash.signedOut();
   if (answer.status === 404) return say(TEXT.notFound);
   if (answer.status !== 200 || answer.data === null || typeof answer.data !== "object") return say(Dash.failure(answer));
-  item = answer.data as ItemView;
-  const mode = itemMode(item);
+  // Taken as the page's item only once its file is read too: a failed read keeps the item (and its
+  // last_replace, the version a save starts from) and the file it was drawn from together.
+  const view = answer.data as ItemView;
+  const mode = itemMode(view);
   if (mode === "not_clip") return say(TEXT.notFound);
   if (mode === "gif") return say(TEXT.gif);
   $("dash-load").textContent = TEXT.loading;
@@ -212,6 +248,7 @@ async function load(): Promise<void> {
   if (read === "gone") return say(TEXT.notFound);
   if (typeof read === "string") return say(Dash.failure(null));
   file = read;
+  item = view;
   support = await probing;
   if (videoUrl !== "") URL.revokeObjectURL(videoUrl);
   videoUrl = URL.createObjectURL(read);
@@ -224,6 +261,7 @@ async function load(): Promise<void> {
   $("ce-name").textContent = item.title ?? TEXT.untitled;
   $("ce").hidden = false;
   if (reloaded) say(TEXT.reloaded, undefined, true);
+  loads++;
   render();
 }
 
@@ -255,13 +293,13 @@ function render(): void {
       ? null
       : chooseBitrate({ sourceBytes: file?.size ?? item.bytes, sourceDurationUs: d, sourceWidth: info.width, sourceHeight: info.height, width: size.width, height: size.height, speed: edits.speed, outputDurationUs: out, maxBytes: maxBytesFor() });
   $("ce-after").textContent = bitrate === null ? seconds(out) : seconds(out) + TEXT.dot + TEXT.about + Dash.formatBytes(estimatedBytes(bitrate, out));
-  const can = canSave({ support, problem: p, edits, duration: d, busy, rate: rate(), width: info?.width ?? 2, height: info?.height ?? 2 });
+  const can = canSave({ support, problem: p, edits, duration: d, busy: locked(), rate: rate(), width: info?.width ?? 2, height: info?.height ?? 2 });
   $<HTMLButtonElement>("ce-replace").disabled = !can;
   $<HTMLButtonElement>("ce-save-new").disabled = !can;
-  $<HTMLButtonElement>("ce-undo").disabled = busy || past.length === 0;
-  $<HTMLButtonElement>("ce-redo").disabled = busy || future.length === 0;
-  for (const b of ["ce-start", "ce-end", "ce-cut", "ce-play", "ce-prev", "ce-next"]) $<HTMLButtonElement>(b).disabled = busy || info === null;
-  for (const s of ["ce-speed", "ce-scale"]) $<HTMLSelectElement>(s).disabled = busy || info === null;
+  $<HTMLButtonElement>("ce-undo").disabled = locked() || past.length === 0;
+  $<HTMLButtonElement>("ce-redo").disabled = locked() || future.length === 0;
+  for (const b of ["ce-start", "ce-end", "ce-cut", "ce-play", "ce-prev", "ce-next"]) $<HTMLButtonElement>(b).disabled = locked() || info === null;
+  for (const s of ["ce-speed", "ce-scale"]) $<HTMLSelectElement>(s).disabled = locked() || info === null;
   $("ce-cut").setAttribute("aria-pressed", String(mark !== null));
   renderTrack();
 }
@@ -307,7 +345,7 @@ function renderHead(): void {
 // ---- Editing ----------------------------------------------------------------------------------
 
 function apply(next: Edits | null): void {
-  if (busy || next === null || JSON.stringify(next) === JSON.stringify(edits)) return;
+  if (locked() || next === null || JSON.stringify(next) === JSON.stringify(edits)) return;
   past.push(edits);
   future = [];
   edits = next;
@@ -315,7 +353,7 @@ function apply(next: Edits | null): void {
 }
 
 function undo(): void {
-  if (busy || past.length === 0) return;
+  if (locked() || past.length === 0) return;
   future.push(edits);
   edits = past.pop()!;
   mark = null;
@@ -323,7 +361,7 @@ function undo(): void {
 }
 
 function redo(): void {
-  if (busy || future.length === 0) return;
+  if (locked() || future.length === 0) return;
   past.push(edits);
   edits = future.pop()!;
   mark = null;
@@ -386,7 +424,7 @@ function wire(): void {
   $("ce-start").addEventListener("click", () => apply(startHere(edits, now())));
   $("ce-end").addEventListener("click", () => apply(endHere(edits, now(), duration())));
   $("ce-cut").addEventListener("click", () => {
-    if (busy) return;
+    if (locked()) return;
     if (mark === null) {
       mark = now();
       render();
@@ -411,7 +449,7 @@ function wire(): void {
   let dragging: "l" | "r" | null = null;
   let before: Edits | null = null;
   track.addEventListener("pointerdown", (e) => {
-    if (info === null || busy) return;
+    if (info === null || locked()) return;
     const target = e.target as HTMLElement;
     dragging = target.id === "ce-grip-l" ? "l" : target.id === "ce-grip-r" ? "r" : null;
     if (dragging !== null) {
@@ -434,6 +472,7 @@ function wire(): void {
     before = null;
     apply(after);
   };
+  endTrackDrag = drop;
   track.addEventListener("pointerup", drop);
   track.addEventListener("pointercancel", drop);
   document.addEventListener("keydown", (e) => {
@@ -450,7 +489,7 @@ function wire(): void {
     } else if ((e.ctrlKey || e.metaKey) && (k === "y" || (k === "z" && e.shiftKey))) {
       e.preventDefault();
       redo();
-    } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.ctrlKey && !e.metaKey && !e.altKey && info !== null && !busy) {
+    } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.ctrlKey && !e.metaKey && !e.altKey && info !== null && !locked()) {
       // ← and → move one second, with Shift one frame.
       e.preventDefault();
       const by = e.key === "ArrowLeft" ? -1 : 1;
@@ -515,7 +554,7 @@ function letScreenGo(): void {
   wake = null;
 }
 
-type Made = { mp4: ArrayBuffer; preview: ArrayBuffer; width: number; height: number; durationMs: number };
+type Made = { mp4: ArrayBuffer; preview: ArrayBuffer; width: number; height: number; durationMs: number; source?: number | null };
 
 /**
  * Asks the worker for the new clip, showing its progress; the clip, a reason, or "cancelled" when
@@ -567,7 +606,14 @@ function makeInWorker(maxBytes: number, mode: "replace" | "new"): Promise<Made |
 }
 
 async function make(mode: "replace" | "new"): Promise<void> {
-  if (item === null || file === null || busy || info === null || !canSave({ support, problem, edits, duration: duration(), busy, rate: rate(), width: info.width, height: info.height })) return;
+  if (item === null || file === null || locked() || info === null || !canSave({ support, problem, edits, duration: duration(), busy, rate: rate(), width: info.width, height: info.height })) return;
+  // The clip this run is made from, held for the whole run: its id, version, title, who may view it and its stamp go
+  // with the upload, whatever the page reads meanwhile, and the worker's result must name the same source.
+  // A grip still being dragged ends here, so the edit list cannot change after the clip is asked for.
+  endTrackDrag();
+  const source = item;
+  const sourceFile = file;
+  const fromNo = sourceNo;
   busy = true;
   cancelAsked = false;
   phase = "make";
@@ -592,14 +638,63 @@ async function make(mode: "replace" | "new"): Promise<void> {
     else say(MAKE_FAILED[made.failed]);
     return;
   }
+  // Made. From here a Cancel stops the run before anything is created or committed (it never ends the worker,
+  // which stays ready for the next run).
   phase = "send";
+  // Made from another source than this run's (the clip was opened again meanwhile): dropped, nothing is sent.
+  if (made.source !== fromNo || sourceNo !== fromNo || file !== sourceFile) {
+    finish();
+    say(SEND_FAILED.changed);
+    return;
+  }
+  // "Save as a new clip": the clip as it is on the site now, read just before sending (src/source-now.ts).
+  // Changed since this source was read: nothing is sent. Else the new one gets the title and who may view it
+  // as they are now, never wider.
+  let title = source.title;
+  let access = source.access;
   const api: Api = (method, path, body) => Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold" });
+  const readNow = () => readSource(() => api("GET", `/api/v1/media/${source.id}`));
+  if (mode === "new") {
+    const now = await readNow();
+    if (!now.ok && now.reason === "signed_out") {
+      finish();
+      return Dash.signedOut();
+    }
+    let line: string | null = !now.ok ? SEND_FAILED[now.reason] : null;
+    if (now.ok) {
+      const src = sourceNow(source, now.item);
+      if (!src.ok) line = SEND_FAILED.changed;
+      else {
+        title = src.title;
+        access = src.access;
+      }
+    }
+    if (line !== null) {
+      finish();
+      return say(line);
+    }
+  }
+  // Cancelled while the clip was read again: nothing is sent.
+  if (cancelAsked) {
+    finish();
+    return say(TEXT.cancelled, undefined, true);
+  }
   const result = await upload(
     api,
-    { mode, itemId: item.id, title: item.title, access: item.access, stamped: item.stamped === true, mp4: new Blob([made.mp4], { type: "video/mp4" }), preview: new Blob([made.preview], { type: "image/jpeg" }), width: made.width, height: made.height, durationMs: made.durationMs },
+    { mode, kind: "clip", contentType: "video/mp4", itemId: source.id, title, access, stamped: source.stamped === true, file: new Blob([made.mp4], { type: "video/mp4" }), ifLastReplace: source.last_replace ?? null, preview: new Blob([made.preview], { type: "image/jpeg" }), width: made.width, height: made.height, durationMs: made.durationMs },
     {
       cancelled: () => cancelAsked,
       created: (rid) => (createdId = rid),
+      // A new clip: read once more right before its commit, so one changed or narrowed meanwhile makes none.
+      ...(mode === "new"
+        ? {
+            beforeCommit: async (): Promise<UploadFailure | null> => {
+              const now = await readNow();
+              if (!now.ok) return now.reason;
+              return stillSource(source, access, now.item) ? null : "changed";
+            },
+          }
+        : {}),
       progress: (sent, total) => progress(total > 0 ? sent / total : 0, TEXT.uploading + Math.floor((total > 0 ? sent / total : 0) * 100) + (mode === "replace" ? TEXT.uploadReplace : TEXT.uploadSave)),
       committing: () => {
         // From the commit on, the clip may already be saved (a new clip online, a replace swapped in): never given up by leaving the page.
@@ -611,12 +706,30 @@ async function make(mode: "replace" | "new"): Promise<void> {
     },
   );
   createdId = null;
+  // A replace: no save may start until the clip is read back, on success or failure.
+  if (result.ok && mode === "replace") reloading = true;
   finish();
   if (result.ok) {
     if (mode === "replace") {
-      // The editor goes on with the clip as it is now.
-      await load();
-      say(TEXT.replaced, undefined, true);
+      // The editor goes on with the clip as it is now. Read back or not, the clip is replaced; if it could
+      // not be read back, the page keeps the old clip with the old version, so a save from it is refused (409).
+      const before = loads;
+      try {
+        await load();
+      } catch {
+        // Said below: the clip was not read back.
+      } finally {
+        reloading = false;
+      }
+      if (loads > before) {
+        render();
+        say(TEXT.replaced, undefined, true);
+      } else {
+        // Nothing more may be saved or edited from the old clip, which no longer matches the site.
+        stale = true;
+        render();
+        say(TEXT.replacedNotLoaded);
+      }
     } else say(TEXT.saved, undefined, true);
     return;
   }

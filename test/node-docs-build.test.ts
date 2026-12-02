@@ -52,8 +52,8 @@ describe("the documentation build", () => {
     // The page script is one self-contained function that leaves no global behind.
     expect(site.DOCS_JS.startsWith('"use strict";\n(() => {') || site.DOCS_JS.startsWith("(() => {")).toBe(true);
     expect(pkg.scripts["build:docs"]).toBe("node scripts/build-docs.ts");
-    // The clip editor's files (card W4a) are built after the tour editor's.
-    expect(pkg.scripts.build).toBe("npm run build:player && npm run build:editor && npm run build:clip && npm run build:docs && npm run build:node");
+    // The clip editor's files (card W4a) are built after the tour editor's, and the image editor's (card I1) after those.
+    expect(pkg.scripts.build).toBe("npm run build:player && npm run build:editor && npm run build:clip && npm run build:image-editor && npm run build:docs && npm run build:node");
     expect(pkg.scripts.typecheck).toContain("tsc -p tsconfig.docs.json");
   }, 30_000);
 

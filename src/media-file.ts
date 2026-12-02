@@ -1,12 +1,13 @@
-// A clip's own file for its signed-in owner (Plan 18b, card W4a): GET /api/v1/media/{id}/file, which
-// the clip editor (src/dash/clip.ts) reads the clip through to make it again in the browser. Before
-// it no signed-in route answered an item's bytes, and the public file is on another address (the
-// media address) whose cookies the dashboard does not have.
+// An item's own file for its signed-in owner (Plan 18b, card W4a; images from Plan 18c, card I1):
+// GET /api/v1/media/{id}/file, which the clip editor (src/dash/clip.ts) reads a clip through to make
+// it again in the browser, and the image editor (src/dash/image-editor.ts) reads an image through to
+// draw on it. Before it no signed-in route answered an item's bytes, and the public file is on
+// another address (the media address) whose cookies the dashboard does not have.
 //
 // Who may read it: a session of the item's own workspace, checked on every request exactly as the
 // item's details are (requireAuth, then the item by its id AND the caller's workspace): another
-// workspace's item, one that is not online (unfinished, a replace, closing) and an image all answer
-// as an item that never existed. A token is refused (401): this is the dashboard's route; a program
+// workspace's item and one that is not online (unfinished, a replace, closing) answer as an item that
+// never existed. A token is refused (401): this is the dashboard's route; a program
 // with a token has the item's link. On a site with billing it is part of the editor, so a workspace
 // without a paid plan gets 402 editor_not_in_plan for its own clips; the plan is asked after the item,
 // as the tour editor's routes ask it, so another workspace's id is 404 first, for everyone alike
@@ -52,17 +53,23 @@ export const FILE_HEADERS = {
   "accept-ranges": "bytes",
 } as const;
 
-const TYPES: Record<string, { mime: string; ext: string }> = { "video/mp4": { mime: "video/mp4", ext: "mp4" }, "image/gif": { mime: "image/gif", ext: "gif" } };
+/** The types each kind answers, by the type its row holds (sniffed from its bytes at upload), with the name of the attachment. */
+const TYPES: Record<string, { mime: string; name: string }> = {
+  "video/mp4": { mime: "video/mp4", name: "clip.mp4" },
+  "image/gif": { mime: "image/gif", name: "clip.gif" },
+  "image/png": { mime: "image/png", name: "image.png" },
+  "image/jpeg": { mime: "image/jpeg", name: "image.jpg" },
+};
 
 const noItem = () => apiError(404, "not_found", "no such item");
 
-/** The online clip of this workspace with this id and its current parts, in one statement, or null for anything else alike. */
-async function clipFile(deps: Deps, workspaceId: string, id: string): Promise<{ contentType: string; bytes: number; parts: FilePart[] } | null> {
+/** The online item (a clip or an image) of this workspace with this id and its current parts, in one statement, or null for anything else alike. */
+async function itemFile(deps: Deps, workspaceId: string, id: string): Promise<{ contentType: string; bytes: number; parts: FilePart[] } | null> {
   const row = await at0041((has) =>
     deps.db.first<{ id: string; content_type: string; bytes: number; parts: number; objects: string }>(
       `SELECT m.id, m.content_type, m.bytes, m.parts,
               json((SELECT json_group_array(json_array(o.n, o.claim, o.bytes, ${has ? "o.home" : "NULL"})) FROM media_object o WHERE o.media_id = m.id AND o.current = 1 AND o.n >= 0)) AS objects
-         FROM media m WHERE m.id = ? AND m.workspace_id = ? AND m.state = 'online' AND m.kind = 'clip'`,
+         FROM media m WHERE m.id = ? AND m.workspace_id = ? AND m.state = 'online' AND m.kind IN ('clip', 'image')`,
       [id, workspaceId],
     ),
   );
@@ -87,16 +94,16 @@ export function mediaFileRoutes(app: Hono, deps: Deps): void {
     if (auth instanceof Response) return auth;
     const id = c.req.param("id");
     if (!ITEM_ID.test(id)) return noItem();
-    const row = await clipFile(deps, auth.workspaceId, id);
+    const row = await itemFile(deps, auth.workspaceId, id);
     if (row === null) return noItem();
     // The plan after the item, as the tour editor's routes have it: another workspace's id is no item for everyone alike.
     if ((await editorStanding(deps, auth.workspaceId, false)) !== "allowed") {
-      return apiError(402, "editor_not_in_plan", "editing a clip in the browser is part of a paid plan; this workspace has none (it is on its trial, or its subscription has ended)");
+      return apiError(402, "editor_not_in_plan", "editing in the browser is part of a paid plan; this workspace has none (it is on its trial, or its subscription has ended)");
     }
     const type = TYPES[row.contentType];
     const size = row.bytes;
     const etag = await fileTag(row);
-    const headers: Record<string, string> = { ...FILE_HEADERS, "content-type": type.mime, "content-disposition": `attachment; filename="clip.${type.ext}"`, etag };
+    const headers: Record<string, string> = { ...FILE_HEADERS, "content-type": type.mime, "content-disposition": `attachment; filename="${type.name}"`, etag };
     let ask = parseRange(c.req.header("range") ?? null, size);
     const ifRange = c.req.header("if-range");
     if (ifRange !== undefined && ifRange.trim() !== etag) ask = { kind: "full" };
@@ -114,8 +121,8 @@ export function mediaFileRoutes(app: Hono, deps: Deps): void {
     const first = await deps.drafts.get(firstPart.key);
     if (first === null || first.size !== firstPart.bytes) {
       await first?.body.cancel().catch(() => {});
-      console.error("media file: a part of an online clip is missing or has the wrong length");
-      return apiError(500, "file_unavailable", "the clip's file cannot be read right now; try again later");
+      console.error("media file: a part of an online item is missing or has the wrong length");
+      return apiError(500, "file_unavailable", "the item's file cannot be read right now; try again later");
     }
     return new Response(rangeStream(deps.drafts, row.parts, start, end, first), { status, headers });
   });

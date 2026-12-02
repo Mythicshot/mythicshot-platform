@@ -118,6 +118,8 @@ export const UNDOCUMENTED_ROUTES: Readonly<Record<string, string>> = {
   "GET /dash/clip.js": "the clip editor's own script",
   "GET /dash/clip.css": "the clip editor's own stylesheet",
   "GET /dash/:file{clip-worker\\.[0-9a-f]{16}\\.js}": "the clip editor's worker, which makes the edited clip in the browser, named by its content",
+  "GET /images/:id/edit": "the dashboard's image editor, a page for a signed-in person, fixed text the same for every item id",
+  "GET /dash/:file{(?:image-editor\\.[0-9a-f]{16}\\.(?:js|css)|annotation\\.[0-9a-f]{16}\\.ttf|annotation-licence\\.[0-9a-f]{16}\\.txt)}": "the image editor's script, stylesheet, annotation font and that font's licence, each a fixed file named by its content",
   "GET /tours/:id/preview": "the tour editor's preview of a tour's draft in the player, for the tour's signed-in owner alone; never cached or indexed",
   "GET /dash/preview.css": "the preview's own stylesheet",
   "GET /settings": "the dashboard's Settings page, for people in a browser; it calls the credit line and brand requests listed here",
@@ -698,6 +700,9 @@ function schemas(): Record<string, Schema> {
     StepsBody: object(["revision", "steps"], {
       revision: whole("The revision the draft was read at, from GET /api/v1/tours/{id}/draft."),
       steps: { type: "array", minItems: 1, maxItems: MAX_PUBLISH_STEPS, items: { type: "string", pattern: "^st_[0-9a-f]{24}$" }, description: "The ids of the chapter's steps to keep, in their new order, each once. A step of the chapter not listed is removed." },
+    }),
+    MediaCommitBody: input([], {
+      if_last_replace: { type: ["string", "null"], pattern: "^med_[0-9a-f]{24}$", description: "For a replace: the item's last_replace as read before the new file was made, null for an item never replaced. The replace is finished only while the item is still at that version; otherwise 409 changed and nothing is swapped. Left out, the replace is finished whatever was finished into the item meanwhile. Ignored for an item's own commit." },
     }),
     PublishBody: input([], {
       publish_id: { type: ["string", "null"], pattern: "^pub_[0-9a-f]{24}$", description: "The publish_id of the previous answer, to continue that publish. Never together with access or viewers." },
@@ -2515,17 +2520,17 @@ function paths(): OpenApiDoc["paths"] {
     "/api/v1/media/{id}/file": {
       get: {
         tags: ["Items"],
-        summary: "Get a clip's file",
-        description: `The file of a finished clip of the workspace (an MP4 or a GIF), for the dashboard's clip editor, which makes the edited clip in the browser from it: the server never opens a clip. With a session only, never kept by a cache, and not to be embedded by another site. Range is honoured: one range of bytes (a suffix and an open end too) is answered 206 with Content-Range, and a first byte past the end 416. A list of ranges, a malformed Range header, and an If-Range header that is not the file's ETag are answered as a request without Range. Without Range, a clip of at most ${n(FILE_ANSWER_PARTS)} parts of ${n(PART_BYTES)} bytes is answered whole (200); a longer one is answered from byte 0 as a range of ${n(FILE_ANSWER_PARTS)} parts (206) with Content-Range, and a range asked for that covers more parts is shortened the same way: ask again from the byte after the last one Content-Range names. Every answer carries an ETag naming this exact file, which changes when a replace swaps it: ask for the rest with If-Range and that ETag, and a file swapped meanwhile is answered from byte 0 with its new ETag (200, or 206 for a clip longer than one answer). An image, an unfinished clip and a replace in progress are no clip here. Only on a paid plan: on a site with billing, a workspace without one (on its trial, or whose subscription ended) is answered 402 editor_not_in_plan for its own clips; a site without billing has it for every workspace. ${NOT_FROM_THE_PAGE}`,
+        summary: "Get an item's file",
+        description: `The file of a finished item of the workspace (a clip, an MP4 or a GIF, or an image, a PNG or a JPEG), for the dashboard's clip and image editors, which make the edited file in the browser from it: the server never opens it. With a session only, never kept by a cache, and not to be embedded by another site. Range is honoured: one range of bytes (a suffix and an open end too) is answered 206 with Content-Range, and a first byte past the end 416. A list of ranges, a malformed Range header, and an If-Range header that is not the file's ETag are answered as a request without Range. Without Range, an item of at most ${n(FILE_ANSWER_PARTS)} parts of ${n(PART_BYTES)} bytes is answered whole (200); a longer one is answered from byte 0 as a range of ${n(FILE_ANSWER_PARTS)} parts (206) with Content-Range, and a range asked for that covers more parts is shortened the same way: ask again from the byte after the last one Content-Range names. Every answer carries an ETag naming this exact file, which changes when a replace swaps it: ask for the rest with If-Range and that ETag, and a file swapped meanwhile is answered from byte 0 with its new ETag (200, or 206 for an item longer than one answer). An unfinished item and a replace in progress are no item here. Only on a paid plan: on a site with billing, a workspace without one (on its trial, or whose subscription ended) is answered 402 editor_not_in_plan for its own items; a site without billing has it for every workspace. ${NOT_FROM_THE_PAGE}`,
         operationId: "getMediaFile",
         security: SESSION,
         parameters: [mediaId],
         responses: {
-          "200": { description: "The whole file.", content: { "video/mp4": { schema: { type: "string", format: "binary" } }, "image/gif": { schema: { type: "string", format: "binary" } } } },
-          "206": { description: "The bytes Content-Range names.", content: { "video/mp4": { schema: { type: "string", format: "binary" } }, "image/gif": { schema: { type: "string", format: "binary" } } } },
+          "200": { description: "The whole file.", content: { "video/mp4": { schema: { type: "string", format: "binary" } }, "image/gif": { schema: { type: "string", format: "binary" } }, "image/png": { schema: { type: "string", format: "binary" } }, "image/jpeg": { schema: { type: "string", format: "binary" } } } },
+          "206": { description: "The bytes Content-Range names.", content: { "video/mp4": { schema: { type: "string", format: "binary" } }, "image/gif": { schema: { type: "string", format: "binary" } }, "image/png": { schema: { type: "string", format: "binary" } }, "image/jpeg": { schema: { type: "string", format: "binary" } } } },
           "401": UNAUTHORIZED,
-          "402": refusal("The workspace has no paid plan, so it cannot use the clip editor (only on a site with billing).", "editor_not_in_plan"),
-          "404": noMedia(", or it is not a finished clip"),
+          "402": refusal("The workspace has no paid plan, so it cannot use the clip or image editor (only on a site with billing).", "editor_not_in_plan"),
+          "404": noMedia(", or it is not finished"),
           "416": empty("The range starts past the end of the file; Content-Range gives its size."),
           "500": refusal("A part of the file cannot be read right now; try again later.", "file_unavailable"),
         },
@@ -2568,14 +2573,22 @@ function paths(): OpenApiDoc["paths"] {
         operationId: "commitMedia",
         security: TOKEN,
         parameters: [mediaId],
+        requestBody: {
+          required: false,
+          description: "Empty, as before. For a replace, optionally if_last_replace: the item's last_replace as it was read before the new file was made (null for an item never replaced), so a file made from an older version never takes the place of a newer one.",
+          content: json(ref("MediaCommitBody")),
+        },
         responses: {
           "200": answer("The item is online; for a replace, the item it was finished into, with last_replace.", { oneOf: [ref("MediaCommitted"), ref("MediaReplaceCommitted")] }),
+          "400": refusal("The body is not empty and not {\"if_last_replace\": a replace's id or null}.", "bad_request"),
           "401": UNAUTHORIZED,
           "404": noMedia(""),
+          "413": refusal("The body is over 1,024 bytes.", "too_large"),
           "409": refusal(
-            `incomplete: a part has not been sent or is still being sent, the parts do not add up to the declared bytes, or the preview is still being sent; the detail says which. too_large_to_restrict (a replace only): the item was made restricted meanwhile and the new file has more than ${n(RESTRICTED_MAX_BYTES)} bytes; make the item public, or give the replace up. Nothing changes.`,
+            `incomplete: a part has not been sent or is still being sent, the parts do not add up to the declared bytes, or the preview is still being sent; the detail says which. too_large_to_restrict (a replace only): the item was made restricted meanwhile and the new file has more than ${n(RESTRICTED_MAX_BYTES)} bytes; make the item public, or give the replace up. changed (a replace with if_last_replace only): the item's file was replaced since that version was read; read the item again, and give this replace up. Nothing changes.`,
             "incomplete",
             "too_large_to_restrict",
+            "changed",
           ),
         },
       },

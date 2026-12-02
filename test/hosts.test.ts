@@ -4,6 +4,8 @@
 import { Hono } from "hono";
 import { CLIP_WORKER_PATH } from "../src/clip/assets.ts";
 import { CLIP_WORKER_ROUTE } from "../src/dash/clip-routes.ts";
+import { IMAGE_FILES_ROUTE } from "../src/dash/image-editor-routes.ts";
+import { IMAGE_SCRIPT_PATH } from "../src/image/assets.ts";
 import { describe, expect, it } from "vitest";
 import { makeDeps, seedWorkspace } from "#harness";
 import { createApp } from "../src/app.ts";
@@ -125,7 +127,7 @@ const ROWS: Record<string, Row> = {
   "PUT /api/v1/tours/:id/access": session("PUT", `/api/v1/tours/${TOUR}/access`, 401),
   "GET /api/v1/media/:id/access": api("GET", `/api/v1/media/med_${"0".repeat(24)}/access`),
   "PUT /api/v1/media/:id/access": session("PUT", `/api/v1/media/med_${"0".repeat(24)}/access`, 401),
-  // A clip's own file for the clip editor (src/media-file.ts): a session alone, so on the app address only.
+  // An item's own file for the clip and image editors (src/media-file.ts): a session alone, so on the app address only.
   "GET /api/v1/media/:id/file": session("GET", `/api/v1/media/med_${"0".repeat(24)}/file`, 401),
   "POST /api/v1/tours/:id/unpublish": api("POST", `/api/v1/tours/${TOUR}/unpublish`),
   "GET /api/v1/tours/:id/chapters": api("GET", `/api/v1/tours/${TOUR}/chapters`),
@@ -247,6 +249,9 @@ const ROWS: Record<string, Row> = {
   "GET /dash/clip.js": page("/dash/clip.js"),
   "GET /dash/clip.css": page("/dash/clip.css"),
   "GET /dash/:file{clip-worker\\.[0-9a-f]{16}\\.js}": page(CLIP_WORKER_PATH),
+  // The image editor (src/dash/image-editor-routes.ts): its page and its static files, on the app address only.
+  "GET /images/:id/edit": page(`/images/med_${"0".repeat(24)}/edit`),
+  [`GET ${IMAGE_FILES_ROUTE}`]: page(IMAGE_SCRIPT_PATH),
   // The editor's preview of a draft (src/draft-view.ts): a session alone, on the app address only, where the session lives.
   "GET /tours/:id/preview": session("GET", `/tours/${TOUR}/preview`, 401),
   "GET /dash/preview.css": page("/dash/preview.css"),
@@ -345,7 +350,9 @@ const PAGE_KEYS = KEYS.filter((k) => /^GET \/(?:signin|account|invite|terms)(?:\
 /** The dashboard's other pages and every file under /dash/ (src/dash/). */
 /** The clip editor's worker (src/dash/clip-routes.ts), a dashboard file named by its content. */
 const CLIP_WORKER_KEY = `GET ${CLIP_WORKER_ROUTE}`;
-const DASH_KEYS = KEYS.filter((k) => /^GET \/(?:images|gifs|gifs\/:id\/edit|tours|tours\/:id\/edit|storage|connections|settings|admin|dash\/[a-z][a-z-]*\.(?:js|css|svg))$/.test(k) || k === CLIP_WORKER_KEY);
+/** The image editor's static files (src/dash/image-editor-routes.ts), dashboard files named by their content. */
+const IMAGE_FILES_KEY = `GET ${IMAGE_FILES_ROUTE}`;
+const DASH_KEYS = KEYS.filter((k) => /^GET \/(?:images|images\/:id\/edit|gifs|gifs\/:id\/edit|tours|tours\/:id\/edit|storage|connections|settings|admin|dash\/[a-z][a-z-]*\.(?:js|css|svg))$/.test(k) || k === CLIP_WORKER_KEY || k === IMAGE_FILES_KEY);
 /** The brand's files every address serves (rule every), and its pictures only the app address serves (the mark and the wordmark). */
 /** The way back to the dashboard from a shared page (src/back-link.ts): on every address, a redirect to the app address's page. */
 const BACK_KEY = "GET /dashboard/:kind";
@@ -472,8 +479,8 @@ describe("the host-routing matrix", () => {
     for (const key of DASH_KEYS) expect(HOST_RULES[key], key).toBe("app");
     expect(HOST_RULES[ROOT_KEY]).toBe("app-redirect");
     expect(PAGE_KEYS.length).toBe(9);
-    // 20: the Settings page and its script joined the 18; 24: the preview's stylesheet (src/draft-view.ts); 28: the clip editor's page, script, stylesheet and worker (src/dash/clip-routes.ts).
-    expect(DASH_KEYS.length).toBe(28);
+    // 20: the Settings page and its script joined the 18; 24: the preview's stylesheet (src/draft-view.ts); 28: the clip editor's page, script, stylesheet and worker (src/dash/clip-routes.ts); 30: the image editor's page and its static files (src/dash/image-editor-routes.ts).
+    expect(DASH_KEYS.length).toBe(30);
     expect(HOST_RULES[PREVIEW_KEY]).toBe("app");
     // Every dashboard page and its script is in one of the two lists, and nothing is in both.
     for (const p of [...DASH_PAGES, ...DASH_LINK_PAGES, TERMS_PAGE]) for (const key of [`GET ${p.path}`, `GET ${p.script.path}`]) expect([PAGE_KEYS.includes(key), DASH_KEYS.includes(key)].filter(Boolean), key).toEqual([true]);

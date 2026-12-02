@@ -4,7 +4,8 @@
 // path of the shape the app names is asked for; anything else is no file.
 import type { StaticFiles } from "../ports.ts";
 
-const PATH = /^\/dash\/[a-z][a-z0-9-]*\.[0-9a-f]{16}\.js$/;
+/** A file under /dash/ named by its content: the clip editor's worker, and the image editor's script, stylesheet, font and font licence. */
+const PATH = /^\/dash\/[a-z][a-z0-9-]*\.[0-9a-f]{16}\.(?:js|css|ttf|txt)$/;
 
 export class AssetStatics implements StaticFiles {
   constructor(private readonly assets: Fetcher) {}

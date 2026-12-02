@@ -7,7 +7,7 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { CLIP_JS } from "../src/clip/assets.ts";
-import { MAKE_FAILED, TEXT } from "../src/clip/words.ts";
+import { MAKE_FAILED, SEND_FAILED, TEXT } from "../src/clip/words.ts";
 
 const ID = `med_${"a".repeat(24)}`;
 const S = 1_000_000;
@@ -97,6 +97,10 @@ class FakeWorker extends Node0 {
   static all: FakeWorker[] = [];
   ended = false;
   got: any[] = [];
+  /** The page's number for the clip last opened here. */
+  source: unknown = null;
+  /** The source a make started from, which its made clip names, as the real worker does. */
+  makeSource: unknown = null;
   /** How this worker answers a make: held for the test to answer when "hold". */
   constructor(public url: string) {
     super();
@@ -104,12 +108,18 @@ class FakeWorker extends Node0 {
   }
   postMessage(m: any) {
     this.got.push(m);
+    if (m.type === "make") this.makeSource = this.source;
     if (this.ended) return;
     if (m.type === "probe") setTimeout(() => this.say({ type: "probed", support: { ok: true, codec: "avc1.640028", format: "avc" } }), 0);
-    if (m.type === "open") setTimeout(() => this.say({ type: "opened", info: INFO, problem: null }), 0);
+    if (m.type === "open") {
+      this.source = m.source;
+      setTimeout(() => this.say({ type: "opened", info: INFO, problem: null }), 0);
+    }
   }
-  say(data: unknown) {
-    if (!this.ended) this.dispatch("message", { data });
+  say(data: any) {
+    // A made clip names the source it came from, unless the test says otherwise.
+    const named = data !== null && typeof data === "object" && data.type === "made" && !("source" in data) ? { ...data, source: this.makeSource } : data;
+    if (!this.ended) this.dispatch("message", { data: named });
   }
   terminate() {
     this.ended = true;
@@ -123,7 +133,7 @@ async function settle(n = 20) {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 }
 
-function page(o: { access?: string; file?: (round: number, headers: Record<string, string>) => FileAnswer; api?: (method: string, path: string) => Answer | Promise<Answer> | null } = {}) {
+function page(o: { access?: string; item?: () => Record<string, unknown>; hold?: () => Promise<void> | null; file?: (round: number, headers: Record<string, string>) => FileAnswer; api?: (method: string, path: string, body?: unknown) => Answer | Promise<Answer> | null } = {}) {
   FakeWorker.all = [];
   const doc = new Doc();
   doc.getElementById("ce").dataset = { maxBytes: "52428800", restrictedMaxBytes: "70000000" };
@@ -133,22 +143,25 @@ function page(o: { access?: string; file?: (round: number, headers: Record<strin
   doc.getElementById("ce-scale").value = "1";
   doc.getElementById("ce-play").textContent = "Play";
   const win = new Node0();
-  const calls = { signedOut: 0, api: [] as string[], fetch: [] as Record<string, string>[] };
+  const calls = { signedOut: 0, api: [] as string[], bodies: [] as unknown[], fetch: [] as Record<string, string>[] };
   let round = 0;
   const fileAnswer: (round: number, headers: Record<string, string>) => FileAnswer = o.file ?? (() => ({ status: 200, headers: { etag: '"e1"' }, bytes: 4_000_000 }));
   const fetch = async (_url: string, init: { headers: Record<string, string> }) => {
     calls.fetch.push(init.headers);
+    const held = o.hold?.();
+    if (held) await held;
     const a = fileAnswer(round++, init.headers);
     return { status: a.status, headers: { get: (k: string) => a.headers[k] ?? null }, blob: async () => new Blob([new Uint8Array(a.bytes)]) };
   };
   const item = { id: ID, kind: "clip", content_type: "video/mp4", title: "Clip", bytes: 4_000_000, width: 1280, height: 720, duration_ms: 10_000, access: o.access ?? "public", stamped: false };
   const Dash = {
     start: (f: () => void) => f(),
-    api: async (method: string, path: string) => {
+    api: async (method: string, path: string, body?: unknown) => {
       calls.api.push(`${method} ${path}`);
-      const custom = o.api?.(method, path);
+      calls.bodies.push(body);
+      const custom = o.api?.(method, path, body);
       if (custom !== undefined && custom !== null) return custom;
-      if (method === "GET" && path === `/api/v1/media/${ID}`) return { status: 200, data: item, retryAfter: null };
+      if (method === "GET" && path === `/api/v1/media/${ID}`) return { status: 200, data: { ...item, ...(o.item?.() ?? {}) }, retryAfter: null };
       return { status: 500, data: null, retryAfter: null };
     },
     failure: () => "FAIL",
@@ -188,10 +201,18 @@ function page(o: { access?: string; file?: (round: number, headers: Record<strin
     TypeError,
     console,
   };
+  // This page's own workers: a page of an earlier test whose work is still finishing never lends it one.
+  const mine: FakeWorker[] = [];
+  ctx.Worker = class extends FakeWorker {
+    constructor(url: string) {
+      super(url);
+      mine.push(this);
+    }
+  };
   runInNewContext(CLIP_JS, ctx);
   const $ = (id: string) => doc.getElementById(id);
-  const lastWorker = () => FakeWorker.all[FakeWorker.all.length - 1];
-  const makes = () => FakeWorker.all.flatMap((w) => w.got.filter((m) => m.type === "make"));
+  const lastWorker = () => mine[mine.length - 1];
+  const makes = () => mine.flatMap((w) => w.got.filter((m) => m.type === "make"));
   return { doc, win, $, calls, lastWorker, makes };
 }
 
@@ -368,5 +389,287 @@ describe("the clip editor's script against a stand-in page", () => {
     p.win.dispatch("pagehide", { persisted: false });
     await settle(20);
     expect(p.calls.api.some((c) => c.startsWith("DELETE"))).toBe(false);
+  });
+
+  it("a replace whose clip then cannot be read again keeps the version it was drawn from, and no next save can start from that old clip", async () => {
+    const old = `med_${"0".repeat(23)}1`;
+    const rid = `med_${"e".repeat(24)}`;
+    let replaced = false;
+    const p = page({
+      item: () => ({ last_replace: replaced ? rid : old }),
+      file: (): FileAnswer => (replaced ? { status: 500, headers: {}, bytes: 0 } : { status: 200, headers: { etag: '"e1"' }, bytes: 4_000_000 }),
+      api: (method, path) => {
+        if (method === "POST" && path.endsWith("/replace")) return { status: 201, data: { id: rid }, retryAfter: null };
+        if (method === "PUT") return { status: 204, data: null, retryAfter: null };
+        if (method === "POST" && path.endsWith("/commit")) {
+          replaced = true;
+          return { status: 200, data: { id: ID, last_replace: rid }, retryAfter: null };
+        }
+        return null;
+      },
+    });
+    await settle();
+    const made = { type: "made", mp4: new ArrayBuffer(100), preview: new ArrayBuffer(10), width: 640, height: 360, durationMs: 1000 };
+    p.$("ce-replace").click();
+    await settle();
+    p.lastWorker().say(made);
+    await settle(60);
+    // The first save went from the version the page opened.
+    const commits = () => p.calls.api.map((c, i) => [c, p.calls.bodies[i]] as const).filter(([c]) => c.endsWith("/commit")).map(([, b]) => b);
+    expect(commits()).toEqual([{ if_last_replace: old }]);
+    // Reading the new clip back failed (the file route answered 500): said so, never overwritten by "replaced"; the page still holds
+    // the old clip, and the version it came from.
+    expect(p.calls.fetch.length).toBeGreaterThan(1);
+    expect(p.$("ce-message").textContent).toBe(TEXT.replacedNotLoaded);
+    expect(TEXT.replacedNotLoaded).toBe("The clip is replaced, but it could not be loaded again. Reload the page to see it.");
+    expect(p.$("ce-replace").disabled).toBe(true);
+    p.$("ce-replace").disabled = false;
+    p.$("ce-replace").click();
+    await settle();
+    p.lastWorker().say(made);
+    await settle(60);
+    // Pressed again (forced on): the page saves nothing from the old clip; the server would refuse it anyway (its version is old).
+    expect(commits()).toEqual([{ if_last_replace: old }]);
+  });
+
+  it("no save starts while a replaced clip is read back: Replace is off, a forced press makes nothing, and the next save goes from the version read back", async () => {
+    const old = `med_${"0".repeat(23)}1`;
+    const rid = `med_${"e".repeat(24)}`;
+    let replaced = false;
+    let release: () => void = () => {};
+    let holding = false;
+    const p = page({
+      item: () => ({ last_replace: replaced ? rid : old }),
+      hold: () => (holding ? new Promise<void>((r) => (release = r)) : null),
+      api: (method, path) => {
+        if (method === "POST" && path.endsWith("/replace")) return { status: 201, data: { id: `med_${"f".repeat(24)}` }, retryAfter: null };
+        if (method === "PUT") return { status: 204, data: null, retryAfter: null };
+        if (method === "POST" && path.endsWith("/commit")) {
+          replaced = true;
+          holding = true;
+          return { status: 200, data: { id: ID, last_replace: `med_${"f".repeat(24)}` }, retryAfter: null };
+        }
+        return null;
+      },
+    });
+    await settle();
+    const made = { type: "made", mp4: new ArrayBuffer(100), preview: new ArrayBuffer(10), width: 640, height: 360, durationMs: 1000 };
+    p.$("ce-replace").click();
+    await settle();
+    p.lastWorker().say(made);
+    await settle(60);
+    // The commit landed and the clip is being read back (its file request is held open).
+    expect(p.calls.api.filter((c) => c.endsWith("/commit")).length).toBe(1);
+    expect(p.$("ce-replace").disabled).toBe(true);
+    expect(p.$("ce-save-new").disabled).toBe(true);
+    // Forced anyway (the button switched on by hand): nothing is made, nothing is sent.
+    const makesBefore = p.makes().length;
+    p.$("ce-replace").disabled = false;
+    p.$("ce-replace").click();
+    await settle(20);
+    expect(p.makes().length).toBe(makesBefore);
+    expect(p.calls.api.filter((c) => c.endsWith("/replace")).length).toBe(1);
+    // The read-back ends: Replace is on again, and the next save goes from the version read back with its file.
+    holding = false;
+    release();
+    await settle(60);
+    expect(p.$("ce-replace").disabled).toBe(false);
+    p.$("ce-replace").click();
+    await settle();
+    p.lastWorker().say(made);
+    await settle(60);
+    const commits = p.calls.api.map((c, i) => [c, p.calls.bodies[i]] as const).filter(([c]) => c.endsWith("/commit")).map(([, b]) => b);
+    expect(commits).toEqual([{ if_last_replace: old }, { if_last_replace: rid }]);
+  });
+
+  it("a made clip of another source than the run's is dropped: nothing is sent, and the page says the clip changed", async () => {
+    const p = page({ api: (method) => (method === "POST" ? { status: 201, data: { id: `med_${"f".repeat(24)}` }, retryAfter: null } : null) });
+    await settle();
+    p.$("ce-replace").click();
+    await settle();
+    expect(p.makes().length).toBe(1);
+    // The worker answers with a clip of an earlier open than the one this run started from.
+    p.lastWorker().say({ type: "made", mp4: new ArrayBuffer(100), preview: new ArrayBuffer(10), width: 640, height: 360, durationMs: 1000, source: -1 });
+    await settle(40);
+    expect(p.calls.api.some((c) => c.startsWith("POST") || c.startsWith("PUT"))).toBe(false);
+    expect(p.$("ce-message").textContent).toBe(SEND_FAILED.changed);
+    expect(p.$("ce-replace").disabled).toBe(false);
+  });
+
+  const made = { type: "made", mp4: new ArrayBuffer(100), preview: new ArrayBuffer(10), width: 640, height: 360, durationMs: 1000 };
+  const creates = (p: ReturnType<typeof page>) => p.calls.api.map((c, i) => [c, p.calls.bodies[i]] as const).filter(([c]) => c === "POST /api/v1/media").map(([, b]) => b);
+
+  it("a replace that cannot be read back leaves nothing to save or edit from the old clip: no new clip, no replace, the page says why", async () => {
+    const rid = `med_${"e".repeat(24)}`;
+    let replaced = false;
+    const p = page({
+      item: () => ({ last_replace: replaced ? rid : null }),
+      file: (): FileAnswer => (replaced ? { status: 500, headers: {}, bytes: 0 } : { status: 200, headers: { etag: '"e1"' }, bytes: 4_000_000 }),
+      api: (method, path) => {
+        if (method === "POST" && path.endsWith("/replace")) return { status: 201, data: { id: rid }, retryAfter: null };
+        if (method === "PUT") return { status: 204, data: null, retryAfter: null };
+        if (method === "POST" && path.endsWith("/commit")) {
+          replaced = true;
+          return { status: 200, data: { id: ID, last_replace: rid }, retryAfter: null };
+        }
+        return null;
+      },
+    });
+    await settle();
+    p.$("ce-replace").click();
+    await settle();
+    p.lastWorker().say(made);
+    await settle(60);
+    expect(p.$("ce-message").textContent).toBe(TEXT.replacedNotLoaded);
+    for (const b of ["ce-replace", "ce-save-new", "ce-start", "ce-end", "ce-cut", "ce-speed", "ce-scale"]) expect(p.$(b).disabled, b).toBe(true);
+    // Forced anyway: nothing is made, nothing is created, no second replace.
+    const makes = p.makes().length;
+    for (const b of ["ce-save-new", "ce-replace"]) {
+      p.$(b).disabled = false;
+      p.$(b).click();
+    }
+    await settle(40);
+    expect([p.makes().length, creates(p).length, p.calls.api.filter((c) => c.endsWith("/replace")).length]).toEqual([makes, 0, 1]);
+  });
+
+  it("Save as a new clip from a clip replaced elsewhere since it was opened sends nothing; narrowed elsewhere, it makes a copy for its owner alone", async () => {
+    let reads = 0;
+    const elsewhere = page({ item: () => (reads++ === 0 ? { last_replace: null } : { last_replace: `med_${"9".repeat(24)}` }), api: () => null });
+    await settle();
+    elsewhere.$("ce-save-new").click();
+    await settle();
+    elsewhere.lastWorker().say(made);
+    await settle(40);
+    expect(creates(elsewhere)).toEqual([]);
+    expect(elsewhere.$("ce-message").textContent).toBe(SEND_FAILED.changed);
+    expect(elsewhere.$("ce-save-new").disabled).toBe(false);
+    // Opened public, restricted since in another tab: the new clip is the owner's alone, with the title as it is now.
+    let looks = 0;
+    const narrowed = page({
+      item: () => (looks++ === 0 ? { last_replace: null } : { last_replace: null, access: "people", title: "Renamed" }),
+      api: (method, path) => {
+        if (method === "POST" && path === "/api/v1/media") return { status: 201, data: { id: `med_${"c".repeat(24)}` }, retryAfter: null };
+        if (method === "PUT") return { status: 204, data: null, retryAfter: null };
+        if (method === "POST" && path.endsWith("/commit")) return { status: 200, data: { id: `med_${"c".repeat(24)}` }, retryAfter: null };
+        return null;
+      },
+    });
+    await settle();
+    narrowed.$("ce-save-new").click();
+    await settle();
+    narrowed.lastWorker().say(made);
+    await settle(60);
+    expect(creates(narrowed)).toEqual([expect.objectContaining({ kind: "clip", title: "Renamed", access: "me", viewers: [] })]);
+    expect(narrowed.$("ce-message").textContent).toBe(TEXT.saved);
+  });
+
+  it("Cancel while the clip is read again before Save as a new clip: nothing is created, the page says cancelled, and a later save works", async () => {
+    let reads = 0;
+    let release: () => void = () => {};
+    const created = `med_${"c".repeat(24)}`;
+    const p = page({
+      api: (method, path) => {
+        if (method === "GET" && path === `/api/v1/media/${ID}` && reads++ === 1) {
+          // The re-read of the first run is held until the test lets it go.
+          return new Promise<Answer>((r) => (release = () => r({ status: 200, data: { id: ID, kind: "clip", content_type: "video/mp4", title: "Clip", access: "public", last_replace: null }, retryAfter: null })));
+        }
+        if (method === "POST" && path === "/api/v1/media") return { status: 201, data: { id: created }, retryAfter: null };
+        if (method === "PUT") return { status: 204, data: null, retryAfter: null };
+        if (method === "POST" && path.endsWith("/commit")) return { status: 200, data: { id: created }, retryAfter: null };
+        return null;
+      },
+    });
+    await settle();
+    p.$("ce-save-new").click();
+    await settle();
+    p.lastWorker().say(made);
+    await settle(20);
+    // The re-read is under way: Cancel, then it answers.
+    p.$("ce-cancel").click();
+    p.doc.dispatch("keydown", { key: "Escape", target: p.$("ce") });
+    release();
+    await settle(40);
+    expect(creates(p)).toEqual([]);
+    expect(p.$("ce-message").textContent).toBe(TEXT.cancelled);
+    expect(p.lastWorker().ended).toBe(false);
+    // The worker is still there: the next save makes and sends the new clip.
+    p.$("ce-save-new").click();
+    await settle();
+    p.lastWorker().say(made);
+    await settle(60);
+    expect(creates(p).length).toBe(1);
+    expect(p.$("ce-message").textContent).toBe(TEXT.saved);
+  });
+
+  it("a re-read that fails sends nothing and leaves the page usable: no answer, signed out, gone, or the terms waiting", async () => {
+    const cases: [string, () => Answer | Promise<Answer>, (p: ReturnType<typeof page>) => void][] = [
+      ["no answer", () => Promise.reject(new TypeError("network")), (p) => expect(p.$("ce-message").textContent).toBe(SEND_FAILED.failed)],
+      ["signed out", () => ({ status: 401, data: { error: "unauthorized" }, retryAfter: null }), (p) => expect(p.calls.signedOut).toBe(1)],
+      ["gone", () => ({ status: 404, data: { error: "not_found" }, retryAfter: null }), (p) => expect(p.$("ce-message").textContent).toBe(SEND_FAILED.gone)],
+      ["terms", () => ({ status: 403, data: { error: "terms_required" }, retryAfter: null }), (p) => expect(p.$("ce-message").textContent).toBe(SEND_FAILED.terms)],
+    ];
+    for (const [what, answer, check] of cases) {
+      let reads = 0;
+      const p = page({ api: (method, path) => (method === "GET" && path === `/api/v1/media/${ID}` && reads++ >= 1 ? answer() : null) });
+      await settle();
+      p.$("ce-save-new").click();
+      await settle();
+      p.lastWorker().say(made);
+      await settle(40);
+      expect(creates(p), what).toEqual([]);
+      check(p);
+      expect([p.$("ce-dialog").hidden, p.$("ce-save-new").disabled], what).toEqual([true, false]);
+    }
+  });
+
+  it("Save as a new clip reads the clip once more right before the commit: changed meanwhile, no commit, and what was sent is given up", async () => {
+    let reads = 0;
+    const created = `med_${"c".repeat(24)}`;
+    const p = page({
+      item: () => (reads++ >= 2 ? { last_replace: `med_${"9".repeat(24)}` } : { last_replace: null }),
+      api: (method, path) => {
+        if (method === "POST" && path === "/api/v1/media") return { status: 201, data: { id: created }, retryAfter: null };
+        if (method === "PUT") return { status: 204, data: null, retryAfter: null };
+        if (method === "DELETE") return { status: 204, data: null, retryAfter: null };
+        return null;
+      },
+    });
+    await settle();
+    p.$("ce-save-new").click();
+    await settle();
+    p.lastWorker().say(made);
+    await settle(60);
+    expect(p.calls.api.some((c) => c.endsWith("/commit"))).toBe(false);
+    expect(p.calls.api).toContain(`DELETE /api/v1/media/${created}`);
+    expect(p.$("ce-message").textContent).toBe(SEND_FAILED.changed);
+  });
+
+  it("Cancel while the clip is read once more right before the commit: no commit, the new clip given up, the page says cancelled", async () => {
+    let reads = 0;
+    let release: () => void = () => {};
+    const created = `med_${"c".repeat(24)}`;
+    const p = page({
+      api: (method, path) => {
+        if (method === "GET" && path === `/api/v1/media/${ID}` && reads++ === 2) {
+          return new Promise<Answer>((r) => (release = () => r({ status: 200, data: { id: ID, kind: "clip", content_type: "video/mp4", title: "Clip", access: "public", last_replace: null }, retryAfter: null })));
+        }
+        if (method === "POST" && path === "/api/v1/media") return { status: 201, data: { id: created }, retryAfter: null };
+        if (method === "PUT" || method === "DELETE") return { status: 204, data: null, retryAfter: null };
+        return null;
+      },
+    });
+    await settle();
+    p.$("ce-save-new").click();
+    await settle();
+    p.lastWorker().say(made);
+    await settle(40);
+    // Every part is sent and the check before the commit is under way: Cancel, then it answers.
+    expect(p.$("ce-cancel").disabled).toBe(false);
+    p.$("ce-cancel").click();
+    release();
+    await settle(60);
+    expect(p.calls.api.some((c) => c.endsWith("/commit"))).toBe(false);
+    expect(p.calls.api).toContain(`DELETE /api/v1/media/${created}`);
+    expect(p.$("ce-message").textContent).toBe(TEXT.cancelled);
   });
 });
