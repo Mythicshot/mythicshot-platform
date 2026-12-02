@@ -184,6 +184,9 @@ async function readFile(): Promise<Read> {
   return new Blob(chunks, { type: "video/mp4" });
 }
 
+/** How many times the clip has been loaded in full (its item and its file together). */
+let loads = 0;
+
 async function load(): Promise<void> {
   const answer = await Dash.api("GET", `/api/v1/media/${id}`);
   if (answer.status === 401) return Dash.signedOut();
@@ -227,6 +230,7 @@ async function load(): Promise<void> {
   $("ce-name").textContent = item.title ?? TEXT.untitled;
   $("ce").hidden = false;
   if (reloaded) say(TEXT.reloaded, undefined, true);
+  loads++;
   render();
 }
 
@@ -617,9 +621,12 @@ async function make(mode: "replace" | "new"): Promise<void> {
   finish();
   if (result.ok) {
     if (mode === "replace") {
-      // The editor goes on with the clip as it is now.
+      // The editor goes on with the clip as it is now. Read back or not, the clip is replaced; if it could
+      // not be read back, the page keeps the old clip with the old version, so a save from it is refused (409).
+      const before = loads;
       await load();
-      say(TEXT.replaced, undefined, true);
+      if (loads > before) say(TEXT.replaced, undefined, true);
+      else say(TEXT.replacedNotLoaded);
     } else say(TEXT.saved, undefined, true);
     return;
   }

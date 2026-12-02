@@ -397,8 +397,11 @@ describe("the clip editor's script against a stand-in page", () => {
     // The first save went from the version the page opened.
     const commits = () => p.calls.api.map((c, i) => [c, p.calls.bodies[i]] as const).filter(([c]) => c.endsWith("/commit")).map(([, b]) => b);
     expect(commits()).toEqual([{ if_last_replace: old }]);
-    // Reading the new clip back failed (the file route answered 500): the page still holds the old clip, and the version it came from.
+    // Reading the new clip back failed (the file route answered 500): said so, never overwritten by "replaced"; the page still holds
+    // the old clip, and the version it came from.
     expect(p.calls.fetch.length).toBeGreaterThan(1);
+    expect(p.$("ce-message").textContent).toBe(TEXT.replacedNotLoaded);
+    expect(TEXT.replacedNotLoaded).toBe("The clip is replaced, but it could not be loaded again. Reload the page to see it.");
     p.$("ce-replace").click();
     await settle();
     p.lastWorker().say(made);

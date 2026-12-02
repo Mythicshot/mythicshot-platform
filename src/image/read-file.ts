@@ -2,44 +2,69 @@
 // as one function over a fetch, so test/image-editor-read.test.ts drives it against a stand-in. A
 // range at a time when the file is larger than one answer holds; every later round asks with If-Range
 // and the first answer's ETag, so a file swapped meanwhile (another replace) is "changed", never a mix
-// of two files. Every request and every body has READ_TIMEOUT_MS to arrive: a stalled one is aborted
-// and the read is "failed", so the page never waits on it for good.
+// of two files. A request may go READ_IDLE_MS without progress (no answer yet, or no new bytes of its
+// body): then it is aborted and the read is "failed", so the page never waits on it for good, while a
+// large picture on a slow link still loads as long as its bytes keep coming.
 
 export type Read = Blob | "locked" | "gone" | "signed_out" | "changed" | "failed";
 
+type Body = { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> }; cancel(): Promise<void> };
+
 /** What the reader needs of a fetch: the browser's own, or a stand-in. */
-export type FetchLike = (url: string, init: { headers: Record<string, string>; credentials: "same-origin"; cache: "no-store"; redirect: "error"; referrerPolicy: "no-referrer"; signal: AbortSignal }) => Promise<{ status: number; headers: { get(name: string): string | null }; blob(): Promise<Blob> }>;
+export type FetchLike = (
+  url: string,
+  init: { headers: Record<string, string>; credentials: "same-origin"; cache: "no-store"; redirect: "error"; referrerPolicy: "no-referrer"; signal: AbortSignal },
+) => Promise<{ status: number; headers: { get(name: string): string | null }; body: Body | null; blob(): Promise<Blob> }>;
 
-/** How long one request (its answer and its body) may take. */
-export const READ_TIMEOUT_MS = 60_000;
+/** How long a request may go without progress: its answer, then each next chunk of its body. */
+export const READ_IDLE_MS = 60_000;
+/** The most rounds (answers) one read takes: a file needing more is a failure, never a short file. */
+export const READ_ROUNDS = 100;
 
-/** `work` within `ms`, else the controller is aborted and the promise rejects. */
-function within<T>(work: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
-  const ctl = new AbortController();
+/** `p` within `ms`, else `onLate` runs and the promise rejects. */
+function within<T>(p: Promise<T>, ms: number, onLate: () => void): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      ctl.abort();
-      reject(new Error("timed out"));
+      onLate();
+      reject(new Error("no progress"));
     }, ms);
   });
-  return Promise.race([work(ctl.signal), late]).finally(() => clearTimeout(timer));
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
 }
 
-export async function readItemFile(fetchFn: FetchLike, id: string, timeoutMs = READ_TIMEOUT_MS): Promise<Read> {
+/** A body read chunk by chunk, each chunk within `ms` of the last. */
+async function readBody(r: Awaited<ReturnType<FetchLike>>, ms: number, abort: () => void): Promise<Blob> {
+  if (r.body === null) return within(r.blob(), ms, abort);
+  const reader = r.body.getReader();
+  const chunks: Uint8Array[] = [];
+  for (;;) {
+    const { done, value } = await within(reader.read(), ms, () => {
+      abort();
+      void reader.cancel().catch(() => {});
+    });
+    if (done) break;
+    if (value !== undefined) chunks.push(value);
+  }
+  return new Blob(chunks as unknown as ConstructorParameters<typeof Blob>[0]);
+}
+
+export async function readItemFile(fetchFn: FetchLike, id: string, idleMs = READ_IDLE_MS): Promise<Read> {
   const chunks: Blob[] = [];
   let from = 0;
   let etag: string | null = null;
   let total = -1;
-  for (let round = 0; round < 100; round++) {
+  for (let round = 0; round < READ_ROUNDS; round++) {
     const headers: Record<string, string> = round === 0 ? {} : { range: `bytes=${from}-`, "if-range": etag ?? "" };
+    const ctl = new AbortController();
+    const abort = () => ctl.abort();
     let answer: { status: number; tag: string | null; range: string | null; body: Blob | null };
     try {
-      answer = await within(async (signal) => {
-        const r = await fetchFn(`/api/v1/media/${id}/file`, { headers, credentials: "same-origin", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer", signal });
-        const ok = r.status === 200 || r.status === 206;
-        return { status: r.status, tag: r.headers.get("etag"), range: r.headers.get("content-range"), body: ok ? await r.blob() : null };
-      }, timeoutMs);
+      const r = await within(fetchFn(`/api/v1/media/${id}/file`, { headers, credentials: "same-origin", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer", signal: ctl.signal }), idleMs, abort);
+      const ok = r.status === 200 || r.status === 206;
+      // An answer that carries no file: its body is let go at once.
+      if (!ok) await r.body?.cancel().catch(() => {});
+      answer = { status: r.status, tag: r.headers.get("etag"), range: r.headers.get("content-range"), body: ok ? await readBody(r, idleMs, abort) : null };
     } catch {
       return "failed";
     }
@@ -57,7 +82,8 @@ export async function readItemFile(fetchFn: FetchLike, id: string, timeoutMs = R
     if (answer.body.size !== Number(range[2]) - from + 1) return "failed";
     chunks.push(answer.body);
     from = Number(range[2]) + 1;
-    if (from >= total) break;
+    if (from >= total) return new Blob(chunks);
   }
-  return new Blob(chunks);
+  // Out of rounds before the end of the file: never a short file.
+  return "failed";
 }

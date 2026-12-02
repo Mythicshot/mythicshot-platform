@@ -163,7 +163,7 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       expect(report.opened).toMatchObject({ name: "Customers <table> & notes", size: "800 × 500", msg: "Saved", font: true });
 
       // Helpers inside the page: picture points to client points through the canvas's own box, then pointer events and keys.
-      await page.evaluate(`(() => {
+      const HELPERS = `(() => {
         const c = document.getElementById("ie-pic");
         const at = (x, y) => { const r = c.getBoundingClientRect(); return { clientX: r.left + x * r.width / ${W}, clientY: r.top + y * r.height / ${H} }; };
         const fire = (type, x, y) => c.dispatchEvent(new PointerEvent(type, { ...at(x, y), button: 0, buttons: type === "pointerup" ? 0 : 1, pointerId: 7, pointerType: "mouse", isPrimary: true, bubbles: true, cancelable: true }));
@@ -173,7 +173,8 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
         window.__px = (x, y) => Array.from(c.getContext("2d").getImageData(x, y, 1, 1).data);
         window.__state = () => ({ msg: document.getElementById("ie-msg").textContent, undo: !document.getElementById("ie-undo").disabled, redo: !document.getElementById("ie-redo").disabled, pressed: [...document.querySelectorAll("#ie-rail [aria-pressed=true]")].map((b) => b.dataset.tool), handles: document.getElementById("ie-chrome").querySelectorAll("rect").length });
         return true;
-      })()`);
+      })()`;
+      await page.evaluate(HELPERS);
       const ev = <T,>(s: string) => page.evaluate<T>(s);
       const frame = () => ev(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
 
@@ -366,6 +367,48 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       for (let i = 0; i < 100 && (await ev<boolean>(`document.getElementById("ie-save").disabled`)); i++) await wait(100);
       expect(await ev<string>(`document.getElementById("ie-msg").textContent`)).toMatch(/– This image was changed on the site since you opened it, so nothing was saved\. Reload the page to see it\.$/);
       expect((await send(deps, "GET", "/api/v1/media?kind=image", { token: a.token })).json.items).toHaveLength(2);
+
+      // The page never saves from a picture older than the image's file. A fresh page on the current version first.
+      const fresh = async () => {
+        await page.navigate(`${site}/images/${id}/edit?again=${Date.now()}`);
+        for (let i = 0; i < 200 && !(await ready()); i++) await wait(100);
+        expect(await ready()).toBe(true);
+        await page.evaluate(HELPERS);
+      };
+      const lastNow = async () => (await send(deps, "GET", `/api/v1/media/${id}`, { token: a.token })).json.last_replace as string;
+      const waitIdle = async () => {
+        await wait(200);
+        for (let i = 0; i < 300 && (await ev<string>(`document.getElementById("ie-msg").textContent`)) === "Saving…"; i++) await wait(100);
+      };
+      await fresh();
+      // (1) The picture to show once saved cannot be made: nothing is sent, the image keeps its file, and the line says so.
+      let before1 = await lastNow();
+      await ev(`(__key("b"), __drag(100, 100, 300, 200), window.__cib = window.createImageBitmap, window.createImageBitmap = () => Promise.reject(new Error("out of memory")), true)`);
+      await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      await waitIdle();
+      expect(await ev<string>(`document.getElementById("ie-msg").textContent`)).toMatch(/– Your browser could not make the new picture\. Nothing was changed\.$/);
+      expect(await lastNow()).toBe(before1);
+      expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media WHERE state <> 'online'"))?.n).toBe(0);
+      await ev(`(window.createImageBitmap = window.__cib, true)`);
+      // (2) Saved, but the saved version cannot be shown (letting go of the old picture fails): the editor closes with the
+      // page-level line, Save is gone with it, and no save from the old picture can reach the site.
+      before1 = await lastNow();
+      const oldBytes = (await send(deps, "GET", `/i/${link}.png`)).bytes;
+      await ev(`(window.__close = ImageBitmap.prototype.close, ImageBitmap.prototype.close = function () { ImageBitmap.prototype.close = window.__close; throw new Error("cannot"); }, true)`);
+      await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      for (let i = 0; i < 300 && (await ev<boolean>(`document.getElementById("ie").hidden`)) === false; i++) await wait(100);
+      const savedHidden = await lastNow();
+      expect(savedHidden).not.toBe(before1);
+      expect(await ev(`({ editor: !document.getElementById("ie").hidden, message: document.getElementById("ie-message").textContent, save: document.getElementById("ie-save").disabled })`)).toEqual({ editor: false, message: "The image is replaced, but it could not be loaded again. Reload the page to see it.", save: true });
+      const savedNow = (await send(deps, "GET", `/i/${link}.png`)).bytes;
+      expect(sha(savedNow)).not.toBe(sha(oldBytes));
+      // Every way to save again does nothing: the button, Ctrl+S, and the dialog's own buttons.
+      await ev(`(document.getElementById("ie-save").click(), document.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true })), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      await wait(1500);
+      expect(await lastNow()).toBe(savedHidden);
+      expect(sha((await send(deps, "GET", `/i/${link}.png`)).bytes)).toBe(sha(savedNow));
+      expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media WHERE state <> 'online'"))?.n).toBe(0);
+      await fresh();
 
       // The layout at four widths (Chrome and Edge, which can set the page's size): under 1,000 the note, and never a sideways scroll.
       if (page.setViewport !== undefined && page.screenshot !== undefined) {

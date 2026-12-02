@@ -817,16 +817,24 @@ async function save(mode: "replace" | "new"): Promise<void> {
   };
   let made: { blob: Blob; mime: string };
   let preview: Blob | null;
-  let sent: HTMLCanvasElement;
   let result: Awaited<ReturnType<typeof upload>>;
+  /** For a replace, the picture the page will show once it is saved, made before anything is sent. */
+  let next: ImageBitmap | null = null;
+  const drop = () => {
+    next?.close();
+    next = null;
+  };
   try {
     const surface = flatten(base, W, H, items, env);
-    sent = surface.canvas as HTMLCanvasElement;
+    const sent = surface.canvas as HTMLCanvasElement;
     const encoded = await encode(sent, maxBytesFor(opened.access, limits()));
     if (encoded === "failed") return finish(MAKE_FAILED.failed);
     if (encoded === "too_large") return finish(mode === "new" && opened.access !== "public" ? NEW_RESTRICTED_TOO_LARGE.replace("{mb}", String(Math.floor(limits().restricted / 1_000_000))) : MAKE_FAILED.too_large);
     made = encoded;
     preview = opened.has_preview === true ? await previewOf(sent) : null;
+    // What the page shows once the replace is saved, made now: if the browser cannot make it, nothing is
+    // sent, so the page never goes on showing (and saving from) a picture older than the image's file.
+    if (mode === "replace") next = await createImageBitmap(sent);
     // "Save as a new image": the image as it is on the site now, read just before sending. Changed since
     // it was opened: nothing is made. Else the new one gets who may view it as it is now, never wider,
     // and its title as it is now.
@@ -836,6 +844,7 @@ async function save(mode: "replace" | "new"): Promise<void> {
       const now = await Dash.api("GET", `/api/v1/media/${opened.id}`);
       if (now.status === 401) {
         busy = false;
+        drop();
         return Dash.signedOut();
       }
       if (now.status === 404) return finish(SEND_FAILED.gone);
@@ -854,9 +863,11 @@ async function save(mode: "replace" | "new"): Promise<void> {
     leftover.done();
   } catch {
     leftover.done();
+    drop();
     return finish(MAKE_FAILED.failed);
   }
   if (!result.ok) {
+    drop();
     if (result.reason === "signed_out") {
       busy = false;
       return Dash.signedOut();
@@ -864,9 +875,15 @@ async function save(mode: "replace" | "new"): Promise<void> {
     const mb = String(Math.floor(limits().restricted / 1_000_000));
     return finish(result.reason === "too_large_to_restrict" && mode === "new" ? NEW_RESTRICTED_TOO_LARGE.replace("{mb}", mb) : SEND_FAILED[result.reason].replace("{mb}", mb));
   }
-  if (mode === "new") return finish(TEXT.savedNew);
-  // Replaced. First, before anything that can fail: the page's item is the new version, so a later save
-  // starts from it; and the edits are gone (they are in the saved picture).
+  if (mode === "new") {
+    drop();
+    return finish(TEXT.savedNew);
+  }
+  // Replaced. Only assignments that cannot fail: the page's item is the new version, so a later save
+  // starts from it; the picture shown is the one just saved; the edits are gone (they are in it).
+  const old = base;
+  base = next;
+  next = null;
   item = { ...opened, content_type: made.mime, has_preview: preview !== null, last_replace: result.replaced ?? opened.last_replace ?? null };
   type = made.mime === "image/png" ? "png" : "jpg";
   items = [];
@@ -875,24 +892,45 @@ async function save(mode: "replace" | "new"): Promise<void> {
   history.clear();
   say(TEXT.replaced);
   toast(TEXT.replaced);
-  // Then the picture just sent shown as the image, and the image read back from the site, still taking
-  // no edit so nothing typed meanwhile is dropped by the reload. Whatever fails here fails apart: the
-  // save stands, and the page says it could not be shown again, never that nothing was changed.
+  try {
+    old?.close();
+    draw();
+  } catch {
+    // Never reached by design; but if the saved version cannot be shown, nothing may be saved from what is.
+    return stale();
+  }
+  // Then the image read back from the site, still taking no edit so nothing typed meanwhile is dropped
+  // by the reload. A failure here is said apart: the save stands, and the page keeps the saved picture.
   let back = false;
   try {
-    const shown = await createImageBitmap(sent);
-    base?.close();
-    base = shown;
-    draw();
     back = await load(true);
   } catch {
-    back = false;
     say(TEXT.reloadFailed);
   } finally {
     busy = false;
   }
   if (back) say(TEXT.replaced);
   else refresh();
+}
+
+/**
+ * The page cannot show the image's current version: the picture it holds is let go and the editor
+ * closed with the page-level line, so no save can ever be made from a picture older than the image's
+ * file (its last_replace would be the newer one, and the server would take it).
+ */
+function stale(): void {
+  try {
+    base?.close();
+  } catch {
+    // Let go either way.
+  }
+  base = null;
+  items = [];
+  busy = false;
+  closeText();
+  $("ie-dialog").hidden = true;
+  $("ie").hidden = true;
+  pageMessage(TEXT.reloadFailed);
 }
 
 // ---- Wiring ------------------------------------------------------------------------------------

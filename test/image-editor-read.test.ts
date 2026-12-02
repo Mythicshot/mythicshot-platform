@@ -5,7 +5,8 @@ import { describe, expect, it } from "vitest";
 import { readItemFile, type FetchLike } from "../src/image/read-file.ts";
 
 const ID = `med_${"a".repeat(24)}`;
-type Answer = { status: number; headers?: Record<string, string>; bytes?: number; blob?: () => Promise<Blob> };
+type Body = NonNullable<Awaited<ReturnType<FetchLike>>["body"]>;
+type Answer = { status: number; headers?: Record<string, string>; bytes?: number; blob?: () => Promise<Blob>; body?: Body };
 
 function stand(answers: (round: number, headers: Record<string, string>, signal: AbortSignal) => Answer | Promise<Answer>) {
   let round = 0;
@@ -13,7 +14,7 @@ function stand(answers: (round: number, headers: Record<string, string>, signal:
   const fetchFn: FetchLike = async (_url, init) => {
     seen.push({ headers: init.headers, aborted: () => init.signal.aborted });
     const a = await answers(round++, init.headers, init.signal);
-    return { status: a.status, headers: { get: (k: string) => a.headers?.[k] ?? null }, blob: a.blob ?? (async () => new Blob([new Uint8Array(a.bytes ?? 0)])) };
+    return { status: a.status, headers: { get: (k: string) => a.headers?.[k] ?? null }, body: a.body ?? null, blob: a.blob ?? (async () => new Blob([new Uint8Array(a.bytes ?? 0)])) };
   };
   return { fetchFn, seen };
 }
@@ -52,5 +53,39 @@ describe("the image editor's read of its file", () => {
     });
     expect(await readItemFile(slowBody.fetchFn, ID, 30)).toBe("failed");
     expect((bodySignal as AbortSignal | null)?.aborted).toBe(true);
+  });
+
+  /** A body of `n` chunks of 10 bytes, one every `gap` ms; with `stallAt`, that chunk never comes. Records whether it was cancelled. */
+  const trickle = (n: number, gap: number, stallAt = -1) => {
+    const state = { cancelled: false };
+    let i = 0;
+    const body: Body = {
+      getReader: () => ({
+        read: () => (i === stallAt ? new Promise<never>(() => {}) : i >= n ? Promise.resolve({ done: true }) : new Promise((r) => setTimeout(() => (i++, r({ done: false, value: new Uint8Array(10) })), gap))),
+        cancel: async () => void (state.cancelled = true),
+      }),
+      cancel: async () => void (state.cancelled = true),
+    };
+    return { body, state };
+  };
+
+  it("lets a slow body take as long as its bytes keep coming, and gives up only on a pause longer than the limit", async () => {
+    // Twelve chunks 20 ms apart: 240 ms in all, never 60 ms without a byte.
+    const slow = trickle(12, 20);
+    const ok = await readItemFile(stand(() => ({ status: 200, headers: { etag: '"a"' }, body: slow.body })).fetchFn, ID, 60);
+    expect((ok as Blob).size).toBe(120);
+    const stuck = trickle(12, 5, 3);
+    expect(await readItemFile(stand(() => ({ status: 200, headers: { etag: '"a"' }, body: stuck.body })).fetchFn, ID, 60)).toBe("failed");
+    expect(stuck.state.cancelled).toBe(true);
+  });
+
+  it("lets go of the body of an answer that carries no file, and never answers a short file when it runs out of rounds", async () => {
+    const refused = trickle(1, 1);
+    expect(await readItemFile(stand(() => ({ status: 404, body: refused.body })).fetchFn, ID)).toBe("gone");
+    expect(refused.state.cancelled).toBe(true);
+    // One byte an answer of a 1,000-byte file: out of rounds long before its end.
+    const endless = stand((round): Answer => ({ status: 206, headers: { etag: '"a"', "content-range": `bytes ${round}-${round}/1000` }, bytes: 1 }));
+    expect(await readItemFile(endless.fetchFn, ID)).toBe("failed");
+    expect(endless.seen.length).toBe(100);
   });
 });

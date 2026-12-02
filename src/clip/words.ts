@@ -33,6 +33,8 @@ export const TEXT = {
   loading: "Loading the clip…",
   // NEW: the outcomes.
   replaced: "The clip is replaced.",
+  // NEW: the replace was saved, but reading the clip back for the editor failed.
+  replacedNotLoaded: "The clip is replaced, but it could not be loaded again. Reload the page to see it.",
   saved: "Saved as a new clip.",
   cancelled: "Cancelled. Nothing was changed.",
   // NEW: the clip has sound; the new one will not.
