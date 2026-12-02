@@ -61,17 +61,20 @@ export async function readItemFile(fetchFn: FetchLike, id: string, idleMs = READ
     let answer: { status: number; tag: string | null; range: string | null; body: Blob | null };
     try {
       const r = await within(fetchFn(`/api/v1/media/${id}/file`, { headers, credentials: "same-origin", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer", signal: ctl.signal }), idleMs, abort);
-      const ok = r.status === 200 || r.status === 206;
-      // An answer that carries no file: its body is let go at once.
+      const tag = r.headers.get("etag");
+      // A later round that is not the rest of the same file (a whole answer, or another ETag): the file changed; its body is never read.
+      const swapped = round > 0 && (r.status === 200 || r.status === 206) && (r.status !== 206 || tag !== etag);
+      const ok = (r.status === 200 || r.status === 206) && !swapped;
+      // An answer that carries no file to keep: its body is let go at once.
       if (!ok) await r.body?.cancel().catch(() => {});
-      answer = { status: r.status, tag: r.headers.get("etag"), range: r.headers.get("content-range"), body: ok ? await readBody(r, idleMs, abort) : null };
+      if (swapped) return "changed";
+      answer = { status: r.status, tag, range: r.headers.get("content-range"), body: ok ? await readBody(r, idleMs, abort) : null };
     } catch {
       return "failed";
     }
     if (answer.status === 401) return "signed_out";
     if (answer.status === 402) return "locked";
     if (answer.status === 404) return "gone";
-    if (round > 0 && (answer.status !== 206 || answer.tag !== etag)) return "changed";
     if (answer.status === 200 && round === 0 && answer.body !== null) return answer.body;
     if (answer.status !== 206 || answer.body === null) return "failed";
     const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(answer.range ?? "");

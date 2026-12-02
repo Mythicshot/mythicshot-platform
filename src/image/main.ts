@@ -927,9 +927,13 @@ function stale(): void {
   base = null;
   items = [];
   busy = false;
+  if (frame !== 0) cancelAnimationFrame(frame);
+  frame = 0;
   closeText();
+  closePicker(false);
   $("ie-dialog").hidden = true;
   $("ie").hidden = true;
+  refresh();
   pageMessage(TEXT.reloadFailed);
 }
 
@@ -1023,6 +1027,8 @@ function wire(): void {
   });
   const narrow = window.matchMedia("(max-width: 999px)");
   document.addEventListener("keydown", (e) => {
+    // Ctrl+S on this page is never the browser's own Save page, whatever state the editor is in.
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s") e.preventDefault();
     // No editor to act on: hidden, the narrow window's note in its place, or a save under way.
     if ($("ie").hidden || narrow.matches || busy) return;
     if (!$("ie-dialog").hidden) {

@@ -4,12 +4,13 @@
 // the page (src/clip/main.ts) by messages only:
 //
 //   page -> worker  { type: "probe" }                       the support check
-//                   { type: "open", file: Blob }            read a source clip
+//                   { type: "open", file: Blob, source }    read a source clip (source: the page's number for it)
 //                   { type: "make", edits, maxBytes }       make the new clip from the opened one
 //   worker -> page  { type: "probed", support }
 //                   { type: "opened", info, problem, bitrate }
 //                   { type: "progress", done, total }
-//                   { type: "made", mp4, preview, width, height, durationMs }   (both buffers transferred)
+//                   { type: "made", mp4, preview, width, height, durationMs, source }   (both buffers transferred;
+//                                                                                    source: the open it was made from)
 //                   { type: "failed", reason }
 //
 // Cancel is the page ending the worker (terminate), which stops every decoder and encoder and frees
@@ -45,13 +46,16 @@ const scope = self as unknown as { postMessage(m: unknown, transfer?: Transferab
 const post = (m: unknown, transfer: Transferable[] = []) => scope.postMessage(m, transfer);
 
 /** The opened source: kept between "open" and "make". */
-let opened: { input: Input; file: Blob; info: SourceInfo } | null = null;
+let opened: { input: Input; file: Blob; info: SourceInfo; source: number | null } | null = null;
 
 scope.onmessage = (e: MessageEvent) => {
   const m = e.data as { type?: unknown };
   if (m === null || typeof m !== "object") return;
   if (m.type === "probe") void probe().then((support) => post({ type: "probed", support }));
-  else if (m.type === "open") void open((m as { file: Blob }).file);
+  else if (m.type === "open") {
+    const mo = m as { file: Blob; source?: unknown };
+    void open(mo.file, typeof mo.source === "number" ? mo.source : null);
+  }
   else if (m.type === "make") {
     const mm = m as { edits: Edits; maxBytes: number; bitrate?: unknown };
     // `bitrate` is for scripts/clip-browser-check.ts alone (the quality measurements): the page never sends it.
@@ -135,7 +139,7 @@ async function trial(config: VideoEncoderConfig): Promise<boolean> {
 }
 
 /** Reads a source clip: its codec, size, orientation, sound, length and every frame's time, without decoding a frame. */
-async function open(file: Blob): Promise<void> {
+async function open(file: Blob, source: number | null = null): Promise<void> {
   opened = null;
   let info: SourceInfo | null = null;
   try {
@@ -173,7 +177,7 @@ async function open(file: Blob): Promise<void> {
         duration: end,
         frameTimes,
       };
-      opened = { input, file, info: { ...info, frameTimes } };
+      opened = { input, file, info: { ...info, frameTimes }, source };
     }
   } catch {
     info = null;
@@ -186,18 +190,21 @@ async function open(file: Blob): Promise<void> {
 /** Makes the new clip from the opened source and the edit list, within `maxBytes`. */
 async function make(edits: Edits, maxBytes: number, bitrate: number | null): Promise<void> {
   try {
-    if (opened === null || sourceProblem(opened.info) !== null) throw new Stop("unreadable");
+    // The source it is made from, held for the whole make: an "open" arriving meanwhile changes nothing of it,
+    // and the result names it, so the page can tell a result of an older source from one of the current.
+    const from = opened;
+    if (from === null || sourceProblem(from.info) !== null) throw new Stop("unreadable");
     let result;
     try {
-      result = await makeClip(opened.input, opened.info, opened.file.size, edits, maxBytes, bitrate);
+      result = await makeClip(from.input, from.info, from.file.size, edits, maxBytes, bitrate);
     } catch (err) {
       // Past the size limit: once more at a lower bitrate, saying so; a second time it is refused.
       const next = err instanceof Stop && err.reason === "too_large" && err.projected > 0 ? retryBitrate(err.bitrate, maxBytes, err.projected) : null;
       if (next === null) throw err;
       post({ type: "retrying" });
-      result = await makeClip(opened.input, opened.info, opened.file.size, edits, maxBytes, next);
+      result = await makeClip(from.input, from.info, from.file.size, edits, maxBytes, next);
     }
-    post({ type: "made", ...result }, [result.mp4, result.preview]);
+    post({ type: "made", ...result, source: from.source }, [result.mp4, result.preview]);
   } catch (err) {
     post({ type: "failed", reason: err instanceof Stop ? err.reason : isCodecError(err) ? "codec" : "failed" });
   }

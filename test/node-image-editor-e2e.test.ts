@@ -345,6 +345,22 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       expect(afterReadBack).not.toBe(item.last_replace);
       await ev(`(window.fetch = window.__fetch, true)`);
 
+      // Between the commit and the end of the read-back nothing can start a save: the read-back's file request is held open.
+      const beforeHold = (await send(deps, "GET", `/api/v1/media/${id}`, { token: a.token })).json.last_replace as string;
+      await ev(`(__key("r"), __drag(140, 340, 240, 440), window.__fetch2 = window.fetch, window.fetch = (u, i) => String(u).includes("/file") ? new Promise((r) => (window.__release = () => r(window.__fetch2(u, i)))) : window.__fetch2(u, i), true)`);
+      await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      for (let i = 0; i < 300 && !(await ev<boolean>(`typeof window.__release === "function"`)); i++) await wait(100);
+      const held = await ev<{ msg: string; save: boolean; dialog: boolean }>(`(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true })); const was = document.getElementById("ie-save").disabled; document.getElementById("ie-save").disabled = false; document.getElementById("ie-save").click(); document.querySelector("#ie-dialog [data-save=replace]").click(); return { msg: document.getElementById("ie-msg").textContent, save: was, dialog: !document.getElementById("ie-dialog").hidden }; })()`);
+      expect(held.msg).toMatch(/– The image is replaced\.$/);
+      expect([held.save, held.dialog]).toEqual([true, false]);
+      const committedOnce = (await send(deps, "GET", `/api/v1/media/${id}`, { token: a.token })).json.last_replace as string;
+      expect(committedOnce).not.toBe(beforeHold);
+      expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media WHERE state <> 'online'"))?.n).toBe(0);
+      await ev(`(window.__release(), window.__release = undefined, window.fetch = window.__fetch2, true)`);
+      for (let i = 0; i < 300 && (await ev<boolean>(`document.getElementById("ie-save").disabled`)); i++) await wait(100);
+      expect(await ev<boolean>(`document.getElementById("ie-save").disabled`)).toBe(false);
+      expect((await send(deps, "GET", `/api/v1/media/${id}`, { token: a.token })).json.last_replace).toBe(committedOnce);
+
       // A stale page cannot save over a newer file: the image replaced elsewhere (here through the API), then this page's Save
       // is refused with its own line, the link keeps the newer file, and nothing of the page's attempt is left.
       const elsewhere = sourcePng();
@@ -402,6 +418,8 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       expect(await ev(`({ editor: !document.getElementById("ie").hidden, message: document.getElementById("ie-message").textContent, save: document.getElementById("ie-save").disabled })`)).toEqual({ editor: false, message: "The image is replaced, but it could not be loaded again. Reload the page to see it.", save: true });
       const savedNow = (await send(deps, "GET", `/i/${link}.png`)).bytes;
       expect(sha(savedNow)).not.toBe(sha(oldBytes));
+      // Ctrl+S on the closed editor is not the browser's own Save page.
+      expect(await ev<boolean>(`(() => { const k = new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true }); document.dispatchEvent(k); return k.defaultPrevented; })()`)).toBe(true);
       // Every way to save again does nothing: the button, Ctrl+S, and the dialog's own buttons.
       await ev(`(document.getElementById("ie-save").click(), document.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true })), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
       await wait(1500);

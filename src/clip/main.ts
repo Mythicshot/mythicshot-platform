@@ -46,6 +46,10 @@ let future: Edits[] = [];
 let mark: number | null = null;
 let busy = false;
 let worker: Worker | null = null;
+/** The page's number for the clip last opened in the worker: a made clip names the one it came from. */
+let sourceNo = 0;
+/** While a replaced clip is read back: no save may start (its file and version are about to change). */
+let reloading = false;
 let wake: { release(): Promise<void> } | null = null;
 
 /** The page's message line: a failure in the message's own colour, a line that only informs (`plain`) in the text's. */
@@ -132,7 +136,8 @@ function openInWorker(blob: Blob): Promise<void> {
       problem = m.problem;
       resolve();
     });
-    w.postMessage({ type: "open", file: blob });
+    sourceNo++;
+    w.postMessage({ type: "open", file: blob, source: sourceNo });
   });
 }
 
@@ -262,7 +267,7 @@ function render(): void {
       ? null
       : chooseBitrate({ sourceBytes: file?.size ?? item.bytes, sourceDurationUs: d, sourceWidth: info.width, sourceHeight: info.height, width: size.width, height: size.height, speed: edits.speed, outputDurationUs: out, maxBytes: maxBytesFor() });
   $("ce-after").textContent = bitrate === null ? seconds(out) : seconds(out) + TEXT.dot + TEXT.about + Dash.formatBytes(estimatedBytes(bitrate, out));
-  const can = canSave({ support, problem: p, edits, duration: d, busy, rate: rate(), width: info?.width ?? 2, height: info?.height ?? 2 });
+  const can = canSave({ support, problem: p, edits, duration: d, busy: busy || reloading, rate: rate(), width: info?.width ?? 2, height: info?.height ?? 2 });
   $<HTMLButtonElement>("ce-replace").disabled = !can;
   $<HTMLButtonElement>("ce-save-new").disabled = !can;
   $<HTMLButtonElement>("ce-undo").disabled = busy || past.length === 0;
@@ -522,7 +527,7 @@ function letScreenGo(): void {
   wake = null;
 }
 
-type Made = { mp4: ArrayBuffer; preview: ArrayBuffer; width: number; height: number; durationMs: number };
+type Made = { mp4: ArrayBuffer; preview: ArrayBuffer; width: number; height: number; durationMs: number; source?: number | null };
 
 /**
  * Asks the worker for the new clip, showing its progress; the clip, a reason, or "cancelled" when
@@ -574,7 +579,12 @@ function makeInWorker(maxBytes: number, mode: "replace" | "new"): Promise<Made |
 }
 
 async function make(mode: "replace" | "new"): Promise<void> {
-  if (item === null || file === null || busy || info === null || !canSave({ support, problem, edits, duration: duration(), busy, rate: rate(), width: info.width, height: info.height })) return;
+  if (item === null || file === null || busy || reloading || info === null || !canSave({ support, problem, edits, duration: duration(), busy, rate: rate(), width: info.width, height: info.height })) return;
+  // The clip this run is made from, held for the whole run: its id, version, title, who may view it and its stamp go
+  // with the upload, whatever the page reads meanwhile, and the worker's result must name the same source.
+  const source = item;
+  const sourceFile = file;
+  const fromNo = sourceNo;
   busy = true;
   cancelAsked = false;
   phase = "make";
@@ -599,11 +609,17 @@ async function make(mode: "replace" | "new"): Promise<void> {
     else say(MAKE_FAILED[made.failed]);
     return;
   }
+  // Made from another source than this run's (the clip was opened again meanwhile): dropped, nothing is sent.
+  if (made.source !== fromNo || sourceNo !== fromNo || file !== sourceFile) {
+    finish();
+    say(SEND_FAILED.changed);
+    return;
+  }
   phase = "send";
   const api: Api = (method, path, body) => Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold" });
   const result = await upload(
     api,
-    { mode, kind: "clip", contentType: "video/mp4", itemId: item.id, title: item.title, access: item.access, stamped: item.stamped === true, file: new Blob([made.mp4], { type: "video/mp4" }), ifLastReplace: item.last_replace ?? null, preview: new Blob([made.preview], { type: "image/jpeg" }), width: made.width, height: made.height, durationMs: made.durationMs },
+    { mode, kind: "clip", contentType: "video/mp4", itemId: source.id, title: source.title, access: source.access, stamped: source.stamped === true, file: new Blob([made.mp4], { type: "video/mp4" }), ifLastReplace: source.last_replace ?? null, preview: new Blob([made.preview], { type: "image/jpeg" }), width: made.width, height: made.height, durationMs: made.durationMs },
     {
       cancelled: () => cancelAsked,
       created: (rid) => (createdId = rid),
@@ -618,13 +634,20 @@ async function make(mode: "replace" | "new"): Promise<void> {
     },
   );
   createdId = null;
+  // A replace: no save may start until the clip is read back, on success or failure.
+  if (result.ok && mode === "replace") reloading = true;
   finish();
   if (result.ok) {
     if (mode === "replace") {
       // The editor goes on with the clip as it is now. Read back or not, the clip is replaced; if it could
       // not be read back, the page keeps the old clip with the old version, so a save from it is refused (409).
       const before = loads;
-      await load();
+      try {
+        await load();
+      } finally {
+        reloading = false;
+        render();
+      }
       if (loads > before) say(TEXT.replaced, undefined, true);
       else say(TEXT.replacedNotLoaded);
     } else say(TEXT.saved, undefined, true);

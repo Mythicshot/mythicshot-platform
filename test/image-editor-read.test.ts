@@ -88,4 +88,13 @@ describe("the image editor's read of its file", () => {
     expect(await readItemFile(endless.fetchFn, ID)).toBe("failed");
     expect(endless.seen.length).toBe(100);
   });
+
+  it("a later round that is not the rest of the same file is changed at once: its body is let go, never read", async () => {
+    let read = false;
+    const state = { cancelled: false };
+    const body: Body = { getReader: () => ({ read: async () => ((read = true), { done: true }), cancel: async () => void (state.cancelled = true) }), cancel: async () => void (state.cancelled = true) };
+    const swapped = stand((round): Answer => (round === 0 ? { status: 206, headers: { etag: '"a"', "content-range": "bytes 0-9/20" }, bytes: 10 } : { status: 200, headers: { etag: '"b"' }, body }));
+    expect(await readItemFile(swapped.fetchFn, ID)).toBe("changed");
+    expect([read, state.cancelled]).toEqual([false, true]);
+  });
 });

@@ -7,7 +7,7 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { CLIP_JS } from "../src/clip/assets.ts";
-import { MAKE_FAILED, TEXT } from "../src/clip/words.ts";
+import { MAKE_FAILED, SEND_FAILED, TEXT } from "../src/clip/words.ts";
 
 const ID = `med_${"a".repeat(24)}`;
 const S = 1_000_000;
@@ -97,6 +97,8 @@ class FakeWorker extends Node0 {
   static all: FakeWorker[] = [];
   ended = false;
   got: any[] = [];
+  /** The page's number for the clip last opened here, which a made clip names, as the real worker does. */
+  source: unknown = null;
   /** How this worker answers a make: held for the test to answer when "hold". */
   constructor(public url: string) {
     super();
@@ -106,10 +108,15 @@ class FakeWorker extends Node0 {
     this.got.push(m);
     if (this.ended) return;
     if (m.type === "probe") setTimeout(() => this.say({ type: "probed", support: { ok: true, codec: "avc1.640028", format: "avc" } }), 0);
-    if (m.type === "open") setTimeout(() => this.say({ type: "opened", info: INFO, problem: null }), 0);
+    if (m.type === "open") {
+      this.source = m.source;
+      setTimeout(() => this.say({ type: "opened", info: INFO, problem: null }), 0);
+    }
   }
-  say(data: unknown) {
-    if (!this.ended) this.dispatch("message", { data });
+  say(data: any) {
+    // A made clip names the source it came from, unless the test says otherwise.
+    const named = data !== null && typeof data === "object" && data.type === "made" && !("source" in data) ? { ...data, source: this.source } : data;
+    if (!this.ended) this.dispatch("message", { data: named });
   }
   terminate() {
     this.ended = true;
@@ -123,7 +130,7 @@ async function settle(n = 20) {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 }
 
-function page(o: { access?: string; item?: () => Record<string, unknown>; file?: (round: number, headers: Record<string, string>) => FileAnswer; api?: (method: string, path: string, body?: unknown) => Answer | Promise<Answer> | null } = {}) {
+function page(o: { access?: string; item?: () => Record<string, unknown>; hold?: () => Promise<void> | null; file?: (round: number, headers: Record<string, string>) => FileAnswer; api?: (method: string, path: string, body?: unknown) => Answer | Promise<Answer> | null } = {}) {
   FakeWorker.all = [];
   const doc = new Doc();
   doc.getElementById("ce").dataset = { maxBytes: "52428800", restrictedMaxBytes: "70000000" };
@@ -138,6 +145,8 @@ function page(o: { access?: string; item?: () => Record<string, unknown>; file?:
   const fileAnswer: (round: number, headers: Record<string, string>) => FileAnswer = o.file ?? (() => ({ status: 200, headers: { etag: '"e1"' }, bytes: 4_000_000 }));
   const fetch = async (_url: string, init: { headers: Record<string, string> }) => {
     calls.fetch.push(init.headers);
+    const held = o.hold?.();
+    if (held) await held;
     const a = fileAnswer(round++, init.headers);
     return { status: a.status, headers: { get: (k: string) => a.headers[k] ?? null }, blob: async () => new Blob([new Uint8Array(a.bytes)]) };
   };
@@ -407,5 +416,69 @@ describe("the clip editor's script against a stand-in page", () => {
     p.lastWorker().say(made);
     await settle(60);
     expect(commits()).toEqual([{ if_last_replace: old }, { if_last_replace: old }]);
+  });
+
+  it("no save starts while a replaced clip is read back: Replace is off, a forced press makes nothing, and the next save goes from the version read back", async () => {
+    const old = `med_${"0".repeat(23)}1`;
+    const rid = `med_${"e".repeat(24)}`;
+    let replaced = false;
+    let release: () => void = () => {};
+    let holding = false;
+    const p = page({
+      item: () => ({ last_replace: replaced ? rid : old }),
+      hold: () => (holding ? new Promise<void>((r) => (release = r)) : null),
+      api: (method, path) => {
+        if (method === "POST" && path.endsWith("/replace")) return { status: 201, data: { id: `med_${"f".repeat(24)}` }, retryAfter: null };
+        if (method === "PUT") return { status: 204, data: null, retryAfter: null };
+        if (method === "POST" && path.endsWith("/commit")) {
+          replaced = true;
+          holding = true;
+          return { status: 200, data: { id: ID, last_replace: `med_${"f".repeat(24)}` }, retryAfter: null };
+        }
+        return null;
+      },
+    });
+    await settle();
+    const made = { type: "made", mp4: new ArrayBuffer(100), preview: new ArrayBuffer(10), width: 640, height: 360, durationMs: 1000 };
+    p.$("ce-replace").click();
+    await settle();
+    p.lastWorker().say(made);
+    await settle(60);
+    // The commit landed and the clip is being read back (its file request is held open).
+    expect(p.calls.api.filter((c) => c.endsWith("/commit")).length).toBe(1);
+    expect(p.$("ce-replace").disabled).toBe(true);
+    expect(p.$("ce-save-new").disabled).toBe(true);
+    // Forced anyway (the button switched on by hand): nothing is made, nothing is sent.
+    const makesBefore = p.makes().length;
+    p.$("ce-replace").disabled = false;
+    p.$("ce-replace").click();
+    await settle(20);
+    expect(p.makes().length).toBe(makesBefore);
+    expect(p.calls.api.filter((c) => c.endsWith("/replace")).length).toBe(1);
+    // The read-back ends: Replace is on again, and the next save goes from the version read back with its file.
+    holding = false;
+    release();
+    await settle(60);
+    expect(p.$("ce-replace").disabled).toBe(false);
+    p.$("ce-replace").click();
+    await settle();
+    p.lastWorker().say(made);
+    await settle(60);
+    const commits = p.calls.api.map((c, i) => [c, p.calls.bodies[i]] as const).filter(([c]) => c.endsWith("/commit")).map(([, b]) => b);
+    expect(commits).toEqual([{ if_last_replace: old }, { if_last_replace: rid }]);
+  });
+
+  it("a made clip of another source than the run's is dropped: nothing is sent, and the page says the clip changed", async () => {
+    const p = page({ api: (method) => (method === "POST" ? { status: 201, data: { id: `med_${"f".repeat(24)}` }, retryAfter: null } : null) });
+    await settle();
+    p.$("ce-replace").click();
+    await settle();
+    expect(p.makes().length).toBe(1);
+    // The worker answers with a clip of an earlier open than the one this run started from.
+    p.lastWorker().say({ type: "made", mp4: new ArrayBuffer(100), preview: new ArrayBuffer(10), width: 640, height: 360, durationMs: 1000, source: -1 });
+    await settle(40);
+    expect(p.calls.api.some((c) => c.startsWith("POST") || c.startsWith("PUT"))).toBe(false);
+    expect(p.$("ce-message").textContent).toBe(SEND_FAILED.changed);
+    expect(p.$("ce-replace").disabled).toBe(false);
   });
 });
