@@ -133,7 +133,7 @@ export const DOWNLOAD_SENTENCE = "You can download everything from your Account 
  * (DOWNLOAD_ALL_BUILT, src/removal-rules.ts); without it the script is the one before, byte for byte.
  */
 const DOWNLOAD_LINE = DOWNLOAD_ALL_BUILT
-  ? `    if (s.state === "ended" || s.state === "trial_over" || (s.state === "trial" && kind === "warn")) text = text.concat(downloadParts());
+  ? `    if (num(s.content_removed_at) === null && (s.state === "ended" || s.state === "trial_over" || (s.state === "trial" && kind === "warn"))) text = text.concat(downloadParts());
 `
   : "";
 
@@ -146,7 +146,24 @@ export const DOWNLOAD_PLACE = "/account#h-data";
  * policy's removal day, as the other notices and the mails state it; BILLING_REMOVAL only delays
  * the removal itself (the warnings are its precondition).
  */
-export const TRIAL_REMOVAL_WORDS = { on: " On ", rest: " your content is permanently removed unless you subscribe." } as const;
+// UNAPPROVED wording (" Your account is kept." added on 2026-12-01: the removal keeps the account, migration 0047)
+export const TRIAL_REMOVAL_WORDS = { on: " On ", rest: " your content is permanently removed unless you subscribe. Your account is kept." } as const;
+
+/**
+ * The words of a workspace whose content was removed (migration 0047), for the notice and the Billing
+ * card, and the sentence the other notices add about the account. UNAPPROVED wording, all of it (2026-12-01).
+ */
+export const CONTENT_REMOVED_WORDS = {
+  /** Bold, then the rest, around the two dates. */
+  lead: "Your tours, images and clips were removed on ",
+  keptUntil: " Your account is kept until ",
+  rest: ". Subscribe to keep it and use Mythicshot again; signing in alone does not keep it.",
+  accountKept: " Your account is kept.",
+  rowContent: "Content removed",
+  rowAccount: "Account removed",
+  hint: "Subscribe before then to keep your account and use Mythicshot again.",
+  afterThat: "Your content is removed, your account is kept",
+} as const;
 
 /** The approved words of the notices and the Billing card (mockup sections 2 and 3). */
 const WORDS = {
@@ -159,12 +176,12 @@ const WORDS = {
   endsInDays: " days.",
   endsInDay: " day.",
   keep: " Subscribe to keep your tours, images and clips. On ",
-  removed: " they are removed.",
+  removed: " they are removed. Your account is kept.",
   lastPayment: "Your last payment didn't go through.",
   tryAgain: " We'll try again. Update your card to keep your subscription.",
   ended: "Your subscription has ended.",
   endedRest: " You can view, download and delete, but not publish. Your links stay up until ",
-  endedAnd: ", and everything is removed on ",
+  endedAnd: ", and your tours, images and clips are removed on ",
   subscribe: "Subscribe",
   subscribeAgain: "Subscribe again",
   manage: "Manage subscription",
@@ -172,7 +189,6 @@ const WORDS = {
   used: " used",
   trialEnds: "Trial ends",
   afterThat: "After that",
-  contentRemovedAfter: "Your content is removed",
   // UNAPPROVED wording (the three titles: the plan and its period, no amount; see the top of this file)
   planTitle: "Mythicshot Essentials, monthly",
   planTitleYearly: "Mythicshot Essentials, yearly",
@@ -240,6 +256,7 @@ export function billingScript(offer: Offer | null): string {
   var W = ${JSON.stringify(words)};
   var OVER = ${JSON.stringify(TRIAL_OVER_WORDS)};
   var REMOVAL = ${JSON.stringify(TRIAL_REMOVAL_WORDS)};
+  var GONE = ${JSON.stringify(CONTENT_REMOVED_WORDS)};
   var CUT = ${JSON.stringify(DOWNLOAD_SENTENCE.split("Account page"))};
   // "You can download everything from your Account page.", its "Account page" a link to the download card.
   function downloadParts() {
@@ -293,7 +310,12 @@ ${COMMON}
     var action = null;
     var line = message();
     var days = num(s.days_left);
-    if (s.state === "trial" && days !== null && days > 7) {
+    if (num(s.content_removed_at) !== null && (s.state === "trial_over" || s.state === "ended")) {
+      // Its content was removed and its account kept (migration 0047): the two dates, and Subscribe.
+      kind = "bad";
+      text = [[GONE.lead + dateOf(s.content_removed_at) + ".", true], [GONE.keptUntil + dateOf(s.account_removed_at) + GONE.rest, false]];
+      action = subscribeLink(s.state === "ended" ? W.subscribeAgain : W.subscribe);
+    } else if (s.state === "trial" && days !== null && days > 7) {
       text = [[W.trialLead, true], [" " + days + (days === 1 ? W.dayLeft : W.daysLeft) + Dash.formatBytes(s.used_bytes) + W.of + Dash.formatBytes(s.allowance_bytes) + W.stop, false]];
       // The policy's removal day and where to download everything (owner's wording), as every notice states it.
       if (num(s.removed_at) !== null) text = text.concat([[REMOVAL.on + dateOf(s.removed_at) + REMOVAL.rest, false]], downloadParts());
@@ -316,7 +338,7 @@ ${COMMON}
       // An ended workspace on no removal clock (an allowance set by hand) has no dates: the
       // sentence ends before them (0.1.62), in the same approved words.
       text = num(s.links_until) !== null && num(s.removed_at) !== null
-        ? [[W.ended, true], [W.endedRest + dateOf(s.links_until) + W.endedAnd + dateOf(s.removed_at) + W.stop, false]]
+        ? [[W.ended, true], [W.endedRest + dateOf(s.links_until) + W.endedAnd + dateOf(s.removed_at) + W.stop + GONE.accountKept, false]]
         : [[W.ended, true], [W.endedRest.slice(0, W.endedRest.indexOf(" Your links")), false]];
       action = subscribeLink(W.subscribeAgain);
     } else {
@@ -373,11 +395,17 @@ ${DOWNLOAD_LINE}    var bar = el("div", kind === "" ? "billing-strip" : "billing
     var title = el("h2", "card-title");
     title.id = "h-billing";
     c.appendChild(title);
-    if (s.state === "trial" || s.state === "trial_over") {
+    if (num(s.content_removed_at) !== null && (s.state === "trial_over" || s.state === "ended")) {
+      title.textContent = s.state === "ended" ? W.noSubscription : W.trial;
+      c.appendChild(row(GONE.rowContent, dateOf(s.content_removed_at)));
+      c.appendChild(row(GONE.rowAccount, dateOf(s.account_removed_at)));
+      c.appendChild(el("p", "hint", GONE.hint));
+      acts.appendChild(subscribeLink(s.state === "ended" ? W.subscribeAgain : W.subscribe));
+    } else if (s.state === "trial" || s.state === "trial_over") {
       title.textContent = W.trial;
       meter(c, s);
       c.appendChild(row(s.state === "trial_over" ? OVER.row : W.trialEnds, dateOf(s.trial_ends_at)));
-      c.appendChild(row(W.afterThat, W.contentRemovedAfter));
+      c.appendChild(row(W.afterThat, GONE.afterThat));
       c.appendChild(el("p", "hint", W.trialText));
       acts.appendChild(subscribeLink(W.subscribe));
     } else if (s.state === "subscribed" || s.state === "past_due") {

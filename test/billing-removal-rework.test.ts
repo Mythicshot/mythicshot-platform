@@ -22,7 +22,7 @@ import { EXPORT_PATH } from "../src/export.ts";
 import { EXPORT_RUNNING_BUCKET, workspaceKey } from "../src/rate.ts";
 import { SUBREQUEST_BUDGET } from "../src/budget.ts";
 import { sweepWithinBudget } from "../src/billing-sweep.ts";
-import { ON_TIME, REMOVAL_DAY, T0, TRIAL_END, at3, audits, ended, exists, keysOf, mailsTo, manifest, publishedTour, site, sweep, userStatus, visit, warned, type Side, type Site } from "./removal-world.ts";
+import { ON_TIME, REMOVAL_DAY, T0, TRIAL_END, at3, audits, ended, exists, hasContent, contentGone, contentRemovedAt, keysOf, mailsTo, manifest, publishedTour, site, sweep, userStatus, visit, warned, type Side, type Site } from "./removal-world.ts";
 import { uploadTour } from "./bundle.ts";
 
 afterEach(() => vi.restoreAllMocks());
@@ -75,7 +75,7 @@ describe("H1: a subscription not definitely cancelled is cancelled at Stripe bef
     await sweep(s);
     expect(toursAtCancel).toBe(1);
     expect(s.stripe.subscriptions.get("sub_B")!.status).toBe("canceled");
-    expect(await exists(s.deps, s.b.workspaceId)).toBe(false);
+    expect(await contentGone(s.deps, s.b.workspaceId)).toBe(true);
   });
 
   it("an admin's delete cancels an unpaid subscription before anything goes", async () => {
@@ -104,7 +104,7 @@ describe("H1: a subscription not definitely cancelled is cancelled at Stripe bef
       cancelFails(s, how);
       await sweep(s);
       expect(await tours(s, s.b), how).toBe(1);
-      expect(await exists(s.deps, s.b.workspaceId), how).toBe(true);
+      expect(await hasContent(s.deps, s.b.workspaceId), how).toBe(true);
       // The admin's delete is held back the same way.
       const h = await adminHeaders(s);
       const r = await send(s.deps, "DELETE", `/api/v1/admin/accounts/${s.b.userId}`, { headers: h, body: JSON.stringify({ username: "bravo" }) });
@@ -318,7 +318,7 @@ describe("M5: the server's clock against Stripe's", () => {
     expect(r.removalsStarted).toBe(0);
     expect(sweepLines(r)).toContain("The server's clock and Stripe's differ by more than an hour, so nothing was removed. Check the server's time.");
     expect(s.stripe.calls.filter((c) => c.path === "/v1/prices/price_FAKE")).toHaveLength(1);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     s.stripe.skewMs = 30 * 60_000;
     const ok = await sweep(s);
     expect(ok.removalsFinished).toBe(2);
@@ -339,7 +339,7 @@ describe("the low items", () => {
     await sweep(s);
     expect(inner!.alreadyRunning).toBe(true);
     expect(sweepLines(inner!)).toEqual(["A billing sweep is already running. Nothing was done."]);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(false);
+    expect(await contentGone(s.deps, s.a.workspaceId)).toBe(true);
   });
 
   it("the start re-checks the period's end and the cancel time as read", async () => {
@@ -367,10 +367,10 @@ describe("the low items", () => {
       s.stripe.sessions.set(`cs_test_old${i}`, { id: `cs_test_old${i}`, status: "expired" });
     }
     expect((await sweep(s)).held).toBe(1);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     expect((await s.deps.db.all("SELECT id FROM stripe_checkout WHERE workspace_id = ?", [s.a.workspaceId])).length).toBe(2);
     await sweep(s);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(false);
+    expect(await contentGone(s.deps, s.a.workspaceId)).toBe(true);
   });
 
   it("a workspace with more than one account is on no clock: links up, no mail, no removal", async () => {
@@ -420,7 +420,7 @@ describe("round 3", () => {
     s.at(at3(3, 11));
     const r = await sweep(s);
     expect(r.held).toBe(1);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     expect(await s.deps.db.first<Json>("SELECT stripe_customer_id AS c, stripe_subscription_id AS s, subscription_status AS st FROM workspace WHERE id = ?", [s.a.workspaceId])).toEqual({ c: "cus_P", s: "sub_P", st: "active" });
     expect(await s.deps.db.first("SELECT id FROM stripe_checkout WHERE id = 'cs_test_paid'")).not.toBeNull();
     expect((await audits(s.deps, s.a.workspaceId, "billing_checkout_paid_unlinked"))).toHaveLength(1);
@@ -428,7 +428,7 @@ describe("round 3", () => {
     // And the next run, now live: nothing more happens to it.
     s.at(at3(3, 12));
     await sweep(s);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     expect(s.stripe.subscriptions.get("sub_P")!.status).toBe("active");
   });
 
@@ -453,7 +453,7 @@ describe("round 3", () => {
     // Stripe resolved it: expired. The next run removes.
     s.stripe.subscription("sub_B", "cus_B", "incomplete_expired");
     await sweep(s);
-    expect(await exists(s.deps, s.b.workspaceId)).toBe(false);
+    expect(await contentGone(s.deps, s.b.workspaceId)).toBe(true);
   });
 
   it("N3: a stopped removal can be undone after files went: nothing restored, the count of files removed answered and audited, warnings cleared", async () => {
@@ -578,12 +578,12 @@ describe("round 4: the download wired in", () => {
     s.deps.drafts.delete = real;
     await RUNNING(s, s.a, s.now() - 60_000);
     expect((await sweep(s)).held).toBe(1);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     expect(await s.deps.db.first<Json>("SELECT stopped_at FROM account_removal WHERE workspace_id = ?", [s.a.workspaceId])).toEqual({ stopped_at: null });
     // The export ended long ago without letting its row go: stale, it holds nothing, and it goes with the workspace.
     await s.deps.db.run("UPDATE rate_counter SET window_start = ? WHERE bucket = ?", [s.now() - 7 * 3_600_000, EXPORT_RUNNING_BUCKET]);
     await sweep(s);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(false);
+    expect(await contentGone(s.deps, s.a.workspaceId)).toBe(true);
     expect(await s.deps.db.all("SELECT * FROM rate_counter WHERE bucket = ? AND key = ?", [EXPORT_RUNNING_BUCKET, await workspaceKey(s.a.workspaceId)])).toEqual([]);
   });
 
@@ -614,7 +614,7 @@ describe("round 4: the download wired in", () => {
     }
     for (let i = 0; i < 3; i++) s.stripe.invoice(`in_open${i}`, "sub_B", "open");
     let runs = 0;
-    while (await exists(s.deps, s.b.workspaceId)) {
+    while (await hasContent(s.deps, s.b.workspaceId)) {
       const { calls } = await sweepWithinBudget(s.deps, "on", () => {});
       expect(calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
       if (++runs > 20) throw new Error("never finished");
@@ -626,7 +626,7 @@ describe("round 4: the download wired in", () => {
     const BILLING_JS = (await import("../src/dash/billing.ts")).billingScript({ monthly: "$7 a month" });
     const state = { state: "trial", days_left: 62, used_bytes: 38 * 1024 * 1024, allowance_bytes: 104_857_600, removed_at: REMOVAL_DAY, trial_ends_at: TRIAL_END, manage: false };
     expect(await stripText(BILLING_JS, state)).toBe(
-      "Trial: 62 days left. You're using 38 MB of 100 MB. On 11 April 2027 your content is permanently removed unless you subscribe. You can download everything from your Account page.Subscribe",
+      "Trial: 62 days left. You're using 38 MB of 100 MB. On 11 April 2027 your content is permanently removed unless you subscribe. Your account is kept. You can download everything from your Account page.Subscribe",
     );
     // The Account page is a link to the download card.
     expect(await stripLinks(BILLING_JS, state)).toContain("/account#h-data");
@@ -691,7 +691,7 @@ describe("round 5", () => {
     s.at(at3(4, 14));
     const r = await sweep(s);
     expect(r.removalsFinished).toBe(1);
-    expect(await exists(s.deps, s.b.workspaceId)).toBe(false);
+    expect(await contentGone(s.deps, s.b.workspaceId)).toBe(true);
     expect((await billingProblems(s.deps)).count).toBe(0);
   });
 
@@ -706,7 +706,7 @@ describe("round 5", () => {
       expect((await sweep(s)).held).toBe(1);
     }
     expect(await audits(s.deps, s.a.workspaceId, "billing_checkout_paid_unlinked")).toHaveLength(1);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
   });
 
   it("L1: a download holds a removal at most 24 hours from its first hold; after that only one streaming at that moment holds", async () => {
@@ -730,7 +730,7 @@ describe("round 5", () => {
     expect((await sweep(s)).held).toBe(1);
     await s.deps.db.run("DELETE FROM rate_counter WHERE bucket = ? AND count = 2", [EXPORT_RUNNING_BUCKET]);
     expect((await sweep(s)).removalsFinished).toBe(1);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(false);
+    expect(await contentGone(s.deps, s.a.workspaceId)).toBe(true);
   });
 
   it("L3: the lock is renewed between passes of one long removal", async () => {
@@ -754,7 +754,7 @@ describe("round 5", () => {
     await sweep(s);
     expect(inner).not.toBeNull();
     expect(inner!.alreadyRunning).toBe(true);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(false);
+    expect(await contentGone(s.deps, s.a.workspaceId)).toBe(true);
   });
 
   it("5: a void Stripe refuses (4xx) holds the removal", async () => {
@@ -795,8 +795,8 @@ describe("a removal that only waits for upload addresses still landing (Plan 7a,
     );
     const subB = () => s.stripe.calls.filter((c) => c.path.includes("sub_B")).length;
     await sweep(s);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(false);
-    expect(await exists(s.deps, s.b.workspaceId)).toBe(true);
+    expect(await contentGone(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.b.workspaceId)).toBe(true);
     expect(removedKeys).toEqual([`m/${owner}/part-000.${claim}`]);
     expect(await audits(s.deps, s.b.workspaceId, "billing_removal_step")).toEqual([]);
     const afterFirst = subB();
@@ -804,11 +804,11 @@ describe("a removal that only waits for upload addresses still landing (Plan 7a,
     await sweep(s);
     expect(subB() - afterFirst).toBeLessThanOrEqual(1);
     expect(await audits(s.deps, s.b.workspaceId, "billing_removal_step")).toEqual([]);
-    expect(await exists(s.deps, s.b.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.b.workspaceId)).toBe(true);
     // A day later the window is long over: the next run finishes it.
     s.at(at3(4, 15));
     await sweep(s);
-    expect(await exists(s.deps, s.b.workspaceId)).toBe(false);
+    expect(await contentGone(s.deps, s.b.workspaceId)).toBe(true);
     expect(removedKeys).toEqual([`m/${owner}/part-000.${claim}`, `m/${owner}/part-000.${claim}`]);
   });
 });

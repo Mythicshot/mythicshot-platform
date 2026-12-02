@@ -43,7 +43,7 @@ export const SIGNUP_MAIL_WORDS = {
  */
 export const TRIAL_USED_MAIL_WORDS = {
   subject: "Your Mythicshot content is removed in 30 days",
-  first: (removed: string) => `This address had a free trial before, so your account started without one. On ${removed} your tours, images and clips are removed and your account is closed.`,
+  first: (removed: string) => `This address had a free trial before, so your account started without one. On ${removed} your tours, images and clips are removed.`,
 } as const;
 
 /** The sentences the two sign-up routes answer with, for the page to show as they are. */
