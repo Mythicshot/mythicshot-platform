@@ -449,7 +449,7 @@ describe("the summary", () => {
     expect(kept).toEqual(s);
     expect(JSON.stringify(kept)).not.toMatch(/d\/0|p\/0/);
     expect(Object.keys(kept).sort()).toEqual(
-      ["alreadyThere", "at", "calls", "changedKept", "copied", "event", "expired", "expiryDeferred", "failed", "failures", "finished", "heldBack", "ignored", "newlyMissing", "notInCopy", "orphanMarkers", "reappeared", "released", "restoreFailed", "restored", "skipped", "suspicious", "vanished"].sort(),
+      ["alreadyThere", "at", "calls", "changedKept", "copied", "event", "expired", "expiryDeferred", "failed", "failures", "finished", "heldBack", "ignored", "newlyMissing", "notInCopy", "orphanMarkers", "reappeared", "released", "restoreFailed", "restored", "skipped", "suspicious", "vanished", "accounted", "receiptsRead", "receiptsRefused", "receiptsFailed", "waitingForReceipts"].sort(),
     );
   });
 
