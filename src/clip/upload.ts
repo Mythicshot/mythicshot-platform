@@ -200,7 +200,14 @@ export async function upload(api: Api, input: UploadInput, opts: UploadOptions =
     } catch {
       why = "failed";
     }
-    if (why !== null) return stop(why);
+    // Its own reasons, signed out or the terms waiting, included: what this run made is still given up if a
+    // delete can be sent (one that fails is left to the site's sweep).
+    if (why !== null) {
+      await giveUp(rid);
+      return fail(why);
+    }
+    // A Cancel pressed while it was asked (its read may take a while) is taken before the commit.
+    if (cancelled()) return stop("cancelled");
   }
   opts.committing?.();
   let done: Answer | null = null;

@@ -643,4 +643,33 @@ describe("the clip editor's script against a stand-in page", () => {
     expect(p.calls.api).toContain(`DELETE /api/v1/media/${created}`);
     expect(p.$("ce-message").textContent).toBe(SEND_FAILED.changed);
   });
+
+  it("Cancel while the clip is read once more right before the commit: no commit, the new clip given up, the page says cancelled", async () => {
+    let reads = 0;
+    let release: () => void = () => {};
+    const created = `med_${"c".repeat(24)}`;
+    const p = page({
+      api: (method, path) => {
+        if (method === "GET" && path === `/api/v1/media/${ID}` && reads++ === 2) {
+          return new Promise<Answer>((r) => (release = () => r({ status: 200, data: { id: ID, kind: "clip", content_type: "video/mp4", title: "Clip", access: "public", last_replace: null }, retryAfter: null })));
+        }
+        if (method === "POST" && path === "/api/v1/media") return { status: 201, data: { id: created }, retryAfter: null };
+        if (method === "PUT" || method === "DELETE") return { status: 204, data: null, retryAfter: null };
+        return null;
+      },
+    });
+    await settle();
+    p.$("ce-save-new").click();
+    await settle();
+    p.lastWorker().say(made);
+    await settle(40);
+    // Every part is sent and the check before the commit is under way: Cancel, then it answers.
+    expect(p.$("ce-cancel").disabled).toBe(false);
+    p.$("ce-cancel").click();
+    release();
+    await settle(60);
+    expect(p.calls.api.some((c) => c.endsWith("/commit"))).toBe(false);
+    expect(p.calls.api).toContain(`DELETE /api/v1/media/${created}`);
+    expect(p.$("ce-message").textContent).toBe(TEXT.cancelled);
+  });
 });

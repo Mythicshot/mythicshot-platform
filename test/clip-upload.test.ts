@@ -408,4 +408,24 @@ describe("sending the image editor's new picture", () => {
       expect(u.leftovers()).toBe(0);
     }
   });
+
+  it("a Cancel pressed during the pre-commit check is taken: no commit, nothing left, cancelled", async () => {
+    for (const inp of [input("new"), image("new", null)]) {
+      const s = site();
+      let cancel = false;
+      const r = await upload(s.api, inp, { ...fast, cancelled: () => cancel, beforeCommit: async () => ((cancel = true), null) });
+      expect(r, inp.kind).toMatchObject({ ok: false, reason: "cancelled" });
+      expect(s.log.some((l) => l.endsWith("/commit")), inp.kind).toBe(false);
+      expect(s.leftovers(), inp.kind).toBe(0);
+    }
+  });
+
+  it("a pre-commit check that ends signed out or held by the terms still tries to give the new item up", async () => {
+    for (const why of ["signed_out", "terms"] as const) {
+      const s = site();
+      expect(await upload(s.api, input("new"), { ...fast, beforeCommit: async () => why }), why).toMatchObject({ ok: false, reason: why });
+      expect(s.log.some((l) => l.startsWith("DELETE")), why).toBe(true);
+      expect(s.leftovers(), why).toBe(0);
+    }
+  });
 });

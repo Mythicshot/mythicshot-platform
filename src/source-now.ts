@@ -40,8 +40,15 @@ export async function readSource(get: () => Promise<Answer>): Promise<{ ok: true
   return { ok: true, item: a.data as SourceFields };
 }
 
-/** Right before a new item's commit: still the version opened, and no narrower than the access chosen for it. */
+/** How wide each setting of who may view an item is: anyone with the link, then the listed people, then the owner alone. */
+const WIDTH: Readonly<Record<string, number>> = { public: 3, people: 2, me: 1 };
+
+/**
+ * Right before a new item's commit: still the version opened, and the item's access now at least as
+ * wide as the access chosen for the copy (a copy is never wider than its source: people to me passes,
+ * me to people or public, people to public, does not).
+ */
 export function stillSource(opened: Pick<SourceFields, "last_replace">, chosenAccess: string, now: SourceFields): boolean {
-  const src = sourceNow(opened, now);
-  return src.ok && (chosenAccess !== "public" || src.access === "public");
+  if ((now.last_replace ?? null) !== (opened.last_replace ?? null)) return false;
+  return (WIDTH[now.access] ?? 0) >= (WIDTH[chosenAccess] ?? Infinity);
 }

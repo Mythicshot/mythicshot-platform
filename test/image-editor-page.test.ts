@@ -268,12 +268,22 @@ describe("reading the item again before a new one is sent (both editors)", () =>
     expect(await readSource(() => Promise.reject(new TypeError("network")))).toEqual({ ok: false, reason: "failed" });
   });
 
-  it("right before the commit: still the version opened, and never narrowed below the access chosen", () => {
+  it("right before the commit: still the version opened, and the source now at least as wide as the copy (all nine)", () => {
     const opened = { last_replace: null };
-    expect(stillSource(opened, "public", { last_replace: null, access: "public", title: "A" })).toBe(true);
+    const width = { public: 3, people: 2, me: 1 } as const;
+    for (const now of ["public", "people", "me"] as const) {
+      for (const chosen of ["public", "people", "me"] as const) {
+        expect(stillSource(opened, chosen, { last_replace: null, access: now, title: "A" }), `${now} -> ${chosen}`).toBe(width[now] >= width[chosen]);
+      }
+    }
+    // The nine, spelled out: the copy may only be as wide or narrower.
+    expect(stillSource(opened, "me", { last_replace: null, access: "people", title: "A" })).toBe(true);
+    expect(stillSource(opened, "people", { last_replace: null, access: "me", title: "A" })).toBe(false);
     expect(stillSource(opened, "public", { last_replace: null, access: "people", title: "A" })).toBe(false);
-    expect(stillSource(opened, "me", { last_replace: null, access: "public", title: "A" })).toBe(true);
-    expect(stillSource(opened, "me", { last_replace: ID("2"), access: "me", title: "A" })).toBe(false);
+    // Another version, or an access this does not know: never.
+    expect(stillSource(opened, "me", { last_replace: ID("2"), access: "public", title: "A" })).toBe(false);
+    expect(stillSource(opened, "me", { last_replace: null, access: "odd", title: "A" })).toBe(false);
+    expect(stillSource(opened, "odd", { last_replace: null, access: "public", title: "A" })).toBe(false);
   });
 });
 

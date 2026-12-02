@@ -147,10 +147,18 @@ function openInWorker(blob: Blob): Promise<void> {
       resolve();
     };
     const timer = setTimeout(() => {
-      // No answer: nothing of the clip opened before is kept (its length and bounds are not this one's).
+      // No answer: nothing of the clip opened before is kept (its length and bounds are not this one's), and the
+      // page says the browser stopped, with its way to start again: a fresh worker, the clip opened once more.
       w.removeEventListener("message", on);
       info = null;
       problem = undefined;
+      say(MAKE_FAILED.codec, () => {
+        void (async () => {
+          support = await newWorker();
+          if (file !== null) await openInWorker(file);
+          render();
+        })();
+      });
       resolve();
     }, PROBE_MS);
     w.addEventListener("message", on);
