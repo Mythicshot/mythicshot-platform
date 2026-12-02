@@ -15,6 +15,7 @@ import {
   RECEIPT_KEYS_AT_MOST,
   RECEIPT_PREFIX,
   RECEIPTS_PER_FLUSH,
+  SMALL_FLUSH_KEYS,
   ReceiptedObjects,
   ReceiptedStore,
   SAFETY_MARKER_KEY,
@@ -77,10 +78,40 @@ describe("deletion receipts, the app's side", () => {
     expect(all[0].key).toMatch(/^r2-check\/deleted\/2026-12-01\/1796119200000-[0-9a-f]{16}\.json$/);
     expect(all[0].body).toEqual({ v: 1, at: "2026-12-01T10:00:00.000Z", private: [await keyPrefix("u/a/step-001.png")], public: [await keyPrefix("p/t/a.png"), await keyPrefix("p/t/b.png")] });
     expect(all[0].metadata).toEqual({ p: await keyPrefix("u/a/step-001.png"), q: (await keyPrefix("p/t/a.png")) + (await keyPrefix("p/t/b.png")) });
+    // A receipt of one side has no empty field for the other.
+    const one = memory([], "private");
+    const r1 = new BufferedLog(one, ALWAYS_PRESENT);
+    r1.record("public", ["p/only"]);
+    await r1.flush();
+    expect(receiptsIn(one)[0].metadata).toEqual({ q: await keyPrefix("p/only") });
     // No key, nothing of a workspace: 16 hex characters of a hash each.
     expect(JSON.stringify(all[0])).not.toContain("p/t/a.png");
     await rec.flush();
     expect(receiptsIn(priv)).toHaveLength(1);
+  });
+
+  it("a modest flush is written in metadata-sized receipts, every one taken from a listing; a larger one in few large ones; no empty metadata field", async () => {
+    const priv = memory([], "private");
+    const rec = new BufferedLog(priv, ALWAYS_PRESENT);
+    rec.record("private", Array.from({ length: SMALL_FLUSH_KEYS }, (_, i) => `u/s/step-${i}.png`));
+    await rec.flush();
+    const small = receiptsIn(priv);
+    expect(small.map((r) => r.body.private.length)).toEqual([120, 120, 120, 120, 120]);
+    for (const r of small) expect(r.metadata).toEqual({ p: r.body.private.join("") });
+    const big = memory([], "private");
+    const r2 = new BufferedLog(big, ALWAYS_PRESENT);
+    r2.record("public", Array.from({ length: SMALL_FLUSH_KEYS + 1 }, (_, i) => `p/b${i}`));
+    await r2.flush();
+    expect(receiptsIn(big).map((r) => [r.body.public.length, r.metadata])).toEqual([[SMALL_FLUSH_KEYS + 1, undefined]]);
+  });
+
+  it("a busy moment on the Node target never merges into one huge receipt: past SMALL_FLUSH_KEYS it is written at once", async () => {
+    const priv = memory([], "private");
+    const rec = new DebouncedLog(priv, ALWAYS_PRESENT);
+    rec.record("private", Array.from({ length: SMALL_FLUSH_KEYS }, (_, i) => `u/n/step-${i}.png`));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(receiptsIn(priv).length).toBeGreaterThan(0);
+    expect(rec.waiting).toBe(0);
   });
 
   it("a delete that fails notes nothing", async () => {
@@ -97,6 +128,7 @@ describe("deletion receipts, the app's side", () => {
     const priv = memory(log, "private");
     const rec = new BufferedLog(priv, ALWAYS_PRESENT);
     for (let page = 0; page < 3; page++) rec.record("private", Array.from({ length: 1000 }, (_, i) => `u/p${page}/step-${i}.png`));
+    // 3,000 keys: past SMALL_FLUSH_KEYS, so one large receipt.
     log.length = 0;
     await rec.flush();
     expect(log).toEqual(["private.put receipt"]);

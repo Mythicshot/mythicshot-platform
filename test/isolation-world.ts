@@ -470,7 +470,7 @@ async function side(deps: Deps, name: string, base: number, fill: number, admin:
   ]);
   // A low storage mail, as a check records it (migration 0026): the same for it.
   await deps.db.run("INSERT INTO storage_mail (workspace_id, stage, email_sha256, claimed_at, sent_at) VALUES (?, 80, ?, ?, ?)", [workspaceId, "cd".repeat(32), deps.now(), deps.now()]);
-  await deps.db.run("INSERT INTO item_deletion (workspace_id, at, kind, by_token) VALUES (?, ?, 'tour', NULL)", [workspaceId, deps.now()]);
+  await deps.db.run("INSERT INTO item_deletion (workspace_id, at, kind, item_id, by_token) VALUES (?, ?, 'tour', ?, NULL)", [workspaceId, deps.now(), `tour_deleted_${workspaceId}`]);
   await deps.db.run("INSERT INTO deletion_notice (workspace_id, sent_at) VALUES (?, ?)", [workspaceId, deps.now()]);
   // An upload address handed out for the step the open upload still waits for (step 2), as the address
   // request writes it (migration 0034, src/steps-direct.ts): the same for it. The world's deps have no

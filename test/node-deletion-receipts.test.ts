@@ -35,6 +35,10 @@ describe("deletion receipts on the Node target", () => {
     await stores.pub.delete(["p/t/a.png"]);
     await flushNodeReceipts();
     expect(x.receipts()).toEqual([expect.objectContaining({ private: [], public: [await keyPrefix("p/t/a.png")] })]);
+    // Its prefixes went as S3 custom metadata (x-amz-meta-q), which R2 gives the copy program as customMetadata;
+    // no empty field for the private side.
+    const stored = [...x.st.buckets.get(x.priv)!.entries()].find(([k]) => k.startsWith(RECEIPT_PREFIX))![1];
+    expect(stored.metadata).toEqual({ q: await keyPrefix("p/t/a.png") });
     expect(x.st.buckets.get(x.pub)?.has("p/t/a.png")).toBe(false);
     // The listing the admin tools use is kept.
     expect(await stores.drafts.keys()).toEqual(expect.arrayContaining([expect.stringMatching(/^r2-check\/deleted\//)]));

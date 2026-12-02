@@ -87,18 +87,68 @@ describe("deletion receipts", () => {
     expect(accounted.filter(Boolean).length).toBe(10);
   });
 
-  it("a receipt for a file still there is forgotten when the walk finds it: a later delete without one is unaccounted (the safe direction)", async () => {
+  it("a receipt for a file still there is forgotten when a later run's walk finds it: a delete after that without one is unaccounted (the safe direction)", async () => {
     const keys = await seedCopied(20);
     await writeReceipt(base + 1000, { private: keys.slice(0, 12) });
     let runs = await runToEnd(b, { now: () => base + DAY });
     expect((await markers()).length).toBe(0);
     expect(await receipts()).toEqual([]);
+    // Not in the run that read it; in a later pass, which finds the files there.
+    await runToEnd(b, { now: () => base + DAY + 3_600_000 });
     await b.livePrivate.delete(keys.slice(0, 12));
     runs = await runToEnd(b, { now: () => base + 2 * DAY });
     // 12 unaccounted of 20 copies: over the allowance of 10, held.
     expect(heldIn(runs)).toBe(true);
     expect((await markers()).length).toBe(0);
   });
+
+  it("a prefix read in this run is never forgotten in it: a file deleted just as its receipt is read stays accounted", async () => {
+    const keys = await seedCopied(20);
+    // The receipt is there before the run; the file goes only after the walk has passed it.
+    await writeReceipt(base + 1000, { private: keys.slice(0, 12) });
+    await runToEnd(b, { now: () => base + DAY });
+    await b.livePrivate.delete(keys.slice(0, 12));
+    const runs = await runToEnd(b, { now: () => base + DAY + 60_000 });
+    expect(heldIn(runs)).toBe(false);
+    expect((await markers()).length).toBe(12);
+  });
+
+  it("a save of the kept prefixes that fails is counted with the receipts' failures and never fails the run", async () => {
+    const keys = await seedCopied(20);
+    await writeReceipt(base + 1000, { private: keys.slice(0, 3) });
+    const w = wrapped(b, {
+      before: (bucket, method, key) => {
+        if (bucket === "copy" && method === "put" && key === ACCOUNTED_KEY) throw new Error("storage refused");
+      },
+    });
+    const r = await runSafetyCopy(w.buckets, DEFAULTS, () => base + DAY);
+    expect(r.outcome).toBe("ran");
+    if (r.outcome !== "ran") return;
+    expect(r.summary.failed).toBe(0);
+    expect(r.summary.receiptsFailed).toBeGreaterThan(0);
+    expect(r.leaseLost).toBe(false);
+  });
+
+  it("over a thousand large receipts at the oldest end never starve the small ones behind them", async () => {
+    const keys = await seedCopied(40);
+    for (let i = 0; i < 1010; i++) await writeReceipt(base + i, { public: [`p/large-${i}`] }, { noMetadata: true });
+    for (let i = 0; i < 30; i++) await writeReceipt(base + 5000 + i, { private: [keys[i]] });
+    await b.livePrivate.delete(keys.slice(0, 30));
+    let small = -1;
+    for (let r = 0; r < 3; r++) {
+      await runOnce(b, { now: () => base + DAY + r * 3_600_000 });
+      const left = (await Promise.all((await receipts()).map(async (k) => (await b.livePrivate.head(k))?.customMetadata?.p !== undefined))).filter(Boolean).length;
+      if (left === 0) {
+        small = r;
+        break;
+      }
+    }
+    expect(small).toBeGreaterThanOrEqual(0);
+    // Within a few hourly runs: each lists on from where the last stopped.
+    expect(small).toBeLessThanOrEqual(2);
+    // The large ones wait, read a few a run.
+    expect((await receipts()).length).toBeGreaterThan(900);
+  }, 300_000);
 
   it("a re-created key whose receipt was already used is unaccounted when it is lost again", async () => {
     const keys = await seedCopied(20);

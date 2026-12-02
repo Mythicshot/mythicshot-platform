@@ -5,7 +5,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { readTarget, work } from "../src/account-removal.ts";
-import { NOTICE_AT_LEAST, NOTICE_CALLS, noticeDue } from "../src/deletion-notice.ts";
+import { NOTICE_AT_LEAST, NOTICE_CALLS, noticeDue, supportContactFrom } from "../src/deletion-notice.ts";
+import { scheduledParts } from "../src/scheduled.ts";
 import { deletionNoticeMail } from "../src/mail.ts";
 import type { Deps } from "../src/ports.ts";
 import { send } from "./bundle.ts";
@@ -101,6 +102,8 @@ describe("the deletion notice", () => {
     const ids = await makeTours(m.deps, a.workspaceId, 15);
     const items: string[] = [];
     for (let i = 0; i < 5; i++) items.push((await startItem(m.deps, a.token, IMAGE)).id);
+    // Online items, as a finished upload leaves them (the cancel of one still uploading is not counted).
+    await m.deps.db.run("UPDATE media SET state = 'online' WHERE workspace_id = ?", [a.workspaceId]);
     for (const id of ids) expect((await delTour(m.deps, id, { headers: s.headers })).status).toBe(200);
     for (const id of items) expect((await deleteItem(m.deps, a.token, id)).status).toBe(204);
     expect(m.mail.sent).toHaveLength(1);
@@ -161,7 +164,7 @@ describe("the deletion notice", () => {
     const ids = await makeTours(m.deps, a.workspaceId, 10);
     for (const id of ids.slice(0, 3)) await delTour(m.deps, id, { token: a.token });
     expect(await rows(m.deps, a.workspaceId)).toBe(3);
-    await m.deps.db.run("INSERT INTO deletion_notice (workspace_id, sent_at) VALUES (?, ?)", [a.workspaceId, T0]);
+    await m.deps.db.run("INSERT INTO deletion_notice (workspace_id, sent_at) VALUES (?, ?) ON CONFLICT (workspace_id) DO NOTHING", [a.workspaceId, T0]);
     await m.deps.db.run("UPDATE user SET status = 'disabled' WHERE id = ?", [a.userId]);
     await m.deps.db.run("INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at) VALUES (?, ?, ?, 0, ?)", [a.userId, a.workspaceId, admin.userId, T0]);
     let out = "more";
@@ -184,9 +187,53 @@ describe("the deletion notice", () => {
     expect(NOTICE_CALLS).toBe(7);
   });
 
-  it("names several computers by their count, and an address for Connections when the site has one", () => {
+  it("names several computers by their count, the address of Connections when the site has one, and SUPPORT_CONTACT when it is set", () => {
     const mail = deletionNoticeMail("o@example.test", { count: 31, from: T0, until: T0 + 40 * 60_000, sessions: false, computers: ["a", "b"] }, "https://app.example.test");
     expect(mail.text).toContain("31 items were deleted from your account between 15 Jan 2027 at 10:00 UTC and 15 Jan 2027 at 10:40 UTC, from 2 connected computers.");
-    expect(mail.text).toContain("If it was not: sign in, open Connections and disconnect any computer you do not know:\n\nhttps://app.example.test/connections\n");
+    expect(mail.text.endsWith("If it was not: sign in, open Connections (https://app.example.test/connections) and disconnect any computer you do not know.\n")).toBe(true);
+    const withSupport = deletionNoticeMail("o@example.test", { count: 20, from: T0, until: T0, sessions: true, computers: [] }, null, supportContactFrom(" support@example.com "));
+    expect(withSupport.text.endsWith("If it was not: sign in, open Connections and disconnect any computer you do not know, then write to support@example.com.\n")).toBe(true);
+    expect(supportContactFrom("https://help.example.com/x")).toBe("https://help.example.com/x");
+    for (const bad of ["", "not an address", "http://help.example.com", "a@b c", "javascript:alert(1)"]) expect(supportContactFrom(bad), bad).toBeNull();
+  });
+
+  it("the site's SUPPORT_CONTACT ends the notice with who to write to", async () => {
+    const m = await setup();
+    m.deps.config = { ...m.deps.config, supportContact: "support@example.com" };
+    const a = await seedAccount(m.deps);
+    for (const id of await makeTours(m.deps, a.workspaceId, 20)) await delTour(m.deps, id, { token: a.token });
+    expect(m.mail.sent[0].text).toContain(", then write to support@example.com.");
+  });
+
+  it("a notice that cannot go is claimed for the day first: 500 deletes past the site's cap are one audit row, not hundreds", async () => {
+    const m = await setup();
+    const a = await seedAccount(m.deps);
+    // The site's cap of notices this hour is used up.
+    await m.deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES ('deletion_mail_site', 'site', ?, 30)", [T0 - (T0 % HOUR)]);
+    for (const id of await makeTours(m.deps, a.workspaceId, 500)) await delTour(m.deps, id, { token: a.token });
+    expect(m.mail.sent).toEqual([]);
+    const audit = await m.deps.db.all<{ detail: string }>("SELECT detail FROM audit WHERE event = 'deletion_notice_not_sent'");
+    expect(audit.map((x) => JSON.parse(x.detail).reason)).toEqual(["limit_site"]);
+  }, 300_000);
+
+  it("an item is counted once: two DELETEs of it at the same moment, and a cancelled upload not at all", async () => {
+    const m = await setup();
+    const a = await seedAccount(m.deps);
+    const online = (await startItem(m.deps, a.token, IMAGE)).id;
+    await m.deps.db.run("UPDATE media SET state = 'online' WHERE id = ?", [online]);
+    await Promise.all([deleteItem(m.deps, a.token, online), deleteItem(m.deps, a.token, online)]);
+    expect(await rows(m.deps, a.workspaceId)).toBe(1);
+    const uploading = (await startItem(m.deps, a.token, IMAGE)).id;
+    expect((await deleteItem(m.deps, a.token, uploading)).status).toBe(204);
+    expect(await rows(m.deps, a.workspaceId)).toBe(1);
+  });
+
+  it("the scheduled storage step removes the rows older than a day, of every workspace", async () => {
+    const m = await setup();
+    const a = await seedAccount(m.deps);
+    const b = await seedAccount(m.deps);
+    await m.deps.db.run("INSERT INTO item_deletion (workspace_id, at, kind, item_id, by_token) VALUES (?, ?, 'tour', 'tour_a', NULL), (?, ?, 'tour', 'tour_b', NULL), (?, ?, 'tour', 'tour_c', NULL)", [a.workspaceId, T0 - 2 * 24 * HOUR, b.workspaceId, T0 - 25 * HOUR, b.workspaceId, T0 - HOUR]);
+    await scheduledParts(m.deps, { removalSetting: undefined, operatorTo: null, billingSweep: false }, () => {}, () => {}).storage();
+    expect(await m.deps.db.all("SELECT item_id FROM item_deletion ORDER BY item_id")).toEqual([{ item_id: "tour_c" }]);
   });
 });

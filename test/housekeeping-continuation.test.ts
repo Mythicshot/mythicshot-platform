@@ -1,14 +1,21 @@
-// The scheduled continuation of work a client or an admin left unfinished (src/tours.ts,
-// src/account-removal.ts, run by the storage step of src/scheduled.ts): a tour deletion whose files
-// wait for a DELETE nobody sends again, and an account removal an admin started and left. Without it
-// the kept-past-time check would mail about a state the code itself causes. Both runtimes.
+// The scheduled continuation of tour deletions their client left unfinished (src/tours.ts, run by the
+// storage step of src/scheduled.ts): it only removes files whose rows the member's own delete already
+// removed, so it takes no decision. An account removal an admin started is never continued by a timer
+// (its route's guards, Stripe's step and its undo are the admin's): it is reported by kept-past-time.
+// Both runtimes.
 import { describe, expect, it } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
-import { ABANDONED_REMOVAL_MS, removalHousekeeping } from "../src/account-removal.ts";
 import { metered } from "../src/budget.ts";
+import { keptPastTimeCheck } from "../src/monitor-checks.ts";
+import { OVERDUE_LINES } from "../src/monitor-mail.ts";
+import { runMonitor } from "../src/monitor.ts";
+import { scheduledParts } from "../src/scheduled.ts";
 import { ABANDONED_DELETION_MS, tourDeletionHousekeeping } from "../src/tours.ts";
 import type { Deps } from "../src/ports.ts";
+import { send } from "./bundle.ts";
+import { sessionOf, withBilling } from "./fake-stripe.ts";
 
+const HOUR = 3_600_000;
 const T0 = Date.parse("2027-01-15T10:00:00Z");
 
 async function setup() {
@@ -39,34 +46,42 @@ describe("the scheduled continuation of unfinished deletions", () => {
     expect(await m.deps.db.first("SELECT 1 FROM tour_deletion WHERE tour_id = ?", [tour])).toBeNull();
   });
 
-  it("an account removal an admin started and left is gone on with in the admin's name; the sweep's own and a stopped one are not", async () => {
+  it("an admin's account removal is never touched by a scheduled step, even with billing on and Stripe failing; undo still works an hour later; kept-past-time reports it", async () => {
     const m = await setup();
+    const stripe = withBilling(m.deps);
+    stripe.call = async () => {
+      throw new Error("stripe down");
+    };
     const admin = await seedAccount(m.deps, { admin: true });
     const a = await seedAccount(m.deps);
+    await m.deps.db.run("UPDATE workspace SET stripe_customer_id = 'cus_x', stripe_subscription_id = 'sub_x', subscription_status = 'active' WHERE id = ?", [a.workspaceId]);
     await m.deps.db.run("UPDATE user SET status = 'disabled' WHERE id = ?", [a.userId]);
     await m.deps.db.run("INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at) VALUES (?, ?, ?, 0, ?)", [a.userId, a.workspaceId, admin.userId, T0]);
-    expect(await removalHousekeeping(m.deps, () => 0)).toBeNull();
-    m.tick(ABANDONED_REMOVAL_MS + 1);
-    let out: string | null = "more";
-    for (let i = 0; i < 10 && out === "more"; i++) {
-      const meter = metered(m.deps);
-      out = await removalHousekeeping(meter.deps, meter.calls);
-      expect(meter.calls()).toBeLessThanOrEqual(40);
-    }
-    expect(out).toBe("deleted");
-    expect(await m.deps.db.first("SELECT 1 FROM workspace WHERE id = ?", [a.workspaceId])).toBeNull();
-    // The billing sweep's removal goes on in the sweep; a stopped one waits for the admin.
-    const b = await seedAccount(m.deps);
-    await m.deps.db.run("UPDATE user SET status = 'disabled' WHERE id = ?", [b.userId]);
-    await m.deps.db.run("INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at, stopped_at) VALUES (?, ?, ?, 0, ?, ?)", [b.userId, b.workspaceId, admin.userId, T0, T0]);
-    expect(await removalHousekeeping(m.deps, () => 0)).toBeNull();
-    expect(await m.deps.db.first("SELECT 1 FROM workspace WHERE id = ?", [b.workspaceId])).not.toBeNull();
+    m.tick(3 * HOUR);
+    const parts = scheduledParts(m.deps, { removalSetting: "on", operatorTo: null, billingSweep: true }, () => {}, () => {});
+    await parts.storage().catch(() => null);
+    await parts.billing().catch(() => null);
+    const rec = await m.deps.db.first<{ work_started_at: number | null }>("SELECT work_started_at FROM account_removal WHERE user_id = ?", [a.userId]);
+    expect(rec).toEqual({ work_started_at: null });
+    expect(await m.deps.db.first("SELECT 1 FROM workspace WHERE id = ?", [a.workspaceId])).not.toBeNull();
+    // Past 48 hours: reported, never continued.
+    m.tick(48 * HOUR);
+    await runMonitor(m.deps, { operatorTo: null, store: "disk", checks: [keptPastTimeCheck], billingRemoval: true });
+    const r = await m.deps.db.first<{ text: string }>("SELECT text FROM monitor_check WHERE name = 'kept-past-time'");
+    expect(r?.text).toContain(OVERDUE_LINES.removals(1));
+    expect(r?.text).toContain("finish or undo it on the Admin page's account list");
+    // An hour after the last scheduled step, the admin can still undo it.
+    m.tick(HOUR);
+    const s = await sessionOf(m.deps, admin.userId);
+    const undo = await send(m.deps, "POST", `/api/v1/admin/accounts/${a.userId}/undo-removal`, { headers: s.headers });
+    expect(undo.status).toBeLessThan(300);
+    expect(await m.deps.db.first("SELECT 1 FROM account_removal WHERE user_id = ?", [a.userId])).toBeNull();
   });
 
-  it("the scheduled storage step runs both", async () => {
-    const files = import.meta.glob("../src/scheduled.ts", { query: "?raw", import: "default" });
-    const text = (await files["../src/scheduled.ts"]()) as string;
-    expect(text).toContain("await tourDeletionHousekeeping(meter.deps");
-    expect(text).toContain("await removalHousekeeping(meter.deps");
+  it("the scheduled steps run the tour deletions' continuation and no removal's", async () => {
+    const files = import.meta.glob(["../src/scheduled.ts", "../src/node/admin.ts", "../src/account-removal.ts"], { query: "?raw", import: "default" });
+    const text = async (p: string) => (await files[p]()) as string;
+    expect(await text("../src/scheduled.ts")).toContain("await tourDeletionHousekeeping(meter.deps");
+    for (const p of ["../src/scheduled.ts", "../src/node/admin.ts", "../src/account-removal.ts"]) expect(await text(p)).not.toContain("removalHousekeeping");
   });
 });
