@@ -740,7 +740,7 @@ describe("the workspace's tokens", () => {
         { id: setupId, name: "First token", created_at: NOW, last_used_at: null, kind: "setup", expires_at: null, expired: false },
       ],
       // One computer connected (the setup token is none), and no limit on a site without billing (test/connection-limit.test.ts).
-      computers: { connected: 1, limit: null },
+      computers: { connected: 1, held: 0, limit: null },
     });
     const hashes = await deps.db.all<{ hash: string }>("SELECT hash FROM api_token");
     for (const text of [token, token.slice(3), token.slice(3, 11), a.token.slice(3, 11), ...hashes.map((h) => h.hash.slice(0, 16))]) expect(list.text).not.toContain(text);

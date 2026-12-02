@@ -110,14 +110,25 @@ describe("the account menu in the bar", () => {
     }
   });
 
-  it("Enter, Space and ArrowDown open on the first item, ArrowUp on the last; the arrows, Home and End move round", async () => {
-    for (const [key, first] of [["Enter", "Account"], [" ", "Account"], ["ArrowDown", "Account"], ["ArrowUp", "Sign out"]] as const) {
+  it("ArrowDown opens on the first item and ArrowUp on the last; Enter and Space are left to the button's own click, which opens on the first; the arrows, Home and End move round", async () => {
+    for (const [key, first] of [["ArrowDown", "Account"], ["ArrowUp", "Sign out"]] as const) {
       const t = openPage({ "GET /api/v1/session": session({ help_url: HELP }) });
       await t.settle();
       const ev = t.$("dash-user-button").dispatch("keydown", { key });
       expect(ev.defaultPrevented, key).toBe(true);
       expect(t.open(), key).toBe(true);
       expect(t.doc.activeElement?.textContent, key).toBe(first);
+    }
+    // Enter and Space on the button do nothing of their own (no browser can open and then close the
+    // menu on one press): the browser turns them into the button's click, which opens on the first item.
+    for (const key of ["Enter", " "]) {
+      const t = openPage({ "GET /api/v1/session": session({ help_url: HELP }) });
+      await t.settle();
+      const button = t.$("dash-user-button");
+      const ev = button.dispatch("keydown", { key });
+      expect([ev.defaultPrevented, t.open()], key).toEqual([false, false]);
+      button.click();
+      expect([t.open(), t.doc.activeElement?.textContent], key).toEqual([true, "Account"]);
     }
     const t = openPage({ "GET /api/v1/session": session({ help_url: HELP }) });
     await t.settle();
@@ -174,5 +185,21 @@ describe("the account menu in the bar", () => {
     await t.settle();
     expect(t.left()).toBe(null);
     expect(t.$("dash-load").textContent).toBe("Something went wrong. Try again in a moment.");
+  });
+});
+
+describe("the account menu's markup", () => {
+  it("is exactly this block in every dashboard page, between the tabs and the end of the bar", () => {
+    const BLOCK = `  <div class="who" id="dash-who">
+    <button type="button" class="who-button" id="dash-user-button" aria-haspopup="menu" aria-expanded="false" aria-controls="dash-menu" hidden><span class="who-name" id="dash-user"></span><span class="who-chevron" aria-hidden="true"></span></button>
+    <ul class="who-menu" id="dash-menu" role="menu" aria-labelledby="dash-user-button" hidden>
+      <li role="none"><a role="menuitem" tabindex="-1" id="dash-menu-account" href="/account">Account</a></li>
+      <li role="none" id="dash-menu-help-item" hidden><a role="menuitem" tabindex="-1" id="dash-menu-help" target="_blank" rel="noopener noreferrer">Help</a></li>
+      <li role="none"><button type="button" role="menuitem" tabindex="-1" id="dash-menu-signout">Sign out</button></li>
+    </ul>
+  </div>
+</header>`;
+    expect(PAGE.split(BLOCK)).toHaveLength(2);
+    expect(PAGE.indexOf("</nav>")).toBeLessThan(PAGE.indexOf(BLOCK));
   });
 });

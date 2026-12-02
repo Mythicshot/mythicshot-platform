@@ -1512,31 +1512,31 @@ describe("the Connections page: when a connection expires (Plan 2j)", () => {
 });
 
 describe("the Connections page: the limit on connected computers", () => {
-  const COUNT = (n: number) => `${n} of 3 computers connected`;
-  const AT_LIMIT = "This workspace has the most computers its plan allows. Disconnect one below before you connect another.";
-  const REFUSED = "This workspace already has 3 computers connected, the most its plan allows. Disconnect one below, then press Continue again. The code works until it expires.";
-  const withCount = (connected: number, limit: number | null): Answer => ({ status: 200, json: { tokens: MOCKUP, computers: { connected, limit } } });
+  const AT_LIMIT = "This workspace has reached the most computers its plan allows, counting any still connecting. Disconnect one below before you connect another.";
+  const REFUSED = "This workspace has reached the most computers its plan allows, counting any that are still connecting. Disconnect one below, or wait a minute, then press Continue again. The code works until it expires. If this computer is already in the list, disconnect its old entry first.";
+  const withCount = (connected: number, limit: number | null, held = 0): Answer => ({ status: 200, json: { tokens: MOCKUP, computers: { connected, held, limit } } });
 
-  it("shows how many computers are connected of the plan's limit, and nothing more under it", async () => {
+  it("shows how many computers are connected of the plan's limit, and those still connecting, and nothing more under it", async () => {
     const tab = openPage(standard({ "GET /api/v1/tokens": withCount(2, 3) }));
     await tab.settle();
-    expect([tab.$("connect-count").shown, tab.$("connect-count").textContent]).toEqual([true, COUNT(2)]);
+    expect([tab.$("connect-count").shown, tab.$("connect-count").textContent]).toEqual([true, "2 of 3 computers connected"]);
     expect(tab.$("connect-full").shown).toBe(false);
+    const held = openPage(standard({ "GET /api/v1/tokens": withCount(1, 3, 1) }));
+    await held.settle();
+    expect([held.$("connect-count").textContent, held.$("connect-full").shown]).toEqual(["1 of 3 computers connected, 1 still connecting", false]);
   });
 
-  it("at the limit says so before a code is typed; Continue still works, as the server decides", async () => {
-    const tab = openPage(standard({ "GET /api/v1/tokens": withCount(3, 3) }));
-    await tab.settle();
-    expect([tab.$("connect-count").textContent, tab.$("connect-full").shown, tab.$("connect-full").textContent]).toEqual([COUNT(3), true, AT_LIMIT]);
-    expect(tab.$("connect-go").disabled).toBe(false);
-    // Over it (a workspace that had more before the limit), the same.
-    const over = openPage(standard({ "GET /api/v1/tokens": withCount(5, 3) }));
-    await over.settle();
-    expect([over.$("connect-count").textContent, over.$("connect-full").shown]).toEqual(["5 of 3 computers connected", true]);
+  it("at the limit, counting those still connecting, says so before a code is typed; Continue still works, as the server decides", async () => {
+    for (const [connected, held, line] of [[3, 0, "3 of 3 computers connected"], [2, 1, "2 of 3 computers connected, 1 still connecting"], [5, 0, "5 of 3 computers connected"], [1, 2, "1 of 3 computers connected, 2 still connecting"]] as const) {
+      const tab = openPage(standard({ "GET /api/v1/tokens": withCount(connected, 3, held) }));
+      await tab.settle();
+      expect([tab.$("connect-count").textContent, tab.$("connect-full").shown, tab.$("connect-full").textContent], line).toEqual([line, true, AT_LIMIT]);
+      expect(tab.$("connect-go").disabled).toBe(false);
+    }
   });
 
-  it("a site or workspace with no limit, or an answer without the count, shows neither line", async () => {
-    for (const answer of [withCount(4, null), list(MOCKUP), { status: 200, json: { tokens: MOCKUP, computers: { connected: "3", limit: 3 } } } as Answer]) {
+  it("a site or workspace with no limit, or an answer without whole numbers, shows neither line", async () => {
+    for (const answer of [withCount(4, null), list(MOCKUP), { status: 200, json: { tokens: MOCKUP, computers: { connected: "3", held: 0, limit: 3 } } } as Answer, { status: 200, json: { tokens: MOCKUP, computers: { connected: 3, held: -1, limit: 3 } } } as Answer]) {
       const tab = openPage(standard({ "GET /api/v1/tokens": answer }));
       await tab.settle();
       expect([tab.$("connect-count").shown, tab.$("connect-full").shown]).toEqual([false, false]);
@@ -1552,10 +1552,5 @@ describe("the Connections page: the limit on connected computers", () => {
     expect(tab.$("connect-note").shown).toBe(false);
     expect(tab.doc.activeElement?.id).toBe("connect-code");
     expect(of(tab, "GET", "/api/v1/tokens")).toHaveLength(2);
-    // A limit the answer does not give as a whole number is said without it.
-    const odd = await lookedUp(standard({ [LOOKUP]: found(), "POST /api/v1/connect/confirm": { status: 409, json: { error: "connection_limit", limit: "x" } } }));
-    odd.$("confirm-go").click();
-    await odd.settle();
-    expect(odd.$("connect-message").textContent).toBe("This workspace already has the most computers its plan allows. Disconnect one below, then press Continue again. The code works until it expires.");
   });
 });

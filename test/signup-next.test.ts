@@ -10,7 +10,7 @@ import { TERMS_JS, TERMS_JS_NEXT } from "../src/dash/terms.ts";
 import type { Config, Deps } from "../src/ports.ts";
 import { SESSION_COOKIE, csrfFor } from "../src/sessions.ts";
 import { SIGNUP_JS, SIGNUP_JS_NEXT } from "../src/signin/signup-page.ts";
-import { SIGNUP_NEXT_UNUSABLE, signupNextUrlSetting } from "../src/signup.ts";
+import { SIGNUP_NEXT_UNUSABLE, isBeforeFirstLanding, signupNextUrlSetting } from "../src/signup.ts";
 import { ORIGIN, send, type Call, type SendOptions } from "./bundle.ts";
 import { sessionOf } from "./fake-stripe.ts";
 
@@ -218,5 +218,16 @@ describe("on the Workers runtime's settings", () => {
     expect("signupNextUrl" in config({ SIGNUP_NEXT_URL: 7 })).toBe(false);
     const source = (import.meta.glob("../src/cloudflare/entry.ts", { query: "?raw", import: "default", eager: true }) as Record<string, string>)["../src/cloudflare/entry.ts"];
     expect(source).toContain("    if (!signupSaid) {\n      signupSaid = true;\n      for (const line of signupSetting(env.SIGNUP, env.SIGNUP_DAILY_LIMIT).problems) console.error(line);\n      const signupNext = signupNextUrlSetting(env.SIGNUP_NEXT_URL);\n      if (signupNext.problem !== null) console.error(signupNext.problem);\n    }");
+  });
+});
+
+describe("isBeforeFirstLanding", () => {
+  it("is true only for the session's first_landing column missing, never for a column of a longer name, a unique violation or a NOT NULL violation", () => {
+    for (const message of ["no such column: first_landing", "no such column: s.first_landing", "table session has no column named first_landing"]) expect(isBeforeFirstLanding(new Error(message)), message).toBe(true);
+    expect(isBeforeFirstLanding(new Error("D1_ERROR", { cause: new Error("no such column: first_landing: SQLITE_ERROR") }))).toBe(true);
+    for (const message of ["no such column: first_landing2", "no such column: first_landing_at", "UNIQUE constraint failed: session.first_landing", "NOT NULL constraint failed: session.first_landing", "UNIQUE constraint failed: user.username", "NOT NULL constraint failed: audit_event.user_id"]) {
+      expect(isBeforeFirstLanding(new Error(message)), message).toBe(false);
+    }
+    expect(isBeforeFirstLanding("no such column: first_landing")).toBe(false);
   });
 });

@@ -8,6 +8,7 @@
 import { describe, expect, it } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { CONNECTIONS_BY_PLAN } from "../src/billing.ts";
+import { CONNECT_MS } from "../src/connect.ts";
 import { hashToken, newId } from "../src/auth.ts";
 import type { Config, Deps } from "../src/ports.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
@@ -16,7 +17,7 @@ import { ORIGIN, send, type Call } from "./bundle.ts";
 
 const NOW = 1_800_000_000_000;
 const DAY = 86_400_000;
-const LIMIT_DETAIL = "this workspace already has 3 computers connected, the most its plan allows; disconnect one first, then confirm again (the code works until it expires)";
+const LIMIT_DETAIL = "this workspace has reached the most computers its plan allows (3), counting any that are still connecting; disconnect one, or wait a minute, then confirm again (the code works until it expires)";
 
 type Signed = { cookie: string; csrf: string };
 
@@ -79,7 +80,7 @@ describe("the limit on connected computers", () => {
     const { deps, a } = await site({ billing: BILLING });
     const s = await signIn(deps, a.userId);
     for (const name of ["One", "Two", "Three"]) await connect(deps, s, name);
-    expect((await tokens(deps, s)).json.computers).toEqual({ connected: 3, limit: 3 });
+    expect((await tokens(deps, s)).json.computers).toEqual({ connected: 3, held: 0, limit: 3 });
     const fourth = await start(deps, "Four");
     refusedForLimit(await confirm(deps, s, fourth.userCode));
     // The request is still open: neither confirmed nor refused, and the app is told to wait.
@@ -99,7 +100,7 @@ describe("the limit on connected computers", () => {
     const fourth = await start(deps, "Four");
     refusedForLimit(await confirm(deps, s, fourth.userCode));
     expect((await revoke(deps, s, first)).status).toBe(204);
-    expect((await tokens(deps, s)).json.computers).toEqual({ connected: 2, limit: 3 });
+    expect((await tokens(deps, s)).json.computers).toEqual({ connected: 2, held: 0, limit: 3 });
     expect((await confirm(deps, s, fourth.userCode)).status).toBe(204);
     tick(5_000);
     expect((await poll(deps, fourth.deviceCode)).json.status).toBe("connected");
@@ -112,9 +113,9 @@ describe("the limit on connected computers", () => {
     for (const name of ["One", "Two", "Three"]) await connect(deps, s, name);
     tick(31 * DAY);
     const again = await signIn(deps, a.userId);
-    expect((await tokens(deps, again)).json.computers).toEqual({ connected: 0, limit: 3 });
+    expect((await tokens(deps, again)).json.computers).toEqual({ connected: 0, held: 0, limit: 3 });
     await connect(deps, again, "Four");
-    expect((await tokens(deps, again)).json.computers).toEqual({ connected: 1, limit: 3 });
+    expect((await tokens(deps, again)).json.computers).toEqual({ connected: 1, held: 0, limit: 3 });
   });
 
   it("a confirmed computer the app has not collected yet holds its slot", async () => {
@@ -124,9 +125,56 @@ describe("the limit on connected computers", () => {
     await connect(deps, s, "Two");
     const third = await start(deps, "Three");
     expect((await confirm(deps, s, third.userCode)).status).toBe(204);
+    // The page's count says so: two connected, one still connecting.
+    expect((await tokens(deps, s)).json.computers).toEqual({ connected: 2, held: 1, limit: 3 });
     const fourth = await start(deps, "Four");
     refusedForLimit(await confirm(deps, s, fourth.userCode));
     expect((await poll(deps, third.deviceCode)).json.status).toBe("connected");
+    expect((await tokens(deps, s)).json.computers).toEqual({ connected: 3, held: 0, limit: 3 });
+  });
+
+  it("a held slot is freed when its request expires: a new code then confirms", async () => {
+    const { deps, a, tick } = await site({ billing: BILLING });
+    const s = await signIn(deps, a.userId);
+    await connect(deps, s, "One");
+    await connect(deps, s, "Two");
+    const third = await start(deps, "Three");
+    expect((await confirm(deps, s, third.userCode)).status).toBe(204);
+    refusedForLimit(await confirm(deps, s, (await start(deps, "Four")).userCode));
+    tick(CONNECT_MS + 1);
+    expect((await tokens(deps, s)).json.computers).toEqual({ connected: 2, held: 0, limit: 3 });
+    expect((await confirm(deps, s, (await start(deps, "Five")).userCode)).status).toBe(204);
+  });
+
+  it("a held request whose confirming session was signed out still holds its slot until it expires", async () => {
+    const { deps, a, tick } = await site({ billing: BILLING });
+    const s = await signIn(deps, a.userId);
+    await connect(deps, s, "One");
+    await connect(deps, s, "Two");
+    const third = await start(deps, "Three");
+    expect((await confirm(deps, s, third.userCode)).status).toBe(204);
+    expect((await send(deps, "POST", "/api/v1/signout", { headers: page(s) })).status).toBe(204);
+    const other = await signIn(deps, a.userId);
+    refusedForLimit(await confirm(deps, other, (await start(deps, "Four")).userCode));
+    // Its token can never be made now (the session ended), and the request still counts until it expires.
+    tick(5_000);
+    expect((await poll(deps, third.deviceCode)).status).toBe(410);
+    tick(CONNECT_MS);
+    expect((await confirm(deps, other, (await start(deps, "Five")).userCode)).status).toBe(204);
+  });
+
+  it("an ended subscription and a trial that is over are each held to 3", async () => {
+    for (const [name, sql, params] of [
+      ["ended", "UPDATE workspace SET stripe_customer_id = 'cus_X', stripe_subscription_id = 'sub_X', subscription_status = 'canceled', subscription_period_end = ?, subscription_ended_at = ?, subscription_plan = 'monthly' WHERE id = ?", [NOW - DAY, NOW - DAY]],
+      ["trial over", "UPDATE workspace SET billing_trial = 1, created_at = ? WHERE id = ?", [NOW - 400 * DAY]],
+    ] as [string, string, number[]][]) {
+      const { deps, a } = await site({ billing: BILLING });
+      await deps.db.run(sql, [...params, a.workspaceId]);
+      const s = await signIn(deps, a.userId);
+      for (const n of ["One", "Two", "Three"]) await connect(deps, s, n);
+      expect((await confirm(deps, s, (await start(deps, "Four")).userCode)).status, name).toBe(409);
+      expect((await tokens(deps, s)).json.computers, name).toEqual({ connected: 3, held: 0, limit: 3 });
+    }
   });
 
   it("two confirms racing for the last slot: one is made, the other refused, and one token is collected", async () => {
@@ -156,13 +204,17 @@ describe("the limit on connected computers", () => {
     const p = await poll(deps, third.deviceCode);
     expect([p.status, p.json.error]).toEqual([410, "expired_code"]);
     expect(await liveComputers(deps, a.workspaceId)).toBe(3);
+    // The request is settled at once: its slot is no longer held, and asking again is the same final answer.
+    expect((await deps.db.first<{ refused: number | null }>("SELECT refused_at AS refused FROM connect_request WHERE device_name = 'Three'"))!.refused).toBe(NOW);
+    expect((await tokens(deps, s)).json.computers).toEqual({ connected: 3, held: 0, limit: 3 });
+    expect((await poll(deps, third.deviceCode)).status).toBe(410);
   });
 
   it("a workspace already over the limit keeps every computer and cannot add another", async () => {
     const { deps, a } = await site({ billing: BILLING });
     for (let i = 0; i < 5; i++) await deps.db.run("INSERT INTO api_token (id, workspace_id, name, hash, created_at, kind) VALUES (?, ?, ?, ?, ?, 'sign_in')", [newId("tok"), a.workspaceId, `Old ${i}`, await hashToken(`dp_old_${i}`), NOW]);
     const s = await signIn(deps, a.userId);
-    expect((await tokens(deps, s)).json.computers).toEqual({ connected: 5, limit: 3 });
+    expect((await tokens(deps, s)).json.computers).toEqual({ connected: 5, held: 0, limit: 3 });
     const r = await start(deps, "New");
     refusedForLimit(await confirm(deps, s, r.userCode));
     expect(await liveComputers(deps, a.workspaceId)).toBe(5);
@@ -181,7 +233,7 @@ describe("the limit on connected computers", () => {
       for (const n of ["One", "Two", "Three"]) await connect(deps, s, n);
       const r = await start(deps, "Four");
       expect((await confirm(deps, s, r.userCode)).status, name).toBe(409);
-      expect((await tokens(deps, s)).json.computers, name).toEqual({ connected: 3, limit: 3 });
+      expect((await tokens(deps, s)).json.computers, name).toEqual({ connected: 3, held: 0, limit: 3 });
     }
   });
 
@@ -189,7 +241,7 @@ describe("the limit on connected computers", () => {
     const { deps, a } = await site();
     const s = await signIn(deps, a.userId);
     for (const n of ["1", "2", "3", "4", "5"]) await connect(deps, s, n);
-    expect((await tokens(deps, s)).json.computers).toEqual({ connected: 5, limit: null });
+    expect((await tokens(deps, s)).json.computers).toEqual({ connected: 5, held: 0, limit: null });
   });
 
   it("the workspaces billing exempts have no limit: made while billing was off, the admin's, an allowance set by hand", async () => {
@@ -200,7 +252,7 @@ describe("the limit on connected computers", () => {
       if (which === "allowance") await deps.db.run("UPDATE workspace SET storage_allowance_bytes = 1000000000 WHERE id = ?", [a.workspaceId]);
       const s = await signIn(deps, who.userId);
       for (const n of ["1", "2", "3", "4"]) await connect(deps, s, n);
-      expect((await tokens(deps, s)).json.computers, which).toEqual({ connected: 4, limit: null });
+      expect((await tokens(deps, s)).json.computers, which).toEqual({ connected: 4, held: 0, limit: null });
     }
   });
 
@@ -209,16 +261,16 @@ describe("the limit on connected computers", () => {
     const sa = await signIn(deps, a.userId);
     const sb = await signIn(deps, b.userId);
     for (const n of ["One", "Two", "Three"]) await connect(deps, sa, n);
-    expect((await tokens(deps, sb)).json.computers).toEqual({ connected: 0, limit: 3 });
+    expect((await tokens(deps, sb)).json.computers).toEqual({ connected: 0, held: 0, limit: 3 });
     for (const n of ["One", "Two", "Three"]) await connect(deps, sb, n);
-    expect((await tokens(deps, sa)).json.computers).toEqual({ connected: 3, limit: 3 });
-    expect((await tokens(deps, sb)).json.computers).toEqual({ connected: 3, limit: 3 });
+    expect((await tokens(deps, sa)).json.computers).toEqual({ connected: 3, held: 0, limit: 3 });
+    expect((await tokens(deps, sb)).json.computers).toEqual({ connected: 3, held: 0, limit: 3 });
   });
 
   it("a setup token is no connected computer", async () => {
     const { deps, a } = await site({ billing: BILLING });
     expect((await deps.db.first<{ kind: string }>("SELECT kind FROM api_token WHERE workspace_id = ?", [a.workspaceId]))!.kind).toBe("setup");
     const s = await signIn(deps, a.userId);
-    expect((await tokens(deps, s)).json.computers).toEqual({ connected: 0, limit: 3 });
+    expect((await tokens(deps, s)).json.computers).toEqual({ connected: 0, held: 0, limit: 3 });
   });
 });

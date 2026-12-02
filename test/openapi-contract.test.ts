@@ -2112,7 +2112,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const answer = await api.call("POST", "/api/v1/connect/confirm", { headers: { cookie, origin: ORIGIN, "x-csrf-token": await csrfFor(made.secret), "content-type": JSON_TYPE }, body: JSON.stringify({ user_code: started.json.user_code }) });
     refused(answer, 409, "connection_limit");
     expect(answer.json.limit).toBe(3);
-    expect((await api.call("GET", "/api/v1/tokens", { headers: { cookie } })).json.computers).toEqual({ connected: 3, limit: 3 });
+    expect((await api.call("GET", "/api/v1/tokens", { headers: { cookie } })).json.computers).toEqual({ connected: 3, held: 0, limit: 3 });
   });
 
   it("the session's answer on a site with HELP_URL carries help_url as documented", async () => {
