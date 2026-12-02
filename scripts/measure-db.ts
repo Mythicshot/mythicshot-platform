@@ -821,6 +821,16 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
       f.put("billing_warning", "INSERT INTO billing_warning (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [ws, removalAt, stage, mail, at, at + 1_000, at]);
       audit(f, rng, ctx, at, { event: "billing_warning_sent", workspaceId: ws, subject: uid, detail: { stage, kind: "lapsed" } }, false);
     }
+    // A fifth of those had their content removed a year ago and keep their account (migration 0047):
+    // the mark, and the dormant account's first warning, 365 days before its removal day.
+    if (rng.chance(0.2)) {
+      const gone = NOW - 366 * DAY;
+      f.exec("UPDATE workspace SET content_removed_at = ? WHERE id = ?", [gone, ws]);
+      const accountDay = gone + 731 * DAY;
+      const at = accountDay - 365 * DAY;
+      f.put("dormant_warning", "INSERT INTO dormant_warning (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [ws, accountDay, 365, mail, at, at + 1_000, accountDay]);
+      audit(f, rng, ctx, at, { event: "billing_warning_sent", workspaceId: ws, subject: uid, detail: { stage: 365, kind: "dormant" } }, false);
+    }
   }
   if (rng.chance(p.storageMailShare)) {
     // A low storage mail (80%), sometimes the full one too (src/storage-alert.ts).

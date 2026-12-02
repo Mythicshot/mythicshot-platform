@@ -82,6 +82,13 @@ export async function visit(deps: Deps, path: string) {
 }
 
 export const exists = async (deps: Deps, ws: string) => (await deps.db.first("SELECT 1 AS x FROM workspace WHERE id = ?", [ws])) !== null;
+/**
+ * The workspace is there with its content: not removed by the sweep. Since migration 0047 the sweep
+ * removes the content and keeps the workspace row (marked content_removed_at) and its account.
+ */
+export const hasContent = async (deps: Deps, ws: string) => (await deps.db.first("SELECT 1 AS x FROM workspace WHERE id = ? AND content_removed_at IS NULL", [ws])) !== null;
+/** When the sweep removed the workspace content, or null. */
+export const contentRemovedAt = async (deps: Deps, ws: string) => (await deps.db.first<{ at: number | null }>("SELECT content_removed_at AS at FROM workspace WHERE id = ?", [ws]))?.at ?? null;
 export const userStatus = async (deps: Deps, id: string) => (await deps.db.first<{ status: string }>("SELECT status FROM user WHERE id = ?", [id]))?.status ?? null;
 export const warnings = (deps: Deps, ws: string) => deps.db.all<Json>("SELECT stage, removal_at, sent_at, named_at, email_sha256 FROM billing_warning WHERE workspace_id = ? ORDER BY claimed_at, stage DESC", [ws]);
 export const mailsTo = (s: Site, to: string) => s.mail.sent.filter((m) => m.to === to);

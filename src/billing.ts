@@ -71,8 +71,8 @@ import {
   type Standing,
 } from "./billing-rules.ts";
 import { apiError, json, readCapped } from "./http.ts";
-import { ONE_ACCOUNT_SQL, clockOf, planOf } from "./removal-rules.ts";
-import { WARNINGS_JSON_SQL, emailSha256, warningsOf } from "./removal-store.ts";
+import { DORMANT_MS, ONE_ACCOUNT_SQL, clockOf, dormantClockOf, isBeforeContentRemoved, planOf, removalDayOf } from "./removal-rules.ts";
+import { DORMANT_WARNINGS_JSON_SQL, WARNINGS_JSON_SQL, emailSha256, warningsOf } from "./removal-store.ts";
 import { linkOrigin } from "./mail.ts";
 import { isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
 import { LIMITS_BILLING, hitLimit, workspaceKey } from "./rate.ts";
@@ -820,22 +820,48 @@ export async function accessNarrows(deps: Deps, kind: "tour" | "media", workspac
 /** The dashboard's name for where a workspace stands (GET /api/v1/billing). */
 export type BillingStateName = "exempt" | "trial" | "trial_over" | "subscribed" | "past_due" | "ending" | "ended";
 
+/** The removal's dates the state answers: links, the content's removal day, and (migration 0047) when the content was removed and the day the account is. */
+type RemovalDates = { linksUntil: number; removedAt: number; contentRemovedAt: number | null; accountRemovedAt: number };
+
 /**
  * The dates of a workspace on the removal clock (src/removal-rules.ts) as the sweep acts on them:
- * when its links come down and its removal day, the warnings already sent counted in. Null for a
- * workspace on no clock. One call, made only for a trial or an ended subscription.
+ * when its links come down and its removal day, the warnings already sent counted in, and the day its
+ * account is removed (migration 0047): for a workspace whose content was removed, its dormant clock's
+ * day with its warnings counted in, and when the content went; before that, the earliest the account's
+ * day can be. Null for a workspace on no clock. One call (two on a database before 0047, which has no
+ * mark), made only for a trial or an ended subscription.
  */
-async function removalShown(deps: Deps, row: BillingRow, standing: Standing, userId: string, now: number): Promise<{ linksUntil: number; removedAt: number } | null> {
+async function removalShown(deps: Deps, row: BillingRow, standing: Standing, userId: string, now: number): Promise<RemovalDates | null> {
   if (standing.kind !== "trial" && standing.kind !== "trial_over" && standing.kind !== "ended") return null;
-  const found = await deps.db.first<{ site: number; shared: number; email: string | null; warnings: string }>(
-    `SELECT EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id) AS site, CASE WHEN ${ONE_ACCOUNT_SQL("workspace.id")} THEN 0 ELSE 1 END AS shared, (SELECT u.email FROM user u WHERE u.id = ?) AS email, ${WARNINGS_JSON_SQL} AS warnings FROM workspace WHERE workspace.id = ?`,
-    [userId, row.id],
-  );
+  type Found = { site: number; shared: number; email: string | null; warnings: string; content_removed_at: number | null; dormant: string | null };
+  const read = (marked: boolean) =>
+    deps.db.first<Found>(
+      `SELECT EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id) AS site, CASE WHEN ${ONE_ACCOUNT_SQL("workspace.id")} THEN 0 ELSE 1 END AS shared, (SELECT u.email FROM user u WHERE u.id = ?) AS email, ${WARNINGS_JSON_SQL} AS warnings, ` +
+        (marked ? `workspace.content_removed_at AS content_removed_at, ${DORMANT_WARNINGS_JSON_SQL} AS dormant` : "NULL AS content_removed_at, NULL AS dormant") +
+        " FROM workspace WHERE workspace.id = ?",
+      [userId, row.id],
+    );
+  let found: Found | null;
+  try {
+    found = await read(true);
+  } catch (err) {
+    if (!isBeforeContentRemoved(err)) throw err;
+    found = await read(false);
+  }
   if (found === null) return null;
-  const clock = clockOf(row, found.site === 1, now, found.shared === 1);
+  const marked = { ...row, content_removed_at: found.content_removed_at };
+  const site = found.site === 1;
+  const shared = found.shared === 1;
+  const email = found.email === null ? "" : await emailSha256(found.email);
+  const dormant = dormantClockOf(marked, site, now, shared);
+  if (dormant !== null) {
+    const plan = planOf(dormant, warningsOf(found.dormant), email, now);
+    return { linksUntil: dormant.from, removedAt: dormant.from, contentRemovedAt: dormant.from, accountRemovedAt: plan.removalAt };
+  }
+  const clock = clockOf(marked, site, now, shared);
   if (clock === null) return null;
-  const plan = planOf(clock, warningsOf(found.warnings), found.email === null ? "" : await emailSha256(found.email), now);
-  return { linksUntil: clock.linksDownAt, removedAt: plan.removalAt };
+  const plan = planOf(clock, warningsOf(found.warnings), email, now);
+  return { linksUntil: clock.linksDownAt, removedAt: plan.removalAt, contentRemovedAt: null, accountRemovedAt: removalDayOf(plan.removalAt + DORMANT_MS) };
 }
 
 /**
@@ -854,7 +880,7 @@ function intervalOf(row: BillingRow): "month" | "year" | null {
  * both). `plan` is the name of the workspace's own plan: Mythicshot Personal for a subscription
  * stored on the Personal plan, Mythicshot Essentials for every other answer, as before.
  */
-function stateAnswer(s: Standing, row: BillingRow, now: number, used: number, allowance: number | null, removal: { linksUntil: number; removedAt: number } | null = null, several = false, paid: PaidRow = NO_PAID) {
+function stateAnswer(s: Standing, row: BillingRow, now: number, used: number, allowance: number | null, removal: RemovalDates | null = null, several = false, paid: PaidRow = NO_PAID) {
   const base = {
     plan: planNameOf(row.subscription === null ? null : row.plan),
     // On a site that sells more than the monthly price; without that only for a subscription stored
@@ -877,18 +903,20 @@ function stateAnswer(s: Standing, row: BillingRow, now: number, used: number, al
     confirming: row.status === "incomplete",
   };
   const daysTo = (at: number) => Math.max(0, Math.ceil((at - now) / 86_400_000));
+  // Migration 0047: once the content is gone, when it went and the day the account is removed. Left out otherwise, so every other answer has the keys of before.
+  const kept = removal === null || removal.contentRemovedAt === null ? {} : { content_removed_at: removal.contentRemovedAt, account_removed_at: removal.accountRemovedAt };
   switch (s.kind) {
     case "exempt":
       return { state: "exempt" as BillingStateName, ...base };
     // The removal's dates are the clock's (removalShown), the ones the sweep acts on; a workspace
     // the clock leaves out (an allowance set by hand) keeps the dates of the version before.
     case "trial":
-      return { state: "trial" as BillingStateName, ...base, trial_ends_at: s.endsAt, days_left: daysTo(s.endsAt), removed_at: removal?.removedAt ?? s.endsAt };
+      return { state: "trial" as BillingStateName, ...base, trial_ends_at: s.endsAt, days_left: daysTo(s.endsAt), removed_at: removal?.removedAt ?? s.endsAt, ...kept };
     case "trial_over":
-      return { state: "trial_over" as BillingStateName, ...base, trial_ends_at: s.endedAt, days_left: 0, removed_at: removal?.removedAt ?? s.endedAt };
+      return { state: "trial_over" as BillingStateName, ...base, trial_ends_at: s.endedAt, days_left: 0, removed_at: removal?.removedAt ?? s.endedAt, ...kept };
     case "ended":
       // Not on the clock (an allowance set by hand): neither the links nor the content go, so no date is shown.
-      return { state: "ended" as BillingStateName, ...base, ended_at: s.endedAt, links_until: removal?.linksUntil ?? null, removed_at: removal?.removedAt ?? null };
+      return { state: "ended" as BillingStateName, ...base, ended_at: s.endedAt, links_until: removal?.linksUntil ?? null, removed_at: removal?.removedAt ?? null, ...kept };
     case "subscribed":
       if (s.endsAt !== null) {
         return { state: "ending" as BillingStateName, ...base, ends_at: s.endsAt, links_until: s.endsAt + LINKS_GRACE_MS, removed_at: s.endsAt + REMOVAL_MS };

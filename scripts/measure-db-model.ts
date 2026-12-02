@@ -473,6 +473,7 @@ export const TABLE_PLAN: Record<string, TablePlan> = {
   stripe_checkout: { kind: "share", why: "one paid checkout per paying workspace (expired unpaid ones are swept)" },
   storage_mail: { kind: "share", why: "storage warnings (80% and 100%) for workspaces near their allowance" },
   billing_warning: { kind: "share", why: "removal warnings for workspaces whose payment lapsed" },
+  dormant_warning: { kind: "share", why: "warnings before a dormant account is removed, 24 months after its content was (migration 0047)" },
   upload: { kind: "share", why: "uploads open at the moment of the count (each holds its whole manifest); deleted at commit or abort" },
   upload_step: { kind: "share", why: "the step pictures of the open uploads" },
   direct_put: { kind: "share", why: "upload addresses handed out for writes straight to storage: at most 8 open per upload or item, each kept about two hours after it stops working, then cleaned up" },

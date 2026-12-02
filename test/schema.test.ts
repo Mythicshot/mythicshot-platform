@@ -63,6 +63,7 @@ const TABLES = [
   "deleted_object",
   // The record of handed-out upload addresses (migration 0034, src/direct-record.ts).
   "direct_put",
+  "dormant_warning",
   "email_change",
   "invite",
   // The scheduled jobs (migration 0037, src/jobs.ts): the schedule, each run's record and the tick.

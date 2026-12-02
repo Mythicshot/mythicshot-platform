@@ -116,14 +116,18 @@ describe("billing-sweep", () => {
     const dry = await run({ ...env, BILLING_REMOVAL: "on" }, ["billing-sweep", "--dry-run"]);
     expect(dry.code).toBe(0);
     expect(dry.lines[0]).toBe("Dry run: nothing was sent, changed or removed.");
-    expect(dry.lines).toContain(`  would remove ${s.workspaceId}`);
+    expect(dry.lines).toContain("Content to remove (the account is kept): 1.");
+    expect(dry.lines).toContain(`  would remove the content of ${s.workspaceId}`);
+    expect(dry.lines).toContain("Dormant accounts to remove completely: 0.");
     expect(dump()).toEqual(before);
     const on = await run({ ...env, BILLING_REMOVAL: " ON " }, ["billing-sweep"]);
     expect(on.code).toBe(0);
     expect(on.lines).toContain("Removals started: 1. Finished: 1. Still in progress: 0.");
-    expect(rowsOf(s.dir, "SELECT id FROM workspace WHERE id = ?", [s.workspaceId])).toHaveLength(0);
+    // The content is removed and the workspace row and its account are kept (migration 0047).
+    expect(rowsOf(s.dir, "SELECT id FROM workspace WHERE id = ? AND content_removed_at IS NOT NULL", [s.workspaceId])).toHaveLength(1);
+    expect(rowsOf(s.dir, "SELECT id FROM tour WHERE workspace_id = ?", [s.workspaceId])).toHaveLength(0);
     // The site's own workspace is untouched; Stripe was asked only for its time (0.1.62: a trial has nothing else there), and no mail went.
-    expect(rowsOf(s.dir, "SELECT id FROM workspace")).toHaveLength(1);
+    expect(rowsOf(s.dir, "SELECT id FROM workspace WHERE content_removed_at IS NULL")).toHaveLength(1);
     expect(on.stripe.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /v1/prices/price_FAKE"]);
     for (const r of [off, dry, on]) expect(r.lines.join("\n")).not.toMatch(/@|rk_test|whsec|made-up/);
   });
