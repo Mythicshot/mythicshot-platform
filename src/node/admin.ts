@@ -40,7 +40,6 @@
 // process's environment: app.cjs hands over what the settings file says (RECOVERY_LINKS),
 // and run as its own file the gate is what the environment of process 1 says, which in
 // the container is the app started from the stack's .env.
-import { metered } from "../budget.ts";
 import { flushNodeReceipts } from "../deletion-receipts.ts";
 import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
@@ -54,7 +53,7 @@ import { mediaHousekeeping } from "../media.ts";
 import { replacedHousekeeping } from "../replace.ts";
 import { publishedHousekeeping } from "../go-back.ts";
 import { tourDeletionHousekeeping } from "../tours.ts";
-import { removalHousekeeping } from "../account-removal.ts";
+import { pruneItemDeletions } from "../deletion-notice.ts";
 import type { Mailer } from "../mail.ts";
 import { recordingMailer } from "../mail-record.ts";
 import { monitorLines, runMonitor, underRunLock } from "../monitor.ts";
@@ -949,14 +948,11 @@ async function storageRun(dryRun: boolean, db: NodeDb, config: Config, env: Node
     } catch {
       console.error("storage sweep: the published files' clean-up could not run; the next run tries again");
     }
-    // Tour deletions and admins' account removals left unfinished (src/tours.ts, src/account-removal.ts):
-    // a few a run, as on the Worker; the server has no per-request limit, so they get their own counter.
+    // Tour deletions their clients left unfinished (src/tours.ts): only files whose rows the member's own
+    // delete already removed. An admin's account removal is never gone on with here: it is reported.
     await tourDeletionHousekeeping(deps, () => true, 100);
-    for (let i = 0; i < 20; i++) {
-      const m = metered(deps);
-      const out = await removalHousekeeping(m.deps, m.calls);
-      if (out === null || out === "waiting" || out === "undone") break;
-    }
+    // The deletion notice's rows older than a day (src/deletion-notice.ts).
+    for (let i = 0; i < 100; i++) await pruneItemDeletions(deps);
   }
   return { code: 0, counts: storageCounts(summary) };
 }

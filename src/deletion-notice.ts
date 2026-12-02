@@ -28,6 +28,13 @@ import { NO_MAIL, deletionNoticeMail, linkOrigin } from "./mail.ts";
 import { deferOf, mailOf, type Deps } from "./ports.ts";
 import { LIMITS_DELETION_MAIL, SITE_KEY, hitLimit } from "./rate.ts";
 import { MAIL_REASONS, afterTheAnswer } from "./signin.ts";
+import { inviteContactFrom } from "./signin/invite.ts";
+
+/** SUPPORT_CONTACT as the notice names it: the address, or the https address, or null when unset or unusable (the rules of INVITE_CONTACT). */
+export function supportContactFrom(raw: unknown): string | null {
+  const c = inviteContactFrom(raw);
+  return c === null ? null : c.kind === "email" ? c.address : c.href;
+}
 import type { Auth } from "./auth.ts";
 
 /** The window the deletions are counted in. */
@@ -36,12 +43,23 @@ export const NOTICE_WINDOW_MS = 3_600_000;
 export const NOTICE_AT_LEAST = 20;
 /** At most one notice per workspace in this long. */
 export const NOTICE_EVERY_MS = 86_400_000;
-/** Rows older than this are removed. */
+/** Rows older than this are removed, by the scheduled storage step (pruneItemDeletions). */
 const KEEP_MS = 86_400_000;
+/** Rows one prune removes at most. */
+const PRUNE_ROWS = 1000;
+
+/** Removes up to PRUNE_ROWS rows older than a day, of every workspace (src/scheduled.ts, the storage step). One call; never throws. */
+export async function pruneItemDeletions(deps: Pick<Deps, "db" | "now">): Promise<void> {
+  try {
+    await deps.db.run("DELETE FROM item_deletion WHERE rowid IN (SELECT rowid FROM item_deletion WHERE at < ? ORDER BY at LIMIT ?)", [deps.now() - KEEP_MS, PRUNE_ROWS]);
+  } catch (err) {
+    if (!isBeforeDeletionNotice(err)) console.error(DELETION_NOTICE_LINES.failed);
+  }
+}
 /**
- * The most calls the job makes: the record (one batch), the count (one read), how they were signed
- * in (one read), the site's cap (one), the claim (one), the mail (one) and the audit row when it was
- * not sent (one).
+ * The most calls the job makes: the record (one), the count (one read), how they were signed in (one
+ * read), the claim (one), the site's cap (one), the mail (one) and the audit row when it was not sent
+ * (one).
  */
 export const NOTICE_CALLS = 7;
 
@@ -66,10 +84,10 @@ function reasonOf(err: unknown): string {
  * reaches the threshold, sends the notice. Call it once per item, after the delete has taken effect.
  * Returns at once and never throws; with no mailer it does nothing.
  */
-export function itemDeleted(deps: Deps, auth: Auth, kind: "tour" | "media"): void {
+export function itemDeleted(deps: Deps, auth: Auth, kind: "tour" | "media", itemId: string): void {
   try {
     if (mailOf(deps) === NO_MAIL) return;
-    deferOf(deps)(noticeJob(deps, auth.workspaceId, auth.session === undefined ? auth.tokenId : null, kind));
+    deferOf(deps)(noticeJob(deps, auth.workspaceId, auth.session === undefined ? auth.tokenId : null, kind, itemId));
   } catch {
     // Nothing of the notice may reach the answer.
   }
@@ -80,15 +98,14 @@ export function noticeDue(deleted: number, left: number): boolean {
   return deleted >= Math.max(NOTICE_AT_LEAST, Math.ceil((left + deleted) / 2));
 }
 
-async function noticeJob(deps: Deps, ws: string, byToken: string | null, kind: "tour" | "media"): Promise<void> {
+async function noticeJob(deps: Deps, ws: string, byToken: string | null, kind: "tour" | "media", itemId: string): Promise<void> {
   await afterTheAnswer();
   const now = deps.now();
   let reason: string;
   try {
-    await deps.db.batch([
-      { sql: "DELETE FROM item_deletion WHERE workspace_id = ? AND at < ?", params: [ws, now - KEEP_MS] },
-      { sql: "INSERT INTO item_deletion (workspace_id, at, kind, by_token) VALUES (?, ?, ?, ?)", params: [ws, now, kind, byToken] },
-    ]);
+    // Once per item: a second DELETE of it at the same moment changes nothing and goes no further.
+    const counted = await deps.db.run("INSERT INTO item_deletion (workspace_id, at, kind, item_id, by_token) VALUES (?, ?, ?, ?, ?) ON CONFLICT (workspace_id, item_id) DO NOTHING", [ws, now, kind, itemId, byToken]);
+    if (counted.changes !== 1) return;
     const since = now - NOTICE_WINDOW_MS;
     // The count, the items left (tours, and items not closing and not a replace's), the last notice and the owner's address now.
     const row = await deps.db.first<{ n: number; first_at: number | null; left: number; last: number | null; email: string | null; user_id: string | null }>(
@@ -107,20 +124,21 @@ async function noticeJob(deps: Deps, ws: string, byToken: string | null, kind: "
         " WHERE d.workspace_id = ? AND d.at > ? GROUP BY d.by_token ORDER BY n DESC, d.by_token LIMIT 20",
       [ws, since],
     );
+    // The day's claim first, whatever follows: a notice that cannot go (no address, the site's cap) is
+    // one audit row a day, never one for every later delete.
+    const claimed = await deps.db.run(
+      "INSERT INTO deletion_notice (workspace_id, sent_at) VALUES (?, ?) ON CONFLICT (workspace_id) DO UPDATE SET sent_at = excluded.sent_at WHERE deletion_notice.sent_at <= ?",
+      [ws, now, now - NOTICE_EVERY_MS],
+    );
+    if (claimed.changes !== 1) return;
     const to = parseEmail(row.email);
     if (to === null) reason = "no_address";
     else if ((await hitLimit(deps, LIMITS_DELETION_MAIL.mailSite, SITE_KEY)).over) reason = "limit_site";
     else {
-      // The claim, before the mail: only one request of a day gets it.
-      const claimed = await deps.db.run(
-        "INSERT INTO deletion_notice (workspace_id, sent_at) VALUES (?, ?) ON CONFLICT (workspace_id) DO UPDATE SET sent_at = excluded.sent_at WHERE deletion_notice.sent_at <= ?",
-        [ws, now, now - NOTICE_EVERY_MS],
-      );
-      if (claimed.changes !== 1) return;
       try {
         const sessions = by.some((b) => b.by_token === null);
         const computers = by.filter((b) => b.by_token !== null).map((b) => b.name);
-        await mailOf(deps).send(deletionNoticeMail(to, { count: row.n, from: row.first_at ?? now, until: now, sessions, computers }, linkOrigin(deps.config)));
+        await mailOf(deps).send(deletionNoticeMail(to, { count: row.n, from: row.first_at ?? now, until: now, sessions, computers }, linkOrigin(deps.config), supportContactFrom(deps.config.supportContact)));
         return;
       } catch (err) {
         reason = reasonOf(err);

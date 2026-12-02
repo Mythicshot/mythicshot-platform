@@ -1510,7 +1510,8 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     let closedReplaces = 0;
     // This request deletes the item (it was not closing yet): counted once for the account's notice
     // after many deletions (src/deletion-notice.ts), whose calls after the answer are kept in hand below.
-    const deletesNow = item.state !== "closing";
+    // Only an item that was online: the cancel of one still uploading is no deletion a person made.
+    const deletesNow = item.state === "online";
     if (item.state !== "closing" || item.replaces > 0) {
       const closed = await deps.db.run(`UPDATE media SET state = 'closing' WHERE workspace_id = ? AND (id = ?${withReplaces ? " OR (replaces = ? AND state = 'uploading')" : ""})`, [
         auth.workspaceId,
@@ -1519,7 +1520,7 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
       ]);
       closedReplaces = Math.max(0, closed.changes - 1);
     }
-    if (deletesNow) itemDeleted(deps, auth, "media");
+    if (deletesNow) itemDeleted(deps, auth, "media", item.id);
     const pending = () => apiError(500, "cleanup_pending", "the item is deleted, but some of its files could not be removed yet; delete it again to retry");
     // What this request may still spend, after auth (up to 3), the read, the close and the low
     // storage mail after the answer (2), so the request stays within SUBREQUEST_BUDGET. On object

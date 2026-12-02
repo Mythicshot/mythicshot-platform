@@ -26,7 +26,7 @@ import { mediaHousekeeping } from "./media.ts";
 import { replacedHousekeeping } from "./replace.ts";
 import { publishedHousekeeping } from "./go-back.ts";
 import { tourDeletionHousekeeping } from "./tours.ts";
-import { removalHousekeeping } from "./account-removal.ts";
+import { pruneItemDeletions } from "./deletion-notice.ts";
 
 export type ScheduledOptions = {
   /** BILLING_REMOVAL as the Worker's vars hold it (removalSwitchedOn). */
@@ -127,10 +127,13 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
         } catch {
           error("storage sweep: the published files' clean-up could not run; the next run tries again");
         }
-        // Tour deletions their client left unfinished, and account removals an admin started and left:
-        // the same work as their routes, with what the budget leaves; neither ever throws.
+        // Tour deletions their client left unfinished: only files whose rows the member's own delete
+        // already removed, so nothing of a decision is taken here; it never throws. An account removal
+        // an admin started and left is never gone on with by a timer (its route's guards, Stripe's step
+        // and its undo are the admin's): the kept-past-time check reports it instead.
         await tourDeletionHousekeeping(meter.deps, (cost) => used() + cost + CALLS_KEPT + reserved <= SUBREQUEST_BUDGET);
-        await removalHousekeeping(meter.deps, () => used() + CALLS_KEPT + reserved);
+        // The deletion notice's rows older than a day, of every workspace, a page a run (src/deletion-notice.ts).
+        if (used() + 1 + CALLS_KEPT + reserved <= SUBREQUEST_BUDGET) await pruneItemDeletions(meter.deps);
       }
       return s;
     },

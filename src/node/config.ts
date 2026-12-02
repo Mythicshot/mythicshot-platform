@@ -32,7 +32,7 @@ import type { SmtpSettings } from "./smtp.ts";
 export const NODE_SETTINGS: readonly string[] = [
   "APP_HOST", "CLIENT_ADDRESS_HEADER", "DATA_DIR", "MAIL_FROM", "MAIL_MODE", "PORT", "PUBLIC_IMAGE_BASE", "SETUP_CODE",
   "SITE_HOST", "SMTP_HOST", "SMTP_PASSWORD", "SMTP_PORT", "SMTP_USER", "STORAGE_ALLOWANCE_BYTES", "TOURS_HOST",
-  "INVITE_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS",
+  "INVITE_CONTACT", "SUPPORT_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS",
   "HOME_URL", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_ID", "STRIPE_PUBLISHABLE_KEY", "MAIL_FOOTER",
   "STRIPE_PRICE_ID_YEARLY",
   "STRIPE_PRICE_ID_PERSONAL",
@@ -151,6 +151,8 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
   const siteHost = hosts.hosts === null && typeof env.SITE_HOST === "string" ? normaliseHost(env.SITE_HOST) : null;
   // Who to ask for an invite: passed on as written, checked by the sign-in page, never a reason to stop.
   const inviteContact = typeof env.INVITE_CONTACT === "string" ? env.INVITE_CONTACT.trim() : "";
+  // Who to write to (the deletion notice): passed on as written, checked by the mail, never a reason to stop.
+  const supportContact = typeof env.SUPPORT_CONTACT === "string" ? env.SUPPORT_CONTACT.trim() : "";
   // The operator's line at the foot of a designed mail: passed on as written, checked by the mail, never a reason to stop.
   const mailFooter = typeof env.MAIL_FOOTER === "string" ? env.MAIL_FOOTER.trim() : "";
   // The app's download page: kept only when usable, never a reason to stop (the entry says
@@ -168,6 +170,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
     ...(allowance.bytes === null ? {} : { storageAllowanceBytes: allowance.bytes }),
     ...(siteHost === null ? {} : { siteHost }),
     ...(inviteContact === "" ? {} : { inviteContact }),
+    ...(supportContact === "" ? {} : { supportContact }),
     ...(mailFooter === "" ? {} : { mailFooter }),
     ...(downloadUrl === null ? {} : { downloadUrl }),
     ...(homeUrl === null ? {} : { homeUrl }),

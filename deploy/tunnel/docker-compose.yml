@@ -35,6 +35,8 @@ services:
       STORAGE_ALLOWANCE_BYTES: ${STORAGE_ALLOWANCE_BYTES:-}
       # Who to ask for an invite, shown on the sign-in page: an email address or an https address.
       INVITE_CONTACT: ${INVITE_CONTACT:-}
+      # Who an account writes to, named at the end of the notice after many deletions: an email address or an https address.
+      SUPPORT_CONTACT: ${SUPPORT_CONTACT:-}
       # The public page the desktop app is downloaded from, linked on the dashboard: an https address.
       DOWNLOAD_URL: ${DOWNLOAD_URL:-}
       # The site's home page, which the logo and name at the top of the dashboard link to:

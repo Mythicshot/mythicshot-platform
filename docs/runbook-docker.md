@@ -1329,6 +1329,16 @@ DOWNLOAD_URL=https://downloads.example.com/mythicshot/
 
 **How to tell it worked:** the Account page shows the card "Mythicshot for Windows" with "Open the download page". A value that cannot be used never stops the app: the card is not shown, and `docker compose logs app` has the line `download page: off, because DOWNLOAD_URL is not a usable https address. The site runs; the dashboard shows no download link.` To take the link away, remove the line and recreate the container.
 
+### Who an account writes to
+
+The notice an account's owner gets after many deletions in an hour (see [Notice after many deletions](../README.md#notice-after-many-deletions) in the README) can end with who to write to. Add a line to `.env` with an email address or an `https://` address, then `docker compose up -d` to recreate the container:
+
+```text
+SUPPORT_CONTACT=support@example.com
+```
+
+**How to tell it worked:** the notice's last line ends "…, then write to support@example.com.". A value that cannot be used never stops the app: the clause is left out.
+
 ### Open sign-up
 
 By default the site is invite-only. To let anyone make an account from the sign-in page with their email address (see [Open sign-up](../README.md#open-sign-up) in the README), add these lines to `.env`, then recreate the container as above. Mail must be on, or nobody gets a link.

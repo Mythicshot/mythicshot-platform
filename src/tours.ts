@@ -401,7 +401,7 @@ export function tourRoutes(app: Hono, deps: Deps): void {
       storageMailSoon(deps, auth.workspaceId);
       // Counted once, by the request that removed the tour's rows, for the account's notice after
       // many deletions (src/deletion-notice.ts): at most NOTICE_CALLS calls after the answer.
-      itemDeleted(deps, auth, "tour");
+      itemDeleted(deps, auth, "tour", id);
     }
     if (state.total === null) return noSuchTour();
 

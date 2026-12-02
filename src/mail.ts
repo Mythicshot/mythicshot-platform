@@ -231,16 +231,16 @@ export type DeletionNotice = { count: number; from: number; until: number; sessi
  * (src/deletion-notice.ts). Words proposed 2026-12-01; the site has no support address setting, so
  * the mail names none: it says where to disconnect a computer, as the connection mail does.
  */
-export function deletionNoticeMail(to: string, n: DeletionNotice, origin: string | null, siteName: string = DEFAULT_SITE_NAME): Mail {
+export function deletionNoticeMail(to: string, n: DeletionNotice, origin: string | null, support: string | null = null, siteName: string = DEFAULT_SITE_NAME): Mail {
   const name = siteNameOf(siteName);
   const ways: string[] = [];
   if (n.sessions) ways.push("a dashboard sign-in");
   if (n.computers.length === 1) ways.push(n.computers[0] === null ? "a connected computer" : `the connected computer "${lineName(n.computers[0])}"`);
   else if (n.computers.length > 1) ways.push(`${n.computers.length} connected computers`);
   const how = ways.length === 0 ? "" : `, from ${ways.join(" and ")}`;
-  const where = isOrigin(origin)
-    ? ["If it was not: sign in, open Connections and disconnect any computer you do not know:", "", `${origin}/connections`]
-    : ["If it was not: sign in, open Connections and disconnect any computer you do not know."];
+  // One last line: where Connections is when the site has an address, and who to write to when SUPPORT_CONTACT is set.
+  const connections = isOrigin(origin) ? `Connections (${origin}/connections)` : "Connections";
+  const where = [`If it was not: sign in, open ${connections} and disconnect any computer you do not know${support === null ? "" : `, then write to ${support}`}.`];
   return {
     to,
     subject: `Many items were deleted from your ${name} account`,

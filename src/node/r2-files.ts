@@ -371,7 +371,7 @@ class R2BucketStore implements R2Store {
     const headers: Record<string, string> = { "content-type": meta.contentType };
     if (meta.cacheControl !== undefined) headers["cache-control"] = meta.cacheControl;
     // Custom metadata (a deletion receipt's), as S3 sends it: one x-amz-meta- header each, signed with the rest.
-    for (const [k, v] of Object.entries(meta.metadata ?? {})) if (/^[a-z]{1,16}$/.test(k) && /^[0-9a-f]*$/.test(v)) headers[`x-amz-meta-${k}`] = v;
+    for (const [k, v] of Object.entries(meta.metadata ?? {})) if (/^[a-z]{1,16}$/.test(k) && /^[0-9a-f]+$/.test(v)) headers[`x-amz-meta-${k}`] = v;
     const res = await this.#client.send("PUT", this.#bucket, key, [], body, headers);
     if (res.status !== 200) throw await failed(res);
     await discard(res);

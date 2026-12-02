@@ -30,8 +30,9 @@
 // whole invocation (the request and the work it defers) are hashed in one pass and written once, at
 // its end, after the answer (BufferedLog, flushed by the entry); on the Node target a request's or an
 // operation's deletes are gathered for a moment and written together (DebouncedLog), and an admin
-// command writes what is left before it ends (flushNodeReceipts). One flush writes at most
-// RECEIPTS_PER_FLUSH receipts; keys past that are dropped with one line, merely unaccounted.
+// command writes what is left before it ends (flushNodeReceipts). Up to SMALL_FLUSH_KEYS keys go in
+// metadata-sized receipts (at most five); more in at most
+// RECEIPTS_PER_FLUSH large ones; keys past that are dropped with one line, merely unaccounted.
 // A crash before the receipt makes the delete unaccounted, which can hold a side, never lose a copy;
 // a receipt for a file still there changes nothing. Receipt writes are not a route's calls
 // (src/budget.ts).
@@ -57,6 +58,11 @@ export const RECEIPT_KEYS_AT_MOST = 10_000;
 export const METADATA_KEYS_AT_MOST = 120;
 /** The most receipts one flush writes: three scheduled pages of 10,000 keys, two calls of headroom. */
 export const RECEIPTS_PER_FLUSH = 3;
+/**
+ * Up to this many keys a flush writes as receipts of METADATA_KEYS_AT_MOST each (at most five), so
+ * the copy program takes every one from its listing without a read.
+ */
+export const SMALL_FLUSH_KEYS = 600;
 /** The characters of each hash a receipt names. */
 export const HASH_CHARS = 16;
 /** The copy program's install marker in the private bucket (safety/run.ts, installMarkerKey). */
@@ -119,14 +125,20 @@ export function receiptKey(now: number): string {
 /** The receipts for these prefixes, as they are written: key, body and, when they fit, custom metadata. */
 export function receiptObjects(now: number, prefixes: readonly { side: Side; hash: string }[]): { key: string; body: string; metadata?: Record<string, string> }[] {
   const out: { key: string; body: string; metadata?: Record<string, string> }[] = [];
-  for (let i = 0; i < prefixes.length; i += RECEIPT_KEYS_AT_MOST) {
-    const part = prefixes.slice(i, i + RECEIPT_KEYS_AT_MOST);
+  // A modest flush in metadata-sized receipts; a large one (a scheduled clean-up's pages) in few large ones.
+  const size = prefixes.length <= SMALL_FLUSH_KEYS ? METADATA_KEYS_AT_MOST : RECEIPT_KEYS_AT_MOST;
+  for (let i = 0; i < prefixes.length; i += size) {
+    const part = prefixes.slice(i, i + size);
     const p = part.filter((h) => h.side === "private").map((h) => h.hash);
     const q = part.filter((h) => h.side === "public").map((h) => h.hash);
+    // Empty fields are left out: no metadata key without a value.
+    const metadata: Record<string, string> = {};
+    if (p.length > 0) metadata.p = p.join("");
+    if (q.length > 0) metadata.q = q.join("");
     out.push({
       key: receiptKey(now),
       body: JSON.stringify({ v: 1, at: new Date(now).toISOString(), private: p, public: q }),
-      ...(part.length <= METADATA_KEYS_AT_MOST ? { metadata: { p: p.join(""), q: q.join("") } } : {}),
+      ...(part.length <= METADATA_KEYS_AT_MOST ? { metadata } : {}),
     });
   }
   return out;
@@ -206,6 +218,11 @@ export class DebouncedLog extends BufferedLog {
   #timer: ReturnType<typeof setTimeout> | null = null;
   override record(side: Side, keys: readonly string[]): void {
     super.record(side, keys);
+    // A busy moment never merges into one huge receipt: past SMALL_FLUSH_KEYS it is written at once.
+    if (this.waiting >= SMALL_FLUSH_KEYS) {
+      void this.flush();
+      return;
+    }
     if (this.waiting === 0 || this.#timer !== null) return;
     NODE_LOGS.add(this);
     this.#timer = setTimeout(() => {
