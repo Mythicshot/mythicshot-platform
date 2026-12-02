@@ -67,6 +67,8 @@ import { LIMITS_CONNECT, accountKey, hitLimit, hitLimitRefundable, networkKey, r
 import { sessionCookiePresent } from "./sessions.ts";
 import { ownJsonBody, withHeader } from "./signin.ts";
 import { VERSION } from "./version.ts";
+import { billingConfigured } from "./billing-rules.ts";
+import { CONTENT_REMOVED_SQL, isBeforeContentRemoved } from "./removal-rules.ts";
 
 /** How long a request lives: 10 minutes. */
 export const CONNECT_MS = 600_000;
@@ -473,6 +475,15 @@ export function connectRoutes(app: Hono, deps: Deps): void {
    * someone else, and one that is not a code, is the one 404, and nothing changes. Each try
    * counts as a wrong one until the code is found right.
    */
+  /** Whether the workspace's mark of migration 0047 counts (CONTENT_REMOVED_SQL); false on a database before it. */
+  const contentRemovedFor = async (d: Deps, ws: string): Promise<boolean> => {
+    try {
+      return (await d.db.first(`SELECT 1 AS x FROM workspace w WHERE w.id = ? AND ${CONTENT_REMOVED_SQL("w")}`, [ws])) !== null;
+    } catch (err) {
+      if (isBeforeContentRemoved(err)) return false;
+      throw err;
+    }
+  };
   const withCode = (how: "lookup" | "confirm" | "refuse") => async (c: { req: { raw: Request } }) => {
     const req = c.req.raw;
     const auth = await requireAuth(req, deps, { only: "session" });
@@ -493,6 +504,12 @@ export function connectRoutes(app: Hono, deps: Deps): void {
     if (how === "lookup") {
       await deps.db.batch(tries.map(refundStatement));
       return json(200, { device_name: row.device_name, asked_at: row.created_at, same_network: network !== null && row.network_key === network });
+    }
+    // A workspace whose content the billing sweep removed (migration 0047) connects no computer until it
+    // subscribes again: the account signs in to the dashboard, the app does not. One read, with billing only.
+    if (how === "confirm" && billingConfigured(deps.config) && (await contentRemovedFor(deps, auth.workspaceId))) {
+      await deps.db.batch(tries.map(refundStatement));
+      return apiError(409, "content_removed", "the workspace's content was removed; a computer can be connected once it subscribes again");
     }
     const open = "id = ? AND confirmed_at IS NULL AND refused_at IS NULL AND expires_at > ?";
     // The caller's account must still be active and a member of the workspace the session resolved to.

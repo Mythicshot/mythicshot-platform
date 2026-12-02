@@ -181,6 +181,10 @@ const ADMIN_TEXT: Record<string, string> = {
   remove: "Delete",
   // Proposed: the tag of an account whose delete has started.
   deletingTag: "Deleting",
+  // Proposed (migration 0047), not yet approved.
+  removingContentTag: "Removing content",
+  removingContent: "The billing sweep is removing this account's content. The account is kept and is active again when that is done.",
+  staysDisabled: "The billing sweep is removing this account's content. The account is kept and stays disabled when that is done.",
   sending: "Sending…",
   invitedBefore: "An invite is on its way to ",
   invitedMiddle: ". The link works once and until ",

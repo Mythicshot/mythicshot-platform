@@ -1,4 +1,4 @@
-// Migration 0049 (the revision a chapter's upload made, chapter.uploaded_version, src/uploads.ts) on a
+// Migration 0048 (the revision a chapter's upload made, chapter.uploaded_version, src/uploads.ts) on a
 // database at the version before it, holding a tour with a chapter (Node only: the shared harness
 // always applies every migration to an empty database). One nullable column of chapter: every row keeps
 // what it had and reads null in it, the version before's statements still run, the column takes only a
@@ -15,11 +15,11 @@ import { NodeFileStore } from "../src/node/files.ts";
 import { createWorkspace } from "../src/workspaces.ts";
 
 const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations/", import.meta.url));
-const NAME = "0049_chapter_uploaded_version.sql";
+const NAME = "0048_chapter_uploaded_version.sql";
 
-describe("migration 0049", () => {
+describe("migration 0048", () => {
   it("adds the chapter's uploaded revision, null on every row, changes no row, holds its rule, and cannot run twice", async () => {
-    const root = await mkdtemp(join(tmpdir(), "dp-migrate-0049-"));
+    const root = await mkdtemp(join(tmpdir(), "dp-migrate-0048-"));
     try {
       const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith(".sql")).sort();
       const at = files.indexOf(NAME);

@@ -280,4 +280,23 @@ describe("the limit on connected computers", () => {
     const s = await signIn(deps, a.userId);
     expect((await tokens(deps, s)).json.computers).toEqual({ connected: 0, held: 0, limit: 3 });
   });
+
+  it("a workspace whose content was removed gets content_removed before the limit is looked at; under the limit, content_removed too", async () => {
+    const { deps, a } = await site({ billing: BILLING });
+    const s = await signIn(deps, a.userId);
+    for (const n of ["One", "Two", "Three"]) await connect(deps, s, n);
+    await deps.db.run("UPDATE workspace SET content_removed_at = ? WHERE id = ?", [NOW - DAY, a.workspaceId]);
+    const over = await start(deps, "Four");
+    const r = await confirm(deps, s, over.userCode);
+    expect([r.status, r.json.error]).toEqual([409, "content_removed"]);
+    const ids = await deps.db.all<{ id: string }>("SELECT id FROM api_token WHERE workspace_id = ? AND kind = 'sign_in' AND revoked_at IS NULL", [a.workspaceId]);
+    expect((await revoke(deps, s, ids[0].id)).status).toBe(204);
+    const under = await confirm(deps, s, over.userCode);
+    expect([under.status, under.json.error]).toEqual([409, "content_removed"]);
+    // Subscribed again: the mark no longer counts, and the limit decides as before.
+    await deps.db.run("UPDATE workspace SET stripe_customer_id = 'cus_X', stripe_subscription_id = 'sub_X', subscription_status = 'active', subscription_period_end = ?, subscription_plan = 'monthly' WHERE id = ?", [NOW + 30 * DAY, a.workspaceId]);
+    expect((await confirm(deps, s, over.userCode)).status).toBe(204);
+    refusedForLimit(await confirm(deps, s, (await start(deps, "Five")).userCode));
+  });
 });
+

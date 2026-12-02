@@ -158,6 +158,7 @@ export const CONNECTIONS_HTML = dashHtml({ title: "Connections", active: "connec
 
 export const CONNECTIONS_JS = String.raw`(function () {
   "use strict";
+  // UNAPPROVED wording: contentRemoved (migration 0047, a workspace whose content the billing sweep removed).
   var TEXT = {
     subBefore: "The computers where Mythicshot can publish to ",
     subAfter: ".",
@@ -177,6 +178,7 @@ export const CONNECTIONS_JS = String.raw`(function () {
     minutesAgo: " minutes ago",
     isConnected: " is connected. Mythicshot finishes signing in by itself within a few seconds.",
     badCode: "That code does not work. Codes last 10 minutes and work once. Press Sign in in Mythicshot again for a new one.",
+    contentRemoved: "Your tours, images and clips were removed, so a computer can't be connected until you subscribe again.",
     tooMany: "Too many codes that did not work. Try again in ",
     oneMinute: "1 minute.",
     minutes: " minutes.",
@@ -565,6 +567,12 @@ ${RETURN_SHARED_JS}
           }
         } else if (res.status === 404) codeSays(TEXT.badCode);
         else block(res.retryAfter);
+        input.focus();
+        return;
+      }
+      if (res.status === 409 && Dash.errorOf(res) === "content_removed") {
+        confirmQ.close(false);
+        codeSays(TEXT.contentRemoved);
         input.focus();
         return;
       }

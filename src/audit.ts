@@ -45,6 +45,7 @@ export const AUDIT_EVENTS = [
   "billing_removal_started",
   "billing_removal_step",
   "billing_removal_finished",
+  "billing_content_removed",
   "billing_removal_stopped",
   "billing_warning_claim_cleared",
   "billing_checkout_paid_unlinked",

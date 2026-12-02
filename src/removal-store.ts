@@ -12,6 +12,9 @@ export const WARNINGS_JSON_SQL =
   "(SELECT json_group_array(json_object('stage', w.stage, 'removal_at', w.removal_at, 'email_sha256', w.email_sha256, 'claimed_at', w.claimed_at, 'sent_at', w.sent_at, 'named_at', w.named_at))" +
   " FROM billing_warning w WHERE w.workspace_id = workspace.id)";
 
+/** The same of a dormant account's warnings (migration 0047), which only a database at 0047 or later has. */
+export const DORMANT_WARNINGS_JSON_SQL = WARNINGS_JSON_SQL.replace("FROM billing_warning w", "FROM dormant_warning w");
+
 /** The rows of WARNINGS_JSON_SQL's text; a row of any other shape is left out (and so counts as never sent). */
 export function warningsOf(text: unknown): WarningRow[] {
   if (typeof text !== "string") return [];

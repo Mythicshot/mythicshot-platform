@@ -237,7 +237,7 @@ function claimToken(): string {
   return newId("up").slice(3);
 }
 
-/** True for the error of a database migration 0049 (chapter.uploaded_version) has not reached. */
+/** True for the error of a database migration 0048 (chapter.uploaded_version) has not reached. */
 export function isBeforeUploadedVersion(err: unknown): boolean {
   for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
     if (/(?:no such column: (?:[a-z]+\.)?uploaded_version|has no column named uploaded_version)(?:$|:|\s)/.test(e.message)) return true;
@@ -249,7 +249,7 @@ export function isBeforeUploadedVersion(err: unknown): boolean {
  * The result of a commit that happened, found by its chapter, or null: the first answer, a repeat,
  * and the answer of a second commit of the same upload that lost a race are all this one. Its
  * draft_version is the revision that commit made, recorded on the chapter in the commit's own batch
- * (migration 0049), never a later one; 0 (unknown: a client treats the tour as changed) for a
+ * (migration 0048), never a later one; 0 (unknown: a client treats the tour as changed) for a
  * chapter committed by a version before it, or on a database the migration has not reached.
  */
 async function committed(deps: Deps, auth: Auth, uploadId: string): Promise<{ tour_id: string; chapter_id: string; steps: number; draft_version: number } | null> {
@@ -341,7 +341,7 @@ function commitStatements(deps: Deps, auth: Auth, up: UploadRow, m: Manifest, to
     });
   });
   if (mark) stmts.push(chapterStampedStatement(auth.workspaceId, up.id, chapterId, tourId));
-  // The revision this commit made, on its chapter (migration 0049): the tour's draft_version after
+  // The revision this commit made, on its chapter (migration 0048): the tour's draft_version after
   // the statements above, in the same batch, so no other change can come between.
   if (version) stmts.push({ sql: "UPDATE chapter SET uploaded_version = (SELECT draft_version FROM tour WHERE id = ? AND workspace_id = ?) WHERE id = ? AND tour_id = ?", params: [tourId, auth.workspaceId, chapterId, tourId] });
   stmts.push({ sql: "DELETE FROM upload_step WHERE upload_id IN (SELECT id FROM upload WHERE id = ? AND workspace_id = ?)", params: [up.id, auth.workspaceId] });
@@ -375,7 +375,7 @@ async function stampedBatch(deps: Deps, make: (stamped: boolean, mark: boolean) 
 }
 
 /**
- * A commit's batch with the chapter's recorded revision; on a database migration 0049 has not reached
+ * A commit's batch with the chapter's recorded revision; on a database migration 0048 has not reached
  * (the batch then fails on its column and changes nothing), the same batch without it. Each run goes
  * through stampedBatch's own steps for older databases. True when the revision was recorded.
  */
@@ -910,7 +910,7 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
     }
 
     // draft_version: the revision this commit made, as its batch recorded it on the chapter (migration
-    // 0049): 1 for a new tour, read back for a new chapter (one call more); 0, unknown, on a database
+    // 0048): 1 for a new tour, read back for a new chapter (one call more); 0, unknown, on a database
     // before the migration.
     const result = { tour_id: up.tour_id ?? "", chapter_id: chapterIdFor(up.id), steps: m.steps.length, draft_version: 0 };
     let recorded = false;

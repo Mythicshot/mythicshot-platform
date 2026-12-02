@@ -30,7 +30,7 @@ afterEach(() => {
 
 const none = { put: async () => {}, get: async () => null, delete: async () => {} };
 
-/** A data folder whose database has every migration (or all but 0024), the site's own workspace and one more, on a trial whose removal is due with all three warnings sent. */
+/** A data folder whose database has every migration (or all but 0024 and 0047, which builds on it), the site's own workspace and one more, on a trial whose removal is due with all three warnings sent. */
 async function site(opts: { removalMigration?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "demo-platform-test-sweep-"));
   made.push(dir);
@@ -38,11 +38,13 @@ async function site(opts: { removalMigration?: boolean } = {}) {
   if (opts.removalMigration === false) {
     const { cpSync } = await import("node:fs");
     migrations = join(dir, "migrations-before-removal");
-    cpSync(MIGRATIONS_DIR, migrations, { recursive: true, filter: (from) => !from.endsWith("0024_billing_removal.sql") });
+    // 0047 reads a column 0024 adds, so a database without 0024 has neither.
+    cpSync(MIGRATIONS_DIR, migrations, { recursive: true, filter: (from) => !from.endsWith("0024_billing_removal.sql") && !from.endsWith("0047_content_removed.sql") });
   }
   const db = new NodeDb(join(dir, "db.sqlite"));
   await migrate(db, migrations);
-  const created = Date.now() - 200 * DAY;
+  // The removal day nine days ago: within the 14 days its warnings still count for (STALE_CYCLE_MS).
+  const created = Date.now() - 100 * DAY;
   const deps: Deps = { db, drafts: none, pub: none, config: { publicImageBase: "", setupCode: null }, now: () => created };
   const owner = await workspaceStatements(deps, "Owner", "owner@example.com");
   await db.batch([...owner.stmts, { sql: "INSERT INTO setup (id, workspace_id, completed_at) VALUES (1, ?, 1)", params: [owner.workspaceId] }, { sql: "UPDATE user SET is_admin = 1 WHERE id = ?", params: [owner.userId] }]);
@@ -116,14 +118,18 @@ describe("billing-sweep", () => {
     const dry = await run({ ...env, BILLING_REMOVAL: "on" }, ["billing-sweep", "--dry-run"]);
     expect(dry.code).toBe(0);
     expect(dry.lines[0]).toBe("Dry run: nothing was sent, changed or removed.");
-    expect(dry.lines).toContain(`  would remove ${s.workspaceId}`);
+    expect(dry.lines).toContain("Content to remove (the account is kept): 1.");
+    expect(dry.lines).toContain(`  would remove the content of ${s.workspaceId}`);
+    expect(dry.lines).toContain("Dormant accounts to remove completely: 0.");
     expect(dump()).toEqual(before);
     const on = await run({ ...env, BILLING_REMOVAL: " ON " }, ["billing-sweep"]);
     expect(on.code).toBe(0);
     expect(on.lines).toContain("Removals started: 1. Finished: 1. Still in progress: 0.");
-    expect(rowsOf(s.dir, "SELECT id FROM workspace WHERE id = ?", [s.workspaceId])).toHaveLength(0);
+    // The content is removed and the workspace row and its account are kept (migration 0047).
+    expect(rowsOf(s.dir, "SELECT id FROM workspace WHERE id = ? AND content_removed_at IS NOT NULL", [s.workspaceId])).toHaveLength(1);
+    expect(rowsOf(s.dir, "SELECT id FROM tour WHERE workspace_id = ?", [s.workspaceId])).toHaveLength(0);
     // The site's own workspace is untouched; Stripe was asked only for its time (0.1.62: a trial has nothing else there), and no mail went.
-    expect(rowsOf(s.dir, "SELECT id FROM workspace")).toHaveLength(1);
+    expect(rowsOf(s.dir, "SELECT id FROM workspace WHERE content_removed_at IS NULL")).toHaveLength(1);
     expect(on.stripe.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /v1/prices/price_FAKE"]);
     for (const r of [off, dry, on]) expect(r.lines.join("\n")).not.toMatch(/@|rk_test|whsec|made-up/);
   });

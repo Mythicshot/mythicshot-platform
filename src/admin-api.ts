@@ -27,6 +27,7 @@
 import type { Hono } from "hono";
 import { billingProblems, priceSummary } from "./billing.ts";
 import { billingConfigured } from "./billing-rules.ts";
+import { isBeforeContentRemoved } from "./removal-rules.ts";
 import { auditStatement } from "./audit.ts";
 import { requireAuth } from "./auth.ts";
 import { apiError, json, readCapped } from "./http.ts";
@@ -211,6 +212,16 @@ export function adminRoutes(app: Hono, deps: Deps): void {
       if (!isBeforeTerms(err)) throw err;
     }
     const page = rows.slice(0, ADMIN_PAGE);
+    // The billing sweep's content removals under way (migration 0047), which keep the account: not a
+    // delete. One read, only when the page has a removal at all; none on a database before 0047.
+    const kept = new Map<string, number>();
+    if (page.some((r) => r.deleting === 1)) {
+      try {
+        for (const k of await deps.db.all<{ user_id: string; reenable: number }>("SELECT user_id, reenable FROM account_removal WHERE keeps_account = 1")) kept.set(k.user_id, k.reenable);
+      } catch (err) {
+        if (!isBeforeContentRemoved(err)) throw err;
+      }
+    }
     const accounts = page.map((r) => ({
       id: r.id,
       username: r.username,
@@ -218,7 +229,9 @@ export function adminRoutes(app: Hono, deps: Deps): void {
       status: r.status,
       admin: r.is_admin === 1,
       created_at: r.created_at,
-      deleting: r.deleting === 1,
+      deleting: r.deleting === 1 && !kept.has(r.id),
+      // Only while the sweep removes its content: the account is kept, active again at the end unless an admin disabled it meanwhile (stays_disabled).
+      ...(kept.has(r.id) ? { removing_content: true, stays_disabled: kept.get(r.id) === 0 } : {}),
       workspace_id: r.workspace_id,
       workspace_name: r.workspace_name,
       ...numbers(usageFromRow(r)),

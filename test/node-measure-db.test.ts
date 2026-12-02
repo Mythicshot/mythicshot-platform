@@ -243,7 +243,7 @@ describe("the fill", () => {
     "tour.end_text", "tour.end_button_label", "tour.end_button_url", // the version 1 end card, before end_card JSON
     "tour.access_set_by", // set only when a token states the access at a first publish over the API
     "session.first_landing", // set only on the session a sign-up made with SIGNUP_NEXT_URL and terms, until it agrees to them (migration 0046)
-    "chapter.uploaded_version", // the revision a commit made, written by the commit's own batch (migration 0049); the fill writes its chapters by hand, as a version before it did
+    "chapter.uploaded_version", // the revision a commit made, written by the commit's own batch (migration 0048); the fill writes its chapters by hand, as a version before it did
     "chapter.description", "chapter.revision", "chapter.replaced_version", "chapter.replaced_from", // set by a replace of a chapter
     "step.caption", // the version 1 caption; no current writer
     "replaced_object.pending_bytes", // a picture the web editor is storing at this very moment (migration 0042)
@@ -302,7 +302,9 @@ describe("the fill", () => {
     // 66: jobs_started (src/jobs.ts), once per site; 67: jobs_stopped, an operator's command, rarer still.
     // 68: billing_price_mismatch (src/billing.ts), once per price that differs from what was shown or stored: rare, a site's mistake in Stripe; scripts/measure-db.ts writes none.
     // 69 and 70: open sign-up (src/signup.ts): signup_completed and the new account's signin, one pair per account made, as an accepted invite's pair; rarer than a day's sign-ins, so the profiles need no rate of their own.
-    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(71); // +1: connection_refused for the limit's backstop (src/connect.ts), as rare as a race, so no profile rate; +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
+    // 71: billing_content_removed (src/account-removal.ts), once per workspace whose content the billing sweep removed, as rare as a removal; scripts/measure-db.ts writes none.
+    // 72 and 73: the sweep's own account_enabled at the end of a content removal, and an admin's account_disabled during one (src/account-removal.ts), as rare as the removal; scripts/measure-db.ts writes none.
+    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(74); // +1: connection_refused for the limit's backstop (src/connect.ts), as rare as a race, so no profile rate; +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
   });
 
   it("deletes and makes again the tours of a share of the workspaces with --churn, and the rows still pass every check", async () => {

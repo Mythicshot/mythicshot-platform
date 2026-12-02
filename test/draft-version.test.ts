@@ -191,8 +191,8 @@ describe("draft_version for API clients", SLOW, () => {
     expect((await commit(deps, a.token, created.json.upload_id)).json.draft_version).toBe(3);
   });
 
-  it("on a database before migration 0049 a new chapter's commit answers 0, unknown: the client treats the tour as changed", async () => {
-    const { deps, a } = await setup((name) => name < "0049");
+  it("on a database before migration 0048 a new chapter's commit answers 0, unknown: the client treats the tour as changed", async () => {
+    const { deps, a } = await setup((name) => name < "0048");
     const t = await upload(deps, a.token, [1]);
     expect(t.json.draft_version).toBe(1);
     const c = await upload(deps, a.token, [2], { kind: "chapter", tour_id: t.json.tour_id });
