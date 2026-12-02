@@ -2097,6 +2097,16 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     // runs (test/worker-hosts.test.ts); no route answers it.
   });
 
+  it("the session's answer on a site with HELP_URL carries help_url as documented", async () => {
+    const { deps } = await makeDeps({ helpUrl: "https://www.example.com/help/" });
+    const api = client(deps);
+    const admin = await seedAccount(deps, { admin: true });
+    const made = await redeemSignInCode(deps, await createSignInCode(deps, admin.userId), null, null);
+    if (made === null) throw new Error("the sign-in was refused");
+    const answer = await api.call("GET", "/api/v1/session", { headers: { cookie: `${SESSION_COOKIE}=${made.secret}` } });
+    expect([answer.status, answer.json.help_url]).toEqual([200, "https://www.example.com/help/"]);
+  });
+
   it("every answer of the site's terms is as documented", async () => {
     const { deps } = await makeDeps();
     deps.now = () => 1_800_000_000_000;

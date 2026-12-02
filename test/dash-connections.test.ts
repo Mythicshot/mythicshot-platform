@@ -46,7 +46,7 @@ const SERVED: Served[] = [
   { path: "/dash/connections.js", body: CONNECTIONS_JS, type: "text/javascript; charset=utf-8" },
 ];
 
-const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "This page needs JavaScript."];
+const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Account", "Help", "Sign out", "This page needs JavaScript."];
 
 /** Every text of the page's body, in order, hidden parts included. */
 const WORDING = [

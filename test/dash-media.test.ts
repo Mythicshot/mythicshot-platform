@@ -42,7 +42,7 @@ const JS = "text/javascript; charset=utf-8";
 
 // ---- The wording ----
 
-const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "This page needs JavaScript."];
+const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Account", "Help", "Sign out", "This page needs JavaScript."];
 /** Proposed beside the mockups (not in them): the delete question's sentence, and the two empty states. */
 const QUESTION = "Its link stops working for everyone and it is removed. The copy on your computer is not touched.";
 /** Approved with the multi-select mockup: the question before deleting several, and the red line under every delete question. */

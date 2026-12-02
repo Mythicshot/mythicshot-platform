@@ -422,7 +422,7 @@ describe("the Account page", () => {
     await tab.settle();
     // A plain link, with no download attribute: a refusal in plain text is shown, never saved.
     expect(opened).toEqual([[url, undefined]]);
-    expect(tab.doc.body.all().filter((e) => e.tagName === "a" && e.getAttribute("href") === null)).toEqual([]);
+    expect(tab.doc.body.all().filter((e) => e.tagName === "a" && e.getAttribute("href") === null && e.id !== "dash-menu-help")).toEqual([]);
     // The server says it is running: still disabled, and asked again after 3 seconds, twice.
     const asks = () => tab.fetched.filter((f) => f.method === "GET" && f.path === "/api/v1/account/data").length;
     expect([asks(), button.disabled, timers.map((t) => t.ms)]).toEqual([1, true, [3000]]);
@@ -557,7 +557,8 @@ const HOSTILE: unknown[] = [
 
 describe("the Account page's download card", () => {
   // The links to other sites, but the source line at the foot of every page (test/source-link.test.ts).
-  const anchors = (tab: Tab) => tab.doc.root.all().filter((e) => e.tagName === "a" && !(e.getAttribute("href") ?? "").startsWith("/") && !inSourceLine(e));
+  // The bar's account menu has its Help link, without an href, as no HELP_URL is set here (test/node-dash-menu.test.ts): it is no link of this page's.
+  const anchors = (tab: Tab) => tab.doc.root.all().filter((e) => e.tagName === "a" && !(e.getAttribute("href") ?? "").startsWith("/") && !inSourceLine(e) && !(e.id === "dash-menu-help" && !e.hasAttribute("href")));
 
   it("with a usable download_url: the card above Where you are signed in, its sentence, and a button-styled link that opens a new tab with no opener or referrer", async () => {
     const tab = account({}, { session: sessionAnswer({ downloadUrl: DOWNLOAD_PAGE }) });

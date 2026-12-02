@@ -1329,6 +1329,16 @@ DOWNLOAD_URL=https://downloads.example.com/mythicshot/
 
 **How to tell it worked:** the Account page shows the card "Mythicshot for Windows" with "Open the download page". A value that cannot be used never stops the app: the card is not shown, and `docker compose logs app` has the line `download page: off, because DOWNLOAD_URL is not a usable https address. The site runs; the dashboard shows no download link.` To take the link away, remove the line and recreate the container.
 
+### Link to your help page
+
+The account menu under the username at the top right of the dashboard can have a "Help" item that opens your help or FAQ page in a new tab (see [The account menu and the help page](../README.md#the-account-menu-and-the-help-page) in the README). Add a line to `.env` with that page's `https://` address, then recreate the container as above. Both routes hand it on: the direct stack passes the whole `.env`, and the tunnel stack names `HELP_URL` among the settings it passes.
+
+```text
+HELP_URL=https://www.example.com/help/
+```
+
+**How to tell it worked:** pressing the username at the top right shows "Account", "Help" and "Sign out". A value that cannot be used never stops the app: there is no "Help", and `docker compose logs app` has the line `help page: off, because HELP_URL is not a usable https address. The site runs; the account menu shows no Help item.` To take the item away, remove the line and recreate the container.
+
 ### Open sign-up
 
 By default the site is invite-only. To let anyone make an account from the sign-in page with their email address (see [Open sign-up](../README.md#open-sign-up) in the README), add these lines to `.env`, then recreate the container as above. Mail must be on, or nobody gets a link.

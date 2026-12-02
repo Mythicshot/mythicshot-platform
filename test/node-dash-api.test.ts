@@ -23,7 +23,8 @@ function load(answers: Record<string, { status: number; body: unknown }[]>) {
     AbortSignal: Object.assign(function AbortSignal() {}, { timeout: (ms: number) => ({ timeoutMs: ms }) }),
     Blob: function Blob() {},
     location: { pathname: "/tours/x/edit", replace: (p: string) => replaced.push(p), reload() {} },
-    document: { getElementById: () => ({ textContent: "", hidden: true }), createElement: () => ({}), head: { appendChild() {} } },
+    // Elements take listeners and attributes: the shared script wires the bar's account menu once the session is read.
+    document: { getElementById: () => ({ textContent: "", hidden: true, addEventListener() {}, setAttribute() {} }), createElement: () => ({}), head: { appendChild() {} }, addEventListener() {} },
   };
   runInNewContext(DASH_JS + "\nthis.Dash = Dash;", context);
   return { Dash: context.Dash as Record<string, (...a: unknown[]) => Promise<Record<string, unknown>>>, calls, replaced };

@@ -366,7 +366,8 @@ describe("the Connections page: the welcome of a new account (invite mockup 7)",
     const PAGE = "https://downloads.example.com/mythicshot/";
     const withUrl = (url: unknown): Answer => ({ status: 200, json: { ...(session as { json: Record<string, unknown> }).json, download_url: url } });
     // The source line at the foot of every page is left out (test/source-link.test.ts).
-    const outside = (tab: Tab) => tab.doc.root.all().filter((e) => e.tagName === "a" && !(e.getAttribute("href") ?? "").startsWith("/") && !inSourceLine(e));
+    // So is the bar's account menu's Help link, without an href as no HELP_URL is set here (test/node-dash-menu.test.ts).
+    const outside = (tab: Tab) => tab.doc.root.all().filter((e) => e.tagName === "a" && !(e.getAttribute("href") ?? "").startsWith("/") && !inSourceLine(e) && !(e.id === "dash-menu-help" && !e.hasAttribute("href")));
     const tab = openPage(answers({ "GET /api/v1/session": withUrl(PAGE), "GET /api/v1/tokens": list([]), "GET /api/v1/usage": usage() }));
     await tab.settle();
     const welcome = tab.$("connections-welcome");

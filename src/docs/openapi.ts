@@ -25,7 +25,7 @@ import { LOGO_RULE, STEP_IMAGE_RULE } from "../sniff.ts";
 import { DELETE_FILES_PER_CALL } from "../tours.ts";
 import { GO_BACK_CHECKS, KEEP_MS } from "../kept.ts";
 import { EMAIL_CHANGE_MS } from "../email-change.ts";
-import { DOWNLOAD_URL_MAX } from "../https-address.ts";
+import { DOWNLOAD_URL_MAX, HELP_URL_MAX } from "../https-address.ts";
 import { MAX_LIMIT_DAYS } from "../lifetimes.ts";
 import { CONNECT_MS, DEVICE_NAME_MAX, OPEN_PER_NETWORK, POLL_INTERVAL_S, USER_CODE_ALPHABET, VERIFY_PATH } from "../connect.ts";
 import { INVITE_KEPT_MS, INVITE_MS, MAX_INVITES } from "../invites.ts";
@@ -1186,6 +1186,11 @@ function schemas(): Record<string, Schema> {
           type: ["string", "null"],
           maxLength: DOWNLOAD_URL_MAX,
           description: "The address of the public page the desktop app is downloaded from, from the site's DOWNLOAD_URL setting: an https address with a host name, an optional port and a path, no user name and no fragment. null when the site has none. The dashboard links to it.",
+        },
+        help_url: {
+          type: "string",
+          maxLength: HELP_URL_MAX,
+          description: "Only when the site has a HELP_URL setting: the address of its help page, an https address of the same shape as download_url. The dashboard's account menu links to it as Help. A site without it gets no such field.",
         },
         limits: object(
           ["session_max_days", "connection_idle_days", "connection_max_days"],
