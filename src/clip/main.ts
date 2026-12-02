@@ -8,6 +8,7 @@ import { canSave, changed, cutOut, editProblem, endHere, frameAt, itemMode, sour
 import { chooseBitrate, estimatedBytes } from "./encode-rules.ts";
 import { noEdits, outputDuration, outputRate, outputSize, sourceRate, type Edits } from "./plan.ts";
 import { upload, type Api, type UploadFailure } from "./upload.ts";
+import { sourceNow } from "../source-now.ts";
 import { EDIT_PROBLEM, MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, PROBLEM, SEND_FAILED, TEXT, UNSUPPORTED } from "./words.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
@@ -50,6 +51,14 @@ let worker: Worker | null = null;
 let sourceNo = 0;
 /** While a replaced clip is read back: no save may start (its file and version are about to change). */
 let reloading = false;
+/**
+ * A replace was saved but the clip could not be read back: the page holds the old clip under an item
+ * that is no longer current, so nothing may be saved or edited from it (TEXT.replacedNotLoaded) until
+ * the page is loaded again.
+ */
+let stale = false;
+/** Whether the page takes no edit or save now: a run under way, a read-back, or a clip no longer current. */
+const locked = () => busy || reloading || stale;
 let wake: { release(): Promise<void> } | null = null;
 
 /** The page's message line: a failure in the message's own colour, a line that only informs (`plain`) in the text's. */
@@ -126,8 +135,7 @@ function openInWorker(blob: Blob): Promise<void> {
   const w = worker;
   if (w === null) return Promise.resolve();
   return new Promise<void>((resolve) => {
-    const timer = setTimeout(() => resolve(), PROBE_MS);
-    w.addEventListener("message", function on(e: MessageEvent) {
+    const on = (e: MessageEvent) => {
       const m = e.data as { type: string; info: SourceInfo | null; problem: SourceProblem | null };
       if (m.type !== "opened") return;
       clearTimeout(timer);
@@ -135,7 +143,12 @@ function openInWorker(blob: Blob): Promise<void> {
       info = m.info;
       problem = m.problem;
       resolve();
-    });
+    };
+    const timer = setTimeout(() => {
+      w.removeEventListener("message", on);
+      resolve();
+    }, PROBE_MS);
+    w.addEventListener("message", on);
     sourceNo++;
     w.postMessage({ type: "open", file: blob, source: sourceNo });
   });
@@ -267,13 +280,13 @@ function render(): void {
       ? null
       : chooseBitrate({ sourceBytes: file?.size ?? item.bytes, sourceDurationUs: d, sourceWidth: info.width, sourceHeight: info.height, width: size.width, height: size.height, speed: edits.speed, outputDurationUs: out, maxBytes: maxBytesFor() });
   $("ce-after").textContent = bitrate === null ? seconds(out) : seconds(out) + TEXT.dot + TEXT.about + Dash.formatBytes(estimatedBytes(bitrate, out));
-  const can = canSave({ support, problem: p, edits, duration: d, busy: busy || reloading, rate: rate(), width: info?.width ?? 2, height: info?.height ?? 2 });
+  const can = canSave({ support, problem: p, edits, duration: d, busy: locked(), rate: rate(), width: info?.width ?? 2, height: info?.height ?? 2 });
   $<HTMLButtonElement>("ce-replace").disabled = !can;
   $<HTMLButtonElement>("ce-save-new").disabled = !can;
-  $<HTMLButtonElement>("ce-undo").disabled = busy || past.length === 0;
-  $<HTMLButtonElement>("ce-redo").disabled = busy || future.length === 0;
-  for (const b of ["ce-start", "ce-end", "ce-cut", "ce-play", "ce-prev", "ce-next"]) $<HTMLButtonElement>(b).disabled = busy || info === null;
-  for (const s of ["ce-speed", "ce-scale"]) $<HTMLSelectElement>(s).disabled = busy || info === null;
+  $<HTMLButtonElement>("ce-undo").disabled = locked() || past.length === 0;
+  $<HTMLButtonElement>("ce-redo").disabled = locked() || future.length === 0;
+  for (const b of ["ce-start", "ce-end", "ce-cut", "ce-play", "ce-prev", "ce-next"]) $<HTMLButtonElement>(b).disabled = locked() || info === null;
+  for (const s of ["ce-speed", "ce-scale"]) $<HTMLSelectElement>(s).disabled = locked() || info === null;
   $("ce-cut").setAttribute("aria-pressed", String(mark !== null));
   renderTrack();
 }
@@ -319,7 +332,7 @@ function renderHead(): void {
 // ---- Editing ----------------------------------------------------------------------------------
 
 function apply(next: Edits | null): void {
-  if (busy || next === null || JSON.stringify(next) === JSON.stringify(edits)) return;
+  if (locked() || next === null || JSON.stringify(next) === JSON.stringify(edits)) return;
   past.push(edits);
   future = [];
   edits = next;
@@ -327,7 +340,7 @@ function apply(next: Edits | null): void {
 }
 
 function undo(): void {
-  if (busy || past.length === 0) return;
+  if (locked() || past.length === 0) return;
   future.push(edits);
   edits = past.pop()!;
   mark = null;
@@ -335,7 +348,7 @@ function undo(): void {
 }
 
 function redo(): void {
-  if (busy || future.length === 0) return;
+  if (locked() || future.length === 0) return;
   past.push(edits);
   edits = future.pop()!;
   mark = null;
@@ -398,7 +411,7 @@ function wire(): void {
   $("ce-start").addEventListener("click", () => apply(startHere(edits, now())));
   $("ce-end").addEventListener("click", () => apply(endHere(edits, now(), duration())));
   $("ce-cut").addEventListener("click", () => {
-    if (busy) return;
+    if (locked()) return;
     if (mark === null) {
       mark = now();
       render();
@@ -423,7 +436,7 @@ function wire(): void {
   let dragging: "l" | "r" | null = null;
   let before: Edits | null = null;
   track.addEventListener("pointerdown", (e) => {
-    if (info === null || busy) return;
+    if (info === null || locked()) return;
     const target = e.target as HTMLElement;
     dragging = target.id === "ce-grip-l" ? "l" : target.id === "ce-grip-r" ? "r" : null;
     if (dragging !== null) {
@@ -462,7 +475,7 @@ function wire(): void {
     } else if ((e.ctrlKey || e.metaKey) && (k === "y" || (k === "z" && e.shiftKey))) {
       e.preventDefault();
       redo();
-    } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.ctrlKey && !e.metaKey && !e.altKey && info !== null && !busy) {
+    } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.ctrlKey && !e.metaKey && !e.altKey && info !== null && !locked()) {
       // ← and → move one second, with Shift one frame.
       e.preventDefault();
       const by = e.key === "ArrowLeft" ? -1 : 1;
@@ -579,7 +592,7 @@ function makeInWorker(maxBytes: number, mode: "replace" | "new"): Promise<Made |
 }
 
 async function make(mode: "replace" | "new"): Promise<void> {
-  if (item === null || file === null || busy || reloading || info === null || !canSave({ support, problem, edits, duration: duration(), busy, rate: rate(), width: info.width, height: info.height })) return;
+  if (item === null || file === null || locked() || info === null || !canSave({ support, problem, edits, duration: duration(), busy, rate: rate(), width: info.width, height: info.height })) return;
   // The clip this run is made from, held for the whole run: its id, version, title, who may view it and its stamp go
   // with the upload, whatever the page reads meanwhile, and the worker's result must name the same source.
   const source = item;
@@ -615,11 +628,33 @@ async function make(mode: "replace" | "new"): Promise<void> {
     say(SEND_FAILED.changed);
     return;
   }
+  // "Save as a new clip": the clip as it is on the site now, read just before sending (src/source-now.ts).
+  // Changed since this source was read: nothing is sent. Else the new one gets the title and who may view it
+  // as they are now, never wider.
+  let title = source.title;
+  let access = source.access;
+  if (mode === "new") {
+    const now = await Dash.api("GET", `/api/v1/media/${source.id}`);
+    if (now.status === 401) {
+      finish();
+      return Dash.signedOut();
+    }
+    const fail = (line: string) => {
+      finish();
+      say(line);
+    };
+    if (now.status === 404) return fail(SEND_FAILED.gone);
+    if (now.status !== 200 || now.data === null || typeof now.data !== "object") return fail(SEND_FAILED.failed);
+    const src = sourceNow(source, now.data as ItemView);
+    if (!src.ok) return fail(SEND_FAILED.changed);
+    title = src.title;
+    access = src.access;
+  }
   phase = "send";
   const api: Api = (method, path, body) => Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold" });
   const result = await upload(
     api,
-    { mode, kind: "clip", contentType: "video/mp4", itemId: source.id, title: source.title, access: source.access, stamped: source.stamped === true, file: new Blob([made.mp4], { type: "video/mp4" }), ifLastReplace: source.last_replace ?? null, preview: new Blob([made.preview], { type: "image/jpeg" }), width: made.width, height: made.height, durationMs: made.durationMs },
+    { mode, kind: "clip", contentType: "video/mp4", itemId: source.id, title, access, stamped: source.stamped === true, file: new Blob([made.mp4], { type: "video/mp4" }), ifLastReplace: source.last_replace ?? null, preview: new Blob([made.preview], { type: "image/jpeg" }), width: made.width, height: made.height, durationMs: made.durationMs },
     {
       cancelled: () => cancelAsked,
       created: (rid) => (createdId = rid),
@@ -644,12 +679,20 @@ async function make(mode: "replace" | "new"): Promise<void> {
       const before = loads;
       try {
         await load();
+      } catch {
+        // Said below: the clip was not read back.
       } finally {
         reloading = false;
-        render();
       }
-      if (loads > before) say(TEXT.replaced, undefined, true);
-      else say(TEXT.replacedNotLoaded);
+      if (loads > before) {
+        render();
+        say(TEXT.replaced, undefined, true);
+      } else {
+        // Nothing more may be saved or edited from the old clip, which no longer matches the site.
+        stale = true;
+        render();
+        say(TEXT.replacedNotLoaded);
+      }
     } else say(TEXT.saved, undefined, true);
     return;
   }

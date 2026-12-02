@@ -41,7 +41,8 @@ import { firstFitting } from "../editor/picture.ts";
 import { upload, type Api } from "../clip/upload.ts";
 import { closePicker, openPicker, pickerOpenFor, pickerShows } from "./picker.ts";
 import { readItemFile } from "./read-file.ts";
-import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_QUALITIES, imageType, maxBytesFor, mimeOf, previewSize, saveEncodings, sourceNow, type ItemView } from "./save-rules.ts";
+import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_QUALITIES, imageType, maxBytesFor, mimeOf, previewSize, saveEncodings, type ItemView } from "./save-rules.ts";
+import { sourceNow } from "../source-now.ts";
 import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_LABEL, notYet } from "./words.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };

@@ -63,14 +63,3 @@ export class Leftover {
     return persisted ? null : this.id;
   }
 }
-
-/**
- * Before "Save as a new image", the image as it is on the site now against the version the page
- * opened: a new image is made only while the file is the one the page drew on (else "changed"), and
- * with who may view it as it is NOW, never wider (a public image makes a public one; one narrowed
- * since makes one for its owner alone), and its title as it is now.
- */
-export function sourceNow(opened: Pick<ItemView, "last_replace">, now: Pick<ItemView, "last_replace" | "access" | "title">): { ok: true; access: string; title: string | null } | { ok: false } {
-  if ((now.last_replace ?? null) !== (opened.last_replace ?? null)) return { ok: false };
-  return { ok: true, access: now.access === "public" ? "public" : "me", title: now.title };
-}

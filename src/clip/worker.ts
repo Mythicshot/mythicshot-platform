@@ -47,6 +47,8 @@ const post = (m: unknown, transfer: Transferable[] = []) => scope.postMessage(m,
 
 /** The opened source: kept between "open" and "make". */
 let opened: { input: Input; file: Blob; info: SourceInfo; source: number | null } | null = null;
+/** Counts opens, so one that finishes after a later one started never puts its older source in place. */
+let opens = 0;
 
 scope.onmessage = (e: MessageEvent) => {
   const m = e.data as { type?: unknown };
@@ -140,6 +142,7 @@ async function trial(config: VideoEncoderConfig): Promise<boolean> {
 
 /** Reads a source clip: its codec, size, orientation, sound, length and every frame's time, without decoding a frame. */
 async function open(file: Blob, source: number | null = null): Promise<void> {
+  const mine = ++opens;
   opened = null;
   let info: SourceInfo | null = null;
   try {
@@ -177,6 +180,7 @@ async function open(file: Blob, source: number | null = null): Promise<void> {
         duration: end,
         frameTimes,
       };
+      if (mine !== opens) return;
       opened = { input, file, info: { ...info, frameTimes }, source };
     }
   } catch {
