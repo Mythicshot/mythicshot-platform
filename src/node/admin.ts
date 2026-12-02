@@ -1217,7 +1217,7 @@ async function monitorRun(db: NodeDb, config: Config, env: NodeJS.ProcessEnv, ou
   };
   let summary;
   try {
-    summary = await runMonitor(deps, { operatorTo: operator.to, store: fileSettings.mode, interval, unrecordedGate: () => unrecordedGate(root, now()), busyRuns: busyRuns(root) });
+    summary = await runMonitor(deps, { operatorTo: operator.to, store: fileSettings.mode, interval, billingRemoval: removalSwitchedOn(env[REMOVAL_SETTING]), unrecordedGate: () => unrecordedGate(root, now()), busyRuns: busyRuns(root) });
   } catch (err) {
     // A database that refuses writes: the run sent what it could (once, unrecorded) and ends with exit code 1.
     out(isBusy(err) ? SAID.busy : SAID.failed);

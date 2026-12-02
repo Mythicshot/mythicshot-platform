@@ -37,12 +37,12 @@ export const LIMITS_ADMIN_JOBS = { bucket: "admin_jobs", windowMs: 3_600_000, mo
 
 /**
  * The worst case of each route's database calls (test/jobs-api.test.ts): the session (one read and
- * its touch, as every admin route), then the list's two reads; a change's limit, its read and its
+ * its touch, as every admin route), then the list's three reads (the jobs, their runs and the monitor's notices); a change's limit, its read and its
  * batch, and when other admins' changes land between them twice, two reads and batches more
  * (`changeContended`); Run now's limit, its read and its batch; the runs' one read; Start's limit, its
  * read and its batch.
  */
-export const JOBS_CALLS = { list: 4, change: 5, changeContended: 9, run: 5, runs: 3, start: 5 } as const;
+export const JOBS_CALLS = { list: 5, change: 5, changeContended: 9, run: 5, runs: 3, start: 5 } as const;
 
 /** The longest body a change reads: the three fields fit in 100 bytes. */
 const MAX_BODY_BYTES = 1024;
@@ -95,7 +95,7 @@ export function jobsRoutes(app: Hono, deps: Deps): void {
     const auth = await requireAuth(c.req.raw, deps, { admin: true });
     if (auth instanceof Response) return auth;
     const view = await jobsView(deps);
-    if (view === null) return json(200, { ready: false, now: deps.now(), tick_at: null, started_at: null, jobs: [] });
+    if (view === null) return json(200, { ready: false, now: deps.now(), tick_at: null, started_at: null, jobs: [], notices: [] });
     return json(200, { ready: true, ...view });
   });
 

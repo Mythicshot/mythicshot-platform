@@ -3,7 +3,15 @@
 // No customer ever receives one of these: they go to OPERATOR_MAIL_TO only.
 //
 // The mails of the safety copy and the digest are in the words the operator approved on
-// 2026-11-28; every other text here was approved on 2026-11-29. Only values are filled in.
+// 2026-11-28; every other text here was approved on 2026-11-29, but those marked UNAPPROVED
+// (added with the deletion receipts: the held side's line, the digest's safety copy section and its BILLING_REMOVAL fact,
+// and the kept-past-time mail). Only values are filled in.
+//
+// After the owner's decision of 2026-12-01 the operator is mailed about the safety copy only when
+// the copy itself fails: the copy program not reporting, misconfigured or ending with an error, its
+// runs failing, something it found suspicious about its own storage, and a failed restore test. A
+// held side is no mail: a warning on the check, a line on the Admin page and one line in the digest.
+// The one mail about deletions is the opposite of a mass deletion: files kept past their time.
 import { DEFAULT_SITE_NAME, mailDate, siteNameOf } from "./mail.ts";
 
 /** The product's name as the app's mails write it. */
@@ -146,11 +154,19 @@ export const SUSPICION_WORDS: Readonly<Record<string, string>> = {
 /** A suspicion code the monitor does not know. */
 export const SUSPICION_OTHER = "something it did not expect";
 
+/**
+ * The held sides' line (UNAPPROVED wording), the safety-copy check's warning and the Admin page's
+ * notice: each side with the unaccounted files that tripped its hold when the status file says them.
+ */
+export function heldLine(holds: { side: string; files: number | null }[]): string {
+  const parts = holds.map((h) => (h.files === null || h.files === 0 ? `the ${h.side} side` : `the ${h.side} side (${h.files} ${h.files === 1 ? "file" : "files"} went missing with no deletion receipt)`));
+  return `The copy program is holding back ${parts.join(" and ")}. Its copies are kept and nothing there expires until it is released by hand (runbook: When a side is held).`;
+}
+
 /** The safety copy's lines for mail 2, one per rule, and its results. */
 export const SAFETY_LINES = {
   misconfigured: "The copy program is refusing to run because one of its storage settings does not match its setup.",
   error: "The copy program's last run ended with an error.",
-  held: (sides: string) => `The copy program is holding back the ${sides} side and deletes nothing there until someone looks.`,
   suspicious: (what: string) => `The copy program found something suspicious and is waiting for a look: ${what}.`,
   failedRuns: (n: number) => `The copy program's last ${n} runs failed.`,
   neverReported: (since: number) => `The copy program has not reported since its setup was found on ${timeWords(since)} UTC.`,
@@ -209,7 +225,41 @@ export const MONITOR_LINES = {
 } as const;
 
 /** The title of each group in the subjects of its mails. */
-export const GROUP_TITLES: Readonly<Record<string, string>> = { safety: "safety copy", "timer-jobs": "timer jobs", "outgoing-mail": "outgoing mail", monitor: "monitor", "billing-prices": "billing prices" };
+export const GROUP_TITLES: Readonly<Record<string, string>> = { safety: "safety copy", "timer-jobs": "timer jobs", "outgoing-mail": "outgoing mail", monitor: "monitor", "billing-prices": "billing prices", overdue: "files kept past their time" };
+
+// ---- Files kept past their time (UNAPPROVED wording) ----
+
+/** The kept-past-time check's lines: one per kind of file that is overdue, counts only. */
+export const OVERDUE_LINES = {
+  copies: (n: number, side: string, days: number | null) =>
+    `${n} ${n === 1 ? "copy" : "copies"} on the ${side} side ${n === 1 ? "is" : "are"} older than the ${days === null ? "" : `${days}-day `}retention and still in the safety copy.`,
+  retired: (n: number) => `${n} retired published ${n === 1 ? "file is" : "files are"} more than 48 hours past due.`,
+  deletedTours: (n: number) => `${n} ${n === 1 ? "file" : "files"} of deleted tours ${n === 1 ? "is" : "are"} still there more than 48 hours after the delete.`,
+  replaced: (n: number) => `${n} replaced draft ${n === 1 ? "picture is" : "pictures are"} more than 48 hours past due.`,
+  kept: (n: number) => `${n} kept ${n === 1 ? "version is" : "versions are"} more than 48 hours past ${n === 1 ? "its" : "their"} 30 days.`,
+  uploads: (n: number) => `${n} unfinished ${n === 1 ? "upload is" : "uploads are"} more than 48 hours past ${n === 1 ? "its" : "their"} lifetime.`,
+  removals: (n: number) => `${n} account ${n === 1 ? "removal has" : "removals have"} not finished more than 48 hours after ${n === 1 ? "it" : "they"} began.`,
+  billing: (n: number) => `${n} ${n === 1 ? "account is" : "accounts are"} more than 48 hours past ${n === 1 ? "its" : "their"} removal day.`,
+  ok: "nothing is kept past its time",
+  okBillingOff: "nothing is kept past its time; accounts are not removed when a trial or subscription ends, because BILLING_REMOVAL is off",
+} as const;
+
+/** The fact the Admin page and the digest say once while BILLING_REMOVAL is off on a site with billing. UNAPPROVED wording. */
+export const BILLING_REMOVAL_OFF = "Accounts are not removed when a trial or subscription ends, because BILLING_REMOVAL is off.";
+
+/** The kept-past-time mail: what is overdue, in counts, and what usually causes it. UNAPPROVED wording. */
+export function keptPastTimeMail(items: string[]): MailText {
+  return {
+    subject: `${productName()} files kept past their time: needs a look`,
+    text: lines(
+      "Files that should have been removed by now are still there:",
+      ...items.map((i) => `- ${i}`),
+      "",
+      "What usually causes it: a held side of the safety copy that was never released (runbook: When a side is held); a clean-up or the billing sweep that is not running (the Admin page's scheduled jobs); or storage refusing deletes.",
+      "This mail comes again once a week while it lasts, and not when it is over.",
+    ),
+  };
+}
 
 /** The failure mail of a group other than the safety copy: the one line as its body. */
 export const needsLookMail = (title: string, line: string): MailText => ({ subject: `${productName()} ${title}: needs a look`, text: lines(line) });
@@ -251,7 +301,14 @@ export type DigestLines = {
   totals: { accounts: number; paying: number; byPlan: { plan: string; n: number }[] | null };
   /** Prices that differ from what was shown at a checkout or stored for a subscription (billing_price_mismatch): ids and amounts only. */
   prices: { workspace: string; subscription: string; kind: "checkout" | "changed"; now: string; was: string }[];
+  /** Holds of the safety copy the monitor first saw that day, each once (absent: none). */
+  safetyHolds?: { side: string; files: number | null }[];
+  /** True on the one digest that says BILLING_REMOVAL is off (absent: no). */
+  billingRemovalOff?: boolean;
 };
+
+/** The heading of the digest's safety copy section. UNAPPROVED wording. */
+export const SAFETY_SECTION = "Safety copy";
 
 /**
  * One price difference as the digest and the billing-prices check write it: the workspace's and the
@@ -320,6 +377,12 @@ export function digestMail(day: string, d: DigestLines, notCovered: string | nul
     const shown = d.prices.slice(0, DIGEST_LINES_AT_MOST);
     body.push(PRICE_DIFFERENCES, ...shown.map((x) => `- ${priceMismatchLine(x)}`));
     if (d.prices.length > shown.length) body.push(MORE_LINES(d.prices.length - shown.length));
+    body.push("");
+  }
+  if ((d.safetyHolds?.length ?? 0) > 0 || d.billingRemovalOff === true) {
+    body.push(SAFETY_SECTION);
+    if ((d.safetyHolds?.length ?? 0) > 0) body.push(`- ${heldLine(d.safetyHolds!)}`);
+    if (d.billingRemovalOff === true) body.push(`- ${BILLING_REMOVAL_OFF}`);
     body.push("");
   }
   const split = d.totals.byPlan === null ? "" : ` (${d.totals.byPlan.map((p) => `${p.n} ${p.plan}`).join(", ")})`;

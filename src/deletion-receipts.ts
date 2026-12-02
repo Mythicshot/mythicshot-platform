@@ -226,8 +226,11 @@ export class ReceiptedStore implements FileStore {
 
 /** A listable store keeps its listing (the Node target's admin tools). */
 export function receiptedListable<T extends FileStore & { keys(): Promise<string[]> }>(inner: T, side: Side, log: ReceiptLog): ReceiptedStore & { keys(): Promise<string[]> } {
-  const store = new ReceiptedStore(inner, side, log) as ReceiptedStore & { keys(): Promise<string[]> };
+  const store = new ReceiptedStore(inner, side, log) as ReceiptedStore & { keys(): Promise<string[]>; role?: unknown };
   store.keys = () => inner.keys();
+  // The R2 store's role, which the start's marker check and the tests read.
+  const role = (inner as { role?: unknown }).role;
+  if (role !== undefined) store.role = role;
   return store;
 }
 
@@ -252,8 +255,10 @@ export class ReceiptedObjects implements DirectObjects {
     this.remove = (key) => this.removeWith(key, inner);
     this.own = this.remove;
   }
+  /** As the store it wraps prints itself: never a secret. */
   toJSON(): string {
-    return "[receipted direct objects]";
+    const own = (this.inner as { toJSON?: () => unknown }).toJSON;
+    return typeof own === "function" ? String(own.call(this.inner)) : "[direct objects]";
   }
 }
 
@@ -263,9 +268,6 @@ export class ReceiptedDirect extends ReceiptedObjects implements DirectStore {
   constructor(inner: DirectStore, log: ReceiptLog) {
     super(inner, log);
     this.presignPut = (args) => inner.presignPut(args);
-  }
-  override toJSON(): string {
-    return "[receipted direct store]";
   }
 }
 

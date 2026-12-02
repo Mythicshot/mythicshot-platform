@@ -88,7 +88,7 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
   const watched: Deps = sent === undefined ? meter.deps : { ...meter.deps, mail: recordingMailer(sent, meter.deps.db, now, { failures: false }) };
   return {
     async monitor() {
-      const s = await runMonitor(watched, { operatorTo: opts.operatorTo, store: "r2", interval: "learned", calls: used });
+      const s = await runMonitor(watched, { operatorTo: opts.operatorTo, store: "r2", interval: "learned", billingRemoval: removalSwitchedOn(opts.removalSetting), calls: used });
       for (const line of monitorLines(s)) log(line);
       return s;
     },

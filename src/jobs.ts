@@ -17,6 +17,7 @@
 // Each run writes a row of job_history with a summary of COUNTS only (summaryText): a JSON object of
 // whole numbers under the job's own keys (SUMMARY_KEYS), never a workspace's name or id, an address or
 // a file key. The newest RUNS_KEPT rows per job are kept.
+import { monitorNotices } from "./monitor-checks.ts";
 import { auditStatement, type AuditEvent } from "./audit.ts";
 import type { Db, Deps, Stmt } from "./ports.ts";
 
@@ -661,11 +662,17 @@ function runView(r: HistoryRow): RunView {
   return { started_at: r.started_at, ended_at: r.ended_at, outcome: r.outcome, started_by: r.started_by, summary: countsOf(r.job, r.summary) };
 }
 
-export type JobsView = { now: number; tick_at: number | null; started_at: number | null; jobs: JobView[] };
+/**
+ * `notices`: what the monitor last found that needs no mail but should be seen (the owner's decision of
+ * 2026-12-01): a held side of the safety copy, files kept past their time, and, on a site with
+ * billing, that BILLING_REMOVAL is off. Read from the monitor's stored results in the same call.
+ */
+export type JobsView = { now: number; tick_at: number | null; started_at: number | null; jobs: JobView[]; notices: string[] };
 
 /**
- * Every job as the card shows it, when the tick last ran and when the jobs were started: two calls (the
- * schedule with the usernames and the tick's row, and each job's newest run and newest trial). Before
+ * Every job as the card shows it, when the tick last ran and when the jobs were started: three calls (the
+ * schedule with the usernames and the tick's row, each job's newest run and newest trial, and the
+ * monitor's notices, monitorNotices in src/monitor-checks.ts). Before
  * the start, no job is late or has a next run. Null on a database migration 0037 has not reached, so the
  * page shows no card rather than failing.
  */
@@ -715,7 +722,10 @@ export async function jobsView(deps: Deps): Promise<JobsView | null> {
       last_trial: trial === undefined ? null : runView(trial),
     };
   });
-  return { now, tick_at: rows[0]?.tick_at ?? null, started_at: started, jobs };
+  const first = rows[0];
+  // What the monitor found that needs no mail, read through the monitor's own reader (its tables are its alone).
+  const notices = await monitorNotices(deps.db);
+  return { now, tick_at: first?.tick_at ?? null, started_at: started, jobs, notices };
 }
 
 /** A job's newest runs, trials included, newest first, at most RUNS_LISTED. One call; null before migration 0037. */

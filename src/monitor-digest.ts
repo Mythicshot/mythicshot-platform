@@ -128,7 +128,7 @@ const statusOf = (v: unknown): string | null => (typeof v === "string" && v !== 
 
 /**
  * The digest's lines for the UTC day that starts at `dayStart`, with the totals as they are now.
- * Seven reads at most. Nothing is written.
+ * Eight reads at most. Nothing is written.
  */
 export async function digestLines(deps: Deps, dayStart: number): Promise<DigestLines> {
   const end = dayStart + DAY_MS;
@@ -196,10 +196,14 @@ export async function digestLines(deps: Deps, dayStart: number): Promise<DigestL
   const byPlan = paidPlanNames()
     .map((plan) => ({ plan, n: paying.filter((p) => planName(p) === plan).length }))
     .filter((p) => p.n > 0 || sold.includes(p.plan));
-  return { newAccounts, newAccountsTotal: total?.n ?? newAccounts.length, changes, totals: { accounts: counts?.accounts ?? 0, paying: paying.length, byPlan: splitTotals(sold, paying) ? byPlan : null }, prices };
+  // The safety copy's holds the monitor first saw that day (src/monitor-checks.ts, heldNotes): each once.
+  const day = new Date(dayStart).toISOString().slice(0, 10);
+  const held = await deps.db.all<{ key: string; value: string }>("SELECT key, value FROM monitor_note WHERE key IN (?, ?) ORDER BY key", [`safety:heldday:private:${day}`, `safety:heldday:public:${day}`]);
+  const safetyHolds = held.map((h) => ({ side: h.key.split(":")[2], files: /^\d{1,12}$/.test(h.value) ? Number(h.value) : null }));
+  return { newAccounts, newAccountsTotal: total?.n ?? newAccounts.length, changes, totals: { accounts: counts?.accounts ?? 0, paying: paying.length, byPlan: splitTotals(sold, paying) ? byPlan : null }, prices, ...(safetyHolds.length > 0 ? { safetyHolds } : {}) };
 }
 
 /** True when the digest has at least one line besides the totals: only then is it sent. */
 export function digestHasLines(d: DigestLines): boolean {
-  return d.newAccounts.length > 0 || d.changes.length > 0 || d.prices.length > 0;
+  return d.newAccounts.length > 0 || d.changes.length > 0 || d.prices.length > 0 || (d.safetyHolds?.length ?? 0) > 0 || d.billingRemovalOff === true;
 }

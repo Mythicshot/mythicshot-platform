@@ -421,6 +421,7 @@ export const JOBS_JS = `
         started: typeof res.data.started_at === "number",
         tickAt: typeof res.data.tick_at === "number" ? res.data.tick_at : null,
         jobs: res.data.jobs.filter(jobOk),
+        notices: Array.isArray(res.data.notices) ? res.data.notices.filter(function (n) { return typeof n === "string" && n !== ""; }) : [],
       };
       showJobs();
       return true;
@@ -439,6 +440,8 @@ export const JOBS_JS = `
     // Started, but no tick for a while: the timer stopped, and nothing runs.
     var stopped = started && (v.tickAt === null || now - v.tickAt >= STOPPED_MS);
     if (stopped) notes.appendChild(el("p", "warn-box", TEXT.timerBefore + (v.tickAt === null ? "" : sinceWords(v.tickAt, now)) + TEXT.timerAfter));
+    // What the monitor found that needs no mail (a held side of the safety copy, files kept past their time, BILLING_REMOVAL off), as text.
+    (v.notices || []).forEach(function (n) { notes.appendChild(el("p", "warn-box", n)); });
     var rows = $("jobs-rows");
     rows.textContent = "";
     changeButtons = {};
