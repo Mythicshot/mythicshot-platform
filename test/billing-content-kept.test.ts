@@ -16,8 +16,9 @@ import { DORMANT_MS, DORMANT_STAGES, SWEEP_ACTOR, accountRemovalDayOf, contentRe
 import { emailSha256 } from "../src/removal-store.ts";
 import { send } from "./bundle.ts";
 import { BILLING, sessionOf, withBilling } from "./fake-stripe.ts";
-import { snapshotOf } from "./isolation-world.ts";
-import { ON_TIME, ORIGIN, REMOVAL_DAY, SUBSCRIBE, T0, at3, audits, contentRemovedAt, ended, exists, hasContent, keysOf, mailsTo, publishedTour, sharedImage, site, sweep, userStatus, warned, type Site } from "./removal-world.ts";
+import { OWNED, snapshotOf } from "./isolation-world.ts";
+import { billingCounts } from "../src/job-counts.ts";
+import { ON_TIME, ORIGIN, REMOVAL_DAY, SUBSCRIBE, T0, at3, audits, contentGone, contentRemovedAt, ended, exists, hasContent, keysOf, mailsTo, publishedTour, sharedImage, site, sweep, userStatus, warned, type Site } from "./removal-world.ts";
 
 /** A's content is removed at 03:00 UTC on its removal day, 11 April 2027. */
 const GONE = at3(3, 11);
@@ -27,7 +28,7 @@ const JSON_HEADERS = { "content-type": "application/json" };
 const count = async (deps: Deps, sql: string, params: (string | number)[] = []) => (await deps.db.first<{ n: number }>(sql, params))!.n;
 
 /** Removes A's content: its three warnings recorded on time, and the sweep on its removal day. */
-async function contentGone(s: Site) {
+async function removeContent(s: Site) {
   await warned(s, s.a, REMOVAL_DAY, ON_TIME);
   s.at(GONE);
   const r = await sweep(s);
@@ -70,7 +71,7 @@ describe("content removed, account kept", () => {
     await publishedTour(s, s.a);
     await sharedImage(s, s.a);
     await s.deps.db.run("UPDATE workspace SET name = 'Alpha studio', brand_link = 'https://alpha.example.com/', brand_color_mode = 'one', brand_color = '#112233', brand_stamp = 1, brand_stamp_corner = 'tr', credit_line_off = 1 WHERE id = ?", [s.a.workspaceId]);
-    await contentGone(s);
+    await removeContent(s);
     const ws = await s.deps.db.first<Record<string, unknown>>("SELECT * FROM workspace WHERE id = ?", [s.a.workspaceId]);
     // Kept: the name, the text and choice settings, the trial's history. Cleared: the logo's file and columns.
     expect(ws).toMatchObject({ name: "Alpha studio", brand_link: "https://alpha.example.com/", brand_color_mode: "one", brand_color: "#112233", brand_stamp: 1, brand_stamp_corner: "tr", credit_line_off: 1, billing_trial: 1, brand_logo_key: null, content_removed_at: GONE });
@@ -82,11 +83,13 @@ describe("content removed, account kept", () => {
     expect((await send(s.deps, "GET", "/api/v1/tours", { token: s.a.token })).status).toBe(401);
     const state = await stateOf(s, s.a.userId);
     expect(state).toMatchObject({ state: "trial_over", used_bytes: 0, content_removed_at: GONE, account_removed_at: ACCOUNT_DAY, removed_at: GONE });
-    // The Windows app connects as to any trial that is over, and can read but not add (402).
+    // The Windows app cannot connect until it subscribes again: the confirm is refused with a plain reason, and no token is made.
     const app = await connectApp(s, s.a.userId);
-    expect(app.status).toBe(200);
-    expect((await send(s.deps, "GET", "/api/v1/tours", { token: app.token! })).json.tours).toEqual([]);
-    expect((await newImage(s.deps, app.token!)).status).toBe(402);
+    expect(app.status).toBe(409);
+    expect(await count(s.deps, "SELECT count(*) AS n FROM api_token WHERE workspace_id = ?", [s.a.workspaceId])).toBe(0);
+    expect(await count(s.deps, "SELECT count(*) AS n FROM connect_request WHERE workspace_id = ?", [s.a.workspaceId])).toBe(0);
+    // Kept is what signing in needs; tokens, sessions, codes and email change of before are deleted.
+    expect(await count(s.deps, "SELECT count(*) AS n FROM signin_code WHERE user_id = ? AND created_at < ?", [s.a.userId, GONE])).toBe(0);
     // "Download all my data" gives the two lists alone.
     const session = await sessionOf(s.deps, s.a.userId);
     const asked = await send(s.deps, "POST", "/api/v1/account/data", { headers: session.headers });
@@ -100,11 +103,13 @@ describe("content removed, account kept", () => {
 
   it("subscribing makes it fully usable at once; the next sweep clears the mark and no dormant mail ever goes", async () => {
     const s = await site();
-    await contentGone(s);
-    const app = await connectApp(s, s.a.userId);
-    expect((await newImage(s.deps, app.token!)).status).toBe(402);
+    await removeContent(s);
+    expect((await connectApp(s, s.a.userId)).status).toBe(409);
     s.at(GONE + 10 * DAY);
     await s.deps.db.run("UPDATE workspace SET stripe_customer_id = 'cus_A', stripe_subscription_id = 'sub_A', subscription_status = 'active', subscription_period_end = ? WHERE id = ?", [GONE + 40 * DAY, s.a.workspaceId]);
+    // Subscribed: the app connects at once and can add.
+    const app = await connectApp(s, s.a.userId);
+    expect(app.status).toBe(200);
     expect((await newImage(s.deps, app.token!)).status).toBe(201);
     const state = await stateOf(s, s.a.userId);
     expect(state.state).toBe("subscribed");
@@ -123,7 +128,7 @@ describe("the dormant account", () => {
     const s = await site();
     // B is exempt, so nothing of it may change.
     await s.deps.db.run("UPDATE workspace SET billing_trial = 0 WHERE id = ?", [s.b.workspaceId]);
-    await contentGone(s);
+    await removeContent(s);
     const before = mailsTo(s, s.a.email).length;
     const days = DORMANT_STAGES.map((stage) => ACCOUNT_DAY - stage * DAY + 3 * 3_600_000);
     expect(days.map((d) => new Date(d).toISOString().slice(0, 10))).toEqual(["2028-04-11", "2028-10-10", "2029-03-12", "2029-04-04"]);
@@ -142,7 +147,7 @@ describe("the dormant account", () => {
     const sent = mailsTo(s, s.a.email).slice(before);
     expect(sent.map((m) => m.subject)).toEqual(["Your Mythicshot account is removed in 12 months", "Your Mythicshot account is removed in 6 months", "Your Mythicshot account is removed in 30 days", "7 days left to keep your Mythicshot account"]);
     expect(sent[0]!.text).toBe(
-      "Your tours, images and clips were removed on 11 April 2027. We kept your account (your email address, username and settings) in case you come back. Nothing else is stored.\n\n" +
+      "Your tours, images and clips were removed on 11 April 2027. We kept your account in case you come back: your email address, username, workspace name and settings, your agreement to the terms, and your billing history.\n\n" +
         "On 11 April 2029 your account is removed too, unless you sign in and subscribe before then. Signing in alone does not keep it.\n\n" +
         `To keep your account, subscribe for $7 a month: ${SUBSCRIBE}\n\n` +
         "If you'd rather leave, there's nothing you need to do. This can't be undone.\n",
@@ -159,7 +164,12 @@ describe("the dormant account", () => {
     expect(r.accountsRemoved).toBe(1);
     expect(await exists(s.deps, s.a.workspaceId)).toBe(false);
     expect(await userStatus(s.deps, s.a.userId)).toBeNull();
-    expect(await count(s.deps, "SELECT count(*) AS n FROM dormant_warning WHERE workspace_id = ?", [s.a.workspaceId])).toBe(0);
+    // Every row of it, table by table, is gone; the audit record keeps its rows, ids only.
+    for (const [table, where] of Object.entries(OWNED)) {
+      if (table === "audit" || table === "audit_hold") continue;
+      expect(await count(s.deps, `SELECT count(*) AS n FROM ${table} WHERE ${where.replaceAll("?", `'${s.a.workspaceId}'`)}`), table).toBe(0);
+    }
+    for (const table of ["user", "session", "signin_code", "signin_method", "email_change", "terms_agreement"]) expect(await count(s.deps, `SELECT count(*) AS n FROM ${table} WHERE ${table === "user" ? "id" : "user_id"} = ?`, [s.a.userId]), table).toBe(0);
     // The trial's fingerprint is kept for 12 months from the final removal.
     expect(await count(s.deps, "SELECT count(*) AS n FROM trial_used WHERE expires_at > ?", [ACCOUNT_DAY + 360 * DAY])).toBe(1);
     expect((await audits(s.deps, s.a.workspaceId, "account_deleted"))[0]).toMatchObject({ user_id: SWEEP_ACTOR });
@@ -170,7 +180,7 @@ describe("the dormant account", () => {
 
   it("a warning sent late moves the removal day: nothing is removed before every warning has gone out with its days", async () => {
     const s = await site();
-    await contentGone(s);
+    await removeContent(s);
     const before = mailsTo(s, s.a.email).length;
     // The first on time; then no sweep for the 183-day mail until the 30-day mail's day.
     s.at(at3(3, 11, 2028));
@@ -200,7 +210,7 @@ describe("the dormant account", () => {
 
   it("subscribe and lapse again: the content's clock runs again, and the dormant clock restarts from the new removal", async () => {
     const s = await site();
-    await contentGone(s);
+    await removeContent(s);
     // Subscribed a month later, ended on 1 September 2027.
     s.at(at3(4, 11));
     await s.deps.db.run("UPDATE workspace SET stripe_customer_id = 'cus_A', stripe_subscription_id = 'sub_A', subscription_status = 'active', subscription_period_end = ? WHERE id = ?", [at3(5, 11), s.a.workspaceId]);
@@ -230,7 +240,7 @@ describe("the dormant account", () => {
 
   it("an operator's delete still removes a content-removed account completely at once", async () => {
     const s = await site();
-    await contentGone(s);
+    await removeContent(s);
     await dormantWarned(s, s.a.workspaceId, s.a.email, ACCOUNT_DAY);
     const admin = (await sessionOf(s.deps, s.admin.userId)).headers;
     expect((await send(s.deps, "POST", `/api/v1/admin/accounts/${s.a.userId}/disable`, { headers: admin })).status).toBe(204);
@@ -238,6 +248,156 @@ describe("the dormant account", () => {
     expect(del.status, del.text).toBe(200);
     expect(await exists(s.deps, s.a.workspaceId)).toBe(false);
     expect(await count(s.deps, "SELECT count(*) AS n FROM dormant_warning WHERE workspace_id = ?", [s.a.workspaceId])).toBe(0);
+  });
+  it("a mail that fails forever on the dormant clock: nothing is recorded, and the account is never removed", async () => {
+    const s = await site();
+    await removeContent(s);
+    const real = s.mail.send.bind(s.mail);
+    s.mail.send = async (m) => {
+      if (m.to === s.a.email) throw new Error("refused before the body");
+      return real(m);
+    };
+    for (const at of [at3(3, 11, 2028), at3(9, 10, 2028), at3(2, 12, 2029), at3(3, 4, 2029), at3(3, 11, 2029), at3(3, 11, 2030)]) {
+      s.at(at);
+      await sweep(s);
+    }
+    expect(await count(s.deps, "SELECT count(*) AS n FROM dormant_warning WHERE workspace_id = ?", [s.a.workspaceId])).toBe(0);
+    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await userStatus(s.deps, s.a.userId)).toBe("active");
+  });
+
+  it("a workspace with a mark that is past_due or trialing at Stripe is on no clock: no dormant mail, and the next sweep clears the mark", async () => {
+    for (const status of ["past_due", "trialing"]) {
+      const s = await site();
+      await removeContent(s);
+      await s.deps.db.run("UPDATE workspace SET stripe_customer_id = 'cus_A', stripe_subscription_id = 'sub_A', subscription_status = ?, subscription_period_end = ? WHERE id = ?", [status, at3(3, 11, 2031), s.a.workspaceId]);
+      const mails = mailsTo(s, s.a.email).length;
+      expect(accountRemovalDayOf({ ...(await s.deps.db.first<ClockRow>("SELECT id, created_at, billing_trial AS trial, 0 AS admin, storage_allowance_bytes AS own_allowance, subscription_status AS status, stripe_subscription_id AS subscription, content_removed_at FROM workspace WHERE id = ?", [s.a.workspaceId]))! }, false, s.now())).toBeNull();
+      s.at(at3(3, 11, 2028));
+      await sweep(s);
+      expect(mailsTo(s, s.a.email), status).toHaveLength(mails);
+      expect(await contentRemovedAt(s.deps, s.a.workspaceId), status).toBeNull();
+      expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    }
+  });
+
+  it("a checkout paid at Stripe whose notice never came, during the dormant period: held, recorded and linked, never removed", async () => {
+    const s = await site();
+    await removeContent(s);
+    await dormantWarned(s, s.a.workspaceId, s.a.email, ACCOUNT_DAY);
+    await s.deps.db.run("INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at) VALUES ('cs_test_late', ?, ?, ?)", [s.a.workspaceId, at3(3, 11, 2028), at3(3, 11, 2028) + 33 * 60_000]);
+    s.stripe.sessions.set("cs_test_late", { id: "cs_test_late", status: "complete", customer: "cus_L", subscription: "sub_L", form: { client_reference_id: s.a.workspaceId } });
+    s.stripe.subscription("sub_L", "cus_L", "active", { periodEnd: Math.floor(Date.UTC(2029, 9, 1) / 1000) });
+    s.at(ACCOUNT_DAY + 3 * 3_600_000);
+    const r = await sweep(s);
+    expect(r.accountsRemoved).toBe(0);
+    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await audits(s.deps, s.a.workspaceId, "billing_checkout_paid_unlinked")).toHaveLength(1);
+    expect((await s.deps.db.first<{ st: string }>("SELECT subscription_status AS st FROM workspace WHERE id = ?", [s.a.workspaceId]))!.st).toBe("active");
+  });
+});
+
+describe("the review's points", () => {
+  it("an admin's disable during a content removal sticks: the Admin page shows the true state, enable is refused, and the account stays disabled at the end", async () => {
+    const s = await site();
+    await publishedTour(s, s.a);
+    await warned(s, s.a, REMOVAL_DAY, ON_TIME);
+    s.at(GONE);
+    const real = s.deps.drafts.delete.bind(s.deps.drafts);
+    s.deps.drafts.delete = () => Promise.reject(new Error("store down"));
+    const quiet = console.error;
+    console.error = () => {};
+    try {
+      expect((await sweep(s)).removalsStarted).toBe(1);
+    } finally {
+      console.error = quiet;
+    }
+    const admin = (await sessionOf(s.deps, s.admin.userId)).headers;
+    const listed = async () => ((await send(s.deps, "GET", "/api/v1/admin/accounts", { headers: admin })).json.accounts as Record<string, unknown>[]).find((x) => x.id === s.a.userId)!;
+    expect(await listed()).toMatchObject({ status: "disabled", deleting: false, removing_content: true, stays_disabled: false });
+    const enable = await send(s.deps, "POST", `/api/v1/admin/accounts/${s.a.userId}/enable`, { headers: admin });
+    expect([enable.status, enable.json.error]).toEqual([409, "removing_content"]);
+    expect((await send(s.deps, "POST", `/api/v1/admin/accounts/${s.a.userId}/disable`, { headers: admin })).status).toBe(204);
+    expect(await listed()).toMatchObject({ removing_content: true, stays_disabled: true });
+    const disabled = await audits(s.deps, s.a.workspaceId, "account_disabled");
+    expect(disabled).toHaveLength(2);
+    expect(disabled.map((r) => r.user_id)).toContain(s.admin.userId);
+    s.deps.drafts.delete = real;
+    expect((await sweep(s)).removalsFinished).toBe(1);
+    expect(await contentGone(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await userStatus(s.deps, s.a.userId)).toBe("disabled");
+    expect(await audits(s.deps, s.a.workspaceId, "account_enabled")).toEqual([]);
+    expect(await listed()).toMatchObject({ status: "disabled", deleting: false });
+    expect(await listed()).not.toHaveProperty("removing_content");
+  });
+
+  it("warnings sent months ago while BILLING_REMOVAL was off start over: the 30-day mail goes again, naming today and 30 days, and nothing is removed before it", async () => {
+    const s = await site();
+    await warned(s, s.a, REMOVAL_DAY, ON_TIME);
+    s.at(at3(3, 11));
+    expect((await sweep(s, { removal: false })).removalOff).toBe(1);
+    const mails = mailsTo(s, s.a.email).length;
+    // Removal switched on in June: the cycle is two months old.
+    s.at(at3(5, 10));
+    const r = await sweep(s);
+    expect([r.removalsStarted, r.cyclesRestarted]).toEqual([0, 1]);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
+    const again = mailsTo(s, s.a.email).slice(mails);
+    expect(again.map((m) => m.subject)).toEqual(["Your Mythicshot trial ends in 30 days"]);
+    expect((await stateOf(s, s.a.userId)).removed_at).toBe(Date.UTC(2027, 6, 10));
+    for (const at of [at3(6, 3), at3(6, 9)]) {
+      s.at(at);
+      await sweep(s);
+    }
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
+    s.at(at3(6, 10));
+    await sweep(s);
+    expect(await contentGone(s.deps, s.a.workspaceId)).toBe(true);
+  });
+
+  it("the mark is never before the subscription's stored end, so Stripe's clock a little ahead cannot discard it", async () => {
+    const s = await site();
+    const endedAt = Date.UTC(2027, 1, 12, 9, 0);
+    await publishedTour(s, s.a);
+    await ended(s, s.a, endedAt, "A");
+    const day = Date.UTC(2027, 4, 14);
+    await warned(s, s.a, day, [at3(3, 14), at3(4, 7), at3(4, 13)]);
+    s.at(at3(4, 14));
+    const real = s.deps.drafts.delete.bind(s.deps.drafts);
+    s.deps.drafts.delete = () => Promise.reject(new Error("store down"));
+    const quiet = console.error;
+    console.error = () => {};
+    try {
+      expect((await sweep(s)).removalsStarted).toBe(1);
+    } finally {
+      console.error = quiet;
+    }
+    // A notice stored an end a minute after now (Stripe's clock ahead).
+    const ahead = s.now() + 60_000;
+    await s.deps.db.run("UPDATE workspace SET subscription_ended_at = ? WHERE id = ?", [ahead, s.a.workspaceId]);
+    s.stripe.subscription("sub_A", "cus_A", "canceled", { endedAt: Math.floor(ahead / 1000), periodEnd: Math.floor(ahead / 1000) });
+    s.deps.drafts.delete = real;
+    await sweep(s);
+    expect(await contentRemovedAt(s.deps, s.a.workspaceId)).toBe(ahead + 1);
+    expect((await stateOf(s, s.a.userId)).content_removed_at).toBe(ahead + 1);
+  });
+
+  it("kept, not on the clock: listed in the dry run, counted in the summary and the digest", async () => {
+    const s = await site();
+    await removeContent(s);
+    const admin = (await sessionOf(s.deps, s.admin.userId)).headers;
+    expect((await send(s.deps, "POST", `/api/v1/admin/accounts/${s.a.userId}/disable`, { headers: admin })).status).toBe(204);
+    await s.deps.db.run("UPDATE workspace SET content_removed_at = ?, storage_allowance_bytes = 1000 WHERE id = ?", [GONE, s.b.workspaceId]);
+    s.at(at3(3, 11, 2029));
+    const dry = await sweep(s, { dryRun: true });
+    expect(dry.keptOffClock).toBe(2);
+    expect([...dry.keptOffClockIds].sort()).toEqual([s.a.workspaceId, s.b.workspaceId].sort());
+    expect(sweepLines(dry)).toContain("Kept, not on the clock (content removed; the sweep never removes them): 2.");
+    const run = await sweep(s);
+    expect(run.keptOffClockIds).toEqual([]);
+    expect(sweepLines(run)).toContain("Kept, not on the clock (content removed; the sweep never removes them): 2.");
+    expect(billingCounts(run).kept_off_clock).toBe(2);
+    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
   });
 });
 
@@ -327,7 +487,7 @@ describe("the rules", () => {
   });
 
   it("every warning before the content's removal says the account is kept, and none says it is closed", () => {
-    expect(ACCOUNT_KEPT).toBe("We keep your account (your email address, username and settings) for 2 years after the removal, in case you come back.");
+    expect(ACCOUNT_KEPT).toBe("We keep your account (your email address, username, workspace name and settings, your agreement to the terms, and your billing history) for 2 years after the removal, in case you come back.");
     const m = dormantMail("a@example.com", { stage: 7, removalAt: ACCOUNT_DAY, contentRemovedAt: GONE }, ORIGIN, null);
     expect(m.subject).toBe(DORMANT_WORDS.subject[7]);
     expect(m.text).toContain(`To keep your account, subscribe: ${SUBSCRIBE}`);

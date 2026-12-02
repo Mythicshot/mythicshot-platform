@@ -63,6 +63,10 @@ import { sessionOf, withBilling } from "./fake-stripe.ts";
  *   rules forbid: the one read of the workspace's name is made to find nothing.
  */
 const NOT_EXERCISED: Readonly<Record<string, string>> = {
+  "POST /api/v1/admin/accounts/{id}/enable 409 removing_content":
+    "only while the billing sweep removes an account's content (migration 0047), which needs billing, a removal due and a store that fails mid-way; test/billing-content-kept.test.ts reaches it and checks the answer",
+  "POST /api/v1/connect/confirm 409 content_removed":
+    "only on a site with billing for a workspace whose content the billing sweep removed (migration 0047); test/billing-content-kept.test.ts reaches it and checks that no token is made",
   "PUT /api/v1/tours/{id}/steps/{step_id}/image 503 upgrade_pending":
     "only on a database migration 0043 has not reached, which this file's harness never has; test/node-migration-0043.test.ts runs this build on one and checks the answer and that nothing is kept",
   "POST /api/v1/tours/{id}/go-back 402 editor_not_in_plan":

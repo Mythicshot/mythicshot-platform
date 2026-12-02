@@ -86,7 +86,27 @@ export const exists = async (deps: Deps, ws: string) => (await deps.db.first("SE
  * The workspace is there with its content: not removed by the sweep. Since migration 0047 the sweep
  * removes the content and keeps the workspace row (marked content_removed_at) and its account.
  */
-export const hasContent = async (deps: Deps, ws: string) => (await deps.db.first("SELECT 1 AS x FROM workspace WHERE id = ? AND content_removed_at IS NULL", [ws])) !== null;
+export async function hasContent(deps: Deps, ws: string): Promise<boolean> {
+  const row = await deps.db.first<{ mark: number | null; removing: number; content: number }>(
+    "SELECT content_removed_at AS mark, EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id) AS removing," +
+      " (SELECT count(*) FROM tour WHERE workspace_id = workspace.id) + (SELECT count(*) FROM media WHERE workspace_id = workspace.id) AS content FROM workspace WHERE id = ?",
+    [ws],
+  );
+  if (row === null || row.mark !== null) return false;
+  // Every picture its tours' rows name is still in the private store (a workspace with no content yet has nothing to check).
+  for (const k of await deps.db.all<{ key: string }>("SELECT s.image_key AS key FROM step s JOIN tour t ON t.id = s.tour_id WHERE t.workspace_id = ?", [ws])) {
+    if ((await deps.drafts.get(k.key)) === null) return false;
+  }
+  return true;
+}
+/** The sweep removed the workspace's content: marked, and no row of what it made is left (its files are checked by the tests that list them). */
+export async function contentGone(deps: Deps, ws: string): Promise<boolean> {
+  const row = await deps.db.first<{ mark: number | null; left: number }>(
+    "SELECT content_removed_at AS mark, (SELECT count(*) FROM tour WHERE workspace_id = workspace.id) + (SELECT count(*) FROM media WHERE workspace_id = workspace.id) + (SELECT count(*) FROM upload WHERE workspace_id = workspace.id) + (SELECT count(*) FROM tour_deletion WHERE workspace_id = workspace.id) + (SELECT count(*) FROM direct_put WHERE workspace_id = workspace.id) AS left FROM workspace WHERE id = ?",
+    [ws],
+  );
+  return row !== null && row.mark !== null && row.left === 0;
+}
 /** When the sweep removed the workspace content, or null. */
 export const contentRemovedAt = async (deps: Deps, ws: string) => (await deps.db.first<{ at: number | null }>("SELECT content_removed_at AS at FROM workspace WHERE id = ?", [ws]))?.at ?? null;
 export const userStatus = async (deps: Deps, id: string) => (await deps.db.first<{ status: string }>("SELECT status FROM user WHERE id = ?", [id]))?.status ?? null;

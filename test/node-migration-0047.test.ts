@@ -19,6 +19,10 @@ const NAME = "0047_content_removed.sql";
 const WS = "ws_" + "a".repeat(24);
 const USR = "usr_" + "b".repeat(24);
 const SHA = "c".repeat(64);
+const SWEEP = "usr_" + "0".repeat(24);
+const ADMIN = "usr_" + "d".repeat(24);
+const ws = (c: string) => "ws_" + c.repeat(24);
+const usr = (c: string) => "usr_" + c.repeat(24);
 
 describe("migration 0047", () => {
   it("adds the mark, the removal's kind and the dormant warnings' table, changes no row, lets the version before run on, holds their rules, and cannot run twice", async () => {
@@ -39,7 +43,13 @@ describe("migration 0047", () => {
         expect(await migrate(db, before)).toEqual(files.slice(0, at));
         await db.run("INSERT INTO workspace (id, name, created_at, billing_trial) VALUES (?, 'Old', 1, 1)", [WS]);
         await db.run("INSERT INTO user (id, email, workspace_id, created_at) VALUES (?, 'old@example.com', ?, 1)", [USR, WS]);
-        await db.run("INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at) VALUES (?, ?, ?, 3, 2)", [USR, WS, "usr_" + "0".repeat(24)]);
+        await db.run("INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at) VALUES (?, ?, ?, 3, 2)", [USR, WS, SWEEP]);
+        // A removal the sweep stopped, and one an admin started: neither keeps the account.
+        for (const [c, by, stopped] of [["e", SWEEP, 9], ["f", ADMIN, null]] as const) {
+          await db.run("INSERT INTO workspace (id, name, created_at, billing_trial) VALUES (?, 'Old', 1, 1)", [ws(c)]);
+          await db.run("INSERT INTO user (id, email, workspace_id, created_at) VALUES (?, ?, ?, 1)", [usr(c), `${c}@example.com`, ws(c)]);
+          await db.run("INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at, stopped_at) VALUES (?, ?, ?, 1, 2, ?)", [usr(c), ws(c), by, stopped]);
+        }
         await db.run("INSERT INTO billing_warning (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES (?, 10, 30, ?, 3, 3, 10)", [WS, SHA]);
         const dump = async () => ({
           workspace: await db.all<Record<string, unknown>>("SELECT * FROM workspace ORDER BY id"),
@@ -49,10 +59,11 @@ describe("migration 0047", () => {
         const old = await dump();
         expect(await migrate(db, upTo)).toEqual([NAME]);
         const after = await dump();
-        expect(after.workspace.map((r) => r.content_removed_at)).toEqual([null]);
+        expect(after.workspace.map((r) => r.content_removed_at)).toEqual([null, null, null]);
         expect(after.workspace.map(({ content_removed_at: _, ...rest }) => rest)).toEqual(old.workspace);
-        expect(after.account_removal.map((r) => r.keeps_account)).toEqual([0]);
-        expect(after.account_removal.map(({ keeps_account: _, ...rest }) => rest)).toEqual(old.account_removal);
+        // The sweep's removal still running finishes as a content removal; the stopped one and the admin's stay deletes.
+        expect(after.account_removal.map((r) => [r.user_id, r.keeps_account, r.reenable])).toEqual([[USR, 1, 1], [usr("e"), 0, 1], [usr("f"), 0, 1]]);
+        expect(after.account_removal.map(({ keeps_account: _, reenable: __, ...rest }) => rest)).toEqual(old.account_removal);
         expect(after.billing_warning).toEqual(old.billing_warning);
         expect(await db.all("SELECT * FROM dormant_warning")).toEqual([]);
         // The version before's statements still run.
@@ -65,13 +76,25 @@ describe("migration 0047", () => {
         await expect(db.run("INSERT INTO dormant_warning (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES ('ws_x', 10, 365, ?, 3, NULL, 10)", [SHA])).rejects.toThrow();
         for (const stage of [365, 183, 30, 7]) await db.run("INSERT INTO dormant_warning (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES (?, 10, ?, ?, 3, NULL, 10)", [WS, stage, SHA]);
         await expect(db.run("INSERT INTO dormant_warning (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES (?, 10, 7, ?, 4, NULL, 10)", [WS, SHA])).rejects.toThrow();
+        await expect(db.run("UPDATE account_removal SET reenable = 2 WHERE user_id = ?", [USR])).rejects.toThrow();
         await db.run("UPDATE workspace SET content_removed_at = 9 WHERE id = ?", [WS]);
+        // The guard against an older sweep: a delete it starts within 730 days of the content's removal is refused.
+        const DAYS_730 = 730 * 86_400_000;
+        await db.run("DELETE FROM account_removal");
+        await expect(db.run("INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at) VALUES (?, ?, ?, 0, ?)", [USR, WS, SWEEP, 9 + DAYS_730 - 1])).rejects.toThrow(/content_kept_account/);
+        // Kept-account removals, an admin's delete, and the sweep's own at 730 days pass.
+        for (const [by, keeps, at] of [[SWEEP, 1, 10], [ADMIN, 0, 10], [SWEEP, 0, 9 + DAYS_730]] as const) {
+          await db.run("INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at, keeps_account) VALUES (?, ?, ?, 0, ?, ?)", [USR, WS, by, at, keeps]);
+          await db.run("DELETE FROM account_removal");
+        }
         // A second application stops at its first statement.
         const again = join(root, "again");
         await mkdir(again);
         await copyFile(join(MIGRATIONS_DIR, NAME), join(again, "9999_again.sql"));
         await expect(migrate(db, again)).rejects.toThrow(/duplicate column/);
         expect((await db.all<{ at: number }>("SELECT content_removed_at AS at FROM workspace WHERE id = ?", [WS]))[0]!.at).toBe(9);
+        // A database never content-removed takes an older sweep's delete as before.
+        await db.run("INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at) VALUES (?, ?, ?, 0, 20)", [usr("e"), ws("e"), SWEEP]);
       } finally {
         db.close();
       }

@@ -37,7 +37,12 @@ export function billingCounts(s: SweepSummary): Counts {
     in_progress: s.removalsInProgress,
     stopped: s.removalsStopped,
     would_remove: s.wouldRemove.length,
-    removal_off: s.removal ? 0 : s.dryRun ? s.wouldRemove.length : s.removalOff,
+    // Migration 0047: dormant accounts removed or a dry run would remove, and accounts kept that are on no clock.
+    accounts_removed: s.accountsRemoved,
+    would_remove_accounts: s.wouldRemoveAccounts.length,
+    kept_off_clock: s.keptOffClock,
+    restarted: s.cyclesRestarted,
+    removal_off: s.removal ? 0 : s.dryRun ? s.wouldRemove.length + s.wouldRemoveAccounts.length : s.removalOff,
     unconfirmed: s.unconfirmed,
     held: s.held,
     capped: s.capped,

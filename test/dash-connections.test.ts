@@ -105,6 +105,8 @@ const TEXT: Record<string, string> = {
   minutesAgo: " minutes ago",
   isConnected: " is connected. Mythicshot finishes signing in by itself within a few seconds.",
   badCode: "That code does not work. Codes last 10 minutes and work once. Press Sign in in Mythicshot again for a new one.",
+  // Proposed (migration 0047), not yet approved.
+  contentRemoved: "Your tours, images and clips were removed, so a computer can't be connected until you subscribe again.",
   tooMany: "Too many codes that did not work. Try again in ",
   oneMinute: "1 minute.",
   minutes: " minutes.",

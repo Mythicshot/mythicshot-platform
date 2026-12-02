@@ -65,7 +65,7 @@ import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { linkOrigin } from "./mail.ts";
 import { canMailLinks, isNotNullViolation, mailOf, type Config, type Db, type Deps } from "./ports.ts";
 import { dormantMail, warningMail } from "./removal-mail.ts";
-import { CLOCK_SKEW_MS, DORMANT_MS, ONE_ACCOUNT_SQL, REMOVALS_PER_DAY, REMOVALS_PER_RUN, SWEEP_ACTOR, anyClockOf, clockOf, dormantClockOf, isBeforeContentRemoved, notDueReason, planOf, removalSwitchedOn, type Clock, type DormantStage, type WarningStage } from "./removal-rules.ts";
+import { CLOCK_SKEW_MS, CONTENT_REMOVED_SQL, DORMANT_MS, ONE_ACCOUNT_SQL, REMOVALS_PER_DAY, REMOVALS_PER_RUN, SWEEP_ACTOR, anyClockOf, clockOf, dormantClockOf, isBeforeContentRemoved, notDueReason, planOf, removalSwitchedOn, staleCycle, type Clock, type DormantStage, type WarningStage } from "./removal-rules.ts";
 import { DORMANT_WARNINGS_JSON_SQL, WARNINGS_JSON_SQL, emailSha256, warningsOf } from "./removal-store.ts";
 import { clearOldClaims, youngClaims } from "./storage-alert.ts";
 
@@ -171,6 +171,11 @@ export type SweepSummary = {
   accountsRemoved: number;
   /** The database is before migration 0047: nothing was sent or removed. */
   beforeMigration: boolean;
+  /** Workspaces whose content was removed that the sweep will never remove (KEPT_OFF_CLOCK_SQL), and in a dry run their ids. */
+  keptOffClock: number;
+  keptOffClockIds: string[];
+  /** Cycles of warnings that went out too long ago (staleCycle) and start over. */
+  cyclesRestarted: number;
   stoppedEarly: boolean;
   /** Live subscriptions whose stored price was compared with Stripe's read-back this run (migration 0045). */
   pricesChecked: number;
@@ -188,11 +193,24 @@ const endSql = (withEnd: boolean) =>
 
 /** The stored end of a subscription the workspace had, for the mark's test (contentRemovedOf). */
 const ENDED_SQL = "coalesce(workspace.subscription_ended_at, workspace.subscription_cancel_at, workspace.subscription_period_end)";
+/** The condition that the workspace's mark of migration 0047 counts (contentRemovedOf). */
+const MARKED_SQL = CONTENT_REMOVED_SQL("workspace");
+
 /**
- * The condition that the workspace's mark of migration 0047 counts (contentRemovedOf, for a row the
- * candidates' query already keeps from live subscriptions): set, and no subscription ended after it.
+ * The workspaces whose content was removed and that the sweep will never remove (8th review point): the
+ * mark counts, no removal is recorded, and the workspace is on no clock or its one account is not one
+ * the sweep may remove (an allowance set by hand, exempt, the admin's, the site's own, shared, or no
+ * active account that is not an admin: disabled by an admin). Counted for the summary and the digest;
+ * their ids only in a dry run.
  */
-const MARKED_SQL = `(workspace.content_removed_at IS NOT NULL AND NOT (coalesce(workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(${ENDED_SQL} > workspace.content_removed_at, 0)))`;
+const KEPT_OFF_CLOCK_SQL =
+  `FROM workspace WHERE ${MARKED_SQL} AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)` +
+  ` AND (workspace.storage_allowance_bytes IS NOT NULL OR workspace.billing_trial = 0 OR ${WORKSPACE_IS_ADMIN_SQL}` +
+  " OR EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id)" +
+  ` OR NOT (${ONE_ACCOUNT_SQL("workspace.id")})` +
+  " OR NOT EXISTS (SELECT 1 FROM membership km JOIN user ku ON ku.id = km.user_id WHERE km.workspace_id = workspace.id AND ku.status = 'active' AND ku.is_admin = 0))";
+/** The most ids of those a dry run lists. */
+const KEPT_IDS_LISTED = 50;
 /** The end of the clock the row is on: the dormant account's 730 days from its mark, or the content's 90 days. */
 const clockEndSql = (withEnd: boolean) => `(CASE WHEN ${MARKED_SQL} THEN workspace.content_removed_at + ${DORMANT_MS} ELSE ${endSql(withEnd)} END)`;
 
@@ -259,6 +277,9 @@ function emptySummary(billing: boolean, opts: SweepOptions, publicBucket: boolea
     wouldWarn: [],
     accountsRemoved: 0,
     beforeMigration: false,
+    keptOffClock: 0,
+    keptOffClockIds: [],
+    cyclesRestarted: 0,
     stoppedEarly: false,
     pricesChecked: 0,
   };
@@ -395,6 +416,10 @@ async function sweepUnderLock(
     return;
   }
   if (!s.dryRun) await deps.db.batch(CLEAR_STALE_MARKS);
+  // The accounts kept that the sweep will never remove: counted (one read), and listed in a dry run (one more).
+  if (!room(3)) return void stop(s);
+  s.keptOffClock = (await deps.db.first<{ n: number }>(`SELECT count(*) AS n ${KEPT_OFF_CLOCK_SQL}`))?.n ?? 0;
+  if (s.dryRun && s.keptOffClock > 0) s.keptOffClockIds = (await deps.db.all<{ id: string }>(`SELECT workspace.id AS id ${KEPT_OFF_CLOCK_SQL} ORDER BY workspace.id LIMIT ${KEPT_IDS_LISTED}`)).map((r) => r.id);
 
   // The sweep's own removals that are not finished nor stopped: continued before anything else.
   const open = await deps.db.all<{ user_id: string; workspace_id: string }>(
@@ -443,7 +468,15 @@ async function sweepUnderLock(
       // Condition 1: on the clock, one account of the workspace, active, no admin, no removal recorded.
       if (clock === null || c.removing === 1 || c.alone !== 1 || c.user_id === null || c.email === null || c.user_status !== "active" || c.user_admin !== 0) continue;
       const email = await emailSha256(c.email);
-      const plan = planOf(clock, warningsOf(clock.kind === "dormant" ? c.dormant_warnings : c.warnings), email, now);
+      let plan = planOf(clock, warningsOf(clock.kind === "dormant" ? c.dormant_warnings : c.warnings), email, now);
+      // A cycle whose newest warning named a day more than 14 days ago (sent while removal was off, or
+      // held back that long) is not removed on: it starts over, the first warning naming its own days
+      // after today. Its rows are forgotten (not in a dry run).
+      if (staleCycle(clock, plan, now)) {
+        s.cyclesRestarted += 1;
+        if (!s.dryRun) await deps.db.run(`DELETE FROM ${clock.kind === "dormant" ? "dormant_warning" : "billing_warning"} WHERE workspace_id = ? AND removal_at = ?`, [c.id, clock.removalDay]);
+        plan = planOf(clock, [], email, now);
+      }
       if (plan.unconfirmed) {
         s.unconfirmed += 1;
         s.unconfirmedIds.push(c.id);
@@ -903,11 +936,15 @@ export function sweepLines(s: SweepSummary): string[] {
     for (const w of s.wouldWarn) lines.push(`  would warn ${w}`);
     lines.push(`Dormant accounts to remove completely: ${s.wouldRemoveAccounts.length}.`);
     for (const id of s.wouldRemoveAccounts) lines.push(`  would remove the account of ${id}`);
+    lines.push(`Kept, not on the clock (content removed; the sweep never removes them): ${s.keptOffClock}.`);
+    for (const id of s.keptOffClockIds) lines.push(`  kept, not on the clock: ${id}`);
     if (s.publicBucket) lines.push(PUBLIC_BUCKET_LINE);
   } else {
     lines.push(`Removals started: ${s.removalsStarted}. Finished: ${s.removalsFinished}. Still in progress: ${s.removalsInProgress}.`);
     if (s.accountsRemoved > 0) lines.push(`Of those finished, dormant accounts removed completely: ${s.accountsRemoved}.`);
+    if (s.keptOffClock > 0) lines.push(`Kept, not on the clock (content removed; the sweep never removes them): ${s.keptOffClock}.`);
   }
+  if (s.cyclesRestarted > 0) lines.push(`Warnings sent too long ago, started over: ${s.cyclesRestarted}.`);
   if (s.removalsStopped > 0) lines.push(`Removals stopped for good, for the admin to look at (billing_removal_stopped): ${s.removalsStopped}.`);
   lines.push(`Held back (Stripe, a checkout, an export or a change meanwhile): ${s.held}. Over the cap of this run or day: ${s.capped}.`);
   // UNAPPROVED wording

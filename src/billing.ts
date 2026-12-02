@@ -71,7 +71,7 @@ import {
   type Standing,
 } from "./billing-rules.ts";
 import { apiError, json, readCapped } from "./http.ts";
-import { DORMANT_MS, ONE_ACCOUNT_SQL, clockOf, dormantClockOf, isBeforeContentRemoved, planOf, removalDayOf } from "./removal-rules.ts";
+import { DORMANT_MS, ONE_ACCOUNT_SQL, clockOf, dormantClockOf, isBeforeContentRemoved, planOf, removalDayOf, staleCycle } from "./removal-rules.ts";
 import { DORMANT_WARNINGS_JSON_SQL, WARNINGS_JSON_SQL, emailSha256, warningsOf } from "./removal-store.ts";
 import { linkOrigin } from "./mail.ts";
 import { isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
@@ -855,12 +855,15 @@ async function removalShown(deps: Deps, row: BillingRow, standing: Standing, use
   const email = found.email === null ? "" : await emailSha256(found.email);
   const dormant = dormantClockOf(marked, site, now, shared);
   if (dormant !== null) {
-    const plan = planOf(dormant, warningsOf(found.dormant), email, now);
+    // A cycle sent too long ago starts over (staleCycle), as the sweep does: the dates shown are the new cycle's.
+    const sent = planOf(dormant, warningsOf(found.dormant), email, now);
+    const plan = staleCycle(dormant, sent, now) ? planOf(dormant, [], email, now) : sent;
     return { linksUntil: dormant.from, removedAt: dormant.from, contentRemovedAt: dormant.from, accountRemovedAt: plan.removalAt };
   }
   const clock = clockOf(marked, site, now, shared);
   if (clock === null) return null;
-  const plan = planOf(clock, warningsOf(found.warnings), email, now);
+  const sent = planOf(clock, warningsOf(found.warnings), email, now);
+  const plan = staleCycle(clock, sent, now) ? planOf(clock, [], email, now) : sent;
   return { linksUntil: clock.linksDownAt, removedAt: plan.removalAt, contentRemovedAt: null, accountRemovedAt: removalDayOf(plan.removalAt + DORMANT_MS) };
 }
 

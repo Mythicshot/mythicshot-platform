@@ -42,6 +42,8 @@
 // mails and the removal until the clock has caught up.
 import { DAY, LAPSED_STATUSES, LINKS_GRACE_MS, LIVE_STATUSES, REMOVAL_MS, billingConfigured, isLapsed, isLive, standingOf, trialEndOf, trialEndSql, type BillingRow, type BillingSettings } from "./billing-rules.ts";
 
+const quoted = (list: readonly string[]) => list.map((s) => `'${s}'`).join(", ");
+
 /** The three warnings, by how many days before the removal day each is due, in the order they are sent. */
 export const WARNING_STAGES = [30, 7, 1] as const;
 export type WarningStage = (typeof WARNING_STAGES)[number];
@@ -211,6 +213,30 @@ export function accountRemovalDayOf(row: ClockRow, site: boolean, now: number, s
   return content === null ? null : removalDayOf(content.removalDay + DORMANT_MS);
 }
 
+/**
+ * The SQL condition that the mark of the workspace `w` (a column alias, never a value from a request)
+ * counts, as contentRemovedOf reads it: set, no live subscription, and no subscription ended after it.
+ * Only on a database at 0047 or later.
+ */
+export const CONTENT_REMOVED_SQL = (w: string) =>
+  `(${w}.content_removed_at IS NOT NULL AND NOT coalesce(${w}.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0)` +
+  ` AND NOT (coalesce(${w}.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(coalesce(${w}.subscription_ended_at, ${w}.subscription_cancel_at, ${w}.subscription_period_end) > ${w}.content_removed_at, 0)))`;
+
+/** How long after the day its newest warning named a cycle of warnings still counts: 14 days. */
+export const STALE_CYCLE_MS = 14 * DAY;
+
+/**
+ * True when every warning of the cycle went out but the newest is more than STALE_CYCLE_MS past the day
+ * it named (as when they went while BILLING_REMOVAL was off, months ago): nothing is removed on them, and
+ * the cycle starts over (the sweep forgets them, and the first warning names its own days after today).
+ */
+export function staleCycle(clock: Clock, plan: Plan, now: number): boolean {
+  const stages = stagesOf(clock);
+  if (stages.some((stage) => plan.sent[stage] === undefined)) return false;
+  const named = Math.max(...stages.map((stage) => plan.sent[stage]!.named_at));
+  return now > named + STALE_CYCLE_MS;
+}
+
 /** The warnings of a clock, by days before its removal day, in the order they are sent. */
 export function stagesOf(clock: Clock): readonly number[] {
   return clock.kind === "dormant" ? DORMANT_STAGES : WARNING_STAGES;
@@ -289,8 +315,6 @@ export function notDueReason(clock: Clock, plan: Plan, now: number): NotDue | nu
   if (now - first.sent_at < firstAtLeast(firstStage) || now - last.sent_at < lastAtLeast(lastStage)) return "warnings";
   return null;
 }
-
-const quoted = (list: readonly string[]) => list.map((s) => `'${s}'`).join(", ");
 
 /**
  * The condition that the workspace `ws` (a column) has at most one account: its memberships and

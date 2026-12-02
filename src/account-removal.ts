@@ -71,8 +71,22 @@ const deleting = () => apiError(409, "deleting", "this account is being deleted;
 const sharedWorkspace = () => apiError(409, "shared_workspace", "the account's workspace has other members; deleting it would delete their work too");
 const siteOwner = () => apiError(409, "site_owner", "this account owns the workspace the site was set up with, which cannot be deleted");
 const notDeleting = () => apiError(409, "not_deleting", "no delete of this account is recorded; there is nothing to undo");
+const removingContent = () => apiError(409, "removing_content", "the billing sweep is removing this account's content; the account is kept, and is active again when that is done unless it is disabled");
 const removalStarted = () => apiError(409, "removal_started", "the delete has begun removing the account's files or rows, so it cannot be undone; send the delete again to finish it");
 const wrongName = () => apiError(400, "username_mismatch", "username must be the account's username exactly, or its email address when it has no username");
+
+/**
+ * The sweep's removal of the account's content that keeps it (migration 0047), with whether the account
+ * is made active again at its end; null for no such removal, and on a database before 0047. One call.
+ */
+export async function keptRemovalOf(deps: Deps, userId: string): Promise<{ reenable: number } | null> {
+  try {
+    return await deps.db.first<{ reenable: number }>("SELECT reenable FROM account_removal WHERE user_id = ? AND keeps_account = 1", [userId]);
+  } catch (err) {
+    if (isBeforeContentRemoved(err)) return null;
+    throw err;
+  }
+}
 
 /** What every route here reads of the account named: who it is and what a refusal needs. One call. */
 export type Target = {
@@ -261,9 +275,10 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
  * `work`), and this keeps the account and the workspace row. The first statement removes the progress
  * row only while it is a removal that keeps the account, the account is still disabled and nothing is
  * left (as finalStatements' does); the audit row `billing_content_removed` after it guards the batch.
- * Then: the account active again (it signs in by link and finds an empty, read-only workspace), every
- * computer's token revoked and its requests to connect the app removed, its sessions ended, the
- * workspace marked with the time, and the brand logo's columns cleared (its file is deleted before,
+ * Then: the account active again unless an admin disabled it during the removal (it signs in by link and
+ * finds an empty, read-only workspace), every computer's token and request to connect the app, its
+ * sessions, sign-in links and email change deleted, the workspace marked with the time (never before its
+ * subscription's stored end), and the brand logo's columns cleared (its file is deleted before,
  * like finalStatements' read); its text and choice settings (name, brand link and colour, stamp, credit
  * line) and its billing history stay. The records of the content clock's warning mails and of its
  * storage mails go (they were about the content); the audit record stays.
@@ -271,6 +286,8 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
 async function contentStatements(deps: Deps, t: Target, adminId: string): Promise<() => Stmt[]> {
   const ws = t.workspace_id;
   const uid = t.id;
+  // Whether an admin disabled the account during the removal (then it stays disabled); the batch's guard holds it to this value.
+  const reenable = (await keptRemovalOf(deps, uid))?.reenable === 0 ? 0 : 1;
   const found = await deps.db.first<{ logo: string | null }>(`SELECT ${BRAND_LOGO_KEY_SQL} AS logo`, [ws]);
   if (typeof found?.logo === "string") await deps.drafts.delete([found.logo]);
   const now = deps.now();
@@ -281,16 +298,28 @@ async function contentStatements(deps: Deps, t: Target, adminId: string): Promis
     const nothingLeft = tables.map((table) => `NOT EXISTS (SELECT 1 FROM ${table} WHERE workspace_id = ?)`).join(" AND ");
     return [
       {
-        sql: `DELETE FROM account_removal WHERE user_id = ? AND workspace_id = ? AND keeps_account = 1 AND ${nothingLeft} AND EXISTS (SELECT 1 FROM user WHERE id = ? AND status = 'disabled')`,
-        params: [uid, ws, ...tables.map(() => ws), uid],
+        sql: `DELETE FROM account_removal WHERE user_id = ? AND workspace_id = ? AND keeps_account = 1 AND reenable = ? AND ${nothingLeft} AND EXISTS (SELECT 1 FROM user WHERE id = ? AND status = 'disabled')`,
+        params: [uid, ws, reenable, ...tables.map(() => ws), uid],
       },
       auditStatement(deps, { event: "billing_content_removed", userId: adminId, workspaceId: ws, subject: uid }, { onlyAfterOneChange: true }),
-      { sql: "UPDATE user SET status = 'active' WHERE id = ? AND status = 'disabled'", params: [uid] },
+      // Active again, recorded as the sweep's own enable; not when an admin disabled it meanwhile.
+      ...(reenable === 1
+        ? [
+            { sql: "UPDATE user SET status = 'active' WHERE id = ? AND status = 'disabled'", params: [uid] },
+            auditStatement(deps, { event: "account_enabled", userId: adminId, workspaceId: ws, subject: uid, detail: { by: "billing_sweep" } }, { onlyAfterOneChange: true }),
+          ]
+        : []),
+      // The computers' connections, sessions, sign-in links and email change are deleted, not kept as
+      // revoked rows: what is kept is what signing in again needs (the account, its sign-in method, its
+      // membership), so the mails' list of what is kept is the whole of it.
       { sql: "DELETE FROM connect_request WHERE workspace_id = ? OR confirmed_by = ?", params: [ws, uid] },
-      { sql: "UPDATE api_token SET revoked_at = ? WHERE workspace_id = ? AND revoked_at IS NULL", params: [now, ws] },
-      { sql: "UPDATE session SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", params: [now, uid] },
+      { sql: "DELETE FROM api_token WHERE workspace_id = ?", params: [ws] },
+      { sql: "DELETE FROM session WHERE user_id = ?", params: [uid] },
+      { sql: "DELETE FROM signin_code WHERE user_id = ?", params: [uid] },
+      { sql: "DELETE FROM email_change WHERE user_id = ?", params: [uid] },
+      // Never before the subscription's stored end (Stripe's clock a little ahead of the site's), or the mark would count for nothing (contentRemovedOf).
       {
-        sql: "UPDATE workspace SET content_removed_at = ?, brand_logo_key = NULL, brand_logo_type = NULL, brand_logo_bytes = NULL, brand_logo_width = NULL, brand_logo_height = NULL, brand_logo_hash = NULL WHERE id = ?",
+        sql: "UPDATE workspace SET content_removed_at = max(?, coalesce(subscription_ended_at, subscription_cancel_at, subscription_period_end, 0) + 1), brand_logo_key = NULL, brand_logo_type = NULL, brand_logo_bytes = NULL, brand_logo_width = NULL, brand_logo_height = NULL, brand_logo_hash = NULL WHERE id = ?",
         params: [now, ws],
       },
       { sql: "DELETE FROM billing_warning WHERE workspace_id = ?", params: [ws] },
@@ -467,6 +496,23 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     if (id === adminId) return ownAccount();
     const t = await readTarget(deps, id);
     if (t === null) return notFound();
+    if (t.status === "disabled" && t.removing === 1) {
+      // Disabled by the billing sweep while it removes the content (migration 0047): the admin's disable
+      // sticks, so the account is not made active again at the end, and the audit record says so.
+      const kept = await keptRemovalOf(deps, id);
+      if (kept !== null && kept.reenable === 1) {
+        try {
+          await deps.db.batch([
+            { sql: "UPDATE account_removal SET reenable = 0 WHERE user_id = ? AND keeps_account = 1 AND reenable = 1", params: [id] },
+            auditStatement(deps, { event: "account_disabled", userId: adminId, workspaceId: t.workspace_id, subject: id }, { onlyAfterOneChange: true }),
+          ]);
+        } catch (err) {
+          // Finished or disabled by another request a moment before.
+          if (!isNotNullViolation(err)) throw err;
+        }
+      }
+      return noContent();
+    }
     if (t.status === "disabled") return noContent();
     if (t.is_admin === 1 && t.other_admins === 0) return lastAdmin();
     const now = deps.now();
@@ -514,7 +560,7 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     if (id === adminId) return ownAccount();
     const t = await readTarget(deps, id);
     if (t === null) return notFound();
-    if (t.removing === 1) return deleting();
+    if (t.removing === 1) return (await keptRemovalOf(deps, id)) !== null ? removingContent() : deleting();
     if (t.status === "active") return noContent();
     try {
       await deps.db.batch([

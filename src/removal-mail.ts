@@ -23,12 +23,12 @@ import { fullDate, type DormantStage, type WarningStage } from "./removal-rules.
 // UNAPPROVED wording (every sentence from here to the end of dormantMail is new or changed on 2026-12-01 and waits for the owner's yes)
 
 /** The sentence each of the three warnings before the content's removal carries: what is kept, and for how long. */
-export const ACCOUNT_KEPT = "We keep your account (your email address, username and settings) for 2 years after the removal, in case you come back.";
+export const ACCOUNT_KEPT = "We keep your account (your email address, username, workspace name and settings, your agreement to the terms, and your billing history) for 2 years after the removal, in case you come back.";
 
 /** The dormant account's four mails: their subjects by stage, and their sentences. */
 export const DORMANT_WORDS = {
   subject: { 365: "Your Mythicshot account is removed in 12 months", 183: "Your Mythicshot account is removed in 6 months", 30: "Your Mythicshot account is removed in 30 days", 7: "7 days left to keep your Mythicshot account" } as Record<DormantStage, string>,
-  removed: (contentAt: string) => `Your tours, images and clips were removed on ${contentAt}. We kept your account (your email address, username and settings) in case you come back. Nothing else is stored.`,
+  removed: (contentAt: string) => `Your tours, images and clips were removed on ${contentAt}. We kept your account in case you come back: your email address, username, workspace name and settings, your agreement to the terms, and your billing history.`,
   until: (removalAt: string) => `On ${removalAt} your account is removed too, unless you sign in and subscribe before then. Signing in alone does not keep it.`,
   keepPlain: (subscribe: string) => `To keep your account, subscribe: ${subscribe}`,
   leave: "If you'd rather leave, there's nothing you need to do. This can't be undone.",

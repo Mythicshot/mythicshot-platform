@@ -207,6 +207,7 @@ export const SIZE_JS = `  // A size as a person writes it (500 MB, 10 GB, 1.5 GB
 
 export const ADMIN_JS = `(function () {
   "use strict";
+  // UNAPPROVED wording: removingContentTag, removingContent and staysDisabled (migration 0047, an account whose content the billing sweep is removing).
   var TEXT = {
     oneAccount: "1 account",
     accounts: " accounts",
@@ -244,6 +245,9 @@ export const ADMIN_JS = `(function () {
     enable: "Enable",
     remove: "Delete",
     deletingTag: "Deleting",
+    removingContentTag: "Removing content",
+    removingContent: "The billing sweep is removing this account's content. The account is kept and is active again when that is done.",
+    staysDisabled: "The billing sweep is removing this account's content. The account is kept and stays disabled when that is done.",
     sending: "Sending…",
     invitedBefore: "An invite is on its way to ",
     invitedMiddle: ". The link works once and until ",
@@ -686,6 +690,12 @@ ${SIZE_JS}
     var items = [];
     var own = me === null || a.id === me || !USER_ID.test(a.id);
     if (a.deleting === true && !own) return [{ text: TEXT.remove, danger: true, run: function () { askDelete(a); } }];
+    // Its content being removed by the billing sweep: Disable makes it stay disabled at the end; Delete removes it all.
+    if (a.removing_content === true && !own) {
+      if (a.stays_disabled !== true) items.push({ text: TEXT.disable, run: function () { askDisable(a); } });
+      items.push({ text: TEXT.remove, danger: true, run: function () { askDelete(a); } });
+      return items;
+    }
     items.push({ text: TEXT.setAllowance, run: function () { ask(a); } });
     if (own) return items;
     if (a.status === "disabled") {
@@ -709,8 +719,10 @@ ${SIZE_JS}
     t.appendChild(el("span", "name", named ? a.username : email));
     if (a.admin === true) t.appendChild(el("span", "tag", TEXT.admin));
     if (a.deleting === true) t.appendChild(el("span", "tag warn", TEXT.deletingTag));
+    else if (a.removing_content === true) t.appendChild(el("span", "tag warn", TEXT.removingContentTag));
     else if (a.status === "disabled") t.appendChild(el("span", "tag", TEXT.disabled));
     who.appendChild(t);
+    if (a.removing_content === true) who.appendChild(el("div", "d", a.stays_disabled === true ? TEXT.staysDisabled : TEXT.removingContent));
     if (named && email !== "") who.appendChild(el("div", "d name", email));
     tr.appendChild(who);
     tr.appendChild(el("td", "ws name", typeof a.workspace_name === "string" ? a.workspace_name : ""));
@@ -1243,6 +1255,7 @@ ${SIZE_JS}
     if (status === 409 && code === "own_account") return kind === "disable" ? TEXT.ownDisable : kind === "enable" ? TEXT.ownEnable : TEXT.ownDelete;
     if (status === 409 && code === "last_admin") return kind === "disable" ? TEXT.lastAdminDisable : TEXT.lastAdminDelete;
     if (kind === "enable" && status === 409 && code === "deleting") return TEXT.beingDeleted;
+    if (kind === "enable" && status === 409 && code === "removing_content") return TEXT.removingContent;
     if (kind === "delete" && status === 400 && code === "username_mismatch") return TEXT.mismatch;
     if (kind === "delete" && status === 409 && code === "not_disabled") return TEXT.notDisabled;
     if (kind === "delete" && status === 409 && code === "site_owner") return TEXT.siteOwner;
