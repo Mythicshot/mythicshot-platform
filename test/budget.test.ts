@@ -27,7 +27,7 @@ const HOUR = 3_600_000;
 /** The calls of the worst media create (pinned below). */
 const MEDIA_WORST_CREATE = 32;
 /** The calls of the worst request of each part sent straight to storage (src/media-direct.ts, pinned below). */
-const DIRECT_WORST = { capability: 3, address: 14, landed: 22, landedTaken: 20, deleteItem: 28, classicDelete: 12 } as const;
+const DIRECT_WORST = { capability: 3, address: 14, landed: 22, landedTaken: 20, deleteItem: 26, classicDelete: 10 } as const;
 /** The calls of the worst request of each step picture sent straight to storage (src/steps-direct.ts, pinned below), of the worst abort with addresses, and of a create that sweeps five stale uploads holding addresses. */
 const STEPS_WORST = { address: 17, landed: 20, landedTaken: 12, landedRefused: 15, abort: 26, expiryCreate: 23 } as const;
 const highest = new Map<string, number>();
@@ -1013,8 +1013,8 @@ describe("the call budget, route by route", () => {
       const r = await call(s.deps, "DELETE", `/api/v1/media/${id}`, { token: s.a.token });
       expect(r.status).toBe(204);
       // 2 authentication, the item, closing it, the addresses' claim, their read, FORGET_LIMIT removals
-      // and their batch, then the item's own removal (its read, the files, the batch), and after the
-      // answer the deletion notice's record and count (src/deletion-notice.ts).
+      // and their batch, then the item's own removal (its read, the files, the batch). Still uploading, so
+      // its cancel is no deletion the deletion notice counts (src/deletion-notice.ts), and makes no call for it.
       expect(r.calls).toBe(DIRECT_WORST.deleteItem);
       expect(r.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 2);
       // An item sent only the classic way, deleted on a site that can remove direct objects: the delete
