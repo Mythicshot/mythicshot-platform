@@ -45,9 +45,11 @@ export const AUDIT_EVENTS = [
   "billing_removal_started",
   "billing_removal_step",
   "billing_removal_finished",
+  "billing_content_removed",
   "billing_removal_stopped",
   "billing_warning_claim_cleared",
   "billing_checkout_paid_unlinked",
+  "billing_price_mismatch",
   "tour_access_changed",
   "media_access_changed",
   "viewer_link_sent",
@@ -103,11 +105,18 @@ export const AUDIT_EVENTS = [
   // Plan 7c: the operator stopped the scheduled jobs (`jobs-stop`), the way back from Start: the
   // separate commands run their jobs again. Recorded under the operator's fixed id; no detail.
   "jobs_stopped",
+  // Open sign-up (src/signup.ts): an account made by following a sign-up link. The new account's
+  // and workspace's ids; no detail.
+  "signup_completed",
+  // The notice to a workspace's owner after many deletions (src/deletion-notice.ts) was not sent: the
+  // owner's id and the workspace's; the detail says why (a mail client's word, `failed`, `no_address`
+  // or `limit_site`) and how many items were counted. Never an address.
+  "deletion_notice_not_sent",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 
 /** The mails a `mail_not_sent` row names: each one sent after its answer, which told the person it was on its way. */
-export type UnsentMail = "signin_link" | "email_change_link" | "email_change_notice" | "viewer_link";
+export type UnsentMail = "signin_link" | "email_change_link" | "email_change_notice" | "viewer_link" | "signup_link";
 
 /** The line when even the row for a mail that was not sent could not be written. Fixed text. */
 export const MAIL_NOT_RECORDED = "mail: a mail that was not sent could not be recorded either";

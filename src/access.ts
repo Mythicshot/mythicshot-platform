@@ -100,12 +100,14 @@ import { beforeCreditLineToo, creditSql } from "./credit.ts";
 import { brandLevels, brandSql } from "./workspace-brand.ts";
 import type { BrandLevel } from "./brand-db.ts";
 import { linksUpSql } from "./removal-rules.ts";
+import { trialEndToo } from "./billing-rules.ts";
 import { requireAuth, type Auth } from "./auth.ts";
 import { metered, SUBREQUEST_BUDGET } from "./budget.ts";
 import { apiError, json } from "./http.ts";
 import { canMailLinks, isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
 import { COPY_BATCH, MissingSource, STALE_PUBLISH_MS, clearDuePage, copyOne, deleteKeys, keyList, liveKey, mime, nextBatch, randomHex, runLimited, typeOfKey, type Copy } from "./publish.ts";
 import * as viewing from "./viewing.ts";
+import { batchWithKept, discardKeptStatements } from "./kept.ts";
 import { MAX_VIEWERS, isRestricted, readAccessBody, sameList, type Access, type AccessBody, type ListPlace } from "./viewing.ts";
 
 /** The settings, the list's limit and the body's cap: shared with shared items (src/viewing.ts). */
@@ -216,14 +218,19 @@ export async function tourForServing(deps: Deps, ref: { slug: string } | { id: s
   if (typeof value !== "string" || !(bySlug ? SLUG : TOUR_ID).test(value)) return null;
   type Row = { id: string; slug: string; workspace_id: string; access: Access; status: string; data: string | null; switching: number; enabled: number; live_keys: string; credit: number | null; brand: unknown };
   const sql = (column: boolean, brand: boolean | BrandLevel = column) =>
-    servedSql(bySlug ? "slug" : "id", linksUpSql(deps.config, "t.workspace_id", deps.now()), creditSql(deps.config, "t.workspace_id", column), brandSql(deps.config, "t.workspace_id", brand));
+    servedSql(bySlug ? "slug" : "id", linksUpSql(deps.config, "t.workspace_id", deps.now(), withEnd), creditSql(deps.config, "t.workspace_id", column), brandSql(deps.config, "t.workspace_id", brand));
   // On a database migration 0031 has not reached, the same call without the switch (src/credit.ts);
   // on one 0032 has not reached, without the brand, and on one 0033 has not reached, without the
   // own stamp (brandLevels, src/brand-db.ts).
-  const row = await beforeCreditLineToo(
-    () => brandLevels((level) => deps.db.first<Row>(sql(true, level), [value])),
-    () => deps.db.first<Row>(sql(false), [value]),
-  );
+  // A database migration 0044 has not reached has no trial end of its own: all of it again without it (trialEndToo).
+  let withEnd = true;
+  const row = await trialEndToo((w) => {
+    withEnd = w;
+    return beforeCreditLineToo(
+      () => brandLevels((level) => deps.db.first<Row>(sql(true, level), [value])),
+      () => deps.db.first<Row>(sql(false), [value]),
+    );
+  });
   if (row === null) return null;
   const published = row.status === "published" && row.data !== null;
   let pictures: Map<string, ServedPicture> | null = null;
@@ -457,6 +464,8 @@ function startStatements(deps: Deps, auth: Auth, st: State, body: AccessBody, li
     stmts.push(changeAudit(deps, auth, id, st.access, st.access, st.viewers.length, list.length, false));
   }
   stmts.push(expediteRetired(id, ws, now), ...cancelPublish(id, ws, now));
+  // The kept previous version goes (src/kept.ts): its files are of the store the tour is leaving, and it may not outlive a change of who may view the tour.
+  stmts.push(...discardKeptStatements(OWNED, [id, ws], now));
   const sources = JSON.stringify(sw.copies.map((c) => c.from));
   stmts.push({
     sql: `INSERT INTO access_switch (tour_id, switch_id, target, from_publish, data, total, created_at, touched_at)
@@ -916,7 +925,7 @@ async function putAccess(r: Run, id: string, body: AccessBody): Promise<Response
       }
       const sw = { id: "sw_" + randomHex(12), toPrivate, from: snap.publish_id, data: plan.data, copies: plan.copies };
       try {
-        await d.db.batch(startStatements(d, auth, st, body, list, sw, now));
+        await batchWithKept(d, startStatements(d, auth, st, body, list, sw, now));
       } catch (err) {
         if (isNotNullViolation(err) || isUniqueViolation(err)) continue;
         throw err;
@@ -946,10 +955,13 @@ async function putAccess(r: Run, id: string, body: AccessBody): Promise<Response
       stmts.push(changeAudit(d, auth, id, st.access, st.access, st.viewers.length, list.length, false));
     }
     if (listChanged) stmts.push(...viewerStatements(id, ws, list, now));
+    // Any change of who may view the tour, its setting or its list, removes the kept previous version
+    // at once (src/kept.ts), so going back never shows a version under a setting it was not live with.
+    if (stmts.length > 0) stmts.push(...discardKeptStatements(OWNED, [id, ws], now));
     if (stmts.length > 0) stmts.push(notSetAtCreation(id, ws));
     if (stmts.length > 0) {
       try {
-        await d.db.batch(stmts);
+        await batchWithKept(d, stmts);
       } catch (err) {
         if (isNotNullViolation(err)) continue;
         throw err;
@@ -960,7 +972,8 @@ async function putAccess(r: Run, id: string, body: AccessBody): Promise<Response
     // due pictures (the old private ones of a move to public whose last answer was lost) go
     // too, but the state is final already, so the answer is 200 either way.
     const strays = isRestricted(body.access) && (cross || st.stray > 0);
-    if (strays || st.due > 0) {
+    // A change that removed a kept previous version made its own files due: they go now too.
+    if (strays || st.due > 0 || stmts.length > 0) {
       const clean = await clearTour(d, ws, id);
       if (strays && !clean) return progress(0, Math.max(1, st.stray), "restricted");
     }

@@ -145,6 +145,8 @@ export type CheckContext = {
   mailOn: boolean;
   /** The site has billing switched on. */
   billing: boolean;
+  /** BILLING_REMOVAL is on (removalSwitchedOn), as the caller read it; absent: not known, taken as off for alarms and said as nothing. */
+  billingRemoval?: boolean;
   /** The site hands out upload addresses (DIRECT_UPLOADS=on) where its files are object storage, so the clean-up of them is expected. Absent: no. */
   directUploads?: boolean;
   cache: Map<string, unknown>;
@@ -178,6 +180,13 @@ export type AlertGroup = {
   over?(ctx: CheckContext): Promise<boolean>;
   /** The order in which failing checks choose the failure mail. Default: the order of the checks. */
   prefer?: string[];
+  /**
+   * True: an incident of this group ends with no mail ("back to normal" or "was down"): one mail per
+   * incident. For a check whose failure is an event that passes by itself (billing-prices), not a state.
+   */
+  silentEnd?: boolean;
+  /** How long after its last mail a lasting incident is mailed again. Default: a day. */
+  repeatMs?: number;
 };
 
 /** A group of no special words: the "needs a look" and "back to normal" pattern with its title. */
@@ -203,6 +212,11 @@ export const ALERT_GROUPS: Readonly<Record<string, AlertGroup>> = {
   "timer-jobs": plainGroup("timer-jobs"),
   "outgoing-mail": plainGroup("outgoing-mail"),
   monitor: plainGroup("monitor"),
+  // A price difference is an event, not a state: mailed once, and its end not at all.
+  "billing-prices": { ...plainGroup("billing-prices"), silentEnd: true },
+  // Files kept past their time (the owner's addition of 2026-12-01): mailed when it first fails, again
+  // at most once a week while it lasts (or at once for a kind it did not name), never when it clears.
+  overdue: { ...plainGroup("overdue"), silentEnd: true, repeatMs: 7 * DAY },
 };
 
 /** The sign-up digest's check (info): its result is what the digest did. */
@@ -246,6 +260,8 @@ export type MonitorOptions = {
   checks?: readonly Check[];
   /** Replaces the groups (tests). */
   groups?: Readonly<Record<string, AlertGroup>>;
+  /** BILLING_REMOVAL as the caller read it (removalSwitchedOn): the kept-past-time check counts accounts past their removal day only with it on. */
+  billingRemoval?: boolean;
   /** The calls made so far on these deps, when they are metered for one invocation (the Worker's scheduled handler). */
   calls?: () => number;
   /**
@@ -465,6 +481,7 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
     monitorIntervalMs: monitorInterval(notes, opts, jobs.get("monitor")?.ran, now),
     mailOn: mailOf(deps) !== NO_MAIL,
     billing: billingConfigured(deps.config),
+    ...(opts.billingRemoval === undefined ? {} : { billingRemoval: opts.billingRemoval }),
     directUploads: deps.config.directUploads === true && directObjectsOf(deps) !== undefined,
     cache: new Map(),
     schedule,
@@ -549,6 +566,7 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
     await deps.db.batch([
       { sql: "DELETE FROM monitor_history WHERE at < ?", params: [now - HISTORY_MS] },
       { sql: "DELETE FROM monitor_note WHERE key LIKE 'pass:%' AND at < ?", params: [now - HISTORY_MS] },
+      { sql: "DELETE FROM monitor_note WHERE (key LIKE 'safety:heldday:%' OR key LIKE 'safety:accounted:%') AND at < ?", params: [now - 8 * DAY] },
       { sql: "DELETE FROM monitor_mail WHERE coalesce(sent_at, failed_at, claimed_at, 0) < ?", params: [now - 3 * HISTORY_MS] },
     ]);
   });
@@ -745,7 +763,7 @@ async function alertGroup(ctx: CheckContext, name: string, group: AlertGroup, ur
     const problems = failing.flatMap((f) => problemsOf(f.name, f.r));
     const told = new Set(partsOf(row.mailed_key));
     const change = row.told !== "down";
-    const due = change || problems.some((p) => !told.has(p)) || row.last_mail_at === null || now - row.last_mail_at >= DAY;
+    const due = change || problems.some((p) => !told.has(p)) || row.last_mail_at === null || now - row.last_mail_at >= (group.repeatMs ?? DAY);
     if (send === null || !due) return;
     // Every open problem: a check's own mail, and one "needs a look" with the lines of the others.
     const mails = [...failing.filter((f) => f.r.mail !== undefined).map((f) => f.r.mail!)];
@@ -781,6 +799,11 @@ async function alertGroup(ctx: CheckContext, name: string, group: AlertGroup, ur
     const recovery = row.told === "down" ? 1 : row.tried > 0 ? 2 : 0;
     row = { ...row, closed_at: now, recovery, ok_runs: okRuns };
     await deps.db.run("UPDATE monitor_alert SET closed_at = ?, recovery = ?, ok_runs = ? WHERE grp = ? AND opened_at = ? AND closed_at IS NULL", [now, recovery, Math.min(okRuns, 1000), name, row.opened_at]);
+  }
+  if (group.silentEnd === true && row.closed_at !== null && row.recovery !== 0) {
+    // Its end is not mailed (silentEnd): the incident is over, and nothing more is sent of it.
+    await deps.db.run("UPDATE monitor_alert SET recovery = 0, told = 'up', mailed_key = '' WHERE grp = ? AND closed_at = ?", [name, row.closed_at]);
+    return;
   }
   if (row.recovery === 0 || send === null || row.closed_at === null) return;
   if (row.recovery === 1 && !overAllowed(row, now)) return;
@@ -821,6 +844,8 @@ function daysToCover(ctx: CheckContext, kind: string): string[] {
 
 /** The sign-up digest for the previous day and any missed ones: the info check's result, or null when the run had no room left. */
 async function digestStep(ctx: CheckContext, send: Send | null, room: (cost: number) => boolean, s: MonitorSummary, previous: CheckRow | undefined): Promise<Report | null> {
+  // Switched on: said again if it is ever switched off.
+  if (ctx.billingRemoval === true) ctx.notes.delete("billing-removal:said");
   if (s.mail === "off") return { result: "ok", text: DIGEST_LINES.mailOff };
   if (s.mail === "no_address" || send === null) return { result: "ok", text: DIGEST_LINES.noAddress };
   const days = daysToCover(ctx, "digest");
@@ -839,6 +864,9 @@ async function digestStep(ctx: CheckContext, send: Send | null, room: (cost: num
       return report;
     }
     const lines = await digestLines(ctx.deps, Date.parse(`${day}T00:00:00Z`));
+    // BILLING_REMOVAL off on a site with billing: said once, in the first digest after it is known.
+    const sayOff = ctx.billing && ctx.billingRemoval === false && ctx.notes.get("billing-removal:said") === undefined;
+    if (sayOff) lines.billingRemovalOff = true;
     const gap = ctx.notes.get("digest:gap")?.value.split(":") ?? null;
     const notCovered = gap === null || gap.length !== 2 ? null : NOT_COVERED(gap[0], gap[1]);
     if (!digestHasLines(lines) && notCovered === null) {
@@ -853,6 +881,7 @@ async function digestStep(ctx: CheckContext, send: Send | null, room: (cost: num
     }
     report = { result: "ok", text: out === "sent" || out === "already" ? DIGEST_LINES.sent(day) : DIGEST_LINES.uncertain(day) };
     if (notCovered !== null) ctx.notes.delete("digest:gap");
+    if (sayOff) ctx.notes.set("billing-removal:said", "1", ctx.now);
     ctx.notes.set("digest:done", day, ctx.now);
   }
   return report;

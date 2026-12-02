@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { EDITOR_HTML, EDITOR_SWATCHES, EDITOR_WORDS, editorCsp } from "../src/dash/editor.ts";
 import { EDITOR_CSS, EDITOR_JS } from "../src/editor/assets.ts";
-import { CHANGES, CONFLICT, DUPLICATE, PREVIEW, REFUSED, SETTING_NAMES, TEXT, UNDO } from "../src/editor/words.ts";
+import { CHANGES, CONFLICT, DUPLICATE, PICTURE, PREVIEW, REFUSED, SETTING_NAMES, TEXT, UNDO } from "../src/editor/words.ts";
 import type { Hosts } from "../src/hosts.ts";
 import { SESSION_COOKIE, createSignInCode, redeemSignInCode } from "../src/sessions.ts";
 import { clone, fixtures, send, uploadTour } from "./bundle.ts";
@@ -117,12 +117,12 @@ describe("the editor page: its words and its markup", () => {
     expectPageShape(EDITOR_HTML, "editor");
     const texts = textNodes(doc.body).filter((t) => t.trim() !== "");
     const allowed = new Set<string>([
-      "Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "This page needs JavaScript.",
+      "Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Account", "Help", "Sign out", "This page needs JavaScript.",
       ...Object.values(EDITOR_WORDS),
     ]);
     for (const t of texts) expect(allowed.has(t.trim()), t).toBe(true);
     // Each of the mockup's words that W1 builds is on the page.
-    for (const word of ["Publish changes", "This step", "Tour", "Points at", "Sits", "Where it fits best", "Where I clicked", "Zoom to the spotlight", "Continue on a click anywhere", "Card style", "Accent colour", "Backdrop", "Progress bar", "Zoom toward each step's spot", "Soft edge", "Darken", "Show a cover card first", "Always-on button", "End card", "Show Replay", "Move on by itself", "Copy to all steps", "Remove step", "Publish these changes?", "Keep editing", "Undo", "Redo", "Preview", "Duplicate"]) {
+    for (const word of ["Publish changes", "This step", "Tour", "Points at", "Sits", "Where it fits best", "Where I clicked", "Zoom to the spotlight", "Continue on a click anywhere", "Card style", "Accent colour", "Backdrop", "Progress bar", "Zoom toward each step's spot", "Soft edge", "Darken", "Show a cover card first", "Always-on button", "End card", "Show Replay", "Move on by itself", "Copy to all steps", "Remove step", "Publish these changes?", "Keep editing", "Undo", "Redo", "Preview", "Duplicate", "The version live now is kept for 30 days, so you can go back to it."]) {
       expect(texts.map((t) => t.trim()), word).toContain(word);
     }
     // The top bar and the strip in the mockup's order (card W1c); Undo and Redo start off, with their keys named.
@@ -134,12 +134,27 @@ describe("the editor page: its words and its markup", () => {
     expect(EDITOR_HTML).toMatch(/id="ed-undo" aria-keyshortcuts="Control\+Z Meta\+Z" disabled>/);
     expect(EDITOR_HTML).toMatch(/id="ed-redo" aria-keyshortcuts="Control\+Y Control\+Shift\+Z Meta\+Shift\+Z" disabled>/);
     // The list of changes, or its one line, is part of the dialog's description; the removal's sentence is true in every case.
-    expect(EDITOR_HTML).toContain('aria-describedby="publish-text publish-line publish-list"');
+    expect(EDITOR_HTML).toContain('aria-describedby="publish-text publish-line publish-list publish-hint"');
+    // Card W5: the mockup's line, shown for a published tour only, and the way back under it while a previous version is kept.
+    expect(EDITOR_HTML).toContain(`<p class="hint" id="publish-hint" hidden>${EDITOR_WORDS.publishHint}</p>`);
+    expect(EDITOR_HTML).toContain(`<p class="hint" id="publish-back-line" hidden><button type="button" class="link-button" id="publish-back" disabled>${EDITOR_WORDS.goBack}</button></p>`);
+    expect(EDITOR_HTML).toContain('id="goback-box" aria-modal="true" aria-labelledby="goback-title" aria-describedby="goback-text"');
     expect(EDITOR_HTML).toContain('<p class="sub" id="publish-line" hidden></p>');
     expect(EDITOR_HTML).toContain('<ul class="changes" id="publish-list" hidden></ul>');
     expect(EDITOR_WORDS.removeText).toBe("This cannot be undone. Visitors keep seeing the tour as it is until you publish.");
+    // The picture tools (card W3): the rail's Draw group, each tagged "picture", in the mockup's order after the W1 tools; the step's
+    // Picture section; "+ Add step" right after the strip's pictures; the Obfuscate panel's words.
+    for (const word of ["Draw", "Arrow", "Rectangle", "Highlight", "Obfuscate", "Crop", "picture", "Picture", "Replace picture…", "PNG or JPG, up to 2 MB. The step keeps its card, pulse and spotlight.", "+ Add step", "Hide as", "Pixelate", "Blur", "Once published, what was hidden cannot be brought back from the tour."]) {
+      expect(texts.map((t) => t.trim()), word).toContain(word);
+    }
+    for (const [a, b] of [[">Bubble<", ">Draw<"], [">Draw<", ">Arrow<"], [">Arrow<", ">Rectangle<"], [">Rectangle<", ">Highlight<"], [">Highlight<", ">Obfuscate<"], [">Obfuscate<", ">Crop<"]]) {
+      expect(EDITOR_HTML.indexOf(a), `${a} before ${b}`).toBeLessThan(EDITOR_HTML.indexOf(b));
+    }
+    expect(EDITOR_HTML).toContain('<ol class="ths" id="ed-thumbs"></ol>\n      <button type="button" class="th add" id="ed-add">+ Add step</button>');
+    // The file picker takes PNG and JPEG only, and is the page's own (hidden) control.
+    expect(EDITOR_HTML).toContain('<input type="file" id="ed-file" accept="image/png,image/jpeg" hidden>');
     // What belongs to later pieces is left out, with no placeholder.
-    for (const word of ["+ Add step", "Replace picture…", "Arrow", "Rectangle", "Highlight", "Obfuscate", "Crop", "Draw", "The version live now is kept for 30 days, so you can go back to it."]) {
+    for (const word of ["Save as a new clip", "Replace this clip"]) {
       expect(EDITOR_HTML, word).not.toContain(`>${word}<`);
     }
   });
@@ -162,11 +177,14 @@ describe("the editor page: its words and its markup", () => {
     expect([...EDITOR_JS.matchAll(/https?:\/\/[^"'\s)]+/g)].map((m) => m[0])).toEqual(["http://www.w3.org/2000/svg"]);
     // Every word the script shows is in its TEXT, listed with its source.
     const decoded = EDITOR_JS.replace(/\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})/g, (_m, x: string | undefined, u: string | undefined) => String.fromCharCode(parseInt(x ?? u ?? "0", 16)));
-    for (const word of [...Object.values(TEXT), ...Object.values(CONFLICT), ...Object.values(REFUSED), ...Object.values(CHANGES), ...Object.values(SETTING_NAMES), ...Object.values(UNDO), ...Object.values(DUPLICATE), ...Object.values(PREVIEW)]) expect(decoded, word).toContain(word);
+    for (const word of [...Object.values(TEXT), ...Object.values(CONFLICT), ...Object.values(REFUSED), ...Object.values(CHANGES), ...Object.values(SETTING_NAMES), ...Object.values(UNDO), ...Object.values(DUPLICATE), ...Object.values(PREVIEW), ...Object.values(PICTURE)]) expect(decoded, word).toContain(word);
     // The list of changes and the preview are asked of this tour's own paths only.
     expect(decoded).toContain("/changes");
     expect(decoded).toContain("/preview");
     expect(decoded).toContain("/duplicate");
+    // The picture tools ask for the step's picture route and the chapter's steps of this tour only.
+    expect(decoded).toContain("/image");
+    expect(decoded).toContain("/chapters/");
   });
 
   it("its stylesheet is the player's stage rules then its own, with no other origin", () => {

@@ -133,6 +133,14 @@ export const LIMITS_STEPS = {
  * editor saving every second or two, in two tabs at once, never meets it; it stops a runaway
  * client from writing to the database without end. Reads are not counted.
  */
+/**
+ * Going back to a tour's previous published version and removing it (src/go-back.ts), counted per
+ * workspace, keyed by `workspaceKey`: every request of either, a 202 while pictures are checked too.
+ */
+export const LIMITS_KEPT = {
+  request: { bucket: "kept_request", windowMs: 3_600_000, most: 600 },
+} as const satisfies Record<string, Limit>;
+
 export const LIMITS_DRAFT = {
   change: { bucket: "draft_change", windowMs: 3_600_000, most: 7200 },
 } as const satisfies Record<string, Limit>;
@@ -212,6 +220,44 @@ export const LIMITS_INVITE = {
 } as const satisfies Record<string, Limit>;
 
 /**
+ * The limits of open sign-up (src/signup.ts), only on a site with SIGNUP=open, each in a bucket of
+ * its own, apart from sign-in's, so sign-up can neither use up nor hold back the mail sign-in needs.
+ *
+ * Asking for a link is limited per address by sign-in's own two limits (LIMITS_SIGNIN.linkRecipient
+ * and linkRecipientDay, counted for every request whatever the address), so one mailbox never gets
+ * more links than a sign-in would send it, and per network by sign-in's own linkNetwork (a 429). Beside
+ * them, every well-formed request is counted under its network (`wideNetworkKey`: an IPv4 address, or
+ * an IPv6 /48) in `newNetwork` and `newNetworkDay`, and under its address's mail domain (a digest of
+ * the domain) in `domainDay`, or `bigDomainDay` for the very large public providers (src/signup.ts,
+ * BIG_MAIL_DOMAINS), whatever the address has, so the counters a request moves never depend on whether
+ * its address has an account. Over any of them only a sign-up mail is held back: a sign-in link keeps
+ * the limits it has on an invite-only site. A request whose network is not known sends no sign-up mail
+ * at all. One cap for the whole site counts the link mails of both kinds (`linkMailSite`), under
+ * SITE_KEY for a mail about to be sent, else under SITE_QUIET_KEY. Over any: the usual answer, nothing
+ * sent, one line.
+ *
+ * Looking a sign-up code up and making the account come from a browser that is not signed in, so
+ * they are counted per network (`codeNetwork`); a caller whose network is not known is refused.
+ *
+ * The site's ceiling on new accounts a day is not here: its number is a setting
+ * (SIGNUP_DAILY_LIMIT), so src/signup.ts makes that limit from the configuration.
+ */
+export const LIMITS_SIGNUP = {
+  /** Link requests from one network, for any address, in an hour. */
+  newNetwork: { bucket: "signup_network", windowMs: 3_600_000, most: 10 },
+  /** The same key, over a day. */
+  newNetworkDay: { bucket: "signup_network_day", windowMs: 86_400_000, most: 40 },
+  /** Link requests for the addresses of one mail domain in a day, whatever each address has; over, no sign-up mail. */
+  domainDay: { bucket: "signup_domain_day", windowMs: 86_400_000, most: 50 },
+  /** The same for one of the very large public mail providers. */
+  bigDomainDay: { bucket: "signup_big_domain_day", windowMs: 86_400_000, most: 2000 },
+  /** Link mails of both kinds (a sign-in link, a sign-up link or the paused notice) sent by the whole site in an hour, on a site with open sign-up (in place of LIMITS_SIGNIN.mailSite there). */
+  linkMailSite: { bucket: "open_link_mail_site", windowMs: 3_600_000, most: 300 },
+  /** Look-ups and account makings from one network, keyed by `wideNetworkKey`. Over: 429. */
+  codeNetwork: { bucket: "signup_code_network", windowMs: 900_000, most: 30 },
+} as const satisfies Record<string, Limit>;
+
+/**
  * The caps on the mail an account gets once Mythicshot on a computer has collected its token
  * (src/connect-mail.ts), in buckets of their own, apart from sign-in's (LIMITS_SIGNIN.mailSite)
  * and email change's, so these notices can neither use up the mail sign-in needs nor be held
@@ -219,6 +265,11 @@ export const LIMITS_INVITE = {
  * `accountKey`, and only when the account is not over, for the site under SITE_KEY. Over
  * either: nothing is sent and one audit row says so; the collection is never affected.
  */
+/** The deletion notices (src/deletion-notice.ts): the whole site's in an hour, as many as the connection mails'. Each workspace's own is once a day, by its claim. */
+export const LIMITS_DELETION_MAIL = {
+  mailSite: { bucket: "deletion_mail_site", windowMs: 3_600_000, most: 30 },
+} as const satisfies Record<string, Limit>;
+
 export const LIMITS_CONNECT_MAIL = {
   /** Notices to one account in a day: more computers than one person connects, few enough that a flood stops soon. */
   mailAccountDay: { bucket: "connect_mail_account_day", windowMs: 86_400_000, most: 5 },
@@ -448,7 +499,7 @@ function publicIPv4(a: number[]): boolean {
  * link-local, private or otherwise non-public one. An IPv4 address written inside IPv6
  * (`::ffff:a.b.c.d`, and `64:ff9b::a.b.c.d`) is that IPv4 address.
  */
-function network(address: string | null): string | null {
+function network(address: string | null, v6Groups = 4): string | null {
   // Nothing longer than an address with its brackets, blanks and zone is looked at.
   if (typeof address !== "string" || address.length > 100) return null;
   let s = address.trim();
@@ -468,7 +519,7 @@ function network(address: string | null): string | null {
       if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) return null;
       // Link-local fe80::/10, site-local fec0::/10, unique local fc00::/7, multicast ff00::/8.
       if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0 || (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xff00) === 0xff00) return null;
-      return "6 " + g.slice(0, 4).map((n) => n.toString(16)).join(":");
+      return "6 " + g.slice(0, v6Groups).map((n) => n.toString(16)).join(":");
     }
   }
   return publicIPv4(v4) ? "4 " + v4.join(".") : null;
@@ -493,6 +544,16 @@ export function hasNetwork(address: string | null | undefined): boolean {
 export async function networkKey(address: string | null): Promise<string | null> {
   const net = network(address);
   return net === null ? null : sha256Hex("rate network\n" + net);
+}
+
+/**
+ * As networkKey, with an IPv6 address counted as its /48 instead of its /64: open sign-up's limits per
+ * network (LIMITS_SIGNUP), where one holder of a /48 could otherwise ask from 65,536 networks. An IPv4
+ * address is still a network by itself. Never throws.
+ */
+export async function wideNetworkKey(address: string | null): Promise<string | null> {
+  const net = network(address, 3);
+  return net === null ? null : sha256Hex("rate network 48\n" + net);
 }
 
 /** True for text of 1 to `maxBytes` UTF-8 bytes. Text of more characters than that is never encoded. */
@@ -561,6 +622,21 @@ export async function hitLimit(deps: Deps, limit: Limit, key: string): Promise<{
   const now = deps.now();
   const n = await count(deps, limit.bucket, key, limit.windowMs, now);
   return { over: over(n, limit.most), retryAfterSeconds: Math.ceil((limit.windowMs - (now % limit.windowMs)) / 1000) };
+}
+
+/**
+ * True when `limit` is reached for `key` in the window that holds `deps.now()`: the count is at
+ * least `most`, so the next hit would be over. It reads and adds nothing, for a caller that must
+ * know whether a limit counted elsewhere is used up (open sign-up's ceiling of new accounts a day)
+ * without spending any of it. One database call. Rejects as `hitLimit` does for a bad limit or key.
+ */
+export async function limitReached(deps: Deps, limit: Limit, key: string): Promise<boolean> {
+  if (!Number.isSafeInteger(limit.most) || limit.most < 0) throw new Error("bad limit");
+  if (!nameFits(limit.bucket, MAX_BUCKET_BYTES)) throw new Error("bad bucket");
+  if (!nameFits(key, MAX_KEY_BYTES)) throw new Error("bad key");
+  const now = deps.now();
+  const row = await deps.db.first<{ n: number }>("SELECT coalesce(sum(count), 0) AS n FROM rate_counter WHERE bucket = ? AND key = ? AND window_start = ?", [limit.bucket, key, now - (now % limit.windowMs)]);
+  return (row?.n ?? 0) >= limit.most;
 }
 
 /** A hit that can be given back: the window it was counted in, so a refund lands in that window even after the next has begun. */

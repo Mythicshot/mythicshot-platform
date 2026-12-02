@@ -42,7 +42,7 @@ const JS = "text/javascript; charset=utf-8";
 
 // ---- The wording ----
 
-const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "This page needs JavaScript."];
+const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Account", "Help", "Sign out", "This page needs JavaScript."];
 /** Proposed beside the mockups (not in them): the delete question's sentence, and the two empty states. */
 const QUESTION = "Its link stops working for everyone and it is removed. The copy on your computer is not touched.";
 /** Approved with the multi-select mockup: the question before deleting several, and the red line under every delete question. */
@@ -471,7 +471,8 @@ describe("the Images and GIFs pages", () => {
       expect(p.js.match(/setAttribute\("href"/g), p.path).toHaveLength(2);
       expect(p.js).toContain('edit.setAttribute("href", "/" + TOTAL + "/" + encodeURIComponent(it.id) + "/edit");');
       // One helper makes every link to the item (the row's name, and its preview), so they cannot differ.
-      expect(p.js).toContain('a.setAttribute("href", link);');
+      // With the fragment that tells the page the dashboard opened it (src/back-link.ts); Copy link copies the link alone.
+      expect(p.js).toContain('a.setAttribute("href", link + "#from=dashboard");');
       expect(p.js).toContain('a.setAttribute("target", "_blank");');
       expect(p.js).toContain('a.setAttribute("rel", "noopener noreferrer");');
       expect(p.js).not.toContain("TEXT.open");

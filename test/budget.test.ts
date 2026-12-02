@@ -16,7 +16,8 @@ import { UPLOAD_MAX_AGE_MS } from "../src/uploads.ts";
 import { CREATE_SWEEP_PUTS, FORGET_LIMIT, LATE_LANDING_MS, MAX_OPEN_PUTS } from "../src/direct-record.ts";
 import { claimedStepKey } from "../src/object-keys.ts";
 import { FakeMailer } from "./fake-mail.ts";
-import { eventOf, notify, sessionOf, CS, SECRET, withBilling } from "./fake-stripe.ts";
+import { eventOf, notify, sessionOf, CS, SECRET, withBilling, checkoutBody } from "./fake-stripe.ts";
+import { pricesOf } from "../src/billing-prices.ts";
 import { clone, commit, createUpload, fixtures, logoPng, mp4, ORIGIN, png, putLogo, putStep, routeOf, send, sendAll, sha256Hex, stepImage, uploadTour, type Call, type Json } from "./bundle.ts";
 
 const v3 = fixtures.v3 as Json;
@@ -453,7 +454,7 @@ describe("the call budget, route by route", () => {
     while (r.json.done + COPY_BATCH < r.json.total) r = await call(deps, "POST", publishPath(tourId), resumeOpts(a.token, id));
     const realBatch = deps.db.batch.bind(deps.db);
     deps.db.batch = async (stmts) => {
-      if (stmts[0].sql.includes("INSERT INTO snapshot ")) throw new Error("database unavailable");
+      if (stmts.some((x) => x.sql.includes("INSERT INTO snapshot "))) throw new Error("database unavailable");
       return realBatch(stmts);
     };
     expect((await call(deps, "POST", publishPath(tourId), resumeOpts(a.token, id))).status).toBe(500);
@@ -490,7 +491,7 @@ describe("the call budget, route by route", () => {
         raced = true;
         expect((await send(deps, "POST", publishPath(tourId), { token: a.token })).status).toBe(202);
       }
-      if (stmts[0].sql.includes("INSERT INTO snapshot ")) throw new Error("database unavailable");
+      if (stmts.some((x) => x.sql.includes("INSERT INTO snapshot "))) throw new Error("database unavailable");
       return realBatch(stmts);
     };
     const r = await call(deps, "POST", publishPath(tourId), { token: a.token });
@@ -513,7 +514,7 @@ describe("the call budget, route by route", () => {
         await send(deps, "POST", `/api/v1/tours/${tourId}/unpublish`, { token: a.token }); // cancels A
         await send(deps, "POST", publishPath(tourId), { token: a.token }); // start C
       }
-      if (stmts[0].sql.includes("INSERT INTO snapshot ")) throw new Error("database unavailable");
+      if (stmts.some((x) => x.sql.includes("INSERT INTO snapshot "))) throw new Error("database unavailable");
       return realBatch(stmts);
     };
     const r = await call(deps, "POST", publishPath(tourId), { token: a.token });
@@ -564,12 +565,13 @@ describe("the call budget, route by route", () => {
     expect(raced).toBe(1);
     expect(fresh.status).toBe(202);
     expect(fresh.json.total).toBe(401);
-    // 2 authentication, 4 housekeeping, the state, 4 to stop the old publish, 2 for the start
+    // 2 authentication, 5 housekeeping, the state, 4 to stop the old publish, 2 for the start
     // that lost, one look, 2 for the start that won, then copies sized from what is left
     // (each a read and a write) and the 2 that mark them.
-    expect(fresh.calls).toBe(16 + 2 * fresh.json.done + 2);
-    expect(fresh.json.done).toBe(9);
-    // Losing twice answers 409 after 2 + 4 + 1 + 2 + 1 + 2 + 1 calls and copies nothing.
+    expect(fresh.calls).toBe(17 + 2 * fresh.json.done + 2);
+    // One copy fewer than before card W5: housekeeping's batch of the kept versions due to go takes a call.
+    expect(fresh.json.done).toBe(8);
+    // Losing twice answers 409 after 2 + 5 + 1 + 2 + 1 + 2 + 1 calls and copies nothing.
     expect((await call(deps, "POST", `/api/v1/tours/${tourId}/unpublish`, { token: a.token })).status).toBeLessThan(300);
     let lost = 0;
     deps.db.batch = async (stmts) => {
@@ -580,7 +582,8 @@ describe("the call budget, route by route", () => {
     deps.db.batch = realBatch;
     expect(lost).toBe(2);
     expect([twice.status, twice.json.error]).toEqual([409, "publish_busy"]);
-    expect(twice.calls).toBe(13);
+    // And one more since card W5: housekeeping's batch of the kept versions due to go.
+    expect(twice.calls).toBe(14);
   }, 600_000);
 
   it("manage: rename with a publish in progress near the snapshot cap; delete of a 400-step tour published twice, with open uploads into it, an abandoned publish and plenty to sweep", async () => {
@@ -739,9 +742,9 @@ describe("the call budget, route by route", () => {
     expect(created.status, created.text).toBe(201);
     const session = await sessionOf(deps, owner!.user_id);
     // Subscribe: a stored checkout to look at (expired), a new one, the store, and a lost race's expire.
-    expect((await call(deps, "POST", "/api/v1/billing/checkout", { headers: session.headers })).status).toBe(200);
+    expect((await call(deps, "POST", "/api/v1/billing/checkout", { headers: { ...session.headers, "content-type": "application/json" }, body: checkoutBody("monthly") })).status).toBe(200);
     stripe.sessions.get(CS(1))!.status = "expired";
-    const second = await call(deps, "POST", "/api/v1/billing/checkout", { headers: session.headers });
+    const second = await call(deps, "POST", "/api/v1/billing/checkout", { headers: { ...session.headers, "content-type": "application/json" }, body: checkoutBody("monthly") });
     expect(second.status).toBe(200);
     expect((await call(deps, "GET", `/api/v1/billing?session_id=${CS(2)}`, { headers: session.headers })).json.checkout).toBe("open");
     // The listener: a completed checkout, a renewal that failed, and a dispute whose charge is read.
@@ -828,6 +831,8 @@ describe("the call budget, route by route", () => {
     const trial = await seedAccount(deps, { username: "trial" });
     const exempt = await seedAccount(deps, { username: "exempt" });
     await deps.db.run("UPDATE workspace SET billing_trial = 0 WHERE id = ?", [exempt.workspaceId]);
+    // The state asks for the plans' prices (kept a short time): read once first, so both requests below find them kept.
+    await pricesOf(deps);
     const onClock = await call(deps, "GET", "/api/v1/billing", { headers: (await sessionOf(deps, trial.userId)).headers });
     const plain = await call(deps, "GET", "/api/v1/billing", { headers: (await sessionOf(deps, exempt.userId)).headers });
     expect([onClock.status, plain.status]).toEqual([200, 200]);
@@ -1008,7 +1013,8 @@ describe("the call budget, route by route", () => {
       const r = await call(s.deps, "DELETE", `/api/v1/media/${id}`, { token: s.a.token });
       expect(r.status).toBe(204);
       // 2 authentication, the item, closing it, the addresses' claim, their read, FORGET_LIMIT removals
-      // and their batch, then the item's own removal (its read, the files, the batch).
+      // and their batch, then the item's own removal (its read, the files, the batch). Still uploading, so
+      // its cancel is no deletion the deletion notice counts (src/deletion-notice.ts), and makes no call for it.
       expect(r.calls).toBe(DIRECT_WORST.deleteItem);
       expect(r.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 2);
       // An item sent only the classic way, deleted on a site that can remove direct objects: the delete

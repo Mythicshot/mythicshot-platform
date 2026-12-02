@@ -7,29 +7,35 @@
 import { describe, expect, it } from "vitest";
 import { makeDeps } from "#harness";
 import {
-  BILLING_JS,
-  BILLING_PERSONAL_JS,
-  BILLING_PERSONAL_NO_YEARLY_JS,
-  BILLING_YEARLY_JS,
-  PERSONAL_CARD_WORDS,
   RETURN_HTML,
   RETURN_JS,
   RETURN_PERSONAL_DONE,
   RETURN_PERSONAL_JS,
-  SUBSCRIBE_HTML,
-  SUBSCRIBE_PERSONAL_HTML,
-  SUBSCRIBE_PERSONAL_JS,
-  SUBSCRIBE_PERSONAL_NO_YEARLY_HTML,
-  SUBSCRIBE_PERSONAL_NO_YEARLY_JS,
+  SUBSCRIBE_JS,
   SUBSCRIBE_PERSONAL_WORDS,
   SUBSCRIBE_WORDS,
-  SUBSCRIBE_YEARLY_JS,
+  billingScript,
+  monthsFreeWords,
+  subscribeHtml,
+  subscribeSummary,
+  trialTextOf,
 } from "../src/dash/billing.ts";
 import { SUBSCRIBE_CSP } from "../src/dash/routes.ts";
 import { ACCOUNT_PAGE_HEADERS } from "../src/pages.ts";
 import { send } from "./bundle.ts";
 import { withoutSourceLine } from "./dash-checks.ts";
-import { BILLING_ALL, BILLING_PERSONAL, PERSONAL_PRICE, YEARLY_PRICE, withBilling } from "./fake-stripe.ts";
+import { vi } from "vitest";
+import { BILLING_ALL, BILLING_PERSONAL, OFFER_MONTHLY, OFFER_PERSONAL, OFFER_PERSONAL_NO_YEARLY, OFFER_YEARLY, PERSONAL_PRICE, YEARLY_PRICE, withBilling } from "./fake-stripe.ts";
+
+// The pages and scripts as a site serves them for the fake's prices: made from what Stripe gives, never a constant.
+const SUBSCRIBE_HTML = subscribeHtml(OFFER_MONTHLY);
+const SUBSCRIBE_PERSONAL_HTML = subscribeHtml(OFFER_PERSONAL);
+const SUBSCRIBE_PERSONAL_NO_YEARLY_HTML = subscribeHtml(OFFER_PERSONAL_NO_YEARLY);
+const BILLING_JS = billingScript(OFFER_MONTHLY);
+const BILLING_YEARLY_JS = billingScript(OFFER_YEARLY);
+const BILLING_PERSONAL_JS = billingScript(OFFER_PERSONAL);
+const BILLING_PERSONAL_NO_YEARLY_JS = billingScript(OFFER_PERSONAL_NO_YEARLY);
+const MONTHLY_SUMMARY = subscribeSummary(OFFER_MONTHLY);
 import { FakeDocument, type FakeElement } from "./pages-dom.ts";
 
 type Json = Record<string, any>;
@@ -55,6 +61,10 @@ const MOCKUP_CHOICE = `  <fieldset class="plan-choice" id="plan-choice" aria-lab
   <label class="plan-option"><input type="radio" name="plan" id="plan-monthly" value="monthly"><span class="plan-text"><span class="plan-name">Essentials, monthly</span><span class="plan-price">$7 a month</span><span class="tag ok plan-note">5 GB</span></span></label>
   </fieldset>
 `;
+/** The mockup's choice as the page draws it now: each option carries the price id it states (the fake's), which the checkout names. */
+const SHOWN_CHOICE = MOCKUP_CHOICE.replace('value="personal"', 'value="personal" data-price="price_FAKE_PERSONAL"').replace('value="yearly"', 'value="yearly" data-price="price_FAKE_YEARLY"').replace('value="monthly"', 'value="monthly" data-price="price_FAKE"');
+/** The box of a page of one plan carries its plan and price. */
+const ONE_PLAN_BOX = '<div class="checkout" id="checkout" data-plan="monthly" data-price="price_FAKE"></div>';
 
 describe("the Subscribe page with the Personal plan", () => {
   it("holds the mockup's words exactly", () => {
@@ -62,42 +72,40 @@ describe("the Subscribe page with the Personal plan", () => {
       heading: "Subscribe to Mythicshot",
       summary: "Choose a plan. Tax is added where it applies. Cancel any time.",
       personal: "Personal",
-      personalPrice: "$36 a year",
       personalNote: "1 GB",
       yearly: "Essentials, yearly",
-      yearlyPrice: "$70 a year",
       essentialsNote: "5 GB",
-      yearlyNote: "2 months free",
       monthly: "Essentials, monthly",
-      monthlyPrice: "$7 a month",
     });
+    // The prices beside them are Stripe's (here the fake's), and the yearly note says the months it saves.
+    expect(monthsFreeWords(2)).toBe("2 months free");
   });
 
   it("is the mockup: its heading, its summary and its three options in its order, the yearly one chosen, above the box; otherwise the page of before", () => {
     const html = SUBSCRIBE_PERSONAL_HTML;
     expect(html).toContain('<h1 id="h-page" tabindex="-1">Subscribe to Mythicshot</h1>');
     expect(html).toContain('<p class="sub" id="subscribe-summary">Choose a plan. Tax is added where it applies. Cancel any time.</p>');
-    expect(html).toContain(MOCKUP_CHOICE);
+    expect(html).toContain(SHOWN_CHOICE);
     expect(html.indexOf('id="subscribe-message"')).toBeLessThan(html.indexOf('id="plan-choice"'));
     expect(html.indexOf('id="plan-choice"')).toBeLessThan(html.indexOf('<div class="checkout" id="checkout"></div>'));
     // Everything else is the page without the setting.
-    expect(html.replace(MOCKUP_CHOICE, "").replace(">Subscribe to Mythicshot<", `>${SUBSCRIBE_WORDS.heading}<`).replace(SUBSCRIBE_PERSONAL_WORDS.summary, SUBSCRIBE_WORDS.summary)).toBe(SUBSCRIBE_HTML);
-    expect(texts(html)).not.toContain(SUBSCRIBE_WORDS.summary);
+    expect(html.replace(SHOWN_CHOICE, "").replace(">Subscribe to Mythicshot<", `>${SUBSCRIBE_WORDS.heading}<`).replace(SUBSCRIBE_PERSONAL_WORDS.summary, MONTHLY_SUMMARY).replace('<div class="checkout" id="checkout"></div>', ONE_PLAN_BOX)).toBe(SUBSCRIBE_HTML);
+    expect(texts(html)).not.toContain(MONTHLY_SUMMARY);
   });
 
   it("without the yearly price shows the two that exist, Personal and monthly, monthly chosen, in the mockup's words", () => {
     const html = SUBSCRIBE_PERSONAL_NO_YEARLY_HTML;
     const group = html.match(/<fieldset class="plan-choice" id="plan-choice" aria-labelledby="h-page">([\s\S]*?)<\/fieldset>/)![1];
-    expect([...group.matchAll(/<input [^>]*>/g)].map((m) => m[0])).toEqual(['<input type="radio" name="plan" id="plan-personal" value="personal">', '<input type="radio" name="plan" id="plan-monthly" value="monthly" checked>']);
+    expect([...group.matchAll(/<input [^>]*>/g)].map((m) => m[0])).toEqual(['<input type="radio" name="plan" id="plan-personal" value="personal" data-price="price_FAKE_PERSONAL">', '<input type="radio" name="plan" id="plan-monthly" value="monthly" data-price="price_FAKE" checked>']);
     const labels = [...group.matchAll(/<label class="plan-option">([\s\S]*?)<\/label>/g)].map((m) => texts(`<p>${m[1]}</p>`));
     expect(labels).toEqual([["Personal", "$36 a year", "1 GB"], ["Essentials, monthly", "$7 a month", "5 GB"]]);
     expect(html).toContain(">Subscribe to Mythicshot<");
-    expect(html.replace(/  <fieldset[\s\S]*?<\/fieldset>\n/, "")).toBe(SUBSCRIBE_PERSONAL_HTML.replace(MOCKUP_CHOICE, ""));
+    expect(html.replace(/  <fieldset[\s\S]*?<\/fieldset>\n/, "")).toBe(SUBSCRIBE_PERSONAL_HTML.replace(SHOWN_CHOICE, ""));
   });
 
-  it("no style attribute, no inline script or handler, no key or price, nothing from elsewhere", () => {
-    for (const [name, text] of Object.entries({ SUBSCRIBE_PERSONAL_HTML, SUBSCRIBE_PERSONAL_NO_YEARLY_HTML, SUBSCRIBE_PERSONAL_JS, SUBSCRIBE_PERSONAL_NO_YEARLY_JS, RETURN_PERSONAL_JS, BILLING_PERSONAL_JS, BILLING_PERSONAL_NO_YEARLY_JS })) {
-      expect(text, name).not.toMatch(/\b(?:pk|rk|sk)_(?:test|live)|whsec_|price_/);
+  it("no style attribute, no inline script or handler, no key, no price but the ones the options carry, nothing from elsewhere", () => {
+    for (const [name, text] of Object.entries({ SUBSCRIBE_PERSONAL_HTML, SUBSCRIBE_PERSONAL_NO_YEARLY_HTML, SUBSCRIBE_JS, RETURN_PERSONAL_JS, BILLING_PERSONAL_JS, BILLING_PERSONAL_NO_YEARLY_JS })) {
+      expect(text.replace(/ data-price="price_[A-Za-z0-9_]+"/g, ""), name).not.toMatch(/\b(?:pk|rk|sk)_(?:test|live)|whsec_|price_/);
       expect(text, name).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
       if (name.endsWith("_HTML")) {
         expect(text, name).not.toMatch(/<[^>]*\son[a-z]+\s*=/i);
@@ -110,29 +118,20 @@ describe("the Subscribe page with the Personal plan", () => {
     }
   });
 
-  it("its script is the yearly one's, reading the chosen option by its id and asking for that plan by name; none checked is the page's own choice", () => {
-    for (const [js, fallback] of [[SUBSCRIBE_PERSONAL_JS, "yearly"], [SUBSCRIBE_PERSONAL_NO_YEARLY_JS, "monthly"]] as const) {
-      expect(js).toContain('Dash.api("POST", "/api/v1/billing/checkout", { plan: plan })');
-      expect(js).toContain('var PLANS = [["plan-personal", "personal"], ["plan-yearly", "yearly"], ["plan-monthly", "monthly"]];');
-      expect(js).toContain(`return ${JSON.stringify(fallback)};\n  }`);
-      expect(js).not.toMatch(/\.value\b|textContent\s*=\s*"|createTextNode|innerText/);
-      // Nothing else of the yearly script differs.
-      const back = js
-        .replace(/  \/\/ The plan chosen in the page: the one whose[\s\S]*?\n    return "[a-z]+";\n  }/, `  // The plan chosen in the page: the monthly one only when its input is checked.\n  function chosen() {\n    var monthly = $("plan-monthly");\n    return monthly !== null && monthly.checked ? "monthly" : "yearly";\n  }`)
-        .replace("    PLANS.forEach(function (p) {\n      var input = $(p[0]);", '    ["plan-yearly", "plan-monthly"].forEach(function (id) {\n      var input = $(id);');
-      expect(back).toBe(SUBSCRIBE_YEARLY_JS);
-    }
-  });
-
-  it("its script's choice, run: the checked option's plan, by id; nothing checked, the fallback", () => {
-    const chosenOf = (js: string) => {
-      const body = js.match(/  var PLANS = [\s\S]*?\n  function chosen\(\) \{[\s\S]*?\n    return "[a-z]+";\n  }/)![0];
-      return (checked: string | null) => new Function("$", `${body}\nreturn chosen();`)((id: string) => (id === "plan-yearly" && js === SUBSCRIBE_PERSONAL_NO_YEARLY_JS ? null : { checked: id === checked, value: "price_FAKE" }));
-    };
-    const all = chosenOf(SUBSCRIBE_PERSONAL_JS);
-    expect([all("plan-personal"), all("plan-yearly"), all("plan-monthly"), all(null)]).toEqual(["personal", "yearly", "monthly", "yearly"]);
-    const two = chosenOf(SUBSCRIBE_PERSONAL_NO_YEARLY_JS);
-    expect([two("plan-personal"), two("plan-monthly"), two(null)]).toEqual(["personal", "monthly", "monthly"]);
+  it("its one script's choice, run: the checked option's plan and price, by its id (never its value); none checked, the box's own (a page of one plan)", () => {
+    const body = SUBSCRIBE_JS.match(/  var OPTIONS = [\s\S]*?\n  function chosen\(\) \{[\s\S]*?\n  }\n/)![0];
+    const input = (id: string, checked: string | null) => ({ checked: id === checked, value: "price_WRONG", getAttribute: (n: string) => (n === "data-price" ? `price_${id.slice(5)}` : null) });
+    const run = (ids: string[], checked: string | null, box: Record<string, string> = {}) =>
+      new Function("$", `${body}\nreturn chosen();`)((id: string) => (id === "checkout" ? { getAttribute: (n: string) => box[n] ?? null } : ids.includes(id) ? input(id, checked) : null));
+    const three = ["plan-personal", "plan-yearly", "plan-monthly"];
+    expect([run(three, "plan-personal"), run(three, "plan-yearly"), run(three, "plan-monthly")]).toEqual([
+      { plan: "personal", price: "price_personal" },
+      { plan: "yearly", price: "price_yearly" },
+      { plan: "monthly", price: "price_monthly" },
+    ]);
+    expect(run([], null, { "data-plan": "monthly", "data-price": "price_FAKE" })).toEqual({ plan: "monthly", price: "price_FAKE" });
+    expect(run(three, null)).toBeNull();
+    expect(SUBSCRIBE_JS).not.toMatch(/\.value\b|textContent\s*=\s*"|createTextNode|innerText/);
   });
 });
 
@@ -163,15 +162,15 @@ async function cardText(js: string, state: Json): Promise<string> {
 describe("the Billing card", () => {
   const subscribed = { state: "subscribed", used_bytes: 10, allowance_bytes: 1_073_741_824, next_payment_at: Date.UTC(2027, 1, 21), manage: true };
 
-  it("titles a Personal subscription with its own name and price on every site, and every other subscription as before", async () => {
-    for (const js of [BILLING_JS, BILLING_YEARLY_JS, BILLING_PERSONAL_JS, BILLING_PERSONAL_NO_YEARLY_JS]) {
-      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Personal", interval: "year" })).toMatch(/^Mythicshot Personal, \$36 a year/);
-      expect(await cardText(js, { ...subscribed, state: "ending", ends_at: Date.UTC(2027, 1, 21), plan: "Mythicshot Personal", interval: "year" })).toMatch(/^Mythicshot Personal, \$36 a year/);
-      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Essentials", interval: "year" })).toMatch(/^Mythicshot Essentials, \$70 a year/);
-      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Essentials", interval: "month" })).toMatch(/^Mythicshot Essentials, \$7 a month/);
-      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Essentials" })).toMatch(/^Mythicshot Essentials, \$7 a month/);
+  it("titles a Personal subscription with its own name and period on every site, and every other subscription by its plan and period, never an amount", async () => {
+    for (const js of [BILLING_JS, BILLING_YEARLY_JS, BILLING_PERSONAL_JS, BILLING_PERSONAL_NO_YEARLY_JS, billingScript(null)]) {
+      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Personal", interval: "year" })).toMatch(/^Mythicshot Personal, yearly/);
+      expect(await cardText(js, { ...subscribed, state: "ending", ends_at: Date.UTC(2027, 1, 21), plan: "Mythicshot Personal", interval: "year" })).toMatch(/^Mythicshot Personal, yearly/);
+      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Essentials", interval: "year" })).toMatch(/^Mythicshot Essentials, yearly/);
+      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Essentials", interval: "month" })).toMatch(/^Mythicshot Essentials, monthly/);
+      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Essentials" })).toMatch(/^Mythicshot Essentials, monthly/);
+      expect(await cardText(js, { ...subscribed, plan: "Mythicshot Essentials" })).not.toMatch(/\$\d/);
     }
-    expect(PERSONAL_CARD_WORDS.planTitlePersonal).toBe("Mythicshot Personal, $36 a year");
   });
 
   it("the trial card on a site that sells Personal names every plan on sale; without Personal it is the sentence of before", async () => {
@@ -182,8 +181,10 @@ describe("the Billing card", () => {
     expect(await cardText(BILLING_JS, trial)).toContain("Subscribe for $7 a month to get 5 GB and keep everything.");
     // The Personal scripts are the yearly and monthly ones with that sentence alone in place.
     const enc = (w: string) => JSON.stringify(w).slice(1, -1);
-    expect(BILLING_PERSONAL_JS.replace(enc(PERSONAL_CARD_WORDS.trialText), enc("Subscribe for $7 a month or $70 a year to get 5 GB and keep everything."))).toBe(BILLING_YEARLY_JS);
-    expect(BILLING_PERSONAL_NO_YEARLY_JS.replace(enc(PERSONAL_CARD_WORDS.trialTextNoYearly), enc("Subscribe for $7 a month to get 5 GB and keep everything."))).toBe(BILLING_JS);
+    expect(BILLING_PERSONAL_JS.replace(enc(trialTextOf(OFFER_PERSONAL)), enc("Subscribe for $7 a month or $70 a year to get 5 GB and keep everything."))).toBe(BILLING_YEARLY_JS);
+    expect(BILLING_PERSONAL_NO_YEARLY_JS.replace(enc(trialTextOf(OFFER_PERSONAL_NO_YEARLY)), enc("Subscribe for $7 a month to get 5 GB and keep everything."))).toBe(BILLING_JS);
+    // With the prices not known right now, the sentence names no amount.
+    expect(await cardText(billingScript(null), trial)).toContain("Subscribe to keep everything.");
   });
 });
 
@@ -215,15 +216,16 @@ describe("the return page with the Personal plan", () => {
 
 describe("the routes with the Personal plan", () => {
   it("serve the Personal pages and scripts at the same paths, the Subscribe page under the same policy", async () => {
-    for (const [billing, page, script, billingJs] of [[BILLING_ALL, SUBSCRIBE_PERSONAL_HTML, SUBSCRIBE_PERSONAL_JS, BILLING_PERSONAL_JS], [BILLING_PERSONAL, SUBSCRIBE_PERSONAL_NO_YEARLY_HTML, SUBSCRIBE_PERSONAL_NO_YEARLY_JS, BILLING_PERSONAL_NO_YEARLY_JS]] as const) {
+    for (const [billing, page, script, billingJs] of [[BILLING_ALL, SUBSCRIBE_PERSONAL_HTML, SUBSCRIBE_JS, BILLING_PERSONAL_JS], [BILLING_PERSONAL, SUBSCRIBE_PERSONAL_NO_YEARLY_HTML, SUBSCRIBE_JS, BILLING_PERSONAL_NO_YEARLY_JS]] as const) {
       const { deps } = await makeDeps();
       withBilling(deps, billing);
       const res = await send(deps, "GET", "/billing/subscribe");
       expect(res.status).toBe(200);
       expect(Object.fromEntries(res.headers.entries())).toEqual({ ...ACCOUNT_PAGE_HEADERS, "content-security-policy": SUBSCRIBE_CSP, "content-type": "text/html; charset=utf-8" });
       expect(withoutSourceLine(res.text)).toBe(withoutSourceLine(page));
-      expect(res.text).not.toContain(PERSONAL_PRICE);
-      expect(res.text).not.toContain(YEARLY_PRICE);
+      // Price ids only as the options' data-price values.
+      expect(res.text.replace(/ data-price="price_[A-Za-z0-9_]+"/g, "")).not.toMatch(/price_/);
+      void [PERSONAL_PRICE, YEARLY_PRICE];
       expect((await send(deps, "GET", "/dash/billing-subscribe.js")).text).toBe(script);
       expect((await send(deps, "GET", "/dash/billing.js")).text).toBe(billingJs);
       expect(withoutSourceLine((await send(deps, "GET", "/billing/return")).text)).toBe(withoutSourceLine(RETURN_HTML));
@@ -231,11 +233,16 @@ describe("the routes with the Personal plan", () => {
     }
   });
 
-  it("a Personal price sold no more serves the pages of a site without it", async () => {
+  it("a Personal price Stripe does not have serves the pages of a site without it; the return script still knows a Personal subscriber", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
     const { deps } = await makeDeps();
-    withBilling(deps, { ...BILLING_ALL, personalRefused: true });
-    expect((await send(deps, "GET", "/dash/billing-subscribe.js")).text).toBe(SUBSCRIBE_YEARLY_JS);
+    const stripe = withBilling(deps, BILLING_ALL);
+    stripe.prices.set(PERSONAL_PRICE, "missing");
+    // The Subscribe page reads the prices; the billing script answers from what is kept (it never waits for Stripe).
+    expect((await send(deps, "GET", "/billing/subscribe")).text).not.toContain('id="plan-personal"');
+    expect((await send(deps, "GET", "/dash/billing-subscribe.js")).text).toBe(SUBSCRIBE_JS);
     expect((await send(deps, "GET", "/dash/billing.js")).text).toBe(BILLING_YEARLY_JS);
-    expect((await send(deps, "GET", "/dash/billing-return.js")).text).toBe(RETURN_JS);
+    expect((await send(deps, "GET", "/dash/billing-return.js")).text).toBe(RETURN_PERSONAL_JS);
+    vi.restoreAllMocks();
   });
 });

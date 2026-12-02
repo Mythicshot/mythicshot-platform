@@ -64,6 +64,10 @@ const ADMIN_WORDING = [
   "Settings",
   "Account",
   "Admin",
+  // The account menu under the username (Help is there, hidden, without HELP_URL).
+  "Account",
+  "Help",
+  "Sign out",
   "This page needs JavaScript.",
   // The invites set's mockup 1: the page's heading is "Admin", and the accounts are a card of their own.
   "Admin",
@@ -177,6 +181,10 @@ const ADMIN_TEXT: Record<string, string> = {
   remove: "Delete",
   // Proposed: the tag of an account whose delete has started.
   deletingTag: "Deleting",
+  // Proposed (migration 0047), not yet approved.
+  removingContentTag: "Removing content",
+  removingContent: "The billing sweep is removing this account's content. The account is kept and is active again when that is done.",
+  staysDisabled: "The billing sweep is removing this account's content. The account is kept and stays disabled when that is done.",
   sending: "Sending…",
   invitedBefore: "An invite is on its way to ",
   invitedMiddle: ". The link works once and until ",
@@ -658,8 +666,8 @@ describe("the Admin page and its script", () => {
       expect(p.script.body, p.path).not.toContain("admin.js");
     }
     expect(DASH_JS).not.toContain("admin.js");
-    // The one link in the page leads back to Tours (the source line at its foot is the same on every page).
-    const links = new FakeDocument(ADMIN_HTML).body.all().filter((e) => e.tagName === "a" && e.parent?.tagName !== "nav" && !inSourceLine(e));
+    // The one link in the page leads back to Tours (the source line at its foot and the account menu in the bar are the same on every page).
+    const links = new FakeDocument(ADMIN_HTML).body.all().filter((e) => e.tagName === "a" && e.parent?.tagName !== "nav" && !inSourceLine(e) && e.getAttribute("role") !== "menuitem");
     expect(links.map((a) => [a.getAttribute("href"), a.textContent])).toEqual([["/tours", "Back to Tours"]]);
   });
 

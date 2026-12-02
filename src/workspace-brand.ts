@@ -56,7 +56,8 @@ import { auditStatement } from "./audit.ts";
 import { requireAuth } from "./auth.ts";
 import { readOnlyRefusal } from "./billing.ts";
 import {
-  BILLING_COLUMNS_SQL,
+  billingColumnsSql,
+  trialEndToo,
   LAPSED_STATUSES,
   LIVE_STATUSES,
   PLANS,
@@ -78,7 +79,7 @@ import { checkImage, type ImageType } from "./sniff.ts";
 import { COLOR_TOKENS } from "./brand-tokens.ts";
 import { beforeBrandToo, beforeShapeToo, beforeStampToo, type BrandLevel } from "./brand-db.ts";
 import { STAMP_CORNERS, STAMP_SHAPES, type StampCorner, type StampShape } from "./stamp.ts";
-import { USED_SQL, allowanceOfSqlFor, allowanceParams, storageFull, usageOf } from "./usage.ts";
+import { USED_SQL, allowanceOfSqlFor, allowanceParams, storageFull, usageOf, withoutPendingToo } from "./usage.ts";
 import { beforeDirectToo, withoutDirectBytes } from "./direct-record.ts";
 
 // ---- The rule ----
@@ -437,10 +438,14 @@ const SHAPE_STORED_SQL = "workspace.brand_stamp_shape AS shape";
  */
 async function ownOf(deps: Deps, workspaceId: string): Promise<Own | null | "before"> {
   const billing = billingConfigured(deps.config);
-  const sqlOf = (columns: string) => (billing ? `SELECT ${columns}, ${BILLING_COLUMNS_SQL} FROM workspace WHERE workspace.id = ?` : `SELECT ${columns} FROM workspace WHERE workspace.id = ?`);
+  // With billing, the workspace's own trial end too (migration 0044), and on a database before it the text of before (trialEndToo, below).
+  let withEnd = true;
+  const sqlOf = (columns: string) => (billing ? `SELECT ${columns}, ${billingColumnsSql(deps.config, withEnd)} FROM workspace WHERE workspace.id = ?` : `SELECT ${columns} FROM workspace WHERE workspace.id = ?`);
   type Row = Stored & Partial<BillingRow>;
   type Found = { row: Row | null; stampReady: boolean; shapeReady: boolean };
-  const found = await beforeBrandToo<Found | "before">(
+  const found = await trialEndToo<Found | "before">((w) => {
+    withEnd = w;
+    return beforeBrandToo<Found | "before">(
     () =>
       beforeStampToo<Found>(
         () =>
@@ -457,7 +462,8 @@ async function ownOf(deps: Deps, workspaceId: string): Promise<Own | null | "bef
         },
       ),
     async () => "before",
-  );
+    );
+  });
   if (found === "before") return "before";
   if (found.row === null) return null;
   return { stored: found.row, rule: brandRuleOf(deps.config, billing ? (found.row as BillingRow) : null, deps.now()), stampReady: found.stampReady, shapeReady: found.shapeReady };
@@ -564,12 +570,15 @@ async function serveLogo(deps: Deps, file: string, ifNoneMatch: string | null): 
   const m = /^([0-9a-f]{32})\.(png|jpg)$/.exec(file);
   const asked = m === null ? "" : m[1];
   // On a database migration 0032 has not reached there is no logo: the same 404, with no second call.
+  // A database migration 0044 has not reached has no trial end of its own: the same again without it (trialEndToo).
   const row = await beforeBrandToo(
     () =>
-      deps.db.first<{ key: string; type: string; bytes: number }>(
-    `SELECT workspace.brand_logo_key AS key, workspace.brand_logo_type AS type, workspace.brand_logo_bytes AS bytes FROM workspace
-      WHERE workspace.brand_logo_hash = ? AND workspace.brand_logo_key IS NOT NULL AND ${brandAllowedSql(deps.config)} = 1 AND ${noDisabledAccount("workspace.id")}${linksUpSql(deps.config, "workspace.id", deps.now())}`,
-    [asked],
+      trialEndToo((withEnd) =>
+        deps.db.first<{ key: string; type: string; bytes: number }>(
+          `SELECT workspace.brand_logo_key AS key, workspace.brand_logo_type AS type, workspace.brand_logo_bytes AS bytes FROM workspace
+      WHERE workspace.brand_logo_hash = ? AND workspace.brand_logo_key IS NOT NULL AND ${brandAllowedSql(deps.config)} = 1 AND ${noDisabledAccount("workspace.id")}${linksUpSql(deps.config, "workspace.id", deps.now(), withEnd)}`,
+          [asked],
+        ),
       ),
     async () => null,
   );
@@ -813,9 +822,12 @@ export function workspaceBrandRoutes(app: Hono, deps: Deps): void {
       ]);
     try {
       // On a database migration 0034 has not reached, the same batch without the upload addresses in the sum (src/direct-record.ts).
-      await beforeDirectToo(
-        () => setBatch(setSql),
-        () => setBatch(withoutDirectBytes(setSql)),
+      // And on one migration 0043 has not reached, without the pictures the web editor is storing (src/usage.ts).
+      await withoutPendingToo(setSql, (sql) =>
+        beforeDirectToo(
+          () => setBatch(sql),
+          () => setBatch(withoutDirectBytes(sql)),
+        ),
       );
     } catch (err) {
       if (!isNotNullViolation(err)) {

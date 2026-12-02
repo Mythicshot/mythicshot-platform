@@ -23,6 +23,10 @@ import { directObjectsOf, type Deps } from "./ports.ts";
 import { removalSwitchedOn } from "./removal-rules.ts";
 import { storageSweep, storageSweepLines, type StorageSweepSummary } from "./storage-alert.ts";
 import { mediaHousekeeping } from "./media.ts";
+import { replacedHousekeeping } from "./replace.ts";
+import { publishedHousekeeping } from "./go-back.ts";
+import { tourDeletionHousekeeping } from "./tours.ts";
+import { pruneItemDeletions } from "./deletion-notice.ts";
 
 export type ScheduledOptions = {
   /** BILLING_REMOVAL as the Worker's vars hold it (removalSwitchedOn). */
@@ -69,6 +73,8 @@ const CALLS_KEPT = 2;
  * calls), so that one always runs as before.
  */
 const DIRECT_RESERVE = DIRECT_SWEEP_PER_RUN + 7;
+/** The call the storage step keeps for the prune of the deletion notice's rows (src/deletion-notice.ts). */
+const PRUNE_CALLS = 1;
 
 /**
  * The jobs on ONE call meter, as steps the Worker's scheduled handler runs one after the other
@@ -86,7 +92,7 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
   const watched: Deps = sent === undefined ? meter.deps : { ...meter.deps, mail: recordingMailer(sent, meter.deps.db, now, { failures: false }) };
   return {
     async monitor() {
-      const s = await runMonitor(watched, { operatorTo: opts.operatorTo, store: "r2", interval: "learned", calls: used });
+      const s = await runMonitor(watched, { operatorTo: opts.operatorTo, store: "r2", interval: "learned", billingRemoval: removalSwitchedOn(opts.removalSetting), calls: used });
       for (const line of monitorLines(s)) log(line);
       return s;
     },
@@ -107,12 +113,30 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
       // run's, never a line of its own, and a failure never fails the storage sweep.
       // The upload clean-up runs after it in the same invocation: its calls are kept in hand here.
       if (o.dryRun !== true) {
-        const reserved = directObjectsOf(meter.deps) === undefined ? 0 : DIRECT_RESERVE;
+        // The upload clean-up's share, and the prune of the deletion notice's rows (one call of its own, last).
+        const reserved = (directObjectsOf(meter.deps) === undefined ? 0 : DIRECT_RESERVE) + PRUNE_CALLS;
         try {
           await mediaHousekeeping(meter.deps, (cost) => used() + cost + CALLS_KEPT + reserved <= SUBREQUEST_BUDGET);
         } catch {
           error("storage sweep: the shared items' clean-up could not run; the next run tries again");
         }
+        // And the tours' replaced pictures of every workspace (src/replace.ts), a few workspaces a pass: among
+        // them the files the web editor was storing when its request was cut off. It never throws.
+        await replacedHousekeeping(meter.deps, (cost) => used() + cost + CALLS_KEPT + reserved <= SUBREQUEST_BUDGET);
+        // The published files' share (src/kept.ts): kept previous versions past their 30 days and retired
+        // files past their grace, of workspaces that make no request; with what the budget leaves.
+        try {
+          await publishedHousekeeping(meter.deps, (cost) => used() + cost + CALLS_KEPT + reserved <= SUBREQUEST_BUDGET);
+        } catch {
+          error("storage sweep: the published files' clean-up could not run; the next run tries again");
+        }
+        // Tour deletions their client left unfinished: only files whose rows the member's own delete
+        // already removed, so nothing of a decision is taken here; it never throws. An account removal
+        // an admin started and left is never gone on with by a timer (its route's guards, Stripe's step
+        // and its undo are the admin's): the kept-past-time check reports it instead.
+        await tourDeletionHousekeeping(meter.deps, (cost) => used() + cost + CALLS_KEPT + reserved <= SUBREQUEST_BUDGET);
+        // The deletion notice's rows older than a day, of every workspace, a page a run (src/deletion-notice.ts).
+        if (used() + PRUNE_CALLS + CALLS_KEPT + reserved - PRUNE_CALLS <= SUBREQUEST_BUDGET) await pruneItemDeletions(meter.deps);
       }
       return s;
     },

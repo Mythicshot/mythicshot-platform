@@ -14,6 +14,7 @@ import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../
 import { usageOf } from "../src/usage.ts";
 import { ORIGIN, clone, commit, createUpload, fixtures, putStep, send, sha256Hex, stepImage, type Call, type Json } from "./bundle.ts";
 import { oldCommitStatements } from "./old-build-0.1.35.ts";
+import { AFTER_0043 } from "./migration-names.ts";
 
 const SLOW = { timeout: 300_000 };
 const JSON_HEADERS = { "content-type": "application/json" };
@@ -134,8 +135,24 @@ const rowsOf = (deps: Deps, tourId: string) => deps.db.all<Json>("SELECT image_k
 /** What the picture route answers for a public key. */
 const served = async (deps: Deps, key: string) => (await send(deps, "GET", `/${key}`)).status;
 /** The published files of both stores (`p/` public, `v/` private), sorted. */
+/**
+ * The published files of both stores (`p/` public, `v/` private), sorted, less those a kept previous
+ * version holds of its own (card W5, src/kept.ts: kept for 30 days, served by no address after the
+ * grace), each of which must be in storage. So a file is either live, retired, or a kept version's:
+ * none is left that no row names.
+ */
 async function publishedFiles(s: Made): Promise<string[]> {
-  return [...(await s.publicKeys()), ...(await s.draftKeys()).filter((k) => k.startsWith("v/"))].sort();
+  const stored = [...(await s.publicKeys()), ...(await s.draftKeys()).filter((k) => k.startsWith("v/"))].sort();
+  const own = await keptOwn(s.deps);
+  for (const k of own) expect(stored, `kept file ${k} missing from storage`).toContain(k);
+  return stored.filter((k) => !own.includes(k));
+}
+/** The files kept previous versions hold of their own: named by kept_object and by no live version. */
+async function keptOwn(deps: Deps): Promise<string[]> {
+  const rows = await deps.db
+    .all<{ image_key: string }>("SELECT DISTINCT image_key FROM kept_object k WHERE NOT EXISTS (SELECT 1 FROM snapshot_object s WHERE s.image_key = k.image_key) ORDER BY image_key")
+    .catch((err: unknown) => (/no such table: kept_object/.test(String(err)) ? [] : Promise.reject(err)));
+  return rows.map((r) => r.image_key);
 }
 
 /** Every write of a published file, to either store, from now on. */
@@ -254,10 +271,11 @@ describe("the clean-up of old published files is reference-safe", () => {
     await publishAll(s.deps, s.a.token, t.tour_id);
     const now = await imagesOf(s.deps, t.tour_id);
     expect(now.filter((k, i) => k !== first[i])).toEqual([now[1]]);
-    // Within the grace the replaced file is still served, for a page cached before.
+    // Within the grace the replaced file is still served, for a page cached before; it is the kept previous version's (card W5), not retired.
     expect(await served(s.deps, first[1])).toBe(200);
-    expect((await rowsOf(s.deps, t.tour_id)).map((r) => [r.image_key, r.state])).toEqual([[first[1], "retired"]]);
-    // After it, the next request of the tour deletes that file only.
+    expect(await rowsOf(s.deps, t.tour_id)).toEqual([]);
+    expect(await keptOwn(s.deps)).toEqual([first[1]]);
+    // After the grace it is served no more; the next publish (of a newer draft) replaces the kept version, and that file is deleted.
     s.clock.now += 11 * MIN;
     await editCaption(s.deps, t.tour_id, 2, "Third edit");
     await publishAll(s.deps, s.a.token, t.tour_id);
@@ -557,7 +575,7 @@ describe("what counts as unchanged", () => {
     for (const k of now) expect(old).not.toContain(k);
     expect(await publishedFiles(s)).toEqual([...now].sort());
 
-    expect(await before.migrate()).toEqual(["0040_publish_reuse.sql", "0041_media_replace.sql"]);
+    expect(await before.migrate()).toEqual(["0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql", "0043_hidden_pictures.sql", ...AFTER_0043]);
     writes.keys.length = 0;
     await editCaption(s.deps, t.tour_id, 1, "Edited");
     await publishAll(s.deps, s.a.token, t.tour_id);
@@ -603,8 +621,9 @@ describe("edits through the draft API (src/draft.ts)", () => {
     const now = await imagesOf(s.deps, t.tour_id);
     expect(now).toEqual([first[4], first[0], first[3], first[2]]);
     expect((await snapshotOf(s.deps, t.tour_id))!.chapters[0].steps.map((x) => x.id)).toEqual(order);
-    // The removed step's file: retired with the grace, still served for a page cached before, then gone.
-    expect((await rowsOf(s.deps, t.tour_id)).map((r) => [r.image_key, r.state])).toEqual([[first[1], "retired"]]);
+    // The removed step's file: the kept previous version's (card W5), still served within the grace for a page cached before, then gone.
+    expect(await rowsOf(s.deps, t.tour_id)).toEqual([]);
+    expect(await keptOwn(s.deps)).toEqual([first[1]]);
     expect(await served(s.deps, first[1])).toBe(200);
     // The page shows the new order.
     const page = await send(s.deps, "GET", done[done.length - 1].json.url);

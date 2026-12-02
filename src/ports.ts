@@ -32,8 +32,12 @@ export interface Db {
 export type StoredFile = { body: ReadableStream<Uint8Array>; size: number; contentType: string; cacheControl: string | null };
 
 export interface FileStore {
-  /** Replaces an existing key. Throws on a key that fails checkKey. */
-  put(key: string, body: Uint8Array, meta: { contentType: string; cacheControl?: string }): Promise<void>;
+  /**
+   * Replaces an existing key. Throws on a key that fails checkKey. `metadata`: custom metadata the
+   * object storage keeps with it (only a deletion receipt has any, src/deletion-receipts.ts); the disk
+   * store keeps none.
+   */
+  put(key: string, body: Uint8Array, meta: { contentType: string; cacheControl?: string; metadata?: Readonly<Record<string, string>> }): Promise<void>;
   get(key: string): Promise<StoredFile | null>;
   /** Deletes exactly these keys. A key that is already gone is not an error. */
   delete(keys: string[]): Promise<void>;
@@ -202,12 +206,25 @@ export type Config = {
    */
   inviteContact?: string | null;
   /**
+   * Who an account writes to when something is wrong with it, from the SUPPORT_CONTACT setting,
+   * trimmed, as written: an email address or an https address, checked like INVITE_CONTACT
+   * (supportContactFrom, src/deletion-notice.ts), a value it cannot use left out. Used only by the
+   * deletion notice's last line. Absent or null: that line names no one.
+   */
+  supportContact?: string | null;
+  /**
    * The address of the public page the desktop app is downloaded from, from the
    * DOWNLOAD_URL setting, as downloadUrlSetting (src/https-address.ts) keeps it: a strict
    * https address. The session answer hands it to the dashboard, which links to it. Absent
    * or null: no link is shown.
    */
   downloadUrl?: string | null;
+  /**
+   * The address of the site's help page, from the HELP_URL setting, as helpUrlSetting
+   * (src/https-address.ts) keeps it: a strict https address. The session answer hands it to the
+   * dashboard, whose account menu links to it as Help. Absent: no Help item.
+   */
+  helpUrl?: string;
   /**
    * The site's home page, from the HOME_URL setting, as homeUrlSetting (src/https-address.ts)
    * keeps it: an https address, or an http one on localhost. The mark and the name at the
@@ -237,6 +254,19 @@ export type Config = {
    */
   embedding?: true;
   /**
+   * Open sign-up, from the SIGNUP and SIGNUP_DAILY_LIMIT settings (signupSetting, src/signup.ts):
+   * present only with SIGNUP=open, and then anyone can make an account from the sign-in page with an
+   * email address, at most `dailyLimit` new accounts a day (UTC) for the whole site. Absent: the site
+   * is invite-only, the default, exactly as before the setting existed.
+   */
+  signup?: { dailyLimit: number };
+  /**
+   * Where a brand-new account made by open sign-up goes once, right after it is made (or right after
+   * it agrees to the site's terms), from the SIGNUP_NEXT_URL setting (signupNextUrlSetting,
+   * src/signup.ts): an https address, or http on localhost. Absent: it goes where it always did.
+   */
+  signupNextUrl?: string;
+  /**
    * The sign-in lifetimes in whole days, from SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and
    * CONNECTION_MAX_DAYS (lifetimesSetting, src/lifetimes.ts). A key that is absent is its
    * default (90, 90 and off); null is off. Read it through lifetimesOf.
@@ -244,7 +274,7 @@ export type Config = {
   lifetimes?: Partial<Lifetimes> | null;
   /**
    * Billing (src/billing-rules.ts, src/billing.ts), from STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET
-   * and STRIPE_PRICE_ID (with the optional STRIPE_PRICE_ID_YEARLY) as billingFromSettings checked them. Absent or null: billing is off, and
+   * and STRIPE_PUBLISHABLE_KEY (with the optional price overrides) as billingFromSettings checked them. Absent or null: billing is off, and
    * the site is as it was before billing in every answer. Never logged, answered or put in an error.
    */
   billing?: BillingSettings | null;

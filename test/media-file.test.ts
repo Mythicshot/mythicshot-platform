@@ -185,7 +185,10 @@ describe("a clip's file for its signed-in owner", () => {
     const r = await read(deps, clip.id, sa);
     expect([r.status, r.json?.error]).toEqual([402, "editor_not_in_plan"]);
     for (const id of [`med_${"0".repeat(24)}`, "nonsense"]) expect((await read(deps, id, sa)).text, id).toBe(NO_ITEM);
-    await deps.db.run("UPDATE workspace SET billing_trial = 0 WHERE id = ?", [a.workspaceId]);
+    // A workspace whose content the billing sweep removed (read-only, migration 0047) is refused the same way, as the tour editor refuses it.
+    await deps.db.run("UPDATE workspace SET content_removed_at = ? WHERE id = ?", [Date.now(), a.workspaceId]);
+    expect((await read(deps, clip.id, sa)).json?.error).toBe("editor_not_in_plan");
+    await deps.db.run("UPDATE workspace SET billing_trial = 0, content_removed_at = NULL WHERE id = ?", [a.workspaceId]);
     expect((await read(deps, clip.id, sa)).status).toBe(200);
   });
 });

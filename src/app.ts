@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { accessRoutes } from "./access.ts";
 import { accountRemovalRoutes } from "./account-removal.ts";
+import { backLinkRoutes } from "./back-link.ts";
 import { adminRoutes } from "./admin-api.ts";
 import { billingRoutes } from "./billing.ts";
 import { brandRoutes } from "./brand-routes.ts";
@@ -12,7 +13,9 @@ import { dashRoutes } from "./dash/routes.ts";
 import { clipRoutes } from "./dash/clip-routes.ts";
 import { docsRoutes } from "./docs/page.ts";
 import { draftRoutes } from "./draft.ts";
+import { pictureRoutes } from "./draft-picture.ts";
 import { draftViewRoutes } from "./draft-view.ts";
+import { keptRoutes } from "./go-back.ts";
 import { mediaFileRoutes } from "./media-file.ts";
 import { emailChangeRoutes } from "./email-change.ts";
 import { exportRoutes } from "./export.ts";
@@ -32,6 +35,7 @@ import { publishRoutes } from "./publish.ts";
 import { restrictedAnswer, restrictedRoutes } from "./restricted.ts";
 import { setupRoutes } from "./setup.ts";
 import { signinRoutes } from "./signin.ts";
+import { signupRoutes } from "./signup.ts";
 import { termsRoutes } from "./terms.ts";
 import { tokenRoutes } from "./tokens.ts";
 import { tourRoutes } from "./tours.ts";
@@ -67,8 +71,12 @@ export function createApp(deps: Deps): Hono {
   chapterRoutes(app, deps);
   // Editing a tour's draft in place: the web editor's requests (src/draft.ts).
   draftRoutes(app, deps);
+  // Picture edits in the web editor: replace a step's picture, add a step from a picture (src/draft-picture.ts).
+  pictureRoutes(app, deps);
   // What the editor shows of a draft without changing it: the Publish dialog's list of changes and the preview (src/draft-view.ts).
   draftViewRoutes(app, deps);
+  // Going back to the previous published version, and removing it (src/go-back.ts, src/kept.ts).
+  keptRoutes(app, deps);
   accessRoutes(app, deps);
   usageRoutes(app, deps);
   signinRoutes(app, deps);
@@ -83,6 +91,8 @@ export function createApp(deps: Deps): Hono {
   // The Admin page's scheduled jobs (Plan 7c, src/jobs-api.ts).
   jobsRoutes(app, deps);
   inviteRoutes(app, deps);
+  // Open sign-up's two requests (src/signup.ts): only with SIGNUP=open.
+  signupRoutes(app, deps);
   viewerRoutes(app, deps);
   mediaViewerRoutes(app, deps);
   accountRemovalRoutes(app, deps);
@@ -90,7 +100,7 @@ export function createApp(deps: Deps): Hono {
   // Only with the three Stripe settings: without them no billing route exists.
   billingRoutes(app, deps);
   pageRoutesForAccounts(app, deps);
-  dashRoutes(app, deps.config);
+  dashRoutes(app, deps);
   // The clip editor's page, files and worker (src/dash/clip-routes.ts).
   clipRoutes(app, deps);
   publishRoutes(app, deps);
@@ -99,6 +109,8 @@ export function createApp(deps: Deps): Hono {
   restrictedRoutes(app, deps);
   pageRoutes(app, deps, restrictedAnswer);
   sharePageRoutes(app, deps);
+  // The way back to the dashboard from a shared page (src/back-link.ts).
+  backLinkRoutes(app, deps);
   // The tab icon and the fonts, with their licences: fixed files, on the addresses whose pages use them.
   brandRoutes(app);
 

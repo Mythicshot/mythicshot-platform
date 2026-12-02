@@ -1,6 +1,7 @@
 // The API description (src/docs/openapi.ts) against the code it describes: the route
 // table, the version and the limits. What each request really answers is checked by the
 // contract tests; this file checks that nothing is missing, invented or hard-coded.
+import { KEEP_MS } from "../src/kept.ts";
 import { describe, expect, it } from "vitest";
 import { makeDeps } from "#harness";
 import { createApp } from "../src/app.ts";
@@ -14,7 +15,7 @@ import { DEFAULT_MAX_OPEN_UPLOADS, UPLOAD_MAX_AGE_MS } from "../src/uploads.ts";
 import { OPENAPI_JSON, OPENAPI_JSON_ETAG, OPENAPI_YAML, OPENAPI_YAML_ETAG } from "../src/docs/site-assets.ts";
 import { VERSION } from "../src/version.ts";
 import { send } from "./bundle.ts";
-import { BILLING_CONFIG } from "./fake-stripe.ts";
+import { EVERY_ROUTE_CONFIG } from "./signup-kit.ts";
 
 type Json = Record<string, any>;
 
@@ -39,6 +40,8 @@ const PUBLIC = [
   "POST /api/v1/signin/complete",
   "POST /api/v1/invite/check",
   "POST /api/v1/invite/accept",
+  "POST /api/v1/signup/check",
+  "POST /api/v1/signup/complete",
   "POST /api/v1/connect/start",
   "POST /api/v1/connect/token",
   "POST /api/v1/view/request",
@@ -53,7 +56,7 @@ const PUBLIC = [
 /** The one operation that takes the viewer cookie alone (src/viewers.ts): which address the browser proved. */
 const VIEWER_ONLY = ["GET /api/v1/view/session", "GET /api/v1/media-view/session"];
 /** The operations that take a session and no token. */
-const SESSION_ONLY = ["GET /api/v1/session", "GET /api/v1/sessions", "DELETE /api/v1/sessions/:id", "POST /api/v1/signout", "POST /api/v1/signout/everywhere", "POST /api/v1/account/email", "POST /api/v1/account/email/confirm", "POST /api/v1/connect/lookup", "POST /api/v1/connect/confirm", "POST /api/v1/connect/refuse", "GET /api/v1/tokens", "PATCH /api/v1/tokens/:id", "DELETE /api/v1/tokens/:id", "PUT /api/v1/tours/:id/access", "PUT /api/v1/media/:id/access", "GET /api/v1/media/:id/file", "GET /api/v1/terms", "GET /api/v1/terms/agreed", "POST /api/v1/terms/agree"];
+const SESSION_ONLY = ["GET /api/v1/session", "GET /api/v1/sessions", "DELETE /api/v1/sessions/:id", "POST /api/v1/signout", "POST /api/v1/signout/everywhere", "POST /api/v1/account/email", "POST /api/v1/account/email/confirm", "POST /api/v1/connect/lookup", "POST /api/v1/connect/confirm", "POST /api/v1/connect/refuse", "GET /api/v1/tokens", "PATCH /api/v1/tokens/:id", "DELETE /api/v1/tokens/:id", "PUT /api/v1/tours/:id/access", "PUT /api/v1/media/:id/access", "GET /api/v1/media/:id/file", "POST /api/v1/tours/:id/go-back", "DELETE /api/v1/tours/:id/previous", "GET /api/v1/terms", "GET /api/v1/terms/agreed", "POST /api/v1/terms/agree"];
 /** The operations that take a token and no session: a token ending itself. */
 const TOKEN_ONLY = ["DELETE /api/v1/token"];
 /** The site admin's operations: an admin's session alone, and a 404 (never a 401) to everyone else. */
@@ -115,7 +118,7 @@ function walk(node: unknown, visit: (node: Json) => void): void {
 describe("the API description", () => {
   it("every route in the route table is described or listed as left out, and nothing else is", () => {
     // With billing on, so its routes are in the table (each is listed in UNDOCUMENTED_ROUTES).
-    const app = createApp({ config: BILLING_CONFIG } as Deps);
+    const app = createApp({ config: EVERY_ROUTE_CONFIG } as Deps);
     const routes = app.routes.filter((r) => r.method !== "ALL").map((r) => `${r.method} ${r.path}`);
     const described = routeKeys(openapi());
     const leftOut = Object.keys(UNDOCUMENTED_ROUTES);
@@ -237,6 +240,8 @@ describe("the API description", () => {
     expect(op("POST /api/v1/tours/:id/publish")).toContain(`${COPY_BATCH} images`);
     expect(op("POST /api/v1/tours/:id/publish")).toContain(`${minutes} minutes`);
     expect(op("DELETE /api/v1/tours/:id")).toContain(`${DELETE_FILES_PER_CALL} files`);
+    expect(op("POST /api/v1/tours/:id/go-back")).toContain(`${KEEP_MS / 86_400_000} days`);
+    expect(op("POST /api/v1/tours/:id/publish")).toContain(`${KEEP_MS / 86_400_000} days`);
   });
 
   it("every operation has a tag, a one-line summary, a description, an operationId that is unique, and a 401 unless it is public", () => {
@@ -279,11 +284,15 @@ describe("the API description", () => {
       "Change one step of a tour's draft",
       "Change a tour's settings in its draft",
       "Reorder and remove the steps of a chapter in a tour's draft",
+      "Add a step from a picture to a chapter of a tour's draft",
       "Duplicate a step in a tour's draft",
       "List what a tour's draft changes",
+      "Go back to the previous published version",
+      "Remove the previous published version now",
       "Get a tour's draft logo",
       "Unpublish a tour",
       "Get a draft step's image",
+      "Replace a step's picture in a tour's draft",
       "Start an upload",
       "Send one step's image",
       "Get an address to send a step's picture straight to storage",
@@ -311,6 +320,8 @@ describe("the API description", () => {
       "The workspace's ten largest tours, images and GIFs",
       "Ask for a sign-in link",
       "Finish signing in",
+      "Look up a sign-up link",
+      "Make an account from a sign-up link",
       "Look up an invite",
       "Accept an invite",
       "The session and who it is",
@@ -409,8 +420,9 @@ describe("the API description", () => {
     expect(res.description).toContain("too_large");
     // No other request answers storage_full: only starting an upload or a shared item, sending an
     // item's preview (whose size is counted when it is sent), replacing an item's file, and duplicating
-    // a step in the draft (a copy counts like any step), is ever refused for storage.
-    const forStorage = ["POST /api/v1/uploads", "POST /api/v1/media", "PUT /api/v1/media/:id/preview", "POST /api/v1/media/:id/replace", "POST /api/v1/tours/:id/steps/:step_id/duplicate"];
+    // a step in the draft (a copy counts like any step), and replacing or adding a step's picture in the
+    // draft (each step counts its picture), is ever refused for storage.
+    const forStorage = ["POST /api/v1/uploads", "POST /api/v1/media", "PUT /api/v1/media/:id/preview", "POST /api/v1/media/:id/replace", "POST /api/v1/tours/:id/steps/:step_id/duplicate", "PUT /api/v1/tours/:id/steps/:step_id/image", "POST /api/v1/tours/:id/chapters/:chapter_id/steps"];
     for (const { key, op } of operations(doc)) {
       expect(JSON.stringify(op.responses).includes("StorageFull"), key).toBe(forStorage.includes(key));
     }
@@ -494,7 +506,7 @@ describe("the API description", () => {
 
   it("the tour list's items carry the fields the list answers, unpublished_changes included", () => {
     const tour = (openapi().components.schemas as Json).Tour;
-    const fields = ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "stamped"];
+    const fields = ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "draft_version", "stamped"];
     expect(Object.keys(tour.properties)).toEqual(fields);
     expect(tour.required).toEqual(fields);
     expect(tour.additionalProperties).toBe(false);

@@ -103,6 +103,8 @@ describe("draft: the read", SLOW, () => {
     const of = (chapter: string) => ids.filter((s) => s.chapter_id === chapter).map((s) => s.id);
     const [s1, s2, s3] = of(t.first);
     const image = (id: string) => `/api/v1/tours/${t.tour}/steps/${id}/image`;
+    // Each step names its picture (card W3): 16 hex characters, the same for steps that share one file.
+    const PIC = expect.stringMatching(/^[0-9a-f]{16}$/);
     expect(r.json).toEqual({
       revision,
       title: "Send an invoice",
@@ -122,15 +124,15 @@ describe("draft: the read", SLOW, () => {
           id: t.first,
           title: "Send an invoice",
           steps: [
-            { id: s1, width: 1280, height: 720, image: image(s1), recorded_click: v3.steps[0].click, click: v3.steps[0].click, spotlight: v3.steps[0].spotlight, notes: v3.steps[0].notes, card: v3.steps[0].card, advance: "anywhere", zoom: false },
-            { id: s2, width: 1280, height: 720, image: image(s2), recorded_click: v3.steps[1].click, click: v3.steps[1].click, spotlight: null, notes: v3.steps[1].notes, card: v3.steps[1].card, advance: "hotspot", zoom: null },
-            { id: s3, width: 1280, height: 720, image: image(s3), recorded_click: null, click: null, spotlight: null, notes: [], card: v3.steps[2].card, advance: "hotspot", zoom: null },
+            { id: s1, width: 1280, height: 720, image: image(s1), picture: PIC, recorded_click: v3.steps[0].click, click: v3.steps[0].click, spotlight: v3.steps[0].spotlight, notes: v3.steps[0].notes, card: v3.steps[0].card, advance: "anywhere", zoom: false },
+            { id: s2, width: 1280, height: 720, image: image(s2), picture: PIC, recorded_click: v3.steps[1].click, click: v3.steps[1].click, spotlight: null, notes: v3.steps[1].notes, card: v3.steps[1].card, advance: "hotspot", zoom: null },
+            { id: s3, width: 1280, height: 720, image: image(s3), picture: PIC, recorded_click: null, click: null, spotlight: null, notes: [], card: v3.steps[2].card, advance: "hotspot", zoom: null },
           ],
         },
         {
           id: t.second,
           title: "Second",
-          steps: of(t.second).map((id) => ({ id, width: 64, height: 64, image: image(id), recorded_click: v2.steps[1].click, click: v2.steps[1].click, spotlight: null, notes: v2.steps[1].notes, card: null, advance: "hotspot", zoom: null })),
+          steps: of(t.second).map((id) => ({ id, width: 64, height: 64, image: image(id), picture: PIC, recorded_click: v2.steps[1].click, click: v2.steps[1].click, spotlight: null, notes: v2.steps[1].notes, card: null, advance: "hotspot", zoom: null })),
         },
       ],
     });

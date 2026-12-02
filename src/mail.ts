@@ -1,8 +1,9 @@
 // Mail as the core sees it: one port, the mailer that is off, the texts of the sign-in,
-// email-change, new-connection, invite and viewer mails, and the addresses their links start with. No platform API here: the
+// email-change, new-connection, invite, viewer and sign-up mails, and the addresses their links start with. No platform API here: the
 // SMTP client lives in src/node/smtp.ts, and tests use test/fake-mail.ts.
 import { normaliseHost, originOf } from "./hosts.ts";
 import type { Config } from "./ports.ts";
+import { SIGNUP_MAIL_WORDS } from "./signup-words.ts";
 
 /**
  * A picture carried inside a mail (0.1.66), shown by the HTML part through `cid:<cid>`, so the
@@ -222,6 +223,31 @@ export function connectedMail(to: string, deviceName: string, at: number, origin
   };
 }
 
+/** What a deletion notice says: how many items, from when to when, and how they were signed in (a dashboard sign-in, and each connected computer by its name, null when it has none any more). */
+export type DeletionNotice = { count: number; from: number; until: number; sessions: boolean; computers: (string | null)[] };
+
+/**
+ * The notice to a workspace's owner when many items were deleted from it within an hour
+ * (src/deletion-notice.ts). Words proposed 2026-12-01. It says where to disconnect a computer, as the
+ * connection mail does, and with SUPPORT_CONTACT set, who to write to, last, so no full stop follows it.
+ */
+export function deletionNoticeMail(to: string, n: DeletionNotice, origin: string | null, support: string | null = null, siteName: string = DEFAULT_SITE_NAME): Mail {
+  const name = siteNameOf(siteName);
+  const ways: string[] = [];
+  if (n.sessions) ways.push("a dashboard sign-in");
+  if (n.computers.length === 1) ways.push(n.computers[0] === null ? "a connected computer" : `the connected computer "${lineName(n.computers[0])}"`);
+  else if (n.computers.length > 1) ways.push(`${n.computers.length} connected computers`);
+  const how = ways.length === 0 ? "" : `, from ${ways.join(" and ")}`;
+  // One last line: where Connections is when the site has an address, and who to write to when SUPPORT_CONTACT is set.
+  const connections = isOrigin(origin) ? `Connections (${origin}/connections)` : "Connections";
+  const where = [`If it was not: sign in, open ${connections} and disconnect any computer you do not know${support === null ? "." : `, then write to us: ${support}`}`];
+  return {
+    to,
+    subject: `Many items were deleted from your ${name} account`,
+    text: [`${n.count} items were deleted from your account between ${mailTime(n.from)} and ${mailTime(n.until)}${how}.`, "", "If that was you, nothing needs to be done.", "", ...where, ""].join("\n"),
+  };
+}
+
 /**
  * The link of one invite code: like a sign-in link, the code sits after the `#`, on the
  * page that lets the invited person choose a username: `<origin>/invite#<code>`. The same
@@ -387,4 +413,30 @@ export function emailChangedMail(to: string, username: string | null, newEmail: 
       "",
     ].join("\n"),
   };
+}
+
+/**
+ * The link of one sign-up code (open sign-up, src/signup.ts): the code after the `#` of the
+ * sign-up page, as an invite's link carries its code. Checked as signInLink checks its parts.
+ */
+export function signupLink(origin: string, code: string): string {
+  if (!isOrigin(origin)) throw new Error("bad origin");
+  if (typeof code !== "string" || !CODE_CHARS.test(code)) throw new Error("bad code");
+  return `${origin}/signup#${code}`;
+}
+
+/**
+ * The mail with a sign-up link, sent to an address that has no account (open sign-up). It holds the
+ * link on a line of its own, once, as the sign-in mail does; only the person the mail reaches can
+ * tell it from a sign-in mail. Words in src/signup-words.ts.
+ */
+export function signupMail(to: string, link: string, siteName: string = DEFAULT_SITE_NAME): Mail {
+  const name = siteNameOf(siteName);
+  return { to, subject: SIGNUP_MAIL_WORDS.subject(name), text: [SIGNUP_MAIL_WORDS.open(name), "", link, "", SIGNUP_MAIL_WORDS.works, ""].join("\n") };
+}
+
+/** The mail sent instead of a sign-up link while the site's new accounts for the day are used up: no link. */
+export function signupPausedMail(to: string, siteName: string = DEFAULT_SITE_NAME): Mail {
+  const name = siteNameOf(siteName);
+  return { to, subject: SIGNUP_MAIL_WORDS.pausedSubject(name), text: [SIGNUP_MAIL_WORDS.paused(name), "", SIGNUP_MAIL_WORDS.pausedNotYou, ""].join("\n") };
 }

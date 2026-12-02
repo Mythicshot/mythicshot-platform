@@ -24,9 +24,13 @@ import { copyOf, createSaver, keyOf, type Answer, type Dropped, type Hold, type 
 import * as M from "./model.ts";
 import { KEEPALIVE_BUDGET, cardLeft as cardLeftRule, cardTyped, emptyNotes, keepaliveFor, noteSlots, onStale, pictureStore, publisher, rebuildAfterResolve, releaseFocus, removeQuestionStands, resumeDecision, typedWaits, withTimeout, withoutField, withoutIndexes, type Focused } from "./rules.ts";
 import { TEXT, chapterItem, editable, limitInput, makeReadOnly, pictureOf, say, stepOfText, thumbItem } from "./view.ts";
-import { CONFLICT, REFUSED, changesText, conflictText, controlOf, refusedText } from "./words.ts";
+import { CONFLICT, GO_BACK, REFUSED, changesText, conflictText, controlOf, refusedText } from "./words.ts";
 import { createHistory, fieldKey, typesText } from "./history.ts";
-import { announce, canDuplicate, changesView, copyThere, cutAfter, duplicateMessage, duplicateOutcome, keyDecision, messageAfterResolve, placeOf, previewDecision, rereadText } from "./decide.ts";
+import { announce, canDuplicate, changesView, copyThere, cutAfter, duplicateMessage, duplicateOutcome, goBackMessage, goBackOutcome, goBackText, pollUntilDone, keyDecision, messageAfterResolve, placeOf, previewDecision, previousView, removeOutcome, rereadText, type PreviousView } from "./decide.ts";
+import { MAX_BYTES, MAX_SIDE, addQuery, applyPlan, arrowHead, blockSize, blur, changedPictures, cropFrom, cropLoss, encodings, fileCheck, firstFitting, hintOf, lineWidth, lossText, moveBox, moveShape, newCrop, newShape, pictureMessage, pictureOutcome, pixelBox, pixelate, replaceQuery, resizeBox, resizeShape, runPictureFlow, shapeFrom, sharedText, staleDrawing, type Box as PBox, type Encoding, type HideAs, type PictureAsk, type Shape, type Tool } from "./picture.ts";
+import { DRAW_HIGHLIGHT, DRAW_RED, cropHandle, drawnLines, shapeHandle } from "./view.ts";
+import { PICTURE } from "./words.ts";
+import { sniffImage } from "../sniff.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
 type Question = { open(o: Record<string, unknown>): boolean; close(refocus: boolean): void; dismiss(): void; say(text: string): void; isOpen(): boolean };
@@ -111,7 +115,7 @@ const seen = typeof IntersectionObserver === "function"
         if (!e.isIntersecting) continue;
         const id = (e.target as HTMLElement).dataset.step ?? "";
         const st = stepById(id);
-        if (st !== null) pictures.show(id, st.image);
+        if (st !== null) pictures.show(id, srcOf(st));
         seen?.unobserve(e.target);
       }
     }, { rootMargin: "200px" })
@@ -292,6 +296,7 @@ const hooks = {
       }, () => (document.activeElement as HTMLElement | null)?.blur?.());
     } else (document.activeElement as HTMLElement | null)?.blur?.();
     window.setTimeout(() => (refilling = false), 0);
+    freshChangedPictures(before, r.draft);
     draft = r.draft;
     currentId = r.currentId;
     emptied.clear();
@@ -301,6 +306,8 @@ const hooks = {
     typedSinceFocus = false;
     // "Remove this step?" goes when the step it asked about is gone or no longer the one shown.
     if (removeQ.isOpen() && !removeQuestionStands(removeAsked, currentId, stepById(removeAsked) !== null)) removeQ.dismiss();
+    // What was drawn goes with its step, or when another step is shown now.
+    if (tool !== null && (drawStep !== currentId || stepById(drawStep) === null)) endDraw(false);
     // Pictures of steps no longer in the draft are let go.
     for (const id of [...thumbs.keys()]) {
       if (stepById(id) !== null) continue;
@@ -395,7 +402,7 @@ function heldLine(text: string, link: string, href: string): void {
 function resume(force = false): Promise<void> {
   if (saver === null) return Promise.resolve();
   const why = saver.why();
-  if (!force && why !== "signed_out" && why !== "terms" && why !== "failures" && why !== "stale_session") return Promise.resolve();
+  if (!force && !heldAside && why !== "signed_out" && why !== "terms" && why !== "failures" && why !== "stale_session") return Promise.resolve();
   // The account and workspace are compared before anything is sent again (src/editor/rules.ts, resumeDecision).
   return Dash.refresh(who).then((r) => {
     if (saver === null) return;
@@ -406,6 +413,7 @@ function resume(force = false): Promise<void> {
       $("ed-held").hidden = true;
       say($("ed-message"), TEXT.otherAccount);
     } else if (next === "resume") {
+      heldAside = false;
       $("ed-held").hidden = true;
       retryPictures();
       saver.retry();
@@ -420,7 +428,7 @@ function retryPictures(): void {
     thumbs.get(id)?.classList.remove("gone");
     const st = stepById(id);
     if (st !== null) {
-      pictures.show(id, st.image);
+      pictures.show(id, srcOf(st));
       if (currentId === id) renderStage(true);
     }
   }
@@ -550,7 +558,7 @@ const andThen = (a: string, b: string) => (b === "" ? a : a === "" ? b : a + " "
 
 /** Undo and Redo are off in read-only, before the editor opens, and while a duplicate is on its way. */
 function syncUndo(): void {
-  const off = closed !== "" || saver === null || duplicating;
+  const off = closed !== "" || saver === null || duplicating || picturing;
   $<HTMLButtonElement>("ed-undo").disabled = off || !history.canUndo();
   $<HTMLButtonElement>("ed-redo").disabled = off || !history.canRedo();
 }
@@ -562,7 +570,7 @@ function syncUndo(): void {
  * holds the same steps: an undo never adds or removes a step.
  */
 function undoRedo(which: "undo" | "redo"): void {
-  if (saver === null || closed !== "" || draft === null || duplicating || removeQ.isOpen() || publishQ?.isOpen()) return;
+  if (saver === null || closed !== "" || draft === null || duplicating || picturing || removeQ.isOpen() || publishQ?.isOpen()) return;
   // What is being typed is an edit of its own, and joins the history and the queue first.
   flushAll();
   const e = which === "undo" ? history.undo() : history.redo();
@@ -744,6 +752,7 @@ let parts: {
   fill: HTMLElement;
   cta: HTMLElement;
   card: HTMLElement;
+  draw: HTMLElement;
   zoom: { k: number; tx: number; ty: number };
 } | null = null;
 
@@ -759,7 +768,7 @@ function fit(st: M.Step): { w: number; h: number } {
 
 /** The step's picture over the stage (fetched now: it is to be seen), or the player's placeholder when it could not be loaded. */
 function shotOf(st: M.Step): HTMLElement {
-  return pictures.failed(st.id) ? el("div", "dp-missing", TEXT.missing) : pictures.show(st.id, st.image);
+  return pictures.failed(st.id) ? el("div", "dp-missing", TEXT.missing) : pictures.show(st.id, srcOf(st));
 }
 
 /** The step's picture in the strip: a small drawing of the same picture, fetched once its place comes into view. */
@@ -772,9 +781,9 @@ function thumbOf(st: M.Step): HTMLCanvasElement {
     c.setAttribute("aria-hidden", "true");
     c.dataset.step = st.id;
     thumbs.set(st.id, c);
-    pictures.get(st.id, st.image);
+    pictures.get(st.id, srcOf(st));
     if (seen !== null) seen.observe(c);
-    else pictures.show(st.id, st.image);
+    else pictures.show(st.id, srcOf(st));
     paintThumb(st.id);
   }
   return c;
@@ -832,7 +841,10 @@ function build(st: M.Step, size: { w: number; h: number }): void {
   const aim = el("button", "ed-aim");
   aim.type = "button";
   aim.setAttribute("aria-label", TEXT.spot);
-  view.append(shot, dim, layer, ring, spot, aim);
+  // What the Draw group's tools draw over the picture (card W3), until it is applied or cancelled.
+  const draw = el("div", "ed-draw");
+  draw.hidden = true;
+  view.append(shot, dim, layer, ring, spot, aim, draw);
   const bar = el("div", "dp-bar");
   const fill = el("div", "dp-bar-fill");
   bar.append(fill);
@@ -845,7 +857,8 @@ function build(st: M.Step, size: { w: number; h: number }): void {
   stage.append(frame, card);
   root.append(stage);
   $("ed-stage-wrap").replaceChildren(root);
-  parts = { stepId: st.id, size, root, stage, frame, view, shot, dim, hole, layer, ring, spot, aim, bar, fill, cta, card, zoom: { k: 1, tx: 0, ty: 0 } };
+  parts = { stepId: st.id, size, root, stage, frame, view, shot, dim, hole, layer, ring, spot, aim, bar, fill, cta, card, draw, zoom: { k: 1, tx: 0, ty: 0 } };
+  drawHandlers(draw);
 
   pointHandle(ring, () => current()?.click ?? null, (p, done) => {
     const s = current();
@@ -904,6 +917,9 @@ function refresh(): void {
   if (s.cta !== null && p.cta.textContent !== s.cta.label) p.cta.textContent = s.cta.label;
   // The card, made again unless it is being typed on.
   if (!p.card.contains(document.activeElement)) fillCard(st.id, here.at, here.chapter.steps.length);
+  // While a tool of the Draw group is chosen, the picture is shown whole with what is drawn over it.
+  p.root.classList.toggle("drawing", tool !== null);
+  renderDraw();
   placeMarks();
   placeCard();
 }
@@ -912,7 +928,7 @@ function refresh(): void {
 function zoomOf(st: M.Step, sz: { w: number; h: number }): { k: number; tx: number; ty: number } {
   if (draft === null) return { k: 1, tx: 0, ty: 0 };
   const z = draft.settings.zoom;
-  const on = st.zoom === true || (st.zoom !== false && z.enabled);
+  const on = tool === null && (st.zoom === true || (st.zoom !== false && z.enabled));
   const b = boxOf(st);
   const f = b ? [b[0] + b[2] / 2, b[1] + b[3] / 2] : clickOf(st);
   if (!on || !f) return { k: 1, tx: 0, ty: 0 };
@@ -1568,6 +1584,8 @@ function renderStrip(): void {
   $<HTMLButtonElement>("ed-remove").disabled = here.chapter.steps.length <= 1 || duplicating;
   // Off while a copy is on its way, and ahead of time once the draft has as many steps as a tour can publish.
   $<HTMLButtonElement>("ed-duplicate").disabled = duplicating || !canDuplicate(all.length);
+  // "+ Add step" the same way: a step from a picture is a step as a copy is.
+  $<HTMLButtonElement>("ed-add").disabled = duplicating || picturing || !canDuplicate(all.length);
 }
 
 /** The step whose picture the strip last scrolled into view. */
@@ -1663,6 +1681,8 @@ function focusThumb(id: string): void {
 
 function go(id: string): void {
   if (id === currentId) return;
+  // What was drawn belongs to the step it was drawn on: another step leaves it, unapplied.
+  if (tool !== null) endDraw(false);
   currentId = id;
   renderStrip();
   renderStepPanel();
@@ -1677,7 +1697,7 @@ let publishQ: Question | null = null;
 
 function askRemove(): void {
   const here = located();
-  if (here === null || here.chapter.steps.length <= 1 || removeQ.isOpen() || publishQ?.isOpen() || closed !== "" || duplicating) return;
+  if (here === null || here.chapter.steps.length <= 1 || removeQ.isOpen() || publishQ?.isOpen() || closed !== "" || duplicating || picturing) return;
   removeAsked = here.step.id;
   removeQ.open({ focus: "remove-keep", fallback: "ed-remove" });
 }
@@ -1742,7 +1762,7 @@ function copyToAll(): void {
  */
 function duplicateStep(): void {
   const here = located();
-  if (here === null || draft === null || saver === null || closed !== "" || duplicating || removeQ.isOpen() || publishQ?.isOpen()) return;
+  if (here === null || draft === null || saver === null || closed !== "" || duplicating || picturing || removeQ.isOpen() || publishQ?.isOpen()) return;
   if (!canDuplicate(M.allSteps(draft).length)) return say($("ed-message"), TEXT.tooManySteps);
   const sourceId = here.step.id;
   const chapterId = here.chapter.id;
@@ -1790,8 +1810,8 @@ function duplicateStep(): void {
         locked();
         s.close("plan");
       } else if (outcome === "ended") s.close("plan");
-      else if (outcome === "signed_out") heldLine(TEXT.signedOut, TEXT.signIn, "/signin");
-      else if (outcome === "terms") heldLine(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
+      else if (outcome === "signed_out") pictureHeld(TEXT.signedOut, TEXT.signIn, "/signin");
+      else if (outcome === "terms") pictureHeld(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
       else say($("ed-message"), duplicateMessage(outcome) ?? Dash.failure(res.status === 0 ? null : res));
       done();
     });
@@ -1852,10 +1872,12 @@ function duplicateReread(s: Saver, chapterId: string, source: { id: string; widt
     }
     const fresh = lastRead.chapters.find((c) => c.id === chapterId);
     const found = copyThere(fresh?.steps ?? [], source, before);
+    const was = draft;
     if (s.pending().length === 0 && typing.size === 0) {
       s.reset(got);
       draft = copyOf(lastRead);
     } else draft = rebuildAfterResolve(draft, lastRead, s.pending(), [...typing.values()], currentId).draft;
+    freshChangedPictures(was, draft);
     if (found.id !== null) currentId = found.id;
     if (!M.allSteps(draft).some((x) => x.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
     const cut = historyFrom(draft);
@@ -1873,8 +1895,7 @@ function duplicateReread(s: Saver, chapterId: string, source: { id: string; widt
  * none, the draft is read again here and the page starts from it. Either way the page says so, and
  * that sentence is not replaced by a later "Your changes were kept." (pinned).
  */
-function duplicateConflict(s: Saver, n: number): Promise<void> {
-  const text = conflictText([CONFLICT.copy + n]);
+function duplicateConflict(s: Saver, n: number, text = conflictText([CONFLICT.copy + n])): Promise<void> {
   pinned = text;
   if (s.pending().length > 0 || typing.size > 0) {
     say($("ed-message"), text);
@@ -1886,7 +1907,9 @@ function duplicateConflict(s: Saver, n: number): Promise<void> {
     let cut = "";
     if (got !== null && !("hold" in got) && lastRead !== null && s.pending().length === 0 && typing.size === 0) {
       s.reset(got);
+      const was = draft;
       draft = copyOf(lastRead);
+      freshChangedPictures(was, draft);
       if (!M.allSteps(draft).some((x) => x.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
       cut = historyFrom(draft);
       renderStage(true);
@@ -1894,6 +1917,738 @@ function duplicateConflict(s: Saver, n: number): Promise<void> {
     say($("ed-message"), andThen(text, cut));
     s.hold(false);
   });
+}
+
+// ---- The picture tools (card W3) ----------------------------------------------------------------------
+//
+// The rail's Draw group draws over the current step's picture: arrows, rectangles, highlights, parts
+// to hide (Obfuscate: pixelated or blurred) and the part to keep (Crop), each a handle moved by pointer
+// or keyboard until Apply (or Enter), or gone with Cancel (or Esc). Apply makes the new picture here:
+// the picture's own bytes are fetched from the app's checked route, drawn at its own size, every part
+// to hide has its pixels replaced by averages of whole blocks of it (src/editor/picture.ts), the
+// drawings go on top, a crop takes its rectangle, and the result is encoded as the picture's own type
+// (a JPEG more and more compressed when that is over the limit) and sent with its SHA-256 to
+// PUT .../steps/{id}/image. "Replace picture…" and "+ Add step" send a file the author chose, checked
+// first by its size and its own header, then by decoding it, as it is.
+//
+// With the save queue: a picture change waits for every edit before it to be saved, holds the queue
+// while it is made and sent (as Duplicate does), and carries the revision those edits left, so it is
+// revision-checked; meanwhile the page takes no edit at all. On success the page takes the server's
+// steps (a hiding change answers every step of the file) and starts the queue's record of the server
+// from them. Undo: a picture change cannot be undone (the old picture is deleted on the server, and a
+// hidden one must never come back), so it cuts the history, as removing a step does; the Draw panel
+// says so before Apply, and the message line after. An added step is not undone either (Remove step
+// removes it), as a copy is not. No old picture is kept in the page: its element is let go once the
+// new one is the step's, and the bytes and canvas used to make it are dropped as soon as it is sent.
+
+/** The tool of the Draw group chosen, or null. */
+let tool: Tool | null = null;
+/** What was drawn, on the step `drawStep`. */
+let shapes: Shape[] = [];
+let cropBox: PBox | null = null;
+let drawStep = "";
+/** The handle chosen: a shape's index, -1 for the crop. */
+let chosen = -1;
+/** Whether the Draw panel shows (a tab chosen meanwhile hides it, the tool stays). */
+let drawPanel = false;
+let hideAs: HideAs = "pixelate";
+/** A picture change on its way: the page takes no edit until it is answered. */
+let picturing = false;
+/** Each step's picture's version in this page: raised when its picture changes, so the same address is fetched again. */
+const picVersion = new Map<string, number>();
+/** The hint over the picture as the page has it, given back when the Draw group is left. */
+let stepHint = "";
+const TOOL_IDS: Record<Tool, string> = { arrow: "tool-arrow", rect: "tool-rect", highlight: "tool-highlight", hide: "tool-hide", crop: "tool-crop" };
+/** The longest a picture's upload may take before it counts as no answer, in milliseconds: 2 MB on a slow line. */
+const PICTURE_TIMEOUT_MS = 120_000;
+
+/** A step's picture address as this page fetches it: the app's own route, with the page's version once its picture changed. */
+function srcOf(st: M.Step): string {
+  const v = picVersion.get(st.id);
+  return v === undefined ? st.image : `${st.image}?v=${v}`;
+}
+
+/** A tool's own word, as the rail shows it (its button's text, before its "picture" tag). */
+function toolWord(t: Tool): string {
+  const b = $(TOOL_IDS[t]);
+  for (const n of Array.from(b.childNodes)) if (n.nodeType === 3 && (n.textContent ?? "").trim() !== "") return (n.textContent ?? "").trim();
+  return "";
+}
+
+/** A tool of the Draw group chosen (`byKeyboard`: a shape is made at once, the keyboard's way to draw one). Choosing it again shows its panel. */
+function chooseTool(t: Tool, byKeyboard: boolean): void {
+  const st = current();
+  if (closed !== "" || picturing || goingBack || duplicating || st === null || removeQ.isOpen() || publishQ?.isOpen()) return;
+  flushAll();
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  if (tool === null || drawStep !== st.id) {
+    shapes = [];
+    cropBox = null;
+    chosen = -1;
+    drawStep = st.id;
+  }
+  tool = t;
+  drawPanel = true;
+  if (byKeyboard) {
+    if (t === "crop") {
+      cropBox ??= newCrop();
+      chosen = -1;
+    } else {
+      shapes = [...shapes, newShape(t)];
+      chosen = shapes.length - 1;
+    }
+  }
+  syncDraw();
+  refresh();
+  focusChosen();
+}
+
+/** The Draw group left: what was drawn and not applied goes. `refocus`: the focus goes back to the rail. */
+function endDraw(refocus = true): void {
+  const was = tool;
+  tool = null;
+  shapes = [];
+  cropBox = null;
+  chosen = -1;
+  drawStep = "";
+  drawPanel = false;
+  syncDraw();
+  refresh();
+  if (refocus && was !== null) $(TOOL_IDS[was]).focus();
+}
+
+/** The rail's pressed tool, the Draw panel in the place of the tabs' panels, its lines, the hint. */
+function syncDraw(): void {
+  for (const t of Object.keys(TOOL_IDS) as Tool[]) $(TOOL_IDS[t]).setAttribute("aria-pressed", String(tool === t));
+  const showDraw = tool !== null && drawPanel;
+  $("panel-draw").hidden = !showDraw;
+  if (showDraw) {
+    $("panel-step").hidden = true;
+    $("panel-tour").hidden = true;
+  } else showTab(tab, false);
+  if (tool !== null) {
+    $("draw-title").textContent = toolWord(tool);
+    $("draw-hide").hidden = tool !== "hide";
+    select("f-hide").value = hideAs;
+    $("draw-gone").hidden = !(tool === "hide" || tool === "crop" || shapes.some((s) => s.kind === "hide") || cropBox !== null);
+  }
+  const st = current();
+  const shared = st !== null && st.picture !== undefined && draft !== null && M.allSteps(draft).some((x) => x.step.id !== st.id && x.step.picture === st.picture);
+  const loss = st !== null && cropBox !== null ? lossText(cropLoss(st, cropBox, st.width, st.height), shared) : "";
+  say($("draw-loss"), loss, true);
+  $<HTMLButtonElement>("draw-apply").disabled = st === null || applyPlan(shapes, cropBox, st.width, st.height) === null || picturing;
+  hint().textContent = tool === null ? stepHint : hintOf(tool);
+}
+
+/** Draws the shapes over the picture again: the lines as they will be drawn into it, and a handle for each. */
+function renderDraw(): void {
+  const st = current();
+  if (parts === null || st === null) return;
+  const d = parts.draw;
+  d.hidden = tool === null;
+  if (tool === null) return d.replaceChildren();
+  const line = lineWidth(st.width, st.height);
+  const svg = drawnLines(shapes, st.width, st.height, line, (x1, y1, x2, y2) => arrowHead(x1, y1, x2, y2, line));
+  const handles = shapes.map((s, i) => {
+    const words: Record<Shape["kind"], Tool> = { arrow: "arrow", rect: "rect", highlight: "highlight", hide: "hide" };
+    const h = shapeHandle(s, toolWord(words[s.kind]), i === chosen);
+    h.dataset.index = String(i);
+    shapeHandlers(h, i);
+    return h;
+  });
+  const kids: HTMLElement[] = [...handles];
+  if (cropBox !== null) {
+    const c = cropHandle(cropBox, toolWord("crop"));
+    c.dataset.index = "-1";
+    shapeHandlers(c, -1);
+    kids.push(c);
+  }
+  d.setAttribute("role", "group");
+  d.setAttribute("aria-label", toolWord(tool));
+  d.tabIndex = shapes.length === 0 && cropBox === null ? 0 : -1;
+  d.replaceChildren(svg as unknown as HTMLElement, ...kids);
+}
+
+/** The chosen handle takes the focus (or the drawing surface, when nothing is drawn yet). */
+function focusChosen(): void {
+  if (parts === null) return;
+  const h = parts.draw.querySelector<HTMLElement>(`[data-index="${chosen}"]`);
+  (h ?? parts.draw).focus();
+}
+
+/** The pointer's place over the picture, in percent, not held to it (a drag may start or end past an edge). */
+function freePctAt(ev: PointerEvent): M.Point | null {
+  if (parts === null) return null;
+  const r = parts.shot.getBoundingClientRect();
+  if (r.width === 0 || r.height === 0) return null;
+  return { x: ((ev.clientX - r.left) / r.width) * 100, y: ((ev.clientY - r.top) / r.height) * 100 };
+}
+
+/** The drawing surface: a drag on it draws a shape of the tool chosen (the crop is redrawn); Enter applies, Esc cancels, Space draws one in the middle. */
+function drawHandlers(d: HTMLElement): void {
+  d.setAttribute("aria-keyshortcuts", "Enter Escape Space");
+  d.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0 || tool === null || picturing || ev.target !== d) return;
+    const start = freePctAt(ev);
+    if (start === null) return;
+    const t = tool;
+    const gen = dragGen;
+    let drawing = false;
+    d.setPointerCapture(ev.pointerId);
+    const show = (end: M.Point) => {
+      if (t === "crop") cropBox = cropFrom(start, end) ?? cropBox;
+      else {
+        const s = shapeFrom(t, start, end);
+        if (s !== null) {
+          if (chosen >= 0 && drawing) shapes[chosen] = s;
+          else {
+            shapes = [...shapes, s];
+            chosen = shapes.length - 1;
+            drawing = true;
+          }
+        }
+      }
+      renderDraw();
+    };
+    if (t === "crop") chosen = -1;
+    const onMove = (m: PointerEvent) => {
+      if (gen !== dragGen || tool !== t) return;
+      const p = freePctAt(m);
+      if (p !== null) show(p);
+    };
+    const onUp = (u: PointerEvent) => {
+      d.removeEventListener("pointermove", onMove);
+      d.removeEventListener("pointerup", onUp);
+      d.removeEventListener("pointercancel", onUp);
+      if (gen !== dragGen || tool !== t) return;
+      const p = freePctAt(u);
+      if (p !== null && u.type === "pointerup") show(p);
+      syncDraw();
+      focusChosen();
+    };
+    d.addEventListener("pointermove", onMove);
+    d.addEventListener("pointerup", onUp);
+    d.addEventListener("pointercancel", onUp);
+  });
+  d.addEventListener("keydown", (ev) => drawKey(ev, null));
+}
+
+/** A key on the drawing surface or a handle: Enter applies, Esc cancels; on a handle the arrows move it, with Alt they resize it, Delete removes it; Space draws a shape in the middle. */
+function drawKey(ev: KeyboardEvent, index: number | null): void {
+  if (tool === null) return;
+  if (ev.key === "Enter") {
+    ev.preventDefault();
+    ev.stopPropagation();
+    return applyDraw();
+  }
+  if (ev.key === "Escape") {
+    ev.preventDefault();
+    ev.stopPropagation();
+    return endDraw();
+  }
+  if (ev.key === " " && index === null) {
+    ev.preventDefault();
+    return chooseTool(tool, true);
+  }
+  if (index === null) return;
+  if (ev.key === "Delete" || ev.key === "Backspace") {
+    ev.preventDefault();
+    if (index === -1) cropBox = null;
+    else shapes = shapes.filter((_, i) => i !== index);
+    chosen = shapes.length - 1;
+    syncDraw();
+    refresh();
+    return focusChosen();
+  }
+  const d = arrow(ev);
+  if (d === null) return;
+  ev.preventDefault();
+  if (index === -1 && cropBox !== null) cropBox = ev.altKey ? resizeBox(cropBox, d[0], d[1]) : moveBox(cropBox, d[0], d[1]);
+  else if (index >= 0 && shapes[index]) shapes[index] = ev.altKey ? resizeShape(shapes[index], d[0], d[1]) : moveShape(shapes[index], d[0], d[1]);
+  chosen = index;
+  syncDraw();
+  renderDraw();
+  focusChosen();
+}
+
+/** A handle: dragged to move its shape (by its grip, to resize a box), chosen by a press, and its keys. */
+function shapeHandlers(h: HTMLElement, index: number): void {
+  let from: Shape | PBox | null = null;
+  let resizing = false;
+  draggable(
+    h,
+    (dx, dy) => {
+      if (from === null) from = index === -1 ? cropBox : (shapes[index] ?? null);
+      if (from === null) return;
+      if (index === -1) cropBox = resizing ? resizeBox(from as PBox, dx, dy) : moveBox(from as PBox, dx, dy);
+      else shapes[index] = resizing ? resizeShape(from as Shape, dx, dy) : moveShape(from as Shape, dx, dy);
+      chosen = index;
+      const box = index === -1 ? cropBox : shapes[index];
+      if (box && "w" in box) {
+        h.style.left = box.x + "%";
+        h.style.top = box.y + "%";
+        h.style.width = box.w + "%";
+        h.style.height = box.h + "%";
+      }
+    },
+    () => {
+      from = null;
+      resizing = false;
+      chosen = index;
+      syncDraw();
+      renderDraw();
+      focusChosen();
+    },
+    (ev) => {
+      resizing = (ev.target as HTMLElement).classList.contains("ed-grip");
+      return tool !== null && !picturing;
+    },
+  );
+  h.addEventListener("keydown", (ev) => drawKey(ev, index));
+  h.addEventListener("focus", () => (chosen = index));
+}
+
+/** While a picture change is on its way the page takes no edit: everything but the top row is inert, and the buttons that start a change are off. */
+function pictureBusy(on: boolean): void {
+  picturing = on;
+  if (closed === "") for (const id of ["ed-rail", "ed-props", "ed-strip", "ed-stage-wrap"]) $(id).toggleAttribute("inert", on);
+  if (on) $("ed").setAttribute("aria-busy", "true");
+  else $("ed").removeAttribute("aria-busy");
+  $<HTMLButtonElement>("ed-publish").disabled = on || closed !== "";
+  syncUndo();
+  if (!on) {
+    renderStrip();
+    syncDraw();
+  }
+}
+
+/** A picture's bytes, as a hidden part's pixels are destroyed and the drawings burned in: the new picture and its SHA-256, or the sentence why there is none. */
+async function makePicture(st: M.Step, plan: NonNullable<ReturnType<typeof applyPlan>>, drawn: readonly Shape[], how: HideAs): Promise<{ blob: Blob; sha: string } | string> {
+  // The picture as the server has it now, from the app's own checked route.
+  let bytes: Uint8Array | null = null;
+  try {
+    const r = await fetch(srcOf(st), { credentials: "same-origin", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer" });
+    if (!r.ok) return PICTURE.unreadable;
+    bytes = new Uint8Array(await r.arrayBuffer());
+  } catch {
+    return PICTURE.unreadable;
+  }
+  const type = sniffImage(bytes);
+  if (type === null) return PICTURE.unreadable;
+  let canvas: HTMLCanvasElement | null = null;
+  let out: HTMLCanvasElement | null = null;
+  try {
+    // Decoded as stored, with no turn from any orientation note, so its size is the one the server recorded.
+    const bitmap = await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>]), { imageOrientation: "none" });
+    bytes = null;
+    const W = bitmap.width;
+    const H = bitmap.height;
+    // A picture of another size than the step's is not the one the drawing was made on.
+    if (W !== st.width || H !== st.height) {
+      bitmap.close();
+      return PICTURE.stale;
+    }
+    canvas = el("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const g = canvas.getContext("2d", { willReadFrequently: true });
+    if (g === null) {
+      bitmap.close();
+      return PICTURE.unreadable;
+    }
+    g.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    // Each part to hide first: its pixels replaced by averages of whole blocks of it, nothing of it kept.
+    const block = blockSize(W, H);
+    for (const s of drawn) {
+      if (s.kind !== "hide") continue;
+      const r = pixelBox(s, W, H);
+      const part = g.getImageData(r.x, r.y, r.w, r.h);
+      (how === "blur" ? blur : pixelate)(part.data, r.w, { x: 0, y: 0, w: r.w, h: r.h }, block);
+      g.putImageData(part, r.x, r.y);
+    }
+    // Then the drawings, on top: highlights, rectangles, arrows.
+    const line = lineWidth(W, H);
+    for (const s of drawn) {
+      if (s.kind !== "highlight") continue;
+      const r = pixelBox(s, W, H);
+      g.fillStyle = DRAW_HIGHLIGHT;
+      g.fillRect(r.x, r.y, r.w, r.h);
+    }
+    g.strokeStyle = DRAW_RED;
+    g.fillStyle = DRAW_RED;
+    g.lineWidth = line;
+    g.lineCap = "round";
+    for (const s of drawn) {
+      if (s.kind === "rect") {
+        const r = pixelBox(s, W, H);
+        g.strokeRect(r.x + line / 2, r.y + line / 2, Math.max(0, r.w - line), Math.max(0, r.h - line));
+      } else if (s.kind === "arrow") {
+        const x1 = (s.x1 / 100) * W;
+        const y1 = (s.y1 / 100) * H;
+        const x2 = (s.x2 / 100) * W;
+        const y2 = (s.y2 / 100) * H;
+        const tri = arrowHead(x1, y1, x2, y2, line);
+        g.beginPath();
+        g.moveTo(x1, y1);
+        g.lineTo((tri[1][0] + tri[2][0]) / 2, (tri[1][1] + tri[2][1]) / 2);
+        g.stroke();
+        g.beginPath();
+        g.moveTo(tri[0][0], tri[0][1]);
+        g.lineTo(tri[1][0], tri[1][1]);
+        g.lineTo(tri[2][0], tri[2][1]);
+        g.closePath();
+        g.fill();
+      }
+    }
+    // The crop: only its rectangle goes on.
+    out = canvas;
+    if (plan.crop !== null) {
+      out = el("canvas");
+      out.width = plan.crop.w;
+      out.height = plan.crop.h;
+      out.getContext("2d")?.drawImage(canvas, plan.crop.x, plan.crop.y, plan.crop.w, plan.crop.h, 0, 0, plan.crop.w, plan.crop.h);
+      canvas.width = 0;
+      canvas = null;
+    }
+    return await encodedOf(out, type);
+  } catch {
+    return PICTURE.unreadable;
+  } finally {
+    // Nothing of the old picture is kept: the canvases are emptied.
+    if (canvas !== null) canvas.width = 0;
+    if (out !== null) out.width = 0;
+  }
+}
+
+/** A canvas as the picture's own type, then a JPEG more and more compressed, until it is within the limit; with its SHA-256. The sentence why not, when none fits. */
+async function encodedOf(c: HTMLCanvasElement, type: "png" | "jpg"): Promise<{ blob: Blob; sha: string } | string> {
+  let blob: Blob | null = null;
+  for (const e of encodings(type)) {
+    const b = await encode(c, e);
+    if (firstFitting([b?.size ?? null], MAX_BYTES) === 0) {
+      blob = b;
+      break;
+    }
+  }
+  if (blob === null) return PICTURE.tooBig;
+  return { blob, sha: await sha256Of(new Uint8Array(await blob.arrayBuffer())) };
+}
+
+/** The lowercase hex SHA-256 of `bytes`. */
+async function sha256Of(bytes: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>));
+  let sha = "";
+  for (const x of digest) sha += x.toString(16).padStart(2, "0");
+  return sha;
+}
+
+/** One encoding of a canvas; a JPEG of a picture with clear parts is put on white first. Null when the browser makes none. */
+function encode(c: HTMLCanvasElement, e: Encoding): Promise<Blob | null> {
+  let src = c;
+  if (e.type === "jpg") {
+    src = el("canvas");
+    src.width = c.width;
+    src.height = c.height;
+    const g = src.getContext("2d");
+    if (g !== null) {
+      g.fillStyle = "#ffffff";
+      g.fillRect(0, 0, src.width, src.height);
+      g.drawImage(c, 0, 0);
+    }
+  }
+  return new Promise((resolve) => {
+    src.toBlob(
+      (b) => {
+        if (src !== c) src.width = 0;
+        resolve(b);
+      },
+      e.type === "png" ? "image/png" : "image/jpeg",
+      e.quality,
+    );
+  });
+}
+
+/** A request of the picture routes: the picture's bytes as the body (Dash.api sends a Blob as it is), with a timeout of its own; never kept alive past the page. */
+function sendPicture(method: "PUT" | "POST", path: string, blob: Blob): Promise<Answer> {
+  return withTimeout(
+    Dash.api(method, path, blob, { timeout: PICTURE_TIMEOUT_MS, terms: "hold" }).then(
+      (res): Answer => ({ status: res.status, data: res.data, retryAfter: res.retryAfter }),
+      (): Answer => ({ status: 0, data: null }),
+    ),
+    PICTURE_TIMEOUT_MS + 1000,
+    { status: 0, data: null },
+    (ms, then) => void window.setTimeout(then, ms),
+  );
+}
+
+/** Apply (or Enter): the new picture made from what was drawn, sent as the step's picture, once the saves before it are done and only if the step's picture is still the one drawn on. */
+function applyDraw(): void {
+  const st = current();
+  if (tool === null || st === null || saver === null || picturing || closed !== "") return;
+  const plan = applyPlan(shapes, cropBox, st.width, st.height);
+  if (plan === null) return;
+  const drawn = shapes.slice();
+  const how = hideAs;
+  const at = { id: st.id, width: st.width, height: st.height, ...(st.picture !== undefined ? { picture: st.picture } : {}) };
+  const version = picVersion.get(st.id);
+  runPicture("replace", st.id, TOOL_IDS[tool], (s) => {
+    // Looked up again once the saves are done: a step gone, or whose picture changed meanwhile, is not drawn on.
+    const now = stepById(at.id);
+    if (now === null || staleDrawing(at, now) || picVersion.get(at.id) !== version) return Promise.resolve(PICTURE.stale);
+    return makePicture(now, plan, drawn, how).then((made) => (typeof made === "string" ? made : { method: "PUT" as const, path: `${tourPath}/steps/${at.id}/image${replaceQuery(s.revision(), made.sha, plan)}`, blob: made.blob }));
+  });
+}
+
+/** What "Replace picture…" or "+ Add step" does with the file the author chose. */
+let fileFor: "replace" | "add" = "replace";
+
+/** Opens the browser's own file picker for a picture. */
+function chooseFile(forWhat: "replace" | "add"): void {
+  if (closed !== "" || picturing || goingBack || duplicating || current() === null || removeQ.isOpen() || publishQ?.isOpen()) return;
+  if (forWhat === "add" && draft !== null && !canDuplicate(M.allSteps(draft).length)) return say($("ed-message"), PICTURE.tooManySteps);
+  fileFor = forWhat;
+  const input = $<HTMLInputElement>("ed-file");
+  input.value = "";
+  input.click();
+}
+
+/**
+ * A file the author chose, made again by the browser: checked by its size and its own header before
+ * anything decodes it, decoded with its orientation note applied, drawn on a canvas at that size and
+ * encoded again (a PNG as a PNG, a JPEG as a JPEG at 0.92, then the size fallback), so the turn a
+ * camera noted is applied and nothing else of the file (where it was taken, the device) is ever sent.
+ */
+async function remadeFile(file: File): Promise<{ blob: Blob; sha: string } | string> {
+  if (file.size > MAX_BYTES) return PICTURE.fileTooBig;
+  let bytes: Uint8Array | null = new Uint8Array(await file.arrayBuffer());
+  const checked = fileCheck(file.size, bytes);
+  if (!checked.ok) return checked.text;
+  let canvas: HTMLCanvasElement | null = null;
+  try {
+    const bitmap = await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>]), { imageOrientation: "from-image" });
+    bytes = null;
+    if (bitmap.width > MAX_SIDE || bitmap.height > MAX_SIDE) {
+      bitmap.close();
+      return PICTURE.tooWide;
+    }
+    canvas = el("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    return await encodedOf(canvas, checked.type);
+  } catch {
+    return PICTURE.unreadable;
+  } finally {
+    if (canvas !== null) canvas.width = 0;
+  }
+}
+
+/** The file chosen: made again by the browser (remadeFile), then sent as the step's picture or as a new step after it. */
+function fileChosen(): void {
+  const input = $<HTMLInputElement>("ed-file");
+  const file = input.files?.[0];
+  input.value = "";
+  const st = current();
+  const here = located();
+  if (file === undefined || st === null || here === null) return;
+  if (file.size > MAX_BYTES) return say($("ed-message"), PICTURE.fileTooBig);
+  const forWhat = fileFor;
+  const chapterId = here.chapter.id;
+  const back = forWhat === "replace" ? "ed-replace" : "ed-add";
+  runPicture(forWhat, st.id, back, (s) =>
+    remadeFile(file).then((made) => {
+      if (typeof made === "string") return made;
+      return forWhat === "replace"
+        ? { method: "PUT" as const, path: `${tourPath}/steps/${st.id}/image${replaceQuery(s.revision(), made.sha, null)}`, blob: made.blob }
+        : { method: "POST" as const, path: `${tourPath}/chapters/${chapterId}/steps${addQuery(s.revision(), made.sha, st.id)}`, blob: made.blob };
+    }),
+  );
+}
+
+/** A held line shown by a picture change or a copy (not by the queue): taken away when the person is back and signed in. */
+let heldAside = false;
+
+/**
+ * A picture change (src/editor/picture.ts, runPictureFlow): once every edit before it is saved, with the
+ * queue held and the page taking no edit, at the revision those edits left; whatever happens, the queue
+ * is released, the page takes edits again and the focus goes back to `focusId` (the tool or the button
+ * that started it). Each answer leads to one action (pictureOutcome).
+ */
+function runPicture(kind: "replace" | "add", stepId: string, focusId: string, make: (s: Saver) => Promise<PictureAsk | string>): void {
+  const s = saver;
+  // Never while going back (its dialog is open and its request on its way): one of the two at a time.
+  if (s === null || closed !== "" || picturing || goingBack) return;
+  const n = draft === null ? 0 : M.stepNumber(draft, stepId);
+  const chapterId = located()?.chapter.id ?? "";
+  let focus = focusId;
+  say($("ed-message"), PICTURE.making, true);
+  void runPictureFlow({
+    whenIdle: () => (saver === null || closed !== "" ? Promise.resolve("held") : whenIdle()),
+    hold: (on) => s.hold(on),
+    busy: (on) => pictureBusy(on),
+    make: () => make(s),
+    send: (ask) => sendPicture(ask.method, ask.path, ask.blob),
+    say: (text) => say($("ed-message"), text),
+    settle: async (res) => {
+      const outcome = pictureOutcome(res, kind === "add" ? 201 : 200);
+      if (outcome === "done" && (kind === "replace" ? pictureReplaced(s, res) : stepAdded(s, chapterId, res))) {
+        if (kind === "add") focus = "";
+        return;
+      }
+      if (outcome === "done" || outcome === "reread") return pictureReread(s);
+      if (outcome === "conflict") return duplicateConflict(s, 0, conflictText([kind === "add" ? PICTURE.newStep : PICTURE.part + n]));
+      if (outcome === "gone") s.close("gone");
+      else if (outcome === "plan") {
+        locked();
+        s.close("plan");
+      } else if (outcome === "ended") s.close("plan");
+      else if (outcome === "signed_out") pictureHeld(TEXT.signedOut, TEXT.signIn, "/signin");
+      else if (outcome === "terms") pictureHeld(TEXT.terms, TEXT.readThem, "/terms?next=%2Ftours");
+      else say($("ed-message"), pictureMessage(outcome) ?? Dash.failure(res.status === 0 ? null : res));
+    },
+    done: () => {
+      renderAll();
+      // Back to what started it (a tool of the Draw group, or the button), or to the new step in the strip.
+      if (focus !== "" && closed === "") $(focus).focus();
+      else if (kind === "add") focusThumb(currentId);
+    },
+  });
+}
+
+/** The signed-out or terms line of a picture change or a copy: shown, and taken away once the person is back (resume). */
+function pictureHeld(text: string, link: string, href: string): void {
+  heldAside = true;
+  heldLine(text, link, href);
+}
+
+/** The steps of an answer, checked by the model's own rules (as a chapter of the draft), or null. */
+function checkedSteps(stepsOf: unknown, revision: unknown): { revision: number; steps: M.Step[] } | null {
+  if (draft === null) return null;
+  const checked = M.draftOf(tourId, { revision, title: draft.title, logo: draft.logo, logo_image: draft.logo_image, settings: draft.settings, chapters: [{ id: "ch_" + "0".repeat(24), title: "", steps: stepsOf }] });
+  return checked === null ? null : { revision: checked.revision, steps: checked.chapters[0].steps };
+}
+
+/** A step's picture, made again from its address: its element and strip drawing let go (the old picture with them), fetched again under a new version. */
+function freshPicture(id: string): void {
+  picVersion.set(id, (picVersion.get(id) ?? 0) + 1);
+  pictures.release(id);
+  const t = thumbs.get(id);
+  if (t) seen?.unobserve(t);
+  thumbs.delete(id);
+}
+
+/** After the page's draft was replaced by one read again: every step whose picture changed is fetched again. */
+function freshChangedPictures(before: M.Draft | null, after: M.Draft): void {
+  if (before === null) return;
+  const of = (d: M.Draft) => M.allSteps(d).map((x) => x.step);
+  for (const id of changedPictures(of(before), of(after))) freshPicture(id);
+}
+
+/**
+ * The queue's record of the server started again from the page's draft with `answered` as the server
+ * has them, and `orders` (a chapter's list of steps) as the server has them, at `revision`; what waits
+ * is kept.
+ */
+function restartQueue(s: Saver, revision: number, answered: readonly M.Step[], orders: readonly { chapterId: string; ids: string[] }[] = []): void {
+  if (draft === null) return;
+  const local = M.snapshotOf(draft);
+  const values = new Map<string, unknown>();
+  for (const [k, v] of local.values) {
+    const b = s.base(k);
+    values.set(k, b !== undefined ? copyOf(b) : v);
+  }
+  for (const st of answered) for (const f of M.STEP_FIELDS) values.set(`step:${st.id}.${f}`, copyOf(st[f]));
+  for (const o of orders) values.set(`steps:${o.chapterId}`, [...o.ids]);
+  const waiting = s.pending().map((w) => copyOf(w));
+  s.reset({ revision, values, steps: local.steps, chapters: local.chapters });
+  for (const w of waiting) s.add(w);
+}
+
+/** A replace answered: every step that took the new picture takes the server's fields, size and picture, and its picture is fetched again. False when the answer is not of its shape. */
+function pictureReplaced(s: Saver, res: Answer): boolean {
+  if (draft === null) return false;
+  const data = res.data !== null && typeof res.data === "object" ? (res.data as Record<string, unknown>) : {};
+  const got = checkedSteps(data.steps, data.revision);
+  if (got === null || got.steps.length === 0 || got.steps.some((x) => stepById(x.id) === null)) return false;
+  const others: number[] = [];
+  for (const fresh of got.steps) {
+    const st = stepById(fresh.id) as M.Step;
+    Object.assign(st, { width: fresh.width, height: fresh.height, click: fresh.click, spotlight: fresh.spotlight, notes: fresh.notes, card: fresh.card });
+    if (fresh.picture !== undefined) st.picture = fresh.picture;
+    if (Object.hasOwn(fresh, "recorded_click")) st.recorded_click = fresh.recorded_click;
+    freshPicture(fresh.id);
+    if (fresh.id !== got.steps[0].id) others.push(M.stepNumber(draft, fresh.id));
+  }
+  restartQueue(s, got.revision, got.steps);
+  // A picture change cannot be undone: the history before it goes, as with a removal, and starts again from the draft as it is now.
+  history.cut();
+  shadowFrom(draft);
+  syncUndo();
+  published = false;
+  everSaved = true;
+  tool = null;
+  shapes = [];
+  cropBox = null;
+  chosen = -1;
+  drawStep = "";
+  drawPanel = false;
+  showState();
+  say($("ed-message"), andThen(PICTURE.done, sharedText(others.sort((a, b) => a - b))), true);
+  renderStage(true);
+  return true;
+}
+
+/** A step added: its chapter as the server answered it joins the page (as a copy does), with its order in the queue's record, and the new step is shown. False when the answer is not of its shape. */
+function stepAdded(s: Saver, chapterId: string, res: Answer): boolean {
+  if (draft === null) return false;
+  const data = res.data !== null && typeof res.data === "object" ? (res.data as Record<string, unknown>) : {};
+  const checked = M.draftOf(tourId, { revision: data.revision, title: draft.title, logo: draft.logo, logo_image: draft.logo_image, settings: draft.settings, chapters: [data.chapter] });
+  const madeId = data.step !== null && typeof data.step === "object" ? (data.step as { id?: unknown }).id : undefined;
+  const ch = chapterById(chapterId);
+  const fresh = checked?.chapters[0];
+  const made = fresh?.steps.find((x) => x.id === madeId);
+  if (checked === null || ch === null || fresh === undefined || fresh.id !== chapterId || made === undefined) return false;
+  const byId = new Map(ch.steps.map((x) => [x.id, x]));
+  if (!fresh.steps.every((x) => x.id === made.id || byId.has(x.id)) || fresh.steps.length !== ch.steps.length + 1) return false;
+  ch.steps = fresh.steps.map((x) => byId.get(x.id) ?? x);
+  restartQueue(s, checked.revision, [made], [{ chapterId, ids: fresh.steps.map((x) => x.id) }]);
+  currentId = made.id;
+  published = false;
+  everSaved = true;
+  showState();
+  const cut = historyFrom(draft);
+  say($("ed-message"), andThen(PICTURE.added, cut), true);
+  return true;
+}
+
+/**
+ * No answer, or one the page cannot use: the draft is read again and shown (with writes waiting, they
+ * are put back on it, as for a copy), the steps whose picture changed fetched again, and the page says
+ * to look. The history goes either way: what the server holds now is not known to it.
+ */
+async function pictureReread(s: Saver): Promise<void> {
+  history.cut();
+  const got = await readForQueue();
+  if (got === null || "hold" in got || lastRead === null) {
+    if (draft !== null) shadowFrom(draft);
+    syncUndo();
+    say($("ed-message"), Dash.failure(null));
+    return;
+  }
+  const before = draft;
+  if (s.pending().length === 0 && typing.size === 0) {
+    s.reset(got);
+    draft = copyOf(lastRead);
+  } else draft = rebuildAfterResolve(draft, lastRead, s.pending(), [...typing.values()], currentId).draft;
+  freshChangedPictures(before, draft);
+  if (!M.allSteps(draft).some((x) => x.step.id === currentId)) currentId = M.allSteps(draft)[0]?.step.id ?? "";
+  shadowFrom(draft);
+  syncUndo();
+  if (tool !== null) endDraw(false);
+  say($("ed-message"), PICTURE.unsure);
+  renderStage(true);
 }
 
 // ---- Preview ----------------------------------------------------------------------------------------
@@ -1943,7 +2698,7 @@ function openPreview(): void {
  * Tours page's words as a line (src/editor/decide.ts, changesView).
  */
 function openPublish(): void {
-  if (removeQ.isOpen() || publishQ?.isOpen() || closed !== "" || duplicating) return;
+  if (removeQ.isOpen() || publishQ?.isOpen() || closed !== "" || duplicating || picturing) return;
   const button = $<HTMLButtonElement>("ed-publish");
   if (button.getAttribute("aria-busy") === "true") return;
   const mine = ++changesRun;
@@ -1951,21 +2706,23 @@ function openPublish(): void {
   button.setAttribute("aria-busy", "true");
   button.disabled = true;
   flushAll();
-  const show = (view: ReturnType<typeof changesView>) => {
+  const show = (view: ReturnType<typeof changesView>, prev: PreviousView) => {
     button.removeAttribute("aria-busy");
     button.disabled = closed !== "";
-    if (mine !== changesRun || closed !== "" || removeQ.isOpen() || publishQ?.isOpen()) return;
+    if (mine !== changesRun || closed !== "" || removeQ.isOpen() || publishQ?.isOpen() || gobackQ?.isOpen()) return;
     const list = $("publish-list");
     const line = $("publish-line");
     list.replaceChildren(...(view.kind === "list" ? view.lines.map((t) => el("li", "", t)) : []));
     list.hidden = view.kind !== "list";
     say(line, view.kind === "line" ? view.text : "");
+    // Card W5: the mockup's line for a published tour, and the way back while a previous version is kept.
+    showPrevious(prev);
     $<HTMLButtonElement>("publish-go").disabled = !view.canPublish;
     publishQ?.open({ focus: "publish-go", fallback: "ed-publish" });
   };
   void whenIdle().then((got) => {
-    if (got === "held") return show({ kind: "none", canPublish: true });
-    return withTimeout(api("GET", `${tourPath}/changes`), CHANGES_MS, { status: 0, data: null }, (ms, then) => void window.setTimeout(then, ms)).then((res) => show(changesView(res)));
+    if (got === "held") return show({ kind: "none", canPublish: true }, previousView(null));
+    return withTimeout(api("GET", `${tourPath}/changes`), CHANGES_MS, { status: 0, data: null }, (ms, then) => void window.setTimeout(then, ms)).then((res) => show(changesView(res), previousView(res)));
   });
 }
 
@@ -1997,6 +2754,7 @@ function publishProblem(res: Answer): string {
 function publishBusy(on: boolean): void {
   const go = $<HTMLButtonElement>("publish-go");
   go.disabled = on;
+  $<HTMLButtonElement>("publish-back").disabled = on || previousBack === null;
   go.textContent = on ? TEXT.publishing : (go.dataset.label ?? go.textContent);
   if (on) go.setAttribute("aria-busy", "true");
   else go.removeAttribute("aria-busy");
@@ -2018,12 +2776,119 @@ const publish = publisher(
   },
 );
 
+// ---- Going back to the previous version (card W5) ------------------------------------------------
+
+let gobackQ: Question | null = null;
+/** The confirmation of "Remove the previous version now". */
+let dropQ: Question | null = null;
+/** The previous version the Publish dialog last offered, or null. */
+let previousBack: { version: string; until: number } | null = null;
+let goingBack = false;
+
+function showPrevious(prev: PreviousView): void {
+  previousBack = prev.back;
+  $("publish-hint").hidden = !prev.hint;
+  $("publish-back-line").hidden = prev.back === null;
+  // Hidden is also off, so the dialog's Tab order never lands on it.
+  $<HTMLButtonElement>("publish-back").disabled = prev.back === null;
+}
+
+/** A date as the page writes it: "31 December 2026", in the browser's language. */
+function dayOf(ms: number): string {
+  return new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+}
+
+/** "Go back to the previous version": the Publish dialog gives way to the confirmation, which says what will happen. */
+function askGoBack(): void {
+  // Never while a picture change is on its way (it holds the queue and the page): one of the two at a time.
+  if (previousBack === null || publish.phase() !== "" || closed !== "" || picturing) return;
+  const until = previousBack.until;
+  publish.cancel();
+  $("goback-text").textContent = goBackText(dayOf(until));
+  gobackQ?.open({ focus: "goback-go", fallback: "ed-publish" });
+}
+
+function goBackBusy(on: boolean, button: "goback-go" | "dropprev-go"): void {
+  goingBack = on;
+  for (const id of ["goback-go", "goback-remove", "goback-keep", "dropprev-go", "dropprev-keep"]) $<HTMLButtonElement>(id).disabled = on;
+  const b = $<HTMLButtonElement>(button);
+  if (on) {
+    b.dataset.label = b.textContent ?? "";
+    if (button === "goback-go") b.textContent = GO_BACK.checking;
+    b.setAttribute("aria-busy", "true");
+  } else {
+    if (b.dataset.label !== undefined) b.textContent = b.dataset.label;
+    b.removeAttribute("aria-busy");
+  }
+}
+
+/** The page's sentence for a refusal: its own, or the shared failure line. */
+function goBackProblem(o: ReturnType<typeof goBackOutcome>, res: Answer): string {
+  if (o === "terms") return TEXT.terms;
+  return goBackMessage(o) ?? Dash.failure(res.status === 0 ? null : res);
+}
+
+/** Sends a request again while it answers 202, waiting longer each time (src/editor/decide.ts, pollUntilDone). */
+function poll(send: () => Promise<Answer>): Promise<Answer | null> {
+  return pollUntilDone(send, (ms) => new Promise<void>((done) => void window.setTimeout(done, ms)));
+}
+
+/** "Go back": POST .../go-back while the server checks the pictures, then says how it went. */
+function goBack(): void {
+  const back = previousBack;
+  if (back === null || goingBack) return;
+  goBackBusy(true, "goback-go");
+  void poll(() => api("POST", `${tourPath}/go-back`, { version: back.version })).then((res) => {
+    goBackBusy(false, "goback-go");
+    if (res === null) return gobackQ?.say(GO_BACK.stillWorking);
+    const o = goBackOutcome(res);
+    if (o !== "done") return gobackQ?.say(goBackProblem(o, res));
+    previousBack = null;
+    gobackQ?.close(true);
+    // The draft was not touched: what it holds beyond the version now live is not published.
+    published = false;
+    showState();
+    say($("ed-message"), GO_BACK.done, true);
+  });
+}
+
+/** "Remove the previous version now": the confirmation takes the place of the go-back dialog. */
+function askRemovePrevious(): void {
+  if (goingBack) return;
+  gobackQ?.close(false);
+  dropQ?.open({ focus: "dropprev-keep", fallback: "ed-publish" });
+}
+
+/** Removes it, sending again while pictures are left to delete; a removal whose pictures could not all be deleted yet counts as done. */
+function removePrevious(): void {
+  if (goingBack) return;
+  goBackBusy(true, "dropprev-go");
+  void poll(() => api("DELETE", `${tourPath}/previous`)).then((res) => {
+    goBackBusy(false, "dropprev-go");
+    if (res === null) return dropQ?.say(GO_BACK.stillWorking);
+    const o = removeOutcome(res);
+    if (o !== "done" && o !== "more") return dropQ?.say(o === "terms" ? TEXT.terms : o === "signed_out" ? TEXT.signedOut : o === "gone_tour" ? TEXT.gone : Dash.failure(res.status === 0 ? null : res));
+    previousBack = null;
+    dropQ?.close(true);
+    say($("ed-message"), GO_BACK.removed, true);
+  });
+}
+
 // ---- Wiring ---------------------------------------------------------------------------------------
 
 function wire(): void {
   removeQ = Dash.question({ backdrop: "remove-dialog", box: "remove-box", role: "alertdialog", title: "remove-title", message: "remove-message", behind: BEHIND, buttons: ["remove-keep", "remove-go"] });
-  publishQ = Dash.question({ backdrop: "publish-dialog", box: "publish-box", role: "dialog", title: "publish-title", message: "publish-message", behind: BEHIND, buttons: ["publish-keep", "publish-go"], beforeDismiss: () => (publish.cancel(), false) });
+  publishQ = Dash.question({ backdrop: "publish-dialog", box: "publish-box", role: "dialog", title: "publish-title", message: "publish-message", behind: BEHIND, buttons: ["publish-back", "publish-keep", "publish-go"], beforeDismiss: () => (publish.cancel(), false) });
   $("publish-go").dataset.label = $("publish-go").textContent ?? "";
+  // Card W5: the way back, in the Publish dialog, and its confirmation.
+  gobackQ = Dash.question({ backdrop: "goback-dialog", box: "goback-box", role: "alertdialog", title: "goback-title", message: "goback-message", behind: BEHIND, buttons: ["goback-remove", "goback-keep", "goback-go"], beforeDismiss: () => !goingBack });
+  $("publish-back").addEventListener("click", askGoBack);
+  $("goback-keep").addEventListener("click", () => gobackQ?.dismiss());
+  $("goback-go").addEventListener("click", goBack);
+  $("goback-remove").addEventListener("click", askRemovePrevious);
+  dropQ = Dash.question({ backdrop: "dropprev-dialog", box: "dropprev-box", role: "alertdialog", title: "dropprev-title", message: "dropprev-message", behind: BEHIND, buttons: ["dropprev-keep", "dropprev-go"], beforeDismiss: () => !goingBack });
+  $("dropprev-keep").addEventListener("click", () => dropQ?.dismiss());
+  $("dropprev-go").addEventListener("click", removePrevious);
   $("remove-keep").addEventListener("click", () => removeQ.dismiss());
   $("remove-go").addEventListener("click", removeStep);
   $("publish-keep").addEventListener("click", () => publish.cancel());
@@ -2061,11 +2926,36 @@ function wire(): void {
   $("tool-spot").addEventListener("click", addSpotlight);
   $("tool-text").addEventListener("click", () => addNote("text"));
   $("tool-bubble").addEventListener("click", () => addNote("bubble"));
+  // The Draw group (card W3): each tool is a mode, pressed while chosen; chosen by keyboard it draws a shape at once.
+  stepHint = hint().textContent ?? "";
+  for (const t of Object.keys(TOOL_IDS) as Tool[]) {
+    const b = $(TOOL_IDS[t]);
+    b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", (ev) => chooseTool(t, (ev as MouseEvent).detail === 0));
+  }
+  select("f-hide").addEventListener("change", () => {
+    hideAs = select("f-hide").value === "blur" ? "blur" : "pixelate";
+  });
+  $("draw-apply").addEventListener("click", applyDraw);
+  $("draw-cancel").addEventListener("click", () => endDraw());
+  $("ed-replace").addEventListener("click", () => chooseFile("replace"));
+  $("ed-add").addEventListener("click", () => chooseFile("add"));
+  $("ed-file").addEventListener("change", fileChosen);
+  // Esc leaves the Draw group from anywhere on the page but a field or a dialog.
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape" || tool === null || picturing || removeQ.isOpen() || publishQ?.isOpen()) return;
+    const a = document.activeElement as HTMLElement | null;
+    if (a !== null && (a.tagName === "SELECT" || typesText(a))) return;
+    endDraw();
+  });
 
   // The tabs, with the arrow keys, Home and End between them.
   const tabs = [$("tab-step"), $("tab-tour")];
   const show = (which: "step" | "tour", focus: boolean) => {
     tab = which;
+    // A tab chosen while a tool of the Draw group is: its panel steps aside (the tool and what was drawn stay).
+    drawPanel = false;
+    $("panel-draw").hidden = true;
     tabs.forEach((t) => {
       const on = t.id === "tab-" + which;
       t.setAttribute("aria-selected", String(on));

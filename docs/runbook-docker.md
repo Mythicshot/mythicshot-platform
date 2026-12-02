@@ -25,6 +25,7 @@ Examples use `tours.example.com` for the platform's address, `203.0.113.10` and 
 - [11. Uninstall](#11-uninstall)
 - [Behind a Cloudflare Tunnel](#behind-a-cloudflare-tunnel)
 - [Two addresses](#two-addresses)
+- [Billing prices](#billing-prices)
 - [Accounts and mail](#accounts-and-mail)
 - [Troubleshooting by symptom](#troubleshooting-by-symptom)
 - [Pages this runbook relies on](#pages-this-runbook-relies-on)
@@ -405,9 +406,13 @@ Keeping Debian and Docker patched is yours to do, for example with `apt-get upda
 
 ### Going back to an earlier version
 
-Going back below the version with the Personal plan on a site that sells it: remove `STRIPE_PRICE_ID_PERSONAL` first, restart and wait 35 minutes, so every Personal checkout has expired. The older version reads a Personal subscriber as a monthly Essentials one: 5 GB, and "$7 a month" in the plan's title, while Stripe keeps charging $36 a year. Coming forward again, a Personal subscriber the older version took a notice for reads as Essentials (the larger allowance) until the next notice or read-back from Stripe stores its plan again.
+Going back below the version that keeps accounts after removing their content (migration 0047), on a site with billing: stop the billing sweep first (turn the `billing-sweep` job off on the Admin page's scheduled jobs card, or remove its crontab entry) and switch removal off (BILLING_REMOVAL unset or anything but `on`). An older version's sweep mails its own three warnings, which say the account is closed, to every workspace whose content this version removed, and starts deleting those accounts: the database refuses that delete for 730 days after the content's removal (`content_kept_account`, from a trigger of migration 0047), so the older sweep stops with an error at the first one. An older sweep deletes the account together with the content on the removal day, and it reads a workspace whose content this version removed as still on its trial or ended clock with its warnings cleared, so it would send the three warnings again and then delete the account (whose dormant clock would have run 24 months). The older version ignores `content_removed_at`, `keeps_account` and the table `dormant_warning`; coming forward again, the next sweep goes on from them.
 
-Going back below 0.1.76 on a site that sells the yearly price: remove `STRIPE_PRICE_ID_YEARLY` first, restart and wait 35 minutes, so every checkout made for a plan has expired. The older version offers the open pending checkout again whatever its plan, so a person who chose monthly could be shown a yearly checkout still open. Yearly subscribers keep paying their yearly price at Stripe; the older version's Account page shows them "$7 a month" in the plan's title.
+Going back below the version that finds prices by their lookup keys, on a site with billing: older versions need `STRIPE_PRICE_ID` (with `STRIPE_PRICE_ID_YEARLY` and `STRIPE_PRICE_ID_PERSONAL` for the plans they sell) and check each price's amount against the one their pages state (7.00 USD a month, 70.00 USD a year, 36.00 USD a year). Before going back, set those settings to the ids of the prices that carry the lookup keys; a price of another amount is not sold by the older version.
+
+Going back below the version with the Personal plan on a site that sells it: remove `STRIPE_PRICE_ID_PERSONAL` first, restart and wait 35 minutes, so every Personal checkout has expired. The older version reads a Personal subscriber as a monthly Essentials one: 5 GB, and the monthly price in the plan's title, while Stripe keeps charging the Personal price. Coming forward again, a Personal subscriber the older version took a notice for reads as Essentials (the larger allowance) until the next notice or read-back from Stripe stores its plan again.
+
+Going back below 0.1.76 on a site that sells the yearly price: remove `STRIPE_PRICE_ID_YEARLY` first, restart and wait 35 minutes, so every checkout made for a plan has expired. The older version offers the open pending checkout again whatever its plan, so a person who chose monthly could be shown a yearly checkout still open. Yearly subscribers keep paying their yearly price at Stripe; the older version's Account page shows them the monthly price in the plan's title.
 
 Going back to a version before 0.1.38 is refused once a tour is restricted: on cPanel, `cpanel.sh` refuses it (unless `--no-restricted-tours-checked-by-hand` states that someone checked by hand, and only when it cannot read the database). On this route nothing checks it for you before you start an earlier image: only the database stands in the way, whose triggers make an earlier version's publish or rename of a restricted tour fail instead of making it public. Version 0.1.38 brings who may view a tour. A version before it does not know that setting, so once any tour has been made `people` or `me`, or is being changed to or from that, never start an earlier image on the same data: it could show that tour to anyone.
 
@@ -431,6 +436,20 @@ docker compose exec -T app node -e 'const { DatabaseSync } = process.getBuiltinM
 Anything but `0` means restore, not go back. An older version also cannot fully delete an item whose list of addresses holds one, whether the item is restricted now or was before (the list is kept when an item goes back to public): its delete stops serving the item and removes its files, but answers `500 cleanup_pending` every time and leaves the item's row, which 0.1.47 or later removes at the workspace's next share or when the delete is sent again.
 
 Never start an image older than 0.1.71 while `.env` says `FILE_STORE=r2`: such a version knows only files on disk and would find none of the site's files, and nothing on this route checks it for you. Bring the files back first, as [Keep the files on R2](#keep-the-files-on-r2) describes under the way back (the reverse copy with the app stopped, then `FILE_STORE='disk'`), check the site, and only then go back. Do not restore a database backup instead: the files deleted from R2 since it was taken would be missing.
+
+Going back below the version that keeps the last published version for 30 days (`POST /api/v1/tours/{id}/go-back`, migration 0042): an older version never serves a kept version, but it does not remove one either. Its unpublish, delete and account removal leave a kept version's pictures in storage, and its delete of a tour that keeps one is refused by the database every time. So remove every kept version first; the pictures this frees are deleted by the older version's own clean-up at each workspace's next request. It also forgets which steps the web editor marked as hiding something: after coming forward again, publish such a tour once with `keep_previous` false. Nothing checks it for you on this route. Before you start the older image, from a root shell in `/opt/demo-platform`:
+
+```sh
+docker compose exec -T app node - <<'EOF'
+const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+const db = new DatabaseSync("/data/db.sqlite");
+db.exec("INSERT INTO public_object (image_key, tour_id, publish_id, state, created_at, delete_after) SELECT k.image_key, k.tour_id, 'rollback', 'retired', 0, 0 FROM kept_object k WHERE NOT EXISTS (SELECT 1 FROM snapshot_object s WHERE s.image_key = k.image_key) AND NOT EXISTS (SELECT 1 FROM public_object p WHERE p.image_key = k.image_key) GROUP BY k.image_key; DELETE FROM kept_object; DELETE FROM kept_version; DELETE FROM publish_forget;");
+console.log(db.prepare("SELECT (SELECT count(*) FROM kept_version) + (SELECT count(*) FROM kept_object) + (SELECT count(*) FROM publish_forget) AS n").get().n);
+db.close();
+EOF
+```
+
+It prints a number, which must be `0`. Run it again right after the older image has started: a publish this version finished in between may have kept a version.
 
 Going back below 0.1.51 has one more catch for tours whose first publish was started with a list and never finished: a change to the list made by the older version does not end the token's comparison of that list, so do not run an older version while such a publish is unfinished, and after coming forward again save each unpublished restricted tour's setting once in the dashboard (see [Who may view a tour](../README.md#who-may-view-a-tour) in the README).
 
@@ -1172,6 +1191,51 @@ sudo bash install.sh install
 
 The server guides in [docs/hosting](hosting/README.md) install through this runbook, so this section holds for them as it is. The [Fly.io guide](hosting/fly.md) does not use `install.sh`, and its steps for two addresses wait for a later version. Shared cPanel hosting has its own steps, in [A second address for the app](hosting/cpanel.md#14-a-second-address-for-the-app), and so has Cloudflare, in [Two addresses](runbook-cloudflare.md#two-addresses) of that runbook.
 
+## Billing prices
+
+Only for a site with billing (the three Stripe settings `STRIPE_API_KEY`, `STRIPE_WEBHOOK_SECRET` and `STRIPE_PUBLISHABLE_KEY`; see [Billing](../README.md#billing-optional) in the README). The prices are not settings: each plan is sold at the active price in Stripe that carries the plan's lookup key, and the site reads them from Stripe, never at its start.
+
+| Plan | Lookup key |
+|---|---|
+| Essentials, monthly (required: without it nothing is sold) | `mythicshot_essentials_monthly` |
+| Essentials, yearly (optional: without it there is no yearly choice) | `mythicshot_essentials_yearly` |
+| Personal (optional: without it there is no Personal plan) | `mythicshot_personal_yearly` |
+
+The restricted key `STRIPE_API_KEY` needs Prices: read for this.
+
+> [!WARNING]
+> Upgrading to this version: give `STRIPE_API_KEY` Prices: read first, or nothing is sold after the update (the log says `billing: STRIPE_API_KEY may not read prices`).
+
+### Give a price its lookup key
+
+1. In Stripe's dashboard, in the same mode as `STRIPE_API_KEY` (test or live), open the plan's product and its price.
+2. Edit the price, fill in the plan's lookup key from the table above, and save. Through Stripe's API it is the price's `lookup_key`.
+3. The price must be active, recurring, of one amount per unit (not tiered, not metered), and billed one period at a time: a month for the monthly price, a year for the other two.
+
+**How to tell it worked:** within 10 minutes the Subscribe page (`/billing/subscribe`) shows the price's amount, and the Admin page's summary request (`GET /api/v1/admin/summary`) answers `billing_price: "ok"`.
+
+### Change a price
+
+1. In Stripe, create the new price on the same product.
+2. Set the plan's lookup key on the new price and choose to transfer it from the old one (`transfer_lookup_key=true` through the API). The old price then has no key.
+3. Nothing to do on the site: no setting, no restart. Within 10 minutes every page and mail states the new amount, and new checkouts use the new price. A checkout started from a page that still showed the old price is refused (409 prices_changed) and the page opens again with the new amount: nobody is charged an amount they were not shown.
+
+Existing subscribers stay on their old price at Stripe and keep their plan. If they should pay the new price, move their subscriptions in Stripe.
+
+**How to tell it worked:** the Subscribe page shows the new amount within 10 minutes.
+
+### When a price differs from what was shown
+
+The monitor's `billing-prices` check fails (and mails at once) when a checkout was charged at another price than the Subscribe page showed, or a subscription's price of its plan changed from what the site stored. Its line names the workspace's id, the subscription's id and both amounts. Look at the subscription in Stripe: a price changed there without moving its lookup key to it, or a subscription moved to a price the site does not sell the plan at; move the key to the price you mean to sell. Moving subscribers to the price that carries the key raises no alarm. One mail per difference; the check passes again by itself after 20 hours, with no "back to normal" mail. Run the monitor at least every hour, as it is meant to: a difference is mailed only by a run within 20 hours of it (the digest lists it either way).
+
+### When the page says prices can't be loaded
+
+The Subscribe page says "Prices can't be loaded right now. Try again in a few minutes." and shows no payment form while the site cannot read the monthly price: Stripe could not be reached (it asks again after 30 seconds at the earliest), or no active price carries `mythicshot_essentials_monthly` in the key's mode. Everything else keeps working. Look in the app's log for a line that starts with `billing:`: it names the lookup key or the setting, never a value. The Admin page's summary request answers `billing_price: "missing"` when Stripe answered without a monthly price, `"could_not_check"` when it gave no answer.
+
+### Sites that name their prices
+
+`STRIPE_PRICE_ID`, `STRIPE_PRICE_ID_YEARLY` and `STRIPE_PRICE_ID_PERSONAL`, the settings of earlier versions, are optional overrides: a price one of them names is that plan's price, and no lookup is made for it. Without `STRIPE_PLANS` such a site sells exactly the plans it names, as before, though its pages now state the amounts Stripe gives and its key needs Prices: read (above). `STRIPE_PLANS` (such as `monthly,yearly,personal`) lists the plans sold: the ones it lists that no setting names are found by their lookup keys. A price change on a site that names its prices still needs its setting changed. To change prices in Stripe alone, give the prices their lookup keys first, then remove those settings from the site's settings and restart.
+
 ## Accounts and mail
 
 What an operator does for the site's accounts: switching mail on, and what to do when mail does not arrive, someone is locked out, an address is wrong or a workspace is over its allowance. How accounts, sign-in, the dashboard and the email change behave is in the README: [Accounts and signing in](../README.md#accounts-and-signing-in), [The dashboard](../README.md#the-dashboard) and [Changing an email address](../README.md#changing-an-email-address).
@@ -1267,6 +1331,44 @@ DOWNLOAD_URL=https://downloads.example.com/mythicshot/
 
 **How to tell it worked:** the Account page shows the card "Mythicshot for Windows" with "Open the download page". A value that cannot be used never stops the app: the card is not shown, and `docker compose logs app` has the line `download page: off, because DOWNLOAD_URL is not a usable https address. The site runs; the dashboard shows no download link.` To take the link away, remove the line and recreate the container.
 
+### Who an account writes to
+
+The notice an account's owner gets after many deletions in an hour (see [Notice after many deletions](../README.md#notice-after-many-deletions) in the README) can end with who to write to. Add a line to `.env` with an email address or an `https://` address, then `docker compose up -d` to recreate the container:
+
+```text
+SUPPORT_CONTACT=support@example.com
+```
+
+**How to tell it worked:** the notice's last line ends "…, then write to us: support@example.com". A value that cannot be used never stops the app: the clause is left out.
+
+### Link to your help page
+
+The account menu under the username at the top right of the dashboard can have a "Help" item that opens your help or FAQ page in a new tab (see [The account menu and the help page](../README.md#the-account-menu-and-the-help-page) in the README). Add a line to `.env` with that page's `https://` address, then recreate the container as above. Both routes hand it on: the direct stack passes the whole `.env`, and the tunnel stack names `HELP_URL` among the settings it passes.
+
+```text
+HELP_URL=https://www.example.com/help/
+```
+
+**How to tell it worked:** pressing the username at the top right shows "Account", "Help" and "Sign out". A value that cannot be used never stops the app: there is no "Help", and `docker compose logs app` has the line `help page: off, because HELP_URL is not a usable https address. The site runs; the account menu shows no Help item.` To take the item away, remove the line and recreate the container.
+
+### Open sign-up
+
+By default the site is invite-only. To let anyone make an account from the sign-in page with their email address (see [Open sign-up](../README.md#open-sign-up) in the README), add these lines to `.env`, then recreate the container as above. Mail must be on, or nobody gets a link.
+
+```text
+SIGNUP=open
+SIGNUP_DAILY_LIMIT=200
+SIGNUP_NEXT_URL=https://www.example.com/download
+```
+
+`SIGNUP_NEXT_URL` is optional: the `https://` address a brand-new account made by sign-up lands on once, such as the app's download page; leave it out to keep the dashboard. A value the app cannot use is left out, and `docker compose logs app` shows `signup: SIGNUP_NEXT_URL is not a usable address, so new accounts land on the dashboard as before. The site runs.`
+
+`SIGNUP_DAILY_LIMIT` is the most accounts sign-up makes in a day (UTC); leave it out for 200, or set `0` to close sign-up (the page keeps its open wording; `SIGNUP=invite` brings back the invite-only page). Both routes hand them on: the direct stack passes the whole `.env`, and the tunnel stack names both among the settings it passes. A tunnel install set up before this version runs `sudo bash install.sh install` once before they take effect: `update` does not rewrite the stack file.
+
+**How to tell it worked:** the sign-in page says "Sign in or sign up" and no longer says the site is invite-only. A value the app cannot use never stops it: the site stays invite-only (or the limit is 200), and `docker compose logs app` shows `signup: invite-only, because SIGNUP is neither invite nor open. The site runs; nobody can sign up without an invite.` or `signup: SIGNUP_DAILY_LIMIT is not a whole number from 0 to 100000, so it is 200. The site runs.` To go back to invite-only, remove the line `SIGNUP=open` and recreate the container; accounts made meanwhile stay. Behind a proxy, set `CLIENT_ADDRESS_HEADER`: a sign-up link goes only to a visitor whose network address the site can tell, so without it no sign-up mail is sent, the log says `signup: a sign-up link was asked from a network the site cannot tell, so none was sent. Behind a proxy, set CLIENT_ADDRESS_HEADER.` at most once an hour, and the sign-up page refuses its requests. The stacks this runbook sets up pass it already.
+
+In the log, `signup: a network asked for more sign-up links than its limit; none was sent`, `signup: a mail domain was asked more sign-up links than its daily limit; none was sent` and `signup: the hourly limit of link mails was reached; none was sent` say a limit held a mail back, and `mail: a sign-up mail could not be sent` with a word in brackets is read as the sign-in mail's line below.
+
 ### Link the logo to your home page
 
 The mark and the name "Mythicshot" at the top of the dashboard, the sign-in pages and the invite page can be one link to your site's home page (see [The brand and the home page](../README.md#the-brand-and-the-home-page) in the README). Add a line to `.env` with that page's `https://` address, then recreate the container as above. Both routes hand it on: the direct stack passes the whole `.env`, and the tunnel stack names `HOME_URL` among the settings it passes. The address rule is in [Settings](../README.md#settings) in the README.
@@ -1330,24 +1432,28 @@ It prints the last rows, oldest first: 20 without `--last`, and at most 1000. Ea
 | `connection_refused` | The account refused a request to connect the app; the subject is the request |
 | `connection_collected` | The app collected the token of a confirmed request, and the token was made; the subject is the token, and the account is the one that confirmed |
 | `connection_mail_not_sent` | The mail telling the confirming account that a computer was connected was not sent; the subject is the token, and the detail names the request and why, such as `{"request":"crq_…","reason":"limit_account"}`: `limit_account` (5 such mails to the account that day), `limit_site` (30 from the site that hour), `no_address` (the account's address cannot be used), or the mail server's word (`connect`, `tls`, `auth`, `refused`, `timeout`) or `failed`. It is not tried again, and the connection itself is not affected |
+| `deletion_notice_not_sent` | The notice to a workspace's owner after many deletions in an hour was not sent; the account is the owner, and the detail says why and how many items were counted, such as `{"reason":"refused","count":20}` (a mail client's word, `failed`, `no_address`, or `limit_site` for the site's 30 an hour). Never an address. Not tried again that day |
 | `token_renamed` | A token of the workspace was renamed; the subject is the token |
 | `token_revoked` | A token of the workspace was revoked; the subject is the token |
 | `token_ended_itself` | A token revoked itself (`DELETE /api/v1/token`, as an app disconnecting sends it); the subject is the token, the account is the one the token belongs to (empty when none is recorded) |
 | `invite_sent` | The admin invited an address; the subject is the invite, and the detail says whether it replaced an open invite to the same address, `{"replaced":1}`, or not, `{"replaced":0}`. The address is not recorded |
 | `invite_resent` | The admin sent an invite again with a new link; the subject is the invite |
 | `invite_cancelled` | The admin cancelled an invite; the subject is the invite |
+| `signup_completed` | Someone followed a sign-up link and made an account (`SIGNUP=open`); the account and the workspace are the new ones. A `signin` row for the new session comes with it. The address is not recorded |
 | `invite_accepted` | An invite was accepted and its account made; the account and the workspace are the new ones, and the subject is the invite. A `signin` row for the new session comes with it |
 | `account_disabled` | The admin disabled an account; the account is the admin, the subject the disabled account. On a site with billing a disable does not cancel the workspace's subscription (it can be undone); only deleting the account does |
 | `account_enabled` | The admin enabled a disabled account again; the account is the admin, the subject the enabled account |
 | `account_deleted` | The admin's delete of a disabled account finished: the account, its workspace and everything in it are gone. The account is the admin who sent the last delete request, the workspace and the subject are the deleted workspace's and account's ids. Nothing else of the person is recorded, and the rows recorded about the account before stay |
 | `account_removal_undone` | The admin took back a delete that had removed nothing yet (as when Stripe never answered its cancel): the account is disabled, as before the delete. The account is the admin, the workspace and the subject are the account's |
-| `billing_warning_sent` | On a site with billing: the billing sweep's warning mail before a removal was taken by the mail server. The detail says which (`stage` 30, 7 or 1 days before) and of which clock (`kind` trial or ended); the subject is the account it went to. Never the address |
+| `billing_warning_sent` | On a site with billing: the billing sweep's warning mail before a removal was taken by the mail server. The detail says which (`stage` 30, 7 or 1 days before, or for a dormant account 365, 183, 30 or 7 with `kind` dormant) and of which clock (`kind` trial or ended); the subject is the account it went to. Never the address |
 | `billing_removal_started` | The billing sweep began removing a workspace whose removal day had come (only with `BILLING_REMOVAL=on`). The detail counts its files, tours and items, and says which clock; an `account_disabled` row with `by` billing_sweep comes just before it |
 | `billing_removal_step` | One pass of a removal the billing sweep began; the detail says how many of the workspace's files are left |
 | `billing_removal_stopped` | The billing sweep stopped its own removal for good before cancelling or deleting anything, because the workspace went live, took a checkout or left the clock after the removal started; the detail's `reason` says which (`live`, `checkout` or `left_clock`). The account stays disabled with its removal recorded: look at it in Stripe, then undo the removal (and enable the account) or delete it. A billing problem on the Admin page |
+| `billing_price_mismatch` | On a site with billing: a price charged differs from what was shown or stored, recorded once: at a checkout, against the price the Subscribe page showed (`{"kind":"checkout"}`), or for a subscription whose price of its plan changed (`{"kind":"changed"}`); the detail has the amount, currency and period now and before. A price changed in Stripe without moving its lookup key, or a subscription moved to another price; never for an owner moving subscribers to the price sold now. A billing problem on the Admin page, and the monitor's `billing-prices` check fails |
 | `billing_checkout_paid_unlinked` | The billing sweep found a checkout record that Stripe says was paid, although no notice ever linked it to the workspace: the removal is held for good and the sweep linked the subscription as the notice would have. Recorded once per checkout. Money was taken: check it in Stripe. A billing problem on the Admin page |
 | `billing_warning_claim_cleared` | The admin cleared a workspace's unconfirmed warning claim with `billing-sweep --clear-claim`, so the next sweep sends that mail again; the detail counts the claims cleared |
-| `billing_removal_finished` | The billing sweep's removal of a workspace finished, after the deletion's own `account_deleted` (recorded under the all-zero account id, which is the sweep's); the detail counts the files it held |
+| `billing_content_removed` | The billing sweep removed a workspace's content and kept its account (migration 0047), recorded under the all-zero account id, which is the sweep's; an `account_enabled` row with `by` billing_sweep follows, unless an admin disabled the account during the removal (its `account_disabled` row) |
+| `billing_removal_finished` | The billing sweep's removal of a workspace finished, after `billing_content_removed` (`kept: "account"`) or, for a dormant account removed completely 24 months later, the deletion's own `account_deleted` (`kept: "nothing"`), both under the sweep's all-zero account id; the detail counts the files it held |
 | `tour_access_changed` | Who may view a tour changed, or its list of addresses did; the subject is the tour, the account is the one signed in (none when a token made the change), and the detail holds the settings and the list's sizes, such as `{"from":"public","to":"people","viewers_before":0,"viewers":3,"by":"session"}`. Made public from a published tour, it is written when the move of its pictures finishes. No address is recorded |
 | `media_access_changed` | Who may view a shared image or clip changed, or its list of addresses did; the subject is the item, the account is the one signed in, and the detail holds the settings and the list's sizes, such as `{"from":"public","to":"people","viewers_before":0,"viewers":3,"by":"session"}`. It takes effect at the next request: nothing moves. No address is recorded |
 | `viewer_link_sent` | A link for a visitor to view a tour shared with their address was made to be mailed; the mail itself may still have failed. Only the subject is set, the link's own id: no account, workspace, tour or address is recorded |

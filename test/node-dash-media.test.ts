@@ -25,6 +25,13 @@ import { gif, png, send } from "./bundle.ts";
 import { FakeDocument, FakeElement, markupOf, visibleText } from "./pages-dom.ts";
 import { SOURCE_FOOTER } from "../src/source.ts";
 
+/** A view link the dashboard offers (src/back-link.ts): it ends with the fragment that tells the page the dashboard opened it; the link without it. */
+const view = (href: string | null): string | null => {
+  expect(href, "a view link carries the dashboard's fragment").toMatch(/#from=dashboard$/);
+  return href === null ? null : href.slice(0, -"#from=dashboard".length);
+};
+
+
 const APP = "https://app.example.com";
 const CSRF = "c".repeat(64);
 const FIREFOX = "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0";
@@ -312,10 +319,10 @@ describe("the Images page", () => {
     // The whole link is in the shortened text's title. The name is a real link in a new tab, without the opener or a referrer (what Open was), and there is no Open.
     expect(r[0].all().find((e) => e.className === "wide-only")!.getAttribute("title")).toBe("https://img.example.com/i/q8d2abcdefghijklmnop");
     const nameLink = nameLinkOf(r[0])!;
-    expect([nameLink.tagName, nameLink.textContent, nameLink.getAttribute("href"), nameLink.getAttribute("target"), nameLink.getAttribute("rel"), nameLink.className]).toEqual(["a", "Loot window, settings tab", "https://img.example.com/i/q8d2abcdefghijklmnop", "_blank", "noopener noreferrer", "t-link"]);
+    expect([nameLink.tagName, nameLink.textContent, view(nameLink.getAttribute("href")), nameLink.getAttribute("target"), nameLink.getAttribute("rel"), nameLink.className]).toEqual(["a", "Loot window, settings tab", "https://img.example.com/i/q8d2abcdefghijklmnop", "_blank", "noopener noreferrer", "t-link"]);
     // The name link is in the Tab order and read as the name: no tabindex, nothing hidden, no second description.
     expect([nameLink.getAttribute("tabindex"), nameLink.getAttribute("aria-hidden"), nameLink.getAttribute("aria-describedby")]).toEqual([null, null, null]);
-    expect(r.map((row) => [nameLinkOf(row)!.textContent, nameLinkOf(row)!.getAttribute("href")])).toEqual([
+    expect(r.map((row) => [nameLinkOf(row)!.textContent, view(nameLinkOf(row)!.getAttribute("href"))])).toEqual([
       ["Loot window, settings tab", "https://img.example.com/i/q8d2abcdefghijklmnop"],
       ["Timeline, boss two", "https://img.example.com/i/m04xabcdefghijklmnop"],
       ["Untitled image", "https://img.example.com/i/z7haabcdefghijklmnop"],
@@ -393,7 +400,7 @@ describe("the Images page", () => {
     // The only links in the rows are the preview and the name, to the item's own link.
     for (const row of r) {
       const link = row.all().find((e) => e.className === "wide-only")!.getAttribute("title");
-      expect(row.all().filter((e) => e.tagName === "a").map((a) => [a.className, a.getAttribute("href")])).toEqual([["thumb-link", link], ["t-link", link]]);
+      expect(row.all().filter((e) => e.tagName === "a").map((a) => [a.className, view(a.getAttribute("href"))])).toEqual([["thumb-link", link], ["t-link", link]]);
     }
     // The question names it as text too.
     pressDelete(r[1]);
@@ -408,7 +415,7 @@ describe("the Images page", () => {
       const row = rows(tab)[0];
       const wide = row.all().find((e) => e.className === "wide-only");
       // Where Open was offered the name and the preview are links to it; where it was not, both stay plain.
-      return { hrefs: row.all().filter((e) => e.tagName === "a").map((a) => a.getAttribute("href")), named: nameLinkOf(row) !== undefined, controls: controlsOf(row).map((c) => c.textContent), text: wide?.textContent ?? null, title: wide?.getAttribute("title") ?? null };
+      return { hrefs: row.all().filter((e) => e.tagName === "a").map((a) => view(a.getAttribute("href"))), named: nameLinkOf(row) !== undefined, controls: controlsOf(row).map((c) => c.textContent), text: wide?.textContent ?? null, title: wide?.getAttribute("title") ?? null };
     };
     expect(await linkFor("https://img.example.com/i/q8d2abcdefghijklmnop")).toEqual({ hrefs: ["https://img.example.com/i/q8d2abcdefghijklmnop", "https://img.example.com/i/q8d2abcdefghijklmnop"], named: true, controls: ["Copy link", "More"], text: " · img.example.com/i/q8d2…", title: "https://img.example.com/i/q8d2abcdefghijklmnop" });
     expect((await linkFor("http://tours.localhost:8787/i/q8d2")).text).toBe(" · tours.localhost:8787/i/q8d2");
@@ -488,7 +495,7 @@ describe("the GIFs page", () => {
     expect(r.map((row) => controlsOf(row).map((c) => c.textContent))).toEqual([["Copy link", "More"], ["Copy link", "Edit", "More"], ["Copy link", "More"]]);
     for (const row of r) {
       const link = row.all().find((e) => e.className === "wide-only")!.getAttribute("title");
-      expect([nameLinkOf(row)!.getAttribute("href"), thumbLinkOf(row)!.getAttribute("href"), thumbLinkOf(row)!.getAttribute("tabindex"), thumbLinkOf(row)!.getAttribute("aria-hidden"), opens(row).length]).toEqual([link, link, "-1", "true", 0]);
+      expect([view(nameLinkOf(row)!.getAttribute("href")), view(thumbLinkOf(row)!.getAttribute("href")), thumbLinkOf(row)!.getAttribute("tabindex"), thumbLinkOf(row)!.getAttribute("aria-hidden"), opens(row).length]).toEqual([link, link, "-1", "true", 0]);
     }
     expect(tab.$("media-hint").textContent).toBe('Deleting a GIF stops its link for everyone. "More" holds: Sharing, Delete.');
   });
@@ -1642,7 +1649,7 @@ describe("the Images and GIFs pages against the real app", () => {
     // The line is the usage's: the image with its preview (5,000 + 300 bytes).
     expect(line(images)).toBe("1 image in Account · 5.2 KB used");
     const row = rows(images)[0];
-    const href = nameLinkOf(row)!.getAttribute("href")!;
+    const href = view(nameLinkOf(row)!.getAttribute("href"))!;
     expect(href).toMatch(/^https:\/\/img\.example\.com\/i\/[a-z0-9]+$/);
     expect(details(row).wide).toBe(`640 × 480 · PNG · img.example.com/i/${href.slice(href.lastIndexOf("/") + 1, href.lastIndexOf("/") + 5)}…`);
     // The preview's address answers this session's browser with the picture, and nobody without the session.
@@ -1728,7 +1735,7 @@ describe("the Images and GIFs pages against the real app", () => {
     });
     await tab.settle();
     // One-address mode: the link is a path, put after this page's own origin.
-    expect(nameLinkOf(rows(tab)[0])!.getAttribute("href")).toMatch(/^https:\/\/app\.example\.com\/i\/[a-z0-9]+$/);
+    expect(view(nameLinkOf(rows(tab)[0])!.getAttribute("href"))).toMatch(/^https:\/\/app\.example\.com\/i\/[a-z0-9]+$/);
     pressDelete(rows(tab)[0]);
     tab.$("delete-go").click();
     await tab.settle();

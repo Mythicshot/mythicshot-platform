@@ -302,13 +302,18 @@ const NOT_SECRET = ["STRIPE_PUBLISHABLE_KEY", "R2_ACCOUNT_ID", "R2_PRIVATE_BUCKE
  * by hand beside TOURS_HOST and APP_HOST.
  */
 export const KEPT_VARS = [
-  "STORAGE_ALLOWANCE_BYTES", "SITE_HOST", "INVITE_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS", "HOME_URL", "SOURCE_URL",
+  "STORAGE_ALLOWANCE_BYTES", "SITE_HOST", "INVITE_CONTACT", "SUPPORT_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "HELP_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS", "HOME_URL", "SOURCE_URL",
   // The credit line (src/credit.ts): CREDIT_LINE=off shows no "Made with Mythicshot" line.
   "CREDIT_LINE",
   // Uploads straight to storage (src/direct.ts): DIRECT_UPLOADS=on switches them on; off by default.
   "DIRECT_UPLOADS",
   // Embedding (src/embed.ts): EMBEDDING=on lets a public tour be shown inside another website; off by default.
   "EMBEDDING",
+  // Open sign-up (src/signup.ts): SIGNUP=open lets anyone make an account, at most SIGNUP_DAILY_LIMIT a day; invite-only by default.
+  "SIGNUP",
+  "SIGNUP_DAILY_LIMIT",
+  // Where a new account made by sign-up lands once, an https address (src/signup.ts); unset, the dashboard as before.
+  "SIGNUP_NEXT_URL",
   // The mail settings (src/cloudflare/mail.ts), without the two passwords: those are secrets, never vars.
   "MAIL_MODE", "MAIL_FROM", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP2_HOST", "SMTP2_PORT", "SMTP2_USER",
   // The operator's address for the monitor's mails (src/monitor.ts).
@@ -317,7 +322,7 @@ export const KEPT_VARS = [
   // the key pair, which is two secrets, never vars.
   "R2_ACCOUNT_ID", "R2_PRIVATE_BUCKET",
   // The billing vars (src/billing-rules.ts), beside the two Stripe keys, which are secrets.
-  "STRIPE_PRICE_ID", "STRIPE_PUBLISHABLE_KEY", "STRIPE_PRICE_ID_YEARLY", "STRIPE_PRICE_ID_PERSONAL",
+  "STRIPE_PRICE_ID", "STRIPE_PUBLISHABLE_KEY", "STRIPE_PRICE_ID_YEARLY", "STRIPE_PRICE_ID_PERSONAL", "STRIPE_PLANS",
   // The removal switch of the billing sweep (src/removal-rules.ts).
   "BILLING_REMOVAL",
   // The audit trim (src/audit-trim.ts).

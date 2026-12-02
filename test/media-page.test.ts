@@ -143,8 +143,9 @@ describe("the page of an image", () => {
     expect(t).toContain(`<a class="btn" href="/i/${item.link}.png">Open full size</a><a class="btn" href="/i/${item.link}/download">Download</a>`);
     expect(t).toContain(`<footer class="foot">Made with <a href="https://mythicshot.com/" target="_blank" rel="noopener noreferrer">Mythicshot</a>, a screenshot and recording tool.</footer>`);
     expect(t).toContain(`<link rel="stylesheet" href="/s/share.css">`);
-    // An image page has no script, no inline style and no inline handler.
-    expect(t).not.toContain("<script");
+    // An image page has one script, the shared pages' own (its "Back to dashboard", src/back-link.ts), no inline style and no inline handler.
+    expect(t.match(/<script/g)).toEqual(["<script"]);
+    expect(t).toContain('<script src="/s/share.js" defer></script>');
     expect(t).not.toMatch(/\sstyle=|\son[a-z]+=/i);
     // Nothing about who shared it.
     for (const secret of [item.id, a.workspaceId, "Acme", a.token, "owner-"]) expect(t.includes(secret), secret).toBe(false);
@@ -176,7 +177,7 @@ describe("the page of an image", () => {
     expect(r.text).toContain(`<h1>${escaped}</h1>`);
     expect(r.text).toContain(`alt="${escaped}"`);
     expect(r.text).toContain(`<meta property="og:title" content="${escaped}">`);
-    expect(r.text).not.toContain("<script");
+    expect(r.text.match(/<script/g)).toEqual(["<script"]);
     expect(r.text).not.toContain("onerror='");
     expect(r.text.match(/<\/title>/g)?.length).toBe(1);
   });
@@ -210,7 +211,8 @@ describe("the page of a clip", () => {
     expect(r.text).toContain("<h1>Untitled GIF</h1>");
     expect(r.text).toContain(`<img id="clip" src="/r/${item.link}.gif" width="320" height="200" alt="Untitled GIF">`);
     expect(r.text).toContain(`<p class="d">2 s · 320 × 200 · GIF · 8.8 KB · shared 19 Nov 2026</p><p class="d">Plays in a loop, without sound.</p>`);
-    expect(r.text).not.toContain("<script");
+    // A GIF's page has the shared pages' script alone (src/back-link.ts).
+    expect(r.text.match(/<script[^>]*>/g)).toEqual(['<script src="/s/share.js" defer>']);
     // An untitled MP4.
     const clip = await seedItem(deps, a.workspaceId, MP4(null));
     expect((await get(deps, `/r/${clip.link}`)).text).toContain("<h1>Untitled clip</h1>");

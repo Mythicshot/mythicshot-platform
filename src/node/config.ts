@@ -9,10 +9,11 @@ import { canonicalAddress } from "../client.ts";
 import { creditLineSetting } from "../credit.ts";
 import { directUploadsSetting } from "../direct.ts";
 import { embeddingSetting } from "../embed.ts";
+import { signupNextUrlSetting, signupSetting } from "../signup.ts";
 import { hasNetwork } from "../rate.ts";
 import { misdirected } from "../host-gate.ts";
 import { hostSettingsFrom, normaliseHost, resolveHosts, type Hosts } from "../hosts.ts";
-import { SOURCE_URL_DEFAULT, downloadUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
+import { SOURCE_URL_DEFAULT, downloadUrlSetting, helpUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
 import { DEFAULT_LIFETIMES, lifetimesSetting, sameLifetimes } from "../lifetimes.ts";
 import { NO_MAIL, type Mailer } from "../mail.ts";
 import { smtpSettingsFrom } from "../mail-settings.ts";
@@ -31,14 +32,16 @@ import type { SmtpSettings } from "./smtp.ts";
 export const NODE_SETTINGS: readonly string[] = [
   "APP_HOST", "CLIENT_ADDRESS_HEADER", "DATA_DIR", "MAIL_FROM", "MAIL_MODE", "PORT", "PUBLIC_IMAGE_BASE", "SETUP_CODE",
   "SITE_HOST", "SMTP_HOST", "SMTP_PASSWORD", "SMTP_PORT", "SMTP_USER", "STORAGE_ALLOWANCE_BYTES", "TOURS_HOST",
-  "INVITE_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS",
+  "INVITE_CONTACT", "SUPPORT_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "HELP_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS",
   "HOME_URL", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_ID", "STRIPE_PUBLISHABLE_KEY", "MAIL_FOOTER",
   "STRIPE_PRICE_ID_YEARLY",
   "STRIPE_PRICE_ID_PERSONAL",
+  "STRIPE_PLANS",
   "SOURCE_URL",
   "CREDIT_LINE",
   "DIRECT_UPLOADS",
   "EMBEDDING",
+  "SIGNUP", "SIGNUP_DAILY_LIMIT", "SIGNUP_NEXT_URL",
   "FILE_STORE", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_PRIVATE_BUCKET", "R2_PUBLIC_BUCKET",
   "OPERATOR_MAIL_TO",
 ];
@@ -68,6 +71,10 @@ export const NODE_SETTINGS: readonly string[] = [
  * usable, the config has no such key; it never stops the start, and the entry writes the
  * one line for a value that cannot be used.
  *
+ * HELP_URL is the address of the site's help page, for the Help item of the dashboard's account
+ * menu (helpUrlSetting, src/https-address.ts), read as DOWNLOAD_URL is: unset, empty or not usable,
+ * the config has no such key; it never stops the start, and the entry writes the one line for it.
+ *
  * HOME_URL is the site's home page, where the mark and the name at the top of the
  * dashboard, sign-in and invite pages lead (homeUrlSetting, src/https-address.ts). Unset or
  * empty, the config has no such key and they are no link. A value that cannot be used is
@@ -91,6 +98,10 @@ export const NODE_SETTINGS: readonly string[] = [
  * (embeddingSetting, src/embed.ts); only that exact value is on. Unset, empty, off or anything else
  * is off, and the config then has no such key. It never stops the start: the entry writes the one
  * line for a value that is neither on nor off.
+ * SIGNUP=open lets anyone make an account from the sign-in page, at most SIGNUP_DAILY_LIMIT (200
+ * unless set) new accounts a day (signupSetting, src/signup.ts); only that exact value is open.
+ * Unset, empty, invite or anything else is invite-only, and the config then has no such key. It
+ * never stops the start: the entry writes the one line for a value that cannot be used.
  * DIRECT_UPLOADS=on (exactly) lets a site whose files are on R2 hand out upload addresses for the
  * parts of images and clips (directUploadsSetting, src/direct.ts). Unset, empty or off is off, and
  * the config has no such key; any other value is off too, and the entry writes the one line for
@@ -102,6 +113,17 @@ export const NODE_SETTINGS: readonly string[] = [
  * 0 or off switches one off, and a value that cannot be used is the default; it never stops
  * the start, and the entry writes the one line for each such value.
  */
+/** The config's open sign-up key, or nothing on an invite-only site. */
+function signupNextConfig(raw: unknown): { signupNextUrl?: string } {
+  const read = signupNextUrlSetting(raw);
+  return read.url === null ? {} : { signupNextUrl: read.url };
+}
+
+function signupConfig(raw: unknown, rawLimit: unknown): { signup?: { dailyLimit: number } } {
+  const read = signupSetting(raw, rawLimit);
+  return read.signup === null ? {} : { signup: read.signup };
+}
+
 export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: boolean } = {}): Config {
   // The settings by name, so the list in NODE_SETTINGS is checked against them:
   // env.TOURS_HOST, env.APP_HOST, env.IMG_HOST.
@@ -109,10 +131,11 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
   if (!hosts.ok) throw new Error(hosts.problem);
   const allowance = allowanceFromSetting(env.STORAGE_ALLOWANCE_BYTES);
   if (!allowance.ok) throw new Error(allowance.problem);
-  // Billing: all four settings, or none of it. A setting of the wrong shape stops the start
+  // Billing: all three settings, or none of it. A setting of the wrong shape stops the start
   // with a line that names it and never its value. Read by name: env.STRIPE_API_KEY,
-  // env.STRIPE_WEBHOOK_SECRET, env.STRIPE_PRICE_ID, env.STRIPE_PUBLISHABLE_KEY, and the optional
-  // yearly price beside them, env.STRIPE_PRICE_ID_YEARLY, and the optional Personal plan's price, env.STRIPE_PRICE_ID_PERSONAL.
+  // env.STRIPE_WEBHOOK_SECRET, env.STRIPE_PUBLISHABLE_KEY, and the optional price overrides beside
+  // them, env.STRIPE_PRICE_ID, env.STRIPE_PRICE_ID_YEARLY and env.STRIPE_PRICE_ID_PERSONAL, and the
+  // optional list of the plans sold, env.STRIPE_PLANS.
   const billing = billingFromSettings({
     STRIPE_API_KEY: env.STRIPE_API_KEY,
     STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET,
@@ -120,6 +143,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
     STRIPE_PUBLISHABLE_KEY: env.STRIPE_PUBLISHABLE_KEY,
     STRIPE_PRICE_ID_YEARLY: env.STRIPE_PRICE_ID_YEARLY,
     STRIPE_PRICE_ID_PERSONAL: env.STRIPE_PRICE_ID_PERSONAL,
+    STRIPE_PLANS: env.STRIPE_PLANS,
   });
   if (!billing.ok) throw new Error(billing.problem);
   // The address of this copy's source code: a value that cannot be used stops the start, with a
@@ -136,11 +160,15 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
   const siteHost = hosts.hosts === null && typeof env.SITE_HOST === "string" ? normaliseHost(env.SITE_HOST) : null;
   // Who to ask for an invite: passed on as written, checked by the sign-in page, never a reason to stop.
   const inviteContact = typeof env.INVITE_CONTACT === "string" ? env.INVITE_CONTACT.trim() : "";
+  // Who to write to (the deletion notice): passed on as written, checked by the mail, never a reason to stop.
+  const supportContact = typeof env.SUPPORT_CONTACT === "string" ? env.SUPPORT_CONTACT.trim() : "";
   // The operator's line at the foot of a designed mail: passed on as written, checked by the mail, never a reason to stop.
   const mailFooter = typeof env.MAIL_FOOTER === "string" ? env.MAIL_FOOTER.trim() : "";
   // The app's download page: kept only when usable, never a reason to stop (the entry says
   // the one line for a value that cannot be used, from downloadUrlSetting).
   const downloadUrl = downloadUrlSetting(env.DOWNLOAD_URL).url;
+  // The site's help page: kept only when usable, never a reason to stop (the entry says its one line).
+  const helpUrl = helpUrlSetting(env.HELP_URL).url;
   // The site's home page: kept only when usable, never a reason to stop (the entry says
   // the one line for a value that cannot be used, from homeUrlSetting).
   const homeUrl = homeUrlSetting(env.HOME_URL).url;
@@ -153,8 +181,10 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
     ...(allowance.bytes === null ? {} : { storageAllowanceBytes: allowance.bytes }),
     ...(siteHost === null ? {} : { siteHost }),
     ...(inviteContact === "" ? {} : { inviteContact }),
+    ...(supportContact === "" ? {} : { supportContact }),
     ...(mailFooter === "" ? {} : { mailFooter }),
     ...(downloadUrl === null ? {} : { downloadUrl }),
+    ...(helpUrl === null ? {} : { helpUrl }),
     ...(homeUrl === null ? {} : { homeUrl }),
     ...(source.url === SOURCE_URL_DEFAULT ? {} : { sourceUrl: source.url }),
     // The credit line (src/credit.ts): off only with CREDIT_LINE=off, never a reason to stop.
@@ -163,6 +193,10 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
     ...(embeddingSetting(env.EMBEDDING).on ? { embedding: true as const } : {}),
     // Uploads straight to storage (src/media-direct.ts): on only with DIRECT_UPLOADS=on exactly.
     ...(directUploadsSetting(env.DIRECT_UPLOADS).on ? { directUploads: true as const } : {}),
+    // Open sign-up (src/signup.ts): only with SIGNUP=open, never a reason to stop.
+    ...signupConfig(env.SIGNUP, env.SIGNUP_DAILY_LIMIT),
+    // Where a new account made by sign-up lands once (src/signup.ts): only a usable address, never a reason to stop.
+    ...signupNextConfig(env.SIGNUP_NEXT_URL),
     ...(sameLifetimes(lifetimes, DEFAULT_LIFETIMES) ? {} : { lifetimes }),
     ...(billing.billing === null ? {} : { billing: billing.billing }),
   };

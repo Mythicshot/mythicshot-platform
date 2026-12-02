@@ -7,8 +7,10 @@ import { CLIP_WORKER_ROUTE } from "../src/dash/clip-routes.ts";
 import { describe, expect, it } from "vitest";
 import { makeDeps, seedWorkspace } from "#harness";
 import { createApp } from "../src/app.ts";
+import { setClientAddress } from "../src/client.ts";
 import { DASH_LINK_PAGES, DASH_PAGES, TERMS_PAGE } from "../src/dash/routes.ts";
 import { BILLING_ROUTE_KEYS, withBilling } from "./fake-stripe.ts";
+import { SIGNUP_ROUTE_KEYS, withSignup } from "./signup-kit.ts";
 import { HOST_RULES, hostGate, type HostRule } from "../src/host-gate.ts";
 import { HOST_ROLES, type HostRole, type Hosts } from "../src/hosts.ts";
 import type { Deps } from "../src/ports.ts";
@@ -134,7 +136,12 @@ const ROWS: Record<string, Row> = {
   "PATCH /api/v1/tours/:id/settings": api("PATCH", `/api/v1/tours/${TOUR}/settings`),
   "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": api("PUT", `/api/v1/tours/${TOUR}/chapters/ch_${"0".repeat(24)}/steps`),
   "POST /api/v1/tours/:id/steps/:step_id/duplicate": api("POST", `/api/v1/tours/${TOUR}/steps/${STEP}/duplicate`),
+  "PUT /api/v1/tours/:id/steps/:step_id/image": api("PUT", `/api/v1/tours/${TOUR}/steps/${STEP}/image`),
+  "POST /api/v1/tours/:id/chapters/:chapter_id/steps": api("POST", `/api/v1/tours/${TOUR}/chapters/ch_${"0".repeat(24)}/steps`),
   "GET /api/v1/tours/:id/changes": api("GET", `/api/v1/tours/${TOUR}/changes`),
+  // Going back to the previous published version, and removing it (src/kept.ts): a signed-in session only.
+  "POST /api/v1/tours/:id/go-back": session("POST", `/api/v1/tours/${TOUR}/go-back`, 401),
+  "DELETE /api/v1/tours/:id/previous": session("DELETE", `/api/v1/tours/${TOUR}/previous`, 401),
   // Signing in and the session: on the app address only. Asking for a link answers 200
   // for any well-formed address; a code nobody was given is the one refusal; the rest
   // need a session and answer 401 without one.
@@ -228,6 +235,8 @@ const ROWS: Record<string, Row> = {
   // The dashboard: on the app address only. GET / sends a browser on (to /signin, as no
   // cookie is sent here); the tours address sends it on to the app address first.
   "GET /": { method: "GET", path: "/", one: 302, tours: 308, app: 302, unknown: 421, img: 404 },
+  // The way back to the dashboard (src/back-link.ts): a redirect to the app address's page from every address.
+  "GET /dashboard/:kind": { method: "GET", path: "/dashboard/tours", one: 302, tours: 302, app: 302, unknown: 421, img: 302 },
   "GET /tours": page("/tours"),
   "GET /dash/tours.js": page("/dash/tours.js"),
   "GET /tours/:id/edit": page(`/tours/tour_${"0".repeat(24)}/edit`),
@@ -319,7 +328,7 @@ const KEYS = Object.keys(ROWS);
 const DESCRIPTION_KEYS = KEYS.filter((k) => k.includes(" /api/v1/openapi."));
 /** Signing in, the session, looking up and accepting an invite, typing a short code and the workspace's tokens: the app address's own part of the API. */
 // The change of who may view a tour takes a session alone, so it is one of these too.
-const SESSION_KEYS = KEYS.filter((k) => /^[A-Z]+ \/api\/v1\/(?:signin|signout|sessions?|account|invite|connect\/(?:lookup|confirm|refuse)|tokens|terms|workspace)(?:\/|$)/.test(k) || k === "PUT /api/v1/tours/:id/access" || k === "PUT /api/v1/media/:id/access" || k === "GET /api/v1/media/:id/file");
+const SESSION_KEYS = KEYS.filter((k) => /^[A-Z]+ \/api\/v1\/(?:signin|signout|sessions?|account|invite|connect\/(?:lookup|confirm|refuse)|tokens|terms|workspace)(?:\/|$)/.test(k) || k === "PUT /api/v1/tours/:id/access" || k === "PUT /api/v1/media/:id/access" || k === "POST /api/v1/tours/:id/go-back" || k === "DELETE /api/v1/tours/:id/previous" || k === "GET /api/v1/media/:id/file");
 /** The app's two requests while it connects: no credential, on both addresses. */
 const CONNECT_KEYS = ["POST /api/v1/connect/start", "POST /api/v1/connect/token"];
 /** The site admin's routes. */
@@ -338,7 +347,9 @@ const PAGE_KEYS = KEYS.filter((k) => /^GET \/(?:signin|account|invite|terms)(?:\
 const CLIP_WORKER_KEY = `GET ${CLIP_WORKER_ROUTE}`;
 const DASH_KEYS = KEYS.filter((k) => /^GET \/(?:images|gifs|gifs\/:id\/edit|tours|tours\/:id\/edit|storage|connections|settings|admin|dash\/[a-z][a-z-]*\.(?:js|css|svg))$/.test(k) || k === CLIP_WORKER_KEY);
 /** The brand's files every address serves (rule every), and its pictures only the app address serves (the mark and the wordmark). */
-const BRAND_EVERY_KEYS = KEYS.filter((k) => HOST_RULES[k] === "every");
+/** The way back to the dashboard from a shared page (src/back-link.ts): on every address, a redirect to the app address's page. */
+const BACK_KEY = "GET /dashboard/:kind";
+const BRAND_EVERY_KEYS = KEYS.filter((k) => HOST_RULES[k] === "every" && k !== BACK_KEY);
 const BRAND_APP_KEYS = KEYS.filter((k) => k === "GET /dash/mark.svg" || k.startsWith("GET /dash/wordmark-"));
 const ROOT_KEY = "GET /";
 /** The editor's preview of a draft: a page of the app address that takes a session alone, refused without one as the session's routes are. */
@@ -433,8 +444,8 @@ describe("the host-routing matrix", () => {
     const lacking = (have: string[], want: string[]) => want.filter((k) => !have.includes(k));
     expect(lacking(rules, routes), "add a rule to HOST_RULES in src/host-gate.ts for each of these routes").toEqual([]);
     expect(lacking(KEYS, routes), "add a row to ROWS in test/hosts.test.ts for each of these routes").toEqual([]);
-    // Billing's routes exist only with the Stripe settings; their rules are checked in the test below.
-    expect(lacking([...routes, ...BILLING_ROUTE_KEYS], rules), "remove these keys from HOST_RULES in src/host-gate.ts: no route has them").toEqual([]);
+    // Billing's routes exist only with the Stripe settings, and open sign-up's only with SIGNUP=open; their rules are checked in the tests below.
+    expect(lacking([...routes, ...BILLING_ROUTE_KEYS, ...SIGNUP_ROUTE_KEYS], rules), "remove these keys from HOST_RULES in src/host-gate.ts: no route has them").toEqual([]);
     expect(lacking(routes, KEYS), "remove these keys from ROWS in test/hosts.test.ts: no route has them").toEqual([]);
     // Each row's sample request reaches its own route and no other.
     for (const key of KEYS) {
@@ -467,8 +478,8 @@ describe("the host-routing matrix", () => {
     // Every dashboard page and its script is in one of the two lists, and nothing is in both.
     for (const p of [...DASH_PAGES, ...DASH_LINK_PAGES, TERMS_PAGE]) for (const key of [`GET ${p.path}`, `GET ${p.script.path}`]) expect([PAGE_KEYS.includes(key), DASH_KEYS.includes(key)].filter(Boolean), key).toEqual([true]);
     for (const key of ["GET /dash/dash.css", "GET /dash/dash.js", "GET /dash/mark.svg"]) expect(DASH_KEYS, key).toContain(key);
-    // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, the two of the credit line's switch, the five of the workspace's brand, and the own stamp's one; 34: a clip's own file for the clip editor (src/media-file.ts).
-    expect(SESSION_KEYS.length).toBe(34);
+    // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, the two of the credit line's switch, the five of the workspace's brand, and the own stamp's one; 35: going back to the previous published version and removing it (src/kept.ts); 36: a clip's own file for the clip editor (src/media-file.ts).
+    expect(SESSION_KEYS.length).toBe(36);
     // 17: the scheduled jobs card's five (src/jobs-api.ts) joined the 12.
     expect(ADMIN_KEYS.length).toBe(17);
     expect(DESCRIPTION_KEYS.length).toBe(2);
@@ -477,17 +488,39 @@ describe("the host-routing matrix", () => {
     // 31: the three of a part sent straight to storage (src/media-direct.ts); 33: the two of a step picture sent so (src/steps-direct.ts).
     // 37: the four of the web editor's draft (src/draft.ts); 38: its draft logo.
     // 39: the replace of a shared item's file (src/media.ts); 41: a step's duplicate and the list of changes (src/draft-view.ts).
-    expect(API_KEYS.length).toBe(41);
+    // 43: the two picture edits (src/draft-picture.ts).
+    expect(API_KEYS.length).toBe(43);
     expect(WIZARD_KEYS.length).toBe(5);
     // The shared items' routes are the media routes (with the trial stamp's stylesheet, the brand's logo and stylesheet, and the own stamp's script), and the img address has them and health alone.
     expect(MEDIA_KEYS.length).toBe(23);
     expect(KEYS.filter((k) => HOST_RULES[k] === "media")).toEqual(MEDIA_KEYS);
-    for (const key of KEYS) if (key !== "GET /healthz" && !MEDIA_KEYS.includes(key) && !BRAND_EVERY_KEYS.includes(key)) expect(ROWS[key].img, key).toBe(404);
+    for (const key of KEYS) if (key !== "GET /healthz" && key !== BACK_KEY && !MEDIA_KEYS.includes(key) && !BRAND_EVERY_KEYS.includes(key)) expect(ROWS[key].img, key).toBe(404);
+    expect(HOST_RULES[BACK_KEY]).toBe("every");
     for (const key of BRAND_EVERY_KEYS) expect([ROWS[key].one, ROWS[key].tours, ROWS[key].app, ROWS[key].img, ROWS[key].unknown], key).toEqual([200, 200, 200, 200, 421]);
     expect(BRAND_APP_KEYS).toHaveLength(3);
     for (const key of BRAND_APP_KEYS) expect(HOST_RULES[key], key).toBe("app");
     // No font of the name: only Manrope is served.
     expect(KEYS.filter((k) => k.startsWith("GET /fonts/"))).toEqual(["GET /fonts/:file{manrope(?:\\.[0-9a-f]{16})?\\.ttf}", "GET /fonts/manrope-OFL.txt"]);
+  });
+
+  it("open sign-up's routes, with SIGNUP=open, live on the app address alone: 404 on the tours address and 421 on an unknown host; without it they do not exist", async () => {
+    const { deps } = await twoAddress();
+    const without = createApp(deps);
+    expect(SIGNUP_ROUTE_KEYS.filter((k) => without.routes.some((r) => `${r.method} ${r.path}` === k))).toEqual([]);
+    withSignup(deps);
+    const app = createApp(deps);
+    expect(SIGNUP_ROUTE_KEYS.filter((k) => !app.routes.some((r) => `${r.method} ${r.path}` === k))).toEqual([]);
+    for (const key of SIGNUP_ROUTE_KEYS) {
+      expect(HOST_RULES[key], key).toBe("app");
+      const [method, path] = key.split(" ");
+      const body = method === "POST" ? { body: JSON.stringify({ code: "dpn_" + "0".repeat(40), username: "newcomer" }), headers: { "content-type": "application/json", origin: APP, "sec-fetch-site": "same-origin" } } : {};
+      // From a network the site can tell: open sign-up refuses a caller whose network it cannot (test/signup.test.ts).
+      const onApp = await send(deps, method, path, { origin: APP, ...body, app: (d) => ({ fetch: (req: Request) => (setClientAddress(req, "203.0.113.88"), createApp(d).fetch(req)) }) });
+      expect(onApp.status, key).toBe(method === "POST" ? 404 : 200);
+      if (method === "POST") expect(onApp.json.error, key).toBe("signup_invalid");
+      expectNotHere(await send(deps, method, path, { origin: TOURS, ...body }), key);
+      expectMisdirected(await send(deps, method, path, { origin: UNKNOWN, ...body }), key);
+    }
   });
 
   it("billing's routes, with the Stripe settings, live on the app address alone: 404 on the tours address and 421 on an unknown host", async () => {
@@ -520,8 +553,9 @@ describe("the host-routing matrix", () => {
       expect(answers["GET /p/:name"].text).toBe(NOT_FOUND);
       expect(answers["GET /p/:name"].headers.get("content-type")).toBe("application/json");
       expect(answers[PLAYER_KEY].headers.get("content-type")).toBe("text/javascript; charset=utf-8");
-      for (const key of KEYS) if (key !== ROOT_KEY) expect(answers[key].headers.get("location"), key).toBeNull();
+      for (const key of KEYS) if (key !== ROOT_KEY && key !== BACK_KEY) expect(answers[key].headers.get("location"), key).toBeNull();
       expect(answers[ROOT_KEY].headers.get("location")).toBe("/signin");
+      expect(answers[BACK_KEY].headers.get("location")).toBe("/tours");
       expect(answers[PREVIEW_KEY].text).toBe('{"error":"unauthorized"}');
     }
     expect(await count(deps, "workspace")).toBe(0);
@@ -546,7 +580,9 @@ describe("the host-routing matrix", () => {
     expect(answers["GET /p/:name"].text).toBe(NOT_FOUND);
     expect(answers[PLAYER_KEY].headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     // The tours address redirects nothing else.
-    for (const key of KEYS) if (key !== DOCS_PAGE_KEY && key !== ROOT_KEY) expect(answers[key].headers.get("location"), key).toBeNull();
+    for (const key of KEYS) if (key !== DOCS_PAGE_KEY && key !== ROOT_KEY && key !== BACK_KEY) expect(answers[key].headers.get("location"), key).toBeNull();
+    // And the way back to the dashboard, to the app address (src/back-link.ts).
+    expect(answers[BACK_KEY].headers.get("location")).toBe("https://app.example.com/tours");
   });
 
   it("the app address answers the token API and health, redirects tour pages and pictures, has no wizard, and serves the player's files for the editor's preview", async () => {
@@ -664,7 +700,7 @@ describe("the host-routing matrix", () => {
       expect(answers[key].calls, key).toBe(2);
     }
     for (const key of KEYS) {
-      if (key === "GET /healthz" || MEDIA_KEYS.includes(key) || BRAND_EVERY_KEYS.includes(key)) continue;
+      if (key === "GET /healthz" || key === BACK_KEY || MEDIA_KEYS.includes(key) || BRAND_EVERY_KEYS.includes(key)) continue;
       expectNotHere(answers[key], key);
       expect(answers[key].headers.get("location"), key).toBeNull();
     }

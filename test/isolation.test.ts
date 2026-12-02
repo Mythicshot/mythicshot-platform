@@ -55,11 +55,13 @@ import { describe, expect, it } from "vitest";
 import { CLIP_WORKER_PATH } from "../src/clip/assets.ts";
 import { makeDeps } from "#harness";
 import { createApp } from "../src/app.ts";
+import { setClientAddress } from "../src/client.ts";
 import { hashToken, newId, newToken } from "../src/auth.ts";
 import { EXPORT_PATH, FAILURE_SENTENCE, TICKET_MS } from "../src/export.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import { openapi, type OpenApiDoc } from "../src/docs/openapi.ts";
-import { BILLING_CONFIG, eventOf, notify, withBilling, type FakeStripe } from "./fake-stripe.ts";
+import { BILLING_CONFIG, eventOf, notify, withBilling, type FakeStripe, checkoutBody } from "./fake-stripe.ts";
+import { EVERY_ROUTE_CONFIG, SIGNUP_ROUTE_KEYS, withSignup } from "./signup-kit.ts";
 import { TRIAL_BYTES } from "../src/billing-rules.ts";
 import type { Hosts } from "../src/hosts.ts";
 import type { Deps } from "../src/ports.ts";
@@ -71,13 +73,17 @@ import { UPLOAD_MAX_AGE_MS } from "../src/uploads.ts";
 import { VIEW_GATE_HTML } from "../src/view-page.ts";
 import { NOT_FOUND_HTML } from "../src/page.ts";
 import { MEDIA_VIEWER_COOKIE, VIEWER_CODE_MS, VIEWER_COOKIE } from "../src/viewers.ts";
-import { ORIGIN, commit, logoPng, putStep, send, stepImage, type Call, type Json } from "./bundle.ts";
+import { ORIGIN, commit, logoPng, png, putStep, send, sha256Hex, stepImage, type Call, type Json } from "./bundle.ts";
 import { filesOf } from "./zip-reader.ts";
 import { OWNED, SHARED, TRY_BUCKETS, createReplace, dumpOf, inventedIds, manifestOf, mediaPart, namesIn, needlesOf, snapshotOf, tablesOf, world, type Ids, type Side, type World } from "./isolation-world.ts";
 
 // The world holds a restricted tour and a switch in progress as well, so every case runs over more tours.
 // Ten minutes: the editor's duplicate, list of changes and preview (card W1c) took the slowest case past five on a loaded machine.
 const SLOW = { timeout: 600_000 };
+/** A picture the picture edits (src/draft-picture.ts) would take, and its query: its hash, the revision, and what else is asked. */
+const PIC = png(64, 64, 120, 0x5a);
+const PIC_SHA = await sha256Hex(PIC);
+const picQuery = (revision: number, more = "") => `?revision=${revision}&sha256=${PIC_SHA}${more}`;
 const HOSTS: Hosts = { tours: "tours.example.com", app: "app.example.com" };
 const TOURS = "https://tours.example.com";
 const APP = "https://app.example.com";
@@ -274,10 +280,36 @@ const CASES: Record<string, Entry> = {
     { what: "their published step under the caller's own published tour", method: "POST", path: tourPath(m.published.tour, `/steps/${t.published.step}/duplicate`), json: { revision: m.published.revision }, expect: NO_STEP },
     { what: "the caller's own step under their tour", method: "POST", path: tourPath(t.draft.tour, `/steps/${m.draft.step}/duplicate`), json: { revision: t.draft.revision }, expect: NO_TOUR },
   ],
+  // Picture edits (src/draft-picture.ts): as a change of a step, their tours answer as no tour and their
+  // step or chapter under the caller's own tour as no step or no chapter, a hiding change too (which
+  // would change every step of their file), and a step added after one of theirs as no step.
+  "PUT /api/v1/tours/:id/steps/:step_id/image": (t, m) => [
+    ...theirTours(t).map(([what, id]) => ({ what: `${what}, with their draft's step`, method: "PUT", path: tourPath(id, `/steps/${t.draft.step}/image${picQuery(t.draft.revision)}`), bytes: PIC, expect: NO_TOUR })),
+    { what: "their published tour's own step, hidden", method: "PUT", path: tourPath(t.published.tour, `/steps/${t.published.step}/image${picQuery(t.published.revision, "&hide=1")}`), bytes: PIC, expect: NO_TOUR },
+    { what: "their step under the caller's own tour", method: "PUT", path: tourPath(m.draft.tour, `/steps/${t.draft.step}/image${picQuery(m.draft.revision)}`), bytes: PIC, expect: NO_STEP },
+    { what: "their published step under the caller's own published tour, hidden", method: "PUT", path: tourPath(m.published.tour, `/steps/${t.published.step}/image${picQuery(m.published.revision, "&hide=1")}`), bytes: PIC, expect: NO_STEP },
+    { what: "the caller's own step under their tour", method: "PUT", path: tourPath(t.draft.tour, `/steps/${m.draft.step}/image${picQuery(t.draft.revision)}`), bytes: PIC, expect: NO_TOUR },
+  ],
+  "POST /api/v1/tours/:id/chapters/:chapter_id/steps": (t, m) => [
+    ...theirTours(t).map(([what, id]) => ({ what, method: "POST", path: tourPath(id, `/chapters/${t.draft.chapter}/steps${picQuery(t.draft.revision)}`), bytes: PIC, expect: NO_TOUR })),
+    { what: "their chapter under the caller's own tour", method: "POST", path: tourPath(m.draft.tour, `/chapters/${t.draft.chapter}/steps${picQuery(m.draft.revision)}`), bytes: PIC, expect: NO_CHAPTER },
+    { what: "the caller's own chapter, after their step", method: "POST", path: tourPath(m.draft.tour, `/chapters/${m.draft.chapter}/steps${picQuery(m.draft.revision, `&after=${t.draft.step}`)}`), bytes: PIC, expect: NO_STEP },
+    { what: "the caller's own chapter under their tour", method: "POST", path: tourPath(t.draft.tour, `/chapters/${m.draft.chapter}/steps${picQuery(t.draft.revision)}`), bytes: PIC, expect: NO_TOUR },
+  ],
   // What the editor shows of a draft (src/draft-view.ts): their tours' changes answer as no tour,
   // and their preview as the tour pages' own not-found page, the one a tour that never existed gets.
   "GET /api/v1/tours/:id/changes": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: tourPath(id, "/changes"), expect: NO_TOUR })),
   "GET /tours/:id/preview": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: `/tours/${id}/preview`, only: "session" as const, expect: { status: 404, body: NOT_FOUND_HTML } })),
+  // Going back to the previous published version and removing it (src/kept.ts): their tours answer as no tour,
+  // with their kept version's id or the caller's own. Their kept version named for the caller's own tour is refused as no
+  // previous version there (test/publish-go-back.test.ts): this world's workspaces have no paid plan, so the plan answers first.
+  "POST /api/v1/tours/:id/go-back": (t, m) => [
+    ...theirTours(t).flatMap(([what, id]) => [
+      { what: `${what}, back to their kept version`, method: "POST", path: tourPath(id, "/go-back"), json: { version: t.published.keptId }, only: "session" as const, expect: NO_TOUR },
+      { what: `${what}, back to the caller's own kept version`, method: "POST", path: tourPath(id, "/go-back"), json: { version: m.published.keptId }, only: "session" as const, expect: NO_TOUR },
+    ]),
+  ],
+  "DELETE /api/v1/tours/:id/previous": (t) => theirTours(t).map(([what, id]) => ({ what, method: "DELETE", path: tourPath(id, "/previous"), only: "session" as const, expect: NO_TOUR })),
   // Who may view a tour, and its list of addresses: the workspace's own data.
   "GET /api/v1/tours/:id/access": (t) => theirTours(t).map(([what, id]) => ({ what, method: "GET", path: tourPath(id, "/access"), expect: NO_TOUR })),
   "PUT /api/v1/tours/:id/access": (t) =>
@@ -545,6 +577,8 @@ const OPEN: Record<string, { reason: string; samples: (w: World) => Sample[]; by
   "GET /s/logo/:file": { reason: "a workspace's logo for its shared items' pages, by the random name its row holds now, never by an id", samples: (w) => [{ method: "GET", path: `/s/logo/${w.a.ids.brandLogo}` }, { method: "GET", path: `/s/logo/${w.b.ids.brandLogo}` }, { method: "GET", path: `/s/logo/${"0".repeat(32)}.png` }, { method: "GET", path: `/s/logo/${w.a.workspaceId}` }] },
   "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": { reason: "a shared item's page's brand stylesheet, written from its address alone", samples: () => [{ method: "GET", path: "/s/brand/logo.css" }, { method: "GET", path: "/s/brand/0f766e.css" }] },
   "GET /s/share.js": { reason: "the shared-item pages' script, fixed text", samples: () => [{ method: "GET", path: "/s/share.js" }] },
+  // The way back to the dashboard from a shared page (src/back-link.ts): a redirect from the configuration alone, for every kind.
+  "GET /dashboard/:kind": { reason: "a redirect to the dashboard's page of a kind on the app address, the same for everyone; no lookup", samples: () => [{ method: "GET", path: "/dashboard/tours" }, { method: "GET", path: "/dashboard/images" }, { method: "GET", path: "/dashboard/nothing" }] },
   "GET /i/:name/signout": { reason: "the page \"Not you?\" under a restricted image leads to, fixed text whatever the name; it signs out only on a press", samples: (w) => [{ method: "GET", path: `/i/${w.a.ids.media.restrictedLink}/signout` }] },
   "GET /r/:name/signout": { reason: "the page \"Not you?\" under a restricted clip leads to, fixed text whatever the name; it signs out only on a press", samples: (w) => [{ method: "GET", path: `/r/${w.a.ids.media.clipLink}/signout` }] },
   "GET /s/view": { reason: "the page a viewer link for an image or clip opens, fixed text; the code stays in the browser and goes to the API only in request bodies", samples: () => [{ method: "GET", path: "/s/view" }] },
@@ -736,7 +770,7 @@ const ADMIN: Record<string, { reason: string; request: (w: World) => Sample; fie
   "GET /api/v1/admin/jobs": {
     reason: "the admin's list of the site's scheduled jobs: how often each runs, when it ran and runs next, and its last run's counts; nothing of any workspace",
     request: () => ({ method: "GET", path: "/api/v1/admin/jobs" }),
-    fields: ["ready", "now", "tick_at", "started_at", "jobs", "jobs[].job", "jobs[].enabled", "jobs[].every_minutes", "jobs[].at_minute", "jobs[].choices", "jobs[].can_pause", "jobs[].has_at", "jobs[].has_trial", "jobs[].changed_at", "jobs[].changed_by", "jobs[].paused_at", "jobs[].paused_by", "jobs[].running", "jobs[].late", "jobs[].due_since", "jobs[].next_at", "jobs[].run_queued", "jobs[].trial_queued", "jobs[].last_run", "jobs[].last_trial"],
+    fields: ["ready", "now", "tick_at", "started_at", "jobs", "jobs[].job", "jobs[].enabled", "jobs[].every_minutes", "jobs[].at_minute", "jobs[].choices", "jobs[].can_pause", "jobs[].has_at", "jobs[].has_trial", "jobs[].changed_at", "jobs[].changed_by", "jobs[].paused_at", "jobs[].paused_by", "jobs[].running", "jobs[].late", "jobs[].due_since", "jobs[].next_at", "jobs[].run_queued", "jobs[].trial_queued", "jobs[].last_run", "jobs[].last_trial", "notices"],
   },
   "PATCH /api/v1/admin/jobs/:job": {
     reason: "the admin changes how often a scheduled job runs, when, or turns it off or on; it answers the job's new values",
@@ -985,7 +1019,8 @@ describe("the tables against the route table", () => {
     const mine = inventedIds();
     for (const [key, entry] of Object.entries(CASES)) {
       const [method, path] = key.split(" ");
-      const shape = new RegExp("^" + path.replace(/:[a-z_]+/g, "[^/]+") + "$");
+      // A query may follow the path (the picture edits carry their revision and hash in it).
+      const shape = new RegExp("^" + path.replace(/:[a-z_]+/g, "[^/?]+") + "(?:[?][^/]*)?$");
       const reqs = entry(theirs, mine);
       expect(reqs.length, `${key} has no request`).toBeGreaterThan(0);
       for (const r of reqs) {
@@ -1575,7 +1610,7 @@ describe("one workspace against another", () => {
       "UPDATE workspace SET stripe_customer_id = 'cus_isolation_b', stripe_subscription_id = 'sub_isolation_b', subscription_status = 'active', subscription_period_end = ?, subscription_plan = 'monthly' WHERE id = ?",
       [w.deps.now() + 30 * 86_400_000, w.b.workspaceId],
     );
-    const DRAFT_ROUTES = ["GET /api/v1/tours/:id/draft", "PATCH /api/v1/tours/:id/steps/:step_id", "PATCH /api/v1/tours/:id/settings", "PUT /api/v1/tours/:id/chapters/:chapter_id/steps", "GET /api/v1/tours/:id/logo"];
+    const DRAFT_ROUTES = ["GET /api/v1/tours/:id/draft", "PATCH /api/v1/tours/:id/steps/:step_id", "PATCH /api/v1/tours/:id/settings", "PUT /api/v1/tours/:id/chapters/:chapter_id/steps", "GET /api/v1/tours/:id/logo", "PUT /api/v1/tours/:id/steps/:step_id/image", "POST /api/v1/tours/:id/chapters/:chapter_id/steps"];
     for (const [mine, theirs] of directions(w)) {
       const before = await snapshotOf(w.deps, theirs, w.keys);
       for (const key of DRAFT_ROUTES) {
@@ -1688,7 +1723,7 @@ describe("one workspace against another", () => {
     for (const [mine, theirs] of directions(w)) {
       const before = await snapshotOf(w.deps, theirs, w.keys);
       w.tick();
-      const started = await fire(w.deps, { method: "POST", path: "/api/v1/billing/checkout" }, BY_SESSION.of(mine));
+      const started = await fire(w.deps, { method: "POST", path: "/api/v1/billing/checkout", json: JSON.parse(checkoutBody("monthly")) }, BY_SESSION.of(mine));
       expect(started.status, started.text).toBe(200);
       expect(await checkoutOf(mine)).toMatch(/^cs_test_/);
       // Manage subscription without a customer of its own: refused, whatever the other has.
@@ -1971,6 +2006,66 @@ describe("one workspace against another", () => {
     for (const [key, entry] of Object.entries(ADMIN)) expect((await fire(deps, entry.request(w), newcomer)).text, key).toBe('{"error":"not_found"}');
   });
 
+  it("open sign-up's routes are the only ones beyond this table, and a signed-up account's workspace is new and reaches nothing of either workspace", SLOW, async () => {
+    // The tables above are the route table of an invite-only site with billing; open sign-up adds exactly
+    // its four routes, which take no credential (as an invite's two) or are fixed text.
+    const extra = routeKeysOf(createApp({ config: EVERY_ROUTE_CONFIG } as Deps)).filter((k) => !routeKeysOf(createApp({ config: BILLING_CONFIG } as Deps)).includes(k));
+    expect(extra.sort()).toEqual([...SIGNUP_ROUTE_KEYS].sort());
+    const w = await build();
+    const { deps, a, b } = w;
+    withSignup(deps);
+    // From a network the site can tell: open sign-up mails nothing and refuses its page's requests otherwise.
+    const fromNet = (d: Deps) => ({ fetch: (req: Request) => (setClientAddress(req, "203.0.113.77"), createApp(d).fetch(req)) });
+    const post = (path: string, json: unknown, credential: Credential = { token: null }) =>
+      send(deps, "POST", path, { app: fromNet, token: credential.token, body: JSON.stringify(json), headers: { ...JSON_HEADERS, origin: ORIGIN, "user-agent": "Mozilla/5.0 Firefox/132.0", ...credential.headers } });
+    const before = { a: await snapshotOf(deps, a, w.keys), b: await snapshotOf(deps, b, w.keys) };
+    // A link for a new address; any credential on the page's two requests is refused, and nothing is made.
+    expect((await post("/api/v1/signin/request", { email: "signed-up@example.com" })).status).toBe(200);
+    const code = ((deps.mail as unknown as { sent: { text: string }[] }).sent.at(-1)?.text.match(/dpn_[0-9a-f]{40}/) ?? [""])[0];
+    expect(code).toMatch(/^dpn_/);
+    for (const [credential, status] of [[BY_TOKEN.of(a), 400], [BY_SESSION.of(b), 409]] as const) {
+      for (const path of ["/api/v1/signup/check", "/api/v1/signup/complete"]) {
+        w.tick();
+        expect((await post(path, { code, username: "signedup" }, credential)).status, path).toBe(status);
+      }
+    }
+    const looked = await post("/api/v1/signup/check", { code });
+    expect(Object.keys(looked.json).sort()).toEqual(["email", "expires_at"]);
+    const made = await post("/api/v1/signup/complete", { code, username: "signedup" });
+    expect(made.status, made.text).toBe(200);
+    const secret = /^__Host-dp_session=(dps_[0-9a-f]{64});/.exec(made.headers.getSetCookie()[0] ?? "")?.[1] ?? "";
+    const account = (await deps.db.first<{ id: string; is_admin: number; workspace_id: string }>("SELECT u.id, u.is_admin, m.workspace_id FROM user u JOIN membership m ON m.user_id = u.id WHERE u.email = 'signed-up@example.com'"))!;
+    expect([a.workspaceId, b.workspaceId]).not.toContain(account.workspace_id);
+    expect(account.is_admin).toBe(0);
+    expect(await deps.db.all("SELECT user_id FROM membership WHERE workspace_id = ?", [account.workspace_id])).toEqual([{ user_id: account.id }]);
+    expect(await snapshotOf(deps, a, w.keys)).toEqual(before.a);
+    expect(await snapshotOf(deps, b, w.keys)).toEqual(before.b);
+    // Its session, against every case of each side: each side's ids answer exactly as ids that never existed.
+    const newcomer: Credential = { token: null, headers: { cookie: `${SESSION_COOKIE}=${secret}`, "x-csrf-token": await csrfFor(secret), "sec-fetch-site": "same-origin" }, page: true };
+    const mine = inventedIds();
+    for (const theirs of [a, b]) {
+      const real = everyCase(theirs.ids, mine);
+      const invented = everyCase(inventedIds(theirs.ids), mine);
+      for (let i = 0; i < real.length; i++) {
+        w.tick();
+        const what = label(real[i].key, real[i].req, "the signed-up account's session", theirs);
+        const answer = await fire(deps, real[i].req, newcomer);
+        expect(seen(answer), what).toEqual(seen(await fire(deps, invented[i].req, newcomer)));
+        expect(answer.status, what).toBeGreaterThanOrEqual(204);
+      }
+    }
+    expect(await snapshotOf(deps, a, w.keys)).toEqual(before.a);
+    expect(await snapshotOf(deps, b, w.keys)).toEqual(before.b);
+    const needles = [...needlesOf(before.a, [a.token, a.workspaceName, a.email]), ...needlesOf(before.b, [b.token, b.workspaceName, b.email])].filter((n) => n !== "First token");
+    for (const [key, list] of Object.entries(LISTS)) {
+      if (list.only === "token") continue;
+      const r = await fire(deps, { method: "GET", path: list.path }, newcomer);
+      expect(r.status, key).toBe(key === "GET /api/v1/workspace/brand/logo" ? 404 : 200);
+      for (const n of needles) expect(r.text.includes(n), `${key} told the signed-up account ${n}`).toBe(false);
+    }
+    for (const [key, entry] of Object.entries(ADMIN)) expect((await fire(deps, entry.request(w), newcomer)).text, key).toBe('{"error":"not_found"}');
+  });
+
   it("an upload cannot target another workspace's tour or chapter", SLOW, async () => {
     const w = await build();
     const { deps, a, b } = w;
@@ -2247,7 +2342,9 @@ describe("routes with no owner", () => {
     } finally {
       await w.deps.db.run("UPDATE workspace SET billing_trial = 1 WHERE id = ?", [w.b.workspaceId]);
     }
-    for (const key of Object.keys(OPEN).filter((k) => !k.includes(" /setup") && !k.includes(":slug") && !k.includes(":name") && !k.endsWith("/signin/complete") && k !== "GET /" && k !== "POST /api/v1/billing/webhook" && !k.includes("/logo/"))) for (const s of statuses[key]) expect(s, key).toBe(200);
+    for (const key of Object.keys(OPEN).filter((k) => !k.includes(" /setup") && !k.includes(":slug") && !k.includes(":name") && !k.endsWith("/signin/complete") && k !== "GET /" && k !== "GET /dashboard/:kind" && k !== "POST /api/v1/billing/webhook" && !k.includes("/logo/"))) for (const s of statuses[key]) expect(s, key).toBe(200);
+    // The way back to the dashboard (src/back-link.ts): the same redirect for everyone, a kind it does not know the one 404.
+    expect(statuses["GET /dashboard/:kind"]).toEqual([302, 302, 404]);
     // Stripe's listener refuses a notice without a valid signature, whoever sends it.
     expect(statuses["POST /api/v1/billing/webhook"]).toEqual([400]);
 

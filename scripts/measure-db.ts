@@ -35,6 +35,7 @@ import { claimedStepKey } from "../src/object-keys.ts";
 import { migrate } from "../src/node/migrate.ts";
 import type { Deps } from "../src/ports.ts";
 import { buildSnapshot, type DraftRow } from "../src/publish.ts";
+import { KEEP_MS } from "../src/kept.ts";
 import { LIMITS_BILLING, LIMITS_CONNECT, LIMITS_MEDIA, LIMITS_SIGNIN, LIMITS_VIEWER, SITE_KEY, SITE_QUIET_KEY, hit } from "../src/rate.ts";
 import { SESSION_MS, sessionLabel } from "../src/sessions.ts";
 import {
@@ -75,6 +76,16 @@ const MONTH = 30 * DAY;
 export const NOW = Date.UTC(2026, 10, 1);
 /** Months shown for the tables that grow with time. */
 const SHOWN_MONTHS = [12, 36];
+
+/**
+ * What a subscriber pays and what its checkout showed (migration 0045), as src/billing.ts writes them
+ * from Stripe's read-back: ids of a real price's and product's length, the amount, currency and period.
+ * Fixed values, so no draw of the seeded generator is taken and every other row is as before.
+ */
+const PRICE_ID_SAMPLE = "price_1Uf7540x7W4K5JLaCkq7gjtQ";
+const PAID_COLUMNS = (personal: boolean) =>
+  `subscription_price_id = '${PRICE_ID_SAMPLE}', subscription_product_id = 'prod_TfftB3cKAPe0Zr', subscription_amount = ${personal ? 3600 : 700}, subscription_currency = 'usd', subscription_interval = '${personal ? "year" : "month"}', subscription_price_checked_at = ${NOW}`;
+const SHOWN_VALUES = (personal: boolean) => `'${PRICE_ID_SAMPLE}', ${personal ? 3600 : 700}, 'usd', '${personal ? "year" : "month"}'`;
 
 /** A site with billing switched on, so workspaces are written as the billing build writes them. Never used to reach anything. */
 const BILLING_ON = { apiKey: "", webhookSecret: "", priceId: "", publishableKey: "" } as unknown as BillingSettings;
@@ -322,6 +333,18 @@ function fillSiteAfter(f: Filler, rng: Rng, ctx: Ctx, site: SiteProfile, adminWo
       ids.of(rng, "inv"), emailOf(rng, "invitee"), ids.hash(rng), adminUser, created, created + 7 * DAY,
     ]);
   }
+  // Open sign-up (migration 0044, src/signup.ts): a site with SIGNUP=open holds a day's sign-up links (a
+  // share of a day's sign-ins, as many as the open invites stand for), and one trial digest per account
+  // deleted while on a trial. A new account made by signing up again after a removal has its trial end set.
+  for (let i = 0; i < Math.min(100, site.openInvites); i++) {
+    const at = timeIn(rng, NOW - DAY, NOW - 60_000);
+    f.put("signup_code", "INSERT INTO signup_code (hash, email, created_at, expires_at, used_at) VALUES (?, ?, ?, ?, ?)", [ids.hash(rng), emailOf(rng, "signup"), at, at + 900_000, rng.chance(0.7) ? at + 40_000 : null], true);
+  }
+  for (let i = 0; i < Math.min(100, site.openInvites); i++) {
+    const started = timeIn(rng, ctx.start, NOW);
+    f.put("trial_used", "INSERT INTO trial_used (address_hash, trial_started_at, expires_at) VALUES (?, ?, ?)", [ids.hash(rng), started, NOW + 365 * DAY], true);
+  }
+  f.exec("UPDATE workspace SET trial_ends_at = created_at WHERE id = (SELECT id FROM workspace ORDER BY created_at DESC LIMIT 1)", []);
   siteCounters(f, rng, ctx);
   fillMonitor(f, rng, ctx);
   fillJobs(f, adminUser);
@@ -551,6 +574,19 @@ function fillTours(f: Filler, rng: Rng, p: Profile, ws: string, created: number,
       ]);
       // Where each live file was copied from, as a publish records it (migration 0040).
       for (const c of copies) f.put("snapshot_object", "INSERT INTO snapshot_object (tour_id, image_key, source_key, source_sha256) VALUES (?, ?, ?, ?)", [tourId, c.to, c.from, c.sha256 ?? null]);
+      // The version this one replaced, kept for 30 days (migration 0042, src/kept.ts): its text, every live key it shares, and one changed picture of its own.
+      const keptId = `pub_${rng.hex(24)}`;
+      const keptAt = publishedAt;
+      f.put("kept_version", "INSERT INTO kept_version (tour_id, publish_id, data, private_data, published_at, steps, draft_version, kept_at, keep_until, verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)", [
+        tourId, keptId, restricted ? RESTRICTED_STUB : data, restricted ? data : null, Math.max(0, publishedAt - DAY), draft.length, Math.max(1, chapters - 1), keptAt, keptAt + KEEP_MS,
+      ]);
+      for (const c of copies.slice(1)) f.put("kept_object", "INSERT INTO kept_object (tour_id, publish_id, image_key, source_key, source_sha256) VALUES (?, ?, ?, ?, ?)", [tourId, keptId, c.to, c.from, c.sha256 ?? null]);
+      const own = copies[0];
+      if (own !== undefined) f.put("kept_object", "INSERT INTO kept_object (tour_id, publish_id, image_key, source_key, source_sha256) VALUES (?, ?, ?, ?, ?)", [tourId, keptId, (restricted ? "v/" : "p/") + rng.hex(16) + own.to.slice(own.to.lastIndexOf(".")), own.from, ids.hash(rng)]);
+      // The workspace's last tour (the loop counts down) is published with a picture hidden in the web
+      // editor since, waiting for its next publish (migration 0043): the original's key on its list.
+      // No draw of the generator, so the rest of the fill is as before.
+      if (t === 1 && copies.length > 0) f.exec("UPDATE tour SET hidden_keys = ? WHERE id = ?", [JSON.stringify([copies[0].from]), tourId]);
     }
     if (restricted) {
       const emails = [...new Set(Array.from({ length: Math.max(1, rng.count(p.viewersPerRestrictedTour)) }, () => emailOf(rng, "viewer")))];
@@ -584,7 +620,7 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
   if (paying) {
     // As src/billing.ts writes a linked subscription and its last confirmation (UPDATE, so it does not count a row).
     f.exec(
-      `UPDATE workspace SET stripe_customer_id = ?, stripe_subscription_id = ?, subscription_status = 'active', ${personal ? "subscription_plan = NULL, subscription_plan_personal = 1" : "subscription_plan = 'monthly'"}, subscription_period_end = ?, subscription_cancel_at = NULL, subscription_cancel_at_period_end = 0, subscription_ended_at = NULL, billing_checked_at = ?, billing_check_ok = 1, billing_confirmed_until = ? WHERE id = ?`,
+      `UPDATE workspace SET stripe_customer_id = ?, stripe_subscription_id = ?, subscription_status = 'active', ${personal ? "subscription_plan = NULL, subscription_plan_personal = 1" : "subscription_plan = 'monthly'"}, subscription_period_end = ?, subscription_cancel_at = NULL, subscription_cancel_at_period_end = 0, subscription_ended_at = NULL, billing_checked_at = ?, billing_check_ok = 1, billing_confirmed_until = ?, ${PAID_COLUMNS(personal)} WHERE id = ?`,
       [`cus_${rng.alnum(14)}`, `sub_${rng.alnum(24)}`, NOW + rng.int(1, 30) * DAY, NOW - rng.int(1, 3_600_000), NOW + DAY, ws],
     );
   }
@@ -769,7 +805,7 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
     const at = timeIn(rng, created, Math.min(NOW, created + 30 * DAY));
     f.put(
       "stripe_checkout",
-      `INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, paid_noted_at, plan, plan_personal) VALUES (?, ?, ?, ?, ?, ${personal ? "NULL, 1" : "'monthly', NULL"})`,
+      `INSERT INTO stripe_checkout (id, workspace_id, created_at, expires_at, paid_noted_at, plan, plan_personal, price_id, price_amount, price_currency, price_interval) VALUES (?, ?, ?, ?, ?, ${personal ? "NULL, 1" : "'monthly', NULL"}, ${SHOWN_VALUES(personal)})`,
       [`cs_${rng.alnum(63)}`, ws, at, at + DAY, at + 120_000],
     );
     audit(f, rng, ctx, at, { event: "billing_checkout_started", userId: uid, workspaceId: ws }, false);
@@ -785,6 +821,16 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
       f.put("billing_warning", "INSERT INTO billing_warning (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [ws, removalAt, stage, mail, at, at + 1_000, at]);
       audit(f, rng, ctx, at, { event: "billing_warning_sent", workspaceId: ws, subject: uid, detail: { stage, kind: "lapsed" } }, false);
     }
+    // A fifth of those had their content removed a year ago and keep their account (migration 0047):
+    // the mark, and the dormant account's first warning, 365 days before its removal day.
+    if (rng.chance(0.2)) {
+      const gone = NOW - 366 * DAY;
+      f.exec("UPDATE workspace SET content_removed_at = ? WHERE id = ?", [gone, ws]);
+      const accountDay = gone + 731 * DAY;
+      const at = accountDay - 365 * DAY;
+      f.put("dormant_warning", "INSERT INTO dormant_warning (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [ws, accountDay, 365, mail, at, at + 1_000, accountDay]);
+      audit(f, rng, ctx, at, { event: "billing_warning_sent", workspaceId: ws, subject: uid, detail: { stage: 365, kind: "dormant" } }, false);
+    }
   }
   if (rng.chance(p.storageMailShare)) {
     // A low storage mail (80%), sometimes the full one too (src/storage-alert.ts).
@@ -793,6 +839,9 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
       f.put("storage_mail", "INSERT INTO storage_mail (workspace_id, stage, email_sha256, claimed_at, sent_at) VALUES (?, ?, ?, ?, ?)", [ws, stage, ids.hash(rng), at, at + 2_000]);
       audit(f, rng, ctx, at, { event: "storage_mail_sent", workspaceId: ws, subject: uid, detail: { stage } }, false);
     }
+    // As often, a few items deleted in the last day, and a deletion notice once (src/deletion-notice.ts).
+    for (let i = 0; i < 3; i++) f.put("item_deletion", "INSERT INTO item_deletion (workspace_id, at, kind, item_id, by_token) VALUES (?, ?, 'tour', ?, ?)", [ws, NOW - rng.int(1, 20) * 3_600_000, ids.of(rng, "tour"), i === 0 ? `tok_${"0".repeat(24)}` : null]);
+    f.put("deletion_notice", "INSERT INTO deletion_notice (workspace_id, sent_at) VALUES (?, ?)", [ws, timeIn(rng, created, NOW)]);
   }
 
   // An upload open at the moment of the count, with its manifest and the steps sent so far (src/uploads.ts).
@@ -855,7 +904,7 @@ export function workspaceSeed(seed: number, profile: string, months: number, ind
 /** Deletes the tours of one workspace with everything that hangs off them, child rows first. */
 function deleteTours(f: Filler, ws: string): number {
   const owned = "IN (SELECT id FROM tour WHERE workspace_id = ?)";
-  for (const table of ["snapshot_object", "snapshot", "tour_viewer", "step", "chapter"]) f.forget(table, f.exec(`DELETE FROM ${table} WHERE tour_id ${owned}`, [ws]));
+  for (const table of ["kept_object", "kept_version", "snapshot_object", "snapshot", "tour_viewer", "step", "chapter"]) f.forget(table, f.exec(`DELETE FROM ${table} WHERE tour_id ${owned}`, [ws]));
   const n = f.exec("DELETE FROM tour WHERE workspace_id = ?", [ws]);
   f.forget("tour", n);
   return n;

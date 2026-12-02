@@ -30,6 +30,7 @@
 // writing public files this request could not account for. The batch itself re-checks
 // that no publish job exists, so a publish that starts at the same moment either makes
 // the batch a no-op (409) or, landing after it, finds no tour and writes nothing.
+import { itemDeleted } from "./deletion-notice.ts";
 import type { Hono } from "hono";
 import { readOnlyRefusal } from "./billing.ts";
 import { storageMailSoon } from "./storage-alert.ts";
@@ -39,6 +40,7 @@ import { apiError, json, readCapped } from "./http.ts";
 import { parseTitle } from "./manifest.ts";
 import { CARRY_CALLS } from "./access.ts";
 import { housekeeping } from "./publish.ts";
+import { batchWithKept, keptOnly } from "./kept.ts";
 import { clearReplaced } from "./replace.ts";
 import type { Deps, Stmt } from "./ports.ts";
 import { TOUR_BYTES_SQL } from "./usage.ts";
@@ -131,12 +133,17 @@ export function removeTourStatements(ws: string, id: string, now: number): Stmt[
     // retired or left pending, each in its own store.
     recordLive("o.image_key FROM snapshot_object o WHERE o.tour_id = ?"),
     recordLive("o.image_key FROM public_object o WHERE o.tour_id = ?"),
+    // And the kept previous version's (src/kept.ts, migration 0042): a file it shares with the live version is recorded once.
+    keptOnly(recordLive("o.image_key FROM kept_object o WHERE o.tour_id = ?")),
     { sql: `UPDATE tour_deletion SET total = (SELECT count(*) FROM deleted_object WHERE tour_id = ?) WHERE tour_id = ? AND ${live}`, params: [id, id, id, ws] },
     // The rows, children before parents (foreign keys never cascade). Removing the snapshot
     // and the object rows is what stops the page and the images being served.
     remove("snapshot_object", "tour_id = ?"),
     remove("snapshot", "tour_id = ?"),
     remove("public_object", "tour_id = ?"),
+    keptOnly(remove("kept_object", "tour_id = ?")),
+    keptOnly(remove("kept_version", "tour_id = ?")),
+    keptOnly(remove("publish_forget", "tour_id = ?")),
     // Its viewing list and a switch of its live pictures in progress (whose request, if one
     // is still running, finds its rows gone and deletes what it wrote).
     remove("tour_viewer", "tour_id = ?"),
@@ -313,6 +320,9 @@ export function tourRoutes(app: Hono, deps: Deps): void {
       access: t.access,
       viewers: t.viewers,
       picture: t.status === "published" && t.access === "public" ? sizeOf(t.pic) : null,
+      // The draft's revision (src/draft.ts): every change of the draft raises it, a publish and a
+      // rename never do. A client compares it with the one its own last commit answered.
+      draft_version: t.draft_version,
       stamped: t.stamped === 1,
     }));
     return json(200, { tours });
@@ -369,8 +379,8 @@ export function tourRoutes(app: Hono, deps: Deps): void {
   // 202 {status: "in_progress", done, total} (files removed so far, of how many) while
   // files remain; 200 {deleted: true} once nothing of the tour is left; 404 for an unknown
   // tour, another workspace's, or one already deleted; 409 publish_busy while a publish
-  // of it is in progress. At most 16 calls: 2 authentication, 3 looks at the tour, 4
-  // housekeeping (only when a publish job is found), 1 batch, 4 for the files, 1 count, 1 to finish.
+  // of it is in progress. At most 23 calls: 2 authentication, 3 looks at the tour, 4
+  // housekeeping (only when a publish job is found), 1 batch, 4 for the files, 1 count, 1 to finish, and on a site with mail 7 after the answer for the deletion notice (src/deletion-notice.ts) in the call that removes the tour.
   app.delete("/api/v1/tours/:id", async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
@@ -386,12 +396,15 @@ export function tourRoutes(app: Hono, deps: Deps): void {
       if (state.tour && state.job) return publishBusy();
     }
     if (state.tour) {
-      await deps.db.batch(removeTourStatements(auth.workspaceId, id, deps.now()));
+      await batchWithKept(deps, removeTourStatements(auth.workspaceId, id, deps.now()));
       state = await deletionState(deps, auth, id);
       // Still there: a publish started between the look and the batch, which then did nothing.
       if (state.tour) return publishBusy();
       // Its room is free now, which may arm the low storage mail again, after the answer.
       storageMailSoon(deps, auth.workspaceId);
+      // Counted once, by the request that removed the tour's rows, for the account's notice after
+      // many deletions (src/deletion-notice.ts): at most NOTICE_CALLS calls after the answer.
+      itemDeleted(deps, auth, "tour", id);
     }
     if (state.total === null) return noSuchTour();
 
@@ -438,4 +451,37 @@ export function tourRoutes(app: Hono, deps: Deps): void {
     if (file === null) return apiError(404, "not_found", "no such logo");
     return new Response(file.body, { status: 200, headers: draftImageHeaders(tour.logo_type, file.size, "logo") });
   });
+}
+
+/** How old a tour deletion must be before the scheduled step goes on with it: its client had time to call DELETE again. */
+export const ABANDONED_DELETION_MS = 3_600_000;
+/** Tour deletions one scheduled pass goes on with, at most. */
+export const DELETION_SWEEP_TOURS = 5;
+
+/**
+ * The scheduled continuation of tour deletions their client left unfinished (src/scheduled.ts, the
+ * storage step): a deletion's rows were all removed by its first call, and only its files remain,
+ * each named by a deleted_object row, which the next DELETE of the tour removes a page at a time. A
+ * client that never calls again would leave them for good; this goes on with the oldest ones older
+ * than ABANDONED_DELETION_MS, one page each, with what `room` allows (6 calls a page). The same work
+ * as the route's, so a call of the client meanwhile only shares it. Never throws; answers the pages done.
+ */
+export async function tourDeletionHousekeeping(deps: Deps, room: (cost: number) => boolean, max = DELETION_SWEEP_TOURS): Promise<number> {
+  if (!room(1)) return 0;
+  let done = 0;
+  try {
+    const rows = await deps.db.all<{ tour_id: string; workspace_id: string }>(
+      // A workspace with an account removal recorded is left alone (any state), so nothing changes under an undo.
+      "SELECT d.tour_id, d.workspace_id FROM tour_deletion d WHERE d.created_at <= ? AND NOT EXISTS (SELECT 1 FROM account_removal a WHERE a.workspace_id = d.workspace_id) ORDER BY d.created_at, d.tour_id LIMIT ?",
+      [deps.now() - ABANDONED_DELETION_MS, max],
+    );
+    for (const r of rows) {
+      if (!room(6)) break;
+      await clearDeletionPage(deps, r.workspace_id, r.tour_id);
+      done += 1;
+    }
+  } catch {
+    console.error("delete: the scheduled continuation of tour deletions could not run; the next run tries again");
+  }
+  return done;
 }

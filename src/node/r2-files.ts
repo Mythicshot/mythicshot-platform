@@ -24,6 +24,7 @@
 // r2Direct (Plan 7a, card U2) is the private bucket's DirectStore: signed upload addresses, one
 // ranged look at what landed, and its removal. get never serves an object that carries a
 // content-encoding label (fetch would decode its body); no route passes on any stored label.
+import type { SafetyPresence } from "../deletion-receipts.ts";
 import { createHash } from "node:crypto";
 import { inspect } from "node:util";
 import { STORED_LABELS, checkDirectKey, checkWantBytes, directPresign, labelsOf, sha256HexOfBase64 } from "../direct.ts";
@@ -127,6 +128,8 @@ export type R2Options = {
    * (and the r2-check marker and probe), the private store never one under p/.
    */
   roleGuard?: boolean;
+  /** Whether the safety copy is set up, for the deletion receipts (src/deletion-receipts.ts); tests only. */
+  presence?: SafetyPresence;
 };
 
 /** The most read of an answer that is not a file: an error, a 404, a listing page or a delete's result. */
@@ -362,11 +365,13 @@ class R2BucketStore implements R2Store {
     return `[R2 ${this.role} store]`;
   }
 
-  async put(key: string, body: Uint8Array, meta: { contentType: string; cacheControl?: string }): Promise<void> {
+  async put(key: string, body: Uint8Array, meta: { contentType: string; cacheControl?: string; metadata?: Readonly<Record<string, string>> }): Promise<void> {
     checkKey(key);
     this.#checkRole(key);
     const headers: Record<string, string> = { "content-type": meta.contentType };
     if (meta.cacheControl !== undefined) headers["cache-control"] = meta.cacheControl;
+    // Custom metadata (a deletion receipt's), as S3 sends it: one x-amz-meta- header each, signed with the rest.
+    for (const [k, v] of Object.entries(meta.metadata ?? {})) if (/^[a-z]{1,16}$/.test(k) && /^[0-9a-f]+$/.test(v)) headers[`x-amz-meta-${k}`] = v;
     const res = await this.#client.send("PUT", this.#bucket, key, [], body, headers);
     if (res.status !== 200) throw await failed(res);
     await discard(res);

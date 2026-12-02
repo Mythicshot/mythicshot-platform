@@ -3,7 +3,9 @@
 // - GET /i/<link id>.png|.jpg and GET /r/<link id>.gif|.mp4: the file itself, with Range;
 // - GET /i/<link id>/download and GET /r/<link id>/download: the same file as an attachment;
 // - GET /i/<link id>/preview and GET /r/<link id>/preview: the item's preview picture;
-// - GET /s/share.css and GET /s/share.js: the pages' stylesheet and script.
+// - GET /s/share.css and GET /s/share.js: the pages' stylesheet and script. Every item's page loads
+//   the script: an MP4's clip plays and pauses with it, and on a page the dashboard opened it shows
+//   "Back to dashboard" (src/back-link.ts).
 // The host gate keeps every one of them to the media address (src/host-gate.ts, rule
 // `media`): the img address when it is set, else the tours address.
 //
@@ -343,7 +345,7 @@ ${HEAD}
 <title>${esc(title)}</title>
 ${viewer === undefined ? previewTags(item, title, origin) : `<link rel="stylesheet" href="${MEDIA_SHARED_CSS_PATH}">`}
 <link rel="stylesheet" href="${SHARE_CSS_PATH}">
-${brandCss}${stamp !== null ? `<link rel="stylesheet" href="${STAMP_CSS_PATH}">\n` : ""}${mp4 ? `<script src="${SHARE_JS_PATH}" defer></script>\n` : ""}${stamp?.own === true ? `<script src="${STAMP_JS_PATH}" defer></script>\n` : ""}</head>
+${brandCss}${stamp !== null ? `<link rel="stylesheet" href="${STAMP_CSS_PATH}">\n` : ""}<script src="${SHARE_JS_PATH}" defer></script>\n${stamp?.own === true ? `<script src="${STAMP_JS_PATH}" defer></script>\n` : ""}</head>
 <body>
 <header class="top">${brandMark(brand)}<span class="who">${esc(item.kind === "image" ? SHARE_TEXT.sharedImage : SHARE_TEXT.sharedClip)}</span></header>
 <main>

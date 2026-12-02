@@ -110,13 +110,15 @@ describe("the monitor's core", () => {
       ["restore-test", "urgent", "ok"],
       ["timer-jobs", "urgent", "ok"],
       ["outgoing-mail", "urgent", "ok"],
+      ["billing-prices", "urgent", "ok"],
+      ["kept-past-time", "urgent", "ok"],
       ["monitor", "urgent", "ok"],
       ["sign-up-digest", "info", "ok"],
     ]);
     expect((await m.result("safety-copy"))?.text).toBe("not set up");
     expect((await m.result("monitor"))?.text).toBe("the monitor ran in full");
     expect(m.sent()).toEqual([]);
-    expect((await m.deps.db.all("SELECT name FROM monitor_history")).length).toBe(6);
+    expect((await m.deps.db.all("SELECT name FROM monitor_history")).length).toBe(8);
     expect(await m.deps.db.first("SELECT last_ran_at, last_ended_at FROM job_run WHERE job = 'monitor'")).toEqual({ last_ran_at: m.now(), last_ended_at: m.now() });
     expect(monitorLines(s)[0]).toBe("Monitor run done.");
   });
@@ -356,6 +358,29 @@ describe("the monitor's core", () => {
 });
 
 describe("urgent mails", () => {
+  it("a group with a silent end (billing-prices) mails its failure once, and its end not at all", async () => {
+    const m = await setup();
+    const sw = switchable();
+    const groups = { [sw.check.name]: { ...sw.groups[sw.check.name], silentEnd: true } };
+    const run = () => m.run({ checks: [sw.check], groups });
+    await run();
+    sw.set(true);
+    m.tick(HOUR);
+    await run();
+    expect(m.subjects()).toEqual(["down"]);
+    sw.set(false);
+    for (let i = 0; i < 5; i++) {
+      m.tick(HOUR);
+      await run();
+    }
+    expect(m.subjects()).toEqual(["down"]);
+    // A new failure later is a new incident, mailed at once.
+    sw.set(true);
+    m.tick(HOUR);
+    await run();
+    expect(m.subjects()).toEqual(["down", "down"]);
+  });
+
   it("mails a failure at once, again at most once per 24 hours while it lasts, and once when it is over (after two passing runs)", async () => {
     const m = await setup();
     const sw = switchable();
@@ -610,9 +635,9 @@ describe("the safety copy checks", () => {
 
   it("back to normal waits for today's restore test on both sides", async () => {
     const m = await setup({ checks: SAFETY });
-    await m.putStatus(status({ at: m.now(), held: ["public"], suspicious: [{ side: "public", why: "held", count: 40 }] }));
+    await m.putStatus(status({ at: m.now(), suspicious: [{ side: "public", why: "empty-live-listing" }] }));
     await m.run();
-    expect(m.sent()[0].text).toBe("The copy program is holding back the public side and deletes nothing there until someone looks.\n");
+    expect(m.sent()[0].text).toBe("The copy program found something suspicious and is waiting for a look: public side: an empty listing where files were expected.\n");
     m.at(MONDAY + DAY + HOUR);
     const tuesday = day(m.now());
     for (let i = 0; i < 3; i++) {
@@ -630,13 +655,11 @@ describe("the safety copy checks", () => {
     const cases: [Partial<StatusOpts>, string][] = [
       [{ outcome: "misconfigured" }, "The copy program is refusing to run because one of its storage settings does not match its setup."],
       [{ outcome: "error" }, "The copy program's last run ended with an error."],
-      [{ held: ["private", "public"] }, "The copy program is holding back the private and the public side and deletes nothing there until someone looks."],
       [
         { suspicious: [{ side: "public", why: "empty-live-listing" }, { why: "fresh-state" }, { side: "private", why: "side-object-missing" }] },
         "The copy program found something suspicious and is waiting for a look: public side: an empty listing where files were expected; its saved position was lost; private side: its record for a side is missing.",
       ],
       [{ suspicious: [{ why: "<b>new-code</b>" }] }, "The copy program found something suspicious and is waiting for a look: something it did not expect."],
-      [{ held: ["private"], suspicious: [{ side: "private", why: "held", since: "2026-11-20", count: 12 }] }, "The copy program is holding back the private side and deletes nothing there until someone looks."],
       [{ failedRunsInARow: 3 }, "The copy program's last 3 runs failed."],
     ];
     for (const [o, line] of cases) {
@@ -645,6 +668,14 @@ describe("the safety copy checks", () => {
       await m.run();
       expect(await m.result("safety-copy"), line).toEqual({ result: "failed", text: line, level: "urgent" });
       expect(m.sent(), line).toEqual([{ to: OPS, subject: NEEDS_LOOK, text: line + "\n" }]);
+    }
+    // A held side is no failure and no mail any more (the owner's decision of 2026-12-01): a warning.
+    for (const o of [{ held: ["private", "public"] }, { held: ["private"], suspicious: [{ side: "private", why: "held", since: "2026-11-20", count: 12 }] }] as Partial<StatusOpts>[]) {
+      const h = await setup({ checks: SAFETY });
+      await h.putStatus(status({ at: h.now(), ...o }));
+      await h.run();
+      expect((await h.result("safety-copy"))?.result).toBe("warning");
+      expect(h.sent()).toEqual([]);
     }
     const m = await setup({ checks: SAFETY });
     await m.putStatus(status({ at: m.now(), failedRunsInARow: 2, outcome: "busy" }));

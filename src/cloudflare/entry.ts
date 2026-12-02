@@ -1,8 +1,8 @@
+import { BufferedLog, MarkerPresence, ReceiptedDirect, ReceiptedObjects, withReceipts } from "../deletion-receipts.ts";
 import { createApp } from "../app.ts";
 import { AssetStatics } from "./statics.ts";
 import { billingFromSettings, type BillingSettings } from "../billing-rules.ts";
 import { billingAddressProblem } from "../billing.ts";
-import { billingAfterCheck, checkPrice, priceCheckOf, priceProblem, takePriceWarnings, type PriceCheck } from "../billing.ts";
 import { stripeOverFetch } from "../stripe.ts";
 import { mediaLimitsProblem } from "../limits.ts";
 import { SUBREQUEST_BUDGET, withBudget } from "../budget.ts";
@@ -17,7 +17,8 @@ import { runTick, type JobRunner, type RunnerContext, type TickResult } from "..
 import { setClientAddress } from "../client.ts";
 import { creditLineSetting } from "../credit.ts";
 import { embeddingSetting } from "../embed.ts";
-import { SOURCE_URL_DEFAULT, downloadUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
+import { signupNextUrlSetting, signupSetting } from "../signup.ts";
+import { SOURCE_URL_DEFAULT, downloadUrlSetting, helpUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
 import { DEFAULT_LIFETIMES, LIFETIME_SETTINGS, lifetimesSetting, sameLifetimes, type LifetimeSetting } from "../lifetimes.ts";
 import { HOST_ROLES, hostSettingsFrom, normaliseHost, resolveHosts, settingOf, type Hosts, type HostsResult } from "../hosts.ts";
 import { DEFER_FAILED, type Config, type Deps } from "../ports.ts";
@@ -34,16 +35,20 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * or SITE_HOST, a var only a one-address install that wants sign-in links adds, or
  * IMG_HOST, the optional third address an install with two addresses may add, or
  * DOWNLOAD_URL, the address of the desktop app's download page an install may add, or
+ * HELP_URL, the address of the site's help page for the account menu's Help item, or
  * HOME_URL, the site's home page the brand links to, which an install may add, or
  * SOURCE_URL, the address of the copy's source code the pages' source line links to, or
  * CREDIT_LINE, which an install sets to off to show no "Made with Mythicshot" line, or
  * EMBEDDING, which an install sets to on to let tours be shown inside other websites, or
+ * SIGNUP, which an install sets to open to let anyone make an account, with SIGNUP_DAILY_LIMIT and
+ * SIGNUP_NEXT_URL, or
  * the three sign-in lifetimes, SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and
  * CONNECTION_MAX_DAYS (src/lifetimes.ts), which an install may add to change a default, nor
- * the four billing settings (src/billing-rules.ts): STRIPE_API_KEY and STRIPE_WEBHOOK_SECRET
- * as secrets, STRIPE_PRICE_ID and STRIPE_PUBLISHABLE_KEY as vars, only on an install that bills,
- * and the optional fifth, STRIPE_PRICE_ID_YEARLY, a var, only on one that also sells the yearly price,
- * and the optional sixth, STRIPE_PRICE_ID_PERSONAL, a var, only on one that also sells the Personal plan.
+ * the three billing settings (src/billing-rules.ts): STRIPE_API_KEY and STRIPE_WEBHOOK_SECRET
+ * as secrets and STRIPE_PUBLISHABLE_KEY as a var, only on an install that bills, and the three
+ * optional price overrides, STRIPE_PRICE_ID, STRIPE_PRICE_ID_YEARLY and STRIPE_PRICE_ID_PERSONAL,
+ * vars, only on one that names its prices instead of finding them by their lookup keys, and the
+ * optional STRIPE_PLANS, a var, the list of the plans sold.
  * Nor the mail settings (src/cloudflare/mail.ts): MAIL_MODE, MAIL_FROM, SMTP_HOST, SMTP_PORT and
  * SMTP_USER as vars and SMTP_PASSWORD as a secret, and the optional second server's SMTP2_HOST,
  * SMTP2_PORT and SMTP2_USER as vars and SMTP2_PASSWORD as a secret, only on an install that mails.
@@ -56,7 +61,7 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * exactly `on` lets an install with the four hand out those addresses (src/media-direct.ts); unset,
  * empty or off is off, and any other value is off with its one line, said once per isolate.
  */
-type WorkerEnv = WorkerMailEnv & Env & { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown; OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; DIRECT_UPLOADS?: unknown; EMBEDDING?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = WorkerMailEnv & Env & { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown; OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; SUPPORT_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HELP_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; DIRECT_UPLOADS?: unknown; EMBEDDING?: unknown; SIGNUP?: unknown; SIGNUP_DAILY_LIMIT?: unknown; SIGNUP_NEXT_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -142,8 +147,12 @@ export function depsFromEnv(
 ): Deps {
   const siteHost = siteHostFromWorkerEnv(env, hosts);
   const inviteContact = inviteContactFromWorkerEnv(env);
+  // Who to write to (the deletion notice), passed on as written: the mail checks it.
+  const supportContact = typeof env.SUPPORT_CONTACT === "string" && env.SUPPORT_CONTACT.trim() !== "" ? env.SUPPORT_CONTACT.trim() : null;
   // A var that is not text, or not a usable address, is left out (downloadUrlSetting).
   const downloadUrl = downloadUrlSetting(env.DOWNLOAD_URL).url;
+  // The site's help page: a var that is not text, or not a usable address, is left out (helpUrlSetting).
+  const helpUrl = helpUrlSetting(env.HELP_URL).url;
   // The site's home page: a var that is not text, or not a usable address, is left out (homeUrlSetting).
   const homeUrl = homeUrlSetting(env.HOME_URL).url;
   // The source line's address: the default unless the var names another usable one. The fetch
@@ -164,13 +173,19 @@ export function depsFromEnv(
     ...(storageAllowanceBytes === null ? {} : { storageAllowanceBytes }),
     ...(siteHost === null ? {} : { siteHost }),
     ...(inviteContact === null ? {} : { inviteContact }),
+    ...(supportContact === null ? {} : { supportContact }),
     ...(downloadUrl === null ? {} : { downloadUrl }),
+    ...(helpUrl === null ? {} : { helpUrl }),
     ...(homeUrl === null ? {} : { homeUrl }),
     ...(sourceUrl === null ? {} : { sourceUrl }),
     // The credit line (src/credit.ts): off only with CREDIT_LINE=off.
     ...(creditLineSetting(env.CREDIT_LINE) ? {} : { creditLine: false as const }),
     // Embedding (src/embed.ts): on only with EMBEDDING=on; a var that is not that text is off.
     ...(embeddingSetting(env.EMBEDDING).on ? { embedding: true as const } : {}),
+    // Open sign-up (src/signup.ts): only with SIGNUP=open; a var that is not that text is invite-only.
+    ...signupConfigOf(env),
+    // Where a new account made by sign-up lands once (src/signup.ts): only a usable address.
+    ...(signupNextUrlSetting(env.SIGNUP_NEXT_URL).url === null ? {} : { signupNextUrl: signupNextUrlSetting(env.SIGNUP_NEXT_URL).url as string }),
     // Uploads straight to storage (src/media-direct.ts): on only with DIRECT_UPLOADS=on exactly.
     ...(directUploadsFromWorkerEnv(env) ? { directUploads: true as const } : {}),
     ...(sameLifetimes(lifetimes, DEFAULT_LIFETIMES) ? {} : { lifetimes }),
@@ -183,30 +198,77 @@ export function depsFromEnv(
   const options = ctx === undefined || mailOptions.boundMs !== undefined ? mailOptions : { ...mailOptions, boundMs: requestMailBound(limits) };
   const mail = mailFromWorkerEnv(env, config, options).mailer;
   const signing = directSigningFromWorkerEnv(env);
-  return {
+  // Every delete is noted for a deletion receipt, written once at the end of the invocation, for the
+  // safety copy (src/deletion-receipts.ts): a request's, with the work it deferred, by the fetch handler
+  // (INVOCATIONS); a run without a context (a scheduled one) by flushReceipts, its logs kept in PENDING_LOGS.
+  const log: BufferedLog = new BufferedLog(new R2FileStore(env.DRAFTS), WORKER_PRESENCE, undefined, ctx === undefined ? () => void PENDING_LOGS.add(log) : undefined);
+  const stores = withReceipts(new R2FileStore(env.DRAFTS), new R2FileStore(env.PUB), log);
+  const deferred = new Set<Promise<unknown>>();
+  const deps: Deps = {
     db: new D1Db(env.DB),
-    drafts: new R2FileStore(env.DRAFTS),
-    pub: new R2FileStore(env.PUB),
+    drafts: stores.drafts,
+    pub: stores.pub,
     config,
     now: () => Date.now(),
     ...(mail === null ? {} : { mail }),
     ...(billing === null ? {} : { stripe: stripeOverFetch(billing.apiKey) }),
     // Uploads straight to the private bucket (Plan 7a): signing only with all four signing settings; images and clips use it (src/media-direct.ts).
-    ...(signing === null ? {} : { direct: new R2DirectStore(env.DRAFTS, signing) }),
+    ...(signing === null ? {} : { direct: new ReceiptedDirect(new R2DirectStore(env.DRAFTS, signing), log) }),
     // Looking at and removing objects under a direct key needs only the binding: always there, so the
     // clean-up and every removal of a handed-out address go on whatever the signing settings say.
-    directObjects: new R2DirectObjects(env.DRAFTS),
+    directObjects: new ReceiptedObjects(new R2DirectObjects(env.DRAFTS), log),
     // The app's own static files (src/cloudflare/statics.ts): the clip editor's worker, through the ASSETS binding.
     ...(env.ASSETS === undefined ? {} : { statics: new AssetStatics(env.ASSETS) }),
     ...(ctx === undefined
       ? {}
       : {
           defer: (work: Promise<unknown>) => {
-            // What the runtime waits for never rejects, and nothing of a failure is written.
-            ctx.waitUntil(Promise.resolve(work).catch(() => console.error(DEFER_FAILED)));
+            // What the runtime waits for never rejects, and nothing of a failure is written. The
+            // request's one receipt waits for every piece of it (INVOCATIONS).
+            const p: Promise<unknown> = Promise.resolve(work).catch(() => console.error(DEFER_FAILED));
+            deferred.add(p);
+            void p.finally(() => deferred.delete(p));
+            ctx.waitUntil(p);
           },
         }),
   };
+  INVOCATIONS.set(deps, {
+    log,
+    settle: async () => {
+      while (deferred.size > 0) await Promise.all([...deferred]);
+    },
+  });
+  return deps;
+}
+
+/** Each request's deps: its own receipt log, and a wait for the work it deferred (fetch flushes once). */
+const INVOCATIONS = new WeakMap<Deps, { log: BufferedLog; settle: () => Promise<void> }>();
+
+/** Writes the one deletion receipt of a request, once its answer and every piece of work it deferred have ended; never throws. */
+export async function flushRequestReceipts(deps: Deps): Promise<void> {
+  const inv = INVOCATIONS.get(deps);
+  if (inv === undefined) return;
+  try {
+    await inv.settle();
+  } finally {
+    await inv.log.flush();
+  }
+}
+
+/** Whether the safety copy is set up, looked at once an hour at most per isolate (src/deletion-receipts.ts). */
+const WORKER_PRESENCE = new MarkerPresence();
+/** The receipt logs of this isolate's runs without a context (the scheduled ones) not flushed yet. */
+const PENDING_LOGS = new Set<BufferedLog>();
+
+/**
+ * Writes the gathered deletion receipts of the scheduled runs (one per deps that deleted anything);
+ * never throws. A log's keys are pushed before it is added here, so keys noted during a flush wait
+ * for the next one, never lost.
+ */
+export async function flushReceipts(): Promise<void> {
+  const logs = [...PENDING_LOGS];
+  PENDING_LOGS.clear();
+  await Promise.all(logs.map((l) => l.flush()));
 }
 
 /** Whether this isolate has said the line for signing settings that cannot be used. */
@@ -239,8 +301,8 @@ export function sourceUrlFromWorkerEnv(env: { SOURCE_URL?: unknown }): ReturnTyp
   return sourceUrlSetting(env.SOURCE_URL);
 }
 
-/** The billing settings from the Worker's secrets and vars (billingFromSettings): all four, or billing is off; and the optional yearly and Personal prices beside them. */
-export function billingFromWorkerEnv(env: { STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown }): ReturnType<typeof billingFromSettings> {
+/** The billing settings from the Worker's secrets and vars (billingFromSettings): all three, or billing is off; and the optional price overrides beside them. */
+export function billingFromWorkerEnv(env: { STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; STRIPE_PLANS?: unknown }): ReturnType<typeof billingFromSettings> {
   return billingFromSettings({
     STRIPE_API_KEY: env.STRIPE_API_KEY,
     STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET,
@@ -248,22 +310,26 @@ export function billingFromWorkerEnv(env: { STRIPE_API_KEY?: unknown; STRIPE_WEB
     STRIPE_PUBLISHABLE_KEY: env.STRIPE_PUBLISHABLE_KEY,
     STRIPE_PRICE_ID_YEARLY: env.STRIPE_PRICE_ID_YEARLY,
     STRIPE_PRICE_ID_PERSONAL: env.STRIPE_PRICE_ID_PERSONAL,
+    STRIPE_PLANS: env.STRIPE_PLANS,
   });
 }
 
-/** The price check of this isolate (src/billing.ts, checkPrice): asked on the first request with billing on, then kept. */
-function checkedPrice(deps: Deps): Promise<PriceCheck> {
-  if (!deps.config.billing) return Promise.resolve("not_checked");
-  const known = priceCheckOf(deps.config);
-  return known === "not_checked" ? checkPrice(deps) : Promise.resolve(known);
-}
-
+/** Whether this isolate has said the line for a HELP_URL that cannot be used. */
+let helpSaid = false;
 /** Whether this isolate has said the line for a DOWNLOAD_URL that cannot be used. */
 let downloadSaid = false;
 /** Whether this isolate has said the line for a HOME_URL that cannot be used. */
 let homeSaid = false;
 /** Whether this isolate has said the line for an EMBEDDING that is neither on nor off. */
 let embeddingSaid = false;
+/** Whether this isolate has said the lines for open sign-up's settings that cannot be used. */
+let signupSaid = false;
+
+/** The config's open sign-up key from the Worker's vars, or nothing on an invite-only site. */
+function signupConfigOf(env: { SIGNUP?: unknown; SIGNUP_DAILY_LIMIT?: unknown }): { signup?: { dailyLimit: number } } {
+  const read = signupSetting(env.SIGNUP, env.SIGNUP_DAILY_LIMIT);
+  return read.signup === null ? {} : { signup: read.signup };
+}
 /** Whether this isolate has said the lines for the sign-in lifetimes that cannot be used. */
 let lifetimesSaid = false;
 /** Whether this isolate has said the lines for mail settings that cannot be used. */
@@ -485,7 +551,13 @@ export default {
       return;
     }
     const scheduled = (controller as { scheduledTime?: unknown } | undefined)?.scheduledTime;
-    const r = await scheduledTick(env, typeof scheduled === "number" && Number.isFinite(scheduled) ? scheduled : undefined);
+    let r: Awaited<ReturnType<typeof scheduledTick>>;
+    try {
+      r = await scheduledTick(env, typeof scheduled === "number" && Number.isFinite(scheduled) ? scheduled : undefined);
+    } finally {
+      // What the run deleted, in its deletion receipts (src/deletion-receipts.ts).
+      await flushReceipts();
+    }
     if (!r.ready || r.ran.some((x) => x.outcome === "failed")) throw new Error(TICK_FAILED);
   },
   fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response> {
@@ -531,6 +603,15 @@ export default {
         console.error(download.problem);
       }
     }
+    // Nor does a help page that cannot be used: the account menu shows no Help item, and its one fixed
+    // line, which holds no value, is written once for the life of the isolate.
+    if (!helpSaid) {
+      const help = helpUrlSetting(env.HELP_URL);
+      if (help.problem !== null) {
+        helpSaid = true;
+        console.error(help.problem);
+      }
+    }
     // Nor does a home page that cannot be used: the logo is no link, and its one fixed
     // line, which holds no value, is written once for the life of the isolate.
     if (!homeSaid) {
@@ -548,6 +629,15 @@ export default {
         embeddingSaid = true;
         console.error(embedding.problem);
       }
+    }
+    // Nor does a SIGNUP that is neither invite nor open (the site stays invite-only), or a
+    // SIGNUP_DAILY_LIMIT that cannot be used (200): each one fixed line, which holds no value, is
+    // written once for the life of the isolate.
+    if (!signupSaid) {
+      signupSaid = true;
+      for (const line of signupSetting(env.SIGNUP, env.SIGNUP_DAILY_LIMIT).problems) console.error(line);
+      const signupNext = signupNextUrlSetting(env.SIGNUP_NEXT_URL);
+      if (signupNext.problem !== null) console.error(signupNext.problem);
     }
     // Nor do sign-in lifetimes that cannot be used: each is its default, and its one fixed
     // line, which holds no value, is written once for the life of the isolate.
@@ -577,22 +667,17 @@ export default {
       console.error(media);
       return misconfigured();
     }
-    // Without billing, as before: nothing more is asked.
-    if (!deps.config.billing) return withBudget(deps, request.method, async (metered) => createApp(metered).fetch(request, env, ctx));
-    // With billing, Stripe is asked once per isolate, on its first request, for the configured
-    // price: a definite "no such price" closes every path; anything else leaves the site serving.
-    return checkedPrice(deps).then((price) => {
-      const problem = priceProblem(price);
-      if (problem !== null) {
-        console.error(problem);
-        return misconfigured();
-      }
-      // 0.1.76: a price Stripe answers otherwise than the pages state is sold no more, with its
-      // line once per isolate; every other path serves.
-      const billing = deps.config.billing!;
-      for (const line of takePriceWarnings(billing)) console.error(line);
-      deps.config = { ...deps.config, billing: billingAfterCheck(billing) };
-      return withBudget(deps, request.method, async (metered) => createApp(metered).fetch(request, env, ctx));
-    });
+    // With billing on or off, nothing more is asked here: the plans' prices are read from Stripe
+    // when a page or a checkout first needs them (src/billing-prices.ts), kept in this isolate's
+    // memory a short time, so no request waits on Stripe or fails for it before it is needed.
+    // What the request deleted goes in its deletion receipt after the answer (src/deletion-receipts.ts).
+    const answered = withBudget(deps, request.method, async (metered) => createApp(metered).fetch(request, env, ctx));
+    const flush = () => flushRequestReceipts(deps);
+    const flushed = answered.then(flush, flush);
+    if (defers !== undefined) {
+      defers.waitUntil(flushed);
+      return answered;
+    }
+    return flushed.then(() => answered);
   },
 } satisfies ExportedHandler<WorkerEnv>;

@@ -21,15 +21,24 @@
 // - neither a status file nor the marker, ever: "not set up", and no alarm.
 // A single read that fails or finds no file is no alarm by itself (a warning): only a second bad
 // read in a row, or one more than 2 hours after the last good read, is.
+import { overdueRemovalCounts } from "./billing-sweep.ts";
+import { SWEEP_ACTOR } from "./removal-rules.ts";
 import { JOBS, type Job } from "./job-runs.ts";
 import { stateOf } from "./jobs.ts";
 import { ALARM_AT, readMailOutcome } from "./mail-record.ts";
+import { priceMismatches } from "./monitor-digest.ts";
 import {
+  BILLING_PRICE_LINES,
+  priceMismatchLine,
   MAIL_LINES,
   NOT_SET_UP,
   testFailureWords,
   SAFETY_LINES,
   STATUS_UNREADABLE,
+  OVERDUE_LINES,
+  BILLING_REMOVAL_OFF,
+  heldLine,
+  keptPastTimeMail,
   SUSPICION_OTHER,
   SUSPICION_WORDS,
   TIMER_LINES,
@@ -38,7 +47,7 @@ import {
   type FailedSide,
 } from "./monitor-mail.ts";
 import type { Check, CheckContext, Report } from "./monitor.ts";
-import type { FileStore } from "./ports.ts";
+import type { Deps, FileStore } from "./ports.ts";
 
 export const HOUR = 3_600_000;
 export const DAY = 24 * HOUR;
@@ -73,10 +82,32 @@ const OUTCOMES = ["ran", "busy", "misconfigured", "error"] as const;
 export type SideTest = { day: string; step: (typeof STEPS)[number]; at: number; error: string | null; lastPassedDay: string | null };
 /** Something the copy program found suspicious: the side, when it names one, and its code (`why`). A held side is one, with `why` "held". */
 export type Suspicion = { side: Side | null; why: string };
+/** A held side's hold as a v2 status file names it: since when (null when the Worker could not say), and the unaccounted files that tripped it. */
+export type HoldFacts = { since: number | null; files: number };
 export type SafetyStatus = {
   at: number;
-  /** `copies.<side>` is null until a pass of that side has finished. */
-  run: { outcome: (typeof OUTCOMES)[number]; finished: boolean; failed: number; failedRunsInARow: number; held: Side[]; suspicious: Suspicion[]; copies: { private: number | null; public: number | null } };
+  /**
+   * `copies.<side>` is null until a pass of that side has finished. From a v2 file (deletion
+   * receipts): `missing` (this run's missing files, accounted and unaccounted), `holds` and
+   * `overdue` (copies of deleted files past the retention and its margin, null before counted), and
+   * `retentionDays`; all null from a v1 file, which a Worker of before writes.
+   */
+  run: {
+    outcome: (typeof OUTCOMES)[number];
+    finished: boolean;
+    failed: number;
+    failedRunsInARow: number;
+    held: Side[];
+    suspicious: Suspicion[];
+    copies: { private: number | null; public: number | null };
+    missing: Record<Side, { accounted: number; unaccounted: number }> | null;
+    holds: Record<Side, HoldFacts | null> | null;
+    overdue: Record<Side, number | null> | null;
+    retentionDays: number | null;
+    /** v2: accounted markers made on the file's UTC day, by side; and receipts the run dropped unread. */
+    accountedToday: Record<Side, number> | null;
+    receiptsDropped: number | null;
+  };
   /** A side's test is null while none is recorded (a new install, the self-test switched off, a lost state): no test yet, not a failure by itself. */
   tests: Record<Side, SideTest | null>;
 };
@@ -155,11 +186,13 @@ export function parseSafetyStatus(bytes: Uint8Array, now: number): SafetyStatus 
   } catch {
     return null;
   }
-  if (!isObj(v) || !keysAre(v, ["v", "at", "run", "tests"]) || v.v !== 1) return null;
+  if (!isObj(v) || !keysAre(v, ["v", "at", "run", "tests"]) || (v.v !== 1 && v.v !== 2)) return null;
+  const v2 = v.v === 2;
   const at = timeOf(v.at);
   if (at === null || at > now + AHEAD_MS) return null;
   const run = v.run;
-  if (!isObj(run) || !keysAre(run, ["outcome", "finished", "failed", "failedRunsInARow", "held", "suspicious", "copies"])) return null;
+  const RUN_KEYS = ["outcome", "finished", "failed", "failedRunsInARow", "held", "suspicious", "copies"];
+  if (!isObj(run) || !keysAre(run, v2 ? [...RUN_KEYS, "missing", "holds", "overdue", "retentionDays", "accountedToday", "receiptsDropped"] : RUN_KEYS)) return null;
   // A written file never says `busy` (such runs write nothing); it is taken as healthy all the same.
   if (!(OUTCOMES as readonly unknown[]).includes(run.outcome) || typeof run.finished !== "boolean" || !count(run.failed) || !count(run.failedRunsInARow)) return null;
   const held = run.held;
@@ -178,6 +211,39 @@ export function parseSafetyStatus(bytes: Uint8Array, now: number): SafetyStatus 
   const copies = run.copies;
   const copiesOk = (c: unknown) => c === null || count(c);
   if (!isObj(copies) || !keysAre(copies, ["private", "public"]) || !copiesOk(copies.private) || !copiesOk(copies.public)) return null;
+  let missing: SafetyStatus["run"]["missing"] = null;
+  let holds: SafetyStatus["run"]["holds"] = null;
+  let overdue: SafetyStatus["run"]["overdue"] = null;
+  let retentionDays: number | null = null;
+  let accountedToday: Record<Side, number> | null = null;
+  let receiptsDropped: number | null = null;
+  if (v2) {
+    const m = run.missing;
+    const sideMissing = (x: unknown) => isObj(x) && keysAre(x, ["accounted", "unaccounted"]) && count(x.accounted) && count(x.unaccounted);
+    if (!isObj(m) || !keysAre(m, ["private", "public"]) || !sideMissing(m.private) || !sideMissing(m.public)) return null;
+    missing = { private: m.private as { accounted: number; unaccounted: number }, public: m.public as { accounted: number; unaccounted: number } };
+    const h = run.holds;
+    const holdOf = (x: unknown): HoldFacts | null | undefined => {
+      if (x === null) return null;
+      if (!isObj(x) || !keysAre(x, ["since", "files"]) || typeof x.since !== "string" || x.since.length > 40 || !count(x.files)) return undefined;
+      const since = timeOf(x.since);
+      return { since: since !== null && since <= now + AHEAD_MS ? since : null, files: x.files };
+    };
+    if (!isObj(h) || !keysAre(h, ["private", "public"])) return null;
+    const hp = holdOf(h.private);
+    const hq = holdOf(h.public);
+    if (hp === undefined || hq === undefined) return null;
+    holds = { private: hp, public: hq };
+    const o = run.overdue;
+    if (!isObj(o) || !keysAre(o, ["private", "public"]) || !copiesOk(o.private) || !copiesOk(o.public)) return null;
+    overdue = { private: o.private as number | null, public: o.public as number | null };
+    if (!count(run.retentionDays, 3650) || run.retentionDays < 1) return null;
+    retentionDays = run.retentionDays;
+    const t = run.accountedToday;
+    if (!isObj(t) || !keysAre(t, ["private", "public"]) || !count(t.private) || !count(t.public) || !count(run.receiptsDropped)) return null;
+    accountedToday = { private: t.private, public: t.public };
+    receiptsDropped = run.receiptsDropped;
+  }
   const tests = v.tests;
   if (!isObj(tests) || !keysAre(tests, ["private", "public"])) return null;
   const priv = sideTestOf(tests.private, now);
@@ -193,6 +259,12 @@ export function parseSafetyStatus(bytes: Uint8Array, now: number): SafetyStatus 
       held: held as Side[],
       suspicious,
       copies: { private: copies.private as number | null, public: copies.public as number | null },
+      missing,
+      holds,
+      overdue,
+      retentionDays,
+      accountedToday,
+      receiptsDropped,
     },
     tests: { private: priv, public: pub },
   };
@@ -245,12 +317,17 @@ function suspicionWords(x: Suspicion): string {
   return x.side === null ? words : `${x.side} side: ${words}`;
 }
 
-/** The first problem of a readable, fresh status, in the order of the rules, or null. */
+/**
+ * The first problem of a readable, fresh status, in the order of the rules, or null. A held side is
+ * no problem here (the owner's decision of 2026-12-01): the copy program is protecting the copies,
+ * not failing, so it is no urgent mail; the check says it as a warning, the Admin page shows it and
+ * the digest names it once (heldLine, heldNotes). It reaches the operator by mail only if it lasts
+ * until copies outlive the retention (the kept-past-time check).
+ */
 function runProblem(s: SafetyStatus): { line: string; key: string } | null {
   if (s.run.outcome === "misconfigured") return { line: SAFETY_LINES.misconfigured, key: "misconfigured" };
   if (s.run.outcome === "error") return { line: SAFETY_LINES.error, key: "error" };
-  if (s.run.held.length > 0) return { line: SAFETY_LINES.held(s.run.held.join(" and the ")), key: s.run.held.map((side) => `held-${side}`).join(",") };
-  // A held side is listed among the suspicions too (`why` "held"): said by the line above, not again.
+  // A held side is listed among the suspicions too (`why` "held"): no problem (above).
   const found = s.run.suspicious.filter((x) => x.why !== "held");
   if (found.length > 0) {
     const codes = [...new Set(found.map((x) => `suspicious-${SUSPICION_WORDS[x.why] === undefined ? "other" : x.why}${x.side === null ? "" : `-${x.side}`}`))];
@@ -258,6 +335,46 @@ function runProblem(s: SafetyStatus): { line: string; key: string } | null {
   }
   if (s.run.failedRunsInARow >= 3) return { line: SAFETY_LINES.failedRuns(s.run.failedRunsInARow), key: "failed-runs" };
   return null;
+}
+
+/** The held sides of a status with their files, as heldLine takes them. */
+export function holdsOf(s: SafetyStatus): { side: Side; files: number | null }[] {
+  return s.run.held.map((side) => ({ side, files: s.run.holds?.[side]?.files ?? null }));
+}
+
+/**
+ * Notes each held side once per hold: `safety:held:<side>` while it lasts, and for the digest
+ * `safety:heldday:<side>:<day>` (its value the unaccounted files) on the UTC day the monitor first saw
+ * it, which outlives the hold, so the digest of that day names it once (src/monitor-digest.ts) however
+ * long it lasted. A side no longer held is forgotten, so a later hold is a new incident.
+ */
+function heldNotes(ctx: CheckContext, s: SafetyStatus): void {
+  for (const side of SIDES) {
+    const key = `safety:held:${side}`;
+    if (!s.run.held.includes(side)) ctx.notes.delete(key);
+    else if (ctx.notes.get(key) === undefined) {
+      const files = String(s.run.holds?.[side]?.files ?? "");
+      ctx.notes.set(key, files, ctx.now);
+      ctx.notes.set(`safety:heldday:${side}:${utcDay(ctx.now)}`, files, ctx.now);
+    }
+  }
+}
+
+/**
+ * Notes, per side and UTC day, the most accounted markers the copy program reported for that day and
+ * the side's copies (`safety:accounted:<side>:<day>`, "<n>/<copies>"), for the digest's line on a
+ * large deletion on purpose (src/monitor-digest.ts). No mail, no hold: the owner's decision.
+ */
+function accountedNotes(ctx: CheckContext, s: SafetyStatus): void {
+  if (s.run.accountedToday === null) return;
+  const day = utcDay(s.at);
+  for (const side of SIDES) {
+    const n = s.run.accountedToday[side];
+    if (n === 0) continue;
+    const key = `safety:accounted:${side}:${day}`;
+    const before = Number((ctx.notes.get(key)?.value ?? "0/0").split("/")[0]) || 0;
+    if (n > before) ctx.notes.set(key, `${n}/${s.run.copies[side] ?? 0}`, ctx.now);
+  }
 }
 
 /**
@@ -325,6 +442,8 @@ async function readSafety(ctx: CheckContext): Promise<SafetyFacts> {
   if (seen === undefined) ctx.notes.set("safety:seen", "1", ctx.now);
   ctx.notes.set("safety:last", "1", status.at);
   recordPasses(ctx, status);
+  heldNotes(ctx, status);
+  accountedNotes(ctx, status);
   const stale = ctx.now - status.at >= STALE_STATUS_MS;
   return { kind: "status", status, problem: stale ? { line: notReportedLine(status.at), key: "not-reporting" } : runProblem(status) };
 }
@@ -370,7 +489,7 @@ export function passedOn(ctx: CheckContext, side: Side, day: string): boolean {
  */
 export async function forgetSafetyCopy(db: { run(sql: string, params?: (string | number | null)[]): Promise<{ changes: number }> }): Promise<number> {
   const keys = [...SAFETY_NOTES];
-  const r = await db.run(`DELETE FROM monitor_note WHERE key IN (${keys.map(() => "?").join(", ")}) OR key LIKE 'pass:%' OR key LIKE 'lastpass:%'`, keys);
+  const r = await db.run(`DELETE FROM monitor_note WHERE key IN (${keys.map(() => "?").join(", ")}) OR key LIKE 'pass:%' OR key LIKE 'lastpass:%' OR key LIKE 'safety:held%' OR key LIKE 'safety:accounted%'`, keys);
   return r.changes;
 }
 
@@ -384,7 +503,7 @@ function sharedReport(f: SafetyFacts): Report | null {
   return null;
 }
 
-/** safety-copy (urgent): the copy program runs, is set up right, holds nothing back, and reports. */
+/** safety-copy (urgent): the copy program runs, is set up right and reports; a held side is a warning only. */
 export const safetyCopyCheck: Check = {
   name: "safety-copy",
   level: "urgent",
@@ -395,6 +514,8 @@ export const safetyCopyCheck: Check = {
     const shared = sharedReport(f);
     if (shared !== null || f.kind !== "status") return shared!;
     if (f.problem !== null) return { result: "failed", text: f.problem.line, key: f.problem.key };
+    // Held: a warning, no mail (runProblem).
+    if (f.status.run.held.length > 0) return { result: "warning", text: heldLine(holdsOf(f.status)) };
     return { result: "ok", text: SAFETY_LINES.ok(f.status.at) };
   },
 };
@@ -556,5 +677,148 @@ export const outgoingMailCheck: Check = {
   },
 };
 
+/** How far back the billing-prices check looks: under a day, so one difference is mailed once and not again by the next day's reminder. */
+export const PRICE_MISMATCH_WINDOW_MS = 20 * HOUR;
+
+/**
+ * billing-prices (urgent): no price charged differed from what the Subscribe page showed, or from
+ * what was stored for the subscription, in the last PRICE_MISMATCH_WINDOW_MS (billing_price_mismatch
+ * rows, written once per difference). Failed names the first one's workspace and subscription ids
+ * and both amounts; the digest lists them all. Never an address.
+ */
+export const billingPricesCheck: Check = {
+  name: "billing-prices",
+  level: "urgent",
+  intervalMs: HOUR,
+  async run(ctx): Promise<Report> {
+    if (!ctx.billing) return { result: "ok", text: BILLING_PRICE_LINES.off };
+    const found = await priceMismatches(ctx.deps, ctx.now - PRICE_MISMATCH_WINDOW_MS, ctx.now + 1);
+    if (found.length === 0) return { result: "ok", text: BILLING_PRICE_LINES.ok };
+    return { result: "failed", text: BILLING_PRICE_LINES.failed(found.length, priceMismatchLine(found[0])), key: found.map((f) => f.workspace).join(",") };
+  },
+};
+
+/**
+ * The monitor's notices for the Admin page's scheduled jobs card (src/jobs.ts): the held side's
+ * warning, the files kept past their time, and BILLING_REMOVAL off on a site with billing, as the
+ * last run stored them. One read. Only the admin's jobs route asks for it: the one way any of the
+ * monitor's data reaches a page, and only the operator's own words, never an address or a key.
+ */
+export async function monitorNotices(db: Pick<Deps["db"], "first">): Promise<string[]> {
+  const row = await db.first<{ held: string | null; overdue: string | null; off: number | null }>(
+    "SELECT (SELECT m.text FROM monitor_check m WHERE m.name = 'safety-copy' AND m.result = 'warning') AS held," +
+      " (SELECT m.text FROM monitor_check m WHERE m.name = 'kept-past-time' AND m.result = 'failed') AS overdue," +
+      " (SELECT 1 FROM monitor_note n WHERE n.key = 'billing-removal:off') AS off",
+  );
+  if (row === null) return [];
+  return [row.held, row.overdue, row.off === 1 ? BILLING_REMOVAL_OFF : null].filter((x): x is string => typeof x === "string" && x !== "");
+}
+
+/** How far past its time a file may still be there before the kept-past-time check fails. */
+export const OVERDUE_MARGIN_MS = 48 * HOUR;
+
+/** What the kept-past-time check counts, one number per promise the site makes that a file goes by a time. */
+export type Overdue = {
+  /** Copies of deleted files past the retention and its margin, by side (from the copy program's status file). */
+  copies: Record<Side, number>;
+  retentionDays: number | null;
+  /** Published files a re-publish, unpublish or clean-up retired, more than the margin past their delete_after. */
+  retired: number;
+  /** Files of deleted tours still recorded more than the margin after the delete began. */
+  deletedTours: number;
+  /** Draft pictures a replace left for removal, recorded more than the margin ago. */
+  replaced: number;
+  /** Kept versions more than the margin past keep_until. */
+  kept: number;
+  /** Account removals begun more than the margin ago and neither finished nor stopped. */
+  removals: number;
+  /**
+   * With BILLING_REMOVAL on: workspaces more than the margin past the day their content is removed, and
+   * past the day the account is removed completely (src/removal-rules.ts, contentRemovalDayOf and
+   * accountRemovalDayOf), with `billingMore` when more were due than were read. Null with it off.
+   */
+  billing: { content: number; account: number } | null;
+  billingMore?: boolean;
+};
+
+/**
+ * Only promises the site keeps by itself are counted: each of these kinds is cleared by a scheduled
+ * step too (src/scheduled.ts: the published, replaced, tour-deletion and removal housekeeping), so a
+ * count above zero is a step that is not running or a store refusing deletes. Replaced pictures
+ * waiting on a publish of an older draft are left out (they wait on purpose), and so are unfinished
+ * uploads, which only their workspace's next upload clears: no mail for a state the code causes.
+ * The counts: one call for the app's own rows (each count on an index, or on a table the app keeps
+ * small), one more with BILLING_REMOVAL on. No listing of a bucket: the copies come from the copy
+ * program's status file, read once per run for the safety checks.
+ */
+export async function overdueCounts(ctx: CheckContext): Promise<Overdue> {
+  const cut = ctx.now - OVERDUE_MARGIN_MS;
+  const facts = await safetyFacts(ctx);
+  const status = facts.kind === "status" ? facts.status : null;
+  const row = await ctx.deps.db.first<{ retired: number; deleted: number; replaced: number; kept: number; removals: number }>(
+    "SELECT (SELECT count(*) FROM public_object WHERE state = 'retired' AND delete_after < ?) AS retired," +
+      " (SELECT count(*) FROM deleted_object d JOIN tour_deletion t ON t.tour_id = d.tour_id WHERE t.created_at < ?) AS deleted," +
+      " (SELECT count(*) FROM replaced_object r WHERE r.created_at < ? AND NOT EXISTS (SELECT 1 FROM publish_job j WHERE j.tour_id = r.tour_id AND j.draft_version < r.draft_version)) AS replaced," +
+      " (SELECT count(*) FROM kept_version WHERE keep_until < ?) AS kept," +
+      " (SELECT count(*) FROM account_removal WHERE created_at < ? AND stopped_at IS NULL AND started_by <> '" + SWEEP_ACTOR + "') AS removals",
+    [cut, cut, cut, cut, cut],
+  );
+  let billing: { content: number; account: number } | null = null;
+  let billingMore = false;
+  if (ctx.billingRemoval === true && ctx.billing) {
+    const b = await overdueRemovalCounts(ctx.deps, OVERDUE_MARGIN_MS);
+    billing = { content: b.content, account: b.account };
+    billingMore = b.more;
+  }
+  return {
+    copies: { private: status?.run.overdue?.private ?? 0, public: status?.run.overdue?.public ?? 0 },
+    retentionDays: status?.run.retentionDays ?? null,
+    retired: row?.retired ?? 0,
+    deletedTours: row?.deleted ?? 0,
+    replaced: row?.replaced ?? 0,
+    kept: row?.kept ?? 0,
+    removals: row?.removals ?? 0,
+    billing,
+    billingMore,
+  };
+}
+
+/** The overdue counts as the mail's lines, each with its key: only those above zero. */
+export function overdueItems(o: Overdue): { key: string; line: string }[] {
+  const out: { key: string; line: string }[] = [];
+  for (const side of SIDES) if (o.copies[side] > 0) out.push({ key: `copies-${side}`, line: OVERDUE_LINES.copies(o.copies[side], side, o.retentionDays) });
+  if (o.retired > 0) out.push({ key: "retired", line: OVERDUE_LINES.retired(o.retired) });
+  if (o.deletedTours > 0) out.push({ key: "deleted-tours", line: OVERDUE_LINES.deletedTours(o.deletedTours) });
+  if (o.replaced > 0) out.push({ key: "replaced", line: OVERDUE_LINES.replaced(o.replaced) });
+  if (o.kept > 0) out.push({ key: "kept", line: OVERDUE_LINES.kept(o.kept) });
+  if (o.removals > 0) out.push({ key: "removals", line: OVERDUE_LINES.removals(o.removals) });
+  if (o.billing !== null && o.billing.content > 0) out.push({ key: "content-removal", line: OVERDUE_LINES.contentRemoval(o.billing.content, o.billingMore === true) });
+  if (o.billing !== null && o.billing.account > 0) out.push({ key: "account-removal", line: OVERDUE_LINES.accountRemoval(o.billing.account, o.billingMore === true) });
+  return out;
+}
+
+/**
+ * kept-past-time (urgent, its own group): no file the site promises to remove by a time is still
+ * there more than OVERDUE_MARGIN_MS past it (the owner's addition of 2026-12-01). Mailed once when it
+ * first fails, again at most once a week while it lasts, never when it clears (ALERT_GROUPS.overdue).
+ * Counts only, never a key, a workspace or an address.
+ */
+export const keptPastTimeCheck: Check = {
+  name: "kept-past-time",
+  level: "urgent",
+  intervalMs: HOUR,
+  group: "overdue",
+  async run(ctx): Promise<Report> {
+    // The Admin page says BILLING_REMOVAL is off from this note (src/jobs.ts, jobsView); only the monitor knows the setting.
+    if (ctx.billing && ctx.billingRemoval === false) {
+      if (ctx.notes.get("billing-removal:off") === undefined) ctx.notes.set("billing-removal:off", "1", ctx.now);
+    } else if (ctx.billingRemoval !== undefined) ctx.notes.delete("billing-removal:off");
+    const items = overdueItems(await overdueCounts(ctx));
+    if (items.length === 0) return { result: "ok", text: ctx.billingRemoval === false && ctx.billing ? OVERDUE_LINES.okBillingOff : OVERDUE_LINES.ok };
+    const mail = keptPastTimeMail(items.map((i) => i.line));
+    return { result: "failed", text: items.map((i) => i.line).join(" "), mail, key: items.map((i) => i.key).join(",") };
+  },
+};
+
 /** The checks of round 1 that run before the mails; the sign-up digest and the monitor's own check are the monitor's (src/monitor.ts). */
-export const ROUND_ONE_CHECKS: readonly Check[] = [safetyCopyCheck, restoreTestCheck, timerJobsCheck, outgoingMailCheck];
+export const ROUND_ONE_CHECKS: readonly Check[] = [safetyCopyCheck, restoreTestCheck, timerJobsCheck, outgoingMailCheck, billingPricesCheck, keptPastTimeCheck];

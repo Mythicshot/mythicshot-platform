@@ -9,7 +9,7 @@ import { BILLING_PATHS, missingAllowsRemoval } from "../src/billing.ts";
 import { billingFromSettings } from "../src/billing-rules.ts";
 import type { Deps } from "../src/ports.ts";
 import { clone, fixtures, send, uploadTour, type Json } from "./bundle.ts";
-import { FakeStripe, eventOf, notify, sessionOf, CS, SECRET, withBilling } from "./fake-stripe.ts";
+import { FakeStripe, eventOf, notify, sessionOf, CS, SECRET, withBilling, checkoutBody } from "./fake-stripe.ts";
 
 const T0 = 1_800_000_000_000;
 const DAY = 86_400_000;
@@ -30,7 +30,7 @@ async function site() {
 }
 const row = (deps: Deps, id: string) => deps.db.first<Json>("SELECT * FROM workspace WHERE id = ?", [id]);
 const h = async (deps: Deps, userId: string) => (await sessionOf(deps, userId)).headers;
-const checkout = async (deps: Deps, userId: string) => send(deps, "POST", BILLING_PATHS.checkout, { headers: await h(deps, userId) });
+const checkout = async (deps: Deps, userId: string) => send(deps, "POST", BILLING_PATHS.checkout, { headers: { ...(await h(deps, userId)), "content-type": "application/json" }, body: checkoutBody("monthly") });
 
 async function subscribed(s: Awaited<ReturnType<typeof site>>, ws: string, userId: string, customer: string, sub: string) {
   expect((await checkout(s.deps, userId)).status).toBe(200);
@@ -167,13 +167,15 @@ describe("N4, N5: the settings", () => {
     }
   });
 
-  it("one, two or three of the four settings stop the start, naming the missing ones; none is off, all four on", () => {
+  it("one or two of the three settings stop the start, naming the missing ones; none is off, all three on", () => {
     expect(billingFromSettings({})).toEqual({ ok: true, billing: null });
-    const names = Object.keys(all) as (keyof typeof all)[];
-    for (let n = 1; n <= 3; n++) {
-      for (let start = 0; start < 4; start++) {
-        const present = names.filter((_, i) => (i - start + 4) % 4 < n);
-        const r = billingFromSettings(Object.fromEntries(present.map((k) => [k, all[k]])));
+    const { STRIPE_PRICE_ID: _named, ...three } = all;
+    expect(billingFromSettings(three).ok).toBe(true);
+    const names = Object.keys(three) as (keyof typeof three)[];
+    for (let n = 1; n <= 2; n++) {
+      for (let start = 0; start < 3; start++) {
+        const present = names.filter((_, i) => (i - start + 3) % 3 < n);
+        const r = billingFromSettings(Object.fromEntries(present.map((k) => [k, three[k]])));
         expect(r.ok, present.join(",")).toBe(false);
         if (r.ok) continue;
         for (const k of names) expect(r.problem.includes(k), `${present.join(",")}: ${k}`).toBe(!present.includes(k));

@@ -33,6 +33,7 @@ import type { Hono } from "hono";
 import { beforeAccountsToo, noDisabledAccount } from "./accounts.ts";
 import { NO_CREDIT, beforeCreditLineToo, creditFor, creditOf, creditSql, type Credit } from "./credit.ts";
 import { linksUpSql } from "./removal-rules.ts";
+import { trialEndToo } from "./billing-rules.ts";
 import { brandLabel, brandLevels, brandLogoPath, brandFor, brandOf, brandSql, type Brand } from "./workspace-brand.ts";
 import type { BrandLevel } from "./brand-db.ts";
 import type { Autoplay, Box, Card, EndCard, Link, Note, Point, Theme, Zoom } from "./manifest.ts";
@@ -554,10 +555,13 @@ export function pageRoutes(app: Hono, deps: Deps, restricted?: RestrictedAnswer)
       // A database migration 0031 has not reached: the same lookup without the switch (beforeCreditLineToo);
       // one 0032 has not reached: the same lookup without the brand; one 0033 has not reached:
       // without the own stamp (brandLevels).
+      // A database migration 0044 has not reached has no trial end of its own: the same again without it (trialEndToo).
       () =>
-        beforeCreditLineToo(
-          () => brandLevels((level) => deps.db.first<Row>(pageSql(deps.config, true, level) + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug])),
-          () => deps.db.first<Row>(pageSql(deps.config, false) + linksUpSql(deps.config, "t.workspace_id", deps.now()), [slug]),
+        trialEndToo((withEnd) =>
+          beforeCreditLineToo(
+            () => brandLevels((level) => deps.db.first<Row>(pageSql(deps.config, true, level) + linksUpSql(deps.config, "t.workspace_id", deps.now(), withEnd), [slug])),
+            () => deps.db.first<Row>(pageSql(deps.config, false) + linksUpSql(deps.config, "t.workspace_id", deps.now(), withEnd), [slug]),
+          ),
         ),
       () => deps.db.first<{ data: string }>(PAGE_SQL_BEFORE_ACCOUNTS, [slug]),
     );

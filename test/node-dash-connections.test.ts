@@ -366,7 +366,8 @@ describe("the Connections page: the welcome of a new account (invite mockup 7)",
     const PAGE = "https://downloads.example.com/mythicshot/";
     const withUrl = (url: unknown): Answer => ({ status: 200, json: { ...(session as { json: Record<string, unknown> }).json, download_url: url } });
     // The source line at the foot of every page is left out (test/source-link.test.ts).
-    const outside = (tab: Tab) => tab.doc.root.all().filter((e) => e.tagName === "a" && !(e.getAttribute("href") ?? "").startsWith("/") && !inSourceLine(e));
+    // So is the bar's account menu's Help link, without an href as no HELP_URL is set here (test/node-dash-menu.test.ts).
+    const outside = (tab: Tab) => tab.doc.root.all().filter((e) => e.tagName === "a" && !(e.getAttribute("href") ?? "").startsWith("/") && !inSourceLine(e) && !(e.id === "dash-menu-help" && !e.hasAttribute("href")));
     const tab = openPage(answers({ "GET /api/v1/session": withUrl(PAGE), "GET /api/v1/tokens": list([]), "GET /api/v1/usage": usage() }));
     await tab.settle();
     const welcome = tab.$("connections-welcome");
@@ -1507,5 +1508,49 @@ describe("the Connections page: when a connection expires (Plan 2j)", () => {
     await tab.settle();
     const laptop = rows(tab).find((r) => nameOf(r).textContent === "Laptop")!;
     expect(expiryLines(laptop)).toEqual([`Expired ${shown(NOW - 2 * DAY)}. Sign in again from Mythicshot.`]);
+  });
+});
+
+describe("the Connections page: the limit on connected computers", () => {
+  const AT_LIMIT = "This workspace has reached the most computers its plan allows, counting any still connecting. Disconnect one below before you connect another.";
+  const REFUSED = "This workspace has reached the most computers its plan allows, counting any that are still connecting. Disconnect one below, or wait a minute, then press Continue again. The code works until it expires. If this computer is already in the list, disconnect its old entry first.";
+  const withCount = (connected: number, limit: number | null, held = 0): Answer => ({ status: 200, json: { tokens: MOCKUP, computers: { connected, held, limit } } });
+
+  it("shows how many computers are connected of the plan's limit, and those still connecting, and nothing more under it", async () => {
+    const tab = openPage(standard({ "GET /api/v1/tokens": withCount(2, 3) }));
+    await tab.settle();
+    expect([tab.$("connect-count").shown, tab.$("connect-count").textContent]).toEqual([true, "2 of 3 computers connected"]);
+    expect(tab.$("connect-full").shown).toBe(false);
+    const held = openPage(standard({ "GET /api/v1/tokens": withCount(1, 3, 1) }));
+    await held.settle();
+    expect([held.$("connect-count").textContent, held.$("connect-full").shown]).toEqual(["1 of 3 computers connected, 1 still connecting", false]);
+  });
+
+  it("at the limit, counting those still connecting, says so before a code is typed; Continue still works, as the server decides", async () => {
+    for (const [connected, held, line] of [[3, 0, "3 of 3 computers connected"], [2, 1, "2 of 3 computers connected, 1 still connecting"], [5, 0, "5 of 3 computers connected"], [1, 2, "1 of 3 computers connected, 2 still connecting"]] as const) {
+      const tab = openPage(standard({ "GET /api/v1/tokens": withCount(connected, 3, held) }));
+      await tab.settle();
+      expect([tab.$("connect-count").textContent, tab.$("connect-full").shown, tab.$("connect-full").textContent], line).toEqual([line, true, AT_LIMIT]);
+      expect(tab.$("connect-go").disabled).toBe(false);
+    }
+  });
+
+  it("a site or workspace with no limit, or an answer without whole numbers, shows neither line", async () => {
+    for (const answer of [withCount(4, null), list(MOCKUP), { status: 200, json: { tokens: MOCKUP, computers: { connected: "3", held: 0, limit: 3 } } } as Answer, { status: 200, json: { tokens: MOCKUP, computers: { connected: 3, held: -1, limit: 3 } } } as Answer]) {
+      const tab = openPage(standard({ "GET /api/v1/tokens": answer }));
+      await tab.settle();
+      expect([tab.$("connect-count").shown, tab.$("connect-full").shown]).toEqual([false, false]);
+    }
+  });
+
+  it("a confirm refused for the limit closes the question, keeps the code in the field, says what to do, and reads the list again", async () => {
+    const tab = await lookedUp(standard({ [LOOKUP]: found(), "POST /api/v1/connect/confirm": { status: 409, json: { error: "connection_limit", detail: "…", limit: 3 } }, "GET /api/v1/tokens": withCount(3, 3) }));
+    tab.$("confirm-go").click();
+    await tab.settle();
+    expect(tab.$("confirm-dialog").shown).toBe(false);
+    expect([tab.$("connect-message").shown, tab.$("connect-message").textContent, tab.$("connect-code").value]).toEqual([true, REFUSED, "K7QM-2HXD"]);
+    expect(tab.$("connect-note").shown).toBe(false);
+    expect(tab.doc.activeElement?.id).toBe("connect-code");
+    expect(of(tab, "GET", "/api/v1/tokens")).toHaveLength(2);
   });
 });

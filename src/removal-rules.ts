@@ -29,18 +29,41 @@
 // - removal (removalDue): all three warnings recorded as accepted for THIS removal day and THIS
 //   address, the first at least 29 days and the last at least 20 hours before now, the day the
 //   last one named reached, and the stored end of the 90 days passed.
+//
+// What the removal removes (the owner's decision of 2026-12-01, migration 0047): the CONTENT, never
+// the account. The workspace is then marked with the time (content_removed_at) and is on no clock of
+// the above any more. From the mark a second clock runs, the dormant account's (dormantClockOf):
+// unless it subscribes, its four warnings go 365, 183, 30 and 7 days before its removal day, the first
+// full UTC day after 730 days (24 months) from the mark, with the same lateness guarantee, and then the
+// account and the workspace are removed completely. A subscription that is live, or one that ended
+// after the mark (it subscribed and lapsed again), makes the mark count for nothing: the content clock
+// of that subscription runs again, and its removal sets a new mark.
 // A stored time ahead of the clock by more than CLOCK_SKEW_MS (the clock went back) stops both the
 // mails and the removal until the clock has caught up.
-import { DAY, LAPSED_STATUSES, LINKS_GRACE_MS, LIVE_STATUSES, REMOVAL_MS, TRIAL_MS, billingConfigured, standingOf, type BillingRow, type BillingSettings } from "./billing-rules.ts";
+import { DAY, LAPSED_STATUSES, LINKS_GRACE_MS, LIVE_STATUSES, REMOVAL_MS, billingConfigured, isLapsed, isLive, standingOf, trialEndOf, trialEndSql, type BillingRow, type BillingSettings } from "./billing-rules.ts";
+
+const quoted = (list: readonly string[]) => list.map((s) => `'${s}'`).join(", ");
 
 /** The three warnings, by how many days before the removal day each is due, in the order they are sent. */
 export const WARNING_STAGES = [30, 7, 1] as const;
 export type WarningStage = (typeof WARNING_STAGES)[number];
 
-/** How long before now the first warning must have been accepted for a removal: 29 days. */
+/** The four warnings before a dormant account is removed: 365, 183, 30 and 7 days before its removal day (12, 18 and 23 months after the content's removal, and a week before the end). */
+export const DORMANT_STAGES = [365, 183, 30, 7] as const;
+export type DormantStage = (typeof DORMANT_STAGES)[number];
+
+/** How long a dormant account is kept after its content was removed: 730 days (24 months). Its removal day is the first full UTC day after. */
+export const DORMANT_MS = 730 * DAY;
+
+/** A billing row with the mark of migration 0047 when the statement read it (absent or null: never removed). */
+export type ClockRow = BillingRow & { content_removed_at?: number | null };
+
+/** How long before now the first warning must have been accepted for a removal: a day less than it gave, 29 days for the content's (364 for a dormant account's). */
 export const FIRST_WARNING_AT_LEAST_MS = 29 * DAY;
-/** How long before now the last warning must have been accepted for a removal: 20 hours. */
+/** How long before now the last warning must have been accepted for a removal: its days less 4 hours, 20 hours for the content's (6 days and 20 hours for a dormant account's). */
 export const LAST_WARNING_AT_LEAST_MS = 20 * 3_600_000;
+const firstAtLeast = (stage: number) => (stage - 1) * DAY;
+const lastAtLeast = (stage: number) => stage * DAY - 4 * 3_600_000;
 /** How far a stored time may be ahead of the clock before the clock is taken to have gone back. */
 export const CLOCK_SKEW_MS = 5 * 60_000;
 
@@ -64,6 +87,18 @@ export const DOWNLOAD_ALL_BUILT = true;
  */
 export const SWEEP_ACTOR = "usr_000000000000000000000000";
 
+/**
+ * True for the error of a database migration 0047 (content removed, account kept) has not reached:
+ * the workspace's mark, the removal's kind, or the dormant warnings' table is missing, in the words of
+ * both targets (with D1's own prefix and suffix on Workers).
+ */
+export function isBeforeContentRemoved(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (/(?:^|: )no such (?:column: (?:[a-z_]+\.)?(?:content_removed_at|keeps_account)|table: (?:main\.)?dormant_warning)(?:$|:| at offset )/.test(e.message)) return true;
+  }
+  return false;
+}
+
 /** The setting that lets the sweep remove anything: BILLING_REMOVAL=on (any case, spaces around it). Anything else, unset included, is off. */
 export function removalSwitchedOn(value: unknown): boolean {
   return typeof value === "string" && value.trim().toLowerCase() === "on";
@@ -81,8 +116,9 @@ export function removalDayOf(end: number): number {
 
 /** A workspace on the clock: which clock, when it ends (`end`), when its links come down, and its removal day. */
 export type Clock = {
-  kind: "trial" | "ended";
-  /** The stored time the clock counts from: the workspace's creation, or the subscription's end. */
+  /** "dormant": the account's own clock after its content was removed (dormantClockOf). */
+  kind: "trial" | "ended" | "dormant";
+  /** The stored time the clock counts from: the workspace's creation, the subscription's end, or the content's removal. */
   from: number;
   /** When the trial ends, or when the subscription ended. */
   started: number;
@@ -102,11 +138,13 @@ function endedAtOf(row: BillingRow): number | null {
  * file). `site` is true for the workspace the site was set up with, `shared` for one with more than
  * one account (ONE_ACCOUNT_SQL false).
  */
-export function clockOf(row: BillingRow, site: boolean, now: number, shared = false): Clock | null {
+export function clockOf(row: ClockRow, site: boolean, now: number, shared = false): Clock | null {
   if (site || shared || row.own_allowance !== null) return null;
+  // Its content is removed already: nothing more of it is on this clock, only the account's (dormantClockOf).
+  if (contentRemovedOf(row) !== null) return null;
   const s = standingOf(row, now);
   if (s.kind === "trial" || s.kind === "trial_over") {
-    const ends = row.created_at + TRIAL_MS;
+    const ends = trialEndOf(row);
     return { kind: "trial", from: row.created_at, started: ends, end: ends, linksDownAt: ends, removalDay: removalDayOf(ends) };
   }
   if (s.kind === "ended") {
@@ -118,6 +156,92 @@ export function clockOf(row: BillingRow, site: boolean, now: number, shared = fa
   return null;
 }
 
+/**
+ * When the workspace's content was removed, while that mark counts: null for one never removed, and
+ * for one whose subscription is live or ended after the mark (it subscribed since: the subscription's
+ * own clock runs). The next sweep clears a mark that no longer counts (CLEAR_STALE_MARKS_SQL).
+ */
+export function contentRemovedOf(row: ClockRow): number | null {
+  const at = row.content_removed_at ?? null;
+  if (at === null || isLive(row.status)) return null;
+  const ended = endedAtOf(row);
+  if (isLapsed(row.status) && ended !== null && ended > at) return null;
+  return at;
+}
+
+/**
+ * The dormant account's clock (migration 0047): a workspace whose content was removed and that has not
+ * subscribed since, on the same terms as clockOf (never the site's, a shared one, one with an
+ * allowance set by hand, an exempt one). It ends 730 days after the mark; its removal day is the first
+ * full UTC day after. Its links are down since the mark (it has none left).
+ */
+export function dormantClockOf(row: ClockRow, site: boolean, now: number, shared = false): Clock | null {
+  if (site || shared || row.own_allowance !== null) return null;
+  const at = contentRemovedOf(row);
+  if (at === null) return null;
+  const s = standingOf(row, now);
+  if (s.kind !== "trial" && s.kind !== "trial_over" && s.kind !== "ended") return null;
+  const end = at + DORMANT_MS;
+  return { kind: "dormant", from: at, started: at, end, linksDownAt: at, removalDay: removalDayOf(end) };
+}
+
+/** The clock a workspace is on, either one: the content's (clockOf) or, after it, the dormant account's (dormantClockOf). */
+export function anyClockOf(row: ClockRow, site: boolean, now: number, shared = false): Clock | null {
+  return clockOf(row, site, now, shared) ?? dormantClockOf(row, site, now, shared);
+}
+
+/**
+ * The policy's day the workspace's content is removed (the first full UTC day after its 90 days), or
+ * null when its content is not on the clock (never on it, or removed already). Warnings sent late and a
+ * removal held back (Stripe, an export, the caps, BILLING_REMOVAL off) make the sweep act later, never
+ * sooner. One of the two functions other code reads the removal days through.
+ */
+export function contentRemovalDayOf(row: ClockRow, site: boolean, now: number, shared = false): number | null {
+  return clockOf(row, site, now, shared)?.removalDay ?? null;
+}
+
+/**
+ * The policy's day the account and its workspace are removed completely: for a dormant account its own
+ * removal day; for one whose content is still on the clock the earliest it can be (730 days after the
+ * content's removal day, and the day after); null for one on no clock. Later, never sooner, for the
+ * same reasons as contentRemovalDayOf. The other of the two functions.
+ */
+export function accountRemovalDayOf(row: ClockRow, site: boolean, now: number, shared = false): number | null {
+  const dormant = dormantClockOf(row, site, now, shared);
+  if (dormant !== null) return dormant.removalDay;
+  const content = clockOf(row, site, now, shared);
+  return content === null ? null : removalDayOf(content.removalDay + DORMANT_MS);
+}
+
+/**
+ * The SQL condition that the mark of the workspace `w` (a column alias, never a value from a request)
+ * counts, as contentRemovedOf reads it: set, no live subscription, and no subscription ended after it.
+ * Only on a database at 0047 or later.
+ */
+export const CONTENT_REMOVED_SQL = (w: string) =>
+  `(${w}.content_removed_at IS NOT NULL AND NOT coalesce(${w}.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0)` +
+  ` AND NOT (coalesce(${w}.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(coalesce(${w}.subscription_ended_at, ${w}.subscription_cancel_at, ${w}.subscription_period_end) > ${w}.content_removed_at, 0)))`;
+
+/** How long after the day its newest warning named a cycle of warnings still counts: 14 days. */
+export const STALE_CYCLE_MS = 14 * DAY;
+
+/**
+ * True when every warning of the cycle went out but the newest is more than STALE_CYCLE_MS past the day
+ * it named (as when they went while BILLING_REMOVAL was off, months ago): nothing is removed on them, and
+ * the cycle starts over (the sweep forgets them, and the first warning names its own days after today).
+ */
+export function staleCycle(clock: Clock, plan: Plan, now: number): boolean {
+  const stages = stagesOf(clock);
+  if (stages.some((stage) => plan.sent[stage] === undefined)) return false;
+  const named = Math.max(...stages.map((stage) => plan.sent[stage]!.named_at));
+  return now > named + STALE_CYCLE_MS;
+}
+
+/** The warnings of a clock, by days before its removal day, in the order they are sent. */
+export function stagesOf(clock: Clock): readonly number[] {
+  return clock.kind === "dormant" ? DORMANT_STAGES : WARNING_STAGES;
+}
+
 /** One stored warning (migration 0024). */
 export type WarningRow = { stage: number; removal_at: number; email_sha256: string; claimed_at: number; sent_at: number | null; named_at: number };
 
@@ -125,9 +249,9 @@ export type Plan = {
   /** The removal day the dashboard shows and the next mail names: never earlier than any mail said. */
   removalAt: number;
   /** The warning due now, with the day it names, or null. */
-  due: { stage: WarningStage; namedAt: number } | null;
+  due: { stage: number; namedAt: number } | null;
   /** The accepted warnings of this removal day and address, by stage. */
-  sent: Partial<Record<WarningStage, WarningRow>>;
+  sent: Partial<Record<number, WarningRow>>;
   /** A warning was claimed and never recorded as accepted: nothing more is sent, and nothing is removed. */
   unconfirmed: boolean;
   /** A stored time is ahead of the clock: nothing is sent or removed. */
@@ -147,7 +271,7 @@ export function planOf(clock: Clock, rows: readonly WarningRow[], email: string,
   let removalAt = clock.removalDay;
   let due: Plan["due"] = null;
   let unconfirmed = false;
-  for (const stage of WARNING_STAGES) {
+  for (const stage of stagesOf(clock)) {
     const row = mine.find((r) => r.stage === stage);
     if (row !== undefined) {
       if (row.sent_at === null) {
@@ -181,15 +305,16 @@ export type NotDue = "warnings" | "unconfirmed" | "clock" | "date";
 export function notDueReason(clock: Clock, plan: Plan, now: number): NotDue | null {
   if (plan.unconfirmed) return "unconfirmed";
   if (plan.skewed) return "clock";
-  const first = plan.sent[30];
-  const last = plan.sent[1];
-  if (first === undefined || plan.sent[7] === undefined || last === undefined || first.sent_at === null || last.sent_at === null) return "warnings";
+  const stages = stagesOf(clock);
+  const firstStage = stages[0]!;
+  const lastStage = stages[stages.length - 1]!;
+  const first = plan.sent[firstStage];
+  const last = plan.sent[lastStage];
+  if (stages.some((stage) => plan.sent[stage] === undefined) || first === undefined || last === undefined || first.sent_at === null || last.sent_at === null) return "warnings";
   if (now <= clock.end || now < plan.removalAt) return "date";
-  if (now - first.sent_at < FIRST_WARNING_AT_LEAST_MS || now - last.sent_at < LAST_WARNING_AT_LEAST_MS) return "warnings";
+  if (now - first.sent_at < firstAtLeast(firstStage) || now - last.sent_at < lastAtLeast(lastStage)) return "warnings";
   return null;
 }
-
-const quoted = (list: readonly string[]) => list.map((s) => `'${s}'`).join(", ");
 
 /**
  * The condition that the workspace `ws` (a column) has at most one account: its memberships and
@@ -205,9 +330,12 @@ export const ONE_ACCOUNT_SQL = (ws: string) =>
  * one lookup, beginning with " AND ". Without billing it is "" and the statement is the one of the
  * version before, byte for byte. With billing it is the negation of clockOf's "links down",
  * read on the workspace's own row in the same statement: no call more. `now` is written into the
- * text as a whole number, checked here; nothing else in it varies.
+ * text as a whole number, checked here; nothing else in it varies. A trial ends at the workspace's own
+ * stored end where it has one (migration 0044: an address that had a trial before, whose links are
+ * down from its first minute); `withEnd` false, on a database before 0044 (trialEndToo), at TRIAL_MS
+ * after its creation, the text of before.
  */
-export function linksUpSql(config: { billing?: BillingSettings | null }, ws: string, now: number): string {
+export function linksUpSql(config: { billing?: BillingSettings | null }, ws: string, now: number, withEnd = true): string {
   if (!billingConfigured(config)) return "";
   const at = Math.floor(now);
   if (!Number.isSafeInteger(at)) throw new Error("bad time");
@@ -219,7 +347,7 @@ export function linksUpSql(config: { billing?: BillingSettings | null }, ws: str
     ` AND ${ONE_ACCOUNT_SQL("bw.id")}` +
     ` AND CASE WHEN bw.subscription_status IN (${quoted([...LAPSED_STATUSES])})` +
     ` THEN coalesce(bw.subscription_ended_at, bw.subscription_cancel_at, bw.subscription_period_end) + ${LINKS_GRACE_MS}` +
-    ` ELSE bw.created_at + ${TRIAL_MS} END <= ${at})`
+    ` ELSE ${trialEndSql("bw", withEnd)} END <= ${at})`
   );
 }
 

@@ -13,7 +13,7 @@ const ACCOUNT_TABLES = ["audit", "membership", "rate_counter", "session", "signi
  * naming two items, and migration 0018's two, which keep published terms as they are; they do
  * nothing else: each body is one RAISE(ABORT, ...) and no statement that writes.
  */
-const GUARD_TRIGGERS = ["media_link_names_one_insert", "media_link_names_one_update", "media_restricted_link_insert", "media_restricted_link_update", "restricted_tour_no_public_picture", "restricted_tour_no_public_picture_update", "restricted_tour_stub_insert", "restricted_tour_stub_update", "terms_version_kept", "terms_version_never_deleted"];
+const GUARD_TRIGGERS = ["account_removal_content_kept", "media_link_names_one_insert", "media_link_names_one_update", "media_restricted_link_insert", "media_restricted_link_update", "restricted_tour_no_public_picture", "restricted_tour_no_public_picture_update", "restricted_tour_stub_insert", "restricted_tour_stub_update", "terms_version_kept", "terms_version_never_deleted", "user_username_plain_insert", "user_username_plain_update"];
 /**
  * The one trigger that writes (migration 0020): when a chapter's revision changes it empties
  * that same row's upload time, and nothing else. Held to this exact text, so it can never
@@ -61,16 +61,24 @@ const TABLES = [
   "connect_key",
   "connect_request",
   "deleted_object",
+  // The deletion notice's claim, one row per workspace (migration 0049, src/deletion-notice.ts).
+  "deletion_notice",
   // The record of handed-out upload addresses (migration 0034, src/direct-record.ts).
   "direct_put",
+  "dormant_warning",
   "email_change",
   "invite",
+  // The items its members deleted in the last day, for the deletion notice (migration 0049).
+  "item_deletion",
   // The scheduled jobs (migration 0037, src/jobs.ts): the schedule, each run's record and the tick.
   "job_history",
   // The monitor's own (migration 0028): operator-only, no route reads them.
   "job_run",
   "job_schedule",
   "job_tick",
+  // The last published version kept for 30 days, and its files (migration 0042, src/kept.ts).
+  "kept_object",
+  "kept_version",
   "mail_outcome",
   "media",
   "media_object",
@@ -84,6 +92,8 @@ const TABLES = [
   "monitor_mail",
   "monitor_note",
   "public_object",
+  // The steps whose earlier pictures must not be kept (migration 0042, src/kept.ts).
+  "publish_forget",
   "publish_job",
   "rate_counter",
   "replaced_object",
@@ -91,6 +101,8 @@ const TABLES = [
   "setup",
   "signin_code",
   "signin_method",
+  // Open sign-up's pending links (migration 0044, src/signup.ts).
+  "signup_code",
   "snapshot",
   "snapshot_object",
   "step",
@@ -102,6 +114,8 @@ const TABLES = [
   "tour",
   "tour_deletion",
   "tour_viewer",
+  // One keyed digest per address whose trial was used before its account was removed (migration 0044).
+  "trial_used",
   "upload",
   "upload_step",
   "user",
@@ -153,6 +167,12 @@ function insertStep(
   );
 }
 
+/** A new workspace's owner's id. */
+async function seedWorkspaceUser(deps: Deps): Promise<string> {
+  const { workspaceId } = await seedWorkspace(deps, "Acme");
+  return (await deps.db.first<{ id: string }>("SELECT id FROM user WHERE workspace_id = ?", [workspaceId]))!.id;
+}
+
 async function count(deps: Deps, table: string): Promise<number> {
   return (await deps.db.first<{ n: number }>(`SELECT count(*) AS n FROM ${table}`))!.n;
 }
@@ -161,6 +181,44 @@ describe("schema", () => {
   it("has exactly the platform's tables", async () => {
     const { deps } = await makeDeps();
     expect((await appTables(deps)).map((t) => t.name)).toEqual(TABLES);
+  });
+
+  it("open sign-up's tables take only a code's digest, a stored address and a keyed digest (migration 0044)", async () => {
+    const { deps } = await makeDeps();
+    const hash = "a".repeat(64);
+    await deps.db.run("INSERT INTO signup_code (hash, email, created_at, expires_at) VALUES (?, 'new@example.com', ?, ?)", [hash, NOW, NOW + 900_000]);
+    for (const [h, email, end] of [
+      ["b".repeat(64), "New@example.com", NOW + 1],
+      ["b".repeat(63), "new2@example.com", NOW + 1],
+      ["B".repeat(64), "new3@example.com", NOW + 1],
+      ["c".repeat(64), "no-at.example.com", NOW + 1],
+      ["d".repeat(64), "new4@example.com", NOW],
+    ] as const) {
+      await rejection(deps.db.run("INSERT INTO signup_code (hash, email, created_at, expires_at) VALUES (?, ?, ?, ?)", [h, email, NOW, end]));
+    }
+    expect(isUniqueViolation(await rejection(deps.db.run("INSERT INTO signup_code (hash, email, created_at, expires_at) VALUES (?, 'other@example.com', ?, ?)", [hash, NOW, NOW + 1])))).toBe(true);
+    await deps.db.run("INSERT INTO trial_used (address_hash, trial_started_at, expires_at) VALUES (?, ?, ?)", [hash, NOW, NOW + 1]);
+    await rejection(deps.db.run("INSERT INTO trial_used (address_hash, trial_started_at, expires_at) VALUES (?, ?, ?)", ["new@example.com", NOW, NOW + 1]));
+    await rejection(deps.db.run("INSERT INTO trial_used (address_hash, trial_started_at, expires_at) VALUES (?, ?, ?)", ["b".repeat(64), NOW, NOW]));
+    expect(isUniqueViolation(await rejection(deps.db.run("INSERT INTO trial_used (address_hash, trial_started_at, expires_at) VALUES (?, ?, ?)", [hash, NOW, NOW + 1])))).toBe(true);
+    // The workspace's trial end is null unless set.
+    const { workspaceId } = await seedWorkspace(deps, "Acme");
+    expect(await deps.db.first("SELECT trial_ends_at FROM workspace WHERE id = ?", [workspaceId])).toEqual({ trial_ends_at: null });
+  });
+
+  it("a new username may not equal another once hyphens are removed; an exact repeat is the unique index's refusal (migration 0044)", async () => {
+    const { deps } = await makeDeps();
+    const users: string[] = [];
+    for (let i = 0; i < 3; i++) users.push((await seedWorkspaceUser(deps)));
+    await deps.db.run("UPDATE user SET username = 'mara' WHERE id = ?", [users[0]]);
+    const plain = await rejection(deps.db.run("UPDATE user SET username = 'ma-ra' WHERE id = ?", [users[1]]));
+    expect(String((plain as Error).message)).toContain("username_plain_taken");
+    expect(isUniqueViolation(await rejection(deps.db.run("UPDATE user SET username = 'mara' WHERE id = ?", [users[1]])))).toBe(true);
+    // Another name is fine, and the row's own name may be written again.
+    await deps.db.run("UPDATE user SET username = 'mar-a-b' WHERE id = ?", [users[1]]);
+    await deps.db.run("UPDATE user SET username = 'mara' WHERE id = ?", [users[0]]);
+    const insert = await rejection(deps.db.run("INSERT INTO user (id, workspace_id, email, created_at, username, status, is_admin) SELECT 'usr_' || hex(randomblob(12)), workspace_id, 'x9@example.com', 1, 'ma-ra', 'active', 0 FROM user WHERE id = ?", [users[2]]));
+    expect(String((insert as Error).message)).toContain("username_plain_taken");
   });
 
   it("slug and token hash are unique", async () => {
@@ -834,6 +892,25 @@ describe("schema", () => {
     await rejection(deps.db.run("INSERT INTO invite (id, email, code_hash, created_at, expires_at) VALUES (? || char(0) || 'x', 'a@example.com', ?, 1, 2)", ["inv_" + "0".repeat(24), HASH_B]));
     expect(await count(deps, "invite")).toBe(0);
   });
+
+  // The kept previous version (migration 0042).
+  it("the kept version's tables are strict, cascade nothing, name the tour, and are found by their due time and by a file's key", async () => {
+    const { deps } = await makeDeps();
+    for (const name of ["kept_version", "kept_object", "publish_forget"]) {
+      const t = (await appTables(deps)).find((x) => x.name === name);
+      expect(t?.sql, name).toMatch(/\)\s*STRICT$/);
+      expect(t?.sql, name).not.toMatch(/cascade|set null|set default/i);
+      expect(t?.sql, name).toMatch(/tour_id TEXT NOT NULL REFERENCES tour \(id\)/);
+    }
+    const names = async (table: string) => (await deps.db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL ORDER BY name", [table])).map((i) => i.name);
+    // kept_version_due: the versions past their 30 days, for housekeeping and the scheduled pass; kept_object_key: whether a file is named by a kept version.
+    expect(await names("kept_version")).toEqual(["kept_version_due"]);
+    expect(await names("kept_object")).toEqual(["kept_object_key"]);
+    expect(await names("publish_forget")).toEqual([]);
+    const triggers = await deps.db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN ('kept_version', 'kept_object', 'publish_forget')");
+    expect(triggers).toEqual([]);
+  });
+
   // Shared items (migration 0010).
 
   it("an item and its parts are strict, cascade nothing, and take only the shapes the routes write", async () => {

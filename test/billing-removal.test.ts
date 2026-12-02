@@ -13,9 +13,12 @@ import { REMOVALS_PER_DAY, REMOVALS_PER_RUN, SWEEP_ACTOR, clockOf, fullDate, lin
 import { emailSha256 } from "../src/removal-store.ts";
 import { send, uploadTour, type Json } from "./bundle.ts";
 import { OWNED, dumpOf, snapshotOf } from "./isolation-world.ts";
-import { ACCOUNT, DOWNLOAD, ON_TIME, ORIGIN, REMOVAL_DAY, SUBSCRIBE, T0, TRIAL_END, at3, audits, daily, ended, exists, keysOf, mailsTo, manifest, publishedTour, sharedImage, site, sweep, userStatus, visit, warned, warnings, type Side, type Site } from "./removal-world.ts";
+import { ACCOUNT, DOWNLOAD, ON_TIME, ORIGIN, REMOVAL_DAY, SUBSCRIBE, T0, TRIAL_END, at3, audits, daily, ended, exists, hasContent, contentGone, contentRemovedAt, keysOf, mailsTo, manifest, publishedTour, sharedImage, site, sweep, userStatus, visit, warned, warnings, type Side, type Site } from "./removal-world.ts";
 
 afterEach(() => vi.restoreAllMocks());
+
+/** The offer of a site whose monthly price Stripe gives as 7.00 USD, the one the mails name. */
+const M7 = { monthly: "$7 a month" };
 
 describe("the clock", () => {
   it("a trial's removal day is the first full UTC day after its 90 days; an ended subscription's is 90 days after it ended, its links down after 30", async () => {
@@ -84,36 +87,36 @@ describe("the clock", () => {
 });
 
 describe("the warning mails", () => {
-  it("each of the six mails, in its exact words and dates", () => {
+  it("each of the six mails, in its exact words and dates: the content is removed, the account kept (2026-12-01)", () => {
     const removalAt = REMOVAL_DAY;
-    const trial30 = warningMail("a@example.com", { kind: "trial", stage: 30, removalAt, endedAt: null }, ORIGIN);
+    const trial30 = warningMail("a@example.com", { kind: "trial", stage: 30, removalAt, endedAt: null }, ORIGIN, M7);
     expect(trial30).toEqual({
       to: "a@example.com",
       subject: "Your Mythicshot trial ends in 30 days",
-      text: `Your trial ends on 10 April 2027. If you haven't subscribed by then, your tours, images and clips are removed and your account is closed.\n\nTo keep them, subscribe for $7 a month: ${SUBSCRIBE}\n\n${DOWNLOAD}\n`,
+      text: `Your trial ends on 10 April 2027. If you haven't subscribed by then, your tours, images and clips are removed.\n\nWe keep your account (your email address, username, workspace name and settings, your agreement to the terms, and your billing history) for 2 years after the removal, in case you come back.\n\nTo keep them, subscribe for $7 a month: ${SUBSCRIBE}\n\n${DOWNLOAD}\n`,
     });
-    const ended30 = warningMail("a@example.com", { kind: "ended", stage: 30, removalAt: Date.UTC(2027, 4, 14), endedAt: Date.UTC(2027, 1, 12, 9) }, ORIGIN);
+    const ended30 = warningMail("a@example.com", { kind: "ended", stage: 30, removalAt: Date.UTC(2027, 4, 14), endedAt: Date.UTC(2027, 1, 12, 9) }, ORIGIN, M7);
     expect(ended30).toEqual({
       to: "a@example.com",
       subject: "Your Mythicshot content is removed in 30 days",
-      text: `Your subscription ended on 12 February 2027. On 14 May 2027 your tours, images and clips are removed and your account is closed.\n\nTo keep them, subscribe for $7 a month: ${SUBSCRIBE}\n\n${DOWNLOAD}\n`,
+      text: `Your subscription ended on 12 February 2027. On 14 May 2027 your tours, images and clips are removed.\n\nWe keep your account (your email address, username, workspace name and settings, your agreement to the terms, and your billing history) for 2 years after the removal, in case you come back.\n\nTo keep them, subscribe for $7 a month: ${SUBSCRIBE}\n\n${DOWNLOAD}\n`,
     });
-    const rest7 = `\n\nTo keep them, subscribe for $7 a month: ${SUBSCRIBE}\n\nIf you'd rather leave, there's nothing you need to do.\n\n${DOWNLOAD}\n`;
+    const rest7 = `\n\nWe keep your account (your email address, username, workspace name and settings, your agreement to the terms, and your billing history) for 2 years after the removal, in case you come back.\n\nTo keep them, subscribe for $7 a month: ${SUBSCRIBE}\n\nIf you'd rather leave, there's nothing you need to do.\n\n${DOWNLOAD}\n`;
     // The trial's 7-day mail keeps the links clause; an ended subscription's drops it (owner, 2026-11-24): its links came down earlier.
     const seven = { trial: `On 11 April 2027 your tours, images and clips are removed and the links to them stop working.${rest7}`, ended: `On 11 April 2027 your tours, images and clips are removed.${rest7}` };
-    const one = `This is the last reminder. Tomorrow, 11 April 2027, your tours, images and clips are removed. This can't be undone.\n\nTo keep them, subscribe today: ${SUBSCRIBE}\n\n${DOWNLOAD}\n`;
+    const one = `This is the last reminder. Tomorrow, 11 April 2027, your tours, images and clips are removed. This can't be undone.\n\nWe keep your account (your email address, username, workspace name and settings, your agreement to the terms, and your billing history) for 2 years after the removal, in case you come back.\n\nTo keep them, subscribe today: ${SUBSCRIBE}\n\n${DOWNLOAD}\n`;
     for (const kind of ["trial", "ended"] as const) {
-      expect(warningMail("a@example.com", { kind, stage: 7, removalAt, endedAt: kind === "ended" ? Date.UTC(2027, 0, 11) : null }, ORIGIN)).toEqual({ to: "a@example.com", subject: "7 days left to keep your Mythicshot content", text: seven[kind] });
-      expect(warningMail("a@example.com", { kind, stage: 1, removalAt, endedAt: kind === "ended" ? Date.UTC(2027, 0, 11) : null }, ORIGIN)).toEqual({ to: "a@example.com", subject: "Tomorrow your Mythicshot content is removed", text: one });
+      expect(warningMail("a@example.com", { kind, stage: 7, removalAt, endedAt: kind === "ended" ? Date.UTC(2027, 0, 11) : null }, ORIGIN, M7)).toEqual({ to: "a@example.com", subject: "7 days left to keep your Mythicshot content", text: seven[kind] });
+      expect(warningMail("a@example.com", { kind, stage: 1, removalAt, endedAt: kind === "ended" ? Date.UTC(2027, 0, 11) : null }, ORIGIN, M7)).toEqual({ to: "a@example.com", subject: "Tomorrow your Mythicshot content is removed", text: one });
     }
     // Five distinct texts (trial 30, ended 30, trial 7, ended 7, and the shared 1-day mail); four subjects; no tracking, no picture, no markup.
     const all = [
       trial30,
       ended30,
-      warningMail("x@example.com", { kind: "trial", stage: 7, removalAt, endedAt: null }, ORIGIN),
-      warningMail("x@example.com", { kind: "ended", stage: 7, removalAt, endedAt: Date.UTC(2027, 0, 11) }, ORIGIN),
-      warningMail("x@example.com", { kind: "trial", stage: 1, removalAt, endedAt: null }, ORIGIN),
-      warningMail("x@example.com", { kind: "ended", stage: 1, removalAt, endedAt: Date.UTC(2027, 0, 11) }, ORIGIN),
+      warningMail("x@example.com", { kind: "trial", stage: 7, removalAt, endedAt: null }, ORIGIN, M7),
+      warningMail("x@example.com", { kind: "ended", stage: 7, removalAt, endedAt: Date.UTC(2027, 0, 11) }, ORIGIN, M7),
+      warningMail("x@example.com", { kind: "trial", stage: 1, removalAt, endedAt: null }, ORIGIN, M7),
+      warningMail("x@example.com", { kind: "ended", stage: 1, removalAt, endedAt: Date.UTC(2027, 0, 11) }, ORIGIN, M7),
     ];
     expect(new Set(all.map((m) => m.text.replaceAll("x@example.com", ""))).size).toBe(5);
     expect(new Set(all.map((m) => m.subject)).size).toBe(4);
@@ -157,7 +160,7 @@ describe("the warning mails", () => {
     await daily(s, at3(3, 10), at3(4, 13));
     const sent = mailsTo(s, s.b.email);
     expect(sent.map((m) => m.subject)).toEqual(["Your Mythicshot content is removed in 30 days", "7 days left to keep your Mythicshot content", "Tomorrow your Mythicshot content is removed"]);
-    expect(sent[0].text.split("\n")[0]).toBe("Your subscription ended on 12 February 2027. On 14 May 2027 your tours, images and clips are removed and your account is closed.");
+    expect(sent[0].text.split("\n")[0]).toBe("Your subscription ended on 12 February 2027. On 14 May 2027 your tours, images and clips are removed.");
     expect(sent[2].text).toContain("Tomorrow, 14 May 2027,");
   });
 
@@ -197,7 +200,7 @@ describe("the warning mails", () => {
     await daily(t, at3(2, 13), at3(3, 12));
     expect(mailsTo(t, t.a.email)).toEqual([]);
     expect((await sweep(t)).unconfirmed).toBeGreaterThan(0);
-    expect(await exists(t.deps, t.a.workspaceId)).toBe(true);
+    expect(await hasContent(t.deps, t.a.workspaceId)).toBe(true);
   });
 
   it("a sweep that comes late pushes the day each mail names, and the removal never comes before it", async () => {
@@ -210,15 +213,15 @@ describe("the warning mails", () => {
     expect(sent[1].text).toContain("On 8 May 2027");
     expect(sent[2].text).toContain("Tomorrow, 8 May 2027,");
     // Removed on 8 May, not on 11 April.
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     s.at(at3(4, 8));
     await sweep(s);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(false);
+    expect(await contentGone(s.deps, s.a.workspaceId)).toBe(true);
   });
 });
 
 describe("removal", () => {
-  it("removes a trial's tours, images, clips and files on its removal day, closes the account, audits every step, and touches nothing of another workspace due the same day", SLOW(), async () => {
+  it("removes a trial's tours, images, clips and files on its removal day, keeps the account, audits every step, and touches nothing of another workspace due the same day", SLOW(), async () => {
     const s = await site();
     // A's tokens name A's account (migration 0025): its first token, and a connection added here.
     await s.deps.db.run("INSERT INTO api_token (id, workspace_id, name, hash, created_at, kind, user_id) VALUES (?, ?, 'Laptop', ?, ?, 'sign_in', ?)", ["tok_" + "e".repeat(24), s.a.workspaceId, "e".repeat(64), T0, s.a.userId]);
@@ -235,20 +238,29 @@ describe("removal", () => {
     const bBefore = await snapshotOf(s.deps, s.b, keysOf(s));
     const aFiles = Object.keys((await snapshotOf(s.deps, s.a, keysOf(s))).files);
     expect(aFiles.length).toBeGreaterThan(2);
+    const nameBefore = (await s.deps.db.first<{ name: string }>("SELECT name FROM workspace WHERE id = ?", [s.a.workspaceId]))!.name;
     s.at(at3(3, 11));
     const r = await sweep(s);
     expect(r.removalsStarted).toBe(1);
     expect(r.removalsFinished).toBe(1);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(false);
-    expect(await userStatus(s.deps, s.a.userId)).toBeNull();
-    // The tokens that named the account went before it, so the reference never stopped the delete.
-    expect((await s.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM api_token WHERE user_id = ?", [s.a.userId]))!.n).toBe(0);
-    // Every row of it, in every table, is gone; the audit record keeps its rows, ids and counts only.
+    expect(r.accountsRemoved).toBe(0);
+    expect(await contentGone(s.deps, s.a.workspaceId)).toBe(true);
+    // The account is kept and active (migration 0047): it signs in by link and finds an empty workspace.
+    expect(await userStatus(s.deps, s.a.userId)).toBe("active");
+    expect(await contentRemovedAt(s.deps, s.a.workspaceId)).toBe(at3(3, 11));
+    // Every computer's token, session, sign-in link and email change is deleted (only what signing in again needs is kept).
+    expect((await s.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM api_token WHERE workspace_id = ?", [s.a.workspaceId]))!.n).toBe(0);
+    expect((await send(s.deps, "GET", "/api/v1/tours", { token: s.a.token })).status).toBe(401);
+    // What is kept: the account, its sign-in method, membership, terms, the workspace row with its name, and
+    // the audit record. Every other row of it is gone, its sessions, codes and tokens included.
+    const KEPT = ["workspace", "user", "membership", "signin_method", "audit", "audit_hold", "terms_agreement"];
     for (const [table, where] of Object.entries(OWNED)) {
-      if (table === "audit") continue;
+      if (KEPT.includes(table)) continue;
       const n = await s.deps.db.first<{ n: number }>(`SELECT count(*) AS n FROM ${table} WHERE ${where.replaceAll("?", `'${s.a.workspaceId}'`)}`);
       expect(n!.n, table).toBe(0);
     }
+    expect((await s.deps.db.first<{ name: string }>("SELECT name FROM workspace WHERE id = ?", [s.a.workspaceId]))!.name).toBe(nameBefore);
+    expect((await s.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM membership WHERE user_id = ? AND workspace_id = ?", [s.a.userId, s.a.workspaceId]))!.n).toBe(1);
     const left = [...(await s.draftKeys()), ...(await s.publicKeys())];
     expect(aFiles.filter((k) => left.includes(k))).toEqual([]);
     expect(left).not.toContain(tour.picture.slice(1));
@@ -256,17 +268,22 @@ describe("removal", () => {
     // B is exactly as it was: every row and every file.
     expect(await snapshotOf(s.deps, s.b, keysOf(s))).toEqual(bBefore);
     expect((await visit(s.deps, `/t/${tourB.slug}`)).status).toBe(404); // B's trial ended too: its links are down, not removed
-    expect(await exists(s.deps, s.b.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.b.workspaceId)).toBe(true);
     void itemB;
     // The audit record: disabled by the sweep, started with counts, each step, the deletion, finished.
     const all = await s.deps.db.all<Json>("SELECT event, user_id, subject, detail FROM audit WHERE workspace_id = ? ORDER BY at, rowid", [s.a.workspaceId]);
     const events = all.map((x) => x.event).filter((e) => e.startsWith("billing_removal") || e.startsWith("account_"));
     expect(events[0]).toBe("account_disabled");
     expect(events[1]).toBe("billing_removal_started");
-    expect(events.slice(-2)).toEqual(["account_deleted", "billing_removal_finished"]);
+    expect(events.at(-1)).toBe("billing_removal_finished");
+    expect(all.map((x) => x.event)).toContain("billing_content_removed");
+    expect(all.map((x) => x.event)).not.toContain("account_deleted");
     const started = all.find((x) => x.event === "billing_removal_started")!;
     expect(JSON.parse(started.detail)).toEqual({ kind: "trial", files: expect.any(Number), tours: 1, items: 1 });
-    expect(all.find((x) => x.event === "account_deleted")!.user_id).toBe(SWEEP_ACTOR);
+    expect(all.find((x) => x.event === "billing_content_removed")!.user_id).toBe(SWEEP_ACTOR);
+    // Made active again, recorded as the sweep's own enable.
+    expect(all.filter((x) => x.event === "account_enabled").map((x) => [x.user_id, JSON.parse(x.detail)])).toEqual([[SWEEP_ACTOR, { by: "billing_sweep" }]]);
+    expect(JSON.parse(all.find((x) => x.event === "billing_removal_finished")!.detail)).toEqual({ files: expect.any(Number), kept: "account" });
     // Nothing of the content in any audit row.
     expect(JSON.stringify(all)).not.toMatch(/Removal|Shot|example\.com/);
   });
@@ -291,7 +308,7 @@ describe("removal", () => {
     expect(off.removalOff).toBe(1);
     expect(off.removalsStarted).toBe(0);
     expect(mailsTo(s, s.b.email)).toHaveLength(1);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     expect(await userStatus(s.deps, s.a.userId)).toBe("active");
   });
 
@@ -302,20 +319,20 @@ describe("removal", () => {
       await s.deps.db.run("DELETE FROM billing_warning WHERE workspace_id = ? AND stage = ?", [s.a.workspaceId, missing]);
       s.at(at3(3, 11));
       await sweep(s);
-      expect(await exists(s.deps, s.a.workspaceId), `without the ${missing}-day mail`).toBe(true);
+      expect(await hasContent(s.deps, s.a.workspaceId), `without the ${missing}-day mail`).toBe(true);
     }
     const s = await site();
     await warned(s, s.a, REMOVAL_DAY - DAY, ON_TIME);
     s.at(at3(3, 11));
     await sweep(s);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     // The first warning too recent, or the last.
     for (const sent of [[at3(2, 13) + 3_600_000, at3(3, 4), at3(3, 10)], [at3(2, 12), at3(3, 4), at3(3, 11) - 19 * 3_600_000]] as [number, number, number][]) {
       const t = await site();
       await warned(t, t.a, REMOVAL_DAY, sent);
       t.at(at3(3, 11));
       await sweep(t);
-      expect(await exists(t.deps, t.a.workspaceId)).toBe(true);
+      expect(await hasContent(t.deps, t.a.workspaceId)).toBe(true);
     }
   });
 
@@ -330,11 +347,11 @@ describe("removal", () => {
     expect(fresh.map((m) => m.subject)).toEqual(["Your Mythicshot trial ends in 30 days"]);
     expect(fresh[0].text).toContain("Your trial ends on 19 April 2027.");
     await daily(s, at3(2, 22), at3(3, 19));
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     expect(mailsTo(s, s.a.email)).toHaveLength(1);
     s.at(at3(3, 20));
     await sweep(s);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(false);
+    expect(await contentGone(s.deps, s.a.workspaceId)).toBe(true);
   });
 
   it("a workspace that subscribes on its last day is not removed, gets no more mail, and its links answer again", async () => {
@@ -347,9 +364,9 @@ describe("removal", () => {
     expect((await visit(s.deps, `/t/${tour.slug}`)).status).toBe(200);
     const mails = s.mail.sent.length;
     await daily(s, at3(3, 11), at3(3, 20));
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     // B, warned the same days, is removed on the 11th; nobody gets another mail.
-    expect(await exists(s.deps, s.b.workspaceId)).toBe(false);
+    expect(await contentGone(s.deps, s.b.workspaceId)).toBe(true);
     expect(s.mail.sent.length).toBe(mails);
     expect(mailsTo(s, s.a.email)).toHaveLength(3);
   });
@@ -360,21 +377,21 @@ describe("removal", () => {
     s.at(at3(3, 11));
     await s.deps.db.run("UPDATE billing_warning SET sent_at = ? WHERE workspace_id = ? AND stage = 1", [at3(3, 11) + 3_600_000, s.a.workspaceId]);
     await sweep(s);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     // Jumped ahead: from the first warning straight to December. The 7-day mail goes, naming a week later.
     const t = await site();
     t.at(at3(2, 12));
     await sweep(t);
     t.at(at3(11, 1));
     await sweep(t);
-    expect(await exists(t.deps, t.a.workspaceId)).toBe(true);
+    expect(await hasContent(t.deps, t.a.workspaceId)).toBe(true);
     expect(mailsTo(t, t.a.email).map((m) => m.subject)).toEqual(["Your Mythicshot trial ends in 30 days", "7 days left to keep your Mythicshot content"]);
     expect(mailsTo(t, t.a.email)[1].text).toContain("On 8 December 2027");
     await daily(t, at3(11, 2), at3(11, 7));
-    expect(await exists(t.deps, t.a.workspaceId)).toBe(true);
+    expect(await hasContent(t.deps, t.a.workspaceId)).toBe(true);
     t.at(at3(11, 8));
     await sweep(t);
-    expect(await exists(t.deps, t.a.workspaceId)).toBe(false);
+    expect(await contentGone(t.deps, t.a.workspaceId)).toBe(true);
   });
 
   it("an interrupted removal leaves nothing reachable and is finished by the next sweep", async () => {
@@ -389,7 +406,7 @@ describe("removal", () => {
     const first = await sweep(s);
     expect(first.removalsStarted).toBe(1);
     expect(first.held).toBe(1);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     expect(await userStatus(s.deps, s.a.userId)).toBe("disabled");
     // Nothing of it answers, and its token is refused.
     expect((await visit(s.deps, `/t/${tour.slug}`)).status).toBe(404);
@@ -398,7 +415,7 @@ describe("removal", () => {
     s.deps.drafts.delete = real;
     const second = await sweep(s);
     expect(second.removalsFinished).toBe(1);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(false);
+    expect(await contentGone(s.deps, s.a.workspaceId)).toBe(true);
   });
 
   it("within one invocation's budget, a large workspace is removed over several sweeps, each at most the budget", SLOW(), async () => {
@@ -407,13 +424,15 @@ describe("removal", () => {
     await warned(s, s.a, REMOVAL_DAY, ON_TIME);
     s.at(at3(3, 11));
     let runs = 0;
-    while (await exists(s.deps, s.a.workspaceId)) {
+    while (await hasContent(s.deps, s.a.workspaceId)) {
       const { calls } = await sweepWithinBudget(s.deps, "on", () => {});
       expect(calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
-      expect(await userStatus(s.deps, s.a.userId)).not.toBe("active");
+      // Disabled while its content is being removed; active again once it is gone (the account is kept).
+      if (await hasContent(s.deps, s.a.workspaceId) && (await s.deps.db.first("SELECT 1 AS x FROM account_removal WHERE user_id = ?", [s.a.userId])) !== null) expect(await userStatus(s.deps, s.a.userId)).not.toBe("active");
       if (++runs > 30) throw new Error("never finished");
     }
     expect(runs).toBeGreaterThan(1);
+    expect(await userStatus(s.deps, s.a.userId)).toBe("active");
   });
 
   it("Stripe at the last check: unreachable, a 404, a 500, a permission error or a live status removes nothing; only ended does; live is stored", async () => {
@@ -440,23 +459,23 @@ describe("removal", () => {
       make(s);
       const r = await sweep(s);
       expect(r.held, why).toBe(1);
-      expect(await exists(s.deps, s.b.workspaceId), why).toBe(true);
+      expect(await hasContent(s.deps, s.b.workspaceId), why).toBe(true);
       expect(await userStatus(s.deps, s.b.userId), why).toBe("active");
     }
     const live = await prepare();
     live.stripe.subscription("sub_B", "cus_B", "active", { periodEnd: Math.floor(Date.UTC(2027, 5, 1) / 1000) });
     await sweep(live);
-    expect(await exists(live.deps, live.b.workspaceId)).toBe(true);
+    expect(await hasContent(live.deps, live.b.workspaceId)).toBe(true);
     expect((await live.deps.db.first<Json>("SELECT subscription_status FROM workspace WHERE id = ?", [live.b.workspaceId]))!.subscription_status).toBe("active");
     // 0.1.62 (second review N2): an incomplete subscription, a first payment in progress, holds: never cancelled.
     const incomplete = await prepare();
     incomplete.stripe.subscription("sub_B", "cus_B", "incomplete");
     await sweep(incomplete);
     expect(incomplete.stripe.subscriptions.get("sub_B")!.status).toBe("incomplete");
-    expect(await exists(incomplete.deps, incomplete.b.workspaceId)).toBe(true);
+    expect(await hasContent(incomplete.deps, incomplete.b.workspaceId)).toBe(true);
     const ok = await prepare();
     await sweep(ok);
-    expect(await exists(ok.deps, ok.b.workspaceId)).toBe(false);
+    expect(await contentGone(ok.deps, ok.b.workspaceId)).toBe(true);
     // The subscription was asked right before (and again before the pass, 0.1.62), and nothing was cancelled or written at Stripe.
     expect(new Set(ok.stripe.calls.map((c) => `${c.method} ${c.path}`))).toEqual(new Set(["GET /v1/subscriptions/sub_B", "GET /v1/invoices"]));
   });
@@ -493,13 +512,13 @@ describe("removal", () => {
       await make(s);
       const r = await sweep(s);
       expect(r.held, why).toBe(1);
-      expect(await exists(s.deps, s.a.workspaceId), why).toBe(true);
+      expect(await hasContent(s.deps, s.a.workspaceId), why).toBe(true);
     }
     const s = await prepare();
     await checkout(s, "cs_test_old", s.now() - DAY);
     s.stripe.sessions.set("cs_test_old", { id: "cs_test_old", status: "expired" });
     await sweep(s);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(false);
+    expect(await contentGone(s.deps, s.a.workspaceId)).toBe(true);
   });
 
   it("an export in progress holds the removal back (the hook)", async () => {
@@ -507,7 +526,7 @@ describe("removal", () => {
     await warned(s, s.a, REMOVAL_DAY, ON_TIME);
     s.at(at3(3, 11));
     expect((await sweep(s, { exportInProgress: async (_d, ws) => ws === s.a.workspaceId })).held).toBe(1);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
   });
 
   it("caps: at most 5 a run and 20 a day, the rest the next time", SLOW(), async () => {
@@ -550,7 +569,7 @@ describe("removal", () => {
     await daily(s, at3(1, 15), at3(4, 30));
     for (const [i, side] of sides.entries()) {
       expect(mailsTo(s, side.email), side.email).toEqual([]);
-      expect(await exists(s.deps, side.workspaceId)).toBe(true);
+      expect(await hasContent(s.deps, side.workspaceId)).toBe(true);
       expect((await visit(s.deps, `/t/${tours[i].slug}`)).status).toBe(200);
       expect((await visit(s.deps, tours[i].picture)).status).toBe(200);
     }
@@ -708,7 +727,8 @@ describe("undoing a delete that removed nothing yet", () => {
 
 describe("the dashboard's notices", () => {
   it("say where to download everything, now that the build has the download, and write dates as the UTC day", async () => {
-    const { BILLING_JS, DOWNLOAD_SENTENCE } = await import("../src/dash/billing.ts");
+    const { billingScript, DOWNLOAD_SENTENCE } = await import("../src/dash/billing.ts");
+    const BILLING_JS = billingScript({ monthly: "$7 a month" });
     const { DOWNLOAD_ALL_BUILT } = await import("../src/removal-rules.ts");
     // 0.1.62 with 0.1.60 merged: the download exists, so the notices say where; "Account page" links to its card.
     expect(DOWNLOAD_ALL_BUILT).toBe(true);
@@ -745,7 +765,7 @@ describe("the sweep on Workers", () => {
     expect(calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET);
     // BILLING_REMOVAL unset: due, not removed.
     expect(summary.removalOff).toBe(1);
-    expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
+    expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     expect(lines.join(" ")).not.toMatch(/@|ws_|usr_/);
   });
 });

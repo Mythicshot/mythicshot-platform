@@ -79,6 +79,16 @@ const NOT_EXERCISED: Readonly<Record<string, string>> = {
     "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
   "GET /api/v1/media/{id}/file 500 file_unavailable":
     "a part of an online clip missing from storage, a fault the site never makes on its own; media-file.ts answers it before any byte",
+  "POST /api/v1/admin/accounts/{id}/enable 409 removing_content":
+    "only while the billing sweep removes an account's content (migration 0047), which needs billing, a removal due and a store that fails mid-way; test/billing-content-kept.test.ts reaches it and checks the answer",
+  "POST /api/v1/connect/confirm 409 content_removed":
+    "only on a site with billing for a workspace whose content the billing sweep removed (migration 0047); test/billing-content-kept.test.ts reaches it and checks that no token is made",
+  "PUT /api/v1/tours/{id}/steps/{step_id}/image 503 upgrade_pending":
+    "only on a database migration 0043 has not reached, which this file's harness never has; test/node-migration-0043.test.ts runs this build on one and checks the answer and that nothing is kept",
+  "POST /api/v1/tours/{id}/go-back 402 editor_not_in_plan":
+    "the paid-plan rule of the web editor (src/draft.ts planRefusal), the draft routes' own, which the draft requests' test here reaches on a site with billing; test/publish-go-back.test.ts reaches it on this route",
+  "POST /api/v1/tours/{id}/go-back 402 subscription_ended":
+    "the same rule's read-only case (planRefusal with a change), which the draft requests' test here reaches with the payment service unable to confirm a stale live status",
   "DELETE /api/v1/admin/accounts/{id} 409 not_deleting":
     "a race: an undo that lands while the delete asks the payment service to cancel; it needs billing and a fake payment service that runs the undo mid-call, which test/billing-removal-rework.test.ts has (M1)",
 };
@@ -345,7 +355,7 @@ function refused(r: Call, status: number, code: string): void {
   expect([r.status, r.json?.error], r.text).toEqual([status, code]);
 }
 
-const TOUR_FIELDS = ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "stamped"];
+const TOUR_FIELDS = ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "draft_version", "stamped"];
 const NO_TOUR = "tour_" + "0".repeat(24);
 const NO_UPLOAD = "up_" + "0".repeat(24);
 const NO_STEP = "st_" + "0".repeat(24);
@@ -378,7 +388,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const committed = await api.commit(a.token, up);
     expect(committed.status).toBe(201);
     const t = committed.json as Committed;
-    expect(Object.keys(t).sort()).toEqual(["chapter_id", "steps", "tour_id"]);
+    expect(Object.keys(t).sort()).toEqual(["chapter_id", "draft_version", "steps", "tour_id"]);
     // A repeated commit answers the same.
     expect((await api.commit(a.token, up)).json).toEqual(t);
 
@@ -410,7 +420,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const one = await api.startReplace(a.token, t, small(2, "First"), [5, 6]);
     expect([one.have, one.settings]).toEqual([[], true]);
     const replaced = await api.commit(a.token, one.id);
-    expect(replaced.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 2, publish: "draft" });
+    expect(replaced.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 2, publish: "draft", draft_version: 2 });
     expect((await api.commit(a.token, one.id)).json).toEqual(replaced.json);
 
     const live = await api.publish(a.token, t.tour_id);
@@ -513,8 +523,8 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const example = (op: Op) => op.path.replace("{id}", idFor(op.path)).replace("{step_id}", NO_STEP).replace("{n}", "1");
     // The one request that takes the viewer cookie refuses any token (its own test above); it takes no token or session at all.
     const guarded = OPS.filter((op) => op.op.security.length > 0 && !op.op.security.some((s: Json) => "viewer" in s || "mediaViewer" in s));
-    // All but health, the two sign-in requests, the two requests of an invite, the app's two requests while it connects, and the five of a visitor for tours and the five for items.
-    expect(guarded).toHaveLength(OPS.length - 17);
+    // All but health, the two sign-in requests, the two requests of an invite, the two of open sign-up, the app's two requests while it connects, and the five of a visitor for tours and the five for items.
+    expect(guarded).toHaveLength(OPS.length - 19);
     for (const op of guarded) {
       for (const token of [null, NO_TOKEN]) {
         const r = await api.call(op.method, example(op), { token });
@@ -762,6 +772,108 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     expect([kept.json.access, kept.json.can_restrict]).toEqual(["people", false]);
   });
 
+  it("every answer of going back to the previous version, and of removing it, is as documented", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { deps, a: aSide, b: bSide } = await setup({ siteHost: "tours.example.com" });
+    const api = client(deps);
+    // Only a session may go back or remove: each workspace's owner signs in (the first is the site's admin, which signing in needs).
+    const sessionOf = async (workspaceId: string) => {
+      const user = (await deps.db.first<{ user_id: string }>("SELECT user_id FROM membership WHERE workspace_id = ?", [workspaceId]))!.user_id;
+      await deps.db.run("UPDATE user SET is_admin = 1 WHERE id = ? AND NOT EXISTS (SELECT 1 FROM user WHERE is_admin = 1)", [user]);
+      const made = (await redeemSignInCode(deps, await createSignInCode(deps, user), null, null))!;
+      return { cookie: `${SESSION_COOKIE}=${made.secret}`, csrf: await csrfFor(made.secret) };
+    };
+    const a = { ...aSide, session: await sessionOf(aSide.workspaceId) };
+    const b = { ...bSide, session: await sessionOf(bSide.workspaceId) };
+    const page = (session: { cookie: string; csrf: string }) => ({ ...JSON_HEADERS, cookie: session.cookie, "x-csrf-token": session.csrf, origin: ORIGIN, "sec-fetch-site": "same-origin" });
+    const goBack = (session: { cookie: string; csrf: string }, tourId: string, body: unknown) =>
+      api.call("POST", `/api/v1/tours/${tourId}/go-back`, { body: typeof body === "string" ? body : JSON.stringify(body), headers: page(session) });
+    const remove = (session: { cookie: string; csrf: string }, tourId: string) => api.call("DELETE", `/api/v1/tours/${tourId}/previous`, { headers: page(session) });
+    const changes = (tourId: string) => api.call("GET", `/api/v1/tours/${tourId}/changes`, { token: a.token });
+    /** Publishes again with every picture copied anew (the live files' sources forgotten), so the version replaced keeps `n` pictures of its own. */
+    const republish = async (tourId: string) => {
+      await deps.db.run("UPDATE snapshot_object SET source_sha256 = NULL WHERE tour_id = ?", [tourId]);
+      await deps.db.run("UPDATE tour SET draft_version = draft_version + 1 WHERE id = ?", [tourId]);
+      return api.publishAll(a.token, tourId);
+    };
+    const t = await api.upload(a.token, small(2, "Going back"), NEW, [1, 2]);
+    await api.publishAll(a.token, t.tour_id);
+    const first = (await changes(t.tour_id)).json;
+    expect(first.previous).toBeNull();
+    await republish(t.tour_id);
+    const previous = (await changes(t.tour_id)).json.previous as Json;
+    expect(previous).toEqual({ version: expect.stringMatching(/^pub_[0-9a-f]{24}$/), published_at: expect.any(Number), until: expect.any(Number) });
+    const theirs = await api.upload(b.token, small(1, "Theirs"), NEW, [7]);
+
+    refused(await api.call("POST", `/api/v1/tours/${t.tour_id}/go-back`, withJsonBody(a.token, { version: previous.version })), 401, "unauthorized");
+    refused(await goBack(a.session, t.tour_id, { version: "pub_x" }), 400, "bad_request");
+    refused(await goBack(a.session, t.tour_id, JSON.stringify({ version: previous.version, pad: "x".repeat(2000) })), 413, "too_large");
+    refused(await goBack(b.session, t.tour_id, { version: previous.version }), 404, "not_found");
+    refused(await goBack(a.session, theirs.tour_id, { version: previous.version }), 404, "not_found");
+    refused(await goBack(a.session, t.tour_id, { version: "pub_" + "0".repeat(24) }), 409, "no_previous_version");
+    // A publish in progress, and a move of the live pictures, refuse it (both written as their rows are).
+    await deps.db.run("INSERT INTO publish_job (tour_id, publish_id, data, steps, total, draft_version, created_at, touched_at) VALUES (?, ?, '{}', 1, 1, 1, ?, ?)", [t.tour_id, "pub_" + "9".repeat(24), deps.now(), deps.now()]);
+    await deps.db.run("INSERT INTO public_object (image_key, tour_id, publish_id, state, created_at, copied) VALUES ('p/' || ? || '.png', ?, ?, 'pending', ?, 0)", ["9".repeat(32), t.tour_id, "pub_" + "9".repeat(24), deps.now()]);
+    refused(await goBack(a.session, t.tour_id, { version: previous.version }), 409, "publish_busy");
+    await deps.db.run("DELETE FROM public_object WHERE publish_id = ?", ["pub_" + "9".repeat(24)]);
+    await deps.db.run("DELETE FROM publish_job WHERE tour_id = ?", [t.tour_id]);
+    await deps.db.run("INSERT INTO access_switch (tour_id, switch_id, target, from_publish, data, total, created_at, touched_at) VALUES (?, ?, 'private', NULL, '{}', 0, ?, ?)", [t.tour_id, "sw_" + "9".repeat(24), deps.now(), deps.now()]);
+    refused(await goBack(a.session, t.tour_id, { version: previous.version }), 409, "access_switching");
+    await deps.db.run("DELETE FROM access_switch WHERE tour_id = ?", [t.tour_id]);
+    // A picture of the previous version missing from storage.
+    const own = (await deps.db.all<{ image_key: string }>("SELECT image_key FROM kept_object k WHERE tour_id = ? AND NOT EXISTS (SELECT 1 FROM snapshot_object s WHERE s.image_key = k.image_key)", [t.tour_id])).map((r) => r.image_key);
+    expect(own.length).toBeGreaterThan(0);
+    const saved = await deps.pub.get(own[0]);
+    const bytes = new Uint8Array(await new Response(saved!.body).arrayBuffer());
+    await deps.pub.delete([own[0]]);
+    refused(await goBack(a.session, t.tour_id, { version: previous.version }), 409, "previous_incomplete");
+    await deps.pub.put(own[0], bytes, { contentType: "image/png", cacheControl: "public, max-age=31536000, immutable" });
+    // Done: the previous version is live, and the one that was live is kept.
+    const went = await goBack(a.session, t.tour_id, { version: previous.version });
+    expect(went.status, went.text).toBe(200);
+    expect(went.json.previous.version).not.toBe(previous.version);
+    expect((await goBack(a.session, t.tour_id, { version: previous.version })).status).toBe(200);
+
+    // A larger previous version is looked for over several requests.
+    const big = await api.upload(a.token, small(30, "Big"), NEW, Array.from({ length: 30 }, (_, i) => i + 1));
+    await api.publishAll(a.token, big.tour_id);
+    await republish(big.tour_id);
+    const bigPrevious = (await changes(big.tour_id)).json.previous as Json;
+    const checking = await goBack(a.session, big.tour_id, { version: bigPrevious.version });
+    expect(checking.status, checking.text).toBe(202);
+    let r = checking;
+    while (r.status === 202) r = await goBack(a.session, big.tour_id, { version: bigPrevious.version });
+    expect(r.status).toBe(200);
+
+    // Removing it.
+    refused(await api.call("DELETE", `/api/v1/tours/${t.tour_id}/previous`, { token: a.token }), 401, "unauthorized");
+    refused(await remove(b.session, t.tour_id), 404, "not_found");
+    expect((await remove(a.session, t.tour_id)).status).toBe(204);
+    expect((await changes(t.tour_id)).json.previous).toBeNull();
+    // More due files than two pages: 202, then 204.
+    await deps.db.run(
+      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2100) INSERT INTO public_object (image_key, tour_id, publish_id, state, created_at, delete_after) SELECT 'p/' || printf('%032x', i) || '.png', ?, 'pub_seed', 'retired', 1, 1 FROM n",
+      [big.tour_id],
+    );
+    const more = await remove(a.session, big.tour_id);
+    expect(more.status, more.text).toBe(202);
+    expect((await remove(a.session, big.tour_id)).status).toBe(204);
+    // The workspace's limit on the two routes.
+    const { LIMITS_KEPT, workspaceKey } = await import("../src/rate.ts");
+    const window = deps.now() - (deps.now() % LIMITS_KEPT.request.windowMs);
+    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [LIMITS_KEPT.request.bucket, await workspaceKey(a.workspaceId), window, LIMITS_KEPT.request.most]);
+    refused(await goBack(a.session, t.tour_id, { version: previous.version }), 429, "rate_limited");
+    refused(await remove(a.session, t.tour_id), 429, "rate_limited");
+    await deps.db.run("DELETE FROM rate_counter WHERE bucket = ?", [LIMITS_KEPT.request.bucket]);
+    // The store fails: the version is removed, its pictures wait.
+    await republish(big.tour_id);
+    const realDelete = deps.pub.delete.bind(deps.pub);
+    deps.pub.delete = () => Promise.reject(new Error("the store is down"));
+    refused(await remove(a.session, big.tour_id), 500, "cleanup_pending");
+    deps.pub.delete = realDelete;
+    expect((await remove(a.session, big.tour_id)).status).toBe(204);
+  });
+
   it("every answer of the web editor's draft requests is as documented, on a site without billing and on one with it", async () => {
     const { deps, a, b } = await setup();
     const api = client(deps);
@@ -839,7 +951,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await changes(a.token, theirs.tour_id), 404, "not_found");
     // The tour still publishes, as the draft is now.
     expect((await api.publishAll(a.token, t.tour_id)).json.steps).toBe(2);
-    expect((await changes(a.token, t.tour_id)).json).toEqual({ published: true, steps: { text: 0, card: 0, pulse: 0, spotlight: 0, notes: 0, settings: 0, added: 0, removed: 0 }, order: false, chapters: false, tour: [] });
+    expect((await changes(a.token, t.tour_id)).json).toEqual({ published: true, steps: { text: 0, picture: 0, card: 0, pulse: 0, spotlight: 0, notes: 0, settings: 0, added: 0, removed: 0 }, picture_bytes: 0, order: false, chapters: false, tour: [], previous: null, keeps: false });
     // A tour as large as a publish takes cannot take another step.
     const full = await api.upload(a.token, small(1, "Full"), NEW, [9]);
     const fullStep = (await stepIds(deps, full.tour_id))[0];
@@ -895,6 +1007,87 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await editSettings(a.token, t.tour_id, { revision: rev, zoom: { percent: 120 } }), 402, "subscription_ended");
     refused(await setSteps(a.token, t.tour_id, t.chapter_id, { revision: rev, steps: [s1, s3] }), 402, "subscription_ended");
     refused(await duplicate(a.token, t.tour_id, s1, { revision: rev }), 402, "subscription_ended");
+  });
+
+  it("every answer of the web editor's picture edits is as documented, on a site without billing and on one with it", async () => {
+    const { deps, a, b } = await setup();
+    const api = client(deps);
+    const t = await api.upload(a.token, small(2, "Pictures"), NEW, [1, 2]);
+    const theirs = await api.upload(b.token, small(1, "Theirs"), NEW, [7]);
+    const [s1, s2] = await stepIds(deps, t.tour_id);
+    const theirStep = (await stepIds(deps, theirs.tour_id))[0];
+    const revision = async () => (await api.call("GET", `/api/v1/tours/${t.tour_id}/draft`, { token: a.token })).json.revision as number;
+    const q = async (bytes: Uint8Array, rev: number, more = "") => `?revision=${rev}&sha256=${await sha256Hex(bytes)}${more}`;
+    const opts = (token: string | null, bytes: Uint8Array) => ({ token, body: bytes as NonNullable<RequestInit["body"]>, headers: { "content-type": "image/png" } });
+    const replacePic = async (token: string | null, tourId: string, stepId: string, bytes: Uint8Array, rev: number, more = "") => api.call("PUT", `/api/v1/tours/${tourId}/steps/${stepId}/image${await q(bytes, rev, more)}`, opts(token, bytes));
+    const addStep = async (token: string | null, tourId: string, chapterId: string, bytes: Uint8Array, rev: number, more = "") => api.call("POST", `/api/v1/tours/${tourId}/chapters/${chapterId}/steps${await q(bytes, rev, more)}`, opts(token, bytes));
+    const pic = png(64, 64, 120, 3);
+    let rev = await revision();
+
+    const replaced = await replacePic(a.token, t.tour_id, s1, pic, rev);
+    expect(replaced.status, replaced.text).toBe(200);
+    rev = replaced.json.revision;
+    const cropped = await replacePic(a.token, t.tour_id, s1, png(32, 32, 120, 4), rev, "&crop=0,0,32,32");
+    expect(cropped.status, cropped.text).toBe(200);
+    rev = cropped.json.revision;
+    refused(await replacePic(null, t.tour_id, s1, pic, rev), 401, "unauthorized");
+    refused(await replacePic(a.token, t.tour_id, s1, pic, rev, "&hide=2"), 400, "bad_request");
+    refused(await replacePic(a.token, t.tour_id, s1, new Uint8Array([1, 2, 3]), rev), 400, "bad_image");
+    refused(await replacePic(a.token, t.tour_id, theirStep, pic, rev), 404, "not_found");
+    refused(await replacePic(a.token, theirs.tour_id, theirStep, pic, rev), 404, "not_found");
+    refused(await replacePic(a.token, t.tour_id, s1, pic, rev - 1), 409, "tour_changed");
+    refused(await replacePic(a.token, t.tour_id, s1, png(64, 64, 2_000_001), rev), 413, "too_large");
+    const added = await addStep(a.token, t.tour_id, t.chapter_id, pic, rev, `&after=${s1}`);
+    expect(added.status, added.text).toBe(201);
+    expect(added.json.chapter.steps.map((x: Json) => x.id)).toEqual([s1, added.json.step.id, s2]);
+    rev = added.json.revision;
+    refused(await addStep(null, t.tour_id, t.chapter_id, pic, rev), 401, "unauthorized");
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, pic, rev, "&hide=1"), 400, "bad_request");
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, gif(8, 8, 100), rev), 400, "bad_image");
+    refused(await addStep(a.token, t.tour_id, theirs.chapter_id, pic, rev), 404, "not_found");
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, pic, rev - 1), 409, "tour_changed");
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, png(64, 64, 2_000_001), rev), 413, "too_large");
+    // No room for what the change adds: storage_full with the numbers.
+    await deps.db.run("UPDATE workspace SET storage_allowance_bytes = 1 WHERE id = ?", [a.workspaceId]);
+    refused(await replacePic(a.token, t.tour_id, s1, png(32, 32, 400, 5), rev), 413, "storage_full");
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, pic, rev), 413, "storage_full");
+    await deps.db.run("UPDATE workspace SET storage_allowance_bytes = NULL WHERE id = ?", [a.workspaceId]);
+    // The list of changes, once published and a picture changed.
+    expect((await api.publishAll(a.token, t.tour_id)).json.steps).toBe(3);
+    const again = await replacePic(a.token, t.tour_id, s2, png(64, 64, 300, 6), await revision());
+    expect(again.status, again.text).toBe(200);
+    rev = again.json.revision;
+    const listed = await api.call("GET", `/api/v1/tours/${t.tour_id}/changes`, { token: a.token });
+    expect([listed.json.steps.picture, listed.json.picture_bytes]).toEqual([1, 300]);
+    // A tour as large as a publish takes cannot take another step.
+    await deps.db.run(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 397)
+       INSERT INTO step (id, tour_id, chapter_id, position, image_key, image_type, width, height, bytes, notes)
+       SELECT 'st_' || printf('%024x', i), s.tour_id, s.chapter_id, s.position + 100 + i, s.image_key, s.image_type, s.width, s.height, s.bytes, '[]' FROM n, step s WHERE s.id = ?`,
+      [s2],
+    );
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, pic, rev), 400, "too_many_steps");
+    // Past the workspace's count of changes in an hour, each answers 429 with retry-after.
+    const { LIMITS_DRAFT: draftLimit } = await import("../src/rate.ts");
+    const hour = deps.now() - (deps.now() % draftLimit.change.windowMs);
+    await deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, ?) ON CONFLICT (bucket, key, window_start) DO UPDATE SET count = excluded.count", [draftLimit.change.bucket, await workspaceKey(a.workspaceId), hour, draftLimit.change.most]);
+    refused(await replacePic(a.token, t.tour_id, s1, pic, rev), 429, "too_many_changes");
+    await deps.db.run("DELETE FROM step WHERE id LIKE 'st_00000000%' AND tour_id = ?", [t.tour_id]);
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, pic, rev), 429, "too_many_changes");
+    await deps.db.run("DELETE FROM rate_counter WHERE bucket = ?", [draftLimit.change.bucket]);
+
+    // With billing: a trial has no editor; a subscription its payment service could not confirm is read-only.
+    withBilling(deps);
+    const now = deps.now();
+    await deps.db.run("UPDATE workspace SET billing_trial = 1, created_at = ? WHERE id = ?", [now, a.workspaceId]);
+    refused(await replacePic(a.token, t.tour_id, s1, pic, rev), 402, "editor_not_in_plan");
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, pic, rev), 402, "editor_not_in_plan");
+    await deps.db.run(
+      "UPDATE workspace SET stripe_customer_id = 'cus_X', stripe_subscription_id = 'sub_X', subscription_status = 'active', subscription_period_end = ?, subscription_plan = 'monthly', billing_checked_at = ?, billing_check_ok = 0 WHERE id = ?",
+      [now - 10 * 86_400_000, now - 1000, a.workspaceId],
+    );
+    refused(await replacePic(a.token, t.tour_id, s1, pic, rev), 402, "subscription_ended");
+    refused(await addStep(a.token, t.tour_id, t.chapter_id, pic, rev), 402, "subscription_ended");
   });
 
   it("every answer of a tour's chapters is as documented, and a replace refused because they changed", async () => {
@@ -1253,7 +1446,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     await deps.db.run("DROP TABLE job_schedule");
     await deps.db.run("DROP TABLE job_tick");
     await deps.db.run("DELETE FROM rate_counter");
-    expect((await api.call("GET", "/api/v1/admin/jobs", { headers })).json).toEqual({ ready: false, now: deps.now(), tick_at: null, started_at: null, jobs: [] });
+    expect((await api.call("GET", "/api/v1/admin/jobs", { headers })).json).toEqual({ ready: false, now: deps.now(), tick_at: null, started_at: null, jobs: [], notices: [] });
     refused(await patch("billing-sweep", { enabled: true, every_minutes: 720, at_minute: 600 }), 409, "not_ready");
     refused(await run("billing-sweep", { trial: false }), 409, "not_ready");
     refused(await api.call("GET", "/api/v1/admin/jobs/billing-sweep/runs", { headers }), 409, "not_ready");
@@ -1364,6 +1557,94 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await offApi.call("POST", "/api/v1/admin/invites", { headers: offHeaders, body: JSON.stringify({ email: "x@example.com" }) }), 409, "mail_off");
     await off.deps.db.run("INSERT INTO invite (id, email, code_hash, created_at, expires_at) VALUES (?, 'x@example.com', ?, 1, 2)", ["inv_" + "1".repeat(24), "d".repeat(64)]);
     refused(await offApi.call("POST", `/api/v1/admin/invites/inv_${"1".repeat(24)}/resend`, { headers: offHeaders }), 409, "mail_off");
+  });
+
+  it("every answer of open sign-up is as documented", async () => {
+    // One address, with the host name links use, and sign-up open with room for two accounts a day.
+    const { deps, mail } = await makeDeps({ siteHost: "tours.example.com", signup: { dailyLimit: 2 } });
+    deps.now = () => 1_800_000_000_000;
+    const api = client(deps);
+    const admin = await seedAccount(deps, { admin: true, username: "boss" });
+    const member = await seedAccount(deps, { username: "member" });
+    const made = await redeemSignInCode(deps, await createSignInCode(deps, admin.userId), null, null);
+    if (made === null) throw new Error("the sign-in was refused");
+    const SITE = "https://tours.example.com";
+    const page = { "content-type": JSON_TYPE, origin: SITE };
+    const cookie = `${SESSION_COOKIE}=${made.secret}`;
+    // Every request from a network the site can tell, each its own unless a test means them to share one.
+    let n = 0;
+    const own = () => {
+      n += 1;
+      const address = `11.9.${n >> 8}.${n & 255}`;
+      return (d: Deps) => ({ fetch: (req: Request) => (setClientAddress(req, address), createApp(d).fetch(req)) });
+    };
+    const network = (d: Deps) => ({ fetch: (req: Request) => (setClientAddress(req, "203.0.113.61"), createApp(d).fetch(req)) });
+    const nowhere = (d: Deps) => ({ fetch: (req: Request) => (setClientAddress(req, null), createApp(d).fetch(req)) });
+    const askFor = async (email: string) => {
+      expect((await api.call("POST", "/api/v1/signin/request", { app: own(), body: JSON.stringify({ email }), headers: page })).json).toEqual({ ok: true });
+      return (mail.sent[mail.sent.length - 1]?.text.match(/dpn_[0-9a-f]{40}/) ?? [""])[0];
+    };
+    const check = (body: unknown, more: Opts = {}) => api.call("POST", "/api/v1/signup/check", { app: own(), ...more, body: typeof body === "string" ? body : JSON.stringify(body), headers: { ...page, ...more.headers } });
+    const complete = (body: unknown, more: Opts = {}) => api.call("POST", "/api/v1/signup/complete", { app: own(), ...more, body: typeof body === "string" ? body : JSON.stringify(body), headers: { ...page, ...more.headers } });
+    const dead = "dpn_" + "0".repeat(40);
+
+    const code = await askFor("first@example.com");
+    expect((await check({ code })).json).toEqual({ email: "first@example.com", expires_at: expect.any(Number) });
+    refused(await check("{"), 400, "bad_request");
+    refused(await check({ code }, { token: admin.token }), 400, "credentials_not_allowed");
+    refused(await check({ code }, { headers: { origin: "https://evil.example.net" } }), 403, "bad_origin");
+    refused(await check({ code }, { app: nowhere }), 403, "network_unknown");
+    refused(await check({ code: dead }), 404, "signup_invalid");
+    refused(await check({ code }, { headers: { cookie } }), 409, "signed_in");
+    refused(await complete("[]"), 400, "bad_request");
+    refused(await complete({ code, username: "x" }, { token: admin.token }), 400, "credentials_not_allowed");
+    refused(await complete({ code, username: "Bad_Name" }), 400, "bad_username");
+    refused(await complete({ code, username: "admin" }), 400, "reserved_username");
+    refused(await complete({ code, username: "fresh" }, { headers: { origin: "https://evil.example.net" } }), 403, "bad_origin");
+    refused(await complete({ code, username: "fresh" }, { app: nowhere }), 403, "network_unknown");
+    refused(await complete({ code: dead, username: "fresh" }), 404, "signup_invalid");
+    refused(await complete({ code, username: "fresh" }, { headers: { cookie } }), 409, "signed_in");
+    refused(await complete({ code, username: "member" }), 409, "username_taken");
+    const done = await complete({ code, username: "fresh" });
+    expect(done.json).toEqual({ ok: true });
+    expect(done.headers.get("set-cookie")).toMatch(/^__Host-dp_session=dps_[0-9a-f]{64};/);
+    // An address that got an account after its link was mailed.
+    const late = await askFor("late@example.com");
+    await deps.db.run("UPDATE user SET email = 'late@example.com' WHERE id = ?", [member.userId]);
+    refused(await check({ code: late }), 409, "has_account");
+    refused(await complete({ code: late, username: "late" }), 409, "has_account");
+    // The day's accounts used up: the second of two, then a link mailed before, at the look-up and the making.
+    const second = await askFor("second@example.com");
+    const third = await askFor("third@example.com");
+    expect((await complete({ code: second, username: "second" })).status).toBe(200);
+    refused(await check({ code: third }), 409, "signup_paused");
+    refused(await complete({ code: third, username: "third" }), 409, "signup_paused");
+    // A site that takes no account at all (SIGNUP_DAILY_LIMIT=0).
+    deps.config = { ...deps.config, signup: { dailyLimit: 0 } };
+    refused(await check({ code: third }), 409, "signup_closed");
+    refused(await complete({ code: third, username: "third" }), 409, "signup_closed");
+    // The network's number.
+    for (let i = 0; i < 30; i++) await check({ code: dead }, { app: network });
+    refused(await check({ code: dead }, { app: network }), 429, "rate_limited");
+    refused(await complete({ code: dead, username: "someone" }, { app: network }), 429, "rate_limited");
+
+    // With SIGNUP_NEXT_URL: on a site without terms the making names where to go; with terms, agreeing does, once.
+    const next = "https://www.example.com/download/windows";
+    for (const terms of [false, true]) {
+      const site2 = await makeDeps({ siteHost: "tours.example.com", signup: { dailyLimit: 200 }, signupNextUrl: next });
+      site2.deps.now = () => 1_800_000_000_000;
+      const api2 = client(site2.deps);
+      await seedAccount(site2.deps, { admin: true, username: "boss" });
+      if (terms) await site2.deps.db.run("INSERT INTO terms_version (id, seq, title, version_label, points, links, body, sha256, published_at) VALUES (?, 1, 'Terms', 'v1', '[]', '[]', 'Terms.', ?, ?)", ["trm_" + "0".repeat(24), "a".repeat(64), 1]);
+      expect((await api2.call("POST", "/api/v1/signin/request", { app: own(), body: JSON.stringify({ email: "landing@example.com" }), headers: page })).json).toEqual({ ok: true });
+      const landingCode = (site2.mail.sent.at(-1)?.text.match(/dpn_[0-9a-f]{40}/) ?? [""])[0];
+      const made2 = await api2.call("POST", "/api/v1/signup/complete", { app: own(), body: JSON.stringify({ code: landingCode, username: "landing" }), headers: page });
+      expect(made2.json).toEqual(terms ? { ok: true } : { ok: true, next });
+      if (!terms) continue;
+      const secret = /^__Host-dp_session=(dps_[0-9a-f]{64});/.exec(made2.headers.get("set-cookie") ?? "")![1];
+      const agreed = await api2.call("POST", "/api/v1/terms/agree", { body: JSON.stringify({ terms: "trm_" + "0".repeat(24) }), headers: { "content-type": JSON_TYPE, origin: SITE, cookie: `${SESSION_COOKIE}=${secret}`, "x-csrf-token": await csrfFor(secret) } });
+      expect([agreed.status, agreed.json]).toEqual([200, { next }]);
+    }
   });
 
   it("every answer of a visitor proving an address is as documented", async () => {
@@ -1836,6 +2117,34 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     // runs (test/worker-hosts.test.ts); no route answers it.
   });
 
+  it("a confirm past the plan's limit on connected computers answers connection_limit as documented", async () => {
+    const { deps } = await makeDeps();
+    withBilling(deps);
+    const api = client(deps);
+    await seedAccount(deps, { admin: true });
+    const a = await seedAccount(deps);
+    await deps.db.run("UPDATE workspace SET billing_trial = 1, created_at = ? WHERE id = ?", [deps.now(), a.workspaceId]);
+    for (let i = 0; i < 3; i++) await deps.db.run("INSERT INTO api_token (id, workspace_id, name, hash, created_at, kind) VALUES (?, ?, ?, ?, ?, 'sign_in')", [newId("tok"), a.workspaceId, `PC ${i}`, await hashToken(newToken()), deps.now()]);
+    const made = await redeemSignInCode(deps, await createSignInCode(deps, a.userId), null, null);
+    if (made === null) throw new Error("the sign-in was refused");
+    const cookie = `${SESSION_COOKIE}=${made.secret}`;
+    const started = await api.call("POST", "/api/v1/connect/start", { body: JSON.stringify({ device_name: "Fourth" }), headers: JSON_HEADERS });
+    const answer = await api.call("POST", "/api/v1/connect/confirm", { headers: { cookie, origin: ORIGIN, "x-csrf-token": await csrfFor(made.secret), "content-type": JSON_TYPE }, body: JSON.stringify({ user_code: started.json.user_code }) });
+    refused(answer, 409, "connection_limit");
+    expect(answer.json.limit).toBe(3);
+    expect((await api.call("GET", "/api/v1/tokens", { headers: { cookie } })).json.computers).toEqual({ connected: 3, held: 0, limit: 3 });
+  });
+
+  it("the session's answer on a site with HELP_URL carries help_url as documented", async () => {
+    const { deps } = await makeDeps({ helpUrl: "https://www.example.com/help/" });
+    const api = client(deps);
+    const admin = await seedAccount(deps, { admin: true });
+    const made = await redeemSignInCode(deps, await createSignInCode(deps, admin.userId), null, null);
+    if (made === null) throw new Error("the sign-in was refused");
+    const answer = await api.call("GET", "/api/v1/session", { headers: { cookie: `${SESSION_COOKIE}=${made.secret}` } });
+    expect([answer.status, answer.json.help_url]).toEqual([200, "https://www.example.com/help/"]);
+  });
+
   it("every answer of the site's terms is as documented", async () => {
     const { deps } = await makeDeps();
     deps.now = () => 1_800_000_000_000;
@@ -2306,6 +2615,8 @@ describe("the two 403s of a change made with a session, on each route that takes
       ["DELETE", `/api/v1/tokens/${TOKEN}`, undefined],
       ["PUT", `/api/v1/tours/tour_${"0".repeat(24)}/access`, { access: "me" }],
       ["PUT", `/api/v1/media/med_${"0".repeat(24)}/access`, { access: "me" }],
+      ["POST", `/api/v1/tours/tour_${"0".repeat(24)}/go-back`, { version: "pub_" + "0".repeat(24) }],
+      ["DELETE", `/api/v1/tours/tour_${"0".repeat(24)}/previous`, undefined],
     ];
     for (const [method, path, body] of routes) {
       const withBody = body === undefined ? {} : { body: JSON.stringify(body) };
@@ -2360,7 +2671,7 @@ describe("the description is checked in full", () => {
 
   it("the schema checker itself refuses a missing field, an extra field and a wrong type, and a keyword it does not know", () => {
     const tour = { $ref: "#/components/schemas/Tour" };
-    const good: Json = { id: NO_TOUR, title: "A tour", status: "draft", slug: "abcdefghij", url: null, chapters: 1, steps: 3, bytes: 0, updated_at: 1, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null, stamped: false };
+    const good: Json = { id: NO_TOUR, title: "A tour", status: "draft", slug: "abcdefghij", url: null, chapters: 1, steps: 3, bytes: 0, updated_at: 1, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null, stamped: false, draft_version: 1 };
     expect(check(DOC, tour, good)).toEqual([]);
     const { unpublished_changes: _gone, ...lacking } = good;
     expect(check(DOC, tour, lacking)).toEqual(['$: the required field "unpublished_changes" is missing']);
@@ -2439,7 +2750,7 @@ describe("the error codes in the code", () => {
     };
     const inCode = new Set<string>();
     let calls = 0;
-    for (const file of ["tours.ts", "uploads.ts", "publish.ts", "access.ts", "viewing.ts", "media-access.ts", "chapters.ts", "draft.ts", "draft-view.ts", "media-direct.ts", "steps-direct.ts", "media-file.ts"]) {
+    for (const file of ["tours.ts", "uploads.ts", "publish.ts", "access.ts", "viewing.ts", "media-access.ts", "chapters.ts", "draft.ts", "draft-view.ts", "draft-picture.ts", "media-direct.ts", "steps-direct.ts", "go-back.ts", "media-file.ts"]) {
       const literal = [...source(file).matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
       // Every call names its status and code in place, so none escapes this reading.
       expect(literal.length, `${file}: an apiError call without a literal status and code`).toBe([...source(file).matchAll(/\bapiError\(/g)].length);
@@ -2492,6 +2803,13 @@ describe("the error codes in the code", () => {
     expect(invitesPlain.length, "invites.ts: an error answer not built in place").toBe([...invites.matchAll(/\berror: "/g)].length);
     for (const m of invitesPlain) inCode.add(`${m[1]} ${m[2]}`);
     expect([...inCode]).toEqual(expect.arrayContaining(["404 invite_invalid", "409 signed_in", "409 has_account", "409 too_many_invites", "502 mail_failed", "400 bad_username", "400 reserved_username", "409 username_taken"]));
+    // Open sign-up (src/signup.ts) answers with apiError alone, every call with its status and code in place.
+    const signup = source("signup.ts");
+    const signupLiteral = [...signup.matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
+    expect(signupLiteral.length, "signup.ts: an apiError call without a literal status and code").toBe([...signup.matchAll(/\bapiError\(/g)].length);
+    expect([...signup.matchAll(/\berror: "/g)], "signup.ts: an error answer not built by apiError").toHaveLength(0);
+    for (const m of signupLiteral) inCode.add(`${m[1]} ${m[2]}`);
+    expect([...inCode]).toEqual(expect.arrayContaining(["404 signup_invalid", "409 signup_paused"]));
     // The scheduled jobs card (src/jobs-api.ts) answers with apiError, and with plain JSON for the admin routes' one 404.
     const jobs = source("jobs-api.ts");
     const jobsLiteral = [...jobs.matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
@@ -2548,7 +2866,7 @@ describe("the error codes in the code", () => {
     expect(Object.keys(UNDOCUMENTED_ROUTES)).toEqual(expect.arrayContaining(["GET /api/v1/workspace/brand", "PUT /api/v1/workspace/brand", "GET /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/logo", "DELETE /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/stamp"]));
     // These are the only modules that answer with apiError (src/http.ts defines it).
     const callers = Object.keys(SOURCES).filter((path) => /\bapiError\(/.test(SOURCES[path])).sort();
-    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media-file.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
+    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-picture.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/go-back.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media-file.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/signup.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
 
     // The one refusal that carries numbers is built in src/usage.ts, as plain JSON with its
     // status and code in place; nothing else there answers an error.
@@ -2556,6 +2874,11 @@ describe("the error codes in the code", () => {
     expect(storage.map((m) => `${m[1]} ${m[2]}`)).toEqual(["413 storage_full"]);
     expect([...source("usage.ts").matchAll(/\berror: "/g)]).toHaveLength(1);
     inCode.add("413 storage_full");
+    // The other, connection_limit with its limit, is built in src/connection-limit.ts the same way.
+    const limitRefusal = [...source("connection-limit.ts").matchAll(/\bjson\((\d{3}), \{ error: "([a-z_]+)"/g)];
+    expect(limitRefusal.map((m) => `${m[1]} ${m[2]}`)).toEqual(["409 connection_limit"]);
+    expect([...source("connection-limit.ts").matchAll(/\berror: "/g)]).toHaveLength(1);
+    inCode.add("409 connection_limit");
     // The caller guard's two 403s for a change made with a session (src/auth.ts, below) are
     // listed on each route that takes a session alone and changes something. Its third,
     // terms_required, any session route can answer: the introduction lists it once (below).
@@ -2596,6 +2919,8 @@ describe("the error codes in the code", () => {
         "PUT /api/v1/tours/{id}/access",
         "PUT /api/v1/media/{id}/access",
         "POST /api/v1/terms/agree",
+        "POST /api/v1/tours/{id}/go-back",
+        "DELETE /api/v1/tours/{id}/previous",
       ].sort(),
     );
     for (const o of sessionChanges) {

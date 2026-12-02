@@ -2,6 +2,66 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.113 (2026-12-02)
+
+- Deletion receipts: every deliberate delete of a stored file leaves a small receipt in the private bucket (hashes of the deleted keys, nothing readable), so the safety copy's Worker can tell a deletion that was meant from one that was not. A missing file with a receipt causes no hold. A site without the copy program writes none.
+- The monitor mails the operator about the safety copy only when the copy itself fails, stops reporting or fails its restore test. A held side is shown on the Admin page and once in the digest, no longer as an urgent mail.
+- New check `kept-past-time`: one mail when files, kept versions, retired published files, unfinished removals or accounts are still there more than 48 hours past the time they were to be removed, again at most once a week, and nothing when it clears.
+- The scheduled storage step finishes tour deletions that were abandoned part-way. It leaves a workspace alone while an account removal is pending on it, so an undo keeps working.
+- A notice to a workspace's owner when at least 20 items, or half of what the workspace holds if that is more, are deleted within an hour by its own sign-ins or connected computers: once a day at most, never with mail off. New optional setting `SUPPORT_CONTACT` adds who to write to.
+- The safety copy's Worker (`safety/`) reads the receipts, reports accounted and unaccounted missing files in status file version 2, and lets copies of deliberately deleted files expire at a capped daily rate. Update the app before the Worker.
+- Migration 0049.
+
+## 0.1.112 (2026-12-02)
+
+- The username at the top right of the dashboard is a menu: "Account", "Help" and "Sign out". "Help" shows when the new optional setting `HELP_URL` names the site's help page.
+- A workspace on a site with billing can have at most 3 computers connected (`GET /api/v1/tokens` gains `computers`; a confirm over the limit answers `409 connection_limit`, and the code works again once a computer is disconnected). A site without billing has no limit.
+- A shared tour, image or clip opened from the dashboard shows a small "Back to dashboard" link (`GET /dashboard/{kind}`). A copied link, an embed and an exported tour never show it.
+- With `BILLING_REMOVAL=on`, the end of a trial or of a subscription now removes the content and keeps the account: its email address, username, workspace name and settings, agreement to the terms and billing history. A kept account that has not subscribed is warned from 12 months after and removed 24 months after the content removal. Subscribing stops that; signing in alone does not. An admin's delete still removes everything at once.
+- An admin's disable made while content is being removed stays in force, and warnings sent long ago start over before anything is removed.
+- The answer of `POST /api/v1/uploads/{id}/commit` and each row of `GET /api/v1/tours` carry `draft_version`, the tour draft's revision, so a client can tell that a tour was changed on the site since its own upload. 0 means unknown.
+- Follow-ups to the first landing after sign-up: the address is checked again by the page, and the landing happens only at the account's first agreement to the terms.
+- Migrations 0047 and 0048.
+
+## 0.1.111 (2026-12-01)
+
+- New optional setting `SIGNUP_NEXT_URL`: where a brand-new account made by sign-up lands, once, right after it is made and the terms are agreed to (for example the page the Windows app is downloaded from). Unset, a new account lands on the dashboard as before. An account made by an invite keeps its landing.
+- The address is only ever the one the setting names; nothing in a request can change it.
+- Migration 0046.
+
+## 0.1.110 (2026-12-01)
+
+- Prices are found in Stripe by lookup key (`mythicshot_essentials_monthly`, `mythicshot_essentials_yearly`, `mythicshot_personal_yearly`), so billing is on with the API key, the publishable key and the webhook secret alone, and a price change is made in Stripe: create the new price and move the lookup key to it. The `STRIPE_PRICE_ID*` settings still work and win; a site that sets any of them sells exactly those plans unless `STRIPE_PLANS` lists more.
+- The key now needs Prices: Read. Without it nothing is sold, and the log says so.
+- The site no longer asks Stripe anything at start, and no price problem stops it from starting. Pages show the amounts Stripe reports; no amount is written in the code.
+- The amount shown is the amount charged: the Subscribe page tells the checkout which price it showed, and a different price now is refused (`409 prices_changed`) and the page shows the new amount.
+- The Billing card shows what that subscriber pays. Each subscription's price, amount and period are stored from Stripe and refreshed with every notice.
+- A checkout charged at another price than the page showed, or a subscription whose amount changes from what was stored, is recorded (`billing_price_mismatch`), listed in the monitor's digest and mailed to the admin once by the new `billing-prices` check. The daily billing pass compares up to 25 subscriptions with Stripe.
+- Open sign-up: every limit now counts every request the same way whatever the address has, and reaching one holds back only the sign-up mail; signing in keeps its own limits. One cap of 300 link mails an hour covers both kinds on an open site.
+- A workspace whose trial was over when it was made is treated so everywhere: its links, the storage mail and the stamp rules.
+- Migration 0045.
+
+## 0.1.109 (2026-12-01)
+
+- Open sign-up, as a site setting: with `SIGNUP=open` anyone can make an account from the sign-in page with their email address. The page sends one email: a sign-in link to an address with an account, a link that makes the account to a new one. The answer is the same for every address. Unset or `invite`, the site is invite-only exactly as before.
+- Nothing is made until the link is followed. The person then chooses a username, sees the terms, and starts as an invited person does.
+- Limits: per address, per network (10 an hour and 40 a day), per mail domain, and `SIGNUP_DAILY_LIMIT` new accounts a day (200 unless set; 0 closes sign-up). A site that cannot tell a request's network sends no sign-up mail; behind a proxy, set `CLIENT_ADDRESS_HEADER`.
+- One free trial per address, with billing on: when an account on a trial is removed, a keyed fingerprint of its address (never the address) is kept for 12 months, so the same address starts without a trial, by sign-up or by invite.
+- Signing up removes an open invite to the same address.
+- Two usernames that differ only by hyphens can no longer both be taken.
+- Migration 0044.
+
+## 0.1.108 (2026-12-01)
+
+- The web editor can change a step's picture: draw an arrow, a rectangle or a highlight, obfuscate a part, crop, replace the picture with a file, and add a step from a picture. The browser makes the new picture and uploads it to the draft (`PUT /api/v1/tours/{id}/steps/{step_id}/image`, `POST /api/v1/tours/{id}/chapters/{chapter_id}/steps`); the server never opens a picture.
+- Obfuscating or cropping changes every step that shows the same picture. Once published, the old picture stops answering at once, with no grace period. A picture change cannot be undone.
+- A file chosen for a step is made again by the browser before it is sent, so it carries no location or other metadata, and a turned photo is stored upright.
+- Publishing keeps the version that was live for 30 days, shown to nobody, so a publish can be taken back: "Go back to the previous version" in the Publish dialog (`POST /api/v1/tours/{id}/go-back`), and "Remove the previous version now" (`DELETE /api/v1/tours/{id}/previous`). Going back keeps the version that was live, so it can itself be undone. The draft keeps its newer edits.
+- The kept version is removed at once when the tour is unpublished or deleted, when who may view it changes, when the account is removed, and when a picture is obfuscated or cropped. A publish with `keep_previous` false keeps nothing.
+- `GET /api/v1/tours/{id}/changes` also says which pictures changed, what the previous version is, and whether the next publish keeps the live one.
+- Pictures uploaded by a request that was cut off count against the storage allowance until the scheduled clean-up removes them. The scheduled pass now cleans up for workspaces that make no requests.
+- Migrations 0042 (kept versions) and 0043 (hidden pictures).
+
 ## 0.1.107 (2026-12-01)
 
 - The web editor gains Undo and Redo (also Ctrl+Z and Ctrl+Y), Duplicate for a step, Preview, and a list of what changed in the "Publish changes" dialog.

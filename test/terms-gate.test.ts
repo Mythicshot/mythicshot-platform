@@ -29,7 +29,8 @@ import type { Deps } from "../src/ports.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import { parseTerms, publishTerms } from "../src/terms.ts";
 import { ORIGIN, send, type Call } from "./bundle.ts";
-import { BILLING_CONFIG, withBilling } from "./fake-stripe.ts";
+import { withBilling } from "./fake-stripe.ts";
+import { EVERY_ROUTE_CONFIG, withSignup } from "./signup-kit.ts";
 
 type Kind = "held" | "open" | "page" | "none";
 type Sample = { method: string; path: string; json?: unknown; body?: string };
@@ -104,9 +105,15 @@ const GATE: Record<string, Entry> = {
   "PATCH /api/v1/tours/:id/settings": held("PATCH", `/api/v1/tours/${TOUR}/settings`, { revision: 1, theme: { accent: "#000000" } }),
   "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": held("PUT", `/api/v1/tours/${TOUR}/chapters/ch_${Z24}/steps`, { revision: 1, steps: [STEP] }),
   "POST /api/v1/tours/:id/steps/:step_id/duplicate": held("POST", `/api/v1/tours/${TOUR}/steps/${STEP}/duplicate`, { revision: 1 }),
+  // Picture edits (src/draft-picture.ts).
+  "PUT /api/v1/tours/:id/steps/:step_id/image": held("PUT", `/api/v1/tours/${TOUR}/steps/${STEP}/image?revision=1&sha256=${"a".repeat(64)}`),
+  "POST /api/v1/tours/:id/chapters/:chapter_id/steps": held("POST", `/api/v1/tours/${TOUR}/chapters/ch_${Z24}/steps?revision=1&sha256=${"a".repeat(64)}`),
   // What the editor shows of a draft (src/draft-view.ts): the list of changes, and the preview page, which reads the session too.
   "GET /api/v1/tours/:id/changes": held("GET", `/api/v1/tours/${TOUR}/changes`),
   "GET /tours/:id/preview": held("GET", `/tours/${TOUR}/preview`),
+  // Going back to the previous published version, and removing it (src/kept.ts).
+  "POST /api/v1/tours/:id/go-back": held("POST", `/api/v1/tours/${TOUR}/go-back`, { version: "pub_" + Z24 }),
+  "DELETE /api/v1/tours/:id/previous": held("DELETE", `/api/v1/tours/${TOUR}/previous`),
   "GET /api/v1/tours/:id/access": held("GET", `/api/v1/tours/${TOUR}/access`),
   "PUT /api/v1/tours/:id/access": held("PUT", `/api/v1/tours/${TOUR}/access`, { access: "me" }),
   "GET /api/v1/media/:id/access": held("GET", `/api/v1/media/${MEDIA}/access`),
@@ -179,6 +186,11 @@ const GATE: Record<string, Entry> = {
   "GET /signin/link": page("/signin/link"),
   "GET /signin/signin.css": page("/signin/signin.css"),
   "GET /signin/signin.js": page("/signin/signin.js"),
+  // Open sign-up (src/signup.ts), whose routes exist only with SIGNUP=open: no credential, as an invite's.
+  "POST /api/v1/signup/check": none("POST", "/api/v1/signup/check", { code: "dpn_" + "0".repeat(40) }),
+  "POST /api/v1/signup/complete": none("POST", "/api/v1/signup/complete", { code: "dpn_" + "0".repeat(40), username: "newcomer" }),
+  "GET /signup": page("/signup"),
+  "GET /signup/signup.js": page("/signup/signup.js"),
   "GET /invite": page("/invite"),
   "GET /invite/invite.js": page("/invite/invite.js"),
   "GET /": page("/"),
@@ -263,6 +275,7 @@ const GATE: Record<string, Entry> = {
   "GET /s/logo/:file": none("GET", `/s/logo/${"0".repeat(32)}.png`),
   "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": none("GET", "/s/brand/logo.css"),
   "GET /s/share.js": none("GET", "/s/share.js"),
+  "GET /dashboard/:kind": none("GET", "/dashboard/tours"),
   "GET /i/:name/signout": none("GET", "/i/abcdefghijklmnopqrst/signout"),
   "GET /r/:name/signout": none("GET", "/r/abcdefghijklmnopqrst/signout"),
   "GET /s/view": none("GET", "/s/view"),
@@ -307,8 +320,8 @@ function gateProblems(routes: string[], gate: Record<string, Entry> = GATE): str
   return problems;
 }
 
-// With billing on, so its routes are classified too (without the settings they do not exist: test/billing.test.ts).
-const routes = () => routeKeysOf(createApp({ config: BILLING_CONFIG } as Deps));
+// With billing on and sign-up open, so their routes are classified too (without the settings they do not exist: test/billing.test.ts, test/signup.test.ts).
+const routes = () => routeKeysOf(createApp({ config: EVERY_ROUTE_CONFIG } as Deps));
 
 describe("every route is classified for the terms", () => {
   it("every route of the route table is in GATE, and nothing else is", () => {
@@ -341,7 +354,7 @@ describe("every route is classified for the terms", () => {
   });
 
   it("the check itself fails for a new route nobody classified, and for a key left behind", () => {
-    const app = createApp({ config: BILLING_CONFIG } as Deps);
+    const app = createApp({ config: EVERY_ROUTE_CONFIG } as Deps);
     app.get("/api/v1/export", (c) => c.json({}));
     expect(gateProblems(routeKeysOf(app))).toEqual([
       "GET /api/v1/export is not classified: add it to GATE in test/terms-gate.test.ts as held (a session route the terms hold back), open, page or none, with a request that shows it",
@@ -390,12 +403,13 @@ const REFUSED = '{"error":"terms_required","detail":"agree to the site\'s terms 
 
 async function world() {
   const ctx = await makeDeps();
-  withBilling(ctx.deps);
+  const stripe = withBilling(ctx.deps);
+  withSignup(ctx.deps);
   let now = T0;
   ctx.deps.now = () => now;
   const admin = await seedAccount(ctx.deps, { username: "owner", admin: true });
   const member = await seedAccount(ctx.deps, { username: "member" });
-  return { ...ctx, admin, member, tick: () => void (now += 10) };
+  return { ...ctx, stripe, admin, member, tick: () => void (now += 10) };
 }
 
 describe("before the account agrees to the site's terms", () => {
@@ -413,8 +427,9 @@ describe("before the account agrees to the site's terms", () => {
     // 76: the four of the web editor's draft (src/draft.ts); 77: the draft logo (src/tours.ts).
     // 78: the replace of a shared item's file (src/media.ts).
     // 81: a step's duplicate (src/draft.ts), the list of changes and the preview (src/draft-view.ts).
-    // 82: a clip's own file for the clip editor (src/media-file.ts).
-    expect(heldKeys.length).toBe(82);
+    // 83: the two picture edits (src/draft-picture.ts); 85: going back to the previous published version and removing it (src/kept.ts).
+    // 86: a clip's own file for the clip editor (src/media-file.ts).
+    expect(heldKeys.length).toBe(86);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);
@@ -443,13 +458,16 @@ describe("before the account agrees to the site's terms", () => {
       // A fresh session for each, so a sign-out ends only its own.
       const pending = await signIn(w.deps, w.member.userId);
       w.tick();
+      const asked = w.stripe.calls.length;
       const r = await fire(w.deps, e.sample!, pending);
       expect(r.json?.error, `${key}: ${r.status} ${r.text}`).not.toBe("terms_required");
       if (e.kind === "page") {
+        // The billing pages' only calls are Stripe's, for the plans' prices (kept a short time after).
+        const stripeCalls = w.stripe.calls.length - asked;
         const bare = await fire(w.deps, e.sample!, null);
         expect(r.status, key).toBe(key === "GET /" ? 302 : 200);
-        // The clip editor's worker reads the app's static files once (on Cloudflare the ASSETS binding); no page calls the database or the store.
-        expect(r.calls, `${key}: database calls`).toBe(key === "GET /dash/:file{clip-worker\\.[0-9a-f]{16}\\.js}" ? 1 : 0);
+        // The clip editor's worker reads the app's static files once (on Cloudflare the ASSETS binding); no other page calls the database or the store.
+        expect(r.calls - stripeCalls, `${key}: database calls`).toBe(key === "GET /dash/:file{clip-worker\\.[0-9a-f]{16}\\.js}" ? 1 : 0);
         if (key !== "GET /") expect(r.text, key).toBe(bare.text);
       }
       // The sample download address names a ticket nobody has: its own refusal, not the terms'.

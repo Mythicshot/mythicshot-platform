@@ -77,6 +77,7 @@
 // restricted tour's live pictures, src/access.ts, deleted only by keys taken from
 // snapshot_object and public_object rows, which are those `v/` keys), so no other
 // clean-up can reach an item's object, and an item's delete names only its own claims.
+import { itemDeleted, noticeCalls } from "./deletion-notice.ts";
 import type { Hono } from "hono";
 import { newId, newLinkId, requireAuth, type Auth } from "./auth.ts";
 import { mediaOrigin } from "./hosts.ts";
@@ -94,6 +95,7 @@ import { beforeCreditLineToo, creditSql, isBeforeCreditLine } from "./credit.ts"
 import { brandLevels, brandSql } from "./workspace-brand.ts";
 import type { BrandLevel } from "./brand-db.ts";
 import { linksUpSql } from "./removal-rules.ts";
+import { trialEndToo } from "./billing-rules.ts";
 import { itemCreationAccess } from "./media-access.ts";
 import { ACCESS_BODY_BYTES, creationAccess, hasAccessFields, type Access } from "./viewing.ts";
 import { STAMPED_NEEDS, beforeStampedToo, isBeforeStamped, stampedField } from "./stamped.ts";
@@ -525,11 +527,13 @@ export async function mediaHousekeeping(deps: Deps, room: (cost: number) => bool
   const now = deps.now();
   if (!room(2)) return done;
   await at0041(async (has) => {
-    if (has) await deps.db.run("UPDATE media SET state = 'closing' WHERE replaces IS NOT NULL AND state = 'uploading' AND created_at < ?", [now - MEDIA_MAX_AGE_MS]);
+    if (has) await deps.db.run("UPDATE media SET state = 'closing' WHERE replaces IS NOT NULL AND state = 'uploading' AND created_at < ? AND NOT EXISTS (SELECT 1 FROM account_removal a WHERE a.workspace_id = media.workspace_id)", [now - MEDIA_MAX_AGE_MS]);
   });
+  // A workspace with an account removal recorded is left alone (any state), so nothing changes under an undo.
   const closing = await deps.db.all<{ id: string; workspace_id: string }>(
     `SELECT m.id, m.workspace_id FROM media m WHERE m.state = 'closing'
         AND NOT EXISTS (SELECT 1 FROM media_object o WHERE o.media_id = m.id AND o.stored_at IS NULL AND o.claimed_at >= ?)
+        AND NOT EXISTS (SELECT 1 FROM account_removal a WHERE a.workspace_id = m.workspace_id)
       ${ROTATED} LIMIT ?`,
     [now - CLAIM_LIFETIME_MS, rotationStart(), max * CANDIDATES_PER_TURN],
   );
@@ -544,7 +548,7 @@ export async function mediaHousekeeping(deps: Deps, room: (cost: number) => bool
   }
   if (!room(1)) return done;
   const online = await at0041((has) =>
-    deps.db.all<{ id: string; workspace_id: string }>(`SELECT m.id, m.workspace_id FROM media m WHERE m.state = 'online' AND ${holdsLoose(has)} ${ROTATED} LIMIT ?`, [
+    deps.db.all<{ id: string; workspace_id: string }>(`SELECT m.id, m.workspace_id FROM media m WHERE m.state = 'online' AND NOT EXISTS (SELECT 1 FROM account_removal a WHERE a.workspace_id = m.workspace_id) AND ${holdsLoose(has)} ${ROTATED} LIMIT ?`, [
       ...holdsLooseParams(has, now),
       rotationStart(),
       max * CANDIDATES_PER_TURN,
@@ -949,11 +953,16 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
     `SELECT ${itemColumns(level)}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id", column)} AS credit, ${brandSql(deps.config, "m.workspace_id", brand)} AS brand FROM media m
       WHERE ((m.link_id = ? AND m.access = 'public') OR (m.private_link_id = ? AND m.access <> 'public')) AND m.state = 'online'
         AND NOT EXISTS (SELECT 1 FROM user u WHERE u.status = 'disabled'
-                          AND (u.workspace_id = m.workspace_id OR u.id IN (SELECT ms.user_id FROM membership ms WHERE ms.workspace_id = m.workspace_id)))${linksUpSql(deps.config, "m.workspace_id", deps.now())}`,
+                          AND (u.workspace_id = m.workspace_id OR u.id IN (SELECT ms.user_id FROM membership ms WHERE ms.workspace_id = m.workspace_id)))${linksUpSql(deps.config, "m.workspace_id", deps.now(), withEnd)}`,
     [asked, asked],
   );
   const levels = (level: ItemLevel) => beforeCreditLineToo(() => brandLevels((brand) => lookup(level, true, brand)), () => lookup(level, false));
-  const item = await atItemLevel(levels);
+  // A database migration 0044 has not reached has no trial end of its own: all of it again without it (trialEndToo).
+  let withEnd = true;
+  const item = await trialEndToo((w) => {
+    withEnd = w;
+    return atItemLevel(levels);
+  });
   // The second call is made for every input, with "" when there is no item, which finds nothing. It
   // reads the item's file fields, its current parts and its preview in ONE statement, so what it
   // answers is one file: a replace's commit between the two calls changes the fields (and the record
@@ -1501,6 +1510,10 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     // item's row is always one of the rows, so any more were replaces. After the close no replace can
     // start, so the read's count and this one together know every replace there is.
     let closedReplaces = 0;
+    // This request deletes the item (it was not closing yet): counted once for the account's notice
+    // after many deletions (src/deletion-notice.ts), whose calls after the answer are kept in hand below.
+    // Only an item that was online: the cancel of one still uploading is no deletion a person made.
+    const deletesNow = item.state === "online";
     if (item.state !== "closing" || item.replaces > 0) {
       const closed = await deps.db.run(`UPDATE media SET state = 'closing' WHERE workspace_id = ? AND (id = ?${withReplaces ? " OR (replaces = ? AND state = 'uploading')" : ""})`, [
         auth.workspaceId,
@@ -1509,6 +1522,7 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
       ]);
       closedReplaces = Math.max(0, closed.changes - 1);
     }
+    if (deletesNow) itemDeleted(deps, auth, "media", item.id);
     const pending = () => apiError(500, "cleanup_pending", "the item is deleted, but some of its files could not be removed yet; delete it again to retry");
     // What this request may still spend, after auth (up to 3), the read, the close and the low
     // storage mail after the answer (2), so the request stays within SUBREQUEST_BUDGET. On object
@@ -1517,7 +1531,8 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     // item, none for a replace.
     const direct = directObjectsOf(deps) !== undefined;
     const forgetCost = (puts: number) => (!direct ? 0 : puts === 1 ? 3 + FORGET_LIMIT : 0);
-    let room = SUBREQUEST_BUDGET - 3 - 1 - 1 - 2;
+    // And the notice's job after the answer (NOTICE_CALLS, 7) in the request that deletes the item, on a site with mail.
+    let room = SUBREQUEST_BUDGET - 3 - 1 - 1 - 2 - (deletesNow ? noticeCalls(deps) : 0);
     let itemPuts = direct ? 1 : 0;
     // Its replaces first, every one of them while the budget holds (one read, then for each its
     // addresses and its files): the item's row is removed only once none is left, so a delete that

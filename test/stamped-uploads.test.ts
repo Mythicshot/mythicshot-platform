@@ -22,6 +22,7 @@ import { restrictedSnapshot, type ServableTour } from "../src/restricted.ts";
 import { stampHtml } from "../src/stamp.ts";
 import { ORIGIN, fixtures, gif, jpeg, logoPng, png, send, sha256Hex, stepImage, type Call, type Json } from "./bundle.ts";
 import { BILLING_ALL, withBilling } from "./fake-stripe.ts";
+import { AFTER_0043 } from "./migration-names.ts";
 
 const SLOW = { timeout: 600_000 };
 const T0 = Date.UTC(2026, 10, 30, 12);
@@ -578,7 +579,7 @@ describe("a database migration 0038 has not reached", () => {
     expect(dataOf(await pageOf(deps, slug)).stamp).toBe(true);
     await uploadWith(deps, a.token, fixtures.v2 as Json, { kind: "replace", tour_id: tourId, chapter_id: tour.committed.json.chapter_id }, { stamped: true }, 1);
 
-    expect(await before.migrate()).toEqual(["0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql"]);
+    expect(await before.migrate()).toEqual(["0038_stamped.sql", "0039_recorded_click.sql", "0040_publish_reuse.sql", "0041_media_replace.sql", "0042_kept_version.sql", "0043_hidden_pictures.sql", ...AFTER_0043]);
     const after = await shareWith(deps, a.token, IMAGE, { stamped: true });
     expect((await getMedia(deps, a.token, after.id)).json.stamped).toBe(true);
     expect((await getMedia(deps, a.token, image.id)).json.stamped).toBe(false);

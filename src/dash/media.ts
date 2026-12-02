@@ -74,6 +74,7 @@
 // others stay selected while the list has them, the box closes and one sentence says how many
 // were deleted (with the failure's sentence when one stopped the run). Every delete question
 // ends with the same red line with the warning sign: there are no backups.
+import { FROM_DASHBOARD } from "../back-link.ts";
 import { shareConstants, shareHelpers, shareHtml, shareListeners, shareMenu, shareQuestion, shareRepeatIds, shareScript, shareState, shareText, shareViewOf, type SharePage } from "./sharing.ts";
 import { dashHtml } from "./shell.ts";
 
@@ -423,7 +424,8 @@ ${shareMenu(p.sharing)}
   // preview are both made here, so they always go to the same place in the same way.
   function linkTo(link, cls, text) {
     var a = el("a", cls, text);
-    a.setAttribute("href", link);
+    // The fragment that tells the page it was opened from here (src/back-link.ts); never on a link to share.
+    a.setAttribute("href", link + ${JSON.stringify(FROM_DASHBOARD)});
     a.setAttribute("target", "_blank");
     a.setAttribute("rel", "noopener noreferrer");
     return a;

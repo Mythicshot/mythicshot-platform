@@ -97,8 +97,14 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "PATCH /api/v1/tours/:id/settings": "both",
   "PUT /api/v1/tours/:id/chapters/:chapter_id/steps": "both",
   "POST /api/v1/tours/:id/steps/:step_id/duplicate": "both",
+  // Picture edits (src/draft-picture.ts): like every change of the draft.
+  "PUT /api/v1/tours/:id/steps/:step_id/image": "both",
+  "POST /api/v1/tours/:id/chapters/:chapter_id/steps": "both",
   // The Publish dialog's list of changes (src/draft-view.ts).
   "GET /api/v1/tours/:id/changes": "both",
+  // Going back to the previous published version, and removing it now (src/kept.ts): a session alone, on the app address.
+  "POST /api/v1/tours/:id/go-back": "app",
+  "DELETE /api/v1/tours/:id/previous": "app",
   // Who may view a tour: read with a token or a session, like the tour list; changed with a
   // session alone, which counts on the app address only, so the change answers there only.
   "GET /api/v1/tours/:id/access": "both",
@@ -185,6 +191,10 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   // the new account in, so both live where the session cookie does, as signing in does.
   "POST /api/v1/invite/check": "app",
   "POST /api/v1/invite/accept": "app",
+  // Open sign-up's two requests (src/signup.ts), registered only with SIGNUP=open: making the account
+  // signs it in, so both live where the session cookie does, as an invite's do.
+  "POST /api/v1/signup/check": "app",
+  "POST /api/v1/signup/complete": "app",
   // A visitor proving an address (src/viewers.ts): the viewer cookie belongs to the tours
   // address alone, where tours are shown, so none of these answers on the app or img address.
   "POST /api/v1/view/request": "tours",
@@ -216,11 +226,17 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   // they live where the session cookie does.
   "GET /invite": "app",
   "GET /invite/invite.js": "app",
+  // The page a sign-up link opens and its script (src/signin/signup-page.ts), only with SIGNUP=open.
+  "GET /signup": "app",
+  "GET /signup/signup.js": "app",
 
   // The dashboard (src/dash/), on the app address where the session cookie lives. The
   // tours address sends / on to the app address, which then sends a person to /tours or
   // /signin; the pages and their files have no place on the tours address.
   "GET /": "app-redirect",
+  // The way back to the dashboard from a shared page (src/back-link.ts): on every address, since
+  // tours, images and clips may each have their own; it leads to the app address.
+  "GET /dashboard/:kind": "every",
   "GET /tours": "app",
   "GET /dash/tours.js": "app",
   // The tour editor (src/dash/editor.ts), its script and its stylesheet.

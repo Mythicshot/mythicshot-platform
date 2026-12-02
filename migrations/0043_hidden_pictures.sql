@@ -1,0 +1,26 @@
+-- Picture edits in the web editor (Plan 18, card W3; src/draft-picture.ts, src/hidden.ts, src/publish.ts).
+--
+-- Hidden means gone: when a step's picture is changed in the web editor to hide part of it (pixelated
+-- or blurred, or cut away by a crop), the original must not stay reachable once the tour is published
+-- again. Until then visitors keep seeing the live version, as with every change of a draft.
+--
+-- tour.hidden_keys: the draft keys of pictures that were hidden since the tour's last publish, as a
+-- JSON list; NULL when there is none. Written by the web editor's hiding change. While it holds
+-- anything, the publish that commits retires every old live file of the tour with no grace and makes
+-- every file an earlier publish retired due at once (deliberately over-inclusive), then prunes it to
+-- the keys a live file of the new version or a running publish still comes from. A tour's delete
+-- takes it with the row.
+--
+-- replaced_object.pending_bytes: on the row the web editor writes for a picture file it is storing
+-- right now (timed a moment ahead, so the clean-up takes the file if the request is cut off), that
+-- file's size, counted against the workspace's storage allowance until the row goes. NULL on every
+-- other row (a replaced picture waiting to be removed counts nothing, as before).
+--
+-- Columns with no default but null, so every row written before this migration reads null and the
+-- statements of the versions before it, which never name them, still run. Nothing is dropped or
+-- rebuilt. Going back to a version before this one is safe: such a version neither hides nor reads
+-- the list (a hidden original's live files then retire with the usual grace), and leaves the pending
+-- rows to the clean-up as any replaced picture. The first statement fails on a database that already
+-- has this migration (a duplicate column), so a second application stops before it changes anything.
+ALTER TABLE tour ADD COLUMN hidden_keys TEXT CHECK (hidden_keys IS NULL OR (json_valid(hidden_keys) AND json_type(hidden_keys) = 'array'));
+ALTER TABLE replaced_object ADD COLUMN pending_bytes INTEGER CHECK (pending_bytes IS NULL OR pending_bytes >= 0);

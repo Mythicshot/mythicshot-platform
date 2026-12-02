@@ -1,7 +1,7 @@
 // A fake Stripe for the billing tests: it keeps every call, answers the handful of requests the
 // platform makes from objects a test puts in it, and reaches no network. Every value in here is
 // an obviously fake one (rk_test_FAKE, whsec_FAKE, price_FAKE, pk_test_FAKE).
-import type { BillingSettings } from "../src/billing-rules.ts";
+import type { BillingSettings, Offer } from "../src/billing-rules.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import type { Deps } from "../src/ports.ts";
 import type { Stripe, StripeAnswer, StripeForm } from "../src/stripe.ts";
@@ -15,6 +15,41 @@ export const BILLING_YEARLY: BillingSettings = { ...BILLING, priceIdYearly: YEAR
 export const PERSONAL_PRICE = "price_FAKE_PERSONAL";
 export const BILLING_PERSONAL: BillingSettings = { ...BILLING, priceIdPersonal: PERSONAL_PRICE };
 export const BILLING_ALL: BillingSettings = { ...BILLING, priceIdYearly: YEARLY_PRICE, priceIdPersonal: PERSONAL_PRICE };
+/**
+ * The plans on sale as the pages state them for the fake's prices (7.00 USD a month, 70.00 USD a
+ * year, 36.00 USD a year): what a site with BILLING, BILLING_YEARLY, BILLING_ALL or
+ * BILLING_PERSONAL serves its pages from (src/billing-rules.ts, offerOf).
+ */
+export const OFFER_MONTHLY: Offer = { monthly: "$7 a month", ids: { monthly: "price_FAKE" } };
+export const OFFER_YEARLY: Offer = { monthly: "$7 a month", yearly: "$70 a year", monthsFree: 2, ids: { yearly: "price_FAKE_YEARLY", monthly: "price_FAKE" } };
+export const OFFER_PERSONAL: Offer = { ...OFFER_YEARLY, personal: "$36 a year", ids: { personal: "price_FAKE_PERSONAL", yearly: "price_FAKE_YEARLY", monthly: "price_FAKE" } };
+export const OFFER_PERSONAL_NO_YEARLY: Offer = { monthly: "$7 a month", personal: "$36 a year", ids: { personal: "price_FAKE_PERSONAL", monthly: "price_FAKE" } };
+/** The settings of a site that names no price: every plan's price is found by its lookup key. */
+export const BILLING_LOOKUP: BillingSettings = { apiKey: "rk_test_FAKE", webhookSecret: "whsec_FAKE", publishableKey: "pk_test_FAKE" };
+/** The fake's two products: Essentials (the monthly and yearly prices) and Personal. */
+export const ESSENTIALS_PRODUCT = "prod_FAKE_ESSENTIALS";
+export const PERSONAL_PRODUCT = "prod_FAKE_PERSONAL";
+/** The price id the Subscribe page shows for each plan on a site with the fake's named prices. */
+export const SHOWN: Readonly<Record<"monthly" | "yearly" | "personal", string>> = { monthly: "price_FAKE", yearly: "price_FAKE_YEARLY", personal: "price_FAKE_PERSONAL" };
+/**
+ * A test's checkout body as the Subscribe page would send it: none is the monthly plan, and a body
+ * that names a plan alone gets the price id the page shows for it on a site with the fake's named
+ * prices; any other body is sent as it is.
+ */
+export function withShownPrice(body?: string): string {
+  if (body === undefined) return checkoutBody("monthly");
+  try {
+    const v = JSON.parse(body) as unknown;
+    if (v !== null && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 1 && typeof (v as { plan?: unknown }).plan === "string" && Object.hasOwn(SHOWN, (v as { plan: string }).plan)) return checkoutBody((v as { plan: "monthly" }).plan);
+  } catch {
+    // Not JSON: sent as it is.
+  }
+  return body;
+}
+/** A checkout request's body as the Subscribe page sends it: the plan, and the price id the page showed for it. */
+export function checkoutBody(plan: "monthly" | "yearly" | "personal", price: string = SHOWN[plan]): string {
+  return JSON.stringify({ plan, price });
+}
 
 /** The config of a site with billing switched on (the route table's tests build their app from it). */
 export const BILLING_CONFIG = { publicImageBase: "", setupCode: null, siteHost: "tours.example.com", billing: BILLING };
@@ -94,6 +129,10 @@ export class FakeStripe implements Stripe {
   prices = new Map<string, "ok" | "missing" | "forbidden">();
   /** Fields of a price's answer set otherwise (0.1.76), to make it one the pages do not state. */
   priceOverrides = new Map<string, Json>();
+  /** Prices with a lookup key, by that key, as GET /v1/prices?lookup_keys[]=...&active=true lists them (keyPrice). */
+  keyed = new Map<string, Json>();
+  /** Price ids a new checkout is refused for (400 on line_items[0][price]), as Stripe refuses an archived or deleted price. */
+  refusedPrices = new Set<string>();
   /** Paths answered 500. */
   failing = new Set<string>();
   /**
@@ -120,6 +159,8 @@ export class FakeStripe implements Stripe {
     if (this.failing.has(path)) return { status: 500, body: { error: { type: "api_error" } } };
     const parts = path.split("/");
     if (method === "POST" && path === "/v1/checkout/sessions") {
+      const asked = Object.fromEntries(form ?? [])["line_items[0][price]"];
+      if (asked !== undefined && this.refusedPrices.has(asked)) return { status: 400, body: { error: { type: "invalid_request_error", code: "resource_missing", param: "line_items[0][price]" } } };
       if (key !== undefined && this.byKey.has(key)) return this.byKey.get(key)!;
       this.n += 1;
       const id = CS(this.n);
@@ -144,14 +185,22 @@ export class FakeStripe implements Stripe {
       return { status: 200, body: { id: parts[4], status: "expired" } };
     }
     if (method === "POST" && path === "/v1/billing_portal/sessions") return { status: 200, body: { id: "bps_1Uf75j0x7W4K5JLaW1rD2Mbc", object: "billing_portal.session", url: "https://billing.stripe.com/p/session/test_YWNjdF8xVWY3NTQweDdXNEs1SkxhLF9UZmZ0QjNjS0FQZQ0100ZJ1kW5aT" } };
+    if (method === "GET" && path === "/v1/prices") {
+      // The prices of the lookup keys asked for, active ones only when asked so, as Stripe lists them.
+      const asked = (form ?? []).filter(([k]) => k === "lookup_keys[]").map(([, v]) => v);
+      const activeOnly = (form ?? []).some(([k, v]) => k === "active" && v === "true");
+      const data = asked.map((k) => this.keyed.get(k)).filter((p): p is Json => p !== undefined && (!activeOnly || p.active === true));
+      return { status: 200, body: { object: "list", data, has_more: false, url: "/v1/prices" } };
+    }
     if (method === "GET" && parts[2] === "prices") {
       const how = this.prices.get(parts[3]) ?? this.price;
-      if (how === "missing" || (parts[3] !== BILLING.priceId && parts[3] !== YEARLY_PRICE && parts[3] !== PERSONAL_PRICE)) return { status: 404, body: { error: { code: "resource_missing", type: "invalid_request_error" } } };
+      // A price of another id exists only when a test gives it facts (priceOverrides).
+      if (how === "missing" || (parts[3] !== BILLING.priceId && parts[3] !== YEARLY_PRICE && parts[3] !== PERSONAL_PRICE && !this.priceOverrides.has(parts[3]))) return { status: 404, body: { error: { code: "resource_missing", type: "invalid_request_error" } } };
       if (how === "forbidden") return { status: 403, body: { error: { type: "invalid_request_error", code: "secret_key_required" } } };
       // As Stripe answers a price: the site's monthly one at 7.00 USD a month, the yearly one at 70.00 USD a year, the Personal one at 36.00 USD a year.
       const yearly = parts[3] === YEARLY_PRICE;
       const personal = parts[3] === PERSONAL_PRICE;
-      const body: Json = { id: parts[3], object: "price", active: true, type: "recurring", currency: "usd", unit_amount: personal ? 3600 : yearly ? 7000 : 700, billing_scheme: "per_unit", recurring: { interval: yearly || personal ? "year" : "month", interval_count: 1, usage_type: "licensed" } };
+      const body: Json = { id: parts[3], object: "price", active: true, type: "recurring", product: personal ? PERSONAL_PRODUCT : ESSENTIALS_PRODUCT, currency: "usd", unit_amount: personal ? 3600 : yearly ? 7000 : 700, billing_scheme: "per_unit", recurring: { interval: yearly || personal ? "year" : "month", interval_count: 1, usage_type: "licensed" } };
       return { status: 200, body: { ...body, ...(this.priceOverrides.get(parts[3]) ?? {}) } };
     }
     if (method === "GET" && parts[2] === "subscriptions") {
@@ -185,7 +234,7 @@ export class FakeStripe implements Stripe {
   }
 
   /** Puts a subscription as Stripe would answer it. Times in seconds, as Stripe gives them. */
-  subscription(id: string, customer: string, status: string, more: { periodEnd?: number; cancelAt?: number | null; cancelAtPeriodEnd?: boolean; endedAt?: number | null; price?: string | { id: string } | { id: string; interval: "month" | "year"; amount: number | null } } = {}): void {
+  subscription(id: string, customer: string, status: string, more: { periodEnd?: number; cancelAt?: number | null; cancelAtPeriodEnd?: boolean; endedAt?: number | null; price?: string | { id: string } | { id: string; interval: "month" | "year"; amount: number | null; lookupKey?: string | null; product?: string } } = {}): void {
     this.subscriptions.set(id, {
       id,
       object: "subscription",
@@ -203,6 +252,14 @@ export class FakeStripe implements Stripe {
       // With `price` (0.1.76) the item names its price, as Stripe's does: an object (or its id, to check both are read).
       items: { object: "list", data: [{ id: "si_TfftB3cKAPe0Zr", object: "subscription_item", current_period_end: more.periodEnd ?? 1_900_000_000, ...(more.price === undefined ? {} : { price: priceObject(more.price) }) }] },
     });
+  }
+
+  /**
+   * Gives a price this lookup key, as the owner does in Stripe (and moves the key to it from any
+   * price that had it): an active recurring price of `amount` in USD cents, one `interval` at a time.
+   */
+  keyPrice(lookupKey: string, id: string, amount: number, interval: "month" | "year", more: Json = {}): void {
+    this.keyed.set(lookupKey, { id, object: "price", active: true, type: "recurring", lookup_key: lookupKey, product: lookupKey.includes("personal") ? PERSONAL_PRODUCT : ESSENTIALS_PRODUCT, currency: "usd", unit_amount: amount, billing_scheme: "per_unit", recurring: { interval, interval_count: 1, usage_type: "licensed" }, ...more });
   }
 
   /** Puts an invoice of a subscription as Stripe would list it. */
@@ -230,13 +287,14 @@ export class FakeStripe implements Stripe {
  * `interval` and `amount` as Stripe's object of exactly those facts, to stand for a price the
  * settings do not name.
  */
-function priceObject(price: string | { id: string } | { id: string; interval: "month" | "year"; amount: number | null }): unknown {
+function priceObject(price: string | { id: string } | { id: string; interval: "month" | "year"; amount: number | null; lookupKey?: string | null; product?: string }): unknown {
   if (typeof price !== "string") {
     if (!("interval" in price)) return price.id;
-    return { id: price.id, object: "price", currency: "usd", unit_amount: price.amount, recurring: { interval: price.interval, interval_count: 1 } };
+    // With `lookupKey` the price carries that key (or none, null), as a price object always says.
+    return { id: price.id, object: "price", currency: "usd", unit_amount: price.amount, recurring: { interval: price.interval, interval_count: 1 }, ...(price.lookupKey === undefined ? {} : { lookup_key: price.lookupKey }), ...(price.product === undefined ? {} : { product: price.product }) };
   }
   const amount = price === BILLING.priceId ? 700 : price === YEARLY_PRICE ? 7000 : price === PERSONAL_PRICE ? 3600 : undefined;
-  return { id: price, object: "price", ...(amount === undefined ? {} : { currency: "usd", unit_amount: amount }), recurring: { interval: price === YEARLY_PRICE || price === PERSONAL_PRICE ? "year" : "month" } };
+  return { id: price, object: "price", ...(amount === undefined ? {} : { currency: "usd", unit_amount: amount, product: price === PERSONAL_PRICE ? PERSONAL_PRODUCT : ESSENTIALS_PRODUCT }), recurring: { interval: price === YEARLY_PRICE || price === PERSONAL_PRICE ? "year" : "month" } };
 }
 
 /** Deps with billing on and a fresh fake Stripe. */

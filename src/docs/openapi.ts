@@ -19,12 +19,13 @@ import { PAGE_CACHE } from "../page.ts";
 import { LIMITS } from "../manifest.ts";
 import { CLIP_MAX_DURATION_MS, CLIP_MAX_SIDE, DEFAULT_MEDIA_LIMITS, LIST_PAGE, MAX_LOOSE_CLAIMS, MAX_OPEN_REPLACES, SWAP_GRACE_MS, MEDIA_MAX_AGE_MS, PART_BYTES, PREVIEW_RULE, TITLE_MAX } from "../media.ts";
 import { MAX_OPEN_PUTS, MAX_PUTS_PER_NUMBER } from "../direct-record.ts";
-import { LIMITS_CONNECT, LIMITS_DRAFT, LIMITS_INVITE, LIMITS_MEDIA, LIMITS_STEPS, LIMITS_VIEWER } from "../rate.ts";
+import { LIMITS_CONNECT, LIMITS_DRAFT, LIMITS_INVITE, LIMITS_KEPT, LIMITS_MEDIA, LIMITS_SIGNUP, LIMITS_STEPS, LIMITS_VIEWER } from "../rate.ts";
 import { COPY_BATCH, MAX_PUBLISH_STEPS, MAX_SNAPSHOT_BYTES, PUBLIC_CACHE, STALE_PUBLISH_MS } from "../publish.ts";
 import { LOGO_RULE, STEP_IMAGE_RULE } from "../sniff.ts";
 import { DELETE_FILES_PER_CALL } from "../tours.ts";
+import { GO_BACK_CHECKS, KEEP_MS } from "../kept.ts";
 import { EMAIL_CHANGE_MS } from "../email-change.ts";
-import { DOWNLOAD_URL_MAX } from "../https-address.ts";
+import { DOWNLOAD_URL_MAX, HELP_URL_MAX } from "../https-address.ts";
 import { MAX_LIMIT_DAYS } from "../lifetimes.ts";
 import { CONNECT_MS, DEVICE_NAME_MAX, OPEN_PER_NETWORK, POLL_INTERVAL_S, USER_CODE_ALPHABET, VERIFY_PATH } from "../connect.ts";
 import { INVITE_KEPT_MS, INVITE_MS, MAX_INVITES } from "../invites.ts";
@@ -92,6 +93,8 @@ export const UNDOCUMENTED_ROUTES: Readonly<Record<string, string>> = {
   "GET /signin/signin.js": "the sign-in pages' own script",
   "GET /invite": "the page an invite's link opens, for people in a browser; it calls the invite check and accept requests described here",
   "GET /invite/invite.js": "the invite page's own script",
+  "GET /signup": "the page a sign-up link opens (only with SIGNUP=open), for people in a browser; it calls the sign-up requests described here",
+  "GET /signup/signup.js": "the sign-up page's own script",
   "GET /": "sends a browser on to the dashboard or the sign-in page; not part of the API",
   "GET /tours": "the dashboard's Tours page, for people in a browser; it calls the tour requests described here",
   "GET /dash/tours.js": "the Tours page's own script",
@@ -163,6 +166,7 @@ export const UNDOCUMENTED_ROUTES: Readonly<Record<string, string>> = {
   "GET /r/:name/preview": "a shared clip's preview picture, for link previews and the clip's poster; not part of the token API",
   "GET /s/share.css": "the shared-item pages' own stylesheet",
   "GET /s/share.js": "the shared-item pages' own script",
+  "GET /dashboard/:kind": "the shared pages' way back to the dashboard for its owner, a redirect to the dashboard's own page; no part of the API",
   "GET /s/logo/:file": "a workspace's logo in the header of its shared items' pages, checked on every request and gone at once when it is removed or replaced",
   "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": "the stylesheet a shared item's page with its workspace's brand links: the logo's box and the colour of its links, written from its address alone",
   "GET /s/stamp.css": "the stylesheet of the trial stamp a shared item's page draws over its picture, fixed text",
@@ -336,7 +340,9 @@ function introduction(): string {
     "",
     `A signed-in person changes the account's email address in two steps: POST /api/v1/account/email mails a link to the new address, and POST /api/v1/account/email/confirm, sent with the code in that link from the same account's session, makes the change, once and within ${EMAIL_CHANGE_MS / 60_000} minutes. The old address is then sent a notice. Both need the session; a token cannot change an address.`,
     "",
-    `Nobody signs up: the site's admin invites an address (POST /api/v1/admin/invites), which mails a link that works once and for ${INVITE_MS / 86_400_000} days. The page the link opens looks the code up (POST /api/v1/invite/check) and accepts it with the username the person chooses (POST /api/v1/invite/accept), which makes the account, an empty workspace of its own and a session, and sets the session cookie as finishing a sign-in does. The code is only ever sent in a request body, never in an address. Both requests take no credential: one that carries a token answers \`400 credentials_not_allowed\`, and a browser signed in to any account answers \`409 signed_in\`. Every code that cannot be used, whether unknown, used, cancelled, replaced by a newer invite or expired, answers the one \`404 invite_invalid\`.`,
+    `On a site with the setting SIGNUP=open, anyone can make an account: POST /api/v1/signin/request mails an address that has no account a sign-up link instead of a sign-in link (the answer is the same either way), which works once and for ${SIGNIN_CODE_MS / 60_000} minutes. The page it opens looks the code up (POST /api/v1/signup/check) and makes the account with the username the person chooses (POST /api/v1/signup/complete), as accepting an invite does. Both answer 404 not_found on a site without the setting, which is invite-only. A sign-up link is mailed only to a request whose network the site can tell.`,
+    "",
+    `On an invite-only site (the default) nobody signs up: the site's admin invites an address (POST /api/v1/admin/invites), which mails a link that works once and for ${INVITE_MS / 86_400_000} days. The page the link opens looks the code up (POST /api/v1/invite/check) and accepts it with the username the person chooses (POST /api/v1/invite/accept), which makes the account, an empty workspace of its own and a session, and sets the session cookie as finishing a sign-in does. The code is only ever sent in a request body, never in an address. Both requests take no credential: one that carries a token answers \`400 credentials_not_allowed\`, and a browser signed in to any account answers \`409 signed_in\`. Every code that cannot be used, whether unknown, used, cancelled, replaced by a newer invite or expired, answers the one \`404 invite_invalid\`.`,
     "",
     `A tour may be shared with a list of addresses. A visitor proves an address on the tours address (on a server with one address, on that address), with no account: POST /api/v1/view/request, with the address and the tour's slug, answers the same \`202\` whatever the tour or the address, and mails a link only when the tour is shared with that address. The link works once and for ${VIEWER_CODE_MS / 60_000} minutes; POST /api/v1/view/check looks its code up without using it, and POST /api/v1/view/complete turns it into a viewer session, a cookie of its own, ${VIEWER_COOKIE}, which lasts ${VIEWER_IDLE_MS / 86_400_000} days from its last use and at most ${VIEWER_MAX_MS / 86_400_000} days. It is no account and no credential of any other request: it only tells the tour pages which address the browser proved (GET /api/v1/view/session), until POST /api/v1/view/signout ends it. These requests carry no token (one that does answers \`400 credentials_not_allowed\`), and every code that cannot be used, whether unknown, used or expired, answers the one \`404 view_link_invalid\`.`,
     "",
@@ -350,7 +356,7 @@ function introduction(): string {
     "",
     "## Connecting the app",
     "",
-    `The desktop app gets its token with a pair of codes, so nobody has to copy one. It asks POST /api/v1/connect/start, with no credential, for a long secret device code and a short user code such as ABCD-EFGH, shows the short one and opens verify_url, the dashboard's Connections page. A signed-in person types the short code there; the page shows the device's name (POST /api/v1/connect/lookup, with the code in the body) and the person confirms it (POST /api/v1/connect/confirm) or refuses it (POST /api/v1/connect/refuse). Meanwhile the app asks POST /api/v1/connect/token with the device code every ${POLL_INTERVAL_S} seconds: pending, until it is answered connected with a token for that person's workspace, once; the person who confirmed is then mailed at their address that a computer was connected, after the answer, which is the same whether or not that mail goes. The codes live ${CONNECT_MS / 60_000} minutes. Neither is ever put in an address.`,
+    `The desktop app gets its token with a pair of codes, so nobody has to copy one. It asks POST /api/v1/connect/start, with no credential, for a long secret device code and a short user code such as ABCD-EFGH, shows the short one and opens verify_url, the dashboard's Connections page. A signed-in person types the short code there; the page shows the device's name (POST /api/v1/connect/lookup, with the code in the body) and the person confirms it (POST /api/v1/connect/confirm) or refuses it (POST /api/v1/connect/refuse). Meanwhile the app asks POST /api/v1/connect/token with the device code every ${POLL_INTERVAL_S} seconds: pending, until it is answered connected with a token for that person's workspace, once; the person who confirmed is then mailed at their address that a computer was connected, after the answer, which is the same whether or not that mail goes. The codes live ${CONNECT_MS / 60_000} minutes. Neither is ever put in an address. On a site with billing a workspace may have up to 3 computers connected this way (a site without billing has no limit): a confirm past that answers 409 connection_limit, nothing changes, and the app keeps being answered pending, so the same code can be confirmed once a computer is disconnected, until it expires.`,
     "",
     "The workspace's tokens are listed, renamed and revoked with GET /api/v1/tokens, PATCH /api/v1/tokens/{id} and DELETE /api/v1/tokens/{id}. Like the requests that take a short code, they need the session: a token cannot list, rename or revoke tokens, its own included. The one thing a token can do to tokens is end itself, with DELETE /api/v1/token, which takes the token alone and revokes exactly the token that sent it, as an app does when it disconnects; only a connection made by signing in from the app can, and a token made at setup answers 409 not_a_connection. A revoked token is refused from the next request on.",
     "",
@@ -434,7 +440,7 @@ function schemas(): Record<string, Schema> {
       "The tour is unpublished, but some of its public images are still to be removed. Send the same request again.",
     ),
     Tour: object(
-      ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "stamped"],
+      ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "draft_version", "stamped"],
       {
         id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" },
         title: { type: "string" },
@@ -460,6 +466,7 @@ function schemas(): Record<string, Schema> {
             "The size of the first picture visitors see, for a published tour anyone with the link can view: on a site with embedding switched on, the dashboard works out from it the shape of the frame that shows the tour in another website. null for a draft and for a restricted tour.",
           ),
         ),
+        draft_version: whole("The tour draft's revision, a whole number: every change of the draft raises it (each save of the web editor, and a commit of a new chapter or a replace), while a publish, a going back to the previous version and a rename never move it. Compare it with the draft_version your own last commit of this tour answered: a higher number means the draft changed since, in the web editor or elsewhere."),
         stamped: {
           type: "boolean",
           description:
@@ -555,11 +562,12 @@ function schemas(): Record<string, Schema> {
       },
       "The whole tour's settings: the darkening of a spotlight, the look (card style, accent colour, hotspot, progress bar, backdrop, soft spotlight edge), the zoom, the cover card, the always-on button (cta), the end card and autoplay.",
     ),
-    DraftStep: object(["id", "width", "height", "image", "recorded_click", "click", "spotlight", "notes", "card", "advance", "zoom"], {
+    DraftStep: object(["id", "width", "height", "image", "picture", "recorded_click", "click", "spotlight", "notes", "card", "advance", "zoom"], {
       id: { type: "string", pattern: "^st_[0-9a-f]{24}$", description: "The step's id. It stays the same through every change made here; a replace of its chapter gives the chapter new steps." },
       width: whole("The picture's width in pixels.", 1),
       height: whole("The picture's height in pixels.", 1),
       image: { type: "string", pattern: "^/api/v1/tours/tour_[0-9a-f]{24}/steps/st_[0-9a-f]{24}/image$", description: "The address of the draft picture, a path to put after the server address. It answers only the same workspace's token or session, and is never kept by a cache." },
+      picture: { type: "string", pattern: "^[0-9a-f]{16}$", description: "Which picture the step shows: the same for steps that share one picture file (a duplicate), and new whenever the step's picture is replaced. It tells nothing else about the picture." },
       recorded_click: { ...orNull(ref("DraftPoint")), description: "The click the upload gave for this step. No change made with these requests alters it, so sending it as click puts the pulse back where the step was clicked. null for a step whose upload gave no click." },
       click: { ...orNull(ref("DraftPoint")), description: "Where the pulse is: where the step was clicked, unless it was moved. null for a step with no click." },
       spotlight: orNull(ref("DraftBox")),
@@ -586,12 +594,18 @@ function schemas(): Record<string, Schema> {
     StepsChanged: object(["revision", "chapter"], { revision: whole("The tour's revision now."), chapter: ref("DraftChapter") }),
     DuplicateBody: input(["revision"], { revision: whole("The revision the draft was read at, from GET /api/v1/tours/{id}/draft.") }),
     StepDuplicated: object(["revision", "step", "chapter"], { revision: whole("The tour's revision now."), step: ref("DraftStep"), chapter: ref("DraftChapter") }),
+    PictureReplaced: object(["revision", "steps"], {
+      revision: whole("The tour's revision now."),
+      steps: { type: "array", items: ref("DraftStep"), description: "Every step that took the new picture, as it is now: the step named first (unless another change removed it in the moment after this one landed), then, for a change that hides or crops, each other step that showed the same file (a duplicate), in the tour's order." },
+    }),
+    StepAdded: object(["revision", "step", "chapter"], { revision: whole("The tour's revision now."), step: ref("DraftStep"), chapter: ref("DraftChapter") }),
     DraftChanges: object(
-      ["published", "steps", "order", "chapters", "tour"],
+      ["published", "steps", "picture_bytes", "order", "chapters", "tour", "previous", "keeps"],
       {
         published: { type: "boolean", description: "Whether the tour has a live version to compare with. false for a tour never published (or unpublished): everything else is then zero, false and empty." },
-        steps: object(["text", "card", "pulse", "spotlight", "notes", "settings", "added", "removed"], {
+        steps: object(["text", "picture", "card", "pulse", "spotlight", "notes", "settings", "added", "removed"], {
           text: whole("Steps whose card's words (title, text or button label) or notes' words changed."),
+          picture: whole("Steps whose picture changed in the web editor (or was replaced since the live version): told from the picture's key and hash the server holds, never by reading it."),
           card: whole("Steps whose card was added or removed, or now points or sits elsewhere."),
           pulse: whole("Steps whose pulse moved."),
           spotlight: whole("Steps whose spotlight was added, removed, moved or resized."),
@@ -603,8 +617,45 @@ function schemas(): Record<string, Schema> {
         order: { type: "boolean", description: "Whether the steps both versions have come in another order." },
         chapters: { type: "boolean", description: "Whether a chapter both versions have was renamed." },
         tour: { type: "array", items: { type: "string", enum: [...TOUR_SETTINGS] }, description: "Each tour setting that differs, in the order of the editor's Tour tab; theme.* name the parts of the look." },
+        picture_bytes: whole("What the pictures of the steps counted in steps.picture weigh in the draft, in bytes: what publishing copies for them."),
+        previous: orNull(ref("PreviousVersion")),
+        keeps: { type: "boolean", description: "Whether publishing now would keep the version live now (for going back to it): false for a tour not published, one whose draft is the live version, one with a step marked as hiding something, and a public tour of a site whose public pictures are fetched from a bucket's own address. The web editor shows its line about keeping only when true." },
       },
-      "The draft compared with the live version, from what the server holds: no picture is compared.",
+      "The draft compared with the live version, from what the server holds: no picture is read. With the previous version the tour keeps, which POST /api/v1/tours/{id}/go-back puts live again (an older server leaves it out).",
+    ),
+    PreviousVersion: object(
+      ["version", "published_at", "until"],
+      {
+        version: { type: "string", pattern: "^pub_[0-9a-f]{24}$", description: "Its id: send it to POST /api/v1/tours/{id}/go-back." },
+        published_at: whole("When it was published, in milliseconds since 1970."),
+        until: whole(`When it is removed, in milliseconds since 1970: ${KEEP_MS / 86_400_000} days after it stopped being live.`),
+      },
+      `The version that was live before the one live now, kept for ${KEEP_MS / 86_400_000} days and shown to nobody (its own pictures stay reachable for ten minutes after it stopped being live, for a page opened before, then by no address). null when none is kept: the tour was published once, or what was kept expired or was removed, or on a site whose public pictures are fetched from a bucket's own address, for a public tour.`,
+    ),
+    GoBackBody: input(["version"], {
+      version: { type: "string", pattern: "^pub_[0-9a-f]{24}$", description: "The previous version's id, from previous.version in GET /api/v1/tours/{id}/changes." },
+    }),
+    WentBack: object(
+      ["slug", "url", "steps", "access", "viewers", "previous"],
+      {
+        slug: { type: "string" },
+        url: { type: "string", description: "The tour's link as a path, /t/<slug>, to put after the server address." },
+        steps: whole("How many steps the version live now has."),
+        access: ACCESS_FIELD,
+        viewers: VIEWERS_FIELD,
+        previous: { ...orNull(ref("PreviousVersion")), description: "The version that was live until now, kept in its turn, so going back can be undone." },
+      },
+      "The previous version is live.",
+    ),
+    GoBackChecking: object(
+      ["status", "done", "total"],
+      { status: inProgress, done: whole("Pictures of the previous version found in storage so far."), total: whole("Its pictures to look for in all (those the version live now does not share).") },
+      "The previous version's pictures are being looked for in storage. Send the same request again.",
+    ),
+    PreviousRemoving: object(
+      ["status", "detail"],
+      { status: inProgress, detail: { type: "string", description: "What is left to do, in plain words." } },
+      "The previous version is removed, but some of its files are still to be deleted. Send the same request again.",
     ),
     StepChange: object(
       ["revision"],
@@ -653,6 +704,10 @@ function schemas(): Record<string, Schema> {
       access: CREATION_ACCESS("tour", "on the request that starts its first publish (no publish_id), of a tour never published whose setting and list were never set in the dashboard", 1024),
       viewers: CREATION_VIEWERS("tour"),
       pad: CREATION_PAD(1024, 1024 + ACCESS_BODY_BYTES),
+      keep_previous: {
+        type: ["boolean", "null"],
+        description: `false: this publish keeps nothing of the version it replaces, and removes the previous version the tour kept, so nothing can be gone back to; its replaced pictures are removed as before that version. On any request of the publish. Left out, null or true: the version it replaces is kept for ${KEEP_MS / 86_400_000} days. Use false when a picture was changed to hide something. An older server ignores it (and keeps nothing).`,
+      },
     }),
     Published: object(
       ["slug", "url", "steps", "access", "viewers"],
@@ -995,6 +1050,21 @@ function schemas(): Record<string, Schema> {
       },
       "What the page shows before the account is made.",
     ),
+    SignupCheck: input(["code"], { code: { type: "string", pattern: "^dpn_[0-9a-f]{40}$", description: "The code of the sign-up link, the part after # in its address." } }),
+    SignupComplete: input(["code", "username"], {
+      code: { type: "string", pattern: "^dpn_[0-9a-f]{40}$", description: "The code of the sign-up link, the part after # in its address." },
+      username: { type: "string", description: "The username the person chooses, by the rule of accepting an invite. It cannot be changed later." },
+    }),
+    SignupMade: object(["ok"], { ok: { type: "boolean", const: true }, next: { type: "string", description: "Only on a site with SIGNUP_NEXT_URL and no terms: the operator's configured address, where the new account goes once. Never anything taken from a request." } }, "The account is made."),
+    TermsAgreedNext: object(["next"], { next: { type: "string", description: "The operator's configured SIGNUP_NEXT_URL, where the new account goes once. Never anything taken from a request." } }, "Agreed, and where a new account goes first."),
+    SignupFound: object(
+      ["email", "expires_at"],
+      {
+        email: { type: "string", description: "The address the link was mailed to, which the account will have." },
+        expires_at: whole("When the link stops working, in milliseconds since 1970."),
+      },
+      "What the sign-up page shows before the account is made.",
+    ),
     ViewerRequest: input(["email", "slug"], {
       email: text(254, "The visitor's address. Spaces around it are dropped and capitals do not count. Anything else answers the same, and nothing is sent."),
       slug: text(64, "The slug of the tour, as in its link /t/<slug>."),
@@ -1090,7 +1160,18 @@ function schemas(): Record<string, Schema> {
       },
       "One token. Never the token itself, nor any part of it.",
     ),
-    TokenList: object(["tokens"], { tokens: { type: "array", description: `The workspace's tokens that are not revoked, expired ones included, newest first, at most ${MAX_TOKENS_LISTED}.`, items: ref("TokenEntry") } }),
+    TokenList: object(["tokens", "computers"], {
+      tokens: { type: "array", description: `The workspace's tokens that are not revoked, expired ones included, newest first, at most ${MAX_TOKENS_LISTED}.`, items: ref("TokenEntry") },
+      computers: object(
+        ["connected", "held", "limit"],
+        {
+          connected: whole("The workspace's connected computers: its tokens of kind sign_in that are neither revoked nor expired. A setup token is no computer."),
+          held: whole("Computers still connecting: requests confirmed that the app has not collected yet and that have not expired. Each holds a place under the limit until the app collects its token or the request expires."),
+          limit: { type: ["integer", "null"], minimum: 0, description: "How many its plan lets it have connected (3 on every plan and on a trial), or null for no limit: a site without billing, or a workspace billing exempts (made while billing was off, the admin's, or one with an allowance set by hand and no subscription)." },
+        },
+        "The workspace's connected computers, of its plan's limit.",
+      ),
+    }),
     TokenRename: input(["name"], { name: text(DEVICE_NAME_MAX * 4 + 64, `The new name: ${DEVICE_NAME_MAX} characters at most once spaces around it are dropped, with no control or formatting characters.`, 1) }),
     Ok: object(["ok"], { ok: { type: "boolean", const: true } }),
     Session: object(
@@ -1123,6 +1204,11 @@ function schemas(): Record<string, Schema> {
           type: ["string", "null"],
           maxLength: DOWNLOAD_URL_MAX,
           description: "The address of the public page the desktop app is downloaded from, from the site's DOWNLOAD_URL setting: an https address with a host name, an optional port and a path, no user name and no fragment. null when the site has none. The dashboard links to it.",
+        },
+        help_url: {
+          type: "string",
+          maxLength: HELP_URL_MAX,
+          description: "Only when the site has a HELP_URL setting: the address of its help page, an https address of the same shape as download_url. The dashboard's account menu links to it as Help. A site without it gets no such field.",
         },
         limits: object(
           ["session_max_days", "connection_idle_days", "connection_max_days"],
@@ -1165,6 +1251,8 @@ function schemas(): Record<string, Schema> {
         admin: { type: "boolean", description: "true for the site's admin." },
         created_at: whole("When the account was made, in milliseconds since 1970."),
         deleting: { type: "boolean", description: "true once a delete of the account has started and until it finishes: send DELETE /api/v1/admin/accounts/{id} again to finish it. Such an account stays disabled and cannot be enabled." },
+        removing_content: { type: "boolean", const: true, description: "Present only while the billing sweep removes the account's content and keeps the account (then deleting is false): the account is disabled until that is done, and active again afterwards unless stays_disabled. It cannot be enabled meanwhile; disabling it makes it stay disabled, and a delete removes it completely." },
+        stays_disabled: { type: "boolean", description: "Present with removing_content: true when an admin disabled the account during the removal, so it stays disabled when the removal is done." },
         workspace_id: { type: "string", pattern: "^ws_[0-9a-f]{24}$", description: "The account's workspace: the id to set its allowance with." },
         workspace_name: { type: "string", description: "The workspace's name, as its owner wrote it. Show it as text: it may hold any characters." },
         tours: whole("How many tours the workspace has, drafts and published."),
@@ -1259,7 +1347,7 @@ function schemas(): Record<string, Schema> {
               items: object(
                 ["event", "workspace_id", "at"],
                 {
-                  event: { type: "string", enum: ["billing_checkout_unmatched", "billing_second_subscription", "billing_checkout_mismatch", "billing_answer_refused"], description: "What happened: a paid checkout no workspace stored, a second paid subscription of one workspace, a paid checkout that named a workspace's checkout but not its reference or customer, or an answer of Stripe the site refused for its shape (the audit row names the call and the field)." },
+                  event: { type: "string", enum: ["billing_checkout_unmatched", "billing_second_subscription", "billing_checkout_mismatch", "billing_answer_refused", "billing_price_mismatch"], description: "What happened: a paid checkout no workspace stored, a second paid subscription of one workspace, a paid checkout that named a workspace's checkout but not its reference or customer, an answer of Stripe the site refused for its shape (the audit row names the call and the field), or a price charged that differs from the one the Subscribe page showed or the one stored for the subscription (a price changed in Stripe without moving its lookup key, or a subscription moved to another price)." },
                   workspace_id: { type: ["string", "null"], description: "The workspace it was about, or null when no workspace could be told." },
                   at: whole("When, in milliseconds since 1970."),
                 },
@@ -1271,8 +1359,8 @@ function schemas(): Record<string, Schema> {
         ),
         billing_price: {
           type: "string",
-          enum: ["ok", "could_not_check", "not_checked"],
-          description: "Only on a site with billing switched on: whether Stripe answered the configured price with the configured key when the site started (on Cloudflare, on the isolate's first request). could_not_check: the key may not read prices (give it Prices: read), or Stripe did not answer; not_checked: not asked yet. A price Stripe says does not exist stops the start instead.",
+          enum: ["ok", "could_not_check", "not_checked", "missing"],
+          description: "Only on a site with billing switched on: what the last read of the plans' prices from Stripe found (the prices are found by their lookup keys, or named by a setting, and read when a page or a checkout first needs them, never at the start). ok: the monthly price was found; missing: Stripe answered and has no monthly price, so nothing is sold; could_not_check: Stripe gave no answer, or the key may not read prices (give it Prices: read); not_checked: not read yet since the site started. This request asks for the prices first (kept in memory a short time), so it says the same on every instance.",
         },
       },
       "The site's storage in all. Three numbers, nothing of any workspace, and on a site with billing its billing problems.",
@@ -1283,8 +1371,9 @@ function schemas(): Record<string, Schema> {
       next: { type: ["string", "null"], pattern: "^[A-Za-z0-9_-]{20,100}$", description: "The cursor to ask for the next page with, as ?after=<cursor>: opaque text, to be sent back as it is. An account deleted since does not cut the list short. null on the last page." },
     }),
     AdminJobs: object(
-      ["ready", "now", "tick_at", "started_at", "jobs"],
+      ["ready", "now", "tick_at", "started_at", "jobs", "notices"],
       {
+        notices: { type: "array", maxItems: 3, items: { type: "string", maxLength: 400 }, description: "What the monitor last found that is no reason for a mail but should be seen, each one sentence to show as text: a held side of the safety copy, files kept past their time, and on a site with billing that BILLING_REMOVAL is off. Empty when there is none, and before the monitor has run." },
         ready: { type: "boolean", description: "false on a site whose database does not have the schedule yet: then jobs is empty." },
         started_at: { type: ["integer", "null"], description: "When an admin started the scheduled jobs, in milliseconds since 1970. null: not yet, and then no job is late or has a next run, and the separate commands still run each job." },
         now: whole("The server's clock as it answered, in milliseconds since 1970: every time below is read against it."),
@@ -1445,16 +1534,22 @@ function schemas(): Record<string, Schema> {
       "The answer for the target replace.",
     ),
     Committed: object(
-      ["tour_id", "chapter_id", "steps"],
-      { tour_id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" }, chapter_id: { type: "string", pattern: "^ch_[0-9a-f]{24}$" }, steps: whole("How many steps the chapter has.") },
+      ["tour_id", "chapter_id", "steps", "draft_version"],
+      {
+        tour_id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" },
+        chapter_id: { type: "string", pattern: "^ch_[0-9a-f]{24}$" },
+        steps: whole("How many steps the chapter has."),
+        draft_version: whole("The tour draft's revision this commit made, recorded with it (GET /api/v1/tours gives each tour's now): 1 for a new tour. The same when the commit is asked again or a second commit of the same upload lost a race, never a later revision. 0 means unknown (a chapter committed on a database that does not record it yet): treat the tour as changed."),
+      },
       "The answer for the targets new and chapter.",
     ),
     ReplaceCommitted: object(
-      ["tour_id", "chapter_id", "steps", "publish"],
+      ["tour_id", "chapter_id", "steps", "publish", "draft_version"],
       {
         tour_id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" },
         chapter_id: { type: "string", pattern: "^ch_[0-9a-f]{24}$" },
         steps: whole("How many steps the chapter has now."),
+        draft_version: whole("The tour draft's revision this replace made, recorded with it, as GET /api/v1/tours gives each tour's now. 0 means unknown (yet another replace of this chapter landed in the same moment, and publish is then other_changes): treat the tour as changed."),
         publish: {
           type: "string",
           enum: ["draft", "ready", "other_changes"],
@@ -1630,7 +1725,7 @@ function paths(): OpenApiDoc["paths"] {
       post: {
         tags: ["Tours"],
         summary: "Publish a tour, in steps",
-        description: `Copies the tour's draft into a public version at its link. Send it with no body to start, or to join the publish already in progress for the current draft. A small tour answers 200 at once. A large one answers 202 with a publish_id: send the request again with that id, each request copying up to ${COPY_BATCH} images, until it answers 200. Visitors see the previously published version until the last request, and a publish that did not finish never touches it. A publish works from the draft as it was when it started. A tour of more than ${n(MAX_PUBLISH_STEPS)} steps, or one whose text is over ${n(MAX_SNAPSHOT_BYTES)} bytes, answers 413 on the first request, before anything is copied. A publish with no progress for ${minutes} minutes counts as abandoned, and the next request without a publish_id starts a new one.\n\nWho may view it (since version 0.1.51): the request that starts a tour's FIRST publish may carry access and viewers, as the dashboard's change does. The setting and the start of the publish are written together, before any picture is copied, so a tour made people or me is never public, not for a moment: its pictures go to the private store only, and from the last request on its link shows the tour only to an address it may be viewed by. A tour that has been published before (also one unpublished since) refuses the fields with 409 already_published. One whose setting or list was set in the dashboard refuses a different setting, and any viewers list while it holds one, with 409 access_already_set, also when the list is right: a stated list is compared with the tour's only when the same token wrote that list at the tour's first publish and nobody (no session, no other token) changed the setting or the list since, so a request sent again after a lost answer joins its publish. access alone, the setting the tour has, publishes it as it is set; if the setting changes (even between people and me) while that request runs, it answers 409 access_already_set and publishes nothing. Nothing changes on any refusal. Send pad with access (see the field). access public with no viewers is the same as leaving them out. Making a tour restricted needs a site that can send mail: GET /api/v1/tours/{id}/access says can_restrict. The publish answers carry the setting and how many addresses, never the addresses.`,
+        description: `Copies the tour's draft into a public version at its link. Send it with no body to start, or to join the publish already in progress for the current draft. A small tour answers 200 at once. A large one answers 202 with a publish_id: send the request again with that id, each request copying up to ${COPY_BATCH} images, until it answers 200. Visitors see the previously published version until the last request, and a publish that did not finish never touches it. A publish works from the draft as it was when it started. A tour of more than ${n(MAX_PUBLISH_STEPS)} steps, or one whose text is over ${n(MAX_SNAPSHOT_BYTES)} bytes, answers 413 on the first request, before anything is copied. A publish with no progress for ${minutes} minutes counts as abandoned, and the next request without a publish_id starts a new one.\n\nThe version it replaces: kept for ${KEEP_MS / 86_400_000} days and shown to nobody (its own pictures stay reachable for ten minutes after it stopped being live, for a page opened before, then by no address), so POST /api/v1/tours/{id}/go-back can put it live again; only one version is kept, the one replaced last. A publish of the draft that is live already keeps nothing new and leaves the kept version as it is. Send keep_previous false to keep nothing. A step marked by the web editor as hiding something makes the publish keep nothing too. GET /api/v1/tours/{id}/changes says in keeps whether a publish now would keep the version live now.\n\nWho may view it (since version 0.1.51): the request that starts a tour's FIRST publish may carry access and viewers, as the dashboard's change does. The setting and the start of the publish are written together, before any picture is copied, so a tour made people or me is never public, not for a moment: its pictures go to the private store only, and from the last request on its link shows the tour only to an address it may be viewed by. A tour that has been published before (also one unpublished since) refuses the fields with 409 already_published. One whose setting or list was set in the dashboard refuses a different setting, and any viewers list while it holds one, with 409 access_already_set, also when the list is right: a stated list is compared with the tour's only when the same token wrote that list at the tour's first publish and nobody (no session, no other token) changed the setting or the list since, so a request sent again after a lost answer joins its publish. access alone, the setting the tour has, publishes it as it is set; if the setting changes (even between people and me) while that request runs, it answers 409 access_already_set and publishes nothing. Nothing changes on any refusal. Send pad with access (see the field). access public with no viewers is the same as leaving them out. Making a tour restricted needs a site that can send mail: GET /api/v1/tours/{id}/access says can_restrict. The publish answers carry the setting and how many addresses, never the addresses.`,
         operationId: "publishTour",
         security: TOKEN,
         parameters: [tourId],
@@ -1819,6 +1914,25 @@ function paths(): OpenApiDoc["paths"] {
           "429": { ...refusal(`This workspace made ${n(LIMITS_DRAFT.change.most)} changes of tour drafts in the last hour. Nothing was changed; send it again after retry-after.`, "too_many_changes"), headers: retryAfter },
         },
       },
+      post: {
+        tags: ["Tours"],
+        summary: "Add a step from a picture to a chapter of a tour's draft",
+        description: `The body is the new step's picture, checked as the picture of PUT /api/v1/tours/{id}/steps/{step_id}/image is (a PNG or a JPEG of at most ${n(STEP_IMAGE_RULE.maxBytes)} bytes and ${n(STEP_IMAGE_RULE.maxSide)} pixels on a side, its SHA-256 the sha256 sent); the query holds revision and sha256 as there, and may hold after=STEP_ID, and nothing else. The new step has the picture's size and nothing else yet: no card, pulse, spotlight or notes. It goes right after the step named by after, which must be a step of this chapter, or at the chapter's end. It changes the draft only, needs room for the picture's bytes against the storage allowance, and answers 409 tour_changed as a change of a step does. A tour has at most ${n(MAX_PUBLISH_STEPS)} steps, the most a tour can publish. It counts as one of the workspace's ${n(LIMITS_DRAFT.change.most)} changes of tour drafts an hour.`,
+        operationId: "addDraftStep",
+        security: TOKEN,
+        parameters: [tourId, chapterIdParam],
+        requestBody: { required: true, content: image },
+        responses: {
+          "201": answer("Done: the new step, and its chapter as it is now, with the new revision.", ref("StepAdded")),
+          "400": refusal(`bad_request: the query holds another name, or revision or sha256 is not as described. bad_image: the body is not a PNG or JPEG within the limits, or its SHA-256 is not the sha256 sent. too_many_steps: the tour has ${n(MAX_PUBLISH_STEPS)} steps already. Nothing was changed.`, "bad_request", "bad_image", "too_many_steps"),
+          "401": UNAUTHORIZED,
+          "402": refusal("Only on a site with billing. editor_not_in_plan: the workspace has no paid plan. subscription_ended: its subscription could not be confirmed, so it is read-only for now. Nothing was changed.", "editor_not_in_plan", "subscription_ended"),
+          "404": refusal("No such tour in this workspace (unknown, another workspace's, or already deleted), no such chapter of it (detail: no such chapter), or after is not a step of that chapter (detail: no such step). Nothing was changed.", "not_found"),
+          "409": refusal("The tour's draft changed since it was read. Nothing was changed: read it again.", "tour_changed"),
+          "413": answer(`too_large: the picture is over ${n(STEP_IMAGE_RULE.maxBytes)} bytes. storage_full: the step would take the workspace over its storage allowance; nothing was changed, and the answer carries the numbers in bytes.`, { oneOf: [refusalSchema("too_large"), ref("StorageFull")] }),
+          "429": { ...refusal(`This workspace made ${n(LIMITS_DRAFT.change.most)} changes of tour drafts in the last hour. Nothing was changed; send it again after retry-after.`, "too_many_changes"), headers: retryAfter },
+        },
+      },
     },
     "/api/v1/tours/{id}/steps/{step_id}/duplicate": {
       post: {
@@ -1845,7 +1959,7 @@ function paths(): OpenApiDoc["paths"] {
       get: {
         tags: ["Tours"],
         summary: "List what a tour's draft changes",
-        description: "What publishing the draft now would change for visitors: the draft compared with the live version step by step (a step is the same step by its id) and setting by setting, from what the server holds; no picture is read or compared. A tour never published answers published: false. Only on a paid plan, as the draft read.",
+        description: `What publishing the draft now would change for visitors: the draft compared with the live version step by step (a step is the same step by its id) and setting by setting, from what the server holds; a picture is compared by the key and hash the server recorded, never read. A tour never published answers published: false. previous is the version the last publish replaced, kept for ${KEEP_MS / 86_400_000} days, with its id and until when; POST /api/v1/tours/{id}/go-back puts it live again. Only on a paid plan, as the draft read.`,
         operationId: "draftChanges",
         security: TOKEN,
         parameters: [tourId],
@@ -1854,6 +1968,54 @@ function paths(): OpenApiDoc["paths"] {
           "401": UNAUTHORIZED,
           "402": refusal("The workspace has no paid plan, so it cannot use the web editor (only on a site with billing).", "editor_not_in_plan"),
           "404": noTour,
+        },
+      },
+    },
+    "/api/v1/tours/{id}/go-back": {
+      post: {
+        tags: ["Tours"],
+        summary: "Go back to the previous published version",
+        description: `Puts the previous version live again: the one the last publish replaced, which the tour keeps for ${KEEP_MS / 86_400_000} days after it stopped being live and shows to nobody (its own pictures stay reachable for ten minutes after it stopped being live, for a page opened before, then by no address) (GET /api/v1/tours/{id}/changes gives its id and until when). Visitors see it from the moment this answers 200, at the same link and with the tour's title as it is now. The draft is not touched: it keeps its newer edits, which are then not published (the tour list says unpublished_changes). The version that was live is kept in its turn, for ${KEEP_MS / 86_400_000} days from now, so going back can be undone the same way. Its pictures are first looked for in storage, up to ${GO_BACK_CHECKS} a request: while the answer is 202, send the same request again. Only a signed-in session may send it, with the anti-forgery header. ${NOT_FROM_THE_PAGE} Only on a paid plan, as the web editor. A workspace makes at most ${n(LIMITS_KEPT.request.most)} requests of this and DELETE /api/v1/tours/{id}/previous an hour, a 202 included. Sent again after it answered 200, it answers 200 again and changes nothing. The previous version is removed at once by unpublishing or deleting the tour, by any change of who may view it, by a publish sent with keep_previous false, by the start of the account's removal, and by DELETE /api/v1/tours/{id}/previous. On a site whose public pictures are fetched from a bucket's own address, a public tour cannot go back: 409 no_previous_version.`,
+        operationId: "goBackTour",
+        security: SESSION,
+        parameters: [tourId],
+        requestBody: { required: true, content: json(ref("GoBackBody")) },
+        responses: {
+          "200": answer("The previous version is live; the version that was live is kept. The same answer on any repeat.", ref("WentBack")),
+          "202": answer("Its pictures are being looked for. Send the same request again.", ref("GoBackChecking")),
+          "400": refusal("The body is not {\"version\": \"pub_...\"}. Nothing was changed.", "bad_request"),
+          "401": UNAUTHORIZED,
+          "402": refusal("Only on a site with billing. editor_not_in_plan: the workspace has no paid plan. subscription_ended: its subscription could not be confirmed, so it is read-only for now. Nothing was changed.", "editor_not_in_plan", "subscription_ended"),
+          "403": SESSION_CHANGE_REFUSED,
+          "404": noTour,
+          "409": refusal(
+            "no_previous_version: the tour keeps no such previous version (it was removed, has expired, or a later publish replaced it). previous_incomplete: a picture of the previous version is missing from storage, so it cannot be put back. publish_busy: a publish of the tour is in progress, or the tour changed while going back; try again. access_switching: who may view the tour is being changed; finish that first. Nothing was changed.",
+            "no_previous_version",
+            "previous_incomplete",
+            "publish_busy",
+            "access_switching",
+          ),
+          "413": refusal(`The request body is over ${n(1024)} bytes.`, "too_large"),
+          "429": { ...refusal(`This workspace went back to or removed previous versions ${n(LIMITS_KEPT.request.most)} times in the last hour. Nothing was changed; send it again after retry-after.`, "rate_limited"), headers: retryAfter },
+        },
+      },
+    },
+    "/api/v1/tours/{id}/previous": {
+      delete: {
+        tags: ["Tours"],
+        summary: "Remove the previous published version now",
+        description: `Removes the previous version the tour keeps, and deletes its pictures (those the version live now does not use), at once instead of after ${KEEP_MS / 86_400_000} days. Nothing visitors see changes. Afterwards there is nothing to go back to. Deleting many pictures can take more than one request: send the same request until it answers 204. A tour that keeps no previous version answers 204 too. Only a signed-in session may send it, with the anti-forgery header. ${NOT_FROM_THE_PAGE} It is never refused for the plan. It counts as one of the workspace's ${n(LIMITS_KEPT.request.most)} requests an hour of going back and removing.`,
+        operationId: "removePreviousVersion",
+        security: SESSION,
+        parameters: [tourId],
+        responses: {
+          "204": empty("The tour keeps no previous version, and all its pictures are gone."),
+          "202": answer("The previous version is removed; pictures remain to delete. Send the same request again.", ref("PreviousRemoving")),
+          "401": UNAUTHORIZED,
+          "403": SESSION_CHANGE_REFUSED,
+          "404": noTour,
+          "429": { ...refusal(`This workspace went back to or removed previous versions ${n(LIMITS_KEPT.request.most)} times in the last hour. Nothing was changed; send it again after retry-after.`, "rate_limited"), headers: retryAfter },
+          "500": refusal("The previous version is removed, but some of its pictures could not be deleted yet. They are deleted later by themselves; send the same request again to retry now.", "cleanup_pending"),
         },
       },
     },
@@ -1915,6 +2077,26 @@ function paths(): OpenApiDoc["paths"] {
           },
           "401": UNAUTHORIZED,
           "404": refusal("No such step in this workspace.", "not_found"),
+        },
+      },
+      put: {
+        tags: ["Tours"],
+        summary: "Replace a step's picture in a tour's draft",
+        description: `The body is the new picture itself, a PNG or a JPEG of at most ${n(STEP_IMAGE_RULE.maxBytes)} bytes and ${n(STEP_IMAGE_RULE.maxSide)} pixels on a side, checked as a step's image of an upload is: its type, width and height are read from the file's own bytes, not from the Content-Type, and its SHA-256 must be the sha256 sent. The query holds revision, the whole number GET /api/v1/tours/{id}/draft answered, and sha256, the picture's SHA-256 in 64 lowercase hex characters; and may hold hide=1 or crop=x,y,w,h, and nothing else. The step keeps its id, card, pulse, spotlight, notes, advance and zoom, and takes the new picture and its size. A step and its duplicate share one picture file: a replace changes the step named only, and the old file is deleted once no step uses it. With hide=1 (part of the picture was pixelated or blurred) or crop, the change hides what the old picture showed: every step of the tour that shows the same file takes the new picture, the old file is deleted, and once the tour is published again the live copies of the old picture stop answering at once (other replaced pictures keep answering for a few minutes after a publish, for visitors still on the page). crop is the rectangle kept, in whole pixels of the picture as it is now; the new picture must be exactly that size, and each step's pulse, spotlight, notes, card point and recorded click are moved onto the same content, what falls outside dropped or held to the edge. An app replace of the chapter still being uploaded is cancelled (its upload answers 404). It changes the draft only: visitors see the new picture once the tour is published again. The change needs room for what it adds against the storage allowance: the new picture's bytes for each step that takes it, less what those steps held. It counts as one of the workspace's ${n(LIMITS_DRAFT.change.most)} changes of tour drafts an hour.`,
+        operationId: "replaceDraftStepPicture",
+        security: TOKEN,
+        parameters: [tourId, stepId],
+        requestBody: { required: true, content: image },
+        responses: {
+          "200": answer("Done: every step that took the new picture and still exists, with the new revision. A step removed by another change in the moment after this one landed is left out.", ref("PictureReplaced")),
+          "400": refusal("bad_request: the query holds another name, or revision, sha256, hide or crop is not as described, or the crop is not inside the picture. bad_image: the body is not a PNG or JPEG within the limits, its SHA-256 is not the sha256 sent, or its size is not the crop's. Nothing was changed.", "bad_request", "bad_image"),
+          "401": UNAUTHORIZED,
+          "402": refusal("Only on a site with billing. editor_not_in_plan: the workspace has no paid plan. subscription_ended: its subscription could not be confirmed, so it is read-only for now. Nothing was changed.", "editor_not_in_plan", "subscription_ended"),
+          "404": refusal("No such tour in this workspace (unknown, another workspace's, or already deleted), or no such step of it (detail: no such step). Nothing was changed.", "not_found"),
+          "409": refusal("The tour's draft changed since it was read. Nothing was changed: read it again.", "tour_changed"),
+          "413": answer(`too_large: the picture is over ${n(STEP_IMAGE_RULE.maxBytes)} bytes. storage_full: the change would take the workspace over its storage allowance; nothing was changed, and the answer carries the numbers in bytes.`, { oneOf: [refusalSchema("too_large"), ref("StorageFull")] }),
+          "429": { ...refusal(`This workspace made ${n(LIMITS_DRAFT.change.most)} changes of tour drafts in the last hour. Nothing was changed; send it again after retry-after.`, "too_many_changes"), headers: retryAfter },
+          "503": refusal("hide=1 or crop only: this server's database is not yet upgraded to hide part of a picture. Nothing was changed; try again later.", "upgrade_pending"),
         },
       },
     },
@@ -2432,7 +2614,7 @@ function paths(): OpenApiDoc["paths"] {
       post: {
         tags: ["Accounts"],
         summary: "Ask for a sign-in link",
-        description: `Mails a sign-in link to the address, when it belongs to an account that may sign in, the site has an admin and mail is on. The answer is the same in every case, so it does not tell whether the address has an account, and it does not wait for the mail. The link works once and for ${SIGNIN_CODE_MS / 60_000} minutes. Needs no credential, but must come from a page of the address it is sent to, as JSON. One address gets at most a few links in a quarter hour and in a day; past that the answer is the same and no mail is sent.`,
+        description: `Mails a sign-in link to the address, when it belongs to an account that may sign in, the site has an admin and mail is on; on a site with SIGNUP=open, an address that has no account at all is mailed a sign-up link instead (or, once the day's new accounts are used up, that sign-up is paused). The answer is the same in every case, so it does not tell whether the address has an account, and it does not wait for the mail. The link works once and for ${SIGNIN_CODE_MS / 60_000} minutes. Needs no credential, but must come from a page of the address it is sent to, as JSON. One address gets at most a few links in a quarter hour and in a day; past that the answer is the same and no mail is sent.`,
         operationId: "requestSignInLink",
         security: [],
         requestBody: { required: true, content: json(ref("SignInRequest")) },
@@ -2457,6 +2639,42 @@ function paths(): OpenApiDoc["paths"] {
           "400": answer("bad_request: the body is not a JSON object sent as application/json. bad_code, with no detail: code is not a sign-in code.", someDetail("bad_request", "bad_code")),
           "403": refusal("bad_origin: the request did not come from a page of this address. link_invalid: the link has expired or was already used; ask for a new one.", "bad_origin", "link_invalid"),
           "429": { description: "Too many tries from this network. Nothing was looked at.", headers: retryAfter, content: json(bare("rate_limited")) },
+        },
+      },
+    },
+    "/api/v1/signup/check": {
+      post: {
+        tags: ["Accounts"],
+        summary: "Look up a sign-up link",
+        description: `Only with SIGNUP=open; elsewhere 404 not_found. For the page a sign-up link opens: the address it was mailed to and when it stops working. It changes nothing, so opening the link uses nothing up. Needs no credential, but must come from a page of the address it is sent to, as JSON; a token is refused, and so is a browser signed in to any account. Every code that cannot be used gets the one answer signup_invalid; a link the site cannot make an account for now answers as making one would (has_account, signup_closed, signup_paused). A caller whose network the site cannot tell is refused. A network may look up and use sign-up links ${LIMITS_SIGNUP.codeNetwork.most} times in ${LIMITS_SIGNUP.codeNetwork.windowMs / 60_000} minutes.`,
+        operationId: "checkSignup",
+        security: [],
+        requestBody: { required: true, content: json(ref("SignupCheck")) },
+        responses: {
+          "200": answer("The sign-up link.", ref("SignupFound")),
+          "400": refusal("bad_request: the body is not a JSON object sent as application/json. credentials_not_allowed: the request carries a token.", "bad_request", "credentials_not_allowed"),
+          "403": refusal("bad_origin: the request did not come from a page of this address. network_unknown: the site cannot tell which network the request comes from (behind a proxy, its operator sets CLIENT_ADDRESS_HEADER); nothing was looked at.", "bad_origin", "network_unknown"),
+          "404": refusal("The link cannot be used: unknown, already used or expired. They cannot be told apart.", "signup_invalid"),
+          "409": refusal("signed_in: the browser is signed in; sign out first. has_account: the address has an account by now; sign in instead. signup_closed: the site takes no new account. signup_paused: the site has made as many accounts today as it takes; try again tomorrow.", "signed_in", "has_account", "signup_closed", "signup_paused"),
+          "429": { description: "Too many tries from this network. Nothing was looked at.", headers: retryAfter, content: json(refusalSchema("rate_limited")) },
+        },
+      },
+    },
+    "/api/v1/signup/complete": {
+      post: {
+        tags: ["Accounts"],
+        summary: "Make an account from a sign-up link",
+        description: "Only with SIGNUP=open; elsewhere 404 not_found. Makes the account the link is for, with the username chosen, exactly as accepting an invite does: the address, an empty workspace of its own named after the username, and a session, at once, and sets the session cookie. It is all made together or not at all, and of two requests for one address (two links, or one link twice) only one makes an account. Once the site has made as many accounts today as its SIGNUP_DAILY_LIMIT allows, it answers signup_paused and makes nothing; with SIGNUP_DAILY_LIMIT 0 it answers signup_closed. A refused request leaves the link working until its 15 minutes are over; it counts only towards the network's tries. A caller whose network the site cannot tell is refused. Needs no credential, but must come from a page of the address it is sent to, as JSON; a token is refused, and so is a browser signed in to any account. The answer never repeats the code.",
+        operationId: "completeSignup",
+        security: [],
+        requestBody: { required: true, content: json(ref("SignupComplete")) },
+        responses: {
+          "200": { ...answer("The account is made, and this browser is signed in to it. On a site with SIGNUP_NEXT_URL and no terms to agree to, next is that address, where the page goes once; with terms, agreeing to them answers it instead.", ref("SignupMade")), headers: setCookie("The session cookie: host-only, Secure, HttpOnly and SameSite=Lax.") },
+          "400": refusal("bad_request: the body is not a JSON object sent as application/json. credentials_not_allowed: the request carries a token. bad_username: the username breaks the rule. reserved_username: the username is one the site holds back. A link that cannot be used answers 404 whatever the username.", "bad_request", "credentials_not_allowed", "bad_username", "reserved_username"),
+          "403": refusal("bad_origin: the request did not come from a page of this address. network_unknown: the site cannot tell which network the request comes from (behind a proxy, its operator sets CLIENT_ADDRESS_HEADER); nothing was looked at.", "bad_origin", "network_unknown"),
+          "404": refusal("The link cannot be used: unknown, already used or expired. They cannot be told apart.", "signup_invalid"),
+          "409": refusal("signed_in: the browser is signed in; sign out first. has_account: the address has an account by now; sign in instead. username_taken: another account has the username; choose another. signup_closed: the site takes no new account. signup_paused: the site has made as many accounts today as it takes; try again tomorrow. Nothing was made.", "signed_in", "has_account", "username_taken", "signup_closed", "signup_paused"),
+          "429": { description: "Too many tries from this network. Nothing was looked at.", headers: retryAfter, content: json(refusalSchema("rate_limited")) },
         },
       },
     },
@@ -2612,6 +2830,7 @@ function paths(): OpenApiDoc["paths"] {
         requestBody: { required: true, content: json(ref("TermsAgree")) },
         responses: {
           "204": empty("Agreed: from now on the session works as before."),
+          "200": answer("Agreed, by a new account a sign-up made on a site with SIGNUP_NEXT_URL: next is where it goes, once. The agreement is recorded first; any later agreement answers 204.", ref("TermsAgreedNext")),
           "400": refusal("The body is not a JSON object with the one field terms, an id of a version's shape.", "bad_request"),
           "401": UNAUTHORIZED,
           "403": SESSION_CHANGE_REFUSED,
@@ -2638,7 +2857,7 @@ function paths(): OpenApiDoc["paths"] {
       post: {
         tags: ["Connections"],
         summary: "Ask for the app's token",
-        description: `For the desktop app: asks, with the device code, whether the request has been confirmed. pending until then; then connected, with a token for the workspace of the person who confirmed, given once, and who that was: the token is made at this moment, and a request nobody collects in time, or whose confirming session has ended since (signed out, ended from another browser, or expired), leaves none. Ask every ${POLL_INTERVAL_S} seconds; asking a waiting request again sooner answers slow_down and changes nothing. Every code that cannot give a token, whether unknown, expired, refused, already used or not a device code, gets the one answer expired_code, so codes cannot be told apart. Send it with no token and no session cookie. A network may ask ${LIMITS_CONNECT.pollNetwork.most} times in ${LIMITS_CONNECT.pollNetwork.windowMs / 60_000} minutes.`,
+        description: `For the desktop app: asks, with the device code, whether the request has been confirmed. pending until then; then connected, with a token for the workspace of the person who confirmed, given once, and who that was: the token is made at this moment, and a request nobody collects in time, or whose confirming session has ended since (signed out, ended from another browser, or expired), or whose workspace has meanwhile reached its plan's limit on connected computers, leaves none. Ask every ${POLL_INTERVAL_S} seconds; asking a waiting request again sooner answers slow_down and changes nothing. Every code that cannot give a token, whether unknown, expired, refused, already used or not a device code, gets the one answer expired_code, so codes cannot be told apart. Send it with no token and no session cookie. A network may ask ${LIMITS_CONNECT.pollNetwork.most} times in ${LIMITS_CONNECT.pollNetwork.windowMs / 60_000} minutes.`,
         operationId: "getConnectionToken",
         security: [],
         requestBody: { required: true, content: json(ref("ConnectPoll")) },
@@ -2672,7 +2891,7 @@ function paths(): OpenApiDoc["paths"] {
       post: {
         tags: ["Connections"],
         summary: "Confirm a request to connect",
-        description: `Confirms the waiting request the short code names, once, for the caller's account and its workspace: the app's next ask for the token gets a token for that workspace, as long as the session that confirmed is still signed in. A request already confirmed or refused, also by someone else a moment ago, an expired one and a code nobody has all get the one 404, and nothing changes. Counted as lookups are. ${NOT_FROM_THE_PAGE}`,
+        description: `Confirms the waiting request the short code names, once, for the caller's account and its workspace: the app's next ask for the token gets a token for that workspace, as long as the session that confirmed is still signed in. A request already confirmed or refused, also by someone else a moment ago, an expired one and a code nobody has all get the one 404, and nothing changes. On a site with billing a workspace may have as many computers connected as its plan allows (3 on every plan and on a trial; a workspace billing exempts has no limit), counting the requests confirmed but not yet collected; a confirm past that is refused with connection_limit and nothing changes, so the request keeps waiting and the same code can be confirmed after a computer is disconnected, until it expires. Meanwhile the app is answered pending. Counted as lookups are; a code refused for the limit is a right one and not counted. ${NOT_FROM_THE_PAGE}`,
         operationId: "confirmConnection",
         security: SESSION,
         requestBody: { required: true, content: json(ref("UserCode")) },
@@ -2682,6 +2901,18 @@ function paths(): OpenApiDoc["paths"] {
           "401": UNAUTHORIZED,
           "403": SESSION_CHANGE_REFUSED,
           "404": refusal("No request waiting under this code.", "not_found"),
+          "409": answer(
+            "content_removed: only on a site with billing, the billing sweep removed the workspace's content and kept the account; a computer can be connected once it subscribes again, and the request stays waiting until it expires. connection_limit: the workspace already has as many computers connected as its plan allows, counting any still connecting; nothing changed. A workspace whose content was removed gets content_removed, whatever its count.",
+            object(
+              ["error", "detail"],
+              {
+                error: { type: "string", enum: ["content_removed", "connection_limit"] },
+                detail: { type: "string", description: "The same in words. The text may change; do not match on it." },
+                limit: whole("Only with connection_limit: how many computers the workspace's plan lets it have connected."),
+              },
+              "Nothing changed: the request is still waiting, the app is still answered pending, and the same code can be confirmed once the workspace subscribes again (content_removed) or a computer is disconnected (connection_limit), until it expires.",
+            ),
+          ),
           "429": { description: "Too many wrong codes from this account or this network. Nothing was looked at.", headers: retryAfter, content: json(refusalSchema("rate_limited")) },
         },
       },
@@ -2820,7 +3051,7 @@ function paths(): OpenApiDoc["paths"] {
         responses: {
           "204": empty("The account is active."),
           "404": answer("Anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, a session on the tours address, a change from another origin or without the anti-forgery header; and an account id that is malformed or names no account. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
-          "409": refusal("own_account: this is the caller's own account. deleting: a delete of the account has started; it cannot be enabled, and the delete is finished by sending it again.", "own_account", "deleting"),
+          "409": refusal("own_account: this is the caller's own account. deleting: a delete of the account has started; it cannot be enabled, and the delete is finished by sending it again. removing_content: the billing sweep is removing the account's content; the account is kept and is active again when that is done, unless it is disabled meanwhile.", "own_account", "deleting", "removing_content"),
         },
       },
     },
@@ -2858,7 +3089,7 @@ function paths(): OpenApiDoc["paths"] {
       delete: {
         tags: ["Admin"],
         summary: "Delete a disabled account, in steps",
-        description: `For the site's admin: removes a disabled account and everything of its workspace: every tour with its draft and published pictures, unfinished uploads, every shared item, the workspace's tokens and requests to connect the app, the account's sessions, sign-in links and email change, the workspace and the account; invites to its address are removed and those it sent stay valid. This cannot be undone. Only an account alone in its workspace can be deleted. Deleting, like disabling, cannot take back pictures a browser or a cache already holds (up to a year), nor stop those served from a bucket's own domain. Its address and its username are free again afterwards, and the audit record keeps account_deleted with the ids of the admin, the workspace and the account. Only a disabled account can be deleted, and the body must name it. A large workspace takes several requests, each removing a bounded part: send the same request until it answers 200. A delete that is stopped at any point leaves the account disabled and listed (with deleting true), and sending it again finishes it; while it is unfinished the account cannot be enabled. A repeated request after the account is gone answers 404, so treat 404 as "gone". Published pictures already held by a browser or a cache are not taken back (see the disable request). ${NOT_FROM_THE_PAGE}`,
+        description: `For the site's admin: removes a disabled account and everything of its workspace: every tour with its draft and published pictures, unfinished uploads, every shared item, the workspace's tokens and requests to connect the app, the account's sessions, sign-in links and email change, the workspace and the account; invites to its address are removed and those it sent stay valid. This cannot be undone. Only an account alone in its workspace can be deleted. Deleting, like disabling, cannot take back pictures a browser or a cache already holds (up to a year), nor stop those served from a bucket's own domain. Its address and its username are free again afterwards, and the audit record keeps account_deleted with the ids of the admin, the workspace and the account. Only a disabled account can be deleted, and the body must name it. A large workspace takes several requests, each removing a bounded part: send the same request until it answers 200. A delete that is stopped at any point leaves the account disabled and listed (with deleting true), and sending it again finishes it; while it is unfinished the account cannot be enabled. A repeated request after the account is gone answers 404, so treat 404 as "gone". Published pictures already held by a browser or a cache are not taken back (see the disable request). An account whose content the billing sweep removed and kept (it signs in to an empty workspace until its own removal day) is deleted the same way, completely and at once. ${NOT_FROM_THE_PAGE}`,
         operationId: "adminDeleteAccount",
         security: SESSION,
         parameters: [accountId],

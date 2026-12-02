@@ -96,7 +96,7 @@ export type ChapterPicture = { image_key: string; image_type: ImageType; width: 
 export type Reused = { n: number; image_key: string; bytes: number; sha256: string };
 
 /** What a replace commit answers. `publish` says whether publishing the tour now is safe. */
-export type ReplaceAnswer = { tour_id: string; chapter_id: string; steps: number; publish: "draft" | "ready" | "other_changes" };
+export type ReplaceAnswer = { tour_id: string; chapter_id: string; steps: number; publish: "draft" | "ready" | "other_changes"; draft_version: number };
 
 /**
  * The create body's `sha256`: exactly one lowercase hex SHA-256 per manifest step, or null
@@ -323,7 +323,9 @@ export async function replaceAnswer(deps: Deps, auth: Auth, uploadId: string): P
   else if (row.replaced_version !== null && row.draft_version === row.replaced_version && row.replaced_from !== null && row.live_version !== null && row.live_version >= row.replaced_from - 1) {
     publish = "ready";
   }
-  return { tour_id: row.tour_id, chapter_id: row.chapter_id, steps: row.steps, publish };
+  // The draft's revision this replace made (the chapter's replaced_version, written by its own
+  // batch); 0, unknown, on a row that has none.
+  return { tour_id: row.tour_id, chapter_id: row.chapter_id, steps: row.steps, publish, draft_version: row.replaced_version ?? 0 };
 }
 
 /**
@@ -337,29 +339,65 @@ export async function replaceAnswer(deps: Deps, auth: Auth, uploadId: string): P
  * error), so a caller with room left can tell whether a full page may have more behind it.
  *
  * A key reaches replaced_object only once no step of the tour uses it any more: since a step can
- * be duplicated in the web editor (src/draft.ts), two steps may share one key. Any future replace
- * of one step's picture (card W3) must apply the same "no step still uses this key" rule before it
- * queues the old key here, or the copy's picture would be deleted from under it.
+ * be duplicated in the web editor (src/draft.ts), two steps may share one key. A replace of one
+ * step's picture in the web editor (card W3, src/draft-picture.ts) applies the same "no step still
+ * uses this key" rule before it queues the old key here, so the copy's picture is never deleted from
+ * under it. That route also writes a row for the new file it is about to store, timed a moment
+ * ahead (PENDING_PICTURE_MS): such a row is not taken before its time, and its own batch removes it.
  */
 export async function clearReplaced(deps: Deps, workspaceId: string, tourId: string | null): Promise<number> {
-  const free = "NOT EXISTS (SELECT 1 FROM publish_job j WHERE j.tour_id = replaced_object.tour_id AND j.draft_version < replaced_object.draft_version)";
+  // A row whose time is still to come is a picture the web editor is storing right now (src/draft-picture.ts):
+  // it is taken once that moment has passed, so a request cut off after storing its file leaves nothing for good.
+  const free = "replaced_object.created_at <= ? AND NOT EXISTS (SELECT 1 FROM publish_job j WHERE j.tour_id = replaced_object.tour_id AND j.draft_version < replaced_object.draft_version)";
   const owned = "tour_id IN (SELECT id FROM tour WHERE workspace_id = ?)";
+  const now = deps.now();
   try {
     const rows = await deps.db.all<{ image_key: string }>(
       `SELECT image_key FROM replaced_object WHERE ${owned} AND ${free}
         ORDER BY tour_id <> ?, created_at, tour_id, image_key LIMIT ?`,
-      [workspaceId, tourId ?? "", REPLACED_FILES_PER_CALL],
+      [workspaceId, now, tourId ?? "", REPLACED_FILES_PER_CALL],
     );
     if (rows.length === 0) return 0;
     const keys = rows.map((r) => r.image_key);
     await deps.drafts.delete(keys);
-    await deps.db.run(`DELETE FROM replaced_object WHERE image_key IN (SELECT value FROM json_each(?)) AND ${owned} AND ${free}`, [JSON.stringify(keys), workspaceId]);
+    await deps.db.run(`DELETE FROM replaced_object WHERE image_key IN (SELECT value FROM json_each(?)) AND ${owned} AND ${free}`, [JSON.stringify(keys), workspaceId, now]);
     return keys.length;
   } catch {
     // The error itself is not logged: it could carry anything a back end put in its message.
     console.error("replace: could not remove replaced pictures; will retry later");
     return 0;
   }
+}
+
+/** Workspaces whose replaced pictures one scheduled pass removes on the Worker (three calls each); later passes take the rest. */
+export const REPLACED_SWEEP_WORKSPACES = 3;
+
+/**
+ * The scheduled pass's share of the replaced pictures' clean-up (src/scheduled.ts, and the hosting's
+ * storage sweep): a page of due files for each of up to `max` workspaces that have any, whatever
+ * workspace asks for nothing meanwhile. Among them the files of a picture the web editor was storing
+ * when its request was cut off, once their moment has passed (src/draft-picture.ts). One call to find
+ * them, then three per workspace while `room` allows. Housekeeping: never throws. Answers the files removed.
+ */
+export async function replacedHousekeeping(deps: Deps, room: (cost: number) => boolean, max = REPLACED_SWEEP_WORKSPACES): Promise<number> {
+  if (!room(1)) return 0;
+  let removed = 0;
+  try {
+    const rows = await deps.db.all<{ ws: string }>(
+      `SELECT DISTINCT t.workspace_id AS ws FROM replaced_object r JOIN tour t ON t.id = r.tour_id
+        WHERE r.created_at <= ? AND NOT EXISTS (SELECT 1 FROM publish_job j WHERE j.tour_id = r.tour_id AND j.draft_version < r.draft_version)
+          AND NOT EXISTS (SELECT 1 FROM account_removal a WHERE a.workspace_id = t.workspace_id)
+        ORDER BY t.workspace_id LIMIT ?`,
+      [deps.now(), max],
+    );
+    for (const r of rows) {
+      if (!room(3)) break;
+      removed += await clearReplaced(deps, r.ws, null);
+    }
+  } catch {
+    console.error("replace: the scheduled clean-up of replaced pictures could not run; the next run tries again");
+  }
+  return removed;
 }
 
 /**
