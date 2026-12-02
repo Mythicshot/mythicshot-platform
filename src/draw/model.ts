@@ -172,6 +172,29 @@ export function dragLength(it: Item): number {
   return Infinity;
 }
 
+/** How much of an item a move must leave on the picture, in picture pixels each way (or all of it, when it is smaller). */
+export const KEEP_ON_PICTURE = 8;
+
+/**
+ * The item `orig` moved by (dx, dy), held so a part of it stays on the W x H picture and can still be
+ * clicked (the desktop holds the pointer within 50 pixels for the same end).
+ */
+export function movedWithin<T extends Item>(orig: T, dx: number, dy: number, W: number, H: number, widthOf: WidthOf): T {
+  const b = bounds(orig, widthOf);
+  const kx = Math.min(KEEP_ON_PICTURE, b.w);
+  const ky = Math.min(KEEP_ON_PICTURE, b.h);
+  const cx = clamp(dx, kx - (b.x + b.w), W - kx - b.x);
+  const cy = clamp(dy, ky - (b.y + b.h), H - ky - b.y);
+  return moved(orig, cx, cy);
+}
+
+/** An item with nothing left to draw or click (a box resized to no width or height, an arrow to no length): removed when a drag ends. */
+export function degenerate(it: Item): boolean {
+  if (it.kind === "arrow") return it.x1 === it.x2 && it.y1 === it.y2;
+  if (it.kind === "rect" || it.kind === "obfuscate") return Math.abs(it.w) < 0.5 || Math.abs(it.h) < 0.5;
+  return false;
+}
+
 /** The next step's number: the highest step number in the picture plus one (deleting does not renumber). */
 export function nextStepNumber(items: readonly Item[]): number {
   return items.reduce((m, it) => (it.kind === "step" ? Math.max(m, it.n) : m), 0) + 1;

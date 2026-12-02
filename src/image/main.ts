@@ -18,12 +18,13 @@ import {
   clamp,
   clampPoint,
   defaultStyle,
+  degenerate,
   dragLength,
   handleAt,
   handles,
   hidesSomething,
   itemAt,
-  moved,
+  movedWithin,
   resized,
   settled,
   toFront,
@@ -34,12 +35,13 @@ import {
 } from "../draw/model.ts";
 import { ShadowCache, flatten, renderPicture, type RenderEnv, type Surface } from "../draw/render.ts";
 import { canvasFont } from "../draw/text.ts";
-import { RAIL, dragTo, isLive, startDrag, stepAt, textAt, toolForKey, type ToolId } from "../draw/tools.ts";
+import { PICTURE_BUDGET } from "../draw/pixels.ts";
+import { RAIL, dragTo, isLive, pressOutcome, startDrag, stepAt, textAt, toolForKey, type ToolId } from "../draw/tools.ts";
 import { firstFitting } from "../editor/picture.ts";
 import { upload, type Api } from "../clip/upload.ts";
 import { closePicker, openPicker, pickerOpenFor, pickerShows } from "./picker.ts";
-import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_QUALITIES, imageType, maxBytesFor, mimeOf, previewSize, saveEncodings, type ItemView } from "./save-rules.ts";
-import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_LABEL } from "./words.ts";
+import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_QUALITIES, imageType, maxBytesFor, mimeOf, previewSize, saveEncodings, sourceNow, type ItemView } from "./save-rules.ts";
+import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_LABEL, notYet } from "./words.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
 declare const Dash: {
@@ -60,7 +62,8 @@ const all = <T extends Element = HTMLElement>(sel: string) => [...document.query
 
 type Snap = { items: Item[]; sel: number | null };
 type Drag =
-  | { mode: "draw"; it: Item; before: Snap }
+  | { mode: "draw"; it: Item; before: Snap; hit: Item | null; start: Point }
+  | { mode: "press"; start: Point; hit: Item | null }
   | { mode: "move" | "handle"; h: number; start: Point; orig: Item; moved: boolean };
 
 let id = "";
@@ -81,6 +84,10 @@ let nid = 1;
 let drag: Drag | null = null;
 let text: { id: number } | { at: Point } | null = null;
 let busy = false;
+/** The pointer of the drag under way: a second one (another finger, a pen) is ignored. */
+let pointer: number | null = null;
+/** The items as last saved or loaded: the page has unsaved changes while they differ (an Undo back to them is saved again). */
+let savedItems = "[]";
 /** What a save under way created and has not committed: given up if the page is left (save-rules.ts). */
 const leftover = new Leftover();
 const history = new History<Snap>();
@@ -100,7 +107,9 @@ const env: RenderEnv = {
     const canvas = document.createElement("canvas");
     canvas.width = w;
     canvas.height = h;
-    return { canvas, ctx: canvas.getContext("2d", { willReadFrequently: true })! };
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (ctx === null) throw new Error("no canvas");
+    return { canvas, ctx };
   },
   widthOf(line, size) {
     measure.font = canvasFont(size);
@@ -122,7 +131,8 @@ function zoom(): number {
 /** Draws the picture, its items and the selection now. */
 function draw(): void {
   frame = 0;
-  if (base !== null && picCtx !== null) renderPicture(picCtx, base, W, H, items, env, shadows);
+  const live = drag !== null && drag.mode !== "press" ? (drag.mode === "draw" ? drag.it.id : sel) : null;
+  if (base !== null && picCtx !== null) renderPicture(picCtx, base, W, H, items, env, shadows, live);
   renderChrome();
   refresh();
 }
@@ -240,6 +250,7 @@ function refresh(): void {
   $<HTMLButtonElement>("ie-save").disabled = busy || base === null;
   setOn($("ie-props"), panelOpen);
   $("ie-panel").hidden = !panelOpen;
+  dirty = JSON.stringify(items) !== savedItems;
   $("ie-msg").textContent = msg !== null ? msg.t + TEXT.dash + msg.text : dirty ? TEXT.unsaved : TEXT.saved;
   const size = W + TEXT.by + H;
   $("ie-size").textContent = size;
@@ -260,34 +271,34 @@ function refresh(): void {
 /** Records the state a change is about to leave (one undo step); the page then has unsaved changes. */
 function record(before: Snap = snap()): void {
   history.record(before);
-  dirty = true;
   msg = null;
 }
 
 function restore(s: Snap): void {
   items = s.items;
   sel = s.items.some((i) => i.id === s.sel) ? s.sel : null;
-  dirty = true;
   msg = null;
   draw();
 }
 
 function undo(): void {
   if (busy || drag !== null) return;
-  if (text !== null) closeText();
+  // While a text is typed, Undo keeps it: the text is taken as typed, and nothing else is undone.
+  if (text !== null) return commitText();
   const prev = history.undo(snap());
   if (prev !== null) restore(prev);
 }
 
 function redo(): void {
   if (busy || drag !== null) return;
-  if (text !== null) closeText();
+  if (text !== null) return commitText();
   const next = history.redo(snap());
   if (next !== null) restore(next);
 }
 
 function setTool(t: ToolId): void {
-  if (!isLive(t)) return say(TOOL_LABEL[t] + TEXT.laterSlice);
+  if (busy) return;
+  if (!isLive(t)) return say(notYet(TOOL_LABEL[t]));
   if (text !== null) commitText();
   if (t !== tool) {
     tool = t;
@@ -298,6 +309,7 @@ function setTool(t: ToolId): void {
 
 /** A style change to the selected item (one undo step per burst of changes), or to the tool's next items. */
 function setStyle(patch: Partial<Style>): void {
+  if (busy) return refresh();
   const it = selItem();
   const now = it?.style ?? styles[tool];
   // A change that changes nothing (a value typed back as it was) is no undo step.
@@ -314,13 +326,14 @@ function setStyle(patch: Partial<Style>): void {
 }
 
 function setHideMode(mode: HideAs): void {
+  if (busy) return refresh();
   const it = selItem();
-  if (it !== null && it.kind === "obfuscate") {
-    if (it.mode !== mode) {
-      record();
-      it.mode = mode;
-    }
-  } else hideMode = mode;
+  if (it !== null && it.kind === "obfuscate" && it.mode !== mode) {
+    record();
+    it.mode = mode;
+  }
+  // The tool remembers the way of hiding last chosen, for a selected area too (as a style).
+  hideMode = mode;
   draw();
 }
 
@@ -330,7 +343,7 @@ function add(it: Item): void {
 }
 
 function deleteSelected(): void {
-  if (selItem() === null) return;
+  if (busy || selItem() === null) return;
   record();
   items = items.filter((i) => i.id !== sel);
   sel = null;
@@ -338,7 +351,7 @@ function deleteSelected(): void {
 }
 
 function bringToFront(): void {
-  if (sel === null) return;
+  if (busy || sel === null) return;
   record();
   items = toFront(items, sel);
   draw();
@@ -353,7 +366,10 @@ function setPanel(open: boolean): void {
 // ---- Text, typed in a box over the picture as on the desktop -----------------------------------
 
 function openText(it: Item | null, at?: Point): void {
+  if (busy) return;
   const z = zoom();
+  // Editing a text selects it, whichever tool opened it.
+  if (it !== null) sel = it.id;
   const p = it !== null && it.kind === "text" ? { x: it.x, y: it.y } : at!;
   text = it !== null ? { id: it.id } : { at: p };
   const pop = $("ie-textpop");
@@ -374,6 +390,7 @@ function closeText(): void {
 }
 
 function commitText(): void {
+  if (busy) return;
   const t = text;
   const value = $<HTMLTextAreaElement>("ie-text-in").value;
   closeText();
@@ -427,42 +444,37 @@ function startMove(it: Item, p: Point): void {
 
 function onDown(e: PointerEvent): void {
   if (e.button !== 0 || busy || base === null) return;
+  // A second pointer while one drags is ignored.
+  if (pointer !== null) return;
   if (text !== null) {
     commitText();
     return;
   }
   const p = toPic(e);
   const z = zoom();
+  pointer = e.pointerId;
   capture(pic(), e.pointerId);
-  const hi = handleAt(selItem(), p, 6 / z);
-  if (hi >= 0) {
-    drag = { mode: "handle", h: hi, start: p, orig: clone(selItem()!), moved: false };
-    return;
-  }
   const hit = itemAt(items, p, HIT_SCREEN / z, env.widthOf);
   if (tool === "select") {
+    // Handles are grabbed only with Select, as on the desktop.
+    const hi = handleAt(selItem(), p, 6 / z);
+    if (hi >= 0) {
+      drag = { mode: "handle", h: hi, start: p, orig: clone(selItem()!), moved: false };
+      return;
+    }
     if (hit !== null) startMove(hit, p);
     else sel = null;
     return draw();
   }
-  if (hit !== null) {
-    // A drawing tool on an item: the Text tool edits a text; any tool selects it and switches to Select.
-    if (tool === "text" && hit.kind === "text") return openText(hit);
-    tool = "select";
-    startMove(hit, p);
-    return draw();
-  }
-  if (tool === "text") return openText(null, p);
-  if (tool === "step") {
-    record();
-    add(stepAt(items, p, styles.step, nid++));
-    return draw();
-  }
-  const before = snap();
-  const it = startDrag(tool, p, W, H, styles[tool], nid++, hideMode);
-  if (it === null) return;
-  items.push(it);
-  drag = { mode: "draw", it, before };
+  // A drawing tool: a box or line tool starts its new item at once (a drag always makes one, over an
+  // item too); what a click does instead is decided when the pointer is lifted (pressOutcome).
+  const it = startDrag(tool, p, W, H, styles[tool], nid, hideMode);
+  if (it !== null) {
+    nid++;
+    const before = snap();
+    items.push(it);
+    drag = { mode: "draw", it, before, hit, start: p };
+  } else drag = { mode: "press", start: p, hit };
 }
 
 function cursorAt(p: Point): string {
@@ -475,9 +487,13 @@ function onMove(e: PointerEvent): void {
   const p = toPic(e);
   const d = drag;
   if (d === null) {
-    pic().style.cursor = cursorAt(p);
+    if (pointer === null) pic().style.cursor = cursorAt(p);
     return;
   }
+  if (e.pointerId !== pointer) return;
+  // The button was let go where no pointerup reached the page: the drag ends here.
+  if (e.buttons === 0) return onUp(e);
+  if (d.mode === "press") return;
   if (d.mode === "draw") {
     const grown = dragTo(d.it, p, W, H);
     items[items.indexOf(d.it)] = grown;
@@ -494,26 +510,49 @@ function onMove(e: PointerEvent): void {
     record();
     d.moved = true;
   }
-  items[at] = d.mode === "move" ? moved(d.orig, dx, dy) : resized(d.orig, d.h, c);
+  items[at] = d.mode === "move" ? movedWithin(d.orig, dx, dy, W, H, env.widthOf) : resized(d.orig, d.h, c);
   drawSoon();
 }
 
-function onUp(): void {
+/** Whether a press moved far enough to be a drag rather than a click (the desktop's 4 screen pixels, x plus y). */
+const dragged = (a: Point, b: Point) => (Math.abs(b.x - a.x) + Math.abs(b.y - a.y)) * zoom() >= MIN_DRAG_SCREEN;
+
+function onUp(e?: PointerEvent): void {
+  if (e !== undefined && pointer !== null && e.pointerId !== pointer) return;
+  pointer = null;
   const d = drag;
   if (d === null) return;
   drag = null;
-  if (d.mode === "draw") {
-    const at = items.indexOf(d.it);
-    // A drag under 4 screen pixels makes nothing.
-    if (dragLength(d.it) * zoom() < MIN_DRAG_SCREEN) items.splice(at, 1);
-    else {
-      items[at] = settled(d.it);
-      record(d.before);
-      sel = d.it.id;
+  if (d.mode === "draw" || d.mode === "press") {
+    const end = e !== undefined ? toPic(e) : d.start;
+    const far = d.mode === "draw" ? dragLength(d.it) * zoom() >= MIN_DRAG_SCREEN : dragged(d.start, end);
+    const outcome = pressOutcome(tool, far, d.hit);
+    if (d.mode === "draw") {
+      const at = items.indexOf(d.it);
+      if (outcome === "draw" && !degenerate(settled(d.it))) {
+        items[at] = settled(d.it);
+        record(d.before);
+        sel = d.it.id;
+      } else items.splice(at, 1);
     }
-  } else {
-    const at = items.findIndex((i) => i.id === sel);
-    if (at >= 0) items[at] = settled(items[at]);
+    if (outcome === "select" && d.hit !== null) {
+      tool = "select";
+      sel = d.hit.id;
+    } else if (outcome === "step") {
+      record();
+      add(stepAt(items, d.start, styles.step, nid++));
+    } else if (outcome === "edit_text" && d.hit !== null) return openText(d.hit);
+    else if (outcome === "new_text") return openText(null, d.start);
+    return draw();
+  }
+  const at = items.findIndex((i) => i.id === sel);
+  if (at >= 0) {
+    const done = settled(items[at]);
+    // A box resized to nothing, or an arrow to no length, goes (the drag recorded the step before it).
+    if (d.moved && degenerate(done)) {
+      items.splice(at, 1);
+      sel = null;
+    } else items[at] = done;
   }
   draw();
 }
@@ -521,9 +560,11 @@ function onUp(): void {
 function cancelDrag(): void {
   const d = drag;
   drag = null;
+  pointer = null;
   if (d === null) return;
   if (d.mode === "draw") items = items.filter((i) => i !== d.it);
-  else if (d.moved) {
+  else if (d.mode !== "press" && d.moved) {
+    // Taken back as if it never started: the redo list stays as it was.
     const before = history.drop();
     if (before !== null) items = before.items;
   }
@@ -549,8 +590,10 @@ function initDragValue(el: HTMLInputElement): void {
     if (keep && Number.isFinite(v)) set(v);
     else refresh();
   };
+  let dragging = false;
   el.addEventListener("pointerdown", (e) => {
-    if (!el.readOnly) return;
+    if (!el.readOnly || busy || dragging || e.button !== 0) return;
+    dragging = true;
     e.preventDefault();
     el.focus();
     capture(el, e.pointerId);
@@ -558,19 +601,28 @@ function initDragValue(el: HTMLInputElement): void {
     const v0 = curStyle()[prop];
     let movedAway = false;
     const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return;
+      if (ev.buttons === 0) return up(ev);
       const dx = ev.clientX - x0;
       if (Math.abs(dx) > 2) movedAway = true;
       if (movedAway) set(v0 + dx * speed);
     };
-    const up = () => {
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return;
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);
-      if (!movedAway) edit();
+      el.removeEventListener("pointercancel", up);
+      el.removeEventListener("lostpointercapture", up);
+      dragging = false;
+      if (!movedAway && ev.type === "pointerup") edit();
     };
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+    el.addEventListener("lostpointercapture", up);
   });
   el.addEventListener("keydown", (e) => {
+    if (busy || e.isComposing || e.keyCode === 229) return;
     if (el.readOnly) {
       const step = ({ ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 } as Record<string, number>)[e.key];
       if (step !== undefined) {
@@ -635,17 +687,25 @@ async function readFile(): Promise<Read> {
   return new Blob(chunks);
 }
 
-async function load(): Promise<boolean> {
+/** Loads the image; `again`, after a replace that already showed its result: a failure is said in the status line and the editor stays as it is. */
+async function load(again = false): Promise<boolean> {
+  const fail = (line: string) => {
+    if (again) say(TEXT.reloadFailed);
+    else pageMessage(line);
+    return false;
+  };
   const answer = await Dash.api("GET", `/api/v1/media/${id}`);
   if (answer.status === 401) {
     Dash.signedOut();
     return false;
   }
-  if (answer.status === 404) return (pageMessage(TEXT.notFound), false);
-  if (answer.status !== 200 || answer.data === null || typeof answer.data !== "object") return (pageMessage(Dash.failure(answer)), false);
+  if (answer.status === 404) return fail(TEXT.notFound);
+  if (answer.status !== 200 || answer.data === null || typeof answer.data !== "object") return fail(Dash.failure(answer));
   const view = answer.data as ItemView;
   const t = imageType(view);
-  if (t === null) return (pageMessage(TEXT.notFound), false);
+  if (t === null) return fail(TEXT.notFound);
+  // A picture larger than the editor's canvases can hold: refused before anything is read.
+  if (view.width * view.height > PICTURE_BUDGET) return fail(TEXT.tooLarge);
   const loading = document.getElementById("dash-load");
   if (loading !== null) loading.textContent = TEXT.loading;
   let read = await readFile();
@@ -661,16 +721,21 @@ async function load(): Promise<boolean> {
     return false;
   }
   if (read === "locked") {
+    if (again) return fail("");
     $("ie-locked").hidden = false;
     return false;
   }
-  if (read === "gone") return (pageMessage(TEXT.notFound), false);
-  if (typeof read === "string") return (pageMessage(Dash.failure(null)), false);
+  if (read === "gone") return fail(TEXT.notFound);
+  if (typeof read === "string") return fail(Dash.failure(null));
   let bitmap: ImageBitmap;
   try {
-    bitmap = await createImageBitmap(read);
+    bitmap = await createImageBitmap(read, { imageOrientation: "from-image" });
   } catch {
-    return (pageMessage(TEXT.unreadable), false);
+    return fail(TEXT.unreadable);
+  }
+  if (bitmap.width * bitmap.height > PICTURE_BUDGET) {
+    bitmap.close();
+    return fail(TEXT.tooLarge);
   }
   try {
     await document.fonts.load(canvasFont(20));
@@ -687,12 +752,17 @@ async function load(): Promise<boolean> {
   c.width = W;
   c.height = H;
   picCtx = c.getContext("2d", { willReadFrequently: true });
+  // A browser that will not give a canvas this size (out of memory): said plainly, never a blank editor.
+  if (picCtx === null) {
+    $("ie").hidden = true;
+    return fail(TEXT.tooLarge);
+  }
   items = [];
+  savedItems = "[]";
   sel = null;
   drag = null;
   closeText();
   history.clear();
-  dirty = false;
   msg = null;
   $("ie-name").textContent = view.title ?? TEXT.untitled;
   $("ie").hidden = false;
@@ -716,8 +786,17 @@ const blobOf = (canvas: HTMLCanvasElement, mime: string, quality?: number) => ne
 async function encode(canvas: HTMLCanvasElement, max: number): Promise<{ blob: Blob; mime: string } | "too_large" | "failed"> {
   const tries = saveEncodings(type);
   const sizes: (number | null)[] = [];
+  // A JPEG has no transparency: the picture goes on white first, as a browser would show it, never on black.
+  let onWhite: HTMLCanvasElement | null = null;
   for (const e of tries) {
-    const b = await blobOf(canvas, mimeOf(e), e.quality);
+    if (e.type === "jpg" && onWhite === null) {
+      const w = env.surface(canvas.width, canvas.height);
+      w.ctx.fillStyle = "#ffffffff";
+      w.ctx.fillRect(0, 0, canvas.width, canvas.height);
+      w.ctx.drawImage(canvas, 0, 0);
+      onWhite = w.canvas as HTMLCanvasElement;
+    }
+    const b = await blobOf(e.type === "jpg" && onWhite !== null ? onWhite : canvas, mimeOf(e), e.quality);
     sizes.push(b === null || b.type !== mimeOf(e) ? null : b.size);
     if (firstFitting(sizes, max) === sizes.length - 1 && b !== null) return { blob: b, mime: mimeOf(e) };
   }
@@ -744,6 +823,7 @@ function openSave(): void {
   closePicker(false);
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   $("ie-dialog-caution").hidden = !hidesSomething(items);
+  $("ie-dialog-new").hidden = !hidesSomething(items);
   $("ie-dialog").hidden = false;
   document.querySelector<HTMLElement>("#ie-dialog [data-save=replace]")!.focus();
 }
@@ -759,34 +839,64 @@ async function save(mode: "replace" | "new"): Promise<void> {
   if (busy || base === null || item === null) return;
   busy = true;
   say(TEXT.saving);
-  const it = item;
+  const opened = item;
   const finish = (line: string) => {
     busy = false;
     say(line);
     toast(line);
   };
   try {
+    // "Save as a new image": the image as it is on the site now. Changed since it was opened: nothing is made.
+    // Else the new one gets who may view it as it is now, never wider, and its title as it is now.
+    let access = opened.access;
+    let title = opened.title;
+    if (mode === "new") {
+      const now = await Dash.api("GET", `/api/v1/media/${opened.id}`);
+      if (now.status === 401) {
+        busy = false;
+        return Dash.signedOut();
+      }
+      if (now.status === 404) return finish(SEND_FAILED.gone);
+      if (now.status !== 200 || now.data === null || typeof now.data !== "object") return finish(SEND_FAILED.failed);
+      const src = sourceNow(opened, now.data as ItemView);
+      if (!src.ok) return finish(SEND_FAILED.changed);
+      access = src.access;
+      title = src.title;
+    }
     const surface = flatten(base, W, H, items, env);
     const canvas = surface.canvas as HTMLCanvasElement;
-    const max = maxBytesFor(it.access, limits());
+    const max = maxBytesFor(access, limits());
     const made = await encode(canvas, max);
     if (made === "failed") return finish(MAKE_FAILED.failed);
-    if (made === "too_large") return finish(mode === "new" && it.access !== "public" ? NEW_RESTRICTED_TOO_LARGE.replace("{mb}", String(Math.floor(limits().restricted / 1_000_000))) : MAKE_FAILED.too_large);
-    const preview = it.has_preview === true ? await previewOf(canvas) : null;
+    if (made === "too_large") return finish(mode === "new" && access !== "public" ? NEW_RESTRICTED_TOO_LARGE.replace("{mb}", String(Math.floor(limits().restricted / 1_000_000))) : MAKE_FAILED.too_large);
+    const preview = opened.has_preview === true ? await previewOf(canvas) : null;
     const api: Api = (method, path, body) => Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold" });
     const result = await upload(
       api,
-      { mode, kind: "image", contentType: made.mime, itemId: it.id, title: it.title, access: it.access, stamped: it.stamped === true, file: made.blob, preview, width: W, height: H, durationMs: null },
+      { mode, kind: "image", contentType: made.mime, itemId: opened.id, title, access, stamped: opened.stamped === true, file: made.blob, preview, width: W, height: H, durationMs: null, ifLastReplace: opened.last_replace ?? null },
       { created: (rid) => leftover.created(rid), committing: () => leftover.done() },
     );
     leftover.done();
     if (result.ok) {
       if (mode === "replace") {
+        // Saved: the picture just sent is the image now. Said at once; the image is then read back from the site.
+        const sent = await createImageBitmap(canvas);
+        base?.close();
+        base = sent;
+        item = { ...opened, content_type: made.mime, has_preview: preview !== null, last_replace: result.replaced ?? opened.last_replace ?? null };
+        type = made.mime === "image/png" ? "png" : "jpg";
+        items = [];
+        savedItems = "[]";
+        sel = null;
+        history.clear();
+        draw();
+        say(TEXT.replaced);
+        toast(TEXT.replaced);
+        // Still taking no edit while it is read back, so nothing typed meanwhile is dropped by the reload.
+        const back = await load(true);
         busy = false;
-        if (await load()) {
-          say(TEXT.replaced);
-          toast(TEXT.replaced);
-        }
+        if (back) say(TEXT.replaced);
+        else refresh();
         return;
       }
       return finish(TEXT.savedNew);
@@ -809,14 +919,19 @@ function wire(): void {
   const c = pic();
   c.addEventListener("pointerdown", onDown);
   c.addEventListener("pointermove", onMove);
-  c.addEventListener("pointerup", onUp);
-  c.addEventListener("pointercancel", onUp);
+  c.addEventListener("pointerup", (e) => onUp(e));
+  c.addEventListener("pointercancel", (e) => {
+    if (e.pointerId === pointer) cancelDrag();
+  });
+  c.addEventListener("lostpointercapture", (e) => onUp(e));
   c.addEventListener("dblclick", (e) => {
     const it = itemAt(items, toPic(e), HIT_SCREEN / zoom(), env.widthOf);
-    if (tool === "select" && it !== null && it.kind === "text") openText(it);
+    if ((tool === "select" || tool === "text") && it !== null && it.kind === "text") openText(it);
   });
   const input = $<HTMLTextAreaElement>("ie-text-in");
   input.addEventListener("keydown", (e) => {
+    // A key that ends an input method's composition is the composition's own, never the text's Enter.
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       commitText();
@@ -834,13 +949,15 @@ function wire(): void {
     const b = (e.target as Element).closest("button");
     if (b === null || b.closest(".ie-page") === null) return;
     if (b.dataset.tool !== undefined) return setTool(b.dataset.tool as ToolId);
-    if (b.classList.contains("ie-later")) return say((b.getAttribute("aria-label") ?? b.textContent ?? "") + TEXT.laterSlice);
+    if (b.classList.contains("ie-later")) return say(notYet(b.getAttribute("aria-label") ?? b.textContent ?? ""));
     if (b.dataset.save !== undefined) {
       const how = b.dataset.save;
       closeSave();
       if (how === "replace" || how === "new") void save(how);
       return;
     }
+    // While a save runs, only the view changes (zoom, the panel): nothing that edits.
+    if (busy && b.dataset.act !== "fit" && b.dataset.act !== "actual" && b.dataset.act !== "closePanel" && b.id !== "ie-props") return;
     if (b.classList.contains("ie-sw")) {
       const fill = b.classList.contains("ie-c-fillc");
       if (pickerOpenFor(b)) return closePicker(true);
@@ -881,8 +998,10 @@ function wire(): void {
     e.preventDefault();
     f[(i + (e.shiftKey ? f.length - 1 : 1)) % f.length].focus();
   });
+  const narrow = window.matchMedia("(max-width: 999px)");
   document.addEventListener("keydown", (e) => {
-    if ($("ie").hidden) return;
+    // No editor to act on: hidden, the narrow window's note in its place, or a save under way.
+    if ($("ie").hidden || narrow.matches || busy) return;
     if (!$("ie-dialog").hidden) {
       if (e.key === "Escape") closeSave();
       return;
@@ -931,7 +1050,9 @@ function wire(): void {
     (e) => {
       if (!e.ctrlKey) return;
       e.preventDefault();
-      setZoom(zoom() * (1 - e.deltaY * 0.002));
+      // Lines (Firefox's wheel) as about 16 pixels each, pages as about 400.
+      const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+      setZoom(zoom() * (1 - dy * 0.002));
     },
     { passive: false },
   );

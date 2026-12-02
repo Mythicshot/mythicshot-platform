@@ -10,6 +10,8 @@ export class History<T> {
   private past: T[] = [];
   private future: T[] = [];
   private last: { key: string; at: number } | null = null;
+  /** The redo list the last record emptied, given back if that record is taken back (drop). */
+  private cleared: T[] = [];
 
   constructor(private readonly limit = UNDO_LIMIT) {}
 
@@ -17,6 +19,7 @@ export class History<T> {
   record(before: T): void {
     this.past.push(before);
     if (this.past.length > this.limit) this.past.splice(0, this.past.length - this.limit);
+    this.cleared = this.future;
     this.future = [];
     this.last = null;
   }
@@ -37,6 +40,7 @@ export class History<T> {
 
   /** The state before the last step, given the state now (which redo then gives back); null when there is none. */
   undo(now: T): T | null {
+    this.cleared = [];
     const prev = this.past.pop();
     if (prev === undefined) return null;
     this.future.push(now);
@@ -45,6 +49,7 @@ export class History<T> {
   }
 
   redo(now: T): T | null {
+    this.cleared = [];
     const next = this.future.pop();
     if (next === undefined) return null;
     this.past.push(now);
@@ -52,9 +57,11 @@ export class History<T> {
     return next;
   }
 
-  /** Takes back the last record without a redo (a drag cancelled with Escape after it recorded). */
+  /** Takes back the last record without a redo (a drag cancelled with Escape after it recorded): the redo list it emptied comes back. */
   drop(): T | null {
     this.last = null;
+    this.future = this.cleared;
+    this.cleared = [];
     return this.past.pop() ?? null;
   }
 
@@ -73,6 +80,7 @@ export class History<T> {
   clear(): void {
     this.past = [];
     this.future = [];
+    this.cleared = [];
     this.last = null;
   }
 }

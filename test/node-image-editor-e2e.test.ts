@@ -239,11 +239,28 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       const stripes = await ev<number>(`(() => { const d = document.getElementById("ie-pic").getContext("2d").getImageData(${SECRET.x}, ${SECRET.y + 30}, 40, 1).data; let n = 0; for (let x = 1; x < 40; x++) if (Math.abs(d[x * 4] - d[x * 4 - 4]) > 128) n++; return n; })()`);
       expect(stripes).toBe(0);
       expect(await ev<boolean>(`!document.querySelector(".ie-toolbar .ie-hide").hidden`)).toBe(true);
+      // A second obfuscate dragged from inside the first is a new one, as on the desktop: the tool stays Obfuscate, the new area selected.
+      await ev(`__drag(${SECRET.x + 20}, ${SECRET.y + 20}, ${SECRET.x + 120}, ${SECRET.y + 90})`);
+      await frame();
+      expect(await ev(`__state()`)).toMatchObject({ pressed: ["obfuscate"], handles: 18 });
+      // A filled rectangle, then an arrow dragged from inside it: a new arrow (its two end handles), the tool still Arrow.
+      await ev(`(__key("r"), __drag(420, 330, 520, 420), document.querySelector(".ie-toolbar .ie-c-fill").click(), true)`);
+      await ev(`(__key("a"), __drag(470, 380, 540, 470), true)`);
+      await frame();
+      expect(await ev(`__state()`)).toMatchObject({ pressed: ["arrow"], handles: 4 });
+      // A click (no drag) with a drawing tool on an item selects it and switches to Select; Step on an item still drops a step.
+      await ev(`__click(440, 340)`);
+      await frame();
+      expect(await ev(`__state()`)).toMatchObject({ pressed: ["select"], handles: 18 });
+      await ev(`(__key("n"), __click(440, 350), true)`);
+      await frame();
+      expect(await ev<number[]>(`__px(440, 350 + 12)`)).toEqual([229, 72, 77, 255]);
 
       // Save: the dialog with the mockup's words and the caution (something is hidden), then "Replace this image".
       await ev(`(document.getElementById("ie-save").click(), true)`);
       report.dialog = await ev(`({ open: !document.getElementById("ie-dialog").hidden, title: document.getElementById("ie-dialog-title").textContent, caution: document.getElementById("ie-dialog-caution").hidden ? null : document.getElementById("ie-dialog-caution").textContent, focus: document.activeElement.textContent })`);
       expect(report.dialog).toEqual({ open: true, title: "Save this image?", caution: "What you hid cannot be brought back once saved.", focus: "Replace this image" });
+      expect(await ev(`document.getElementById("ie-dialog-new").hidden ? null : document.getElementById("ie-dialog-new").textContent`)).toBe("Save as a new image leaves the original as it is, at its link.");
       // "Keep editing" first: nothing is made.
       await ev(`(document.querySelector("#ie-dialog [data-save=keep]").click(), true)`);
       expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media WHERE replaces IS NOT NULL"))?.n).toBe(0);
@@ -310,6 +327,29 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       expect(listed.map((i) => [i.id === id, i.title, i.access]).sort()).toEqual([[false, "Customers <table> & notes", "public"], [true, "Customers <table> & notes", "public"]]);
       expect(sha((await send(deps, "GET", `/i/${link}.png`)).bytes)).toBe(sha(viaPublic.bytes));
       expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media WHERE state <> 'online'"))?.n).toBe(0);
+
+      // A stale page cannot save over a newer file: the image replaced elsewhere (here through the API), then this page's Save
+      // is refused with its own line, the link keeps the newer file, and nothing of the page's attempt is left.
+      const elsewhere = sourcePng();
+      const other = await send(deps, "POST", `/api/v1/media/${id}/replace`, { token: a.token, body: JSON.stringify({ content_type: "image/png", bytes: elsewhere.length, width: W, height: H }), headers: { "content-type": "application/json" } });
+      expect((await send(deps, "PUT", `/api/v1/media/${other.json.id}/parts/0`, { token: a.token, body: elsewhere as NonNullable<RequestInit["body"]> })).status).toBe(204);
+      expect((await send(deps, "POST", `/api/v1/media/${other.json.id}/commit`, { token: a.token })).status).toBe(200);
+      await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      let refusedLine = "";
+      for (let i = 0; i < 300; i++) {
+        refusedLine = await ev<string>(`document.getElementById("ie-msg").textContent`);
+        if (/nothing was saved|Nothing was|replaced\./.test(refusedLine)) break;
+        await wait(100);
+      }
+      expect(refusedLine).toMatch(/– This image was changed on the site since you opened it, so nothing was saved\. Reload the page to see it\.$/);
+      expect(sha((await send(deps, "GET", `/i/${link}.png`)).bytes)).toBe(sha(elsewhere));
+      expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media WHERE state <> 'online'"))?.n).toBe(0);
+      // "Save as a new image" from the same stale page is refused too, and makes nothing.
+      await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=new]").click(), true)`);
+      await wait(300);
+      for (let i = 0; i < 100 && (await ev<boolean>(`document.getElementById("ie-save").disabled`)); i++) await wait(100);
+      expect(await ev<string>(`document.getElementById("ie-msg").textContent`)).toMatch(/– This image was changed on the site since you opened it, so nothing was saved\. Reload the page to see it\.$/);
+      expect((await send(deps, "GET", "/api/v1/media?kind=image", { token: a.token })).json.items).toHaveLength(2);
 
       // The layout at four widths (Chrome and Edge, which can set the page's size): under 1,000 the note, and never a sideways scroll.
       if (page.setViewport !== undefined && page.screenshot !== undefined) {

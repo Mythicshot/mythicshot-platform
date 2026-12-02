@@ -9,8 +9,8 @@ import { describe, expect, it } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { ANNOTATION_FONT_PATH, ANNOTATION_LICENCE_PATH, IMAGE_FILES, IMAGE_SCRIPT_PATH, IMAGE_STYLE_PATH } from "../src/image/assets.ts";
 import { IMAGE_WORDS, imageEditorCsp, imageEditorHtml } from "../src/dash/image-editor.ts";
-import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_HINT, TOOL_LABEL } from "../src/image/words.ts";
-import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_MAX_SIDE, imageType, maxBytesFor, previewSize, saveEncodings } from "../src/image/save-rules.ts";
+import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_HINT, TOOL_LABEL, notYet } from "../src/image/words.ts";
+import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_MAX_SIDE, sourceNow, imageType, maxBytesFor, previewSize, saveEncodings } from "../src/image/save-rules.ts";
 import { TOOLS } from "../src/draw/tools.ts";
 import { IMAGES_JS } from "../src/dash/media.ts";
 import { DEFAULT_MEDIA_LIMITS, PART_BYTES, PREVIEW_RULE } from "../src/media.ts";
@@ -61,7 +61,8 @@ describe("the image editor page: where and how it answers", () => {
     for (const [path, type] of FILES) {
       const f = await send(deps, "GET", path, { origin: APP });
       expect(f.status, path).toBe(200);
-      expect(Object.fromEntries(f.headers.entries()), path).toEqual({ ...OTHER_HEADERS, "content-security-policy": ACCOUNT_CSP, "content-type": type });
+      // Named by their content and holding no one's data, they may be kept for good; nothing else of the page is.
+      expect(Object.fromEntries(f.headers.entries()), path).toEqual({ ...OTHER_HEADERS, "cache-control": "public, max-age=31536000, immutable", "content-security-policy": ACCOUNT_CSP, "content-type": type });
       // One call: the static file's read (on Cloudflare a fetch of the ASSETS binding); no database or store call.
       expect(f.calls, path).toBe(1);
       expect(f.bytes.length, path).toBe(IMAGE_FILES[path].bytes);
@@ -155,7 +156,7 @@ describe("the image editor page: its words and its markup", () => {
       ...TOOLS.map((t) => t.key).filter((k) => k !== ""), "1", "1:1",
     ]);
     for (const t of texts) expect(allowed.has(t), t).toBe(true);
-    for (const word of ["← Images", "Save", "Properties", "This shape", "Fill", "Line width", "Text size", "Shadow", "Hide as", "Pixelate", "Blur", "Picture", "Resize", "Effects", "In this editor", "Zoom", "Draw", "Shapes", "More", "Save this image?", "Your browser makes the new picture and replaces the image. The link stays the same.", "What you hid cannot be brought back once saved.", "Save as a new image", "Keep editing", "Replace this image", "Enter done · Shift+Enter new line · Esc cancel", "Done", "The image editor needs a wider window. Make this window at least 1000 pixels wide to edit the image."]) {
+    for (const word of ["← Images", "Save", "Properties", "This shape", "Fill", "Line width", "Text size", "Shadow", "Hide as", "Pixelate", "Blur", "Picture", "Resize", "Effects", "In this editor", "Zoom", "Draw", "Shapes", "More", "Save this image?", "Your browser makes the new picture and replaces the image. The link stays the same.", "What you hid cannot be brought back once saved.", "Save as a new image", "Keep editing", "Replace this image", "Save as a new image leaves the original as it is, at its link.", "Enter done · Shift+Enter new line · Esc cancel", "Done", "The image editor needs a wider window. Make this window at least 1000 pixels wide to edit the image."]) {
       expect(texts, word).toContain(word);
     }
     // The dialog's buttons in the mockup's order.
@@ -178,6 +179,8 @@ describe("the image editor page: its words and its markup", () => {
     expect(buttons.filter((b) => !b.className.includes("ie-later")).map((b) => b.getAttribute("data-tool"))).toEqual(["select", "arrow", "rect", "text", "step", "obfuscate"]);
     // The toolbar's buttons the desktop has and this slice does not, dimmed and saying Later.
     const later = doc.root.all().filter((e) => e.tagName === "button" && e.getAttribute("aria-disabled") === "true" && !e.hasAttribute("data-tool")).map((e) => e.getAttribute("aria-label") ?? e.textContent);
+    // Out of the Tab order, still read by assistive technology (they keep their labels and say they are unavailable).
+    for (const e of doc.root.all().filter((e) => e.tagName === "button" && e.getAttribute("aria-disabled") === "true")) expect(e.getAttribute("tabindex"), e.getAttribute("aria-label") ?? e.textContent).toBe("-1");
     expect(later).toEqual(["Save as…", "Copy the selected annotation, or the image  (Ctrl+C)", "Send to…", "Open captures folder", "Effects (flatten annotations into the image)", ...TEXT.resizes, ...TEXT.effects]);
   });
 
@@ -196,7 +199,7 @@ describe("the image editor page: its words and its markup", () => {
     expect(js).not.toMatch(/\beval\(|new Function|setAttribute\("style"|\.cssText|document\.cookie|localStorage|sessionStorage|importScripts|new Worker|XMLHttpRequest/);
     expect([...js.matchAll(/https?:\/\/[^"'\s)]+/g)].map((m) => m[0])).toEqual(["http://www.w3.org/2000/svg"]);
     const decoded = js.replace(/\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})/g, (_m, x: string | undefined, u: string | undefined) => String.fromCharCode(parseInt(x ?? u ?? "0", 16)));
-    const words = [TEXT.saved, TEXT.unsaved, TEXT.laterSlice, TEXT.untitled, TEXT.loading, TEXT.notFound, TEXT.reloaded, TEXT.unreadable, TEXT.saving, TEXT.replaced, TEXT.savedNew, ...Object.values(MAKE_FAILED), NEW_RESTRICTED_TOO_LARGE, ...Object.values(SEND_FAILED), ...Object.values(TOOL_LABEL)];
+    const words = [TEXT.saved, TEXT.unsaved, TEXT.notYet, TEXT.tooLarge, TEXT.reloadFailed, TEXT.untitled, TEXT.loading, TEXT.notFound, TEXT.reloaded, TEXT.unreadable, TEXT.saving, TEXT.replaced, TEXT.savedNew, ...Object.values(MAKE_FAILED), NEW_RESTRICTED_TOO_LARGE, ...Object.values(SEND_FAILED), ...Object.values(TOOL_LABEL)];
     for (const word of words) expect(decoded, word).toContain(word);
     // The stylesheet names only the annotation font's own address, and nothing outside this site.
     expect([...css.matchAll(/url\(([^)]*)\)/g)].map((m) => m[1].replace(/["']/g, ""))).toEqual([ANNOTATION_FONT_PATH]);
@@ -230,6 +233,26 @@ describe("the image editor's Save decisions", () => {
     expect(previewSize(1600, 1000)).toEqual({ width: 512, height: 320 });
     expect(previewSize(300, 4000)).toEqual({ width: 38, height: 512 });
     expect(previewSize(200, 100)).toEqual({ width: 200, height: 100 });
+  });
+});
+
+describe("the status line for what is not available yet", () => {
+  it("names the tool or button without its key hint", () => {
+    expect(notYet("Pen (freehand) tool")).toBe("Pen (freehand) tool is not available yet.");
+    expect(notYet("Copy the selected annotation, or the image  (Ctrl+C)")).toBe("Copy the selected annotation, or the image is not available yet.");
+    expect(notYet("Line tool  (L)")).toBe("Line tool is not available yet.");
+    expect(notYet("Drop shadow")).toBe("Drop shadow is not available yet.");
+  });
+});
+
+describe("Save as a new image, from the image as it is now", () => {
+  it("is refused when the file changed since the page opened it, and is never more public than the image is now", () => {
+    const opened = { last_replace: null };
+    expect(sourceNow(opened, { last_replace: null, access: "public", title: "A" })).toEqual({ ok: true, access: "public", title: "A" });
+    expect(sourceNow(opened, { last_replace: null, access: "people", title: "B" })).toEqual({ ok: true, access: "me", title: "B" });
+    expect(sourceNow(opened, { last_replace: null, access: "me", title: null })).toEqual({ ok: true, access: "me", title: null });
+    expect(sourceNow(opened, { last_replace: ID("5"), access: "public", title: "A" })).toEqual({ ok: false });
+    expect(sourceNow({ last_replace: ID("5") }, { last_replace: ID("5"), access: "public", title: "A" }).ok).toBe(true);
   });
 });
 

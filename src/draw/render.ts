@@ -6,8 +6,8 @@
 // (its silhouette in black, blurred, offset, at 0.45), then the shape. An obfuscate item hides what
 // is drawn under it at that moment, so items below it are hidden too and items above it are not.
 import { ascentOf, canvasFont, lineHeight, linesOf, measureText, type WidthOf } from "./text.ts";
-import { bounds, stepRadius, type Item } from "./model.ts";
-import { SHADOW, boxBlurAlpha, hideArea, pixelArea, shadowPad } from "./pixels.ts";
+import { bounds, moved, stepRadius, type Item } from "./model.ts";
+import { PixelCache, SHADOW, SHADOW_CACHE_PIXELS, boxBlurAlpha, hideArea, pixelArea, shadowRect } from "./pixels.ts";
 
 export type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 export type Surface = { canvas: HTMLCanvasElement | OffscreenCanvas; ctx: Ctx };
@@ -101,40 +101,31 @@ function textLines(ctx: Ctx, lines: readonly string[], x: number, y: number, siz
   lines.forEach((l, i) => ctx.fillText(l, x, y + base + i * lh));
 }
 
-/** A cache of shadow layers by what the item looks like (not its id), so a picture redrawn while nothing moves blurs nothing again. */
+type Layer = { canvas: HTMLCanvasElement | OffscreenCanvas; x: number; y: number };
+
+/**
+ * Shadow layers kept between draws, by what the item looks like relative to its layer (never its id or
+ * its place, so a moved item reuses its layer), held to SHADOW_CACHE_PIXELS in all (PixelCache).
+ */
 export class ShadowCache {
-  private map = new Map<string, { canvas: HTMLCanvasElement | OffscreenCanvas; x: number; y: number }>();
+  private cache = new PixelCache<HTMLCanvasElement | OffscreenCanvas>(SHADOW_CACHE_PIXELS);
 
-  get(it: Item, env: RenderEnv) {
-    const { id: _id, ...look } = it;
-    const key = JSON.stringify(look);
-    const hit = this.map.get(key);
-    if (hit !== undefined) return hit;
-    const made = shadowLayer(it, env);
-    if (made === null) return null;
-    if (this.map.size > 200) this.map.clear();
-    this.map.set(key, made);
-    return made;
+  /** The item's shadow layer and where it goes on a W x H picture; `keep` false (an item being dragged) makes it without keeping it. */
+  get(it: Item, env: RenderEnv, W: number, H: number, keep: boolean): Layer | null {
+    const r = shadowRect(bounds(it, env.widthOf), it.style.width, W, H);
+    if (r === null) return null;
+    const { id: _id, ...look } = moved(it, -r.x, -r.y);
+    const key = `${r.w}x${r.h}:${JSON.stringify(look)}`;
+    const hit = keep ? this.cache.get(key) : undefined;
+    if (hit !== undefined) return { canvas: hit, x: r.x, y: r.y };
+    const layer = env.surface(r.w, r.h);
+    drawShape(layer.ctx, moved(it, -r.x, -r.y), env, BLACK);
+    const img = layer.ctx.getImageData(0, 0, r.w, r.h);
+    boxBlurAlpha(img.data, r.w, r.h, SHADOW.radius, SHADOW.passes);
+    layer.ctx.putImageData(img, 0, 0);
+    if (keep) this.cache.set(key, layer.canvas, r.w * r.h);
+    return { canvas: layer.canvas, x: r.x, y: r.y };
   }
-}
-
-/** An item's shadow: its silhouette in black on a layer, blurred as the desktop's. Null for an item too small to have one. */
-function shadowLayer(it: Item, env: RenderEnv): { canvas: HTMLCanvasElement | OffscreenCanvas; x: number; y: number } | null {
-  const b = bounds(it, env.widthOf);
-  const pad = shadowPad(it.style.width);
-  const x0 = Math.floor(b.x - pad);
-  const y0 = Math.floor(b.y - pad);
-  const w = Math.max(1, Math.ceil(b.w + pad * 2));
-  const h = Math.max(1, Math.ceil(b.h + pad * 2));
-  if (w * h > 64_000_000) return null;
-  const layer = env.surface(w, h);
-  layer.ctx.translate(-x0, -y0);
-  drawShape(layer.ctx, it, env, BLACK);
-  layer.ctx.setTransform(1, 0, 0, 1, 0, 0);
-  const img = layer.ctx.getImageData(0, 0, w, h);
-  boxBlurAlpha(img.data, w, h, SHADOW.radius, SHADOW.passes);
-  layer.ctx.putImageData(img, 0, 0);
-  return { canvas: layer.canvas, x: x0, y: y0 };
 }
 
 /** Hides the area of an obfuscate item in what `ctx` holds now (a W x H picture). */
@@ -146,8 +137,8 @@ function hide(ctx: Ctx, it: Item & { kind: "obfuscate" }, W: number, H: number):
   ctx.putImageData(img, a.x, a.y);
 }
 
-/** Draws `base` (W x H) and every item onto `ctx`, which is W x H. */
-export function renderPicture(ctx: Ctx, base: CanvasImageSource, W: number, H: number, items: readonly Item[], env: RenderEnv, shadows = new ShadowCache()): void {
+/** Draws `base` (W x H) and every item onto `ctx`, which is W x H; the item `live` (being dragged) has its shadow made fresh and not kept. */
+export function renderPicture(ctx: Ctx, base: CanvasImageSource, W: number, H: number, items: readonly Item[], env: RenderEnv, shadows = new ShadowCache(), live: number | null = null): void {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = "source-over";
@@ -159,7 +150,7 @@ export function renderPicture(ctx: Ctx, base: CanvasImageSource, W: number, H: n
       continue;
     }
     if (it.style.shadow) {
-      const sh = shadows.get(it, env);
+      const sh = shadows.get(it, env, W, H, it.id !== live);
       if (sh !== null) {
         ctx.globalAlpha = SHADOW.alpha;
         ctx.drawImage(sh.canvas, sh.x + SHADOW.offset, sh.y + SHADOW.offset);

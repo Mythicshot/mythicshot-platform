@@ -12,6 +12,8 @@ import {
   bounds,
   clampPoint,
   defaultStyle,
+  degenerate,
+  movedWithin,
   dragLength,
   handleAt,
   handles,
@@ -25,9 +27,9 @@ import {
   toFront,
   type Item,
 } from "../src/draw/model.ts";
-import { boxBlurAlpha, hideArea, pixelArea, shadowPad } from "../src/draw/pixels.ts";
+import { PICTURE_BUDGET, PixelCache, SHADOW_CACHE_PIXELS, boxBlurAlpha, hideArea, pixelArea, shadowPad, shadowRect } from "../src/draw/pixels.ts";
 import { ascentOf, fontPx, lineHeight, measureText, wrapText, type WidthOf } from "../src/draw/text.ts";
-import { RAIL, TOOLS, dragTo, isLive, startDrag, stepAt, textAt, toolForKey } from "../src/draw/tools.ts";
+import { RAIL, TOOLS, dragTo, isLive, pressOutcome, startDrag, stepAt, textAt, toolForKey } from "../src/draw/tools.ts";
 import { blockSize, blur, pixelate } from "../src/editor/picture.ts";
 import { hsvToRgb, normalHex, parseHex, rgbToHsv, toHex } from "../src/image/colour.ts";
 
@@ -144,6 +146,29 @@ describe("the engine's tools", () => {
     expect(a.style).not.toBe(style);
   });
 
+  it("acts on a press as the desktop: a drag draws even over an item, a click on an item selects it, Step always drops, Text edits only a text", () => {
+    const filled = rect(0, 0, 100, 100, { style: { ...style, fill: WHITE } });
+    const text: Item = { id: 2, kind: "text", x: 0, y: 0, text: "Hi", style };
+    // A second obfuscate over the first, an arrow starting inside a filled rectangle: new items.
+    expect(pressOutcome("obfuscate", true, { id: 3, kind: "obfuscate", x: 0, y: 0, w: 50, h: 50, mode: "pixelate", style })).toBe("draw");
+    expect(pressOutcome("arrow", true, filled)).toBe("draw");
+    expect(pressOutcome("rect", false, filled)).toBe("select");
+    expect(pressOutcome("rect", false, null)).toBe("none");
+    expect([pressOutcome("step", false, filled), pressOutcome("step", true, null)]).toEqual(["step", "none"]);
+    expect([pressOutcome("text", false, text), pressOutcome("text", false, filled), pressOutcome("text", false, null), pressOutcome("text", true, text)]).toEqual(["edit_text", "new_text", "new_text", "none"]);
+    expect(pressOutcome("select", false, filled)).toBe("none");
+  });
+
+  it("a move leaves part of the item on the picture, and a box or arrow with nothing left is removed", () => {
+    const r = rect(10, 10, 100, 50);
+    expect(movedWithin(r, -5000, 9000, 800, 500, widthOf)).toMatchObject({ x: 8 - 100, y: 500 - 8 });
+    expect(movedWithin(r, 20, 30, 800, 500, widthOf)).toMatchObject({ x: 30, y: 40 });
+    const step: Item = { id: 2, kind: "step", x: 50, y: 50, n: 1, style: { ...style, size: 2, width: 0 } };
+    // An item smaller than the margin keeps all of itself on the picture.
+    expect(movedWithin(step, 9999, 0, 800, 500, widthOf)).toMatchObject({ x: 800 - 1.6 });
+    expect([degenerate(rect(0, 0, 0, 40)), degenerate(rect(0, 0, 3, 3)), degenerate({ id: 3, kind: "arrow", x1: 4, y1: 4, x2: 4, y2: 4, style }), degenerate({ id: 4, kind: "step", x: 0, y: 0, n: 1, style })]).toEqual([true, false, true, false]);
+  });
+
   it("drops an empty text, and cuts trailing white space", () => {
     expect(textAt({ x: 1, y: 2 }, "  \n ", style, 1)).toBeNull();
     expect(textAt({ x: 1, y: 2 }, "Click here\nthen here \n", style, 1)).toMatchObject({ kind: "text", text: "Click here\nthen here" });
@@ -183,11 +208,19 @@ describe("the engine's history", () => {
     expect(h.burst("style:1", 5001)).toBe(false);
   });
 
-  it("takes back a record without a redo (a drag cancelled after it recorded)", () => {
+  it("takes back a record without a redo (a drag cancelled after it recorded), and gives back the redo list it emptied", () => {
     const h = new History<string>();
     h.record("before");
     expect(h.drop()).toBe("before");
     expect([h.canUndo, h.canRedo]).toEqual([false, false]);
+    h.record("a");
+    expect(h.undo("b")).toBe("a");
+    expect(h.canRedo).toBe(true);
+    // A move starts (records, emptying redo) and is cancelled with Escape: redo is as it was.
+    h.record("a");
+    expect(h.canRedo).toBe(false);
+    h.drop();
+    expect(h.redo("a")).toBe("b");
   });
 });
 
@@ -274,6 +307,43 @@ describe("hiding, and the shadow's blur", () => {
     line[4 * 4 + 3] = 255;
     boxBlurAlpha(line, 9, 1, 3, 1);
     expect([...Array(9).keys()].map((x) => line[x * 4 + 3])).toEqual([0, 36, 36, 36, 36, 36, 36, 36, 0]);
+  });
+});
+
+describe("the shadow layers' cache", () => {
+  it("holds at most its budget of pixels: the oldest go first, a layer over the whole budget is never kept", () => {
+    const c = new PixelCache<string>(1000);
+    c.set("a", "A", 400);
+    c.set("b", "B", 400);
+    expect([c.size, c.pixels]).toEqual([2, 800]);
+    // Using a makes b the oldest.
+    expect(c.get("a")).toBe("A");
+    c.set("c", "C", 300);
+    expect([c.get("b"), c.get("a"), c.get("c"), c.pixels]).toEqual([undefined, "A", "C", 700]);
+    c.set("huge", "H", 1001);
+    expect([c.get("huge"), c.pixels]).toEqual([undefined, 700]);
+    // The same key again replaces its own pixels, never counts them twice.
+    c.set("a", "A2", 100);
+    expect([c.get("a"), c.pixels]).toEqual(["A2", 400]);
+    for (let i = 0; i < 50; i++) c.set(`k${i}`, "x", 90);
+    expect(c.pixels).toBeLessThanOrEqual(1000);
+  });
+});
+
+describe("a shadow's layer", () => {
+  it("is cut to the picture and the shadow's reach, so no item's shadow is too large to keep for a picture the editor takes", () => {
+    expect(shadowRect({ x: 10, y: 10, w: 100, h: 50 }, 3, 800, 500)).toEqual({ x: -9, y: -9, w: 138, h: 88 });
+    // A text far wider than the picture: only the part over the picture and its border.
+    const pad = shadowPad(20);
+    expect(shadowRect({ x: -5000, y: 100, w: 100_000, h: 96 }, 20, 800, 500)).toEqual({ x: -pad, y: 100 - pad, w: 800 + 2 * pad, h: 96 + 2 * pad });
+    // Wholly off the picture beyond the reach: nothing to draw.
+    expect(shadowRect({ x: 2000, y: 0, w: 10, h: 10 }, 3, 800, 500)).toBeNull();
+    // The largest pictures the editor takes, at their most stretched shapes, with the widest line.
+    for (const [W, H] of [[6000, 6000], [8192, Math.floor(PICTURE_BUDGET / 8192)], [Math.floor(PICTURE_BUDGET / 8192), 8192]]) {
+      expect(W * H).toBeLessThanOrEqual(PICTURE_BUDGET);
+      const r = shadowRect({ x: -1e6, y: -1e6, w: 3e6, h: 3e6 }, 20, W, H)!;
+      expect(r.w * r.h, `${W} x ${H}`).toBeLessThanOrEqual(SHADOW_CACHE_PIXELS);
+    }
   });
 });
 

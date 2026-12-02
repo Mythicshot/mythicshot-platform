@@ -2239,6 +2239,13 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     expect((await api.call("PUT", `/api/v1/media/${rid}/parts/0`, { token: a.token, body: jpeg(80, 60, 4000) as NonNullable<RequestInit["body"]> })).status).toBe(204);
     expect((await api.call("POST", `/api/v1/media/${rid}/commit`, { token: a.token })).json).toMatchObject({ id, kind: "image", last_replace: rid });
     expect((await api.call("GET", `/api/v1/media/${id}`, { token: a.token })).json).toMatchObject({ id, last_replace: rid });
+    // An editor's precondition (if_last_replace): from an older version, 409 changed and nothing swapped; from the current one, finished.
+    const later = (await replace(a.token, id, { content_type: "image/png", bytes: 3000, width: 64, height: 48 })).json.id as string;
+    expect((await api.call("PUT", `/api/v1/media/${later}/parts/0`, { token: a.token, body: png(64, 48, 3000, 2) as NonNullable<RequestInit["body"]> })).status).toBe(204);
+    refused(await api.call("POST", `/api/v1/media/${later}/commit`, jsonOf(a.token, { if_last_replace: null })), 409, "changed");
+    refused(await api.call("POST", `/api/v1/media/${later}/commit`, jsonOf(a.token, { if_last_replace: 7 })), 400, "bad_request");
+    refused(await api.call("POST", `/api/v1/media/${later}/commit`, jsonOf(a.token, { if_last_replace: null, pad: "x".repeat(2000) })), 413, "too_large");
+    expect((await api.call("POST", `/api/v1/media/${later}/commit`, jsonOf(a.token, { if_last_replace: rid }))).json).toMatchObject({ id, last_replace: later });
     expect((await replace(a.token, id, { ...image, stamped: true })).json).toMatchObject({ replaces: id, stamped: false });
 
     // Refusals: the body, a kept field, nobody, another workspace's item, the request's length, the limits, the allowance.

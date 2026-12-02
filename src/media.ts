@@ -1032,14 +1032,17 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
  * the caller's 4 (the batch, the look, the replace's own loose claims 3, its addresses 3 + FORGET_LIMIT,
  * the item's read), and the low storage mail after the answer.
  */
-async function commitReplace(deps: Deps, auth: Auth, r: ItemRow, itemId: string): Promise<Response> {
+async function commitReplace(deps: Deps, auth: Auth, r: ItemRow, itemId: string, pre: CommitPrecondition): Promise<Response> {
   const ws = auth.workspaceId;
+  // With if_last_replace (an editor's save), the item must still be at the version the editor opened; or at
+  // this replace itself, which the batch's own second statement makes it, so its later statements still hold.
+  const stillAt = pre.given ? " AND (it.last_replace IS ? OR it.last_replace = rp.id)" : "";
   const ready = `EXISTS (SELECT 1 FROM media rp WHERE rp.id = ? AND rp.workspace_id = ? AND rp.state = 'uploading' AND rp.created_at >= ? AND rp.replaces = ?
       AND (SELECT count(*) FROM media_object o WHERE o.media_id = rp.id AND o.current = 1 AND o.n BETWEEN 0 AND rp.parts - 1) = rp.parts
       AND (SELECT coalesce(sum(o.bytes), 0) FROM media_object o WHERE o.media_id = rp.id AND o.current = 1 AND o.n >= 0) = rp.bytes
       AND EXISTS (SELECT 1 FROM media it WHERE it.id = rp.replaces AND it.workspace_id = rp.workspace_id AND it.state = 'online' AND it.kind = rp.kind
-                    AND (it.access = 'public' OR rp.parts <= ${RESTRICTED_SERVED_PARTS})))`;
-  const readyParams = [r.id, ws, deps.now() - MEDIA_MAX_AGE_MS, itemId];
+                    AND (it.access = 'public' OR rp.parts <= ${RESTRICTED_SERVED_PARTS})${stillAt}))`;
+  const readyParams: (string | number | null)[] = [r.id, ws, deps.now() - MEDIA_MAX_AGE_MS, itemId, ...(pre.given ? [pre.lastReplace] : [])];
   // True only once this batch (or an earlier one) moved the replacement's current claims onto the item.
   const moved = "EXISTS (SELECT 1 FROM media_object mv WHERE mv.media_id = ? AND mv.home = ? AND mv.current = 1)";
   await deps.db.batch([
@@ -1094,8 +1097,43 @@ async function commitReplace(deps: Deps, auth: Auth, r: ItemRow, itemId: string)
     }
     return noItem();
   }
+  if (pre.given) {
+    const at = await deps.db.first<{ last_replace: string | null }>("SELECT last_replace FROM media WHERE id = ? AND workspace_id = ?", [itemId, ws]);
+    if (at !== null && at.last_replace !== pre.lastReplace) return changedSince();
+  }
   if (isRestricted(target.access) && r.parts > RESTRICTED_SERVED_PARTS) return tooLargeRestricted();
   return apiError(409, "incomplete", "a part was being sent again while finishing; finish it once more");
+}
+
+/**
+ * A commit's optional precondition (an editor's save): the item's last_replace as the editor read it
+ * when it opened the item, null for an item never replaced. Given, a replace's commit swaps only while
+ * the item is still at that version; otherwise 409 changed, nothing swapped, the replace left open for
+ * its sender to give up. Left out, a commit is as it always was.
+ */
+type CommitPrecondition = { given: false } | { given: true; lastReplace: string | null };
+
+const changedSince = () => apiError(409, "changed", "the item's file was replaced since this version was read (if_last_replace); nothing was swapped. Read the item again, and give this replace up");
+
+/** The body of a commit: empty, or {"if_last_replace": "<a replace's id>" | null}. */
+async function readCommitBody(req: Request): Promise<CommitPrecondition | Response> {
+  const bad = () => apiError(400, "bad_request", 'the body must be empty or {"if_last_replace": "<last_replace as read from the item>" or null}');
+  const raw = await readCapped(req, 1024);
+  if (raw === "too_large") return apiError(413, "too_large", "the request is over 1024 bytes");
+  if (raw.byteLength === 0) return { given: false };
+  let body: unknown;
+  try {
+    body = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(raw));
+  } catch {
+    return bad();
+  }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return bad();
+  const o = body as Record<string, unknown>;
+  if (Object.keys(o).some((k) => k !== "if_last_replace")) return bad();
+  if (!("if_last_replace" in o)) return { given: false };
+  const v = o.if_last_replace;
+  if (v !== null && (typeof v !== "string" || !ITEM_ID.test(v))) return bad();
+  return { given: true, lastReplace: v };
 }
 
 /**
@@ -1429,6 +1467,8 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
   app.post("/api/v1/media/:id/commit", async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
+    const pre = await readCommitBody(c.req.raw);
+    if (pre instanceof Response) return pre;
     const item = await loadItem(deps, auth, c.req.param("id"));
     if (item === null) return swappedAnswer(deps, auth, c.req.param("id"));
     if (item.state === "online") return json(200, committedOut(deps, item));
@@ -1443,7 +1483,7 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     for (let n = 0; n < item.parts; n++) sum += stored.get(n) ?? 0;
     if (sum !== item.bytes) return incomplete(`the parts add up to ${sum} bytes, not the ${item.bytes} declared`);
     // A replacement (migration 0041) does not go online itself: its commit swaps the item's files.
-    if (item.replaces !== null) return commitReplace(deps, auth, item, item.replaces);
+    if (item.replaces !== null) return commitReplace(deps, auth, item, item.replaces, pre);
 
     // Only while the item is uploading and within its age, every part has a current stored
     // claim, and those add up to the declared bytes: checked again in the statement itself.

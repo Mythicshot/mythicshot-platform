@@ -79,6 +79,8 @@ export const IMAGE_WORDS = {
   dialogText: "Your browser makes the new picture and replaces the image. The link stays the same.",
   dialogCaution: "What you hid cannot be brought back once saved.",
   saveNew: "Save as a new image",
+  // NEW, after review: beside the caution when something is hidden, for the other choice.
+  dialogNew: "Save as a new image leaves the original as it is, at its link.",
   keep: "Keep editing",
   replace: "Replace this image",
   // The Settings page's lock line (src/dash/settings.ts).
@@ -103,7 +105,7 @@ function ib(iconName: string, label: string, opts: { act?: string; id?: string; 
     opts.act !== undefined ? `data-act="${opts.act}"` : "",
     `aria-label="${w(label)}"`,
     `title="${w(opts.later === true ? TEXT.later : label)}"`,
-    opts.later === true ? `aria-disabled="true"` : "",
+    opts.later === true ? `aria-disabled="true" tabindex="-1"` : "",
     opts.pressed !== undefined ? `aria-pressed="${opts.pressed}"` : "",
     opts.keys !== undefined ? `aria-keyshortcuts="${opts.keys}"` : "",
   ].filter((a) => a !== "");
@@ -114,7 +116,7 @@ function ib(iconName: string, label: string, opts: { act?: string; id?: string; 
 function railButton(id: ToolId, key: string, live: boolean): string {
   const label = key !== "" ? `${TOOL_LABEL[id]}  (${key})` : TOOL_LABEL[id];
   const tip = live ? `${label}\n${TOOL_HINT[id] ?? TEXT.dragHint}` : TEXT.later;
-  const state = live ? `aria-pressed="${id === "select"}"` : `aria-disabled="true"`;
+  const state = live ? `aria-pressed="${id === "select"}"` : `aria-disabled="true" tabindex="-1"`;
   const keyMark = key !== "" ? `<span class="ie-key" aria-hidden="true">${w(key)}</span>` : "";
   return `<button type="button" class="ie-ib ie-tb${live ? "" : " ie-later"}${id === "select" ? " ie-on" : ""}" data-tool="${id}" aria-label="${w(label)}" title="${w(tip)}" ${state}>${icon(id)}${keyMark}</button>`;
 }
@@ -133,7 +135,7 @@ const swatch = (cls: string, label: string) => `<button type="button" class="ie-
 const dragValue = (prop: "width" | "size", min: number, max: number, speed: number, suffix: string, label: string) =>
   `<input class="ie-dv" data-prop="${prop}" data-min="${min}" data-max="${max}" data-speed="${speed}" data-suffix="${w(suffix)}" aria-label="${w(label)}" title="${w(label)}" aria-description="${w(suffix.trim() + TEXT.dragValue)}" readonly>`;
 const hideSelect = (cls: string) => `<select class="ie-hide ${cls}" aria-label="${w(W.hideAs)}" title="${w(W.hideAs)}"><option value="pixelate">${w(W.pixelate)}</option><option value="blur">${w(W.blur)}</option></select>`;
-const later = (label: string) => `<button type="button" class="ie-btn ie-later" aria-disabled="true" title="${w(TEXT.later)}">${w(label)}</button>`;
+const later = (label: string) => `<button type="button" class="ie-btn ie-later" aria-disabled="true" tabindex="-1" title="${w(TEXT.later)}">${w(label)}</button>`;
 
 /** The page's body: fixed text only, and the two size limits of this site. The script fills the image's name and every line through textContent. */
 function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }): string {
@@ -218,6 +220,7 @@ function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }): st
       <h2 id="ie-dialog-title">${w(W.dialogTitle)}</h2>
       <p id="ie-dialog-text">${w(W.dialogText)}</p>
       <p class="ie-caution" id="ie-dialog-caution"><span class="ie-cic">${icon("warning")}</span>${w(W.dialogCaution)}</p>
+      <p id="ie-dialog-new">${w(W.dialogNew)}</p>
       <div class="ie-dlgrow">
         <button type="button" class="ie-link" data-save="new">${w(W.saveNew)}</button>
         <span class="ie-grow"></span>

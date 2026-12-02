@@ -18,6 +18,9 @@ import { IMAGE_EDITOR_PATH, imageEditorCsp, imageEditorHtml } from "./image-edit
 /** The route of the editor's static files: their names and the 16 hex characters of their content's hash. */
 export const IMAGE_FILES_ROUTE = "/dash/:file{(?:image-editor\\.[0-9a-f]{16}\\.(?:js|css)|annotation\\.[0-9a-f]{16}\\.ttf|annotation-licence\\.[0-9a-f]{16}\\.txt)}";
 
+/** The files' caching: each address names its content, so its answer never changes. */
+export const IMMUTABLE = "public, max-age=31536000, immutable";
+
 /** Each file's type, by its extension. */
 const TYPES: Record<string, string> = { js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", ttf: "font/ttf", txt: "text/plain; charset=utf-8" };
 
@@ -34,6 +37,7 @@ export function imageEditorRoutes(app: Hono, deps: Deps): void {
     const bytes = IMAGE_FILES[path] !== undefined ? ((await deps.statics?.get(path)) ?? null) : null;
     if (bytes === null) return c.notFound();
     const ext = path.slice(path.lastIndexOf(".") + 1);
-    return new Response(bytes.slice(), { status: 200, headers: { ...ACCOUNT_PAGE_HEADERS, "content-type": TYPES[ext] } });
+    // Named by its content and holding no one's data: a browser may keep it for good.
+    return new Response(bytes.slice(), { status: 200, headers: { ...ACCOUNT_PAGE_HEADERS, "cache-control": IMMUTABLE, "content-type": TYPES[ext] } });
   });
 }

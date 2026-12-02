@@ -36,6 +36,12 @@ export type UploadInput = {
   height: number;
   /** A clip's length; null for an image. */
   durationMs: number | null;
+  /**
+   * For a replace: the item's last_replace as read when the editor opened it (null: never replaced),
+   * sent with the commit (if_last_replace), so a file made from an older version never takes the place
+   * of a newer one (409 changed, and the replace is given up). Left out, the commit has no body.
+   */
+  ifLastReplace?: string | null;
 };
 
 /** Why a run did not finish: each has its plain line on the page. */
@@ -44,6 +50,7 @@ export type UploadFailure =
   | "too_large"
   | "too_large_to_restrict"
   | "too_many_replaces"
+  | "changed"
   | "rate_limited"
   | "read_only"
   | "gone"
@@ -53,7 +60,8 @@ export type UploadFailure =
   | "cancelled"
   | "failed";
 
-export type UploadResult = { ok: true; id: string } | { ok: false; reason: UploadFailure; retryAfter: number | null };
+/** `replaced`: for a replace, the replace now the item's last (the version a later save starts from). */
+export type UploadResult = { ok: true; id: string; replaced?: string } | { ok: false; reason: UploadFailure; retryAfter: number | null };
 
 export type UploadOptions = {
   /** Asked between steps; true stops the run before its commit (and deletes what it made). */
@@ -88,6 +96,7 @@ export function failureOf(a: Answer): UploadFailure {
   if (code === "media_too_large" || code === "too_large") return "too_large";
   if (code === "too_large_to_restrict") return "too_large_to_restrict";
   if (code === "too_many_replaces") return "too_many_replaces";
+  if (code === "changed") return "changed";
   if (a.status === 429) return "rate_limited";
   if (code === "subscription_ended") return "read_only";
   if (a.status === 404) return "gone";
@@ -160,6 +169,7 @@ export async function upload(api: Api, input: UploadInput, opts: UploadOptions =
     }
   }
 
+  const commitBody = input.mode === "replace" && input.ifLastReplace !== undefined ? { if_last_replace: input.ifLastReplace } : undefined;
   const parts = Math.ceil(bytes / PART_SIZE);
   opts.progress?.(0, bytes);
   for (let n = 0; n < parts; n++) {
@@ -180,7 +190,7 @@ export async function upload(api: Api, input: UploadInput, opts: UploadOptions =
   opts.committing?.();
   let done: Answer | null = null;
   for (let i = 0; i < TRIES; i++) {
-    done = await attempt("POST", `/api/v1/media/${rid}/commit`);
+    done = await attempt("POST", `/api/v1/media/${rid}/commit`, commitBody);
     // A part sent again at that moment: the commit once more after a pause.
     if (done !== null && done.status === 409 && codeOf(done) === "incomplete" && i < TRIES - 1) {
       await sleep(1000);
@@ -190,11 +200,11 @@ export async function upload(api: Api, input: UploadInput, opts: UploadOptions =
   }
   if (input.mode === "new") {
     if (done !== null && done.status === 200) return { ok: true, id: rid };
-    if (done === null) {
-      // The answer was lost: the new clip is there if the site knows it as finished.
+    if (done === null || done.status >= 500) {
+      // The answer was lost, or the server failed every try: the new item is there if the site knows it as finished.
       const seen = await attempt("GET", `/api/v1/media/${rid}`);
       if (seen !== null && seen.status === 200 && (seen.data as { state?: unknown } | null)?.state === "online") return { ok: true, id: rid };
-      if (seen === null) return fail("unconfirmed");
+      if (seen === null || seen.status >= 500) return fail("unconfirmed");
       if (seen.status === 401 || codeOf(seen) === "terms_required") return fail(failureOf(seen), seen);
       return stop("failed");
     }
@@ -208,7 +218,7 @@ export async function upload(api: Api, input: UploadInput, opts: UploadOptions =
   const item = await attempt("GET", `/api/v1/media/${input.itemId}`);
   if (item === null) return fail("unconfirmed");
   if (item.status === 401 || codeOf(item) === "terms_required") return fail(failureOf(item), item);
-  if (item.status === 200 && (item.data as { last_replace?: unknown } | null)?.last_replace === rid) return { ok: true, id: input.itemId };
+  if (item.status === 200 && (item.data as { last_replace?: unknown } | null)?.last_replace === rid) return { ok: true, id: input.itemId, replaced: rid };
   if (item.status === 404) return fail("gone", item);
   // Not swapped in: the replace is given up, and the clip is as it was.
   return stop(done === null ? "failed" : failureOf(done), done ?? undefined);

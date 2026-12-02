@@ -60,7 +60,7 @@ export function soundRemoved(info: SourceInfo): boolean {
 }
 
 /** The item as GET /api/v1/media/{id} answers it, the fields the page reads. */
-export type ItemView = { id: string; kind: string; content_type: string; title: string | null; bytes: number; width: number; height: number; duration_ms: number | null; access: string; stamped: boolean };
+export type ItemView = { id: string; kind: string; content_type: string; title: string | null; bytes: number; width: number; height: number; duration_ms: number | null; access: string; stamped: boolean; last_replace?: string | null };
 
 /** What the page does with an item: edit it, say a GIF is not yet editable, or say it is no clip. */
 export function itemMode(item: Pick<ItemView, "kind" | "content_type">): "edit" | "gif" | "not_clip" {

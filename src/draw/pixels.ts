@@ -73,3 +73,73 @@ export function boxBlurAlpha(buf: Uint8ClampedArray, w: number, h: number, r: nu
     buf[i * 4 + 3] = a[i];
   }
 }
+
+/**
+ * A cache of drawn layers (an item's shadow) held to a total of pixels: a layer larger than the whole
+ * budget is made and never kept, and adding one past the budget drops the oldest first. Keyed by what
+ * the layer looks like, never where it is drawn, so moving an item reuses its layer.
+ */
+export class PixelCache<T> {
+  private map = new Map<string, { value: T; pixels: number }>();
+  private total = 0;
+
+  constructor(readonly maxPixels: number) {}
+
+  get(key: string): T | undefined {
+    const hit = this.map.get(key);
+    if (hit === undefined) return undefined;
+    // Most recently used last.
+    this.map.delete(key);
+    this.map.set(key, hit);
+    return hit.value;
+  }
+
+  set(key: string, value: T, pixels: number): void {
+    const old = this.map.get(key);
+    if (old !== undefined) {
+      this.total -= old.pixels;
+      this.map.delete(key);
+    }
+    if (pixels > this.maxPixels) return;
+    for (const [k, v] of this.map) {
+      if (this.total + pixels <= this.maxPixels) break;
+      this.map.delete(k);
+      this.total -= v.pixels;
+    }
+    this.map.set(key, { value, pixels });
+    this.total += pixels;
+  }
+
+  get pixels(): number {
+    return this.total;
+  }
+
+  get size(): number {
+    return this.map.size;
+  }
+}
+
+/**
+ * The most pixels a picture may have to be edited in the browser: its canvas, the canvas Save draws
+ * into and the shadow layers each hold up to this many, four bytes each. A larger picture is refused
+ * at load with a plain line, never edited with parts missing.
+ */
+export const PICTURE_BUDGET = 36_000_000;
+/** The shadow layers kept at once, in pixels: one layer of the largest picture always fits (shadowRect). */
+export const SHADOW_CACHE_PIXELS = 40_000_000;
+
+/**
+ * The part of an item's shadow layer worth drawing, in whole picture pixels: its bounds and the
+ * shadow's reach, cut to the picture and that reach around it (a shadow further out is never seen,
+ * and the reach keeps the blur exact up to the picture's edge). Null when none of it can show. So a
+ * layer is never larger than the picture and a border of shadowPad: within SHADOW_CACHE_PIXELS for
+ * any picture within PICTURE_BUDGET (test/draw-model.test.ts).
+ */
+export function shadowRect(b: Box, width: number, W: number, H: number): Box | null {
+  const pad = shadowPad(width);
+  const x0 = Math.max(Math.floor(b.x - pad), Math.floor(-pad));
+  const y0 = Math.max(Math.floor(b.y - pad), Math.floor(-pad));
+  const x1 = Math.min(Math.ceil(b.x + b.w + pad), Math.ceil(W + pad));
+  const y1 = Math.min(Math.ceil(b.y + b.h + pad), Math.ceil(H + pad));
+  return x1 - x0 >= 1 && y1 - y0 >= 1 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+}

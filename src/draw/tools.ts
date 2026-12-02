@@ -3,7 +3,7 @@
 // this slice names how it makes its item (`makes`); the rest are listed so the rail matches the
 // desktop, and get theirs in a later slice: one entry here and the item's kind in model.ts and
 // render.ts. Words (labels, hints) are the page's (src/image/words.ts); this is behaviour only.
-import { clampPoint, defaultStyle, nextStepNumber, type HideAs, type Item, type Point, type Style } from "./model.ts";
+import { clampPoint, nextStepNumber, type HideAs, type Item, type Point, type Style } from "./model.ts";
 
 export type ToolId =
   | "select"
@@ -54,12 +54,19 @@ export function toolForKey(key: string): ToolId | null {
   return found === undefined ? null : found.id;
 }
 
-/** The tools that draw with a style of their own; each remembers its last style while the page is open. */
-export type StyledTool = "arrow" | "rect" | "text" | "step" | "obfuscate";
-export const STYLED: readonly StyledTool[] = ["arrow", "rect", "text", "step", "obfuscate"];
-
-export function defaultStyles(): Record<StyledTool, Style> {
-  return { arrow: defaultStyle(), rect: defaultStyle(), text: defaultStyle(), step: defaultStyle(), obfuscate: defaultStyle() };
+/**
+ * What a press of the pointer with a drawing tool does, as the desktop's (editor_ui.rs): a drag with
+ * a box or line tool always makes a new item, even when it starts on one; a click (no drag) on an item
+ * selects it and switches to Select, a click elsewhere makes nothing; the Step tool's click always
+ * drops a step; the Text tool's click edits the text it is on, or starts a new one anywhere else; a
+ * drag with Step or Text does nothing. Select and its handles are the page's own (handles only there).
+ */
+export function pressOutcome(tool: ToolId, dragged: boolean, hit: Item | null): "draw" | "select" | "step" | "edit_text" | "new_text" | "none" {
+  const makes = toolOf(tool).makes;
+  if (makes === "box" || makes === "line") return dragged ? "draw" : hit !== null ? "select" : "none";
+  if (makes === "step") return dragged ? "none" : "step";
+  if (makes === "text") return dragged ? "none" : hit !== null && hit.kind === "text" ? "edit_text" : "new_text";
+  return "none";
 }
 
 /** The item a drag with a box or line tool starts at `a` (then grown by `dragTo`); null for any other tool. */

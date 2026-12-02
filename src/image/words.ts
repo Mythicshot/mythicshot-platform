@@ -40,7 +40,8 @@ export const TEXT = {
   groupShapes: "Shapes",
   groupMore: "More",
   later: "Later",
-  laterSlice: " comes in a later slice.",
+  // Changed after review (the mockup had " comes in a later slice."): the status line for a dimmed tool or button.
+  notYet: " is not available yet.",
   saved: "Saved",
   unsaved: "Unsaved changes",
   fitTo: "Fit to window",
@@ -67,6 +68,10 @@ export const TEXT = {
   saving: "Saving…",
   replaced: "The image is replaced.",
   savedNew: "Saved as a new image.",
+  // NEW: a picture larger than this browser can hold in its canvases while editing (or no canvas at all).
+  tooLarge: "This image is too large to edit in this browser.",
+  // NEW: the replace was saved, but reading the image back for the editor failed.
+  reloadFailed: "The image is replaced, but it could not be loaded again. Reload the page to see it.",
   // NEW: the colour picker's parts (labels for a screen reader and tooltips).
   hue: "Hue",
   shade: "Saturation and brightness",
@@ -90,6 +95,7 @@ export const SEND_FAILED: Record<UploadFailure, string> = {
   too_large: "The new picture is larger than this site takes. Nothing was changed.",
   too_large_to_restrict: "An image that only some people may view can be replaced only by one of {mb} MB or less. Nothing was changed.",
   too_many_replaces: "This image has other replacements still being sent. Try again later. Nothing was changed.",
+  changed: "This image was changed on the site since you opened it, so nothing was saved. Reload the page to see it.",
   rate_limited: "Too many images were sent in the last hour. Try again later. Nothing was changed.",
   read_only: "This workspace is read-only for now, so nothing can be saved. Nothing was changed.",
   gone: "This image was deleted meanwhile. Nothing was saved.",
@@ -98,3 +104,9 @@ export const SEND_FAILED: Record<UploadFailure, string> = {
   unconfirmed: "The connection was lost while finishing, so it is not known whether the image was saved. Reload the page to see.",
   failed: "The new picture could not be sent. Nothing was changed.",
 };
+
+/** The status line for a dimmed tool or button: its name without its key hint ("Copy …  (Ctrl+C)" is "Copy …"), then TEXT.notYet. */
+export function notYet(label: string): string {
+  const at = label.indexOf("  (");
+  return (at >= 0 ? label.slice(0, at) : label).trim() + TEXT.notYet;
+}

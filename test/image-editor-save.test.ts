@@ -54,13 +54,13 @@ async function share(deps: Deps, token: string, opts: { fill?: number; title?: s
 }
 
 /** The page's Save, "Replace this image": the replace, its part, an optional preview, the commit, the item read back. */
-async function savePicture(deps: Deps, s: Session, id: string, file: Uint8Array, type: "image/png" | "image/jpeg", preview?: Uint8Array): Promise<{ rid: string; commit: Call }> {
+async function savePicture(deps: Deps, s: Session, id: string, file: Uint8Array, type: "image/png" | "image/jpeg", preview?: Uint8Array, opts: { ifLastReplace?: string | null } = {}): Promise<{ rid: string; commit: Call }> {
   const started = await asPage(deps, s, "POST", `/api/v1/media/${id}/replace`, { content_type: type, bytes: file.length, width: 800, height: 500, stamped: false });
   expect(started.status, started.text).toBe(201);
   const rid = started.json.id as string;
   for (let n = 0; n * PART_BYTES < file.length; n++) expect((await asPage(deps, s, "PUT", `/api/v1/media/${rid}/parts/${n}`, file.slice(n * PART_BYTES, (n + 1) * PART_BYTES))).status).toBe(204);
   if (preview !== undefined) expect((await asPage(deps, s, "PUT", `/api/v1/media/${rid}/preview`, preview)).status).toBe(204);
-  const commit = await asPage(deps, s, "POST", `/api/v1/media/${rid}/commit`);
+  const commit = await asPage(deps, s, "POST", `/api/v1/media/${rid}/commit`, opts.ifLastReplace === undefined ? undefined : { if_last_replace: opts.ifLastReplace });
   return { rid, commit };
 }
 
@@ -80,8 +80,8 @@ function clockOn(deps: Deps): { pass: (ms: number) => void } {
   return { pass: (ms) => (t += ms) };
 }
 
-async function setup() {
-  const ctx = await makeDeps();
+async function setup(config: Parameters<typeof makeDeps>[0] = {}) {
+  const ctx = await makeDeps(config);
   await seedAccount(ctx.deps, { admin: true });
   const a = await seedAccount(ctx.deps);
   const b = await seedAccount(ctx.deps);
@@ -230,5 +230,53 @@ describe("the image editor's Save: replacing the image's file", () => {
     expect(commit.status).toBe(200);
     for (const id of [mine.id, rid]) expect((await send(deps, "GET", `/api/v1/media/${id}/file`, { headers: { cookie: sb.cookie } })).text, id).toBe(NO_ITEM);
     expect((await asPage(deps, sb, "POST", `/api/v1/media/${rid}/commit`)).text).toBe(NO_ITEM);
+  });
+
+  it("a stale editor cannot undo a hide: a save from the version it opened gets 409 changed once another save landed, and changes nothing", async () => {
+    const { deps, a, sa, draftKeys } = await setup();
+    const mine = await share(deps, a.token);
+    // Two editors open the image at the same version: never replaced yet.
+    const opened = (await asPage(deps, sa, "GET", `/api/v1/media/${mine.id}`)).json.last_replace;
+    expect(opened).toBeNull();
+    const second = await sessionOf(deps, a.userId);
+    // The first saves an obfuscated picture, from that version.
+    const hidden = jpeg(800, 500, 7000, 8);
+    const first = await savePicture(deps, sa, mine.id, hidden, "image/jpeg", undefined, { ifLastReplace: opened });
+    expect(first.commit.status, first.commit.text).toBe(200);
+    // The second, still showing the original, saves from the version it opened: refused, and the public file stays the obfuscated one.
+    const stale = await savePicture(deps, second, mine.id, png(800, 500, 9000, 1), "image/png", undefined, { ifLastReplace: opened });
+    expect([stale.commit.status, stale.commit.json?.error]).toEqual([409, "changed"]);
+    const pub = await send(deps, "GET", `/i/${mine.link}.png`);
+    expect([pub.status, pub.bytes.length, same(pub.bytes, hidden)], pub.text.slice(0, 200)).toEqual([200, hidden.length, true]);
+    expect((await asPage(deps, sa, "GET", `/api/v1/media/${mine.id}`)).json.last_replace).toBe(first.rid);
+    // It stays open until its sender gives it up (as src/clip/upload.ts does), and then nothing of it is left.
+    expect((await asPage(deps, second, "DELETE", `/api/v1/media/${stale.rid}`)).status).toBe(204);
+    expect((await draftKeys()).some((k) => k.includes(stale.rid))).toBe(false);
+    // From the current version, a save is taken; a version that is no replace of this item never matches.
+    const fresh = await savePicture(deps, second, mine.id, png(800, 500, 9000, 2), "image/png", undefined, { ifLastReplace: first.rid });
+    expect(fresh.commit.status).toBe(200);
+    const wrong = await savePicture(deps, sa, mine.id, png(800, 500, 9000, 3), "image/png", undefined, { ifLastReplace: `med_${"0".repeat(24)}` });
+    expect([wrong.commit.status, wrong.commit.json?.error]).toEqual([409, "changed"]);
+    // Without the field a commit is as before (existing API clients), and a malformed one is refused before anything changes.
+    const bad = await asPage(deps, sa, "POST", `/api/v1/media/${wrong.rid}/commit`, { if_last_replace: "nonsense" });
+    expect([bad.status, bad.json?.error]).toEqual([400, "bad_request"]);
+    const plain = await asPage(deps, sa, "POST", `/api/v1/media/${wrong.rid}/commit`);
+    expect(plain.status).toBe(200);
+  });
+
+  it("a new image made from an image whose access was narrowed meanwhile is made for its owner alone, as the page asks from the item's current access", async () => {
+    // A site with an address, so it can mail viewer links and restrict items.
+    const { deps, a, sa } = await setup({ siteHost: "tours.example.com" });
+    const mine = await share(deps, a.token);
+    // The page opened it public; it was made restricted since. Before "Save as a new image" the page reads the item again.
+    expect((await asPage(deps, sa, "PUT", `/api/v1/media/${mine.id}/access`, { access: "me", viewers: [] })).status).toBe(200);
+    const now = (await asPage(deps, sa, "GET", `/api/v1/media/${mine.id}`)).json;
+    expect(now.access).toBe("me");
+    const file = png(800, 500, 8000, 6);
+    const made = await asPage(deps, sa, "POST", "/api/v1/media", { kind: "image", content_type: "image/png", bytes: file.length, width: 800, height: 500, title: now.title, ...(now.access === "public" ? {} : { access: "me", viewers: [] }) });
+    expect(made.status, made.text).toBe(201);
+    expect((await asPage(deps, sa, "PUT", `/api/v1/media/${made.json.id}/parts/0`, file)).status).toBe(204);
+    expect((await asPage(deps, sa, "POST", `/api/v1/media/${made.json.id}/commit`)).status).toBe(200);
+    expect((await asPage(deps, sa, "GET", `/api/v1/media/${made.json.id}`)).json.access).toBe("me");
   });
 });
