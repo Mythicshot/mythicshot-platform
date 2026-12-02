@@ -11,6 +11,7 @@ import { creditRoutes } from "./credit.ts";
 import { workspaceBrandRoutes } from "./workspace-brand.ts";
 import { dashRoutes } from "./dash/routes.ts";
 import { clipRoutes } from "./dash/clip-routes.ts";
+import { imageEditorRoutes } from "./dash/image-editor-routes.ts";
 import { docsRoutes } from "./docs/page.ts";
 import { draftRoutes } from "./draft.ts";
 import { pictureRoutes } from "./draft-picture.ts";
@@ -103,6 +104,8 @@ export function createApp(deps: Deps): Hono {
   dashRoutes(app, deps);
   // The clip editor's page, files and worker (src/dash/clip-routes.ts).
   clipRoutes(app, deps);
+  // The image editor's page and its static files (src/dash/image-editor-routes.ts).
+  imageEditorRoutes(app, deps);
   publishRoutes(app, deps);
   // A restricted tour's pictures and the pages around it; its page is GET /t/<slug>, which
   // asks restrictedAnswer only when its public lookup found nothing.

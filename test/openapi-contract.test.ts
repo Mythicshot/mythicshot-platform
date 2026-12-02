@@ -71,6 +71,14 @@ const NOT_EXERCISED: Readonly<Record<string, string>> = {
     "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
   "GET /api/v1/media/{id}/file 206 image/gif":
     "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
+  "GET /api/v1/media/{id}/file 200 image/png":
+    "the image editor's read of the same file route (card I1), a session's route: 200 and 206 for a PNG and a JPEG are exercised on both targets by test/media-file.test.ts",
+  "GET /api/v1/media/{id}/file 200 image/jpeg":
+    "the image editor's read of the same file route (card I1), a session's route: 200 and 206 for a PNG and a JPEG are exercised on both targets by test/media-file.test.ts",
+  "GET /api/v1/media/{id}/file 206 image/png":
+    "the image editor's read of the same file route (card I1), a session's route: 200 and 206 for a PNG and a JPEG are exercised on both targets by test/media-file.test.ts",
+  "GET /api/v1/media/{id}/file 206 image/jpeg":
+    "the image editor's read of the same file route (card I1), a session's route: 200 and 206 for a PNG and a JPEG are exercised on both targets by test/media-file.test.ts",
   "GET /api/v1/media/{id}/file 402 editor_not_in_plan":
     "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
   "GET /api/v1/media/{id}/file 404 not_found":

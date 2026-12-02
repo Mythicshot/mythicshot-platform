@@ -177,7 +177,7 @@ const IMAGES: MediaPage = {
   gate: "Opening a restricted image asks you for your email address too: the dashboard's sign-in does not carry over to the image's address.",
   deleteButton: "Delete image",
   sharing: itemSharing("image"),
-  // edit: the Tours page's own word, for the GIFs page's link to the clip editor; here too, unused, so the two scripts stay one module.
+  // edit: the Tours page's own word, for the link to the image editor (src/dash/image-editor.ts).
   text: { oneItem: "1 image", items: " images", untitled: "Untitled image", oneNot: "The image was not deleted.", noneDeleted: "No images were deleted.", edit: "Edit", ...SHARED_TEXT },
 };
 
@@ -518,8 +518,8 @@ ${shareViewOf(p.sharing)}
       rowButtons.push(copy);
       firstOf[it.id] = copy;
     }
-    // Every MP4 clip opens in the clip editor (src/dash/clip.ts), whatever the plan (the editor itself says when it needs a paid one); an item of the other type has none while the editor cannot edit it.
-    if (KIND === "clip" && it.content_type === "video/mp4") {
+    // Every MP4 clip opens in the clip editor (src/dash/clip.ts), and every image in the image editor (src/dash/image-editor.ts), whatever the plan (the editor itself says when it needs a paid one); an item of another type has none while no editor can edit it.
+    if ((KIND === "clip" && it.content_type === "video/mp4") || (KIND === "image" && (it.content_type === "image/png" || it.content_type === "image/jpeg"))) {
       var edit = el("a", "btn sm quiet", TEXT.edit);
       edit.setAttribute("href", "/" + TOTAL + "/" + encodeURIComponent(it.id) + "/edit");
       edit.setAttribute("aria-describedby", titleId);

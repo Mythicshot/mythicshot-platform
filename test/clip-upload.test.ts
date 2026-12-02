@@ -113,11 +113,13 @@ function site(fault: Fault = {}) {
 
 const input = (mode: "replace" | "new", bytes = 2 * PART_SIZE + 123, access = "public"): UploadInput => ({
   mode,
+  kind: "clip",
+  contentType: "video/mp4",
   itemId: ITEM,
   title: "Timeline pop out, short",
   access,
   stamped: false,
-  mp4: new Blob([new Uint8Array(bytes)]),
+  file: new Blob([new Uint8Array(bytes)]),
   preview: new Blob([new Uint8Array(500)]),
   width: 1280,
   height: 752,
@@ -294,5 +296,47 @@ describe("sending the new clip", () => {
     expect(failureOf({ status: 500, data: null, retryAfter: null })).toBe("failed");
     expect(failureOf({ status: 429, data: { error: "too_many_items" }, retryAfter: "5" })).toBe("rate_limited");
     expect(failureOf({ status: 413, data: { error: "too_large" }, retryAfter: null })).toBe("too_large");
+  });
+});
+
+// The image editor (card I1) sends its new picture through the same steps: its own kind and type, no
+// duration, and a preview only when the image had one (an image replaced without one then has none).
+describe("sending the image editor's new picture", () => {
+  const image = (mode: "replace" | "new", preview: Blob | null, access = "public"): UploadInput => ({
+    mode,
+    kind: "image",
+    contentType: "image/png",
+    itemId: ITEM,
+    title: "Customers table",
+    access,
+    stamped: true,
+    file: new Blob([new Uint8Array(PART_SIZE + 77)]),
+    preview,
+    width: 1600,
+    height: 1000,
+    durationMs: null,
+  });
+
+  it("a replace without a preview: the parts, the commit and the item read back, and no preview sent", async () => {
+    const s = site();
+    const bodies: unknown[] = [];
+    const api: Api = (method, path, body) => (bodies.push(body), s.api(method, path, body));
+    expect(await upload(api, image("replace", null), fast)).toEqual({ ok: true, id: ITEM });
+    expect(s.log).toEqual(["POST /api/v1/media/:item/replace", "PUT /api/v1/media/:new/parts/0", "PUT /api/v1/media/:new/parts/1", "POST /api/v1/media/:new/commit", "GET /api/v1/media/:item"]);
+    expect(bodies[0]).toEqual({ content_type: "image/png", bytes: PART_SIZE + 77, width: 1600, height: 1000, stamped: true });
+  });
+
+  it("a new image with a preview: its kind, its type, no duration, the title, and who may view it no wider than the original", async () => {
+    const s = site();
+    const r = await upload(s.api, image("new", new Blob([new Uint8Array(300)]), "people"), fast);
+    expect(r.ok).toBe(true);
+    expect(s.log).toContain("PUT /api/v1/media/:new/preview");
+    expect([...s.uploads.values()][0].body).toEqual({ kind: "image", content_type: "image/png", bytes: PART_SIZE + 77, width: 1600, height: 1000, stamped: true, title: "Customers table", access: "me", viewers: [] });
+  });
+
+  it("a refused part deletes what it made, so a stopped save leaves nothing behind", async () => {
+    const s = site({ part: { n: 1, status: 413, error: "storage_full" } });
+    expect(await upload(s.api, image("replace", null), fast)).toMatchObject({ ok: false, reason: "storage_full" });
+    expect(s.leftovers()).toBe(0);
   });
 });

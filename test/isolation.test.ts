@@ -53,6 +53,8 @@
 //   and every field (as a key path, such as "accounts[].id") its answer may hold.
 import { describe, expect, it } from "vitest";
 import { CLIP_WORKER_PATH } from "../src/clip/assets.ts";
+import { IMAGE_FILES_ROUTE } from "../src/dash/image-editor-routes.ts";
+import { ANNOTATION_FONT_PATH, ANNOTATION_LICENCE_PATH, IMAGE_SCRIPT_PATH, IMAGE_STYLE_PATH } from "../src/image/assets.ts";
 import { makeDeps } from "#harness";
 import { createApp } from "../src/app.ts";
 import { setClientAddress } from "../src/client.ts";
@@ -384,9 +386,9 @@ const CASES: Record<string, Entry> = {
     { what: "the preview of their online image", method: "GET", path: mediaPath(t.media.image, "/preview"), expect: NO_ITEM },
     { what: "the preview of their unfinished item", method: "GET", path: mediaPath(t.media.uploading, "/preview"), expect: NO_ITEM },
   ],
-  // A clip's own file for the clip editor (src/media-file.ts): a session's route, and every item of
-  // theirs (their clip, their restricted clip, their image, their unfinished item, their open replace)
-  // answers exactly as one that never existed; never their bytes.
+  // An item's own file for the clip and image editors (src/media-file.ts): a session's route, and every
+  // item of theirs (their clip, their restricted clip, their image, their unfinished item, their open
+  // replace) answers exactly as one that never existed; never their bytes.
   "GET /api/v1/media/:id/file": (t) => [
     { what: "the file of their online clip", method: "GET", path: mediaPath(t.media.clip, "/file"), only: "session" as const, expect: NO_ITEM },
     { what: "the file of their restricted item", method: "GET", path: mediaPath(t.media.restricted, "/file"), only: "session" as const, expect: NO_ITEM },
@@ -630,6 +632,8 @@ const OPEN: Record<string, { reason: string; samples: (w: World) => Sample[]; by
   "GET /dash/clip.js": { reason: "the clip editor's script, fixed text", samples: () => [{ method: "GET", path: "/dash/clip.js" }] },
   "GET /dash/clip.css": { reason: "the clip editor's stylesheet, fixed text", samples: () => [{ method: "GET", path: "/dash/clip.css" }] },
   "GET /dash/:file{clip-worker\\.[0-9a-f]{16}\\.js}": { reason: "the clip editor's worker, a fixed file named by its content", samples: () => [{ method: "GET", path: CLIP_WORKER_PATH }] },
+  "GET /images/:id/edit": { reason: "the dashboard's image editor, fixed text the same for every item id and everyone on a site; the image it edits its script asks the API for, which answers another workspace's item as one that does not exist", samples: () => [{ method: "GET", path: `/images/med_${"0".repeat(24)}/edit` }] },
+  [`GET ${IMAGE_FILES_ROUTE}`]: { reason: "the image editor's script, stylesheet, annotation font and its licence, fixed files named by their content", samples: () => [IMAGE_SCRIPT_PATH, IMAGE_STYLE_PATH, ANNOTATION_FONT_PATH, ANNOTATION_LICENCE_PATH].map((path) => ({ method: "GET", path })) },
   "GET /dash/preview.css": { reason: "the editor preview's bar's stylesheet, fixed text", samples: () => [{ method: "GET", path: "/dash/preview.css" }] },
   "GET /settings": { reason: "the dashboard's Settings page, fixed text the same for everyone; the switch it shows and why it is locked its script asks the API for", samples: () => [{ method: "GET", path: "/settings" }] },
   "GET /dash/settings.js": { reason: "the Settings page's script, fixed text", samples: () => [{ method: "GET", path: "/dash/settings.js" }] },

@@ -1,5 +1,7 @@
-// Sending the new clip (card W4a): the steps after the browser made it, as one function over the
-// dashboard's request helper, so test/clip-upload.test.ts drives every path against a stand-in.
+// Sending the new clip (card W4a), or the new picture of the image editor (card I1): the steps after
+// the browser made it, as one function over the dashboard's request helper, so
+// test/clip-upload.test.ts drives every path against a stand-in. Written for clips; an image takes
+// the same steps with its own kind and type, no duration, and a preview only when it had one.
 //
 // "Replace this clip": POST /api/v1/media/{id}/replace, every part THROUGH THE SITE in 2 MB parts
 // (PUT /api/v1/media/{rid}/parts/{n}), the preview, the commit with the replace's id, then the item
@@ -16,18 +18,24 @@ export type Api = (method: string, path: string, body?: unknown) => Promise<{ st
 
 export type UploadInput = {
   mode: "replace" | "new";
-  /** The clip being edited. */
+  /** The item's kind: a clip (an MP4) or an image (a PNG or a JPEG). */
+  kind: "clip" | "image";
+  /** The new file's type, as POST /api/v1/media takes it. */
+  contentType: string;
+  /** The item being edited. */
   itemId: string;
   title: string | null;
-  /** Who may view the clip being edited ("public", "people" or "me"). */
+  /** Who may view the item being edited ("public", "people" or "me"). */
   access: string;
-  /** Whether the clip being edited carries the trial stamp, which its frames keep. */
+  /** Whether the item being edited carries the trial stamp, which its pixels keep. */
   stamped: boolean;
-  mp4: Blob;
-  preview: Blob;
+  file: Blob;
+  /** The new preview picture; null sends none (an item replaced without one then has none). */
+  preview: Blob | null;
   width: number;
   height: number;
-  durationMs: number;
+  /** A clip's length; null for an image. */
+  durationMs: number | null;
 };
 
 /** Why a run did not finish: each has its plain line on the page. */
@@ -119,15 +127,15 @@ export async function upload(api: Api, input: UploadInput, opts: UploadOptions =
     }
   }
 
-  const bytes = input.mp4.size;
-  const file = { content_type: "video/mp4", bytes, width: input.width, height: input.height, duration_ms: Math.max(1, Math.round(input.durationMs)), stamped: input.stamped };
+  const bytes = input.file.size;
+  const file = { content_type: input.contentType, bytes, width: input.width, height: input.height, ...(input.durationMs === null ? {} : { duration_ms: Math.max(1, Math.round(input.durationMs)) }), stamped: input.stamped };
   // A create is sent once and never again: a lost answer may have made a row, and a second send would
   // make another (each counts against the storage and the open replaces until it is swept). No answer,
   // or a failure of the server, is "unconfirmed": what happened is not known.
   const [method, path, body] =
     input.mode === "replace"
       ? (["POST", `/api/v1/media/${input.itemId}/replace`, file] as const)
-      : (["POST", "/api/v1/media", { kind: "clip", ...file, ...(input.title === null ? {} : { title: input.title }), ...(input.access === "public" ? {} : { access: "me", viewers: [] }) }] as const);
+      : (["POST", "/api/v1/media", { kind: input.kind, ...file, ...(input.title === null ? {} : { title: input.title }), ...(input.access === "public" ? {} : { access: "me", viewers: [] }) }] as const);
   let create: Answer | null = null;
   try {
     create = await api(method, path, body);
@@ -156,16 +164,18 @@ export async function upload(api: Api, input: UploadInput, opts: UploadOptions =
   opts.progress?.(0, bytes);
   for (let n = 0; n < parts; n++) {
     if (cancelled()) return stop("cancelled");
-    const a = await sendFile(`/api/v1/media/${rid}/parts/${n}`, input.mp4.slice(n * PART_SIZE, Math.min(bytes, (n + 1) * PART_SIZE)));
+    const a = await sendFile(`/api/v1/media/${rid}/parts/${n}`, input.file.slice(n * PART_SIZE, Math.min(bytes, (n + 1) * PART_SIZE)));
     if (a === null) return stop("failed");
     if (a.status !== 204) return stop(failureOf(a), a);
     opts.progress?.(Math.min(bytes, (n + 1) * PART_SIZE), bytes);
   }
   if (cancelled()) return stop("cancelled");
-  const pv = await sendFile(`/api/v1/media/${rid}/preview`, input.preview);
-  if (pv === null) return stop("failed");
-  if (pv.status !== 204) return stop(failureOf(pv), pv);
-  if (cancelled()) return stop("cancelled");
+  if (input.preview !== null) {
+    const pv = await sendFile(`/api/v1/media/${rid}/preview`, input.preview);
+    if (pv === null) return stop("failed");
+    if (pv.status !== 204) return stop(failureOf(pv), pv);
+    if (cancelled()) return stop("cancelled");
+  }
 
   opts.committing?.();
   let done: Answer | null = null;

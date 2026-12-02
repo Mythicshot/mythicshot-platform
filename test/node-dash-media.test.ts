@@ -312,9 +312,9 @@ describe("the Images page", () => {
     const r = rows(tab);
     expect(r.map((row) => titleOf(row).textContent)).toEqual(["Loot window, settings tab", "Timeline, boss two", "Untitled image"]);
     expect(r.map((row) => ({ ...details(row), size: cells(row)[4].textContent, when: cells(row)[5].textContent, controls: controlsOf(row).map((c) => c.textContent) }))).toEqual([
-      { wide: "1920 × 1080 · PNG · img.example.com/i/q8d2…", narrow: `1920 × 1080 · PNG · 1.4 MB · ${shown(day(2026, 11, 19))}`, size: "1.4 MB", when: "19 Nov", controls: ["Copy link", "More"] },
-      { wide: "1280 × 720 · JPEG · img.example.com/i/m04x…", narrow: `1280 × 720 · JPEG · 612 KB · ${shown(day(2026, 11, 19))}`, size: "612 KB", when: "19 Nov", controls: ["Copy link", "More"] },
-      { wide: "842 × 311 · PNG · img.example.com/i/z7ha…", narrow: `842 × 311 · PNG · 88 KB · ${shown(day(2026, 11, 18))}`, size: "88 KB", when: shown(day(2026, 11, 18)), controls: ["Copy link", "More"] },
+      { wide: "1920 × 1080 · PNG · img.example.com/i/q8d2…", narrow: `1920 × 1080 · PNG · 1.4 MB · ${shown(day(2026, 11, 19))}`, size: "1.4 MB", when: "19 Nov", controls: ["Copy link", "Edit", "More"] },
+      { wide: "1280 × 720 · JPEG · img.example.com/i/m04x…", narrow: `1280 × 720 · JPEG · 612 KB · ${shown(day(2026, 11, 19))}`, size: "612 KB", when: "19 Nov", controls: ["Copy link", "Edit", "More"] },
+      { wide: "842 × 311 · PNG · img.example.com/i/z7ha…", narrow: `842 × 311 · PNG · 88 KB · ${shown(day(2026, 11, 18))}`, size: "88 KB", when: shown(day(2026, 11, 18)), controls: ["Copy link", "Edit", "More"] },
     ]);
     // The whole link is in the shortened text's title. The name is a real link in a new tab, without the opener or a referrer (what Open was), and there is no Open.
     expect(r[0].all().find((e) => e.className === "wide-only")!.getAttribute("title")).toBe("https://img.example.com/i/q8d2abcdefghijklmnop");
@@ -397,10 +397,12 @@ describe("the Images page", () => {
     expect(tab.$("media-in").textContent).toBe(" in <i>ws</i>");
     // No element came from a title: only the page's own img, a and script tags are anywhere.
     expect(tab.doc.root.all().filter((e) => ["img", "i", "script", "b"].includes(e.tagName) && !isBrandMark(e) && e.parent?.tagName !== "head")).toEqual([]);
-    // The only links in the rows are the preview and the name, to the item's own link.
+    // The only links in the rows are the preview and the name, to the item's own link, and Edit, to the image editor (card I1) by the item's id.
     for (const row of r) {
       const link = row.all().find((e) => e.className === "wide-only")!.getAttribute("title");
-      expect(row.all().filter((e) => e.tagName === "a").map((a) => [a.className, view(a.getAttribute("href"))])).toEqual([["thumb-link", link], ["t-link", link]]);
+      const anchors = row.all().filter((e) => e.tagName === "a");
+      expect(anchors.filter((a) => a.textContent !== "Edit").map((a) => [a.className, view(a.getAttribute("href"))])).toEqual([["thumb-link", link], ["t-link", link]]);
+      expect(anchors.filter((a) => a.textContent === "Edit").map((a) => a.getAttribute("href"))).toEqual([expect.stringMatching(/^\/images\/med_[0-9a-f]{24}\/edit$/)]);
     }
     // The question names it as text too.
     pressDelete(r[1]);
@@ -415,13 +417,14 @@ describe("the Images page", () => {
       const row = rows(tab)[0];
       const wide = row.all().find((e) => e.className === "wide-only");
       // Where Open was offered the name and the preview are links to it; where it was not, both stay plain.
-      return { hrefs: row.all().filter((e) => e.tagName === "a").map((a) => view(a.getAttribute("href"))), named: nameLinkOf(row) !== undefined, controls: controlsOf(row).map((c) => c.textContent), text: wide?.textContent ?? null, title: wide?.getAttribute("title") ?? null };
+      return { hrefs: row.all().filter((e) => e.tagName === "a" && e.textContent !== "Edit").map((a) => view(a.getAttribute("href"))), named: nameLinkOf(row) !== undefined, controls: controlsOf(row).map((c) => c.textContent), text: wide?.textContent ?? null, title: wide?.getAttribute("title") ?? null };
     };
-    expect(await linkFor("https://img.example.com/i/q8d2abcdefghijklmnop")).toEqual({ hrefs: ["https://img.example.com/i/q8d2abcdefghijklmnop", "https://img.example.com/i/q8d2abcdefghijklmnop"], named: true, controls: ["Copy link", "More"], text: " · img.example.com/i/q8d2…", title: "https://img.example.com/i/q8d2abcdefghijklmnop" });
+    expect(await linkFor("https://img.example.com/i/q8d2abcdefghijklmnop")).toEqual({ hrefs: ["https://img.example.com/i/q8d2abcdefghijklmnop", "https://img.example.com/i/q8d2abcdefghijklmnop"], named: true, controls: ["Copy link", "Edit", "More"], text: " · img.example.com/i/q8d2…", title: "https://img.example.com/i/q8d2abcdefghijklmnop" });
     expect((await linkFor("http://tours.localhost:8787/i/q8d2")).text).toBe(" · tours.localhost:8787/i/q8d2");
     // A path is put after this page's own origin, as the Tours page does in one-address mode.
-    expect(await linkFor("/i/q8d2abcdefghijklmnop", "http://localhost:3000")).toEqual({ hrefs: ["http://localhost:3000/i/q8d2abcdefghijklmnop", "http://localhost:3000/i/q8d2abcdefghijklmnop"], named: true, controls: ["Copy link", "More"], text: " · localhost:3000/i/q8d2…", title: "http://localhost:3000/i/q8d2abcdefghijklmnop" });
-    const none = { hrefs: [], named: false, controls: ["More"], text: null, title: null };
+    expect(await linkFor("/i/q8d2abcdefghijklmnop", "http://localhost:3000")).toEqual({ hrefs: ["http://localhost:3000/i/q8d2abcdefghijklmnop", "http://localhost:3000/i/q8d2abcdefghijklmnop"], named: true, controls: ["Copy link", "Edit", "More"], text: " · localhost:3000/i/q8d2…", title: "http://localhost:3000/i/q8d2abcdefghijklmnop" });
+    // Edit stays: it is the image's own editor on this site, by its id, whatever its link.
+    const none = { hrefs: [], named: false, controls: ["Edit", "More"], text: null, title: null };
     const hostile = [
       "javascript:alert(1)", "JAVASCRIPT:alert(1)", " javascript:alert(1)", "data:text/html,<b>x</b>", "vbscript:x", "//evil.example.net/i/x", "/\\evil.example.net/i/x", "\\\\evil.example.net/i/x",
       "https://evil.example.net", "https://user@evil.example.net/i/x", "https://evil.example.net//x", "https:/evil.example.net/i/x", "ftp://img.example.com/i/x", "/i/x y", '/i/x"><b>x', "/i/x\n", "i/x", "",

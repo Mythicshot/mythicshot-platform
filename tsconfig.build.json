@@ -18,6 +18,9 @@
     "src/clip/main.ts",
     "src/clip/view.ts",
     "src/clip/worker.ts",
+    "src/image/main.ts",
+    "src/image/picker.ts",
+    "src/draw/render.ts",
     "src/player/vendor/**",
     "src/docs/client/**"
   ]

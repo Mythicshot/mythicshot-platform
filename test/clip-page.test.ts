@@ -165,9 +165,10 @@ describe("the clip editor page: its words and its markup", () => {
     expect(CLIP_CSS).not.toMatch(/url\(|@import|https?:/);
   });
 
-  it("the GIFs page links every clip to its editor; the Images page, one module with it, only for a clip, which it never lists", () => {
+  // The Images page, one module with it, links its PNG and JPEG images to the image editor (card I1, test/image-editor-page.test.ts).
+  it("the GIFs page links every MP4 clip to its editor, and no GIF", () => {
     for (const js of [GIFS_JS, IMAGES_JS]) {
-      expect(js).toContain('if (KIND === "clip" && it.content_type === "video/mp4") {');
+      expect(js).toContain('if ((KIND === "clip" && it.content_type === "video/mp4") || (KIND === "image" && (it.content_type === "image/png" || it.content_type === "image/jpeg"))) {');
       expect(js).toContain('"/" + TOTAL + "/" + encodeURIComponent(it.id) + "/edit"');
       expect(js).toContain('var TOTAL = KIND === "image" ? "images" : "gifs";');
     }

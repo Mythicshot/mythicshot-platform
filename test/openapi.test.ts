@@ -312,7 +312,7 @@ describe("the API description", () => {
       "Say a part was sent straight to storage",
       "Send an item's preview",
       "Get an item's preview",
-      "Get a clip's file",
+      "Get an item's file",
       "Replace an item's file",
       "Finish a shared item",
       "The workspace and the server version",

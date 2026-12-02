@@ -594,7 +594,7 @@ async function make(mode: "replace" | "new"): Promise<void> {
   const api: Api = (method, path, body) => Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold" });
   const result = await upload(
     api,
-    { mode, itemId: item.id, title: item.title, access: item.access, stamped: item.stamped === true, mp4: new Blob([made.mp4], { type: "video/mp4" }), preview: new Blob([made.preview], { type: "image/jpeg" }), width: made.width, height: made.height, durationMs: made.durationMs },
+    { mode, kind: "clip", contentType: "video/mp4", itemId: item.id, title: item.title, access: item.access, stamped: item.stamped === true, file: new Blob([made.mp4], { type: "video/mp4" }), preview: new Blob([made.preview], { type: "image/jpeg" }), width: made.width, height: made.height, durationMs: made.durationMs },
     {
       cancelled: () => cancelAsked,
       created: (rid) => (createdId = rid),

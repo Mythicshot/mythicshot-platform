@@ -76,10 +76,10 @@ export const DASH_TABS = [
 
 export type DashTab = (typeof DASH_TABS)[number]["key"];
 
-/** The path of a page's own script: under /dash/, lower-case letters and hyphens. */
-const SCRIPT_PATH = /^\/dash\/[a-z][a-z-]*\.js$/;
-/** The path of a page's own stylesheet, when it has one besides the shared one: under /dash/, lower-case letters and hyphens. */
-const STYLE_PATH = /^\/dash\/[a-z][a-z-]*\.css$/;
+/** The path of a page's own script: under /dash/, lower-case letters and hyphens, and maybe the 16 hex of its content's hash (the image editor's static files). */
+const SCRIPT_PATH = /^\/dash\/[a-z][a-z-]*(?:\.[0-9a-f]{16})?\.js$/;
+/** The path of a page's own stylesheet, when it has one besides the shared one: as a script's. */
+const STYLE_PATH = /^\/dash\/[a-z][a-z-]*(?:\.[0-9a-f]{16})?\.css$/;
 
 /**
  * The whole document of one dashboard page. `title` is the document's title (escaped);
