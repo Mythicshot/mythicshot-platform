@@ -77,6 +77,7 @@
 // restricted tour's live pictures, src/access.ts, deleted only by keys taken from
 // snapshot_object and public_object rows, which are those `v/` keys), so no other
 // clean-up can reach an item's object, and an item's delete names only its own claims.
+import { itemDeleted, noticeCalls } from "./deletion-notice.ts";
 import type { Hono } from "hono";
 import { newId, newLinkId, requireAuth, type Auth } from "./auth.ts";
 import { mediaOrigin } from "./hosts.ts";
@@ -1507,6 +1508,9 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     // item's row is always one of the rows, so any more were replaces. After the close no replace can
     // start, so the read's count and this one together know every replace there is.
     let closedReplaces = 0;
+    // This request deletes the item (it was not closing yet): counted once for the account's notice
+    // after many deletions (src/deletion-notice.ts), whose calls after the answer are kept in hand below.
+    const deletesNow = item.state !== "closing";
     if (item.state !== "closing" || item.replaces > 0) {
       const closed = await deps.db.run(`UPDATE media SET state = 'closing' WHERE workspace_id = ? AND (id = ?${withReplaces ? " OR (replaces = ? AND state = 'uploading')" : ""})`, [
         auth.workspaceId,
@@ -1515,6 +1519,7 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
       ]);
       closedReplaces = Math.max(0, closed.changes - 1);
     }
+    if (deletesNow) itemDeleted(deps, auth, "media");
     const pending = () => apiError(500, "cleanup_pending", "the item is deleted, but some of its files could not be removed yet; delete it again to retry");
     // What this request may still spend, after auth (up to 3), the read, the close and the low
     // storage mail after the answer (2), so the request stays within SUBREQUEST_BUDGET. On object
@@ -1523,7 +1528,8 @@ export function mediaRoutes(app: Hono, deps: Deps): void {
     // item, none for a replace.
     const direct = directObjectsOf(deps) !== undefined;
     const forgetCost = (puts: number) => (!direct ? 0 : puts === 1 ? 3 + FORGET_LIMIT : 0);
-    let room = SUBREQUEST_BUDGET - 3 - 1 - 1 - 2;
+    // And the notice's job after the answer (NOTICE_CALLS, 7) in the request that deletes the item, on a site with mail.
+    let room = SUBREQUEST_BUDGET - 3 - 1 - 1 - 2 - (deletesNow ? noticeCalls(deps) : 0);
     let itemPuts = direct ? 1 : 0;
     // Its replaces first, every one of them while the budget holds (one read, then for each its
     // addresses and its files): the item's row is removed only once none is left, so a delete that

@@ -30,6 +30,7 @@
 // writing public files this request could not account for. The batch itself re-checks
 // that no publish job exists, so a publish that starts at the same moment either makes
 // the batch a no-op (409) or, landing after it, finds no tour and writes nothing.
+import { itemDeleted } from "./deletion-notice.ts";
 import type { Hono } from "hono";
 import { readOnlyRefusal } from "./billing.ts";
 import { storageMailSoon } from "./storage-alert.ts";
@@ -375,8 +376,8 @@ export function tourRoutes(app: Hono, deps: Deps): void {
   // 202 {status: "in_progress", done, total} (files removed so far, of how many) while
   // files remain; 200 {deleted: true} once nothing of the tour is left; 404 for an unknown
   // tour, another workspace's, or one already deleted; 409 publish_busy while a publish
-  // of it is in progress. At most 16 calls: 2 authentication, 3 looks at the tour, 4
-  // housekeeping (only when a publish job is found), 1 batch, 4 for the files, 1 count, 1 to finish.
+  // of it is in progress. At most 23 calls: 2 authentication, 3 looks at the tour, 4
+  // housekeeping (only when a publish job is found), 1 batch, 4 for the files, 1 count, 1 to finish, and on a site with mail 7 after the answer for the deletion notice (src/deletion-notice.ts) in the call that removes the tour.
   app.delete("/api/v1/tours/:id", async (c) => {
     const auth = await requireAuth(c.req.raw, deps);
     if (auth instanceof Response) return auth;
@@ -398,6 +399,9 @@ export function tourRoutes(app: Hono, deps: Deps): void {
       if (state.tour) return publishBusy();
       // Its room is free now, which may arm the low storage mail again, after the answer.
       storageMailSoon(deps, auth.workspaceId);
+      // Counted once, by the request that removed the tour's rows, for the account's notice after
+      // many deletions (src/deletion-notice.ts): at most NOTICE_CALLS calls after the answer.
+      itemDeleted(deps, auth, "tour");
     }
     if (state.total === null) return noSuchTour();
 

@@ -26,6 +26,7 @@
 // signed-in site admin, on the app address, with the anti-forgery header for a change, gets
 // the one 404 `not_found` and changes nothing. An account id that is malformed or names no
 // account is that same 404. Every answer is `cache-control: no-store`.
+import { isBeforeDeletionNotice } from "./deletion-notice.ts";
 import type { Hono } from "hono";
 import { prepareDeletion } from "./billing.ts";
 import { SWEEP_ACTOR } from "./removal-rules.ts";
@@ -175,7 +176,7 @@ function stopPublishes(ws: string, now: number): Stmt[] {
  * and the workspace. Everything here is named by the account's or the workspace's id, or by a
  * counter key made from them, so nothing of another workspace can be reached.
  */
-async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<(direct: boolean, trialToo?: boolean) => Stmt[]> {
+async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<(direct: boolean, trialToo?: boolean, noticeToo?: boolean) => Stmt[]> {
   const ws = t.workspace_id;
   const uid = t.id;
   // The rate counters keyed to the account: its own, its workspace's, and its own requests
@@ -214,7 +215,7 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
   // removed with its file before (removeWorkspacePuts), so none may be left. Only on a site whose files
   // are on disk, where no row can name a file of this site's, does a row left go with the workspace
   // below without a storage call. `direct` false: a database 0034 has not reached.
-  return (direct, trialToo = true) => {
+  return (direct, trialToo = true, noticeToo = true) => {
     const tables = ["tour", "tour_deletion", "upload", "media", ...(direct && directObjectsOf(deps) !== undefined ? ["direct_put"] : [])];
     const nothingLeft = tables.map((table) => `NOT EXISTS (SELECT 1 FROM ${table} WHERE workspace_id = ?)`).join(" AND ");
     return [
@@ -242,6 +243,13 @@ async function finalStatements(deps: Deps, t: Target, adminId: string): Promise<
       { sql: "DELETE FROM billing_warning WHERE workspace_id = ?", params: [ws] },
       // The record of its low storage mails (migration 0026).
       { sql: "DELETE FROM storage_mail WHERE workspace_id = ?", params: [ws] },
+      // Its deletions counted for the account's notice, and that notice's claim (migration 0048).
+      ...(noticeToo
+        ? [
+            { sql: "DELETE FROM item_deletion WHERE workspace_id = ?", params: [ws] },
+            { sql: "DELETE FROM deletion_notice WHERE workspace_id = ?", params: [ws] },
+          ]
+        : []),
       // The record of its upload addresses (migration 0034), before the workspace it names.
       ...(direct ? [{ sql: "DELETE FROM direct_put WHERE workspace_id = ?", params: [ws] }] : []),
       // Its trial, if it had one, read from the workspace before it goes (migration 0044).
@@ -347,11 +355,19 @@ export async function work(d: Deps, calls: () => number, t: Target, adminId: str
     // On a database migration 0034 has not reached, the same batch without the upload addresses' table.
     const last = await finalStatements(d, t, adminId);
     const send = async (direct: boolean) => {
+      // On a database before migration 0048, without the deletion notice's tables; before 0044, without the trial's too.
       try {
         await d.db.batch(last(direct));
       } catch (err) {
-        if (!isBeforeOpenSignup(err)) throw err;
-        await d.db.batch(last(direct, false));
+        if (isBeforeDeletionNotice(err)) {
+          try {
+            await d.db.batch(last(direct, true, false));
+            return;
+          } catch (again) {
+            if (!isBeforeOpenSignup(again)) throw again;
+          }
+        } else if (!isBeforeOpenSignup(err)) throw err;
+        await d.db.batch(last(direct, false, false));
       }
     };
     await beforeDirectToo(

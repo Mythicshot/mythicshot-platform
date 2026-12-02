@@ -816,6 +816,10 @@ A site whose mail is off cannot mail the link, so the Account page shows no "Cha
 
 The Node target sends three kinds of mail: sign-in links, the link and notice of an email change, and a notice to the account that confirmed a new connection of Mythicshot once Mythicshot has collected its token (at most 5 a day per account and 30 an hour for the site, apart from sign-in's limit). Mail is off until it is switched on. A Cloudflare install sends the same mails once mail is switched on there, with the same settings: see [Mail](docs/runbook-cloudflare.md#mail) in the Cloudflare runbook. Since 0.1.66 it also sends [the low storage mail](#the-low-storage-mail).
 
+### Notice after many deletions
+
+When the members of a workspace delete many items within an hour, its owner gets one plain notice, so a person finds out about deletions they did not make. An item is a tour or a shared image or clip, counted once when a member's dashboard session or a connected computer's token deletes it. The notice goes when an hour's deletions reach 20, or half of the items the workspace had before them when that is more, at most once a day per workspace. It says how many items were deleted, between which times, and how: from a dashboard sign-in, from the connected computer by the name the Connections page shows, or from several computers. It tells the owner to sign in, open Connections and disconnect any computer they do not know. It never names another workspace, never goes to a viewer, and is never sent with mail off. The operator's removal of an account, the billing sweep's removal and the automatic clean-ups are never counted: they send their own warnings, or none. The whole site sends at most 30 an hour; a notice that is not sent is the audit row `deletion_notice_not_sent` and is not tried again that day. The deletions of the last day are kept per workspace (migration 0048) and go with the workspace.
+
 ### Switch mail on
 
 These lines switch it on, with the sender's address, the mail server's host name and the mailbox's sign-in. The mail server must take SMTP over TLS from the first byte, which is port 465 unless `SMTP_PORT` says another.

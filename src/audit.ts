@@ -107,6 +107,10 @@ export const AUDIT_EVENTS = [
   // Open sign-up (src/signup.ts): an account made by following a sign-up link. The new account's
   // and workspace's ids; no detail.
   "signup_completed",
+  // The notice to a workspace's owner after many deletions (src/deletion-notice.ts) was not sent: the
+  // owner's id and the workspace's; the detail says why (a mail client's word, `failed`, `no_address`
+  // or `limit_site`) and how many items were counted. Never an address.
+  "deletion_notice_not_sent",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 
