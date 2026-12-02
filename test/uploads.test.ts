@@ -72,7 +72,7 @@ describe("a complete upload", () => {
     for (let i = 0; i < 3; i++) expect((await putStep(deps, a.token, id, i + 1, stepImage(v2.steps[i]))).status).toBe(204);
     const done = await commit(deps, a.token, id);
     expect(done.status).toBe(201);
-    expect(done.json).toEqual({ tour_id: expect.stringMatching(/^tour_[0-9a-f]{24}$/), chapter_id: expect.stringMatching(/^ch_[0-9a-f]{24}$/), steps: 3 });
+    expect(done.json).toEqual({ tour_id: expect.stringMatching(/^tour_[0-9a-f]{24}$/), chapter_id: expect.stringMatching(/^ch_[0-9a-f]{24}$/), steps: 3, draft_version: 1 });
 
     const tour = await tourRow(deps, done.json.tour_id);
     expect(tour.status).toBe("draft");

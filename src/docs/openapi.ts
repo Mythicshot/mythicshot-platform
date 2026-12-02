@@ -435,7 +435,7 @@ function schemas(): Record<string, Schema> {
       "The tour is unpublished, but some of its public images are still to be removed. Send the same request again.",
     ),
     Tour: object(
-      ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "stamped"],
+      ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "draft_version", "stamped"],
       {
         id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" },
         title: { type: "string" },
@@ -461,6 +461,7 @@ function schemas(): Record<string, Schema> {
             "The size of the first picture visitors see, for a published tour anyone with the link can view: on a site with embedding switched on, the dashboard works out from it the shape of the frame that shows the tour in another website. null for a draft and for a restricted tour.",
           ),
         ),
+        draft_version: whole("The tour draft's revision, a whole number: every change of the draft raises it (each save of the web editor, and a commit of a new chapter or a replace), while a publish, a going back to the previous version and a rename never move it. Compare it with the draft_version your own last commit of this tour answered: a higher number means the draft changed since, in the web editor or elsewhere."),
         stamped: {
           type: "boolean",
           description:
@@ -1525,16 +1526,22 @@ function schemas(): Record<string, Schema> {
       "The answer for the target replace.",
     ),
     Committed: object(
-      ["tour_id", "chapter_id", "steps"],
-      { tour_id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" }, chapter_id: { type: "string", pattern: "^ch_[0-9a-f]{24}$" }, steps: whole("How many steps the chapter has.") },
+      ["tour_id", "chapter_id", "steps", "draft_version"],
+      {
+        tour_id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" },
+        chapter_id: { type: "string", pattern: "^ch_[0-9a-f]{24}$" },
+        steps: whole("How many steps the chapter has."),
+        draft_version: whole("The tour draft's revision after this commit (GET /api/v1/tours gives each tour's now): 1 for a new tour. For a new chapter it is never higher than the revision this commit made, and equal to it unless a web-editor save landed in the same moment, so a later higher number in the tours list always means a change since. Asked again after a commit that already happened, the draft's revision now."),
+      },
       "The answer for the targets new and chapter.",
     ),
     ReplaceCommitted: object(
-      ["tour_id", "chapter_id", "steps", "publish"],
+      ["tour_id", "chapter_id", "steps", "publish", "draft_version"],
       {
         tour_id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" },
         chapter_id: { type: "string", pattern: "^ch_[0-9a-f]{24}$" },
         steps: whole("How many steps the chapter has now."),
+        draft_version: whole("The tour draft's revision this replace made, as GET /api/v1/tours gives each tour's now. When yet another replace of this chapter landed in the same moment (publish is then other_changes), the draft's revision now."),
         publish: {
           type: "string",
           enum: ["draft", "ready", "other_changes"],

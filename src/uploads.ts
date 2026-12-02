@@ -237,15 +237,18 @@ function claimToken(): string {
   return newId("up").slice(3);
 }
 
-/** The result of a commit that already happened, found by its chapter, or null. */
-async function committed(deps: Deps, auth: Auth, uploadId: string): Promise<{ tour_id: string; chapter_id: string; steps: number } | null> {
+/**
+ * The result of a commit that already happened, found by its chapter, or null. Its draft_version
+ * is the draft's revision now, which is the commit's own unless the draft changed since.
+ */
+async function committed(deps: Deps, auth: Auth, uploadId: string): Promise<{ tour_id: string; chapter_id: string; steps: number; draft_version: number } | null> {
   if (!UPLOAD_ID.test(uploadId)) return null;
-  const row = await deps.db.first<{ chapter_id: string; tour_id: string; steps: number }>(
-    `SELECT c.id AS chapter_id, c.tour_id, (SELECT count(*) FROM step s WHERE s.chapter_id = c.id AND s.tour_id = c.tour_id) AS steps
+  const row = await deps.db.first<{ chapter_id: string; tour_id: string; steps: number; draft_version: number }>(
+    `SELECT c.id AS chapter_id, c.tour_id, (SELECT count(*) FROM step s WHERE s.chapter_id = c.id AND s.tour_id = c.tour_id) AS steps, t.draft_version
        FROM chapter c JOIN tour t ON t.id = c.tour_id WHERE c.id = ? AND t.workspace_id = ?`,
     [chapterIdFor(uploadId), auth.workspaceId],
   );
-  return row === null ? null : { tour_id: row.tour_id, chapter_id: row.chapter_id, steps: row.steps };
+  return row === null ? null : { tour_id: row.tour_id, chapter_id: row.chapter_id, steps: row.steps, draft_version: row.draft_version };
 }
 
 /** The lowercase hex SHA-256 of `bytes`. Web Crypto, so not a storage or database call. */
@@ -863,10 +866,18 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       storageMailSoon(deps, auth.workspaceId);
       // Not found only if yet another replace of the chapter landed since the batch: then
       // the draft holds more than this replace, and publishing is not this client's call.
-      return json(201, answer ?? { tour_id: up.tour_id ?? "", chapter_id: up.replaces_chapter_id, steps: m.steps.length, publish: "other_changes" });
+      // Its draft_version is then the draft's now: higher than this replace's, as publish says.
+      const now = answer === null ? await deps.db.first<{ v: number }>("SELECT draft_version AS v FROM tour WHERE id = ? AND workspace_id = ?", [up.tour_id ?? "", auth.workspaceId]) : null;
+      return json(201, answer ?? { tour_id: up.tour_id ?? "", chapter_id: up.replaces_chapter_id, steps: m.steps.length, publish: "other_changes", draft_version: now?.v ?? 0 });
     }
 
-    const result = { tour_id: up.tour_id ?? "", chapter_id: chapterIdFor(up.id), steps: m.steps.length };
+    // The draft's revision after this commit: 1 for a new tour. For a new chapter of a tour, the
+    // revision read just before the commit's batch, plus the one the batch adds: exactly the commit's
+    // unless an editor save landed between that read and the batch, and then lower than the draft's,
+    // never higher, so a client comparing it with the tours list sees that save as a change.
+    // One call more, for a new chapter only.
+    const before = up.tour_id === null ? null : await deps.db.first<{ v: number }>("SELECT draft_version AS v FROM tour WHERE id = ? AND workspace_id = ?", [up.tour_id, auth.workspaceId]);
+    const result = { tour_id: up.tour_id ?? "", chapter_id: chapterIdFor(up.id), steps: m.steps.length, draft_version: before === null ? 1 : before.v + 1 };
     for (let attempt = 1; ; attempt++) {
       const tourId = up.tour_id ?? newId("tour");
       try {

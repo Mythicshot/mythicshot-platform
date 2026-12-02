@@ -118,8 +118,8 @@ describe("the tour list", { timeout: 60_000 }, () => {
     // The size of the first picture visitors see (the Embed box's shape, src/embed.ts): a published public tour's only.
     const firstPicture = (m: Json) => ({ width: (m.steps as Json[])[0].width, height: (m.steps as Json[])[0].height });
     expect(await list(deps, a.token)).toEqual([
-      { id: live.tour_id, title: "Send an invoice", status: "published", slug: await slugOf(live.tour_id), url: published.json.url, chapters: 1, steps: 3, bytes: bytesOf(v3) + 1000, updated_at: T0 + 1000, published_at: T0 + 2000, unpublished_changes: false, access: "public", viewers: 0, picture: firstPicture(v3) , stamped: false },
-      { id: draft.tour_id, title: "Send an invoice", status: "draft", slug: await slugOf(draft.tour_id), url: null, chapters: 1, steps: 3, bytes: bytesOf(v2), updated_at: T0, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null , stamped: false },
+      { id: live.tour_id, title: "Send an invoice", status: "published", slug: await slugOf(live.tour_id), url: published.json.url, chapters: 1, steps: 3, bytes: bytesOf(v3) + 1000, updated_at: T0 + 1000, published_at: T0 + 2000, unpublished_changes: false, access: "public", viewers: 0, picture: firstPicture(v3) , stamped: false, draft_version: 1 },
+      { id: draft.tour_id, title: "Send an invoice", status: "draft", slug: await slugOf(draft.tour_id), url: null, chapters: 1, steps: 3, bytes: bytesOf(v2), updated_at: T0, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null , stamped: false, draft_version: 1 },
     ]);
     expect(published.json.url).toBe(`/t/${await slugOf(live.tour_id)}`);
     // A restricted tour gives no picture size: it cannot be embedded. (Set by hand here; src/access.ts makes the real change.)

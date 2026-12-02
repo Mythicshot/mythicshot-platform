@@ -96,7 +96,7 @@ export type ChapterPicture = { image_key: string; image_type: ImageType; width: 
 export type Reused = { n: number; image_key: string; bytes: number; sha256: string };
 
 /** What a replace commit answers. `publish` says whether publishing the tour now is safe. */
-export type ReplaceAnswer = { tour_id: string; chapter_id: string; steps: number; publish: "draft" | "ready" | "other_changes" };
+export type ReplaceAnswer = { tour_id: string; chapter_id: string; steps: number; publish: "draft" | "ready" | "other_changes"; draft_version: number };
 
 /**
  * The create body's `sha256`: exactly one lowercase hex SHA-256 per manifest step, or null
@@ -323,7 +323,9 @@ export async function replaceAnswer(deps: Deps, auth: Auth, uploadId: string): P
   else if (row.replaced_version !== null && row.draft_version === row.replaced_version && row.replaced_from !== null && row.live_version !== null && row.live_version >= row.replaced_from - 1) {
     publish = "ready";
   }
-  return { tour_id: row.tour_id, chapter_id: row.chapter_id, steps: row.steps, publish };
+  // The draft's revision this replace made (the chapter's replaced_version, written by its own
+  // batch), or the draft's now on a row that has none.
+  return { tour_id: row.tour_id, chapter_id: row.chapter_id, steps: row.steps, publish, draft_version: row.replaced_version ?? row.draft_version };
 }
 
 /**

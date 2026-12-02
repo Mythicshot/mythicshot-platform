@@ -306,7 +306,7 @@ describe("replace: commit", { timeout: 60_000 }, () => {
     const { id, manifest } = await sendReplace(deps, a.token, t, [4, 5], "Renamed in the app");
     const done = await commit(deps, a.token, id);
     expect(done.status).toBe(201);
-    expect(done.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 2, publish: "draft" });
+    expect(done.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 2, publish: "draft", draft_version: 2 });
 
     const chapter = await chapterRow(deps, t.chapter_id);
     // And (migration 0019) the replace is the chapter's new upload time.
@@ -519,7 +519,7 @@ describe("replace: what is public", { timeout: 60_000 }, () => {
     await publishAll(deps, a.token, t.tour_id);
     const first = await sendReplace(deps, a.token, t, [5]);
     const done = await commit(deps, a.token, first.id);
-    expect(done.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 1, publish: "ready" });
+    expect(done.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 1, publish: "ready", draft_version: expect.any(Number) });
     // Asked again once the publish went through, it is still safe to publish.
     await publishAll(deps, a.token, t.tour_id);
     expect((await commit(deps, a.token, first.id)).json.publish).toBe("ready");
@@ -534,7 +534,7 @@ describe("replace: what is public", { timeout: 60_000 }, () => {
     const extra = await uploadPics(deps, a.token, [3], "Not public yet", t.tour_id);
     const done = await replaceChapter(deps, a.token, t, [5]);
     expect(done.status).toBe(201);
-    expect(done.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 1, publish: "other_changes" });
+    expect(done.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 1, publish: "other_changes", draft_version: expect.any(Number) });
     // The same when the unpublished change arrives after the replace.
     await publishAll(deps, a.token, t.tour_id);
     const again = await sendReplace(deps, a.token, t, [6]);
@@ -737,14 +737,14 @@ describe("replace: retries and races", { timeout: 60_000 }, () => {
     for (let i = 0; i < 2; i++) expect((await putStep(deps, a.token, made.json.upload_id, i + 1, picture(m, i, i + 1))).status).toBe(204);
     const tour = await commit(deps, a.token, made.json.upload_id);
     expect(tour.status).toBe(201);
-    expect(tour.json).toEqual({ tour_id: expect.stringMatching(/^tour_[0-9a-f]{24}$/), chapter_id: "ch_" + made.json.upload_id.slice(3), steps: 2 });
+    expect(tour.json).toEqual({ tour_id: expect.stringMatching(/^tour_[0-9a-f]{24}$/), chapter_id: "ch_" + made.json.upload_id.slice(3), steps: 2, draft_version: 1 });
     const more = await createUpload(deps, a.token, m, { kind: "chapter", tour_id: tour.json.tour_id });
     expect(more.status).toBe(201);
     expect(more.json).toEqual({ upload_id: expect.stringMatching(/^up_[0-9a-f]{24}$/), steps: 2 });
     for (let i = 0; i < 2; i++) expect((await putStep(deps, a.token, more.json.upload_id, i + 1, picture(m, i, i + 1))).status).toBe(204);
     const chapter = await commit(deps, a.token, more.json.upload_id);
     expect(chapter.status).toBe(201);
-    expect(chapter.json).toEqual({ tour_id: tour.json.tour_id, chapter_id: "ch_" + more.json.upload_id.slice(3), steps: 2 });
+    expect(chapter.json).toEqual({ tour_id: tour.json.tour_id, chapter_id: "ch_" + more.json.upload_id.slice(3), steps: 2, draft_version: 2 });
     // Neither is a replace: nothing is reused, recorded for removal or marked on the chapter.
     expect(await count(deps, "replaced_object")).toBe(0);
     expect(await deps.db.all<Json>("SELECT revision, replaced_version FROM chapter")).toEqual([
@@ -1186,7 +1186,7 @@ describe("replace: the tour's settings and logo travel with its first chapter", 
     expect((await putLogo(deps, a.token, id, newLogo())).status).toBe(409); // once only
     const done = await commit(deps, a.token, id);
     expect(done.status).toBe(201);
-    expect(done.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 2, publish: "ready" });
+    expect(done.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 2, publish: "ready", draft_version: expect.any(Number) });
 
     const tour = await tourRow(deps, t.tour_id);
     expect(tour.spotlight_dim).toBe(40);

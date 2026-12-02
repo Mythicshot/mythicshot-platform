@@ -335,7 +335,7 @@ function refused(r: Call, status: number, code: string): void {
   expect([r.status, r.json?.error], r.text).toEqual([status, code]);
 }
 
-const TOUR_FIELDS = ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "stamped"];
+const TOUR_FIELDS = ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "draft_version", "stamped"];
 const NO_TOUR = "tour_" + "0".repeat(24);
 const NO_UPLOAD = "up_" + "0".repeat(24);
 const NO_STEP = "st_" + "0".repeat(24);
@@ -368,7 +368,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const committed = await api.commit(a.token, up);
     expect(committed.status).toBe(201);
     const t = committed.json as Committed;
-    expect(Object.keys(t).sort()).toEqual(["chapter_id", "steps", "tour_id"]);
+    expect(Object.keys(t).sort()).toEqual(["chapter_id", "draft_version", "steps", "tour_id"]);
     // A repeated commit answers the same.
     expect((await api.commit(a.token, up)).json).toEqual(t);
 
@@ -400,7 +400,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const one = await api.startReplace(a.token, t, small(2, "First"), [5, 6]);
     expect([one.have, one.settings]).toEqual([[], true]);
     const replaced = await api.commit(a.token, one.id);
-    expect(replaced.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 2, publish: "draft" });
+    expect(replaced.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 2, publish: "draft", draft_version: 2 });
     expect((await api.commit(a.token, one.id)).json).toEqual(replaced.json);
 
     const live = await api.publish(a.token, t.tour_id);
@@ -2651,7 +2651,7 @@ describe("the description is checked in full", () => {
 
   it("the schema checker itself refuses a missing field, an extra field and a wrong type, and a keyword it does not know", () => {
     const tour = { $ref: "#/components/schemas/Tour" };
-    const good: Json = { id: NO_TOUR, title: "A tour", status: "draft", slug: "abcdefghij", url: null, chapters: 1, steps: 3, bytes: 0, updated_at: 1, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null, stamped: false };
+    const good: Json = { id: NO_TOUR, title: "A tour", status: "draft", slug: "abcdefghij", url: null, chapters: 1, steps: 3, bytes: 0, updated_at: 1, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null, stamped: false, draft_version: 1 };
     expect(check(DOC, tour, good)).toEqual([]);
     const { unpublished_changes: _gone, ...lacking } = good;
     expect(check(DOC, tour, lacking)).toEqual(['$: the required field "unpublished_changes" is missing']);
