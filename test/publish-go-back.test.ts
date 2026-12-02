@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
 import type { Deps } from "../src/ports.ts";
 import { publishedHousekeeping } from "../src/go-back.ts";
-import { GO_BACK_CHECKS, KEEP_MS, forgetStatement } from "../src/kept.ts";
+import { GO_BACK_CHECKS, KEEP_MS, KEPT_SWEEP_LIMIT, forgetStatement } from "../src/kept.ts";
 import { LIMITS_KEPT, workspaceKey } from "../src/rate.ts";
 import type { Snapshot } from "../src/publish.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
@@ -867,11 +867,17 @@ describe("the review's rework", () => {
       return realBatch(stmts);
     };
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    // Room for one workspace a run: within a few runs the one that does not fail is cleaned.
-    for (let run = 0; run < 20 && (await keptRows(s.deps, two.t.tour_id)).length > 0; run++) {
+    // Room for one workspace a run. The rotation starts at the failing workspace: it takes the one
+    // place, fails, and the other waits.
+    const oneRun = (start: string) => {
       let calls = 0;
-      await publishedHousekeeping(s.deps, (cost) => (calls += cost) <= 6);
-    }
+      return publishedHousekeeping(s.deps, (cost) => (calls += cost) <= 6, KEPT_SWEEP_LIMIT, start);
+    };
+    expect(await oneRun(s.a.workspaceId)).toBe(0);
+    expect((await keptRows(s.deps, two.t.tour_id)).length).toBe(1);
+    // The next run starts just past it (the order wraps round): the failing one does not take the
+    // first place again, and the other is cleaned.
+    expect(await oneRun(s.a.workspaceId + "0")).toBe(1);
     s.deps.db.batch = realBatch;
     log.mockRestore();
     expect(await keptRows(s.deps, two.t.tour_id)).toEqual([]);
