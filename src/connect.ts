@@ -419,12 +419,22 @@ export function connectRoutes(app: Hono, deps: Deps): void {
         // holds one both confirmed and refused, and its five confirmation fields go together; the
         // confirmation stays in the audit record), so its slot is no longer held and this answer is
         // final. One more call, made only on this path, and only for a request still open and over the limit.
+        // The refusal and its record (connection_refused, by the site, with the reason) are one
+        // batch, which the record guards: unless the request was settled here, nothing is written.
         if (limit !== null) {
-          await deps.db.run(
-            `UPDATE connect_request SET refused_at = ?, confirmed_at = NULL, confirmed_by = NULL, confirmed_session = NULL, workspace_id = NULL, token_id = NULL
-              WHERE id = ? AND collected_at IS NULL AND refused_at IS NULL AND expires_at > ? AND ${liveComputersSql("connect_request.workspace_id")} >= ?`,
-            [now, row.id, now, ...liveComputersParams(deps, now), limit],
-          );
+          try {
+            await deps.db.batch([
+              {
+                sql: `UPDATE connect_request SET refused_at = ?, confirmed_at = NULL, confirmed_by = NULL, confirmed_session = NULL, workspace_id = NULL, token_id = NULL
+                       WHERE id = ? AND collected_at IS NULL AND refused_at IS NULL AND expires_at > ? AND ${liveComputersSql("connect_request.workspace_id")} >= ?`,
+                params: [now, row.id, now, ...liveComputersParams(deps, now), limit],
+              },
+              auditStatement(deps, { event: "connection_refused", userId: null, workspaceId: row.workspace_id, subject: row.id, detail: { reason: "limit" } }, { onlyAfterOneChange: true }),
+            ]);
+          } catch (err) {
+            // Not over the limit, or settled already: nothing to settle, and the answer is the same.
+            if (!isNotNullViolation(err)) throw err;
+          }
         }
         return expired();
       }

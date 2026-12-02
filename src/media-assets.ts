@@ -56,6 +56,14 @@ export const SHARE_JS = `(function () {
     var framed;
     try { framed = window.self !== window.top; } catch (e) { framed = true; }
     if (framed) return;
+    // Not from another site's page: a page reached through a link on another origin (its referrer)
+    // shows nothing. The dashboard's links send no referrer, and a link pasted into another app usually
+    // sends none either, so this tells only what a referrer says.
+    var ref = typeof document.referrer === "string" ? document.referrer : "";
+    if (ref !== "") {
+      var from = /^[a-z][a-z0-9+.-]*:\\/\\/[^\\/?#]*/i.exec(ref);
+      if (from === null || from[0].toLowerCase() !== String(location.origin).toLowerCase()) return;
+    }
     var start = String(location.pathname).slice(0, 3);
     if (!Object.prototype.hasOwnProperty.call(KINDS, start)) return;
     var header = null;

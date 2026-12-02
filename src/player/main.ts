@@ -115,6 +115,18 @@ function takeDashboardMark(): boolean {
   return true;
 }
 
+/**
+ * Whether the page was reached from another site's page: its referrer names another origin than this
+ * page's. The dashboard's links send no referrer, and a link pasted into another app usually sends none
+ * either, so this tells only what a referrer says.
+ */
+function fromElsewhere(): boolean {
+  const ref = typeof document.referrer === "string" ? document.referrer : "";
+  if (ref === "") return false;
+  const from = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(ref);
+  return from === null || from[0].toLowerCase() !== String(location.origin).toLowerCase();
+}
+
 /** "Back to dashboard" at the top left of the page, above the tour: a plain link to this address's /dashboard/tours. */
 function backLink(root: HTMLElement): void {
   const p = el("p", "dp-back");
@@ -147,8 +159,9 @@ function boot(): void {
   // logo, only on a page the server serves.
   const stamp = data.stamp === true ? stampEl() : base !== null && base !== OFFLINE_BASE ? ownStampEl(data.own) : null;
   // The way back to the dashboard: on a page the server serves in a window of its own (a public
-  // or a restricted tour's page), never the offline copy, the editor's preview or a frame.
-  if (fromDashboard && base !== null && base !== OFFLINE_BASE && !DRAFT_BASE.test(base) && !framed()) backLink(root);
+  // or a restricted tour's page), never the offline copy, the editor's preview, a frame, or a page
+  // reached from another site's page.
+  if (fromDashboard && base !== null && base !== OFFLINE_BASE && !DRAFT_BASE.test(base) && !framed() && !fromElsewhere()) backLink(root);
   player(root, tour, base, stamp, embeddable(data.base) && framed(), brand);
 }
 

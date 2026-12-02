@@ -237,18 +237,37 @@ function claimToken(): string {
   return newId("up").slice(3);
 }
 
+/** True for the error of a database migration 0049 (chapter.uploaded_version) has not reached. */
+export function isBeforeUploadedVersion(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (/(?:no such column: (?:[a-z]+\.)?uploaded_version|has no column named uploaded_version)(?:$|:|\s)/.test(e.message)) return true;
+  }
+  return false;
+}
+
 /**
- * The result of a commit that already happened, found by its chapter, or null. Its draft_version
- * is the draft's revision now, which is the commit's own unless the draft changed since.
+ * The result of a commit that happened, found by its chapter, or null: the first answer, a repeat,
+ * and the answer of a second commit of the same upload that lost a race are all this one. Its
+ * draft_version is the revision that commit made, recorded on the chapter in the commit's own batch
+ * (migration 0049), never a later one; 0 (unknown: a client treats the tour as changed) for a
+ * chapter committed by a version before it, or on a database the migration has not reached.
  */
 async function committed(deps: Deps, auth: Auth, uploadId: string): Promise<{ tour_id: string; chapter_id: string; steps: number; draft_version: number } | null> {
   if (!UPLOAD_ID.test(uploadId)) return null;
-  const row = await deps.db.first<{ chapter_id: string; tour_id: string; steps: number; draft_version: number }>(
-    `SELECT c.id AS chapter_id, c.tour_id, (SELECT count(*) FROM step s WHERE s.chapter_id = c.id AND s.tour_id = c.tour_id) AS steps, t.draft_version
-       FROM chapter c JOIN tour t ON t.id = c.tour_id WHERE c.id = ? AND t.workspace_id = ?`,
-    [chapterIdFor(uploadId), auth.workspaceId],
-  );
-  return row === null ? null : { tour_id: row.tour_id, chapter_id: row.chapter_id, steps: row.steps, draft_version: row.draft_version };
+  const read = (column: boolean) =>
+    deps.db.first<{ chapter_id: string; tour_id: string; steps: number; uploaded: number | null }>(
+      `SELECT c.id AS chapter_id, c.tour_id, (SELECT count(*) FROM step s WHERE s.chapter_id = c.id AND s.tour_id = c.tour_id) AS steps, ${column ? "c.uploaded_version" : "NULL"} AS uploaded
+         FROM chapter c JOIN tour t ON t.id = c.tour_id WHERE c.id = ? AND t.workspace_id = ?`,
+      [chapterIdFor(uploadId), auth.workspaceId],
+    );
+  let row;
+  try {
+    row = await read(true);
+  } catch (err) {
+    if (!isBeforeUploadedVersion(err)) throw err;
+    row = await read(false);
+  }
+  return row === null ? null : { tour_id: row.tour_id, chapter_id: row.chapter_id, steps: row.steps, draft_version: row.uploaded ?? 0 };
 }
 
 /** The lowercase hex SHA-256 of `bytes`. Web Crypto, so not a storage or database call. */
@@ -269,7 +288,7 @@ const json01 = (v: unknown) => (v === null || v === undefined ? null : JSON.stri
  * pictures carry the Mythicshot stamp (migration 0038, src/stamped.ts); without, on a database
  * before it, it has none.
  */
-function commitStatements(deps: Deps, auth: Auth, up: UploadRow, m: Manifest, tourId: string, slug: string, stamped = true, mark = true): Stmt[] {
+function commitStatements(deps: Deps, auth: Auth, up: UploadRow, m: Manifest, tourId: string, slug: string, stamped = true, mark = true, version = true): Stmt[] {
   const now = deps.now();
   const chapterId = chapterIdFor(up.id);
   const openUpload = "FROM upload WHERE id = ? AND workspace_id = ? AND closing_at IS NULL";
@@ -322,6 +341,9 @@ function commitStatements(deps: Deps, auth: Auth, up: UploadRow, m: Manifest, to
     });
   });
   if (mark) stmts.push(chapterStampedStatement(auth.workspaceId, up.id, chapterId, tourId));
+  // The revision this commit made, on its chapter (migration 0049): the tour's draft_version after
+  // the statements above, in the same batch, so no other change can come between.
+  if (version) stmts.push({ sql: "UPDATE chapter SET uploaded_version = (SELECT draft_version FROM tour WHERE id = ? AND workspace_id = ?) WHERE id = ? AND tour_id = ?", params: [tourId, auth.workspaceId, chapterId, tourId] });
   stmts.push({ sql: "DELETE FROM upload_step WHERE upload_id IN (SELECT id FROM upload WHERE id = ? AND workspace_id = ?)", params: [up.id, auth.workspaceId] });
   stmts.push({ sql: "DELETE FROM upload WHERE id = ? AND workspace_id = ?", params: [up.id, auth.workspaceId] });
   return stmts;
@@ -350,6 +372,22 @@ async function stampedBatch(deps: Deps, make: (stamped: boolean, mark: boolean) 
     if (!chapterTimesMissing(err)) throw err;
     await deps.db.batch(make(false, false));
   }
+}
+
+/**
+ * A commit's batch with the chapter's recorded revision; on a database migration 0049 has not reached
+ * (the batch then fails on its column and changes nothing), the same batch without it. Each run goes
+ * through stampedBatch's own steps for older databases. True when the revision was recorded.
+ */
+async function versionedBatch(deps: Deps, make: (stamped: boolean, mark: boolean, version: boolean) => Stmt[]): Promise<boolean> {
+  try {
+    await stampedBatch(deps, (stamped, mark) => make(stamped, mark, true));
+    return true;
+  } catch (err) {
+    if (!isBeforeUploadedVersion(err)) throw err;
+  }
+  await stampedBatch(deps, (stamped, mark) => make(stamped, mark, false));
+  return false;
 }
 
 /**
@@ -866,23 +904,21 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       storageMailSoon(deps, auth.workspaceId);
       // Not found only if yet another replace of the chapter landed since the batch: then
       // the draft holds more than this replace, and publishing is not this client's call.
-      // Its draft_version is then the draft's now: higher than this replace's, as publish says.
-      const now = answer === null ? await deps.db.first<{ v: number }>("SELECT draft_version AS v FROM tour WHERE id = ? AND workspace_id = ?", [up.tour_id ?? "", auth.workspaceId]) : null;
-      return json(201, answer ?? { tour_id: up.tour_id ?? "", chapter_id: up.replaces_chapter_id, steps: m.steps.length, publish: "other_changes", draft_version: now?.v ?? 0 });
+      // This replace's revision cannot be known then (a later replace took the chapter's record):
+      // 0, unknown, so a client treats the tour as changed.
+      return json(201, answer ?? { tour_id: up.tour_id ?? "", chapter_id: up.replaces_chapter_id, steps: m.steps.length, publish: "other_changes", draft_version: 0 });
     }
 
-    // The draft's revision after this commit: 1 for a new tour. For a new chapter of a tour, the
-    // revision read just before the commit's batch, plus the one the batch adds: exactly the commit's
-    // unless an editor save landed between that read and the batch, and then lower than the draft's,
-    // never higher, so a client comparing it with the tours list sees that save as a change.
-    // One call more, for a new chapter only.
-    const before = up.tour_id === null ? null : await deps.db.first<{ v: number }>("SELECT draft_version AS v FROM tour WHERE id = ? AND workspace_id = ?", [up.tour_id, auth.workspaceId]);
-    const result = { tour_id: up.tour_id ?? "", chapter_id: chapterIdFor(up.id), steps: m.steps.length, draft_version: before === null ? 1 : before.v + 1 };
+    // draft_version: the revision this commit made, as its batch recorded it on the chapter (migration
+    // 0049): 1 for a new tour, read back for a new chapter (one call more); 0, unknown, on a database
+    // before the migration.
+    const result = { tour_id: up.tour_id ?? "", chapter_id: chapterIdFor(up.id), steps: m.steps.length, draft_version: 0 };
+    let recorded = false;
     for (let attempt = 1; ; attempt++) {
       const tourId = up.tour_id ?? newId("tour");
       try {
         const slug = newSlug();
-        await stampedBatch(deps, (stamped, mark) => commitStatements(deps, auth, up, m, tourId, slug, stamped, mark));
+        recorded = await versionedBatch(deps, (stamped, mark, version) => commitStatements(deps, auth, up, m, tourId, slug, stamped, mark, version));
         result.tour_id = tourId;
         break;
       } catch (err) {
@@ -908,6 +944,8 @@ export function uploadRoutes(app: Hono, deps: Deps): void {
       }
     }
 
+    if (up.tour_id === null) result.draft_version = 1;
+    else if (recorded) result.draft_version = (await committed(deps, auth, up.id))?.draft_version ?? 0;
     await removeStrayKeys(deps, strayKeys);
     // The low storage mail, after the answer: it never delays or fails this request.
     storageMailSoon(deps, auth.workspaceId);

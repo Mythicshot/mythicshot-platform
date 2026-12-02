@@ -1531,7 +1531,7 @@ function schemas(): Record<string, Schema> {
         tour_id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" },
         chapter_id: { type: "string", pattern: "^ch_[0-9a-f]{24}$" },
         steps: whole("How many steps the chapter has."),
-        draft_version: whole("The tour draft's revision after this commit (GET /api/v1/tours gives each tour's now): 1 for a new tour. For a new chapter it is never higher than the revision this commit made, and equal to it unless a web-editor save landed in the same moment, so a later higher number in the tours list always means a change since. Asked again after a commit that already happened, the draft's revision now."),
+        draft_version: whole("The tour draft's revision this commit made, recorded with it (GET /api/v1/tours gives each tour's now): 1 for a new tour. The same when the commit is asked again or a second commit of the same upload lost a race, never a later revision. 0 means unknown (a chapter committed on a database that does not record it yet): treat the tour as changed."),
       },
       "The answer for the targets new and chapter.",
     ),
@@ -1541,7 +1541,7 @@ function schemas(): Record<string, Schema> {
         tour_id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" },
         chapter_id: { type: "string", pattern: "^ch_[0-9a-f]{24}$" },
         steps: whole("How many steps the chapter has now."),
-        draft_version: whole("The tour draft's revision this replace made, as GET /api/v1/tours gives each tour's now. When yet another replace of this chapter landed in the same moment (publish is then other_changes), the draft's revision now."),
+        draft_version: whole("The tour draft's revision this replace made, recorded with it, as GET /api/v1/tours gives each tour's now. 0 means unknown (yet another replace of this chapter landed in the same moment, and publish is then other_changes): treat the tour as changed."),
         publish: {
           type: "string",
           enum: ["draft", "ready", "other_changes"],

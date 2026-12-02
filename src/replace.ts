@@ -324,8 +324,8 @@ export async function replaceAnswer(deps: Deps, auth: Auth, uploadId: string): P
     publish = "ready";
   }
   // The draft's revision this replace made (the chapter's replaced_version, written by its own
-  // batch), or the draft's now on a row that has none.
-  return { tour_id: row.tour_id, chapter_id: row.chapter_id, steps: row.steps, publish, draft_version: row.replaced_version ?? row.draft_version };
+  // batch); 0, unknown, on a row that has none.
+  return { tour_id: row.tour_id, chapter_id: row.chapter_id, steps: row.steps, publish, draft_version: row.replaced_version ?? 0 };
 }
 
 /**

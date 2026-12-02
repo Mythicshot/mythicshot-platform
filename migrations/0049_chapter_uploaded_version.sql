@@ -1,0 +1,12 @@
+-- The tour draft's revision a chapter's upload made (src/uploads.ts): the commit of a new tour or a new
+-- chapter writes it in its own batch, so the commit's answer (draft_version), asked again later or by a
+-- second commit of the same upload that lost a race, is the revision that commit made and never a later
+-- one. A replace records its own in replaced_version (0006), as before.
+--
+-- chapter.uploaded_version: a whole number from 1 on a chapter committed from here on; null on every
+-- chapter made before, and on a database a version before this one wrote to.
+--
+-- Additive only: one column with no default but null, so the version before this one, which never
+-- names it, still runs on a database that has it. The statement fails on a database that already has
+-- this migration, so a second application stops before it changes anything.
+ALTER TABLE chapter ADD COLUMN uploaded_version INTEGER CHECK (uploaded_version IS NULL OR uploaded_version >= 1);
