@@ -996,7 +996,8 @@ describe("the three invariants", () => {
     expect(await count(deps, "media_object")).toBe(27 + 1 + MAX_LOOSE_CLAIMS);
     const held = await remove(deps, token, id);
     refused(held, 500, "cleanup_pending");
-    expect(held.calls).toBeLessThanOrEqual(8);
+    // With the deletion notice's record and count after the answer (src/deletion-notice.ts): only the call that deletes the item.
+    expect(held.calls).toBeLessThanOrEqual(10);
     expect((await send(deps, "GET", "/api/v1/usage", { token })).json.used_bytes).toBe(DEFAULT_MEDIA_LIMITS.clipMaxBytes + MAX_LOOSE_CLAIMS * PART_BYTES);
     expect(await objectsOf(draftKeys, id)).toEqual([]);
     now += 5 * 60 * 1000 + 1;
@@ -1218,7 +1219,8 @@ describe("the call budget", () => {
     // The delete is a handful of calls whatever the number of parts: one store delete takes them all.
     // The commit and the delete each make one more after the answer: the low storage mail's read (0.1.66).
     // The list makes one more after its answer: the look for files a replace swapped out (tidySoon, Plan 7d P7).
-    expect(gone.calls).toBeLessThanOrEqual(8);
-    expect({ create: calls[0], parts: Math.max(...calls.slice(1)), commit: done.calls, list: listed.calls, remove: gone.calls }).toEqual({ create: 7, parts: 8, commit: 8, list: 4, remove: 8 });
+    // The delete makes two more after its answer: the deletion notice's record and count (src/deletion-notice.ts).
+    expect(gone.calls).toBeLessThanOrEqual(10);
+    expect({ create: calls[0], parts: Math.max(...calls.slice(1)), commit: done.calls, list: listed.calls, remove: gone.calls }).toEqual({ create: 7, parts: 8, commit: 8, list: 4, remove: 10 });
   });
 });

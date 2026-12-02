@@ -300,7 +300,7 @@ describe("the fill", () => {
     // 66: jobs_started (src/jobs.ts), once per site; 67: jobs_stopped, an operator's command, rarer still.
     // 68: billing_price_mismatch (src/billing.ts), once per price that differs from what was shown or stored: rare, a site's mistake in Stripe; scripts/measure-db.ts writes none.
     // 69 and 70: open sign-up (src/signup.ts): signup_completed and the new account's signin, one pair per account made, as an accepted invite's pair; rarer than a day's sign-ins, so the profiles need no rate of their own.
-    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(70); // +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
+    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(71); // +1: deletion_notice_not_sent (src/deletion-notice.ts), written only when a notice fails, so no profile rate; +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
   });
 
   it("deletes and makes again the tours of a share of the workspaces with --churn, and the rows still pass every check", async () => {
