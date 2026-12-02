@@ -99,7 +99,7 @@ describe("whole runs of the Worker: the status file it writes is one the monitor
     expect(counts[3]).toBeGreaterThan(counts[0]);
   });
 
-  it("a held side, in a misconfigured run too: held and among the suspicions; the monitor says the hold once", async () => {
+  it("a held side, in a misconfigured run too: held and among the suspicions; the monitor says the hold as a warning, with its unaccounted files", async () => {
     for (let i = 0; i < 30; i++) await putFile(b.livePrivate, `d/${String(i).padStart(2, "0")}`, `b${i}`);
     await runToEnd(b, { now: () => base - DAY });
     for (let i = 0; i < 15; i++) await b.livePrivate.delete(`d/${String(i).padStart(2, "0")}`);
@@ -107,6 +107,8 @@ describe("whole runs of the Worker: the status file it writes is one the monitor
     const ran = parseSafetyStatus(await written(), base - DAY + HOUR);
     expect(ran?.run.held).toEqual(["private"]);
     expect(ran?.run.suspicious).toContainEqual({ side: "private", why: "held" });
+    expect(ran?.run.holds?.private?.files).toBe(15);
+    expect(ran?.run.missing?.private.unaccounted).toBe(15);
     await b.livePublic.delete(installMarkerKey("public"));
     await runCounted(b, { now: () => base, settings: ON });
     const bytes = await written();
@@ -114,8 +116,9 @@ describe("whole runs of the Worker: the status file it writes is one the monitor
     // Misconfigured comes first in the monitor's rules.
     expect((await judge(bytes, base)).copy.text).toBe("The copy program is refusing to run because one of its storage settings does not match its setup.");
     // The same hold in a run that ran.
-    const held = (await judge(enc(statusOf({ outcome: "ran", at: base, finished: true, failed: 0, held: ["private"], suspicious: [{ side: "private", why: "held", since: day0, candidates: 15, allowance: 10, cap: 10, total: 30, counted: 15 }], state: null, failedRunsInARow: 0 })), base)).copy;
-    expect(held).toEqual({ result: "failed", text: "The copy program is holding back the private side and deletes nothing there until someone looks.", key: "held-private" });
+    const held = (await judge(enc(statusOf({ outcome: "ran", at: base, finished: true, failed: 0, held: ["private"], suspicious: [{ side: "private", why: "held", since: day0, candidates: 15, allowance: 10, cap: 10, total: 30, counted: 15 }], state: null, failedRunsInARow: 0, holds: { private: { since: new Date(base).toISOString(), files: 15 }, public: null }, retentionDays: 30 })), base)).copy;
+    // No longer a failure, so no mail (the owner's decision of 2026-12-01): a warning.
+    expect(held).toEqual({ result: "warning", text: "The copy program is holding back the private side (15 files went missing with no deletion receipt). Its copies are kept and nothing there expires until it is released by hand (runbook: When a side is held)." });
   });
 });
 
@@ -136,7 +139,7 @@ function state(priv: SideTest, pub: SideTest, totals: [number | null, number | n
   return { v: 4, holder: null, expiresAt: 0, side: "private", after: "", sides: { private: sideState(totals[0]), public: sideState(totals[1]) }, restoreTries: {}, selfTest: { private: priv, public: pub } };
 }
 function input(o: Partial<StatusInput>): StatusInput {
-  return { outcome: "ran", at: base + 2 * HOUR, finished: true, failed: 0, held: [], suspicious: [], state: state(sideTest("passed"), sideTest("passed")), failedRunsInARow: 0, ...o };
+  return { outcome: "ran", at: base + 2 * HOUR, finished: true, failed: 0, held: [], suspicious: [], state: state(sideTest("passed"), sideTest("passed")), failedRunsInARow: 0, retentionDays: 30, ...o };
 }
 const NOW = base + 2 * HOUR;
 
@@ -148,7 +151,8 @@ describe("the Worker's status builder in every outcome, read and judged by the m
       ["no state", { state: null }, { result: "ok", text: expect.stringMatching(/^the copy program reported at /) as unknown as string }],
       ["misconfigured", { outcome: "misconfigured", finished: false }, { result: "failed", text: "The copy program is refusing to run because one of its storage settings does not match its setup.", key: "misconfigured" }],
       ["error", { outcome: "error", finished: false }, { result: "failed", text: "The copy program's last run ended with an error.", key: "error" }],
-      ["held both", { held: ["private", "public"], suspicious: [{ side: "private", why: "held", since: day0, candidates: 1, allowance: 1, cap: 1, total: 1, counted: 1 }, { side: "public", why: "held", since: day0, candidates: 1, allowance: 1, cap: 1, total: 1, counted: 1 }] }, { result: "failed", text: "The copy program is holding back the private and the public side and deletes nothing there until someone looks.", key: "held-private,held-public" }],
+      ["held both", { held: ["private", "public"], suspicious: [{ side: "private", why: "held", since: day0, candidates: 1, allowance: 1, cap: 1, total: 1, counted: 1 }, { side: "public", why: "held", since: day0, candidates: 1, allowance: 1, cap: 1, total: 1, counted: 1 }] }, { result: "warning", text: "The copy program is holding back the private side and the public side. Its copies are kept and nothing there expires until it is released by hand (runbook: When a side is held)." }],
+      ["held with files", { held: ["public"], holds: { private: null, public: { since: day0, files: 1 } } }, { result: "warning", text: "The copy program is holding back the public side (1 file went missing with no deletion receipt). Its copies are kept and nothing there expires until it is released by hand (runbook: When a side is held)." }],
       ["suspicious", { suspicious: [{ why: "fresh-state" }, { side: "public", why: "empty-live-listing" }, { side: "private", why: "side-object-missing" }] }, { result: "failed", text: "The copy program found something suspicious and is waiting for a look: its saved position was lost; public side: an empty listing where files were expected; private side: its record for a side is missing." }],
       ["bad runs below 3", { failed: 2, failedRunsInARow: 2 }, { result: "ok", text: expect.stringMatching(/^the copy program reported at /) as unknown as string }],
       ["bad runs at 3", { failed: 1, failedRunsInARow: 3 }, { result: "failed", text: "The copy program's last 3 runs failed." }],

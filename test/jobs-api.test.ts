@@ -90,7 +90,7 @@ describe("GET /api/v1/admin/jobs", () => {
     const r = await s.ask("GET", JOBS);
     expect(r.status).toBe(200);
     expect(r.headers.get("cache-control")).toBe("no-store");
-    expect(Object.keys(r.json).sort()).toEqual(["jobs", "now", "ready", "started_at", "tick_at"]);
+    expect(Object.keys(r.json).sort()).toEqual(["jobs", "notices", "now", "ready", "started_at", "tick_at"]);
     expect(r.json.ready).toBe(true);
     expect(r.json.now).toBe(T0);
     expect(r.json.jobs.map((j: { job: string }) => j.job)).toEqual([...SCHEDULED_JOBS]);
@@ -239,7 +239,7 @@ describe("a database migration 0037 has not reached", () => {
   it("the list answers that there are no jobs yet, the changes answer 409 not_ready, and nothing fails", async () => {
     const s = await site(() => makeDepsBefore((f) => f < "0037"));
     const r = await s.ask("GET", JOBS);
-    expect([r.status, r.json]).toEqual([200, { ready: false, now: T0, tick_at: null, started_at: null, jobs: [] }]);
+    expect([r.status, r.json]).toEqual([200, { ready: false, now: T0, tick_at: null, started_at: null, jobs: [], notices: [] }]);
     for (const [method, path, json] of [["PATCH", `${JOBS}/billing-sweep`, CHANGE], ["POST", `${JOBS}/billing-sweep/run`, { trial: false }], ["GET", `${JOBS}/billing-sweep/runs`, undefined], ["POST", `${JOBS}/start`, undefined]] as const) {
       const x = await s.ask(method, path, { json });
       expect([x.status, x.json.error], `${method} ${path}`).toEqual([409, "not_ready"]);
@@ -285,7 +285,7 @@ describe("the worst case of each request's database calls", () => {
     expect(start.status).toBe(200);
     expect(calls).toEqual({ list: JOBS_CALLS.list, change: JOBS_CALLS.change, unchanged: JOBS_CALLS.change - 1, run: JOBS_CALLS.run, runs: JOBS_CALLS.runs });
     expect([hard.calls, start.calls]).toEqual([JOBS_CALLS.changeContended, JOBS_CALLS.start]);
-    expect(JOBS_CALLS).toEqual({ list: 4, change: 5, changeContended: 9, run: 5, runs: 3, start: 5 });
+    expect(JOBS_CALLS).toEqual({ list: 5, change: 5, changeContended: 9, run: 5, runs: 3, start: 5 });
     for (const n of Object.values(JOBS_CALLS)) expect(n).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 30);
   });
 });
