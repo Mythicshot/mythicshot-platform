@@ -21,6 +21,7 @@
 // The kinds are also held to the API description: every operation it says takes a session is
 // held or open, and every other one is none.
 import { describe, expect, it } from "vitest";
+import { CLIP_WORKER_PATH } from "../src/clip/assets.ts";
 import { makeDeps, seedAccount } from "#harness";
 import { createApp } from "../src/app.ts";
 import { openapi } from "../src/docs/openapi.ts";
@@ -84,6 +85,8 @@ const GATE: Record<string, Entry> = {
   "GET /api/v1/media": held("GET", "/api/v1/media?kind=image"),
   "GET /api/v1/media/:id": held("GET", `/api/v1/media/${MEDIA}`),
   "GET /api/v1/media/:id/preview": held("GET", `/api/v1/media/${MEDIA}/preview`),
+  // A clip's own file for the clip editor (src/media-file.ts): a session's route, held like the rest.
+  "GET /api/v1/media/:id/file": held("GET", `/api/v1/media/${MEDIA}/file`),
   "GET /api/v1/me": held("GET", "/api/v1/me"),
   "GET /api/v1/usage": held("GET", "/api/v1/usage"),
   "GET /api/v1/usage/largest": held("GET", "/api/v1/usage/largest"),
@@ -196,6 +199,10 @@ const GATE: Record<string, Entry> = {
   "GET /tours/:id/edit": page(`/tours/tour_${"0".repeat(24)}/edit`),
   "GET /dash/editor.js": page("/dash/editor.js"),
   "GET /dash/editor.css": page("/dash/editor.css"),
+  "GET /gifs/:id/edit": page(`/gifs/med_${"0".repeat(24)}/edit`),
+  "GET /dash/clip.js": page("/dash/clip.js"),
+  "GET /dash/clip.css": page("/dash/clip.css"),
+  "GET /dash/:file{clip-worker\\.[0-9a-f]{16}\\.js}": page(CLIP_WORKER_PATH),
   "GET /dash/preview.css": page("/dash/preview.css"),
   "GET /dash/dash.css": page("/dash/dash.css"),
   "GET /dash/dash.js": page("/dash/dash.js"),
@@ -421,7 +428,8 @@ describe("before the account agrees to the site's terms", () => {
     // 78: the replace of a shared item's file (src/media.ts).
     // 81: a step's duplicate (src/draft.ts), the list of changes and the preview (src/draft-view.ts).
     // 83: the two picture edits (src/draft-picture.ts); 85: going back to the previous published version and removing it (src/kept.ts).
-    expect(heldKeys.length).toBe(85);
+    // 86: a clip's own file for the clip editor (src/media-file.ts).
+    expect(heldKeys.length).toBe(86);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);
@@ -458,7 +466,8 @@ describe("before the account agrees to the site's terms", () => {
         const stripeCalls = w.stripe.calls.length - asked;
         const bare = await fire(w.deps, e.sample!, null);
         expect(r.status, key).toBe(key === "GET /" ? 302 : 200);
-        expect(r.calls - stripeCalls, `${key}: database calls`).toBe(0);
+        // The clip editor's worker reads the app's static files once (on Cloudflare the ASSETS binding); no other page calls the database or the store.
+        expect(r.calls - stripeCalls, `${key}: database calls`).toBe(key === "GET /dash/:file{clip-worker\\.[0-9a-f]{16}\\.js}" ? 1 : 0);
         if (key !== "GET /") expect(r.text, key).toBe(bare.text);
       }
       // The sample download address names a ticket nobody has: its own refusal, not the terms'.

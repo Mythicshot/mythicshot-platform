@@ -63,6 +63,8 @@ import { sessionOf, withBilling } from "./fake-stripe.ts";
  *   rules forbid: the one read of the workspace's name is made to find nothing.
  */
 const NOT_EXERCISED: Readonly<Record<string, string>> = {
+  "GET /api/v1/media/{id}/file 500 file_unavailable":
+    "a part of an online clip missing from storage, a fault the site never makes on its own; media-file.ts answers it before any byte",
   "POST /api/v1/admin/accounts/{id}/enable 409 removing_content":
     "only while the billing sweep removes an account's content (migration 0047), which needs billing, a removal due and a store that fails mid-way; test/billing-content-kept.test.ts reaches it and checks the answer",
   "POST /api/v1/connect/confirm 409 content_removed":
@@ -2322,6 +2324,40 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
   });
 });
 
+describe("a clip's own file for its signed-in owner (src/media-file.ts)", { timeout: 120_000 }, () => {
+  it("answers the whole file, a range, past the end, another workspace's id, and the paid gate, each as described", async () => {
+    const { deps } = await makeDeps();
+    const api = client(deps);
+    await seedAccount(deps, { admin: true });
+    const a = await seedAccount(deps);
+    const b = await seedAccount(deps);
+    const made = await redeemSignInCode(deps, await createSignInCode(deps, a.userId), null, null);
+    if (made === null) throw new Error("the sign-in was refused");
+    const cookie = `${SESSION_COOKIE}=${made.secret}`;
+    const share = async (token: string, content_type: string, file: Uint8Array) => {
+      const c = await send(deps, "POST", "/api/v1/media", { token, body: JSON.stringify({ kind: "clip", content_type, bytes: file.length, width: 64, height: 48, duration_ms: 1000 }), headers: JSON_HEADERS });
+      expect((await send(deps, "PUT", `/api/v1/media/${c.json.id}/parts/0`, { token, body: file as NonNullable<RequestInit["body"]> })).status).toBe(204);
+      expect((await send(deps, "POST", `/api/v1/media/${c.json.id}/commit`, { token })).status).toBe(200);
+      return c.json.id as string;
+    };
+    const clip = await share(a.token, "video/mp4", mp4(5000));
+    const g = await share(a.token, "image/gif", gif(64, 48, 3000));
+    const theirs = await share(b.token, "video/mp4", mp4(4000, 3));
+    const get = (id: string, headers: Record<string, string> = {}) => api.call("GET", `/api/v1/media/${id}/file`, { headers: { cookie, ...headers } });
+    for (const id of [clip, g]) {
+      expect((await get(id)).status).toBe(200);
+      expect((await get(id, { range: "bytes=0-99" })).status).toBe(206);
+    }
+    expect((await get(clip, { range: "bytes=999999-" })).status).toBe(416);
+    expect((await get(theirs)).json.error).toBe("not_found");
+    // On a site with billing, a workspace without a paid plan: 402 for its own clip.
+    withBilling(deps);
+    await deps.db.run("UPDATE workspace SET billing_trial = 1 WHERE id = ?", [a.workspaceId]);
+    const refused = await get(clip);
+    expect([refused.status, refused.json.error]).toEqual([402, "editor_not_in_plan"]);
+  });
+});
+
 describe("a part sent straight to storage (src/media-direct.ts), on a site that can sign and on one that cannot", { timeout: 300_000 }, () => {
   it("every answer of the capability, the address and the report", async () => {
     const site = await makeDirectDeps();
@@ -2734,7 +2770,7 @@ describe("the error codes in the code", () => {
     };
     const inCode = new Set<string>();
     let calls = 0;
-    for (const file of ["tours.ts", "uploads.ts", "publish.ts", "access.ts", "viewing.ts", "media-access.ts", "chapters.ts", "draft.ts", "draft-view.ts", "draft-picture.ts", "media-direct.ts", "steps-direct.ts", "go-back.ts"]) {
+    for (const file of ["tours.ts", "uploads.ts", "publish.ts", "access.ts", "viewing.ts", "media-access.ts", "chapters.ts", "draft.ts", "draft-view.ts", "draft-picture.ts", "media-direct.ts", "steps-direct.ts", "go-back.ts", "media-file.ts"]) {
       const literal = [...source(file).matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
       // Every call names its status and code in place, so none escapes this reading.
       expect(literal.length, `${file}: an apiError call without a literal status and code`).toBe([...source(file).matchAll(/\bapiError\(/g)].length);
@@ -2850,7 +2886,7 @@ describe("the error codes in the code", () => {
     expect(Object.keys(UNDOCUMENTED_ROUTES)).toEqual(expect.arrayContaining(["GET /api/v1/workspace/brand", "PUT /api/v1/workspace/brand", "GET /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/logo", "DELETE /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/stamp"]));
     // These are the only modules that answer with apiError (src/http.ts defines it).
     const callers = Object.keys(SOURCES).filter((path) => /\bapiError\(/.test(SOURCES[path])).sort();
-    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-picture.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/go-back.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/signup.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
+    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-picture.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/go-back.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media-file.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/signup.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
 
     // The one refusal that carries numbers is built in src/usage.ts, as plain JSON with its
     // status and code in place; nothing else there answers an error.

@@ -29,7 +29,7 @@ import { ReceiptedObjects, ReceiptedStore } from "./deletion-receipts.ts";
 import { DIRECT_INSPECT_CALLS } from "./direct.ts";
 import type { Mailer } from "./mail.ts";
 import type { Stripe } from "./stripe.ts";
-import { deferOf, mailOf, type Db, type Deps, type DirectObjects, type DirectStore, type FileStore } from "./ports.ts";
+import { deferOf, mailOf, type Db, type Deps, type DirectObjects, type DirectStore, type FileStore, type StaticFiles } from "./ports.ts";
 
 /** The real limit on Cloudflare's free plan: subrequests per request. */
 export const FREE_PLAN_SUBREQUESTS = 50;
@@ -128,6 +128,14 @@ export function metered(deps: Deps, onIdle?: () => void): Meter {
           inspect: (key, want) => ((n += DIRECT_INSPECT_CALLS), o.inspect(key, want)),
           remove: removeOf(o),
         };
+        return counted;
+      },
+      // The app's own static files (the clip editor's worker): one call a read, as an ASSETS binding's
+      // fetch may count as a subrequest on Cloudflare; the Node server reads its build and calls nothing.
+      get statics() {
+        const s = deps.statics;
+        if (s === undefined) return undefined;
+        const counted: StaticFiles = { get: (path) => (n++, s.get(path)) };
         return counted;
       },
       defer: (work) => {

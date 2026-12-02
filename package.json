@@ -1,6 +1,6 @@
 {
   "name": "demo-platform",
-  "version": "0.1.113",
+  "version": "0.1.114",
   "private": true,
   "description": "Hosted platform for interactive product tours, on Cloudflare or in a container.",
   "license": "AGPL-3.0-or-later",
@@ -9,12 +9,12 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "npm run build:player && npm run build:editor && npm run build:docs && npm run build:node",
+    "build": "npm run build:player && npm run build:editor && npm run build:clip && npm run build:docs && npm run build:node",
     "build:node": "tsc -p tsconfig.build.json",
     "start": "node dist/node/entry.js",
     "dev": "wrangler dev",
     "types": "wrangler types",
-    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.cloudflare.json && tsc -p tsconfig.player.json && tsc -p tsconfig.docs.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.cloudflare.json && tsc -p tsconfig.player.json && tsc -p tsconfig.docs.json && tsc -p tsconfig.clip.json",
     "test:cf": "vitest run -c vitest.cloudflare.config.ts && vitest run -c vitest.safety.config.ts",
     "test:node": "vitest run -c vitest.node.config.ts",
     "test": "npm run test:cf && npm run test:node",
@@ -22,6 +22,7 @@
     "test:cpanel": "bash deploy/cpanel/test-cpanel.sh",
     "build:player": "node scripts/build-player.ts",
     "build:editor": "node scripts/build-editor.ts",
+    "build:clip": "node scripts/build-clip.ts",
     "build:docs": "node scripts/build-docs.ts",
     "build:brand": "node scripts/build-brand.ts",
     "setup:cloudflare": "node scripts/setup-cloudflare.ts",
@@ -38,6 +39,7 @@
     "@cloudflare/vitest-plugin": "1.8.4",
     "@types/node": "24.19.2",
     "esbuild": "0.28.2",
+    "mediabunny": "1.66.0",
     "swagger-ui-dist": "5.34.1",
     "typescript": "7.0.2",
     "vitest": "4.1.12",

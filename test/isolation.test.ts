@@ -52,6 +52,7 @@
 // - An admin route: add it to ADMIN with its reason, a request the admin would be answered,
 //   and every field (as a key path, such as "accounts[].id") its answer may hold.
 import { describe, expect, it } from "vitest";
+import { CLIP_WORKER_PATH } from "../src/clip/assets.ts";
 import { makeDeps } from "#harness";
 import { createApp } from "../src/app.ts";
 import { setClientAddress } from "../src/client.ts";
@@ -383,6 +384,16 @@ const CASES: Record<string, Entry> = {
     { what: "the preview of their online image", method: "GET", path: mediaPath(t.media.image, "/preview"), expect: NO_ITEM },
     { what: "the preview of their unfinished item", method: "GET", path: mediaPath(t.media.uploading, "/preview"), expect: NO_ITEM },
   ],
+  // A clip's own file for the clip editor (src/media-file.ts): a session's route, and every item of
+  // theirs (their clip, their restricted clip, their image, their unfinished item, their open replace)
+  // answers exactly as one that never existed; never their bytes.
+  "GET /api/v1/media/:id/file": (t) => [
+    { what: "the file of their online clip", method: "GET", path: mediaPath(t.media.clip, "/file"), only: "session" as const, expect: NO_ITEM },
+    { what: "the file of their restricted item", method: "GET", path: mediaPath(t.media.restricted, "/file"), only: "session" as const, expect: NO_ITEM },
+    { what: "the file of their online image", method: "GET", path: mediaPath(t.media.image, "/file"), only: "session" as const, expect: NO_ITEM },
+    { what: "the file of their unfinished item", method: "GET", path: mediaPath(t.media.uploading, "/file"), only: "session" as const, expect: NO_ITEM },
+    { what: "the file of their open replace", method: "GET", path: mediaPath(t.media.replacing, "/file"), only: "session" as const, expect: NO_ITEM },
+  ],
   // Replacing an item's file (Plan 7d, card P7): every item of theirs answers as one that never
   // existed, with a body that would be accepted for the caller's own, and so does their open replace.
   "POST /api/v1/media/:id/replace": (t) =>
@@ -615,6 +626,10 @@ const OPEN: Record<string, { reason: string; samples: (w: World) => Sample[]; by
   "GET /tours/:id/edit": { reason: "the dashboard's tour editor, fixed text the same for every tour id and everyone; the draft it edits its script asks the API for, which answers another workspace's tour as one that does not exist", samples: () => [{ method: "GET", path: `/tours/tour_${"0".repeat(24)}/edit` }] },
   "GET /dash/editor.js": { reason: "the tour editor's script, fixed text", samples: () => [{ method: "GET", path: "/dash/editor.js" }] },
   "GET /dash/editor.css": { reason: "the tour editor's stylesheet, fixed text", samples: () => [{ method: "GET", path: "/dash/editor.css" }] },
+  "GET /gifs/:id/edit": { reason: "the dashboard's clip editor, fixed text the same for every item id and everyone on a site; the clip it edits its script asks the API for, which answers another workspace's item as one that does not exist", samples: () => [{ method: "GET", path: `/gifs/med_${"0".repeat(24)}/edit` }] },
+  "GET /dash/clip.js": { reason: "the clip editor's script, fixed text", samples: () => [{ method: "GET", path: "/dash/clip.js" }] },
+  "GET /dash/clip.css": { reason: "the clip editor's stylesheet, fixed text", samples: () => [{ method: "GET", path: "/dash/clip.css" }] },
+  "GET /dash/:file{clip-worker\\.[0-9a-f]{16}\\.js}": { reason: "the clip editor's worker, a fixed file named by its content", samples: () => [{ method: "GET", path: CLIP_WORKER_PATH }] },
   "GET /dash/preview.css": { reason: "the editor preview's bar's stylesheet, fixed text", samples: () => [{ method: "GET", path: "/dash/preview.css" }] },
   "GET /settings": { reason: "the dashboard's Settings page, fixed text the same for everyone; the switch it shows and why it is locked its script asks the API for", samples: () => [{ method: "GET", path: "/settings" }] },
   "GET /dash/settings.js": { reason: "the Settings page's script, fixed text", samples: () => [{ method: "GET", path: "/dash/settings.js" }] },

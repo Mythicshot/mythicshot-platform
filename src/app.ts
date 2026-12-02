@@ -10,11 +10,13 @@ import { connectRoutes } from "./connect.ts";
 import { creditRoutes } from "./credit.ts";
 import { workspaceBrandRoutes } from "./workspace-brand.ts";
 import { dashRoutes } from "./dash/routes.ts";
+import { clipRoutes } from "./dash/clip-routes.ts";
 import { docsRoutes } from "./docs/page.ts";
 import { draftRoutes } from "./draft.ts";
 import { pictureRoutes } from "./draft-picture.ts";
 import { draftViewRoutes } from "./draft-view.ts";
 import { keptRoutes } from "./go-back.ts";
+import { mediaFileRoutes } from "./media-file.ts";
 import { emailChangeRoutes } from "./email-change.ts";
 import { exportRoutes } from "./export.ts";
 import { hostGate } from "./host-gate.ts";
@@ -60,6 +62,8 @@ export function createApp(deps: Deps): Hono {
   docsRoutes(app, deps);
   uploadRoutes(app, deps);
   mediaRoutes(app, deps);
+  // A clip's own file for its signed-in owner, which the clip editor reads (src/media-file.ts).
+  mediaFileRoutes(app, deps);
   mediaDirectRoutes(app, deps);
   stepsDirectRoutes(app, deps);
   mediaAccessRoutes(app, deps);
@@ -97,6 +101,8 @@ export function createApp(deps: Deps): Hono {
   billingRoutes(app, deps);
   pageRoutesForAccounts(app, deps);
   dashRoutes(app, deps);
+  // The clip editor's page, files and worker (src/dash/clip-routes.ts).
+  clipRoutes(app, deps);
   publishRoutes(app, deps);
   // A restricted tour's pictures and the pages around it; its page is GET /t/<slug>, which
   // asks restrictedAnswer only when its public lookup found nothing.

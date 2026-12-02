@@ -2,6 +2,13 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.114 (2026-12-02)
+
+- A clip editor in the dashboard, first part: "Edit" next to an MP4 on the GIFs page opens it in the browser, where it can be trimmed at the start and end, have a part cut out, and be made again at another speed or scale. The browser makes the new clip itself, and "Replace this clip" keeps the link while "Save as a new clip" adds one. GIFs cannot be edited there yet.
+- New route `GET /api/v1/media/{id}/file` for the editor: a signed-in session only, the workspace's own finished clips only, never cached, with Range. On a site with billing it answers `402 editor_not_in_plan` without a paid plan.
+- The app serves its own static files: on Cloudflare through an `assets` setting in `wrangler.jsonc` (every request still passes through the Worker), on Node from inside the build. `setup:cloudflare` carries the setting over and refuses a conflicting one.
+- No migration.
+
 ## 0.1.113 (2026-12-02)
 
 - Deletion receipts: every deliberate delete of a stored file leaves a small receipt in the private bucket (hashes of the deleted keys, nothing readable), so the safety copy's Worker can tell a deletion that was meant from one that was not. A missing file with a receipt causes no hold. A site without the copy program writes none.

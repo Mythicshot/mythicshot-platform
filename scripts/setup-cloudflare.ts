@@ -16,7 +16,8 @@
 // Every run that writes wrangler.deploy.jsonc merges it from wrangler.jsonc and the install's
 // own file (deployConfig): every var whatever its name, the install's entries for DB, DRAFTS and
 // PUB as they are, every binding it added (its own wins a name clash), a schedule under
-// "triggers", workers_dev when set, and any setting the template does not have. Comments in
+// "triggers", workers_dev when set, and any setting the template does not have; the template's
+// own static files setting (TEMPLATE_KEYS: assets) is always the template's. Comments in
 // the file are not kept. A secret's name (SECRET_NAMES, any case, any vars block) is never written.
 // A binding or list entry the template has and the install's file lacks stops the run (it is
 // added by hand). The install's env blocks are kept as written, each its own scope. Migrations
@@ -261,6 +262,16 @@ const HOST_VARS = ["TOURS_HOST", "APP_HOST"] as const;
  * other setting is merged from wrangler.jsonc and the install's file (mergeValue).
  */
 const OWNED_KEYS = ["name", "routes", "workers_dev", "vars"];
+
+/**
+ * Top-level settings of wrangler.jsonc that are the app's own and name no resource of an install:
+ * taken from the template as they are on every run. An install's file with a different one stops the
+ * run (a person settles it), and so does a binding of the same name in one of its env blocks. `assets` (card W4a): the static files the Worker serves through its ASSETS
+ * binding (the clip editor's worker, static/dash/clip-worker.<hash>.js), which Wrangler uploads
+ * from the checkout's static/ folder with each deploy, so there is nothing for this command to
+ * create; run_worker_first keeps every request going through the Worker, which adds its headers.
+ */
+export const TEMPLATE_KEYS = ["assets"];
 
 /**
  * The names of every Worker secret the app reads. A secret is set on the Worker with
@@ -614,6 +625,13 @@ export function deployConfig(root: string, install: Install & { databaseId: stri
   const c: Json = {};
   for (const k of new Set([...Object.keys(t), ...Object.keys(f)])) {
     if (OWNED_KEYS.includes(k)) c[k] = t[k] ?? f[k];
+    else if (TEMPLATE_KEYS.includes(k) && t[k] !== undefined) {
+      // An install's own, different setting is settled by a person, never overwritten quietly.
+      if (f[k] !== undefined && !same(t[k], f[k])) {
+        throw new InstallConfigError(`${DEPLOY_CONFIG} has an "${k}" setting that differs from the one in ${BASE_CONFIG}, which the app serves its own files through. Make yours the same as the template's by hand (or remove it), then run the same command again.`);
+      }
+      c[k] = t[k];
+    }
     else if (k === "env") c.env = f.env; // the install's env blocks, exactly as written (see below)
     else c[k] = mergeValue([k], t[k], f[k], ctx);
   }
@@ -627,6 +645,15 @@ export function deployConfig(root: string, install: Install & { databaseId: stri
     }
   }
   if (c.env === undefined) delete c.env;
+  // The template's own bindings (TEMPLATE_KEYS: assets' ASSETS) are its names in every scope: one of the install's env blocks using such a name stops the run.
+  for (const k of TEMPLATE_KEYS) {
+    const name = bindingName(t[k], [k]);
+    if (name === null) continue;
+    for (const scope of scopes(c).filter((s) => s.prefix !== "")) {
+      const places = bindingPlaces(scope.c, scope.prefix).get(name);
+      if (places !== undefined) throw new InstallConfigError(`${DEPLOY_CONFIG} uses the name ${name} for a binding in ${places.join(", ")}; the platform needs ${name} for its static files ("${k}" in ${BASE_CONFIG}). Rename that binding by hand.`);
+    }
+  }
   c.name = install.name;
   // The bindings this command names: the install's entry as it is; names only for a new one.
   const b = bucketNames(install.name);
@@ -652,7 +679,7 @@ export function deployConfig(root: string, install: Install & { databaseId: stri
   for (const scope of scopes(c)) for (const [n, places] of bindingPlaces(scope.c, scope.prefix)) {
     if (places.length > 1) throw new InstallConfigError(`The binding ${n} would be in ${DEPLOY_CONFIG} more than once (in ${places.join(", ")}). Keep one by hand, then run the same command again.`);
   }
-  const keptKeys = Object.keys(f).filter((k) => !OWNED_KEYS.includes(k) && !Object.hasOwn(t, k));
+  const keptKeys = Object.keys(f).filter((k) => !OWNED_KEYS.includes(k) && !TEMPLATE_KEYS.includes(k) && !Object.hasOwn(t, k));
   const notes = [...(keptKeys.length > 0 ? [`Kept from your ${DEPLOY_CONFIG}, not in ${BASE_CONFIG}: ${keptKeys.join(", ")}.`] : []), ...ctx.notes];
   const warnings = Object.hasOwn(f, "build") ? [buildLine()] : [];
   const pending =

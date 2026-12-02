@@ -1,5 +1,6 @@
 import { flushNodeReceipts } from "../deletion-receipts.ts";
 import { join } from "node:path";
+import { nodeStatics } from "./statics.ts";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "../app.ts";
@@ -131,6 +132,8 @@ async function main(): Promise<void> {
     defer: background.defer,
     // Only with billing on: the client that reaches Stripe, made from the key, which goes nowhere else.
     ...(config.billing ? { stripe: stripeOverFetch(config.billing.apiKey) } : {}),
+    // The app's own static files, carried in the build (src/node/statics.ts): the clip editor's worker.
+    statics: nodeStatics(),
   };
   // With the files on R2: signed upload addresses for the private bucket (Plan 7a). No route uses them yet.
   const direct = siteDirect(fileSettings);
