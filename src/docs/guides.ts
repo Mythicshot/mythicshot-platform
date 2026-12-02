@@ -216,6 +216,7 @@ export const CODE_MEANINGS: Readonly<Record<string, string>> = {
   bad_csrf: "A change made with a session did not carry that session's anti-forgery value.",
   terms_changed: "The terms shown are no longer the site's current terms: a newer version was published. Ask for the terms again and agree to the new version.",
   mixed_credentials: "The request carried both a token and a session. Send one.",
+  connection_limit: "The workspace already has as many computers connected as its plan allows. Disconnect one on the Connections page, then confirm the same code again before it expires.",
   not_a_connection: "Only a connection made by signing in from the app can end itself; the setup token cannot, and keeps working.",
   link_invalid: "The sign-in link has expired or was already used; ask for a new one.",
   rate_limited: "Too many sign-in requests from this network, too many email-change requests for an account or an address, too many requests to connect the app from this network (or too many of them waiting), too many wrong short codes from an account or a network, too many invites from an admin or invite mails from the site, too many invite look-ups and accepts from this network, or too many requests from a workspace to go back to or remove a tour's previous version. The retry-after header says how long to wait.",

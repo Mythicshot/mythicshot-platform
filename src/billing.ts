@@ -784,6 +784,32 @@ export async function editorStanding(deps: Deps, workspaceId: string, change: bo
   return change && isReadOnly(standing) ? "read_only" : "allowed";
 }
 
+/**
+ * How many computers a workspace may have connected through the app's sign-in, by plan, and on
+ * its trial (decided by the owner on 2026-12-01: 3 for Essentials, monthly or yearly, for
+ * Personal and for a trial). What counts is in src/connection-limit.ts.
+ */
+export const CONNECTIONS_BY_PLAN: Readonly<Record<Plan | "trial", number>> = { monthly: 3, yearly: 3, personal: 3, trial: 3 };
+
+/**
+ * The limit on connected computers for a workspace, or null for none. Without billing it is
+ * null at once and makes no call (a self-hosted site has no limit, as before). With billing,
+ * one database call and never Stripe: an exempt workspace (made while billing was off, the
+ * admin's, an allowance set by hand without a subscription: standingOf's "exempt") has none; a
+ * subscription, live or ended, whose plan is known has its plan's; anything else (a trial,
+ * running or over, or a plan not known) has the trial's.
+ */
+export async function connectionLimitOf(deps: Deps, workspaceId: string): Promise<number | null> {
+  if (!billingConfigured(deps.config)) return null;
+  const row = await billingRowOf(deps, workspaceId);
+  if (row === null) return null;
+  const standing = standingOf(row, deps.now());
+  if (standing.kind === "exempt") return null;
+  const plan = (PLANS as readonly string[]).includes(row.plan ?? "") ? (row.plan as Plan) : null;
+  if ((standing.kind === "subscribed" || standing.kind === "ended") && plan !== null) return CONNECTIONS_BY_PLAN[plan];
+  return CONNECTIONS_BY_PLAN.trial;
+}
+
 const ACCESS_RANK: Record<string, number> = { me: 0, people: 1, public: 2 };
 
 /**

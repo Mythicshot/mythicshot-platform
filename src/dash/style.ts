@@ -351,6 +351,7 @@ h1 { font-size: 20px; line-height: 28px; font-weight: 700; margin: 0 0 4px; }
 .card-title .tag { margin-left: 6px; vertical-align: 2px; }
 #jobs .zone { color: var(--text-muted); }
 #jobs-notes .warn-box { margin: 0 0 12px; }
+.card .connect-full { margin: 0 0 12px; }
 .jobs { width: 100%; border-collapse: collapse; font-size: 14px; }
 .jobs th { text-align: left; font-size: 12px; font-weight: 600; color: var(--text-muted); padding: 8px 10px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .jobs td { padding: 12px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -444,6 +445,7 @@ hr.sep { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
 .note.plain { border-color: var(--border); background: var(--ground); color: var(--text); }
 .note a { color: inherit; text-decoration: underline; }
 .connect-text { margin: 0 0 12px; }
+.connect-count { margin: 0 0 8px; }
 .inline { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .inline .field { flex: 1 1 180px; width: auto; min-width: 0; }
 .code-field { font: 600 18px/22px var(--font-mono); letter-spacing: 0.1em; }

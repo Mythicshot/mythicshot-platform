@@ -53,6 +53,8 @@ const WORDING = [
   ...SHELL,
   "Connections",
   "Connect Mythicshot",
+  // The caution at the plan's limit on connected computers (the count line above it is the script's).
+  "This workspace has the most computers its plan allows. Disconnect one below before you connect another.",
   "In Mythicshot, open Workspace and press Sign in. Type the code it shows here.",
   // Proposed: the code field's name for a screen reader (the eye sees the placeholder).
   "Code",
@@ -139,6 +141,11 @@ const TEXT: Record<string, string> = {
   askEnd: "?",
   signedInAs: "You are signed in as ",
   signedInAsEnd: ".",
+  countOf: " of ",
+  countEnd: " computers connected",
+  fullBefore: "This workspace already has ",
+  fullAfter: " computers connected, the most its plan allows. Disconnect one below, then press Continue again. The code works until it expires.",
+  fullNoNumber: "This workspace already has the most computers its plan allows. Disconnect one below, then press Continue again. The code works until it expires.",
 };
 
 const CLASS_NAMES = ["note plain", "btn sm quiet", "btn sm danger", "t name", "confirm-who ", "confirm-facts confirm-elsewhere confirm-warn", "confirm-facts confirm-warn"];

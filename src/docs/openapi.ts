@@ -350,7 +350,7 @@ function introduction(): string {
     "",
     "## Connecting the app",
     "",
-    `The desktop app gets its token with a pair of codes, so nobody has to copy one. It asks POST /api/v1/connect/start, with no credential, for a long secret device code and a short user code such as ABCD-EFGH, shows the short one and opens verify_url, the dashboard's Connections page. A signed-in person types the short code there; the page shows the device's name (POST /api/v1/connect/lookup, with the code in the body) and the person confirms it (POST /api/v1/connect/confirm) or refuses it (POST /api/v1/connect/refuse). Meanwhile the app asks POST /api/v1/connect/token with the device code every ${POLL_INTERVAL_S} seconds: pending, until it is answered connected with a token for that person's workspace, once; the person who confirmed is then mailed at their address that a computer was connected, after the answer, which is the same whether or not that mail goes. The codes live ${CONNECT_MS / 60_000} minutes. Neither is ever put in an address.`,
+    `The desktop app gets its token with a pair of codes, so nobody has to copy one. It asks POST /api/v1/connect/start, with no credential, for a long secret device code and a short user code such as ABCD-EFGH, shows the short one and opens verify_url, the dashboard's Connections page. A signed-in person types the short code there; the page shows the device's name (POST /api/v1/connect/lookup, with the code in the body) and the person confirms it (POST /api/v1/connect/confirm) or refuses it (POST /api/v1/connect/refuse). Meanwhile the app asks POST /api/v1/connect/token with the device code every ${POLL_INTERVAL_S} seconds: pending, until it is answered connected with a token for that person's workspace, once; the person who confirmed is then mailed at their address that a computer was connected, after the answer, which is the same whether or not that mail goes. The codes live ${CONNECT_MS / 60_000} minutes. Neither is ever put in an address. On a site with billing a workspace may have up to 3 computers connected this way (a site without billing has no limit): a confirm past that answers 409 connection_limit, nothing changes, and the app keeps being answered pending, so the same code can be confirmed once a computer is disconnected, until it expires.`,
     "",
     "The workspace's tokens are listed, renamed and revoked with GET /api/v1/tokens, PATCH /api/v1/tokens/{id} and DELETE /api/v1/tokens/{id}. Like the requests that take a short code, they need the session: a token cannot list, rename or revoke tokens, its own included. The one thing a token can do to tokens is end itself, with DELETE /api/v1/token, which takes the token alone and revokes exactly the token that sent it, as an app does when it disconnects; only a connection made by signing in from the app can, and a token made at setup answers 409 not_a_connection. A revoked token is refused from the next request on.",
     "",
@@ -1153,7 +1153,17 @@ function schemas(): Record<string, Schema> {
       },
       "One token. Never the token itself, nor any part of it.",
     ),
-    TokenList: object(["tokens"], { tokens: { type: "array", description: `The workspace's tokens that are not revoked, expired ones included, newest first, at most ${MAX_TOKENS_LISTED}.`, items: ref("TokenEntry") } }),
+    TokenList: object(["tokens", "computers"], {
+      tokens: { type: "array", description: `The workspace's tokens that are not revoked, expired ones included, newest first, at most ${MAX_TOKENS_LISTED}.`, items: ref("TokenEntry") },
+      computers: object(
+        ["connected", "limit"],
+        {
+          connected: whole("The workspace's connected computers: its tokens of kind sign_in that are neither revoked nor expired. A setup token is no computer."),
+          limit: { type: ["integer", "null"], minimum: 0, description: "How many its plan lets it have connected (3 on every plan and on a trial), or null for no limit: a site without billing, or a workspace billing exempts (made while billing was off, the admin's, or one with an allowance set by hand and no subscription)." },
+        },
+        "The workspace's connected computers, of its plan's limit.",
+      ),
+    }),
     TokenRename: input(["name"], { name: text(DEVICE_NAME_MAX * 4 + 64, `The new name: ${DEVICE_NAME_MAX} characters at most once spaces around it are dropped, with no control or formatting characters.`, 1) }),
     Ok: object(["ok"], { ok: { type: "boolean", const: true } }),
     Session: object(
@@ -2811,7 +2821,7 @@ function paths(): OpenApiDoc["paths"] {
       post: {
         tags: ["Connections"],
         summary: "Ask for the app's token",
-        description: `For the desktop app: asks, with the device code, whether the request has been confirmed. pending until then; then connected, with a token for the workspace of the person who confirmed, given once, and who that was: the token is made at this moment, and a request nobody collects in time, or whose confirming session has ended since (signed out, ended from another browser, or expired), leaves none. Ask every ${POLL_INTERVAL_S} seconds; asking a waiting request again sooner answers slow_down and changes nothing. Every code that cannot give a token, whether unknown, expired, refused, already used or not a device code, gets the one answer expired_code, so codes cannot be told apart. Send it with no token and no session cookie. A network may ask ${LIMITS_CONNECT.pollNetwork.most} times in ${LIMITS_CONNECT.pollNetwork.windowMs / 60_000} minutes.`,
+        description: `For the desktop app: asks, with the device code, whether the request has been confirmed. pending until then; then connected, with a token for the workspace of the person who confirmed, given once, and who that was: the token is made at this moment, and a request nobody collects in time, or whose confirming session has ended since (signed out, ended from another browser, or expired), or whose workspace has meanwhile reached its plan's limit on connected computers, leaves none. Ask every ${POLL_INTERVAL_S} seconds; asking a waiting request again sooner answers slow_down and changes nothing. Every code that cannot give a token, whether unknown, expired, refused, already used or not a device code, gets the one answer expired_code, so codes cannot be told apart. Send it with no token and no session cookie. A network may ask ${LIMITS_CONNECT.pollNetwork.most} times in ${LIMITS_CONNECT.pollNetwork.windowMs / 60_000} minutes.`,
         operationId: "getConnectionToken",
         security: [],
         requestBody: { required: true, content: json(ref("ConnectPoll")) },
@@ -2845,7 +2855,7 @@ function paths(): OpenApiDoc["paths"] {
       post: {
         tags: ["Connections"],
         summary: "Confirm a request to connect",
-        description: `Confirms the waiting request the short code names, once, for the caller's account and its workspace: the app's next ask for the token gets a token for that workspace, as long as the session that confirmed is still signed in. A request already confirmed or refused, also by someone else a moment ago, an expired one and a code nobody has all get the one 404, and nothing changes. Counted as lookups are. ${NOT_FROM_THE_PAGE}`,
+        description: `Confirms the waiting request the short code names, once, for the caller's account and its workspace: the app's next ask for the token gets a token for that workspace, as long as the session that confirmed is still signed in. A request already confirmed or refused, also by someone else a moment ago, an expired one and a code nobody has all get the one 404, and nothing changes. On a site with billing a workspace may have as many computers connected as its plan allows (3 on every plan and on a trial; a workspace billing exempts has no limit), counting the requests confirmed but not yet collected; a confirm past that is refused with connection_limit and nothing changes, so the request keeps waiting and the same code can be confirmed after a computer is disconnected, until it expires. Meanwhile the app is answered pending. Counted as lookups are; a code refused for the limit is a right one and not counted. ${NOT_FROM_THE_PAGE}`,
         operationId: "confirmConnection",
         security: SESSION,
         requestBody: { required: true, content: json(ref("UserCode")) },
@@ -2855,6 +2865,15 @@ function paths(): OpenApiDoc["paths"] {
           "401": UNAUTHORIZED,
           "403": SESSION_CHANGE_REFUSED,
           "404": refusal("No request waiting under this code.", "not_found"),
+          "409": answer("connection_limit: the workspace already has as many computers connected as its plan allows. Nothing changed.", object(
+            ["error", "detail", "limit"],
+            {
+              error: { type: "string", enum: ["connection_limit"] },
+              detail: { type: "string", description: "The same in words, naming the limit. The text may change; do not match on it." },
+              limit: whole("How many computers the workspace's plan lets it have connected."),
+            },
+            "The workspace already has as many computers connected as its plan allows, counting the requests confirmed but not yet collected by the app. Nothing changed: the request is still waiting, the app is still answered pending, and the same code can be confirmed after a computer is disconnected, until it expires.",
+          )),
           "429": { description: "Too many wrong codes from this account or this network. Nothing was looked at.", headers: retryAfter, content: json(refusalSchema("rate_limited")) },
         },
       },

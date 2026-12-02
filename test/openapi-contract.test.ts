@@ -2097,6 +2097,24 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     // runs (test/worker-hosts.test.ts); no route answers it.
   });
 
+  it("a confirm past the plan's limit on connected computers answers connection_limit as documented", async () => {
+    const { deps } = await makeDeps();
+    withBilling(deps);
+    const api = client(deps);
+    await seedAccount(deps, { admin: true });
+    const a = await seedAccount(deps);
+    await deps.db.run("UPDATE workspace SET billing_trial = 1, created_at = ? WHERE id = ?", [deps.now(), a.workspaceId]);
+    for (let i = 0; i < 3; i++) await deps.db.run("INSERT INTO api_token (id, workspace_id, name, hash, created_at, kind) VALUES (?, ?, ?, ?, ?, 'sign_in')", [newId("tok"), a.workspaceId, `PC ${i}`, await hashToken(newToken()), deps.now()]);
+    const made = await redeemSignInCode(deps, await createSignInCode(deps, a.userId), null, null);
+    if (made === null) throw new Error("the sign-in was refused");
+    const cookie = `${SESSION_COOKIE}=${made.secret}`;
+    const started = await api.call("POST", "/api/v1/connect/start", { body: JSON.stringify({ device_name: "Fourth" }), headers: JSON_HEADERS });
+    const answer = await api.call("POST", "/api/v1/connect/confirm", { headers: { cookie, origin: ORIGIN, "x-csrf-token": await csrfFor(made.secret), "content-type": JSON_TYPE }, body: JSON.stringify({ user_code: started.json.user_code }) });
+    refused(answer, 409, "connection_limit");
+    expect(answer.json.limit).toBe(3);
+    expect((await api.call("GET", "/api/v1/tokens", { headers: { cookie } })).json.computers).toEqual({ connected: 3, limit: 3 });
+  });
+
   it("the session's answer on a site with HELP_URL carries help_url as documented", async () => {
     const { deps } = await makeDeps({ helpUrl: "https://www.example.com/help/" });
     const api = client(deps);
@@ -2836,6 +2854,11 @@ describe("the error codes in the code", () => {
     expect(storage.map((m) => `${m[1]} ${m[2]}`)).toEqual(["413 storage_full"]);
     expect([...source("usage.ts").matchAll(/\berror: "/g)]).toHaveLength(1);
     inCode.add("413 storage_full");
+    // The other, connection_limit with its limit, is built in src/connection-limit.ts the same way.
+    const limitRefusal = [...source("connection-limit.ts").matchAll(/\bjson\((\d{3}), \{ error: "([a-z_]+)"/g)];
+    expect(limitRefusal.map((m) => `${m[1]} ${m[2]}`)).toEqual(["409 connection_limit"]);
+    expect([...source("connection-limit.ts").matchAll(/\berror: "/g)]).toHaveLength(1);
+    inCode.add("409 connection_limit");
     // The caller guard's two 403s for a change made with a session (src/auth.ts, below) are
     // listed on each route that takes a session alone and changes something. Its third,
     // terms_required, any session route can answer: the introduction lists it once (below).

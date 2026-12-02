@@ -38,11 +38,23 @@
 // makes it, so signing out everywhere, or ending that session, before the app collects
 // leaves no token.
 //
+// On a site with billing, a workspace may have at most its plan's number of computers connected
+// (CONNECTIONS_BY_PLAN, src/billing.ts; what counts is in src/connection-limit.ts). Confirming
+// is refused with 409 `connection_limit` when the workspace's connected computers and its
+// confirmed requests not yet collected already reach it, decided in the statement that
+// confirms; nothing changes, and the request stays open, so the person can disconnect a
+// computer and confirm the same code again before it expires. Meanwhile the app is answered
+// `pending`, as for any request not yet confirmed. The collection checks again, in the statement
+// that makes the token, that the workspace's connected computers are under the limit; a request
+// over it makes no token and is answered as any code that cannot give one.
+//
 // Every answer to a device code that cannot give a token (unknown, expired, refused, already
 // collected, or not a device code at all) is the one 410 `expired_code`, byte for byte, after
 // the same database calls: the network's count and one read.
 import type { Hono } from "hono";
 import { auditStatement } from "./audit.ts";
+import { connectionLimitOf } from "./billing.ts";
+import { HELD_SLOTS_SQL, connectionLimitRefusal, liveComputersParams, liveComputersSql, slotsInUse } from "./connection-limit.ts";
 import { hashToken, isBeforeTokenAccount, newId, newToken, requireAuth } from "./auth.ts";
 import { clientAddressOf } from "./client.ts";
 import { mailConnection } from "./connect-mail.ts";
@@ -368,6 +380,12 @@ export function connectRoutes(app: Hono, deps: Deps): void {
     // database the migration has not reached, the same row without it, as before.
     const token = newToken();
     const tokenHash = await hashToken(token);
+    // On a site with billing, also only while the workspace's connected computers are under its
+    // plan's limit (src/connection-limit.ts): over it, 1 makes no row and the guard undoes the batch.
+    const limit = await connectionLimitOf(deps, row.workspace_id);
+    const underLimit = limit === null ? "" : `
+                   AND ${liveComputersSql("r.workspace_id")} < ?`;
+    const limitParams = limit === null ? [] : [...liveComputersParams(deps, now), limit];
     const made = (account: boolean): Stmt => ({
       sql: `INSERT INTO api_token (id, workspace_id, name, hash, created_at, kind${account ? ", user_id" : ""})
                 SELECT r.token_id, r.workspace_id, r.device_name, ?, ?, 'sign_in'${account ? ", r.confirmed_by" : ""}
@@ -379,8 +397,8 @@ export function connectRoutes(app: Hono, deps: Deps): void {
                    AND s.revoked_at IS NULL AND s.expires_at > ? AND ${SESSION_AGE_SQL}
                    AND u.status = 'active'
                    AND NOT EXISTS (SELECT 1 FROM user d WHERE d.status = 'disabled'
-                                     AND (d.workspace_id = r.workspace_id OR d.id IN (SELECT m2.user_id FROM membership m2 WHERE m2.workspace_id = r.workspace_id)))`,
-      params: [tokenHash, now, row.id, now, now, ...sessionParams(deps.config, now)],
+                                     AND (d.workspace_id = r.workspace_id OR d.id IN (SELECT m2.user_id FROM membership m2 WHERE m2.workspace_id = r.workspace_id)))${underLimit}`,
+      params: [tokenHash, now, row.id, now, now, ...sessionParams(deps.config, now), ...limitParams],
     });
     const rest: Stmt[] = [
       auditStatement(deps, { event: "connection_collected", userId: row.confirmed_by, workspaceId: row.workspace_id, subject: row.token_id, detail: { request: row.id } }, { onlyAfterOneChange: true }),
@@ -455,11 +473,16 @@ export function connectRoutes(app: Hono, deps: Deps): void {
     // The caller's account must still be active and a member of the workspace the session resolved to.
     const active = "EXISTS (SELECT 1 FROM user u JOIN membership m ON m.user_id = u.id WHERE u.id = ? AND m.workspace_id = ? AND u.status = 'active')";
     const tokenId = newId("tok");
+    // The plan's limit on connected computers (null for none): the confirm is made only while the
+    // workspace's connected computers and its confirmed requests not yet collected are under it.
+    const limit = how === "confirm" ? await connectionLimitOf(deps, auth.workspaceId) : null;
+    const underLimit = limit === null ? "" : ` AND ${liveComputersSql("?")} + ${HELD_SLOTS_SQL} < ?`;
+    const limitParams = limit === null ? [] : [auth.workspaceId, ...liveComputersParams(deps, now), auth.workspaceId, now, limit];
     const change =
       how === "confirm"
         ? {
-            sql: `UPDATE connect_request SET confirmed_at = ?, confirmed_by = ?, confirmed_session = ?, workspace_id = ?, token_id = ? WHERE ${open} AND ${active}`,
-            params: [now, userId, auth.session.id, auth.workspaceId, tokenId, row.id, now, userId, auth.workspaceId],
+            sql: `UPDATE connect_request SET confirmed_at = ?, confirmed_by = ?, confirmed_session = ?, workspace_id = ?, token_id = ? WHERE ${open} AND ${active}${underLimit}`,
+            params: [now, userId, auth.session.id, auth.workspaceId, tokenId, row.id, now, userId, auth.workspaceId, ...limitParams],
           }
         : { sql: `UPDATE connect_request SET refused_at = ? WHERE ${open} AND ${active}`, params: [now, row.id, now, userId, auth.workspaceId] };
     const record =
@@ -469,8 +492,14 @@ export function connectRoutes(app: Hono, deps: Deps): void {
     try {
       await deps.db.batch([change, record, ...tries.map(refundStatement)]);
     } catch (err) {
-      if (isNotNullViolation(err)) return noRequest();
-      throw err;
+      if (!isNotNullViolation(err)) throw err;
+      // Nothing was made. Over the limit, while the request is still open: the code was right, so
+      // its try is given back, and the request stays as it was for a confirm after a disconnect.
+      if (limit !== null && (await slotsInUse(deps, auth.workspaceId, now)) >= limit && (await deps.db.first(`SELECT 1 AS one FROM connect_request WHERE ${open}`, [row.id, now])) !== null) {
+        await deps.db.batch(tries.map(refundStatement));
+        return connectionLimitRefusal(limit);
+      }
+      return noRequest();
     }
     return noContent();
   };
