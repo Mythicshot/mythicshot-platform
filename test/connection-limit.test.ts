@@ -209,6 +209,12 @@ describe("the limit on connected computers", () => {
     expect(await deps.db.first("SELECT refused_at, confirmed_at FROM connect_request WHERE device_name = 'Three'")).toEqual({ refused_at: NOW, confirmed_at: null });
     expect((await tokens(deps, s)).json.computers).toEqual({ connected: 3, held: 0, limit: 3 });
     expect((await poll(deps, third.deviceCode)).status).toBe(410);
+    // The site's refusal is recorded, in the same guarded batch, with its reason.
+    expect(await deps.db.all("SELECT event, user_id, workspace_id, detail FROM audit WHERE event = 'connection_refused'")).toEqual([{ event: "connection_refused", user_id: null, workspace_id: a.workspaceId, detail: '{"reason":"limit"}' }]);
+    // A settled request's code can never be confirmed again, also once there is room.
+    const ids = await deps.db.all<{ id: string }>("SELECT id FROM api_token WHERE workspace_id = ? AND kind = 'sign_in' AND revoked_at IS NULL", [a.workspaceId]);
+    expect((await revoke(deps, s, ids[0].id)).status).toBe(204);
+    expect((await confirm(deps, s, third.userCode)).status).toBe(404);
   });
 
   it("a workspace already over the limit keeps every computer and cannot add another", async () => {

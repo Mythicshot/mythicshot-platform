@@ -31,16 +31,18 @@ const item = (over: Partial<ShareItem> = {}): ShareItem => ({
   ...over,
 });
 
-function run(html: string, opts: { path: string; hash: string; framed?: boolean }) {
+function run(html: string, opts: { path: string; hash: string; framed?: boolean | "throws"; referrer?: string }) {
   const doc = new FakeDocument(html);
+  Object.defineProperty(doc, "referrer", { value: opts.referrer ?? "" });
   const replaced: unknown[] = [];
   const win: Record<string, unknown> = {};
   win.self = win;
-  win.top = opts.framed === true ? {} : win;
+  if (opts.framed === "throws") Object.defineProperty(win, "top", { get() { throw new Error("a frame of another origin"); } });
+  else win.top = opts.framed === true ? {} : win;
   const context: Record<string, unknown> = {
     document: doc,
     window: win,
-    location: { pathname: opts.path, search: "", hash: opts.hash },
+    location: { origin: "https://tours.example.com", pathname: opts.path, search: "", hash: opts.hash },
     history: { state: null, replaceState: (_s: unknown, _t: unknown, url: unknown) => replaced.push(url) },
   };
   vm.runInContext(SHARE_JS, vm.createContext(context), { filename: "share.js" });
@@ -66,7 +68,7 @@ describe("Back to dashboard on a shared item's page", () => {
   });
 
   it("without the fragment, with another one, or inside a frame, there is no link and the address is left alone", () => {
-    for (const [hash, framed] of [["", false], ["#from=dashboard2", false], ["#chapter-1", false], [FROM_DASHBOARD, true]] as const) {
+    for (const [hash, framed] of [["", false], ["#from=dashboard2", false], ["#chapter-1", false], [FROM_DASHBOARD, true], [FROM_DASHBOARD, "throws"]] as const) {
       const r = run(sharePageHtml(item(), "https://tours.example.com"), { path: "/i/abcdefghijkl", hash, framed });
       expect(r.links, `${hash} ${framed}`).toEqual([]);
       expect(r.replaced, `${hash} ${framed}`).toEqual([]);
@@ -76,5 +78,13 @@ describe("Back to dashboard on a shared item's page", () => {
   it("a page whose address is no item's page shows nothing", () => {
     const r = run(sharePageHtml(item(), "https://tours.example.com"), { path: "/x/abcdefghijkl", hash: FROM_DASHBOARD });
     expect(r.links).toEqual([]);
+  });
+
+  it("a page reached from another site's page shows no link, even with the fragment; from this address, or with no referrer, it does", () => {
+    const html = sharePageHtml(item(), "https://tours.example.com");
+    for (const [referrer, shown] of [["https://chat.example.net/room/1", false], ["http://tours.example.com/", false], ["https://tours.example.com.evil.example.net/x", false], ["https://tours.example.com/i/other", true], ["", true]] as const) {
+      const r = run(html, { path: "/i/abcdefghijkl", hash: FROM_DASHBOARD, referrer });
+      expect(r.links.length, referrer).toBe(shown ? 1 : 0);
+    }
   });
 });

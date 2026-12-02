@@ -519,7 +519,7 @@ describe("replace: what is public", { timeout: 60_000 }, () => {
     await publishAll(deps, a.token, t.tour_id);
     const first = await sendReplace(deps, a.token, t, [5]);
     const done = await commit(deps, a.token, first.id);
-    expect(done.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 1, publish: "ready", draft_version: expect.any(Number) });
+    expect(done.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 1, publish: "ready", draft_version: 3 });
     // Asked again once the publish went through, it is still safe to publish.
     await publishAll(deps, a.token, t.tour_id);
     expect((await commit(deps, a.token, first.id)).json.publish).toBe("ready");
@@ -534,7 +534,7 @@ describe("replace: what is public", { timeout: 60_000 }, () => {
     const extra = await uploadPics(deps, a.token, [3], "Not public yet", t.tour_id);
     const done = await replaceChapter(deps, a.token, t, [5]);
     expect(done.status).toBe(201);
-    expect(done.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 1, publish: "other_changes", draft_version: expect.any(Number) });
+    expect(done.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 1, publish: "other_changes", draft_version: 3 });
     // The same when the unpublished change arrives after the replace.
     await publishAll(deps, a.token, t.tour_id);
     const again = await sendReplace(deps, a.token, t, [6]);
@@ -1186,7 +1186,7 @@ describe("replace: the tour's settings and logo travel with its first chapter", 
     expect((await putLogo(deps, a.token, id, newLogo())).status).toBe(409); // once only
     const done = await commit(deps, a.token, id);
     expect(done.status).toBe(201);
-    expect(done.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 2, publish: "ready", draft_version: expect.any(Number) });
+    expect(done.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 2, publish: "ready", draft_version: 2 });
 
     const tour = await tourRow(deps, t.tour_id);
     expect(tour.spotlight_dim).toBe(40);

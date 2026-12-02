@@ -5,7 +5,7 @@
 // unchanged draft leaves it as it was. A rename does not move it, by design (src/replace.ts):
 // the title is written into the live snapshot itself. Runs on both targets.
 import { describe, expect, it } from "vitest";
-import { makeDeps, seedAccount } from "#harness";
+import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
 import type { Deps } from "../src/ports.ts";
 import { clone, commit, createUpload, fixtures, jpeg, png, putStep, send, sha256Hex, stepImage, type Call, type Json } from "./bundle.ts";
 import { sessionOf } from "./fake-stripe.ts";
@@ -18,8 +18,8 @@ const SLOW = { timeout: 120_000 };
 type Account = { workspaceId: string; userId: string; token: string };
 type As = { token: string } | { headers: Record<string, string> };
 
-async function setup() {
-  const ctx = await makeDeps({ retiredGraceMs: 0 });
+async function setup(before?: (name: string) => boolean) {
+  const ctx = before === undefined ? await makeDeps({ retiredGraceMs: 0 }) : await makeDepsBefore(before, { retiredGraceMs: 0 });
   let now = T0;
   ctx.deps.now = () => now;
   await seedAccount(ctx.deps, { admin: true });
@@ -145,4 +145,59 @@ describe("draft_version for API clients", SLOW, () => {
     const listed = (await send(deps, "GET", "/api/v1/tours", { token: a.token })).json.tours as Json[];
     expect(listed.map((t) => [t.id, t.draft_version])).toEqual([[mine.tour_id, 1]]);
   });
+
+  it("a commit asked again after a web-editor save answers the commit's own revision, never the newer one", async () => {
+    const { deps, a } = await setup();
+    const t = (await upload(deps, a.token, [1])).json;
+    const m = smallManifest([2], "Small");
+    const created = await createUpload(deps, a.token, m, { kind: "chapter", tour_id: t.tour_id });
+    expect((await putStep(deps, a.token, created.json.upload_id, 1, stepImage(m.steps[0], 2))).status).toBe(204);
+    const first = await commit(deps, a.token, created.json.upload_id);
+    expect([first.status, first.json.draft_version]).toEqual([201, 2]);
+    const s1 = (await draft(deps, a, t.tour_id)).chapters[0].steps[0];
+    expect((await send(deps, "PATCH", `/api/v1/tours/${t.tour_id}/steps/${s1.id}`, opts(a, { revision: 2, card: { title: "Later", anchor: "none" } }))).status).toBe(200);
+    expect(await stored(deps, t.tour_id)).toBe(3);
+    const again = await commit(deps, a.token, created.json.upload_id);
+    expect([again.status, again.json.draft_version]).toEqual([201, 2]);
+    // A new tour's commit, asked again after a save: its own 1.
+    const nm = smallManifest([3], "Other");
+    const nc = await createUpload(deps, a.token, nm, { kind: "new" });
+    expect((await putStep(deps, a.token, nc.json.upload_id, 1, stepImage(nm.steps[0], 3))).status).toBe(204);
+    const made = await commit(deps, a.token, nc.json.upload_id);
+    const n1 = (await draft(deps, a, made.json.tour_id)).chapters[0].steps[0];
+    expect((await send(deps, "PATCH", `/api/v1/tours/${made.json.tour_id}/steps/${n1.id}`, opts(a, { revision: 1, card: { title: "Later", anchor: "none" } }))).status).toBe(200);
+    expect((await commit(deps, a.token, nc.json.upload_id)).json.draft_version).toBe(1);
+  });
+
+  it("a web-editor save landing around a commit never makes its answer higher than the revision the commit made", async () => {
+    const { deps, a } = await setup();
+    const t = (await upload(deps, a.token, [1])).json;
+    const m = smallManifest([2], "Small");
+    const created = await createUpload(deps, a.token, m, { kind: "chapter", tour_id: t.tour_id });
+    expect((await putStep(deps, a.token, created.json.upload_id, 1, stepImage(m.steps[0], 2))).status).toBe(204);
+    // A save lands just before the commit's batch, and another right after it, before the answer is made.
+    const batch = deps.db.batch.bind(deps.db);
+    deps.db.batch = async (stmts) => {
+      const committing = stmts.some((x) => x.sql.includes("INSERT INTO chapter"));
+      if (committing) await deps.db.run("UPDATE tour SET draft_version = draft_version + 1 WHERE id = ?", [t.tour_id]);
+      await batch(stmts);
+      if (committing) await deps.db.run("UPDATE tour SET draft_version = draft_version + 1 WHERE id = ?", [t.tour_id]);
+    };
+    const done = await commit(deps, a.token, created.json.upload_id);
+    deps.db.batch = batch;
+    // Before: 1; the first save: 2; the commit: 3; the second save: 4. The answer is the commit's own.
+    expect(await stored(deps, t.tour_id)).toBe(4);
+    expect([done.status, done.json.draft_version]).toEqual([201, 3]);
+    expect((await commit(deps, a.token, created.json.upload_id)).json.draft_version).toBe(3);
+  });
+
+  it("on a database before migration 0049 a new chapter's commit answers 0, unknown: the client treats the tour as changed", async () => {
+    const { deps, a } = await setup((name) => name < "0049");
+    const t = await upload(deps, a.token, [1]);
+    expect(t.json.draft_version).toBe(1);
+    const c = await upload(deps, a.token, [2], { kind: "chapter", tour_id: t.json.tour_id });
+    expect(c.json.draft_version).toBe(0);
+    expect((await row(deps, a.token, t.json.tour_id)).draft_version).toBe(2);
+  });
 });
+

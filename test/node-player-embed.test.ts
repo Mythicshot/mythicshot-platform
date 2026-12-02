@@ -26,7 +26,7 @@ type Run = { made: Made[]; rootClasses: Set<string>; head: Made | undefined; ful
  * frame, "throws" for a frame of another origin that refuses the comparison). `fullscreen`:
  * whether the browser and the frame allow full screen.
  */
-function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fullscreen: boolean; path?: string; hash?: string }): Run {
+function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fullscreen: boolean; path?: string; hash?: string; referrer?: string }): Run {
   const block = /<script type="application\/json" id="tour">([\s\S]*?)<\/script>/.exec(html);
   if (block === null) throw new Error("no data block");
   const made: Made[] = [];
@@ -104,6 +104,7 @@ function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fulls
     addEventListener: () => {},
     activeElement: null,
     contains: () => false,
+    referrer: opts.referrer ?? "",
   });
   const window: Record<string, unknown> = { matchMedia: () => thing({ matches: false, addEventListener: () => {} }), addEventListener: () => {}, setTimeout: () => 0, clearTimeout: () => {} };
   window.self = window;
@@ -364,5 +365,12 @@ describe("Back to dashboard (src/back-link.ts)", () => {
     expect(back(runPlayer(await offlinePageHtml(TOUR), { top: "self", fullscreen: true, path: "/index.html", hash: FROM_DASHBOARD }))).toEqual([]);
     expect(back(runPlayer(pageHtml(TOUR, "/api/v1/tours/tour_" + "1".repeat(24)), { top: "self", fullscreen: true, hash: FROM_DASHBOARD }))).toEqual([]);
     for (const hash of ["", "#chapter-1-step-1", "#from=dashboardx"]) expect(back(runPlayer(pageHtml(TOUR, ""), { top: "self", fullscreen: true, hash })), hash).toEqual([]);
+  });
+
+  it("a tour's page reached from another site's page shows no link, even with the fragment; from this address, or with no referrer, it does", () => {
+    for (const [referrer, shown] of [["https://chat.example.net/room/1", false], ["https://tours.example.com.evil.example.net/", false], ["https://tours.example.com/t/other", true], ["", true]] as const) {
+      const r = runPlayer(pageHtml(TOUR, ""), { top: "self", fullscreen: true, hash: FROM_DASHBOARD, referrer });
+      expect(back(r).length, referrer).toBe(shown ? 1 : 0);
+    }
   });
 });
