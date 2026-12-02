@@ -35,7 +35,6 @@
     "src/editor/main.ts",
     "src/editor/view.ts",
     "src/clip/main.ts",
-    "src/clip/view.ts",
     "src/clip/worker.ts",
     "scripts/clip-lab-page.ts",
     "src/player/vendor/**",

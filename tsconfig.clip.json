@@ -12,5 +12,5 @@
     "noEmit": true,
     "types": []
   },
-  "include": ["src/clip/main.ts", "src/clip/view.ts", "src/clip/worker.ts", "scripts/clip-lab-page.ts"]
+  "include": ["src/clip/main.ts", "src/clip/worker.ts", "scripts/clip-lab-page.ts"]
 }

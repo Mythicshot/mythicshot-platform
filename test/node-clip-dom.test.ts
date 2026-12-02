@@ -123,7 +123,7 @@ async function settle(n = 20) {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 }
 
-function page(o: { access?: string; file?: (round: number, headers: Record<string, string>) => FileAnswer; api?: (method: string, path: string) => Answer | null } = {}) {
+function page(o: { access?: string; file?: (round: number, headers: Record<string, string>) => FileAnswer; api?: (method: string, path: string) => Answer | Promise<Answer> | null } = {}) {
   FakeWorker.all = [];
   const doc = new Doc();
   doc.getElementById("ce").dataset = { maxBytes: "52428800", restrictedMaxBytes: "70000000" };
@@ -338,8 +338,35 @@ describe("the clip editor's script against a stand-in page", () => {
     void release;
     p.lastWorker().say({ type: "made", mp4: new ArrayBuffer(100), preview: new ArrayBuffer(10), width: 640, height: 360, durationMs: 1000 });
     await settle(2);
-    p.win.dispatch("pagehide");
+    // Into the back/forward cache (persisted): the page may come back with its run, so nothing is given up.
+    p.win.dispatch("pagehide", { persisted: true });
+    await settle(10);
+    expect(p.calls.api.some((c) => c.startsWith("DELETE"))).toBe(false);
+    p.win.dispatch("pagehide", { persisted: false });
     await settle(40);
     expect(p.calls.api).toContain(`DELETE /api/v1/media/med_${"c".repeat(24)}`);
+  });
+
+  it("leaving the page while Finishing never deletes: the clip may already be saved", async () => {
+    const id = `med_${"d".repeat(24)}`;
+    const p = page({
+      api: (method, path) => {
+        if (method === "POST" && path === "/api/v1/media") return { status: 201, data: { id }, retryAfter: null };
+        if (method === "PUT") return { status: 204, data: null, retryAfter: null };
+        // The commit's answer has not come back yet.
+        if (method === "POST" && path.endsWith("/commit")) return new Promise<Answer>(() => {});
+        return null;
+      },
+    });
+    await settle();
+    p.$("ce-save-new").click();
+    await settle();
+    p.lastWorker().say({ type: "made", mp4: new ArrayBuffer(100), preview: new ArrayBuffer(10), width: 640, height: 360, durationMs: 1000 });
+    await settle(40);
+    expect(p.calls.api).toContain(`POST /api/v1/media/${id}/commit`);
+    expect(p.$("ce-dialog-hint").textContent).toBe(TEXT.finishing);
+    p.win.dispatch("pagehide", { persisted: false });
+    await settle(20);
+    expect(p.calls.api.some((c) => c.startsWith("DELETE"))).toBe(false);
   });
 });

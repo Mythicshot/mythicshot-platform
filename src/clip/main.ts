@@ -465,7 +465,9 @@ function wire(): void {
   window.addEventListener("beforeunload", (e) => {
     if (busy) e.preventDefault();
   });
-  window.addEventListener("pagehide", () => {
+  // Not when the page goes into the back/forward cache (persisted): it may come back, and its run with it.
+  window.addEventListener("pagehide", (e) => {
+    if ((e as PageTransitionEvent).persisted) return;
     if (createdId !== null) void Dash.api("DELETE", `/api/v1/media/${createdId}`, undefined, { keepalive: true, terms: "hold" }).catch(() => {});
   });
 }
@@ -600,6 +602,8 @@ async function make(mode: "replace" | "new"): Promise<void> {
       created: (rid) => (createdId = rid),
       progress: (sent, total) => progress(total > 0 ? sent / total : 0, TEXT.uploading + Math.floor((total > 0 ? sent / total : 0) * 100) + (mode === "replace" ? TEXT.uploadReplace : TEXT.uploadSave)),
       committing: () => {
+        // From the commit on, the clip may already be saved (a new clip online, a replace swapped in): never given up by leaving the page.
+        createdId = null;
         phase = "commit";
         $<HTMLButtonElement>("ce-cancel").disabled = true;
         progress(1, TEXT.finishing);

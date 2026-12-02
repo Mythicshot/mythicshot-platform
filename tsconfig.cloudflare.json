@@ -34,7 +34,6 @@
     "src/editor/main.ts",
     "src/editor/view.ts",
     "src/clip/main.ts",
-    "src/clip/view.ts",
     "src/clip/worker.ts",
     "src/player/vendor/**",
     "src/docs/client/**",
