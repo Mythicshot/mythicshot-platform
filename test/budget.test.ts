@@ -1013,7 +1013,8 @@ describe("the call budget, route by route", () => {
       const r = await call(s.deps, "DELETE", `/api/v1/media/${id}`, { token: s.a.token });
       expect(r.status).toBe(204);
       // 2 authentication, the item, closing it, the addresses' claim, their read, FORGET_LIMIT removals
-      // and their batch, then the item's own removal (its read, the files, the batch).
+      // and their batch, then the item's own removal (its read, the files, the batch). Still uploading, so
+      // its cancel is no deletion the deletion notice counts (src/deletion-notice.ts), and makes no call for it.
       expect(r.calls).toBe(DIRECT_WORST.deleteItem);
       expect(r.calls).toBeLessThanOrEqual(SUBREQUEST_BUDGET - 2);
       // An item sent only the classic way, deleted on a site that can remove direct objects: the delete

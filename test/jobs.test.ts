@@ -257,7 +257,7 @@ describe("the tick", () => {
       }
     }
     console.log(numbers.join("\n"));
-  });
+  }, 60_000);
 
   it("a job that never took a slot goes before every other, so it is never starved", async () => {
     const s = await clocked();

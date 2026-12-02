@@ -40,6 +40,8 @@ export type StandInObject = {
   expires?: string | null;
   /** The checksum kept for the object (base64), when its write sent one; absent is none. */
   checksumSha256?: string | null;
+  /** Custom metadata, from the write's x-amz-meta-* headers, as S3 keeps it (a deletion receipt's); absent is none. */
+  metadata?: Record<string, string>;
 };
 
 /** What a fault does to the one request it is returned for. */
@@ -327,8 +329,11 @@ function handle(st: StandIn, req: IncomingMessage, res: ServerResponse, body: Bu
     const cc = req.headers["cache-control"];
     const ce = req.headers["content-encoding"];
     const cd = req.headers["content-disposition"];
+    const meta: Record<string, string> = {};
+    for (const [h, v] of Object.entries(req.headers)) if (h.startsWith("x-amz-meta-") && typeof v === "string") meta[h.slice("x-amz-meta-".length)] = v;
     // A PUT replaces the object and all of its metadata.
     bucket.set(key, {
+      ...(Object.keys(meta).length > 0 ? { metadata: meta } : {}),
       body: Buffer.from(body),
       contentType: typeof ct === "string" ? ct : "application/octet-stream",
       cacheControl: typeof cc === "string" ? cc : null,
@@ -355,6 +360,7 @@ function handle(st: StandIn, req: IncomingMessage, res: ServerResponse, body: Bu
     if (typeof obj.contentDisposition === "string") headers["content-disposition"] = obj.contentDisposition;
     if (typeof obj.contentLanguage === "string") headers["content-language"] = obj.contentLanguage;
     if (typeof obj.expires === "string") headers.expires = obj.expires;
+    for (const [k, v] of Object.entries(obj.metadata ?? {})) headers[`x-amz-meta-${k}`] = v;
     if (typeof obj.checksumSha256 === "string" && req.headers["x-amz-checksum-mode"] === "ENABLED") headers["x-amz-checksum-sha256"] = obj.checksumSha256;
     // One byte range, as S3 answers it: 206 with Content-Range, or 416 past the end.
     const range = req.method === "GET" ? req.headers.range : undefined;

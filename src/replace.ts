@@ -386,6 +386,7 @@ export async function replacedHousekeeping(deps: Deps, room: (cost: number) => b
     const rows = await deps.db.all<{ ws: string }>(
       `SELECT DISTINCT t.workspace_id AS ws FROM replaced_object r JOIN tour t ON t.id = r.tour_id
         WHERE r.created_at <= ? AND NOT EXISTS (SELECT 1 FROM publish_job j WHERE j.tour_id = r.tour_id AND j.draft_version < r.draft_version)
+          AND NOT EXISTS (SELECT 1 FROM account_removal a WHERE a.workspace_id = t.workspace_id)
         ORDER BY t.workspace_id LIMIT ?`,
       [deps.now(), max],
     );

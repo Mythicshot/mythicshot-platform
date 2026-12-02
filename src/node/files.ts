@@ -96,7 +96,7 @@ export class NodeFileStore implements FileStore {
     this.root = resolve(root);
   }
 
-  async put(key: string, body: Uint8Array, meta: { contentType: string; cacheControl?: string }): Promise<void> {
+  async put(key: string, body: Uint8Array, meta: { contentType: string; cacheControl?: string; metadata?: Readonly<Record<string, string>> }): Promise<void> {
     checkKey(key);
     const file = objectPath(this.root, key);
     const dir = resolve(file, "..");

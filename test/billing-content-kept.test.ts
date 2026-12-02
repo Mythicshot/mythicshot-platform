@@ -102,6 +102,19 @@ describe("content removed, account kept", () => {
     expect(await audits(s.deps, s.a.workspaceId, "account_deleted")).toEqual([]);
   });
 
+  it("the content removal clears the deletions counted for the account's notice and its claim, sends no deletion notice, and leaves B's rows alone", async () => {
+    const s = await site();
+    await publishedTour(s, s.a);
+    const rows = (ws: string, n: number, from: number) => Array.from({ length: n }, (_, i) => ({ sql: "INSERT INTO item_deletion (workspace_id, at, kind, item_id) VALUES (?, ?, 'tour', ?)", params: [ws, s.now() - 600_000 + i, `tour_${(from + i).toString(16).padStart(24, "0")}`] }));
+    await s.deps.db.batch([...rows(s.a.workspaceId, 19, 0), ...rows(s.b.workspaceId, 3, 100), { sql: "INSERT INTO deletion_notice (workspace_id, sent_at) VALUES (?, ?)", params: [s.a.workspaceId, s.now() - 3 * DAY] }]);
+    await removeContent(s);
+    expect(await count(s.deps, "SELECT count(*) AS n FROM item_deletion WHERE workspace_id = ?", [s.a.workspaceId])).toBe(0);
+    expect(await count(s.deps, "SELECT count(*) AS n FROM deletion_notice WHERE workspace_id = ?", [s.a.workspaceId])).toBe(0);
+    expect(await count(s.deps, "SELECT count(*) AS n FROM item_deletion WHERE workspace_id = ?", [s.b.workspaceId])).toBe(3);
+    // Not a member's delete: no notice after many deletions, to anyone.
+    expect(s.mail.sent.filter((m) => m.subject.startsWith("Many items were deleted"))).toEqual([]);
+  });
+
   it("subscribing makes it fully usable at once; the next sweep clears the mark and no dormant mail ever goes", async () => {
     const s = await site();
     await removeContent(s);

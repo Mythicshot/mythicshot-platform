@@ -1430,7 +1430,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     await deps.db.run("DROP TABLE job_schedule");
     await deps.db.run("DROP TABLE job_tick");
     await deps.db.run("DELETE FROM rate_counter");
-    expect((await api.call("GET", "/api/v1/admin/jobs", { headers })).json).toEqual({ ready: false, now: deps.now(), tick_at: null, started_at: null, jobs: [] });
+    expect((await api.call("GET", "/api/v1/admin/jobs", { headers })).json).toEqual({ ready: false, now: deps.now(), tick_at: null, started_at: null, jobs: [], notices: [] });
     refused(await patch("billing-sweep", { enabled: true, every_minutes: 720, at_minute: 600 }), 409, "not_ready");
     refused(await run("billing-sweep", { trial: false }), 409, "not_ready");
     refused(await api.call("GET", "/api/v1/admin/jobs/billing-sweep/runs", { headers }), 409, "not_ready");

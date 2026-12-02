@@ -472,6 +472,8 @@ export const TABLE_PLAN: Record<string, TablePlan> = {
   email_change: { kind: "share", why: "at most one row per account, replaced on every change, kept" },
   stripe_checkout: { kind: "share", why: "one paid checkout per paying workspace (expired unpaid ones are swept)" },
   storage_mail: { kind: "share", why: "storage warnings (80% and 100%) for workspaces near their allowance" },
+  item_deletion: { kind: "window", windowDays: 1, why: "items members deleted in the last day, for the deletion notice; the next of the workspace removes older ones" },
+  deletion_notice: { kind: "share", why: "the day's claim of the deletion notice, one row for each workspace that was ever sent one" },
   billing_warning: { kind: "share", why: "removal warnings for workspaces whose payment lapsed" },
   dormant_warning: { kind: "share", why: "warnings before a dormant account is removed, 24 months after its content was (migration 0047)" },
   upload: { kind: "share", why: "uploads open at the moment of the count (each holds its whole manifest); deleted at commit or abort" },

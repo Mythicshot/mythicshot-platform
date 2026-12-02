@@ -65,7 +65,7 @@ import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { linkOrigin } from "./mail.ts";
 import { canMailLinks, isNotNullViolation, mailOf, type Config, type Db, type Deps } from "./ports.ts";
 import { dormantMail, warningMail } from "./removal-mail.ts";
-import { CLOCK_SKEW_MS, CONTENT_REMOVED_SQL, DORMANT_MS, ONE_ACCOUNT_SQL, REMOVALS_PER_DAY, REMOVALS_PER_RUN, SWEEP_ACTOR, anyClockOf, clockOf, dormantClockOf, isBeforeContentRemoved, notDueReason, planOf, removalSwitchedOn, staleCycle, type Clock, type DormantStage, type WarningStage } from "./removal-rules.ts";
+import { CLOCK_SKEW_MS, CONTENT_REMOVED_SQL, DORMANT_MS, ONE_ACCOUNT_SQL, accountRemovalDayOf, contentRemovalDayOf, REMOVALS_PER_DAY, REMOVALS_PER_RUN, SWEEP_ACTOR, anyClockOf, clockOf, dormantClockOf, isBeforeContentRemoved, notDueReason, planOf, removalSwitchedOn, staleCycle, type Clock, type DormantStage, type WarningStage } from "./removal-rules.ts";
 import { DORMANT_WARNINGS_JSON_SQL, WARNINGS_JSON_SQL, emailSha256, warningsOf } from "./removal-store.ts";
 import { clearOldClaims, youngClaims } from "./storage-alert.ts";
 
@@ -248,6 +248,39 @@ const candidateSql = (config: Config, withEnd: boolean) =>
   ` workspace.content_removed_at AS content_removed_at, ${DORMANT_WARNINGS_JSON_SQL} AS dormant_warnings` +
   " FROM workspace LEFT JOIN membership om ON om.workspace_id = workspace.id LEFT JOIN user ou ON ou.id = om.user_id" +
   " WHERE workspace.id = ? ORDER BY om.created_at, ou.id LIMIT 1";
+
+/** The most workspaces the monitor's count of removals past their day reads one by one (overdueRemovalCounts). */
+export const OVERDUE_CHECKED = 5;
+
+/**
+ * For the monitor's kept-past-time check (src/monitor-checks.ts), with BILLING_REMOVAL on: the
+ * workspaces on a clock whose content, or whose account as a whole, is more than `marginMs` past its
+ * removal day, as the policy's two functions say it (contentRemovalDayOf, accountRemovalDayOf). The
+ * sweep's own candidates only (one account, no admin, no allowance set by hand, not the site's), never
+ * one with a removal recorded: a removal in progress, the sweep's content removal among them, is not
+ * late. One query, then one read for each of at most OVERDUE_CHECKED of them, those whose clock ended
+ * first; `more` when the page held more than were read. Only on a database at 0047 or later.
+ */
+export async function overdueRemovalCounts(deps: Deps, marginMs: number): Promise<{ content: number; account: number; more: boolean }> {
+  const now = deps.now();
+  const cut = now - marginMs;
+  const page = await trialEndToo((withEnd) => deps.db.all<{ id: string; ends: number }>(candidatesSql(withEnd), [cut, cut, Number.MIN_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, ""]));
+  let content = 0;
+  let account = 0;
+  for (const { id } of page.slice(0, OVERDUE_CHECKED)) {
+    const c = await trialEndToo((withEnd) => deps.db.first<Candidate>(candidateSql(deps.config, withEnd), [id]));
+    if (c === null || c.removing === 1) continue;
+    const shared = c.alone !== 1;
+    const contentDay = contentRemovalDayOf(c, c.site === 1, now, shared);
+    if (contentDay !== null) {
+      if (contentDay < cut) content += 1;
+      continue;
+    }
+    const accountDay = accountRemovalDayOf(c, c.site === 1, now, shared);
+    if (accountDay !== null && accountDay < cut) account += 1;
+  }
+  return { content, account, more: page.length > OVERDUE_CHECKED };
+}
 
 function emptySummary(billing: boolean, opts: SweepOptions, publicBucket: boolean): SweepSummary {
   return {

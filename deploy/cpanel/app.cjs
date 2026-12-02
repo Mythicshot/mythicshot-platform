@@ -28,7 +28,8 @@
 //
 // The other optional settings are passed on the same way: STORAGE_ALLOWANCE_BYTES (the
 // storage allowance of a workspace, in bytes), INVITE_CONTACT (who to ask for an
-// invite, shown on the sign-in page), DOWNLOAD_URL (the https address of the public
+// invite, shown on the sign-in page), SUPPORT_CONTACT (who an account writes to, named at the
+// end of the notice after many deletions), DOWNLOAD_URL (the https address of the public
 // page the desktop app is downloaded from, linked on the dashboard), HELP_URL (the https address
 // of the site's help page, the Help item of the account menu; a value the app cannot use leaves the
 // menu without it, with one line in the log), HOME_URL (the site's

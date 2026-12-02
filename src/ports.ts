@@ -32,8 +32,12 @@ export interface Db {
 export type StoredFile = { body: ReadableStream<Uint8Array>; size: number; contentType: string; cacheControl: string | null };
 
 export interface FileStore {
-  /** Replaces an existing key. Throws on a key that fails checkKey. */
-  put(key: string, body: Uint8Array, meta: { contentType: string; cacheControl?: string }): Promise<void>;
+  /**
+   * Replaces an existing key. Throws on a key that fails checkKey. `metadata`: custom metadata the
+   * object storage keeps with it (only a deletion receipt has any, src/deletion-receipts.ts); the disk
+   * store keeps none.
+   */
+  put(key: string, body: Uint8Array, meta: { contentType: string; cacheControl?: string; metadata?: Readonly<Record<string, string>> }): Promise<void>;
   get(key: string): Promise<StoredFile | null>;
   /** Deletes exactly these keys. A key that is already gone is not an error. */
   delete(keys: string[]): Promise<void>;
@@ -201,6 +205,13 @@ export type Config = {
    * and leaves out a value it cannot use. Absent or null: no contact is shown.
    */
   inviteContact?: string | null;
+  /**
+   * Who an account writes to when something is wrong with it, from the SUPPORT_CONTACT setting,
+   * trimmed, as written: an email address or an https address, checked like INVITE_CONTACT
+   * (supportContactFrom, src/deletion-notice.ts), a value it cannot use left out. Used only by the
+   * deletion notice's last line. Absent or null: that line names no one.
+   */
+  supportContact?: string | null;
   /**
    * The address of the public page the desktop app is downloaded from, from the
    * DOWNLOAD_URL setting, as downloadUrlSetting (src/https-address.ts) keeps it: a strict

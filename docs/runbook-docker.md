@@ -1331,6 +1331,16 @@ DOWNLOAD_URL=https://downloads.example.com/mythicshot/
 
 **How to tell it worked:** the Account page shows the card "Mythicshot for Windows" with "Open the download page". A value that cannot be used never stops the app: the card is not shown, and `docker compose logs app` has the line `download page: off, because DOWNLOAD_URL is not a usable https address. The site runs; the dashboard shows no download link.` To take the link away, remove the line and recreate the container.
 
+### Who an account writes to
+
+The notice an account's owner gets after many deletions in an hour (see [Notice after many deletions](../README.md#notice-after-many-deletions) in the README) can end with who to write to. Add a line to `.env` with an email address or an `https://` address, then `docker compose up -d` to recreate the container:
+
+```text
+SUPPORT_CONTACT=support@example.com
+```
+
+**How to tell it worked:** the notice's last line ends "…, then write to us: support@example.com". A value that cannot be used never stops the app: the clause is left out.
+
 ### Link to your help page
 
 The account menu under the username at the top right of the dashboard can have a "Help" item that opens your help or FAQ page in a new tab (see [The account menu and the help page](../README.md#the-account-menu-and-the-help-page) in the README). Add a line to `.env` with that page's `https://` address, then recreate the container as above. Both routes hand it on: the direct stack passes the whole `.env`, and the tunnel stack names `HELP_URL` among the settings it passes.
@@ -1422,6 +1432,7 @@ It prints the last rows, oldest first: 20 without `--last`, and at most 1000. Ea
 | `connection_refused` | The account refused a request to connect the app; the subject is the request |
 | `connection_collected` | The app collected the token of a confirmed request, and the token was made; the subject is the token, and the account is the one that confirmed |
 | `connection_mail_not_sent` | The mail telling the confirming account that a computer was connected was not sent; the subject is the token, and the detail names the request and why, such as `{"request":"crq_…","reason":"limit_account"}`: `limit_account` (5 such mails to the account that day), `limit_site` (30 from the site that hour), `no_address` (the account's address cannot be used), or the mail server's word (`connect`, `tls`, `auth`, `refused`, `timeout`) or `failed`. It is not tried again, and the connection itself is not affected |
+| `deletion_notice_not_sent` | The notice to a workspace's owner after many deletions in an hour was not sent; the account is the owner, and the detail says why and how many items were counted, such as `{"reason":"refused","count":20}` (a mail client's word, `failed`, `no_address`, or `limit_site` for the site's 30 an hour). Never an address. Not tried again that day |
 | `token_renamed` | A token of the workspace was renamed; the subject is the token |
 | `token_revoked` | A token of the workspace was revoked; the subject is the token |
 | `token_ended_itself` | A token revoked itself (`DELETE /api/v1/token`, as an app disconnecting sends it); the subject is the token, the account is the one the token belongs to (empty when none is recorded) |

@@ -839,6 +839,9 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
       f.put("storage_mail", "INSERT INTO storage_mail (workspace_id, stage, email_sha256, claimed_at, sent_at) VALUES (?, ?, ?, ?, ?)", [ws, stage, ids.hash(rng), at, at + 2_000]);
       audit(f, rng, ctx, at, { event: "storage_mail_sent", workspaceId: ws, subject: uid, detail: { stage } }, false);
     }
+    // As often, a few items deleted in the last day, and a deletion notice once (src/deletion-notice.ts).
+    for (let i = 0; i < 3; i++) f.put("item_deletion", "INSERT INTO item_deletion (workspace_id, at, kind, item_id, by_token) VALUES (?, ?, 'tour', ?, ?)", [ws, NOW - rng.int(1, 20) * 3_600_000, ids.of(rng, "tour"), i === 0 ? `tok_${"0".repeat(24)}` : null]);
+    f.put("deletion_notice", "INSERT INTO deletion_notice (workspace_id, sent_at) VALUES (?, ?)", [ws, timeIn(rng, created, NOW)]);
   }
 
   // An upload open at the moment of the count, with its manifest and the steps sent so far (src/uploads.ts).

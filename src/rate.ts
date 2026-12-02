@@ -265,6 +265,11 @@ export const LIMITS_SIGNUP = {
  * `accountKey`, and only when the account is not over, for the site under SITE_KEY. Over
  * either: nothing is sent and one audit row says so; the collection is never affected.
  */
+/** The deletion notices (src/deletion-notice.ts): the whole site's in an hour, as many as the connection mails'. Each workspace's own is once a day, by its claim. */
+export const LIMITS_DELETION_MAIL = {
+  mailSite: { bucket: "deletion_mail_site", windowMs: 3_600_000, most: 30 },
+} as const satisfies Record<string, Limit>;
+
 export const LIMITS_CONNECT_MAIL = {
   /** Notices to one account in a day: more computers than one person connects, few enough that a flood stops soon. */
   mailAccountDay: { bucket: "connect_mail_account_day", windowMs: 86_400_000, most: 5 },

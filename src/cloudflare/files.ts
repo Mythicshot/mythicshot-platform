@@ -9,11 +9,11 @@ const DELETE_CHUNK = 1000;
 export class R2FileStore implements FileStore {
   constructor(private readonly bucket: R2Bucket) {}
 
-  async put(key: string, body: Uint8Array, meta: { contentType: string; cacheControl?: string }): Promise<void> {
+  async put(key: string, body: Uint8Array, meta: { contentType: string; cacheControl?: string; metadata?: Readonly<Record<string, string>> }): Promise<void> {
     checkKey(key);
     const httpMetadata: R2HTTPMetadata = { contentType: meta.contentType };
     if (meta.cacheControl !== undefined) httpMetadata.cacheControl = meta.cacheControl;
-    await this.bucket.put(key, body, { httpMetadata });
+    await this.bucket.put(key, body, { httpMetadata, ...(meta.metadata === undefined ? {} : { customMetadata: { ...meta.metadata } }) });
   }
 
   async get(key: string): Promise<StoredFile | null> {

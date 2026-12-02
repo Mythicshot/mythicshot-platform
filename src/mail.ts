@@ -223,6 +223,31 @@ export function connectedMail(to: string, deviceName: string, at: number, origin
   };
 }
 
+/** What a deletion notice says: how many items, from when to when, and how they were signed in (a dashboard sign-in, and each connected computer by its name, null when it has none any more). */
+export type DeletionNotice = { count: number; from: number; until: number; sessions: boolean; computers: (string | null)[] };
+
+/**
+ * The notice to a workspace's owner when many items were deleted from it within an hour
+ * (src/deletion-notice.ts). Words proposed 2026-12-01. It says where to disconnect a computer, as the
+ * connection mail does, and with SUPPORT_CONTACT set, who to write to, last, so no full stop follows it.
+ */
+export function deletionNoticeMail(to: string, n: DeletionNotice, origin: string | null, support: string | null = null, siteName: string = DEFAULT_SITE_NAME): Mail {
+  const name = siteNameOf(siteName);
+  const ways: string[] = [];
+  if (n.sessions) ways.push("a dashboard sign-in");
+  if (n.computers.length === 1) ways.push(n.computers[0] === null ? "a connected computer" : `the connected computer "${lineName(n.computers[0])}"`);
+  else if (n.computers.length > 1) ways.push(`${n.computers.length} connected computers`);
+  const how = ways.length === 0 ? "" : `, from ${ways.join(" and ")}`;
+  // One last line: where Connections is when the site has an address, and who to write to when SUPPORT_CONTACT is set.
+  const connections = isOrigin(origin) ? `Connections (${origin}/connections)` : "Connections";
+  const where = [`If it was not: sign in, open ${connections} and disconnect any computer you do not know${support === null ? "." : `, then write to us: ${support}`}`];
+  return {
+    to,
+    subject: `Many items were deleted from your ${name} account`,
+    text: [`${n.count} items were deleted from your account between ${mailTime(n.from)} and ${mailTime(n.until)}${how}.`, "", "If that was you, nothing needs to be done.", "", ...where, ""].join("\n"),
+  };
+}
+
 /**
  * The link of one invite code: like a sign-in link, the code sits after the `#`, on the
  * page that lets the invited person choose a username: `<origin>/invite#<code>`. The same

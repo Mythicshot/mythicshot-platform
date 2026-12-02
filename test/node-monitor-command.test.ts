@@ -86,6 +86,7 @@ describe("monitor", () => {
       "timer-jobs (urgent): ok, every timer job ran in time",
       "outgoing-mail (urgent): ok, no mail was sent yet",
       "billing-prices (urgent): ok, billing is off",
+      "kept-past-time (urgent): ok, nothing is kept past its time",
       "monitor (urgent): ok, the monitor ran in full",
       "sign-up-digest (info): ok, nothing to report for 22 Nov 2026",
       "Monitor mails sent: 0. Not sent, tried again next run: 0.",

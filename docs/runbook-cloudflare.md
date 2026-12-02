@@ -455,7 +455,7 @@ The Worker has no address, and every request it is sent gets an empty 404, whate
 
 | Binding | Bucket | What the Worker does with it |
 |---|---|---|
-| `LIVE_PRIVATE` | The app's private bucket (`demo-platform-drafts`) | Reads it, and writes to it only a restored key it did not hold, its daily test file `r2-check/safety-test/<date>-private.txt`, and the status file `r2-check/safety-status.json` |
+| `LIVE_PRIVATE` | The app's private bucket (`demo-platform-drafts`) | Reads it, and writes to it only a restored key it did not hold, its daily test file `r2-check/safety-test/<date>-private.txt`, and the status file `r2-check/safety-status.json`; deletes from it only its own test file and the app's deletion receipts it has read (`r2-check/deleted/`, [below](#deletion-receipts)) |
 | `LIVE_PUBLIC` | The app's public bucket (`demo-platform-public`) | Reads it, and writes to it only a restored key it did not hold and its daily test file `r2-check/safety-test/<date>-public.txt` |
 | `COPY` | The copy bucket (`demo-platform-safety`) | Reads and writes it |
 
@@ -466,7 +466,7 @@ Then, from where the last run stopped:
 1. Answers the restore requests (below).
 2. Does the next step of the day's self-test, which proves on the real buckets that a file can be copied and brought back ([below](#the-daily-self-test-and-the-status-file)).
 3. Copies every live object the copy does not hold yet to `private/<key>` or `public/<key>`, streamed, with its content type and cache line, and records the source's etag and size on the copy. A copy is never overwritten: an object whose etag or size no longer matches its copy is counted as `changedKept` and the first copy stays. The app never reuses a key for other bytes in normal use.
-4. For every copy whose live object is gone, writes an empty marker `missing/<side>/<key>`; its own upload time is when the absence was first seen. A live object that is back has its marker removed.
+4. Reads the app's new deletion receipts ([below](#deletion-receipts)). Then, for every copy whose live object is gone, writes an empty marker `missing/<side>/<key>`; its own upload time is when the absence was first seen, and it says `accounted` when a receipt named the file. A live object that is back has its marker removed.
 5. Deletes a copy, then its marker, once the marker is as old as the retention (`SAFETY_RETENTION_DAYS`, 30 by default). A copy is never deleted without such a marker.
 6. Writes the status file `r2-check/safety-status.json` to the private bucket, then logs one line of counts and keeps it as `state/last-run.json` in the copy bucket.
 
@@ -488,9 +488,29 @@ The run decides new markers in batches. A batch that would go over what is left 
 
 A value that cannot be used (a retention outside 1 to 3650 days, a share outside 0 to 100, a cap outside 1 to 100, a floor outside 0 to 1000, a call budget outside 40 to 900, an allowance that is not a date, a `SAFETY_SELF_TEST` other than `on`, `off` or empty) stops every run until it is fixed. The log line names the setting; nothing is read or written, not even the status file, so `state/last-run.json` and `r2-check/safety-status.json` keep the last run that worked, and their `at` grows old.
 
+### Deletion receipts
+
+The app deletes files on purpose all the time: a customer deleting a tour or an item, a publish retiring the pictures it replaced, the clean-ups, an account's removal, a takedown. None of these should hold a side. The Worker cannot read the app's database, so the app tells it through the private bucket. Every delete from either bucket goes first; once it succeeded, its keys are noted. On the Worker the keys of one request, with the work it defers after its answer, are hashed in one pass and written in one receipt at its end; a scheduled run writes one at its end too. The server version gathers a request's or an operation's deletes for a quarter of a second and writes them together, and an admin command writes what is left before it ends. A receipt is `r2-check/deleted/<YYYY-MM-DD>/<time>-<random>.json`, naming the first 16 hexadecimal characters (64 bits) of the SHA-256 of each key, at most 10,000 to a receipt, and at most three receipts a flush (past that, deletes are left unaccounted, with one log line). A receipt of up to 120 keys also carries them in its custom metadata, so the Worker takes it from its listing without reading it. It is written by the store itself, so every code path that deletes a stored file is covered; the server version writes them only with its files on R2 and only while the copy program's install marker `r2-check/safety-private.txt` is there (looked at once an hour at most), so a site without the safety copy collects none. A receipt holds hash prefixes only: no key, no workspace, no address. A delete whose receipt cannot be written, or that crashes before it, is merely unaccounted; a taken-down file is gone at once either way, since the delete never waits for its receipt.
+
+Each run lists up to 1,000 waiting receipts with their metadata, takes every one that carries its prefixes there, and reads the larger ones a few a run (one in eight of `SAFETY_CALL_BUDGET`, 5 by default; a quarter of it while more wait than that), never past half the run's calls, so copying always keeps the other half. While large receipts fill the first page, it keeps calls for the next pages and takes the receipts with metadata there too, and the next run lists on from where this one stopped (`receiptsAfter` in its state), so small receipts behind a long run of large ones are never starved. The app writes a flush of up to 600 keys as receipts of 120, so nearly every receipt carries its metadata. It keeps the prefixes in `state/accounted.json` in the copy bucket for the retention and two days (50,000 at most; past that the oldest days go), and only then deletes the receipts it took, so the next run takes only newer ones, and a run stopped in between takes the same receipts again, which changes nothing. A receipt left unread for 14 days is deleted unread and counted as `receiptsDropped` (also in the status file): its deletes are only unaccounted. With hourly runs and the default budget this keeps up with far more than 1,000 receipts a day.
+
+A missing file whose prefix is kept is **accounted**: it gets its marker, saying `accounted`, even on a held side; the marker never counts against the day's allowance or the cap, and the prefix is forgotten once the marker is made. A prefix is forgotten too when the walk finds its key in the live bucket again (never in the run that read it), so a key that is re-created and lost later without a receipt is unaccounted. To spare hashing every live key, the walk looks only at objects written after the oldest kept day less 17 days (the 14-day drop and a 3-day margin); this needs the app that deletes and re-creates files to keep its clock within a day or two of real time. A missing file without a kept prefix is **unaccounted** and keeps every limit, and the hold, exactly as before receipts existed. Before a batch of unaccounted files holds a side, the run reads the receipts once more. While receipts still wait unread at the end of a run, unaccounted files are left for the next pass, neither marked nor held, for a day at most. A receipt that is not exactly what the app writes (not that name, not that JSON, larger than 256 KB, metadata that is not prefixes) is counted under `receiptsRefused`, deleted, and changes nothing.
+
+Two safeguards keep a deletion on purpose from going unseen or emptying the copy at once, without a hold or a mail (the owner's decision): accounted copies expire at most at their own daily cap, the larger of ten times the side's daily allowance and 5% of its copies, so a large deletion's copies drain over days and releasing a long hold never expires everything in one run (counted as `accountedExpiryDeferred`); and the status file says how many files were accounted today on each side (`accountedToday`), which the next day's digest names in one line, "N files were deleted on purpose from the private side on <day>.", when it is more than the larger of 10% of the side's copies and 500.
+
+Why a receipt cannot be used to make the copy forget files: only the app (its binding or its R2 key) and the operator can write to the private bucket, and whoever can write a receipt there can delete the files themselves. A receipt can do less: it deletes nothing, and an accounted copy waits out the whole retention like every other copy. The worst a forged receipt can do is keep a side from being held for the files it names, which still leaves their copies for the retention, and `accounted` in the log line and the digest's line show it.
+
+The log line counts `accounted` (markers of accounted files, also counted in `newlyMissing`), `receiptsRead`, `receiptsRefused`, `receiptsDropped`, `receiptsFailed` (a listing, read or save of them that failed: never a failed run, since no file is touched), `waitingForReceipts` and `accountedExpiryDeferred`.
+
+Optional, and nothing depends on it: an R2 lifecycle rule on the private bucket deleting objects under `r2-check/deleted/` older than, say, 21 days removes receipts if the Worker is ever switched off for good. The Worker's own 14-day drop does the same while it runs.
+
+**Deploy order.** Update the app first, then the copy Worker. The app's monitor reads both status file versions; a monitor of before reads only version 1, so a new Worker deployed first writes a version-2 file the old monitor cannot read, which it reports as "the status file could not be read" and mails after its second bad read in a row. Deploying the app first never shows that. The app also writes receipts before the new Worker reads them; they wait under `r2-check/deleted/` until it does.
+
+**Existing installs.** Receipts exist only for deletions made after the app was updated. A side held before the update stays held until it is released by hand once, as below; the Worker never releases a hold by itself. When such a release lets a large backlog of markers through, their copies expire after the retention: unaccounted ones at the daily allowance, accounted ones at their own cap, a burst spread over days, never at once.
+
 ### When a side is held
 
-A hold means the Worker saw more files go missing than it is allowed to believe. Do these in order:
+A hold means the Worker saw more files go missing, without a deletion receipt, than it is allowed to believe. Since the app writes a receipt for every file it deletes on purpose, a hold now means files went missing that the app did not delete: a wrong binding, an outage, a key used outside the app, or deletions made before the update that brought receipts. The operator is not mailed for it: the monitor's `safety-copy` check says it as a warning, the Admin page shows it in the scheduled jobs card, and the next day's digest names it once with the number of unaccounted files. The side's copies stay safe meanwhile. If the hold lasts until copies are older than the retention plus 48 hours, the monitor mails "files kept past their time" ([The daily self-test and the status file](#the-daily-self-test-and-the-status-file)). Do these in order:
 
 1. Check the three bindings in `safety/wrangler.deploy.jsonc`: `LIVE_PRIVATE` and `LIVE_PUBLIC` name the app's two buckets exactly as in `wrangler.deploy.jsonc`, and `COPY` the copy bucket.
 2. Compare the number of objects in the live bucket with the copy's side (`private/` or `public/`) in the dashboard. A live bucket with far fewer objects than its copy, without a deletion you know of, means something else is wrong: an outage, a bug in the app, a leaked key. Fix that first and leave the hold in place.
@@ -510,7 +530,7 @@ Without a hold, a missing or damaged `state/run.json` is reported once under `su
 
 ### How long a deleted file stays in the copy
 
-On an install with little to do, where every run is a whole pass, a deleted file's copy is removed after the retention plus about two run intervals: about 30 days and two hours with the defaults. In general it is the retention plus up to two passes, one to find the file missing and one to find its marker old enough, and a pass is several runs when a backlog of new files makes it long; the daily allowance of expiries can add days after a large deletion. While a side is held, or its live bucket lists empty, deleted files stay in the copy until the operator acts.
+On an install with little to do, where every run is a whole pass, a deleted file's copy is removed after the retention plus about two run intervals: about 30 days and two hours with the defaults. In general it is the retention plus up to two passes, one to find the file missing and one to find its marker old enough, and a pass is several runs when a backlog of new files makes it long; the daily allowance of expiries can add days after a large deletion of unaccounted files (accounted ones take no part of it). While a side is held, or its live bucket lists empty, deleted files stay in the copy until the operator acts. Copies of deleted files still there more than 48 hours past the retention are counted per side as `overdue` in the status file, and the monitor mails the operator about them.
 
 ### Calls, and a run stopped part-way
 
@@ -541,11 +561,11 @@ The test's copies are under the bucket lock like every copy. The test deletes it
 
 While the test has something to do, a run keeps 8 calls for it, the restore of its file (5 calls) included, and gives back what it does not use: such a run copies at most 4 files fewer. With hourly runs that is the first five or six runs of the day; after that the test makes no call until the next day. The test never runs in a run refused at the bindings check.
 
-After every run that got past the bindings check, the Worker overwrites `r2-check/safety-status.json` in the private bucket, for the app to read, at a cost of two calls: reading the last one, which carries the count of bad runs over runs that cannot save the state, and writing the new one. A busy run does not write it: the run holding the lease writes it at its end, and a lease left by a stopped run expires within 30 minutes, so the next run writes it, while a busy run's write could land after the holder's and hide its result. A run whose lease was taken over does not write it either. A run refused at the bindings check writes it, as `misconfigured`, only when the copy's sentinel and the private bucket's own install marker were both found right first, so only for a fault in `LIVE_PUBLIC`, with the test records and the counts read from the copy bucket; otherwise it writes nothing anywhere. Its shape:
+After every run that got past the bindings check, the Worker overwrites `r2-check/safety-status.json` in the private bucket, for the app to read, at a cost of two calls: reading the last one, which carries the count of bad runs over runs that cannot save the state, and writing the new one. A busy run does not write it: the run holding the lease writes it at its end, and a lease left by a stopped run expires within 30 minutes, so the next run writes it, while a busy run's write could land after the holder's and hide its result. A run whose lease was taken over does not write it either. A run refused at the bindings check writes it, as `misconfigured`, only when the copy's sentinel and the private bucket's own install marker were both found right first, so only for a fault in `LIVE_PUBLIC`, with the test records and the counts read from the copy bucket; otherwise it writes nothing anywhere. Its shape, version 2 since deletion receipts (the app's monitor still reads version 1, which a Worker of before writes, without the four fields version 2 added):
 
 ```json
 {
-  "v": 1,
+  "v": 2,
   "at": "2026-11-29T06:00:00.000Z",
   "run": {
     "outcome": "ran",
@@ -554,7 +574,13 @@ After every run that got past the bindings check, the Worker overwrites `r2-chec
     "failedRunsInARow": 1,
     "held": ["private"],
     "suspicious": [{ "side": "private", "why": "held" }],
-    "copies": { "private": 123, "public": 45 }
+    "copies": { "private": 123, "public": 45 },
+    "missing": { "private": { "accounted": 40, "unaccounted": 12 }, "public": { "accounted": 3, "unaccounted": 0 } },
+    "holds": { "private": { "since": "2026-11-29T04:00:00.000Z", "files": 12 }, "public": null },
+    "overdue": { "private": 0, "public": 0 },
+    "retentionDays": 30,
+    "accountedToday": { "private": 40, "public": 3 },
+    "receiptsDropped": 0
   },
   "tests": {
     "private": { "day": "2026-11-29", "step": "passed", "at": "2026-11-29T02:00:00.000Z", "lastPassedDay": "2026-11-29" },
@@ -572,18 +598,26 @@ After every run that got past the bindings check, the Worker overwrites `r2-chec
 | `held` (in `run`) | The sides that are held |
 | `suspicious` (in `run`) | Each `suspicious` report of the run, as its side and its reason only |
 | `copies` (in `run`) | Each side's copies as the last finished pass counted them, the test's own left out; `null` until a pass of that side has finished |
+| `missing` (in `run`, version 2) | This run's missing files by side: `accounted` markers made, and `unaccounted` ones marked or held back |
+| `holds` (in `run`, version 2) | Each held side's hold: since when, and how many unaccounted files tripped it (0 for a hold no batch tripped, `unknown` or `unreadable` for a hold whose time is not known); `null` for a side not held |
+| `overdue` (in `run`, version 2) | Copies of deleted files still in the copy more than 48 hours past the retention, by side, held back ones included once their side has been held that long; `null` until a pass of the side has counted them |
+| `retentionDays` (in `run`, version 2) | `SAFETY_RETENTION_DAYS`, for the monitor's words |
+| `accountedToday` (in `run`, version 2) | Accounted markers made on the file's UTC day, by side, for the digest's line on a large deletion on purpose |
+| `receiptsDropped` (in `run`, version 2) | Receipts this run deleted unread after 14 days |
 | `private`, `public` (in `tests`) | The side's latest test: its day, its step (`planted`, `copied`, `restore-requested`, `passed` or `failed`), when the step last changed, `error` only when failed, and the last day it passed (`null` when none is known); `null` as a whole when no test is recorded, such as on a new install, with the test off from the start, or after a lost state. `lastPassedDay` can be the day of a test now `failed`: when a file that is not the test's own was found in its place after the pass |
 
 No key of a file is in it, and an `error` is one of the Worker's own short texts. The app's own access key can write the private bucket, so the file says what the Worker last wrote only as long as nothing else wrote over it.
 
-What to alert on, from the status file:
+What the app's monitor mails the operator about at once, from the status file (the owner's decision of 2026-12-01: only when the copy itself fails):
 
 - `outcome` other than `ran`.
 - `failedRunsInARow` of 3 or more, which also covers `failed` above 0 in three status files in a row.
 - `at` older than 6 hours: runs are not finishing, or a setting stops them (such a run writes nothing).
-- A side in `held` or in `suspicious`.
+- A side in `suspicious` for a reason other than `held` (`empty-live-listing`, `fresh-state`, `side-object-missing`).
 - A test whose `step` is `failed`.
 - A side whose `lastPassedDay` is neither today nor yesterday (UTC).
+
+A side in `held` is no mail: a warning on the `safety-copy` check, a notice on the Admin page and one line in the next day's digest. A side with `overdue` above 0 is mailed as "files kept past their time", once, then at most once a week while it lasts, and not when it clears.
 
 Turning the test off with `SAFETY_SELF_TEST` `"off"` stops every call it makes at once, even in the middle of a day's test, so it can leave behind: the day's live test file, `r2-check/safety-test/<YYYY-MM-DD>-<side>.txt` in either live bucket; a restore request for it, which the ordinary restore step still answers, writing the file back to its live bucket; its answer under `restored/<side>/r2-check/safety-test/`; and the test's copies under `<side>/r2-check/safety-test/`, which nothing deletes while the test is off. All of them are harmless and under `r2-check/`. To remove them by hand, with the date filled in, delete each side's request first, or the next run writes the live file back; then the live files, the answers, and the copies only once they are older than the lock's 30 days:
 
@@ -865,7 +899,7 @@ What that means for the operator's usual tasks:
 | A workspace is over its allowance | Delete tours with Mythicshot or the API (see [The tour API](../README.md#the-tour-api)), or raise or remove the `STORAGE_ALLOWANCE_BYTES` var in `wrangler.deploy.jsonc` and run `npm run setup:cloudflare -- update`, which keeps the var. A workspace's own allowance is set on the dashboard's Admin page, which needs an admin, so it cannot be set here |
 | Read the audit record | It stays empty: everything it records needs an admin or a sign-in |
 
-The var `INVITE_CONTACT`, who to ask for an invite, works here: the sign-in page shows it, and `update` keeps it, as it keeps `SITE_HOST` and `STORAGE_ALLOWANCE_BYTES`. So does the var `DOWNLOAD_URL`, the `https://` address of the page the desktop app is downloaded from, which the dashboard's Account and Connections pages link to: add it by hand to `vars` in `wrangler.deploy.jsonc`, such as `"DOWNLOAD_URL": "https://downloads.example.com/mythicshot/"`, and run `npm run setup:cloudflare -- update`. A value that cannot be used closes nothing: the link is left out, and the Worker's log shows `download page: off, because DOWNLOAD_URL is not a usable https address.` once per instance. The three sign-in lifetimes, `SESSION_MAX_DAYS`, `CONNECTION_IDLE_DAYS` and `CONNECTION_MAX_DAYS`, are kept the same way, each a whole number of days from 1 to 3650 or `"off"`, such as `"CONNECTION_MAX_DAYS": "365"`; a value that cannot be used closes nothing, the default applies and the Worker's log names the setting once per instance. Nobody can sign in on this install in this version, so they change nothing yet, and the setup token is never touched by them. Their meaning is in [Settings](../README.md#settings) in the README.
+The var `INVITE_CONTACT`, who to ask for an invite, works here: the sign-in page shows it, and `update` keeps it; so does `SUPPORT_CONTACT`, who an account writes to, named at the end of the notice after many deletions (an email address or an `https://` address, such as `"SUPPORT_CONTACT": "support@example.com"`; anything else is left out), as it keeps `SITE_HOST` and `STORAGE_ALLOWANCE_BYTES`. So does the var `DOWNLOAD_URL`, the `https://` address of the page the desktop app is downloaded from, which the dashboard's Account and Connections pages link to: add it by hand to `vars` in `wrangler.deploy.jsonc`, such as `"DOWNLOAD_URL": "https://downloads.example.com/mythicshot/"`, and run `npm run setup:cloudflare -- update`. A value that cannot be used closes nothing: the link is left out, and the Worker's log shows `download page: off, because DOWNLOAD_URL is not a usable https address.` once per instance. The three sign-in lifetimes, `SESSION_MAX_DAYS`, `CONNECTION_IDLE_DAYS` and `CONNECTION_MAX_DAYS`, are kept the same way, each a whole number of days from 1 to 3650 or `"off"`, such as `"CONNECTION_MAX_DAYS": "365"`; a value that cannot be used closes nothing, the default applies and the Worker's log names the setting once per instance. Nobody can sign in on this install in this version, so they change nothing yet, and the setup token is never touched by them. Their meaning is in [Settings](../README.md#settings) in the README.
 
 The var `HELP_URL`, the `https://` address of your help or FAQ page, works the same way: the account menu under the username at the top right of the dashboard then has a "Help" item that opens it in a new tab. Add it by hand to `vars` in `wrangler.deploy.jsonc`, such as `"HELP_URL": "https://www.example.com/help/"`, and run `npm run setup:cloudflare -- update`, which keeps it. A value that cannot be used closes nothing: the item is left out, and the Worker's log shows `help page: off, because HELP_URL is not a usable https address.` once per instance.
 

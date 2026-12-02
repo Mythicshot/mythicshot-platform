@@ -1,3 +1,4 @@
+import { flushNodeReceipts } from "../deletion-receipts.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
@@ -177,7 +178,8 @@ async function main(): Promise<void> {
         if ("closeAllConnections" in server) server.closeAllConnections();
       },
     },
-    settle: () => background.settle(),
+    // And the deletion receipts still gathered (src/deletion-receipts.ts), so a stop loses none.
+    settle: () => background.settle().then(() => flushNodeReceipts()),
     // Just before the database: a mail still on its way has had the time up to the
     // deadline, and is then ended with its worker, so the thread cannot outlive the stop.
     ...(typeof closeMail === "function" ? { closeMail: () => closeMail.call(mail.mailer) } : {}),

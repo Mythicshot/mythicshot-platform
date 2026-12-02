@@ -304,7 +304,7 @@ describe("the fill", () => {
     // 69 and 70: open sign-up (src/signup.ts): signup_completed and the new account's signin, one pair per account made, as an accepted invite's pair; rarer than a day's sign-ins, so the profiles need no rate of their own.
     // 71: billing_content_removed (src/account-removal.ts), once per workspace whose content the billing sweep removed, as rare as a removal; scripts/measure-db.ts writes none.
     // 72 and 73: the sweep's own account_enabled at the end of a content removal, and an admin's account_disabled during one (src/account-removal.ts), as rare as the removal; scripts/measure-db.ts writes none.
-    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(74); // +1: connection_refused for the limit's backstop (src/connect.ts), as rare as a race, so no profile rate; +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
+    expect(calls, "the number of auditStatement( calls in src/ changed: review the audit lines scripts/measure-db.ts writes and the profiles' rates, then update this number").toBe(75); // +1: deletion_notice_not_sent (src/deletion-notice.ts), written only when a notice fails, so no profile rate; +1: +1: connection_refused for the limit's backstop (src/connect.ts), as rare as a race, so no profile rate; +1: direct_put_unreadable (src/direct-record.ts), written only for a row hand-written SQL made, so no profile rate
   });
 
   it("deletes and makes again the tours of a share of the workspaces with --churn, and the rows still pass every check", async () => {

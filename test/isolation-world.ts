@@ -470,6 +470,8 @@ async function side(deps: Deps, name: string, base: number, fill: number, admin:
   ]);
   // A low storage mail, as a check records it (migration 0026): the same for it.
   await deps.db.run("INSERT INTO storage_mail (workspace_id, stage, email_sha256, claimed_at, sent_at) VALUES (?, 80, ?, ?, ?)", [workspaceId, "cd".repeat(32), deps.now(), deps.now()]);
+  await deps.db.run("INSERT INTO item_deletion (workspace_id, at, kind, item_id, by_token) VALUES (?, ?, 'tour', ?, NULL)", [workspaceId, deps.now(), `tour_deleted_${workspaceId}`]);
+  await deps.db.run("INSERT INTO deletion_notice (workspace_id, sent_at) VALUES (?, ?)", [workspaceId, deps.now()]);
   // An upload address handed out for the step the open upload still waits for (step 2), as the address
   // request writes it (migration 0034, src/steps-direct.ts): the same for it. The world's deps have no
   // DirectStore, so no file is asked about, and deleting the account takes the row with the workspace.
@@ -575,6 +577,9 @@ export const OWNED: Readonly<Record<string, string>> = {
   dormant_warning: "workspace_id = ?",
   // The low storage mails of a workspace's present fill-up (migration 0026).
   storage_mail: "workspace_id = ?",
+  // The deletion notice (migration 0049): the items its members deleted, and the day's claim.
+  item_deletion: "workspace_id = ?",
+  deletion_notice: "workspace_id = ?",
   // The upload addresses handed out to a workspace's uploads and items (migration 0034, src/direct-record.ts).
   direct_put: "workspace_id = ?",
   signin_method: BY_USER,

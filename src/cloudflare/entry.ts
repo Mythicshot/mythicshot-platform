@@ -1,3 +1,4 @@
+import { BufferedLog, MarkerPresence, ReceiptedDirect, ReceiptedObjects, withReceipts } from "../deletion-receipts.ts";
 import { createApp } from "../app.ts";
 import { billingFromSettings, type BillingSettings } from "../billing-rules.ts";
 import { billingAddressProblem } from "../billing.ts";
@@ -59,7 +60,7 @@ import { WORKER_SMTP_LIMITS, mailCheck, mailFromWorkerEnv, requestMailBound, wor
  * exactly `on` lets an install with the four hand out those addresses (src/media-direct.ts); unset,
  * empty or off is off, and any other value is off with its one line, said once per isolate.
  */
-type WorkerEnv = WorkerMailEnv & Env & { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown; OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HELP_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; DIRECT_UPLOADS?: unknown; EMBEDDING?: unknown; SIGNUP?: unknown; SIGNUP_DAILY_LIMIT?: unknown; SIGNUP_NEXT_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
+type WorkerEnv = WorkerMailEnv & Env & { R2_ACCOUNT_ID?: unknown; R2_PRIVATE_BUCKET?: unknown; R2_ACCESS_KEY_ID?: unknown; R2_SECRET_ACCESS_KEY?: unknown; OPERATOR_MAIL_TO?: unknown; SETUP_CODE?: string; STORAGE_ALLOWANCE_BYTES?: unknown; SITE_HOST?: unknown; INVITE_CONTACT?: unknown; SUPPORT_CONTACT?: unknown; IMG_HOST?: unknown; DOWNLOAD_URL?: unknown; HELP_URL?: unknown; HOME_URL?: unknown; SOURCE_URL?: unknown; CREDIT_LINE?: unknown; DIRECT_UPLOADS?: unknown; EMBEDDING?: unknown; SIGNUP?: unknown; SIGNUP_DAILY_LIMIT?: unknown; SIGNUP_NEXT_URL?: unknown; STRIPE_API_KEY?: unknown; STRIPE_WEBHOOK_SECRET?: unknown; STRIPE_PRICE_ID?: unknown; STRIPE_PUBLISHABLE_KEY?: unknown; STRIPE_PRICE_ID_YEARLY?: unknown; STRIPE_PRICE_ID_PERSONAL?: unknown; AUDIT_KEEP_DAYS?: unknown; AUDIT_TRIM?: unknown; AUDIT_TRIM_ALLOW_DUE?: unknown } & Partial<Record<LifetimeSetting, unknown>>;
 
 /**
  * Who to ask for an invite, from the Worker's var INVITE_CONTACT, trimmed, or null when it
@@ -145,6 +146,8 @@ export function depsFromEnv(
 ): Deps {
   const siteHost = siteHostFromWorkerEnv(env, hosts);
   const inviteContact = inviteContactFromWorkerEnv(env);
+  // Who to write to (the deletion notice), passed on as written: the mail checks it.
+  const supportContact = typeof env.SUPPORT_CONTACT === "string" && env.SUPPORT_CONTACT.trim() !== "" ? env.SUPPORT_CONTACT.trim() : null;
   // A var that is not text, or not a usable address, is left out (downloadUrlSetting).
   const downloadUrl = downloadUrlSetting(env.DOWNLOAD_URL).url;
   // The site's help page: a var that is not text, or not a usable address, is left out (helpUrlSetting).
@@ -169,6 +172,7 @@ export function depsFromEnv(
     ...(storageAllowanceBytes === null ? {} : { storageAllowanceBytes }),
     ...(siteHost === null ? {} : { siteHost }),
     ...(inviteContact === null ? {} : { inviteContact }),
+    ...(supportContact === null ? {} : { supportContact }),
     ...(downloadUrl === null ? {} : { downloadUrl }),
     ...(helpUrl === null ? {} : { helpUrl }),
     ...(homeUrl === null ? {} : { homeUrl }),
@@ -193,28 +197,75 @@ export function depsFromEnv(
   const options = ctx === undefined || mailOptions.boundMs !== undefined ? mailOptions : { ...mailOptions, boundMs: requestMailBound(limits) };
   const mail = mailFromWorkerEnv(env, config, options).mailer;
   const signing = directSigningFromWorkerEnv(env);
-  return {
+  // Every delete is noted for a deletion receipt, written once at the end of the invocation, for the
+  // safety copy (src/deletion-receipts.ts): a request's, with the work it deferred, by the fetch handler
+  // (INVOCATIONS); a run without a context (a scheduled one) by flushReceipts, its logs kept in PENDING_LOGS.
+  const log: BufferedLog = new BufferedLog(new R2FileStore(env.DRAFTS), WORKER_PRESENCE, undefined, ctx === undefined ? () => void PENDING_LOGS.add(log) : undefined);
+  const stores = withReceipts(new R2FileStore(env.DRAFTS), new R2FileStore(env.PUB), log);
+  const deferred = new Set<Promise<unknown>>();
+  const deps: Deps = {
     db: new D1Db(env.DB),
-    drafts: new R2FileStore(env.DRAFTS),
-    pub: new R2FileStore(env.PUB),
+    drafts: stores.drafts,
+    pub: stores.pub,
     config,
     now: () => Date.now(),
     ...(mail === null ? {} : { mail }),
     ...(billing === null ? {} : { stripe: stripeOverFetch(billing.apiKey) }),
     // Uploads straight to the private bucket (Plan 7a): signing only with all four signing settings; images and clips use it (src/media-direct.ts).
-    ...(signing === null ? {} : { direct: new R2DirectStore(env.DRAFTS, signing) }),
+    ...(signing === null ? {} : { direct: new ReceiptedDirect(new R2DirectStore(env.DRAFTS, signing), log) }),
     // Looking at and removing objects under a direct key needs only the binding: always there, so the
     // clean-up and every removal of a handed-out address go on whatever the signing settings say.
-    directObjects: new R2DirectObjects(env.DRAFTS),
+    directObjects: new ReceiptedObjects(new R2DirectObjects(env.DRAFTS), log),
     ...(ctx === undefined
       ? {}
       : {
           defer: (work: Promise<unknown>) => {
-            // What the runtime waits for never rejects, and nothing of a failure is written.
-            ctx.waitUntil(Promise.resolve(work).catch(() => console.error(DEFER_FAILED)));
+            // What the runtime waits for never rejects, and nothing of a failure is written. The
+            // request's one receipt waits for every piece of it (INVOCATIONS).
+            const p: Promise<unknown> = Promise.resolve(work).catch(() => console.error(DEFER_FAILED));
+            deferred.add(p);
+            void p.finally(() => deferred.delete(p));
+            ctx.waitUntil(p);
           },
         }),
   };
+  INVOCATIONS.set(deps, {
+    log,
+    settle: async () => {
+      while (deferred.size > 0) await Promise.all([...deferred]);
+    },
+  });
+  return deps;
+}
+
+/** Each request's deps: its own receipt log, and a wait for the work it deferred (fetch flushes once). */
+const INVOCATIONS = new WeakMap<Deps, { log: BufferedLog; settle: () => Promise<void> }>();
+
+/** Writes the one deletion receipt of a request, once its answer and every piece of work it deferred have ended; never throws. */
+export async function flushRequestReceipts(deps: Deps): Promise<void> {
+  const inv = INVOCATIONS.get(deps);
+  if (inv === undefined) return;
+  try {
+    await inv.settle();
+  } finally {
+    await inv.log.flush();
+  }
+}
+
+/** Whether the safety copy is set up, looked at once an hour at most per isolate (src/deletion-receipts.ts). */
+const WORKER_PRESENCE = new MarkerPresence();
+/** The receipt logs of this isolate's runs without a context (the scheduled ones) not flushed yet. */
+const PENDING_LOGS = new Set<BufferedLog>();
+
+/**
+ * Writes the gathered deletion receipts of the scheduled runs (one per deps that deleted anything);
+ * never throws. A log's keys are pushed before it is added here, so keys noted during a flush wait
+ * for the next one, never lost.
+ */
+export async function flushReceipts(): Promise<void> {
+  const logs = [...PENDING_LOGS];
+  PENDING_LOGS.clear();
+  await Promise.all(logs.map((l) => l.flush()));
 }
 
 /** Whether this isolate has said the line for signing settings that cannot be used. */
@@ -497,7 +548,13 @@ export default {
       return;
     }
     const scheduled = (controller as { scheduledTime?: unknown } | undefined)?.scheduledTime;
-    const r = await scheduledTick(env, typeof scheduled === "number" && Number.isFinite(scheduled) ? scheduled : undefined);
+    let r: Awaited<ReturnType<typeof scheduledTick>>;
+    try {
+      r = await scheduledTick(env, typeof scheduled === "number" && Number.isFinite(scheduled) ? scheduled : undefined);
+    } finally {
+      // What the run deleted, in its deletion receipts (src/deletion-receipts.ts).
+      await flushReceipts();
+    }
     if (!r.ready || r.ran.some((x) => x.outcome === "failed")) throw new Error(TICK_FAILED);
   },
   fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response> {
@@ -610,6 +667,14 @@ export default {
     // With billing on or off, nothing more is asked here: the plans' prices are read from Stripe
     // when a page or a checkout first needs them (src/billing-prices.ts), kept in this isolate's
     // memory a short time, so no request waits on Stripe or fails for it before it is needed.
-    return withBudget(deps, request.method, async (metered) => createApp(metered).fetch(request, env, ctx));
+    // What the request deleted goes in its deletion receipt after the answer (src/deletion-receipts.ts).
+    const answered = withBudget(deps, request.method, async (metered) => createApp(metered).fetch(request, env, ctx));
+    const flush = () => flushRequestReceipts(deps);
+    const flushed = answered.then(flush, flush);
+    if (defers !== undefined) {
+      defers.waitUntil(flushed);
+      return answered;
+    }
+    return flushed.then(() => answered);
   },
 } satisfies ExportedHandler<WorkerEnv>;

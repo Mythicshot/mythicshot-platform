@@ -40,6 +40,7 @@
 // process's environment: app.cjs hands over what the settings file says (RECOVERY_LINKS),
 // and run as its own file the gate is what the environment of process 1 says, which in
 // the container is the app started from the stack's .env.
+import { flushNodeReceipts } from "../deletion-receipts.ts";
 import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +52,8 @@ import { clearStorageClaim, clearStorageClaimLine, storageSweep, storageSweepLin
 import { mediaHousekeeping } from "../media.ts";
 import { replacedHousekeeping } from "../replace.ts";
 import { publishedHousekeeping } from "../go-back.ts";
+import { tourDeletionHousekeeping } from "../tours.ts";
+import { PRUNE_ROWS, pruneItemDeletions } from "../deletion-notice.ts";
 import type { Mailer } from "../mail.ts";
 import { recordingMailer } from "../mail-record.ts";
 import { monitorLines, runMonitor, underRunLock } from "../monitor.ts";
@@ -588,6 +591,15 @@ function auditLine(row: AuditRow): string {
  * them. `out` takes every line the command says.
  */
 export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions = {}): Promise<number> {
+  try {
+    return await runAdminCommand(argv, env, out, opts);
+  } finally {
+    // What the command deleted on R2, in its deletion receipts, before it ends (src/deletion-receipts.ts).
+    await flushNodeReceipts();
+  }
+}
+
+async function runAdminCommand(argv: string[], env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
   const parsed = parseArgs(argv);
   if (parsed === null || parsed.kind === "help") {
     for (const line of usage(usageName(env))) out(line);
@@ -936,6 +948,11 @@ async function storageRun(dryRun: boolean, db: NodeDb, config: Config, env: Node
     } catch {
       console.error("storage sweep: the published files' clean-up could not run; the next run tries again");
     }
+    // Tour deletions their clients left unfinished (src/tours.ts): only files whose rows the member's own
+    // delete already removed. An admin's account removal is never gone on with here: it is reported.
+    await tourDeletionHousekeeping(deps, () => true, 100);
+    // The deletion notice's rows older than a day (src/deletion-notice.ts).
+    for (let i = 0; i < 100; i++) if ((await pruneItemDeletions(deps)) < PRUNE_ROWS) break;
   }
   return { code: 0, counts: storageCounts(summary) };
 }
@@ -1217,7 +1234,7 @@ async function monitorRun(db: NodeDb, config: Config, env: NodeJS.ProcessEnv, ou
   };
   let summary;
   try {
-    summary = await runMonitor(deps, { operatorTo: operator.to, store: fileSettings.mode, interval, unrecordedGate: () => unrecordedGate(root, now()), busyRuns: busyRuns(root) });
+    summary = await runMonitor(deps, { operatorTo: operator.to, store: fileSettings.mode, interval, billingRemoval: removalSwitchedOn(env[REMOVAL_SETTING]), unrecordedGate: () => unrecordedGate(root, now()), busyRuns: busyRuns(root) });
   } catch (err) {
     // A database that refuses writes: the run sent what it could (once, unrecorded) and ends with exit code 1.
     out(isBusy(err) ? SAID.busy : SAID.failed);

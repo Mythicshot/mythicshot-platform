@@ -61,11 +61,15 @@ const TABLES = [
   "connect_key",
   "connect_request",
   "deleted_object",
+  // The deletion notice's claim, one row per workspace (migration 0049, src/deletion-notice.ts).
+  "deletion_notice",
   // The record of handed-out upload addresses (migration 0034, src/direct-record.ts).
   "direct_put",
   "dormant_warning",
   "email_change",
   "invite",
+  // The items its members deleted in the last day, for the deletion notice (migration 0049).
+  "item_deletion",
   // The scheduled jobs (migration 0037, src/jobs.ts): the schedule, each run's record and the tick.
   "job_history",
   // The monitor's own (migration 0028): operator-only, no route reads them.

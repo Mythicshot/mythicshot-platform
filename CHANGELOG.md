@@ -2,6 +2,16 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.113 (2026-12-02)
+
+- Deletion receipts: every deliberate delete of a stored file leaves a small receipt in the private bucket (hashes of the deleted keys, nothing readable), so the safety copy's Worker can tell a deletion that was meant from one that was not. A missing file with a receipt causes no hold. A site without the copy program writes none.
+- The monitor mails the operator about the safety copy only when the copy itself fails, stops reporting or fails its restore test. A held side is shown on the Admin page and once in the digest, no longer as an urgent mail.
+- New check `kept-past-time`: one mail when files, kept versions, retired published files, unfinished removals or accounts are still there more than 48 hours past the time they were to be removed, again at most once a week, and nothing when it clears.
+- The scheduled storage step finishes tour deletions that were abandoned part-way. It leaves a workspace alone while an account removal is pending on it, so an undo keeps working.
+- A notice to a workspace's owner when at least 20 items, or half of what the workspace holds if that is more, are deleted within an hour by its own sign-ins or connected computers: once a day at most, never with mail off. New optional setting `SUPPORT_CONTACT` adds who to write to.
+- The safety copy's Worker (`safety/`) reads the receipts, reports accounted and unaccounted missing files in status file version 2, and lets copies of deliberately deleted files expire at a capped daily rate. Update the app before the Worker.
+- Migration 0049.
+
 ## 0.1.112 (2026-12-02)
 
 - The username at the top right of the dashboard is a menu: "Account", "Help" and "Sign out". "Help" shows when the new optional setting `HELP_URL` names the site's help page.

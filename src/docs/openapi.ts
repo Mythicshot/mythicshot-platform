@@ -1366,8 +1366,9 @@ function schemas(): Record<string, Schema> {
       next: { type: ["string", "null"], pattern: "^[A-Za-z0-9_-]{20,100}$", description: "The cursor to ask for the next page with, as ?after=<cursor>: opaque text, to be sent back as it is. An account deleted since does not cut the list short. null on the last page." },
     }),
     AdminJobs: object(
-      ["ready", "now", "tick_at", "started_at", "jobs"],
+      ["ready", "now", "tick_at", "started_at", "jobs", "notices"],
       {
+        notices: { type: "array", maxItems: 3, items: { type: "string", maxLength: 400 }, description: "What the monitor last found that is no reason for a mail but should be seen, each one sentence to show as text: a held side of the safety copy, files kept past their time, and on a site with billing that BILLING_REMOVAL is off. Empty when there is none, and before the monitor has run." },
         ready: { type: "boolean", description: "false on a site whose database does not have the schedule yet: then jobs is empty." },
         started_at: { type: ["integer", "null"], description: "When an admin started the scheduled jobs, in milliseconds since 1970. null: not yet, and then no job is late or has a next run, and the separate commands still run each job." },
         now: whole("The server's clock as it answered, in milliseconds since 1970: every time below is read against it."),

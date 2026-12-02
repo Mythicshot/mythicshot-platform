@@ -14,6 +14,8 @@
 //   state/run.json           the lease, the position of the current pass, and each side's
 //                            counts for the pass and the day
 //   state/last-run.json      the summary of the last run that held the lease to its end
+//   state/accounted.json     the hashes of the keys the app's deletion receipts named, by side and
+//                            by the UTC day this Worker read them (readReceipts)
 // Each live bucket holds r2-check/safety-<role>.txt, its install marker, with the same id.
 // Everything under private/ and public/ is written exactly once and deleted only by the
 // expiry step, so the operator can lock those two prefixes; the rest is outside the lock. The
@@ -25,8 +27,26 @@
 //   <key>                                   a restored key that was absent, on request
 //   r2-check/safety-test/<day>-<side>.txt   the self-test's file, in each live bucket
 //   r2-check/safety-status.json             the status of the last run, in the private one
+// and the one thing it deletes there besides its own test files: the app's deletion receipts
+// under r2-check/deleted/ (src/deletion-receipts.ts), each once it has kept what it says.
 // The walk passes over everything under r2-check/, so none of these is ever copied by it,
 // marked missing, counted against an allowance or the cap, or held.
+//
+// Deletion receipts. Before the app deletes stored objects it writes a receipt into the private
+// bucket naming the SHA-256 of each key. A run reads the new receipts (readReceipts), keeps those
+// hashes in state/accounted.json for the retention and two days, and deletes the receipts it read,
+// so the next run reads only newer ones: what is left under the prefix is what is unread, so no
+// position needs keeping. A missing file whose hash is kept is ACCOUNTED: its marker says so
+// (`accounted`), it is made even on a held side, and neither it nor its expiry counts against the
+// day's allowance or the cap, so it never holds a side. A missing file without one is UNACCOUNTED
+// and keeps every limit and the hold, as before receipts existed. Before a batch of unaccounted
+// files holds a side, the run reads the receipts once more, so a receipt written while the walk
+// went on is not missed.
+// Trust: only the app and the operator can write to the private bucket, and whoever can write a
+// receipt can delete the files themselves. A receipt never deletes anything, and an accounted copy
+// waits out the whole retention as every other copy does: a forged receipt can at most keep a side
+// from being held, never make the copy forget a file sooner. A receipt that cannot be read, is too
+// large or deviates in any way is counted as refused, deleted, and changes nothing.
 //
 // A run (0) checks that the three bindings are this install's buckets, takes the lease, reads
 // the two sides' hold objects, (1) answers the restore requests, (2) does the next step of the
@@ -106,6 +126,38 @@ const SELF_TEST_DELETES = 3;
 const SELF_TEST_TIDY_KEPT = 7;
 /** The largest status file read back; a larger one is not read. */
 const MAX_STATUS_BYTES = 16_384;
+/** Where the app writes its deletion receipts, in the private live bucket (src/deletion-receipts.ts). */
+export const RECEIPT_PREFIX = "r2-check/deleted/";
+/** A receipt's key, exactly as the app names it. */
+const RECEIPT_KEY = /^r2-check\/deleted\/(\d{4}-\d{2}-\d{2})\/\d{13}-[0-9a-f]{16}\.json$/;
+/** The largest receipt read: 10,000 prefixes and a little more (src/deletion-receipts.ts, RECEIPT_KEYS_AT_MOST). */
+const MAX_RECEIPT_BYTES = 256_000;
+/** The most prefixes one receipt may name. */
+const RECEIPT_KEYS_AT_MOST = 10_000;
+/** The most prefixes a receipt's custom metadata carries (src/deletion-receipts.ts, METADATA_KEYS_AT_MOST). */
+const METADATA_KEYS_AT_MOST = 120;
+/** Receipts listed at once, with their metadata: R2's most. */
+const RECEIPT_LIST = 1000;
+/**
+ * The margin on the live-key bound (forgetKey): days beyond RECEIPT_DROP_DAYS. The bound compares the
+ * live object's upload time, set by the storage, with the day this Worker read a receipt; the app that
+ * deletes and re-creates files must keep a clock within a day or two of real time for it to hold.
+ */
+const LIVE_MARGIN_DAYS = 3;
+/** Calls kept for listing the receipts' next pages while large ones fill the first. */
+const LIST_PAGES_KEPT = 4;
+/** Receipts left unread this long are deleted unread ("dropped"): their deletes are merely unaccounted. */
+export const RECEIPT_DROP_DAYS = 14;
+/** The kept hashes, by side and day. */
+export const ACCOUNTED_KEY = "state/accounted.json";
+/** The characters of each hash kept: 64 bits, so a chance match is out of the question. */
+const HASH_CHARS = 16;
+/** The most hashes kept in all; past it the oldest days go, and their files are merely unaccounted. */
+export const ACCOUNTED_AT_MOST = 50_000;
+/** Days a hash is kept beyond the retention. */
+const ACCOUNTED_EXTRA_DAYS = 2;
+/** How far past the retention a copy of a deleted file may still be there before it counts as overdue. */
+export const OVERDUE_MARGIN_MS = 48 * 60 * 60_000;
 
 export const STATE_KEY = "state/run.json";
 export const LAST_RUN_KEY = "state/last-run.json";
@@ -271,6 +323,16 @@ export type SideState = {
   expiredToday: number;
   /** True once the side's object in hold/ has been written or read: missing after that, the side is held. */
   sideWritten: boolean;
+  /**
+   * Copies of deleted files still there past the retention and OVERDUE_MARGIN_MS: counted by the last
+   * pass that finished the side (null before one), and so far in this pass. Optional: a state written
+   * before them reads as none.
+   */
+  overdueTotal?: number | null;
+  overdueSeen?: number;
+  /** Accounted markers made, and accounted copies expired, on the UTC day `day`. Optional: a state written before them reads as none. */
+  accountedToday?: number;
+  accountedExpiredToday?: number;
 };
 
 /** The lease, the position of the current pass and each side's counts, kept in STATE_KEY. */
@@ -294,6 +356,12 @@ export type RunState = {
    * that side's test again and never makes the rest of the state fresh.
    */
   selfTest?: Record<Side, SideTest>;
+  /** How many hashes state/accounted.json held when last written: 0 or absent, and a run with no receipt to read need not read it. */
+  accountedKept?: number;
+  /** Since when receipts have waited unread at the end of every reading (ms); absent when none waited. */
+  backlogSince?: number;
+  /** The last receipt key the last run's listing reached, while the listing went on past it; absent when it reached the end. */
+  receiptsAfter?: string;
 };
 
 export type TestStep = "planted" | "copied" | "restore-requested" | "passed" | "failed";
@@ -415,6 +483,19 @@ function parseState(text: string): { state: RunState; fresh: boolean } {
   if (ok) {
     const state = s as RunState;
     if (state.failedRunsInARow !== undefined && !count(state.failedRunsInARow)) state.failedRunsInARow = 0;
+    if (state.accountedKept !== undefined && !count(state.accountedKept)) delete state.accountedKept;
+    if (state.backlogSince !== undefined && !count(state.backlogSince)) delete state.backlogSince;
+    if (state.receiptsAfter !== undefined && (typeof state.receiptsAfter !== "string" || !state.receiptsAfter.startsWith(RECEIPT_PREFIX) || state.receiptsAfter.length > 200)) delete state.receiptsAfter;
+    for (const x of SIDES) {
+      const ss = state.sides[x];
+      if (ss.accountedToday !== undefined && !count(ss.accountedToday)) ss.accountedToday = 0;
+      if (ss.accountedExpiredToday !== undefined && !count(ss.accountedExpiredToday)) ss.accountedExpiredToday = 0;
+    }
+    for (const x of SIDES) {
+      const ss = state.sides[x];
+      if (ss.overdueTotal !== undefined && ss.overdueTotal !== null && !count(ss.overdueTotal)) ss.overdueTotal = null;
+      if (ss.overdueSeen !== undefined && !count(ss.overdueSeen)) ss.overdueSeen = 0;
+    }
     if (state.selfTest !== undefined) {
       const t = state.selfTest as unknown as Record<string, unknown> | null;
       state.selfTest = { private: parseTest(t?.private), public: parseTest(t?.public) };
@@ -466,6 +547,19 @@ export type Summary = {
   newlyMissing: number;
   /** New missing markers not made because the side is held. */
   heldBack: number;
+  /** New missing markers of files the app's receipts account for (counted in newlyMissing too). */
+  accounted: number;
+  /** Deletion receipts read and kept, and those refused (unreadable, too large, deviating). */
+  receiptsRead: number;
+  receiptsRefused: number;
+  /** Steps of reading the receipts that failed (a listing, a read, a save): never a failed run, as the files are not touched. */
+  receiptsFailed: number;
+  /** Receipts left unread for RECEIPT_DROP_DAYS, deleted unread: their deletes are unaccounted. */
+  receiptsDropped: number;
+  /** Expiries of accounted copies left for the next day by their own daily cap. */
+  accountedExpiryDeferred: number;
+  /** Missing files without a receipt left for the next pass while receipts still wait to be read: neither marked nor held. */
+  waitingForReceipts: number;
   reappeared: number;
   expired: number;
   /** Copies old enough to expire that wait for the next day's allowance. */
@@ -500,6 +594,13 @@ function emptySummary(at: number): Summary {
     changedKept: 0,
     newlyMissing: 0,
     heldBack: 0,
+    accounted: 0,
+    receiptsRead: 0,
+    receiptsRefused: 0,
+    receiptsFailed: 0,
+    receiptsDropped: 0,
+    accountedExpiryDeferred: 0,
+    waitingForReceipts: 0,
     reappeared: 0,
     expired: 0,
     expiryDeferred: 0,
@@ -647,6 +748,14 @@ type Ctx = {
   /** Calls used when the position was last saved. */
   savedAt: number;
   sides: Record<Side, SideRecord>;
+  /** The kept hashes, once read this run (null before, or when there were no calls for them). */
+  accounted: Accounted | null;
+  /** True once the receipts were read again before a hold. */
+  receiptsRefreshed: boolean;
+  /** True while receipts wait that this run did not read: unaccounted files then wait for the next pass. */
+  receiptBacklog: boolean;
+  /** Missing files this run, by side: markers made for accounted ones, and unaccounted ones marked or held back. */
+  missing: Record<Side, { accounted: number; unaccounted: number }>;
 };
 
 function liveOf(b: Buckets, side: Side): Bucket {
@@ -748,7 +857,7 @@ export async function runSafetyCopy(
     calls.need(CHECK_CALLS);
     const { wrong, privateProven } = await checkBindings(b);
     if (wrong !== null) {
-      if (privateProven) await statusWhenMisconfigured(b, calls, started);
+      if (privateProven) await statusWhenMisconfigured(b, calls, started, settings.retentionDays);
       return { outcome: "misconfigured", setting: wrong, calls: calls.used };
     }
   } catch (e) {
@@ -786,7 +895,7 @@ export async function runSafetyCopy(
     calls.finishCall();
     calls.finishCall();
     const prev = await readStatus(b);
-    await writeStatus(b, { outcome: "error", at: started, finished: false, failed: prev.error === null ? 0 : 1, held: [], suspicious: [], state: seen, failedRunsInARow: streak(seen, prev) + 1 });
+    await writeStatus(b, { outcome: "error", at: started, finished: false, failed: prev.error === null ? 0 : 1, held: [], suspicious: [], state: seen, failedRunsInARow: streak(seen, prev) + 1, retentionDays: settings.retentionDays });
     return { outcome: "error", error, calls: calls.used };
   }
 
@@ -801,6 +910,10 @@ export async function runSafetyCopy(
     leaseEtag,
     savedAt: calls.used,
     sides: { private: { obj: emptySide("private", started), etag: null, writable: true }, public: { obj: emptySide("public", started), etag: null, writable: true } },
+    accounted: null,
+    receiptsRefreshed: false,
+    receiptBacklog: false,
+    missing: { private: { accounted: 0, unaccounted: 0 }, public: { accounted: 0, unaccounted: 0 } },
   };
   let leaseLost = false;
   try {
@@ -845,7 +958,16 @@ export async function runSafetyCopy(
       calls.held -= pool;
     }
     if (pool > 0) await selfTest(ctx, Math.max(0, pool - asked * RESTORE_COST));
+    await readReceipts(ctx);
     await pass(ctx);
+    // The kept prefixes the walk forgot (files marked or found again), saved when a call is left for it.
+    // A save that fails is counted with the receipts' failures and never fails the run (a lost lease does).
+    try {
+      await saveAccounted(ctx);
+    } catch (e) {
+      if (e instanceof LeaseLost) throw e;
+      if (!(e instanceof OutOfCalls)) ctx.s.receiptsFailed++;
+    }
     // Tests only: every reservation freed, so the end's own frees would be second ones.
     if (testing.freeReservationsEarly) calls.held = 0;
   } catch (e) {
@@ -882,7 +1004,8 @@ export async function runSafetyCopy(
     // overwrite the status of the run that took over.
     calls.finishCall();
     const held = SIDES.filter((x) => ctx.sides[x].obj.held !== null);
-    const error = await writeStatus(b, { outcome: "ran", at: started, finished: ctx.s.finished, failed: ctx.s.failed, held, suspicious: ctx.s.suspicious, state, failedRunsInARow: state.failedRunsInARow ?? 0 });
+    const holds = { private: holdFacts(ctx.sides.private.obj.held), public: holdFacts(ctx.sides.public.obj.held) };
+    const error = await writeStatus(b, { outcome: "ran", at: started, finished: ctx.s.finished, failed: ctx.s.failed, held, suspicious: ctx.s.suspicious, state, failedRunsInARow: state.failedRunsInARow ?? 0, missing: ctx.missing, holds, retentionDays: settings.retentionDays, receiptsDropped: ctx.s.receiptsDropped });
     if (error !== null) fail(ctx, { step: "status", error });
     try {
       calls.finishCall();
@@ -902,7 +1025,7 @@ export type TestStatus = { day: string; step: TestStep; at: string; error?: stri
 
 /** r2-check/safety-status.json, rewritten after every run that got past the bindings check (but a busy one). */
 export type Status = {
-  v: 1;
+  v: 2;
   at: string;
   run: {
     outcome: "ran" | "busy" | "misconfigured" | "error";
@@ -913,11 +1036,56 @@ export type Status = {
     /** The suspicious reports, with the side and the reason only (no figures, never a key). */
     suspicious: { side?: Side; why: string }[];
     copies: Record<Side, number | null>;
+    /** v2: missing files this run, by side: accounted ones marked, and unaccounted ones marked or held back. */
+    missing: Record<Side, { accounted: number; unaccounted: number }>;
+    /** v2: each held side's hold: since when, and how many unaccounted files tripped it (0 for a hold no batch tripped). */
+    holds: Record<Side, { since: string; files: number } | null>;
+    /** v2: copies of deleted files still there past the retention and OVERDUE_MARGIN_MS, by side; null before any was counted. */
+    overdue: Record<Side, number | null>;
+    /** v2: SAFETY_RETENTION_DAYS. */
+    retentionDays: number;
+    /** v2: accounted markers made today (UTC) by side, for the digest's line on a large deletion on purpose. */
+    accountedToday: Record<Side, number>;
+    /** v2: receipts this run deleted unread after RECEIPT_DROP_DAYS. */
+    receiptsDropped: number;
   };
   tests: Record<Side, TestStatus>;
 };
 
-export type StatusInput = { outcome: "ran" | "misconfigured" | "error"; at: number; finished: boolean; failed: number; held: Side[]; suspicious: Suspicion[]; state: RunState | null; failedRunsInARow: number };
+export type StatusInput = {
+  outcome: "ran" | "misconfigured" | "error";
+  at: number;
+  finished: boolean;
+  failed: number;
+  held: Side[];
+  suspicious: Suspicion[];
+  state: RunState | null;
+  failedRunsInARow: number;
+  missing?: Record<Side, { accounted: number; unaccounted: number }>;
+  holds?: Record<Side, { since: string; files: number } | null>;
+  /** SAFETY_RETENTION_DAYS, for the overdue counts' words. */
+  retentionDays: number;
+  receiptsDropped?: number;
+};
+
+/** A hold as the status file names it. */
+function holdFacts(h: Hold | null): { since: string; files: number } | null {
+  return h === null ? null : { since: h.since.slice(0, 40), files: h.candidates };
+}
+
+/** A side's accounted markers made on the status file's UTC day. */
+function todayOf(x: StatusInput, side: Side): number {
+  const ss = x.state?.sides[side];
+  return ss !== undefined && ss.day === utcDay(x.at) ? (ss.accountedToday ?? 0) : 0;
+}
+
+/** A side's overdue count for the status file: the larger of the last finished pass's and this pass's so far. */
+function overdueOf(ss: SideState | undefined): number | null {
+  if (ss === undefined) return null;
+  const seen = ss.overdueSeen ?? 0;
+  const total = ss.overdueTotal ?? null;
+  return total === null && seen === 0 ? null : Math.max(total ?? 0, seen);
+}
 
 /** The last status file's outcome and count, or nulls when there is none or it cannot be read. */
 type PrevStatus = { outcome: string | null; count: number; error: string | null };
@@ -965,8 +1133,10 @@ function testStatus(t: SideTest | undefined): TestStatus {
  */
 /** The status file's contents for a run (exported so the app's monitor can test its reader against the real shape). */
 export function statusOf(x: StatusInput): Status {
+  const none = { accounted: 0, unaccounted: 0 };
+  const holdOf = (side: Side) => x.holds?.[side] ?? (x.held.includes(side) ? { since: "unknown", files: 0 } : null);
   return {
-    v: 1,
+    v: 2,
     at: new Date(x.at).toISOString(),
     run: {
       outcome: x.outcome,
@@ -976,6 +1146,12 @@ export function statusOf(x: StatusInput): Status {
       held: x.held,
       suspicious: x.suspicious.map((s) => ("side" in s ? { side: s.side, why: s.why } : { why: s.why })),
       copies: { private: x.state?.sides.private.total ?? null, public: x.state?.sides.public.total ?? null },
+      missing: { private: { ...(x.missing?.private ?? none) }, public: { ...(x.missing?.public ?? none) } },
+      holds: { private: holdOf("private"), public: holdOf("public") },
+      overdue: { private: overdueOf(x.state?.sides.private), public: overdueOf(x.state?.sides.public) },
+      retentionDays: x.retentionDays,
+      accountedToday: { private: todayOf(x, "private"), public: todayOf(x, "public") },
+      receiptsDropped: x.receiptsDropped ?? 0,
     },
     tests: { private: testStatus(x.state?.selfTest?.private), public: testStatus(x.state?.selfTest?.public) },
   };
@@ -997,7 +1173,7 @@ async function writeStatus(b: Buckets, x: StatusInput): Promise<string | null> {
  * private bucket were proven this install's: the state and the two sides' objects read from the
  * copy bucket, nothing written anywhere else, and no failure if any of it cannot be done.
  */
-async function statusWhenMisconfigured(b: Buckets, calls: Calls, at: number): Promise<void> {
+async function statusWhenMisconfigured(b: Buckets, calls: Calls, at: number, retentionDays: number): Promise<void> {
   try {
     calls.need(3);
     const cur = await b.copy.get(STATE_KEY);
@@ -1015,7 +1191,7 @@ async function statusWhenMisconfigured(b: Buckets, calls: Calls, at: number): Pr
     const prev = await readStatus(b);
     // A refused run is a bad run too: a Worker refused every hour must not look healthy. It
     // cannot save the state, so the status file carries the count to the next run.
-    await writeStatus(b, { outcome: "misconfigured", at, finished: false, failed: prev.error === null ? 0 : 1, held, suspicious: held.map((side) => ({ side, why: "held", ...unreadableHold() })), state: st, failedRunsInARow: streak(st, prev) + 1 });
+    await writeStatus(b, { outcome: "misconfigured", at, finished: false, failed: prev.error === null ? 0 : 1, held, suspicious: held.map((side) => ({ side, why: "held", ...unreadableHold() })), state: st, failedRunsInARow: streak(st, prev) + 1, retentionDays });
   } catch {
     // Nothing is written then: the reader finds the status old.
   }
@@ -1199,7 +1375,9 @@ async function pass(ctx: Ctx): Promise<void> {
     if (end === "done") {
       ss.total = ss.seen;
       ss.markersTotal = ss.markersSeen;
+      ss.overdueTotal = ss.overdueSeen ?? 0;
     }
+    ss.overdueSeen = 0;
     ss.seen = 0;
     ss.seenOld = 0;
     ss.markersSeen = 0;
@@ -1219,6 +1397,8 @@ function roll(ctx: Ctx, side: Side): SideState {
     ss.day = today;
     ss.markedToday = 0;
     ss.expiredToday = 0;
+    ss.accountedToday = 0;
+    ss.accountedExpiredToday = 0;
   }
   return ss;
 }
@@ -1235,6 +1415,11 @@ function baseOf(ctx: Ctx, side: Side): number {
 /** How many new markers, and how many expiries, a side may have in one day. */
 function allowance(ctx: Ctx, side: Side): number {
   return Math.max(ctx.settings.minNewMissing, Math.floor((ctx.settings.maxNewMissingPercent * baseOf(ctx, side)) / 100));
+}
+
+/** How many accounted copies may expire in one day: the larger of ten allowances and 5% of the side's copies. */
+function accountedExpiryCap(ctx: Ctx, side: Side): number {
+  return Math.max(10 * allowance(ctx, side), Math.floor((5 * baseOf(ctx, side)) / 100));
 }
 
 /** How many markers, with the copies expired since the last release, a side may have at once. */
@@ -1262,8 +1447,10 @@ function isHeld(ctx: Ctx, side: Side): boolean {
 }
 
 /** A batch of new markers and of expiries found on a side, waiting to be decided. */
-type Expiry = { key: string; copyKey: string; markerKey: string; byRelease: boolean };
-type Batch = { marks: string[]; expiries: Expiry[] };
+type Expiry = { key: string; copyKey: string; markerKey: string; byRelease: boolean; accounted: boolean };
+/** `marks`: unaccounted files for new markers; `accounted`: files the receipts account for. */
+type Batch = { marks: string[]; accounted: string[]; expiries: Expiry[] };
+const emptyBatch = (): Batch => ({ marks: [], accounted: [], expiries: [] });
 
 /**
  * Walks one side from the state's position: "done" at its end, "stopped" when the budget,
@@ -1278,10 +1465,10 @@ async function walkSide(ctx: Ctx, side: Side): Promise<"done" | "stopped" | "sus
   const L = new Listing(live, "", after, false, calls, ignored);
   const C = new Listing(b.copy, `${side}/`, after, true, calls, ignored);
   const M = new Listing(b.copy, `missing/${side}/`, after, true, calls, ignored);
-  let batch: Batch = { marks: [], expiries: [] };
+  let batch: Batch = emptyBatch();
   const retentionMs = settings.retentionDays * DAY_MS;
   let complete = false;
-  const pending = () => batch.marks.length + batch.expiries.length > 0;
+  const pending = () => batch.marks.length + batch.accounted.length + batch.expiries.length > 0;
 
   try {
     if (!timeLeft(ctx)) return "stopped";
@@ -1312,7 +1499,7 @@ async function walkSide(ctx: Ctx, side: Side): Promise<"done" | "stopped" | "sus
       // save the position past it.
       if (calls.used - ctx.savedAt >= CHECKPOINT_CALLS && calls.can(1)) {
         const decided = batch;
-        batch = { marks: [], expiries: [] };
+        batch = emptyBatch();
         const saved = await decide(ctx, side, decided);
         if (!saved) await checkpoint(ctx);
       }
@@ -1330,14 +1517,21 @@ async function walkSide(ctx: Ctx, side: Side): Promise<"done" | "stopped" | "sus
       const held = isHeld(ctx, side);
       const tag = inM?.customMetadata?.released;
       const byRelease = typeof tag === "string" && ctx.sides[side].obj.releaseDays.includes(tag);
+      // A marker made for a file the app's receipts accounted for: it counts against nothing.
+      const markAccounted = inM?.customMetadata?.accounted === "1";
+      const exempt = byRelease || markAccounted;
       const firstSeen = inM === null ? 0 : Math.max(inM.uploaded.getTime(), Date.parse(inM.customMetadata?.["first-seen"] ?? "") || 0);
       // Expiry needs a side that is not held and whose counts come from a whole pass.
       const due = !inL && inC !== null && inM !== null && ctx.now() - firstSeen >= retentionMs && !held && ss.total !== null;
-      const newMark = !inL && inC !== null && inM === null && !held;
+      // A missing file the receipts account for gets its marker even on a held side.
+      const acc = !inL && inC !== null && inM === null ? await isAccounted(ctx, side, key) : false;
+      const newMark = !inL && inC !== null && inM === null && (!held || acc);
       const extra = (newMark || due) && !pending() ? BATCH_CALLS : 0;
       const cost = (inL && !inC ? 2 : 0) + (inL && inM ? 1 : 0) + (newMark ? 1 : 0) + (due ? 2 : 0) + (!inL && !inC && inM ? 1 : 0) + extra;
       if (!calls.can(cost)) break;
       calls.held += extra;
+      // A file found in the live bucket again: a receipt kept for it no longer accounts for a later loss.
+      if (inL && ctx.accounted !== null && ctx.accounted.sets[side].size > 0) await forgetKey(ctx, side, key, { uploaded: inL.uploaded });
       if (inL) {
         if (inC) {
           ss.seen++;
@@ -1355,25 +1549,34 @@ async function walkSide(ctx: Ctx, side: Side): Promise<"done" | "stopped" | "sus
             await b.copy.delete(inM.key);
             s.reappeared++;
           } catch (e) {
-            if (!byRelease) ss.markersSeen++;
+            if (!exempt) ss.markersSeen++;
             fail(ctx, { step: "reappeared", side, key, error: message(e) });
           }
         }
       } else if (inC && !inM) {
         ss.seen++;
         ss.seenOld++;
-        if (held) s.heldBack++;
-        else {
+        if (acc) {
+          calls.held++;
+          batch.accounted.push(key);
+        } else if (held) {
+          s.heldBack++;
+          ctx.missing[side].unaccounted++;
+          // Held back for longer than the retention and the margin: overdue, which the monitor mails.
+          const since = Date.parse(ctx.sides[side].obj.held?.since ?? "");
+          if (Number.isFinite(since) && ctx.now() - since >= retentionMs + OVERDUE_MARGIN_MS) ss.overdueSeen = (ss.overdueSeen ?? 0) + 1;
+        } else {
           calls.held++;
           batch.marks.push(key);
         }
       } else if (inC && inM) {
         ss.seen++;
         ss.seenOld++;
-        if (!byRelease) ss.markersSeen++;
+        if (!exempt) ss.markersSeen++;
+        if (ctx.now() - firstSeen >= retentionMs + OVERDUE_MARGIN_MS) ss.overdueSeen = (ss.overdueSeen ?? 0) + 1;
         if (due) {
           calls.held += 2;
-          batch.expiries.push({ key, copyKey: inC.key, markerKey: inM.key, byRelease });
+          batch.expiries.push({ key, copyKey: inC.key, markerKey: inM.key, byRelease, accounted: markAccounted });
         }
       } else if (inM) {
         try {
@@ -1398,7 +1601,7 @@ async function walkSide(ctx: Ctx, side: Side): Promise<"done" | "stopped" | "sus
   }
 
   const decided = batch;
-  batch = { marks: [], expiries: [] };
+  batch = emptyBatch();
   await decide(ctx, side, decided);
   return complete ? "done" : "stopped";
 }
@@ -1440,7 +1643,7 @@ async function releaseIfDated(ctx: Ctx, side: Side): Promise<void> {
  */
 async function decide(ctx: Ctx, side: Side, batch: Batch): Promise<boolean> {
   const { b, calls, s } = ctx;
-  if (batch.marks.length + batch.expiries.length === 0) return false;
+  if (batch.marks.length + batch.accounted.length + batch.expiries.length === 0) return false;
   calls.release(BATCH_CALLS);
   const ss = roll(ctx, side);
   const rec = ctx.sides[side];
@@ -1451,32 +1654,71 @@ async function decide(ctx: Ctx, side: Side, batch: Batch): Promise<boolean> {
     s.suspicious.push({ side, why: "held", ...rec.obj.held });
     sideChanged = true;
   };
+  // True if `n` unaccounted markers would hold the side now.
+  const trips = (n: number) => {
+    const release = rec.obj.release;
+    if (release !== null && release.day === day) return n > release.left;
+    return n > allowance(ctx, side) - ss.markedToday || counted(ctx, side) + n > cap(ctx, side);
+  };
+
+  // Before unaccounted files hold the side, the receipts written meanwhile are read once more:
+  // a file the app deleted while the walk went on is accounted after all.
+  let accounted = batch.accounted;
+  let unaccounted = batch.marks;
+  if (unaccounted.length > 0 && !isHeld(ctx, side) && trips(unaccounted.length) && !ctx.receiptsRefreshed) {
+    ctx.receiptsRefreshed = true;
+    await readReceipts(ctx);
+    const still: string[] = [];
+    const now: string[] = [];
+    for (const key of unaccounted) ((await isAccounted(ctx, side, key)) ? now : still).push(key);
+    accounted = [...accounted, ...now];
+    unaccounted = still;
+  }
+
+  // Receipts still wait to be read: a file without one now may well have one there. It is left for
+  // the next pass, neither marked nor counted nor holding the side; its copy stays as every copy does.
+  if (unaccounted.length > 0 && ctx.receiptBacklog) {
+    s.waitingForReceipts += unaccounted.length;
+    calls.release(unaccounted.length);
+    unaccounted = [];
+  }
 
   let marks: string[] = [];
   let byRelease = false;
-  const n = batch.marks.length;
+  const n = unaccounted.length;
   if (n > 0 && !isHeld(ctx, side)) {
     const release = rec.obj.release;
     if (release !== null && release.day === day) {
       // On the day of a release, only the release decides: within what it has left, or held.
       if (n <= release.left) {
-        marks = batch.marks;
+        marks = unaccounted;
         byRelease = true;
         release.left -= n;
         sideChanged = true;
       } else hold(n);
-    } else if (n > allowance(ctx, side) - ss.markedToday || counted(ctx, side) + n > cap(ctx, side)) hold(n);
-    else marks = batch.marks;
+    } else if (trips(n)) hold(n);
+    else marks = unaccounted;
   }
-  if (n > marks.length) s.heldBack += n - marks.length;
+  if (n > marks.length) {
+    s.heldBack += n - marks.length;
+    ctx.missing[side].unaccounted += n - marks.length;
+  }
   calls.release(n - marks.length);
 
+  // Expiries: those of accounted files take no part of the day's allowance and never count; the rest as before.
   let expiries: Expiry[] = [];
   if (batch.expiries.length > 0 && !isHeld(ctx, side)) {
     if (counted(ctx, side) > cap(ctx, side)) hold(0);
     else {
-      expiries = batch.expiries.slice(0, Math.max(0, allowance(ctx, side) - ss.expiredToday));
-      s.expiryDeferred += batch.expiries.length - expiries.length;
+      // Accounted copies have a cap of their own, far above the allowance: a mass deletion's copies
+      // drain over days, and releasing a long hold never expires everything at once.
+      const free = batch.expiries.filter((x) => x.accounted);
+      const freeTaken = free.slice(0, Math.max(0, accountedExpiryCap(ctx, side) - (ss.accountedExpiredToday ?? 0)));
+      s.accountedExpiryDeferred += free.length - freeTaken.length;
+      const rest = batch.expiries.filter((x) => !x.accounted);
+      const taken = rest.slice(0, Math.max(0, allowance(ctx, side) - ss.expiredToday));
+      expiries = [...freeTaken, ...taken];
+      s.expiryDeferred += rest.length - taken.length;
     }
   }
   calls.release(2 * (batch.expiries.length - expiries.length));
@@ -1484,8 +1726,9 @@ async function decide(ctx: Ctx, side: Side, batch: Batch): Promise<boolean> {
   // Count first, and save the count.
   ss.markedToday += marks.length;
   if (!byRelease) ss.markersSeen += marks.length;
-  ss.expiredToday += expiries.length;
-  const counting = expiries.filter((x) => !x.byRelease).length;
+  ss.expiredToday += expiries.filter((x) => !x.accounted).length;
+  ss.accountedExpiredToday = (ss.accountedExpiredToday ?? 0) + expiries.filter((x) => x.accounted).length;
+  const counting = expiries.filter((x) => !x.byRelease && !x.accounted).length;
   if (counting > 0) {
     rec.obj.expiredSinceRelease += counting;
     sideChanged = true;
@@ -1494,20 +1737,40 @@ async function decide(ctx: Ctx, side: Side, batch: Batch): Promise<boolean> {
     if (!(await writeSide(ctx, side))) {
       // Not saved: nothing is done, and the side counts as held for the rest of the run.
       if (rec.obj.held === null) rec.obj.held = unreadableHold();
-      calls.release(marks.length + 2 * expiries.length);
+      calls.release(marks.length + accounted.length + 2 * expiries.length);
       return true;
     }
-  } else if (marks.length + expiries.length > 0) await checkpoint(ctx);
+  } else if (marks.length + accounted.length + expiries.length > 0) await checkpoint(ctx);
   else return false;
 
+  const firstSeen = new Date(ctx.now()).toISOString();
+  for (const key of accounted) {
+    try {
+      calls.release(1);
+      const put = await b.copy.put(`missing/${side}/${key}`, new Uint8Array(0), { onlyIf: { etagDoesNotMatch: "*" }, customMetadata: { "first-seen": firstSeen, accounted: "1" } });
+      if (put !== null) {
+        s.newlyMissing++;
+        s.accounted++;
+        ctx.missing[side].accounted++;
+        ss.accountedToday = (ss.accountedToday ?? 0) + 1;
+      }
+      // Its receipt has done its work: a later loss of a file under the same key is unaccounted.
+      await forgetKey(ctx, side, key);
+    } catch (e) {
+      fail(ctx, { step: "mark-missing", side, key, error: message(e) });
+    }
+  }
   for (const key of marks) {
     try {
       calls.release(1);
       // Only if there is no marker yet, so the moment first seen is never moved.
-      const meta: Record<string, string> = { "first-seen": new Date(ctx.now()).toISOString() };
+      const meta: Record<string, string> = { "first-seen": firstSeen };
       if (byRelease) meta.released = day;
       const put = await b.copy.put(`missing/${side}/${key}`, new Uint8Array(0), { onlyIf: { etagDoesNotMatch: "*" }, customMetadata: meta });
-      if (put !== null) s.newlyMissing++;
+      if (put !== null) {
+        s.newlyMissing++;
+        ctx.missing[side].unaccounted++;
+      }
     } catch (e) {
       fail(ctx, { step: "mark-missing", side, key, error: message(e) });
     }
@@ -1515,7 +1778,7 @@ async function decide(ctx: Ctx, side: Side, batch: Batch): Promise<boolean> {
   let undone = 0;
   for (const x of expiries) {
     calls.release(2);
-    if (!(await expireOne(ctx, side, x)) && !x.byRelease) undone++;
+    if (!(await expireOne(ctx, side, x)) && !x.byRelease && !x.accounted) undone++;
   }
   // An expiry that failed comes back out of the count.
   if (undone > 0 && calls.can(2)) {
@@ -1523,6 +1786,303 @@ async function decide(ctx: Ctx, side: Side, batch: Batch): Promise<boolean> {
     await writeSide(ctx, side);
   }
   return true;
+}
+
+// --- Deletion receipts -----------------------------------------------------------------------
+
+/** The kept hashes: by side, the concatenated hashes of each UTC day they were read; the set of them; the object's etag. */
+/** `readThisRun`: the prefixes this run took from receipts, never forgotten in the same run (their files may only now go missing). */
+type Accounted = { days: Record<Side, Record<string, string>>; sets: Record<Side, Set<string>>; removed: Record<Side, Set<string>>; readThisRun: Record<Side, Set<string>>; etag: string | null; changed: boolean };
+
+/** The kept hashes as read, those older than the retention and two days dropped, and at most ACCOUNTED_AT_MOST. Anything unreadable starts empty. */
+function parseAccounted(ctx: Ctx, text: string | null, etag: string | null): Accounted {
+  const out: Accounted = { days: { private: {}, public: {} }, sets: { private: new Set(), public: new Set() }, removed: { private: new Set(), public: new Set() }, readThisRun: { private: new Set(), public: new Set() }, etag, changed: false };
+  if (text === null) return out;
+  const oldest = utcDay(ctx.now() - (ctx.settings.retentionDays + ACCOUNTED_EXTRA_DAYS) * DAY_MS);
+  try {
+    const v = JSON.parse(text) as { v?: unknown; days?: Record<string, Record<string, unknown>> } | null;
+    if (v === null || typeof v !== "object" || v.v !== 1 || typeof v.days !== "object" || v.days === null) throw new Error("not understood");
+    for (const side of SIDES) {
+      const d = v.days[side];
+      if (d === undefined || d === null || typeof d !== "object") continue;
+      for (const [day, hashes] of Object.entries(d)) {
+        if (!isUtcDate(day) || typeof hashes !== "string" || hashes.length % HASH_CHARS !== 0 || !/^[0-9a-f]*$/.test(hashes)) {
+          out.changed = true;
+          continue;
+        }
+        if (day < oldest) out.changed = true;
+        else out.days[side][day] = hashes;
+      }
+    }
+  } catch {
+    out.changed = true;
+    out.days = { private: {}, public: {} };
+  }
+  capAccounted(out);
+  for (const side of SIDES) for (const hashes of Object.values(out.days[side])) for (let i = 0; i < hashes.length; i += HASH_CHARS) out.sets[side].add(hashes.slice(i, i + HASH_CHARS));
+  return out;
+}
+
+/** Drops the oldest days (of either side) until at most ACCOUNTED_AT_MOST hashes are kept. */
+function capAccounted(a: Accounted): void {
+  const all = () => SIDES.reduce((n, side) => n + Object.values(a.days[side]).reduce((m, h) => m + h.length / HASH_CHARS, 0), 0);
+  let total = all();
+  while (total > ACCOUNTED_AT_MOST) {
+    const oldest = SIDES.flatMap((side) => Object.keys(a.days[side]).map((day) => ({ side, day }))).sort((x, y) => (x.day < y.day ? -1 : x.day > y.day ? 1 : 0))[0];
+    const hashes = a.days[oldest.side][oldest.day];
+    const over = total - ACCOUNTED_AT_MOST;
+    const dropped = hashes.length / HASH_CHARS <= over ? hashes : hashes.slice(0, over * HASH_CHARS);
+    if (hashes.length / HASH_CHARS <= over) delete a.days[oldest.side][oldest.day];
+    else a.days[oldest.side][oldest.day] = hashes.slice(over * HASH_CHARS);
+    // The set goes with the days: a prefix dropped here accounts for nothing any more.
+    for (let i = 0; i < dropped.length; i += HASH_CHARS) a.sets[oldest.side].delete(dropped.slice(i, i + HASH_CHARS));
+    a.changed = true;
+    total = all();
+  }
+}
+
+/** True if the receipts read so far account for this missing key of `side`. */
+async function isAccounted(ctx: Ctx, side: Side, key: string): Promise<boolean> {
+  const set = ctx.accounted?.sets[side];
+  if (set === undefined || set.size === 0) return false;
+  return set.has((await sha256Hex(key)).slice(0, HASH_CHARS));
+}
+
+/** Prefixes run together, as a receipt's metadata carries them: the list, or null for anything else. */
+function prefixesOf(v: unknown): string[] | null {
+  if (v === undefined) return [];
+  if (typeof v !== "string" || v.length % HASH_CHARS !== 0 || v.length > METADATA_KEYS_AT_MOST * HASH_CHARS || !/^[0-9a-f]*$/.test(v)) return null;
+  const out: string[] = [];
+  for (let i = 0; i < v.length; i += HASH_CHARS) out.push(v.slice(i, i + HASH_CHARS));
+  return out;
+}
+
+/** A receipt's prefixes by side from its listing's custom metadata, or null when it carries none (it is read instead) or deviates. */
+function receiptFromMetadata(obj: R2Object): Record<Side, string[]> | null {
+  const m = obj.customMetadata;
+  if (m === undefined || Object.keys(m).length === 0 || !Object.keys(m).every((k) => k === "p" || k === "q")) return null;
+  const p = prefixesOf(m.p);
+  const q = prefixesOf(m.q);
+  if (p === null || q === null || p.length + q.length === 0) return null;
+  return { private: p, public: q };
+}
+
+/** A receipt's prefixes by side, read from its body, or null for anything that deviates from what the app writes. */
+async function receiptOf(key: string, o: R2ObjectBody): Promise<Record<Side, string[]> | null> {
+  if (!RECEIPT_KEY.test(key) || o.size > MAX_RECEIPT_BYTES) {
+    await drain(o.body);
+    return null;
+  }
+  try {
+    const v = JSON.parse(await o.text()) as Record<string, unknown> | null;
+    if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
+    if (Object.keys(v).sort().join(",") !== "at,private,public,v" || v.v !== 1 || typeof v.at !== "string" || v.at.length > 40) return null;
+    const hashes = (x: unknown) => Array.isArray(x) && x.every((h) => typeof h === "string" && /^[0-9a-f]{16}$/.test(h));
+    if (!hashes(v.private) || !hashes(v.public)) return null;
+    const p = v.private as string[];
+    const q = v.public as string[];
+    if (p.length + q.length === 0 || p.length + q.length > RECEIPT_KEYS_AT_MOST) return null;
+    return { private: p, public: q };
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps a receipt's prefixes under today's date. */
+function keep(a: Accounted, day: string, r: Record<Side, string[]>): void {
+  for (const side of SIDES) {
+    const fresh = [...new Set(r[side].filter((h) => !a.sets[side].has(h)))];
+    for (const h of r[side]) a.readThisRun[side].add(h);
+    for (const h of fresh) {
+      a.sets[side].add(h);
+      a.removed[side].delete(h);
+    }
+    if (fresh.length > 0) {
+      a.days[side][day] = (a.days[side][day] ?? "") + fresh.join("");
+      a.changed = true;
+    }
+  }
+}
+
+/**
+ * Forgets a kept prefix: its file got its accounted marker, or was found in the live bucket again
+ * (`uploaded`, the live object's time). Never one taken this run. A live key is hashed only when it
+ * could match: its side keeps prefixes, and its object was written after the oldest kept day less
+ * RECEIPT_DROP_DAYS and a day. A key whose receipt is kept was deleted at most RECEIPT_DROP_DAYS before
+ * its receipt was read (older receipts are dropped unread), so a re-created object is younger than
+ * that; an older live object was never deleted since and cannot match. So a stable site hashes only its
+ * newest objects in a pass, and none at all while nothing is kept.
+ */
+async function forgetKey(ctx: Ctx, side: Side, key: string, live?: { uploaded: Date }): Promise<void> {
+  const a = ctx.accounted;
+  if (a === null || a.sets[side].size === 0) return;
+  if (live !== undefined) {
+    const days = Object.keys(a.days[side]).sort();
+    const oldest = days.length === 0 ? Number.POSITIVE_INFINITY : Date.parse(`${days[0]}T00:00:00Z`) - (RECEIPT_DROP_DAYS + LIVE_MARGIN_DAYS) * DAY_MS;
+    if (live.uploaded.getTime() < oldest) return;
+  }
+  const h = (await sha256Hex(key)).slice(0, HASH_CHARS);
+  // Only a live sighting spares a prefix read this run (its file may only now be going); a marker made for it always forgets it.
+  if (live !== undefined && a.readThisRun[side].has(h)) return;
+  if (!a.sets[side].delete(h)) return;
+  a.removed[side].add(h);
+  a.changed = true;
+}
+
+/**
+ * Saves the kept prefixes when they changed, with a write that only succeeds if nobody wrote them
+ * since they were read. Throws LeaseLost when someone did; false when there was no call for it.
+ */
+async function saveAccounted(ctx: Ctx): Promise<boolean> {
+  const a = ctx.accounted;
+  if (a === null || !a.changed) return true;
+  if (!ctx.calls.can(1)) return false;
+  for (const side of SIDES) {
+    if (a.removed[side].size === 0) continue;
+    for (const [day, hashes] of Object.entries(a.days[side])) {
+      let kept = "";
+      for (let i = 0; i < hashes.length; i += HASH_CHARS) {
+        const h = hashes.slice(i, i + HASH_CHARS);
+        if (!a.removed[side].has(h)) kept += h;
+      }
+      if (kept === "") delete a.days[side][day];
+      else a.days[side][day] = kept;
+    }
+    a.removed[side].clear();
+  }
+  capAccounted(a);
+  ctx.calls.need(1);
+  const put = await ctx.b.copy.put(ACCOUNTED_KEY, JSON.stringify({ v: 1, days: a.days }), {
+    onlyIf: a.etag === null ? { etagDoesNotMatch: "*" } : { etagMatches: a.etag },
+    httpMetadata: { contentType: "application/json" },
+  });
+  // Written by someone else meanwhile: this run is not the one in charge; the receipts stay.
+  if (put === null) throw new LeaseLost();
+  a.etag = put.etag;
+  a.changed = false;
+  ctx.state.accountedKept = a.sets.private.size + a.sets.public.size;
+  return true;
+}
+
+/**
+ * Reads the kept prefixes (once a run), then lists the receipts waiting under RECEIPT_PREFIX, oldest
+ * first, with their custom metadata: a receipt that carries its prefixes there is taken from the
+ * listing; one too large for that is read, a few a run (more while a backlog waits). Receipts unread
+ * for RECEIPT_DROP_DAYS are deleted unread ("dropped"): their deletes are merely unaccounted. Saves
+ * the kept prefixes, and only then deletes the receipts it took (refused ones too), so a run stopped
+ * in between takes them again, which changes nothing. Never throws but LeaseLost.
+ */
+async function readReceipts(ctx: Ctx): Promise<void> {
+  const { b, calls, s } = ctx;
+  const load = ctx.accounted === null ? 1 : 0;
+  // The listing, the kept prefixes, the save and the delete.
+  if (!calls.can(load + 3) || !timeLeft(ctx)) return;
+  try {
+    calls.need(1);
+    const page = await b.livePrivate.list({ prefix: RECEIPT_PREFIX, limit: RECEIPT_LIST, include: ["customMetadata"] });
+    // The kept prefixes, read once a run, and only when there is something to keep or to look up.
+    if (ctx.accounted === null) {
+      if (page.objects.length === 0 && !((ctx.state.accountedKept ?? 1) > 0)) return;
+      calls.need(1);
+      const o = await b.copy.get(ACCOUNTED_KEY);
+      ctx.accounted = parseAccounted(ctx, o === null ? null : await o.text(), o?.etag ?? null);
+      if (!ctx.accounted.changed) ctx.state.accountedKept = ctx.accounted.sets.private.size + ctx.accounted.sets.public.size;
+    }
+    const a = ctx.accounted;
+    const done: string[] = [];
+    const day = today(ctx);
+    const oldest = utcDay(ctx.now() - RECEIPT_DROP_DAYS * DAY_MS);
+    const toRead: string[] = [];
+    for (const obj of page.objects) {
+      const named = RECEIPT_KEY.exec(obj.key);
+      if (named !== null && named[1] < oldest) {
+        s.receiptsDropped++;
+        done.push(obj.key);
+        continue;
+      }
+      const r = named === null ? null : receiptFromMetadata(obj);
+      if (r !== null) {
+        s.receiptsRead++;
+        keep(a, day, r);
+        done.push(obj.key);
+      } else toRead.push(obj.key);
+    }
+    // Receipts read one by one: an eighth of the budget a run, a quarter while more wait than that, and
+    // never past half the run's calls, so the copying always keeps the other half.
+    const base = Math.max(1, Math.floor(ctx.settings.callBudget / 8));
+    const reads = page.truncated || toRead.length > base ? Math.max(base, Math.floor(ctx.settings.callBudget / 4)) : base;
+    const half = Math.floor(ctx.settings.callBudget / 2);
+    // While the listing goes on past this page, calls are kept for its next pages (LIST_PAGES_KEPT), so
+    // the metadata receipts behind a run of large ones are still taken.
+    const keepForPages = page.truncated ? LIST_PAGES_KEPT : 0;
+    let read = 0;
+    for (const key of toRead) {
+      if (read >= reads || !calls.can(3) || calls.used + 3 + keepForPages > half) break;
+      calls.need(1);
+      read++;
+      const got = await b.livePrivate.get(key);
+      done.push(key);
+      if (got === null) continue;
+      const r = await receiptOf(key, got);
+      if (r === null) {
+        s.receiptsRefused++;
+        continue;
+      }
+      s.receiptsRead++;
+      keep(a, day, r);
+    }
+    // Large receipts that wait never hold up the small ones behind them: while the listing goes on and
+    // half the run's calls are not spent, its next pages are listed and their metadata receipts taken;
+    // the large ones there wait for later runs.
+    // Where the last run's listing stopped (`receiptsAfter`): the next pages start there, so over runs
+    // the listing reaches the end of the queue however many large receipts wait at its start.
+    let cursor = page.truncated ? page.cursor : undefined;
+    const lastOfPage = page.objects.at(-1)?.key ?? "";
+    let after = cursor !== undefined && typeof ctx.state.receiptsAfter === "string" && ctx.state.receiptsAfter > lastOfPage ? ctx.state.receiptsAfter : undefined;
+    let lastListed = lastOfPage;
+    let more = false;
+    for (let pages = 0; cursor !== undefined && pages < LIST_PAGES_KEPT * 2 && calls.can(3) && calls.used + 3 <= half; pages++) {
+      calls.need(1);
+      const next = await b.livePrivate.list(after !== undefined ? { prefix: RECEIPT_PREFIX, limit: RECEIPT_LIST, include: ["customMetadata"], startAfter: after } : { prefix: RECEIPT_PREFIX, limit: RECEIPT_LIST, include: ["customMetadata"], cursor });
+      after = undefined;
+      lastListed = next.objects.at(-1)?.key ?? lastListed;
+      for (const obj of next.objects) {
+        const named = RECEIPT_KEY.exec(obj.key);
+        if (named !== null && named[1] < oldest) {
+          s.receiptsDropped++;
+          done.push(obj.key);
+          continue;
+        }
+        const r = named === null ? null : receiptFromMetadata(obj);
+        if (r === null) {
+          more = true;
+          continue;
+        }
+        s.receiptsRead++;
+        keep(a, day, r);
+        done.push(obj.key);
+      }
+      cursor = next.truncated ? next.cursor : undefined;
+    }
+    // The listing's position moves on only once what it took is saved.
+    if (await saveAccounted(ctx)) {
+      if (cursor === undefined) delete ctx.state.receiptsAfter;
+      else ctx.state.receiptsAfter = lastListed;
+    }
+    // More than this run took: unaccounted files wait (decide), for a day at most, so receipts that
+    // come faster than the runs take them never keep a real loss from holding the side.
+    const backlog = cursor !== undefined || more || read < toRead.length;
+    if (!backlog) delete ctx.state.backlogSince;
+    else ctx.state.backlogSince ??= ctx.now();
+    ctx.receiptBacklog = backlog && ctx.now() - (ctx.state.backlogSince ?? 0) < DAY_MS;
+    for (let i = 0; i < done.length && calls.can(1); i += 1000) {
+      calls.need(1);
+      await b.livePrivate.delete(done.slice(i, i + 1000));
+    }
+  } catch (e) {
+    if (e instanceof LeaseLost) throw e;
+    if (!(e instanceof OutOfCalls)) s.receiptsFailed++;
+  }
 }
 
 async function listOrFail(bucket: Bucket, options: R2ListOptions): Promise<R2Objects> {
@@ -1584,7 +2144,7 @@ async function expireOne(ctx: Ctx, side: Side, x: Expiry): Promise<boolean> {
     fail(ctx, { step: "expire", side, key: x.key, error: message(e) });
     return false;
   }
-  if (!x.byRelease) {
+  if (!x.byRelease && !x.accounted) {
     ss.markersSeen = Math.max(0, ss.markersSeen - 1);
     ss.expiredThisPass++;
   }
