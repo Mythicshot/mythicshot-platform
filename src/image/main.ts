@@ -211,7 +211,7 @@ function refresh(): void {
   for (const b of all("#ie-rail [data-tool]:not(.ie-later)")) setOn(b, b.dataset.tool === tool);
   for (const s of all(".ie-c-stroke")) {
     (s.firstElementChild as HTMLElement).style.background = cs.stroke;
-    pickerShows(cs.stroke);
+    pickerShows(s, cs.stroke);
   }
   for (const f of all<HTMLInputElement>(".ie-c-fill")) {
     if (f.type === "checkbox") f.checked = cs.fill !== null;
@@ -219,7 +219,10 @@ function refresh(): void {
   }
   for (const s of all(".ie-c-fillc")) {
     s.hidden = cs.fill === null;
-    if (cs.fill !== null) (s.firstElementChild as HTMLElement).style.background = cs.fill;
+    if (cs.fill !== null) {
+      (s.firstElementChild as HTMLElement).style.background = cs.fill;
+      pickerShows(s, cs.fill);
+    } else if (pickerOpenFor(s)) closePicker(false);
   }
   for (const s of all<HTMLInputElement>(".ie-c-shadow")) {
     if (s.type === "checkbox") s.checked = cs.shadow;
@@ -295,6 +298,9 @@ function setTool(t: ToolId): void {
 /** A style change to the selected item (one undo step per burst of changes), or to the tool's next items. */
 function setStyle(patch: Partial<Style>): void {
   const it = selItem();
+  const now = it?.style ?? styles[tool];
+  // A change that changes nothing (a value typed back as it was) is no undo step.
+  if ((Object.keys(patch) as (keyof Style)[]).every((k) => patch[k] === now[k])) return refresh();
   if (it !== null) {
     const key = `style:${it.id}`;
     const now = Date.now();
@@ -404,6 +410,15 @@ function toPic(e: { clientX: number; clientY: number }): Point {
   return { x: (e.clientX - r.left) / z, y: (e.clientY - r.top) / z };
 }
 
+/** Keeps a drag's pointer on `el` past its edges; a pointer the browser no longer knows (lifted at that moment) is left alone. */
+function capture(el: Element, pointerId: number): void {
+  try {
+    el.setPointerCapture(pointerId);
+  } catch {
+    // The drag still works while the pointer stays over the element.
+  }
+}
+
 function startMove(it: Item, p: Point): void {
   sel = it.id;
   drag = { mode: "move", h: -1, start: p, orig: clone(it), moved: false };
@@ -417,7 +432,7 @@ function onDown(e: PointerEvent): void {
   }
   const p = toPic(e);
   const z = zoom();
-  pic().setPointerCapture(e.pointerId);
+  capture(pic(), e.pointerId);
   const hi = handleAt(selItem(), p, 6 / z);
   if (hi >= 0) {
     drag = { mode: "handle", h: hi, start: p, orig: clone(selItem()!), moved: false };
@@ -537,7 +552,7 @@ function initDragValue(el: HTMLInputElement): void {
     if (!el.readOnly) return;
     e.preventDefault();
     el.focus();
-    el.setPointerCapture(e.pointerId);
+    capture(el, e.pointerId);
     const x0 = e.clientX;
     const v0 = curStyle()[prop];
     let movedAway = false;
@@ -872,13 +887,17 @@ function wire(): void {
       return;
     }
     const t = e.target as HTMLElement;
+    const k = e.key.toLowerCase();
+    // Ctrl+S saves wherever the focus is (typing a text included), as on the desktop, never the browser's own Save page.
+    if ((e.ctrlKey || e.metaKey) && k === "s" && !e.altKey) {
+      e.preventDefault();
+      return openSave();
+    }
     const typing = t.tagName === "TEXTAREA" || t.tagName === "SELECT" || (t instanceof HTMLInputElement && !t.readOnly && t.type !== "checkbox");
     if (typing || $("ie-picker").contains(t)) return;
-    const k = e.key.toLowerCase();
     if (e.ctrlKey || e.metaKey) {
       if (k === "z" && !e.shiftKey) undo();
       else if (k === "y" || (k === "z" && e.shiftKey)) redo();
-      else if (k === "s") openSave();
       else return;
       e.preventDefault();
       return;

@@ -68,13 +68,22 @@ function wire(): void {
     open.hsv = { ...open.hsv, s: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), v: Math.min(1, Math.max(0, 1 - (e.clientY - r.top) / r.height)) };
     emit();
   };
+  let held = false;
   sv.addEventListener("pointerdown", (e) => {
-    sv.setPointerCapture(e.pointerId);
+    held = true;
+    try {
+      sv.setPointerCapture(e.pointerId);
+    } catch {
+      // A pointer the browser no longer knows: the square still follows it while it is over it.
+    }
     at(e);
   });
   sv.addEventListener("pointermove", (e) => {
-    if (sv.hasPointerCapture(e.pointerId)) at(e);
+    if (held) at(e);
   });
+  const release = () => (held = false);
+  sv.addEventListener("pointerup", release);
+  sv.addEventListener("pointercancel", release);
   sv.addEventListener("keydown", (e) => {
     if (open === null) return;
     const step = e.shiftKey ? 0.1 : 0.02;
@@ -161,9 +170,9 @@ export function closePicker(refocus: boolean): void {
   if (refocus) anchor.focus();
 }
 
-/** Shows `hex` in an open picker (an Undo changed the colour under it). */
-export function pickerShows(hex: string): void {
-  if (open === null) return;
+/** Shows `hex` in the picker when it is open under `anchor` (an Undo, or another selection, changed the colour under it). */
+export function pickerShows(anchor: HTMLElement, hex: string): void {
+  if (open === null || open.anchor !== anchor) return;
   const c = parseHex(hex);
   if (c === null) return;
   const now = toHex(hsvToRgb(open.hsv, open.a));
