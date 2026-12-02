@@ -11,7 +11,7 @@ import { ANNOTATION_FONT_PATH, ANNOTATION_LICENCE_PATH, IMAGE_FILES, IMAGE_SCRIP
 import { IMAGE_WORDS, imageEditorCsp, imageEditorHtml } from "../src/dash/image-editor.ts";
 import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_HINT, TOOL_LABEL, notYet } from "../src/image/words.ts";
 import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_MAX_SIDE, imageType, maxBytesFor, previewSize, saveEncodings } from "../src/image/save-rules.ts";
-import { sourceNow } from "../src/source-now.ts";
+import { readSource, sourceNow, stillSource } from "../src/source-now.ts";
 import { TOOLS } from "../src/draw/tools.ts";
 import { IMAGES_JS } from "../src/dash/media.ts";
 import { DEFAULT_MEDIA_LIMITS, PART_BYTES, PREVIEW_RULE } from "../src/media.ts";
@@ -254,6 +254,26 @@ describe("Save as a new image, from the image as it is now", () => {
     expect(sourceNow(opened, { last_replace: null, access: "me", title: null })).toEqual({ ok: true, access: "me", title: null });
     expect(sourceNow(opened, { last_replace: ID("5"), access: "public", title: "A" })).toEqual({ ok: false });
     expect(sourceNow({ last_replace: ID("5") }, { last_replace: ID("5"), access: "public", title: "A" }).ok).toBe(true);
+  });
+});
+
+describe("reading the item again before a new one is sent (both editors)", () => {
+  it("maps every answer to its reason, and a rejection or a timeout to failed", async () => {
+    const item = { last_replace: null, access: "public", title: "A" };
+    expect(await readSource(async () => ({ status: 200, data: item }))).toEqual({ ok: true, item });
+    expect(await readSource(async () => ({ status: 401, data: { error: "unauthorized" } }))).toEqual({ ok: false, reason: "signed_out" });
+    expect(await readSource(async () => ({ status: 403, data: { error: "terms_required" } }))).toEqual({ ok: false, reason: "terms" });
+    expect(await readSource(async () => ({ status: 404, data: { error: "not_found" } }))).toEqual({ ok: false, reason: "gone" });
+    for (const a of [{ status: 403, data: { error: "forbidden" } }, { status: 500, data: null }, { status: 0, data: null }, { status: 200, data: null }]) expect(await readSource(async () => a), JSON.stringify(a)).toEqual({ ok: false, reason: "failed" });
+    expect(await readSource(() => Promise.reject(new TypeError("network")))).toEqual({ ok: false, reason: "failed" });
+  });
+
+  it("right before the commit: still the version opened, and never narrowed below the access chosen", () => {
+    const opened = { last_replace: null };
+    expect(stillSource(opened, "public", { last_replace: null, access: "public", title: "A" })).toBe(true);
+    expect(stillSource(opened, "public", { last_replace: null, access: "people", title: "A" })).toBe(false);
+    expect(stillSource(opened, "me", { last_replace: null, access: "public", title: "A" })).toBe(true);
+    expect(stillSource(opened, "me", { last_replace: ID("2"), access: "me", title: "A" })).toBe(false);
   });
 });
 

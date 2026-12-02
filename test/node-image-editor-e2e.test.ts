@@ -397,6 +397,16 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
         for (let i = 0; i < 300 && (await ev<string>(`document.getElementById("ie-msg").textContent`)) === "Saving…"; i++) await wait(100);
       };
       await fresh();
+      // (0) "Save as a new image" while the site's terms wait for agreement (the re-read answers 403 terms_required):
+      // the terms line, nothing created, the page not sent away and usable again.
+      const itemsBefore = (await send(deps, "GET", "/api/v1/media?kind=image", { token: a.token })).json.items.length as number;
+      await ev(`(__key("r"), __drag(100, 300, 200, 400), window.__fetch3 = window.fetch, window.fetch = (u, i) => (String(u).endsWith("/api/v1/media/${id}") && (!i || !i.method || i.method === "GET")) ? Promise.resolve(new Response(JSON.stringify({ error: "terms_required", detail: "agree" }), { status: 403, headers: { "content-type": "application/json" } })) : window.__fetch3(u, i), true)`);
+      await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=new]").click(), true)`);
+      await waitIdle();
+      expect(await ev<string>(`document.getElementById("ie-msg").textContent`)).toMatch(/– The site's terms have changed and wait for your agreement, so the new picture was not saved\. Reload the page to read them\.$/);
+      expect((await send(deps, "GET", "/api/v1/media?kind=image", { token: a.token })).json.items.length).toBe(itemsBefore);
+      expect(await ev<{ path: string; save: boolean }>(`({ path: location.pathname, save: !document.getElementById("ie-save").disabled })`)).toEqual({ path: `/images/${id}/edit`, save: true });
+      await ev(`(window.fetch = window.__fetch3, true)`);
       // (1) The picture to show once saved cannot be made: nothing is sent, the image keeps its file, and the line says so.
       let before1 = await lastNow();
       await ev(`(__key("b"), __drag(100, 100, 300, 200), window.__cib = window.createImageBitmap, window.createImageBitmap = () => Promise.reject(new Error("out of memory")), true)`);

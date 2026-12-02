@@ -390,4 +390,22 @@ describe("sending the image editor's new picture", () => {
       expect(t.log.some((l) => l.startsWith("DELETE")), inp.kind).toBe(false);
     }
   });
+
+  it("asks its pre-commit check after every part: a reason stops the run before the commit and gives it up; null commits", async () => {
+    for (const inp of [input("new"), image("new", null)]) {
+      const s = site();
+      const r = await upload(s.api, inp, { ...fast, beforeCommit: async () => "changed" });
+      expect(r, inp.kind).toMatchObject({ ok: false, reason: "changed" });
+      expect(s.log.some((l) => l.endsWith("/commit")), inp.kind).toBe(false);
+      expect(s.leftovers(), inp.kind).toBe(0);
+      const t = site();
+      let asked = 0;
+      expect((await upload(t.api, inp, { ...fast, beforeCommit: async () => (asked++, null) })).ok, inp.kind).toBe(true);
+      expect(asked).toBe(1);
+      // A check that throws counts as a failure, never as a pass.
+      const u = site();
+      expect(await upload(u.api, inp, { ...fast, beforeCommit: () => Promise.reject(new TypeError("network")) }), inp.kind).toMatchObject({ ok: false, reason: "failed" });
+      expect(u.leftovers()).toBe(0);
+    }
+  });
 });

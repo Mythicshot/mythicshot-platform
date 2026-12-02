@@ -71,6 +71,11 @@ export type UploadOptions = {
   progress?: (sent: number, total: number) => void;
   /** Called once the commit is about to be sent: from then on the run cannot be cancelled. */
   committing?: () => void;
+  /**
+   * Asked once, right before the commit, after every part is sent: a reason to stop (the run is given
+   * up, as for any refusal) or null to commit. "Save as a new …" reads the item again here.
+   */
+  beforeCommit?: () => Promise<UploadFailure | null>;
   /** Called with the id of what this run created, as soon as it exists: the page gives it up if the tab is closed mid-run. */
   created?: (id: string) => void;
   /** Waits between tries (tests pass one that does not wait). */
@@ -188,6 +193,15 @@ export async function upload(api: Api, input: UploadInput, opts: UploadOptions =
     if (cancelled()) return stop("cancelled");
   }
 
+  if (opts.beforeCommit !== undefined) {
+    let why: UploadFailure | null;
+    try {
+      why = await opts.beforeCommit();
+    } catch {
+      why = "failed";
+    }
+    if (why !== null) return stop(why);
+  }
   opts.committing?.();
   let done: Answer | null = null;
   for (let i = 0; i < TRIES; i++) {

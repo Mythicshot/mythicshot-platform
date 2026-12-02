@@ -15,3 +15,33 @@ export function sourceNow(opened: Pick<SourceFields, "last_replace">, now: Sourc
   if ((now.last_replace ?? null) !== (opened.last_replace ?? null)) return { ok: false };
   return { ok: true, access: now.access === "public" ? "public" : "me", title: now.title };
 }
+
+/** An answer of the dashboard's request helper. */
+type Answer = { status: number; data: unknown };
+
+/**
+ * The item read again for a "Save as a new …" (once before the new file is sent, once right before its
+ * commit): the item, or why there is none to use. Signed out and the terms waiting are their own
+ * reasons; no item is "gone"; any other answer, or none at all (a rejection, a timeout), is "failed".
+ * The caller sends nothing in every case but the first.
+ */
+export async function readSource(get: () => Promise<Answer>): Promise<{ ok: true; item: SourceFields } | { ok: false; reason: "signed_out" | "terms" | "gone" | "failed" }> {
+  let a: Answer;
+  try {
+    a = await get();
+  } catch {
+    return { ok: false, reason: "failed" };
+  }
+  const code = a.data !== null && typeof a.data === "object" ? (a.data as { error?: unknown }).error : undefined;
+  if (a.status === 401) return { ok: false, reason: "signed_out" };
+  if (a.status === 403 && code === "terms_required") return { ok: false, reason: "terms" };
+  if (a.status === 404) return { ok: false, reason: "gone" };
+  if (a.status !== 200 || a.data === null || typeof a.data !== "object") return { ok: false, reason: "failed" };
+  return { ok: true, item: a.data as SourceFields };
+}
+
+/** Right before a new item's commit: still the version opened, and no narrower than the access chosen for it. */
+export function stillSource(opened: Pick<SourceFields, "last_replace">, chosenAccess: string, now: SourceFields): boolean {
+  const src = sourceNow(opened, now);
+  return src.ok && (chosenAccess !== "public" || src.access === "public");
+}

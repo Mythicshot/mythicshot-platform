@@ -42,7 +42,7 @@ import { upload, type Api } from "../clip/upload.ts";
 import { closePicker, openPicker, pickerOpenFor, pickerShows } from "./picker.ts";
 import { readItemFile } from "./read-file.ts";
 import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_QUALITIES, imageType, maxBytesFor, mimeOf, previewSize, saveEncodings, type ItemView } from "./save-rules.ts";
-import { sourceNow } from "../source-now.ts";
+import { readSource, sourceNow, stillSource } from "../source-now.ts";
 import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_LABEL, notYet } from "./words.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
@@ -841,25 +841,41 @@ async function save(mode: "replace" | "new"): Promise<void> {
     // and its title as it is now.
     let access = opened.access;
     let title = opened.title;
+    const api: Api = (method, path, body) => Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold" });
+    const readNow = () => readSource(() => api("GET", `/api/v1/media/${opened.id}`));
     if (mode === "new") {
-      const now = await Dash.api("GET", `/api/v1/media/${opened.id}`);
-      if (now.status === 401) {
-        busy = false;
-        drop();
-        return Dash.signedOut();
+      const now = await readNow();
+      if (!now.ok) {
+        if (now.reason === "signed_out") {
+          busy = false;
+          drop();
+          return Dash.signedOut();
+        }
+        return finish(SEND_FAILED[now.reason]);
       }
-      if (now.status === 404) return finish(SEND_FAILED.gone);
-      if (now.status !== 200 || now.data === null || typeof now.data !== "object") return finish(SEND_FAILED.failed);
-      const src = sourceNow(opened, now.data as ItemView);
+      const src = sourceNow(opened, now.item);
       if (!src.ok) return finish(SEND_FAILED.changed);
       access = src.access;
       title = src.title;
     }
-    const api: Api = (method, path, body) => Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold" });
+    const chosen = access;
     result = await upload(
       api,
       { mode, kind: "image", contentType: made.mime, itemId: opened.id, title, access, stamped: opened.stamped === true, file: made.blob, preview, width: W, height: H, durationMs: null, ifLastReplace: opened.last_replace ?? null },
-      { created: (rid) => leftover.created(rid), committing: () => leftover.done() },
+      {
+        created: (rid) => leftover.created(rid),
+        committing: () => leftover.done(),
+        // A new image: read once more right before its commit, so one changed or narrowed meanwhile makes none.
+        ...(mode === "new"
+          ? {
+              beforeCommit: async () => {
+                const now = await readNow();
+                if (!now.ok) return now.reason;
+                return stillSource(opened, chosen, now.item) ? null : ("changed" as const);
+              },
+            }
+          : {}),
+      },
     );
     leftover.done();
   } catch {

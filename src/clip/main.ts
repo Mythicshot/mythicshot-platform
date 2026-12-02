@@ -8,7 +8,7 @@ import { canSave, changed, cutOut, editProblem, endHere, frameAt, itemMode, sour
 import { chooseBitrate, estimatedBytes } from "./encode-rules.ts";
 import { noEdits, outputDuration, outputRate, outputSize, sourceRate, type Edits } from "./plan.ts";
 import { upload, type Api, type UploadFailure } from "./upload.ts";
-import { sourceNow } from "../source-now.ts";
+import { readSource, sourceNow, stillSource } from "../source-now.ts";
 import { EDIT_PROBLEM, MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, PROBLEM, SEND_FAILED, TEXT, UNSUPPORTED } from "./words.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
@@ -51,6 +51,8 @@ let worker: Worker | null = null;
 let sourceNo = 0;
 /** While a replaced clip is read back: no save may start (its file and version are about to change). */
 let reloading = false;
+/** Ends a grip being dragged on the track, keeping where it is (one undo step); set by wire(). */
+let endTrackDrag: () => void = () => {};
 /**
  * A replace was saved but the clip could not be read back: the page holds the old clip under an item
  * that is no longer current, so nothing may be saved or edited from it (TEXT.replacedNotLoaded) until
@@ -145,7 +147,10 @@ function openInWorker(blob: Blob): Promise<void> {
       resolve();
     };
     const timer = setTimeout(() => {
+      // No answer: nothing of the clip opened before is kept (its length and bounds are not this one's).
       w.removeEventListener("message", on);
+      info = null;
+      problem = undefined;
       resolve();
     }, PROBE_MS);
     w.addEventListener("message", on);
@@ -459,6 +464,7 @@ function wire(): void {
     before = null;
     apply(after);
   };
+  endTrackDrag = drop;
   track.addEventListener("pointerup", drop);
   track.addEventListener("pointercancel", drop);
   document.addEventListener("keydown", (e) => {
@@ -595,6 +601,8 @@ async function make(mode: "replace" | "new"): Promise<void> {
   if (item === null || file === null || locked() || info === null || !canSave({ support, problem, edits, duration: duration(), busy, rate: rate(), width: info.width, height: info.height })) return;
   // The clip this run is made from, held for the whole run: its id, version, title, who may view it and its stamp go
   // with the upload, whatever the page reads meanwhile, and the worker's result must name the same source.
+  // A grip still being dragged ends here, so the edit list cannot change after the clip is asked for.
+  endTrackDrag();
   const source = item;
   const sourceFile = file;
   const fromNo = sourceNo;
@@ -622,6 +630,9 @@ async function make(mode: "replace" | "new"): Promise<void> {
     else say(MAKE_FAILED[made.failed]);
     return;
   }
+  // Made. From here a Cancel stops the run before anything is created or committed (it never ends the worker,
+  // which stays ready for the next run).
+  phase = "send";
   // Made from another source than this run's (the clip was opened again meanwhile): dropped, nothing is sent.
   if (made.source !== fromNo || sourceNo !== fromNo || file !== sourceFile) {
     finish();
@@ -633,31 +644,49 @@ async function make(mode: "replace" | "new"): Promise<void> {
   // as they are now, never wider.
   let title = source.title;
   let access = source.access;
+  const api: Api = (method, path, body) => Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold" });
+  const readNow = () => readSource(() => api("GET", `/api/v1/media/${source.id}`));
   if (mode === "new") {
-    const now = await Dash.api("GET", `/api/v1/media/${source.id}`);
-    if (now.status === 401) {
+    const now = await readNow();
+    if (!now.ok && now.reason === "signed_out") {
       finish();
       return Dash.signedOut();
     }
-    const fail = (line: string) => {
+    let line: string | null = !now.ok ? SEND_FAILED[now.reason] : null;
+    if (now.ok) {
+      const src = sourceNow(source, now.item);
+      if (!src.ok) line = SEND_FAILED.changed;
+      else {
+        title = src.title;
+        access = src.access;
+      }
+    }
+    if (line !== null) {
       finish();
-      say(line);
-    };
-    if (now.status === 404) return fail(SEND_FAILED.gone);
-    if (now.status !== 200 || now.data === null || typeof now.data !== "object") return fail(SEND_FAILED.failed);
-    const src = sourceNow(source, now.data as ItemView);
-    if (!src.ok) return fail(SEND_FAILED.changed);
-    title = src.title;
-    access = src.access;
+      return say(line);
+    }
   }
-  phase = "send";
-  const api: Api = (method, path, body) => Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold" });
+  // Cancelled while the clip was read again: nothing is sent.
+  if (cancelAsked) {
+    finish();
+    return say(TEXT.cancelled, undefined, true);
+  }
   const result = await upload(
     api,
     { mode, kind: "clip", contentType: "video/mp4", itemId: source.id, title, access, stamped: source.stamped === true, file: new Blob([made.mp4], { type: "video/mp4" }), ifLastReplace: source.last_replace ?? null, preview: new Blob([made.preview], { type: "image/jpeg" }), width: made.width, height: made.height, durationMs: made.durationMs },
     {
       cancelled: () => cancelAsked,
       created: (rid) => (createdId = rid),
+      // A new clip: read once more right before its commit, so one changed or narrowed meanwhile makes none.
+      ...(mode === "new"
+        ? {
+            beforeCommit: async (): Promise<UploadFailure | null> => {
+              const now = await readNow();
+              if (!now.ok) return now.reason;
+              return stillSource(source, access, now.item) ? null : "changed";
+            },
+          }
+        : {}),
       progress: (sent, total) => progress(total > 0 ? sent / total : 0, TEXT.uploading + Math.floor((total > 0 ? sent / total : 0) * 100) + (mode === "replace" ? TEXT.uploadReplace : TEXT.uploadSave)),
       committing: () => {
         // From the commit on, the clip may already be saved (a new clip online, a replace swapped in): never given up by leaving the page.
