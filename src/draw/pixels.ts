@@ -76,8 +76,9 @@ export function boxBlurAlpha(buf: Uint8ClampedArray, w: number, h: number, r: nu
 
 /**
  * A cache of drawn layers (an item's shadow) held to a total of pixels: a layer larger than the whole
- * budget is made and never kept, and adding one past the budget drops the oldest first. Keyed by what
- * the layer looks like, never where it is drawn, so moving an item reuses its layer.
+ * budget is never kept (the caller still draws it), and adding one past the budget drops the least
+ * recently used first. Its caller keys it by what the layer looks like, never where it is drawn, so
+ * moving an item reuses its layer.
  */
 export class PixelCache<T> {
   private map = new Map<string, { value: T; pixels: number }>();
@@ -120,12 +121,12 @@ export class PixelCache<T> {
 }
 
 /**
- * The most pixels a picture may have to be edited in the browser: its canvas, the canvas Save draws
- * into and the shadow layers each hold up to this many, four bytes each. A larger picture is refused
- * at load with a plain line, never edited with parts missing.
+ * The most pixels a picture may have to be edited in the browser: its canvas and the canvas Save draws
+ * into hold this many, four bytes each, and a shadow layer at most this and a border of its reach
+ * (shadowRect). A larger picture is refused at load with a plain line, never edited with parts missing.
  */
 export const PICTURE_BUDGET = 36_000_000;
-/** The shadow layers kept at once, in pixels: one layer of the largest picture always fits (shadowRect). */
+/** The shadow layers kept at once, in pixels: the largest layer of a picture within PICTURE_BUDGET always fits (test/draw-model.test.ts). */
 export const SHADOW_CACHE_PIXELS = 40_000_000;
 
 /**

@@ -21,6 +21,8 @@ type Fault = {
   commitDead?: boolean;
   /** Reading the item fails with no answer. */
   readDead?: boolean;
+  /** Reading the item answers 500 every time. */
+  readFails?: boolean;
   /** Another replace is swapped in right after ours. */
   overtaken?: boolean;
   /** The commit takes effect, then answers 500 this many times (every try of a run). */
@@ -104,10 +106,11 @@ function site(fault: Fault = {}) {
         failsAfter--;
         return err(500, "internal");
       }
-      return ok(200, u.replaces !== null ? { id: ITEM, last_replace: id } : { id });
+      return ok(200, u.replaces !== null ? { id: ITEM, last_replace: item.last_replace } : { id });
     }
     if (method === "GET" && (m = /^\/api\/v1\/media\/(med_\w+)$/.exec(path))) {
       if (fault.readDead) throw new TypeError("network");
+      if (fault.readFails) return err(500, "internal");
       if (m[1] === ITEM) return ok(200, { id: ITEM, state: item.state, last_replace: item.last_replace });
       const u = uploads.get(m[1]);
       return u ? ok(200, { id: m[1], state: u.online ? "online" : "uploading" }) : err(404, "not_found");
@@ -139,13 +142,13 @@ const input = (mode: "replace" | "new", bytes = 2 * PART_SIZE + 123, access = "p
 const fast = { sleep: () => Promise.resolve() };
 
 describe("sending the new clip", () => {
-  it("a replace: create, every part through the site in 2 MB parts, the preview, the commit, then the item read back", async () => {
+  it("a replace: create, every part through the site in 2 MB parts, the preview, the commit, whose answer names this replace as the item's last", async () => {
     const s = site();
     const sent: number[] = [];
     let committing = 0;
     const r = await upload(s.api, input("replace"), { ...fast, progress: (n) => sent.push(n), committing: () => committing++ });
     expect(r).toEqual({ ok: true, id: ITEM, replaced: expect.stringMatching(/^med_[0-9a-f]{24}$/) });
-    expect(s.log).toEqual(["POST /api/v1/media/:item/replace", "PUT /api/v1/media/:new/parts/0", "PUT /api/v1/media/:new/parts/1", "PUT /api/v1/media/:new/parts/2", "PUT /api/v1/media/:new/preview", "POST /api/v1/media/:new/commit", "GET /api/v1/media/:item"]);
+    expect(s.log).toEqual(["POST /api/v1/media/:item/replace", "PUT /api/v1/media/:new/parts/0", "PUT /api/v1/media/:new/parts/1", "PUT /api/v1/media/:new/parts/2", "PUT /api/v1/media/:new/preview", "POST /api/v1/media/:new/commit"]);
     expect(sent).toEqual([0, PART_SIZE, 2 * PART_SIZE, 2 * PART_SIZE + 123]);
     expect([committing, s.leftovers(), s.item.last_replace]).toEqual([1, 0, `med_${"1".padStart(24, "0")}`]);
     expect(PART_SIZE).toBe(PART_BYTES);
@@ -328,12 +331,12 @@ describe("sending the image editor's new picture", () => {
     durationMs: null,
   });
 
-  it("a replace without a preview: the parts, the commit and the item read back, and no preview sent", async () => {
+  it("a replace without a preview: the parts and the commit, which names it, and no preview sent", async () => {
     const s = site();
     const bodies: unknown[] = [];
     const api: Api = (method, path, body) => (bodies.push(body), s.api(method, path, body));
     expect(await upload(api, image("replace", null), fast)).toEqual({ ok: true, id: ITEM, replaced: expect.stringMatching(/^med_[0-9a-f]{24}$/) });
-    expect(s.log).toEqual(["POST /api/v1/media/:item/replace", "PUT /api/v1/media/:new/parts/0", "PUT /api/v1/media/:new/parts/1", "POST /api/v1/media/:new/commit", "GET /api/v1/media/:item"]);
+    expect(s.log).toEqual(["POST /api/v1/media/:item/replace", "PUT /api/v1/media/:new/parts/0", "PUT /api/v1/media/:new/parts/1", "POST /api/v1/media/:new/commit"]);
     expect(bodies[0]).toEqual({ content_type: "image/png", bytes: PART_SIZE + 77, width: 1600, height: 1000, stamped: true });
   });
 
@@ -375,5 +378,16 @@ describe("sending the image editor's new picture", () => {
     expect(r).toEqual({ ok: true, id: `med_${"1".padStart(24, "0")}` });
     expect(s.log.some((l) => l.startsWith("DELETE"))).toBe(false);
     expect([...s.uploads.values()][0].online).toBe(true);
+  });
+
+  it("for a clip and for an image: a commit that answered 200 naming this replace is the outcome, whatever the read after it; a commit with no answer and a failing read is not known, never failed", async () => {
+    for (const inp of [input("replace"), image("replace", null)]) {
+      const s = site({ readFails: true });
+      expect(await upload(s.api, inp, fast), inp.kind).toEqual({ ok: true, id: ITEM, replaced: `med_${"1".padStart(24, "0")}` });
+      expect(s.log.some((l) => l.startsWith("DELETE")), inp.kind).toBe(false);
+      const t = site({ commitDead: true, readFails: true });
+      expect(await upload(t.api, inp, fast), inp.kind).toMatchObject({ ok: false, reason: "unconfirmed" });
+      expect(t.log.some((l) => l.startsWith("DELETE")), inp.kind).toBe(false);
+    }
   });
 });

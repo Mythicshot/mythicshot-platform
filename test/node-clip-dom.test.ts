@@ -123,7 +123,7 @@ async function settle(n = 20) {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 }
 
-function page(o: { access?: string; file?: (round: number, headers: Record<string, string>) => FileAnswer; api?: (method: string, path: string) => Answer | Promise<Answer> | null } = {}) {
+function page(o: { access?: string; item?: () => Record<string, unknown>; file?: (round: number, headers: Record<string, string>) => FileAnswer; api?: (method: string, path: string, body?: unknown) => Answer | Promise<Answer> | null } = {}) {
   FakeWorker.all = [];
   const doc = new Doc();
   doc.getElementById("ce").dataset = { maxBytes: "52428800", restrictedMaxBytes: "70000000" };
@@ -133,7 +133,7 @@ function page(o: { access?: string; file?: (round: number, headers: Record<strin
   doc.getElementById("ce-scale").value = "1";
   doc.getElementById("ce-play").textContent = "Play";
   const win = new Node0();
-  const calls = { signedOut: 0, api: [] as string[], fetch: [] as Record<string, string>[] };
+  const calls = { signedOut: 0, api: [] as string[], bodies: [] as unknown[], fetch: [] as Record<string, string>[] };
   let round = 0;
   const fileAnswer: (round: number, headers: Record<string, string>) => FileAnswer = o.file ?? (() => ({ status: 200, headers: { etag: '"e1"' }, bytes: 4_000_000 }));
   const fetch = async (_url: string, init: { headers: Record<string, string> }) => {
@@ -144,11 +144,12 @@ function page(o: { access?: string; file?: (round: number, headers: Record<strin
   const item = { id: ID, kind: "clip", content_type: "video/mp4", title: "Clip", bytes: 4_000_000, width: 1280, height: 720, duration_ms: 10_000, access: o.access ?? "public", stamped: false };
   const Dash = {
     start: (f: () => void) => f(),
-    api: async (method: string, path: string) => {
+    api: async (method: string, path: string, body?: unknown) => {
       calls.api.push(`${method} ${path}`);
-      const custom = o.api?.(method, path);
+      calls.bodies.push(body);
+      const custom = o.api?.(method, path, body);
       if (custom !== undefined && custom !== null) return custom;
-      if (method === "GET" && path === `/api/v1/media/${ID}`) return { status: 200, data: item, retryAfter: null };
+      if (method === "GET" && path === `/api/v1/media/${ID}`) return { status: 200, data: { ...item, ...(o.item?.() ?? {}) }, retryAfter: null };
       return { status: 500, data: null, retryAfter: null };
     },
     failure: () => "FAIL",
@@ -368,5 +369,40 @@ describe("the clip editor's script against a stand-in page", () => {
     p.win.dispatch("pagehide", { persisted: false });
     await settle(20);
     expect(p.calls.api.some((c) => c.startsWith("DELETE"))).toBe(false);
+  });
+
+  it("a replace whose clip then cannot be read again keeps the version it was drawn from, so the next save is refused, never written over the newer file", async () => {
+    const old = `med_${"0".repeat(23)}1`;
+    const rid = `med_${"e".repeat(24)}`;
+    let replaced = false;
+    const p = page({
+      item: () => ({ last_replace: replaced ? rid : old }),
+      file: (): FileAnswer => (replaced ? { status: 500, headers: {}, bytes: 0 } : { status: 200, headers: { etag: '"e1"' }, bytes: 4_000_000 }),
+      api: (method, path) => {
+        if (method === "POST" && path.endsWith("/replace")) return { status: 201, data: { id: rid }, retryAfter: null };
+        if (method === "PUT") return { status: 204, data: null, retryAfter: null };
+        if (method === "POST" && path.endsWith("/commit")) {
+          replaced = true;
+          return { status: 200, data: { id: ID, last_replace: rid }, retryAfter: null };
+        }
+        return null;
+      },
+    });
+    await settle();
+    const made = { type: "made", mp4: new ArrayBuffer(100), preview: new ArrayBuffer(10), width: 640, height: 360, durationMs: 1000 };
+    p.$("ce-replace").click();
+    await settle();
+    p.lastWorker().say(made);
+    await settle(60);
+    // The first save went from the version the page opened.
+    const commits = () => p.calls.api.map((c, i) => [c, p.calls.bodies[i]] as const).filter(([c]) => c.endsWith("/commit")).map(([, b]) => b);
+    expect(commits()).toEqual([{ if_last_replace: old }]);
+    // Reading the new clip back failed (the file route answered 500): the page still holds the old clip, and the version it came from.
+    expect(p.calls.fetch.length).toBeGreaterThan(1);
+    p.$("ce-replace").click();
+    await settle();
+    p.lastWorker().say(made);
+    await settle(60);
+    expect(commits()).toEqual([{ if_last_replace: old }, { if_last_replace: old }]);
   });
 });

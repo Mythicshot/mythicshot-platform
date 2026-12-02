@@ -230,6 +230,15 @@ describe("the image editor's Save: replacing the image's file", () => {
     expect(commit.status).toBe(200);
     for (const id of [mine.id, rid]) expect((await send(deps, "GET", `/api/v1/media/${id}/file`, { headers: { cookie: sb.cookie } })).text, id).toBe(NO_ITEM);
     expect((await asPage(deps, sb, "POST", `/api/v1/media/${rid}/commit`)).text).toBe(NO_ITEM);
+    // With a precondition too, another workspace's open replace answers exactly as one that never existed.
+    const open = await asPage(deps, sa, "POST", `/api/v1/media/${mine.id}/replace`, { content_type: "image/png", bytes: 8000, width: 800, height: 500 });
+    const seen = new Set<string>();
+    for (const target of [open.json.id as string, `med_${"0".repeat(24)}`]) {
+      const r = await asPage(deps, sb, "POST", `/api/v1/media/${target}/commit`, { if_last_replace: rid });
+      expect([r.status, r.text], target).toEqual([404, NO_ITEM]);
+      seen.add(JSON.stringify([r.status, r.text, [...r.headers.entries()].sort()]));
+    }
+    expect(seen.size).toBe(1);
   });
 
   it("a stale editor cannot undo a hide: a save from the version it opened gets 409 changed once another save landed, and changes nothing", async () => {

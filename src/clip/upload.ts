@@ -4,8 +4,9 @@
 // the same steps with its own kind and type, no duration, and a preview only when it had one.
 //
 // "Replace this clip": POST /api/v1/media/{id}/replace, every part THROUGH THE SITE in 2 MB parts
-// (PUT /api/v1/media/{rid}/parts/{n}), the preview, the commit with the replace's id, then the item
-// read back: the clip counts as replaced only when its last_replace is the replace this run created.
+// (PUT /api/v1/media/{rid}/parts/{n}), the preview, the commit with the replace's id: the clip counts as
+// replaced only when its last_replace is the replace this run created, as the commit's answer says or,
+// when that answer did not come, as the item read back says.
 // "Save as a new clip": the same with POST /api/v1/media, the original's title, and who may view it
 // kept no wider than the original (a public clip makes a public one, any other one only the owner's).
 //
@@ -210,13 +211,15 @@ export async function upload(api: Api, input: UploadInput, opts: UploadOptions =
     }
     return stop(failureOf(done), done);
   }
-  // A replace: confirmed only by the item itself naming this replace as its last.
+  // A replace: confirmed only by the item naming this replace as its last, in the commit's own answer or, failing that, read back.
+  if (done !== null && done.status === 200 && (done.data as { last_replace?: unknown } | null)?.last_replace === rid) return { ok: true, id: input.itemId, replaced: rid };
   if (done !== null && done.status !== 200 && !(done.status >= 500)) {
     if (done.status === 404) return fail("gone", done);
     return stop(failureOf(done), done);
   }
   const item = await attempt("GET", `/api/v1/media/${input.itemId}`);
-  if (item === null) return fail("unconfirmed");
+  // No answer, or the server failing: whether it was saved is not known (never "nothing was changed").
+  if (item === null || item.status >= 500) return fail("unconfirmed");
   if (item.status === 401 || codeOf(item) === "terms_required") return fail(failureOf(item), item);
   if (item.status === 200 && (item.data as { last_replace?: unknown } | null)?.last_replace === rid) return { ok: true, id: input.itemId, replaced: rid };
   if (item.status === 404) return fail("gone", item);

@@ -12,6 +12,7 @@ import { RESTRICTED_SERVED_PARTS, PART_BYTES } from "../limits.ts";
 import { ACCOUNT_PAGE_HEADERS } from "../pages.ts";
 import type { Deps } from "../ports.ts";
 import { withSource } from "../source.ts";
+import { IMMUTABLE } from "./image-editor-routes.ts";
 import { CLIP_PATH, CLIP_SCRIPT_PATH, CLIP_STYLE_PATH, CLIP_WORKER_CSP, CLIP_WORKER_PATH, clipCsp, clipHtml } from "./clip.ts";
 
 /** The route of the worker file: its name and the 16 hex characters of its content's hash. */
@@ -32,6 +33,7 @@ export function clipRoutes(app: Hono, deps: Deps): void {
     const path = new URL(c.req.url).pathname;
     const bytes = path === CLIP_WORKER_PATH ? ((await deps.statics?.get(path)) ?? null) : null;
     if (bytes === null) return c.notFound();
-    return new Response(bytes.slice(), { status: 200, headers: { ...ACCOUNT_PAGE_HEADERS, "content-security-policy": CLIP_WORKER_CSP, "content-type": JS } });
+    // Named by its content and holding no one's data: a browser may keep it for good, as the image editor's files.
+    return new Response(bytes.slice(), { status: 200, headers: { ...ACCOUNT_PAGE_HEADERS, "cache-control": IMMUTABLE, "content-security-policy": CLIP_WORKER_CSP, "content-type": JS } });
   });
 }

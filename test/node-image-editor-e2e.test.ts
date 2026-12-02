@@ -328,6 +328,22 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       expect(sha((await send(deps, "GET", `/i/${link}.png`)).bytes)).toBe(sha(viaPublic.bytes));
       expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media WHERE state <> 'online'"))?.n).toBe(0);
 
+      // A replace whose read-back fails (its body cannot be read): the save stands and is said, the read-back failure on its own line, and the editor
+      // takes edits again (busy ends) with the page's version moved on, never "nothing was changed".
+      await ev(`(__key("r"), __drag(120, 330, 220, 430), window.__fetch = window.fetch, window.fetch = (u, i) => String(u).includes("/file") ? Promise.resolve({ status: 200, headers: new Headers({ etag: '"x"' }), blob: () => Promise.reject(new TypeError("offline")) }) : window.__fetch(u, i), true)`);
+      await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      let readBack = "";
+      for (let i = 0; i < 300; i++) {
+        readBack = await ev<string>(`document.getElementById("ie-msg").textContent`);
+        if (/loaded again|Nothing was|nothing was/.test(readBack)) break;
+        await wait(100);
+      }
+      expect(readBack).toMatch(/– The image is replaced, but it could not be loaded again\. Reload the page to see it\.$/);
+      expect(await ev(`({ save: !document.getElementById("ie-save").disabled, undo: !document.getElementById("ie-undo").disabled })`)).toEqual({ save: true, undo: false });
+      const afterReadBack = (await send(deps, "GET", `/api/v1/media/${id}`, { token: a.token })).json.last_replace as string;
+      expect(afterReadBack).not.toBe(item.last_replace);
+      await ev(`(window.fetch = window.__fetch, true)`);
+
       // A stale page cannot save over a newer file: the image replaced elsewhere (here through the API), then this page's Save
       // is refused with its own line, the link keeps the newer file, and nothing of the page's attempt is left.
       const elsewhere = sourcePng();

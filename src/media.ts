@@ -1028,9 +1028,12 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
  * When the batch did not take effect: an item deleted, closed or no longer online answers as no item,
  * and its replacement is closed and removed with it (a deleted item stays deleted); a restricted item
  * that cannot serve that many parts answers too_large_to_restrict and the replacement stays open; a
- * part sent again at that moment answers incomplete, as an item's commit does. At most 30 calls with
- * the caller's 4 (the batch, the look, the replace's own loose claims 3, its addresses 3 + FORGET_LIMIT,
- * the item's read), and the low storage mail after the answer.
+ * part sent again at that moment answers incomplete, as an item's commit does; with if_last_replace
+ * (pre), an item at another version answers 409 changed and the replacement stays open for its sender
+ * to give up. Swapped: at most 30 calls with the caller's 4 (the batch, the look, the replace's own loose
+ * claims 3, its addresses 3 + FORGET_LIMIT, the item's read), and the low storage mail after the answer.
+ * Not swapped: the look, the replacement's read and the item's (replaceTarget, which also gives its
+ * version), then at most the removal of a replacement whose item is gone.
  */
 async function commitReplace(deps: Deps, auth: Auth, r: ItemRow, itemId: string, pre: CommitPrecondition): Promise<Response> {
   const ws = auth.workspaceId;
@@ -1097,10 +1100,7 @@ async function commitReplace(deps: Deps, auth: Auth, r: ItemRow, itemId: string,
     }
     return noItem();
   }
-  if (pre.given) {
-    const at = await deps.db.first<{ last_replace: string | null }>("SELECT last_replace FROM media WHERE id = ? AND workspace_id = ?", [itemId, ws]);
-    if (at !== null && at.last_replace !== pre.lastReplace) return changedSince();
-  }
+  if (pre.given && target.last_replace !== pre.lastReplace) return changedSince();
   if (isRestricted(target.access) && r.parts > RESTRICTED_SERVED_PARTS) return tooLargeRestricted();
   return apiError(409, "incomplete", "a part was being sent again while finishing; finish it once more");
 }
@@ -1151,7 +1151,7 @@ async function swappedAnswer(deps: Deps, auth: Auth, id: string): Promise<Respon
 }
 
 /** The online item of the caller's workspace a replace names: its kind and who may view it. */
-type ReplaceTarget = { id: string; kind: MediaKind; access: Access };
+type ReplaceTarget = { id: string; kind: MediaKind; access: Access; last_replace: string | null };
 
 /** The fields a replace never takes: the item keeps its title and who may view it. */
 const KEPT_FIELDS = ["title", "access", "viewers"] as const;
@@ -1176,7 +1176,7 @@ const tooLargeRestricted = () =>
  */
 async function replaceTarget(deps: Deps, auth: Auth, id: string): Promise<ReplaceTarget | null> {
   if (!ITEM_ID.test(id)) return null;
-  return deps.db.first<ReplaceTarget>("SELECT id, kind, access FROM media WHERE id = ? AND workspace_id = ? AND state = 'online'", [id, auth.workspaceId]);
+  return at0041((has) => deps.db.first<ReplaceTarget>(`SELECT id, kind, access, ${has ? "last_replace" : "NULL AS last_replace"} FROM media WHERE id = ? AND workspace_id = ? AND state = 'online'`, [id, auth.workspaceId]));
 }
 
 /**

@@ -189,8 +189,10 @@ async function load(): Promise<void> {
   if (answer.status === 401) return Dash.signedOut();
   if (answer.status === 404) return say(TEXT.notFound);
   if (answer.status !== 200 || answer.data === null || typeof answer.data !== "object") return say(Dash.failure(answer));
-  item = answer.data as ItemView;
-  const mode = itemMode(item);
+  // Taken as the page's item only once its file is read too: a failed read keeps the item (and its
+  // last_replace, the version a save starts from) and the file it was drawn from together.
+  const view = answer.data as ItemView;
+  const mode = itemMode(view);
   if (mode === "not_clip") return say(TEXT.notFound);
   if (mode === "gif") return say(TEXT.gif);
   $("dash-load").textContent = TEXT.loading;
@@ -212,6 +214,7 @@ async function load(): Promise<void> {
   if (read === "gone") return say(TEXT.notFound);
   if (typeof read === "string") return say(Dash.failure(null));
   file = read;
+  item = view;
   support = await probing;
   if (videoUrl !== "") URL.revokeObjectURL(videoUrl);
   videoUrl = URL.createObjectURL(read);

@@ -40,6 +40,7 @@ import { RAIL, dragTo, isLive, pressOutcome, startDrag, stepAt, textAt, toolForK
 import { firstFitting } from "../editor/picture.ts";
 import { upload, type Api } from "../clip/upload.ts";
 import { closePicker, openPicker, pickerOpenFor, pickerShows } from "./picker.ts";
+import { readItemFile } from "./read-file.ts";
 import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_QUALITIES, imageType, maxBytesFor, mimeOf, previewSize, saveEncodings, sourceNow, type ItemView } from "./save-rules.ts";
 import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_LABEL, notYet } from "./words.ts";
 
@@ -486,13 +487,16 @@ function cursorAt(p: Point): string {
 function onMove(e: PointerEvent): void {
   const p = toPic(e);
   const d = drag;
+  // The button was let go where no pointerup reached the page: whatever was under way is taken back, and the pointer is free again.
+  if (e.buttons === 0 && e.pointerId === pointer) {
+    if (d !== null) return cancelDrag();
+    pointer = null;
+  }
   if (d === null) {
     if (pointer === null) pic().style.cursor = cursorAt(p);
     return;
   }
   if (e.pointerId !== pointer) return;
-  // The button was let go where no pointerup reached the page: the drag ends here.
-  if (e.buttons === 0) return onUp(e);
   if (d.mode === "press") return;
   if (d.mode === "draw") {
     const grown = dragTo(d.it, p, W, H);
@@ -646,46 +650,8 @@ function initDragValue(el: HTMLInputElement): void {
 
 // ---- Reading the image -------------------------------------------------------------------------
 
-type Read = Blob | "locked" | "gone" | "signed_out" | "changed" | "failed";
-
-/**
- * The image's file through the signed-in route (src/media-file.ts), a range at a time when it is
- * larger than one answer holds; every later round asks with If-Range and the first answer's ETag, so
- * a file swapped meanwhile (another replace) is "changed", never a mix of two files.
- */
-async function readFile(): Promise<Read> {
-  const chunks: Blob[] = [];
-  let from = 0;
-  let etag: string | null = null;
-  let total = -1;
-  for (let round = 0; round < 100; round++) {
-    let r: Response;
-    const headers: Record<string, string> = round === 0 ? {} : { range: `bytes=${from}-`, "if-range": etag ?? "" };
-    try {
-      r = await fetch(`/api/v1/media/${id}/file`, { headers, credentials: "same-origin", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer" });
-    } catch {
-      return "failed";
-    }
-    if (r.status === 401) return "signed_out";
-    if (r.status === 402) return "locked";
-    if (r.status === 404) return "gone";
-    const tag = r.headers.get("etag");
-    if (round > 0 && (r.status !== 206 || tag !== etag)) return "changed";
-    if (r.status === 200 && round === 0) return await r.blob();
-    if (r.status !== 206) return "failed";
-    const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(r.headers.get("content-range") ?? "");
-    if (range === null || Number(range[1]) !== from || Number(range[2]) < from) return "failed";
-    if (total >= 0 && Number(range[3]) !== total) return "changed";
-    total = Number(range[3]);
-    etag = tag;
-    const body = await r.blob();
-    if (body.size !== Number(range[2]) - from + 1) return "failed";
-    chunks.push(body);
-    from = Number(range[2]) + 1;
-    if (from >= total) break;
-  }
-  return new Blob(chunks);
-}
+/** The image's file through the signed-in route, each request within its time (src/image/read-file.ts). */
+const readFile = () => readItemFile((url, init) => fetch(url, init), id);
 
 /** Loads the image; `again`, after a replace that already showed its result: a failure is said in the status line and the editor stays as it is. */
 async function load(again = false): Promise<boolean> {
@@ -755,7 +721,8 @@ async function load(again = false): Promise<boolean> {
   // A browser that will not give a canvas this size (out of memory): said plainly, never a blank editor.
   if (picCtx === null) {
     $("ie").hidden = true;
-    return fail(TEXT.tooLarge);
+    pageMessage(TEXT.tooLarge);
+    return false;
   }
   items = [];
   savedItems = "[]";
@@ -806,6 +773,9 @@ async function encode(canvas: HTMLCanvasElement, max: number): Promise<{ blob: B
 async function previewOf(full: HTMLCanvasElement): Promise<Blob | null> {
   const s = previewSize(W, H);
   const out = env.surface(s.width, s.height);
+  // A JPEG has no transparency: on white, as the picture itself.
+  out.ctx.fillStyle = "#ffffffff";
+  out.ctx.fillRect(0, 0, s.width, s.height);
   out.ctx.imageSmoothingQuality = "high";
   out.ctx.drawImage(full, 0, 0, s.width, s.height);
   for (const q of PREVIEW_QUALITIES) {
@@ -818,7 +788,7 @@ async function previewOf(full: HTMLCanvasElement): Promise<Blob | null> {
 let opener: HTMLElement | null = null;
 
 function openSave(): void {
-  if (busy || base === null) return;
+  if (busy || base === null || drag !== null) return;
   if (text !== null) commitText();
   closePicker(false);
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -845,9 +815,21 @@ async function save(mode: "replace" | "new"): Promise<void> {
     say(line);
     toast(line);
   };
+  let made: { blob: Blob; mime: string };
+  let preview: Blob | null;
+  let sent: HTMLCanvasElement;
+  let result: Awaited<ReturnType<typeof upload>>;
   try {
-    // "Save as a new image": the image as it is on the site now. Changed since it was opened: nothing is made.
-    // Else the new one gets who may view it as it is now, never wider, and its title as it is now.
+    const surface = flatten(base, W, H, items, env);
+    sent = surface.canvas as HTMLCanvasElement;
+    const encoded = await encode(sent, maxBytesFor(opened.access, limits()));
+    if (encoded === "failed") return finish(MAKE_FAILED.failed);
+    if (encoded === "too_large") return finish(mode === "new" && opened.access !== "public" ? NEW_RESTRICTED_TOO_LARGE.replace("{mb}", String(Math.floor(limits().restricted / 1_000_000))) : MAKE_FAILED.too_large);
+    made = encoded;
+    preview = opened.has_preview === true ? await previewOf(sent) : null;
+    // "Save as a new image": the image as it is on the site now, read just before sending. Changed since
+    // it was opened: nothing is made. Else the new one gets who may view it as it is now, never wider,
+    // and its title as it is now.
     let access = opened.access;
     let title = opened.title;
     if (mode === "new") {
@@ -863,54 +845,54 @@ async function save(mode: "replace" | "new"): Promise<void> {
       access = src.access;
       title = src.title;
     }
-    const surface = flatten(base, W, H, items, env);
-    const canvas = surface.canvas as HTMLCanvasElement;
-    const max = maxBytesFor(access, limits());
-    const made = await encode(canvas, max);
-    if (made === "failed") return finish(MAKE_FAILED.failed);
-    if (made === "too_large") return finish(mode === "new" && access !== "public" ? NEW_RESTRICTED_TOO_LARGE.replace("{mb}", String(Math.floor(limits().restricted / 1_000_000))) : MAKE_FAILED.too_large);
-    const preview = opened.has_preview === true ? await previewOf(canvas) : null;
     const api: Api = (method, path, body) => Dash.api(method, path, body, { timeout: TIMEOUT_MS, terms: "hold" });
-    const result = await upload(
+    result = await upload(
       api,
       { mode, kind: "image", contentType: made.mime, itemId: opened.id, title, access, stamped: opened.stamped === true, file: made.blob, preview, width: W, height: H, durationMs: null, ifLastReplace: opened.last_replace ?? null },
       { created: (rid) => leftover.created(rid), committing: () => leftover.done() },
     );
     leftover.done();
-    if (result.ok) {
-      if (mode === "replace") {
-        // Saved: the picture just sent is the image now. Said at once; the image is then read back from the site.
-        const sent = await createImageBitmap(canvas);
-        base?.close();
-        base = sent;
-        item = { ...opened, content_type: made.mime, has_preview: preview !== null, last_replace: result.replaced ?? opened.last_replace ?? null };
-        type = made.mime === "image/png" ? "png" : "jpg";
-        items = [];
-        savedItems = "[]";
-        sel = null;
-        history.clear();
-        draw();
-        say(TEXT.replaced);
-        toast(TEXT.replaced);
-        // Still taking no edit while it is read back, so nothing typed meanwhile is dropped by the reload.
-        const back = await load(true);
-        busy = false;
-        if (back) say(TEXT.replaced);
-        else refresh();
-        return;
-      }
-      return finish(TEXT.savedNew);
-    }
+  } catch {
+    leftover.done();
+    return finish(MAKE_FAILED.failed);
+  }
+  if (!result.ok) {
     if (result.reason === "signed_out") {
       busy = false;
       return Dash.signedOut();
     }
     const mb = String(Math.floor(limits().restricted / 1_000_000));
-    finish(result.reason === "too_large_to_restrict" && mode === "new" ? NEW_RESTRICTED_TOO_LARGE.replace("{mb}", mb) : SEND_FAILED[result.reason].replace("{mb}", mb));
-  } catch {
-    leftover.done();
-    finish(MAKE_FAILED.failed);
+    return finish(result.reason === "too_large_to_restrict" && mode === "new" ? NEW_RESTRICTED_TOO_LARGE.replace("{mb}", mb) : SEND_FAILED[result.reason].replace("{mb}", mb));
   }
+  if (mode === "new") return finish(TEXT.savedNew);
+  // Replaced. First, before anything that can fail: the page's item is the new version, so a later save
+  // starts from it; and the edits are gone (they are in the saved picture).
+  item = { ...opened, content_type: made.mime, has_preview: preview !== null, last_replace: result.replaced ?? opened.last_replace ?? null };
+  type = made.mime === "image/png" ? "png" : "jpg";
+  items = [];
+  savedItems = "[]";
+  sel = null;
+  history.clear();
+  say(TEXT.replaced);
+  toast(TEXT.replaced);
+  // Then the picture just sent shown as the image, and the image read back from the site, still taking
+  // no edit so nothing typed meanwhile is dropped by the reload. Whatever fails here fails apart: the
+  // save stands, and the page says it could not be shown again, never that nothing was changed.
+  let back = false;
+  try {
+    const shown = await createImageBitmap(sent);
+    base?.close();
+    base = shown;
+    draw();
+    back = await load(true);
+  } catch {
+    back = false;
+    say(TEXT.reloadFailed);
+  } finally {
+    busy = false;
+  }
+  if (back) say(TEXT.replaced);
+  else refresh();
 }
 
 // ---- Wiring ------------------------------------------------------------------------------------
@@ -923,7 +905,10 @@ function wire(): void {
   c.addEventListener("pointercancel", (e) => {
     if (e.pointerId === pointer) cancelDrag();
   });
-  c.addEventListener("lostpointercapture", (e) => onUp(e));
+  // The browser took the pointer away (a system gesture, a window switch): the drag is taken back, never finished.
+  c.addEventListener("lostpointercapture", (e) => {
+    if (e.pointerId === pointer && drag !== null) cancelDrag();
+  });
   c.addEventListener("dblclick", (e) => {
     const it = itemAt(items, toPic(e), HIT_SCREEN / zoom(), env.widthOf);
     if ((tool === "select" || tool === "text") && it !== null && it.kind === "text") openText(it);
@@ -1050,7 +1035,7 @@ function wire(): void {
     (e) => {
       if (!e.ctrlKey) return;
       e.preventDefault();
-      // Lines (Firefox's wheel) as about 16 pixels each, pages as about 400.
+      // Line and page wheel units as about 16 and 400 pixels.
       const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
       setZoom(zoom() * (1 - dy * 0.002));
     },

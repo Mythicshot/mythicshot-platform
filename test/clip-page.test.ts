@@ -49,7 +49,8 @@ describe("the clip editor page: where and how it answers", () => {
     const { deps } = await makeDeps({ hosts: HOSTS });
     const w = await send(deps, "GET", CLIP_WORKER_PATH, { origin: APP });
     expect(w.status).toBe(200);
-    expect(Object.fromEntries(w.headers.entries())).toEqual({ ...OTHER_HEADERS, "content-security-policy": CLIP_WORKER_CSP, "content-type": JS });
+    // Named by its content: kept for good, as the image editor's static files (card I1).
+    expect(Object.fromEntries(w.headers.entries())).toEqual({ ...OTHER_HEADERS, "cache-control": "public, max-age=31536000, immutable", "content-security-policy": CLIP_WORKER_CSP, "content-type": JS });
     // One call: the static file's read (on Cloudflare a fetch of the ASSETS binding); no database or store call.
     expect(w.calls).toBe(1);
     expect(w.bytes.length).toBe(CLIP_WORKER_BYTES);
