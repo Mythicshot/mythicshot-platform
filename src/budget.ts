@@ -13,6 +13,11 @@
 // - FileStore.get, FileStore.put: one each. Each is one R2 operation.
 // - FileStore.delete: one per 1,000 keys, the most one R2 delete call takes. The app never
 //   passes more than 1,000 keys at once, so in practice one.
+// - Deletion receipts (src/deletion-receipts.ts) are not counted: they are not a route's calls.
+//   On the Worker one receipt is written at the end of an invocation, whatever it deleted, with at
+//   most one look at the copy program's install marker an hour: one call, two at most, of the ten
+//   between SUBREQUEST_BUDGET and the real limit. Only an invocation that deletes more than 1,000
+//   keys writes more than one, one per 1,000.
 // - Mailer.send: one. A mail handed to a mail API is one subrequest on Cloudflare, and it
 //   is counted the same on the Node target, where it is one connection to a mail server.
 // - Stripe.call: one. Each is one fetch, one subrequest on Cloudflare, and counted the same on
@@ -20,6 +25,7 @@
 // Reading an object's body after get is the same subrequest, not another.
 // Deferring work (Deps.defer) is not a call; what the work does through these ports is
 // counted like anything else, also when it happens after the answer was given.
+import { ReceiptedObjects, ReceiptedStore } from "./deletion-receipts.ts";
 import { DIRECT_INSPECT_CALLS } from "./direct.ts";
 import type { Mailer } from "./mail.ts";
 import type { Stripe } from "./stripe.ts";
@@ -72,8 +78,16 @@ export function metered(deps: Deps, onIdle?: () => void): Meter {
   const store = (pick: () => FileStore): FileStore => ({
     put: (key, body, meta) => (n++, pick().put(key, body, meta)),
     get: (key) => (n++, pick().get(key)),
-    delete: (keys) => ((n += Math.max(1, Math.ceil(keys.length / DELETE_KEYS_PER_CALL))), pick().delete(keys)),
+    delete: (keys) => {
+      const s = pick();
+      // A store that records receipts: its delete is counted; the receipt is not a route's call (above).
+      if (s instanceof ReceiptedStore && s.delete === s.own) return s.deleteWith(keys, store(() => s.inner));
+      n += Math.max(1, Math.ceil(keys.length / DELETE_KEYS_PER_CALL));
+      return s.delete(keys);
+    },
   });
+  const removeOf = (o: DirectObjects) => (key: Parameters<DirectObjects["remove"]>[0]) =>
+    o instanceof ReceiptedObjects && o.remove === o.own ? o.removeWith(key, { inspect: (k, w) => o.inner.inspect(k, w), remove: (k) => (n++, o.inner.remove(k)) }) : (n++, o.remove(key));
   const mail: Mailer = { send: (m) => (n++, mailOf(deps).send(m)) };
   const stripe: Stripe = { call: (method, path, form, key) => (n++, deps.stripe!.call(method, path, form, key)) };
   return {
@@ -102,7 +116,7 @@ export function metered(deps: Deps, onIdle?: () => void): Meter {
         const counted: DirectStore = {
           presignPut: (args) => d.presignPut(args),
           inspect: (key, want) => ((n += DIRECT_INSPECT_CALLS), d.inspect(key, want)),
-          remove: (key) => (n++, d.remove(key)),
+          remove: removeOf(d),
         };
         return counted;
       },
@@ -112,7 +126,7 @@ export function metered(deps: Deps, onIdle?: () => void): Meter {
         if (o === undefined) return undefined;
         const counted: DirectObjects = {
           inspect: (key, want) => ((n += DIRECT_INSPECT_CALLS), o.inspect(key, want)),
-          remove: (key) => (n++, o.remove(key)),
+          remove: removeOf(o),
         };
         return counted;
       },

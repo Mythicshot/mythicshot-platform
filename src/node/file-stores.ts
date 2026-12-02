@@ -15,6 +15,7 @@
 // The secret is handed to the R2 store only, inside an R2Secret that never prints.
 import { join } from "node:path";
 import type { DirectStore, FileStore } from "../ports.ts";
+import { ImmediateLog, MarkerPresence, ReceiptedDirect, receiptedListable, type SafetyPresence } from "../deletion-receipts.ts";
 import { NodeFileStore } from "./files.ts";
 import { R2Secret, r2Direct, r2Stores, type R2Options, type R2Settings } from "./r2-files.ts";
 
@@ -98,7 +99,21 @@ export function diskModeR2Line(problem: string): string {
 export function makeFileStores(mode: "disk" | "r2", settings: FileStoreSettings, dataRoot: string, r2: R2Options = {}): { drafts: ListableStore; pub: ListableStore } {
   if (mode === "disk") return { drafts: new NodeFileStore(join(dataRoot, "drafts")), pub: new NodeFileStore(join(dataRoot, "public")) };
   if (settings.r2 === null) throw new Error("files: the R2 settings are missing");
-  return r2Stores(settings.r2, r2);
+  // On R2 every delete writes a deletion receipt first, for the safety copy (src/deletion-receipts.ts).
+  const raw = r2Stores(settings.r2, r2);
+  const presence = presenceOf(settings.r2, r2);
+  const log = new ImmediateLog(raw.drafts, presence, r2.now);
+  return { drafts: receiptedListable(raw.drafts, "private", log), pub: receiptedListable(raw.pub, "public", log) };
+}
+
+/** One look at the copy program's install marker per private bucket and process, at most once an hour (tests may hand in their own). */
+const PRESENCES = new Map<string, SafetyPresence>();
+function presenceOf(s: R2Settings, r2: R2Options): SafetyPresence {
+  if (r2.presence !== undefined) return r2.presence;
+  const key = `${s.accountId}/${s.privateBucket}/${r2.endpoint ?? ""}`;
+  let p = PRESENCES.get(key);
+  if (p === undefined) PRESENCES.set(key, (p = new MarkerPresence()));
+  return p;
 }
 
 /** The site's own stores: those of the mode the settings name. */
@@ -113,5 +128,5 @@ export function siteFileStores(settings: FileStoreSettings, dataRoot: string, r2
  */
 export function siteDirect(settings: FileStoreSettings, r2: R2Options = {}): DirectStore | undefined {
   if (settings.mode !== "r2" || settings.r2 === null) return undefined;
-  return r2Direct(settings.r2, r2);
+  return new ReceiptedDirect(r2Direct(settings.r2, r2), new ImmediateLog(r2Stores(settings.r2, r2).drafts, presenceOf(settings.r2, r2), r2.now));
 }

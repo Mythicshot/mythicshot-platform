@@ -1,3 +1,4 @@
+import { BufferedLog, MarkerPresence, ReceiptedDirect, ReceiptedObjects, withReceipts } from "../deletion-receipts.ts";
 import { createApp } from "../app.ts";
 import { billingFromSettings, type BillingSettings } from "../billing-rules.ts";
 import { billingAddressProblem } from "../billing.ts";
@@ -186,28 +187,45 @@ export function depsFromEnv(
   const options = ctx === undefined || mailOptions.boundMs !== undefined ? mailOptions : { ...mailOptions, boundMs: requestMailBound(limits) };
   const mail = mailFromWorkerEnv(env, config, options).mailer;
   const signing = directSigningFromWorkerEnv(env);
+  // Every delete is recorded for a deletion receipt, written at the end of the invocation
+  // (flushReceipts), for the safety copy (src/deletion-receipts.ts).
+  const log: BufferedLog = new BufferedLog(new R2FileStore(env.DRAFTS), WORKER_PRESENCE, undefined, () => void PENDING_LOGS.add(log));
+  const stores = withReceipts(new R2FileStore(env.DRAFTS), new R2FileStore(env.PUB), log);
   return {
     db: new D1Db(env.DB),
-    drafts: new R2FileStore(env.DRAFTS),
-    pub: new R2FileStore(env.PUB),
+    drafts: stores.drafts,
+    pub: stores.pub,
     config,
     now: () => Date.now(),
     ...(mail === null ? {} : { mail }),
     ...(billing === null ? {} : { stripe: stripeOverFetch(billing.apiKey) }),
     // Uploads straight to the private bucket (Plan 7a): signing only with all four signing settings; images and clips use it (src/media-direct.ts).
-    ...(signing === null ? {} : { direct: new R2DirectStore(env.DRAFTS, signing) }),
+    ...(signing === null ? {} : { direct: new ReceiptedDirect(new R2DirectStore(env.DRAFTS, signing), log) }),
     // Looking at and removing objects under a direct key needs only the binding: always there, so the
     // clean-up and every removal of a handed-out address go on whatever the signing settings say.
-    directObjects: new R2DirectObjects(env.DRAFTS),
+    directObjects: new ReceiptedObjects(new R2DirectObjects(env.DRAFTS), log),
     ...(ctx === undefined
       ? {}
       : {
           defer: (work: Promise<unknown>) => {
             // What the runtime waits for never rejects, and nothing of a failure is written.
-            ctx.waitUntil(Promise.resolve(work).catch(() => console.error(DEFER_FAILED)));
+            // A delete made after the answer has its receipt written when the work has ended.
+            ctx.waitUntil(Promise.resolve(work).catch(() => console.error(DEFER_FAILED)).finally(() => log.flush()));
           },
         }),
   };
+}
+
+/** Whether the safety copy is set up, looked at once an hour at most per isolate (src/deletion-receipts.ts). */
+const WORKER_PRESENCE = new MarkerPresence();
+/** The receipt logs of this isolate's deps not flushed yet. */
+const PENDING_LOGS = new Set<BufferedLog>();
+
+/** Writes every gathered deletion receipt of this isolate (one per deps, when it deleted anything); never throws. */
+export async function flushReceipts(): Promise<void> {
+  const logs = [...PENDING_LOGS];
+  PENDING_LOGS.clear();
+  await Promise.all(logs.map((l) => l.flush()));
 }
 
 /** Whether this isolate has said the line for signing settings that cannot be used. */
@@ -488,7 +506,13 @@ export default {
       return;
     }
     const scheduled = (controller as { scheduledTime?: unknown } | undefined)?.scheduledTime;
-    const r = await scheduledTick(env, typeof scheduled === "number" && Number.isFinite(scheduled) ? scheduled : undefined);
+    let r: Awaited<ReturnType<typeof scheduledTick>>;
+    try {
+      r = await scheduledTick(env, typeof scheduled === "number" && Number.isFinite(scheduled) ? scheduled : undefined);
+    } finally {
+      // What the run deleted, in its deletion receipts (src/deletion-receipts.ts).
+      await flushReceipts();
+    }
     if (!r.ready || r.ran.some((x) => x.outcome === "failed")) throw new Error(TICK_FAILED);
   },
   fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Response | Promise<Response> {
@@ -590,6 +614,13 @@ export default {
     // With billing on or off, nothing more is asked here: the plans' prices are read from Stripe
     // when a page or a checkout first needs them (src/billing-prices.ts), kept in this isolate's
     // memory a short time, so no request waits on Stripe or fails for it before it is needed.
-    return withBudget(deps, request.method, async (metered) => createApp(metered).fetch(request, env, ctx));
+    // What the request deleted goes in its deletion receipt after the answer (src/deletion-receipts.ts).
+    const answered = withBudget(deps, request.method, async (metered) => createApp(metered).fetch(request, env, ctx));
+    const flushed = answered.then(flushReceipts, flushReceipts);
+    if (defers !== undefined) {
+      defers.waitUntil(flushed);
+      return answered;
+    }
+    return flushed.then(() => answered);
   },
 } satisfies ExportedHandler<WorkerEnv>;
