@@ -138,6 +138,12 @@ const RECEIPT_KEYS_AT_MOST = 10_000;
 const METADATA_KEYS_AT_MOST = 120;
 /** Receipts listed at once, with their metadata: R2's most. */
 const RECEIPT_LIST = 1000;
+/**
+ * The margin on the live-key bound (forgetKey): days beyond RECEIPT_DROP_DAYS. The bound compares the
+ * live object's upload time, set by the storage, with the day this Worker read a receipt; the app that
+ * deletes and re-creates files must keep a clock within a day or two of real time for it to hold.
+ */
+const LIVE_MARGIN_DAYS = 3;
 /** Calls kept for listing the receipts' next pages while large ones fill the first. */
 const LIST_PAGES_KEPT = 4;
 /** Receipts left unread this long are deleted unread ("dropped"): their deletes are merely unaccounted. */
@@ -1525,7 +1531,7 @@ async function walkSide(ctx: Ctx, side: Side): Promise<"done" | "stopped" | "sus
       if (!calls.can(cost)) break;
       calls.held += extra;
       // A file found in the live bucket again: a receipt kept for it no longer accounts for a later loss.
-      if (inL && ctx.accounted !== null && ctx.accounted.sets[side].size > 0) await forgetKey(ctx, side, key, inL.uploaded);
+      if (inL && ctx.accounted !== null && ctx.accounted.sets[side].size > 0) await forgetKey(ctx, side, key, { uploaded: inL.uploaded });
       if (inL) {
         if (inC) {
           ss.seen++;
@@ -1825,8 +1831,11 @@ function capAccounted(a: Accounted): void {
     const oldest = SIDES.flatMap((side) => Object.keys(a.days[side]).map((day) => ({ side, day }))).sort((x, y) => (x.day < y.day ? -1 : x.day > y.day ? 1 : 0))[0];
     const hashes = a.days[oldest.side][oldest.day];
     const over = total - ACCOUNTED_AT_MOST;
+    const dropped = hashes.length / HASH_CHARS <= over ? hashes : hashes.slice(0, over * HASH_CHARS);
     if (hashes.length / HASH_CHARS <= over) delete a.days[oldest.side][oldest.day];
     else a.days[oldest.side][oldest.day] = hashes.slice(over * HASH_CHARS);
+    // The set goes with the days: a prefix dropped here accounts for nothing any more.
+    for (let i = 0; i < dropped.length; i += HASH_CHARS) a.sets[oldest.side].delete(dropped.slice(i, i + HASH_CHARS));
     a.changed = true;
     total = all();
   }
@@ -1904,16 +1913,17 @@ function keep(a: Accounted, day: string, r: Record<Side, string[]>): void {
  * that; an older live object was never deleted since and cannot match. So a stable site hashes only its
  * newest objects in a pass, and none at all while nothing is kept.
  */
-async function forgetKey(ctx: Ctx, side: Side, key: string, uploaded?: Date): Promise<void> {
+async function forgetKey(ctx: Ctx, side: Side, key: string, live?: { uploaded: Date }): Promise<void> {
   const a = ctx.accounted;
   if (a === null || a.sets[side].size === 0) return;
-  if (uploaded !== undefined) {
+  if (live !== undefined) {
     const days = Object.keys(a.days[side]).sort();
-    const oldest = days.length === 0 ? Number.POSITIVE_INFINITY : Date.parse(`${days[0]}T00:00:00Z`) - (RECEIPT_DROP_DAYS + 1) * DAY_MS;
-    if (uploaded.getTime() < oldest) return;
+    const oldest = days.length === 0 ? Number.POSITIVE_INFINITY : Date.parse(`${days[0]}T00:00:00Z`) - (RECEIPT_DROP_DAYS + LIVE_MARGIN_DAYS) * DAY_MS;
+    if (live.uploaded.getTime() < oldest) return;
   }
   const h = (await sha256Hex(key)).slice(0, HASH_CHARS);
-  if (a.readThisRun[side].has(h)) return;
+  // Only a live sighting spares a prefix read this run (its file may only now be going); a marker made for it always forgets it.
+  if (live !== undefined && a.readThisRun[side].has(h)) return;
   if (!a.sets[side].delete(h)) return;
   a.removed[side].add(h);
   a.changed = true;
@@ -2054,9 +2064,11 @@ async function readReceipts(ctx: Ctx): Promise<void> {
       }
       cursor = next.truncated ? next.cursor : undefined;
     }
-    if (cursor === undefined) delete ctx.state.receiptsAfter;
-    else ctx.state.receiptsAfter = lastListed;
-    await saveAccounted(ctx);
+    // The listing's position moves on only once what it took is saved.
+    if (await saveAccounted(ctx)) {
+      if (cursor === undefined) delete ctx.state.receiptsAfter;
+      else ctx.state.receiptsAfter = lastListed;
+    }
     // More than this run took: unaccounted files wait (decide), for a day at most, so receipts that
     // come faster than the runs take them never keep a real loss from holding the side.
     const backlog = cursor !== undefined || more || read < toRead.length;

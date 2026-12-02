@@ -217,18 +217,21 @@ const NODE_LOGS = new Set<DebouncedLog>();
 export class DebouncedLog extends BufferedLog {
   #timer: ReturnType<typeof setTimeout> | null = null;
   override record(side: Side, keys: readonly string[]): void {
-    super.record(side, keys);
-    // A busy moment never merges into one huge receipt: past SMALL_FLUSH_KEYS it is written at once.
-    if (this.waiting >= SMALL_FLUSH_KEYS) {
-      void this.flush();
-      return;
+    // A busy moment never merges into one huge receipt: what is gathered is written before a batch would
+    // pass SMALL_FLUSH_KEYS, and a larger delete is gathered and written SMALL_FLUSH_KEYS at a time, so
+    // every receipt stays metadata-sized.
+    for (let i = 0; i < keys.length; i += SMALL_FLUSH_KEYS) {
+      const part = keys.slice(i, i + SMALL_FLUSH_KEYS);
+      if (this.waiting > 0 && this.waiting + part.length > SMALL_FLUSH_KEYS) track(this.flush());
+      super.record(side, part);
+      if (this.waiting >= SMALL_FLUSH_KEYS) track(this.flush());
     }
     if (this.waiting === 0 || this.#timer !== null) return;
     NODE_LOGS.add(this);
     this.#timer = setTimeout(() => {
       this.#timer = null;
       NODE_LOGS.delete(this);
-      void this.flush();
+      track(this.flush());
     }, NODE_GATHER_MS);
     (this.#timer as { unref?: () => void }).unref?.();
   }
@@ -242,9 +245,17 @@ export class DebouncedLog extends BufferedLog {
   }
 }
 
-/** Writes every Node log's gathered keys now (an admin command, before it ends); never throws. */
+/** The Node target's flushes still on their way, which a stop and an admin command wait for. */
+const IN_FLIGHT = new Set<Promise<void>>();
+function track(p: Promise<void>): void {
+  IN_FLIGHT.add(p);
+  void p.finally(() => IN_FLIGHT.delete(p));
+}
+
+/** Writes every Node log's gathered keys now, and waits for the flushes already on their way (a stop, an admin command's end); never throws. */
 export async function flushNodeReceipts(): Promise<void> {
   await Promise.all([...NODE_LOGS].map((l) => l.flush()));
+  while (IN_FLIGHT.size > 0) await Promise.all([...IN_FLIGHT]);
 }
 
 /**
@@ -289,7 +300,7 @@ export function receiptedListable<T extends FileStore & { keys(): Promise<string
   return store;
 }
 
-/** Looking at and removing direct objects (always the private side), each removal recorded in `log` first. No signing: see ReceiptedDirect. */
+/** Looking at and removing direct objects (always the private side), each removal noted in `log` once it succeeded. No signing: see ReceiptedDirect. */
 export class ReceiptedObjects implements DirectObjects {
   readonly inner: DirectObjects;
   readonly log: ReceiptLog;

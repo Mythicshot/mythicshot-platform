@@ -1337,7 +1337,7 @@ The notice an account's owner gets after many deletions in an hour (see [Notice 
 SUPPORT_CONTACT=support@example.com
 ```
 
-**How to tell it worked:** the notice's last line ends "…, then write to support@example.com.". A value that cannot be used never stops the app: the clause is left out.
+**How to tell it worked:** the notice's last line ends "…, then write to us: support@example.com". A value that cannot be used never stops the app: the clause is left out.
 
 ### Open sign-up
 

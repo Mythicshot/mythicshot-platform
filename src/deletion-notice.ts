@@ -46,22 +46,24 @@ export const NOTICE_EVERY_MS = 86_400_000;
 /** Rows older than this are removed, by the scheduled storage step (pruneItemDeletions). */
 const KEEP_MS = 86_400_000;
 /** Rows one prune removes at most. */
-const PRUNE_ROWS = 1000;
+export const PRUNE_ROWS = 1000;
 
-/** Removes up to PRUNE_ROWS rows older than a day, of every workspace (src/scheduled.ts, the storage step). One call; never throws. */
-export async function pruneItemDeletions(deps: Pick<Deps, "db" | "now">): Promise<void> {
+/** Removes up to PRUNE_ROWS rows older than a day, of every workspace (src/scheduled.ts, the storage step): the rows it removed. One call; never throws. */
+export async function pruneItemDeletions(deps: Pick<Deps, "db" | "now">): Promise<number> {
   try {
-    await deps.db.run("DELETE FROM item_deletion WHERE rowid IN (SELECT rowid FROM item_deletion WHERE at < ? ORDER BY at LIMIT ?)", [deps.now() - KEEP_MS, PRUNE_ROWS]);
+    return (await deps.db.run("DELETE FROM item_deletion WHERE rowid IN (SELECT rowid FROM item_deletion WHERE at < ? ORDER BY at LIMIT ?)", [deps.now() - KEEP_MS, PRUNE_ROWS])).changes;
   } catch (err) {
     if (!isBeforeDeletionNotice(err)) console.error(DELETION_NOTICE_LINES.failed);
+    return 0;
   }
 }
 /**
  * The most calls the job makes: the record (one), the count (one read), how they were signed in (one
- * read), the claim (one), the site's cap (one), the mail (one) and the audit row when it was not sent
- * (one).
+ * read), the claim (one), the site's cap (one), then the mail (one) and the audit row when it was not
+ * sent (one), or over the cap the claim given back (one), the look for an earlier refusal (one) and
+ * its audit row (one).
  */
-export const NOTICE_CALLS = 7;
+export const NOTICE_CALLS = 8;
 
 /** The fixed log line. It holds no address, name or id. */
 export const DELETION_NOTICE_LINES = {
@@ -133,8 +135,17 @@ async function noticeJob(deps: Deps, ws: string, byToken: string | null, kind: "
     if (claimed.changes !== 1) return;
     const to = parseEmail(row.email);
     if (to === null) reason = "no_address";
-    else if ((await hitLimit(deps, LIMITS_DELETION_MAIL.mailSite, SITE_KEY)).over) reason = "limit_site";
-    else {
+    else if ((await hitLimit(deps, LIMITS_DELETION_MAIL.mailSite, SITE_KEY)).over) {
+      // Over the site's cap: the day's claim is given back, so a later delete tries again once the cap has
+      // room (a full cap never burns a workspace's notice for the day), and only the first refusal of the
+      // cap's window is recorded.
+      if (row.last === null) await deps.db.run("DELETE FROM deletion_notice WHERE workspace_id = ? AND sent_at = ?", [ws, now]);
+      else await deps.db.run("UPDATE deletion_notice SET sent_at = ? WHERE workspace_id = ? AND sent_at = ?", [row.last, ws, now]);
+      const windowStart = now - (now % LIMITS_DELETION_MAIL.mailSite.windowMs);
+      const before = await deps.db.first("SELECT 1 FROM audit WHERE event = 'deletion_notice_not_sent' AND workspace_id = ? AND at >= ? AND detail LIKE '%limit_site%' LIMIT 1", [ws, windowStart]);
+      if (before !== null && before !== undefined) return;
+      reason = "limit_site";
+    } else {
       try {
         const sessions = by.some((b) => b.by_token === null);
         const computers = by.filter((b) => b.by_token !== null).map((b) => b.name);

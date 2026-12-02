@@ -53,7 +53,7 @@ import { mediaHousekeeping } from "../media.ts";
 import { replacedHousekeeping } from "../replace.ts";
 import { publishedHousekeeping } from "../go-back.ts";
 import { tourDeletionHousekeeping } from "../tours.ts";
-import { pruneItemDeletions } from "../deletion-notice.ts";
+import { PRUNE_ROWS, pruneItemDeletions } from "../deletion-notice.ts";
 import type { Mailer } from "../mail.ts";
 import { recordingMailer } from "../mail-record.ts";
 import { monitorLines, runMonitor, underRunLock } from "../monitor.ts";
@@ -952,7 +952,7 @@ async function storageRun(dryRun: boolean, db: NodeDb, config: Config, env: Node
     // delete already removed. An admin's account removal is never gone on with here: it is reported.
     await tourDeletionHousekeeping(deps, () => true, 100);
     // The deletion notice's rows older than a day (src/deletion-notice.ts).
-    for (let i = 0; i < 100; i++) await pruneItemDeletions(deps);
+    for (let i = 0; i < 100; i++) if ((await pruneItemDeletions(deps)) < PRUNE_ROWS) break;
   }
   return { code: 0, counts: storageCounts(summary) };
 }

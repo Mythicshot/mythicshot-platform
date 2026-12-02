@@ -73,6 +73,8 @@ const CALLS_KEPT = 2;
  * calls), so that one always runs as before.
  */
 const DIRECT_RESERVE = DIRECT_SWEEP_PER_RUN + 7;
+/** The call the storage step keeps for the prune of the deletion notice's rows (src/deletion-notice.ts). */
+const PRUNE_CALLS = 1;
 
 /**
  * The jobs on ONE call meter, as steps the Worker's scheduled handler runs one after the other
@@ -111,7 +113,8 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
       // run's, never a line of its own, and a failure never fails the storage sweep.
       // The upload clean-up runs after it in the same invocation: its calls are kept in hand here.
       if (o.dryRun !== true) {
-        const reserved = directObjectsOf(meter.deps) === undefined ? 0 : DIRECT_RESERVE;
+        // The upload clean-up's share, and the prune of the deletion notice's rows (one call of its own, last).
+        const reserved = (directObjectsOf(meter.deps) === undefined ? 0 : DIRECT_RESERVE) + PRUNE_CALLS;
         try {
           await mediaHousekeeping(meter.deps, (cost) => used() + cost + CALLS_KEPT + reserved <= SUBREQUEST_BUDGET);
         } catch {
@@ -133,7 +136,7 @@ export function scheduledParts(deps: Deps, opts: ScheduledOptions, log: (line: s
         // and its undo are the admin's): the kept-past-time check reports it instead.
         await tourDeletionHousekeeping(meter.deps, (cost) => used() + cost + CALLS_KEPT + reserved <= SUBREQUEST_BUDGET);
         // The deletion notice's rows older than a day, of every workspace, a page a run (src/deletion-notice.ts).
-        if (used() + 1 + CALLS_KEPT + reserved <= SUBREQUEST_BUDGET) await pruneItemDeletions(meter.deps);
+        if (used() + PRUNE_CALLS + CALLS_KEPT + reserved - PRUNE_CALLS <= SUBREQUEST_BUDGET) await pruneItemDeletions(meter.deps);
       }
       return s;
     },

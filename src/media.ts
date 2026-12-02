@@ -527,11 +527,13 @@ export async function mediaHousekeeping(deps: Deps, room: (cost: number) => bool
   const now = deps.now();
   if (!room(2)) return done;
   await at0041(async (has) => {
-    if (has) await deps.db.run("UPDATE media SET state = 'closing' WHERE replaces IS NOT NULL AND state = 'uploading' AND created_at < ?", [now - MEDIA_MAX_AGE_MS]);
+    if (has) await deps.db.run("UPDATE media SET state = 'closing' WHERE replaces IS NOT NULL AND state = 'uploading' AND created_at < ? AND NOT EXISTS (SELECT 1 FROM account_removal a WHERE a.workspace_id = media.workspace_id)", [now - MEDIA_MAX_AGE_MS]);
   });
+  // A workspace with an account removal recorded is left alone (any state), so nothing changes under an undo.
   const closing = await deps.db.all<{ id: string; workspace_id: string }>(
     `SELECT m.id, m.workspace_id FROM media m WHERE m.state = 'closing'
         AND NOT EXISTS (SELECT 1 FROM media_object o WHERE o.media_id = m.id AND o.stored_at IS NULL AND o.claimed_at >= ?)
+        AND NOT EXISTS (SELECT 1 FROM account_removal a WHERE a.workspace_id = m.workspace_id)
       ${ROTATED} LIMIT ?`,
     [now - CLAIM_LIFETIME_MS, rotationStart(), max * CANDIDATES_PER_TURN],
   );
@@ -546,7 +548,7 @@ export async function mediaHousekeeping(deps: Deps, room: (cost: number) => bool
   }
   if (!room(1)) return done;
   const online = await at0041((has) =>
-    deps.db.all<{ id: string; workspace_id: string }>(`SELECT m.id, m.workspace_id FROM media m WHERE m.state = 'online' AND ${holdsLoose(has)} ${ROTATED} LIMIT ?`, [
+    deps.db.all<{ id: string; workspace_id: string }>(`SELECT m.id, m.workspace_id FROM media m WHERE m.state = 'online' AND NOT EXISTS (SELECT 1 FROM account_removal a WHERE a.workspace_id = m.workspace_id) AND ${holdsLoose(has)} ${ROTATED} LIMIT ?`, [
       ...holdsLooseParams(has, now),
       rotationStart(),
       max * CANDIDATES_PER_TURN,

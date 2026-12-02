@@ -468,7 +468,8 @@ export async function tourDeletionHousekeeping(deps: Deps, room: (cost: number) 
   let done = 0;
   try {
     const rows = await deps.db.all<{ tour_id: string; workspace_id: string }>(
-      "SELECT tour_id, workspace_id FROM tour_deletion WHERE created_at <= ? ORDER BY created_at, tour_id LIMIT ?",
+      // A workspace with an account removal recorded is left alone (any state), so nothing changes under an undo.
+      "SELECT d.tour_id, d.workspace_id FROM tour_deletion d WHERE d.created_at <= ? AND NOT EXISTS (SELECT 1 FROM account_removal a WHERE a.workspace_id = d.workspace_id) ORDER BY d.created_at, d.tour_id LIMIT ?",
       [deps.now() - ABANDONED_DELETION_MS, max],
     );
     for (const r of rows) {

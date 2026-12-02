@@ -228,8 +228,8 @@ export type DeletionNotice = { count: number; from: number; until: number; sessi
 
 /**
  * The notice to a workspace's owner when many items were deleted from it within an hour
- * (src/deletion-notice.ts). Words proposed 2026-12-01; the site has no support address setting, so
- * the mail names none: it says where to disconnect a computer, as the connection mail does.
+ * (src/deletion-notice.ts). Words proposed 2026-12-01. It says where to disconnect a computer, as the
+ * connection mail does, and with SUPPORT_CONTACT set, who to write to, last, so no full stop follows it.
  */
 export function deletionNoticeMail(to: string, n: DeletionNotice, origin: string | null, support: string | null = null, siteName: string = DEFAULT_SITE_NAME): Mail {
   const name = siteNameOf(siteName);
@@ -240,7 +240,7 @@ export function deletionNoticeMail(to: string, n: DeletionNotice, origin: string
   const how = ways.length === 0 ? "" : `, from ${ways.join(" and ")}`;
   // One last line: where Connections is when the site has an address, and who to write to when SUPPORT_CONTACT is set.
   const connections = isOrigin(origin) ? `Connections (${origin}/connections)` : "Connections";
-  const where = [`If it was not: sign in, open ${connections} and disconnect any computer you do not know${support === null ? "" : `, then write to ${support}`}.`];
+  const where = [`If it was not: sign in, open ${connections} and disconnect any computer you do not know${support === null ? "." : `, then write to us: ${support}`}`];
   return {
     to,
     subject: `Many items were deleted from your ${name} account`,

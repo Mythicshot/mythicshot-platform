@@ -269,7 +269,8 @@ export async function publishedHousekeeping(deps: Deps, room: (cost: number) => 
   const now = deps.now();
   const start = "ws_" + randomHex(12);
   const retired = "SELECT t.workspace_id AS ws FROM public_object o JOIN tour t ON t.id = o.tour_id WHERE o.state = 'retired' AND o.delete_after <= ?";
-  const pick = (parts: string) => `SELECT DISTINCT ws FROM (${parts}) ORDER BY CASE WHEN ws >= ? THEN 0 ELSE 1 END, ws LIMIT ?`;
+  // A workspace with an account removal recorded is left alone (any state), so nothing changes under an undo.
+  const pick = (parts: string) => `SELECT DISTINCT ws FROM (${parts}) WHERE ws NOT IN (SELECT a.workspace_id FROM account_removal a) ORDER BY CASE WHEN ws >= ? THEN 0 ELSE 1 END, ws LIMIT ?`;
   const rows = await beforeKeptToo(
     () =>
       deps.db.all<{ ws: string }>(

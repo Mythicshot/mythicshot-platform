@@ -14,10 +14,10 @@
 // - FileStore.delete: one per 1,000 keys, the most one R2 delete call takes. The app never
 //   passes more than 1,000 keys at once, so in practice one.
 // - Deletion receipts (src/deletion-receipts.ts) are not counted: they are not a route's calls.
-//   On the Worker one receipt is written at the end of an invocation, whatever it deleted, with at
-//   most one look at the copy program's install marker an hour: one call, two at most, of the ten
-//   between SUBREQUEST_BUDGET and the real limit. Only an invocation that deletes more than 1,000
-//   keys writes more than one, one per 1,000.
+//   On the Worker an invocation's receipts are written once, at its end: up to 600 keys in at most
+//   five receipts of 120, more in at most three of 10,000, with at most one look at the copy
+//   program's install marker an hour; so six calls at most, within the ten between SUBREQUEST_BUDGET
+//   and the real limit.
 // - Mailer.send: one. A mail handed to a mail API is one subrequest on Cloudflare, and it
 //   is counted the same on the Node target, where it is one connection to a mail server.
 // - Stripe.call: one. Each is one fetch, one subrequest on Cloudflare, and counted the same on
