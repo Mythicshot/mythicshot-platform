@@ -673,7 +673,7 @@ describe("the status file", () => {
     expect(await status()).toEqual({
       v: 2,
       at: iso(0),
-      run: { outcome: "ran", finished: true, failed: 0, failedRunsInARow: 0, held: [], suspicious: [], copies: { private: 1, public: 1 }, missing: { private: { accounted: 0, unaccounted: 0 }, public: { accounted: 0, unaccounted: 0 } }, holds: { private: null, public: null }, overdue: { private: 0, public: 0 }, retentionDays: 30 },
+      run: { outcome: "ran", finished: true, failed: 0, failedRunsInARow: 0, held: [], suspicious: [], copies: { private: 1, public: 1 }, missing: { private: { accounted: 0, unaccounted: 0 }, public: { accounted: 0, unaccounted: 0 } }, holds: { private: null, public: null }, overdue: { private: 0, public: 0 }, retentionDays: 30, accountedToday: { private: 0, public: 0 }, receiptsDropped: 0 },
       tests: {
         private: { day: day0, step: "copied", at: iso(0), lastPassedDay: null },
         public: { day: day0, step: "copied", at: iso(0), lastPassedDay: null },
@@ -689,7 +689,7 @@ describe("the status file", () => {
     expect(await status()).toEqual({
       v: 2,
       at: iso(0),
-      run: { outcome: "ran", finished: false, failed: 0, failedRunsInARow: 0, held: [], suspicious: [], copies: { private: null, public: null }, missing: { private: { accounted: 0, unaccounted: 0 }, public: { accounted: 0, unaccounted: 0 } }, holds: { private: null, public: null }, overdue: { private: null, public: null }, retentionDays: 30 },
+      run: { outcome: "ran", finished: false, failed: 0, failedRunsInARow: 0, held: [], suspicious: [], copies: { private: null, public: null }, missing: { private: { accounted: 0, unaccounted: 0 }, public: { accounted: 0, unaccounted: 0 } }, holds: { private: null, public: null }, overdue: { private: null, public: null }, retentionDays: 30, accountedToday: { private: 0, public: 0 }, receiptsDropped: 0 },
       tests: { private: null, public: null },
     });
   });
@@ -735,7 +735,7 @@ describe("the status file", () => {
     expect(await status()).toEqual({
       v: 2,
       at: iso(2),
-      run: { outcome: "error", finished: false, failed: 0, failedRunsInARow: 3, held: [], suspicious: [], copies: { private: null, public: null }, missing: { private: { accounted: 0, unaccounted: 0 }, public: { accounted: 0, unaccounted: 0 } }, holds: { private: null, public: null }, overdue: { private: null, public: null }, retentionDays: 30 },
+      run: { outcome: "error", finished: false, failed: 0, failedRunsInARow: 3, held: [], suspicious: [], copies: { private: null, public: null }, missing: { private: { accounted: 0, unaccounted: 0 }, public: { accounted: 0, unaccounted: 0 } }, holds: { private: null, public: null }, overdue: { private: null, public: null }, retentionDays: 30, accountedToday: { private: 0, public: 0 }, receiptsDropped: 0 },
       tests: { private: null, public: null },
     });
     // Misconfigured on the public side: the private bucket is proven, so the status is written,
@@ -747,7 +747,7 @@ describe("the status file", () => {
       v: 2,
       at: iso(3),
       // The failed copy of d/a is not a copy: the finished pass counted none.
-      run: { outcome: "misconfigured", finished: false, failed: 0, failedRunsInARow: 4, held: [], suspicious: [], copies: { private: 0, public: 0 }, missing: { private: { accounted: 0, unaccounted: 0 }, public: { accounted: 0, unaccounted: 0 } }, holds: { private: null, public: null }, overdue: { private: 0, public: 0 }, retentionDays: 30 },
+      run: { outcome: "misconfigured", finished: false, failed: 0, failedRunsInARow: 4, held: [], suspicious: [], copies: { private: 0, public: 0 }, missing: { private: { accounted: 0, unaccounted: 0 }, public: { accounted: 0, unaccounted: 0 } }, holds: { private: null, public: null }, overdue: { private: 0, public: 0 }, retentionDays: 30, accountedToday: { private: 0, public: 0 }, receiptsDropped: 0 },
       tests: {
         private: { day: day0, step: "restore-requested", at: iso(1), lastPassedDay: null },
         public: { day: day0, step: "copied", at: iso(0), lastPassedDay: null },

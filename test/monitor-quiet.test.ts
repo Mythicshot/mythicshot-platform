@@ -18,7 +18,7 @@ const BILLING = { apiKey: "rk_test_x", webhookSecret: "whsec_x", priceId: "price
 const iso = (ms: number) => new Date(ms).toISOString();
 const dayOf = (ms: number) => iso(ms).slice(0, 10);
 
-type V2 = { at: number; held?: ("private" | "public")[]; files?: number; overdue?: [number | null, number | null]; outcome?: string; failedRunsInARow?: number; retentionDays?: number };
+type V2 = { at: number; held?: ("private" | "public")[]; files?: number; overdue?: [number | null, number | null]; outcome?: string; failedRunsInARow?: number; retentionDays?: number; accountedToday?: number; copies?: number };
 
 /** A v2 status file as the copy program writes it: both sides' tests passed today. */
 function v2(o: V2): Record<string, unknown> {
@@ -35,11 +35,13 @@ function v2(o: V2): Record<string, unknown> {
       failedRunsInARow: o.failedRunsInARow ?? 0,
       held,
       suspicious: held.map((side) => ({ side, why: "held", since: iso(o.at - HOUR), candidates: o.files ?? 0, allowance: 10, cap: 10, total: 40, counted: 0 })),
-      copies: { private: 120, public: 45 },
+      copies: { private: o.copies ?? 120, public: 45 },
       missing: { private: { accounted: 3, unaccounted: held.includes("private") ? (o.files ?? 0) : 0 }, public: { accounted: 0, unaccounted: 0 } },
       holds: { private: hold("private"), public: hold("public") },
       overdue: { private: o.overdue === undefined ? 0 : o.overdue[0], public: o.overdue === undefined ? 0 : o.overdue[1] },
       retentionDays: o.retentionDays ?? 30,
+      accountedToday: { private: o.accountedToday ?? 0, public: 0 },
+      receiptsDropped: 0,
     },
     tests: { private: test, public: test },
   };
@@ -79,7 +81,7 @@ describe("the status file, version 2", () => {
     // Version 1 (a copy program of before) has none of them.
     const one = v2({ at: now }) as any;
     one.v = 1;
-    for (const k of ["missing", "holds", "overdue", "retentionDays"]) delete one.run[k];
+    for (const k of ["missing", "holds", "overdue", "retentionDays", "accountedToday", "receiptsDropped"]) delete one.run[k];
     const v1 = parseSafetyStatus(enc(one), now);
     expect(v1?.run.holds).toBeNull();
     expect(v1?.run.overdue).toBeNull();
@@ -239,4 +241,56 @@ describe("files kept past their time", () => {
     expect(s.mail).toBe("off");
     expect((await m.result("kept-past-time"))?.text).toBe("5 copies on the public side are older than the 30-day retention and still in the safety copy.");
   });
+
+  it("replaced pictures waiting on a publish of an older draft are not overdue: they wait on purpose", async () => {
+    const m = await setup();
+    await m.putStatus(v2({ at: m.now() }));
+    const ws = (await seedWorkspace(m.deps, "Three")).workspaceId;
+    const tour = "tour_" + "e".repeat(24);
+    await m.deps.db.run("INSERT INTO tour (id, workspace_id, title, slug, status, created_at, updated_at) VALUES (?, ?, 'T', 't-three', 'draft', ?, ?)", [tour, ws, m.now(), m.now()]);
+    await m.deps.db.run("INSERT INTO replaced_object (tour_id, image_key, draft_version, created_at) VALUES (?, ?, 5, ?)", [tour, "u/x/step-001.png", m.now() - 5 * DAY]);
+    await insertJob(m.deps, tour, 4, m.now());
+    await m.run();
+    expect((await m.result("kept-past-time"))?.result).toBe("ok");
+    await m.deps.db.run("DELETE FROM publish_job WHERE tour_id = ?", [tour]);
+    m.tick(HOUR);
+    await m.putStatus(v2({ at: m.now() }));
+    await m.run();
+    expect((await m.result("kept-past-time"))?.text).toBe("1 replaced draft picture is more than 48 hours past due.");
+  });
+
+  it("a day with many files deleted on purpose is one line in the next digest, past max(10% of the side, 500); BILLING_REMOVAL off goes under Accounts", async () => {
+    const m = await setup({ billing: true });
+    await m.putStatus(v2({ at: m.now(), accountedToday: 400, copies: 1000 }));
+    await m.run({ billingRemoval: false });
+    m.tick(2 * HOUR);
+    await m.putStatus(v2({ at: m.now(), accountedToday: 620, copies: 1000 }));
+    await m.run({ billingRemoval: false });
+    m.at(MONDAY + DAY + HOUR);
+    await m.putStatus(v2({ at: m.now() }));
+    await m.run({ billingRemoval: false });
+    const texts = m.sent().map((x) => x.text).join("\n");
+    expect(texts).toContain("Safety copy\n- 620 files were deleted on purpose from the private side on 23 Nov 2026.");
+    expect(texts).toContain(`Accounts\n- ${BILLING_REMOVAL_OFF}`);
+    // Below the line, nothing.
+    const quiet = await setup();
+    await quiet.putStatus(v2({ at: quiet.now(), accountedToday: 499, copies: 1000 }));
+    await quiet.run();
+    quiet.at(MONDAY + DAY + HOUR);
+    await quiet.putStatus(v2({ at: quiet.now() }));
+    await quiet.run();
+    expect(quiet.sent()).toEqual([]);
+  });
 });
+
+/** A publish job of `tour` built from `draftVersion`, with whatever else the schema asks of it filled in. */
+async function insertJob(deps: Deps, tour: string, draftVersion: number, at: number): Promise<void> {
+  const cols = await deps.db.all<{ name: string; type: string; notnull: number; dflt_value: unknown; pk: number }>("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('publish_job')");
+  const values: Record<string, string | number> = { tour_id: tour, draft_version: draftVersion };
+  for (const c of cols) {
+    if (c.name in values || (c.notnull === 0 && c.pk === 0) || c.dflt_value !== null) continue;
+    values[c.name] = c.name === "publish_id" || c.name === "id" ? "pub_" + "f".repeat(24) : /INT/i.test(c.type) ? at : "x";
+  }
+  const names = Object.keys(values);
+  await deps.db.run(`INSERT INTO publish_job (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`, names.map((n) => values[n]));
+}

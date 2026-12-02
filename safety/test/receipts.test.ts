@@ -1,9 +1,9 @@
 // Deletion receipts (src/deletion-receipts.ts, safety/run.ts readReceipts): a file the app deleted on
 // purpose is accounted and never holds a side; a file without a receipt keeps the limits and the hold.
 import { beforeEach, describe, expect, it } from "vitest";
-import { ACCOUNTED_KEY, OVERDUE_MARGIN_MS, RECEIPT_PREFIX, STATUS_KEY, type Buckets, type Summary } from "../run.ts";
-import { keyHash, receiptKey } from "../../src/deletion-receipts.ts";
-import { DAY, fresh, holdOf, keysOf, runOnce, runToEnd, utcDate, wrapped } from "./harness.ts";
+import { ACCOUNTED_KEY, OVERDUE_MARGIN_MS, RECEIPT_PREFIX, STATUS_KEY, runSafetyCopy, type Buckets, type Summary } from "../run.ts";
+import { keyPrefix, receiptObjects } from "../../src/deletion-receipts.ts";
+import { DAY, DEFAULTS, fresh, holdOf, keysOf, runOnce, runToEnd, utcDate, wrapped } from "./harness.ts";
 
 let b: Buckets;
 const base = Date.parse(`${utcDate(Date.now())}T01:00:00Z`);
@@ -25,12 +25,15 @@ async function seedCopied(n: number, side: "private" | "public" = "private"): Pr
   return keys;
 }
 
-/** A receipt as the app writes one: the SHA-256 of each key, under r2-check/deleted/. */
-async function writeReceipt(at: number, keys: { private?: string[]; public?: string[] }): Promise<string> {
-  const key = receiptKey(at);
-  const body = { v: 1, at: new Date(at).toISOString(), private: await Promise.all((keys.private ?? []).map(keyHash)), public: await Promise.all((keys.public ?? []).map(keyHash)) };
-  await b.livePrivate.put(key, JSON.stringify(body), { httpMetadata: { contentType: "application/json" } });
-  return key;
+/** A receipt as the app writes one (src/deletion-receipts.ts, receiptObjects): with its prefixes in custom metadata when they fit, unless `noMetadata`. */
+async function writeReceipt(at: number, keys: { private?: string[]; public?: string[] }, opts: { noMetadata?: boolean } = {}): Promise<string> {
+  const prefixes = [...(await Promise.all((keys.private ?? []).map(async (k) => ({ side: "private" as const, hash: await keyPrefix(k) })))), ...(await Promise.all((keys.public ?? []).map(async (k) => ({ side: "public" as const, hash: await keyPrefix(k) }))))];
+  let last = "";
+  for (const r of receiptObjects(at, prefixes)) {
+    await b.livePrivate.put(r.key, r.body, { httpMetadata: { contentType: "application/json" }, ...(r.metadata === undefined || opts.noMetadata === true ? {} : { customMetadata: r.metadata }) });
+    last = r.key;
+  }
+  return last;
 }
 
 const markers = async () => keysOf(b.copy, "missing/private/");
@@ -84,35 +87,154 @@ describe("deletion receipts", () => {
     expect(accounted.filter(Boolean).length).toBe(10);
   });
 
-  it("a crash between the receipt and the delete is harmless: a receipt for a file still there changes nothing, and the delete later is accounted", async () => {
+  it("a receipt for a file still there is forgotten when the walk finds it: a later delete without one is unaccounted (the safe direction)", async () => {
     const keys = await seedCopied(20);
     await writeReceipt(base + 1000, { private: keys.slice(0, 12) });
     let runs = await runToEnd(b, { now: () => base + DAY });
     expect((await markers()).length).toBe(0);
     expect(await receipts()).toEqual([]);
-    // The delete happens later, its receipt long read.
     await b.livePrivate.delete(keys.slice(0, 12));
     runs = await runToEnd(b, { now: () => base + 2 * DAY });
-    expect(heldIn(runs)).toBe(false);
-    expect((await markers()).length).toBe(12);
+    // 12 unaccounted of 20 copies: over the allowance of 10, held.
+    expect(heldIn(runs)).toBe(true);
+    expect((await markers()).length).toBe(0);
   });
 
-  it("receipts are read a few a run, within the call budget, the oldest first, until none is left", async () => {
-    const keys = await seedCopied(40);
-    for (let i = 0; i < 30; i++) await writeReceipt(base + 1000 + i, { private: [keys[i]] });
-    await b.livePrivate.delete(keys.slice(0, 30));
-    const read: number[] = [];
-    for (let i = 0; i < 20 && (await receipts()).length > 0; i++) {
-      const s = await runOnce(b, { now: () => base + DAY + i * 3_600_000 });
-      read.push(s.receiptsRead);
-    }
-    expect(await receipts()).toEqual([]);
-    // At most 5 a reading (budget 40 / 8), and a run reads twice at most: once at its start, once before a hold.
-    expect(Math.max(...read)).toBeLessThanOrEqual(10);
-    expect(read.reduce((a, x) => a + x, 0)).toBe(30);
+  it("a re-created key whose receipt was already used is unaccounted when it is lost again", async () => {
+    const keys = await seedCopied(20);
+    await writeReceipt(base + 1000, { private: [keys[0]] });
+    await b.livePrivate.delete([keys[0]]);
+    await runToEnd(b, { now: () => base + DAY });
+    expect((await b.copy.head(`missing/private/${keys[0]}`))?.customMetadata?.accounted).toBe("1");
+    // Back, then lost again with no receipt.
+    await b.livePrivate.put(keys[0], keys[0], { httpMetadata: { contentType: "image/png" } });
     await runToEnd(b, { now: () => base + 2 * DAY });
+    await b.livePrivate.delete([keys[0]]);
+    await runToEnd(b, { now: () => base + 3 * DAY });
+    const m = await b.copy.head(`missing/private/${keys[0]}`);
+    expect(m).not.toBeNull();
+    expect(m?.customMetadata?.accounted).toBeUndefined();
+  });
+
+  it("receipts that carry their prefixes in metadata are taken from the listing, hundreds a run, without a read each", async () => {
+    const keys = await seedCopied(40);
+    for (let i = 0; i < 300; i++) await writeReceipt(base + 1000 + i, { public: [`p/none-${i}`] });
+    await writeReceipt(base + 2000, { private: keys.slice(0, 30) });
+    await b.livePrivate.delete(keys.slice(0, 30));
+    // A listing with metadata may give fewer than 1,000 at once: a second run takes the rest.
+    let read = 0;
+    for (let i = 0; i < 3 && (await receipts()).length > 0; i++) {
+      const w = wrapped(b);
+      const r = await runSafetyCopy(w.buckets, DEFAULTS, () => base + DAY + i * 3_600_000);
+      read += r.outcome === "ran" ? r.summary.receiptsRead : 0;
+      expect(w.log.filter((l) => l.startsWith(`livePrivate.get ${RECEIPT_PREFIX}`))).toEqual([]);
+      expect(w.calls()).toBeLessThanOrEqual(40);
+      if (i === 0) expect(read).toBeGreaterThanOrEqual(100);
+    }
+    expect(read).toBe(301);
+    expect(await receipts()).toEqual([]);
+    // Files passed while receipts still waited are marked in the next pass.
+    await runToEnd(b, { now: () => base + DAY + 3_600_000 });
+    await runToEnd(b, { now: () => base + DAY + 2 * 3_600_000 });
     expect(await holdOf(b, "private")).toBeNull();
     expect((await markers()).length).toBe(30);
+  });
+
+  it("a receipt too large for metadata is read; while more wait than a few, a run reads more of them", async () => {
+    const keys = await seedCopied(40);
+    for (let i = 0; i < 30; i++) await writeReceipt(base + 1000 + i, { private: [keys[i]] }, { noMetadata: true });
+    await b.livePrivate.delete(keys.slice(0, 30));
+    const s = await runOnce(b, { now: () => base + DAY });
+    // More than an eighth of the budget while a backlog waits, and never past half the run's calls.
+    expect(s.receiptsRead).toBeGreaterThan(5);
+    expect(s.calls).toBeLessThanOrEqual(40);
+    const rest = await runToEnd(b, { now: () => base + DAY + 3_600_000 });
+    expect([s, ...rest].reduce((n, x) => n + x.receiptsRead, 0)).toBe(30);
+    expect(await receipts()).toEqual([]);
+  });
+
+  it("a sustained 1,000 receipts a day for three days: hourly runs keep up, the backlog never grows", async () => {
+    await seedCopied(5);
+    const left: number[] = [];
+    let n = 0;
+    for (let h = 0; h < 72; h++) {
+      const at = base + DAY + h * 3_600_000;
+      for (let i = 0; i < 42; i++) await writeReceipt(at + i, { public: [`p/sustained-${n++}`] });
+      await runOnce(b, { now: () => at + 60_000 });
+      left.push((await receipts()).length);
+    }
+    expect(Math.max(...left)).toBe(0);
+  }, 300_000);
+
+  it("receipts left unread for 14 days are deleted unread and counted as dropped; their deletes are unaccounted", async () => {
+    const keys = await seedCopied(20);
+    await writeReceipt(base - 15 * DAY, { private: keys.slice(0, 15) });
+    await b.livePrivate.delete(keys.slice(0, 15));
+    const runs = await runToEnd(b, { now: () => base + DAY });
+    expect(runs.reduce((n, x) => n + x.receiptsDropped, 0)).toBe(1);
+    expect(runs.reduce((n, x) => n + x.receiptsRead, 0)).toBe(0);
+    expect(await receipts()).toEqual([]);
+    expect(heldIn(runs)).toBe(true);
+  });
+
+  it("the kept prefixes are capped: past 50,000 the oldest days go", async () => {
+    await seedCopied(5);
+    const day = (n: number) => utcDate(base - n * DAY);
+    const hex = (i: number) => i.toString(16).padStart(16, "0");
+    const days: Record<string, string> = {};
+    for (let d = 3; d >= 1; d--) days[day(d)] = Array.from({ length: 20_000 }, (_, i) => hex(d * 100_000 + i)).join("");
+    await b.copy.put(ACCOUNTED_KEY, JSON.stringify({ v: 1, days: { private: days, public: {} } }));
+    await writeReceipt(base + 1000, { public: ["p/one"] });
+    await runOnce(b, { now: () => base + DAY });
+    const kept = JSON.parse(await (await b.copy.get(ACCOUNTED_KEY))!.text()) as { days: Record<string, Record<string, string>> };
+    const total = Object.values(kept.days.private).reduce((n, h) => n + h.length / 16, 0) + Object.values(kept.days.public).reduce((n, h) => n + h.length / 16, 0);
+    expect(total).toBe(50_000);
+    expect(kept.days.private[day(3)]?.length ?? 0).toBeLessThan(20_000 * 16);
+    expect(kept.days.private[day(1)].length).toBe(20_000 * 16);
+  });
+
+  it("someone else writing the kept prefixes meanwhile stops the run as a lost lease; the receipts stay for the next run", async () => {
+    const keys = await seedCopied(20);
+    await writeReceipt(base + 1000, { private: keys.slice(0, 3) });
+    const w = wrapped(b, {
+      before: async (bucket, method, key) => {
+        if (bucket === "copy" && method === "put" && key === ACCOUNTED_KEY) await b.copy.put(ACCOUNTED_KEY, JSON.stringify({ v: 1, days: { private: {}, public: {} } }));
+      },
+    });
+    const r = await runSafetyCopy(w.buckets, DEFAULTS, () => base + DAY);
+    expect(r.outcome === "ran" && r.leaseLost).toBe(true);
+    expect((await receipts()).length).toBe(1);
+  });
+
+  it("accounted expiries have their own daily cap: after a long hold is released they drain over days", async () => {
+    // 20 stay, so the live bucket never lists empty.
+    const keys = await seedCopied(60);
+    const tight = { minNewMissing: 1, maxNewMissingPercent: 0 };
+    // Held by an unaccounted loss, then 30 deleted on purpose while it is held.
+    await b.livePrivate.delete(keys.slice(50, 60));
+    await runToEnd(b, { now: () => base + DAY, settings: tight });
+    expect(await holdOf(b, "private")).not.toBeNull();
+    await writeReceipt(base + 2 * DAY, { private: keys.slice(0, 30) });
+    await b.livePrivate.delete(keys.slice(0, 30));
+    await runToEnd(b, { now: () => base + 2 * DAY, settings: tight });
+    expect((await markers()).filter((k) => keys.slice(0, 30).some((x) => k.endsWith(x))).length).toBe(30);
+    // Released after the retention: the cap is max(10 × the allowance of 1, 5% of 60) = 10 a day.
+    const release = base + 40 * DAY;
+    const day1 = await runToEnd(b, { now: () => release, settings: { ...tight, allowMassMissingOn: utcDate(release), releaseCount: 10 } });
+    const gone1 = (await Promise.all(keys.slice(0, 30).map(async (k) => (await b.copy.head(`private/${k}`)) === null))).filter(Boolean).length;
+    expect(gone1).toBeLessThanOrEqual(10);
+    expect(day1.reduce((n, x) => n + x.accountedExpiryDeferred, 0)).toBeGreaterThan(0);
+    for (let d = 1; d <= 4; d++) await runToEnd(b, { now: () => release + d * DAY, settings: tight });
+    const goneAll = (await Promise.all(keys.slice(0, 30).map(async (k) => (await b.copy.head(`private/${k}`)) === null))).filter(Boolean).length;
+    expect(goneAll).toBe(30);
+  });
+
+  it("the status file says how many files were accounted today on each side", async () => {
+    const keys = await seedCopied(20);
+    await writeReceipt(base + 1000, { private: keys.slice(0, 7) });
+    await b.livePrivate.delete(keys.slice(0, 7));
+    await runToEnd(b, { now: () => base + DAY });
+    expect((await status()).run.accountedToday).toEqual({ private: 7, public: 0 });
   });
 
   it("a receipt written while the walk goes on is read again before a hold", async () => {
@@ -150,13 +272,12 @@ describe("deletion receipts", () => {
       [`${RECEIPT_PREFIX}not-a-receipt.json`, JSON.stringify({ v: 1, at: new Date(base).toISOString(), private: [], public: [] })],
     ];
     for (const [k, v] of bad) await b.livePrivate.put(k, v);
+    // Metadata that is not prefixes is not taken: the receipt is read, and its body refused.
+    await b.livePrivate.put(`${RECEIPT_PREFIX}${day}/0000000000006-0123456789abcdef.json`, "{}", { customMetadata: { p: "not hex!" } });
     await b.livePrivate.delete(keys.slice(0, 15));
-    // The first reading takes 5 of the 6: while one waits, missing files wait too, neither marked nor held.
-    const first = await runToEnd(b, { now: () => base + DAY });
-    expect(first.reduce((n, s) => n + s.waitingForReceipts, 0)).toBeGreaterThan(0);
-    expect(heldIn(first)).toBe(false);
-    const runs = [...first, ...(await runToEnd(b, { now: () => base + DAY + 3_600_000 }))];
-    expect(runs.reduce((n, s) => n + s.receiptsRefused, 0)).toBe(bad.length);
+    const runs = await runToEnd(b, { now: () => base + DAY });
+    runs.push(...(await runToEnd(b, { now: () => base + DAY + 3_600_000 })));
+    expect(runs.reduce((n, s) => n + s.receiptsRefused, 0)).toBe(bad.length + 1);
     expect(runs.reduce((n, s) => n + s.failed, 0)).toBe(0);
     expect(await receipts()).toEqual([]);
     expect(heldIn(runs)).toBe(true);
@@ -195,21 +316,19 @@ describe("deletion receipts", () => {
     expect((await keysOf(b.copy, "private/")).length).toBe(40);
   });
 
-  it("receipts that keep coming faster than they are read hold back unaccounted files for a day at most", async () => {
+  it("receipts that keep coming faster than hourly runs read them hold back unaccounted files for a day at most", async () => {
     const keys = await seedCopied(40);
     await b.livePrivate.delete(keys.slice(0, 15));
-    const flood = async (at: number) => {
-      for (let i = 0; i < 8; i++) await writeReceipt(at + i, { public: [`p/none-${at}-${i}`] });
-    };
-    let held = false;
-    for (let h = 0; h < 30 && !held; h++) {
-      await flood(base + DAY + h * 3_600_000);
-      const s = await runToEnd(b, { now: () => base + DAY + h * 3_600_000 + 1000 });
-      held = heldIn(s);
-      if (h < 23) expect(held).toBe(false);
+    let heldAt = -1;
+    for (let h = 0; h < 40 && heldAt < 0; h++) {
+      const at = base + DAY + h * 3_600_000;
+      // More receipts too large for metadata than one run reads (a quarter of the budget, within half its calls).
+      for (let i = 0; i < 30; i++) await writeReceipt(at + i, { public: [`p/none-${h}-${i}`] }, { noMetadata: true });
+      const s = await runOnce(b, { now: () => at + 1000 });
+      if (s.suspicious.some((x) => x.why === "held" && x.side === "private")) heldAt = h;
     }
-    expect(held).toBe(true);
-  });
+    expect(heldAt).toBeGreaterThanOrEqual(24);
+  }, 300_000);
 
   it("with no receipt to read and none kept, a run spends one call on them", async () => {
     await seedCopied(5);

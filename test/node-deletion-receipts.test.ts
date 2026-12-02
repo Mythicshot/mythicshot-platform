@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { fileStoreFromEnv } from "../src/node/config.ts";
 import { siteDirect, siteFileStores } from "../src/node/file-stores.ts";
 import { NodeFileStore } from "../src/node/files.ts";
-import { ALWAYS_PRESENT, RECEIPT_PREFIX, ReceiptedStore, SAFETY_MARKER_KEY, keyHash } from "../src/deletion-receipts.ts";
+import { ALWAYS_PRESENT, RECEIPT_PREFIX, ReceiptedStore, SAFETY_MARKER_KEY, flushNodeReceipts, keyPrefix } from "../src/deletion-receipts.ts";
 import type { DirectKey } from "../src/object-keys.ts";
 import { startStandIn, type StandIn } from "./node-r2-standin.ts";
 
@@ -28,12 +28,13 @@ async function r2(n: number) {
 }
 
 describe("deletion receipts on the Node target", () => {
-  it("the site's R2 stores write one before each delete, in the private bucket, hashes only", async () => {
+  it("the site's R2 stores write one after their deletes, in the private bucket, hash prefixes only", async () => {
     const x = await r2(1);
     const stores = siteFileStores(x.settings, "", { endpoint: x.st.url, presence: ALWAYS_PRESENT });
     await stores.pub.put("p/t/a.png", new Uint8Array([1]), { contentType: "image/png" });
     await stores.pub.delete(["p/t/a.png"]);
-    expect(x.receipts()).toEqual([expect.objectContaining({ private: [], public: [await keyHash("p/t/a.png")] })]);
+    await flushNodeReceipts();
+    expect(x.receipts()).toEqual([expect.objectContaining({ private: [], public: [await keyPrefix("p/t/a.png")] })]);
     expect(x.st.buckets.get(x.pub)?.has("p/t/a.png")).toBe(false);
     // The listing the admin tools use is kept.
     expect(await stores.drafts.keys()).toEqual(expect.arrayContaining([expect.stringMatching(/^r2-check\/deleted\//)]));
@@ -44,6 +45,7 @@ describe("deletion receipts on the Node target", () => {
     const stores = siteFileStores(x.settings, "", { endpoint: x.st.url });
     await stores.drafts.put("u/a/step-001.png", new Uint8Array([1]), { contentType: "image/png" });
     await stores.drafts.delete(["u/a/step-001.png"]);
+    await flushNodeReceipts();
     expect(x.receipts()).toEqual([]);
   });
 
@@ -54,7 +56,8 @@ describe("deletion receipts on the Node target", () => {
     const direct = siteDirect(x.settings, { endpoint: x.st.url });
     const key = "m/med_0123456789abcdef01234567/part-001.0123456789abcdef01234567" as DirectKey;
     await direct!.remove(key);
-    expect(x.receipts()).toEqual([expect.objectContaining({ private: [await keyHash(key)] })]);
+    await flushNodeReceipts();
+    expect(x.receipts()).toEqual([expect.objectContaining({ private: [await keyPrefix(key)] })]);
   });
 
   it("the disk store writes none: it is the plain folder store", async () => {
