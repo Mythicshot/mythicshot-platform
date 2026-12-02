@@ -155,7 +155,7 @@ describe("the fence around stored labels", () => {
     {
       what: "a content type read from a value (such as StoredFile.contentType)",
       pattern: /\.contentType\b/,
-      allowed: ["cloudflare/files.ts", "media-direct.ts", "media-page.ts", "media.ts", "node/file-tools.ts", "node/files.ts", "node/mail-thread.ts", "node/r2-files.ts", "presign.ts", "restricted.ts", "smtp-core.ts", "steps-direct.ts"],
+      allowed: ["cloudflare/files.ts", "media-direct.ts", "media-file.ts", "media-page.ts", "media.ts", "node/file-tools.ts", "node/files.ts", "node/mail-thread.ts", "node/r2-files.ts", "presign.ts", "restricted.ts", "smtp-core.ts", "steps-direct.ts"],
     },
   ];
 
@@ -167,7 +167,7 @@ describe("the fence around stored labels", () => {
   }
 
   it("the routes that hold a content type read it from a row, never from what a store gave back", () => {
-    for (const path of ["media-direct.ts", "media-page.ts", "media.ts", "restricted.ts", "steps-direct.ts"]) {
+    for (const path of ["media-direct.ts", "media-file.ts", "media-page.ts", "media.ts", "restricted.ts", "steps-direct.ts"]) {
       const text = sources().get(path)!;
       expect(text, path).not.toMatch(/\b(?:file|stored|first|got|obj|object|part)\.contentType\b/);
     }

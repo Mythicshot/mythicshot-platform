@@ -134,7 +134,8 @@ describe("the clip editor page: its words and its markup", () => {
   it("is a dashboard page of the usual shape, its words those of the mockup and the pages it borrows from, nothing else", () => {
     expectPageShape(html, "clip editor");
     const texts = textNodes(doc.body).filter((t) => t.trim() !== "").map((t) => t.trim());
-    const allowed = new Set<string>(["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "This page needs JavaScript.", ...Object.values(CLIP_WORDS), ...CLIP_SPEEDS.map((s) => s.text), ...CLIP_SCALES.map((s) => s.text)]);
+    // The shared shell, with its account menu (Account, Help, Sign out).
+    const allowed = new Set<string>(["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Help", "Sign out", "This page needs JavaScript.", ...Object.values(CLIP_WORDS), ...CLIP_SPEEDS.map((s) => s.text), ...CLIP_SCALES.map((s) => s.text)]);
     for (const t of texts) expect(allowed.has(t), t).toBe(true);
     for (const word of ["← GIFs", "Undo", "Redo", "Save as a new clip", "Replace this clip", "This clip", "Playback", "Speed", "Output", "Scale", "After your edits", "Your browser makes the new clip. Longer clips take longer, and the tab has to stay open.", "Play", "Previous frame", "Next frame", "Start here", "End here", "Cut out a part", "Making the new clip", "Your browser is making it. Keep this tab open.", "Cancel", "0.25×", "4×", "100%", "25%"]) {
       expect(texts, word).toContain(word);
