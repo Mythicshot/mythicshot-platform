@@ -15,7 +15,7 @@
 // The secret is handed to the R2 store only, inside an R2Secret that never prints.
 import { join } from "node:path";
 import type { DirectStore, FileStore } from "../ports.ts";
-import { ImmediateLog, MarkerPresence, ReceiptedDirect, receiptedListable, type SafetyPresence } from "../deletion-receipts.ts";
+import { DebouncedLog, MarkerPresence, ReceiptedDirect, receiptedListable, type SafetyPresence } from "../deletion-receipts.ts";
 import { NodeFileStore } from "./files.ts";
 import { R2Secret, r2Direct, r2Stores, type R2Options, type R2Settings } from "./r2-files.ts";
 
@@ -102,7 +102,7 @@ export function makeFileStores(mode: "disk" | "r2", settings: FileStoreSettings,
   // On R2 every delete writes a deletion receipt first, for the safety copy (src/deletion-receipts.ts).
   const raw = r2Stores(settings.r2, r2);
   const presence = presenceOf(settings.r2, r2);
-  const log = new ImmediateLog(raw.drafts, presence, r2.now);
+  const log = new DebouncedLog(raw.drafts, presence, r2.now);
   return { drafts: receiptedListable(raw.drafts, "private", log), pub: receiptedListable(raw.pub, "public", log) };
 }
 
@@ -128,5 +128,5 @@ export function siteFileStores(settings: FileStoreSettings, dataRoot: string, r2
  */
 export function siteDirect(settings: FileStoreSettings, r2: R2Options = {}): DirectStore | undefined {
   if (settings.mode !== "r2" || settings.r2 === null) return undefined;
-  return new ReceiptedDirect(r2Direct(settings.r2, r2), new ImmediateLog(r2Stores(settings.r2, r2).drafts, presenceOf(settings.r2, r2), r2.now));
+  return new ReceiptedDirect(r2Direct(settings.r2, r2), new DebouncedLog(r2Stores(settings.r2, r2).drafts, presenceOf(settings.r2, r2), r2.now));
 }

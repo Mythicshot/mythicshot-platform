@@ -449,3 +449,35 @@ export function tourRoutes(app: Hono, deps: Deps): void {
     return new Response(file.body, { status: 200, headers: draftImageHeaders(tour.logo_type, file.size, "logo") });
   });
 }
+
+/** How old a tour deletion must be before the scheduled step goes on with it: its client had time to call DELETE again. */
+export const ABANDONED_DELETION_MS = 3_600_000;
+/** Tour deletions one scheduled pass goes on with, at most. */
+export const DELETION_SWEEP_TOURS = 5;
+
+/**
+ * The scheduled continuation of tour deletions their client left unfinished (src/scheduled.ts, the
+ * storage step): a deletion's rows were all removed by its first call, and only its files remain,
+ * each named by a deleted_object row, which the next DELETE of the tour removes a page at a time. A
+ * client that never calls again would leave them for good; this goes on with the oldest ones older
+ * than ABANDONED_DELETION_MS, one page each, with what `room` allows (6 calls a page). The same work
+ * as the route's, so a call of the client meanwhile only shares it. Never throws; answers the pages done.
+ */
+export async function tourDeletionHousekeeping(deps: Deps, room: (cost: number) => boolean, max = DELETION_SWEEP_TOURS): Promise<number> {
+  if (!room(1)) return 0;
+  let done = 0;
+  try {
+    const rows = await deps.db.all<{ tour_id: string; workspace_id: string }>(
+      "SELECT tour_id, workspace_id FROM tour_deletion WHERE created_at <= ? ORDER BY created_at, tour_id LIMIT ?",
+      [deps.now() - ABANDONED_DELETION_MS, max],
+    );
+    for (const r of rows) {
+      if (!room(6)) break;
+      await clearDeletionPage(deps, r.workspace_id, r.tour_id);
+      done += 1;
+    }
+  } catch {
+    console.error("delete: the scheduled continuation of tour deletions could not run; the next run tries again");
+  }
+  return done;
+}

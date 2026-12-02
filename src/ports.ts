@@ -32,8 +32,12 @@ export interface Db {
 export type StoredFile = { body: ReadableStream<Uint8Array>; size: number; contentType: string; cacheControl: string | null };
 
 export interface FileStore {
-  /** Replaces an existing key. Throws on a key that fails checkKey. */
-  put(key: string, body: Uint8Array, meta: { contentType: string; cacheControl?: string }): Promise<void>;
+  /**
+   * Replaces an existing key. Throws on a key that fails checkKey. `metadata`: custom metadata the
+   * object storage keeps with it (only a deletion receipt has any, src/deletion-receipts.ts); the disk
+   * store keeps none.
+   */
+  put(key: string, body: Uint8Array, meta: { contentType: string; cacheControl?: string; metadata?: Readonly<Record<string, string>> }): Promise<void>;
   get(key: string): Promise<StoredFile | null>;
   /** Deletes exactly these keys. A key that is already gone is not an error. */
   delete(keys: string[]): Promise<void>;

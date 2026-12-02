@@ -23,7 +23,6 @@
 // read in a row, or one more than 2 hours after the last good read, is.
 import { LIVE_STATUSES } from "./billing-rules.ts";
 import { JOBS, type Job } from "./job-runs.ts";
-import { UPLOAD_MAX_AGE_MS } from "./limits.ts";
 import { stateOf } from "./jobs.ts";
 import { ALARM_AT, readMailOutcome } from "./mail-record.ts";
 import { priceMismatches } from "./monitor-digest.ts";
@@ -104,6 +103,9 @@ export type SafetyStatus = {
     holds: Record<Side, HoldFacts | null> | null;
     overdue: Record<Side, number | null> | null;
     retentionDays: number | null;
+    /** v2: accounted markers made on the file's UTC day, by side; and receipts the run dropped unread. */
+    accountedToday: Record<Side, number> | null;
+    receiptsDropped: number | null;
   };
   /** A side's test is null while none is recorded (a new install, the self-test switched off, a lost state): no test yet, not a failure by itself. */
   tests: Record<Side, SideTest | null>;
@@ -189,7 +191,7 @@ export function parseSafetyStatus(bytes: Uint8Array, now: number): SafetyStatus 
   if (at === null || at > now + AHEAD_MS) return null;
   const run = v.run;
   const RUN_KEYS = ["outcome", "finished", "failed", "failedRunsInARow", "held", "suspicious", "copies"];
-  if (!isObj(run) || !keysAre(run, v2 ? [...RUN_KEYS, "missing", "holds", "overdue", "retentionDays"] : RUN_KEYS)) return null;
+  if (!isObj(run) || !keysAre(run, v2 ? [...RUN_KEYS, "missing", "holds", "overdue", "retentionDays", "accountedToday", "receiptsDropped"] : RUN_KEYS)) return null;
   // A written file never says `busy` (such runs write nothing); it is taken as healthy all the same.
   if (!(OUTCOMES as readonly unknown[]).includes(run.outcome) || typeof run.finished !== "boolean" || !count(run.failed) || !count(run.failedRunsInARow)) return null;
   const held = run.held;
@@ -212,6 +214,8 @@ export function parseSafetyStatus(bytes: Uint8Array, now: number): SafetyStatus 
   let holds: SafetyStatus["run"]["holds"] = null;
   let overdue: SafetyStatus["run"]["overdue"] = null;
   let retentionDays: number | null = null;
+  let accountedToday: Record<Side, number> | null = null;
+  let receiptsDropped: number | null = null;
   if (v2) {
     const m = run.missing;
     const sideMissing = (x: unknown) => isObj(x) && keysAre(x, ["accounted", "unaccounted"]) && count(x.accounted) && count(x.unaccounted);
@@ -234,6 +238,10 @@ export function parseSafetyStatus(bytes: Uint8Array, now: number): SafetyStatus 
     overdue = { private: o.private as number | null, public: o.public as number | null };
     if (!count(run.retentionDays, 3650) || run.retentionDays < 1) return null;
     retentionDays = run.retentionDays;
+    const t = run.accountedToday;
+    if (!isObj(t) || !keysAre(t, ["private", "public"]) || !count(t.private) || !count(t.public) || !count(run.receiptsDropped)) return null;
+    accountedToday = { private: t.private, public: t.public };
+    receiptsDropped = run.receiptsDropped;
   }
   const tests = v.tests;
   if (!isObj(tests) || !keysAre(tests, ["private", "public"])) return null;
@@ -254,6 +262,8 @@ export function parseSafetyStatus(bytes: Uint8Array, now: number): SafetyStatus 
       holds,
       overdue,
       retentionDays,
+      accountedToday,
+      receiptsDropped,
     },
     tests: { private: priv, public: pub },
   };
@@ -350,6 +360,23 @@ function heldNotes(ctx: CheckContext, s: SafetyStatus): void {
 }
 
 /**
+ * Notes, per side and UTC day, the most accounted markers the copy program reported for that day and
+ * the side's copies (`safety:accounted:<side>:<day>`, "<n>/<copies>"), for the digest's line on a
+ * large deletion on purpose (src/monitor-digest.ts). No mail, no hold: the owner's decision.
+ */
+function accountedNotes(ctx: CheckContext, s: SafetyStatus): void {
+  if (s.run.accountedToday === null) return;
+  const day = utcDay(s.at);
+  for (const side of SIDES) {
+    const n = s.run.accountedToday[side];
+    if (n === 0) continue;
+    const key = `safety:accounted:${side}:${day}`;
+    const before = Number((ctx.notes.get(key)?.value ?? "0/0").split("/")[0]) || 0;
+    if (n > before) ctx.notes.set(key, `${n}/${s.run.copies[side] ?? 0}`, ctx.now);
+  }
+}
+
+/**
  * Reads the status file (and, while none was ever seen, the install marker) once per run, and
  * keeps the notes that tell "never set up" from "stopped" (see the top of this file). Two
  * storage calls at most.
@@ -415,6 +442,7 @@ async function readSafety(ctx: CheckContext): Promise<SafetyFacts> {
   ctx.notes.set("safety:last", "1", status.at);
   recordPasses(ctx, status);
   heldNotes(ctx, status);
+  accountedNotes(ctx, status);
   const stale = ctx.now - status.at >= STALE_STATUS_MS;
   return { kind: "status", status, problem: stale ? { line: notReportedLine(status.at), key: "not-reporting" } : runProblem(status) };
 }
@@ -460,7 +488,7 @@ export function passedOn(ctx: CheckContext, side: Side, day: string): boolean {
  */
 export async function forgetSafetyCopy(db: { run(sql: string, params?: (string | number | null)[]): Promise<{ changes: number }> }): Promise<number> {
   const keys = [...SAFETY_NOTES];
-  const r = await db.run(`DELETE FROM monitor_note WHERE key IN (${keys.map(() => "?").join(", ")}) OR key LIKE 'pass:%' OR key LIKE 'lastpass:%' OR key LIKE 'safety:held%'`, keys);
+  const r = await db.run(`DELETE FROM monitor_note WHERE key IN (${keys.map(() => "?").join(", ")}) OR key LIKE 'pass:%' OR key LIKE 'lastpass:%' OR key LIKE 'safety:held%' OR key LIKE 'safety:accounted%'`, keys);
   return r.changes;
 }
 
@@ -701,8 +729,6 @@ export type Overdue = {
   replaced: number;
   /** Kept versions more than the margin past keep_until. */
   kept: number;
-  /** Uploads more than the margin past their lifetime, their files still held. */
-  uploads: number;
   /** Account removals begun more than the margin ago and neither finished nor stopped. */
   removals: number;
   /** With BILLING_REMOVAL on: workspaces more than the margin past the removal day their last warning named, still there and not live. Null with it off. */
@@ -710,6 +736,11 @@ export type Overdue = {
 };
 
 /**
+ * Only promises the site keeps by itself are counted: each of these kinds is cleared by a scheduled
+ * step too (src/scheduled.ts: the published, replaced, tour-deletion and removal housekeeping), so a
+ * count above zero is a step that is not running or a store refusing deletes. Replaced pictures
+ * waiting on a publish of an older draft are left out (they wait on purpose), and so are unfinished
+ * uploads, which only their workspace's next upload clears: no mail for a state the code causes.
  * The counts: one call for the app's own rows (each count on an index, or on a table the app keeps
  * small), one more with BILLING_REMOVAL on. No listing of a bucket: the copies come from the copy
  * program's status file, read once per run for the safety checks.
@@ -718,14 +749,13 @@ export async function overdueCounts(ctx: CheckContext): Promise<Overdue> {
   const cut = ctx.now - OVERDUE_MARGIN_MS;
   const facts = await safetyFacts(ctx);
   const status = facts.kind === "status" ? facts.status : null;
-  const row = await ctx.deps.db.first<{ retired: number; deleted: number; replaced: number; kept: number; uploads: number; removals: number }>(
+  const row = await ctx.deps.db.first<{ retired: number; deleted: number; replaced: number; kept: number; removals: number }>(
     "SELECT (SELECT count(*) FROM public_object WHERE state = 'retired' AND delete_after < ?) AS retired," +
       " (SELECT count(*) FROM deleted_object d JOIN tour_deletion t ON t.tour_id = d.tour_id WHERE t.created_at < ?) AS deleted," +
-      " (SELECT count(*) FROM replaced_object WHERE created_at < ?) AS replaced," +
+      " (SELECT count(*) FROM replaced_object r WHERE r.created_at < ? AND NOT EXISTS (SELECT 1 FROM publish_job j WHERE j.tour_id = r.tour_id AND j.draft_version < r.draft_version)) AS replaced," +
       " (SELECT count(*) FROM kept_version WHERE keep_until < ?) AS kept," +
-      " (SELECT count(*) FROM upload WHERE created_at < ?) AS uploads," +
       " (SELECT count(*) FROM account_removal WHERE created_at < ? AND stopped_at IS NULL) AS removals",
-    [cut, cut, cut, cut, cut - UPLOAD_MAX_AGE_MS, cut],
+    [cut, cut, cut, cut, cut],
   );
   let billing: number | null = null;
   if (ctx.billingRemoval === true && ctx.billing) {
@@ -746,7 +776,6 @@ export async function overdueCounts(ctx: CheckContext): Promise<Overdue> {
     deletedTours: row?.deleted ?? 0,
     replaced: row?.replaced ?? 0,
     kept: row?.kept ?? 0,
-    uploads: row?.uploads ?? 0,
     removals: row?.removals ?? 0,
     billing,
   };
@@ -760,7 +789,6 @@ export function overdueItems(o: Overdue): { key: string; line: string }[] {
   if (o.deletedTours > 0) out.push({ key: "deleted-tours", line: OVERDUE_LINES.deletedTours(o.deletedTours) });
   if (o.replaced > 0) out.push({ key: "replaced", line: OVERDUE_LINES.replaced(o.replaced) });
   if (o.kept > 0) out.push({ key: "kept", line: OVERDUE_LINES.kept(o.kept) });
-  if (o.uploads > 0) out.push({ key: "uploads", line: OVERDUE_LINES.uploads(o.uploads) });
   if (o.removals > 0) out.push({ key: "removals", line: OVERDUE_LINES.removals(o.removals) });
   if (o.billing !== null && o.billing > 0) out.push({ key: "billing", line: OVERDUE_LINES.billing(o.billing) });
   return out;

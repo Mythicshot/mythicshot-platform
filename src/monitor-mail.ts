@@ -237,7 +237,6 @@ export const OVERDUE_LINES = {
   deletedTours: (n: number) => `${n} ${n === 1 ? "file" : "files"} of deleted tours ${n === 1 ? "is" : "are"} still there more than 48 hours after the delete.`,
   replaced: (n: number) => `${n} replaced draft ${n === 1 ? "picture is" : "pictures are"} more than 48 hours past due.`,
   kept: (n: number) => `${n} kept ${n === 1 ? "version is" : "versions are"} more than 48 hours past ${n === 1 ? "its" : "their"} 30 days.`,
-  uploads: (n: number) => `${n} unfinished ${n === 1 ? "upload is" : "uploads are"} more than 48 hours past ${n === 1 ? "its" : "their"} lifetime.`,
   removals: (n: number) => `${n} account ${n === 1 ? "removal has" : "removals have"} not finished more than 48 hours after ${n === 1 ? "it" : "they"} began.`,
   billing: (n: number) => `${n} ${n === 1 ? "account is" : "accounts are"} more than 48 hours past ${n === 1 ? "its" : "their"} removal day.`,
   ok: "nothing is kept past its time",
@@ -305,10 +304,19 @@ export type DigestLines = {
   safetyHolds?: { side: string; files: number | null }[];
   /** True on the one digest that says BILLING_REMOVAL is off (absent: no). */
   billingRemovalOff?: boolean;
+  /** Sides with more files deleted on purpose that day than the larger of 10% of their copies and 500 (absent: none). */
+  accountedDay?: { side: string; files: number }[];
 };
 
 /** The heading of the digest's safety copy section. UNAPPROVED wording. */
 export const SAFETY_SECTION = "Safety copy";
+/** The heading of the digest's section on accounts. UNAPPROVED wording. */
+export const ACCOUNTS_SECTION = "Accounts";
+/** The files deleted on purpose in a day above which the digest says so: the larger of this share of the side's copies and ACCOUNTED_DAY_AT_LEAST. */
+export const ACCOUNTED_DAY_SHARE = 0.1;
+export const ACCOUNTED_DAY_AT_LEAST = 500;
+/** The digest's line for a large deletion on purpose. UNAPPROVED wording. */
+export const accountedDayLine = (files: number, side: string, day: string) => `${files} files were deleted on purpose from the ${side} side on ${isoDayWords(day)}.`;
 
 /**
  * One price difference as the digest and the billing-prices check write it: the workspace's and the
@@ -379,12 +387,13 @@ export function digestMail(day: string, d: DigestLines, notCovered: string | nul
     if (d.prices.length > shown.length) body.push(MORE_LINES(d.prices.length - shown.length));
     body.push("");
   }
-  if ((d.safetyHolds?.length ?? 0) > 0 || d.billingRemovalOff === true) {
+  if ((d.safetyHolds?.length ?? 0) > 0 || (d.accountedDay?.length ?? 0) > 0) {
     body.push(SAFETY_SECTION);
     if ((d.safetyHolds?.length ?? 0) > 0) body.push(`- ${heldLine(d.safetyHolds!)}`);
-    if (d.billingRemovalOff === true) body.push(`- ${BILLING_REMOVAL_OFF}`);
+    for (const a of d.accountedDay ?? []) body.push(`- ${accountedDayLine(a.files, a.side, day)}`);
     body.push("");
   }
+  if (d.billingRemovalOff === true) body.push(ACCOUNTS_SECTION, `- ${BILLING_REMOVAL_OFF}`, "");
   const split = d.totals.byPlan === null ? "" : ` (${d.totals.byPlan.map((p) => `${p.n} ${p.plan}`).join(", ")})`;
   body.push(`Totals: ${d.totals.accounts} accounts, ${d.totals.paying} paying${split}`);
   if (notCovered !== null) body.push("", notCovered);

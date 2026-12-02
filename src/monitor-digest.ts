@@ -26,7 +26,7 @@
 import { PLANS, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, isEnded, isLive, LIVE_STATUSES } from "./billing-rules.ts";
 import { plansSold } from "./billing-prices.ts";
 import { paidWords } from "./billing-rules.ts";
-import { DIGEST_LINES_AT_MOST, MEMBER_PLAN, type DigestLines } from "./monitor-mail.ts";
+import { ACCOUNTED_DAY_AT_LEAST, ACCOUNTED_DAY_SHARE, DIGEST_LINES_AT_MOST, MEMBER_PLAN, type DigestLines } from "./monitor-mail.ts";
 import type { Deps } from "./ports.ts";
 
 const DAY_MS = 86_400_000;
@@ -128,7 +128,7 @@ const statusOf = (v: unknown): string | null => (typeof v === "string" && v !== 
 
 /**
  * The digest's lines for the UTC day that starts at `dayStart`, with the totals as they are now.
- * Eight reads at most. Nothing is written.
+ * Nine reads at most. Nothing is written.
  */
 export async function digestLines(deps: Deps, dayStart: number): Promise<DigestLines> {
   const end = dayStart + DAY_MS;
@@ -200,10 +200,19 @@ export async function digestLines(deps: Deps, dayStart: number): Promise<DigestL
   const day = new Date(dayStart).toISOString().slice(0, 10);
   const held = await deps.db.all<{ key: string; value: string }>("SELECT key, value FROM monitor_note WHERE key IN (?, ?) ORDER BY key", [`safety:heldday:private:${day}`, `safety:heldday:public:${day}`]);
   const safetyHolds = held.map((h) => ({ side: h.key.split(":")[2], files: /^\d{1,12}$/.test(h.value) ? Number(h.value) : null }));
-  return { newAccounts, newAccountsTotal: total?.n ?? newAccounts.length, changes, totals: { accounts: counts?.accounts ?? 0, paying: paying.length, byPlan: splitTotals(sold, paying) ? byPlan : null }, prices, ...(safetyHolds.length > 0 ? { safetyHolds } : {}) };
+  // Files deleted on purpose that day, past the larger of 10% of the side's copies and 500 (src/monitor-checks.ts, accountedNotes).
+  const acc = await deps.db.all<{ key: string; value: string }>("SELECT key, value FROM monitor_note WHERE key IN (?, ?) ORDER BY key", [`safety:accounted:private:${day}`, `safety:accounted:public:${day}`]);
+  const accountedDay = acc
+    .map((a) => {
+      const [n, copies] = a.value.split("/").map((x) => (/^\d{1,12}$/.test(x) ? Number(x) : 0));
+      return { side: a.key.split(":")[2], files: n, copies };
+    })
+    .filter((a) => a.files > Math.max(ACCOUNTED_DAY_SHARE * a.copies, ACCOUNTED_DAY_AT_LEAST))
+    .map(({ side, files }) => ({ side, files }));
+  return { newAccounts, newAccountsTotal: total?.n ?? newAccounts.length, changes, totals: { accounts: counts?.accounts ?? 0, paying: paying.length, byPlan: splitTotals(sold, paying) ? byPlan : null }, prices, ...(safetyHolds.length > 0 ? { safetyHolds } : {}), ...(accountedDay.length > 0 ? { accountedDay } : {}) };
 }
 
 /** True when the digest has at least one line besides the totals: only then is it sent. */
 export function digestHasLines(d: DigestLines): boolean {
-  return d.newAccounts.length > 0 || d.changes.length > 0 || d.prices.length > 0 || (d.safetyHolds?.length ?? 0) > 0 || d.billingRemovalOff === true;
+  return d.newAccounts.length > 0 || d.changes.length > 0 || d.prices.length > 0 || (d.safetyHolds?.length ?? 0) > 0 || (d.accountedDay?.length ?? 0) > 0 || d.billingRemovalOff === true;
 }

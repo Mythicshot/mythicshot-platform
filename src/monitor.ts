@@ -566,7 +566,7 @@ async function underLock(deps: Deps, opts: MonitorOptions, s: MonitorSummary, ro
     await deps.db.batch([
       { sql: "DELETE FROM monitor_history WHERE at < ?", params: [now - HISTORY_MS] },
       { sql: "DELETE FROM monitor_note WHERE key LIKE 'pass:%' AND at < ?", params: [now - HISTORY_MS] },
-      { sql: "DELETE FROM monitor_note WHERE key LIKE 'safety:heldday:%' AND at < ?", params: [now - 8 * DAY] },
+      { sql: "DELETE FROM monitor_note WHERE (key LIKE 'safety:heldday:%' OR key LIKE 'safety:accounted:%') AND at < ?", params: [now - 8 * DAY] },
       { sql: "DELETE FROM monitor_mail WHERE coalesce(sent_at, failed_at, claimed_at, 0) < ?", params: [now - 3 * HISTORY_MS] },
     ]);
   });

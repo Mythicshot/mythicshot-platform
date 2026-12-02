@@ -40,6 +40,8 @@
 // process's environment: app.cjs hands over what the settings file says (RECOVERY_LINKS),
 // and run as its own file the gate is what the environment of process 1 says, which in
 // the container is the app started from the stack's .env.
+import { metered } from "../budget.ts";
+import { flushNodeReceipts } from "../deletion-receipts.ts";
 import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +53,8 @@ import { clearStorageClaim, clearStorageClaimLine, storageSweep, storageSweepLin
 import { mediaHousekeeping } from "../media.ts";
 import { replacedHousekeeping } from "../replace.ts";
 import { publishedHousekeeping } from "../go-back.ts";
+import { tourDeletionHousekeeping } from "../tours.ts";
+import { removalHousekeeping } from "../account-removal.ts";
 import type { Mailer } from "../mail.ts";
 import { recordingMailer } from "../mail-record.ts";
 import { monitorLines, runMonitor, underRunLock } from "../monitor.ts";
@@ -588,6 +592,15 @@ function auditLine(row: AuditRow): string {
  * them. `out` takes every line the command says.
  */
 export async function runAdmin(argv: string[], env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions = {}): Promise<number> {
+  try {
+    return await runAdminCommand(argv, env, out, opts);
+  } finally {
+    // What the command deleted on R2, in its deletion receipts, before it ends (src/deletion-receipts.ts).
+    await flushNodeReceipts();
+  }
+}
+
+async function runAdminCommand(argv: string[], env: NodeJS.ProcessEnv, out: (line: string) => void, opts: AdminOptions): Promise<number> {
   const parsed = parseArgs(argv);
   if (parsed === null || parsed.kind === "help") {
     for (const line of usage(usageName(env))) out(line);
@@ -935,6 +948,14 @@ async function storageRun(dryRun: boolean, db: NodeDb, config: Config, env: Node
       await publishedHousekeeping(deps, () => true, 100);
     } catch {
       console.error("storage sweep: the published files' clean-up could not run; the next run tries again");
+    }
+    // Tour deletions and admins' account removals left unfinished (src/tours.ts, src/account-removal.ts):
+    // a few a run, as on the Worker; the server has no per-request limit, so they get their own counter.
+    await tourDeletionHousekeeping(deps, () => true, 100);
+    for (let i = 0; i < 20; i++) {
+      const m = metered(deps);
+      const out = await removalHousekeeping(m.deps, m.calls);
+      if (out === null || out === "waiting" || out === "undone") break;
     }
   }
   return { code: 0, counts: storageCounts(summary) };

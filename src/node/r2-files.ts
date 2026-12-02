@@ -365,11 +365,13 @@ class R2BucketStore implements R2Store {
     return `[R2 ${this.role} store]`;
   }
 
-  async put(key: string, body: Uint8Array, meta: { contentType: string; cacheControl?: string }): Promise<void> {
+  async put(key: string, body: Uint8Array, meta: { contentType: string; cacheControl?: string; metadata?: Readonly<Record<string, string>> }): Promise<void> {
     checkKey(key);
     this.#checkRole(key);
     const headers: Record<string, string> = { "content-type": meta.contentType };
     if (meta.cacheControl !== undefined) headers["cache-control"] = meta.cacheControl;
+    // Custom metadata (a deletion receipt's), as S3 sends it: one x-amz-meta- header each, signed with the rest.
+    for (const [k, v] of Object.entries(meta.metadata ?? {})) if (/^[a-z]{1,16}$/.test(k) && /^[0-9a-f]*$/.test(v)) headers[`x-amz-meta-${k}`] = v;
     const res = await this.#client.send("PUT", this.#bucket, key, [], body, headers);
     if (res.status !== 200) throw await failed(res);
     await discard(res);

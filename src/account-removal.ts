@@ -652,3 +652,31 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     return json(202, shown);
   });
 }
+
+/** How old an admin's removal must be, untouched, before the scheduled step goes on with it. */
+export const ABANDONED_REMOVAL_MS = 3_600_000;
+
+/**
+ * The scheduled continuation of account removals an admin started and did not finish (src/scheduled.ts,
+ * the storage step): the account is disabled and its record says to remove it, but only the admin's
+ * repeated DELETE goes on with it. This goes on with the oldest one older than ABANDONED_REMOVAL_MS,
+ * neither the billing sweep's (which goes on with its own) nor one the sweep stopped, through the same
+ * `work` as the route, in the admin's name, within `calls` (the meter's count with what the steps after
+ * it keep). Never throws; answers what work said, or null when there was nothing to do.
+ */
+export async function removalHousekeeping(d: Deps, calls: () => number): Promise<"deleted" | "more" | "waiting" | "undone" | null> {
+  if (calls() + 2 + CALLS_AT_THE_END > SUBREQUEST_BUDGET) return null;
+  try {
+    const row = await d.db.first<{ user_id: string; started_by: string }>(
+      "SELECT user_id, started_by FROM account_removal WHERE started_by <> ? AND stopped_at IS NULL AND created_at <= ? ORDER BY created_at, user_id LIMIT 1",
+      [SWEEP_ACTOR, d.now() - ABANDONED_REMOVAL_MS],
+    );
+    if (row === null) return null;
+    const t = await readTarget(d, row.user_id);
+    if (t === null || t.status !== "disabled") return null;
+    return await work(d, calls, t, row.started_by);
+  } catch {
+    console.error("delete: the scheduled continuation of account removals could not run; the next run tries again");
+    return null;
+  }
+}

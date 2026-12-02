@@ -2,45 +2,48 @@
 // from one that went missing (docs/runbook-cloudflare.md, "Deletion receipts"). No platform API.
 //
 // The copy program runs apart from the app and cannot read its database, so the record travels
-// through the private bucket. For every stored object the app deletes from either bucket it writes
-// a small receipt into the private bucket:
+// through the private bucket. For the stored objects the app deletes from either bucket it writes
+// small receipts into the private bucket:
 //
 //   r2-check/deleted/<yyyy-mm-dd>/<13-digit ms>-<16 hex>.json
-//   {"v":1,"at":"<ISO time>","private":["<sha256 hex of a key>", ...],"public":[...]}
+//   {"v":1,"at":"<ISO time>","private":["<16 hex>", ...],"public":[...]}
 //
-// at most RECEIPT_KEYS_AT_MOST hashes a receipt (more are written as several), so a receipt is at
-// most about 66 KB. The copy program reads the receipts, keeps their hashes in its own bucket, and
-// deletes each receipt it read; a missing file whose hash it holds is "accounted" and never counts
-// towards a hold.
+// each naming the first 16 hex characters (64 bits) of the SHA-256 of a deleted key, at most
+// RECEIPT_KEYS_AT_MOST to a receipt (about 190 KB). A receipt of at most METADATA_KEYS_AT_MOST also
+// carries them in its custom metadata (`p` and `q`, the prefixes run together), so the copy program
+// reads it from its listing, without a read of its own. The copy program keeps the prefixes in its
+// own bucket and deletes each receipt it read; a missing file whose prefix it holds is "accounted"
+// and never counts towards a hold.
 //
 // Why hashes and not keys: a key names nothing by itself, but a receipt outlives the file it names,
-// and a taken-down file must leave nothing readable behind. A SHA-256 of a key with a random id in
-// it cannot be turned back into the key, and the copy program only needs to compare. Nothing of a
-// workspace (no name, id or address) is in a receipt: keys only, hashed.
+// and a taken-down file must leave nothing readable behind. 64 bits of a SHA-256 of a key with a
+// random id in it cannot be turned back into the key, and the copy program only needs to compare.
+// Nothing of a workspace (no name, id or address) is in a receipt.
 //
-// Where it is written: by the store itself (ReceiptedStore, ReceiptedDirect), which the entries
-// wrap around every object-storage store they make (src/cloudflare/entry.ts,
-// src/node/file-stores.ts). So every code path that deletes a stored object is covered, whatever it
-// is: a route, a sweep, a removal, a files tool. Nothing on the local disk store: it has no copy
-// program. Keys under r2-check/ are the platform's own and are never copied, so they get none.
+// Where: by the store itself (ReceiptedStore, ReceiptedObjects), which the entries wrap around every
+// object-storage store they make (src/cloudflare/entry.ts, src/node/file-stores.ts). So every code
+// path that deletes a stored object is covered: a route, a sweep, a removal, a files tool. Nothing on
+// the local disk store: it has no copy program. Keys under r2-check/ are never receipted.
 //
-// When: on the Node target at once, before the delete (ImmediateLog). On the Worker the hashes are
-// gathered while the invocation runs and written in one receipt at its end (BufferedLog, flushed by
-// the entry), so a request pays one write however many deletes it makes, outside the routes' call
-// budget (src/budget.ts). Either way a crash in between is harmless: a receipt for a file that is
-// still there changes nothing (the copy program looks a hash up only once a file is missing), and a
-// delete without a receipt is merely unaccounted, which can hold a side, never lose a copy. A
-// receipt that cannot be written never stops a delete: a file taken down must be gone at once.
+// When: the delete first, then its keys are noted, only once the delete succeeded (a failed delete
+// notes nothing). Nothing is hashed or written in the request's path: on the Worker the keys of the
+// whole invocation (the request and the work it defers) are hashed in one pass and written once, at
+// its end, after the answer (BufferedLog, flushed by the entry); on the Node target a request's or an
+// operation's deletes are gathered for a moment and written together (DebouncedLog), and an admin
+// command writes what is left before it ends (flushNodeReceipts). One flush writes at most
+// RECEIPTS_PER_FLUSH receipts; keys past that are dropped with one line, merely unaccounted.
+// A crash before the receipt makes the delete unaccounted, which can hold a side, never lose a copy;
+// a receipt for a file still there changes nothing. Receipt writes are not a route's calls
+// (src/budget.ts).
 //
 // Trust: only the app (its private-bucket key or binding) and the operator can write to the private
 // bucket. Anyone who can write a receipt can already delete the files themselves, and a receipt can
 // do less than that: it never deletes anything, and a copy whose file is accounted still waits out
-// the whole retention before it expires, exactly as any other. It only decides whether a missing
-// file counts towards a hold.
+// the whole retention before it expires. It only decides whether a missing file counts towards a hold.
 //
-// A site without the copy program writes none, so none pile up where nothing would remove them:
-// the copy program's install marker is looked at once an hour at most per running instance
-// (MarkerPresence).
+// A site without the copy program writes none, so none pile up where nothing would remove them: the
+// copy program's install marker is looked at once an hour at most per running instance
+// (MarkerPresence). The copy program itself drops receipts left unread for 14 days.
 import type { DirectObjects, DirectStore, FileStore, StoredFile } from "./ports.ts";
 import type { DirectKey } from "./object-keys.ts";
 
@@ -48,13 +51,21 @@ import type { DirectKey } from "./object-keys.ts";
 export const RECEIPT_PREFIX = "r2-check/deleted/";
 /** The prefix of the platform's own objects: never copied, never receipted. */
 const PLATFORM_PREFIX = "r2-check/";
-/** The most hashes one receipt names. */
-export const RECEIPT_KEYS_AT_MOST = 1000;
+/** The most prefixes one receipt names. */
+export const RECEIPT_KEYS_AT_MOST = 10_000;
+/** The most prefixes a receipt also carries in its custom metadata (R2 allows about 2 KB of it). */
+export const METADATA_KEYS_AT_MOST = 120;
+/** The most receipts one flush writes: three scheduled pages of 10,000 keys, two calls of headroom. */
+export const RECEIPTS_PER_FLUSH = 3;
+/** The characters of each hash a receipt names. */
+export const HASH_CHARS = 16;
 /** The copy program's install marker in the private bucket (safety/run.ts, installMarkerKey). */
 export const SAFETY_MARKER_KEY = "r2-check/safety-private.txt";
 /** How long a look at the marker is trusted: found, and not found. */
 const PRESENT_TTL_MS = 60 * 60_000;
 const ABSENT_TTL_MS = 10 * 60_000;
+/** How long a Node store gathers deletes before it writes them in one receipt. */
+export const NODE_GATHER_MS = 250;
 
 export type Side = "private" | "public";
 
@@ -90,6 +101,11 @@ export async function keyHash(key: string): Promise<string> {
   return [...d].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** What a receipt names of a key: the first HASH_CHARS characters of its SHA-256. */
+export async function keyPrefix(key: string): Promise<string> {
+  return (await keyHash(key)).slice(0, HASH_CHARS);
+}
+
 function randomHex(bytes: number): string {
   return [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -100,63 +116,43 @@ export function receiptKey(now: number): string {
   return `${RECEIPT_PREFIX}${day}/${String(Math.max(0, Math.floor(now))).padStart(13, "0")}-${randomHex(8)}.json`;
 }
 
-/** One line when a receipt could not be written: fixed, never a key or an error text. */
+/** The receipts for these prefixes, as they are written: key, body and, when they fit, custom metadata. */
+export function receiptObjects(now: number, prefixes: readonly { side: Side; hash: string }[]): { key: string; body: string; metadata?: Record<string, string> }[] {
+  const out: { key: string; body: string; metadata?: Record<string, string> }[] = [];
+  for (let i = 0; i < prefixes.length; i += RECEIPT_KEYS_AT_MOST) {
+    const part = prefixes.slice(i, i + RECEIPT_KEYS_AT_MOST);
+    const p = part.filter((h) => h.side === "private").map((h) => h.hash);
+    const q = part.filter((h) => h.side === "public").map((h) => h.hash);
+    out.push({
+      key: receiptKey(now),
+      body: JSON.stringify({ v: 1, at: new Date(now).toISOString(), private: p, public: q }),
+      ...(part.length <= METADATA_KEYS_AT_MOST ? { metadata: { p: p.join(""), q: q.join("") } } : {}),
+    });
+  }
+  return out;
+}
+
+/** One line when receipts could not be written, or were too many: fixed, never a key or an error text. */
 export const RECEIPT_FAILED = "receipts: a deletion receipt could not be written; the delete went on";
+export const RECEIPTS_DROPPED = "receipts: more deletes than one flush writes; the rest are not receipted";
 
-/** Where a store's deletes are recorded. */
+/** Where a store's deletes are noted. */
 export interface ReceiptLog {
-  /** Records that these keys of `side` are deleted on purpose. Never throws. */
-  record(side: Side, keys: readonly string[]): Promise<void>;
-}
-
-/** The keys a receipt names: none under r2-check/. */
-function named(keys: readonly string[]): string[] {
-  return keys.filter((k) => !k.startsWith(PLATFORM_PREFIX));
-}
-
-/** Writes receipts for these hashes, RECEIPT_KEYS_AT_MOST at a time. Throws what the store throws. */
-async function writeReceipts(sink: FileStore, now: number, hashes: { side: Side; hash: string }[]): Promise<void> {
-  for (let i = 0; i < hashes.length; i += RECEIPT_KEYS_AT_MOST) {
-    const part = hashes.slice(i, i + RECEIPT_KEYS_AT_MOST);
-    const body = JSON.stringify({ v: 1, at: new Date(now).toISOString(), private: part.filter((h) => h.side === "private").map((h) => h.hash), public: part.filter((h) => h.side === "public").map((h) => h.hash) });
-    await sink.put(receiptKey(now), new TextEncoder().encode(body), { contentType: "application/json" });
-  }
-}
-
-/** A receipt written before each delete (the Node target). */
-export class ImmediateLog implements ReceiptLog {
-  private readonly sink: FileStore;
-  private readonly presence: SafetyPresence;
-  private readonly now: () => number;
-  constructor(sink: FileStore, presence: SafetyPresence, now: () => number = () => Date.now()) {
-    this.sink = sink;
-    this.presence = presence;
-    this.now = now;
-  }
-  async record(side: Side, keys: readonly string[]): Promise<void> {
-    const list = named(keys);
-    if (list.length === 0) return;
-    try {
-      const now = this.now();
-      if (!(await this.presence.installed(this.sink, now))) return;
-      await writeReceipts(this.sink, now, await Promise.all(list.map(async (k) => ({ side, hash: await keyHash(k) }))));
-    } catch {
-      console.error(RECEIPT_FAILED);
-    }
-  }
+  /** Notes that these keys of `side` were deleted on purpose (after the delete). Never throws, never waits on storage. */
+  record(side: Side, keys: readonly string[]): void;
 }
 
 /**
- * The hashes gathered while an invocation runs and written at its end in one receipt (the Worker):
- * `flush` is called by the entry when a request has answered and its deferred work has ended, and
- * at the end of a scheduled run. Hashed at once, so no key is held in memory longer than its delete.
+ * The keys gathered and written in one go: `flush` hashes them all in one pass and writes at most
+ * RECEIPTS_PER_FLUSH receipts. On the Worker the entry flushes it at the end of the invocation; a
+ * log for a scheduled run calls `onRecord` so the entry keeps it among those to flush (the keys are
+ * pushed first, so a flush that started meanwhile never loses them: they wait for the next one).
  */
 export class BufferedLog implements ReceiptLog {
-  #pending: { side: Side; hash: string }[] = [];
-  private readonly sink: FileStore;
-  private readonly presence: SafetyPresence;
-  private readonly now: () => number;
-  /** Called at every record: the entry keeps the log among those to flush. */
+  #pending: { side: Side; key: string }[] = [];
+  protected readonly sink: FileStore;
+  protected readonly presence: SafetyPresence;
+  protected readonly now: () => number;
   private readonly onRecord: () => void;
   constructor(sink: FileStore, presence: SafetyPresence, now: () => number = () => Date.now(), onRecord: () => void = () => {}) {
     this.sink = sink;
@@ -164,21 +160,20 @@ export class BufferedLog implements ReceiptLog {
     this.now = now;
     this.onRecord = onRecord;
   }
-  async record(side: Side, keys: readonly string[]): Promise<void> {
-    const list = named(keys);
-    if (list.length === 0) return;
-    this.onRecord();
-    try {
-      for (const k of list) this.#pending.push({ side, hash: await keyHash(k) });
-    } catch {
-      console.error(RECEIPT_FAILED);
+  record(side: Side, keys: readonly string[]): void {
+    let any = false;
+    for (const key of keys) {
+      if (key.startsWith(PLATFORM_PREFIX)) continue;
+      this.#pending.push({ side, key });
+      any = true;
     }
+    if (any) this.onRecord();
   }
-  /** How many hashes wait to be written. */
+  /** How many keys wait to be written. */
   get waiting(): number {
     return this.#pending.length;
   }
-  /** Writes what was gathered; never throws. A site without the copy program drops it unwritten. */
+  /** Hashes and writes what was gathered; never throws. A site without the copy program drops it unwritten. */
   async flush(): Promise<void> {
     if (this.#pending.length === 0) return;
     const taken = this.#pending;
@@ -186,15 +181,57 @@ export class BufferedLog implements ReceiptLog {
     try {
       const now = this.now();
       if (!(await this.presence.installed(this.sink, now))) return;
-      await writeReceipts(this.sink, now, taken);
+      const most = RECEIPT_KEYS_AT_MOST * RECEIPTS_PER_FLUSH;
+      if (taken.length > most) console.error(RECEIPTS_DROPPED);
+      const kept = taken.slice(0, most);
+      const prefixes = await Promise.all(kept.map(async (k) => ({ side: k.side, hash: await keyPrefix(k.key) })));
+      for (const r of receiptObjects(now, prefixes)) {
+        await this.sink.put(r.key, new TextEncoder().encode(r.body), { contentType: "application/json", ...(r.metadata === undefined ? {} : { metadata: r.metadata }) });
+      }
     } catch {
       console.error(RECEIPT_FAILED);
     }
   }
 }
 
+/** The logs a Node process has gathered keys in and not written yet. */
+const NODE_LOGS = new Set<DebouncedLog>();
+
 /**
- * A store whose deletes are recorded in `log` first. Its methods are its own properties, so a copy
+ * The Node target's log: a request's or an operation's deletes, which come within milliseconds, are
+ * gathered for NODE_GATHER_MS and written together. An admin command writes what is left before it
+ * ends (flushNodeReceipts). The timer never keeps a process alive.
+ */
+export class DebouncedLog extends BufferedLog {
+  #timer: ReturnType<typeof setTimeout> | null = null;
+  override record(side: Side, keys: readonly string[]): void {
+    super.record(side, keys);
+    if (this.waiting === 0 || this.#timer !== null) return;
+    NODE_LOGS.add(this);
+    this.#timer = setTimeout(() => {
+      this.#timer = null;
+      NODE_LOGS.delete(this);
+      void this.flush();
+    }, NODE_GATHER_MS);
+    (this.#timer as { unref?: () => void }).unref?.();
+  }
+  override async flush(): Promise<void> {
+    if (this.#timer !== null) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+    NODE_LOGS.delete(this);
+    await super.flush();
+  }
+}
+
+/** Writes every Node log's gathered keys now (an admin command, before it ends); never throws. */
+export async function flushNodeReceipts(): Promise<void> {
+  await Promise.all([...NODE_LOGS].map((l) => l.flush()));
+}
+
+/**
+ * A store whose deletes are noted in `log` once they succeeded. Its methods are its own properties, so a copy
  * made with `{ ...store, delete: … }` (as the suites do to fail one call) keeps the others and still
  * records. `own` is the delete it was made with: the metered deps (src/budget.ts) count through
  * deleteWith only while `delete` is still that one.
@@ -215,9 +252,10 @@ export class ReceiptedStore implements FileStore {
     this.log = log;
     this.put = (key, body, meta) => inner.put(key, body, meta);
     this.get = (key): Promise<StoredFile | null> => inner.get(key);
+    // The delete first; its keys are noted only once it succeeded, and noting never waits on storage.
     this.deleteWith = async (keys, through) => {
-      await log.record(side, keys);
       await through.delete(keys);
+      log.record(side, keys);
     };
     this.delete = (keys) => this.deleteWith(keys, inner);
     this.own = this.delete;
@@ -249,8 +287,8 @@ export class ReceiptedObjects implements DirectObjects {
     this.log = log;
     this.inspect = (key, wantBytes) => inner.inspect(key, wantBytes);
     this.removeWith = async (key, through) => {
-      await log.record("private", [key]);
       await through.remove(key);
+      log.record("private", [key]);
     };
     this.remove = (key) => this.removeWith(key, inner);
     this.own = this.remove;

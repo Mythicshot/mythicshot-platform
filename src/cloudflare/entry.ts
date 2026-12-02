@@ -187,11 +187,13 @@ export function depsFromEnv(
   const options = ctx === undefined || mailOptions.boundMs !== undefined ? mailOptions : { ...mailOptions, boundMs: requestMailBound(limits) };
   const mail = mailFromWorkerEnv(env, config, options).mailer;
   const signing = directSigningFromWorkerEnv(env);
-  // Every delete is recorded for a deletion receipt, written at the end of the invocation
-  // (flushReceipts), for the safety copy (src/deletion-receipts.ts).
-  const log: BufferedLog = new BufferedLog(new R2FileStore(env.DRAFTS), WORKER_PRESENCE, undefined, () => void PENDING_LOGS.add(log));
+  // Every delete is noted for a deletion receipt, written once at the end of the invocation, for the
+  // safety copy (src/deletion-receipts.ts): a request's, with the work it deferred, by the fetch handler
+  // (INVOCATIONS); a run without a context (a scheduled one) by flushReceipts, its logs kept in PENDING_LOGS.
+  const log: BufferedLog = new BufferedLog(new R2FileStore(env.DRAFTS), WORKER_PRESENCE, undefined, ctx === undefined ? () => void PENDING_LOGS.add(log) : undefined);
   const stores = withReceipts(new R2FileStore(env.DRAFTS), new R2FileStore(env.PUB), log);
-  return {
+  const deferred = new Set<Promise<unknown>>();
+  const deps: Deps = {
     db: new D1Db(env.DB),
     drafts: stores.drafts,
     pub: stores.pub,
@@ -208,20 +210,48 @@ export function depsFromEnv(
       ? {}
       : {
           defer: (work: Promise<unknown>) => {
-            // What the runtime waits for never rejects, and nothing of a failure is written.
-            // A delete made after the answer has its receipt written when the work has ended.
-            ctx.waitUntil(Promise.resolve(work).catch(() => console.error(DEFER_FAILED)).finally(() => log.flush()));
+            // What the runtime waits for never rejects, and nothing of a failure is written. The
+            // request's one receipt waits for every piece of it (INVOCATIONS).
+            const p: Promise<unknown> = Promise.resolve(work).catch(() => console.error(DEFER_FAILED));
+            deferred.add(p);
+            void p.finally(() => deferred.delete(p));
+            ctx.waitUntil(p);
           },
         }),
   };
+  INVOCATIONS.set(deps, {
+    log,
+    settle: async () => {
+      while (deferred.size > 0) await Promise.all([...deferred]);
+    },
+  });
+  return deps;
+}
+
+/** Each request's deps: its own receipt log, and a wait for the work it deferred (fetch flushes once). */
+const INVOCATIONS = new WeakMap<Deps, { log: BufferedLog; settle: () => Promise<void> }>();
+
+/** Writes the one deletion receipt of a request, once its answer and every piece of work it deferred have ended; never throws. */
+export async function flushRequestReceipts(deps: Deps): Promise<void> {
+  const inv = INVOCATIONS.get(deps);
+  if (inv === undefined) return;
+  try {
+    await inv.settle();
+  } finally {
+    await inv.log.flush();
+  }
 }
 
 /** Whether the safety copy is set up, looked at once an hour at most per isolate (src/deletion-receipts.ts). */
 const WORKER_PRESENCE = new MarkerPresence();
-/** The receipt logs of this isolate's deps not flushed yet. */
+/** The receipt logs of this isolate's runs without a context (the scheduled ones) not flushed yet. */
 const PENDING_LOGS = new Set<BufferedLog>();
 
-/** Writes every gathered deletion receipt of this isolate (one per deps, when it deleted anything); never throws. */
+/**
+ * Writes the gathered deletion receipts of the scheduled runs (one per deps that deleted anything);
+ * never throws. A log's keys are pushed before it is added here, so keys noted during a flush wait
+ * for the next one, never lost.
+ */
 export async function flushReceipts(): Promise<void> {
   const logs = [...PENDING_LOGS];
   PENDING_LOGS.clear();
@@ -616,7 +646,8 @@ export default {
     // memory a short time, so no request waits on Stripe or fails for it before it is needed.
     // What the request deleted goes in its deletion receipt after the answer (src/deletion-receipts.ts).
     const answered = withBudget(deps, request.method, async (metered) => createApp(metered).fetch(request, env, ctx));
-    const flushed = answered.then(flushReceipts, flushReceipts);
+    const flush = () => flushRequestReceipts(deps);
+    const flushed = answered.then(flush, flush);
     if (defers !== undefined) {
       defers.waitUntil(flushed);
       return answered;

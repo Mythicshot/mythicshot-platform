@@ -1,5 +1,6 @@
--- A notice to an account when a lot is deleted from it (src/deletion-notice.ts). Two new tables and
--- nothing else, so rows written before this migration stay valid and the statements of the versions
+-- A notice to an account when a lot is deleted from it (src/deletion-notice.ts): two new tables; and
+-- an index for the monitor's count of replaced pictures past due (src/monitor-checks.ts). Nothing
+-- else, so rows written before this migration stay valid and the statements of the versions
 -- before it, which name neither, still run. Nothing is dropped, renamed or rebuilt, and no existing
 -- row is changed.
 --
@@ -30,3 +31,7 @@ CREATE TABLE deletion_notice (
   workspace_id TEXT PRIMARY KEY NOT NULL CHECK (length(CAST(workspace_id AS BLOB)) = 27 AND substr(workspace_id, 1, 3) = 'ws_' AND substr(workspace_id, 4) NOT GLOB '*[^0-9a-f]*'),
   sent_at INTEGER NOT NULL CHECK (sent_at > 0)
 ) STRICT;
+
+-- The monitor's kept-past-time check counts replaced pictures recorded more than 48 hours ago
+-- (src/monitor-checks.ts, overdueCounts): a range on created_at, not a scan of the table.
+CREATE INDEX replaced_object_created ON replaced_object (created_at);
