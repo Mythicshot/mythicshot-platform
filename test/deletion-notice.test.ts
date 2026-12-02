@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { readTarget, work } from "../src/account-removal.ts";
-import { NOTICE_AT_LEAST, NOTICE_CALLS, noticeDue, supportContactFrom } from "../src/deletion-notice.ts";
+import { NOTICE_AT_LEAST, NOTICE_CALLS, noticeDue, pruneItemDeletions, supportContactFrom } from "../src/deletion-notice.ts";
 import { scheduledParts } from "../src/scheduled.ts";
 import { deletionNoticeMail } from "../src/mail.ts";
 import type { Deps } from "../src/ports.ts";
@@ -184,7 +184,7 @@ describe("the deletion notice", () => {
     const callers: string[] = [];
     for (const [path, read] of Object.entries(files)) if (path !== "../src/deletion-notice.ts" &&/\bitemDeleted\(deps/.test((await read()) as string)) callers.push(path);
     expect(callers.sort()).toEqual(["../src/media.ts", "../src/tours.ts"]);
-    expect(NOTICE_CALLS).toBe(7);
+    expect(NOTICE_CALLS).toBe(8);
   });
 
   it("names several computers by their count, the address of Connections when the site has one, and SUPPORT_CONTACT when it is set", () => {
@@ -192,7 +192,8 @@ describe("the deletion notice", () => {
     expect(mail.text).toContain("31 items were deleted from your account between 15 Jan 2027 at 10:00 UTC and 15 Jan 2027 at 10:40 UTC, from 2 connected computers.");
     expect(mail.text.endsWith("If it was not: sign in, open Connections (https://app.example.test/connections) and disconnect any computer you do not know.\n")).toBe(true);
     const withSupport = deletionNoticeMail("o@example.test", { count: 20, from: T0, until: T0, sessions: true, computers: [] }, null, supportContactFrom(" support@example.com "));
-    expect(withSupport.text.endsWith("If it was not: sign in, open Connections and disconnect any computer you do not know, then write to support@example.com.\n")).toBe(true);
+    // The contact last, with no full stop after it, so a URL is never followed by one.
+    expect(withSupport.text.endsWith("If it was not: sign in, open Connections and disconnect any computer you do not know, then write to us: support@example.com\n")).toBe(true);
     expect(supportContactFrom("https://help.example.com/x")).toBe("https://help.example.com/x");
     for (const bad of ["", "not an address", "http://help.example.com", "a@b c", "javascript:alert(1)"]) expect(supportContactFrom(bad), bad).toBeNull();
   });
@@ -202,7 +203,7 @@ describe("the deletion notice", () => {
     m.deps.config = { ...m.deps.config, supportContact: "support@example.com" };
     const a = await seedAccount(m.deps);
     for (const id of await makeTours(m.deps, a.workspaceId, 20)) await delTour(m.deps, id, { token: a.token });
-    expect(m.mail.sent[0].text).toContain(", then write to support@example.com.");
+    expect(m.mail.sent[0].text).toContain(", then write to us: support@example.com\n");
   });
 
   it("a notice that cannot go is claimed for the day first: 500 deletes past the site's cap are one audit row, not hundreds", async () => {
@@ -215,6 +216,31 @@ describe("the deletion notice", () => {
     const audit = await m.deps.db.all<{ detail: string }>("SELECT detail FROM audit WHERE event = 'deletion_notice_not_sent'");
     expect(audit.map((x) => JSON.parse(x.detail).reason)).toEqual(["limit_site"]);
   }, 300_000);
+
+  it("a full site cap never burns a workspace's notice: the claim is given back, one audit row in the cap's window, and the notice goes once the cap has room", async () => {
+    const m = await setup();
+    const a = await seedAccount(m.deps);
+    await m.deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES ('deletion_mail_site', 'site', ?, 30)", [T0 - (T0 % HOUR)]);
+    const ids = await makeTours(m.deps, a.workspaceId, 60);
+    // 60 items: due at the 30th (half of them).
+    for (const id of ids.slice(0, 32)) await delTour(m.deps, id, { token: a.token });
+    expect(m.mail.sent).toEqual([]);
+    expect(await m.deps.db.first("SELECT 1 FROM deletion_notice WHERE workspace_id = ?", [a.workspaceId])).toBeNull();
+    expect((await m.deps.db.all("SELECT 1 FROM audit WHERE event = 'deletion_notice_not_sent'")).length).toBe(1);
+    // The next hour the cap has room: the next delete (the hour's deletions still past the threshold) sends it.
+    m.at(T0 - (T0 % HOUR) + HOUR + 60_000);
+    for (const id of ids.slice(32, 53)) await delTour(m.deps, id, { token: a.token });
+    expect(m.mail.sent).toHaveLength(1);
+    expect((await m.deps.db.all("SELECT 1 FROM audit WHERE event = 'deletion_notice_not_sent'")).length).toBe(1);
+  });
+
+  it("the prune says how many rows it removed", async () => {
+    const m = await setup();
+    const a = await seedAccount(m.deps);
+    await m.deps.db.run("INSERT INTO item_deletion (workspace_id, at, kind, item_id, by_token) VALUES (?, ?, 'tour', 'tour_x', NULL), (?, ?, 'tour', 'tour_y', NULL)", [a.workspaceId, T0 - 2 * 24 * HOUR, a.workspaceId, T0 - 3 * 24 * HOUR]);
+    expect(await pruneItemDeletions(m.deps)).toBe(2);
+    expect(await pruneItemDeletions(m.deps)).toBe(0);
+  });
 
   it("an item is counted once: two DELETEs of it at the same moment, and a cancelled upload not at all", async () => {
     const m = await setup();

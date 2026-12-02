@@ -102,7 +102,22 @@ describe("deletion receipts", () => {
     expect((await markers()).length).toBe(0);
   });
 
-  it("a prefix read in this run is never forgotten in it: a file deleted just as its receipt is read stays accounted", async () => {
+  it("a prefix is forgotten once its accounted marker is made, also when its receipt was read in the same run; the key restored and lost again is unaccounted", async () => {
+    const keys = await seedCopied(20);
+    await b.livePrivate.delete([keys[0]]);
+    await writeReceipt(base + 1000, { private: [keys[0]] });
+    await runOnce(b, { now: () => base + DAY });
+    expect((await b.copy.head(`missing/private/${keys[0]}`))?.customMetadata?.accounted).toBe("1");
+    const kept = JSON.parse(await (await b.copy.get(ACCOUNTED_KEY))!.text()) as { days: { private: Record<string, string> } };
+    expect(Object.values(kept.days.private).join("")).not.toContain(await keyPrefix(keys[0]));
+    await b.livePrivate.put(keys[0], keys[0], { httpMetadata: { contentType: "image/png" } });
+    await runToEnd(b, { now: () => base + 2 * DAY });
+    await b.livePrivate.delete([keys[0]]);
+    await runToEnd(b, { now: () => base + 3 * DAY });
+    expect((await b.copy.head(`missing/private/${keys[0]}`))?.customMetadata?.accounted).toBeUndefined();
+  });
+
+  it("a prefix read in this run is never forgotten in it by a live sighting: a file deleted just as its receipt is read stays accounted", async () => {
     const keys = await seedCopied(20);
     // The receipt is there before the run; the file goes only after the walk has passed it.
     await writeReceipt(base + 1000, { private: keys.slice(0, 12) });

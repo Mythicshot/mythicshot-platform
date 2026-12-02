@@ -78,6 +78,37 @@ describe("the scheduled continuation of unfinished deletions", () => {
     expect(await m.deps.db.first("SELECT 1 FROM account_removal WHERE user_id = ?", [a.userId])).toBeNull();
   });
 
+  it("no scheduled step touches a workspace with an account removal recorded: its unfinished tour deletion and its files stay as they were, and the undo still works", async () => {
+    const m = await setup();
+    const stripe = withBilling(m.deps);
+    // Stripe answers nothing usable: the removal's own step would wait on it.
+    stripe.call = async () => {
+      throw new Error("stripe pending");
+    };
+    const admin = await seedAccount(m.deps, { admin: true });
+    const a = await seedAccount(m.deps);
+    const tour = "tour_" + "3".repeat(24);
+    const keys = ["u/up_" + "4".repeat(24) + "/step-001.png", "u/up_" + "4".repeat(24) + "/step-002.png"];
+    for (const k of keys) await m.deps.drafts.put(k, new Uint8Array([1]), { contentType: "image/png" });
+    await m.deps.db.run("INSERT INTO tour_deletion (tour_id, workspace_id, total, created_at) VALUES (?, ?, 2, ?)", [tour, a.workspaceId, T0]);
+    for (const k of keys) await m.deps.db.run("INSERT INTO deleted_object (tour_id, store, image_key) VALUES (?, 'drafts', ?)", [tour, k]);
+    await m.deps.db.run("UPDATE user SET status = 'disabled' WHERE id = ?", [a.userId]);
+    await m.deps.db.run("INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at) VALUES (?, ?, ?, 2, ?)", [a.userId, a.workspaceId, admin.userId, T0]);
+    for (let i = 0; i < 4; i++) {
+      m.tick(2 * HOUR);
+      const parts = scheduledParts(m.deps, { removalSetting: "on", operatorTo: null, billingSweep: true }, () => {}, () => {});
+      await parts.storage().catch(() => null);
+      await parts.billing().catch(() => null);
+    }
+    expect(await m.draftKeys()).toEqual(keys.sort());
+    expect((await m.deps.db.all("SELECT image_key FROM deleted_object WHERE tour_id = ? ORDER BY image_key", [tour])).length).toBe(2);
+    expect(await m.deps.db.first<{ work_started_at: number | null }>("SELECT work_started_at FROM account_removal WHERE user_id = ?", [a.userId])).toEqual({ work_started_at: null });
+    const s = await sessionOf(m.deps, admin.userId);
+    const undo = await send(m.deps, "POST", `/api/v1/admin/accounts/${a.userId}/undo-removal`, { headers: s.headers });
+    expect(undo.status).toBeLessThan(300);
+    expect(await m.draftKeys()).toEqual(keys.sort());
+  });
+
   it("the scheduled steps run the tour deletions' continuation and no removal's", async () => {
     const files = import.meta.glob(["../src/scheduled.ts", "../src/node/admin.ts", "../src/account-removal.ts"], { query: "?raw", import: "default" });
     const text = async (p: string) => (await files[p]()) as string;

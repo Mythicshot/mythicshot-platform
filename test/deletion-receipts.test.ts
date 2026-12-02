@@ -105,12 +105,19 @@ describe("deletion receipts, the app's side", () => {
     expect(receiptsIn(big).map((r) => [r.body.public.length, r.metadata])).toEqual([[SMALL_FLUSH_KEYS + 1, undefined]]);
   });
 
-  it("a busy moment on the Node target never merges into one huge receipt: past SMALL_FLUSH_KEYS it is written at once", async () => {
+  it("a busy moment on the Node target never merges into one huge receipt: gathered keys are written before a batch passes SMALL_FLUSH_KEYS, and a large delete in metadata-sized receipts; a stop waits for flushes on their way", async () => {
     const priv = memory([], "private");
     const rec = new DebouncedLog(priv, ALWAYS_PRESENT);
-    rec.record("private", Array.from({ length: SMALL_FLUSH_KEYS }, (_, i) => `u/n/step-${i}.png`));
-    await new Promise((r) => setTimeout(r, 20));
-    expect(receiptsIn(priv).length).toBeGreaterThan(0);
+    rec.record("private", Array.from({ length: 50 }, (_, i) => `u/a/step-${i}.png`));
+    rec.record("private", Array.from({ length: SMALL_FLUSH_KEYS - 10 }, (_, i) => `u/b/step-${i}.png`));
+    rec.record("public", Array.from({ length: 2 * SMALL_FLUSH_KEYS + 300 }, (_, i) => `p/c/${i}`));
+    await flushNodeReceipts();
+    const all = receiptsIn(priv);
+    expect(all.reduce((n, r) => n + r.body.private.length + r.body.public.length, 0)).toBe(50 + SMALL_FLUSH_KEYS - 10 + 2 * SMALL_FLUSH_KEYS + 300);
+    for (const r of all) {
+      expect(r.body.private.length + r.body.public.length).toBeLessThanOrEqual(120);
+      expect(r.metadata).toBeDefined();
+    }
     expect(rec.waiting).toBe(0);
   });
 
