@@ -646,7 +646,7 @@ describe("restore requests under r2-check/", () => {
     expect(s).toMatchObject({ restored: 0, failed: hostile.length });
     expect(s.failures.every((f) => f.step === "restore" && f.error === "not a restore request for an app key")).toBe(true);
     expect(await (await b.livePrivate.get(installMarkerKey("private")))!.text()).toBe(installMarkerText("private", INSTALL_ID));
-    expect((await status())!.v).toBe(1);
+    expect((await status())!.v).toBe(2);
     expect(await keysOf(b.livePrivate, "r2-check/")).toEqual([STATUS_KEY, installMarkerKey("private"), selfTestKey(day0, "private")].sort());
     expect(await keysOf(b.livePublic, "r2-check/")).toEqual([installMarkerKey("public"), selfTestKey(day0, "public")].sort());
     expect(await keysOf(b.copy, "restore/")).toEqual([]);
@@ -671,9 +671,9 @@ describe("the status file", () => {
     await putFile(b.livePublic, "p/customer-picture", "x");
     await run(0);
     expect(await status()).toEqual({
-      v: 1,
+      v: 2,
       at: iso(0),
-      run: { outcome: "ran", finished: true, failed: 0, failedRunsInARow: 0, held: [], suspicious: [], copies: { private: 1, public: 1 } },
+      run: { outcome: "ran", finished: true, failed: 0, failedRunsInARow: 0, held: [], suspicious: [], copies: { private: 1, public: 1 }, missing: { private: { accounted: 0, unaccounted: 0 }, public: { accounted: 0, unaccounted: 0 } }, holds: { private: null, public: null }, overdue: { private: 0, public: 0 }, retentionDays: 30 },
       tests: {
         private: { day: day0, step: "copied", at: iso(0), lastPassedDay: null },
         public: { day: day0, step: "copied", at: iso(0), lastPassedDay: null },
@@ -687,9 +687,9 @@ describe("the status file", () => {
     for (let i = 0; i < 30; i++) await putFile(b.livePrivate, `d/${String(i).padStart(2, "0")}`, `b${i}`);
     await run(0, { settings: { selfTest: false } });
     expect(await status()).toEqual({
-      v: 1,
+      v: 2,
       at: iso(0),
-      run: { outcome: "ran", finished: false, failed: 0, failedRunsInARow: 0, held: [], suspicious: [], copies: { private: null, public: null } },
+      run: { outcome: "ran", finished: false, failed: 0, failedRunsInARow: 0, held: [], suspicious: [], copies: { private: null, public: null }, missing: { private: { accounted: 0, unaccounted: 0 }, public: { accounted: 0, unaccounted: 0 } }, holds: { private: null, public: null }, overdue: { private: null, public: null }, retentionDays: 30 },
       tests: { private: null, public: null },
     });
   });
@@ -733,9 +733,9 @@ describe("the status file", () => {
     });
     expect(leaseErr.outcome).toBe("error");
     expect(await status()).toEqual({
-      v: 1,
+      v: 2,
       at: iso(2),
-      run: { outcome: "error", finished: false, failed: 0, failedRunsInARow: 3, held: [], suspicious: [], copies: { private: null, public: null } },
+      run: { outcome: "error", finished: false, failed: 0, failedRunsInARow: 3, held: [], suspicious: [], copies: { private: null, public: null }, missing: { private: { accounted: 0, unaccounted: 0 }, public: { accounted: 0, unaccounted: 0 } }, holds: { private: null, public: null }, overdue: { private: null, public: null }, retentionDays: 30 },
       tests: { private: null, public: null },
     });
     // Misconfigured on the public side: the private bucket is proven, so the status is written,
@@ -744,10 +744,10 @@ describe("the status file", () => {
     const mis = await runCounted(b, { now: () => base + 3 * HOUR, settings: ON });
     expect(mis).toMatchObject({ outcome: "misconfigured", setting: "LIVE_PUBLIC: no install marker" });
     expect(await status()).toEqual({
-      v: 1,
+      v: 2,
       at: iso(3),
       // The failed copy of d/a is not a copy: the finished pass counted none.
-      run: { outcome: "misconfigured", finished: false, failed: 0, failedRunsInARow: 4, held: [], suspicious: [], copies: { private: 0, public: 0 } },
+      run: { outcome: "misconfigured", finished: false, failed: 0, failedRunsInARow: 4, held: [], suspicious: [], copies: { private: 0, public: 0 }, missing: { private: { accounted: 0, unaccounted: 0 }, public: { accounted: 0, unaccounted: 0 } }, holds: { private: null, public: null }, overdue: { private: 0, public: 0 }, retentionDays: 30 },
       tests: {
         private: { day: day0, step: "restore-requested", at: iso(1), lastPassedDay: null },
         public: { day: day0, step: "copied", at: iso(0), lastPassedDay: null },

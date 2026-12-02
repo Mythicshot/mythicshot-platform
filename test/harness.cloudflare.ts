@@ -1,3 +1,4 @@
+import { ALWAYS_PRESENT, BufferedLog, RECEIPT_PREFIX, withReceipts } from "../src/deletion-receipts.ts";
 import { applyD1Migrations, type D1Migration } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { D1Db } from "../src/cloudflare/db.ts";
@@ -36,6 +37,11 @@ async function listAll(bucket: R2Bucket): Promise<string[]> {
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
   return keys.sort();
+}
+
+/** A bucket's keys but the deletion receipts (src/deletion-receipts.ts), which every delete writes and the suites look at apart. */
+async function filesOf(bucket: R2Bucket): Promise<string[]> {
+  return (await listAll(bucket)).filter((k) => !k.startsWith(RECEIPT_PREFIX));
 }
 
 /** Empties the test database and buckets, then applies the migrations from scratch (only those `keep` takes, when given). */
@@ -93,10 +99,14 @@ export async function makeDeps(config?: Partial<Config>, opts: MakeOptions = {},
   const c = counted(new D1Db(testEnv.DB), new R2FileStore(testEnv.DRAFTS), new R2FileStore(testEnv.PUB));
   const mail = new FakeMailer();
   const background = trackBackground();
+  // As the Worker's entry makes them: every delete is recorded for a deletion receipt (src/deletion-receipts.ts),
+  // written when a test calls flushReceipts, as the entry does at the end of an invocation, as on a site with the safety copy set up.
+  const receiptLog = new BufferedLog(c.drafts, ALWAYS_PRESENT);
+  const stores = withReceipts(c.drafts, c.pub, receiptLog);
   const deps: Deps = {
     db: c.db,
-    drafts: c.drafts,
-    pub: c.pub,
+    drafts: stores.drafts,
+    pub: stores.pub,
     config: { publicImageBase: "", setupCode: null, ...config },
     now: () => Date.now(),
     ...(opts.mail === false ? {} : { mail }),
@@ -113,8 +123,12 @@ export async function makeDeps(config?: Partial<Config>, opts: MakeOptions = {},
     mail,
     /** Resolves when all work deferred so far has ended. A failure of that work is the fixed line, as on a real target. */
     settle: () => background.settle(),
-    draftKeys: () => listAll(testEnv.DRAFTS),
-    publicKeys: () => listAll(testEnv.PUB),
+    draftKeys: () => filesOf(testEnv.DRAFTS),
+    publicKeys: () => filesOf(testEnv.PUB),
+    /** Writes the deletion receipts gathered so far, as the Worker's entry does at the end of an invocation. */
+    flushReceipts: () => receiptLog.flush(),
+    /** The deletion receipts written so far, in the private bucket. */
+    receiptKeys: async () => (await listAll(testEnv.DRAFTS)).filter((k) => k.startsWith(RECEIPT_PREFIX)),
     calls: c.calls,
   };
 }
@@ -283,7 +297,7 @@ export async function makeDirectDeps(config?: Partial<Config>, opts: MakeOptions
       const obj = await testEnv.DRAFTS.get(key);
       return obj === null ? null : { bytes: new Uint8Array(await obj.arrayBuffer()), contentType: obj.httpMetadata?.contentType ?? "" };
     },
-    privateKeys: () => listAll(testEnv.DRAFTS),
+    privateKeys: () => filesOf(testEnv.DRAFTS),
   };
 }
 
