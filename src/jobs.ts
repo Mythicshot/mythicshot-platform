@@ -91,7 +91,7 @@ export function hasTrial(job: ScheduledJob): boolean {
  */
 export const SUMMARY_KEYS: Readonly<Record<ScheduledJob, readonly string[]>> = {
   monitor: ["checks", "failed", "warnings", "mails", "not_sent", "busy", "unfinished"],
-  "billing-sweep": ["looked", "warned", "not_sent", "waiting", "unconfirmed", "would_warn", "started", "removed", "in_progress", "stopped", "would_remove", "removal_off", "held", "capped", "billing_off", "mail_off", "busy", "more", "unfinished"],
+  "billing-sweep": ["looked", "warned", "not_sent", "waiting", "unconfirmed", "would_warn", "started", "removed", "in_progress", "stopped", "would_remove", "accounts_removed", "would_remove_accounts", "kept_off_clock", "restarted", "removal_off", "held", "capped", "billing_off", "mail_off", "busy", "more", "unfinished"],
   "storage-sweep": ["looked", "sent", "not_sent", "waiting", "unconfirmed", "would_send", "mail_off", "more", "unfinished"],
   "audit-trim": ["removed", "would_remove", "off", "refused", "bad_setting", "no_room", "more", "unfinished"],
   "direct-sweep": ["removed", "would_remove", "failed", "more", "unfinished"],

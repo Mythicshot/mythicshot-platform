@@ -4,7 +4,7 @@
 -- before it, which name neither, still run. Nothing is dropped, renamed or rebuilt, and no existing
 -- row is changed.
 --
--- 0046 and 0047 are left free on purpose: other slices built at the same time take them.
+-- 0046, 0047 and 0048 are other slices' (open sign-up's first landing, content removed, a chapter's upload revision).
 --
 -- The first statement fails on a database that already has this migration, so a second
 -- application stops before it changes anything.

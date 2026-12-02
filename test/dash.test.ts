@@ -82,11 +82,14 @@ async function signedIn(deps: Parameters<typeof seedAccount>[0], opts: { admin?:
 const BRAND = "Mythicshot";
 const NOSCRIPT = "This page needs JavaScript.";
 const TABS = ["Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin"];
+/** The account menu under the username (src/dash/shell.ts MENU_WORDS), in order; Help is hidden without HELP_URL. */
+const MENU = ["Account", "Help", "Sign out"];
 
 /** Every text of the Tours page's body, in order, hidden parts included. Nothing else may be in it. */
 const TOURS_WORDING = [
   BRAND,
   ...TABS,
+  ...MENU,
   NOSCRIPT,
   "Tours",
   "Tour",
@@ -148,6 +151,7 @@ const DASH_TEXT: Record<string, string> = {
   tooMany: "Too many requests. Wait a few minutes and try again.",
   failed: "Something went wrong. Try again in a moment.",
   account: "Account",
+  signingOut: "Signing out…",
   oneByte: "1 byte",
   bytes: " bytes",
 };
@@ -493,8 +497,20 @@ describe("the dashboard's pages and files", () => {
     // The Tours page and the shared script name Images and GIFs only in the bar: nowhere else.
     for (const word of ["/images", "/gifs"]) expect(TOURS_HTML.split(word).length - 1, word).toBe(1);
     for (const word of ["Images", "GIFs", "/images", "/gifs"]) for (const text of [DASH_JS, TOURS_JS]) expect(text, word).not.toContain(word);
+    // The username is the account menu's button, hidden until the script has read the session: a
+    // real button naming the menu it opens, with Account, Help (hidden without HELP_URL) and Sign out.
     const user = doc.getElementById("dash-user")!;
-    expect([user.textContent, user.className]).toEqual(["", "who"]);
+    expect([user.textContent, user.className, user.parent?.id]).toEqual(["", "who-name", "dash-user-button"]);
+    const button = doc.getElementById("dash-user-button")!;
+    expect([button.tagName, button.getAttribute("type"), button.getAttribute("aria-haspopup"), button.getAttribute("aria-expanded"), button.getAttribute("aria-controls"), button.hidden]).toEqual(["button", "button", "menu", "false", "dash-menu", true]);
+    const menu = doc.getElementById("dash-menu")!;
+    expect([menu.getAttribute("role"), menu.getAttribute("aria-labelledby"), menu.hidden]).toEqual(["menu", "dash-user-button", true]);
+    expect(menu.all().filter((e) => e.getAttribute("role") === "menuitem").map((e) => [e.tagName, e.textContent, e.getAttribute("href"), e.getAttribute("tabindex")])).toEqual([
+      ["a", "Account", "/account", "-1"],
+      ["a", "Help", null, "-1"],
+      ["button", "Sign out", null, "-1"],
+    ]);
+    expect([doc.getElementById("dash-menu-help-item")!.hidden, doc.getElementById("dash-menu-help")!.getAttribute("target"), doc.getElementById("dash-menu-help")!.getAttribute("rel")]).toEqual([true, "_blank", "noopener noreferrer"]);
     // The name is the wordmark's picture, whose alt is the name.
     expect(textNodes(doc.body.all().find((e) => e.className === "brand")!)).toEqual([BRAND]);
     // Each page marks its own tab; Admin is hidden on every page.
@@ -593,7 +609,8 @@ describe("the dashboard's pages and files", () => {
     // Every request the Tours page makes, by method and path.
     const requests = [...(DASH_JS + TOURS_JS).matchAll(/\bapi\("([A-Z]+)", ("[^"]*")/g)].map((m) => `${m[1]} ${m[2]}`);
     // The session is read by Dash.start and again by Dash.refresh (the tour editor's saves after a new sign-in).
-    expect(requests.sort()).toEqual(['GET "/api/v1/me"', 'GET "/api/v1/session"', 'GET "/api/v1/session"', 'GET "/api/v1/tours"', 'GET "/api/v1/usage"'].sort());
+    // And the account menu's Sign out, the Account page's request.
+    expect(requests.sort()).toEqual(['GET "/api/v1/me"', 'GET "/api/v1/session"', 'GET "/api/v1/session"', 'GET "/api/v1/tours"', 'GET "/api/v1/usage"', 'POST "/api/v1/signout"'].sort());
     expect(TOURS_JS).toContain('var path = "/api/v1/tours/" + encodeURIComponent(id) + (kind === "delete" ? "" : "/" + kind);');
     expect(TOURS_JS).toContain("return Dash.api(method, path, body)");
     // Who can view: one path, built only from an id of the API's shape, escaped; read with GET and
@@ -640,7 +657,8 @@ describe("the dashboard's pages and files", () => {
     expect(TOURS_JS).toContain('edit.setAttribute("href", "/tours/" + encodeURIComponent(t.id) + "/edit");');
     expect(TOURS_JS).toContain("var list = tours.filter(function (t) { return t !== null && typeof t === \"object\" && typeof t.id === \"string\" && TOUR_ID.test(t.id); });");
     // That link is the tour's name, made by one helper.
-    expect(TOURS_JS).toContain('a.setAttribute("href", link);');
+    // With the fragment that tells the page the dashboard opened it (src/back-link.ts); Copy link copies the link alone.
+    expect(TOURS_JS).toContain('a.setAttribute("href", link + "#from=dashboard");');
     expect(TOURS_JS).toContain('a.setAttribute("target", "_blank");');
     expect(TOURS_JS).toContain('a.setAttribute("rel", "noopener noreferrer");');
     expect(TOURS_JS).not.toContain("TEXT.open");
@@ -648,8 +666,13 @@ describe("the dashboard's pages and files", () => {
 
   it("the one link to another site, the app's download page, is made in one place of the shared script, from a checked address, opening a new tab with no opener or referrer", () => {
     // The page HTML holds no such link (the checks above): the shared script makes it, and only it sets that href.
-    expect(DASH_JS.match(/setAttribute\("href"/g)).toHaveLength(1);
+    // The other is the account menu's Help, from the session's help_url checked the same way (HELP_URL).
+    expect(DASH_JS.match(/setAttribute\("href"/g)).toHaveLength(2);
     expect(DASH_JS).toContain('a.setAttribute("href", download);');
+    expect(DASH_JS).toContain('if (help !== "" && link !== null && helpItem !== null) {\n      link.setAttribute("href", help);');
+    expect(DASH_JS).toContain("menu(usableHelp(d.help_url));");
+    expect(DASH_JS).toContain('return typeof v === "string" && v.length <= HELP_URL_MAX && DOWNLOAD_URL.test(v) ? v : "";');
+    expect(DASH_JS).toContain("var HELP_URL_MAX = 300;");
     expect(DASH_JS).toContain('a.setAttribute("target", "_blank");');
     expect(DASH_JS).toContain('a.setAttribute("rel", "noopener noreferrer");');
     expect(DASH_JS).toContain('if (download === "") return null;');
@@ -676,7 +699,9 @@ describe("the dashboard's pages and files", () => {
       // English, the phone viewport, and no div, span, p, li or td as a control (test/dash-checks.ts).
       expectPageShape(s.body, s.path, s.path === "/admin" ? ["Accounts"] : []);
       for (const b of all.filter((e) => e.tagName === "button")) expect(b.getAttribute("type"), `${s.path} #${b.id}`).toBe("button");
-      for (const a of all.filter((e) => e.tagName === "a")) expect(a.getAttribute("href"), s.path).toMatch(/^\//);
+      // The account menu's Help alone has no href in the document: the script sets it from a checked address.
+      for (const a of all.filter((e) => e.tagName === "a" && e.id !== "dash-menu-help")) expect(a.getAttribute("href"), s.path).toMatch(/^\//);
+      expect(doc.getElementById("dash-menu-help")!.hasAttribute("href"), s.path).toBe(false);
       const messages = all.filter((e) => /\b(?:message|load)\b/.test(e.className) && e.parent?.tagName !== "noscript");
       expect(messages.map((m) => m.id), s.path).toContain("dash-load");
       for (const m of messages) expect([m.getAttribute("role"), m.getAttribute("aria-live")], `${s.path} #${m.id}`).toEqual(["status", "polite"]);

@@ -176,6 +176,10 @@ body { background: var(--ground); color: var(--text); font: 15px/1.5 var(--font-
 .dp-made a { color: inherit; text-underline-offset: 2px; }
 .dp-made a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-sm); }
 .dp-shared + .dp-made { padding-top: 0; }
+/* "Back to dashboard" (src/back-link.ts): a small line at the top left of the page, above the tour, only on a page the dashboard opened. */
+.dp-back { margin: 0; padding: 8px 16px 6px; text-align: left; font: 13px/20px var(--font-sans); }
+.dp-back a { color: var(--text-muted); text-underline-offset: 2px; }
+.dp-back a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-sm); }
 
 .dp-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 

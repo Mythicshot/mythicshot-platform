@@ -9,6 +9,12 @@
 /** The startup line for a SIGNUP that is neither `invite` nor `open`. It names the setting and never repeats the value. */
 export const SIGNUP_UNUSABLE = "signup: invite-only, because SIGNUP is neither invite nor open. The site runs; nobody can sign up without an invite.";
 
+/** The longest SIGNUP_NEXT_URL taken, in characters (src/signup.ts), and the longest the pages follow. */
+export const SIGNUP_NEXT_MAX = 300;
+
+/** The startup line for a SIGNUP_NEXT_URL that cannot be used. It names the setting and never repeats the value. */
+export const SIGNUP_NEXT_UNUSABLE = "signup: SIGNUP_NEXT_URL is not a usable address, so new accounts land on the dashboard as before. The site runs.";
+
 /** The startup line for a SIGNUP_DAILY_LIMIT that cannot be used, on a site with SIGNUP=open. It never repeats the value. */
 export const SIGNUP_LIMIT_UNUSABLE = "signup: SIGNUP_DAILY_LIMIT is not a whole number from 0 to 100000, so it is 200. The site runs.";
 
@@ -40,7 +46,7 @@ export const SIGNUP_MAIL_WORDS = {
  */
 export const TRIAL_USED_MAIL_WORDS = {
   subject: "Your Mythicshot content is removed in 30 days",
-  first: (removed: string) => `This address had a free trial before, so your account started without one. On ${removed} your tours, images and clips are removed and your account is closed.`,
+  first: (removed: string) => `This address had a free trial before, so your account started without one. On ${removed} your tours, images and clips are removed.`,
 } as const;
 
 /** The sentences the two sign-up routes answer with, for the page to show as they are. */

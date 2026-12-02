@@ -117,7 +117,7 @@ describe("the editor page: its words and its markup", () => {
     expectPageShape(EDITOR_HTML, "editor");
     const texts = textNodes(doc.body).filter((t) => t.trim() !== "");
     const allowed = new Set<string>([
-      "Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "This page needs JavaScript.",
+      "Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Account", "Help", "Sign out", "This page needs JavaScript.",
       ...Object.values(EDITOR_WORDS),
     ]);
     for (const t of texts) expect(allowed.has(t.trim()), t).toBe(true);

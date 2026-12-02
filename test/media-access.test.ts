@@ -13,7 +13,7 @@ import { MAX_SERVED_PARTS, PART_BYTES, RESTRICTED_EXTRA_CALLS, RESTRICTED_SERVED
 import { RESTRICTED_MAX_BYTES } from "../src/media-access.ts";
 import { MEDIA_DENIED_HTML, MEDIA_GATE_HTML, MEDIA_LINK_HTML, MEDIA_SIGNOUT_HTML, MEDIA_VIEW_JS } from "../src/media-view-page.ts";
 import { PAGE_BASE_CSS } from "../src/brand-css.ts";
-import { SHARE_CSS, SHARE_CSS_PATH } from "../src/media-assets.ts";
+import { SHARE_CSS, SHARE_CSS_PATH, SHARE_JS, SHARE_JS_PATH } from "../src/media-assets.ts";
 import { MEDIA_VIEWER_PAGE_HEADERS, RESTRICTED_FILE_CSP, RESTRICTED_SHARE_PAGE_HEADERS } from "../src/media-page.ts";
 import { mediaViewerMail } from "../src/mail.ts";
 import type { Deps } from "../src/ports.ts";
@@ -620,16 +620,39 @@ describe("public items", () => {
       if (tag === undefined || !retagged.has(tag)) return old;
       return { ...old, body: old.body.replace(OLD_FOOT, NEW_FOOT), headers: old.headers.map(([k, v]) => [k, k === "etag" ? retagged.get(v)! : v] as [string, string]) };
     };
+    // And the shared pages' script, which every item's page loads now for its "Back to dashboard"
+    // (src/back-link.ts): an image's and a GIF's page gain its one tag before </head> (an MP4's had
+    // it), the ETag following in the 304s that name it too, and the script is its new text.
+    const SCRIPT_TAG = `<script src="${SHARE_JS_PATH}" defer></script>
+`;
+    const SHARE_JS_ETAG = `"${(await sha256Hex(new TextEncoder().encode(SHARE_JS))).slice(0, 32)}"`;
+    const scriptedBody = (b: string) => (b.includes('<div class="stage">') && !b.includes(SCRIPT_TAG) ? b.replace("</head>", SCRIPT_TAG + "</head>") : b);
+    const rescripted = new Map<string, string>();
+    for (const answers of Object.values(frozen.modes)) {
+      for (const old of answers) {
+        const now = credited(fonted(old));
+        const tag = now.headers.find(([k]) => k === "etag")?.[1];
+        if (tag !== undefined && scriptedBody(now.body) !== now.body) rescripted.set(tag, await tagOf(scriptedBody(now.body)));
+      }
+    }
+    expect(rescripted.size).toBeGreaterThan(0);
+    const scripted = (old: FrozenAnswer): FrozenAnswer => {
+      const tag = old.headers.find(([k]) => k === "etag")?.[1];
+      if (tag === undefined || !rescripted.has(tag)) return old;
+      return { ...old, body: scriptedBody(old.body), headers: old.headers.map(([k, v]) => [k, k === "etag" ? rescripted.get(v)! : v] as [string, string]) };
+    };
     const permitted = (r: { path: string }, old: FrozenAnswer): FrozenAnswer => {
       if (r.path === SHARE_CSS_PATH) return { ...old, body: SHARE_CSS, headers: old.headers.map(([k, v]) => [k, k === "etag" ? SHARE_CSS_ETAG : v] as [string, string]) };
+      if (r.path === SHARE_JS_PATH) return { ...old, body: old.body === "" ? "" : SHARE_JS, headers: old.headers.map(([k, v]) => [k, k === "etag" ? SHARE_JS_ETAG : v] as [string, string]) };
       const cc = old.headers.find(([k]) => k === "cache-control")?.[1];
-      if (!/^\/[ir]\//.test(r.path) || cc === undefined || !OLD_VALUES.includes(cc)) return credited(fonted(old));
-      return credited(fonted({ ...old, headers: old.headers.map(([k, v]) => [k, k === "cache-control" ? "no-cache" : v] as [string, string]) }));
+      if (!/^\/[ir]\//.test(r.path) || cc === undefined || !OLD_VALUES.includes(cc)) return scripted(credited(fonted(old)));
+      return scripted(credited(fonted({ ...old, headers: old.headers.map(([k, v]) => [k, k === "cache-control" ? "no-cache" : v] as [string, string]) })));
     };
     for (const mode of FROZEN_MODES) {
       const changed = frozenRequests().filter((r, i) => permitted(r, frozen.modes[mode.name][i]) !== frozen.modes[mode.name][i]);
       // 59 answers with the cache rule, and from 0.1.54 the pages' policy (the not-found and other-kind pages too) and the stylesheet.
-      expect(changed.length, mode.name).toBe(79);
+      // One more from the shared pages' script on every item's page (src/back-link.ts): an answer the earlier changes left as it was.
+      expect(changed.length, mode.name).toBe(80);
       // Among them the item pages and the 304s that name them, whose credit line changed.
       expect(frozenRequests().filter((r, i) => credited(frozen.modes[mode.name][i]) !== frozen.modes[mode.name][i]).length, mode.name).toBe(12);
     }

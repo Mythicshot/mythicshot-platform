@@ -10,10 +10,29 @@
 // Six mails, five distinct texts: the 30-day and the 7-day mail of a trial and of an ended
 // subscription (the ended 7-day mail without "and the links to them stop working", approved by the
 // owner on 2026-11-24), and the 1-day mail, the same for both.
+//
+// Since the owner's decision of 2026-12-01 (migration 0047) the removal removes the content and keeps
+// the account: each of the three mails says so (ACCOUNT_KEPT), and none says the account is closed.
+// After the content's removal, the dormant account's four mails (dormantMail) say when the account is
+// removed, that subscribing keeps it and signing in alone does not, and that nothing else is stored.
 import { DAY, SUBSCRIBE_PATH, essentialsPriceWords, personalOfferWords, type Offer } from "./billing-rules.ts";
 import type { Mail } from "./mail.ts";
 import { TRIAL_USED_MAIL_WORDS } from "./signup-words.ts";
-import { fullDate, type WarningStage } from "./removal-rules.ts";
+import { fullDate, type DormantStage, type WarningStage } from "./removal-rules.ts";
+
+// UNAPPROVED wording (every sentence from here to the end of dormantMail is new or changed on 2026-12-01 and waits for the owner's yes)
+
+/** The sentence each of the three warnings before the content's removal carries: what is kept, and for how long. */
+export const ACCOUNT_KEPT = "We keep your account (your email address, username, workspace name and settings, your agreement to the terms, and your billing history) for 2 years after the removal, in case you come back.";
+
+/** The dormant account's four mails: their subjects by stage, and their sentences. */
+export const DORMANT_WORDS = {
+  subject: { 365: "Your Mythicshot account is removed in 12 months", 183: "Your Mythicshot account is removed in 6 months", 30: "Your Mythicshot account is removed in 30 days", 7: "7 days left to keep your Mythicshot account" } as Record<DormantStage, string>,
+  removed: (contentAt: string) => `Your tours, images and clips were removed on ${contentAt}. We kept your account in case you come back: your email address, username, workspace name and settings, your agreement to the terms, and your billing history.`,
+  until: (removalAt: string) => `On ${removalAt} your account is removed too, unless you sign in and subscribe before then. Signing in alone does not keep it.`,
+  keepPlain: (subscribe: string) => `To keep your account, subscribe: ${subscribe}`,
+  leave: "If you'd rather leave, there's nothing you need to do. This can't be undone.",
+} as const;
 
 /**
  * What a warning mail needs: which clock, which warning, the removal day it names, and for an ended
@@ -58,11 +77,12 @@ export function warningMail(to: string, w: WarningOf, origin: string, offer: Off
   let lines: string[];
   if (w.stage === 30 && w.kind === "trial" && w.trialUsed === true) {
     subject = TRIAL_USED_MAIL_WORDS.subject;
-    lines = [TRIAL_USED_MAIL_WORDS.first(removed), keep ?? `To keep them, subscribe for $7 a month: ${subscribe}`, download];
+    lines = [TRIAL_USED_MAIL_WORDS.first(removed), ACCOUNT_KEPT, keep, download];
   } else if (w.stage === 30 && w.kind === "trial") {
     subject = "Your Mythicshot trial ends in 30 days";
     lines = [
-      `Your trial ends on ${fullDate(w.removalAt - DAY)}. If you haven't subscribed by then, your tours, images and clips are removed and your account is closed.`,
+      `Your trial ends on ${fullDate(w.removalAt - DAY)}. If you haven't subscribed by then, your tours, images and clips are removed.`,
+      ACCOUNT_KEPT,
       keep,
       download,
     ];
@@ -70,7 +90,8 @@ export function warningMail(to: string, w: WarningOf, origin: string, offer: Off
     if (w.endedAt === null) throw new Error("bad time");
     subject = "Your Mythicshot content is removed in 30 days";
     lines = [
-      `Your subscription ended on ${fullDate(w.endedAt)}. On ${removed} your tours, images and clips are removed and your account is closed.`,
+      `Your subscription ended on ${fullDate(w.endedAt)}. On ${removed} your tours, images and clips are removed.`,
+      ACCOUNT_KEPT,
       keep,
       download,
     ];
@@ -79,13 +100,35 @@ export function warningMail(to: string, w: WarningOf, origin: string, offer: Off
     lines = [
       // An ended subscription's links came down 60 days earlier, so its mail drops that clause (owner, 2026-11-24).
       w.kind === "trial" && w.trialUsed !== true ? `On ${removed} your tours, images and clips are removed and the links to them stop working.` : `On ${removed} your tours, images and clips are removed.`,
+      ACCOUNT_KEPT,
       keep,
       "If you'd rather leave, there's nothing you need to do.",
       download,
     ];
   } else {
     subject = "Tomorrow your Mythicshot content is removed";
-    lines = [`This is the last reminder. Tomorrow, ${removed}, your tours, images and clips are removed. This can't be undone.`, `To keep them, subscribe today: ${subscribe}`, download];
+    lines = [`This is the last reminder. Tomorrow, ${removed}, your tours, images and clips are removed. This can't be undone.`, ACCOUNT_KEPT, `To keep them, subscribe today: ${subscribe}`, download];
   }
   return { to, subject, text: lines.join("\n\n") + "\n" };
+}
+
+/** What a dormant account's mail needs: which warning, the day the account is removed, and when the content was removed. */
+export type DormantOf = { stage: DormantStage; removalAt: number; contentRemovedAt: number };
+
+/**
+ * A warning before a dormant account is removed (migration 0047), to `to`, from `origin` (as
+ * warningMail checks it). The keep line names the prices on sale as warningMail's does (`offer`), with
+ * "your account" for "them"; with none known, no amount. No download line: nothing is left to download.
+ */
+export function dormantMail(to: string, w: DormantOf, origin: string, offer: Offer | null = null): Mail {
+  if (!isOrigin(origin)) throw new Error("bad origin");
+  const subscribe = `${origin}${SUBSCRIBE_PATH}`;
+  const keep =
+    offer === null
+      ? DORMANT_WORDS.keepPlain(subscribe)
+      : offer.personal !== undefined
+        ? `To keep your account, subscribe to ${personalOfferWords(offer)}: ${subscribe}`
+        : `To keep your account, subscribe for ${essentialsPriceWords(offer)}: ${subscribe}`;
+  const lines = [DORMANT_WORDS.removed(fullDate(w.contentRemovedAt)), DORMANT_WORDS.until(fullDate(w.removalAt)), keep, DORMANT_WORDS.leave];
+  return { to, subject: DORMANT_WORDS.subject[w.stage], text: lines.join("\n\n") + "\n" };
 }

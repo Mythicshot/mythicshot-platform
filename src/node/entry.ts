@@ -6,10 +6,10 @@ import { createApp } from "../app.ts";
 import { stripeOverFetch } from "../stripe.ts";
 import { withBudget } from "../budget.ts";
 import { setClientAddress } from "../client.ts";
-import { downloadUrlSetting, homeUrlSetting } from "../https-address.ts";
+import { downloadUrlSetting, helpUrlSetting, homeUrlSetting } from "../https-address.ts";
 import { directUploadsSetting } from "../direct.ts";
 import { embeddingSetting } from "../embed.ts";
-import { signupSetting } from "../signup.ts";
+import { signupNextUrlSetting, signupSetting } from "../signup.ts";
 import { lifetimesSetting } from "../lifetimes.ts";
 import { DEFER_FAILED, deferTracker, type Deps } from "../ports.ts";
 import { recordingMailer } from "../mail-record.ts";
@@ -62,6 +62,9 @@ async function main(): Promise<void> {
   // and said in its one fixed line.
   const download = downloadUrlSetting(process.env.DOWNLOAD_URL);
   if (download.problem !== null) console.error(download.problem);
+  // Nor does the site's help page: one that cannot be used leaves the account menu without Help, said in its one line.
+  const help = helpUrlSetting(process.env.HELP_URL);
+  if (help.problem !== null) console.error(help.problem);
   // Nor does the site's home page: one that cannot be used leaves the logo without a link
   // (configFromEnv) and is said in its one fixed line.
   const home = homeUrlSetting(process.env.HOME_URL);
@@ -76,6 +79,8 @@ async function main(): Promise<void> {
   // Nor does open sign-up: a SIGNUP that is neither invite nor open leaves the site invite-only, and a
   // SIGNUP_DAILY_LIMIT that cannot be used is 200; each is said in its one fixed line.
   for (const line of signupSetting(process.env.SIGNUP, process.env.SIGNUP_DAILY_LIMIT).problems) console.error(line);
+  const signupNext = signupNextUrlSetting(process.env.SIGNUP_NEXT_URL);
+  if (signupNext.problem !== null) console.error(signupNext.problem);
   // Nor does DIRECT_UPLOADS: anything but on or off leaves uploads straight to storage off (configFromEnv), said in its one line.
   const directSwitch = directUploadsSetting(process.env.DIRECT_UPLOADS);
   if (directSwitch.problem !== null) console.error(directSwitch.problem);

@@ -220,6 +220,12 @@ export type Config = {
    */
   downloadUrl?: string | null;
   /**
+   * The address of the site's help page, from the HELP_URL setting, as helpUrlSetting
+   * (src/https-address.ts) keeps it: a strict https address. The session answer hands it to the
+   * dashboard, whose account menu links to it as Help. Absent: no Help item.
+   */
+  helpUrl?: string;
+  /**
    * The site's home page, from the HOME_URL setting, as homeUrlSetting (src/https-address.ts)
    * keeps it: an https address, or an http one on localhost. The mark and the name at the
    * top of the dashboard, sign-in and invite pages link to it (src/brand.ts). Absent or
@@ -254,6 +260,12 @@ export type Config = {
    * is invite-only, the default, exactly as before the setting existed.
    */
   signup?: { dailyLimit: number };
+  /**
+   * Where a brand-new account made by open sign-up goes once, right after it is made (or right after
+   * it agrees to the site's terms), from the SIGNUP_NEXT_URL setting (signupNextUrlSetting,
+   * src/signup.ts): an https address, or http on localhost. Absent: it goes where it always did.
+   */
+  signupNextUrl?: string;
   /**
    * The sign-in lifetimes in whole days, from SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and
    * CONNECTION_MAX_DAYS (lifetimesSetting, src/lifetimes.ts). A key that is absent is its

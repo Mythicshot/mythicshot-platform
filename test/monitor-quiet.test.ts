@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 import { makeDeps, seedWorkspace } from "#harness";
 import { runMonitor, type MonitorOptions } from "../src/monitor.ts";
 import { STATUS_KEY, keptPastTimeCheck, parseSafetyStatus, restoreTestCheck, safetyCopyCheck, OVERDUE_MARGIN_MS } from "../src/monitor-checks.ts";
-import { BILLING_REMOVAL_OFF, heldLine } from "../src/monitor-mail.ts";
+import { BILLING_REMOVAL_OFF, OVERDUE_LINES, heldLine } from "../src/monitor-mail.ts";
+import { SWEEP_ACTOR } from "../src/removal-rules.ts";
 import { jobsView } from "../src/jobs.ts";
 import type { Deps } from "../src/ports.ts";
 
@@ -209,11 +210,12 @@ describe("files kept past their time", () => {
     }
   });
 
-  it("accounts past their removal day count only with BILLING_REMOVAL on; with it off the digest and the Admin page say so once", async () => {
+  it("accounts past their removal days count only with BILLING_REMOVAL on; with it off the digest and the Admin page say so once", async () => {
     const m = await setup({ billing: true });
     await m.putStatus(v2({ at: m.now() }));
+    // A trial that ended 60 days ago: its content's removal day (the day after) is long past.
     const ws = (await seedWorkspace(m.deps, "Two")).workspaceId;
-    await m.deps.db.run("INSERT INTO billing_warning (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES (?, ?, 1, ?, ?, ?, ?)", [ws, m.now() - 3 * DAY, "e".repeat(64), m.now() - 4 * DAY, m.now() - 4 * DAY, m.now() - 3 * DAY]);
+    await m.deps.db.run("UPDATE workspace SET billing_trial = 1, created_at = ?, trial_ends_at = ? WHERE id = ?", [m.now() - 90 * DAY, m.now() - 60 * DAY, ws]);
     await m.run({ billingRemoval: false });
     expect((await m.result("kept-past-time"))?.result).toBe("ok");
     expect((await jobsView(m.deps))?.notices).toEqual([BILLING_REMOVAL_OFF]);
@@ -226,12 +228,41 @@ describe("files kept past their time", () => {
     await m.run({ billingRemoval: false });
     const said = m.sent().filter((x) => x.text.includes(BILLING_REMOVAL_OFF));
     expect(said).toHaveLength(1);
-    // On: the workspace is past its removal day.
+    // On: the content is past its removal day; the account itself is not (730 days later).
     m.tick(HOUR);
     await m.putStatus(v2({ at: m.now() }));
     await m.run({ billingRemoval: true });
-    expect((await m.result("kept-past-time"))?.text).toBe("1 account is more than 48 hours past its removal day.");
+    expect((await m.result("kept-past-time"))?.text).toBe(OVERDUE_LINES.contentRemoval(1, false));
+    expect(OVERDUE_LINES.contentRemoval(1, false)).toBe("1 account's content is still there more than 48 hours after the day it was to be removed (the account itself is kept).");
     expect((await jobsView(m.deps))?.notices.some((n) => n === BILLING_REMOVAL_OFF)).toBe(false);
+    // A second workspace whose content was removed 800 days ago: the account itself is past its day.
+    const dormant = (await seedWorkspace(m.deps, "Three")).workspaceId;
+    await m.deps.db.run("UPDATE workspace SET billing_trial = 1, created_at = ?, trial_ends_at = ?, content_removed_at = ? WHERE id = ?", [m.now() - 900 * DAY, m.now() - 870 * DAY, m.now() - 800 * DAY, dormant]);
+    m.tick(HOUR);
+    await m.putStatus(v2({ at: m.now() }));
+    await m.run({ billingRemoval: true });
+    expect((await m.result("kept-past-time"))?.text).toBe(OVERDUE_LINES.contentRemoval(1, false) + " " + OVERDUE_LINES.accountRemoval(1, false));
+    expect(OVERDUE_LINES.accountRemoval(2, true)).toBe("At least 2 accounts are still there more than 48 hours after the day they were to be removed completely.");
+  });
+
+  it("the sweep's content removal in progress is neither a late removal nor an admin removal left unfinished", async () => {
+    const m = await setup({ billing: true });
+    await m.putStatus(v2({ at: m.now() }));
+    const ws = (await seedWorkspace(m.deps, "Four")).workspaceId;
+    await m.deps.db.run("UPDATE workspace SET billing_trial = 1, created_at = ?, trial_ends_at = ? WHERE id = ?", [m.now() - 90 * DAY, m.now() - 60 * DAY, ws]);
+    const user = await m.deps.db.first<{ user_id: string }>("SELECT user_id FROM membership WHERE workspace_id = ?", [ws]);
+    // Begun by the sweep (keeping the account) five days ago and still running.
+    await m.deps.db.run("INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at, keeps_account) VALUES (?, ?, ?, 0, ?, 1)", [user!.user_id, ws, SWEEP_ACTOR, m.now() - 5 * DAY]);
+    await m.run({ billingRemoval: true });
+    expect((await m.result("kept-past-time"))?.result).toBe("ok");
+    // An admin's removal begun as long ago is reported.
+    const other = (await seedWorkspace(m.deps, "Five")).workspaceId;
+    const otherUser = await m.deps.db.first<{ user_id: string }>("SELECT user_id FROM membership WHERE workspace_id = ?", [other]);
+    await m.deps.db.run("INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at) VALUES (?, ?, ?, 0, ?)", [otherUser!.user_id, other, "usr_" + "a".repeat(24), m.now() - 5 * DAY]);
+    m.tick(HOUR);
+    await m.putStatus(v2({ at: m.now() }));
+    await m.run({ billingRemoval: true });
+    expect((await m.result("kept-past-time"))?.text).toBe(OVERDUE_LINES.removals(1));
   });
 
   it("with mail off nothing is sent, and the result is still recorded", async () => {

@@ -406,6 +406,8 @@ Keeping Debian and Docker patched is yours to do, for example with `apt-get upda
 
 ### Going back to an earlier version
 
+Going back below the version that keeps accounts after removing their content (migration 0047), on a site with billing: stop the billing sweep first (turn the `billing-sweep` job off on the Admin page's scheduled jobs card, or remove its crontab entry) and switch removal off (BILLING_REMOVAL unset or anything but `on`). An older version's sweep mails its own three warnings, which say the account is closed, to every workspace whose content this version removed, and starts deleting those accounts: the database refuses that delete for 730 days after the content's removal (`content_kept_account`, from a trigger of migration 0047), so the older sweep stops with an error at the first one. An older sweep deletes the account together with the content on the removal day, and it reads a workspace whose content this version removed as still on its trial or ended clock with its warnings cleared, so it would send the three warnings again and then delete the account (whose dormant clock would have run 24 months). The older version ignores `content_removed_at`, `keeps_account` and the table `dormant_warning`; coming forward again, the next sweep goes on from them.
+
 Going back below the version that finds prices by their lookup keys, on a site with billing: older versions need `STRIPE_PRICE_ID` (with `STRIPE_PRICE_ID_YEARLY` and `STRIPE_PRICE_ID_PERSONAL` for the plans they sell) and check each price's amount against the one their pages state (7.00 USD a month, 70.00 USD a year, 36.00 USD a year). Before going back, set those settings to the ids of the prices that carry the lookup keys; a price of another amount is not sold by the older version.
 
 Going back below the version with the Personal plan on a site that sells it: remove `STRIPE_PRICE_ID_PERSONAL` first, restart and wait 35 minutes, so every Personal checkout has expired. The older version reads a Personal subscriber as a monthly Essentials one: 5 GB, and the monthly price in the plan's title, while Stripe keeps charging the Personal price. Coming forward again, a Personal subscriber the older version took a notice for reads as Essentials (the larger allowance) until the next notice or read-back from Stripe stores its plan again.
@@ -1339,6 +1341,16 @@ SUPPORT_CONTACT=support@example.com
 
 **How to tell it worked:** the notice's last line ends "…, then write to us: support@example.com". A value that cannot be used never stops the app: the clause is left out.
 
+### Link to your help page
+
+The account menu under the username at the top right of the dashboard can have a "Help" item that opens your help or FAQ page in a new tab (see [The account menu and the help page](../README.md#the-account-menu-and-the-help-page) in the README). Add a line to `.env` with that page's `https://` address, then recreate the container as above. Both routes hand it on: the direct stack passes the whole `.env`, and the tunnel stack names `HELP_URL` among the settings it passes.
+
+```text
+HELP_URL=https://www.example.com/help/
+```
+
+**How to tell it worked:** pressing the username at the top right shows "Account", "Help" and "Sign out". A value that cannot be used never stops the app: there is no "Help", and `docker compose logs app` has the line `help page: off, because HELP_URL is not a usable https address. The site runs; the account menu shows no Help item.` To take the item away, remove the line and recreate the container.
+
 ### Open sign-up
 
 By default the site is invite-only. To let anyone make an account from the sign-in page with their email address (see [Open sign-up](../README.md#open-sign-up) in the README), add these lines to `.env`, then recreate the container as above. Mail must be on, or nobody gets a link.
@@ -1346,7 +1358,10 @@ By default the site is invite-only. To let anyone make an account from the sign-
 ```text
 SIGNUP=open
 SIGNUP_DAILY_LIMIT=200
+SIGNUP_NEXT_URL=https://www.example.com/download
 ```
+
+`SIGNUP_NEXT_URL` is optional: the `https://` address a brand-new account made by sign-up lands on once, such as the app's download page; leave it out to keep the dashboard. A value the app cannot use is left out, and `docker compose logs app` shows `signup: SIGNUP_NEXT_URL is not a usable address, so new accounts land on the dashboard as before. The site runs.`
 
 `SIGNUP_DAILY_LIMIT` is the most accounts sign-up makes in a day (UTC); leave it out for 200, or set `0` to close sign-up (the page keeps its open wording; `SIGNUP=invite` brings back the invite-only page). Both routes hand them on: the direct stack passes the whole `.env`, and the tunnel stack names both among the settings it passes. A tunnel install set up before this version runs `sudo bash install.sh install` once before they take effect: `update` does not rewrite the stack file.
 
@@ -1430,14 +1445,15 @@ It prints the last rows, oldest first: 20 without `--last`, and at most 1000. Ea
 | `account_enabled` | The admin enabled a disabled account again; the account is the admin, the subject the enabled account |
 | `account_deleted` | The admin's delete of a disabled account finished: the account, its workspace and everything in it are gone. The account is the admin who sent the last delete request, the workspace and the subject are the deleted workspace's and account's ids. Nothing else of the person is recorded, and the rows recorded about the account before stay |
 | `account_removal_undone` | The admin took back a delete that had removed nothing yet (as when Stripe never answered its cancel): the account is disabled, as before the delete. The account is the admin, the workspace and the subject are the account's |
-| `billing_warning_sent` | On a site with billing: the billing sweep's warning mail before a removal was taken by the mail server. The detail says which (`stage` 30, 7 or 1 days before) and of which clock (`kind` trial or ended); the subject is the account it went to. Never the address |
+| `billing_warning_sent` | On a site with billing: the billing sweep's warning mail before a removal was taken by the mail server. The detail says which (`stage` 30, 7 or 1 days before, or for a dormant account 365, 183, 30 or 7 with `kind` dormant) and of which clock (`kind` trial or ended); the subject is the account it went to. Never the address |
 | `billing_removal_started` | The billing sweep began removing a workspace whose removal day had come (only with `BILLING_REMOVAL=on`). The detail counts its files, tours and items, and says which clock; an `account_disabled` row with `by` billing_sweep comes just before it |
 | `billing_removal_step` | One pass of a removal the billing sweep began; the detail says how many of the workspace's files are left |
 | `billing_removal_stopped` | The billing sweep stopped its own removal for good before cancelling or deleting anything, because the workspace went live, took a checkout or left the clock after the removal started; the detail's `reason` says which (`live`, `checkout` or `left_clock`). The account stays disabled with its removal recorded: look at it in Stripe, then undo the removal (and enable the account) or delete it. A billing problem on the Admin page |
 | `billing_price_mismatch` | On a site with billing: a price charged differs from what was shown or stored, recorded once: at a checkout, against the price the Subscribe page showed (`{"kind":"checkout"}`), or for a subscription whose price of its plan changed (`{"kind":"changed"}`); the detail has the amount, currency and period now and before. A price changed in Stripe without moving its lookup key, or a subscription moved to another price; never for an owner moving subscribers to the price sold now. A billing problem on the Admin page, and the monitor's `billing-prices` check fails |
 | `billing_checkout_paid_unlinked` | The billing sweep found a checkout record that Stripe says was paid, although no notice ever linked it to the workspace: the removal is held for good and the sweep linked the subscription as the notice would have. Recorded once per checkout. Money was taken: check it in Stripe. A billing problem on the Admin page |
 | `billing_warning_claim_cleared` | The admin cleared a workspace's unconfirmed warning claim with `billing-sweep --clear-claim`, so the next sweep sends that mail again; the detail counts the claims cleared |
-| `billing_removal_finished` | The billing sweep's removal of a workspace finished, after the deletion's own `account_deleted` (recorded under the all-zero account id, which is the sweep's); the detail counts the files it held |
+| `billing_content_removed` | The billing sweep removed a workspace's content and kept its account (migration 0047), recorded under the all-zero account id, which is the sweep's; an `account_enabled` row with `by` billing_sweep follows, unless an admin disabled the account during the removal (its `account_disabled` row) |
+| `billing_removal_finished` | The billing sweep's removal of a workspace finished, after `billing_content_removed` (`kept: "account"`) or, for a dormant account removed completely 24 months later, the deletion's own `account_deleted` (`kept: "nothing"`), both under the sweep's all-zero account id; the detail counts the files it held |
 | `tour_access_changed` | Who may view a tour changed, or its list of addresses did; the subject is the tour, the account is the one signed in (none when a token made the change), and the detail holds the settings and the list's sizes, such as `{"from":"public","to":"people","viewers_before":0,"viewers":3,"by":"session"}`. Made public from a published tour, it is written when the move of its pictures finishes. No address is recorded |
 | `media_access_changed` | Who may view a shared image or clip changed, or its list of addresses did; the subject is the item, the account is the one signed in, and the detail holds the settings and the list's sizes, such as `{"from":"public","to":"people","viewers_before":0,"viewers":3,"by":"session"}`. It takes effect at the next request: nothing moves. No address is recorded |
 | `viewer_link_sent` | A link for a visitor to view a tour shared with their address was made to be mailed; the mail itself may still have failed. Only the subject is set, the link's own id: no account, workspace, tour or address is recorded |

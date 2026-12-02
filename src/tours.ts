@@ -320,6 +320,9 @@ export function tourRoutes(app: Hono, deps: Deps): void {
       access: t.access,
       viewers: t.viewers,
       picture: t.status === "published" && t.access === "public" ? sizeOf(t.pic) : null,
+      // The draft's revision (src/draft.ts): every change of the draft raises it, a publish and a
+      // rename never do. A client compares it with the one its own last commit answered.
+      draft_version: t.draft_version,
       stamped: t.stamped === 1,
     }));
     return json(200, { tours });

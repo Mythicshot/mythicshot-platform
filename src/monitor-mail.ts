@@ -238,7 +238,8 @@ export const OVERDUE_LINES = {
   replaced: (n: number) => `${n} replaced draft ${n === 1 ? "picture is" : "pictures are"} more than 48 hours past due.`,
   kept: (n: number) => `${n} kept ${n === 1 ? "version is" : "versions are"} more than 48 hours past ${n === 1 ? "its" : "their"} 30 days.`,
   removals: (n: number) => `${n} account ${n === 1 ? "removal has" : "removals have"} not finished more than 48 hours after ${n === 1 ? "it" : "they"} began: finish or undo ${n === 1 ? "it" : "each"} on the Admin page's account list.`,
-  billing: (n: number) => `${n} ${n === 1 ? "account is" : "accounts are"} more than 48 hours past ${n === 1 ? "its" : "their"} removal day.`,
+  contentRemoval: (n: number, more: boolean) => `${more ? "At least " : ""}${n} ${n === 1 ? "account's content is" : "accounts' content is"} still there more than 48 hours after the day it was to be removed (the account itself is kept).`,
+  accountRemoval: (n: number, more: boolean) => `${more ? "At least " : ""}${n} ${n === 1 ? "account is" : "accounts are"} still there more than 48 hours after the day ${n === 1 ? "it was" : "they were"} to be removed completely.`,
   ok: "nothing is kept past its time",
   okBillingOff: "nothing is kept past its time; accounts are not removed when a trial or subscription ends, because BILLING_REMOVAL is off",
 } as const;

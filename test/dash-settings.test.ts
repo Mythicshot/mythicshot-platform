@@ -75,6 +75,10 @@ const SETTINGS_WORDING = [
   "Settings",
   "Account",
   "Admin",
+  // The account menu under the username (Help is there, hidden, without HELP_URL).
+  "Account",
+  "Help",
+  "Sign out",
   "This page needs JavaScript.",
   "Settings",
   "How your workspace's shared pages look to the people you send them to.",
@@ -213,7 +217,7 @@ describe("the Settings page", () => {
     expect(named).toEqual(BRAND_NAMES);
     const current = doc.body.all().filter((e) => e.tagName === "a" && e.getAttribute("aria-current") === "page");
     expect(current.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([["Settings", "/settings"]]);
-    expect(doc.body.all().filter((e) => e.tagName === "a" && !inSourceLine(e)).map((a) => a.getAttribute("href"))).toEqual(["/images", "/gifs", "/tours", "/storage", "/connections", "/settings", "/account", "/admin", SUBSCRIBE_PATH, SUBSCRIBE_PATH, SUBSCRIBE_PATH]);
+    expect(doc.body.all().filter((e) => e.tagName === "a" && !inSourceLine(e)).map((a) => a.getAttribute("href"))).toEqual(["/images", "/gifs", "/tours", "/storage", "/connections", "/settings", "/account", "/admin", "/account", null, SUBSCRIBE_PATH, SUBSCRIBE_PATH, SUBSCRIBE_PATH]);
     expect(SUBSCRIBE_PATH).toBe("/billing/subscribe");
     // The approved words, each where it belongs.
     expect(SETTINGS_WORDS).toEqual({ title: "Settings", sub: "How your workspace's shared pages look to the people you send them to.", card: "Shared pages", plans: "See the plans" });

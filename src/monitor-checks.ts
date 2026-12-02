@@ -21,7 +21,8 @@
 // - neither a status file nor the marker, ever: "not set up", and no alarm.
 // A single read that fails or finds no file is no alarm by itself (a warning): only a second bad
 // read in a row, or one more than 2 hours after the last good read, is.
-import { LIVE_STATUSES } from "./billing-rules.ts";
+import { overdueRemovalCounts } from "./billing-sweep.ts";
+import { SWEEP_ACTOR } from "./removal-rules.ts";
 import { JOBS, type Job } from "./job-runs.ts";
 import { stateOf } from "./jobs.ts";
 import { ALARM_AT, readMailOutcome } from "./mail-record.ts";
@@ -731,8 +732,13 @@ export type Overdue = {
   kept: number;
   /** Account removals begun more than the margin ago and neither finished nor stopped. */
   removals: number;
-  /** With BILLING_REMOVAL on: workspaces more than the margin past the removal day their last warning named, still there and not live. Null with it off. */
-  billing: number | null;
+  /**
+   * With BILLING_REMOVAL on: workspaces more than the margin past the day their content is removed, and
+   * past the day the account is removed completely (src/removal-rules.ts, contentRemovalDayOf and
+   * accountRemovalDayOf), with `billingMore` when more were due than were read. Null with it off.
+   */
+  billing: { content: number; account: number } | null;
+  billingMore?: boolean;
 };
 
 /**
@@ -754,20 +760,15 @@ export async function overdueCounts(ctx: CheckContext): Promise<Overdue> {
       " (SELECT count(*) FROM deleted_object d JOIN tour_deletion t ON t.tour_id = d.tour_id WHERE t.created_at < ?) AS deleted," +
       " (SELECT count(*) FROM replaced_object r WHERE r.created_at < ? AND NOT EXISTS (SELECT 1 FROM publish_job j WHERE j.tour_id = r.tour_id AND j.draft_version < r.draft_version)) AS replaced," +
       " (SELECT count(*) FROM kept_version WHERE keep_until < ?) AS kept," +
-      " (SELECT count(*) FROM account_removal WHERE created_at < ? AND stopped_at IS NULL) AS removals",
+      " (SELECT count(*) FROM account_removal WHERE created_at < ? AND stopped_at IS NULL AND started_by <> '" + SWEEP_ACTOR + "') AS removals",
     [cut, cut, cut, cut, cut],
   );
-  let billing: number | null = null;
+  let billing: { content: number; account: number } | null = null;
+  let billingMore = false;
   if (ctx.billingRemoval === true && ctx.billing) {
-    const live = LIVE_STATUSES.map((x) => `'${x}'`).join(", ");
-    const b = await ctx.deps.db.first<{ n: number }>(
-      "SELECT count(DISTINCT bw.workspace_id) AS n FROM billing_warning bw JOIN workspace w ON w.id = bw.workspace_id" +
-        " WHERE bw.stage = 1 AND bw.sent_at IS NOT NULL AND bw.removal_at < ?" +
-        " AND bw.removal_at = (SELECT max(x.removal_at) FROM billing_warning x WHERE x.workspace_id = bw.workspace_id)" +
-        " AND (w.subscription_status IS NULL OR w.subscription_status NOT IN (" + live + "))",
-      [cut],
-    );
-    billing = b?.n ?? 0;
+    const b = await overdueRemovalCounts(ctx.deps, OVERDUE_MARGIN_MS);
+    billing = { content: b.content, account: b.account };
+    billingMore = b.more;
   }
   return {
     copies: { private: status?.run.overdue?.private ?? 0, public: status?.run.overdue?.public ?? 0 },
@@ -778,6 +779,7 @@ export async function overdueCounts(ctx: CheckContext): Promise<Overdue> {
     kept: row?.kept ?? 0,
     removals: row?.removals ?? 0,
     billing,
+    billingMore,
   };
 }
 
@@ -790,7 +792,8 @@ export function overdueItems(o: Overdue): { key: string; line: string }[] {
   if (o.replaced > 0) out.push({ key: "replaced", line: OVERDUE_LINES.replaced(o.replaced) });
   if (o.kept > 0) out.push({ key: "kept", line: OVERDUE_LINES.kept(o.kept) });
   if (o.removals > 0) out.push({ key: "removals", line: OVERDUE_LINES.removals(o.removals) });
-  if (o.billing !== null && o.billing > 0) out.push({ key: "billing", line: OVERDUE_LINES.billing(o.billing) });
+  if (o.billing !== null && o.billing.content > 0) out.push({ key: "content-removal", line: OVERDUE_LINES.contentRemoval(o.billing.content, o.billingMore === true) });
+  if (o.billing !== null && o.billing.account > 0) out.push({ key: "account-removal", line: OVERDUE_LINES.accountRemoval(o.billing.account, o.billingMore === true) });
   return out;
 }
 

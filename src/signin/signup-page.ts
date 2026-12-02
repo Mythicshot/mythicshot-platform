@@ -25,6 +25,8 @@ import { BRAND_PLAIN, FAVICON_LINKS } from "../brand.ts";
 import { SOURCE_FOOTER } from "../source.ts";
 import { OPEN_SIGNIN_WORDS, SIGNUP_PAGE_WORDS as W, SIGNUP_SAYS } from "../signup-words.ts";
 import { escapeHtml } from "./invite.ts";
+import { LOCAL_HTTP_SHAPE, STRICT_HTTPS_SHAPE } from "../https-address.ts";
+import { SIGNUP_NEXT_MAX } from "../signup-words.ts";
 import { SIGNIN_HTML } from "./page.ts";
 
 /** The parts of SIGNIN_HTML open sign-up words differently, each exactly as built. */
@@ -350,3 +352,30 @@ export const SIGNUP_JS = String.raw`(function () {
   check();
 })();
 `;
+
+/** The made account's navigation in SIGNUP_JS, exactly as built. */
+const MADE = `        code = "";
+        location.replace("/connections");
+        return;`;
+
+/**
+ * The sign-up page's script on a site with SIGNUP_NEXT_URL (src/signup.ts): the same, but when the
+ * making's answer names where to go (`next`, which the server takes from the setting alone) and it is
+ * an address of the shape the setting is held to (at most SIGNUP_NEXT_MAX characters, the strict https
+ * shape or http on localhost, src/https-address.ts), a plain navigation there that replaces the sign-up
+ * page in the history, so Back never opens a used link again; else the Connections page as always.
+ * SIGNUP_JS itself is served when unset.
+ */
+export const SIGNUP_JS_NEXT = (() => {
+  const at = SIGNUP_JS.indexOf(MADE);
+  if (at < 0 || SIGNUP_JS.indexOf(MADE, at + 1) >= 0) throw new Error("signup page: the made account's navigation is not where it was");
+  return (
+    SIGNUP_JS.slice(0, at) +
+    `        code = "";
+        var next = res.data !== null && typeof res.data === "object" ? res.data.next : null;
+        if (typeof next === "string" && next.length <= ${SIGNUP_NEXT_MAX} && (${STRICT_HTTPS_SHAPE.toString()}.test(next) || ${LOCAL_HTTP_SHAPE.toString()}.test(next))) location.replace(next);
+        else location.replace("/connections");
+        return;` +
+    SIGNUP_JS.slice(at + MADE.length)
+  );
+})();

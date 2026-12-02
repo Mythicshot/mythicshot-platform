@@ -508,7 +508,9 @@ describe("without the setting", () => {
   });
 
   it("the Subscribe page and the return page are byte for byte those of 0.1.80, on a site with or without the yearly price; the scripts differ only by what this version adds", async () => {
-    const { withoutSourceLine } = await import("./dash-checks.ts");
+    // And the bar's account menu, which every page gained later, is put back to the bare username (test/dash-checks.ts).
+    const { withoutAccountMenu, withoutSourceLine: sourceLess } = await import("./dash-checks.ts");
+    const withoutSourceLine = (html: string) => withoutAccountMenu(sourceLess(html));
     const sha = async (t: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, "0")).join("");
     const PINNED = {
       page: "5c1b3f6e282d55f0e0261fb4000e8a4e46bcd315726f6ed3432e8c4c7fa1cfb9",

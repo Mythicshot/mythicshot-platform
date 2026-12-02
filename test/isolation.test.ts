@@ -566,6 +566,8 @@ const OPEN: Record<string, { reason: string; samples: (w: World) => Sample[]; by
   "GET /s/logo/:file": { reason: "a workspace's logo for its shared items' pages, by the random name its row holds now, never by an id", samples: (w) => [{ method: "GET", path: `/s/logo/${w.a.ids.brandLogo}` }, { method: "GET", path: `/s/logo/${w.b.ids.brandLogo}` }, { method: "GET", path: `/s/logo/${"0".repeat(32)}.png` }, { method: "GET", path: `/s/logo/${w.a.workspaceId}` }] },
   "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": { reason: "a shared item's page's brand stylesheet, written from its address alone", samples: () => [{ method: "GET", path: "/s/brand/logo.css" }, { method: "GET", path: "/s/brand/0f766e.css" }] },
   "GET /s/share.js": { reason: "the shared-item pages' script, fixed text", samples: () => [{ method: "GET", path: "/s/share.js" }] },
+  // The way back to the dashboard from a shared page (src/back-link.ts): a redirect from the configuration alone, for every kind.
+  "GET /dashboard/:kind": { reason: "a redirect to the dashboard's page of a kind on the app address, the same for everyone; no lookup", samples: () => [{ method: "GET", path: "/dashboard/tours" }, { method: "GET", path: "/dashboard/images" }, { method: "GET", path: "/dashboard/nothing" }] },
   "GET /i/:name/signout": { reason: "the page \"Not you?\" under a restricted image leads to, fixed text whatever the name; it signs out only on a press", samples: (w) => [{ method: "GET", path: `/i/${w.a.ids.media.restrictedLink}/signout` }] },
   "GET /r/:name/signout": { reason: "the page \"Not you?\" under a restricted clip leads to, fixed text whatever the name; it signs out only on a press", samples: (w) => [{ method: "GET", path: `/r/${w.a.ids.media.clipLink}/signout` }] },
   "GET /s/view": { reason: "the page a viewer link for an image or clip opens, fixed text; the code stays in the browser and goes to the API only in request bodies", samples: () => [{ method: "GET", path: "/s/view" }] },
@@ -2325,7 +2327,9 @@ describe("routes with no owner", () => {
     } finally {
       await w.deps.db.run("UPDATE workspace SET billing_trial = 1 WHERE id = ?", [w.b.workspaceId]);
     }
-    for (const key of Object.keys(OPEN).filter((k) => !k.includes(" /setup") && !k.includes(":slug") && !k.includes(":name") && !k.endsWith("/signin/complete") && k !== "GET /" && k !== "POST /api/v1/billing/webhook" && !k.includes("/logo/"))) for (const s of statuses[key]) expect(s, key).toBe(200);
+    for (const key of Object.keys(OPEN).filter((k) => !k.includes(" /setup") && !k.includes(":slug") && !k.includes(":name") && !k.endsWith("/signin/complete") && k !== "GET /" && k !== "GET /dashboard/:kind" && k !== "POST /api/v1/billing/webhook" && !k.includes("/logo/"))) for (const s of statuses[key]) expect(s, key).toBe(200);
+    // The way back to the dashboard (src/back-link.ts): the same redirect for everyone, a kind it does not know the one 404.
+    expect(statuses["GET /dashboard/:kind"]).toEqual([302, 302, 404]);
     // Stripe's listener refuses a notice without a valid signature, whoever sends it.
     expect(statuses["POST /api/v1/billing/webhook"]).toEqual([400]);
 

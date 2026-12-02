@@ -308,8 +308,8 @@ describe("install.sh and the file settings (0.1.71)", () => {
   const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
 
   it("takes each of the six out of the caller's shell beside SOURCE_URL, so only .env supplies them, and deploy/test-install.sh holds that (it needs Docker's stand-ins and Bash, so it is not run here)", () => {
-    // The credit line's site setting (CREDIT_LINE) is taken out right after SOURCE_URL, the same way, the embedding switch (EMBEDDING) right after it, and open sign-up's two (SIGNUP, SIGNUP_DAILY_LIMIT) after that.
-    expect(read("../deploy/install.sh")).toContain("unset SOURCE_URL\nunset CREDIT_LINE\nunset EMBEDDING\nunset SIGNUP\nunset SIGNUP_DAILY_LIMIT\n# The same for where the files are (0.1.71)");
+    // The credit line's site setting (CREDIT_LINE) is taken out right after SOURCE_URL, the same way, the embedding switch (EMBEDDING) right after it, and open sign-up's three (SIGNUP, SIGNUP_DAILY_LIMIT, SIGNUP_NEXT_URL) after that.
+    expect(read("../deploy/install.sh")).toContain("unset SOURCE_URL\nunset CREDIT_LINE\nunset EMBEDDING\nunset SIGNUP\nunset SIGNUP_DAILY_LIMIT\nunset SIGNUP_NEXT_URL\n# The same for where the files are (0.1.71)");
     for (const name of ALL_SIX) expect(read("../deploy/install.sh"), name).toContain(`\nunset ${name}\n`);
     const tests = read("../deploy/test-install.sh");
     expect(tests).toContain("test_file_settings_in_the_environment_do_not_reach_the_stack() {");

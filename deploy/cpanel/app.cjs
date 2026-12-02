@@ -30,7 +30,9 @@
 // storage allowance of a workspace, in bytes), INVITE_CONTACT (who to ask for an
 // invite, shown on the sign-in page), SUPPORT_CONTACT (who an account writes to, named at the
 // end of the notice after many deletions), DOWNLOAD_URL (the https address of the public
-// page the desktop app is downloaded from, linked on the dashboard), HOME_URL (the site's
+// page the desktop app is downloaded from, linked on the dashboard), HELP_URL (the https address
+// of the site's help page, the Help item of the account menu; a value the app cannot use leaves the
+// menu without it, with one line in the log), HOME_URL (the site's
 // home page, which the logo and name at the top of the dashboard link to; a value the app
 // cannot use leaves the logo without a link, with one line in the log), SOURCE_URL (the https
 // address of this copy's source code, which the line at the foot of the dashboard, the sign-in
@@ -42,7 +44,9 @@
 // one line in the log for a value that is neither on nor off), SIGNUP (open, exactly, lets anyone
 // make an account from the sign-in page; anything else, or nothing, keeps the site invite-only, with
 // one line in the log for a value that is neither invite nor open) with SIGNUP_DAILY_LIMIT (the most
-// new accounts a day, 200 unless set; a value the app cannot use is 200, with one line in the log),
+// new accounts a day, 200 unless set; a value the app cannot use is 200, with one line in the log)
+// and SIGNUP_NEXT_URL (the https address a new account made by sign-up lands on once; a value the app
+// cannot use is left out, with one line in the log),
 // and the three sign-in
 // lifetimes in whole days, SESSION_MAX_DAYS, CONNECTION_IDLE_DAYS and CONNECTION_MAX_DAYS
 // (0 or off switches one off; a value the app cannot use is its default, with one line in

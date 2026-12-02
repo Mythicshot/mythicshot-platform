@@ -13,23 +13,25 @@ import { describe, expect, it } from "vitest";
 import { CREDIT_LINE_HTML, pageHtml, type PageTour } from "../src/page.ts";
 import { PLAYER_CSS, PLAYER_JS } from "../src/player/assets.ts";
 import { offlinePageHtml } from "../src/export.ts";
+import { BACK_TO_DASHBOARD, FROM_DASHBOARD } from "../src/back-link.ts";
 
 const TOURS = "https://tours.example.com";
 
 type Made = { tag: string; attrs: Record<string, string>; props: Record<PropertyKey, unknown>; children: unknown[]; classes: Set<string>; listeners: Record<string, () => void>; self?: unknown };
 
-type Run = { made: Made[]; rootClasses: Set<string>; head: Made | undefined; fullscreen: string[] };
+type Run = { made: Made[]; rootClasses: Set<string>; head: Made | undefined; fullscreen: string[]; replaced: unknown[] };
 
 /**
  * Runs the player once. `top`: what window.top is ("self" for a page of its own, "other" for a
  * frame, "throws" for a frame of another origin that refuses the comparison). `fullscreen`:
  * whether the browser and the frame allow full screen.
  */
-function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fullscreen: boolean; path?: string; hash?: string }): Run {
+function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fullscreen: boolean; path?: string; hash?: string; referrer?: string }): Run {
   const block = /<script type="application\/json" id="tour">([\s\S]*?)<\/script>/.exec(html);
   if (block === null) throw new Error("no data block");
   const made: Made[] = [];
   const fullscreen: string[] = [];
+  const replaced: unknown[] = [];
   /** A stand-in for anything not recorded: every property another stand-in, every call one too. */
   const thing = (store: Record<PropertyKey, unknown> = {}): unknown =>
     new Proxy(function () {} as unknown as Record<PropertyKey, unknown>, {
@@ -102,6 +104,7 @@ function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fulls
     addEventListener: () => {},
     activeElement: null,
     contains: () => false,
+    referrer: opts.referrer ?? "",
   });
   const window: Record<string, unknown> = { matchMedia: () => thing({ matches: false, addEventListener: () => {} }), addEventListener: () => {}, setTimeout: () => 0, clearTimeout: () => {} };
   window.self = window;
@@ -118,7 +121,7 @@ function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fulls
     window,
     // A sandboxed frame (the dashboard's preview) reads its origin as "null"; the player builds its link from the parts.
     location: { origin: opts.top === "throws" ? "null" : url.origin, protocol: url.protocol, host: url.host, pathname: url.pathname, hash: opts.hash ?? "", search: url.search },
-    history: { state: null, replaceState: () => {} },
+    history: { state: null, replaceState: (_s: unknown, _t: unknown, url: unknown) => void replaced.push(url) },
     Image: function Image() {
       return thing();
     },
@@ -133,7 +136,7 @@ function runPlayer(html: string, opts: { top: "self" | "other" | "throws"; fulls
   };
   vm.runInContext(PLAYER_JS, vm.createContext(context), { filename: "player.js" });
   const head = made.find((m) => m.tag === "header");
-  return { made, rootClasses, head, fullscreen };
+  return { made, rootClasses, head, fullscreen, replaced };
 }
 
 const step = (i: number) => ({ id: `st_${String(i).padStart(24, "0")}`, image: `p/${"a".repeat(32)}.png`, width: 1280, height: 800, click: { x: 50, y: 50, size: 30 }, caption: null, spotlight: null, notes: [], card: null, advance: "hotspot" as const, zoom: null });
@@ -336,5 +339,38 @@ describe("the workspace's own stamp in the player", () => {
     // The trial stamp: no own chip and nothing with the class.
     const trial = runPlayer(pageHtml(TOUR, "", {}, { line: true, stamp: true }, { ...BRAND, shape: "rectangle" }), { top: "self", fullscreen: true });
     expect(trial.made.filter((m) => m.classes.has("ms-rect") || String(m.props.className ?? "").includes("ms-rect"))).toEqual([]);
+  });
+});
+
+describe("Back to dashboard (src/back-link.ts)", () => {
+  const back = (r: Run) => r.made.filter((m) => m.tag === "a" && m.props.textContent === BACK_TO_DASHBOARD);
+
+  it("a public tour's page opened with the dashboard's fragment shows one link to the dashboard's Tours page, and takes the fragment out of the address", () => {
+    const r = runPlayer(pageHtml(TOUR, "", {}, { line: true, stamp: false }), { top: "self", fullscreen: true, hash: FROM_DASHBOARD });
+    const [a] = back(r);
+    expect(back(r)).toHaveLength(1);
+    expect([a.props.href, a.props.className]).toEqual(["/dashboard/tours", "dp-back-link"]);
+    expect(r.replaced[0]).toBe("/t/abcdefghij");
+    // The tour starts as without a fragment: the address holds no step.
+    expect(r.replaced.every((u) => !String(u).includes("from="))).toBe(true);
+  });
+
+  it("a restricted tour's page shows it too", () => {
+    const r = runPlayer(pageHtml(TOUR, "/t/abcdefghij"), { top: "self", fullscreen: true, hash: FROM_DASHBOARD });
+    expect(back(r).map((a) => a.props.href)).toEqual(["/dashboard/tours"]);
+  });
+
+  it("never inside a frame, never in the offline copy, never in the editor's preview, and never without the fragment", async () => {
+    for (const top of ["other", "throws"] as const) expect(back(runPlayer(pageHtml(TOUR, ""), { top, fullscreen: true, hash: FROM_DASHBOARD })), top).toEqual([]);
+    expect(back(runPlayer(await offlinePageHtml(TOUR), { top: "self", fullscreen: true, path: "/index.html", hash: FROM_DASHBOARD }))).toEqual([]);
+    expect(back(runPlayer(pageHtml(TOUR, "/api/v1/tours/tour_" + "1".repeat(24)), { top: "self", fullscreen: true, hash: FROM_DASHBOARD }))).toEqual([]);
+    for (const hash of ["", "#chapter-1-step-1", "#from=dashboardx"]) expect(back(runPlayer(pageHtml(TOUR, ""), { top: "self", fullscreen: true, hash })), hash).toEqual([]);
+  });
+
+  it("a tour's page reached from another site's page shows no link, even with the fragment; from this address, or with no referrer, it does", () => {
+    for (const [referrer, shown] of [["https://chat.example.net/room/1", false], ["https://tours.example.com.evil.example.net/", false], ["https://tours.example.com/t/other", true], ["", true]] as const) {
+      const r = runPlayer(pageHtml(TOUR, ""), { top: "self", fullscreen: true, hash: FROM_DASHBOARD, referrer });
+      expect(back(r).length, referrer).toBe(shown ? 1 : 0);
+    }
   });
 });

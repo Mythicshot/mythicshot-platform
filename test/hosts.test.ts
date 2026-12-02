@@ -231,6 +231,8 @@ const ROWS: Record<string, Row> = {
   // The dashboard: on the app address only. GET / sends a browser on (to /signin, as no
   // cookie is sent here); the tours address sends it on to the app address first.
   "GET /": { method: "GET", path: "/", one: 302, tours: 308, app: 302, unknown: 421, img: 404 },
+  // The way back to the dashboard (src/back-link.ts): a redirect to the app address's page from every address.
+  "GET /dashboard/:kind": { method: "GET", path: "/dashboard/tours", one: 302, tours: 302, app: 302, unknown: 421, img: 302 },
   "GET /tours": page("/tours"),
   "GET /dash/tours.js": page("/dash/tours.js"),
   "GET /tours/:id/edit": page(`/tours/tour_${"0".repeat(24)}/edit`),
@@ -334,7 +336,9 @@ const PAGE_KEYS = KEYS.filter((k) => /^GET \/(?:signin|account|invite|terms)(?:\
 /** The dashboard's other pages and every file under /dash/ (src/dash/). */
 const DASH_KEYS = KEYS.filter((k) => /^GET \/(?:images|gifs|tours|tours\/:id\/edit|storage|connections|settings|admin|dash\/[a-z][a-z-]*\.(?:js|css|svg))$/.test(k));
 /** The brand's files every address serves (rule every), and its pictures only the app address serves (the mark and the wordmark). */
-const BRAND_EVERY_KEYS = KEYS.filter((k) => HOST_RULES[k] === "every");
+/** The way back to the dashboard from a shared page (src/back-link.ts): on every address, a redirect to the app address's page. */
+const BACK_KEY = "GET /dashboard/:kind";
+const BRAND_EVERY_KEYS = KEYS.filter((k) => HOST_RULES[k] === "every" && k !== BACK_KEY);
 const BRAND_APP_KEYS = KEYS.filter((k) => k === "GET /dash/mark.svg" || k.startsWith("GET /dash/wordmark-"));
 const ROOT_KEY = "GET /";
 /** The editor's preview of a draft: a page of the app address that takes a session alone, refused without one as the session's routes are. */
@@ -479,7 +483,8 @@ describe("the host-routing matrix", () => {
     // The shared items' routes are the media routes (with the trial stamp's stylesheet, the brand's logo and stylesheet, and the own stamp's script), and the img address has them and health alone.
     expect(MEDIA_KEYS.length).toBe(23);
     expect(KEYS.filter((k) => HOST_RULES[k] === "media")).toEqual(MEDIA_KEYS);
-    for (const key of KEYS) if (key !== "GET /healthz" && !MEDIA_KEYS.includes(key) && !BRAND_EVERY_KEYS.includes(key)) expect(ROWS[key].img, key).toBe(404);
+    for (const key of KEYS) if (key !== "GET /healthz" && key !== BACK_KEY && !MEDIA_KEYS.includes(key) && !BRAND_EVERY_KEYS.includes(key)) expect(ROWS[key].img, key).toBe(404);
+    expect(HOST_RULES[BACK_KEY]).toBe("every");
     for (const key of BRAND_EVERY_KEYS) expect([ROWS[key].one, ROWS[key].tours, ROWS[key].app, ROWS[key].img, ROWS[key].unknown], key).toEqual([200, 200, 200, 200, 421]);
     expect(BRAND_APP_KEYS).toHaveLength(3);
     for (const key of BRAND_APP_KEYS) expect(HOST_RULES[key], key).toBe("app");
@@ -537,8 +542,9 @@ describe("the host-routing matrix", () => {
       expect(answers["GET /p/:name"].text).toBe(NOT_FOUND);
       expect(answers["GET /p/:name"].headers.get("content-type")).toBe("application/json");
       expect(answers[PLAYER_KEY].headers.get("content-type")).toBe("text/javascript; charset=utf-8");
-      for (const key of KEYS) if (key !== ROOT_KEY) expect(answers[key].headers.get("location"), key).toBeNull();
+      for (const key of KEYS) if (key !== ROOT_KEY && key !== BACK_KEY) expect(answers[key].headers.get("location"), key).toBeNull();
       expect(answers[ROOT_KEY].headers.get("location")).toBe("/signin");
+      expect(answers[BACK_KEY].headers.get("location")).toBe("/tours");
       expect(answers[PREVIEW_KEY].text).toBe('{"error":"unauthorized"}');
     }
     expect(await count(deps, "workspace")).toBe(0);
@@ -563,7 +569,9 @@ describe("the host-routing matrix", () => {
     expect(answers["GET /p/:name"].text).toBe(NOT_FOUND);
     expect(answers[PLAYER_KEY].headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     // The tours address redirects nothing else.
-    for (const key of KEYS) if (key !== DOCS_PAGE_KEY && key !== ROOT_KEY) expect(answers[key].headers.get("location"), key).toBeNull();
+    for (const key of KEYS) if (key !== DOCS_PAGE_KEY && key !== ROOT_KEY && key !== BACK_KEY) expect(answers[key].headers.get("location"), key).toBeNull();
+    // And the way back to the dashboard, to the app address (src/back-link.ts).
+    expect(answers[BACK_KEY].headers.get("location")).toBe("https://app.example.com/tours");
   });
 
   it("the app address answers the token API and health, redirects tour pages and pictures, has no wizard, and serves the player's files for the editor's preview", async () => {
@@ -681,7 +689,7 @@ describe("the host-routing matrix", () => {
       expect(answers[key].calls, key).toBe(2);
     }
     for (const key of KEYS) {
-      if (key === "GET /healthz" || MEDIA_KEYS.includes(key) || BRAND_EVERY_KEYS.includes(key)) continue;
+      if (key === "GET /healthz" || key === BACK_KEY || MEDIA_KEYS.includes(key) || BRAND_EVERY_KEYS.includes(key)) continue;
       expectNotHere(answers[key], key);
       expect(answers[key].headers.get("location"), key).toBeNull();
     }

@@ -25,7 +25,7 @@ import { LOGO_RULE, STEP_IMAGE_RULE } from "../sniff.ts";
 import { DELETE_FILES_PER_CALL } from "../tours.ts";
 import { GO_BACK_CHECKS, KEEP_MS } from "../kept.ts";
 import { EMAIL_CHANGE_MS } from "../email-change.ts";
-import { DOWNLOAD_URL_MAX } from "../https-address.ts";
+import { DOWNLOAD_URL_MAX, HELP_URL_MAX } from "../https-address.ts";
 import { MAX_LIMIT_DAYS } from "../lifetimes.ts";
 import { CONNECT_MS, DEVICE_NAME_MAX, OPEN_PER_NETWORK, POLL_INTERVAL_S, USER_CODE_ALPHABET, VERIFY_PATH } from "../connect.ts";
 import { INVITE_KEPT_MS, INVITE_MS, MAX_INVITES } from "../invites.ts";
@@ -161,6 +161,7 @@ export const UNDOCUMENTED_ROUTES: Readonly<Record<string, string>> = {
   "GET /r/:name/preview": "a shared clip's preview picture, for link previews and the clip's poster; not part of the token API",
   "GET /s/share.css": "the shared-item pages' own stylesheet",
   "GET /s/share.js": "the shared-item pages' own script",
+  "GET /dashboard/:kind": "the shared pages' way back to the dashboard for its owner, a redirect to the dashboard's own page; no part of the API",
   "GET /s/logo/:file": "a workspace's logo in the header of its shared items' pages, checked on every request and gone at once when it is removed or replaced",
   "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": "the stylesheet a shared item's page with its workspace's brand links: the logo's box and the colour of its links, written from its address alone",
   "GET /s/stamp.css": "the stylesheet of the trial stamp a shared item's page draws over its picture, fixed text",
@@ -350,7 +351,7 @@ function introduction(): string {
     "",
     "## Connecting the app",
     "",
-    `The desktop app gets its token with a pair of codes, so nobody has to copy one. It asks POST /api/v1/connect/start, with no credential, for a long secret device code and a short user code such as ABCD-EFGH, shows the short one and opens verify_url, the dashboard's Connections page. A signed-in person types the short code there; the page shows the device's name (POST /api/v1/connect/lookup, with the code in the body) and the person confirms it (POST /api/v1/connect/confirm) or refuses it (POST /api/v1/connect/refuse). Meanwhile the app asks POST /api/v1/connect/token with the device code every ${POLL_INTERVAL_S} seconds: pending, until it is answered connected with a token for that person's workspace, once; the person who confirmed is then mailed at their address that a computer was connected, after the answer, which is the same whether or not that mail goes. The codes live ${CONNECT_MS / 60_000} minutes. Neither is ever put in an address.`,
+    `The desktop app gets its token with a pair of codes, so nobody has to copy one. It asks POST /api/v1/connect/start, with no credential, for a long secret device code and a short user code such as ABCD-EFGH, shows the short one and opens verify_url, the dashboard's Connections page. A signed-in person types the short code there; the page shows the device's name (POST /api/v1/connect/lookup, with the code in the body) and the person confirms it (POST /api/v1/connect/confirm) or refuses it (POST /api/v1/connect/refuse). Meanwhile the app asks POST /api/v1/connect/token with the device code every ${POLL_INTERVAL_S} seconds: pending, until it is answered connected with a token for that person's workspace, once; the person who confirmed is then mailed at their address that a computer was connected, after the answer, which is the same whether or not that mail goes. The codes live ${CONNECT_MS / 60_000} minutes. Neither is ever put in an address. On a site with billing a workspace may have up to 3 computers connected this way (a site without billing has no limit): a confirm past that answers 409 connection_limit, nothing changes, and the app keeps being answered pending, so the same code can be confirmed once a computer is disconnected, until it expires.`,
     "",
     "The workspace's tokens are listed, renamed and revoked with GET /api/v1/tokens, PATCH /api/v1/tokens/{id} and DELETE /api/v1/tokens/{id}. Like the requests that take a short code, they need the session: a token cannot list, rename or revoke tokens, its own included. The one thing a token can do to tokens is end itself, with DELETE /api/v1/token, which takes the token alone and revokes exactly the token that sent it, as an app does when it disconnects; only a connection made by signing in from the app can, and a token made at setup answers 409 not_a_connection. A revoked token is refused from the next request on.",
     "",
@@ -434,7 +435,7 @@ function schemas(): Record<string, Schema> {
       "The tour is unpublished, but some of its public images are still to be removed. Send the same request again.",
     ),
     Tour: object(
-      ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "stamped"],
+      ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "draft_version", "stamped"],
       {
         id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" },
         title: { type: "string" },
@@ -460,6 +461,7 @@ function schemas(): Record<string, Schema> {
             "The size of the first picture visitors see, for a published tour anyone with the link can view: on a site with embedding switched on, the dashboard works out from it the shape of the frame that shows the tour in another website. null for a draft and for a restricted tour.",
           ),
         ),
+        draft_version: whole("The tour draft's revision, a whole number: every change of the draft raises it (each save of the web editor, and a commit of a new chapter or a replace), while a publish, a going back to the previous version and a rename never move it. Compare it with the draft_version your own last commit of this tour answered: a higher number means the draft changed since, in the web editor or elsewhere."),
         stamped: {
           type: "boolean",
           description:
@@ -1048,6 +1050,8 @@ function schemas(): Record<string, Schema> {
       code: { type: "string", pattern: "^dpn_[0-9a-f]{40}$", description: "The code of the sign-up link, the part after # in its address." },
       username: { type: "string", description: "The username the person chooses, by the rule of accepting an invite. It cannot be changed later." },
     }),
+    SignupMade: object(["ok"], { ok: { type: "boolean", const: true }, next: { type: "string", description: "Only on a site with SIGNUP_NEXT_URL and no terms: the operator's configured address, where the new account goes once. Never anything taken from a request." } }, "The account is made."),
+    TermsAgreedNext: object(["next"], { next: { type: "string", description: "The operator's configured SIGNUP_NEXT_URL, where the new account goes once. Never anything taken from a request." } }, "Agreed, and where a new account goes first."),
     SignupFound: object(
       ["email", "expires_at"],
       {
@@ -1151,7 +1155,18 @@ function schemas(): Record<string, Schema> {
       },
       "One token. Never the token itself, nor any part of it.",
     ),
-    TokenList: object(["tokens"], { tokens: { type: "array", description: `The workspace's tokens that are not revoked, expired ones included, newest first, at most ${MAX_TOKENS_LISTED}.`, items: ref("TokenEntry") } }),
+    TokenList: object(["tokens", "computers"], {
+      tokens: { type: "array", description: `The workspace's tokens that are not revoked, expired ones included, newest first, at most ${MAX_TOKENS_LISTED}.`, items: ref("TokenEntry") },
+      computers: object(
+        ["connected", "held", "limit"],
+        {
+          connected: whole("The workspace's connected computers: its tokens of kind sign_in that are neither revoked nor expired. A setup token is no computer."),
+          held: whole("Computers still connecting: requests confirmed that the app has not collected yet and that have not expired. Each holds a place under the limit until the app collects its token or the request expires."),
+          limit: { type: ["integer", "null"], minimum: 0, description: "How many its plan lets it have connected (3 on every plan and on a trial), or null for no limit: a site without billing, or a workspace billing exempts (made while billing was off, the admin's, or one with an allowance set by hand and no subscription)." },
+        },
+        "The workspace's connected computers, of its plan's limit.",
+      ),
+    }),
     TokenRename: input(["name"], { name: text(DEVICE_NAME_MAX * 4 + 64, `The new name: ${DEVICE_NAME_MAX} characters at most once spaces around it are dropped, with no control or formatting characters.`, 1) }),
     Ok: object(["ok"], { ok: { type: "boolean", const: true } }),
     Session: object(
@@ -1184,6 +1199,11 @@ function schemas(): Record<string, Schema> {
           type: ["string", "null"],
           maxLength: DOWNLOAD_URL_MAX,
           description: "The address of the public page the desktop app is downloaded from, from the site's DOWNLOAD_URL setting: an https address with a host name, an optional port and a path, no user name and no fragment. null when the site has none. The dashboard links to it.",
+        },
+        help_url: {
+          type: "string",
+          maxLength: HELP_URL_MAX,
+          description: "Only when the site has a HELP_URL setting: the address of its help page, an https address of the same shape as download_url. The dashboard's account menu links to it as Help. A site without it gets no such field.",
         },
         limits: object(
           ["session_max_days", "connection_idle_days", "connection_max_days"],
@@ -1226,6 +1246,8 @@ function schemas(): Record<string, Schema> {
         admin: { type: "boolean", description: "true for the site's admin." },
         created_at: whole("When the account was made, in milliseconds since 1970."),
         deleting: { type: "boolean", description: "true once a delete of the account has started and until it finishes: send DELETE /api/v1/admin/accounts/{id} again to finish it. Such an account stays disabled and cannot be enabled." },
+        removing_content: { type: "boolean", const: true, description: "Present only while the billing sweep removes the account's content and keeps the account (then deleting is false): the account is disabled until that is done, and active again afterwards unless stays_disabled. It cannot be enabled meanwhile; disabling it makes it stay disabled, and a delete removes it completely." },
+        stays_disabled: { type: "boolean", description: "Present with removing_content: true when an admin disabled the account during the removal, so it stays disabled when the removal is done." },
         workspace_id: { type: "string", pattern: "^ws_[0-9a-f]{24}$", description: "The account's workspace: the id to set its allowance with." },
         workspace_name: { type: "string", description: "The workspace's name, as its owner wrote it. Show it as text: it may hold any characters." },
         tours: whole("How many tours the workspace has, drafts and published."),
@@ -1507,16 +1529,22 @@ function schemas(): Record<string, Schema> {
       "The answer for the target replace.",
     ),
     Committed: object(
-      ["tour_id", "chapter_id", "steps"],
-      { tour_id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" }, chapter_id: { type: "string", pattern: "^ch_[0-9a-f]{24}$" }, steps: whole("How many steps the chapter has.") },
+      ["tour_id", "chapter_id", "steps", "draft_version"],
+      {
+        tour_id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" },
+        chapter_id: { type: "string", pattern: "^ch_[0-9a-f]{24}$" },
+        steps: whole("How many steps the chapter has."),
+        draft_version: whole("The tour draft's revision this commit made, recorded with it (GET /api/v1/tours gives each tour's now): 1 for a new tour. The same when the commit is asked again or a second commit of the same upload lost a race, never a later revision. 0 means unknown (a chapter committed on a database that does not record it yet): treat the tour as changed."),
+      },
       "The answer for the targets new and chapter.",
     ),
     ReplaceCommitted: object(
-      ["tour_id", "chapter_id", "steps", "publish"],
+      ["tour_id", "chapter_id", "steps", "publish", "draft_version"],
       {
         tour_id: { type: "string", pattern: "^tour_[0-9a-f]{24}$" },
         chapter_id: { type: "string", pattern: "^ch_[0-9a-f]{24}$" },
         steps: whole("How many steps the chapter has now."),
+        draft_version: whole("The tour draft's revision this replace made, recorded with it, as GET /api/v1/tours gives each tour's now. 0 means unknown (yet another replace of this chapter landed in the same moment, and publish is then other_changes): treat the tour as changed."),
         publish: {
           type: "string",
           enum: ["draft", "ready", "other_changes"],
@@ -2617,7 +2645,7 @@ function paths(): OpenApiDoc["paths"] {
         security: [],
         requestBody: { required: true, content: json(ref("SignupComplete")) },
         responses: {
-          "200": { ...answer("The account is made, and this browser is signed in to it.", ref("Ok")), headers: setCookie("The session cookie: host-only, Secure, HttpOnly and SameSite=Lax.") },
+          "200": { ...answer("The account is made, and this browser is signed in to it. On a site with SIGNUP_NEXT_URL and no terms to agree to, next is that address, where the page goes once; with terms, agreeing to them answers it instead.", ref("SignupMade")), headers: setCookie("The session cookie: host-only, Secure, HttpOnly and SameSite=Lax.") },
           "400": refusal("bad_request: the body is not a JSON object sent as application/json. credentials_not_allowed: the request carries a token. bad_username: the username breaks the rule. reserved_username: the username is one the site holds back. A link that cannot be used answers 404 whatever the username.", "bad_request", "credentials_not_allowed", "bad_username", "reserved_username"),
           "403": refusal("bad_origin: the request did not come from a page of this address. network_unknown: the site cannot tell which network the request comes from (behind a proxy, its operator sets CLIENT_ADDRESS_HEADER); nothing was looked at.", "bad_origin", "network_unknown"),
           "404": refusal("The link cannot be used: unknown, already used or expired. They cannot be told apart.", "signup_invalid"),
@@ -2778,6 +2806,7 @@ function paths(): OpenApiDoc["paths"] {
         requestBody: { required: true, content: json(ref("TermsAgree")) },
         responses: {
           "204": empty("Agreed: from now on the session works as before."),
+          "200": answer("Agreed, by a new account a sign-up made on a site with SIGNUP_NEXT_URL: next is where it goes, once. The agreement is recorded first; any later agreement answers 204.", ref("TermsAgreedNext")),
           "400": refusal("The body is not a JSON object with the one field terms, an id of a version's shape.", "bad_request"),
           "401": UNAUTHORIZED,
           "403": SESSION_CHANGE_REFUSED,
@@ -2804,7 +2833,7 @@ function paths(): OpenApiDoc["paths"] {
       post: {
         tags: ["Connections"],
         summary: "Ask for the app's token",
-        description: `For the desktop app: asks, with the device code, whether the request has been confirmed. pending until then; then connected, with a token for the workspace of the person who confirmed, given once, and who that was: the token is made at this moment, and a request nobody collects in time, or whose confirming session has ended since (signed out, ended from another browser, or expired), leaves none. Ask every ${POLL_INTERVAL_S} seconds; asking a waiting request again sooner answers slow_down and changes nothing. Every code that cannot give a token, whether unknown, expired, refused, already used or not a device code, gets the one answer expired_code, so codes cannot be told apart. Send it with no token and no session cookie. A network may ask ${LIMITS_CONNECT.pollNetwork.most} times in ${LIMITS_CONNECT.pollNetwork.windowMs / 60_000} minutes.`,
+        description: `For the desktop app: asks, with the device code, whether the request has been confirmed. pending until then; then connected, with a token for the workspace of the person who confirmed, given once, and who that was: the token is made at this moment, and a request nobody collects in time, or whose confirming session has ended since (signed out, ended from another browser, or expired), or whose workspace has meanwhile reached its plan's limit on connected computers, leaves none. Ask every ${POLL_INTERVAL_S} seconds; asking a waiting request again sooner answers slow_down and changes nothing. Every code that cannot give a token, whether unknown, expired, refused, already used or not a device code, gets the one answer expired_code, so codes cannot be told apart. Send it with no token and no session cookie. A network may ask ${LIMITS_CONNECT.pollNetwork.most} times in ${LIMITS_CONNECT.pollNetwork.windowMs / 60_000} minutes.`,
         operationId: "getConnectionToken",
         security: [],
         requestBody: { required: true, content: json(ref("ConnectPoll")) },
@@ -2838,7 +2867,7 @@ function paths(): OpenApiDoc["paths"] {
       post: {
         tags: ["Connections"],
         summary: "Confirm a request to connect",
-        description: `Confirms the waiting request the short code names, once, for the caller's account and its workspace: the app's next ask for the token gets a token for that workspace, as long as the session that confirmed is still signed in. A request already confirmed or refused, also by someone else a moment ago, an expired one and a code nobody has all get the one 404, and nothing changes. Counted as lookups are. ${NOT_FROM_THE_PAGE}`,
+        description: `Confirms the waiting request the short code names, once, for the caller's account and its workspace: the app's next ask for the token gets a token for that workspace, as long as the session that confirmed is still signed in. A request already confirmed or refused, also by someone else a moment ago, an expired one and a code nobody has all get the one 404, and nothing changes. On a site with billing a workspace may have as many computers connected as its plan allows (3 on every plan and on a trial; a workspace billing exempts has no limit), counting the requests confirmed but not yet collected; a confirm past that is refused with connection_limit and nothing changes, so the request keeps waiting and the same code can be confirmed after a computer is disconnected, until it expires. Meanwhile the app is answered pending. Counted as lookups are; a code refused for the limit is a right one and not counted. ${NOT_FROM_THE_PAGE}`,
         operationId: "confirmConnection",
         security: SESSION,
         requestBody: { required: true, content: json(ref("UserCode")) },
@@ -2848,6 +2877,18 @@ function paths(): OpenApiDoc["paths"] {
           "401": UNAUTHORIZED,
           "403": SESSION_CHANGE_REFUSED,
           "404": refusal("No request waiting under this code.", "not_found"),
+          "409": answer(
+            "content_removed: only on a site with billing, the billing sweep removed the workspace's content and kept the account; a computer can be connected once it subscribes again, and the request stays waiting until it expires. connection_limit: the workspace already has as many computers connected as its plan allows, counting any still connecting; nothing changed. A workspace whose content was removed gets content_removed, whatever its count.",
+            object(
+              ["error", "detail"],
+              {
+                error: { type: "string", enum: ["content_removed", "connection_limit"] },
+                detail: { type: "string", description: "The same in words. The text may change; do not match on it." },
+                limit: whole("Only with connection_limit: how many computers the workspace's plan lets it have connected."),
+              },
+              "Nothing changed: the request is still waiting, the app is still answered pending, and the same code can be confirmed once the workspace subscribes again (content_removed) or a computer is disconnected (connection_limit), until it expires.",
+            ),
+          ),
           "429": { description: "Too many wrong codes from this account or this network. Nothing was looked at.", headers: retryAfter, content: json(refusalSchema("rate_limited")) },
         },
       },
@@ -2986,7 +3027,7 @@ function paths(): OpenApiDoc["paths"] {
         responses: {
           "204": empty("The account is active."),
           "404": answer("Anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, a session on the tours address, a change from another origin or without the anti-forgery header; and an account id that is malformed or names no account. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
-          "409": refusal("own_account: this is the caller's own account. deleting: a delete of the account has started; it cannot be enabled, and the delete is finished by sending it again.", "own_account", "deleting"),
+          "409": refusal("own_account: this is the caller's own account. deleting: a delete of the account has started; it cannot be enabled, and the delete is finished by sending it again. removing_content: the billing sweep is removing the account's content; the account is kept and is active again when that is done, unless it is disabled meanwhile.", "own_account", "deleting", "removing_content"),
         },
       },
     },
@@ -3024,7 +3065,7 @@ function paths(): OpenApiDoc["paths"] {
       delete: {
         tags: ["Admin"],
         summary: "Delete a disabled account, in steps",
-        description: `For the site's admin: removes a disabled account and everything of its workspace: every tour with its draft and published pictures, unfinished uploads, every shared item, the workspace's tokens and requests to connect the app, the account's sessions, sign-in links and email change, the workspace and the account; invites to its address are removed and those it sent stay valid. This cannot be undone. Only an account alone in its workspace can be deleted. Deleting, like disabling, cannot take back pictures a browser or a cache already holds (up to a year), nor stop those served from a bucket's own domain. Its address and its username are free again afterwards, and the audit record keeps account_deleted with the ids of the admin, the workspace and the account. Only a disabled account can be deleted, and the body must name it. A large workspace takes several requests, each removing a bounded part: send the same request until it answers 200. A delete that is stopped at any point leaves the account disabled and listed (with deleting true), and sending it again finishes it; while it is unfinished the account cannot be enabled. A repeated request after the account is gone answers 404, so treat 404 as "gone". Published pictures already held by a browser or a cache are not taken back (see the disable request). ${NOT_FROM_THE_PAGE}`,
+        description: `For the site's admin: removes a disabled account and everything of its workspace: every tour with its draft and published pictures, unfinished uploads, every shared item, the workspace's tokens and requests to connect the app, the account's sessions, sign-in links and email change, the workspace and the account; invites to its address are removed and those it sent stay valid. This cannot be undone. Only an account alone in its workspace can be deleted. Deleting, like disabling, cannot take back pictures a browser or a cache already holds (up to a year), nor stop those served from a bucket's own domain. Its address and its username are free again afterwards, and the audit record keeps account_deleted with the ids of the admin, the workspace and the account. Only a disabled account can be deleted, and the body must name it. A large workspace takes several requests, each removing a bounded part: send the same request until it answers 200. A delete that is stopped at any point leaves the account disabled and listed (with deleting true), and sending it again finishes it; while it is unfinished the account cannot be enabled. A repeated request after the account is gone answers 404, so treat 404 as "gone". Published pictures already held by a browser or a cache are not taken back (see the disable request). An account whose content the billing sweep removed and kept (it signs in to an empty workspace until its own removal day) is deleted the same way, completely and at once. ${NOT_FROM_THE_PAGE}`,
         operationId: "adminDeleteAccount",
         security: SESSION,
         parameters: [accountId],

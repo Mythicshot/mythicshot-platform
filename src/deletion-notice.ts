@@ -165,7 +165,7 @@ async function noticeJob(deps: Deps, ws: string, byToken: string | null, kind: "
   }
 }
 
-/** True for the error of a database migration 0048 has not reached: it has neither table. */
+/** True for the error of a database migration 0049 has not reached: it has neither table. */
 export function isBeforeDeletionNotice(err: unknown): boolean {
   for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
     if (/(?:^|: )no such table: (?:main\.)?(?:item_deletion|deletion_notice)(?:$|:| at offset )/.test(e.message)) return true;

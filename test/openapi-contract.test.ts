@@ -63,6 +63,10 @@ import { sessionOf, withBilling } from "./fake-stripe.ts";
  *   rules forbid: the one read of the workspace's name is made to find nothing.
  */
 const NOT_EXERCISED: Readonly<Record<string, string>> = {
+  "POST /api/v1/admin/accounts/{id}/enable 409 removing_content":
+    "only while the billing sweep removes an account's content (migration 0047), which needs billing, a removal due and a store that fails mid-way; test/billing-content-kept.test.ts reaches it and checks the answer",
+  "POST /api/v1/connect/confirm 409 content_removed":
+    "only on a site with billing for a workspace whose content the billing sweep removed (migration 0047); test/billing-content-kept.test.ts reaches it and checks that no token is made",
   "PUT /api/v1/tours/{id}/steps/{step_id}/image 503 upgrade_pending":
     "only on a database migration 0043 has not reached, which this file's harness never has; test/node-migration-0043.test.ts runs this build on one and checks the answer and that nothing is kept",
   "POST /api/v1/tours/{id}/go-back 402 editor_not_in_plan":
@@ -335,7 +339,7 @@ function refused(r: Call, status: number, code: string): void {
   expect([r.status, r.json?.error], r.text).toEqual([status, code]);
 }
 
-const TOUR_FIELDS = ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "stamped"];
+const TOUR_FIELDS = ["id", "title", "status", "slug", "url", "chapters", "steps", "bytes", "updated_at", "published_at", "unpublished_changes", "access", "viewers", "picture", "draft_version", "stamped"];
 const NO_TOUR = "tour_" + "0".repeat(24);
 const NO_UPLOAD = "up_" + "0".repeat(24);
 const NO_STEP = "st_" + "0".repeat(24);
@@ -368,7 +372,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const committed = await api.commit(a.token, up);
     expect(committed.status).toBe(201);
     const t = committed.json as Committed;
-    expect(Object.keys(t).sort()).toEqual(["chapter_id", "steps", "tour_id"]);
+    expect(Object.keys(t).sort()).toEqual(["chapter_id", "draft_version", "steps", "tour_id"]);
     // A repeated commit answers the same.
     expect((await api.commit(a.token, up)).json).toEqual(t);
 
@@ -400,7 +404,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const one = await api.startReplace(a.token, t, small(2, "First"), [5, 6]);
     expect([one.have, one.settings]).toEqual([[], true]);
     const replaced = await api.commit(a.token, one.id);
-    expect(replaced.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 2, publish: "draft" });
+    expect(replaced.json).toEqual({ tour_id: t.tour_id, chapter_id: t.chapter_id, steps: 2, publish: "draft", draft_version: 2 });
     expect((await api.commit(a.token, one.id)).json).toEqual(replaced.json);
 
     const live = await api.publish(a.token, t.tour_id);
@@ -1607,6 +1611,24 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     for (let i = 0; i < 30; i++) await check({ code: dead }, { app: network });
     refused(await check({ code: dead }, { app: network }), 429, "rate_limited");
     refused(await complete({ code: dead, username: "someone" }, { app: network }), 429, "rate_limited");
+
+    // With SIGNUP_NEXT_URL: on a site without terms the making names where to go; with terms, agreeing does, once.
+    const next = "https://www.example.com/download/windows";
+    for (const terms of [false, true]) {
+      const site2 = await makeDeps({ siteHost: "tours.example.com", signup: { dailyLimit: 200 }, signupNextUrl: next });
+      site2.deps.now = () => 1_800_000_000_000;
+      const api2 = client(site2.deps);
+      await seedAccount(site2.deps, { admin: true, username: "boss" });
+      if (terms) await site2.deps.db.run("INSERT INTO terms_version (id, seq, title, version_label, points, links, body, sha256, published_at) VALUES (?, 1, 'Terms', 'v1', '[]', '[]', 'Terms.', ?, ?)", ["trm_" + "0".repeat(24), "a".repeat(64), 1]);
+      expect((await api2.call("POST", "/api/v1/signin/request", { app: own(), body: JSON.stringify({ email: "landing@example.com" }), headers: page })).json).toEqual({ ok: true });
+      const landingCode = (site2.mail.sent.at(-1)?.text.match(/dpn_[0-9a-f]{40}/) ?? [""])[0];
+      const made2 = await api2.call("POST", "/api/v1/signup/complete", { app: own(), body: JSON.stringify({ code: landingCode, username: "landing" }), headers: page });
+      expect(made2.json).toEqual(terms ? { ok: true } : { ok: true, next });
+      if (!terms) continue;
+      const secret = /^__Host-dp_session=(dps_[0-9a-f]{64});/.exec(made2.headers.get("set-cookie") ?? "")![1];
+      const agreed = await api2.call("POST", "/api/v1/terms/agree", { body: JSON.stringify({ terms: "trm_" + "0".repeat(24) }), headers: { "content-type": JSON_TYPE, origin: SITE, cookie: `${SESSION_COOKIE}=${secret}`, "x-csrf-token": await csrfFor(secret) } });
+      expect([agreed.status, agreed.json]).toEqual([200, { next }]);
+    }
   });
 
   it("every answer of a visitor proving an address is as documented", async () => {
@@ -2077,6 +2099,34 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     }
     // `500 {"error":"misconfigured"}` is answered by the Cloudflare entry before the app
     // runs (test/worker-hosts.test.ts); no route answers it.
+  });
+
+  it("a confirm past the plan's limit on connected computers answers connection_limit as documented", async () => {
+    const { deps } = await makeDeps();
+    withBilling(deps);
+    const api = client(deps);
+    await seedAccount(deps, { admin: true });
+    const a = await seedAccount(deps);
+    await deps.db.run("UPDATE workspace SET billing_trial = 1, created_at = ? WHERE id = ?", [deps.now(), a.workspaceId]);
+    for (let i = 0; i < 3; i++) await deps.db.run("INSERT INTO api_token (id, workspace_id, name, hash, created_at, kind) VALUES (?, ?, ?, ?, ?, 'sign_in')", [newId("tok"), a.workspaceId, `PC ${i}`, await hashToken(newToken()), deps.now()]);
+    const made = await redeemSignInCode(deps, await createSignInCode(deps, a.userId), null, null);
+    if (made === null) throw new Error("the sign-in was refused");
+    const cookie = `${SESSION_COOKIE}=${made.secret}`;
+    const started = await api.call("POST", "/api/v1/connect/start", { body: JSON.stringify({ device_name: "Fourth" }), headers: JSON_HEADERS });
+    const answer = await api.call("POST", "/api/v1/connect/confirm", { headers: { cookie, origin: ORIGIN, "x-csrf-token": await csrfFor(made.secret), "content-type": JSON_TYPE }, body: JSON.stringify({ user_code: started.json.user_code }) });
+    refused(answer, 409, "connection_limit");
+    expect(answer.json.limit).toBe(3);
+    expect((await api.call("GET", "/api/v1/tokens", { headers: { cookie } })).json.computers).toEqual({ connected: 3, held: 0, limit: 3 });
+  });
+
+  it("the session's answer on a site with HELP_URL carries help_url as documented", async () => {
+    const { deps } = await makeDeps({ helpUrl: "https://www.example.com/help/" });
+    const api = client(deps);
+    const admin = await seedAccount(deps, { admin: true });
+    const made = await redeemSignInCode(deps, await createSignInCode(deps, admin.userId), null, null);
+    if (made === null) throw new Error("the sign-in was refused");
+    const answer = await api.call("GET", "/api/v1/session", { headers: { cookie: `${SESSION_COOKIE}=${made.secret}` } });
+    expect([answer.status, answer.json.help_url]).toEqual([200, "https://www.example.com/help/"]);
   });
 
   it("every answer of the site's terms is as documented", async () => {
@@ -2605,7 +2655,7 @@ describe("the description is checked in full", () => {
 
   it("the schema checker itself refuses a missing field, an extra field and a wrong type, and a keyword it does not know", () => {
     const tour = { $ref: "#/components/schemas/Tour" };
-    const good: Json = { id: NO_TOUR, title: "A tour", status: "draft", slug: "abcdefghij", url: null, chapters: 1, steps: 3, bytes: 0, updated_at: 1, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null, stamped: false };
+    const good: Json = { id: NO_TOUR, title: "A tour", status: "draft", slug: "abcdefghij", url: null, chapters: 1, steps: 3, bytes: 0, updated_at: 1, published_at: null, unpublished_changes: false, access: "public", viewers: 0, picture: null, stamped: false, draft_version: 1 };
     expect(check(DOC, tour, good)).toEqual([]);
     const { unpublished_changes: _gone, ...lacking } = good;
     expect(check(DOC, tour, lacking)).toEqual(['$: the required field "unpublished_changes" is missing']);
@@ -2808,6 +2858,11 @@ describe("the error codes in the code", () => {
     expect(storage.map((m) => `${m[1]} ${m[2]}`)).toEqual(["413 storage_full"]);
     expect([...source("usage.ts").matchAll(/\berror: "/g)]).toHaveLength(1);
     inCode.add("413 storage_full");
+    // The other, connection_limit with its limit, is built in src/connection-limit.ts the same way.
+    const limitRefusal = [...source("connection-limit.ts").matchAll(/\bjson\((\d{3}), \{ error: "([a-z_]+)"/g)];
+    expect(limitRefusal.map((m) => `${m[1]} ${m[2]}`)).toEqual(["409 connection_limit"]);
+    expect([...source("connection-limit.ts").matchAll(/\berror: "/g)]).toHaveLength(1);
+    inCode.add("409 connection_limit");
     // The caller guard's two 403s for a change made with a session (src/auth.ts, below) are
     // listed on each route that takes a session alone and changes something. Its third,
     // terms_required, any session route can answer: the introduction lists it once (below).

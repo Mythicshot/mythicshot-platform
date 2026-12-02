@@ -232,6 +232,9 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   // tours address sends / on to the app address, which then sends a person to /tours or
   // /signin; the pages and their files have no place on the tours address.
   "GET /": "app-redirect",
+  // The way back to the dashboard from a shared page (src/back-link.ts): on every address, since
+  // tours, images and clips may each have their own; it leads to the app address.
+  "GET /dashboard/:kind": "every",
   "GET /tours": "app",
   "GET /dash/tours.js": "app",
   // The tour editor (src/dash/editor.ts), its script and its stylesheet.

@@ -21,8 +21,8 @@ import { FakeMailer } from "./fake-mail.ts";
 
 const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations/", import.meta.url));
 const ACCOUNTS_MIGRATION = "0008_accounts.sql";
-// 0044 (open sign-up) guards the username column that 0008 adds, so a database before accounts cannot have it either.
-const NEEDS_ACCOUNTS = ["0025_token_account.sql", "0044_open_signup.sql"];
+// 0044 (open sign-up) guards the username column that 0008 adds, 0046 adds a column to its session table, and 0047 one to account_removal (0013), so a database before accounts cannot have any of them.
+const NEEDS_ACCOUNTS = ["0025_token_account.sql", "0044_open_signup.sql", "0046_first_landing.sql", "0047_content_removed.sql"];
 const SETUP_CODE = "made-up-setup-code-0123456789abcdef";
 const SMTP_PASSWORD = "pw-S3cret/with+chars=";
 const TWO = { TOURS_HOST: "tours.example.com", APP_HOST: "app.example.com" };

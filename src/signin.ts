@@ -26,7 +26,7 @@ import { auditStatement } from "./audit.ts";
 import { requireAuth } from "./auth.ts";
 import { clientAddressOf } from "./client.ts";
 import { apiError, json, noContent, ownJsonBody, withHeader } from "./http.ts";
-import { downloadUrlSetting } from "./https-address.ts";
+import { downloadUrlSetting, helpUrlSetting } from "./https-address.ts";
 import { SESSION_AGE_SQL, lifetimesOf, sessionEndsAt, sessionParams } from "./lifetimes.ts";
 import { NO_MAIL, linkOrigin, signInLink, signInMail, signupLink, signupMail, signupPausedMail } from "./mail.ts";
 import { recordMailNotSent } from "./audit.ts";
@@ -455,6 +455,8 @@ export function signinRoutes(app: Hono, deps: Deps): void {
       // Where the desktop app is downloaded from, for the dashboard's link: the configured
       // address, checked again here as the setting is, or null.
       download_url: downloadUrlSetting(deps.config.downloadUrl ?? undefined).url,
+      // The site's help page for the account menu's Help item, checked again as the setting is; only when set.
+      ...(helpUrlSetting(deps.config.helpUrl).url === null ? {} : { help_url: helpUrlSetting(deps.config.helpUrl).url }),
       // The site's sign-in lifetimes in days (null: off), so the dashboard can say when a
       // connection ends without a request more.
       limits: limitsAnswer(deps),

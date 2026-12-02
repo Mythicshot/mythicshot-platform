@@ -268,6 +268,7 @@ const GATE: Record<string, Entry> = {
   "GET /s/logo/:file": none("GET", `/s/logo/${"0".repeat(32)}.png`),
   "GET /s/brand/:file{(?:logo|logo-[0-9a-f]{6}|[0-9a-f]{6})\\.css}": none("GET", "/s/brand/logo.css"),
   "GET /s/share.js": none("GET", "/s/share.js"),
+  "GET /dashboard/:kind": none("GET", "/dashboard/tours"),
   "GET /i/:name/signout": none("GET", "/i/abcdefghijklmnopqrst/signout"),
   "GET /r/:name/signout": none("GET", "/r/abcdefghijklmnopqrst/signout"),
   "GET /s/view": none("GET", "/s/view"),

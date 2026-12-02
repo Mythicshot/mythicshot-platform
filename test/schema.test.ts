@@ -13,7 +13,7 @@ const ACCOUNT_TABLES = ["audit", "membership", "rate_counter", "session", "signi
  * naming two items, and migration 0018's two, which keep published terms as they are; they do
  * nothing else: each body is one RAISE(ABORT, ...) and no statement that writes.
  */
-const GUARD_TRIGGERS = ["media_link_names_one_insert", "media_link_names_one_update", "media_restricted_link_insert", "media_restricted_link_update", "restricted_tour_no_public_picture", "restricted_tour_no_public_picture_update", "restricted_tour_stub_insert", "restricted_tour_stub_update", "terms_version_kept", "terms_version_never_deleted", "user_username_plain_insert", "user_username_plain_update"];
+const GUARD_TRIGGERS = ["account_removal_content_kept", "media_link_names_one_insert", "media_link_names_one_update", "media_restricted_link_insert", "media_restricted_link_update", "restricted_tour_no_public_picture", "restricted_tour_no_public_picture_update", "restricted_tour_stub_insert", "restricted_tour_stub_update", "terms_version_kept", "terms_version_never_deleted", "user_username_plain_insert", "user_username_plain_update"];
 /**
  * The one trigger that writes (migration 0020): when a chapter's revision changes it empties
  * that same row's upload time, and nothing else. Held to this exact text, so it can never
@@ -61,13 +61,14 @@ const TABLES = [
   "connect_key",
   "connect_request",
   "deleted_object",
-  // The deletion notice's claim, one row per workspace (migration 0048, src/deletion-notice.ts).
+  // The deletion notice's claim, one row per workspace (migration 0049, src/deletion-notice.ts).
   "deletion_notice",
   // The record of handed-out upload addresses (migration 0034, src/direct-record.ts).
   "direct_put",
+  "dormant_warning",
   "email_change",
   "invite",
-  // The items its members deleted in the last day, for the deletion notice (migration 0048).
+  // The items its members deleted in the last day, for the deletion notice (migration 0049).
   "item_deletion",
   // The scheduled jobs (migration 0037, src/jobs.ts): the schedule, each run's record and the tick.
   "job_history",

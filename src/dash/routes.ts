@@ -38,7 +38,7 @@ import { ACCOUNT_HTML, ACCOUNT_JS } from "./account.ts";
 import { CONNECTIONS_HTML, CONNECTIONS_JS } from "./connections.ts";
 import { SETTINGS_HTML, SETTINGS_JS } from "./settings.ts";
 import { ACCOUNT_EMAIL_HTML, ACCOUNT_EMAIL_JS } from "./account-email.ts";
-import { TERMS_HTML, TERMS_JS } from "./terms.ts";
+import { TERMS_HTML, TERMS_JS, TERMS_JS_NEXT } from "./terms.ts";
 import { RETURN_HTML, RETURN_PERSONAL_JS, SUBSCRIBE_JS, billingScript, subscribeHtml } from "./billing.ts";
 import { RETURN_PATH, SUBSCRIBE_PATH, billingConfigured, offerOf } from "../billing-rules.ts";
 import { cachedPrices, pricesOf, refreshSoon } from "../billing-prices.ts";
@@ -153,7 +153,8 @@ export function dashRoutes(app: Hono, deps: Deps): void {
   app.get("/dash/dash.js", serve(DASH_JS, JS));
   // The terms screen: its brand as every dashboard page's, through withHome.
   app.get(TERMS_PAGE.path, page(TERMS_PAGE.html));
-  app.get(TERMS_PAGE.script.path, serve(TERMS_PAGE.script.body, JS));
+  // With SIGNUP_NEXT_URL, its script also follows a new account's first landing (src/signup.ts).
+  app.get(TERMS_PAGE.script.path, serve(config.signupNextUrl === undefined ? TERMS_PAGE.script.body : TERMS_JS_NEXT, JS));
   // Billing's pages and script: only with billing switched on, else no such path.
   if (billingConfigured(config)) {
     // The plans on sale with the prices Stripe gives, or null while they are not known right now.

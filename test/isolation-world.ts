@@ -573,9 +573,11 @@ export const OWNED: Readonly<Record<string, string>> = {
   stripe_checkout: "workspace_id = ?",
   // The warning mails before a workspace's removal (migration 0024).
   billing_warning: "workspace_id = ?",
+  // The warning mails before a dormant account is removed (migration 0047).
+  dormant_warning: "workspace_id = ?",
   // The low storage mails of a workspace's present fill-up (migration 0026).
   storage_mail: "workspace_id = ?",
-  // The deletion notice (migration 0048): the items its members deleted, and the day's claim.
+  // The deletion notice (migration 0049): the items its members deleted, and the day's claim.
   item_deletion: "workspace_id = ?",
   deletion_notice: "workspace_id = ?",
   // The upload addresses handed out to a workspace's uploads and items (migration 0034, src/direct-record.ts).

@@ -99,7 +99,16 @@ ${WORDMARK_CSS}.nav { display: flex; gap: 4px; flex-wrap: wrap; flex: 1 1 auto; 
 .nav a { display: inline-flex; align-items: center; min-height: var(--control-dense); padding: 6px 12px; border-radius: var(--radius-md); color: var(--text-muted); font-size: 14px; font-weight: 600; text-decoration: none; }
 .nav a:hover { color: var(--text); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
 .nav a[aria-current="page"] { background: var(--selection); color: var(--text); font-weight: 700; }
-.who { margin: 0; color: var(--text-muted); font-size: 14px; }
+.who { position: relative; margin: 0; min-width: 0; color: var(--text-muted); font-size: 14px; }
+/* The account menu: the name at the top right is its button; the menu opens under it, right-aligned. */
+.who-button { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: var(--control-dense); padding: 6px 10px; border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: var(--text-muted); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.who-button:hover, .who-button[aria-expanded="true"] { color: var(--text); background: var(--ground); border-color: var(--border); }
+.who-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.who-chevron { flex: none; width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid currentColor; }
+.who-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; min-width: 160px; margin: 0; padding: 4px; list-style: none; background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-raised); }
+.who-menu a, .who-menu button { display: block; box-sizing: border-box; width: 100%; min-height: var(--control-dense); padding: 8px 12px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; font-size: 14px; text-align: left; text-decoration: none; cursor: pointer; }
+.who-menu a:hover, .who-menu button:hover, .who-menu a:focus-visible, .who-menu button:focus-visible { background: var(--selection); }
+.who-menu button[aria-busy="true"] { cursor: progress; }
 
 /* The page. */
 .page { max-width: 1040px; margin: 0 auto; padding: 24px 18px 32px; }
@@ -168,6 +177,7 @@ h1 { font-size: 20px; line-height: 28px; font-weight: 700; margin: 0 0 4px; }
 @media (max-width: 720px) {
   .top { padding: 12px 16px; }
   .who { order: 1; margin-left: auto; }
+  .who-name { max-width: 7em; }
   .nav { order: 2; flex-basis: 100%; }
   .page { padding: 18px 16px 26px; }
 }
@@ -341,6 +351,7 @@ h1 { font-size: 20px; line-height: 28px; font-weight: 700; margin: 0 0 4px; }
 .card-title .tag { margin-left: 6px; vertical-align: 2px; }
 #jobs .zone { color: var(--text-muted); }
 #jobs-notes .warn-box { margin: 0 0 12px; }
+.card .connect-full { margin: 0 0 12px; }
 .jobs { width: 100%; border-collapse: collapse; font-size: 14px; }
 .jobs th { text-align: left; font-size: 12px; font-weight: 600; color: var(--text-muted); padding: 8px 10px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .jobs td { padding: 12px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -434,6 +445,7 @@ hr.sep { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
 .note.plain { border-color: var(--border); background: var(--ground); color: var(--text); }
 .note a { color: inherit; text-decoration: underline; }
 .connect-text { margin: 0 0 12px; }
+.connect-count { margin: 0 0 8px; }
 .inline { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .inline .field { flex: 1 1 180px; width: auto; min-width: 0; }
 .code-field { font: 600 18px/22px var(--font-mono); letter-spacing: 0.1em; }

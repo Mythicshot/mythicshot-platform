@@ -65,6 +65,7 @@
 // only when they are now exactly what was sent. However it ends, the list is read again, so a
 // published tour shows "Changes waiting". Chapter and tour titles are other people's text:
 // textContent only, each in its own bidi-isolated element.
+import { FROM_DASHBOARD } from "../back-link.ts";
 import { shareConstants, shareHelpers, shareHtml, shareListeners, shareMenu, shareQuestion, shareRepeatIds, shareScript, shareState, shareText, shareViewOf, type SharePage } from "./sharing.ts";
 import { dashHtml } from "./shell.ts";
 import { EMBED_JS } from "../embed.ts";
@@ -394,7 +395,8 @@ ${shareMenu(TOUR_SHARING, embed)}
   // A link to the tour in a new tab, without the opener or a referrer: the row's name.
   function linkTo(link, cls, text) {
     var a = el("a", cls, text);
-    a.setAttribute("href", link);
+    // The fragment that tells the page it was opened from here (src/back-link.ts); never on a link to share.
+    a.setAttribute("href", link + ${JSON.stringify(FROM_DASHBOARD)});
     a.setAttribute("target", "_blank");
     a.setAttribute("rel", "noopener noreferrer");
     return a;

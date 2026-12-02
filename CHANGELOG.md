@@ -2,6 +2,23 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.112 (2026-12-02)
+
+- The username at the top right of the dashboard is a menu: "Account", "Help" and "Sign out". "Help" shows when the new optional setting `HELP_URL` names the site's help page.
+- A workspace on a site with billing can have at most 3 computers connected (`GET /api/v1/tokens` gains `computers`; a confirm over the limit answers `409 connection_limit`, and the code works again once a computer is disconnected). A site without billing has no limit.
+- A shared tour, image or clip opened from the dashboard shows a small "Back to dashboard" link (`GET /dashboard/{kind}`). A copied link, an embed and an exported tour never show it.
+- With `BILLING_REMOVAL=on`, the end of a trial or of a subscription now removes the content and keeps the account: its email address, username, workspace name and settings, agreement to the terms and billing history. A kept account that has not subscribed is warned from 12 months after and removed 24 months after the content removal. Subscribing stops that; signing in alone does not. An admin's delete still removes everything at once.
+- An admin's disable made while content is being removed stays in force, and warnings sent long ago start over before anything is removed.
+- The answer of `POST /api/v1/uploads/{id}/commit` and each row of `GET /api/v1/tours` carry `draft_version`, the tour draft's revision, so a client can tell that a tour was changed on the site since its own upload. 0 means unknown.
+- Follow-ups to the first landing after sign-up: the address is checked again by the page, and the landing happens only at the account's first agreement to the terms.
+- Migrations 0047 and 0048.
+
+## 0.1.111 (2026-12-01)
+
+- New optional setting `SIGNUP_NEXT_URL`: where a brand-new account made by sign-up lands, once, right after it is made and the terms are agreed to (for example the page the Windows app is downloaded from). Unset, a new account lands on the dashboard as before. An account made by an invite keeps its landing.
+- The address is only ever the one the setting names; nothing in a request can change it.
+- Migration 0046.
+
 ## 0.1.110 (2026-12-01)
 
 - Prices are found in Stripe by lookup key (`mythicshot_essentials_monthly`, `mythicshot_essentials_yearly`, `mythicshot_personal_yearly`), so billing is on with the API key, the publishable key and the webhook secret alone, and a price change is made in Stripe: create the new price and move the lookup key to it. The `STRIPE_PRICE_ID*` settings still work and win; a site that sets any of them sells exactly those plans unless `STRIPE_PLANS` lists more.

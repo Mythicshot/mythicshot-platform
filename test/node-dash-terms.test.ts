@@ -13,7 +13,7 @@ import { createApp } from "../src/app.ts";
 import { ACCOUNT_HTML, ACCOUNT_JS } from "../src/dash/account.ts";
 import { ADMIN_HTML, ADMIN_JS } from "../src/dash/admin.ts";
 import { DASH_JS } from "../src/dash/script.ts";
-import { TERMS_HTML, TERMS_JS, TERMS_SAYS } from "../src/dash/terms.ts";
+import { TERMS_HTML, TERMS_JS, TERMS_JS_NEXT, TERMS_SAYS } from "../src/dash/terms.ts";
 import { TOURS_HTML, TOURS_JS } from "../src/dash/tours.ts";
 import type { Deps } from "../src/ports.ts";
 import { SESSION_COOKIE, createSignInCode, redeemSignInCode } from "../src/sessions.ts";
@@ -344,5 +344,29 @@ describe("against the real app", () => {
     expect(adminPage.$("accounts-table").className).toBe("accounts");
     const cell = adminPage.$("admin-rows").all().find((e) => e.tagName === "td" && e.className === "terms")!;
     expect([cell.getAttribute("data-label"), cell.textContent]).toEqual(["Terms", "21 November 202621 Nov 2026"]);
+  });
+});
+
+describe("the terms screen with SIGNUP_NEXT_URL (TERMS_JS_NEXT)", () => {
+  const agreeOn = async (answer: Answer) => {
+    const tab = openPage(TERMS_HTML, [TERMS_JS_NEXT], `${APP}/terms?next=/connections`, answers({ "GET /api/v1/terms": STATE(), "POST /api/v1/terms/agree": answer }));
+    await tab.settle();
+    tab.$("terms-agree").dispatch("click");
+    await tab.settle();
+    return tab;
+  };
+
+  it("a 200 with an address of the setting's shape goes there, in place of the terms screen", async () => {
+    expect((await agreeOn({ status: 200, json: { next: "https://www.example.com/download/windows" } })).left()).toBe("https://www.example.com/download/windows");
+  });
+
+  it("a 204 goes back to the dashboard page as always", async () => {
+    expect((await agreeOn({ status: 204 })).left()).toBe("/connections");
+  });
+
+  it("a 200 without a usable address goes back to the dashboard page as always", async () => {
+    for (const next of ["javascript:alert(1)", "//evil.example.net/", 7, "", undefined]) {
+      expect((await agreeOn({ status: 200, json: next === undefined ? {} : { next } })).left(), String(next)).toBe("/connections");
+    }
   });
 });
