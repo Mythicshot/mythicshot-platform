@@ -76,6 +76,25 @@ export function downloadUrlSetting(raw: unknown): { url: string | null; problem:
   return url === null ? { url: null, problem: DOWNLOAD_URL_UNUSABLE } : { url, problem: null };
 }
 
+/** The longest HELP_URL used, in characters, as written and as handed on. */
+export const HELP_URL_MAX = 300;
+
+/** The one line for a HELP_URL that cannot be used. It names the setting and never repeats the value. */
+export const HELP_URL_UNUSABLE = "help page: off, because HELP_URL is not a usable https address. The site runs; the account menu shows no Help item.";
+
+/**
+ * The address of the site's help page (a page of questions and answers) from the HELP_URL setting, on
+ * either target: the Help item of the account menu in the dashboard's bar (src/dash/script.ts), read
+ * exactly as DOWNLOAD_URL is. Unset, null or empty: off, and nothing to say. A usable address
+ * (httpsAddressFrom, strict, at most HELP_URL_MAX characters): `url`. Anything else: off, and
+ * `problem` is the one fixed line for the target to write. It never stops the start.
+ */
+export function helpUrlSetting(raw: unknown): { url: string | null; problem: string | null } {
+  if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) return { url: null, problem: null };
+  const url = httpsAddressFrom(raw, { maxChars: HELP_URL_MAX, strict: true });
+  return url === null ? { url: null, problem: HELP_URL_UNUSABLE } : { url, problem: null };
+}
+
 /** The longest HOME_URL used, in characters, as written and as handed on. */
 export const HOME_URL_MAX = 300;
 
@@ -85,7 +104,7 @@ export const HOME_URL_UNUSABLE = "home page: off, because HOME_URL is not a usab
 /** An http address on this machine as written: the strict rule's characters, after `http://`. */
 const LOCAL_HTTP_WRITTEN = /^http:\/\/[a-z0-9.-]+(?::[0-9]{1,5})?(?:[\/?][A-Za-z0-9._~!$&'()*+,;=:@%\/?-]*)?$/i;
 /** The same, as URL writes it back: localhost, a `*.localhost` name or 127.0.0.1, an optional port, a path. */
-const LOCAL_HTTP_SHAPE = /^http:\/\/(?:localhost|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+localhost|127\.0\.0\.1)(?::[0-9]{1,5})?\/[A-Za-z0-9._~!$&'()*+,;=:@%\/?-]*$/;
+export const LOCAL_HTTP_SHAPE = /^http:\/\/(?:localhost|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+localhost|127\.0\.0\.1)(?::[0-9]{1,5})?\/[A-Za-z0-9._~!$&'()*+,;=:@%\/?-]*$/;
 
 /**
  * An `http://` address on this machine, as URL writes it, or null: allowed where the address

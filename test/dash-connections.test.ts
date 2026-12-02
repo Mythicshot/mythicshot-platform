@@ -46,13 +46,15 @@ const SERVED: Served[] = [
   { path: "/dash/connections.js", body: CONNECTIONS_JS, type: "text/javascript; charset=utf-8" },
 ];
 
-const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "This page needs JavaScript."];
+const SHELL = ["Mythicshot", "Images", "GIFs", "Tours", "Storage", "Connections", "Settings", "Account", "Admin", "Account", "Help", "Sign out", "This page needs JavaScript."];
 
 /** Every text of the page's body, in order, hidden parts included. */
 const WORDING = [
   ...SHELL,
   "Connections",
   "Connect Mythicshot",
+  // The caution at the plan's limit on connected computers (the count line above it is the script's).
+  "This workspace has reached the most computers its plan allows, counting any still connecting. Disconnect one below before you connect another.",
   "In Mythicshot, open Workspace and press Sign in. Type the code it shows here.",
   // Proposed: the code field's name for a screen reader (the eye sees the placeholder).
   "Code",
@@ -141,6 +143,12 @@ const TEXT: Record<string, string> = {
   askEnd: "?",
   signedInAs: "You are signed in as ",
   signedInAsEnd: ".",
+  countOf: " of ",
+  countEnd: " computers connected",
+  heldBefore: ", ",
+  heldAfter: " still connecting",
+  full: "This workspace has reached the most computers its plan allows, counting any that are still connecting. Disconnect one below, or wait a minute, then press Continue again. The code works until it expires.",
+  alreadyListed: " If this computer is already in the list, disconnect its old entry first.",
 };
 
 const CLASS_NAMES = ["note plain", "btn sm quiet", "btn sm danger", "t name", "confirm-who ", "confirm-facts confirm-elsewhere confirm-warn", "confirm-facts confirm-warn"];

@@ -18,6 +18,17 @@ export function withoutSourceLine(html: string): string {
 }
 
 /**
+ * A dashboard page with its account menu (src/dash/shell.ts: the username's button and its menu)
+ * put back to the bare username line of before, for the checks that hold a page byte for byte to
+ * an older pin. The page must hold the menu once.
+ */
+export function withoutAccountMenu(html: string): string {
+  const menu = /  <div class="who" id="dash-who">\n[\s\S]*?\n  <\/div>/g;
+  expect(html.match(menu)?.length ?? 0, "the account menu, once").toBe(1);
+  return html.replace(menu, '  <p class="who" id="dash-user"></p>');
+}
+
+/**
  * What no page script may use: anything that parses markup, a browser dialog, or the
  * document's title. The Admin page alone sets the title, to "Page not found" for anyone but
  * the admin, and is exempted from that one entry by its caller.

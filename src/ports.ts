@@ -209,6 +209,12 @@ export type Config = {
    */
   downloadUrl?: string | null;
   /**
+   * The address of the site's help page, from the HELP_URL setting, as helpUrlSetting
+   * (src/https-address.ts) keeps it: a strict https address. The session answer hands it to the
+   * dashboard, whose account menu links to it as Help. Absent: no Help item.
+   */
+  helpUrl?: string;
+  /**
    * The site's home page, from the HOME_URL setting, as homeUrlSetting (src/https-address.ts)
    * keeps it: an https address, or an http one on localhost. The mark and the name at the
    * top of the dashboard, sign-in and invite pages link to it (src/brand.ts). Absent or

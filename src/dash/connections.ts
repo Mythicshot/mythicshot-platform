@@ -57,6 +57,13 @@
 // at most that many, newest first), so then a token not in it is gone; with MAX_LISTED
 // entries it may only have been pushed off the end, and the page says the disconnect failed.
 //
+// The limit on connected computers (src/connection-limit.ts): on a site with billing the list's
+// answer says how many computers the workspace has connected and its plan's limit, and the card
+// shows "<n> of <limit> computers connected" under its title, with a caution at the limit that
+// says so before a code is typed. A confirm refused with 409 connection_limit closes the
+// question, keeps the code in the field (it works until it expires), says to disconnect one and
+// press Continue again, and reads the list again. Without a limit neither line shows.
+//
 // The welcome (invite mockup 7): the green note above the heading, "Welcome, <username>. …",
 // for a person whose account is new. Nothing in the address or the database says "new"; the
 // page decides from what the account holds: the first read of the list is empty (and whole),
@@ -80,6 +87,8 @@ const CONNECTIONS_MAIN = `  <div id="connections-page">
     <div class="card">
       <h2 class="card-title" id="h-connect" tabindex="-1">Connect Mythicshot</h2>
       <p class="note" id="connect-note" role="status" aria-live="polite" hidden></p>
+      <p class="sub connect-count" id="connect-count" hidden></p>
+      <p class="warn-box connect-full" id="connect-full" hidden>This workspace has reached the most computers its plan allows, counting any still connecting. Disconnect one below before you connect another.</p>
       <p class="sub connect-text" id="connect-text">In Mythicshot, open Workspace and press Sign in. Type the code it shows here.</p>
       <div class="inline">
         <label class="vh" for="connect-code">Code</label>
@@ -197,6 +206,12 @@ export const CONNECTIONS_JS = String.raw`(function () {
     askEnd: "?",
     signedInAs: "You are signed in as ",
     signedInAsEnd: ".",
+    countOf: " of ",
+    countEnd: " computers connected",
+    heldBefore: ", ",
+    heldAfter: " still connecting",
+    full: "This workspace has reached the most computers its plan allows, counting any that are still connecting. Disconnect one below, or wait a minute, then press Continue again. The code works until it expires.",
+    alreadyListed: " If this computer is already in the list, disconnect its old entry first.",
   };
   var DAY_MS = 86400000;
   // The site's sign-in lifetimes, from the session (Dash.start).
@@ -530,6 +545,16 @@ ${RETURN_SHARED_JS}
       if (res === null) { lost(); return; }
       confirmQ.busy(false, button);
       var input = $("connect-code");
+      // Over the plan's limit: nothing was connected and the code still works until it expires,
+      // so the question closes, the code stays in the field, the sentence says what to do, and
+      // the list is read again to show the computers to disconnect.
+      if (how === "confirm" && res.status === 409 && res.data !== null && typeof res.data === "object" && res.data.error === "connection_limit") {
+        confirmQ.close(false);
+        codeSays(TEXT.full + TEXT.alreadyListed);
+        read();
+        input.focus();
+        return;
+      }
       if (res !== null && (res.status === 204 || res.status === 404 || res.status === 429)) {
         confirmQ.close(false);
         if (res.status === 204) {
@@ -701,6 +726,25 @@ ${RETURN_SHARED_JS}
     }
   }
 
+  // The plan's limit on connected computers (src/connection-limit.ts), from the list's answer:
+  // "<n> of <limit> computers connected" under the card's title, with ", <held> still connecting"
+  // for computers confirmed that Mythicshot has not finished signing in yet (each holds a slot),
+  // and, when those together reach the limit, the caution that says so before a code is typed.
+  // Continue still works: the server decides. Without a limit (no billing, or a workspace billing
+  // exempts), or an answer without whole numbers, neither line shows.
+  function wholeNumber(n) {
+    return typeof n === "number" && isFinite(n) && n >= 0 && Math.floor(n) === n;
+  }
+
+  function count(c) {
+    var line = $("connect-count");
+    var full = $("connect-full");
+    var ok = c !== null && typeof c === "object" && wholeNumber(c.connected) && wholeNumber(c.held) && wholeNumber(c.limit);
+    line.textContent = ok ? c.connected + TEXT.countOf + c.limit + TEXT.countEnd + (c.held > 0 ? TEXT.heldBefore + c.held + TEXT.heldAfter : "") : "";
+    line.hidden = !ok;
+    full.hidden = !(ok && c.connected + c.held >= c.limit);
+  }
+
   // Only a token with an id of the API's shape, a name and its times is shown.
   function usable(list) {
     return list.filter(function (t) {
@@ -730,6 +774,7 @@ ${RETURN_SHARED_JS}
       if (mine > shownNo) {
         shownNo = mine;
         render(list);
+        count(d.computers);
       }
       return done({ shown: true, list: list, complete: d.tokens.length < MAX_LISTED });
     }, function () { return done(null); });

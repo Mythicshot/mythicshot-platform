@@ -42,7 +42,7 @@ import { apiError, json, ownJsonBody, withHeader } from "./http.ts";
 import { isNotNullViolation, isUniqueViolation, type Config, type Deps, type Stmt } from "./ports.ts";
 import { LIMITS_SIGNUP, SITE_KEY, hitLimit, hitLimitRefundable, limitReached, refundStatement, wideNetworkKey, type Limit } from "./rate.ts";
 import { SIGNIN_CODE_MS, firstEnd, isBeforeTerms, resolveSession, sessionCookie, sessionCookiePresent, sessionLabel } from "./sessions.ts";
-import { SIGNUP_LIMIT_UNUSABLE, SIGNUP_NEXT_UNUSABLE, SIGNUP_SAYS, SIGNUP_UNUSABLE } from "./signup-words.ts";
+import { SIGNUP_LIMIT_UNUSABLE, SIGNUP_NEXT_MAX, SIGNUP_NEXT_UNUSABLE, SIGNUP_SAYS, SIGNUP_UNUSABLE } from "./signup-words.ts";
 import { httpsAddressFrom, localHttpAddressFrom } from "./https-address.ts";
 import { PLAIN_TAKEN_SQL, isPlainUsernameTaken, parseUsername } from "./usernames.ts";
 
@@ -83,10 +83,7 @@ export function signupSetting(raw: unknown, rawLimit: unknown): { signup: { dail
   return { signup: { dailyLimit: SIGNUP_DAILY_DEFAULT }, problems: [SIGNUP_LIMIT_UNUSABLE] };
 }
 
-export { SIGNUP_NEXT_UNUSABLE };
-
-/** The longest SIGNUP_NEXT_URL taken, in characters. */
-export const SIGNUP_NEXT_MAX = 300;
+export { SIGNUP_NEXT_MAX, SIGNUP_NEXT_UNUSABLE };
 
 /**
  * SIGNUP_NEXT_URL: where a brand-new account made by open sign-up lands once (src/signup.ts above
@@ -316,9 +313,9 @@ export function signupRoutes(app: Hono, deps: Deps): void {
     const userId = newId("usr");
     const sessionId = newId("ses");
     const secret = "dps_" + hex(crypto.getRandomValues(new Uint8Array(32)));
-    try {
-      await deps.db.batch([
-        // The code is used only while it is still unused and unexpired.
+    // The batch, with the session marked for its first landing or not (a database before migration 0046
+    // has no such column: then the plain insert, and this answer names where to go instead).
+    const statements = async (marked: boolean) => [
         { sql: "UPDATE signup_code SET used_at = ? WHERE hash = ? AND used_at IS NULL AND expires_at > ?", params: [now, hash, now] },
         // Right after it: unless exactly that one row changed, this fails and undoes the batch.
         auditStatement(deps, { event: "signup_completed", userId, workspaceId }, { onlyAfterOneChange: true }),
@@ -332,7 +329,7 @@ export function signupRoutes(app: Hono, deps: Deps): void {
         },
         { sql: "INSERT INTO membership (workspace_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)", params: [workspaceId, userId, now] },
         { sql: "INSERT INTO signin_method (user_id, kind, created_at) VALUES (?, 'email_link', ?)", params: [userId, now] },
-        termsFirst
+        marked
           ? {
               sql: "INSERT INTO session (id, user_id, hash, label, created_at, last_used_at, expires_at, first_landing) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
               params: [sessionId, userId, await hashToken(secret), sessionLabel(req.headers.get("user-agent")), now, now, firstEnd(deps, now)],
@@ -342,7 +339,16 @@ export function signupRoutes(app: Hono, deps: Deps): void {
               params: [sessionId, userId, await hashToken(secret), sessionLabel(req.headers.get("user-agent")), now, now, firstEnd(deps, now)],
             },
         auditStatement(deps, { event: "signin", userId, workspaceId, subject: sessionId }),
-      ]);
+    ];
+    let marked = termsFirst;
+    try {
+      try {
+        await deps.db.batch(await statements(marked));
+      } catch (err) {
+        if (!marked || !isBeforeFirstLanding(err)) throw err;
+        marked = false;
+        await deps.db.batch(await statements(false));
+      }
     } catch (err) {
       if (!isNotNullViolation(err) && !isUniqueViolation(err) && !isPlainUsernameTaken(err)) throw err;
       // Nothing was made: the day's count goes back.
@@ -356,7 +362,7 @@ export function signupRoutes(app: Hono, deps: Deps): void {
       throw err;
     }
     // The cookie comes with this answer, so the session is the browser's before it goes anywhere.
-    return withHeader(json(200, next !== undefined && !termsFirst ? { ok: true, next } : { ok: true }), "set-cookie", sessionCookie(secret));
+    return withHeader(json(200, next !== undefined && !marked ? { ok: true, next } : { ok: true }), "set-cookie", sessionCookie(secret));
   });
 }
 
@@ -371,14 +377,38 @@ async function hasTerms(deps: Deps): Promise<boolean> {
 }
 
 /**
- * After the account agreed to the site's terms (POST /api/v1/terms/agree, src/terms.ts): the configured
- * SIGNUP_NEXT_URL once, for the session a sign-up marked (session.first_landing, migration 0046), which
- * is cleared in the same call; else null, and the agreement answers as it always did. Nothing of the
- * request is read: the address is only ever the setting. No call when the setting is unset.
+ * True for the error of a database open sign-up's first landing (migration 0046) has not reached: the
+ * session has no first_landing column, in the words each target uses for a read or an update (`no such
+ * column: first_landing`) and for an insert (`table session has no column named first_landing`).
  */
-export async function firstLanding(deps: Deps, sessionId: string): Promise<string | null> {
+export function isBeforeFirstLanding(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (/(?:no such column: (?:[a-z_]+\.)?first_landing|has no column named first_landing)(?:$|:|\b)/.test(e.message)) return true;
+  }
+  return false;
+}
+
+/**
+ * After an agreement to the site's terms is on record for the account (POST /api/v1/terms/agree,
+ * src/terms.ts): the configured SIGNUP_NEXT_URL once, only when THIS session is the one a sign-up marked
+ * (session.first_landing, migration 0046) and this is the account's first agreement; then every mark of
+ * the account's sessions is cleared, so a mark left on another device never fires later. Of two calls
+ * at once, only the one whose update clears this session's mark answers the address. Null otherwise,
+ * also on a database before 0046, and the agreement answers as it always did. Nothing of the request is
+ * read: the address is only ever the setting. No call when the setting is unset.
+ */
+export async function firstLanding(deps: Deps, sessionId: string, userId: string): Promise<string | null> {
   const next = deps.config.signupNextUrl;
   if (next === undefined) return null;
-  const used = await deps.db.run("UPDATE session SET first_landing = NULL WHERE id = ? AND first_landing = 1", [sessionId]);
-  return used.changes === 1 ? next : null;
+  try {
+    const mine = await deps.db.run(
+      "UPDATE session SET first_landing = NULL WHERE id = ? AND user_id = ? AND first_landing = 1 AND (SELECT count(*) FROM terms_agreement WHERE user_id = ?) = 1",
+      [sessionId, userId, userId],
+    );
+    await deps.db.run("UPDATE session SET first_landing = NULL WHERE user_id = ? AND first_landing = 1", [userId]);
+    return mine.changes === 1 ? next : null;
+  } catch (err) {
+    if (!isBeforeFirstLanding(err)) throw err;
+    return null;
+  }
 }

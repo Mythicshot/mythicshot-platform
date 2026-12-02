@@ -2373,6 +2373,8 @@ services:
       INVITE_CONTACT: ${INVITE_CONTACT:-}
       # The public page the desktop app is downloaded from, linked on the dashboard: an https address.
       DOWNLOAD_URL: ${DOWNLOAD_URL:-}
+      # The site's help page, which the account menu's Help item links to: an https address.
+      HELP_URL: ${HELP_URL:-}
       # The site's home page, which the logo and name at the top of the dashboard link to:
       # an https address. A value the app cannot use leaves the logo without a link.
       HOME_URL: ${HOME_URL:-}

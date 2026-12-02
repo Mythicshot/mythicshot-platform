@@ -9,6 +9,9 @@
 /** The startup line for a SIGNUP that is neither `invite` nor `open`. It names the setting and never repeats the value. */
 export const SIGNUP_UNUSABLE = "signup: invite-only, because SIGNUP is neither invite nor open. The site runs; nobody can sign up without an invite.";
 
+/** The longest SIGNUP_NEXT_URL taken, in characters (src/signup.ts), and the longest the pages follow. */
+export const SIGNUP_NEXT_MAX = 300;
+
 /** The startup line for a SIGNUP_NEXT_URL that cannot be used. It names the setting and never repeats the value. */
 export const SIGNUP_NEXT_UNUSABLE = "signup: SIGNUP_NEXT_URL is not a usable address, so new accounts land on the dashboard as before. The site runs.";
 

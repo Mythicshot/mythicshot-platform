@@ -6,6 +6,7 @@
 // clock and a lapse after it starts the content's clock again; an operator's delete still removes at
 // once; nothing happens with billing or removal off; the dry run lists three groups; a database before
 // 0047 sends and removes nothing. Fake Stripe and the fake mailer only.
+import { AFTER_0043 } from "./migration-names.ts";
 import { describe, expect, it } from "vitest";
 import { makeDepsBefore, seedAccount } from "#harness";
 import { DAY } from "../src/billing-rules.ts";
@@ -464,7 +465,8 @@ describe("switches, the dry run and old databases", () => {
     expect((await send(deps, "POST", `/api/v1/admin/accounts/${a.userId}/disable`, { headers: h })).status).toBe(204);
     const del = await send(deps, "DELETE", `/api/v1/admin/accounts/${a.userId}`, { headers: { ...h, ...JSON_HEADERS }, body: JSON.stringify({ username: "alpha" }) });
     expect(del.status, del.text).toBe(200);
-    expect(await made.migrate()).toEqual(["0047_content_removed.sql"]);
+    // The migrations after 0046, in order (test/migration-names.ts): 0047 and every later one.
+    expect(await made.migrate()).toEqual(AFTER_0043.filter((n) => n >= "0047"));
     void BILLING;
   });
 });

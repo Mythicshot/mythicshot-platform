@@ -5,7 +5,7 @@ import { createApp } from "../app.ts";
 import { stripeOverFetch } from "../stripe.ts";
 import { withBudget } from "../budget.ts";
 import { setClientAddress } from "../client.ts";
-import { downloadUrlSetting, homeUrlSetting } from "../https-address.ts";
+import { downloadUrlSetting, helpUrlSetting, homeUrlSetting } from "../https-address.ts";
 import { directUploadsSetting } from "../direct.ts";
 import { embeddingSetting } from "../embed.ts";
 import { signupNextUrlSetting, signupSetting } from "../signup.ts";
@@ -61,6 +61,9 @@ async function main(): Promise<void> {
   // and said in its one fixed line.
   const download = downloadUrlSetting(process.env.DOWNLOAD_URL);
   if (download.problem !== null) console.error(download.problem);
+  // Nor does the site's help page: one that cannot be used leaves the account menu without Help, said in its one line.
+  const help = helpUrlSetting(process.env.HELP_URL);
+  if (help.problem !== null) console.error(help.problem);
   // Nor does the site's home page: one that cannot be used leaves the logo without a link
   // (configFromEnv) and is said in its one fixed line.
   const home = homeUrlSetting(process.env.HOME_URL);

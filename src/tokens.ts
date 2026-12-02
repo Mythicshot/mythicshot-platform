@@ -5,7 +5,8 @@
 // neither list the workspace's other tokens, nor revoke them, nor rename itself. An answer
 // never holds a token or its digest, nor any part of either: only its id, its name, when it
 // was made and last used, when it expires (src/lifetimes.ts), and how it was made (`setup`: by the setup wizard or with a new
-// account; `sign_in`: by connecting the app, src/connect.ts).
+// account; `sign_in`: by connecting the app, src/connect.ts). The list also says how many
+// computers the workspace has connected and its plan's limit (src/connection-limit.ts).
 //
 // One more route takes a token and nothing else: DELETE /api/v1/token, "the token that sent
 // this request" ends itself. The desktop app holds only its token, so this is how it tells the
@@ -27,6 +28,8 @@
 // "at once" means here.
 import type { Hono } from "hono";
 import { auditStatement } from "./audit.ts";
+import { connectionLimitOf } from "./billing.ts";
+import { connectedComputers, heldSlots } from "./connection-limit.ts";
 import { isBeforeKinds, isBeforeTokenAccount, requireAuth, type Auth } from "./auth.ts";
 import { isBeforeAccounts } from "./accounts.ts";
 import { parseDeviceName } from "./connect.ts";
@@ -138,7 +141,11 @@ export function tokenRoutes(app: Hono, deps: Deps): void {
     const rows = await deps.db.all<Row>(`SELECT ${COLUMNS} FROM api_token WHERE workspace_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, id LIMIT ?`, [auth.workspaceId, MAX_TOKENS_LISTED]);
     // One reading of the clock for the whole answer, so every entry is judged at the same time.
     const now = deps.now();
-    return json(200, { tokens: rows.map((r) => entry(deps, now, r)) });
+    // How many computers the workspace has connected, how many more are still connecting (confirmed,
+    // not yet collected by the app: each holds a slot), and its plan's limit (null for none: a site
+    // without billing, or a workspace billing exempts), for the page's count line.
+    const computers = { connected: await connectedComputers(deps, auth.workspaceId), held: await heldSlots(deps, auth.workspaceId), limit: await connectionLimitOf(deps, auth.workspaceId) };
+    return json(200, { tokens: rows.map((r) => entry(deps, now, r)), computers });
   });
 
   /**

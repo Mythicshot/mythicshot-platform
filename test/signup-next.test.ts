@@ -3,14 +3,14 @@
 // agreed to, only once, never for an invited account, never from anything a request carries, and
 // nothing of it when the setting is unset. Runs on both targets.
 import { describe, expect, it } from "vitest";
-import { makeDeps, seedAccount } from "#harness";
+import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
 import { createApp } from "../src/app.ts";
 import { setClientAddress } from "../src/client.ts";
-import { TERMS_JS } from "../src/dash/terms.ts";
+import { TERMS_JS, TERMS_JS_NEXT } from "../src/dash/terms.ts";
 import type { Config, Deps } from "../src/ports.ts";
 import { SESSION_COOKIE, csrfFor } from "../src/sessions.ts";
-import { SIGNUP_JS } from "../src/signin/signup-page.ts";
-import { SIGNUP_NEXT_UNUSABLE, signupNextUrlSetting } from "../src/signup.ts";
+import { SIGNUP_JS, SIGNUP_JS_NEXT } from "../src/signin/signup-page.ts";
+import { SIGNUP_NEXT_UNUSABLE, isBeforeFirstLanding, signupNextUrlSetting } from "../src/signup.ts";
 import { ORIGIN, send, type Call, type SendOptions } from "./bundle.ts";
 import { sessionOf } from "./fake-stripe.ts";
 
@@ -131,11 +131,103 @@ describe("set", () => {
     const { deps } = await site(WITH_NEXT);
     const signup = (await send(deps, "GET", "/signup/signup.js")).text;
     const terms = (await send(deps, "GET", "/dash/terms.js")).text;
+    // A navigation that takes the place of the page in the history, to the answer's address only when it has the setting's shape.
     for (const js of [signup, terms]) {
-      expect(js).toContain("location.assign(");
+      expect(js).toMatch(/location\.replace\((?:next|typeof away)/);
       expect(js).not.toContain(NEXT);
     }
     expect(signup).not.toBe(SIGNUP_JS);
     expect(terms).not.toBe(TERMS_JS);
+  });
+});
+
+describe("the first landing fires only for its own session's first agreement", () => {
+  it("two devices: an agreement made on the other device clears the mark, so the marked session later gets 204", async () => {
+    const { deps, mail } = await site(WITH_NEXT, true);
+    const a = await signUp(deps, mail, "new@example.com", "newcomer");
+    const user = (await deps.db.first<{ id: string }>("SELECT id FROM user WHERE email = 'new@example.com'"))!;
+    const b = await sessionOf(deps, user.id);
+    expect([(await agree(deps, b.headers)).status]).toEqual([204]);
+    expect(await deps.db.all("SELECT first_landing FROM session WHERE first_landing IS NOT NULL")).toEqual([]);
+    expect([(await agree(deps, a.headers)).status]).toEqual([204]);
+  });
+
+  it("two agreements at once on the marked session: exactly one answers where to go", async () => {
+    const { deps, mail } = await site(WITH_NEXT, true);
+    const a = await signUp(deps, mail, "new@example.com", "newcomer");
+    const both = await Promise.all([agree(deps, a.headers), agree(deps, a.headers)]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 204]);
+    expect(both.find((r) => r.status === 200)!.json).toEqual({ next: NEXT });
+  });
+
+  it("a later version of the terms, and an existing account agreeing to a new version, answer 204", async () => {
+    const { deps, mail, admin } = await site(WITH_NEXT, true);
+    const a = await signUp(deps, mail, "new@example.com", "newcomer");
+    expect((await agree(deps, a.headers)).status).toBe(200);
+    const v2 = "trm_" + "2".repeat(24);
+    await deps.db.run("INSERT INTO terms_version (id, seq, title, version_label, points, links, body, sha256, published_at) VALUES (?, 2, 'Terms', 'v2', '[]', '[]', 'Terms two.', ?, ?)", [v2, "b".repeat(64), NOW]);
+    const again = await send(deps, "POST", "/api/v1/terms/agree", { body: JSON.stringify({ terms: v2 }), headers: { ...a.headers, "content-type": "application/json" } });
+    expect([again.status, again.text]).toEqual([204, ""]);
+    const old = { ...(await sessionOf(deps, admin.userId)).headers, "content-type": "application/json" };
+    const r = await send(deps, "POST", "/api/v1/terms/agree", { body: JSON.stringify({ terms: v2 }), headers: old });
+    expect([r.status, r.text]).toEqual([204, ""]);
+  });
+});
+
+describe("on a database before migration 0046", () => {
+  it("set: the making uses the plain insert and names where to go in its own answer; agreeing answers 204", async () => {
+    const before = await makeDepsBefore((name) => name < "0046", WITH_NEXT);
+    before.deps.now = () => NOW;
+    await seedAccount(before.deps, { admin: true, username: "boss" });
+    await before.deps.db.run("INSERT INTO terms_version (id, seq, title, version_label, points, links, body, sha256, published_at) VALUES (?, 1, 'Terms', 'v1', '[]', '[]', 'Terms.', ?, ?)", [TERMS_ID, "a".repeat(64), NOW]);
+    const s1 = await signUp(before.deps, before.mail, "new@example.com", "newcomer");
+    expect([s1.made.status, s1.made.json]).toEqual([200, { ok: true, next: NEXT }]);
+    expect([(await agree(before.deps, s1.headers)).status]).toEqual([204]);
+  });
+
+  it("unset: as before", async () => {
+    const before = await makeDepsBefore((name) => name < "0046", OPEN);
+    before.deps.now = () => NOW;
+    await seedAccount(before.deps, { admin: true, username: "boss" });
+    const s1 = await signUp(before.deps, before.mail, "new@example.com", "newcomer");
+    expect([s1.made.status, s1.made.text]).toEqual([200, '{"ok":true}']);
+  });
+});
+
+describe("the variants are the scripts of before, apart from their inserted lines", () => {
+  it("TERMS_JS_NEXT is TERMS_JS with one line more, and SIGNUP_JS_NEXT is SIGNUP_JS with its landing's lines changed", () => {
+    const inserted = /\n      if \(res\.status === 200\) \{ var away[^\n]*/;
+    expect(TERMS_JS_NEXT.match(new RegExp(inserted.source, "g"))).toHaveLength(1);
+    expect(TERMS_JS_NEXT.replace(inserted, "")).toBe(TERMS_JS);
+    const back = SIGNUP_JS_NEXT.replace(/\n        var next = [^\n]*\n        if \(typeof next === "string"[^\n]*\n        else location\.replace\("\/connections"\);/, '\n        location.replace("/connections");');
+    expect(back).toBe(SIGNUP_JS);
+    // No new navigation that keeps the page in the history.
+    expect(TERMS_JS_NEXT.split("location.assign(").length).toBe(TERMS_JS.split("location.assign(").length);
+    expect(SIGNUP_JS_NEXT.split("location.assign(").length).toBe(SIGNUP_JS.split("location.assign(").length);
+  });
+});
+
+describe("on the Workers runtime's settings", () => {
+  it("the var reaches the config; one that cannot be used is left out, and the entry says it once per instance", async () => {
+    const load = import.meta.glob("../src/cloudflare/entry.ts");
+    const entry = (await load["../src/cloudflare/entry.ts"]()) as { depsFromEnv(env: Record<string, unknown>, hosts: null): { config: Record<string, unknown> } };
+    const config = (env: Record<string, unknown>) => entry.depsFromEnv({ DB: {}, DRAFTS: {}, PUB: {}, ...env }, null).config;
+    expect(config({ SIGNUP_NEXT_URL: NEXT }).signupNextUrl).toBe(NEXT);
+    expect("signupNextUrl" in config({})).toBe(false);
+    expect("signupNextUrl" in config({ SIGNUP_NEXT_URL: "javascript:alert(1)" })).toBe(false);
+    expect("signupNextUrl" in config({ SIGNUP_NEXT_URL: 7 })).toBe(false);
+    const source = (import.meta.glob("../src/cloudflare/entry.ts", { query: "?raw", import: "default", eager: true }) as Record<string, string>)["../src/cloudflare/entry.ts"];
+    expect(source).toContain("    if (!signupSaid) {\n      signupSaid = true;\n      for (const line of signupSetting(env.SIGNUP, env.SIGNUP_DAILY_LIMIT).problems) console.error(line);\n      const signupNext = signupNextUrlSetting(env.SIGNUP_NEXT_URL);\n      if (signupNext.problem !== null) console.error(signupNext.problem);\n    }");
+  });
+});
+
+describe("isBeforeFirstLanding", () => {
+  it("is true only for the session's first_landing column missing, never for a column of a longer name, a unique violation or a NOT NULL violation", () => {
+    for (const message of ["no such column: first_landing", "no such column: s.first_landing", "table session has no column named first_landing"]) expect(isBeforeFirstLanding(new Error(message)), message).toBe(true);
+    expect(isBeforeFirstLanding(new Error("D1_ERROR", { cause: new Error("no such column: first_landing: SQLITE_ERROR") }))).toBe(true);
+    for (const message of ["no such column: first_landing2", "no such column: first_landing_at", "UNIQUE constraint failed: session.first_landing", "NOT NULL constraint failed: session.first_landing", "UNIQUE constraint failed: user.username", "NOT NULL constraint failed: audit_event.user_id"]) {
+      expect(isBeforeFirstLanding(new Error(message)), message).toBe(false);
+    }
+    expect(isBeforeFirstLanding("no such column: first_landing")).toBe(false);
   });
 });

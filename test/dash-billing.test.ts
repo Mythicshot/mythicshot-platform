@@ -11,7 +11,7 @@ import { toursCsp } from "../src/dash/tours.ts";
 import type { Deps } from "../src/ports.ts";
 import { STRIPE_JS_URL } from "../src/stripe.ts";
 import { send, uploadTour, clone, fixtures, type Json } from "./bundle.ts";
-import { withoutSourceLine } from "./dash-checks.ts";
+import { withoutAccountMenu, withoutSourceLine } from "./dash-checks.ts";
 import { BILLING, withBilling } from "./fake-stripe.ts";
 
 /** The page and the billing script as a site whose monthly price Stripe gives as 7.00 USD serves them (the fake's price). */
@@ -121,7 +121,7 @@ describe("the billing pages", () => {
     const settingsTab = '<a href="/settings">Settings</a>';
     expect(SUBSCRIBE_HTML.split(settingsTab)).toHaveLength(2);
     // The box now carries its plan and the price shown (the checkout names them): without them the page is the one of 0.1.60.
-    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(withoutSourceLine(SUBSCRIBE_HTML).replace(settingsTab, "").replace(' data-plan="monthly" data-price="price_FAKE"', "")))), (b) => b.toString(16).padStart(2, "0")).join("");
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(withoutAccountMenu(withoutSourceLine(SUBSCRIBE_HTML)).replace(settingsTab, "").replace(' data-plan="monthly" data-price="price_FAKE"', "")))), (b) => b.toString(16).padStart(2, "0")).join("");
     expect(digest).toBe("5c1b3f6e282d55f0e0261fb4000e8a4e46bcd315726f6ed3432e8c4c7fa1cfb9");
     // Every string the script holds: ids, attributes, types, the request, the answers it acts on, the
     // frame's class and the two addresses, none of them shown, and the one sentence it may write,

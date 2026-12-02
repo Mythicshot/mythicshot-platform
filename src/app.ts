@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { accessRoutes } from "./access.ts";
 import { accountRemovalRoutes } from "./account-removal.ts";
+import { backLinkRoutes } from "./back-link.ts";
 import { adminRoutes } from "./admin-api.ts";
 import { billingRoutes } from "./billing.ts";
 import { brandRoutes } from "./brand-routes.ts";
@@ -102,6 +103,8 @@ export function createApp(deps: Deps): Hono {
   restrictedRoutes(app, deps);
   pageRoutes(app, deps, restrictedAnswer);
   sharePageRoutes(app, deps);
+  // The way back to the dashboard from a shared page (src/back-link.ts).
+  backLinkRoutes(app, deps);
   // The tab icon and the fonts, with their licences: fixed files, on the addresses whose pages use them.
   brandRoutes(app);
 

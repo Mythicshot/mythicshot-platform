@@ -13,7 +13,7 @@ import { signupNextUrlSetting, signupSetting } from "../signup.ts";
 import { hasNetwork } from "../rate.ts";
 import { misdirected } from "../host-gate.ts";
 import { hostSettingsFrom, normaliseHost, resolveHosts, type Hosts } from "../hosts.ts";
-import { SOURCE_URL_DEFAULT, downloadUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
+import { SOURCE_URL_DEFAULT, downloadUrlSetting, helpUrlSetting, homeUrlSetting, sourceUrlSetting } from "../https-address.ts";
 import { DEFAULT_LIFETIMES, lifetimesSetting, sameLifetimes } from "../lifetimes.ts";
 import { NO_MAIL, type Mailer } from "../mail.ts";
 import { smtpSettingsFrom } from "../mail-settings.ts";
@@ -32,7 +32,7 @@ import type { SmtpSettings } from "./smtp.ts";
 export const NODE_SETTINGS: readonly string[] = [
   "APP_HOST", "CLIENT_ADDRESS_HEADER", "DATA_DIR", "MAIL_FROM", "MAIL_MODE", "PORT", "PUBLIC_IMAGE_BASE", "SETUP_CODE",
   "SITE_HOST", "SMTP_HOST", "SMTP_PASSWORD", "SMTP_PORT", "SMTP_USER", "STORAGE_ALLOWANCE_BYTES", "TOURS_HOST",
-  "INVITE_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS",
+  "INVITE_CONTACT", "IMG_HOST", "DOWNLOAD_URL", "HELP_URL", "SESSION_MAX_DAYS", "CONNECTION_IDLE_DAYS", "CONNECTION_MAX_DAYS",
   "HOME_URL", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_ID", "STRIPE_PUBLISHABLE_KEY", "MAIL_FOOTER",
   "STRIPE_PRICE_ID_YEARLY",
   "STRIPE_PRICE_ID_PERSONAL",
@@ -70,6 +70,10 @@ export const NODE_SETTINGS: readonly string[] = [
  * the dashboard's link (downloadUrlSetting, src/https-address.ts). Unset, empty or not
  * usable, the config has no such key; it never stops the start, and the entry writes the
  * one line for a value that cannot be used.
+ *
+ * HELP_URL is the address of the site's help page, for the Help item of the dashboard's account
+ * menu (helpUrlSetting, src/https-address.ts), read as DOWNLOAD_URL is: unset, empty or not usable,
+ * the config has no such key; it never stops the start, and the entry writes the one line for it.
  *
  * HOME_URL is the site's home page, where the mark and the name at the top of the
  * dashboard, sign-in and invite pages lead (homeUrlSetting, src/https-address.ts). Unset or
@@ -161,6 +165,8 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
   // The app's download page: kept only when usable, never a reason to stop (the entry says
   // the one line for a value that cannot be used, from downloadUrlSetting).
   const downloadUrl = downloadUrlSetting(env.DOWNLOAD_URL).url;
+  // The site's help page: kept only when usable, never a reason to stop (the entry says its one line).
+  const helpUrl = helpUrlSetting(env.HELP_URL).url;
   // The site's home page: kept only when usable, never a reason to stop (the entry says
   // the one line for a value that cannot be used, from homeUrlSetting).
   const homeUrl = homeUrlSetting(env.HOME_URL).url;
@@ -175,6 +181,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv, opts: { forCommands?: bool
     ...(inviteContact === "" ? {} : { inviteContact }),
     ...(mailFooter === "" ? {} : { mailFooter }),
     ...(downloadUrl === null ? {} : { downloadUrl }),
+    ...(helpUrl === null ? {} : { helpUrl }),
     ...(homeUrl === null ? {} : { homeUrl }),
     ...(source.url === SOURCE_URL_DEFAULT ? {} : { sourceUrl: source.url }),
     // The credit line (src/credit.ts): off only with CREDIT_LINE=off, never a reason to stop.

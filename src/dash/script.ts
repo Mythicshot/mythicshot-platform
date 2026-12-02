@@ -23,7 +23,8 @@
 // screen, /terms, with the page it came from in ?next=, and Dash.start does nothing more.
 // Dash.reload() loads the page where it is again, for a tab whose session changed under it.
 // Nothing here writes to storage, to a cookie or to an address.
-import { DOWNLOAD_URL_MAX } from "../https-address.ts";
+import { DOWNLOAD_URL_MAX, HELP_URL_MAX } from "../https-address.ts";
+import { MENU_WORDS } from "./shell.ts";
 import { MAX_LIMIT_DAYS } from "../lifetimes.ts";
 
 export const DASH_JS = `var Dash = (function () {
@@ -32,6 +33,7 @@ export const DASH_JS = `var Dash = (function () {
     tooMany: "Too many requests. Wait a few minutes and try again.",
     failed: "Something went wrong. Try again in a moment.",
     account: "Account",
+    signingOut: ${JSON.stringify(MENU_WORDS.signingOut)},
     oneByte: "1 byte",
     bytes: " bytes",
   };
@@ -43,6 +45,12 @@ export const DASH_JS = `var Dash = (function () {
   var DOWNLOAD_URL = /^https:\\/\\/(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)*(?![0-9]+(?::|\\/))[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?::[0-9]{1,5})?\\/[A-Za-z0-9._~!$&'()*+,;=:@%\\/?-]*$/;
   var DOWNLOAD_URL_MAX = ${DOWNLOAD_URL_MAX};
   var download = "";
+  // The address of the site's help page, from the session's help_url, kept only when it is of the
+  // same strict shape and at most HELP_URL_MAX (src/https-address.ts): else "", and no Help item.
+  var HELP_URL_MAX = ${HELP_URL_MAX};
+  function usableHelp(v) {
+    return typeof v === "string" && v.length <= HELP_URL_MAX && DOWNLOAD_URL.test(v) ? v : "";
+  }
   // The longest a sign-in lifetime may be set to, in days (MAX_LIMIT_DAYS, src/lifetimes.ts).
   var MAX_LIMIT_DAYS = ${MAX_LIMIT_DAYS};
 
@@ -192,6 +200,113 @@ export const DASH_JS = `var Dash = (function () {
     document.body.appendChild(a);
     a.click();
     a.remove();
+  }
+
+  // ---- The account menu ----
+  //
+  // The name at the top right is a menu button (src/dash/shell.ts): a click (Enter and Space are a
+  // button's click) or ArrowDown opens the menu with the focus on its first item, ArrowUp on its last. In the menu,
+  // ArrowUp and ArrowDown go round its items, Home and End go to the first and the last, Escape
+  // closes it and gives the focus back to the button, and Tab closes it and lets the focus go on.
+  // A click anywhere outside it closes it. Its items are Account, Help (only with a usable help
+  // address) and Sign out, which sends the Account page's request and lands where it does.
+  function menu(help) {
+    var button = $("dash-user-button");
+    var list = $("dash-menu");
+    if (button === null || list === null) return;
+    var link = $("dash-menu-help");
+    var helpItem = $("dash-menu-help-item");
+    if (help !== "" && link !== null && helpItem !== null) {
+      link.setAttribute("href", help);
+      helpItem.hidden = false;
+    }
+    var signout = $("dash-menu-signout");
+    var working = false;
+
+    function items() {
+      return ["dash-menu-account", "dash-menu-help", "dash-menu-signout"].map($).filter(function (e) {
+        return e !== null && !(e.id === "dash-menu-help" && helpItem !== null && helpItem.hidden);
+      });
+    }
+
+    function isOpen() { return !list.hidden; }
+
+    function open(at) {
+      list.hidden = false;
+      button.setAttribute("aria-expanded", "true");
+      var all = items();
+      var target = at === "last" ? all[all.length - 1] : all[0];
+      if (target) target.focus();
+    }
+
+    function close(refocus) {
+      if (!isOpen()) return;
+      list.hidden = true;
+      button.setAttribute("aria-expanded", "false");
+      if (refocus) button.focus();
+    }
+
+    button.addEventListener("click", function () {
+      if (isOpen()) close(false);
+      else open("first");
+    });
+    // Enter and Space are the button's own: the browser turns them into its click, which opens the
+    // menu on its first item, so no browser can open it and then close it again on one press.
+    button.addEventListener("keydown", function (ev) {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        open("first");
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        open("last");
+      }
+    });
+    list.addEventListener("keydown", function (ev) {
+      var all = items();
+      var at = all.indexOf(document.activeElement);
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        ev.preventDefault();
+        var n = all.length;
+        all[at === -1 ? 0 : (at + (ev.key === "ArrowDown" ? 1 : n - 1)) % n].focus();
+      } else if (ev.key === "Home") {
+        ev.preventDefault();
+        all[0].focus();
+      } else if (ev.key === "End") {
+        ev.preventDefault();
+        all[all.length - 1].focus();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        close(true);
+      } else if (ev.key === "Tab") {
+        close(false);
+      }
+    });
+    document.addEventListener("click", function (ev) {
+      var who = $("dash-who");
+      if (isOpen() && who !== null && !who.contains(ev.target)) close(false);
+    });
+    if (signout !== null) {
+      signout.addEventListener("click", function () {
+        if (working) return;
+        working = true;
+        signout.setAttribute("data-label", signout.textContent);
+        signout.textContent = TEXT.signingOut;
+        signout.setAttribute("aria-busy", "true");
+        function back(res) {
+          working = false;
+          signout.textContent = signout.getAttribute("data-label");
+          signout.removeAttribute("data-label");
+          signout.removeAttribute("aria-busy");
+          close(true);
+          $("dash-load").textContent = failure(res);
+        }
+        api("POST", "/api/v1/signout").then(function (res) {
+          if (res.status === 204 || res.status === 401) { signedOut(); return; }
+          back(res);
+        }, function () { back(null); });
+      });
+    }
+    button.hidden = false;
   }
 
   // ---- A question asked in the page ----
@@ -388,6 +503,7 @@ export const DASH_JS = `var Dash = (function () {
       var named = typeof who.username === "string" && who.username !== "";
       var name = named ? who.username : TEXT.account;
       $("dash-user").textContent = name;
+      menu(usableHelp(d.help_url));
       var admin = who.admin === true;
       if (admin) $("tab-admin").hidden = false;
       // A site with billing switched on: its screens are a script of their own, loaded only then.

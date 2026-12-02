@@ -42,9 +42,25 @@
 // hidden; only the shared script shows it, and only when the session says the person is
 // an admin. Nothing about anyone is in the document: the username, too, is filled in by
 // the shared script through textContent.
+//
+// The username at the top right is the button of the account menu (a menu button, aria-haspopup
+// "menu", shown by the shared script once the session is read), whose menu holds Account, Help
+// (only on a site with HELP_URL, opening in a new tab) and Sign out (the Account page's request).
 import { BRAND_PLAIN, FAVICON_LINKS } from "../brand.ts";
 import { SOURCE_FOOTER } from "../source.ts";
 import { escapeHtml } from "../signin/invite.ts";
+
+/**
+ * The account menu's words (the name at the top right is its button): its items in order, and the
+ * Sign out item's busy label, as the Account page and the terms screen word signing out. Help is
+ * shown only on a site with HELP_URL (src/https-address.ts).
+ */
+export const MENU_WORDS = {
+  account: "Account",
+  help: "Help",
+  signOut: "Sign out",
+  signingOut: "Signing out…",
+} as const;
 
 /** The tabs of this version, in order: what each is called and where it leads. */
 export const DASH_TABS = [
@@ -102,7 +118,14 @@ ${FAVICON_LINKS}
 <header class="top" id="dash-top">
   ${BRAND_PLAIN}
   <nav class="nav">${tabs}</nav>
-  <p class="who" id="dash-user"></p>
+  <div class="who" id="dash-who">
+    <button type="button" class="who-button" id="dash-user-button" aria-haspopup="menu" aria-expanded="false" aria-controls="dash-menu" hidden><span class="who-name" id="dash-user"></span><span class="who-chevron" aria-hidden="true"></span></button>
+    <ul class="who-menu" id="dash-menu" role="menu" aria-labelledby="dash-user-button" hidden>
+      <li role="none"><a role="menuitem" tabindex="-1" id="dash-menu-account" href="/account">${MENU_WORDS.account}</a></li>
+      <li role="none" id="dash-menu-help-item" hidden><a role="menuitem" tabindex="-1" id="dash-menu-help" target="_blank" rel="noopener noreferrer">${MENU_WORDS.help}</a></li>
+      <li role="none"><button type="button" role="menuitem" tabindex="-1" id="dash-menu-signout">${MENU_WORDS.signOut}</button></li>
+    </ul>
+  </div>
 </header>
 <main class="${mainClass}">
   <noscript><p class="message">This page needs JavaScript.</p></noscript>
