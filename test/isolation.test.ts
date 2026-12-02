@@ -753,7 +753,7 @@ const ADMIN: Record<string, { reason: string; request: (w: World) => Sample; fie
   "GET /api/v1/admin/jobs": {
     reason: "the admin's list of the site's scheduled jobs: how often each runs, when it ran and runs next, and its last run's counts; nothing of any workspace",
     request: () => ({ method: "GET", path: "/api/v1/admin/jobs" }),
-    fields: ["ready", "now", "tick_at", "started_at", "jobs", "jobs[].job", "jobs[].enabled", "jobs[].every_minutes", "jobs[].at_minute", "jobs[].choices", "jobs[].can_pause", "jobs[].has_at", "jobs[].has_trial", "jobs[].changed_at", "jobs[].changed_by", "jobs[].paused_at", "jobs[].paused_by", "jobs[].running", "jobs[].late", "jobs[].due_since", "jobs[].next_at", "jobs[].run_queued", "jobs[].trial_queued", "jobs[].last_run", "jobs[].last_trial"],
+    fields: ["ready", "now", "tick_at", "started_at", "jobs", "jobs[].job", "jobs[].enabled", "jobs[].every_minutes", "jobs[].at_minute", "jobs[].choices", "jobs[].can_pause", "jobs[].has_at", "jobs[].has_trial", "jobs[].changed_at", "jobs[].changed_by", "jobs[].paused_at", "jobs[].paused_by", "jobs[].running", "jobs[].late", "jobs[].due_since", "jobs[].next_at", "jobs[].run_queued", "jobs[].trial_queued", "jobs[].last_run", "jobs[].last_trial", "notices"],
   },
   "PATCH /api/v1/admin/jobs/:job": {
     reason: "the admin changes how often a scheduled job runs, when, or turns it off or on; it answers the job's new values",
