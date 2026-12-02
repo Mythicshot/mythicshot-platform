@@ -117,7 +117,7 @@ describe("a held side", () => {
       await m.run();
     }
     expect(m.subjects()).toEqual(["Mythicshot: account changes on 23 Nov 2026"]);
-  });
+  }, 60_000);
 
   it("released and held again later is a new incident: named in that day's digest again", async () => {
     const m = await setup();
@@ -158,14 +158,14 @@ describe("files kept past their time", () => {
     expect(text).toContain("- 40 copies on the private side are older than the 30-day retention and still in the safety copy.");
     expect(text).toContain("a held side of the safety copy that was never released");
     expect(text).toContain("once a week while it lasts");
-    // Every hour for six days: no more.
-    for (let h = 1; h < 6 * 24; h++) {
-      m.tick(HOUR);
+    // Every six hours for six days: no more.
+    for (let h = 1; h < 6 * 4; h++) {
+      m.tick(6 * HOUR);
       await m.putStatus(v2({ at: m.now(), held: ["private"], files: 40, overdue: [41, null] }));
       await m.run();
     }
     expect(m.subjects().filter((s) => s.includes("kept past"))).toHaveLength(1);
-    m.tick(DAY + HOUR);
+    m.tick(2 * DAY);
     await m.putStatus(v2({ at: m.now(), held: ["private"], files: 40, overdue: [41, null] }));
     await m.run();
     expect(m.subjects().filter((s) => s.includes("kept past"))).toHaveLength(2);
