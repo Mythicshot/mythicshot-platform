@@ -63,28 +63,6 @@ import { sessionOf, withBilling } from "./fake-stripe.ts";
  *   rules forbid: the one read of the workspace's name is made to find nothing.
  */
 const NOT_EXERCISED: Readonly<Record<string, string>> = {
-  "GET /api/v1/media/{id}/file 200 video/mp4":
-    "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
-  "GET /api/v1/media/{id}/file 200 image/gif":
-    "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
-  "GET /api/v1/media/{id}/file 206 video/mp4":
-    "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
-  "GET /api/v1/media/{id}/file 206 image/gif":
-    "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
-  "GET /api/v1/media/{id}/file 200 image/png":
-    "the image editor's read of the same file route (card I1), a session's route: 200 and 206 for a PNG and a JPEG are exercised on both targets by test/media-file.test.ts",
-  "GET /api/v1/media/{id}/file 200 image/jpeg":
-    "the image editor's read of the same file route (card I1), a session's route: 200 and 206 for a PNG and a JPEG are exercised on both targets by test/media-file.test.ts",
-  "GET /api/v1/media/{id}/file 206 image/png":
-    "the image editor's read of the same file route (card I1), a session's route: 200 and 206 for a PNG and a JPEG are exercised on both targets by test/media-file.test.ts",
-  "GET /api/v1/media/{id}/file 206 image/jpeg":
-    "the image editor's read of the same file route (card I1), a session's route: 200 and 206 for a PNG and a JPEG are exercised on both targets by test/media-file.test.ts",
-  "GET /api/v1/media/{id}/file 402 editor_not_in_plan":
-    "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
-  "GET /api/v1/media/{id}/file 404 not_found":
-    "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
-  "GET /api/v1/media/{id}/file 416":
-    "the clip editor's file route (card W4a), a session's route: its every answer (200 and 206 for an MP4 and a GIF, 402, 404, 416) is exercised on both targets by test/media-file.test.ts",
   "GET /api/v1/media/{id}/file 500 file_unavailable":
     "a part of an online clip missing from storage, a fault the site never makes on its own; media-file.ts answers it before any byte",
   "POST /api/v1/admin/accounts/{id}/enable 409 removing_content":
@@ -2343,6 +2321,44 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     const admin = await deps.db.first<{ id: string }>("SELECT id FROM user WHERE is_admin = 1");
     const summary = await api.call("GET", "/api/v1/admin/summary", { headers: (await sessionOf(deps, admin!.id)).headers });
     expect(summary.json.billing_problems).toEqual({ count: 0, recent: [] });
+  });
+});
+
+describe("an item's own file for its signed-in owner (src/media-file.ts): a clip, and an image (card I1)", { timeout: 120_000 }, () => {
+  it("answers the whole file, a range, past the end, another workspace's id, and the paid gate, each as described", async () => {
+    const { deps } = await makeDeps();
+    const api = client(deps);
+    await seedAccount(deps, { admin: true });
+    const a = await seedAccount(deps);
+    const b = await seedAccount(deps);
+    const made = await redeemSignInCode(deps, await createSignInCode(deps, a.userId), null, null);
+    if (made === null) throw new Error("the sign-in was refused");
+    const cookie = `${SESSION_COOKIE}=${made.secret}`;
+    const share = async (token: string, content_type: string, file: Uint8Array) => {
+      const kind = content_type === "image/png" || content_type === "image/jpeg" ? { kind: "image" } : { kind: "clip", duration_ms: 1000 };
+      const c = await send(deps, "POST", "/api/v1/media", { token, body: JSON.stringify({ ...kind, content_type, bytes: file.length, width: 64, height: 48 }), headers: JSON_HEADERS });
+      expect((await send(deps, "PUT", `/api/v1/media/${c.json.id}/parts/0`, { token, body: file as NonNullable<RequestInit["body"]> })).status).toBe(204);
+      expect((await send(deps, "POST", `/api/v1/media/${c.json.id}/commit`, { token })).status).toBe(200);
+      return c.json.id as string;
+    };
+    const clip = await share(a.token, "video/mp4", mp4(5000));
+    const g = await share(a.token, "image/gif", gif(64, 48, 3000));
+    // The image editor's reads (card I1): a PNG and a JPEG, whole and by range.
+    const pic = await share(a.token, "image/png", png(64, 48, 3000));
+    const photo = await share(a.token, "image/jpeg", jpeg(64, 48, 3000));
+    const theirs = await share(b.token, "video/mp4", mp4(4000, 3));
+    const get = (id: string, headers: Record<string, string> = {}) => api.call("GET", `/api/v1/media/${id}/file`, { headers: { cookie, ...headers } });
+    for (const id of [clip, g, pic, photo]) {
+      expect((await get(id)).status).toBe(200);
+      expect((await get(id, { range: "bytes=0-99" })).status).toBe(206);
+    }
+    expect((await get(clip, { range: "bytes=999999-" })).status).toBe(416);
+    expect((await get(theirs)).json.error).toBe("not_found");
+    // On a site with billing, a workspace without a paid plan: 402 for its own clip.
+    withBilling(deps);
+    await deps.db.run("UPDATE workspace SET billing_trial = 1 WHERE id = ?", [a.workspaceId]);
+    const refused = await get(clip);
+    expect([refused.status, refused.json.error]).toEqual([402, "editor_not_in_plan"]);
   });
 });
 

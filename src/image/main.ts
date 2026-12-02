@@ -38,7 +38,7 @@ import { RAIL, dragTo, isLive, startDrag, stepAt, textAt, toolForKey, type ToolI
 import { firstFitting } from "../editor/picture.ts";
 import { upload, type Api } from "../clip/upload.ts";
 import { closePicker, openPicker, pickerOpenFor, pickerShows } from "./picker.ts";
-import { PREVIEW_MAX_BYTES, PREVIEW_QUALITIES, imageType, maxBytesFor, mimeOf, previewSize, saveEncodings, type ItemView } from "./save-rules.ts";
+import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_QUALITIES, imageType, maxBytesFor, mimeOf, previewSize, saveEncodings, type ItemView } from "./save-rules.ts";
 import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_LABEL } from "./words.ts";
 
 type DashAnswer = { status: number; data: unknown; retryAfter: string | null };
@@ -81,7 +81,8 @@ let nid = 1;
 let drag: Drag | null = null;
 let text: { id: number } | { at: Point } | null = null;
 let busy = false;
-let createdId: string | null = null;
+/** What a save under way created and has not committed: given up if the page is left (save-rules.ts). */
+const leftover = new Leftover();
 const history = new History<Snap>();
 const styles: Record<string, Style> = Object.fromEntries(RAIL.flatMap((g) => g.tools).map((t) => [t.id, defaultStyle()]));
 const shadows = new ShadowCache();
@@ -776,9 +777,9 @@ async function save(mode: "replace" | "new"): Promise<void> {
     const result = await upload(
       api,
       { mode, kind: "image", contentType: made.mime, itemId: it.id, title: it.title, access: it.access, stamped: it.stamped === true, file: made.blob, preview, width: W, height: H, durationMs: null },
-      { created: (rid) => (createdId = rid) },
+      { created: (rid) => leftover.created(rid), committing: () => leftover.done() },
     );
-    createdId = null;
+    leftover.done();
     if (result.ok) {
       if (mode === "replace") {
         busy = false;
@@ -797,7 +798,7 @@ async function save(mode: "replace" | "new"): Promise<void> {
     const mb = String(Math.floor(limits().restricted / 1_000_000));
     finish(result.reason === "too_large_to_restrict" && mode === "new" ? NEW_RESTRICTED_TOO_LARGE.replace("{mb}", mb) : SEND_FAILED[result.reason].replace("{mb}", mb));
   } catch {
-    createdId = null;
+    leftover.done();
     finish(MAKE_FAILED.failed);
   }
 }
@@ -941,8 +942,10 @@ function wire(): void {
     if (busy || dirty) e.preventDefault();
   });
   // A save under way when the tab closes: what it created and did not finish is given up.
-  window.addEventListener("pagehide", () => {
-    if (createdId !== null) void Dash.api("DELETE", `/api/v1/media/${createdId}`, undefined, { keepalive: true, terms: "hold" }).catch(() => {});
+  // Not when the page goes into the back/forward cache (persisted): it may come back, and its save with it.
+  window.addEventListener("pagehide", (e) => {
+    const giveUp = leftover.onPageHide(e.persisted);
+    if (giveUp !== null) void Dash.api("DELETE", `/api/v1/media/${giveUp}`, undefined, { keepalive: true, terms: "hold" }).catch(() => {});
   });
 }
 

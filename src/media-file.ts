@@ -9,8 +9,9 @@
 // workspace's item and one that is not online (unfinished, a replace, closing) answer as an item that
 // never existed. A token is refused (401): this is the dashboard's route; a program
 // with a token has the item's link. On a site with billing it is part of the editor, so a workspace
-// without a paid plan gets 402 editor_not_in_plan whatever the id (editorStanding, the tour editor's
-// one rule); a site without billing answers everyone.
+// without a paid plan gets 402 editor_not_in_plan for its own clips; the plan is asked after the item,
+// as the tour editor's routes ask it, so another workspace's id is 404 first, for everyone alike
+// (editorStanding, the tour editor's one rule). A site without billing answers everyone.
 //
 // What it answers: the file from its current parts, never cached anywhere (private, no-store), read
 // from the private store through the app (nothing here names a storage or public bucket address),
@@ -33,8 +34,12 @@ import { at0041 } from "./media-replace.ts";
 import { capRange, parseRange, partsCovered, rangeStream, type FilePart } from "./media-serve.ts";
 import type { Deps } from "./ports.ts";
 
-/** Calls before any part: the session (up to 3, src/auth.ts), the item and its parts (1, or 2 on a database before migration 0041), the plan (1). */
-export const FILE_LOOKUP_CALLS = 3 + 1 + 2;
+/**
+ * Calls before any part, each at its worst: the session (up to 3, src/auth.ts), the item and its parts
+ * (2 on a database before migration 0041), and the plan (editorStanding's one read, made again for each
+ * of the two migrations it falls back across, 0044 and 0045: up to 4).
+ */
+export const FILE_LOOKUP_CALLS = 3 + 2 + 4;
 /** The most parts one answer reads: the rest of the call budget. */
 export const FILE_ANSWER_PARTS = SUBREQUEST_BUDGET - FILE_LOOKUP_CALLS;
 

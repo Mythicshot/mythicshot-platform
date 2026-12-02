@@ -10,7 +10,7 @@ import { makeDeps, seedAccount } from "#harness";
 import { ANNOTATION_FONT_PATH, ANNOTATION_LICENCE_PATH, IMAGE_FILES, IMAGE_SCRIPT_PATH, IMAGE_STYLE_PATH } from "../src/image/assets.ts";
 import { IMAGE_WORDS, imageEditorCsp, imageEditorHtml } from "../src/dash/image-editor.ts";
 import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_HINT, TOOL_LABEL } from "../src/image/words.ts";
-import { PREVIEW_MAX_BYTES, PREVIEW_MAX_SIDE, imageType, maxBytesFor, previewSize, saveEncodings } from "../src/image/save-rules.ts";
+import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_MAX_SIDE, imageType, maxBytesFor, previewSize, saveEncodings } from "../src/image/save-rules.ts";
 import { TOOLS } from "../src/draw/tools.ts";
 import { IMAGES_JS } from "../src/dash/media.ts";
 import { DEFAULT_MEDIA_LIMITS, PART_BYTES, PREVIEW_RULE } from "../src/media.ts";
@@ -230,6 +230,26 @@ describe("the image editor's Save decisions", () => {
     expect(previewSize(1600, 1000)).toEqual({ width: 512, height: 320 });
     expect(previewSize(300, 4000)).toEqual({ width: 38, height: 512 });
     expect(previewSize(200, 100)).toEqual({ width: 200, height: 100 });
+  });
+});
+
+describe("what a save leaves if the page is left", () => {
+  it("gives up what it created until its commit is sent, never after (a new image already saved stays), and nothing for a page kept in the back/forward cache", () => {
+    const l = new Leftover();
+    expect(l.onPageHide(false)).toBeNull();
+    l.created(ID("4"));
+    expect(l.onPageHide(false)).toBe(ID("4"));
+    expect(l.onPageHide(true)).toBeNull();
+    // The commit is sent: from then on "Save as a new image" (or a replace) may be saved, and leaving deletes nothing.
+    l.done();
+    expect([l.onPageHide(false), l.onPageHide(true)]).toEqual([null, null]);
+  });
+
+  it("is wired so: created and committing name and forget it, and pagehide asks with its persisted flag", async () => {
+    const { deps } = await makeDeps({ hosts: HOSTS });
+    const js = (await send(deps, "GET", IMAGE_SCRIPT_PATH, { origin: APP })).text;
+    expect(js).toMatch(/created:[\w$]+=>[\w$]+\.created\([\w$]+\),committing:\(\)=>[\w$]+\.done\(\)/);
+    expect(js).toMatch(/addEventListener\("pagehide",[\w$]+=>\{(?:let|const|var) [\w$]+=[\w$]+\.onPageHide\([\w$]+\.persisted\)/);
   });
 });
 

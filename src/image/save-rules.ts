@@ -38,3 +38,28 @@ export function previewSize(W: number, H: number): { width: number; height: numb
 
 /** The JPEG qualities tried for the preview, until one is within PREVIEW_MAX_BYTES. */
 export const PREVIEW_QUALITIES = [0.85, 0.7, 0.5, 0.3] as const;
+
+/**
+ * What a save under way created and may still be given up if the page is left (its id), as the clip
+ * editor keeps it: named as soon as it exists, forgotten once its commit is sent (from then on the
+ * picture may already be saved: a new image online, a replace swapped in, never to be deleted by
+ * leaving), and never given up for a page that goes into the back/forward cache (`persisted`), which
+ * may come back with its save still running.
+ */
+export class Leftover {
+  private id: string | null = null;
+
+  created(id: string): void {
+    this.id = id;
+  }
+
+  /** The commit is about to be sent, or the save ended. */
+  done(): void {
+    this.id = null;
+  }
+
+  /** The id to delete when the page is hidden, or null. */
+  onPageHide(persisted: boolean): string | null {
+    return persisted ? null : this.id;
+  }
+}
