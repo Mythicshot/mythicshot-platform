@@ -277,9 +277,9 @@ async function load(): Promise<void> {
   if (reloaded) say(TEXT.reloaded, undefined, true);
   loads++;
   render();
-  // Said after load's own lines. A replace read back says its own line instead when the clip did not open
-  // (info is then null): the clip was replaced, so "nothing was changed" would be untrue.
-  if (!opened) stopped();
+  // Said after load's own lines, but never on a replace's read-back: the clip was replaced, so "nothing was
+  // changed" would be untrue (and a screen reader could queue it); that caller says its own line (info is null).
+  if (!opened && !reloading) stopped();
 }
 
 // ---- Showing the state ------------------------------------------------------------------------

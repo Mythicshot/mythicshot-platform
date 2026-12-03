@@ -1024,7 +1024,8 @@ async function save(mode: "replace" | "new", fmt: Choice): Promise<void> {
     preview = opened.has_preview === true ? await previewOf(sent) : null;
     // What the page shows once the replace is saved, made now: if the browser cannot make it, nothing is
     // sent, so the page never goes on showing (and saving from) a picture older than the image's file.
-    if (mode === "replace") next = await createImageBitmap(sent);
+    // A JPEG is the picture on white: the page shows that too, never a transparency the saved file does not have.
+    if (mode === "replace") next = await createImageBitmap(made.mime === "image/jpeg" ? onWhiteOf(sent) : sent);
     // "Save as a new image": the image as it is on the site now, read just before sending. Changed since
     // it was opened: nothing is made. Else the new one gets who may view it as it is now, never wider,
     // and its title as it is now.

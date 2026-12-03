@@ -113,6 +113,31 @@ function sourcePng(): Uint8Array {
   return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]));
 }
 
+/** A PNG with transparency (8-bit RGBA): its left half fully transparent, its right half opaque blue. */
+function alphaPng(w: number, h: number): Uint8Array {
+  const raw = Buffer.alloc((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw.set(x < w / 2 ? [0, 0, 0, 0] : [20, 60, 200, 255], y * (w * 4 + 1) + 1 + x * 4);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]));
+}
+
+/** A JPEG's own width and height, from its start-of-frame segment. */
+function jpegSize(b: Uint8Array): { width: number; height: number } {
+  let at = 2;
+  while (at + 9 < b.length) {
+    if (b[at] !== 0xff) throw new Error("not a JPEG segment");
+    const marker = b[at + 1];
+    const len = (b[at + 2] << 8) | b[at + 3];
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return { height: (b[at + 5] << 8) | b[at + 6], width: (b[at + 7] << 8) | b[at + 8] };
+    at += 2 + len;
+  }
+  throw new Error("no start of frame");
+}
+
 /** A PNG's pixels as RGBA (8-bit RGB or RGBA, no interlace: what a browser's canvas writes). */
 function decodePng(file: Uint8Array): { width: number; height: number; rgba: Uint8Array } {
   const b = Buffer.from(file);
@@ -1001,7 +1026,7 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       await frame();
       report.saveWithFrame = { msg: await ev<string>(`__msg()`), dialog: await ev<boolean>(`!document.getElementById("ie-dialog").hidden`), frame: await ev<boolean>(`!document.getElementById("ie-cropbar").hidden`) };
       expect(report.saveWithFrame).toMatchObject({ dialog: true, frame: false });
-      expect((report.saveWithFrame as { msg: string }).msg).toMatch(/– The crop frame was not applied, so it was removed\. Draw it again and press Enter to crop\.$/);
+      expect((report.saveWithFrame as { msg: string }).msg).toMatch(/– The crop frame was not applied, so it was removed\.$/);
       await ev(`(document.querySelector("#ie-dialog [data-save=cancel]").click(), true)`);
       if (downloads !== null) {
         // The same before Download: a waiting frame is removed when the dialog opens, so the file is the whole picture.
@@ -1010,10 +1035,11 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
         await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog input[name=ie-fmt][value=jpg]").click(), document.querySelector("#ie-dialog [data-save=download]").click(), true)`);
         const whole = await takeFile("Rework.jpg");
         expect([whole[0], whole[1]]).toEqual([0xff, 0xd8]);
+        expect(jpegSize(whole)).toEqual({ width: 800, height: 500 });
         for (let i = 0; i < 100 && (await ev<boolean>(`document.getElementById("ie-save").disabled`)); i++) await wait(50);
         report.downloadWithFrame = { msg: await ev<string>(`__msg()`), frame: await ev<boolean>(`!document.getElementById("ie-cropbar").hidden`), size: (await ev<{ size: string }>(`__state()`)).size };
         expect(report.downloadWithFrame).toMatchObject({ frame: false, size: "800 × 500" });
-        expect((report.downloadWithFrame as { msg: string }).msg).toMatch(/– The crop frame was not applied, so it was removed\. Draw it again and press Enter to crop\.$/);
+        expect((report.downloadWithFrame as { msg: string }).msg).toMatch(/– The crop frame was not applied, so it was removed\.$/);
         // The format chosen is never stored with the styles.
         const stored = await ev<string>(`localStorage.getItem("image-editor:styles:v1") ?? ""`);
         expect(stored).not.toMatch(/jpg|jpeg|png|quality|format/i);
@@ -1086,6 +1112,46 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
         for (let i = 0; i < saved.rgba.length; i++) most = Math.max(most, Math.abs(saved.rgba[i] - downloadedPng.rgba[i]));
         expect(most).toBe(0);
       }
+
+      // A picture with transparency, cropped, as JPEG: the download is the crop's size on white, and after a JPEG Replace whose
+      // read-back fails the page shows the picture on white too, never a transparency the saved file does not have.
+      const clear = alphaPng(200, 100);
+      const alphaItem = await send(deps, "POST", "/api/v1/media", { token: a.token, body: JSON.stringify({ kind: "image", content_type: "image/png", bytes: clear.length, width: 200, height: 100, title: "Alpha" }), headers: { "content-type": "application/json" } });
+      const alphaId = alphaItem.json.id as string;
+      expect((await send(deps, "PUT", `/api/v1/media/${alphaId}/parts/0`, { token: a.token, body: clear as NonNullable<RequestInit["body"]> })).status).toBe(204);
+      expect((await send(deps, "POST", `/api/v1/media/${alphaId}/commit`, { token: a.token })).status).toBe(200);
+      await page.evaluate(CLEAR_STYLES);
+      await page.navigate(`${site}/images/${alphaId}/edit?t=${Date.now()}`);
+      for (let i = 0; i < 200 && !(await ready()); i++) await wait(100);
+      expect(await ready()).toBe(true);
+      await page.evaluate(PAGE_TOOLS);
+      await ev(`(__key("k"), __drag(10, 10, 190, 90), document.getElementById("ie-pic").focus(), __key("Enter"), true)`);
+      await frame();
+      expect(await ev(`__state()`)).toMatchObject({ w: 180, h: 80 });
+      const pxAt = (x: number, y: number) => ev<number[]>(`Array.from(document.getElementById("ie-pic").getContext("2d").getImageData(${x}, ${y}, 1, 1).data)`);
+      expect(await pxAt(20, 40)).toEqual([0, 0, 0, 0]);
+      if (downloads !== null) {
+        await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog input[name=ie-fmt][value=jpg]").click(), document.querySelector("#ie-dialog [data-save=download]").click(), true)`);
+        const jpg = await takeFile("Alpha.jpg");
+        expect(jpegSize(jpg)).toEqual({ width: 180, height: 80 });
+        const b64 = Buffer.from(jpg).toString("base64");
+        const onWhite = await ev<number[]>(`(async () => { const bm = await createImageBitmap(new Blob([Uint8Array.from(atob("${b64}"), (c) => c.charCodeAt(0))], { type: "image/jpeg" })); const c = new OffscreenCanvas(bm.width, bm.height); const x = c.getContext("2d"); x.drawImage(bm, 0, 0); return Array.from(x.getImageData(20, 40, 1, 1).data); })()`);
+        report.alphaDownload = { size: jpegSize(jpg), px: onWhite };
+        for (const v of onWhite.slice(0, 3)) expect(v).toBeGreaterThan(245);
+        for (let i = 0; i < 100 && (await ev<boolean>(`document.getElementById("ie-save").disabled`)); i++) await wait(50);
+      }
+      await ev(`(window.__fetch = window.fetch, window.fetch = (u, i) => String(u).includes("/file") ? Promise.resolve({ status: 200, headers: new Headers({ etag: '"x"' }), blob: () => Promise.reject(new TypeError("offline")) }) : window.__fetch(u, i), true)`);
+      await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog input[name=ie-fmt][value=jpg]").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      let alphaMsg = "";
+      for (let i = 0; i < 300; i++) {
+        alphaMsg = await ev<string>(`__msg()`);
+        if (/loaded again|Nothing was|nothing was/.test(alphaMsg)) break;
+        await wait(100);
+      }
+      expect(alphaMsg).toMatch(/– The image is replaced, but it could not be loaded again\. Reload the page to see it\.$/);
+      expect(await ev(`__state()`)).toMatchObject({ w: 180, h: 80 });
+      report.alphaShown = await pxAt(20, 40);
+      expect(report.alphaShown).toEqual([255, 255, 255, 255]);
     } finally {
       writeFileSync(join(OUT, `report-rework-${BROWSER}.json`), JSON.stringify(report, null, 2));
       await page.close();

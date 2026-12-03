@@ -1179,7 +1179,7 @@ export async function readCommitBytes(req: Request): Promise<{ raw: Uint8Array }
   return { over: true, names: holds(extra, PRECONDITION_NAME) };
 }
 
-const UNREADABLE_PRECONDITION = "the body names if_last_replace (in a body over 65536 bytes, starting within its first 65536) but is not a JSON object of at most 65536 bytes; send {\"if_last_replace\": <the item's last_replace or null>}";
+const UNREADABLE_PRECONDITION = "the body names if_last_replace but is no JSON object of at most 65536 bytes (of a longer body, only a name starting within its first 65536 bytes is seen), so it cannot be honoured; send {\"if_last_replace\": <the item's last_replace or null>}";
 
 /**
  * The body of a commit, read only for its optional if_last_replace. Before it the commit read no body

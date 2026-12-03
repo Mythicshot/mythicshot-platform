@@ -34,8 +34,11 @@ class El extends Node0 {
   }
   set textContent(v: string) {
     this.text = v;
+    this.said.push(v);
     this.children = [];
   }
+  /** Every text this element was given, in order (a live region may read each one). */
+  said: string[] = [];
   hidden = false;
   disabled = false;
   value = "";
@@ -342,6 +345,8 @@ describe("the clip editor's script against a stand-in page", () => {
     await pastWait();
     expect(p.calls.api.filter((c) => c.endsWith("/commit")).length).toBe(1);
     expect([p.$("ce-message").textContent, p.$("ce-replace").disabled, p.$("ce-save-new").disabled]).toEqual([TEXT.replacedNotLoaded, true, true]);
+    // The stopped line ("Nothing was changed.") is never set on the way: only the truthful line.
+    expect((p.$("ce-message") as unknown as { said: string[] }).said).not.toContain(MAKE_FAILED.codec);
     // No Start again (something was replaced), and a forced press makes nothing.
     expect(startAgain(p)).toBeUndefined();
     const makes = p.makes().length;
