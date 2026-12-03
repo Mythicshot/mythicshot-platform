@@ -2,6 +2,16 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.116 (2026-12-03)
+
+- The image editor's remaining tools: Line, Ellipse, Pen, Highlight, Bubble, Circle, Group, Cone and Slice, with the Windows app's keys, defaults and handles, and Crop, which keeps shapes editable and is undone with Undo. Each tool remembers its colour, width, fill and shadow between visits, in the browser.
+- The save dialog has a Format row (PNG, or JPEG with a quality from 40 to 100) and a "Download image" button, which saves a copy on the computer and sends nothing to the site. "Cancel" replaces "Keep editing".
+- A hidden area's blocks are sized from the picture as it was opened, so cropping never makes them finer.
+- A selected line or arrow shows the selection outline, a text keeps trailing spaces, and handles are easier to grab.
+- `POST /api/v1/media/{id}/commit`: a body that names `if_last_replace` but cannot be honoured is refused with `400`; only the first 65536 bytes of a body are read.
+- The clip editor says truthfully when a clip was replaced but could not be loaded again, and "Start again" works after the worker failed to open a clip.
+- No migration.
+
 ## 0.1.115 (2026-12-03)
 
 - An image editor in the dashboard, first part: "Edit" next to a PNG or JPEG on the Images page opens it in the browser with the Windows app's editor layout. Select, Rectangle, Arrow, Text, Step and Obfuscate work, with colour, fill, width, text size and shadow, and undo and redo. "Replace this image" keeps the link; "Save as a new image" adds one. The other tools are shown and not available yet.

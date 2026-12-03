@@ -16,7 +16,7 @@
 // The cross-workspace rows are in test/isolation.test.ts with every other route's.
 import { describe, expect, it } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
-import { PART_BYTES, SWAP_GRACE_MS } from "../src/media.ts";
+import { PART_BYTES, SWAP_GRACE_MS, readCommitBytes } from "../src/media.ts";
 import type { Deps } from "../src/ports.ts";
 import { SESSION_COOKIE, createSignInCode, csrfFor, redeemSignInCode } from "../src/sessions.ts";
 import { ORIGIN, jpeg, png, send, type Call } from "./bundle.ts";
@@ -268,16 +268,53 @@ describe("the image editor's Save: replacing the image's file", () => {
     expect([wrong.commit.status, wrong.commit.json?.error]).toEqual([409, "changed"]);
     // Without the field a commit is as before (existing API clients: other fields, or a body that is no JSON object, are ignored),
     // and a malformed if_last_replace is refused before anything changes.
+    // Each body goes to a replace with no part sent yet, so every one gets the same fixed answer and none swaps the file.
+    const empty = await asPage(deps, sa, "POST", `/api/v1/media/${mine.id}/replace`, { content_type: "image/png", bytes: 1000, width: 800, height: 500, stamped: false });
+    expect(empty.status, empty.text).toBe(201);
     for (const body of ["not json", "[1]", JSON.stringify({ access: "public" }), "x".repeat(70_000)]) {
-      const r = await send(deps, "POST", `/api/v1/media/${wrong.rid}/commit`, { headers: { ...page(sa), "content-type": "application/json" }, body });
-      expect(r.status, body.slice(0, 20)).not.toBe(400);
-      expect(r.status, body.slice(0, 20)).not.toBe(413);
-      if (r.status === 200) break;
+      const r = await send(deps, "POST", `/api/v1/media/${empty.json.id}/commit`, { headers: { ...page(sa), "content-type": "application/json" }, body });
+      expect([r.status, r.json?.error], body.slice(0, 20)).toEqual([409, "incomplete"]);
     }
+    // A body that names if_last_replace within its first 64 KiB but cannot be honoured is refused: the precondition is never dropped silently.
+    for (const body of ['{"if_last_replace":', '["if_last_replace"]', '"if_last_replace"', JSON.stringify({ if_last_replace: first.rid, pad: "x".repeat(70_000) })]) {
+      const r = await send(deps, "POST", `/api/v1/media/${empty.json.id}/commit`, { headers: { ...page(sa), "content-type": "application/json" }, body });
+      expect([r.status, r.json?.error], body.slice(0, 20)).toEqual([400, "bad_request"]);
+    }
+    // Named only past the first 64 KiB: that part is never read, so the body is ignored as any other.
+    const late = await send(deps, "POST", `/api/v1/media/${empty.json.id}/commit`, { headers: { ...page(sa), "content-type": "application/json" }, body: JSON.stringify({ pad: "x".repeat(70_000), if_last_replace: first.rid }) });
+    expect([late.status, late.json?.error]).toEqual([409, "incomplete"]);
+    expect((await asPage(deps, sa, "DELETE", `/api/v1/media/${empty.json.id}`)).status).toBe(204);
     const bad = await asPage(deps, sa, "POST", `/api/v1/media/${wrong.rid}/commit`, { if_last_replace: "nonsense" });
     expect([bad.status, bad.json?.error]).toEqual([400, "bad_request"]);
     const plain = await asPage(deps, sa, "POST", `/api/v1/media/${wrong.rid}/commit`);
     expect(plain.status).toBe(200);
+  });
+
+  it("a commit body is never read past its first 64 KiB and the few bytes that finish a name begun there: an endless body is cancelled", async () => {
+    for (const named of [false, true]) {
+      let pulled = 0;
+      let cancelled = false;
+      const piece = new TextEncoder().encode("x".repeat(4096));
+      const head = new TextEncoder().encode(named ? '{"if_last_replace":"' : '{"pad":"');
+      let first = true;
+      const endless = new ReadableStream<Uint8Array>({
+        pull(ctl) {
+          const chunk = first ? head : piece;
+          first = false;
+          pulled += chunk.byteLength;
+          ctl.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const req = new Request("http://x/commit", { method: "POST", body: endless, duplex: "half" } as RequestInit);
+      const read = await readCommitBytes(req);
+      expect(read, String(named)).toEqual({ over: true, names: named });
+      expect(cancelled).toBe(true);
+      // At most the cap, the name's few bytes and the one piece that crossed them (the stream may be asked once ahead).
+      expect(pulled).toBeLessThanOrEqual(65_536 + 14 + 2 * piece.byteLength);
+    }
   });
 
   it("a new image made from an image whose access was narrowed meanwhile is made for its owner alone, as the page asks from the item's current access", async () => {

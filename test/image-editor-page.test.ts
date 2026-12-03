@@ -157,14 +157,44 @@ describe("the image editor page: its words and its markup", () => {
       ...TOOLS.map((t) => t.key).filter((k) => k !== ""), "1", "1:1",
     ]);
     for (const t of texts) expect(allowed.has(t), t).toBe(true);
-    for (const word of ["← Images", "Save", "Properties", "This shape", "Fill", "Line width", "Text size", "Shadow", "Hide as", "Pixelate", "Blur", "Picture", "Resize", "Effects", "In this editor", "Zoom", "Draw", "Shapes", "More", "Save this image?", "Your browser makes the new picture and replaces the image. The link stays the same.", "What you hid cannot be brought back once saved.", "Save as a new image", "Keep editing", "Replace this image", "Save as a new image leaves the original as it is, at its link.", "Enter done · Shift+Enter new line · Esc cancel", "Done", "The image editor needs a wider window. Make this window at least 1000 pixels wide to edit the image."]) {
+    for (const word of ["← Images", "Save", "Properties", "This shape", "Fill", "Line width", "Text size", "Shadow", "Hide as", "Pixelate", "Blur", "Picture", "Resize", "Effects", "In this editor", "Zoom", "Draw", "Shapes", "More", "Save this image?", "Your browser makes the new picture and replaces the image. The link stays the same.", "What you hid cannot be brought back once saved.", "Save as a new image", "Download image", "Cancel", "Replace this image", "Format", "PNG", "JPEG", "quality", "Download image saves a copy on this computer. The image on the site stays as it is.", "Save as a new image leaves the original as it is, at its link.", "Enter done · Shift+Enter new line · Esc cancel", "Done", "The image editor needs a wider window. Make this window at least 1000 pixels wide to edit the image."]) {
       expect(texts, word).toContain(word);
     }
-    // The dialog's buttons in the mockup's order.
-    for (const [a, b] of [[">Save as a new image<", ">Keep editing<"], [">Keep editing<", ">Replace this image<"]]) expect(html.indexOf(a), `${a} before ${b}`).toBeLessThan(html.indexOf(b));
+    expect(texts).not.toContain("Keep editing");
   });
 
-  it("has all seventeen tools in the rail, in the desktop's places and with its keys; the six of this slice work, the rest are dimmed and say Later", () => {
+  it("has the save dialog of mockup 2: the Format row, its lines, and one row of four real buttons in the mockup's order", () => {
+    const dialog = doc.getElementById("ie-dialog")!;
+    const buttons = dialog.all().filter((e) => e.tagName === "button");
+    expect(buttons.map((b) => [b.getAttribute("type"), b.getAttribute("data-save"), b.textContent.trim()])).toEqual([
+      ["button", "new", "Save as a new image"],
+      ["button", "download", "Download image"],
+      ["button", "cancel", "Cancel"],
+      ["button", "replace", "Replace this image"],
+    ]);
+    // All four in one row, the primary last; the download icon before its label.
+    expect(new Set(buttons.map((b) => b.parent))).toHaveProperty("size", 1);
+    expect(buttons.map((b) => b.className)).toEqual(["ie-btn", "ie-btn ie-dlbtn", "ie-btn", "ie-btn ie-primary"]);
+    const dl = html.slice(html.indexOf('data-save="download"'));
+    expect(dl.indexOf("<svg")).toBeLessThan(dl.indexOf("Download image"));
+    expect(dl).toContain('<path d="M5 55V95H95V55M50 5V70M25 45L50 70L75 45"></path>');
+    // The Format row: PNG and JPEG radios in one group, the quality slider 40 to 100 starting at 90.
+    const radios = dialog.all().filter((e) => e.tagName === "input" && e.getAttribute("type") === "radio");
+    expect(radios.map((r) => [r.getAttribute("name"), r.getAttribute("value")])).toEqual([["ie-fmt", "png"], ["ie-fmt", "jpg"]]);
+    // The radio group holds the two radios alone, labelled "Format"; the quality slider sits beside it, not in it.
+    const groups = dialog.all().filter((e) => e.getAttribute("role") === "radiogroup");
+    expect(groups).toHaveLength(1);
+    expect(groups[0].all().filter((e) => e.tagName === "input").map((e) => e.getAttribute("type"))).toEqual(["radio", "radio"]);
+    expect(doc.getElementById(groups[0].getAttribute("aria-labelledby")!)!.textContent).toBe("Format");
+    const q = doc.getElementById("ie-quality")!;
+    expect([q.getAttribute("type"), q.getAttribute("min"), q.getAttribute("max"), q.getAttribute("step"), q.getAttribute("value"), q.getAttribute("aria-label")]).toEqual(["range", "40", "100", "1", "90", "quality"]);
+    expect(doc.getElementById("ie-dialog-download")!.textContent).toBe("Download image saves a copy on this computer. The image on the site stays as it is.");
+    // The lines in the mockup's order: the text, the Format row, the caution, the other choice, the download line, then the buttons.
+    const order = ['id="ie-dialog-text"', 'class="ie-fmt"', 'id="ie-dialog-caution"', 'id="ie-dialog-new"', 'id="ie-dialog-download"', 'data-save="new"', 'data-save="download"', 'data-save="cancel"', 'data-save="replace"'];
+    for (let i = 1; i < order.length; i++) expect(html.indexOf(order[i - 1]), `${order[i - 1]} before ${order[i]}`).toBeLessThan(html.indexOf(order[i]));
+  });
+
+  it("has all seventeen tools in the rail, in the desktop's places and with its keys; all but Picture work (slice 2), Picture is dimmed and says Later", () => {
     const buttons = doc.root.all().filter((e) => e.tagName === "button" && e.hasAttribute("data-tool"));
     expect(buttons.map((b) => b.getAttribute("data-tool"))).toEqual(TOOLS.map((t) => t.id));
     for (const b of buttons) {
@@ -177,7 +207,7 @@ describe("the image editor page: its words and its markup", () => {
         expect([b.getAttribute("title"), b.getAttribute("aria-disabled"), b.className.includes("ie-later")], tool.id).toEqual([TEXT.later, "true", true]);
       }
     }
-    expect(buttons.filter((b) => !b.className.includes("ie-later")).map((b) => b.getAttribute("data-tool"))).toEqual(["select", "arrow", "rect", "text", "step", "obfuscate"]);
+    expect(buttons.filter((b) => b.className.includes("ie-later")).map((b) => b.getAttribute("data-tool"))).toEqual(["picture"]);
     // The toolbar's buttons the desktop has and this slice does not, dimmed and saying Later.
     const later = doc.root.all().filter((e) => e.tagName === "button" && e.getAttribute("aria-disabled") === "true" && !e.hasAttribute("data-tool")).map((e) => e.getAttribute("aria-label") ?? e.textContent);
     // Out of the Tab order, still read by assistive technology (they keep their labels and say they are unavailable).
@@ -197,10 +227,15 @@ describe("the image editor page: its words and its markup", () => {
     const js = (await send(deps, "GET", IMAGE_SCRIPT_PATH, { origin: APP })).text;
     const css = (await send(deps, "GET", IMAGE_STYLE_PATH, { origin: APP })).text;
     expectNoForbiddenApis(js, "image editor");
-    expect(js).not.toMatch(/\beval\(|new Function|setAttribute\("style"|\.cssText|document\.cookie|localStorage|sessionStorage|importScripts|new Worker|XMLHttpRequest/);
+    // The browser's storage is reached once, for the remembered tool styles under their one key (src/image/remember.ts,
+    // styles only, tested in test/image-remember.test.ts); no other storage, and no other use of it.
+    expect([...js.matchAll(/localStorage/g)].length).toBe(1);
+    expect(js).toMatch(/window\.localStorage\b/);
+    expect(js).toContain('"image-editor:styles:v1"');
+    expect(js.replace("window.localStorage", "")).not.toMatch(/\beval\(|new Function|setAttribute\("style"|\.cssText|document\.cookie|localStorage|sessionStorage|indexedDB|importScripts|new Worker|XMLHttpRequest/);
     expect([...js.matchAll(/https?:\/\/[^"'\s)]+/g)].map((m) => m[0])).toEqual(["http://www.w3.org/2000/svg"]);
     const decoded = js.replace(/\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})/g, (_m, x: string | undefined, u: string | undefined) => String.fromCharCode(parseInt(x ?? u ?? "0", 16)));
-    const words = [TEXT.saved, TEXT.unsaved, TEXT.notYet, TEXT.tooLarge, TEXT.reloadFailed, TEXT.untitled, TEXT.loading, TEXT.notFound, TEXT.reloaded, TEXT.unreadable, TEXT.saving, TEXT.replaced, TEXT.savedNew, ...Object.values(MAKE_FAILED), NEW_RESTRICTED_TOO_LARGE, ...Object.values(SEND_FAILED), ...Object.values(TOOL_LABEL)];
+    const words = [TEXT.saved, TEXT.unsaved, TEXT.notYet, TEXT.tooLarge, TEXT.reloadFailed, TEXT.untitled, TEXT.loading, TEXT.notFound, TEXT.reloaded, TEXT.unreadable, TEXT.saving, TEXT.replaced, TEXT.savedNew, TEXT.downloaded, ...Object.values(MAKE_FAILED), NEW_RESTRICTED_TOO_LARGE, ...Object.values(SEND_FAILED), ...Object.values(TOOL_LABEL)];
     for (const word of words) expect(decoded, word).toContain(word);
     // The stylesheet names only the annotation font's own address, and nothing outside this site.
     expect([...css.matchAll(/url\(([^)]*)\)/g)].map((m) => m[1].replace(/["']/g, ""))).toEqual([ANNOTATION_FONT_PATH]);
