@@ -19,11 +19,14 @@ import {
   hasText,
   hidesSomething,
   hits,
+  isFull,
   keepSquare,
   moved,
   resized,
   settled,
-  showsOutline,
+  fillStartOf,
+  textAnchor,
+  withText,
   slicePoints,
   squareFrom,
   type Item,
@@ -86,12 +89,11 @@ describe("every tool of the desktop but Picture, each in one place", () => {
 });
 
 describe("Line, Ellipse and Group", () => {
-  it("a line: its two ends as handles, hit near its segment, no outline when selected, round caps", () => {
+  it("a line: its two ends as handles, hit near its segment, round caps (selected, it shows the outline as every item)", () => {
     const l = drawn("line", { x: 10, y: 10 }, { x: 110, y: 10 });
     expect(l).toMatchObject({ kind: "line", x1: 10, y1: 10, x2: 110, y2: 10 });
     expect(handles(l)).toEqual([{ x: 10, y: 10 }, { x: 110, y: 10 }]);
     expect([hits(l, { x: 60, y: 17 }, 6, widthOf), hits(l, { x: 60, y: 18 }, 6, widthOf)]).toEqual([true, false]);
-    expect(showsOutline(l)).toBe(false);
     expect(resized(l, 1, { x: 50, y: 60 })).toMatchObject({ x2: 50, y2: 60 });
     expect(degenerate({ ...l, x2: 10, y2: 10 } as Item)).toBe(true);
     const r = recorder();
@@ -143,7 +145,6 @@ describe("Circle, Cone and Slice", () => {
     expect(ps.map((p) => [p.x, Math.round(p.y * 1000) / 1000])).toEqual([[100, 100], [200, Math.round((100 + half) * 1000) / 1000], [200, Math.round((100 - half) * 1000) / 1000]]);
     expect(handles(k)).toEqual([{ x: 100, y: 100 }, { x: 200, y: 100 }]);
     expect(bounds(k, widthOf).h).toBeCloseTo(2 * half, 6);
-    expect(showsOutline(k)).toBe(true);
     const r = recorder();
     kindOf(k).draw(r.g, k, widthOf, null);
     expect(r.names().filter((n) => n === "lineTo")).toHaveLength(2);
@@ -162,23 +163,50 @@ describe("Circle, Cone and Slice", () => {
 describe("Pen (freehand)", () => {
   it("takes a point when the pointer moved 1.5 pixels or more, has no handles, is hit near any of its segments, and is made by two points", () => {
     let p = startDrag("freehand", { x: 10, y: 10 }, 800, 500, style, 1, "pixelate")!;
-    expect(drawnEnough(p, 1)).toBe(false);
+    expect(drawnEnough(p, { x: 10, y: 10 }, { x: 10, y: 10 }, 1)).toBe(false);
     p = dragTo(p, { x: 10, y: 10 }, { x: 11, y: 10.4 }, 800, 500);
     expect((p as Item & { pts: number[] }).pts).toEqual([10, 10]);
     p = dragTo(p, { x: 10, y: 10 }, { x: 11, y: 10.5 }, 800, 500);
     p = dragTo(p, { x: 10, y: 10 }, { x: 40, y: 10.5 }, 800, 500);
     expect((p as Item & { pts: number[] }).pts).toEqual([10, 10, 11, 10.5, 40, 10.5]);
-    expect([drawnEnough(p, 1), degenerate(p)]).toEqual([true, false]);
+    expect([drawnEnough(p, { x: 10, y: 10 }, { x: 40, y: 10.5 }, 1), degenerate(p)]).toEqual([true, false]);
     expect(handles(p)).toEqual([]);
     expect([hits(p, { x: 25, y: 16 }, 6, widthOf), hits(p, { x: 25, y: 19 }, 6, widthOf)]).toEqual([true, false]);
     expect(bounds(p, widthOf)).toEqual({ x: 10, y: 10, w: 30, h: 0.5 });
     expect(moved(p, 1, 2)).toMatchObject({ pts: [11, 12, 12, 12.5, 41, 12.5] });
   });
 
+  it("a shaky click draws nothing: the stroke counts only once the pointer travelled the least drag in screen pixels from where it was pressed", () => {
+    let p = startDrag("freehand", { x: 10, y: 10 }, 800, 500, style, 1, "pixelate")!;
+    // Two points 2 picture pixels apart: at 100% under the least drag (4), at 200% (4 screen pixels) enough.
+    p = dragTo(p, { x: 10, y: 10 }, { x: 12, y: 10 }, 800, 500);
+    p = dragTo(p, { x: 10, y: 10 }, { x: 10, y: 10 }, 800, 500);
+    expect((p as Item & { pts: number[] }).pts).toEqual([10, 10, 12, 10, 10, 10]);
+    // Where the pointer was let go does not matter: back at the start, it still travelled 2 pixels.
+    expect([drawnEnough(p, { x: 10, y: 10 }, { x: 10, y: 10 }, 1), drawnEnough(p, { x: 10, y: 10 }, { x: 10, y: 10 }, 2)]).toEqual([false, true]);
+  });
+
+  it("a circle's least drag is measured on the drag itself, not on its square", () => {
+    const c = startDrag("circle", { x: 10, y: 10 }, 800, 500, style, 1, "pixelate")!;
+    // A drag of 3 across and 0 down: its square is 3 x 3 (6, x plus y), the drag itself 3, under the least drag.
+    const grown = dragTo(c, { x: 10, y: 10 }, { x: 13, y: 10 }, 800, 500);
+    expect(grown).toMatchObject({ w: 3, h: 3 });
+    expect(drawnEnough(grown, { x: 10, y: 10 }, { x: 13, y: 10 }, 1)).toBe(false);
+    expect(drawnEnough(grown, { x: 10, y: 10 }, { x: 14, y: 10 }, 1)).toBe(true);
+  });
+
   it(`keeps at most ${MAX_PEN_POINTS} points: a longer stroke stops growing, so an undo step stays bounded`, () => {
     let p = startDrag("freehand", { x: 0, y: 0 }, 100_000, 100_000, style, 1, "pixelate")!;
     for (let i = 1; i < MAX_PEN_POINTS + 500; i++) p = dragTo(p, { x: 0, y: 0 }, { x: i * 2, y: 0 }, 100_000, 100_000);
     expect((p as Item & { pts: number[] }).pts.length).toBe(MAX_PEN_POINTS * 2);
+    expect(isFull(p)).toBe(true);
+  });
+
+  it("tests a long stroke's box before its segments: a point far from it is a miss without walking the stroke", () => {
+    const pts: number[] = [];
+    for (let i = 0; i < 2000; i++) pts.push(i, (i % 2) * 3);
+    const p: Item = { id: 1, kind: "freehand", pts, style };
+    expect([hits(p, { x: 1000, y: 100 }, 6, widthOf), hits(p, { x: 1000, y: 1 }, 6, widthOf)]).toEqual([false, true]);
   });
 });
 
@@ -235,7 +263,9 @@ describe("the press rules of every tool", () => {
       expect([pressOutcome(t, true, filled), pressOutcome(t, false, filled), pressOutcome(t, false, null)], t).toEqual(["draw", "select", "none"]);
     }
     expect([pressOutcome("crop", true, filled), pressOutcome("crop", false, filled), pressOutcome("crop", false, null)]).toEqual(["crop", "select", "none"]);
-    expect([pressOutcome("text", false, bubble), pressOutcome("text", false, filled)]).toEqual(["edit_text", "new_text"]);
+    // A click with Text on a bubble starts a new text, as on the desktop; only a text is edited by a click (a double-click edits either).
+    const plain: Item = { id: 9, kind: "text", x: 0, y: 0, text: "Hi", style };
+    expect([pressOutcome("text", false, bubble), pressOutcome("text", false, filled), pressOutcome("text", false, plain)]).toEqual(["new_text", "new_text", "edit_text"]);
   });
 });
 
@@ -253,5 +283,23 @@ describe("crop, keeping every item an object", () => {
     // Items keep their place on the picture: an item moved by the crop's offset.
     const r = drawn("rect", { x: 150, y: 100 }, { x: 250, y: 150 });
     expect(moved(r, c.dx, c.dy)).toMatchObject({ x: 50, y: 50, w: 100, h: 50 });
+  });
+});
+
+describe("Text in items, and where Fill starts", () => {
+  it("keeps a bubble's box when its text is emptied, removes an emptied text, and keeps text as typed with its trailing spaces", () => {
+    const b: Item = { id: 1, kind: "bubble", x: 40, y: 30, w: -20, h: 10, tx: 25, ty: 60, text: "Hi", style };
+    const t: Item = { id: 2, kind: "text", x: 5, y: 6, text: "Hi", style };
+    expect(withText(b, "")).toMatchObject({ kind: "bubble", text: "", x: 40, w: -20 });
+    expect(withText(t, "  ")).toBeNull();
+    expect(withText(b, "Hi  ")).toMatchObject({ text: "Hi  " });
+    expect(withText(t, "Hi  ")).toMatchObject({ text: "Hi  " });
+    // A bubble's text box opens at its box's top left, a text's at its own place.
+    expect([textAnchor(b), textAnchor(t), textAnchor({ id: 3, kind: "rect", x: 0, y: 0, w: 1, h: 1, style })]).toEqual([{ x: 20, y: 30 }, { x: 5, y: 6 }, null]);
+  });
+
+  it("starts Fill from white, a highlight's yellow, and the mockup shapes' see-through red", () => {
+    expect([fillStartOf("rect"), fillStartOf("ellipse"), fillStartOf("bubble"), fillStartOf("highlight")]).toEqual([WHITE, WHITE, WHITE, YELLOW]);
+    expect([fillStartOf("circle"), fillStartOf("group"), fillStartOf("cone"), fillStartOf("slice")]).toEqual([SEE_THROUGH_RED, SEE_THROUGH_RED, SEE_THROUGH_RED, SEE_THROUGH_RED]);
   });
 });

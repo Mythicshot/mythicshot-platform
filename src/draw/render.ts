@@ -50,12 +50,21 @@ export class ShadowCache {
   }
 }
 
-/** Hides the area of an item to hide in what `ctx` holds now (a W x H picture). */
-function hide(ctx: Ctx, it: Item & { kind: "obfuscate" }, W: number, H: number): void {
+/**
+ * The size the hiding's blocks are scaled to: the loaded picture's, whatever part of it a crop shows, so
+ * cropping a large picture small never makes what was hidden finer (and easier to read).
+ */
+export function hideScale(base: CanvasImageSource, W: number, H: number): { w: number; h: number } {
+  const b = base as { width?: unknown; height?: unknown };
+  return typeof b.width === "number" && typeof b.height === "number" && b.width > 0 && b.height > 0 ? { w: Math.max(b.width, W), h: Math.max(b.height, H) } : { w: W, h: H };
+}
+
+/** Hides the area of an item to hide in what `ctx` holds now (a W x H picture), in blocks scaled to `scale`. */
+function hide(ctx: Ctx, it: Item & { kind: "obfuscate" }, W: number, H: number, scale: { w: number; h: number }): void {
   const a = pixelArea(it, W, H);
   if (a === null) return;
   const img = ctx.getImageData(a.x, a.y, a.w, a.h);
-  hideArea(img.data, a.w, a.h, it.mode, W, H);
+  hideArea(img.data, a.w, a.h, it.mode, scale.w, scale.h);
   ctx.putImageData(img, a.x, a.y);
 }
 
@@ -69,10 +78,11 @@ export function renderPicture(ctx: Ctx, base: CanvasImageSource, W: number, H: n
   ctx.globalCompositeOperation = "source-over";
   ctx.clearRect(0, 0, W, H);
   ctx.drawImage(base, crop.x, crop.y, crop.w, crop.h, 0, 0, W, H);
+  const scale = hideScale(base, W, H);
   for (const it of items) {
     const def = kindOf(it);
     if (def.layer === "hide") {
-      hide(ctx, it as Item & { kind: "obfuscate" }, W, H);
+      hide(ctx, it as Item & { kind: "obfuscate" }, W, H, scale);
       continue;
     }
     if (def.layer === "multiply") {

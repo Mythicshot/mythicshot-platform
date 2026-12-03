@@ -3,7 +3,8 @@
 // (`makes`, which the page branches on, never the tool's name), the kind it makes, and the style it
 // starts with (the desktop's default_style). Picture alone is still to come (`makes` null). Words
 // (labels, hints) are the page's (src/image/words.ts); this is behaviour only.
-import { MAX_PEN_POINTS, MIN_DRAG_SCREEN, clampPoint, defaultStyle, dragLength, mockupStyle, nextStepNumber, norm, squareFrom, type HideAs, type Item, type Kind, type Point, type Style } from "./model.ts";
+import { kindOf } from "./kinds.ts";
+import { MIN_DRAG_SCREEN, clampPoint, defaultStyle, dragLength, mockupStyle, nextStepNumber, type HideAs, type Item, type Kind, type Point, type Style } from "./model.ts";
 
 export type ToolId =
   | "select"
@@ -89,13 +90,14 @@ const drags = (m: Makes | null) => m === "box" || m === "square" || m === "line"
  * drag with a drawing tool always makes a new item, even when it starts on one, and a drag with Crop
  * its frame; a click (no drag) on an item selects it and switches to Select, a click elsewhere makes
  * nothing; the Step tool's click always drops a step; the Text tool's click edits the text it is on
- * (a text, or a bubble), or starts a new one anywhere else; a drag with Step or Text does nothing.
+ * (a text, not a bubble), or starts a new one anywhere else; a drag with Step or Text does nothing.
  */
 export function pressOutcome(tool: ToolId, dragged: boolean, hit: Item | null): "draw" | "crop" | "select" | "step" | "edit_text" | "new_text" | "none" {
   const makes = toolOf(tool).makes;
   if (drags(makes) || makes === "crop") return dragged ? (makes === "crop" ? "crop" : "draw") : hit !== null ? "select" : "none";
   if (makes === "step") return dragged ? "none" : "step";
-  if (makes === "text") return dragged ? "none" : hit !== null && (hit.kind === "text" || hit.kind === "bubble") ? "edit_text" : "new_text";
+  // Only a text is edited by a click; on a bubble it starts a new text, as on the desktop (a double-click edits either).
+  if (makes === "text") return dragged ? "none" : hit !== null && hit.kind === "text" ? "edit_text" : "new_text";
   return "none";
 }
 
@@ -121,53 +123,22 @@ export function startDrag(tool: ToolId, a: Point, W: number, H: number, style: S
   }
 }
 
-/** Where a drag started, for the shapes whose box is made again from it at every move (a circle's square, a bubble's tail). */
-export type DragStart = Point;
-
 /**
- * The item being drawn with its far end or corner at `b`. A circle is the square of the longer side;
- * a bubble's tail starts a quarter across, below the box by half its height (at least 30, the
- * desktop's numbers); a pen stroke takes a point when the pointer moved 1.5 pixels or more (x plus y),
- * up to MAX_PEN_POINTS.
+ * The item being drawn from `start` with its far end or corner at `b`, by its kind (src/draw/kinds.ts):
+ * a box from corner to corner, a circle the square of the longer side, a bubble with its tail, a pen
+ * stroke one more point. `b` is held within DRAG_MARGIN of the W x H picture first.
  */
-export function dragTo(it: Item, start: DragStart, b: Point, W: number, H: number): Item {
-  const p = clampPoint(b, W, H);
-  switch (it.kind) {
-    case "arrow":
-    case "line":
-    case "cone":
-    case "slice":
-      return { ...it, x2: p.x, y2: p.y };
-    case "circle":
-      return { ...it, ...squareFrom(start, p) };
-    case "bubble": {
-      const r = norm({ x: start.x, y: start.y, w: p.x - start.x, h: p.y - start.y });
-      return { ...it, x: start.x, y: start.y, w: p.x - start.x, h: p.y - start.y, tx: r.x + r.w * 0.25, ty: r.y + r.h + Math.max(r.h * 0.5, 30) };
-    }
-    case "freehand": {
-      const n = it.pts.length;
-      if (n >= MAX_PEN_POINTS * 2) return it;
-      if (Math.abs(it.pts[n - 2] - p.x) + Math.abs(it.pts[n - 1] - p.y) < 1.5) return it;
-      return { ...it, pts: [...it.pts, p.x, p.y] };
-    }
-    case "text":
-    case "step":
-      return it;
-    default:
-      return { ...it, w: p.x - it.x, h: p.y - it.y };
-  }
-}
+export const dragTo = (it: Item, start: Point, b: Point, W: number, H: number): Item => kindOf(it).grow(it, start, clampPoint(b, W, H));
 
-/** Whether a drag made its item: far enough (MIN_DRAG_SCREEN at this zoom), or for a pen stroke two points. */
-export const drawnEnough = (it: Item, zoom: number) => dragLength(it) * zoom >= MIN_DRAG_SCREEN;
+/** Whether a drag from `start` to `end` made its item: far enough at this zoom (MIN_DRAG_SCREEN, in screen pixels). */
+export const drawnEnough = (it: Item, start: Point, end: Point, zoom: number) => dragLength(it, start, end) * zoom >= MIN_DRAG_SCREEN;
 
 /** The step a click at `p` drops: the next number, in the Step tool's style. */
 export function stepAt(items: readonly Item[], p: Point, style: Style, id: number): Item {
   return { id, kind: "step", x: p.x, y: p.y, n: nextStepNumber(items), style: { ...style } };
 }
 
-/** A text item at `p`; null for an empty text (it is dropped, as on the desktop). Trailing white space is cut. */
+/** A text item at `p`, its text as typed (the desktop's); null for a text of nothing but white space (it is dropped, as on the desktop). */
 export function textAt(p: Point, text: string, style: Style, id: number): Item | null {
-  const v = text.replace(/\s+$/, "");
-  return v === "" ? null : { id, kind: "text", x: p.x, y: p.y, text: v, style: { ...style } };
+  return text.trim() === "" ? null : { id, kind: "text", x: p.x, y: p.y, text, style: { ...style } };
 }

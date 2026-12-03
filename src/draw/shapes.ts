@@ -49,6 +49,9 @@ export function mockupStyle(): Style {
   return { stroke: WHITE, fill: SEE_THROUGH_RED, width: 3, size: 20, shadow: false };
 }
 
+/** The most points a pen stroke keeps: a longer stroke ends there (each undo step copies the list). */
+export const MAX_PEN_POINTS = 4000;
+
 export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 /** A box with no negative side. */

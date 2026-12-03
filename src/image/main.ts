@@ -16,7 +16,6 @@ import {
   WIDTH_RANGE,
   bounds,
   clamp,
-  YELLOW,
   clampPoint,
   cropBy,
   defaultStyle,
@@ -28,7 +27,12 @@ import {
   itemAt,
   MIN_CROP,
   norm,
-  showsOutline,
+  HANDLE_SCREEN,
+  fillStartOf,
+  isFull,
+  textAnchor,
+  textOf,
+  withText,
   moved,
   movedWithin,
   resized,
@@ -49,6 +53,7 @@ import { firstFitting } from "../editor/picture.ts";
 import { upload, type Api } from "../clip/upload.ts";
 import { closePicker, openPicker, pickerOpenFor, pickerShows } from "./picker.ts";
 import { readItemFile } from "./read-file.ts";
+import { keep, recall } from "./remember.ts";
 import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_QUALITIES, imageType, maxBytesFor, mimeOf, previewSize, saveEncodings, type ItemView } from "./save-rules.ts";
 import { readSource, sourceNow, stillSource } from "../source-now.ts";
 import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_LABEL, notYet } from "./words.ts";
@@ -71,9 +76,9 @@ const all = <T extends Element = HTMLElement>(sel: string) => [...document.query
 // ---- State -----------------------------------------------------------------------------------
 
 /** One undo step: the items, the selection and the crop (a rectangle of the loaded picture, never a copy of it). */
-type Snap = { items: Item[]; sel: number | null; crop: Crop };
+type Snap = { items: Item[]; sel: number | null; crop: Crop; v: number };
 type Drag =
-  | { mode: "draw"; it: Item; before: Snap; hit: Item | null; start: Point }
+  | { mode: "draw"; it: Item; before: Snap; hit: Item | null; start: Point; end: Point; full: boolean }
   | { mode: "press"; start: Point; hit: Item | null }
   | { mode: "crop"; start: Point; frame: Box; hit: Item | null }
   | { mode: "move" | "handle"; h: number; start: Point; orig: Item; moved: boolean };
@@ -93,6 +98,8 @@ let sel: number | null = null;
 let tool: ToolId = "select";
 let zoomSet: number | null = null;
 let hideMode: HideAs = "pixelate";
+/** Keeps each tool's style for the next page load. */
+const keepStyles = () => keep(store, { styles, hide: hideMode });
 let panelOpen = false;
 let dirty = false;
 let msg: { t: string; text: string } | null = null;
@@ -102,13 +109,32 @@ let text: { id: number } | { at: Point } | null = null;
 let busy = false;
 /** The pointer of the drag under way: a second one (another finger, a pen) is ignored. */
 let pointer: number | null = null;
-/** The items and crop as last saved or loaded: the page has unsaved changes while they differ (an Undo back to them is saved again). */
-let savedItems = "";
+/**
+ * A number for each state of the items and crop: every change takes a new one, an Undo or Redo brings its
+ * state's back. The page has unsaved changes while it differs from the one last saved or loaded (an Undo
+ * back to it is saved again), found without comparing the items themselves at every draw.
+ */
+let version = 0;
+let versions = 0;
+let savedVersion = 0;
 /** What a save under way created and has not committed: given up if the page is left (save-rules.ts). */
 const leftover = new Leftover();
 const history = new History<Snap>();
-/** Each tool's style, remembered for the page's life as the desktop remembers it (src/draw/tools.ts); Select and Crop show a plain one. */
-const styles: Record<string, Style> = startStyles();
+/** The browser's storage for the remembered styles, or null where it cannot be reached. */
+const store = (() => {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+})();
+/**
+ * Each tool's whole style, remembered across page loads as the desktop remembers it across captures
+ * (src/image/remember.ts); Select and Crop show a plain one.
+ */
+const remembered = recall(store, startStyles(), "pixelate");
+const styles: Record<string, Style> = remembered.styles;
+hideMode = remembered.hide;
 const plainStyle = defaultStyle();
 const toolStyle = (): Style => styles[tool] ?? plainStyle;
 const shadows = new ShadowCache();
@@ -116,9 +142,11 @@ const shadows = new ShadowCache();
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const selItem = () => items.find((i) => i.id === sel) ?? null;
 const curStyle = (): Style => selItem()?.style ?? toolStyle();
-const snap = (): Snap => ({ items: clone(items), sel, crop: { ...crop } });
-/** What "unsaved" compares: the items and the crop. */
-const state = () => JSON.stringify([items, crop]);
+const snap = (): Snap => ({ items: clone(items), sel, crop: { ...crop }, v: version });
+/** A change to the items or the crop: a state of its own. */
+const changed = () => {
+  version = ++versions;
+};
 
 // ---- Drawing ---------------------------------------------------------------------------------
 
@@ -169,7 +197,7 @@ function svgEl(name: string, attrs: Record<string, string | number>): SVGElement
   return e;
 }
 
-/** The selection, as the desktop draws it: a gold outline 3 points outside the item over a dark halo, and white handles; an arrow only its two ends. */
+/** The selection, as the desktop draws it: a gold outline 3 points outside the item over a dark halo, and white handles (a line and an arrow only their two ends). */
 function renderChrome(): void {
   const svg = $("ie-chrome");
   const z = zoom();
@@ -198,11 +226,10 @@ function renderChrome(): void {
     bar.style.top = `${(pendingCrop.y + pendingCrop.h) * z + 8}px`;
   }
   if (it !== null) {
-    if (showsOutline(it)) {
-      const b = bounds(it, env.widthOf);
-      const box = { x: b.x * z - 3, y: b.y * z - 3, width: b.w * z + 6, height: b.h * z + 6, fill: "none" };
-      parts.push(svgEl("rect", { ...box, stroke: "#16121c", "stroke-width": 3 }), svgEl("rect", { ...box, stroke: "#f5b841", "stroke-width": 1 }));
-    }
+    // Every selected item shows the outline around its bounds, a line and an arrow too (the desktop's).
+    const b = bounds(it, env.widthOf);
+    const box = { x: b.x * z - 3, y: b.y * z - 3, width: b.w * z + 6, height: b.h * z + 6, fill: "none" };
+    parts.push(svgEl("rect", { ...box, stroke: "#16121c", "stroke-width": 3 }), svgEl("rect", { ...box, stroke: "#f5b841", "stroke-width": 1 }));
     for (const h of handles(it)) {
       const sq = { x: h.x * z - 4, y: h.y * z - 4, width: 8, height: 8, fill: "#ffffff" };
       parts.push(svgEl("rect", { ...sq, stroke: "#16121c", "stroke-width": 3 }), svgEl("rect", { ...sq, stroke: "#f5b841", "stroke-width": 1 }));
@@ -291,7 +318,7 @@ function refresh(): void {
   $<HTMLButtonElement>("ie-save").disabled = busy || base === null;
   setOn($("ie-props"), panelOpen);
   $("ie-panel").hidden = !panelOpen;
-  dirty = state() !== savedItems;
+  dirty = version !== savedVersion;
   $("ie-msg").textContent = msg !== null ? msg.t + TEXT.dash + msg.text : dirty ? TEXT.unsaved : TEXT.saved;
   const size = W + TEXT.by + H;
   $("ie-size").textContent = size;
@@ -312,11 +339,13 @@ function refresh(): void {
 /** Records the state a change is about to leave (one undo step); the page then has unsaved changes. */
 function record(before: Snap = snap()): void {
   history.record(before);
+  changed();
   msg = null;
 }
 
 function restore(s: Snap): void {
   items = s.items;
+  version = s.v;
   sel = s.items.some((i) => i.id === s.sel) ? s.sel : null;
   pendingCrop = null;
   msg = null;
@@ -384,29 +413,31 @@ function setTool(t: ToolId): void {
 function setStyle(patch: Partial<Style>): void {
   if (busy) return refresh();
   const it = selItem();
-  const now = it?.style ?? styles[tool];
+  const now = curStyle();
   // A change that changes nothing (a value typed back as it was) is no undo step.
   if ((Object.keys(patch) as (keyof Style)[]).every((k) => patch[k] === now[k])) return refresh();
   if (it !== null) {
     const key = `style:${it.id}`;
     const now = Date.now();
     if (!history.burst(key, now)) record();
+    else changed();
     history.touched(key, now);
     Object.assign(it.style, patch);
-    // The tool that makes this kind remembers it too, as the desktop's remember_style.
-    if (styles[it.kind] !== undefined) Object.assign(styles[it.kind], patch);
-  } else Object.assign(toolStyle(), patch);
+    // The tool that makes this kind remembers the item's whole style, as the desktop's remember_style.
+    if (styles[it.kind] !== undefined) styles[it.kind] = { ...it.style };
+  } else if (styles[tool] !== undefined) Object.assign(styles[tool], patch);
+  keepStyles();
   draw();
 }
 
 /**
- * The colour Fill starts from when it is switched on: white, as on the desktop, but for a highlight its
- * own yellow, so switching Fill on changes nothing until a colour is picked (white multiplied shows nothing).
+ * The colour Fill starts from when it is switched on, by the kind (src/draw/kinds.ts): white, as on the
+ * desktop, but a highlight's own yellow (white multiplied shows nothing) and the mockup shapes' see-through red.
  */
 function fillOn(): string {
   const it = selItem();
   const kind = it !== null ? it.kind : toolOf(tool).kind;
-  return kind === "highlight" ? YELLOW : WHITE;
+  return kind === null ? WHITE : fillStartOf(kind);
 }
 
 function setHideMode(mode: HideAs): void {
@@ -418,6 +449,7 @@ function setHideMode(mode: HideAs): void {
   }
   // The tool remembers the way of hiding last chosen, for a selected area too (as a style).
   hideMode = mode;
+  keepStyles();
   draw();
 }
 
@@ -454,13 +486,13 @@ function openText(it: Item | null, at?: Point): void {
   const z = zoom();
   // Editing a text selects it, whichever tool opened it.
   if (it !== null) sel = it.id;
-  const p = it !== null && it.kind === "text" ? { x: it.x, y: it.y } : it !== null && it.kind === "bubble" ? { x: norm(it).x, y: norm(it).y } : at!;
+  const p = (it !== null ? textAnchor(it) : null) ?? at!;
   text = it !== null ? { id: it.id } : { at: p };
   const pop = $("ie-textpop");
   pop.style.left = `${Math.max(0, p.x * z)}px`;
   pop.style.top = `${Math.max(0, p.y * z)}px`;
   const input = $<HTMLTextAreaElement>("ie-text-in");
-  input.value = it !== null && (it.kind === "text" || it.kind === "bubble") ? it.text : "";
+  input.value = it !== null ? (textOf(it) ?? "") : "";
   pop.hidden = false;
   setTimeout(() => {
     input.focus();
@@ -480,23 +512,20 @@ function commitText(): void {
   closeText();
   if (t === null) return;
   if ("id" in t) {
-    const it = items.find((i) => i.id === t.id);
-    if (it === undefined || (it.kind !== "text" && it.kind !== "bubble")) return;
-    const v = value.replace(/\s+$/, "");
-    if (it.kind === "bubble") {
-      // A bubble keeps its box whatever its text, an empty one too (as the desktop's).
-      if (v !== it.text) {
-        record();
-        it.text = v;
-      }
-      sel = it.id;
-    } else if (v === "") {
+    const at = items.findIndex((i) => i.id === t.id);
+    const it = at < 0 ? null : items[at];
+    if (it === null || textOf(it) === null) return;
+    // Kept as typed, trailing spaces too (the desktop's); a text emptied goes, a bubble keeps its box.
+    const next = withText(it, value);
+    if (next === null) {
       record();
       items = items.filter((i) => i !== it);
       sel = null;
-    } else if (v !== it.text) {
-      record();
-      it.text = v;
+    } else {
+      if (textOf(next) !== textOf(it)) {
+        record();
+        items[at] = next;
+      }
       sel = it.id;
     }
   } else {
@@ -548,7 +577,7 @@ function onDown(e: PointerEvent): void {
   const hit = itemAt(items, p, HIT_SCREEN / z, env.widthOf);
   if (tool === "select") {
     // Handles are grabbed only with Select, as on the desktop.
-    const hi = handleAt(selItem(), p, 6 / z);
+    const hi = handleAt(selItem(), p, HANDLE_SCREEN / z);
     if (hi >= 0) {
       drag = { mode: "handle", h: hi, start: p, orig: clone(selItem()!), moved: false };
       return;
@@ -569,13 +598,14 @@ function onDown(e: PointerEvent): void {
     nid++;
     const before = snap();
     items.push(it);
-    drag = { mode: "draw", it, before, hit, start: clampPoint(p, W, H) };
+    const start = clampPoint(p, W, H);
+    drag = { mode: "draw", it, before, hit, start, end: start, full: false };
   } else drag = { mode: "press", start: p, hit };
 }
 
 function cursorAt(p: Point): string {
   const z = zoom();
-  if (tool === "select") return handleAt(selItem(), p, 6 / z) >= 0 ? "grab" : itemAt(items, p, HIT_SCREEN / z, env.widthOf) !== null ? "move" : "default";
+  if (tool === "select") return handleAt(selItem(), p, HANDLE_SCREEN / z) >= 0 ? "grab" : itemAt(items, p, HIT_SCREEN / z, env.widthOf) !== null ? "move" : "default";
   return tool === "text" ? "text" : "crosshair";
 }
 
@@ -602,6 +632,13 @@ function onMove(e: PointerEvent): void {
     const grown = dragTo(d.it, d.start, p, W, H);
     items[items.indexOf(d.it)] = grown;
     d.it = grown;
+    d.end = clampPoint(p, W, H);
+    // A pen stroke at its most points ends there, as if the button were let go, and says so once.
+    if (isFull(grown) && !d.full) {
+      d.full = true;
+      onUp();
+      return say(TEXT.penFull);
+    }
     return drawSoon();
   }
   const c = clampPoint(p, W, H);
@@ -628,8 +665,8 @@ function onUp(e?: PointerEvent): void {
   if (d === null) return;
   drag = null;
   if (d.mode === "draw" || d.mode === "press" || d.mode === "crop") {
-    const end = e !== undefined ? toPic(e) : d.start;
-    const far = d.mode === "draw" ? drawnEnough(d.it, zoom()) : dragged(d.start, end);
+    const end = d.mode === "draw" ? d.end : e !== undefined ? toPic(e) : d.start;
+    const far = d.mode === "draw" ? drawnEnough(d.it, d.start, end, zoom()) : dragged(d.start, end);
     const outcome = pressOutcome(tool, far, d.hit);
     if (d.mode === "crop") {
       const f = norm(d.frame);
@@ -642,8 +679,12 @@ function onUp(e?: PointerEvent): void {
         items[at] = settled(d.it);
         record(d.before);
         sel = d.it.id;
-        // A bubble's text box opens as soon as it is drawn, as on the desktop.
-        if (hasText(d.it) && d.it.kind === "bubble") return openText(items[at]);
+        // An item with text drawn by a drag (a bubble) opens its text box at once, as on the desktop,
+        // drawn first so its handles, Undo and the status line are right while it is typed.
+        if (hasText(d.it)) {
+          draw();
+          return openText(items[at]);
+        }
       } else items.splice(at, 1);
     }
     if (outcome === "select" && d.hit !== null) {
@@ -677,7 +718,10 @@ function cancelDrag(): void {
   else if (d.mode !== "press" && d.mode !== "crop" && d.moved) {
     // Taken back as if it never started: the redo list stays as it was.
     const before = history.drop();
-    if (before !== null) items = before.items;
+    if (before !== null) {
+      items = before.items;
+      version = before.v;
+    }
   }
   draw();
 }
@@ -834,7 +878,8 @@ async function load(again = false): Promise<boolean> {
   items = [];
   crop = { x: 0, y: 0, w: W, h: H };
   pendingCrop = null;
-  savedItems = state();
+  changed();
+  savedVersion = version;
   sel = null;
   drag = null;
   closeText();
@@ -899,6 +944,13 @@ let opener: HTMLElement | null = null;
 function openSave(): void {
   if (busy || base === null || drag !== null) return;
   if (text !== null) commitText();
+  // A crop frame not applied is removed and said, so nothing is saved as if it were cropped (the desktop
+  // has no rule for it: it saves the whole picture and keeps the frame).
+  if (pendingCrop !== null) {
+    pendingCrop = null;
+    say(TEXT.cropDropped);
+    draw();
+  }
   closePicker(false);
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   $("ie-dialog-caution").hidden = !hidesSomething(items);
@@ -1015,7 +1067,8 @@ async function save(mode: "replace" | "new"): Promise<void> {
   // The picture shown is the one just saved, the crop in it: its crop is now all of it.
   crop = { x: 0, y: 0, w: W, h: H };
   pendingCrop = null;
-  savedItems = state();
+  changed();
+  savedVersion = version;
   sel = null;
   history.clear();
   say(TEXT.replaced);
@@ -1070,6 +1123,16 @@ function stale(): void {
 function wire(): void {
   const c = pic();
   c.addEventListener("pointerdown", onDown);
+  // A double-click on a text or a bubble edits it with any tool, as on the desktop.
+  c.addEventListener("dblclick", (e) => {
+    if (busy || base === null || drag !== null) return;
+    const hit = itemAt(items, toPic(e), HIT_SCREEN / zoom(), env.widthOf);
+    if (hit === null || !hasText(hit)) return;
+    if (text !== null) closeText();
+    sel = hit.id;
+    draw();
+    openText(hit);
+  });
   c.addEventListener("pointermove", onMove);
   c.addEventListener("pointerup", (e) => onUp(e));
   c.addEventListener("pointercancel", (e) => {
@@ -1189,7 +1252,9 @@ function wire(): void {
       }
       return;
     }
-    if (e.key === "Enter" && pendingCrop !== null) {
+    // Enter applies a crop frame, unless a button, a value or a list has the focus: its own Enter runs.
+    const control = t instanceof HTMLButtonElement || t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLAnchorElement;
+    if (e.key === "Enter" && pendingCrop !== null && !control) {
       e.preventDefault();
       return applyCrop();
     }

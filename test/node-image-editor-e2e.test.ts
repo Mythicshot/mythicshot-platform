@@ -36,6 +36,28 @@ const H = 500;
 /** The secret: one-pixel black and white columns in this box, which no hiding may leave readable. */
 const SECRET = { x: 560, y: 340, w: 200, h: 120 };
 
+/** Helpers run inside the page: picture points through the canvas's own box (its size changes with a crop), handles by their place on screen. */
+const PAGE_TOOLS = `(() => {
+  const c = document.getElementById("ie-pic");
+  const at = (x, y) => { const r = c.getBoundingClientRect(); return { clientX: r.left + x * r.width / c.width, clientY: r.top + y * r.height / c.height }; };
+  const fireC = (type, p) => c.dispatchEvent(new PointerEvent(type, { ...p, button: 0, buttons: type === "pointerup" ? 0 : 1, pointerId: 7, pointerType: "mouse", isPrimary: true, bubbles: true, cancelable: true }));
+  const dragC = (a, b) => { fireC("pointerdown", a); for (let i = 1; i <= 8; i++) fireC("pointermove", { clientX: a.clientX + (b.clientX - a.clientX) * i / 8, clientY: a.clientY + (b.clientY - a.clientY) * i / 8 }); fireC("pointerup", b); };
+  window.__drag = (x1, y1, x2, y2) => dragC(at(x1, y1), at(x2, y2));
+  window.__click = (x, y) => { fireC("pointerdown", at(x, y)); fireC("pointerup", at(x, y)); };
+  window.__key = (key, opts = {}) => (document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...opts }));
+  window.__handles = () => [...document.getElementById("ie-chrome").querySelectorAll("rect")].map((r) => r.getBoundingClientRect()).filter((b) => b.width > 0 && b.width < 20).map((b) => ({ clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 }));
+  window.__dragHandle = (dx, dy) => { const h = window.__handles().pop(); dragC(h, { clientX: h.clientX + dx, clientY: h.clientY + dy }); };
+  window.__url = () => c.toDataURL();
+  window.__chrome = () => document.getElementById("ie-chrome").querySelectorAll("rect").length;
+  window.__dbl = (x, y) => c.dispatchEvent(new MouseEvent("dblclick", { ...at(x, y), button: 0, bubbles: true, cancelable: true }));
+  window.__shaky = (x, y) => { fireC("pointerdown", at(x, y)); fireC("pointermove", at(x + 1, y + 0.5)); fireC("pointerup", at(x + 1, y + 0.5)); };
+  window.__msg = () => document.getElementById("ie-msg").textContent;
+  window.__state = () => ({ undo: !document.getElementById("ie-undo").disabled, pressed: [...document.querySelectorAll("#ie-rail [aria-pressed=true]")].map((b) => b.dataset.tool), handles: window.__handles().length, size: document.getElementById("ie-size").textContent, w: c.width, h: c.height });
+  window.__hex = (cls, hex) => { document.querySelector(".ie-toolbar " + cls).click(); const h = document.getElementById("ie-hex"); h.focus(); h.value = hex; h.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); h.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); };
+  window.__type = (s) => { const t = document.getElementById("ie-text-in"); t.value = s; t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); };
+  return true;
+})()`;
+
 const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -184,10 +206,10 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       const afterRect = await ev<{ pressed: string[]; handles: number; msg: string; undo: boolean }>(`__state()`);
       expect(afterRect).toMatchObject({ pressed: ["rect"], handles: 2 + 16, msg: "Unsaved changes", undo: true });
       expect(await ev<number[]>(`__px(190, 80)`)).toEqual([229, 72, 77, 255]);
-      // Arrow (A): only its two end handles, no outline.
+      // Arrow (A): its two end handles, and the outline every selected item shows.
       await ev(`(__key("a"), __drag(360, 260, 480, 150), true)`);
       await frame();
-      expect((await ev<{ handles: number }>(`__state()`)).handles).toBe(4);
+      expect((await ev<{ handles: number }>(`__state()`)).handles).toBe(2 + 4);
       // Text (T): click, type, Enter.
       await ev(`(__key("t"), __click(100, 230), true)`);
       for (let i = 0; i < 20 && !(await ev<boolean>(`!document.getElementById("ie-textpop").hidden`)); i++) await wait(50);
@@ -248,7 +270,7 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       await ev(`(__key("r"), __drag(420, 330, 520, 420), document.querySelector(".ie-toolbar .ie-c-fill").click(), true)`);
       await ev(`(__key("a"), __drag(470, 380, 540, 470), true)`);
       await frame();
-      expect(await ev(`__state()`)).toMatchObject({ pressed: ["arrow"], handles: 4 });
+      expect(await ev(`__state()`)).toMatchObject({ pressed: ["arrow"], handles: 2 + 4 });
       // A click (no drag) with a drawing tool on an item selects it and switches to Select; Step on an item still drops a step.
       await ev(`__click(440, 340)`);
       await frame();
@@ -483,22 +505,7 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       if (page.setViewport !== undefined) await page.setViewport(1440, 900);
       const ready = () => page.evaluate<boolean>(`!document.getElementById("ie").hidden && !document.getElementById("ie-save").disabled`);
       // Helpers: picture points through the canvas's own box (its size changes with a crop), handles by their place on screen.
-      const HELPERS = `(() => {
-        const c = document.getElementById("ie-pic");
-        const at = (x, y) => { const r = c.getBoundingClientRect(); return { clientX: r.left + x * r.width / c.width, clientY: r.top + y * r.height / c.height }; };
-        const fireC = (type, p) => c.dispatchEvent(new PointerEvent(type, { ...p, button: 0, buttons: type === "pointerup" ? 0 : 1, pointerId: 7, pointerType: "mouse", isPrimary: true, bubbles: true, cancelable: true }));
-        const dragC = (a, b) => { fireC("pointerdown", a); for (let i = 1; i <= 8; i++) fireC("pointermove", { clientX: a.clientX + (b.clientX - a.clientX) * i / 8, clientY: a.clientY + (b.clientY - a.clientY) * i / 8 }); fireC("pointerup", b); };
-        window.__drag = (x1, y1, x2, y2) => dragC(at(x1, y1), at(x2, y2));
-        window.__click = (x, y) => { fireC("pointerdown", at(x, y)); fireC("pointerup", at(x, y)); };
-        window.__key = (key, opts = {}) => (document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...opts }));
-        window.__handles = () => [...document.getElementById("ie-chrome").querySelectorAll("rect")].map((r) => r.getBoundingClientRect()).filter((b) => b.width > 0 && b.width < 20).map((b) => ({ clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 }));
-        window.__dragHandle = (dx, dy) => { const h = window.__handles().pop(); dragC(h, { clientX: h.clientX + dx, clientY: h.clientY + dy }); };
-        window.__url = () => c.toDataURL();
-        window.__state = () => ({ undo: !document.getElementById("ie-undo").disabled, pressed: [...document.querySelectorAll("#ie-rail [aria-pressed=true]")].map((b) => b.dataset.tool), handles: window.__handles().length, size: document.getElementById("ie-size").textContent, w: c.width, h: c.height });
-        window.__hex = (cls, hex) => { document.querySelector(".ie-toolbar " + cls).click(); const h = document.getElementById("ie-hex"); h.focus(); h.value = hex; h.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); h.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); };
-        window.__type = (s) => { const t = document.getElementById("ie-text-in"); t.value = s; t.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); };
-        return true;
-      })()`;
+      const HELPERS = PAGE_TOOLS;
       const ev = <T,>(s: string) => page.evaluate<T>(s);
       const frame = () => ev(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
       const open = async () => {
@@ -522,8 +529,11 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       await open();
       // The highlight's Fill starts from its own yellow, not white (the rectangle's starts from white, as on the desktop).
       const fillStart = (key: string) => ev<string>(`(() => { __key("${key}"); const f = document.querySelector(".ie-toolbar .ie-c-fill"); f.click(); const c = getComputedStyle(document.querySelector(".ie-toolbar .ie-c-fillc .ie-sw-c")).backgroundColor; f.click(); return c; })()`);
-      report.fillStart = { highlight: await fillStart("h"), rect: await fillStart("r") };
-      expect(report.fillStart).toEqual({ highlight: "rgb(255, 230, 0)", rect: "rgb(255, 255, 255)" });
+      // Circle's Fill is on from the start (its see-through red); switched off and on again, it starts from that red, not white.
+      await ev(`(__key("o"), document.querySelector(".ie-toolbar .ie-c-fill").click(), true)`);
+      report.fillStart = { highlight: await fillStart("h"), rect: await fillStart("r"), circle: await fillStart("o") };
+      expect(report.fillStart).toEqual({ highlight: "rgb(255, 230, 0)", rect: "rgb(255, 255, 255)", circle: "rgba(229, 72, 77, 0.43)" });
+      await ev(`(__key("o"), document.querySelector(".ie-toolbar .ie-c-fill").click(), true)`);
 
       // Each tool: drawn (selected, with its handles), selected again with Select by a point on it, moved, resized by its last handle
       // where it has handles, restyled, and undone step by step back to the picture before it. Each a cell of its own on the picture.
@@ -656,27 +666,47 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       ];
       for (const [key, tool, f, t, style] of over) {
         await ev(`(__key("${key}"), __drag(${f[0]}, ${f[1]}, ${t[0]}, ${t[1]}), true)`);
-        if (tool === "bubble" && (await textOpen())) await ev(`(__type("x"), true)`);
+        // The bubble left empty (it keeps its box): no glyph of its own in the box measured.
+        if (tool === "bubble" && (await textOpen())) await ev(`(__type(""), true)`);
         if (style !== "") await ev(`(${style}, true)`);
         await frame();
         expect((await ev<{ pressed: string[] }>(`__state()`)).pressed, tool).toEqual([tool]);
       }
-      // A stripe left readable shows as a pixel that differs sharply from both neighbours, up then down (a shape's own opaque
-      // edge is one step, never that): not one such pixel in the secret's box.
-      const flipsOn = (rgba: ArrayLike<number>, width: number, x0: number, y0: number) => {
+      // A stripe left readable shows as a pixel that differs from both neighbours, up then down (a shape's own edge is one
+      // step, never that). Under a half-transparent white stroke a stripe's columns differ by about 127, so a difference of
+      // 64 counts: not one such pixel in the secret's box.
+      const flipsOn = (rgba: ArrayLike<number>, width: number, x0: number, y0: number, rows = SECRET.h, from = 0) => {
         let flips = 0;
-        const r = (x: number, y: number) => rgba[(y * width + x) * 4];
-        for (let y = y0; y < y0 + SECRET.h; y++) {
+        // Brightness, as the stripes are black and white: a coloured shape's thin edge in one channel is no stripe.
+        const r = (x: number, y: number) => {
+          const i = (y * width + x) * 4;
+          return 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
+        };
+        for (let y = y0 + from; y < y0 + from + rows; y++) {
           for (let x = x0 + 1; x < x0 + SECRET.w - 1; x++) {
             const left = r(x, y) - r(x - 1, y);
             const right = r(x + 1, y) - r(x, y);
-            if (Math.abs(left) > 128 && Math.abs(right) > 128 && Math.sign(left) !== Math.sign(right)) flips++;
+            if (Math.abs(left) > 64 && Math.abs(right) > 64 && Math.sign(left) !== Math.sign(right)) flips++;
           }
         }
         return flips;
       };
-      const screen = await ev<number[]>(`Array.from(document.getElementById("ie-pic").getContext("2d").getImageData(0, 0, ${W}, ${H}).data)`);
+      const screenNow = () => ev<number[]>(`Array.from(document.getElementById("ie-pic").getContext("2d").getImageData(0, 0, ${W}, ${H}).data)`);
+      const redraw = async () => {
+        await ev(`(document.getElementById("ie-pic").focus(), __key("z", { ctrlKey: true }), __key("y", { ctrlKey: true }), true)`);
+        await frame();
+      };
+      // The negative control: the hiding bypassed on the page's own canvas (its pixels never put back), then the check over the
+      // rows of the half-transparent pen stroke must find the stripes; with the hiding back, it finds none.
+      await ev(`(document.getElementById("ie-pic").getContext("2d").putImageData = () => {}, true)`);
+      await redraw();
+      const bypassed = flipsOn(await screenNow(), W, SECRET.x, SECRET.y, 16, 12);
+      await ev(`(delete document.getElementById("ie-pic").getContext("2d").putImageData, true)`);
+      await redraw();
+      const screen = await screenNow();
       const onScreen = flipsOn(screen, W, SECRET.x, SECRET.y);
+      report.control = { bypassed, penRowsHidden: flipsOn(screen, W, SECRET.x, SECRET.y, 16, 12) };
+      expect(bypassed, "the check sees stripes under the half-transparent pen when hiding is bypassed").toBeGreaterThan(100);
       await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
       for (let i = 0; i < 300; i++) {
         msg = await ev<string>(`document.getElementById("ie-msg").textContent`);
@@ -692,6 +722,167 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       expect([onScreen, inFile]).toEqual([0, 0]);
     } finally {
       writeFileSync(join(OUT, `report-tools-${BROWSER}.json`), JSON.stringify(report, null, 2));
+      await page.close();
+      server.close();
+    }
+  }, 300_000);
+  it("rework: a shaky pen click, Text on a bubble and double-clicks, the line's outline, styles kept across loads, a waiting crop's keys and Save, crop at 200% then hide then undo, hiding blocks kept after a crop", async () => {
+    mkdirSync(OUT, { recursive: true });
+    const report: Record<string, unknown> = { browser: BROWSER };
+    const { deps } = await makeDeps();
+    const server = serve({ fetch: (req) => app.fetch(req), hostname: "127.0.0.1", port: 0 });
+    await new Promise<void>((r) => server.once("listening", () => r()));
+    const port = (server.address() as AddressInfo).port;
+    const site = `http://localhost:${port}`;
+    deps.config = { ...deps.config, siteHost: `localhost:${port}` };
+    const app = createApp(deps);
+    const page = await launch(BROWSER!);
+    try {
+      await seedAccount(deps, { admin: true });
+      const a = await seedAccount(deps);
+      const made = await redeemSignInCode(deps, await createSignInCode(deps, a.userId), "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edge", null);
+      const file = sourcePng();
+      const created = await send(deps, "POST", "/api/v1/media", { token: a.token, body: JSON.stringify({ kind: "image", content_type: "image/png", bytes: file.length, width: W, height: H, title: "Rework" }), headers: { "content-type": "application/json" } });
+      const id = created.json.id as string;
+      expect((await send(deps, "PUT", `/api/v1/media/${id}/parts/0`, { token: a.token, body: file as NonNullable<RequestInit["body"]> })).status).toBe(204);
+      const link = (await send(deps, "POST", `/api/v1/media/${id}/commit`, { token: a.token })).json.link_id as string;
+      await page.setCookie(SESSION_COOKIE, made!.secret, site);
+      if (page.setViewport !== undefined) await page.setViewport(1440, 900);
+      const ready = () => page.evaluate<boolean>(`!document.getElementById("ie").hidden && !document.getElementById("ie-save").disabled`);
+      const ev = <T,>(s: string) => page.evaluate<T>(s);
+      const frame = () => ev(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+      const open = async () => {
+        await page.navigate(`${site}/images/${id}/edit?t=${Date.now()}`);
+        for (let i = 0; i < 200 && !(await ready()); i++) await wait(100);
+        expect(await ready()).toBe(true);
+        await page.evaluate(PAGE_TOOLS);
+      };
+      const textOpen = async () => {
+        for (let i = 0; i < 20 && !(await ev<boolean>(`!document.getElementById("ie-textpop").hidden`)); i++) await wait(50);
+        return ev<boolean>(`!document.getElementById("ie-textpop").hidden`);
+      };
+      const typed = () => ev<string>(`document.getElementById("ie-text-in").value`);
+      const swatch = () => ev<string>(`getComputedStyle(document.querySelector(".ie-toolbar .ie-c-stroke .ie-sw-c")).backgroundColor`);
+      await open();
+
+      // Pen: a shaky click (1.5 pixels) draws nothing; a click on an item selects it and switches to Select.
+      const before = await ev<string>(`__url()`);
+      await ev(`(__key("w"), __shaky(100, 100), true)`);
+      await frame();
+      expect([await ev<string>(`__url()`), (await ev<{ undo: boolean }>(`__state()`)).undo]).toEqual([before, false]);
+      await ev(`(__key("r"), __drag(60, 60, 200, 150), __key("Escape"), __key("w"), __click(60, 100), true)`);
+      await frame();
+      expect(await ev(`__state()`)).toMatchObject({ pressed: ["select"], handles: 16 });
+
+      // A selected line shows the outline as every item, with only its two end handles.
+      await ev(`(__key("l"), __drag(250, 60, 350, 120), true)`);
+      await frame();
+      expect([await ev<number>(`__chrome()`), (await ev<{ handles: number }>(`__state()`)).handles]).toEqual([2 + 4, 4]);
+
+      // Text on a bubble: a click starts a new text; a double-click edits the bubble; its text kept as typed; emptied, it keeps its box.
+      await ev(`(__key("s"), __drag(400, 60, 520, 110), true)`);
+      expect(await textOpen()).toBe(true);
+      await ev(`(__type("Hi"), true)`);
+      await frame();
+      await ev(`(__key("t"), __click(460, 80), true)`);
+      expect([await textOpen(), await typed()]).toEqual([true, ""]);
+      // Tool keys do nothing while typing.
+      await ev(`(document.getElementById("ie-text-in").dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true, cancelable: true })), true)`);
+      expect((await ev<{ pressed: string[] }>(`__state()`)).pressed).toEqual(["text"]);
+      await ev(`(__type(""), true)`);
+      await frame();
+      await ev(`__dbl(460, 80)`);
+      expect([await textOpen(), await typed()]).toEqual([true, "Hi"]);
+      await ev(`(__type("Hi there  "), true)`);
+      await frame();
+      await ev(`(__key("v"), __dbl(460, 80), true)`);
+      expect([await textOpen(), await typed()]).toEqual([true, "Hi there  "]);
+      await ev(`(__type(""), true)`);
+      await frame();
+      await ev(`__dbl(460, 80)`);
+      expect([await textOpen(), await typed()], "an emptied bubble keeps its box").toEqual([true, ""]);
+      await ev(`(__type(""), true)`);
+      await frame();
+
+      // Restyling a selected item keeps its whole style as its tool's, across page loads too.
+      await ev(`(__key("v"), __key("Escape"), __click(300, 90), true)`);
+      await frame();
+      expect((await ev<{ handles: number }>(`__state()`)).handles).toBe(4);
+      await ev(`(__hex(".ie-c-stroke", "#0000ffff"), __key("Escape"), __key("l"), true)`);
+      expect(await swatch()).toBe("rgb(0, 0, 255)");
+      report.stored = await ev(`JSON.parse(localStorage.getItem("image-editor:styles:v1")).styles.line`);
+      expect(report.stored).toMatchObject({ stroke: "#0000ffff" });
+      await open();
+      await ev(`(__key("l"), true)`);
+      expect(await swatch()).toBe("rgb(0, 0, 255)");
+
+      // A waiting crop frame: Esc removes it; Enter on a focused button is the button's own; Save removes it and says so.
+      await ev(`(__key("k"), __drag(50, 50, 700, 450), true)`);
+      await frame();
+      expect(await ev<boolean>(`!document.getElementById("ie-cropbar").hidden`)).toBe(true);
+      await ev(`(__key("Escape"), true)`);
+      await frame();
+      expect([await ev<boolean>(`document.getElementById("ie-cropbar").hidden`), (await ev<{ size: string }>(`__state()`)).size]).toEqual([true, "800 × 500"]);
+      await ev(`(__drag(50, 50, 700, 450), document.getElementById("ie-props").focus(), document.getElementById("ie-props").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })), true)`);
+      await frame();
+      expect([await ev<boolean>(`!document.getElementById("ie-cropbar").hidden`), (await ev<{ size: string }>(`__state()`)).size]).toEqual([true, "800 × 500"]);
+      await ev(`(document.getElementById("ie-save").click(), true)`);
+      await frame();
+      report.saveWithFrame = { msg: await ev<string>(`__msg()`), dialog: await ev<boolean>(`!document.getElementById("ie-dialog").hidden`), frame: await ev<boolean>(`!document.getElementById("ie-cropbar").hidden`) };
+      expect(report.saveWithFrame).toMatchObject({ dialog: true, frame: false });
+      expect((report.saveWithFrame as { msg: string }).msg).toMatch(/– The crop frame was not applied, so it was removed\. Draw it again and press Enter to crop\.$/);
+      await ev(`(document.querySelector("#ie-dialog [data-save=keep]").click(), true)`);
+
+      // Crop at 200%, then hide inside it, then undo: the hiding goes first, then the crop.
+      await ev(`(() => { const z = document.querySelector(".ie-zoom"); z.value = "200"; z.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+      await frame();
+      await ev(`(__key("k"), __drag(100, 50, 700, 450), document.getElementById("ie-pic").focus(), __key("Enter"), true)`);
+      await frame();
+      expect(await ev(`__state()`)).toMatchObject({ size: "600 × 400", w: 600, h: 400 });
+      const cropped = await ev<string>(`__url()`);
+      await ev(`(__key("b"), __drag(455, 285, 600, 400), true)`);
+      await frame();
+      expect(await ev<string>(`__url()`)).not.toBe(cropped);
+      await ev(`(document.getElementById("ie-pic").focus(), __key("z", { ctrlKey: true }), true)`);
+      await frame();
+      expect([await ev<string>(`__url()`), (await ev<{ size: string }>(`__state()`)).size]).toEqual([cropped, "600 × 400"]);
+      await ev(`(__key("z", { ctrlKey: true }), true)`);
+      await frame();
+      expect((await ev<{ size: string }>(`__state()`)).size).toBe("800 × 500");
+      await ev(`(() => { const z = document.querySelector(".ie-zoom"); z.value = "fit"; z.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+
+      // Hiding blocks keep the loaded picture's size after a crop: pixelate the secret, crop small around it (alone it would
+      // give blocks of 8), save: the saved blocks are still 13 wide (a fortieth of 500).
+      await ev(`(__key("b"), __drag(${SECRET.x - 4}, ${SECRET.y - 4}, ${SECRET.x + SECRET.w + 4}, ${SECRET.y + SECRET.h + 4}), __key("k"), __drag(${SECRET.x - 20}, ${SECRET.y - 20}, ${SECRET.x + SECRET.w + 20}, ${SECRET.y + SECRET.h + 20}), document.getElementById("ie-pic").focus(), __key("Enter"), true)`);
+      await frame();
+      expect(await ev(`__state()`)).toMatchObject({ w: SECRET.w + 40, h: SECRET.h + 40 });
+      await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      let msg = "";
+      for (let i = 0; i < 300; i++) {
+        msg = await ev<string>(`__msg()`);
+        if (/The image is replaced|Nothing was|not saved/.test(msg)) break;
+        await wait(100);
+      }
+      expect(msg).toMatch(/– The image is replaced\.$/);
+      const saved = decodePng((await send(deps, "GET", `/i/${link}.png`)).bytes);
+      const runs = new Map<number, number>();
+      for (let y = 30; y < 30 + SECRET.h - 20; y++) {
+        let run = 1;
+        for (let x = 17; x < 16 + SECRET.w + 8; x++) {
+          const i = (y * saved.width + x) * 4;
+          const same = saved.rgba[i] === saved.rgba[i - 4] && saved.rgba[i + 1] === saved.rgba[i - 3] && saved.rgba[i + 2] === saved.rgba[i - 2];
+          if (same) run++;
+          else {
+            runs.set(run, (runs.get(run) ?? 0) + 1);
+            run = 1;
+          }
+        }
+      }
+      const common = [...runs.entries()].sort((p, q) => q[1] - p[1])[0][0];
+      report.blocks = { width: saved.width, common };
+      expect(common).toBe(13);
+    } finally {
+      writeFileSync(join(OUT, `report-rework-${BROWSER}.json`), JSON.stringify(report, null, 2));
       await page.close();
       server.close();
     }

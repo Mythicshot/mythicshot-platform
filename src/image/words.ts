@@ -87,6 +87,10 @@ export const TEXT = {
   shade: "Saturation and brightness",
   opacity: "Opacity",
   code: "Colour code",
+  // NEW (proposed): a pen stroke at its most points ends there; said once per stroke.
+  penFull: "This stroke is as long as one can be, so it ended here. Draw on with a new stroke.",
+  // NEW (proposed): Save opened while a crop frame waited for Apply crop: the frame is removed, never saved as if applied.
+  cropDropped: "The crop frame was not applied, so it was removed. Draw it again and press Enter to crop.",
 } as const;
 
 /** NEW: why the new picture was not made in the browser. */

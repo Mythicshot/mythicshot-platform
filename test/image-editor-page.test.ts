@@ -197,7 +197,12 @@ describe("the image editor page: its words and its markup", () => {
     const js = (await send(deps, "GET", IMAGE_SCRIPT_PATH, { origin: APP })).text;
     const css = (await send(deps, "GET", IMAGE_STYLE_PATH, { origin: APP })).text;
     expectNoForbiddenApis(js, "image editor");
-    expect(js).not.toMatch(/\beval\(|new Function|setAttribute\("style"|\.cssText|document\.cookie|localStorage|sessionStorage|importScripts|new Worker|XMLHttpRequest/);
+    // The browser's storage is reached once, for the remembered tool styles under their one key (src/image/remember.ts,
+    // styles only, tested in test/image-remember.test.ts); no other storage, and no other use of it.
+    expect([...js.matchAll(/localStorage/g)].length).toBe(1);
+    expect(js).toMatch(/window\.localStorage\b/);
+    expect(js).toContain('"image-editor:styles:v1"');
+    expect(js.replace("window.localStorage", "")).not.toMatch(/\beval\(|new Function|setAttribute\("style"|\.cssText|document\.cookie|localStorage|sessionStorage|indexedDB|importScripts|new Worker|XMLHttpRequest/);
     expect([...js.matchAll(/https?:\/\/[^"'\s)]+/g)].map((m) => m[0])).toEqual(["http://www.w3.org/2000/svg"]);
     const decoded = js.replace(/\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})/g, (_m, x: string | undefined, u: string | undefined) => String.fromCharCode(parseInt(x ?? u ?? "0", 16)));
     const words = [TEXT.saved, TEXT.unsaved, TEXT.notYet, TEXT.tooLarge, TEXT.reloadFailed, TEXT.untitled, TEXT.loading, TEXT.notFound, TEXT.reloaded, TEXT.unreadable, TEXT.saving, TEXT.replaced, TEXT.savedNew, ...Object.values(MAKE_FAILED), NEW_RESTRICTED_TOO_LARGE, ...Object.values(SEND_FAILED), ...Object.values(TOOL_LABEL)];

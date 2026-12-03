@@ -6,8 +6,8 @@
 // (test/draw-model.test.ts, test/draw-kinds.test.ts).
 //
 // Coordinates are the picture's own pixels. The list order is the drawing order, newest on top.
-import { kindOf, stepRadius } from "./kinds.ts";
-import { clamp, norm, type Box, type HideAs, type Item, type Point } from "./shapes.ts";
+import { KINDS, kindOf, stepRadius } from "./kinds.ts";
+import { clamp, norm, type Box, type Colour, type HideAs, type Item, type Kind, type Point } from "./shapes.ts";
 import type { WidthOf } from "./text.ts";
 
 export * from "./shapes.ts";
@@ -23,6 +23,8 @@ export const MIN_DRAG_SCREEN = 4;
 export const DRAG_MARGIN = 50;
 /** The hit tolerance in screen pixels, before half the line width is added. */
 export const HIT_SCREEN = 6;
+/** How near a handle the pointer grabs it, in screen pixels each way (the desktop's HANDLE, 8). */
+export const HANDLE_SCREEN = 8;
 
 /** A drag point held within DRAG_MARGIN of a W x H picture. */
 export function clampPoint(p: Point, W: number, H: number): Point {
@@ -59,8 +61,11 @@ export const resized = <T extends Item>(orig: T, h: number, p: Point): T => kind
 /** An item after a drag that may have crossed it over. */
 export const settled = <T extends Item>(it: T): T => kindOf(it).settled(it);
 
-/** How far a drag went, in picture pixels (x plus y), to compare with MIN_DRAG_SCREEN over the zoom. */
-export const dragLength = (it: Item): number => kindOf(it).drawnLength(it);
+/** How far a drag from `start` to `end` drew `it`, in picture pixels (x plus y), to compare with MIN_DRAG_SCREEN over the zoom. */
+export const dragLength = (it: Item, start: Point, end: Point): number => kindOf(it).drawnLength(it, start, end);
+
+/** Whether an item being drawn can grow no more (a pen stroke at MAX_PEN_POINTS). */
+export const isFull = (it: Item): boolean => kindOf(it).full(it);
 
 /** An item with nothing left to draw or click: removed when a drag ends. */
 export const degenerate = (it: Item): boolean => kindOf(it).empty(it);
@@ -89,11 +94,28 @@ export function nextStepNumber(items: readonly Item[]): number {
 /** Whether any item hides part of the picture. */
 export const hidesSomething = (items: readonly Item[]) => items.some((it) => kindOf(it).layer === "hide");
 
-/** Whether a selection draws the outline around the item's box (a line and an arrow show only their ends). */
-export const showsOutline = (it: Item): boolean => kindOf(it).outline;
+/** Whether an item's text is typed in the text box (a text, a bubble). */
+export const hasText = (it: Item | null): boolean => it !== null && kindOf(it).text !== null;
 
-/** Whether an item's text is typed in the text box. */
-export const hasText = (it: Item | null): boolean => it !== null && kindOf(it).text;
+/** Where an item's text box opens, or null for an item with no text. */
+export const textAnchor = (it: Item): Point | null => kindOf(it).text?.at(it) ?? null;
+
+/** An item's text, or null for an item with no text. */
+export const textOf = (it: Item): string | null => (hasText(it) ? (it as Item & { text: string }).text : null);
+
+/**
+ * The item with its text set to `v` as typed (trailing spaces kept, as the desktop's), or null when it goes
+ * (a text emptied; a bubble keeps its box).
+ */
+export function withText<T extends Item>(it: T, v: string): T | null {
+  const def = kindOf(it).text;
+  if (def === null) return it;
+  if (v.trim() === "" && !def.keepsEmpty) return null;
+  return { ...it, text: v };
+}
+
+/** The colour Fill starts from for items of `kind` (white, a highlight's yellow, the mockup shapes' see-through red). */
+export const fillStartOf = (kind: Kind): Colour => KINDS[kind].fillStart;
 
 /** The items with `id` moved to the top. */
 export function toFront(items: readonly Item[], id: number): Item[] {
@@ -122,8 +144,5 @@ export function cropBy(crop: Crop, frame: Box, W: number, H: number): { crop: Cr
   if (x1 <= x0 + 1 || y1 <= y0 + 1) return null;
   return { crop: { x: crop.x + x0, y: crop.y + y0, w: x1 - x0, h: y1 - y0 }, dx: -x0, dy: -y0 };
 }
-
-/** The most points a pen stroke keeps: a longer stroke stops growing (each undo step copies the list). */
-export const MAX_PEN_POINTS = 4000;
 
 export type { HideAs };

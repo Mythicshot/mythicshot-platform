@@ -12,5 +12,5 @@
     "noEmit": true,
     "types": []
   },
-  "include": ["src/image/main.ts", "src/image/picker.ts", "src/draw/render.ts"]
+  "include": ["src/image/main.ts", "src/image/picker.ts", "src/draw/render.ts", "test/draw-render.test.ts"]
 }

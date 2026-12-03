@@ -101,8 +101,8 @@ describe("the engine's items", () => {
   it("holds a drag within 50 pixels of the picture and measures its length as the desktop does (x plus y)", () => {
     expect(DRAG_MARGIN).toBe(50);
     expect(clampPoint({ x: -100, y: 2000 }, 800, 600)).toEqual({ x: -50, y: 650 });
-    expect(dragLength(rect(0, 0, -3, 2))).toBe(5);
-    expect(dragLength({ id: 1, kind: "arrow", x1: 0, y1: 0, x2: 1, y2: -2, style })).toBe(3);
+    expect(dragLength(rect(0, 0, -3, 2), { x: 0, y: 0 }, { x: -3, y: 2 })).toBe(5);
+    expect(dragLength({ id: 1, kind: "arrow", x1: 0, y1: 0, x2: 1, y2: -2, style }, { x: 0, y: 0 }, { x: 1, y: -2 })).toBe(3);
   });
 
   it("numbers a step one past the highest, and deleting one renumbers nothing", () => {
@@ -169,9 +169,9 @@ describe("the engine's tools", () => {
     expect([degenerate(rect(0, 0, 0, 40)), degenerate(rect(0, 0, 3, 3)), degenerate({ id: 3, kind: "arrow", x1: 4, y1: 4, x2: 4, y2: 4, style }), degenerate({ id: 4, kind: "step", x: 0, y: 0, n: 1, style })]).toEqual([true, false, true, false]);
   });
 
-  it("drops an empty text, and cuts trailing white space", () => {
+  it("drops an empty text, and keeps a text as typed, trailing white space too (the desktop's)", () => {
     expect(textAt({ x: 1, y: 2 }, "  \n ", style, 1)).toBeNull();
-    expect(textAt({ x: 1, y: 2 }, "Click here\nthen here \n", style, 1)).toMatchObject({ kind: "text", text: "Click here\nthen here" });
+    expect(textAt({ x: 1, y: 2 }, "Click here\nthen here \n", style, 1)).toMatchObject({ kind: "text", text: "Click here\nthen here \n" });
   });
 });
 

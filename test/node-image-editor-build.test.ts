@@ -55,7 +55,9 @@ describe("the image editor's build", () => {
     const b = await bundleImageEditor();
     const js = new TextDecoder().decode(b.js.bytes);
     expect(js.startsWith('"use strict";(()=>{') || js.startsWith("(()=>{")).toBe(true);
-    expect(js).not.toMatch(/importScripts|new Function|\beval\(|WebAssembly|XMLHttpRequest|indexedDB|localStorage|innerHTML/);
+    // The one use of the browser's storage: the remembered tool styles (src/image/remember.ts).
+    expect([...js.matchAll(/localStorage/g)].length).toBe(1);
+    expect(js.replace("window.localStorage", "")).not.toMatch(/importScripts|new Function|\beval\(|WebAssembly|XMLHttpRequest|indexedDB|localStorage|sessionStorage|innerHTML/);
   }, 60_000);
 
   it("the annotation font is the desktop editor's own file, unchanged, served with its licence beside it", () => {
