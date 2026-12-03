@@ -123,7 +123,17 @@
 .ie-cic svg { width: 100%; height: 100%; overflow: visible; }
 .ie-dlgrow { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
 .ie-grow { flex: 1; }
-.ie-link { padding: 0; border: 0; background: none; color: var(--primary-text); text-decoration: underline; cursor: pointer; }
+#ie-dialog .ie-dialog { width: min(640px, calc(100vw - 32px)); max-width: none; }
+#ie-dialog .ie-dlgrow button { white-space: nowrap; }
+#ie-dialog .ie-dlbtn { display: inline-flex; align-items: center; gap: 7px; }
+#ie-dialog .ie-dlbtn .ie-cic { width: 15px; height: 15px; }
+.ie-fmt { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 12px; font-size: 14px; }
+.ie-fmt label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.ie-fmt-radios { display: inline-flex; align-items: center; gap: 12px; }
+.ie-fmt input[type=radio] { margin: 0; accent-color: var(--primary); }
+.ie-q { display: inline-flex; align-items: center; gap: 6px; }
+.ie-fmt input[type=range] { width: 120px; accent-color: var(--primary); }
+.ie-fmt output { min-width: 28px; padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--ground); text-align: center; font-size: 13px; }
 .ie-picker { position: fixed; z-index: 30; width: 204px; padding: 10px; background: var(--raised); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.45); color: var(--text); }
 .ie-sv { display: block; width: 180px; height: 120px; border-radius: 4px; cursor: crosshair; touch-action: none; }
 .ie-plabel { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--muted); }

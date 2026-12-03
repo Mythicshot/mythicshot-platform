@@ -49,12 +49,13 @@ import { ShadowCache, flatten, renderPicture, type RenderEnv, type Surface } fro
 import { canvasFont } from "../draw/text.ts";
 import { PICTURE_BUDGET } from "../draw/pixels.ts";
 import { drawnEnough, dragTo, isLive, pressOutcome, startDrag, startStyles, stepAt, textAt, toolForKey, toolOf, type ToolId } from "../draw/tools.ts";
-import { firstFitting } from "../editor/picture.ts";
+import { firstFitting, type Encoding } from "../editor/picture.ts";
 import { upload, type Api } from "../clip/upload.ts";
 import { closePicker, openPicker, pickerOpenFor, pickerShows } from "./picker.ts";
 import { readItemFile } from "./read-file.ts";
 import { keep, recall } from "./remember.ts";
-import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_QUALITIES, imageType, maxBytesFor, mimeOf, previewSize, saveEncodings, type ItemView } from "./save-rules.ts";
+import { Leftover, PREVIEW_MAX_BYTES, PREVIEW_QUALITIES, QUALITY, downloadEncoding, formatEncodings, formatOf, imageType, maxBytesFor, mimeOf, previewSize, qualityOf, type Format, type ItemView } from "./save-rules.ts";
+import { downloadName, handOver, type DownloadEnv } from "./download.ts";
 import { readSource, sourceNow, stillSource } from "../source-now.ts";
 import { MAKE_FAILED, NEW_RESTRICTED_TOO_LARGE, SEND_FAILED, TEXT, TOOL_LABEL, notYet } from "./words.ts";
 
@@ -903,20 +904,22 @@ const limits = () => {
 
 const blobOf = (canvas: HTMLCanvasElement, mime: string, quality?: number) => new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), mime, quality));
 
-/** The new picture, in the first encoding that fits the limit; or why there is none. */
-async function encode(canvas: HTMLCanvasElement, max: number): Promise<{ blob: Blob; mime: string } | "too_large" | "failed"> {
-  const tries = saveEncodings(type);
+/** A JPEG has no transparency: the picture on white, as a browser would show it, never on black. */
+function onWhiteOf(canvas: HTMLCanvasElement): HTMLCanvasElement {
+  const w = env.surface(canvas.width, canvas.height);
+  w.ctx.fillStyle = "#ffffffff";
+  w.ctx.fillRect(0, 0, canvas.width, canvas.height);
+  w.ctx.drawImage(canvas, 0, 0);
+  return w.canvas as HTMLCanvasElement;
+}
+
+/** The new picture, in the first of these encodings that fits the limit; or why there is none. */
+async function encode(canvas: HTMLCanvasElement, max: number, tries: Encoding[]): Promise<{ blob: Blob; mime: string } | "too_large" | "failed"> {
   const sizes: (number | null)[] = [];
-  // A JPEG has no transparency: the picture goes on white first, as a browser would show it, never on black.
+  // Every JPEG tried is made from the picture on white.
   let onWhite: HTMLCanvasElement | null = null;
   for (const e of tries) {
-    if (e.type === "jpg" && onWhite === null) {
-      const w = env.surface(canvas.width, canvas.height);
-      w.ctx.fillStyle = "#ffffffff";
-      w.ctx.fillRect(0, 0, canvas.width, canvas.height);
-      w.ctx.drawImage(canvas, 0, 0);
-      onWhite = w.canvas as HTMLCanvasElement;
-    }
+    if (e.type === "jpg" && onWhite === null) onWhite = onWhiteOf(canvas);
     const b = await blobOf(e.type === "jpg" && onWhite !== null ? onWhite : canvas, mimeOf(e), e.quality);
     sizes.push(b === null || b.type !== mimeOf(e) ? null : b.size);
     if (firstFitting(sizes, max) === sizes.length - 1 && b !== null) return { blob: b, mime: mimeOf(e) };
@@ -941,6 +944,22 @@ async function previewOf(full: HTMLCanvasElement): Promise<Blob | null> {
 
 let opener: HTMLElement | null = null;
 
+/** The dialog's Format row as chosen: PNG or JPEG, and the JPEG quality. */
+type Choice = { format: Format; quality: number };
+
+function choice(): Choice {
+  const jpg = document.querySelector<HTMLInputElement>("#ie-dialog input[name=ie-fmt][value=jpg]")!.checked;
+  return { format: jpg ? "jpg" : "png", quality: qualityOf($<HTMLInputElement>("ie-quality").value) };
+}
+
+/** Shows the row's choice: the radio checked, and the quality slider (with its value) only while JPEG is chosen. */
+function showChoice(c: Choice): void {
+  for (const r of all<HTMLInputElement>("#ie-dialog input[name=ie-fmt]")) r.checked = r.value === c.format;
+  $("ie-q").hidden = c.format !== "jpg";
+  $<HTMLInputElement>("ie-quality").value = String(c.quality);
+  $("ie-quality-out").textContent = String(c.quality);
+}
+
 function openSave(): void {
   if (busy || base === null || drag !== null) return;
   if (text !== null) commitText();
@@ -955,6 +974,8 @@ function openSave(): void {
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   $("ie-dialog-caution").hidden = !hidesSomething(items);
   $("ie-dialog-new").hidden = !hidesSomething(items);
+  // The Format row starts at the image's own type every time, JPEG at the start quality.
+  showChoice({ format: formatOf(type), quality: QUALITY.start });
   $("ie-dialog").hidden = false;
   document.querySelector<HTMLElement>("#ie-dialog [data-save=replace]")!.focus();
 }
@@ -966,7 +987,16 @@ function closeSave(): void {
   back?.focus();
 }
 
-async function save(mode: "replace" | "new"): Promise<void> {
+/**
+ * The picture as it will be saved: the loaded picture cut to its crop, at the shown size, with every item
+ * and the hiding (blocks scaled to the loaded picture). The one way Save, its preview and Download make
+ * their pixels, so none of them can differ from the others or from the screen.
+ */
+function asSaved(from: ImageBitmap): HTMLCanvasElement {
+  return flatten(from, W, H, items, env, crop).canvas as HTMLCanvasElement;
+}
+
+async function save(mode: "replace" | "new", fmt: Choice): Promise<void> {
   if (busy || base === null || item === null) return;
   busy = true;
   say(TEXT.saving);
@@ -986,9 +1016,8 @@ async function save(mode: "replace" | "new"): Promise<void> {
     next = null;
   };
   try {
-    const surface = flatten(base, W, H, items, env, crop);
-    const sent = surface.canvas as HTMLCanvasElement;
-    const encoded = await encode(sent, maxBytesFor(opened.access, limits()));
+    const sent = asSaved(base);
+    const encoded = await encode(sent, maxBytesFor(opened.access, limits()), formatEncodings(fmt.format, fmt.quality));
     if (encoded === "failed") return finish(MAKE_FAILED.failed);
     if (encoded === "too_large") return finish(mode === "new" && opened.access !== "public" ? NEW_RESTRICTED_TOO_LARGE.replace("{mb}", String(Math.floor(limits().restricted / 1_000_000))) : MAKE_FAILED.too_large);
     made = encoded;
@@ -1094,6 +1123,50 @@ async function save(mode: "replace" | "new"): Promise<void> {
   else refresh();
 }
 
+/** The page's own hand-over: a link with the download attribute, never added to the page, clicked once. */
+const browserDownload: DownloadEnv = {
+  createUrl: (blob) => URL.createObjectURL(blob),
+  revokeUrl: (url) => URL.revokeObjectURL(url),
+  click(url, name) {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+  },
+  later: (fn, ms) => void window.setTimeout(fn, ms),
+};
+
+/**
+ * "Download image": the picture flattened exactly as a save makes it (the same renderer, the hidden
+ * parts destroyed, its true size), in the chosen format, handed to the browser as a file named after
+ * the image's title. No request of any kind, and nothing on the site or the page changes: the edits
+ * stay, still unsaved, and it works whatever the image on the site is now (these are the user's own
+ * pixels). Refused while a save runs; it holds the page for its own moment (busy), so no save starts
+ * while it encodes. Its result is said in the toast; the status line shows what it showed before.
+ */
+async function download(chosen: Choice): Promise<void> {
+  if (busy || base === null || item === null) return;
+  busy = true;
+  // The status line says "Saving…" while the file is made, then shows again what it showed before.
+  const before = msg;
+  say(TEXT.saving);
+  const title = item.title;
+  let line: string = MAKE_FAILED.failed;
+  try {
+    const sent = asSaved(base);
+    const e = downloadEncoding(chosen.format, chosen.quality);
+    const mime = mimeOf(e);
+    const b = await blobOf(e.type === "jpg" ? onWhiteOf(sent) : sent, mime, e.quality);
+    if (b !== null && b.type === mime && b.size > 0 && handOver(b, downloadName(title, mime), browserDownload)) line = TEXT.downloaded;
+  } catch {
+    // Said below: the browser could not make the file, and nothing was changed.
+  }
+  busy = false;
+  msg = before;
+  refresh();
+  toast(line);
+}
+
 /**
  * The page cannot show the image's current version: the picture it holds is let go and the editor
  * closed with the page-level line, so no save can ever be made from a picture older than the image's
@@ -1168,8 +1241,11 @@ function wire(): void {
     if (b.classList.contains("ie-later")) return say(notYet(b.getAttribute("aria-label") ?? b.textContent ?? ""));
     if (b.dataset.save !== undefined) {
       const how = b.dataset.save;
+      // The Format row as chosen, read before the dialog closes; Cancel changes nothing.
+      const chosen = choice();
       closeSave();
-      if (how === "replace" || how === "new") void save(how);
+      if (how === "replace" || how === "new") void save(how, chosen);
+      else if (how === "download") void download(chosen);
       return;
     }
     // While a save runs, only the view changes (zoom, the panel): nothing that edits.
@@ -1205,12 +1281,15 @@ function wire(): void {
     else if (t.type === "checkbox" && t.classList.contains("ie-c-shadow")) setStyle({ shadow: t.checked });
     else if (t.classList.contains("ie-hide")) setHideMode(t.value as HideAs);
     else if (t.classList.contains("ie-zoom") && t.value !== "custom") setZoom(t.value === "fit" ? null : Number(t.value) / 100);
+    else if (t.name === "ie-fmt") showChoice(choice());
   });
+  // The quality's number follows the slider as it moves.
+  $("ie-quality").addEventListener("input", () => showChoice(choice()));
   $("ie-dialog").addEventListener("keydown", (e) => {
     if (e.key !== "Tab") return;
-    // Tab stays inside the dialog.
-    const f = all<HTMLButtonElement>("#ie-dialog button");
-    const i = f.indexOf(document.activeElement as HTMLButtonElement);
+    // Tab stays inside the dialog: the Format row (the checked radio, the slider while shown), then the buttons in their row.
+    const f = all<HTMLElement>("#ie-dialog button, #ie-dialog input[type=range], #ie-dialog input[type=radio]:checked").filter((el) => el.offsetParent !== null);
+    const i = f.indexOf(document.activeElement as HTMLElement);
     e.preventDefault();
     f[(i + (e.shiftKey ? f.length - 1 : 1)) % f.length].focus();
   });

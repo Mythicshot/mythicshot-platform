@@ -21,6 +21,7 @@ import { RAIL, type ToolId } from "../draw/tools.ts";
 import { normaliseHost, originOf, type Hosts } from "../hosts.ts";
 import { ANNOTATION_FONT_PATH, IMAGE_SCRIPT_PATH, IMAGE_STYLE_PATH } from "../image/assets.ts";
 import { icon } from "../image/icons.ts";
+import { QUALITY } from "../image/format.ts";
 import { TEXT, TOOL_HINT, TOOL_LABEL } from "../image/words.ts";
 import { escapeHtml } from "../signin/invite.ts";
 import { dashHtml } from "./shell.ts";
@@ -84,8 +85,17 @@ export const IMAGE_WORDS = {
   saveNew: "Save as a new image",
   // NEW, after review: beside the caution when something is hidden, for the other choice.
   dialogNew: "Save as a new image leaves the original as it is, at its link.",
-  keep: "Keep editing",
+  // Approved on 3 December (card I3): "Cancel" replaces "Keep editing"; the desktop's own word.
+  cancel: "Cancel",
   replace: "Replace this image",
+  // The desktop's Preferences › Output row, in the save dialog (mockup 2, approved on 3 December).
+  format: "Format",
+  png: "PNG",
+  jpeg: "JPEG",
+  quality: "quality",
+  // Approved on 3 December (card I3): the dialog's download button and its line.
+  download: "Download image",
+  dialogDownload: "Download image saves a copy on this computer. The image on the site stays as it is.",
   // The Settings page's lock line (src/dash/settings.ts).
   plans: "See the plans",
   // The dashboard's tab of the page this one is reached from (src/dash/shell.ts), as the document's title.
@@ -223,12 +233,19 @@ function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }): st
     <div class="ie-dialog" role="dialog" aria-modal="true" aria-labelledby="ie-dialog-title" aria-describedby="ie-dialog-text">
       <h2 id="ie-dialog-title">${w(W.dialogTitle)}</h2>
       <p id="ie-dialog-text">${w(W.dialogText)}</p>
+      <div class="ie-fmt">
+        <span class="ie-lbl" id="ie-fmt-label">${w(W.format)}</span>
+        <span class="ie-fmt-radios" role="radiogroup" aria-labelledby="ie-fmt-label"><label><input type="radio" name="ie-fmt" value="png"> ${w(W.png)}</label><label><input type="radio" name="ie-fmt" value="jpg"> ${w(W.jpeg)}</label></span>
+        <span class="ie-q" id="ie-q"><input type="range" id="ie-quality" min="${QUALITY.min}" max="${QUALITY.max}" step="1" value="${QUALITY.start}" aria-label="${w(W.quality)}"><output id="ie-quality-out" for="ie-quality"></output><span class="ie-lbl" aria-hidden="true">${w(W.quality)}</span></span>
+      </div>
       <p class="ie-caution" id="ie-dialog-caution"><span class="ie-cic">${icon("warning")}</span>${w(W.dialogCaution)}</p>
       <p id="ie-dialog-new">${w(W.dialogNew)}</p>
+      <p id="ie-dialog-download">${w(W.dialogDownload)}</p>
       <div class="ie-dlgrow">
-        <button type="button" class="ie-link" data-save="new">${w(W.saveNew)}</button>
+        <button type="button" class="ie-btn" data-save="new">${w(W.saveNew)}</button>
+        <button type="button" class="ie-btn ie-dlbtn" data-save="download"><span class="ie-cic">${icon("download")}</span>${w(W.download)}</button>
         <span class="ie-grow"></span>
-        <button type="button" class="ie-btn" data-save="keep">${w(W.keep)}</button>
+        <button type="button" class="ie-btn" data-save="cancel">${w(W.cancel)}</button>
         <button type="button" class="ie-btn ie-primary" data-save="replace">${w(W.replace)}</button>
       </div>
     </div>
@@ -253,7 +270,9 @@ export function imageEditorHtml(limits: { maxBytes: number; restrictedMaxBytes: 
  * addresses, and the annotation font by its own beside the dashboard's fonts. No worker, no media, no
  * blob: or data: address (the picture is decoded from the bytes the page read, never given to an
  * element by an address), requests only to the API. Never unsafe-inline or unsafe-eval, no other
- * origin, no frame, no form.
+ * origin, no frame, no form. The save dialog's "Download image" needs nothing more: it clicks a link
+ * with the download attribute to an object URL of the page's own bytes, which is no fetch, frame or
+ * element load, so no directive here governs it and none was widened for it.
  */
 export function imageEditorCsp(config: { hosts?: Hosts | null; siteHost?: string | null }): string {
   const hosts = config.hosts ?? null;

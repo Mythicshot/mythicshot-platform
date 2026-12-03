@@ -103,8 +103,8 @@ export function renderPicture(ctx: Ctx, base: CanvasImageSource, W: number, H: n
   }
 }
 
-/** The picture with its items drawn in, on a fresh canvas of its own: what Save sends. */
-export function flatten(base: CanvasImageSource, W: number, H: number, items: readonly Item[], env: RenderEnv, crop?: Crop): Surface {
+/** The picture cut to `crop` with its items drawn in, on a fresh canvas of its own: what Save and Download make (the crop is never left out). */
+export function flatten(base: CanvasImageSource, W: number, H: number, items: readonly Item[], env: RenderEnv, crop: Crop): Surface {
   const out = env.surface(W, H);
   renderPicture(out.ctx, base, W, H, items, env, new ShadowCache(), null, crop);
   return out;

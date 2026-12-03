@@ -2,6 +2,9 @@
 // (test/image-editor-rules.test.ts): which item it can edit, the size limit the new picture must keep,
 // the encodings tried (the tour editor's own list, src/editor/picture.ts), and the preview's size.
 import { encodings, type Encoding } from "../editor/picture.ts";
+import { qualityOf, type Format } from "./format.ts";
+
+export { QUALITY, formatOf, qualityOf, type Format } from "./format.ts";
 
 /** What the page reads of an item (GET /api/v1/media/{id}). */
 export type ItemView = { id: string; kind: string; content_type: string; title: string | null; access: string; stamped?: boolean; has_preview?: boolean; width: number; height: number; bytes: number; last_replace?: string | null };
@@ -25,6 +28,21 @@ export function maxBytesFor(access: string, limits: { max: number; restricted: n
 export const saveEncodings = (type: "png" | "jpg"): Encoding[] => encodings(type);
 
 export const mimeOf = (e: Encoding) => (e.type === "png" ? "image/png" : "image/jpeg");
+
+/**
+ * The encodings tried for a save in the chosen format, in order, the first within the site's limit
+ * taken. PNG: as before (lossless, then JPEG at falling quality). JPEG: the chosen quality first, then
+ * only the falling qualities below it, so a picture too large at the chosen quality is lowered as the
+ * fallback always lowered it, and one still too large at the lowest is refused with the existing line.
+ */
+export function formatEncodings(format: Format, quality: number): Encoding[] {
+  if (format === "png") return saveEncodings("png");
+  const q = qualityOf(String(quality)) / 100;
+  return [{ type: "jpg", quality: q }, ...saveEncodings("jpg").filter((e) => e.type === "jpg" && e.quality !== undefined && e.quality < q)];
+}
+
+/** A download's encoding: the chosen format alone, since no site limit applies to a file on this computer. */
+export const downloadEncoding = (format: Format, quality: number): Encoding => (format === "png" ? { type: "png" } : { type: "jpg", quality: qualityOf(String(quality)) / 100 });
 
 /** A preview's limits (PREVIEW_RULE, src/media.ts, which this browser code does not import; the tests hold them equal). */
 export const PREVIEW_MAX_SIDE = 512;
