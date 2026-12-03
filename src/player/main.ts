@@ -326,8 +326,8 @@ const FULL_SCREEN_LABEL = "Full screen";
 /**
  * The embedded header's end: "Open in a new tab", a real link to this page's own address (no
  * step, no query), and "Full screen", a button that toggles it, only where the browser and the
- * frame allow it (the snippet's allowfullscreen). Both after the Chapters button, so Tab goes
- * title, Chapters, Open in a new tab, Full screen.
+ * frame allow it (the snippet's allowfullscreen). Both after the Chapters button (a tour of two or
+ * more chapters), so Tab goes title, Chapters, Open in a new tab, Full screen.
  */
 function embedControls(): HTMLElement[] {
   const open = el("a", "dp-icon");
@@ -399,6 +399,13 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
   const endSet = obj(tour.end);
   const end = endSet ? { text: para(endSet.text, 200), primary: link(endSet.primary), secondary: link(endSet.secondary), replay: bool(endSet.replay, true) } : null;
   const chapters = tour.chapters;
+  /**
+   * Whether the tour has chapters to speak of: two or more, in what the page gave the player. A tour
+   * of one chapter (the owner, 2026-12-03) shows and offers nothing about chapters: no chapter name
+   * under the title, no Chapters button, menu, counter or dots, no "Watch a chapter again". Its
+   * links keep the one form, #chapter-1-step-N.
+   */
+  const many = chapters.length > 1;
   const chapterTitle = (c: number) => line(chapters[c]?.title, 200) || `Chapter ${c + 1}`;
 
   function imageUrl(key: unknown): string | null {
@@ -430,13 +437,14 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
   const head = el("header", "dp-head");
   const headText = el("div", "dp-head-text");
   const tourName = el("p", "dp-tour", title);
-  const chapterName = el("p", "dp-chapter");
-  headText.append(tourName, chapterName);
+  // The chapter's name under the title, and the Chapters button, only for a tour of two or more chapters.
+  const chapterName = many ? el("p", "dp-chapter") : null;
+  headText.append(tourName, ...(chapterName ? [chapterName] : []));
   const ctaEl = cta ? linkEl(cta, "dp-cta") : null;
-  const chaptersBtn = button("dp-chapters", "Chapters", () => act({ type: "menu" }, "menu"));
-  chaptersBtn.setAttribute("aria-label", "Chapters menu");
+  const chaptersBtn = many ? button("dp-chapters", "Chapters", () => act({ type: "menu" }, "menu")) : null;
+  chaptersBtn?.setAttribute("aria-label", "Chapters menu");
   // The workspace's logo first, before the title, so Tab goes logo, Chapters and the rest.
-  head.append(...(brand ? [brand] : []), headText, chaptersBtn, ...(embedded ? embedControls() : []));
+  head.append(...(brand ? [brand] : []), headText, ...(chaptersBtn ? [chaptersBtn] : []), ...(embedded ? embedControls() : []));
 
   const bodyEl = el("div", "dp-body");
 
@@ -493,9 +501,11 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
   const endActions = el("div", "dp-actions");
   if (end?.primary) endActions.append(linkEl(end.primary, "dp-btn"));
   if (end?.secondary) endActions.append(linkEl(end.secondary, "dp-ghost"));
-  if (end?.replay) endActions.append(button("dp-ghost", "Replay", () => act({ type: "replay" }, "open"), "Replay the tour"));
-  const watchAgain = button("dp-ghost", "Watch a chapter again", () => act({ type: "menu" }, "menu"));
-  endActions.append(watchAgain);
+  // A tour of one chapter has no "Watch a chapter again", so an end card that would have no button
+  // at all (Replay off and no links, or no end card set up) still offers Replay: never a dead end.
+  const replay = !!end?.replay || (!many && !end?.primary && !end?.secondary);
+  if (replay) endActions.append(button("dp-ghost", "Replay", () => act({ type: "replay" }, "open"), "Replay the tour"));
+  if (many) endActions.append(button("dp-ghost", "Watch a chapter again", () => act({ type: "menu" }, "menu")));
   endCard.append(endActions);
 
   const stage = el("div", "dp-stage");
@@ -558,7 +568,7 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
   const whereText = el("span", "dp-where-text");
   const dots = el("span", "dp-dots");
   dots.setAttribute("aria-hidden", "true");
-  for (let c = 0; c < chapters.length; c++) dots.append(el("span"));
+  if (many) for (let c = 0; c < chapters.length; c++) dots.append(el("span"));
   where.append(whereText, dots);
   const playBtn = button("dp-play", "Pause", () => togglePlay());
   playBtn.hidden = true;
@@ -629,11 +639,20 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
     const p = pictured();
     const st = p?.step;
     const ar = st && st.width > 0 && st.height > 0 ? st.width / st.height : 1.6;
-    const w = Math.max(embedded ? 64 : 160, Math.min(bodyEl.clientWidth - (embedded ? 2 * EMBED_CHROME.pad : 32), (window.innerHeight - (embedded ? embedChromePx(rows()) : 170)) * ar));
+    // On a page of its own the placeholder, as the picture (.dp-shot), leaves room for the lines outside the player.
+    const w = Math.max(embedded ? 64 : 160, Math.min(bodyEl.clientWidth - (embedded ? 2 * EMBED_CHROME.pad : 32), (window.innerHeight - (embedded ? embedChromePx(rows()) : Math.max(170, 138 + outsideLines()))) * ar));
     missing.style.width = Math.round(w) + "px";
     missing.style.height = Math.round(w / ar) + "px";
     missing.hidden = false;
     shot.hidden = true;
+  }
+  /** The height of the lines outside the player on its page (Back to dashboard, the shared line, the credit line). */
+  function outsideLines(): number {
+    const page = root.parentElement;
+    if (!page) return 0;
+    let h = 0;
+    for (const e of Array.from(page.children)) if (e !== root && e.tagName !== "SCRIPT") h += (e as HTMLElement).offsetHeight || 0;
+    return h;
   }
   function setImage(src: string | null): void {
     if (!src) {
@@ -1016,8 +1035,8 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
     }
 
     // Header and footer.
-    chapterName.textContent = sc.kind === "step" || sc.kind === "chapter-end" ? chapterTitle(sc.chapter) : "";
-    chaptersBtn.hidden = chapters.length < 2 || sc.kind === "menu" || sc.kind === "cover";
+    if (chapterName) chapterName.textContent = sc.kind === "step" || sc.kind === "chapter-end" ? chapterTitle(sc.chapter) : "";
+    if (chaptersBtn) chaptersBtn.hidden = sc.kind === "menu" || sc.kind === "cover";
     if (ctaEl) {
       ctaEl.hidden = !(sc.kind === "step" || sc.kind === "menu");
       const home = sc.kind === "menu" ? menu : frame;
@@ -1030,8 +1049,8 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
     }
     hint.hidden = sc.kind !== "step";
     const inChapter = sc.kind === "step" || sc.kind === "chapter-end";
-    where.hidden = !inChapter || chapters.length < 2;
-    if (inChapter) {
+    where.hidden = !inChapter || !many;
+    if (inChapter && many) {
       whereText.textContent = `Chapter ${sc.chapter + 1} of ${chapters.length}`;
       [...dots.children].forEach((d, k) => {
         d.className = k === sc.chapter ? "now" : state.seen[k] ? "seen" : "";
@@ -1102,7 +1121,7 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
   function stepWords(c: number, s: number): string[] {
     const st = chapters[c].steps[s];
     const info = stepCard(st);
-    const head = chapters.length > 1 ? `${chapterTitle(c)}, step ${s + 1} of ${chapters[c].steps.length}` : `Step ${s + 1} of ${chapters[c].steps.length}`;
+    const head = many ? `${chapterTitle(c)}, step ${s + 1} of ${chapters[c].steps.length}` : `Step ${s + 1} of ${chapters[c].steps.length}`;
     return [head, info.title, plain(info.body)];
   }
 
@@ -1182,7 +1201,7 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
     if (e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
     const sc = screen();
     if (e.key === "Escape") {
-      if (chapters.length > 1 && sc.kind !== "menu" && sc.kind !== "cover") {
+      if (many && sc.kind !== "menu" && sc.kind !== "cover") {
         e.preventDefault();
         act({ type: "menu" }, "menu");
       }

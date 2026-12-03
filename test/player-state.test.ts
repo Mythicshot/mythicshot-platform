@@ -127,6 +127,22 @@ describe("player state", () => {
     expect(done.seen).toEqual([true]);
   });
 
+  it("a tour of one chapter has no chapter menu: menu does nothing on a step, on the cover or on the end card, and replay starts it again", () => {
+    const one = copy({ chapters: [tour.chapters[1]] });
+    const onStep = start(one, "#chapter-1-step-2");
+    expect(run(one, onStep, "menu")).toEqual(onStep);
+    const cover = start(copy({ ...one, cover: { title: "Hello", body: "", button: "Start", logo: null } }));
+    expect(cover.screen).toEqual({ kind: "cover" });
+    expect(run(one, cover, "menu")).toEqual(cover);
+    const ended = run(one, start(one), "next", "next");
+    expect(ended.screen).toEqual({ kind: "end" });
+    expect(run(one, ended, "menu")).toEqual(ended);
+    expect(run(one, ended, "replay").screen).toEqual(step(0, 0));
+    // Two chapters keep their menu from the end card.
+    const both = run(tour, reduce(tour, start(tour), { type: "open", chapter: 0 }), "next", "next", "next");
+    expect(run(tour, both, "menu").screen).toEqual({ kind: "menu" });
+  });
+
   it("a hash of #chapter-2-step-3 starts on that step and #chapter-9 or #x is ignored", () => {
     const t = copy({ cover: { title: "Hello", body: "", button: "Start", logo: null } });
     t.chapters[1].steps.push({ ...t.chapters[1].steps[1], id: "st_000000000000000000000006" });
