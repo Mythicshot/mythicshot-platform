@@ -266,7 +266,14 @@ describe("the image editor's Save: replacing the image's file", () => {
     expect(fresh.commit.status).toBe(200);
     const wrong = await savePicture(deps, sa, mine.id, png(800, 500, 9000, 3), "image/png", undefined, { ifLastReplace: `med_${"0".repeat(24)}` });
     expect([wrong.commit.status, wrong.commit.json?.error]).toEqual([409, "changed"]);
-    // Without the field a commit is as before (existing API clients), and a malformed one is refused before anything changes.
+    // Without the field a commit is as before (existing API clients: other fields, or a body that is no JSON object, are ignored),
+    // and a malformed if_last_replace is refused before anything changes.
+    for (const body of ["not json", "[1]", JSON.stringify({ access: "public" }), "x".repeat(70_000)]) {
+      const r = await send(deps, "POST", `/api/v1/media/${wrong.rid}/commit`, { headers: { ...page(sa), "content-type": "application/json" }, body });
+      expect(r.status, body.slice(0, 20)).not.toBe(400);
+      expect(r.status, body.slice(0, 20)).not.toBe(413);
+      if (r.status === 200) break;
+    }
     const bad = await asPage(deps, sa, "POST", `/api/v1/media/${wrong.rid}/commit`, { if_last_replace: "nonsense" });
     expect([bad.status, bad.json?.error]).toEqual([400, "bad_request"]);
     const plain = await asPage(deps, sa, "POST", `/api/v1/media/${wrong.rid}/commit`);

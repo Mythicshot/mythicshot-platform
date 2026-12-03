@@ -128,7 +128,7 @@ function site(fault: Fault = {}) {
 const input = (mode: "replace" | "new", bytes = 2 * PART_SIZE + 123, access = "public"): UploadInput => ({
   mode,
   kind: "clip",
-  contentType: "video/mp4",
+  mime: "video/mp4",
   itemId: ITEM,
   title: "Timeline pop out, short",
   access,
@@ -319,7 +319,7 @@ describe("sending the image editor's new picture", () => {
   const image = (mode: "replace" | "new", preview: Blob | null, access = "public"): UploadInput => ({
     mode,
     kind: "image",
-    contentType: "image/png",
+    mime: "image/png",
     itemId: ITEM,
     title: "Customers table",
     access,

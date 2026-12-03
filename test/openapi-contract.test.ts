@@ -2244,7 +2244,8 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     expect((await api.call("PUT", `/api/v1/media/${later}/parts/0`, { token: a.token, body: png(64, 48, 3000, 2) as NonNullable<RequestInit["body"]> })).status).toBe(204);
     refused(await api.call("POST", `/api/v1/media/${later}/commit`, jsonOf(a.token, { if_last_replace: null })), 409, "changed");
     refused(await api.call("POST", `/api/v1/media/${later}/commit`, jsonOf(a.token, { if_last_replace: 7 })), 400, "bad_request");
-    refused(await api.call("POST", `/api/v1/media/${later}/commit`, jsonOf(a.token, { if_last_replace: null, pad: "x".repeat(2000) })), 413, "too_large");
+    // Other fields are ignored, as before the field existed: with the precondition they change nothing.
+    refused(await api.call("POST", `/api/v1/media/${later}/commit`, jsonOf(a.token, { if_last_replace: null, access: "public", pad: "x".repeat(2000) })), 409, "changed");
     expect((await api.call("POST", `/api/v1/media/${later}/commit`, jsonOf(a.token, { if_last_replace: rid }))).json).toMatchObject({ id, last_replace: later });
     expect((await replace(a.token, id, { ...image, stamped: true })).json).toMatchObject({ replaces: id, stamped: false });
 

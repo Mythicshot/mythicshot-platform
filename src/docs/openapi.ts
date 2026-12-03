@@ -702,7 +702,7 @@ function schemas(): Record<string, Schema> {
       steps: { type: "array", minItems: 1, maxItems: MAX_PUBLISH_STEPS, items: { type: "string", pattern: "^st_[0-9a-f]{24}$" }, description: "The ids of the chapter's steps to keep, in their new order, each once. A step of the chapter not listed is removed." },
     }),
     MediaCommitBody: input([], {
-      if_last_replace: { type: ["string", "null"], pattern: "^med_[0-9a-f]{24}$", description: "For a replace: the item's last_replace as read before the new file was made, null for an item never replaced. The replace is finished only while the item is still at that version; otherwise 409 changed and nothing is swapped. Left out, the replace is finished whatever was finished into the item meanwhile. Ignored for an item's own commit." },
+      if_last_replace: { type: ["string", "null"], pattern: "^med_[0-9a-f]{24}$", description: "For a replace: the item's last_replace as read before the new file was made, null for an item never replaced. The replace is finished only while the item is still at that version; otherwise 409 changed and nothing is swapped. Left out, the replace is finished whatever was finished into the item meanwhile. Ignored for an item's own commit. Other fields of the body are ignored." },
     }),
     PublishBody: input([], {
       publish_id: { type: ["string", "null"], pattern: "^pub_[0-9a-f]{24}$", description: "The publish_id of the previous answer, to continue that publish. Never together with access or viewers." },
@@ -2575,15 +2575,14 @@ function paths(): OpenApiDoc["paths"] {
         parameters: [mediaId],
         requestBody: {
           required: false,
-          description: "Empty, as before. For a replace, optionally if_last_replace: the item's last_replace as it was read before the new file was made (null for an item never replaced), so a file made from an older version never takes the place of a newer one.",
+          description: "Optional. For a replace, if_last_replace: the item's last_replace as it was read before the new file was made (null for an item never replaced), so a file made from an older version never takes the place of a newer one. Other fields are ignored, as is a body that is no JSON object.",
           content: json(ref("MediaCommitBody")),
         },
         responses: {
           "200": answer("The item is online; for a replace, the item it was finished into, with last_replace.", { oneOf: [ref("MediaCommitted"), ref("MediaReplaceCommitted")] }),
-          "400": refusal("The body is not empty and not {\"if_last_replace\": a replace's id or null}.", "bad_request"),
+          "400": refusal("if_last_replace is present but is neither a replace's id nor null.", "bad_request"),
           "401": UNAUTHORIZED,
           "404": noMedia(""),
-          "413": refusal("The body is over 1,024 bytes.", "too_large"),
           "409": refusal(
             `incomplete: a part has not been sent or is still being sent, the parts do not add up to the declared bytes, or the preview is still being sent; the detail says which. too_large_to_restrict (a replace only): the item was made restricted meanwhile and the new file has more than ${n(RESTRICTED_MAX_BYTES)} bytes; make the item public, or give the replace up. changed (a replace with if_last_replace only): the item's file was replaced since that version was read; read the item again, and give this replace up. Nothing changes.`,
             "incomplete",

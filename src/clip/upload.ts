@@ -22,7 +22,7 @@ export type UploadInput = {
   /** The item's kind: a clip (an MP4) or an image (a PNG or a JPEG). */
   kind: "clip" | "image";
   /** The new file's type, as POST /api/v1/media takes it. */
-  contentType: string;
+  mime: string;
   /** The item being edited. */
   itemId: string;
   title: string | null;
@@ -143,7 +143,7 @@ export async function upload(api: Api, input: UploadInput, opts: UploadOptions =
   }
 
   const bytes = input.file.size;
-  const file = { content_type: input.contentType, bytes, width: input.width, height: input.height, ...(input.durationMs === null ? {} : { duration_ms: Math.max(1, Math.round(input.durationMs)) }), stamped: input.stamped };
+  const file = { content_type: input.mime, bytes, width: input.width, height: input.height, ...(input.durationMs === null ? {} : { duration_ms: Math.max(1, Math.round(input.durationMs)) }), stamped: input.stamped };
   // A create is sent once and never again: a lost answer may have made a row, and a second send would
   // make another (each counts against the storage and the open replaces until it is swept). No answer,
   // or a failure of the server, is "unconfirmed": what happened is not known.
