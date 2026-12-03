@@ -164,7 +164,7 @@ describe("the image editor page: its words and its markup", () => {
     for (const [a, b] of [[">Save as a new image<", ">Keep editing<"], [">Keep editing<", ">Replace this image<"]]) expect(html.indexOf(a), `${a} before ${b}`).toBeLessThan(html.indexOf(b));
   });
 
-  it("has all seventeen tools in the rail, in the desktop's places and with its keys; the six of this slice work, the rest are dimmed and say Later", () => {
+  it("has all seventeen tools in the rail, in the desktop's places and with its keys; all but Picture work (slice 2), Picture is dimmed and says Later", () => {
     const buttons = doc.root.all().filter((e) => e.tagName === "button" && e.hasAttribute("data-tool"));
     expect(buttons.map((b) => b.getAttribute("data-tool"))).toEqual(TOOLS.map((t) => t.id));
     for (const b of buttons) {
@@ -177,7 +177,7 @@ describe("the image editor page: its words and its markup", () => {
         expect([b.getAttribute("title"), b.getAttribute("aria-disabled"), b.className.includes("ie-later")], tool.id).toEqual([TEXT.later, "true", true]);
       }
     }
-    expect(buttons.filter((b) => !b.className.includes("ie-later")).map((b) => b.getAttribute("data-tool"))).toEqual(["select", "arrow", "rect", "text", "step", "obfuscate"]);
+    expect(buttons.filter((b) => b.className.includes("ie-later")).map((b) => b.getAttribute("data-tool"))).toEqual(["picture"]);
     // The toolbar's buttons the desktop has and this slice does not, dimmed and saying Later.
     const later = doc.root.all().filter((e) => e.tagName === "button" && e.getAttribute("aria-disabled") === "true" && !e.hasAttribute("data-tool")).map((e) => e.getAttribute("aria-label") ?? e.textContent);
     // Out of the Tab order, still read by assistive technology (they keep their labels and say they are unavailable).

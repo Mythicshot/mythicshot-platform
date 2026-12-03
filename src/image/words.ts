@@ -25,12 +25,22 @@ export const TOOL_LABEL: Record<ToolId, string> = {
   crop: "Crop tool",
 };
 
-/** mockup: the line under a working tool's name in its tooltip; the others draw by a drag. */
+/** The line under a working tool's name in its tooltip (the desktop's tool_hint); a tool not listed draws by a drag (TEXT.dragHint). */
 export const TOOL_HINT: Partial<Record<ToolId, string>> = {
+  // mockup
   select: "Click an item to select it. Drag to move, drag a handle to resize, double-click text to edit.",
   text: "Click where the text goes, type, then Enter.",
   step: "Click to drop the next numbered step.",
   obfuscate: "Drag over anything private to pixelate or blur it.",
+  // The desktop's own hints for the tools of slice 2, new to the web.
+  freehand: "Draw with the mouse held down.",
+  circle: "Drag out a circle. It stays round.",
+  group: "Drag around an area to mark it as a group.",
+  cone: "Drag from the point of the cone to its wide end.",
+  slice: "Drag from the point of the slice to the middle of its curved edge.",
+  bubble: "Drag out the bubble, then type. Drag the tail handle to point it.",
+  highlight: "Drag over text to highlight it.",
+  crop: "Drag the area to keep, then Enter.",
 };
 
 export const TEXT = {

@@ -64,6 +64,9 @@ export const IMAGE_WORDS = {
   typeHint: "Type, then Enter",
   textKeys: "Enter done · Shift+Enter new line · Esc cancel",
   done: "Done",
+  // The desktop's own words for a crop frame's two buttons (editor_ui.rs), new to the web.
+  cropApply: "Apply crop (Enter)",
+  cropCancel: "Cancel (Esc)",
   closeProperties: "Close Properties",
   thisShape: "This shape",
   width: "Line width",
@@ -178,6 +181,7 @@ function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }): st
             <div class="ie-picwrap" id="ie-picwrap">
               <canvas class="ie-pic" id="ie-pic" role="img" aria-label="${w(W.picture)}" width="1" height="1" tabindex="-1"></canvas>
               <svg class="ie-chrome" id="ie-chrome" aria-hidden="true" focusable="false"></svg>
+              <div class="ie-cropbar" id="ie-cropbar" hidden><button type="button" class="ie-btn ie-small" id="ie-crop-apply" aria-keyshortcuts="Enter">${w(W.cropApply)}</button><button type="button" class="ie-btn ie-small" id="ie-crop-cancel" aria-keyshortcuts="Escape">${w(W.cropCancel)}</button></div>
               <div class="ie-textpop" id="ie-textpop" hidden>
                 <textarea id="ie-text-in" rows="2" placeholder="${w(W.typeHint)}" aria-label="${w(W.text)}"></textarea>
                 <div class="ie-hint"><span>${w(W.textKeys)}</span><button type="button" class="ie-btn ie-small" id="ie-text-done">${w(W.done)}</button></div>
