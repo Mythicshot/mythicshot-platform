@@ -1115,24 +1115,27 @@ type CommitPrecondition = { given: false } | { given: true; lastReplace: string 
 
 const changedSince = () => apiError(409, "changed", "the item's file was replaced since this version was read (if_last_replace); nothing was swapped. Read the item again, and give this replace up");
 
-/** The body of a commit: empty, or {"if_last_replace": "<a replace's id>" | null}. */
+/** How much of a commit's body is read for if_last_replace: far more than it needs. */
+const COMMIT_BODY_READ = 65_536;
+
+/**
+ * The body of a commit, read only for its optional if_last_replace. Before it the commit read no body
+ * at all, so everything else is ignored as it always was: an empty body, one that is no JSON object,
+ * any other field, and a body longer than COMMIT_BODY_READ (no client sends one; it is not read). Only
+ * if_last_replace, when present, is checked: a replace's id or null, else 400.
+ */
 async function readCommitBody(req: Request): Promise<CommitPrecondition | Response> {
-  const bad = () => apiError(400, "bad_request", 'the body must be empty or {"if_last_replace": "<last_replace as read from the item>" or null}');
-  const raw = await readCapped(req, 1024);
-  if (raw === "too_large") return apiError(413, "too_large", "the request is over 1024 bytes");
-  if (raw.byteLength === 0) return { given: false };
+  const raw = await readCapped(req, COMMIT_BODY_READ);
+  if (raw === "too_large" || raw.byteLength === 0) return { given: false };
   let body: unknown;
   try {
     body = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(raw));
   } catch {
-    return bad();
+    return { given: false };
   }
-  if (body === null || typeof body !== "object" || Array.isArray(body)) return bad();
-  const o = body as Record<string, unknown>;
-  if (Object.keys(o).some((k) => k !== "if_last_replace")) return bad();
-  if (!("if_last_replace" in o)) return { given: false };
-  const v = o.if_last_replace;
-  if (v !== null && (typeof v !== "string" || !ITEM_ID.test(v))) return bad();
+  if (body === null || typeof body !== "object" || Array.isArray(body) || !Object.hasOwn(body, "if_last_replace")) return { given: false };
+  const v = (body as { if_last_replace: unknown }).if_last_replace;
+  if (v !== null && (typeof v !== "string" || !ITEM_ID.test(v))) return apiError(400, "bad_request", "if_last_replace must be the item's last_replace as read (a replace's id) or null");
   return { given: true, lastReplace: v };
 }
 

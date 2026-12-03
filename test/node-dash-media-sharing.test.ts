@@ -178,8 +178,11 @@ for (const which of ["images", "gifs"] as Which[]) {
       const narrow = (row: FakeElement) => row.all().find((e) => e.className === "narrow-only")!.textContent;
       expect(rows(tab).map((r) => narrow(r).split(" · ").slice(-1)[0])).toEqual(["Anyone with the link", "4 people", "1 person", "Nobody yet", "Only me", "19 Nov", "19 Nov"]);
       // The preview and the name link to the item whatever its setting, restricted ones too (as Open did); then Copy link and More; More holds Sharing… then Delete.
-      expect(rows(tab).map((r) => r.all().filter((e) => (e.tagName === "button" || e.tagName === "a") && e.shown).map((e) => e.textContent))).toEqual(list.map((it) => ["", it.title, "Copy link", "More"]));
-      expect(rows(tab).map((r) => r.all().filter((e) => e.tagName === "a").map((a) => [a.className, view(a.getAttribute("href")), a.getAttribute("target"), a.getAttribute("rel"), a.getAttribute("tabindex"), a.getAttribute("aria-hidden")]))).toEqual(
+      // A PNG or JPEG image also has Edit, to the image editor (card I1), whatever its setting; a GIF clip has none (only an MP4 opens in the clip editor).
+      const edit = which === "images" ? ["Edit"] : [];
+      expect(rows(tab).map((r) => r.all().filter((e) => (e.tagName === "button" || e.tagName === "a") && e.shown).map((e) => e.textContent))).toEqual(list.map((it) => ["", it.title, "Copy link", ...edit, "More"]));
+      expect(rows(tab).map((r) => r.all().filter((e) => e.tagName === "a" && e.textContent === "Edit").map((a) => a.getAttribute("href")))).toEqual(list.map((it) => (which === "images" ? [`/images/${it.id}/edit`] : [])));
+      expect(rows(tab).map((r) => r.all().filter((e) => e.tagName === "a" && e.textContent !== "Edit").map((a) => [a.className, view(a.getAttribute("href")), a.getAttribute("target"), a.getAttribute("rel"), a.getAttribute("tabindex"), a.getAttribute("aria-hidden")]))).toEqual(
         list.map((it) => [
           ["thumb-link", it.link, "_blank", "noopener noreferrer", "-1", "true"],
           ["t-link", it.link, "_blank", "noopener noreferrer", null, null],
@@ -189,6 +192,15 @@ for (const which of ["images", "gifs"] as Which[]) {
       expect(tab.$("media-gate").shown).toBe(true);
       expect(tab.$("media-gate").textContent).toBe(S.gate);
       expect(tab.$("media-hint").textContent).toBe(P.hint);
+    });
+
+    it("has Edit only on what an editor opens: a PNG or JPEG image, an MP4 clip; never another type", async () => {
+      const types = which === "images" ? ["image/png", "image/jpeg", "image/gif", "image/webp"] : ["video/mp4", "image/gif"];
+      const list = types.map((t, i) => item(which, "med_" + String(i + 1).repeat(24), { title: t, content_type: t }));
+      const tab = openMedia(which, standard(which, { [`GET ${listPath(which)}`]: listed(list) }));
+      await tab.settle();
+      const editable = which === "images" ? ["image/png", "image/jpeg"] : ["video/mp4"];
+      expect(rows(tab).map((r) => r.all().some((e) => e.tagName === "a" && e.textContent === "Edit"))).toEqual(types.map((t) => editable.includes(t)));
     });
 
     it("shows no line about restricted items when every one is public", async () => {

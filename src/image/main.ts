@@ -861,7 +861,7 @@ async function save(mode: "replace" | "new"): Promise<void> {
     const chosen = access;
     result = await upload(
       api,
-      { mode, kind: "image", contentType: made.mime, itemId: opened.id, title, access, stamped: opened.stamped === true, file: made.blob, preview, width: W, height: H, durationMs: null, ifLastReplace: opened.last_replace ?? null },
+      { mode, kind: "image", mime: made.mime, itemId: opened.id, title, access, stamped: opened.stamped === true, file: made.blob, preview, width: W, height: H, durationMs: null, ifLastReplace: opened.last_replace ?? null },
       {
         created: (rid) => leftover.created(rid),
         committing: () => leftover.done(),

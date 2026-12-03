@@ -266,6 +266,7 @@ export const CODE_MEANINGS: Readonly<Record<string, string>> = {
   cannot_restrict: "The site cannot send mail, so nobody could get a link to view a restricted tour, image or clip: a public one cannot be made people or me there. One that is restricted already stays so, and can still move between people and me.",
   too_large_to_restrict: "The shared item, or the new file of a restricted item's replace, is larger than a restricted item may be on this site (70,000,000 bytes with the default part size). The item stays as it was.",
   too_many_replaces: "The item already has three replaces of its file open; finish or delete one of them, then start the next. Nothing was made.",
+  changed: "The item's file was replaced since the version named in if_last_replace was read. Nothing was changed; read the item again.",
   replace_unavailable: "This server cannot replace an item's file until its database is upgraded; nothing was made. Try again later.",
   already_published: "The tour has been published before (also if it was unpublished since), so who may view it is changed in the dashboard only; publish without access and viewers. Nothing was changed.",
   access_already_set: "Who may view the tour was set in the dashboard: a first publish may then state only the setting it has, without a list, and that setting must still be the tour's while the publish starts. Publish without access and viewers, or change it in the dashboard. Nothing was changed.",

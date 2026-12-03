@@ -681,7 +681,7 @@ async function make(mode: "replace" | "new"): Promise<void> {
   }
   const result = await upload(
     api,
-    { mode, kind: "clip", contentType: "video/mp4", itemId: source.id, title, access, stamped: source.stamped === true, file: new Blob([made.mp4], { type: "video/mp4" }), ifLastReplace: source.last_replace ?? null, preview: new Blob([made.preview], { type: "image/jpeg" }), width: made.width, height: made.height, durationMs: made.durationMs },
+    { mode, kind: "clip", mime: "video/mp4", itemId: source.id, title, access, stamped: source.stamped === true, file: new Blob([made.mp4], { type: "video/mp4" }), ifLastReplace: source.last_replace ?? null, preview: new Blob([made.preview], { type: "image/jpeg" }), width: made.width, height: made.height, durationMs: made.durationMs },
     {
       cancelled: () => cancelAsked,
       created: (rid) => (createdId = rid),
