@@ -1131,68 +1131,64 @@ function holds(bytes: Uint8Array, name: Uint8Array): boolean {
 }
 
 /**
- * The body of a commit, up to COMMIT_BODY_READ bytes; past that, only whether the rest names
- * if_last_replace (read to its end in small pieces, nothing of it kept but the last few bytes).
+ * The body of a commit, up to COMMIT_BODY_READ bytes. A longer body is read no further than that plus
+ * the few bytes that finish a name begun inside it, then the rest is cancelled unread, as every route
+ * caps what it reads: of an over-long body only whether those bytes name if_last_replace is kept.
  */
-async function readCommitBytes(req: Request): Promise<{ raw: Uint8Array } | { over: true; names: boolean }> {
+export async function readCommitBytes(req: Request): Promise<{ raw: Uint8Array } | { over: true; names: boolean }> {
   if (req.body === null) return { raw: new Uint8Array(0) };
+  const most = COMMIT_BODY_READ + PRECONDITION_NAME.length - 1;
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  let tail = new Uint8Array(0);
-  let over = false;
-  let names = false;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    if (!over) {
-      total += value.byteLength;
-      if (total <= COMMIT_BODY_READ) {
-        chunks.push(value);
-        continue;
-      }
-      over = true;
-      // What was kept so far is searched with this piece.
-      const all = new Uint8Array(total);
-      let at = 0;
-      for (const c of [...chunks, value]) {
-        all.set(c, at);
-        at += c.byteLength;
-      }
-      chunks.length = 0;
-      names = holds(all, PRECONDITION_NAME);
-      tail = all.slice(Math.max(0, all.length - PRECONDITION_NAME.length + 1));
-    } else if (!names) {
-      const joined = new Uint8Array(tail.length + value.byteLength);
-      joined.set(tail);
-      joined.set(value, tail.length);
-      names = holds(joined, PRECONDITION_NAME);
-      tail = joined.slice(Math.max(0, joined.length - PRECONDITION_NAME.length + 1));
-    }
-    if (names) {
-      await reader.cancel().catch(() => {});
-      break;
-    }
+    chunks.push(value);
+    total += value.byteLength;
+    if (total > COMMIT_BODY_READ) break;
   }
-  if (over) return { over: true, names };
-  const raw = new Uint8Array(total);
+  const kept = new Uint8Array(Math.min(total, most));
   let at = 0;
   for (const c of chunks) {
-    raw.set(c, at);
-    at += c.byteLength;
+    if (at >= kept.length) break;
+    const part = c.subarray(0, kept.length - at);
+    kept.set(part, at);
+    at += part.byteLength;
   }
-  return { raw };
+  if (total <= COMMIT_BODY_READ) return { raw: kept };
+  // Over the cap: more of a name begun inside the cap may still be on its way; read only what finishes it.
+  let have = total;
+  let extra = kept;
+  if (have < most) {
+    const tail: Uint8Array[] = [kept];
+    while (have < most) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      tail.push(value.subarray(0, most - have));
+      have += Math.min(value.byteLength, most - have);
+    }
+    extra = new Uint8Array(have);
+    let k = 0;
+    for (const c of tail) {
+      extra.set(c, k);
+      k += c.byteLength;
+    }
+  }
+  await reader.cancel().catch(() => {});
+  return { over: true, names: holds(extra, PRECONDITION_NAME) };
 }
 
-const UNREADABLE_PRECONDITION = "the body names if_last_replace but is not a JSON object of at most 65536 bytes; send {\"if_last_replace\": <the item's last_replace or null>}";
+const UNREADABLE_PRECONDITION = "the body names if_last_replace within its first 65536 bytes but is not a JSON object of at most 65536 bytes; send {\"if_last_replace\": <the item's last_replace or null>}";
 
 /**
  * The body of a commit, read only for its optional if_last_replace. Before it the commit read no body
  * at all, so a body that does not name that field is ignored as it always was: an empty body, one that
- * is no JSON object, any other field, a body of any length. A body that names it is honoured or
- * refused, never dropped: if_last_replace must be a replace's id or null, in a JSON object of at most
- * COMMIT_BODY_READ bytes, else 400 before anything changes. "Names" is the field's name in the body as
- * sent (in a body read as JSON, after its escapes).
+ * is no JSON object, any other field. Only the first COMMIT_BODY_READ bytes are looked at: a longer body
+ * that names the field there is refused, one that does not is ignored (what lies past the cap is never
+ * read). A body that names it is honoured or refused, never dropped: if_last_replace must be a replace's
+ * id or null, in a JSON object of at most COMMIT_BODY_READ bytes, else 400 before anything changes.
+ * "Names" is the field's name in the body as sent (in a body read as JSON, after its escapes).
  */
 async function readCommitBody(req: Request): Promise<CommitPrecondition | Response> {
   const read = await readCommitBytes(req);
