@@ -10,7 +10,12 @@
 
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
-body { background: var(--ground); color: var(--text); font: 15px/1.5 var(--font-sans); -webkit-text-size-adjust: 100%; }
+/* The page is a column: the line above the player (Back to dashboard), the player, and the lines under it (the
+   restricted page's line, the credit line). The player grows into the room they leave, so with them the page is
+   still the window's height, with no scrollbar of its own (a player a whole window tall would push the credit
+   line's 46 px below the edge). */
+body { display: flex; flex-direction: column; background: var(--ground); color: var(--text); font: 15px/1.5 var(--font-sans); -webkit-text-size-adjust: 100%; }
+#player { flex: 1 0 auto; display: flex; flex-direction: column; }
 [hidden] { display: none !important; }
 
 /* Before the script runs, or without it: the title and a plain message. */
@@ -19,12 +24,7 @@ body { background: var(--ground); color: var(--text); font: 15px/1.5 var(--font-
 .fallback p { margin: 0; color: var(--text-muted); }
 
 /* ---- Shell ---- */
-.dp {
-  --ease: cubic-bezier(.22, .8, .26, 1);
-  --ink: var(--text); --muted: var(--text-muted); --line: var(--border); --panel: var(--surface); --panel-2: var(--surface-raised);
-  min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column;
-  background: var(--backdrop, var(--ground)); color: var(--ink);
-}
+.dp { --ease: cubic-bezier(.22, .8, .26, 1); --ink: var(--text); --muted: var(--text-muted); --line: var(--border); --panel: var(--surface); --panel-2: var(--surface-raised); flex: 1 0 auto; display: flex; flex-direction: column; background: var(--backdrop, var(--ground)); color: var(--ink); }
 .dp[data-scheme="light"] { color-scheme: light; }
 .dp[data-scheme="dark"] { color-scheme: dark; }
 .dp :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

@@ -490,3 +490,49 @@ describe("the embedded look at small sizes (pure geometry)", () => {
     expect(hidden).toBeGreaterThan(0);
   });
 });
+
+describe("the tour page's height, with or without chapters (card P1)", () => {
+  const rule = (selector: string) => {
+    const m = new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{ ([^}]*) \\}`).exec(PLAYER_CSS);
+    if (m === null) throw new Error(`no rule ${selector}`);
+    return Object.fromEntries(m[1].split(/;\s*/).filter(Boolean).map((d) => [d.slice(0, d.indexOf(":")).trim(), d.slice(d.indexOf(":") + 1).trim()]));
+  };
+  const px = (v: string) => {
+    const m = /^(\d+(?:\.\d+)?)px$/.exec(v);
+    if (m === null) throw new Error(`not px: ${v}`);
+    return Number(m[1]);
+  };
+
+  it("the header is as tall without the chapter's name as with it: on its own page its least height holds both lines and the Chapters button, embedded it is a fixed height with the name left out", () => {
+    const head = rule(".dp-head");
+    const tour = rule(".dp-tour");
+    const chapter = rule(".dp-chapter");
+    const button = rule(".dp-chapters, .dp-play");
+    const lineH = Number(rule(".dp-head-text")["line-height"]);
+    const [padY] = head.padding.split(" ").map(px);
+    const twoLines = 2 * padY + px(tour["font-size"]) * lineH + px(chapter.margin.split(" ")[0]) + px(chapter["font-size"]) * lineH;
+    const withButton = 2 * padY + px(button["min-height"]);
+    expect(head["min-height"]).toBe("56px");
+    // Both lines (51 px) and the button (52 px) fit in the 56 px the header always takes, so the second line's going changes nothing.
+    expect(twoLines).toBeLessThanOrEqual(56);
+    expect(withButton).toBeLessThanOrEqual(56);
+    // Embedded: the header is EMBED_CHROME.head tall, and the chapter's name was never shown there.
+    expect(rule("html.dp-embed .dp-head").height).toBe("var(--dp-head-h)");
+    expect(rule("html.dp-embed .dp-chapter").display).toBe("none");
+    expect(EMBED_CHROME.head).toBe(40);
+  });
+
+  it("the page fills the window with the lines outside the player (the credit line, Back to dashboard, the restricted page's line) inside that height: the player grows into what they leave, never a whole window tall beside them", () => {
+    // The page is a column: the player's element and the player grow into the room the other lines leave.
+    expect(rule("body")).toMatchObject({ display: "flex", "flex-direction": "column" });
+    expect(rule("#player")).toMatchObject({ flex: "1 0 auto", display: "flex", "flex-direction": "column" });
+    const shell = rule(".dp");
+    expect(shell.flex).toBe("1 0 auto");
+    // No least height of a whole window, which put the credit line's 46 px below the window's edge.
+    expect(shell["min-height"]).toBeUndefined();
+    expect(PLAYER_CSS).not.toMatch(/\n\.dp \{[^}]*min-height: 100d?vh/);
+    // The embedded look keeps its own rules, which may shrink (1 1 auto) to the frame exactly.
+    expect(rule("html.dp-embed #player")).toMatchObject({ flex: "1 1 auto", "min-height": "0" });
+    expect(rule("html.dp-embed .dp")).toMatchObject({ flex: "1 1 auto", "min-height": "0" });
+  });
+});

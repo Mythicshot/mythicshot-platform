@@ -8,6 +8,7 @@ import type { PageTour } from "../page.ts";
 
 export type Screen =
   | { kind: "cover" }
+  /** The chapter menu: only a tour of two or more chapters has one (and an empty tour shows it, empty). */
   | { kind: "menu" }
   | { kind: "step"; chapter: number; step: number }
   | { kind: "chapter-end"; chapter: number }
@@ -147,7 +148,8 @@ export function reduce(tour: PageTour, s: State, a: Action): State {
     case "stop":
       return s.autoplay === "off" ? s : { ...s, autoplay: "off" };
     case "menu":
-      return chapters(tour).length > 0 ? { ...s, screen: { kind: "menu" } } : s;
+      // A tour of one chapter has no chapter menu (the owner, 2026-12-03): nothing opens it.
+      return chapters(tour).length > 1 ? { ...s, screen: { kind: "menu" } } : s;
     case "end":
       return allSeen(s) ? { ...s, screen: { kind: "end" } } : s;
     case "replay":
