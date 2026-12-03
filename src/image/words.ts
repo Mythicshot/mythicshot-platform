@@ -68,6 +68,8 @@ export const TEXT = {
   saving: "Saving…",
   replaced: "The image is replaced.",
   savedNew: "Saved as a new image.",
+  // Approved on 3 December (card I3): the result of the save dialog's Download image.
+  downloaded: "Downloaded a copy. The image on the site stays as it is.",
   // NEW: a picture larger than this browser can hold in its canvases while editing (or no canvas at all).
   tooLarge: "This image is too large to edit in this browser.",
   // NEW: the replace was saved, but reading the image back for the editor failed.

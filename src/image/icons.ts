@@ -79,6 +79,8 @@ const ICONS: Record<string, string> = {
   shadow: '<rect x="25" y="25" width="75" height="75" rx="9" fill="rgba(0,0,0,.78)" stroke="none"/><rect width="75" height="75" rx="9"/>',
   close: '<path d="M12 12L88 88M88 12L12 88"/>',
   warning: `<path d="M50 6L96 90H4Z"/><path d="M50 36V60"/><circle cx="50" cy="75" r="6.5" ${F}/>`,
+  // The save dialog's Download image (card I3), the approved mockup's own path.
+  download: '<path d="M5 55V95H95V55M50 5V70M25 45L50 70L75 45"/>',
 };
 
 /** An icon's SVG markup by name: hidden from a screen reader (its button carries the label). */
