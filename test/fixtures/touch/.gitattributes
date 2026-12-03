@@ -1,0 +1,2 @@
+# Raw RGBA pictures: bytes, never text (no line-ending changes, no diffs).
+*.rgba binary

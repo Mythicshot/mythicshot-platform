@@ -1,0 +1,1266 @@
+{
+ "about": "Touch-up engine fixtures (src/touch/SPEC.md). Inputs and expected patches are raw RGBA, 8 bits per channel, rows top to bottom, no header; sizes are here. Regenerate with: node scripts/touch-fixtures.ts",
+ "erase": [
+  {
+   "name": "flat",
+   "what": "a blob on a flat page colour",
+   "input": "inputs/flat.rgba",
+   "width": 40,
+   "height": 30,
+   "box": {
+    "x": 14,
+    "y": 10,
+    "w": 12,
+    "h": 9
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/flat.lines.rgba",
+     "patch": {
+      "x": 12,
+      "y": 8,
+      "w": 16,
+      "h": 13
+     },
+     "maxError": 0,
+     "meanErrorMilli": 0
+    },
+    {
+     "mode": "smooth",
+     "expected": "expected/flat.smooth.rgba",
+     "patch": {
+      "x": 12,
+      "y": 8,
+      "w": 16,
+      "h": 13
+     },
+     "maxError": 0,
+     "meanErrorMilli": 0
+    }
+   ]
+  },
+  {
+   "name": "gradient-exact",
+   "what": "a blob on a gradient that is exactly linear in integers",
+   "input": "inputs/gradient-exact.rgba",
+   "width": 48,
+   "height": 36,
+   "box": {
+    "x": 17,
+    "y": 12,
+    "w": 14,
+    "h": 11
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/gradient-exact.lines.rgba",
+     "patch": {
+      "x": 15,
+      "y": 10,
+      "w": 18,
+      "h": 15
+     },
+     "maxError": 0,
+     "meanErrorMilli": 0
+    },
+    {
+     "mode": "smooth",
+     "expected": "expected/gradient-exact.smooth.rgba",
+     "patch": {
+      "x": 15,
+      "y": 10,
+      "w": 18,
+      "h": 15
+     },
+     "maxError": 0,
+     "meanErrorMilli": 0
+    }
+   ]
+  },
+  {
+   "name": "gradient-soft",
+   "what": "a large gap on a soft two-way gradient (rounded, so not exactly linear)",
+   "input": "inputs/gradient-soft.rgba",
+   "width": 64,
+   "height": 40,
+   "box": {
+    "x": 18,
+    "y": 8,
+    "w": 28,
+    "h": 22
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/gradient-soft.lines.rgba",
+     "patch": {
+      "x": 16,
+      "y": 6,
+      "w": 32,
+      "h": 26
+     },
+     "maxError": 1,
+     "meanErrorMilli": 15
+    },
+    {
+     "mode": "smooth",
+     "expected": "expected/gradient-soft.smooth.rgba",
+     "patch": {
+      "x": 16,
+      "y": 6,
+      "w": 32,
+      "h": 26
+     },
+     "maxError": 1,
+     "meanErrorMilli": 86
+    }
+   ]
+  },
+  {
+   "name": "table-rows",
+   "what": "a tall box over three rows of a table; two 1-px row lines cross it",
+   "input": "inputs/table-rows.rgba",
+   "width": 56,
+   "height": 48,
+   "box": {
+    "x": 10,
+    "y": 9,
+    "w": 22,
+    "h": 31
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/table-rows.lines.rgba",
+     "patch": {
+      "x": 8,
+      "y": 7,
+      "w": 26,
+      "h": 35
+     },
+     "maxError": 0,
+     "meanErrorMilli": 0
+    },
+    {
+     "mode": "smooth",
+     "expected": "expected/table-rows.smooth.rgba",
+     "patch": {
+      "x": 8,
+      "y": 7,
+      "w": 26,
+      "h": 35
+     },
+     "maxError": 27,
+     "meanErrorMilli": 4564
+    }
+   ]
+  },
+  {
+   "name": "card-edge",
+   "what": "a badge on the top edge of a white card over a gradient",
+   "input": "inputs/card-edge.rgba",
+   "width": 56,
+   "height": 40,
+   "box": {
+    "x": 22,
+    "y": 7,
+    "w": 12,
+    "h": 12
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/card-edge.lines.rgba",
+     "patch": {
+      "x": 20,
+      "y": 5,
+      "w": 16,
+      "h": 16
+     },
+     "maxError": 1,
+     "meanErrorMilli": 18
+    }
+   ]
+  },
+  {
+   "name": "boundary-h",
+   "what": "a blob across a horizontal two-colour boundary",
+   "input": "inputs/boundary-h.rgba",
+   "width": 48,
+   "height": 40,
+   "box": {
+    "x": 16,
+    "y": 13,
+    "w": 14,
+    "h": 13
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/boundary-h.lines.rgba",
+     "patch": {
+      "x": 14,
+      "y": 11,
+      "w": 18,
+      "h": 17
+     },
+     "maxError": 0,
+     "meanErrorMilli": 0
+    }
+   ]
+  },
+  {
+   "name": "boundary-v",
+   "what": "a pointer across a vertical two-colour boundary (a sidebar's edge)",
+   "input": "inputs/boundary-v.rgba",
+   "width": 48,
+   "height": 40,
+   "box": {
+    "x": 16,
+    "y": 12,
+    "w": 12,
+    "h": 15
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/boundary-v.lines.rgba",
+     "patch": {
+      "x": 14,
+      "y": 10,
+      "w": 16,
+      "h": 19
+     },
+     "maxError": 0,
+     "meanErrorMilli": 0
+    }
+   ]
+  },
+  {
+   "name": "line-crossing",
+   "what": "a blob over the crossing of a horizontal and a vertical 1-px line",
+   "input": "inputs/line-crossing.rgba",
+   "width": 48,
+   "height": 40,
+   "box": {
+    "x": 16,
+    "y": 12,
+    "w": 14,
+    "h": 14
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/line-crossing.lines.rgba",
+     "patch": {
+      "x": 14,
+      "y": 10,
+      "w": 18,
+      "h": 18
+     },
+     "maxError": 0,
+     "meanErrorMilli": 0
+    },
+    {
+     "mode": "smooth",
+     "expected": "expected/line-crossing.smooth.rgba",
+     "patch": {
+      "x": 14,
+      "y": 10,
+      "w": 18,
+      "h": 18
+     },
+     "maxError": 78,
+     "meanErrorMilli": 8526
+    }
+   ]
+  },
+  {
+   "name": "rounded-corner",
+   "what": "a blob over the rounded top-left corner of a filled shape",
+   "input": "inputs/rounded-corner.rgba",
+   "width": 48,
+   "height": 40,
+   "box": {
+    "x": 6,
+    "y": 4,
+    "w": 14,
+    "h": 13
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/rounded-corner.lines.rgba",
+     "patch": {
+      "x": 4,
+      "y": 2,
+      "w": 18,
+      "h": 17
+     },
+     "maxError": 138,
+     "meanErrorMilli": 12521
+    },
+    {
+     "mode": "smooth",
+     "expected": "expected/rounded-corner.smooth.rgba",
+     "patch": {
+      "x": 4,
+      "y": 2,
+      "w": 18,
+      "h": 17
+     },
+     "maxError": 99,
+     "meanErrorMilli": 15475
+    }
+   ]
+  },
+  {
+   "name": "noise",
+   "what": "a blob on a busy, photo-like noise",
+   "input": "inputs/noise.rgba",
+   "width": 48,
+   "height": 40,
+   "box": {
+    "x": 16,
+    "y": 12,
+    "w": 14,
+    "h": 12
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/noise.lines.rgba",
+     "patch": {
+      "x": 14,
+      "y": 10,
+      "w": 18,
+      "h": 16
+     },
+     "maxError": 80,
+     "meanErrorMilli": 13609
+    },
+    {
+     "mode": "smooth",
+     "expected": "expected/noise.smooth.rgba",
+     "patch": {
+      "x": 14,
+      "y": 10,
+      "w": 18,
+      "h": 16
+     },
+     "maxError": 80,
+     "meanErrorMilli": 13609
+    }
+   ]
+  },
+  {
+   "name": "edge-right",
+   "what": "a box crossing the right and bottom edges",
+   "input": "inputs/edge-right.rgba",
+   "width": 40,
+   "height": 30,
+   "box": {
+    "x": 30,
+    "y": 21,
+    "w": 14,
+    "h": 12
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/edge-right.lines.rgba",
+     "patch": {
+      "x": 28,
+      "y": 19,
+      "w": 12,
+      "h": 11
+     },
+     "maxError": 40,
+     "meanErrorMilli": 6136
+    },
+    {
+     "mode": "smooth",
+     "expected": "expected/edge-right.smooth.rgba",
+     "patch": {
+      "x": 28,
+      "y": 19,
+      "w": 12,
+      "h": 11
+     },
+     "maxError": 22,
+     "meanErrorMilli": 3254
+    }
+   ]
+  },
+  {
+   "name": "edge-left",
+   "what": "a box with a negative left and top, crossing both edges",
+   "input": "inputs/edge-left.rgba",
+   "width": 40,
+   "height": 30,
+   "box": {
+    "x": -5,
+    "y": -4,
+    "w": 12,
+    "h": 10
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/edge-left.lines.rgba",
+     "patch": {
+      "x": 0,
+      "y": 0,
+      "w": 9,
+      "h": 8
+     },
+     "maxError": 32,
+     "meanErrorMilli": 5108
+    },
+    {
+     "mode": "smooth",
+     "expected": "expected/edge-left.smooth.rgba",
+     "patch": {
+      "x": 0,
+      "y": 0,
+      "w": 9,
+      "h": 8
+     },
+     "maxError": 16,
+     "meanErrorMilli": 2469
+    }
+   ]
+  },
+  {
+   "name": "one-pixel",
+   "what": "a 1-pixel box on a 1-px line",
+   "input": "inputs/one-pixel.rgba",
+   "width": 20,
+   "height": 16,
+   "box": {
+    "x": 9,
+    "y": 8,
+    "w": 1,
+    "h": 1
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/one-pixel.lines.rgba",
+     "patch": {
+      "x": 7,
+      "y": 6,
+      "w": 5,
+      "h": 5
+     },
+     "maxError": 0,
+     "meanErrorMilli": 0
+    },
+    {
+     "mode": "smooth",
+     "expected": "expected/one-pixel.smooth.rgba",
+     "patch": {
+      "x": 7,
+      "y": 6,
+      "w": 5,
+      "h": 5
+     },
+     "maxError": 16,
+     "meanErrorMilli": 2430
+    }
+   ]
+  },
+  {
+   "name": "whole",
+   "what": "a box covering the whole picture: nothing known around it",
+   "input": "inputs/whole.rgba",
+   "width": 12,
+   "height": 10,
+   "box": {
+    "x": -1,
+    "y": -1,
+    "w": 14,
+    "h": 12
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/whole.lines.rgba",
+     "patch": {
+      "x": 0,
+      "y": 0,
+      "w": 12,
+      "h": 10
+     },
+     "maxError": 255,
+     "meanErrorMilli": 249250
+    },
+    {
+     "mode": "smooth",
+     "expected": "expected/whole.smooth.rgba",
+     "patch": {
+      "x": 0,
+      "y": 0,
+      "w": 12,
+      "h": 10
+     },
+     "maxError": 255,
+     "meanErrorMilli": 249250
+    }
+   ]
+  },
+  {
+   "name": "transparent",
+   "what": "an opaque blob on a fully transparent picture",
+   "input": "inputs/transparent.rgba",
+   "width": 32,
+   "height": 24,
+   "box": {
+    "x": 10,
+    "y": 7,
+    "w": 11,
+    "h": 9
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/transparent.lines.rgba",
+     "patch": {
+      "x": 8,
+      "y": 5,
+      "w": 15,
+      "h": 13
+     },
+     "maxError": 0,
+     "meanErrorMilli": 0
+    },
+    {
+     "mode": "smooth",
+     "expected": "expected/transparent.smooth.rgba",
+     "patch": {
+      "x": 8,
+      "y": 5,
+      "w": 15,
+      "h": 13
+     },
+     "maxError": 0,
+     "meanErrorMilli": 0
+    }
+   ]
+  },
+  {
+   "name": "half-alpha",
+   "what": "a blob on a flat colour at half opacity",
+   "input": "inputs/half-alpha.rgba",
+   "width": 32,
+   "height": 24,
+   "box": {
+    "x": 10,
+    "y": 7,
+    "w": 11,
+    "h": 9
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/half-alpha.lines.rgba",
+     "patch": {
+      "x": 8,
+      "y": 5,
+      "w": 15,
+      "h": 13
+     },
+     "maxError": 0,
+     "meanErrorMilli": 0
+    },
+    {
+     "mode": "smooth",
+     "expected": "expected/half-alpha.smooth.rgba",
+     "patch": {
+      "x": 8,
+      "y": 5,
+      "w": 15,
+      "h": 13
+     },
+     "maxError": 0,
+     "meanErrorMilli": 0
+    }
+   ]
+  },
+  {
+   "name": "alpha-boundary",
+   "what": "a blob across the edge between opaque colour and transparency",
+   "input": "inputs/alpha-boundary.rgba",
+   "width": 40,
+   "height": 24,
+   "box": {
+    "x": 13,
+    "y": 7,
+    "w": 13,
+    "h": 10
+   },
+   "results": [
+    {
+     "mode": "lines",
+     "expected": "expected/alpha-boundary.lines.rgba",
+     "patch": {
+      "x": 11,
+      "y": 5,
+      "w": 17,
+      "h": 14
+     },
+     "maxError": 0,
+     "meanErrorMilli": 0
+    },
+    {
+     "mode": "smooth",
+     "expected": "expected/alpha-boundary.smooth.rgba",
+     "patch": {
+      "x": 11,
+      "y": 5,
+      "w": 17,
+      "h": 14
+     },
+     "maxError": 200,
+     "meanErrorMilli": 54269
+    }
+   ]
+  }
+ ],
+ "text": [
+  {
+   "name": "dark-regular",
+   "what": "dark regular text on white, 16 px interface",
+   "input": "inputs/text-dark-regular.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 14,
+    "w": 60,
+    "h": 20
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 63,
+     "top": 18,
+     "baseline": 30,
+     "bottom": 30
+    },
+    "capHeight": 12,
+    "stroke": 1.18701171875,
+    "size": 16,
+    "bold": false
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 16,
+    "stroke": 1.25,
+    "bold": false,
+    "left": 12.25,
+    "right": 63.5,
+    "top": 18,
+    "baseline": 30,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "dark-bold",
+   "what": "dark bold text on white, 16 px interface",
+   "input": "inputs/text-dark-bold.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 14,
+    "w": 65,
+    "h": 20
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ],
+    "ink": {
+     "left": 12,
+     "right": 68,
+     "top": 18,
+     "baseline": 30,
+     "bottom": 30
+    },
+    "capHeight": 12,
+    "stroke": 2.254638671875,
+    "size": 16,
+    "bold": true
+   },
+   "truth": {
+    "capHeight": 12,
+    "size": 16,
+    "stroke": 2.5,
+    "bold": true,
+    "left": 12.25,
+    "right": 68.5,
+    "top": 18,
+    "baseline": 30,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     26,
+     32,
+     44
+    ]
+   }
+  },
+  {
+   "name": "light-regular",
+   "what": "light regular text on a dark bar, 18 px interface",
+   "input": "inputs/text-light-regular.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 12,
+    "w": 59,
+    "h": 22
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 12,
+     "right": 63,
+     "top": 16,
+     "baseline": 30,
+     "bottom": 30
+    },
+    "capHeight": 14,
+    "stroke": 1.352294921875,
+    "size": 18.5,
+    "bold": false
+   },
+   "truth": {
+    "capHeight": 13.5,
+    "size": 18,
+    "stroke": 1.5,
+    "bold": false,
+    "left": 12.25,
+    "right": 62.75,
+    "top": 16.5,
+    "baseline": 30,
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ]
+   }
+  },
+  {
+   "name": "light-bold",
+   "what": "light bold text on a dark bar, 18 px interface",
+   "input": "inputs/text-light-bold.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 12,
+    "w": 65,
+    "h": 22
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ],
+    "ink": {
+     "left": 12,
+     "right": 69,
+     "top": 16,
+     "baseline": 30,
+     "bottom": 30
+    },
+    "capHeight": 14,
+    "stroke": 2.4052734375,
+    "size": 18.5,
+    "bold": true
+   },
+   "truth": {
+    "capHeight": 13.5,
+    "size": 18,
+    "stroke": 2.75,
+    "bold": true,
+    "left": 12.25,
+    "right": 69,
+    "top": 16.5,
+    "baseline": 30,
+    "background": [
+     31,
+     36,
+     51
+    ],
+    "textColour": [
+     245,
+     239,
+     224
+    ]
+   }
+  },
+  {
+   "name": "button-bold",
+   "what": "white bold label on a purple button, 17 px interface",
+   "input": "inputs/text-button-bold.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 13,
+    "w": 67,
+    "h": 21
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     109,
+     74,
+     232
+    ],
+    "textColour": [
+     255,
+     255,
+     255
+    ],
+    "ink": {
+     "left": 12,
+     "right": 71,
+     "top": 17,
+     "baseline": 30,
+     "bottom": 30
+    },
+    "capHeight": 13,
+    "stroke": 2.246826171875,
+    "size": 17.5,
+    "bold": true
+   },
+   "truth": {
+    "capHeight": 12.75,
+    "size": 17,
+    "stroke": 2.5,
+    "bold": true,
+    "left": 12.25,
+    "right": 71,
+    "top": 17.25,
+    "baseline": 30,
+    "background": [
+     109,
+     74,
+     232
+    ],
+    "textColour": [
+     255,
+     255,
+     255
+    ]
+   }
+  },
+  {
+   "name": "small",
+   "what": "small grey text, 12 px interface",
+   "input": "inputs/text-small.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 17,
+    "w": 43,
+    "h": 17
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     138,
+     148,
+     166
+    ],
+    "ink": {
+     "left": 12,
+     "right": 46,
+     "top": 21,
+     "baseline": 30,
+     "bottom": 30
+    },
+    "capHeight": 9,
+    "stroke": 0.872314453125,
+    "size": 12,
+    "bold": false
+   },
+   "truth": {
+    "capHeight": 9,
+    "size": 12,
+    "stroke": 1,
+    "bold": false,
+    "left": 12.25,
+    "right": 46.25,
+    "top": 21,
+    "baseline": 30,
+    "background": [
+     255,
+     255,
+     255
+    ],
+    "textColour": [
+     138,
+     148,
+     166
+    ]
+   }
+  },
+  {
+   "name": "serif-heading",
+   "what": "a dark serif heading on cream, 30 px",
+   "input": "inputs/text-serif-heading.rgba",
+   "width": 120,
+   "height": 52,
+   "box": {
+    "x": 8,
+    "y": 16,
+    "w": 81,
+    "h": 30
+   },
+   "typeface": "serif",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     251,
+     250,
+     247
+    ],
+    "textColour": [
+     27,
+     31,
+     42
+    ],
+    "ink": {
+     "left": 12,
+     "right": 85,
+     "top": 20,
+     "baseline": 42,
+     "bottom": 42
+    },
+    "capHeight": 22,
+    "stroke": 1.9208984375,
+    "size": 30,
+    "bold": false
+   },
+   "truth": {
+    "capHeight": 22,
+    "size": 30.136986301369863,
+    "stroke": 2,
+    "bold": false,
+    "left": 12.25,
+    "right": 84.75,
+    "top": 20,
+    "baseline": 42,
+    "background": [
+     251,
+     250,
+     247
+    ],
+    "textColour": [
+     27,
+     31,
+     42
+    ]
+   }
+  },
+  {
+   "name": "mono-regular",
+   "what": "monospace regular on pale grey, 20 px",
+   "input": "inputs/text-mono-regular.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 8,
+    "y": 12,
+    "w": 48,
+    "h": 22
+   },
+   "typeface": "mono",
+   "expected": {
+    "found": true,
+    "reason": "ok",
+    "background": [
+     243,
+     244,
+     247
+    ],
+    "textColour": [
+     45,
+     55,
+     72
+    ],
+    "ink": {
+     "left": 12,
+     "right": 52,
+     "top": 16,
+     "baseline": 30,
+     "bottom": 30
+    },
+    "capHeight": 14,
+    "stroke": 1.35302734375,
+    "size": 20,
+    "bold": false
+   },
+   "truth": {
+    "capHeight": 14,
+    "size": 20,
+    "stroke": 1.5,
+    "bold": false,
+    "left": 12.25,
+    "right": 52,
+    "top": 16,
+    "baseline": 30,
+    "background": [
+     243,
+     244,
+     247
+    ],
+    "textColour": [
+     45,
+     55,
+     72
+    ]
+   }
+  },
+  {
+   "name": "none-flat",
+   "what": "a flat area: no text",
+   "input": "inputs/text-none-flat.rgba",
+   "width": 60,
+   "height": 30,
+   "box": {
+    "x": 10,
+    "y": 8,
+    "w": 30,
+    "h": 14
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "flat",
+    "background": [
+     245,
+     247,
+     250
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "none-faint",
+   "what": "text 10 levels from its background: contrast too low",
+   "input": "inputs/text-none-faint.rgba",
+   "width": 80,
+   "height": 34,
+   "box": {
+    "x": 8,
+    "y": 8,
+    "w": 60,
+    "h": 20
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "low-contrast",
+    "background": [
+     200,
+     200,
+     200
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "none-tiny",
+   "what": "a 3 x 3 box",
+   "input": "inputs/text-none-tiny.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 20,
+    "y": 20,
+    "w": 3,
+    "h": 3
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "small",
+    "background": [
+     0,
+     0,
+     0
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  },
+  {
+   "name": "none-whole",
+   "what": "a box covering the whole picture: no ring around it",
+   "input": "inputs/text-none-whole.rgba",
+   "width": 96,
+   "height": 40,
+   "box": {
+    "x": 0,
+    "y": 0,
+    "w": 96,
+    "h": 40
+   },
+   "typeface": "interface",
+   "expected": {
+    "found": false,
+    "reason": "no-surroundings",
+    "background": [
+     0,
+     0,
+     0
+    ],
+    "textColour": [
+     0,
+     0,
+     0
+    ],
+    "ink": {
+     "left": 0,
+     "right": 0,
+     "top": 0,
+     "baseline": 0,
+     "bottom": 0
+    },
+    "capHeight": 0,
+    "stroke": 0,
+    "size": 0,
+    "bold": false
+   },
+   "truth": null
+  }
+ ]
+}
