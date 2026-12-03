@@ -14,8 +14,15 @@
 // stripes is left in the hidden part), and no address answers the old bytes. With chrome or edge it
 // also measures the layout at four widths and keeps a screenshot of each. Everything it writes is
 // under the OS temp folder, dp-i1-lab/e2e.
+//
+// The save dialog (card I3): its Format row starting at the image's type, Tab kept inside it in the
+// row's order, Cancel and Escape changing nothing, Download image saving a file (Chrome and Edge,
+// into a folder of its own in the OS temp folder, each file deleted by its exact name) whose pixels
+// are the screen's, hidden part destroyed, while the server sees no request at all and the page still
+// has its unsaved changes; a download while the page is stale on the site; a JPEG at a chosen quality
+// replacing the image at the same link; and the four buttons on one row at 1440 and 1024 pixels.
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -131,13 +138,37 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
     mkdirSync(OUT, { recursive: true });
     const report: Record<string, unknown> = { browser: BROWSER };
     const { deps } = await makeDeps();
-    const server = serve({ fetch: (req) => app.fetch(req), hostname: "127.0.0.1", port: 0 });
+    /** Every request the server received, in order: a download must add none. */
+    const requests: string[] = [];
+    const server = serve({
+      fetch: (req) => {
+        requests.push(`${req.method} ${new URL(req.url).pathname}`);
+        return app.fetch(req);
+      },
+      hostname: "127.0.0.1",
+      port: 0,
+    });
     await new Promise<void>((r) => server.once("listening", () => r()));
     const port = (server.address() as AddressInfo).port;
     const site = `http://localhost:${port}`;
     deps.config = { ...deps.config, siteHost: `localhost:${port}` };
     const app = createApp(deps);
     const page = await launch(BROWSER!);
+    /** The folder downloads go to (Chrome and Edge), and the files the test saw there, each deleted by its exact name. */
+    const downloads = page.allowDownloads !== undefined ? mkdtempSync(join(process.env.DP_TEST_REAL_TMPDIR ?? tmpdir(), "dp-i3-dl-")) : null;
+    const downloaded: string[] = [];
+    if (downloads !== null) await page.allowDownloads!(downloads);
+    /** Waits for the download of exactly `name` to finish, and answers its bytes. */
+    const fileNamed = async (name: string): Promise<Uint8Array> => {
+      const full = join(downloads!, name);
+      for (let i = 0; i < 200; i++) {
+        if (existsSync(full) && !readdirSync(downloads!).some((f) => f.endsWith(".crdownload") || f.endsWith(".tmp"))) break;
+        await wait(100);
+      }
+      expect(readdirSync(downloads!), "the download's file").toContain(name);
+      downloaded.push(name);
+      return new Uint8Array(readFileSync(full));
+    };
     try {
       await seedAccount(deps, { admin: true });
       const a = await seedAccount(deps);
@@ -262,9 +293,48 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       report.dialog = await ev(`({ open: !document.getElementById("ie-dialog").hidden, title: document.getElementById("ie-dialog-title").textContent, caution: document.getElementById("ie-dialog-caution").hidden ? null : document.getElementById("ie-dialog-caution").textContent, focus: document.activeElement.textContent })`);
       expect(report.dialog).toEqual({ open: true, title: "Save this image?", caution: "What you hid cannot be brought back once saved.", focus: "Replace this image" });
       expect(await ev(`document.getElementById("ie-dialog-new").hidden ? null : document.getElementById("ie-dialog-new").textContent`)).toBe("Save as a new image leaves the original as it is, at its link.");
-      // "Keep editing" first: nothing is made.
-      await ev(`(document.querySelector("#ie-dialog [data-save=keep]").click(), true)`);
+      expect(await ev(`document.getElementById("ie-dialog-download").hidden ? null : document.getElementById("ie-dialog-download").textContent`)).toBe("Download image saves a copy on this computer. The image on the site stays as it is.");
+      // The Format row starts at the image's own type (a PNG): PNG chosen, the quality slider hidden.
+      const formatRow = `({ png: document.querySelector("#ie-dialog input[value=png]").checked, jpg: document.querySelector("#ie-dialog input[value=jpg]").checked, quality: getComputedStyle(document.getElementById("ie-q")).display === "none" ? null : document.getElementById("ie-quality-out").textContent })`;
+      expect(await ev(formatRow)).toEqual({ png: true, jpg: false, quality: null });
+      // Tab stays inside the dialog in the row's order: from the primary button to the Format row, then the four buttons.
+      const tabs = await ev<string[]>(`(() => { const out = []; for (let i = 0; i < 5; i++) { document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })); const a = document.activeElement; out.push(a.tagName === "INPUT" ? a.type + ":" + a.value : a.textContent); } document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true })); out.push(document.activeElement.textContent); return out; })()`);
+      expect(tabs).toEqual(["radio:png", "Save as a new image", "Download image", "Cancel", "Replace this image", "Cancel"]);
+      // Cancel first: the dialog closes, the focus goes back where it was (the picture), nothing is made, the edits stay as they were and still unsaved.
+      const picBefore = await ev<string>(`document.getElementById("ie-pic").toDataURL()`);
+      const mediaRows = async () => (await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media"))?.n;
+      const rowsBefore = await mediaRows();
+      await ev(`(document.querySelector("#ie-dialog [data-save=cancel]").click(), true)`);
+      expect(await ev(`({ open: !document.getElementById("ie-dialog").hidden, msg: document.getElementById("ie-msg").textContent, focus: document.activeElement.id })`)).toEqual({ open: false, msg: "Unsaved changes", focus: "ie-pic" });
+      // Escape does the same.
+      await ev(`(document.getElementById("ie-save").click(), document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })), true)`);
+      expect(await ev(`({ open: !document.getElementById("ie-dialog").hidden, msg: document.getElementById("ie-msg").textContent })`)).toEqual({ open: false, msg: "Unsaved changes" });
+      expect(await ev<string>(`document.getElementById("ie-pic").toDataURL()`)).toBe(picBefore);
+      expect(await mediaRows()).toBe(rowsBefore);
       expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media WHERE replaces IS NOT NULL"))?.n).toBe(0);
+      // Download image (Chrome and Edge, which can be told where downloads go): a PNG named after the title, its pixels the
+      // screen's (the hidden part destroyed in it), no request of any kind, the file's address let go, and still unsaved.
+      if (downloads !== null) {
+        await ev(`(window.__urls = [], window.__made = URL.createObjectURL, window.__let = URL.revokeObjectURL, URL.createObjectURL = (b) => { const u = window.__made(b); window.__urls.push("made " + b.type); return u; }, URL.revokeObjectURL = (u) => { window.__urls.push("let go"); return window.__let(u); }, true)`);
+        const sentBefore = requests.length;
+        await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=download]").click(), true)`);
+        const got = await fileNamed("Customers table & notes.png");
+        const shot = decodePng(got);
+        const screen = decodePng(Buffer.from((await ev<string>(`document.getElementById("ie-pic").toDataURL("image/png")`)).split(",")[1], "base64"));
+        expect([shot.width, shot.height]).toEqual([W, H]);
+        expect(sha(shot.rgba), "the downloaded pixels are the screen's").toBe(sha(screen.rgba));
+        let dlFlips = 0;
+        for (let y = SECRET.y; y < SECRET.y + SECRET.h; y++) for (let x = SECRET.x + 1; x < SECRET.x + SECRET.w; x++) if (Math.abs(shot.rgba[(y * W + x) * 4] - shot.rgba[(y * W + x - 1) * 4]) > 128) dlFlips++;
+        expect(dlFlips).toBe(0);
+        for (let i = 0; i < 40 && (await ev<string[]>(`window.__urls`)).length < 2; i++) await wait(500);
+        expect(await ev(`window.__urls`)).toEqual(["made image/png", "let go"]);
+        expect(requests.slice(sentBefore), "a download sends nothing").toEqual([]);
+        report.download = await ev(`({ msg: document.getElementById("ie-msg").textContent, toast: document.getElementById("ie-toast").textContent, save: !document.getElementById("ie-save").disabled, undo: !document.getElementById("ie-undo").disabled })`);
+        expect(report.download).toEqual({ msg: "Unsaved changes", toast: "Downloaded a copy. The image on the site stays as it is.", save: true, undo: true });
+        expect(await mediaRows()).toBe(rowsBefore);
+        expect(sha((await send(deps, "GET", `/i/${link}.png`)).bytes)).toBe(sha(file));
+        await ev(`(URL.createObjectURL = window.__made, URL.revokeObjectURL = window.__let, true)`);
+      }
       await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
       let msg = "";
       for (let i = 0; i < 300; i++) {
@@ -383,6 +453,23 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       for (let i = 0; i < 100 && (await ev<boolean>(`document.getElementById("ie-save").disabled`)); i++) await wait(100);
       expect(await ev<string>(`document.getElementById("ie-msg").textContent`)).toMatch(/– This image was changed on the site since you opened it, so nothing was saved\. Reload the page to see it\.$/);
       expect((await send(deps, "GET", "/api/v1/media?kind=image", { token: a.token })).json.items).toHaveLength(2);
+      // Download image from the same stale page still works (the user's own pixels), as a JPEG at quality 80, and sends nothing.
+      if (downloads !== null) {
+        await ev(`(__key("r"), __drag(150, 150, 250, 250), true)`);
+        const sentBefore = requests.length;
+        await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog input[value=jpg]").click(), (() => { const q = document.getElementById("ie-quality"); q.value = "80"; q.dispatchEvent(new Event("input", { bubbles: true })); })(), true)`);
+        expect(await ev(formatRow)).toEqual({ png: false, jpg: true, quality: "80" });
+        await ev(`(document.querySelector("#ie-dialog [data-save=download]").click(), true)`);
+        const jpg = await fileNamed("Customers table & notes.jpg");
+        expect([...jpg.subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
+        for (let i = 0; i < 50 && (await ev<string>(`document.getElementById("ie-toast").textContent`)) !== "Downloaded a copy. The image on the site stays as it is."; i++) await wait(100);
+        expect(await ev(`({ msg: document.getElementById("ie-msg").textContent, toast: document.getElementById("ie-toast").textContent })`)).toEqual({ msg: "Unsaved changes", toast: "Downloaded a copy. The image on the site stays as it is." });
+        expect(requests.slice(sentBefore), "a download sends nothing").toEqual([]);
+        expect(sha((await send(deps, "GET", `/i/${link}.png`)).bytes)).toBe(sha(elsewhere));
+        // The rectangle taken back, so the page has nothing unsaved when it is left below.
+        await ev(`(__key("z", { ctrlKey: true }), true)`);
+        expect(await ev<string>(`document.getElementById("ie-msg").textContent`)).toBe("Saved");
+      }
 
       // The page never saves from a picture older than the image's file. A fresh page on the current version first.
       const fresh = async () => {
@@ -438,6 +525,58 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       expect((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM media WHERE state <> 'online'"))?.n).toBe(0);
       await fresh();
 
+      // A JPEG at a chosen quality replaces the image at the same link: the row starts at PNG (the image's type), JPEG shows
+      // the slider at 90, moved to 70; the item is a JPEG now, and the next time the row starts at JPEG, at 90 again.
+      const beforeJpeg = await lastNow();
+      await ev(`(__key("r"), __drag(100, 100, 260, 220), document.getElementById("ie-save").click(), true)`);
+      expect(await ev(formatRow)).toEqual({ png: true, jpg: false, quality: null });
+      await ev(`(document.querySelector("#ie-dialog input[value=jpg]").click(), true)`);
+      expect(await ev(formatRow)).toEqual({ png: false, jpg: true, quality: "90" });
+      await ev(`(() => { const q = document.getElementById("ie-quality"); q.value = "70"; q.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`);
+      expect(await ev(formatRow)).toEqual({ png: false, jpg: true, quality: "70" });
+      await ev(`(document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
+      let jpegLine = "";
+      for (let i = 0; i < 300; i++) {
+        jpegLine = await ev<string>(`document.getElementById("ie-msg").textContent`);
+        if (/The image is replaced\.$|Nothing was|nothing was/.test(jpegLine)) break;
+        await wait(100);
+      }
+      expect(jpegLine).toMatch(/– The image is replaced\.$/);
+      const asJpeg = (await send(deps, "GET", `/api/v1/media/${id}`, { token: a.token })).json;
+      expect([asJpeg.link_id, asJpeg.content_type, asJpeg.width, asJpeg.height]).toEqual([link, "image/jpeg", W, H]);
+      expect(asJpeg.last_replace).not.toBe(beforeJpeg);
+      const jpegFile = (await send(deps, "GET", `/i/${link}.jpg`)).bytes;
+      expect([...jpegFile.subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
+      // The quality used: the first quantisation table's first value, 10 for quality 70 by the standard tables' scaling.
+      const dqt = Buffer.from(jpegFile).indexOf(Buffer.from([0xff, 0xdb]));
+      report.jpegQuality = { firstQuant: jpegFile[dqt + 5] };
+      expect(jpegFile[dqt + 5]).toBe(10);
+      for (let i = 0; i < 100 && (await ev<boolean>(`document.getElementById("ie-save").disabled`)); i++) await wait(100);
+      await ev(`(document.getElementById("ie-save").click(), true)`);
+      expect(await ev(formatRow)).toEqual({ png: false, jpg: true, quality: "90" });
+      await ev(`(document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })), true)`);
+      expect(await lastNow()).toBe(asJpeg.last_replace);
+
+      // The save dialog's four buttons on one row, none wrapping, at 1440 and 1024 pixels wide (Chrome and Edge).
+      if (page.setViewport !== undefined && page.screenshot !== undefined) {
+        const rows: Record<string, unknown> = {};
+        for (const width of [1440, 1024]) {
+          await page.setViewport(width, 900);
+          await wait(300);
+          await ev(`(document.getElementById("ie-save").click(), true)`);
+          rows[width] = await ev(`(() => { const d = document.querySelector("#ie-dialog .ie-dialog").getBoundingClientRect(); const bs = [...document.querySelectorAll("#ie-dialog .ie-dlgrow button")]; return { labels: bs.map((b) => b.textContent), tops: [...new Set(bs.map((b) => Math.round(b.getBoundingClientRect().top)))].length, heights: bs.map((b) => Math.round(b.getBoundingClientRect().height)), fits: bs.every((b) => b.scrollWidth <= b.clientWidth && b.getBoundingClientRect().right <= d.right && b.getBoundingClientRect().left >= d.left), iconFirst: (() => { const b = bs[1]; const i = b.querySelector("svg").getBoundingClientRect(); const r = document.createRange(); r.selectNodeContents(b.lastChild); return i.right <= r.getBoundingClientRect().left; })(), scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }; })()`);
+          writeFileSync(join(OUT, `save-dialog-${width}-${BROWSER}.png`), await page.screenshot());
+          await ev(`(document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })), true)`);
+        }
+        report.saveDialogRows = rows;
+        for (const [w, r] of Object.entries(rows) as [string, { labels: string[]; tops: number; heights: number[]; fits: boolean; iconFirst: boolean; scrollWidth: number; clientWidth: number }][]) {
+          expect(r.labels, w).toEqual(["Save as a new image", "Download image", "Cancel", "Replace this image"]);
+          expect([r.tops, r.fits, r.iconFirst], `one row at ${w}`).toEqual([1, true, true]);
+          expect(new Set(r.heights).size, `no button wraps at ${w}`).toBe(1);
+          expect(r.scrollWidth, w).toBeLessThanOrEqual(r.clientWidth);
+        }
+      }
+
       // The layout at four widths (Chrome and Edge, which can set the page's size): under 1,000 the note, and never a sideways scroll.
       if (page.setViewport !== undefined && page.screenshot !== undefined) {
         const layout: Record<string, unknown> = {};
@@ -457,6 +596,12 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       writeFileSync(join(OUT, `report-${BROWSER}.json`), JSON.stringify(report, null, 2));
       await page.close();
       server.close();
+      // Only what this test downloaded, each by its exact name, then its own folder if nothing else is in it.
+      if (downloads !== null) {
+        for (const name of downloaded) if (existsSync(join(downloads, name))) unlinkSync(join(downloads, name));
+        if (readdirSync(downloads).length === 0) rmdirSync(downloads);
+        else report.leftInDownloads = readdirSync(downloads);
+      }
     }
   }, 300_000);
 });
