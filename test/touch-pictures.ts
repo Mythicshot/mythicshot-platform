@@ -6,7 +6,7 @@
 // test/node-touch-fixtures.test.ts); the engine's own tests use the same cases in memory.
 import { erase, type EraseMode } from "../src/touch/erase.ts";
 import { analyseText, type TextAnalysis, type Typeface } from "../src/touch/text.ts";
-import { CAP_RATIO, BOLD_RATIO } from "../src/touch/constants.ts";
+import { CAP_RATIO } from "../src/touch/constants.ts";
 import { nextDraw, nextU32 } from "../src/touch/random.ts";
 
 export type RGBA = readonly [number, number, number, number];
@@ -71,6 +71,35 @@ export class Mask4 {
     }
     return this;
   }
+  /** An elliptical ring: inside the ellipse with radii (rx4, ry4) and outside the one s4 smaller, centre and sizes in quarter pixels. */
+  ellipseRing(cx4: number, cy4: number, rx4: number, ry4: number, s4: number): this {
+    const W4 = this.width * 4, H4 = this.height * 4;
+    const inside = (dx: number, dy: number, rx: number, ry: number) => rx > 0 && ry > 0 && dx * dx * ry * ry + dy * dy * rx * rx <= rx * rx * ry * ry;
+    for (let y = 0; y < H4; y++) for (let x = 0; x < W4; x++) {
+      // Sub-pixel centres in half quarter-pixels, so the tests stay in integers.
+      const dx = 2 * x + 1 - 2 * cx4, dy = 2 * y + 1 - 2 * cy4;
+      if (inside(dx, dy, 2 * rx4, 2 * ry4) && !inside(dx, dy, 2 * (rx4 - s4), 2 * (ry4 - s4))) this.bits[y * W4 + x] = 1;
+    }
+    return this;
+  }
+  /** A convex polygon, corners in quarter pixels, listed clockwise on screen (y down); tested at sub-pixel centres. */
+  polygon(pts: readonly (readonly [number, number])[]): this {
+    const W4 = this.width * 4, H4 = this.height * 4;
+    for (let y = 0; y < H4; y++) for (let x = 0; x < W4; x++) {
+      const px = 2 * x + 1, py = 2 * y + 1;
+      let inside = true;
+      for (let i = 0; i < pts.length && inside; i++) {
+        const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % pts.length];
+        if ((2 * bx - 2 * ax) * (py - 2 * ay) - (2 * by - 2 * ay) * (px - 2 * ax) < 0) inside = false;
+      }
+      if (inside) this.bits[y * W4 + x] = 1;
+    }
+    return this;
+  }
+  /** A straight stroke from (x1, y1) to (x2, y2) (quarter pixels, y1 < y2) of horizontal width hw4. */
+  slant(x1: number, y1: number, x2: number, y2: number, hw4: number): this {
+    return this.polygon([[x1, y1], [x1 + hw4, y1], [x2 + hw4, y2], [x2, y2]]);
+  }
   /** Blends colour c over the picture by each pixel's coverage, rounded half up. */
   paintOn(p: Pic, c: RGBA): void {
     const W4 = this.width * 4;
@@ -94,14 +123,24 @@ export function noise(p: Pic, seed: number, base: RGBA, amp: number): void {
 // Glyphs: capital letters from strokes, in quarter pixels
 // ---------------------------------------------------------------------------------------------
 
-/** Draws `word` (letters from "EHILOT") into a mask; left, baseline, cap height and stroke in quarter pixels. Answers the right edge. */
+/**
+ * Draws `word` into a mask; left, baseline, cap height and stroke in quarter pixels. Answers the
+ * right edge. Letters "EHILOT" are made of upright rectangles; "0" is an elliptical ring and "V",
+ * "A", "X" are slanted strokes, all of perpendicular thickness `stroke4` (curves and diagonals).
+ */
 export function glyphs(m: Mask4, word: string, left4: number, base4: number, cap4: number, stroke4: number): number {
   const top = base4 - cap4, gw = Math.round((cap4 * 3) / 5), gap = stroke4 + Math.round(cap4 / 5);
   let x = left4, right = left4;
   for (const ch of word) {
     const s = stroke4, mid = top + ((cap4 - s) >> 1);
     let w = gw;
+    // A slanted stroke of perpendicular thickness s over a horizontal run dx and a rise cap4 has horizontal width s x length / cap4.
+    const hw = (dx: number) => Math.round((s * Math.sqrt(dx * dx + cap4 * cap4)) / cap4);
     switch (ch) {
+      case "0": w = gw + s; m.ellipseRing(x + (w >> 1), top + (cap4 >> 1), w >> 1, cap4 >> 1, s); break;
+      case "V": { w = gw + s; const h = hw((w - s) >> 1); m.slant(x, top, x + ((w - h) >> 1), base4, h).slant(x + w - h, top, x + ((w - h) >> 1), base4, h); break; }
+      case "A": { w = gw + s; const h = hw((w - s) >> 1); m.slant(x + ((w - h) >> 1), top, x, base4, h).slant(x + ((w - h) >> 1), top, x + w - h, base4, h).rect(x + (w >> 2), top + ((cap4 * 5) >> 3), w >> 1, s); break; }
+      case "X": { w = gw + s; const h = hw(w - s); m.slant(x, top, x + w - h, base4, h).slant(x + w - h, top, x, base4, h); break; }
       case "H": m.rect(x, top, s, cap4).rect(x + gw - s, top, s, cap4).rect(x, mid, gw, s); break;
       case "E": m.rect(x, top, s, cap4).rect(x, top, gw, s).rect(x, mid, gw - s, s).rect(x, base4 - s, gw, s); break;
       case "L": m.rect(x, top, s, cap4).rect(x, base4 - s, gw, s); break;
@@ -136,13 +175,16 @@ const PAGE: RGBA = [245, 247, 250, 255];
 const INK: RGBA = [26, 32, 44, 255];
 const LINE: RGBA = [226, 232, 240, 255];
 const RED: RGBA = [229, 72, 77, 255];
+const grey = (v: number): RGBA => [v, v, v, 255];
 
-/** A blob to erase: a filled disc with a soft edge plus a dark bar, inside box b (picture coordinates). */
+/** A blob to erase: a filled disc with a soft edge plus a dark bar, inside box b (picture coordinates, whole pixels). */
 function blob(p: Pic, b: Box, c: RGBA = RED): void {
+  const x = Math.floor(Math.min(b.x, b.x + b.w)), y = Math.floor(Math.min(b.y, b.y + b.h)), w = Math.floor(Math.abs(b.w)), h = Math.floor(Math.abs(b.h));
+  if (w < 1 || h < 1) return;
   const m = new Mask4(p.width, p.height);
-  m.disc(b.x * 4 + b.w * 2, b.y * 4 + b.h * 2, Math.min(b.w, b.h) * 2 - 2);
+  m.disc(x * 4 + w * 2, y * 4 + h * 2, Math.max(1, Math.min(w, h) * 2 - 2));
   m.paintOn(p, c);
-  new Mask4(p.width, p.height).rect(b.x * 4 + 2, b.y * 4 + b.h * 2 - 2, b.w * 4 - 4, 5).paintOn(p, INK);
+  new Mask4(p.width, p.height).rect(x * 4 + 2, y * 4 + h * 2 - 2, w * 4 - 4, 5).paintOn(p, INK);
 }
 
 function withObject(truth: Pic, draw: (p: Pic) => void): Pic {
@@ -151,10 +193,19 @@ function withObject(truth: Pic, draw: (p: Pic) => void): Pic {
   return p;
 }
 
+/** A checkerboard of two colours. */
+function checker(width: number, height: number, a: RGBA, b: RGBA): Pic {
+  const p = blank(width, height, a);
+  paint(p, (x, y) => ((x + y) & 1 ? b : a));
+  return p;
+}
+
 export function eraseCases(): EraseCase[] {
   const out: EraseCase[] = [];
   const add = (name: string, what: string, truth: Pic, box: Box, modes: EraseMode[], draw: (p: Pic) => void = (p) => blob(p, box)) => out.push({ name, what, truth, picture: withObject(truth, draw), box, modes });
+  const nothing = () => {};
 
+  // --- Plain cases -------------------------------------------------------------------------
   add("flat", "a blob on a flat page colour", blank(40, 30, PAGE), { x: 14, y: 10, w: 12, h: 9 }, ["lines", "smooth"]);
 
   const lin = blank(48, 36, WHITE);
@@ -204,24 +255,84 @@ export function eraseCases(): EraseCase[] {
   noise(busy, 1234, [120, 140, 170, 255], 18);
   add("noise", "a blob on a busy, photo-like noise", busy, { x: 16, y: 12, w: 14, h: 12 }, ["lines", "smooth"]);
 
+  // --- Edges and odd boxes -----------------------------------------------------------------
   const edge = blank(40, 30, WHITE);
   paint(edge, (x, y) => [60 + 3 * x, 80 + 2 * y, 200, 255]);
   add("edge-right", "a box crossing the right and bottom edges", edge, { x: 30, y: 21, w: 14, h: 12 }, ["lines", "smooth"]);
   add("edge-left", "a box with a negative left and top, crossing both edges", edge, { x: -5, y: -4, w: 12, h: 10 }, ["lines", "smooth"]);
+  add("clip-left", "a box crossing the left edge only", edge, { x: -3, y: 10, w: 10, h: 8 }, ["lines", "smooth"]);
+  add("clip-right", "a box crossing the right edge only", edge, { x: 33, y: 10, w: 10, h: 8 }, ["lines", "smooth"]);
+  add("clip-top", "a box crossing the top edge only", edge, { x: 14, y: -3, w: 10, h: 8 }, ["lines", "smooth"]);
+  add("clip-bottom", "a box crossing the bottom edge only", edge, { x: 14, y: 25, w: 10, h: 8 }, ["lines", "smooth"]);
+  add("fractional-negative", "a box with fractional edges and a negative width and height (dragged up and left)", edge, { x: 24.6, y: 19.3, w: -9.2, h: -7.7 }, ["lines", "smooth"], (p) => blob(p, { x: 16, y: 12, w: 8, h: 7 }));
+  add("outside-near", "a box entirely outside the picture but within PAD of its right edge: nothing to fill", blank(40, 30, PAGE), { x: 40, y: 5, w: 1, h: 3 }, ["lines"], nothing);
 
   const tiny = blank(20, 16, PAGE);
   rect(tiny, 0, 8, 20, 1, LINE);
   add("one-pixel", "a 1-pixel box on a 1-px line", tiny, { x: 9, y: 8, w: 1, h: 1 }, ["lines", "smooth"], (p) => rect(p, 9, 8, 1, 1, RED));
 
+  const row1 = blank(30, 1, WHITE);
+  paint(row1, (x) => [10 + 3 * x, 20, 30, 255]);
+  add("picture-1px-tall", "a picture one pixel tall", row1, { x: 10, y: 0, w: 5, h: 1 }, ["lines", "smooth"], (p) => rect(p, 10, 0, 5, 1, RED));
+  const col1 = blank(1, 30, WHITE);
+  paint(col1, (_x, y) => [10, 20 + 2 * y, 30, 255]);
+  add("picture-1px-wide", "a picture one pixel wide", col1, { x: 0, y: 10, w: 1, h: 5 }, ["lines", "smooth"], (p) => rect(p, 0, 10, 1, 5, RED));
+
   add("whole", "a box covering the whole picture: nothing known around it", blank(12, 10, PAGE), { x: -1, y: -1, w: 14, h: 12 }, ["lines", "smooth"]);
 
+  // --- Alpha ---------------------------------------------------------------------------------
   add("transparent", "an opaque blob on a fully transparent picture", blank(32, 24, [0, 0, 0, 0]), { x: 10, y: 7, w: 11, h: 9 }, ["lines", "smooth"]);
-
   add("half-alpha", "a blob on a flat colour at half opacity", blank(32, 24, [40, 120, 200, 128]), { x: 10, y: 7, w: 11, h: 9 }, ["lines", "smooth"]);
-
   const ab = blank(40, 24, [0, 0, 0, 0]);
   rect(ab, 0, 0, 20, 24, [40, 120, 200, 255]);
   add("alpha-boundary", "a blob across the edge between opaque colour and transparency", ab, { x: 13, y: 7, w: 13, h: 10 }, ["lines", "smooth"]);
+  // Transparent on three sides (outside the noise ring), busy and opaque below: the patch is
+  // grained, fades from opaque at the bottom to fully transparent (a = 0) at the top.
+  const ga = blank(12, 36, [0, 0, 0, 0]);
+  {
+    const n = blank(12, 4, WHITE);
+    noise(n, 99, [120, 140, 170, 255], 40);
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 12; x++) ga.data.set(n.data.subarray((y * 12 + x) * 4, (y * 12 + x) * 4 + 4), ((32 + y) * 12 + x) * 4);
+  }
+  add("grain-alpha", "grain in a patch whose alpha runs from opaque to fully transparent", ga, { x: 4, y: 4, w: 4, h: 26 }, ["smooth"]);
+
+  // --- Exact thresholds (each pair differs by one level at the threshold) ---------------------
+  // Rows only: the box covers the full height, so no column is carried.
+  const rowsOnly = (left: (x: number) => RGBA, right: RGBA) => { const p = blank(24, 6, right); paint(p, (x) => (x < 12 ? left(x) : right)); return p; };
+  add("match-10", "rows whose sides differ by MATCH_TOLERANCE (10): carried", rowsOnly(() => grey(100), [110, 100, 100, 255]), { x: 8, y: -1, w: 8, h: 8 }, ["lines"]);
+  add("match-11", "rows whose sides differ by 11: not carried, blended", rowsOnly(() => grey(100), [111, 100, 100, 255]), { x: 8, y: -1, w: 8, h: 8 }, ["lines"]);
+  add("even-12", "a band one pixel of which is exactly EVEN_TOLERANCE (12) from its mean: even, carried", rowsOnly((x) => (x === 2 ? grey(116) : grey(100)), grey(104)), { x: 8, y: -1, w: 8, h: 8 }, ["lines"]);
+  add("even-13", "the same pixel one level further: the band is uneven, the rows are blended", rowsOnly((x) => (x === 2 ? grey(117) : grey(100)), grey(104)), { x: 8, y: -1, w: 8, h: 8 }, ["lines"]);
+  const winsPic = (v: number) => { const p = blank(24, 24, grey(100)); rect(p, 0, 12, 24, 1, grey(v)); return p; };
+  add("wins-16", "a line LINE_WINS_TOLERANCE (16) from the plain columns: row and column are averaged", winsPic(116), { x: 8, y: 8, w: 8, h: 8 }, ["lines"]);
+  add("wins-17", "a line 17 from the plain columns: a conflict, the line wins", winsPic(117), { x: 8, y: 8, w: 8, h: 8 }, ["lines"]);
+  // Symmetric under swapping x with y and red with green, so the trial fill at the crossing has
+  // equal red and green, and the row's and the column's distances from it tie: the row wins.
+  const tie = blank(25, 25, grey(100));
+  rect(tie, 0, 12, 25, 1, [200, 0, 100, 255]);
+  rect(tie, 12, 0, 1, 25, [0, 200, 100, 255]);
+  add("tie", "a red line crossing a green line, distances from the trial fill equal (dh = dv): the row wins", tie, { x: 8, y: 8, w: 9, h: 9 }, ["lines"]);
+  const k1 = blank(30, 6, WHITE);
+  paint(k1, (x) => [100 + x, 120, 140, 255]);
+  add("band-k1", "a box one pixel from the right edge: a 1-pixel band counts as outside, the left band is carried flat", k1, { x: 20, y: -1, w: 7, h: 8 }, ["lines"]);
+  // Luma checkerboards: every ring sample's |4 x luma - neighbours| is exactly 1536 (the first
+  // value of bin 2: busy) or 1520 (bin 1: calm).
+  add("noise-bin2", "a checkerboard whose noise lands exactly on the first value of bin 2: busy", checker(32, 28, grey(128), [125, 133, 123, 255]), { x: 10, y: 9, w: 12, h: 10 }, ["lines"]);
+  add("noise-bin1", "a checkerboard just below it (bin 1): calm, lines carried", checker(32, 28, grey(128), [124, 132, 131, 255]), { x: 10, y: 9, w: 12, h: 10 }, ["lines"]);
+  add("samples-15", "a strong checkerboard with only 15 ring samples: too few, counted as calm", checker(8, 8, grey(40), grey(220)), { x: 5, y: 7, w: 3, h: 2 }, ["lines"]);
+  add("samples-16", "the same with 16 ring samples: measured, busy", checker(8, 8, grey(40), grey(220)), { x: 5, y: 0, w: 3, h: 2 }, ["lines"]);
+
+  // --- The pyramid (work areas over COARSE_MAX_PIXELS) ----------------------------------------
+  const steep = (w: number, h: number) => { const p = blank(w, h, WHITE); paint(p, (x, y) => [20 + ((x * 200) / w | 0), 40 + ((y * 180) / h | 0), 200 - ((x * 60) / w | 0) - ((y * 60) / h | 0), 255]); return p; };
+  add("pyramid-70", "a 70 x 70 box on a steep gradient: one coarser level", steep(82, 82), { x: 6, y: 6, w: 70, h: 70 }, ["lines", "smooth"]);
+  add("pyramid-150", "a 150 x 100 box: three levels", steep(162, 112), { x: 6, y: 6, w: 150, h: 100 }, ["smooth"]);
+  add("pyramid-odd", "a work area of 129 x 65, odd at every level (65 x 33 next)", steep(129, 65), { x: 6, y: 6, w: 117, h: 53 }, ["lines"]);
+  const stripX = blank(2000, 12, WHITE);
+  paint(stripX, (x, y) => [100 + (x % 50), 150 + y, 200, 255]);
+  add("strip-x", "a 1990 x 3 box in a 2000 x 12 picture: after the first level only x is halved", stripX, { x: 5, y: 4, w: 1990, h: 3 }, ["smooth"]);
+  const white = blank(2336, 13, WHITE);
+  paint(white, (x, y) => [250 + ((x + y) % 6), 251 + (x % 5), 252 + (y % 4), 255]);
+  add("strip-white", "a near-white strip whose coarsest level has over 2056 known cells: the mean's sum passes 2^31", white, { x: 6, y: 6, w: 2324, h: 1 }, ["smooth"]);
 
   return out;
 }
@@ -231,6 +342,7 @@ export interface TextTruth {
   capHeight: number;
   /** cap height / the typeface's ratio. */
   size: number;
+  /** Drawn as bold (true) or regular (false). */
   bold: boolean;
   stroke: number;
   left: number;
@@ -253,27 +365,47 @@ export interface TextCase {
 
 export function textCases(): TextCase[] {
   const out: TextCase[] = [];
-  const word = (name: string, what: string, typeface: Typeface, bg: RGBA, fg: RGBA, text: string, cap4: number, stroke4: number, w = 96, h = 40) => {
-    const p = blank(w, h, bg), m = new Mask4(w, h), left4 = 12 * 4 + 1, base4 = (h - 10) * 4;
+  const word = (name: string, what: string, typeface: Typeface, bg: RGBA, fg: RGBA, text: string, cap4: number, stroke4: number, bold: boolean, minW = 0, pad = 4) => {
+    // The picture fits the word: 12 px left of it, 10 right, 8 above and 10 below (at least minW wide).
+    const left4 = 12 * 4 + 1, h = Math.ceil(cap4 / 4) + 18, base4 = (h - 10) * 4;
+    const w = Math.max(minW, Math.ceil(glyphs(new Mask4(1, 1), text, left4, base4, cap4, stroke4) / 4) + 10);
+    const p = blank(w, h, bg), m = new Mask4(w, h);
     const right4 = glyphs(m, text, left4, base4, cap4, stroke4);
     m.paintOn(p, fg);
-    const size = cap4 / 4 / (CAP_RATIO[typeface] / 1000);
     const truth: TextTruth = {
-      capHeight: cap4 / 4, size, stroke: stroke4 / 4, bold: stroke4 / 4 / size > BOLD_RATIO[typeface] / 1000,
+      capHeight: cap4 / 4, size: cap4 / 4 / (CAP_RATIO[typeface] / 1000), stroke: stroke4 / 4, bold,
       left: left4 / 4, right: right4 / 4, top: (base4 - cap4) / 4, baseline: base4 / 4,
       background: [bg[0], bg[1], bg[2]], textColour: [fg[0], fg[1], fg[2]],
     };
-    const box = { x: 8, y: Math.floor(truth.top) - 4, w: Math.ceil(truth.right) + 4 - 8, h: Math.ceil(truth.baseline) + 4 - (Math.floor(truth.top) - 4) };
-    out.push({ name, what, picture: p, box, typeface, truth });
+    const x = 12 - pad, y = Math.floor(truth.top) - pad;
+    out.push({ name, what, picture: p, box: { x, y, w: Math.ceil(truth.right) + pad - x, h: Math.ceil(truth.baseline) + pad - y }, typeface, truth });
   };
-  word("dark-regular", "dark regular text on white, 16 px interface", "interface", [255, 255, 255, 255], [26, 32, 44, 255], "HELLO", 48, 5);
-  word("dark-bold", "dark bold text on white, 16 px interface", "interface", [255, 255, 255, 255], [26, 32, 44, 255], "HELLO", 48, 10);
-  word("light-regular", "light regular text on a dark bar, 18 px interface", "interface", [31, 36, 51, 255], [245, 239, 224, 255], "TOILE", 54, 6);
-  word("light-bold", "light bold text on a dark bar, 18 px interface", "interface", [31, 36, 51, 255], [245, 239, 224, 255], "TOILE", 54, 11);
-  word("button-bold", "white bold label on a purple button, 17 px interface", "interface", [109, 74, 232, 255], [255, 255, 255, 255], "HOTEL", 51, 10);
-  word("small", "small grey text, 12 px interface", "interface", [255, 255, 255, 255], [138, 148, 166, 255], "TITLE", 36, 4);
-  word("serif-heading", "a dark serif heading on cream, 30 px", "serif", [251, 250, 247, 255], [27, 31, 42, 255], "HOLE", 88, 8, 120, 52);
-  word("mono-regular", "monospace regular on pale grey, 20 px", "mono", [243, 244, 247, 255], [45, 55, 72, 255], "TILE", 56, 6);
+  const W: RGBA = [255, 255, 255, 255], D: RGBA = [26, 32, 44, 255], DB: RGBA = [31, 36, 51, 255], L: RGBA = [245, 239, 224, 255];
+  word("dark-regular", "dark regular text on white, 16 px interface", "interface", W, D, "HELLO", 48, 5, false);
+  word("dark-bold", "dark bold text on white, 16 px interface", "interface", W, D, "HELLO", 48, 10, true);
+  word("light-regular", "light regular text on a dark bar, 18 px interface", "interface", DB, L, "TOILE", 54, 6, false);
+  word("light-bold", "light bold text on a dark bar, 18 px interface", "interface", DB, L, "TOILE", 54, 11, true);
+  word("button-bold", "white bold label on a purple button, 17 px interface", "interface", [109, 74, 232, 255], W, "HOTEL", 51, 10, true);
+  word("small", "small grey text, 12 px interface", "interface", W, [138, 148, 166, 255], "TITLE", 36, 4, false);
+  word("serif-heading", "a dark serif heading on cream, 30 px", "serif", [251, 250, 247, 255], [27, 31, 42, 255], "HOLE", 88, 8, false);
+  word("mono-regular", "monospace regular on pale grey, 20 px", "mono", [243, 244, 247, 255], [45, 55, 72, 255], "TILE", 56, 6, false);
+  // Curves and diagonals, regular and bold (stroke 0.07 and 0.14 of the size).
+  word("curves-regular", "elliptical rings, regular, 20 px interface", "interface", W, D, "000", 60, 6, false);
+  word("curves-bold", "elliptical rings, bold, 20 px interface", "interface", W, D, "000", 60, 11, true);
+  word("diagonals-regular", "diagonal strokes (V, A, X), regular, 20 px interface", "interface", W, D, "VAX", 60, 6, false);
+  word("diagonals-bold", "diagonal strokes (V, A, X), bold, 20 px interface", "interface", W, D, "VAX", 60, 11, true);
+  word("diagonals-bold-light", "diagonal strokes, bold, light on dark, 20 px interface", "interface", DB, L, "VAX0", 60, 11, true);
+  word("serif-diagonals-bold", "diagonal strokes, bold, 24 px serif", "serif", W, D, "VAX0", 74, 14, true);
+  word("mono-curves-regular", "rings and diagonals, regular, 20 px mono", "mono", W, D, "0V0", 57, 6, false);
+  // Near the bold line (at 20 px interface: 0.087 x 20 + 0.59 = 2.33 px): 2.0 px regular, 2.75 px bold.
+  word("near-regular", "strokes 2.0 px at 20 px interface, 14 % under the bold line: regular", "interface", W, D, "HELLO", 60, 8, false);
+  word("near-bold", "strokes 2.75 px at 20 px interface, 18 % over the bold line: bold", "interface", W, D, "HELLO", 60, 11, true);
+  // Sparse ink in a loose box: one solid 9 px V in a 110 x 17 box.
+  word("sparse-loose", "a single solid 9 px V in a 110 x 17 box: sparse, still found", "interface", W, D, "V", 36, 8, true, 130, 0);
+  {
+    const c = out[out.length - 1];
+    c.box = { x: 8, y: Math.floor(c.truth!.top) - 4, w: 110, h: 17 };
+  }
 
   const flat = blank(60, 30, [245, 247, 250, 255]);
   out.push({ name: "none-flat", what: "a flat area: no text", picture: flat, box: { x: 10, y: 8, w: 30, h: 14 }, typeface: "interface", truth: null });
@@ -282,7 +414,7 @@ export function textCases(): TextCase[] {
   fm.paintOn(faint, [210, 210, 210, 255]);
   out.push({ name: "none-faint", what: "text 10 levels from its background: contrast too low", picture: faint, box: { x: 8, y: 8, w: 60, h: 20 }, typeface: "interface", truth: null });
   out.push({ name: "none-tiny", what: "a 3 x 3 box", picture: copyPic(out[0].picture), box: { x: 20, y: 20, w: 3, h: 3 }, typeface: "interface", truth: null });
-  out.push({ name: "none-whole", what: "a box covering the whole picture: no ring around it", picture: copyPic(out[0].picture), box: { x: 0, y: 0, w: 96, h: 40 }, typeface: "interface", truth: null });
+  out.push({ name: "none-whole", what: "a box covering the whole picture: no ring around it", picture: copyPic(out[0].picture), box: { x: 0, y: 0, w: out[0].picture.width, h: out[0].picture.height }, typeface: "interface", truth: null });
   return out;
 }
 
@@ -292,6 +424,26 @@ export function textCases(): TextCase[] {
 
 /** Folder of the fixtures, from the repository root. */
 export const FIXTURE_DIR = "test/fixtures/touch";
+/** Sub-folder of the captured real-text crops (inputs only: scripts/touch-fixtures.ts capture). */
+export const REAL_DIR = "real";
+
+/** A captured crop of real text, as listed in real/crops.json; its bytes are real/<name>.rgba. */
+export interface RealCrop {
+  name: string;
+  /** Neutral label of the typeface: sans-a, serif-a, mono-a. */
+  label: string;
+  typeface: Typeface;
+  /** CSS weight it was rendered at: 400 regular, 600 semibold, 700 bold. */
+  weight: number;
+  /** CSS font size in pixels. */
+  size: number;
+  text: string;
+  width: number;
+  height: number;
+  box: Box;
+  /** The renderer's own measurements, in crop pixels, and the colours used. */
+  truth: { left: number; right: number; top: number; baseline: number; bottom: number; textColour: [number, number, number]; background: [number, number, number] };
+}
 
 function errorFigures(patch: { x: number; y: number; w: number; h: number; data: Uint8ClampedArray }, truth: Pic) {
   let max = 0, sum = 0, n = 0;
@@ -305,9 +457,10 @@ function errorFigures(patch: { x: number; y: number; w: number; h: number; data:
 
 /**
  * Every fixture file, by its path under FIXTURE_DIR: raw RGBA inputs (inputs/<case>.rgba), the
- * expected erase patches (expected/<case>.<mode>.rgba) and manifest.json describing them all.
+ * expected erase patches (expected/<case>.<mode>.rgba), the captured real-text crops passed in
+ * (real/<name>.rgba and real/crops.json, unchanged), and manifest.json describing them all.
  */
-export function buildFixtures(): { files: Map<string, Uint8Array>; manifest: string } {
+export function buildFixtures(real: { crops: RealCrop[]; bytes: Map<string, Uint8Array>; list: Uint8Array }): { files: Map<string, Uint8Array>; manifest: string } {
   const files = new Map<string, Uint8Array>();
   const raw = (d: Uint8ClampedArray) => new Uint8Array(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
   const erases = eraseCases().map((c) => {
@@ -317,7 +470,7 @@ export function buildFixtures(): { files: Map<string, Uint8Array>; manifest: str
       results: c.modes.map((mode) => {
         const p = erase(c.picture, c.box, mode), path = `expected/${c.name}.${mode}.rgba`;
         files.set(path, raw(p.data));
-        return { mode, expected: path, patch: { x: p.x, y: p.y, w: p.w, h: p.h }, ...errorFigures(p, c.truth) };
+        return { mode, expected: path, patch: { x: p.x, y: p.y, w: p.w, h: p.h }, reason: p.reason, ...errorFigures(p, c.truth) };
       }),
     };
   });
@@ -326,11 +479,20 @@ export function buildFixtures(): { files: Map<string, Uint8Array>; manifest: str
     const a: TextAnalysis = analyseText(c.picture, c.box, c.typeface);
     return { name: c.name, what: c.what, input: `inputs/text-${c.name}.rgba`, width: c.picture.width, height: c.picture.height, box: c.box, typeface: c.typeface, expected: a, truth: c.truth };
   });
+  files.set(`${REAL_DIR}/crops.json`, real.list);
+  const reals = real.crops.map((c) => {
+    const bytes = real.bytes.get(c.name)!;
+    files.set(`${REAL_DIR}/${c.name}.rgba`, bytes);
+    const a = analyseText({ data: bytes, width: c.width, height: c.height }, c.box, c.typeface);
+    // The crop's truth (the renderer's measurements) is in real/crops.json.
+    return { name: c.name, input: `${REAL_DIR}/${c.name}.rgba`, width: c.width, height: c.height, box: c.box, typeface: c.typeface, weight: c.weight, size: c.size, expected: a };
+  });
   const manifest = JSON.stringify(
     {
-      about: "Touch-up engine fixtures (src/touch/SPEC.md). Inputs and expected patches are raw RGBA, 8 bits per channel, rows top to bottom, no header; sizes are here. Regenerate with: node scripts/touch-fixtures.ts",
+      about: "Touch-up engine fixtures (src/touch/SPEC.md). Inputs and expected patches are raw RGBA, 8 bits per channel, straight (not premultiplied) alpha, rows top to bottom, no header; sizes are here. The contract is the expected patch bytes, patch rectangles and reasons, and the text analyses; error figures and truths describe quality only. Regenerate with: node scripts/touch-fixtures.ts",
       erase: erases,
       text: texts,
+      realText: reals,
     },
     null,
     1,

@@ -9,6 +9,7 @@ import {
   COARSE_MAX_PIXELS,
   COARSE_SWEEPS,
   COARSEN_MIN_SIDE,
+  ERASE_MAX_WORK_PIXELS,
   EVEN_TOLERANCE,
   FIXED_HALF,
   FIXED_ONE,
@@ -54,13 +55,21 @@ export interface Box {
 }
 /** "lines" carries rows and columns across where both sides agree; "smooth" only blends. */
 export type EraseMode = "lines" | "smooth";
-/** The filled patch: the grown box clipped to the picture, RGBA. Empty (w = h = 0) when there is nothing to fill. */
+/**
+ * Why a patch is what it is: "ok"; "no-surroundings" (nothing known around the box: the patch is
+ * fully transparent); or, with an empty patch, "invalid" (no usable picture or box), "outside" (the
+ * box, before growing, does not touch the picture) or "large" (the work area is over
+ * ERASE_MAX_WORK_PIXELS).
+ */
+export type EraseReason = "ok" | "no-surroundings" | "invalid" | "outside" | "large";
+/** The filled patch: the grown box clipped to the picture, RGBA, straight alpha. Empty (w = h = 0) when there is nothing to fill. */
 export interface Patch {
   x: number;
   y: number;
   w: number;
   h: number;
   data: Uint8ClampedArray;
+  reason: EraseReason;
 }
 
 /** In the map of how each patch pixel was made: carried along its row. */
@@ -88,9 +97,13 @@ export interface EraseStats {
   /** Sweeps and single-pixel updates over all solves (a trial fill for a line conflict included). */
   sweeps: number;
   updates: number;
+  /** Times a solver value was held at VALUE_MIN or VALUE_MAX (a safety net; see SPEC.md 5.4). */
+  clamped: number;
+  /** Known cells on the coarsest level of the last solve. */
+  coarseKnown: number;
 }
 
-const EMPTY_STATS = (): EraseStats => ({ workWidth: 0, workHeight: 0, unknown: 0, across: 0, down: 0, blended: 0, noiseBin: 0, noisy: false, grain: false, levels: 0, sweeps: 0, updates: 0 });
+const EMPTY_STATS = (): EraseStats => ({ workWidth: 0, workHeight: 0, unknown: 0, across: 0, down: 0, blended: 0, noiseBin: 0, noisy: false, grain: false, levels: 0, sweeps: 0, updates: 0, clamped: 0, coarseKnown: 0 });
 
 /** Floor division by a positive integer; exact for |a| < 2^53 (Rust: i64::div_euclid). */
 const floorDiv = (a: number, b: number): number => Math.floor(a / b);
@@ -101,35 +114,56 @@ export function erase(picture: Picture, box: Box, mode: EraseMode): Patch {
   return eraseWithStats(picture, box, mode).patch;
 }
 
+/** A box's span on one axis from its position and (possibly negative) size: [lo, hi), or null if not finite or empty. */
+export function span(pos: unknown, size: unknown): [number, number] | null {
+  if (typeof pos !== "number" || typeof size !== "number" || !Number.isFinite(pos) || !Number.isFinite(size) || size === 0) return null;
+  const lo = size < 0 ? pos + size : pos, hi = size < 0 ? pos : pos + size;
+  return Number.isFinite(lo) && Number.isFinite(hi) ? [lo, hi] : null;
+}
+
+/** Whether `p` is a picture whose size and data can be read (used by text.ts too). */
+export function readable(p: unknown): p is Picture {
+  if (p === null || typeof p !== "object") return false;
+  const { width: W, height: H, data } = p as Picture;
+  return Number.isInteger(W) && Number.isInteger(H) && W >= 1 && H >= 1 && data !== null && typeof data === "object" && typeof data.length === "number" && data.length >= W * H * 4;
+}
+
 /** As erase(), with the map of how each patch pixel was made (HOW_x, row by row) and numbers about the work. */
 export function eraseWithStats(picture: Picture, box: Box, mode: EraseMode): { patch: Patch; how: Uint8Array; stats: EraseStats } {
   const stats = EMPTY_STATS();
-  const empty = { patch: { x: 0, y: 0, w: 0, h: 0, data: new Uint8ClampedArray(0) }, how: new Uint8Array(0), stats };
+  const empty = (reason: EraseReason) => ({ patch: { x: 0, y: 0, w: 0, h: 0, data: new Uint8ClampedArray(0), reason }, how: new Uint8Array(0), stats });
+  if (!readable(picture) || box === null || typeof box !== "object") return empty("invalid");
   const SW = picture.width, SH = picture.height, src = picture.data;
-  if (!Number.isInteger(SW) || !Number.isInteger(SH) || SW < 1 || SH < 1 || !src || src.length < SW * SH * 4) return empty;
-  let { x: bx, y: by, w: bw, h: bh } = box;
-  if (![bx, by, bw, bh].every(Number.isFinite) || bw === 0 || bh === 0) return empty;
-  if (bw < 0) { bx += bw; bw = -bw; }
-  if (bh < 0) { by += bh; bh = -bh; }
+  const sx = span(box.x, box.w), sy = span(box.y, box.h);
+  if (sx === null || sy === null) return empty("invalid");
 
-  // 1. The grown box (the patch) and the work area around it.
-  const x0 = clampInt(Math.floor(bx) - PAD, 0, SW), y0 = clampInt(Math.floor(by) - PAD, 0, SH);
-  const x1 = clampInt(Math.ceil(bx + bw) + PAD, 0, SW), y1 = clampInt(Math.ceil(by + bh) + PAD, 0, SH);
+  // 1. The box must touch the picture before it is grown; then the grown box (the patch) and the work area.
+  const fx0 = Math.floor(sx[0]), fx1 = Math.ceil(sx[1]), fy0 = Math.floor(sy[0]), fy1 = Math.ceil(sy[1]);
+  if (fx0 >= SW || fx1 <= 0 || fy0 >= SH || fy1 <= 0) return empty("outside");
+  const x0 = clampInt(fx0 - PAD, 0, SW), y0 = clampInt(fy0 - PAD, 0, SH);
+  const x1 = clampInt(fx1 + PAD, 0, SW), y1 = clampInt(fy1 + PAD, 0, SH);
   const w = x1 - x0, h = y1 - y0;
-  if (w < 1 || h < 1) return empty;
   const ox = Math.max(0, x0 - BAND), oy = Math.max(0, y0 - BAND);
   const Wd = Math.min(SW, x1 + BAND) - ox, Hd = Math.min(SH, y1 + BAND) - oy, n = Wd * Hd;
+  if (n > ERASE_MAX_WORK_PIXELS) return empty("large");
   const px0 = x0 - ox, py0 = y0 - oy; // the patch's corner in the work area
   stats.workWidth = Wd; stats.workHeight = Hd; stats.unknown = w * h;
 
   // 2. Load the surroundings, premultiplied, in Q12. Patch pixels are never read: they stay 0, unknown.
   const v = new Int32Array(n * 4), fixed = new Uint8Array(n);
+  let known = 0;
   for (let y = 0; y < Hd; y++) for (let x = 0; x < Wd; x++) {
     if (x >= px0 && x < px0 + w && y >= py0 && y < py0 + h) continue;
     const i = y * Wd + x, s = ((oy + y) * SW + ox + x) * 4, j = i * 4, a = src[s + 3];
     for (let k = 0; k < 3; k++) v[j + k] = floorDiv(src[s + k] * a * 2 * FIXED_ONE + 255, 510);
     v[j + 3] = a * FIXED_ONE;
     fixed[i] = 1;
+    known++;
+  }
+  // Nothing known (the box covers the whole picture): a fully transparent patch, no solve.
+  if (!known) {
+    stats.blended = w * h;
+    return { patch: { x: x0, y: y0, w, h, data: new Uint8ClampedArray(w * h * 4), reason: "no-surroundings" }, how: new Uint8Array(w * h).fill(HOW_BLENDED), stats };
   }
 
   // 3. How busy the ring around the box is.
@@ -164,7 +198,7 @@ export function eraseWithStats(picture: Picture, box: Box, mode: EraseMode): { p
     }
     data[o + 3] = a;
   }
-  return { patch: { x: x0, y: y0, w, h, data }, how, stats };
+  return { patch: { x: x0, y: y0, w, h, data, reason: "ok" }, how, stats };
 }
 
 /**
@@ -330,6 +364,7 @@ function solve(v: Int32Array, fixed: Uint8Array, W: number, H: number, stats: Er
   const sum = [0, 0, 0, 0];
   let known = 0;
   for (let i = 0; i < top.W * top.H; i++) if (top.fixed[i]) { known++; for (let k = 0; k < 4; k++) sum[k] += top.v[i * 4 + k]; }
+  stats.coarseKnown = known;
   for (let i = 0; i < top.W * top.H; i++) if (!top.fixed[i]) for (let k = 0; k < 4; k++) top.v[i * 4 + k] = known ? floorDiv(sum[k], known) : 0;
   relax(top, COARSE_SWEEPS, OMEGA_COARSE, stats);
 
@@ -385,8 +420,10 @@ function relax(L: Level, maxSweeps: number, omega: number, stats: EraseStats): v
       if (!c) continue;
       const d0 = ((floorDiv(s0, c) - v[j]) * omega) >> OMEGA_SHIFT, d1 = ((floorDiv(s1, c) - v[j + 1]) * omega) >> OMEGA_SHIFT;
       const d2 = ((floorDiv(s2, c) - v[j + 2]) * omega) >> OMEGA_SHIFT, d3 = ((floorDiv(s3, c) - v[j + 3]) * omega) >> OMEGA_SHIFT;
-      v[j] = clampInt(v[j] + d0, VALUE_MIN, VALUE_MAX); v[j + 1] = clampInt(v[j + 1] + d1, VALUE_MIN, VALUE_MAX);
-      v[j + 2] = clampInt(v[j + 2] + d2, VALUE_MIN, VALUE_MAX); v[j + 3] = clampInt(v[j + 3] + d3, VALUE_MIN, VALUE_MAX);
+      const n0 = v[j] + d0, n1 = v[j + 1] + d1, n2 = v[j + 2] + d2, n3 = v[j + 3] + d3;
+      if (Math.min(n0, n1, n2, n3) < VALUE_MIN || Math.max(n0, n1, n2, n3) > VALUE_MAX) stats.clamped++;
+      v[j] = clampInt(n0, VALUE_MIN, VALUE_MAX); v[j + 1] = clampInt(n1, VALUE_MIN, VALUE_MAX);
+      v[j + 2] = clampInt(n2, VALUE_MIN, VALUE_MAX); v[j + 3] = clampInt(n3, VALUE_MIN, VALUE_MAX);
       moved = Math.max(moved, Math.abs(d0), Math.abs(d1), Math.abs(d2), Math.abs(d3));
     }
     stats.sweeps++;

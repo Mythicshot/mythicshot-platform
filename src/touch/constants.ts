@@ -36,6 +36,8 @@ export const MATCH_TOLERANCE = 10;
 export const LINE_WINS_TOLERANCE = 16;
 /** A band needs at least this many pixels inside the picture to count; fewer and that side is "outside". */
 export const BAND_MIN_PIXELS = 2;
+/** Erase refuses (an empty patch, reason "large") when the work area (patch plus ring) has more pixels than this. */
+export const ERASE_MAX_WORK_PIXELS = 1_000_000;
 
 // ---------------------------------------------------------------------------------------------
 // Erase: how busy the surroundings are
@@ -101,8 +103,12 @@ export const OMEGA_REFINE = 51;
 export const COARSE_SWEEPS = 400;
 /** Most sweeps on each finer level (mockup: 16, fixed). */
 export const REFINE_SWEEPS = 64;
-/** A level stops early after a sweep in which no value moved by more than this (Q12 units: 1/512 of a level). */
-export const STOP_DELTA = 8;
+/**
+ * A level stops early after a sweep in which no value moved by more than this (Q12 units: 1/128 of
+ * a level). Chosen over 8 (the first version) because it gives the same error bounds on every
+ * fixture and cuts a 980 x 880 gradient blend from 45 to 10 million updates (3.8 x faster).
+ */
+export const STOP_DELTA = 32;
 
 // ---------------------------------------------------------------------------------------------
 // Replace text: reading the old text
@@ -114,9 +120,11 @@ export const TEXT_MIN_SIDE = 4;
 export const TEXT_RING = 3;
 /** The ring needs at least this many pixels inside the picture. */
 export const TEXT_MIN_RING = 8;
-/** The contrast level is the distance reached by the farthest 1/CONTRAST_SHARE of the box's pixels (2 %). */
+/** Text analysis refuses (found: false, reason "large") a box of more pixels than this. */
+export const TEXT_MAX_BOX_PIXELS = 250_000;
+/** Pixels at least CONTRAST_MIN from the background must cover at least 1/CONTRAST_SHARE of their own bounding box (2 %). */
 export const CONTRAST_SHARE = 50;
-/** Below this contrast level (0-255, largest channel difference) there is no usable ink. */
+/** A pixel this far from the background (0-255, largest channel difference) counts toward the contrast test. */
 export const CONTRAST_MIN = 28;
 /** The top distance is the one reached by the farthest 1/TOP_SHARE of the pixels (0.2 %)... */
 export const TOP_SHARE = 500;
@@ -132,10 +140,14 @@ export const PERP_NUM = 49;
 export const PERP_DEN = 400;
 /** Ink coverage is kept in Q12: 4096 is a fully inked pixel. */
 export const COVER_ONE = 1 << 12;
-/** A pixel counts toward the ink area only from AREA_NUM/AREA_DEN coverage (0.15). */
+/** A pixel is inked (counts toward the stroke measure) from AREA_NUM/AREA_DEN coverage (0.15). */
 export const AREA_NUM = 3;
 /** See AREA_NUM. */
 export const AREA_DEN = 20;
+/** A run of inked pixels counts at most this many pixels of coverage toward a stroke's thickness (longer runs are along a stroke, not across it). */
+export const RUN_MAX_PX = 255;
+/** The stroke is this percentile (from the thinnest) of the per-pixel thicknesses. */
+export const STROKE_PERCENTILE = 40;
 /** The ink top is the first row with at least ROW_EDGE_NUM/ROW_EDGE_DEN (rounded half up, at least 1) of the fullest row's ink (3 %). */
 export const ROW_EDGE_NUM = 3;
 /** See ROW_EDGE_NUM. */
@@ -143,7 +155,9 @@ export const ROW_EDGE_DEN = 100;
 /** The baseline is below the last row with at least 1/BASE_SHARE of the fullest row's ink (25 %). */
 export const BASE_SHARE = 4;
 
-/** Height of the tallest letters as a share of the font size, per mille, per typeface choice. */
-export const CAP_RATIO = { interface: 750, serif: 730, mono: 700 } as const;
-/** Stroke thickness as a share of the font size, per mille, above which text counts as bold. */
-export const BOLD_RATIO = { interface: 90, serif: 78, mono: 90 } as const;
+/** Height of the tallest letters as a share of the font size, per mille, per typeface choice (fitted on rendered text: the mean size error is lowest there). */
+export const CAP_RATIO = { interface: 772, serif: 772, mono: 713 } as const;
+/** Text is bold when its stroke is over BOLD_SLOPE / 1000 x size + BOLD_OFFSET / 4096 pixels (per typeface; calibrated on rendered text). */
+export const BOLD_SLOPE = { interface: 87, serif: 84, mono: 95 } as const;
+/** See BOLD_SLOPE; Q12 pixels. */
+export const BOLD_OFFSET = { interface: 2432, serif: 2304, mono: 1152 } as const;
