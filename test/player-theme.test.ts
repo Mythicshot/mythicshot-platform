@@ -70,16 +70,29 @@ describe("a tour's theme", () => {
     const EMBED_STAGE = ["html.dp-embed .dp-shot { max-width: calc(100vw - 2 * var(--dp-pad)); max-height: calc(100vh - var(--dp-chrome)); }"];
     expect(rules.filter((r) => EMBED_STAGE.includes(r))).toEqual(EMBED_STAGE);
     const kept = rules.filter((r) => !STAGE_ADDITIONS.includes(r) && !EMBED_STAGE.includes(r));
-    // 0.1.53's src/player/player.css, read with the same rule (test/player-stage.ts): 84 rules.
+    // 0.1.53's src/player/player.css, read with the same rule (test/player-stage.ts): 84 rules, with one
+    // changed on purpose (card P1, 2026-12-03): the tour page scrolled by the height of the lines outside
+    // the player (the credit line, Back to dashboard, the restricted page's "Shared with you" line) when
+    // its picture was limited by the window's height, so the picture's height limit now takes them into
+    // account (--dp-outside, set by the page's shell rules). Without any such line it is the same 168 px.
+    const PICTURE_0153 = ".dp-shot { display: block; max-width: calc(100vw - 32px); max-height: calc(100vh - 168px); max-height: calc(100dvh - 168px); }";
+    const PICTURE_NOW = ".dp-shot { display: block; max-width: calc(100vw - 32px); max-height: calc(100vh - max(168px, 136px + var(--dp-outside, 0px))); max-height: calc(100dvh - max(168px, 136px + var(--dp-outside, 0px))); }";
     expect(kept).toHaveLength(84);
-    expect(await sha256Hex(new TextEncoder().encode(kept.join(String.fromCharCode(10))))).toBe("568dd7470e77e336fa54976f4522038217d534cf402bad2c4bc2913bb97de9ea");
+    expect(kept.filter((r) => r === PICTURE_NOW)).toHaveLength(1);
+    expect(kept).not.toContain(PICTURE_0153);
+    expect(await sha256Hex(new TextEncoder().encode(kept.join(String.fromCharCode(10))))).toBe("31ca76d7107163609f96f9a2b98c3ac8fee6985e4f1caf7bf561d85b30595b0d");
+    // With that one rule read back as 0.1.53 wrote it, the stage is 0.1.53's to the byte: nothing else changed.
+    const as0153 = kept.map((r) => (r === PICTURE_NOW ? PICTURE_0153 : r));
+    expect(await sha256Hex(new TextEncoder().encode(as0153.join(String.fromCharCode(10))))).toBe("568dd7470e77e336fa54976f4522038217d534cf402bad2c4bc2913bb97de9ea");
     // The frame and the placeholder, which sit around the author's screenshot, read in full.
     expect(kept).toContain(".dp-frame { position: relative; overflow: hidden; border-radius: 16px; isolation: isolate; box-shadow: 0 16px 46px var(--shade), 0 0 0 1px var(--line); }");
     expect(kept).toContain(".dp-missing { display: flex; align-items: center; justify-content: center; padding: 16px; background: #1b1f27 repeating-linear-gradient(135deg, rgba(255, 255, 255, .03) 0 14px, transparent 14px 28px); color: #8e97a8; font-size: 13px; line-height: 1.4; text-align: center; }");
     // The stage's rules use no variable of the chrome's but --line and --shade, which the stage sets itself.
     // (The embedded look's one rule uses only its own heights, set once in src/player/layout.ts.)
     expect([...new Set(EMBED_STAGE.flatMap((r) => [...r.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1])))].sort()).toEqual(["--dp-chrome", "--dp-pad"]);
-    const vars = new Set(rules.filter((r) => !EMBED_STAGE.includes(r)).flatMap((r) => [...r.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1])));
+    // The picture's rule uses only the shell's height of the lines outside the player.
+    expect([...PICTURE_NOW.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1])).toEqual(["--dp-outside", "--dp-outside"]);
+    const vars = new Set(rules.filter((r) => !EMBED_STAGE.includes(r) && r !== PICTURE_NOW).flatMap((r) => [...r.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1])));
     expect([...vars].sort()).toEqual(["--accent", "--accent-soft", "--ease", "--line", "--on-accent", "--shade"]);
     for (const name of ["--ease", "--accent", "--on-accent", "--accent-soft"]) {
       const setters = rulesOf(PLAYER_CSS).filter((r) => !isStageRule(r) && new RegExp(`(^|; )${name}:`).test(r.body));

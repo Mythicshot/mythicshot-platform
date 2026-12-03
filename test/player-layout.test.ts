@@ -3,6 +3,7 @@ import { CTA_CARD_GAP, EMBED_CHROME, EMBED_CHROME_CSS, EMBED_CHROME_PX, embedChr
 import { PLAYER_CSS } from "../src/player/assets.ts";
 import { OWN_STAMP, OWN_STAMP_RECT, STAMP_CORNERS, STAMP_CSS, STAMP_NARROW_PX, type StampCorner } from "../src/stamp.ts";
 import TourCoreModule from "../src/player/vendor/tour-core.js";
+import { SHARED_CSS } from "../src/view-page.ts";
 
 // The bundler and Vitest hand over the rules file's CommonJS export as the default export.
 const TourCore = TourCoreModule as unknown as {
@@ -534,5 +535,75 @@ describe("the tour page's height, with or without chapters (card P1)", () => {
     // The embedded look keeps its own rules, which may shrink (1 1 auto) to the frame exactly.
     expect(rule("html.dp-embed #player")).toMatchObject({ flex: "1 1 auto", "min-height": "0" });
     expect(rule("html.dp-embed .dp")).toMatchObject({ flex: "1 1 auto", "min-height": "0" });
+  });
+
+  /** A line's height from its own rule: its top and bottom padding and its line height. */
+  const lineOf = (r: Record<string, string>) => {
+    const [top, , bottom] = r.padding.split(" ").map(px);
+    const lh = /\/(\d+)px/.exec(r.font);
+    if (lh === null) throw new Error(`no line height in ${r.font}`);
+    return top + Number(lh[1]) + bottom;
+  };
+  const sharedRule = () => {
+    const m = /\.dp-shared \{ ([^}]*) \}/.exec(SHARED_CSS);
+    if (m === null) throw new Error("no .dp-shared rule");
+    return Object.fromEntries(m[1].split(/;\s*/).filter(Boolean).map((d) => [d.slice(0, d.indexOf(":")).trim(), d.slice(d.indexOf(":") + 1).trim()]));
+  };
+  /** --dp-outside as the stylesheet sets it, for the lines a page has. */
+  const outsideVar = (lines: { back?: boolean; shared?: boolean; made?: boolean }) => {
+    const v = (sel: string, name: string) => px(rule(sel)[name]);
+    expect(PLAYER_CSS).toContain("\nbody { --dp-back-h: 0px; --dp-shared-h: 0px; --dp-made-h: 0px; --dp-outside: calc(var(--dp-back-h) + var(--dp-shared-h) + var(--dp-made-h)); }\n");
+    const made = lines.made ? (lines.shared ? v("body:has(> .dp-shared + .dp-made)", "--dp-made-h") : v("body:has(> .dp-made)", "--dp-made-h")) : 0;
+    return (lines.back ? v("body:has(> .dp-back)", "--dp-back-h") : 0) + (lines.shared ? v("body:has(> .dp-shared)", "--dp-shared-h") : 0) + made;
+  };
+
+  it("the heights the stylesheet gives the lines outside the player are those lines' own heights, from their own rules", () => {
+    expect(outsideVar({ back: true })).toBe(lineOf(rule(".dp-back")));
+    expect(outsideVar({ made: true })).toBe(lineOf(rule(".dp-made")));
+    expect(outsideVar({ shared: true })).toBe(lineOf(sharedRule()));
+    // Under the shared line the credit line has no top padding.
+    expect(rule(".dp-shared + .dp-made")["padding-top"]).toBe("0");
+    expect(outsideVar({ shared: true, made: true })).toBe(lineOf(sharedRule()) + lineOf(rule(".dp-made")) - px(rule(".dp-made").padding.split(" ")[0]));
+    expect([outsideVar({}), outsideVar({ back: true }), outsideVar({ made: true }), outsideVar({ shared: true, made: true }), outsideVar({ back: true, shared: true, made: true })]).toEqual([0, 34, 46, 82, 116]);
+  });
+
+  it("a tour page never scrolls, whatever limits its picture, with or without each line outside the player; without any such line the picture is exactly as large as before", () => {
+    const shot = rule(".dp-shot");
+    expect(shot["max-height"]).toBe("calc(100dvh - max(168px, 136px + var(--dp-outside, 0px)))");
+    expect(shot["max-width"]).toBe("calc(100vw - 32px)");
+    // The player's own chrome the 136 stands for: the header's least height, the body's padding, the footer's least height.
+    const bodyPad = px(rule(".dp-body").padding);
+    expect(px(rule(".dp-head")["min-height"]) + 2 * bodyPad + px(rule(".dp-foot")["min-height"])).toBe(136);
+    // On a phone the body's padding is 12 and the picture's width 24 less than the window.
+    expect(PLAYER_CSS).toContain("  .dp-body { align-items: flex-start; padding: 12px; }");
+    expect(PLAYER_CSS).toContain("  .dp-shot { max-width: calc(100vw - 24px); }");
+    const VIEWPORTS: [number, number][] = [[1440, 900], [1280, 720], [390, 844]];
+    const PICTURES: [number, number][] = [[1920, 1200], [1280, 800], [1920, 1080], [1280, 720]];
+    const LINES = [{}, { made: true }, { back: true }, { back: true, made: true }, { shared: true, made: true }, { back: true, shared: true, made: true }];
+    const shrunk: string[] = [];
+    for (const [W, H] of VIEWPORTS)
+      for (const [pw, ph] of PICTURES)
+        for (const lines of LINES) {
+          const phone = W <= 640;
+          const pad = phone ? 12 : bodyPad;
+          const outside = outsideVar(lines);
+          const maxW = W - (phone ? 24 : 32);
+          const maxH = H - Math.max(168, 136 + outside);
+          const k = Math.min(1, maxW / pw, maxH / ph);
+          const h = ph * k;
+          const page = outside + 56 + 2 * pad + h + 48;
+          const at = JSON.stringify({ W, H, pw, ph, lines });
+          expect(page, at).toBeLessThanOrEqual(H + 1e-9);
+          // Never larger than its own size, nor than the room beside it.
+          expect(pw * k, at).toBeLessThanOrEqual(Math.min(pw, maxW) + 1e-9);
+          // Before: the window less 168, whatever was outside.
+          const before = ph * Math.min(1, maxW / pw, (H - 168) / ph);
+          if (outside === 0) expect(h, at).toBe(before);
+          else expect(h, at).toBeLessThanOrEqual(before);
+          if (before - h > 1e-9) shrunk.push(`${W}x${H} ${pw}x${ph} ${JSON.stringify(lines)}: ${Math.round((before - h) * 10) / 10} px`);
+        }
+    // Only pictures limited by the window's height shrink, by what the lines need beyond the 32 px the 168 always kept spare.
+    expect(shrunk.some((s) => s.startsWith('1440x900 1920x1200 {"made":true}: 14 px'))).toBe(true);
+    expect(shrunk.every((s) => !s.startsWith("390x844"))).toBe(true);
   });
 });

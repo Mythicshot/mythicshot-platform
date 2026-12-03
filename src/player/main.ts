@@ -501,7 +501,10 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
   const endActions = el("div", "dp-actions");
   if (end?.primary) endActions.append(linkEl(end.primary, "dp-btn"));
   if (end?.secondary) endActions.append(linkEl(end.secondary, "dp-ghost"));
-  if (end?.replay) endActions.append(button("dp-ghost", "Replay", () => act({ type: "replay" }, "open"), "Replay the tour"));
+  // A tour of one chapter has no "Watch a chapter again", so an end card that would have no button
+  // at all (Replay off and no links, or no end card set up) still offers Replay: never a dead end.
+  const replay = !!end?.replay || (!many && !end?.primary && !end?.secondary);
+  if (replay) endActions.append(button("dp-ghost", "Replay", () => act({ type: "replay" }, "open"), "Replay the tour"));
   if (many) endActions.append(button("dp-ghost", "Watch a chapter again", () => act({ type: "menu" }, "menu")));
   endCard.append(endActions);
 
@@ -636,11 +639,20 @@ function player(root: HTMLElement, tour: PageTour, base: string | null, stamp: S
     const p = pictured();
     const st = p?.step;
     const ar = st && st.width > 0 && st.height > 0 ? st.width / st.height : 1.6;
-    const w = Math.max(embedded ? 64 : 160, Math.min(bodyEl.clientWidth - (embedded ? 2 * EMBED_CHROME.pad : 32), (window.innerHeight - (embedded ? embedChromePx(rows()) : 170)) * ar));
+    // On a page of its own the placeholder, as the picture (.dp-shot), leaves room for the lines outside the player.
+    const w = Math.max(embedded ? 64 : 160, Math.min(bodyEl.clientWidth - (embedded ? 2 * EMBED_CHROME.pad : 32), (window.innerHeight - (embedded ? embedChromePx(rows()) : Math.max(170, 138 + outsideLines()))) * ar));
     missing.style.width = Math.round(w) + "px";
     missing.style.height = Math.round(w / ar) + "px";
     missing.hidden = false;
     shot.hidden = true;
+  }
+  /** The height of the lines outside the player on its page (Back to dashboard, the shared line, the credit line). */
+  function outsideLines(): number {
+    const page = root.parentElement;
+    if (!page) return 0;
+    let h = 0;
+    for (const e of Array.from(page.children)) if (e !== root && e.tagName !== "SCRIPT") h += (e as HTMLElement).offsetHeight || 0;
+    return h;
   }
   function setImage(src: string | null): void {
     if (!src) {

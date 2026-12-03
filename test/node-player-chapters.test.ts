@@ -47,6 +47,8 @@ function toTheEnd(r: Run): void {
   expect(endShown(r)).toBe(true);
 }
 const endCard = (r: Run) => byClass(r, "dp-endcard")[0];
+/** The end card's buttons and links, by their text, in order. */
+const endActions = (r: Run) => endCard(r).children.map((k) => r.of(k)).find((m) => m?.props.className === "dp-actions")!.children.map((k) => String(r.of(k)!.props.textContent));
 const endShown = (r: Run) => endCard(r).props.hidden === false;
 const menuShown = (r: Run) => byClass(r, "dp-menu")[0].props.hidden === false;
 
@@ -95,13 +97,44 @@ describe("a tour of one chapter: nothing about chapters", () => {
     expect(shownWords(r)).toContain("1 of 3");
   });
 
-  it("an end card without Replay and without links has no control at all: nothing that leads to a chapter list", () => {
-    const bare: PageTour = { ...ONE, end: { text: "", primary: null, secondary: null, replay: false } };
-    for (const tour of [bare, { ...ONE, end: null }]) {
-      const r = runPlayer(pageHtml(tour, ""), { hash: "#chapter-1-step-3" });
+  it("an end card that would have no button at all still offers Replay (the only way back once Watch a chapter again is gone); one with links and Replay off stays as the author set it", () => {
+    const sign = { label: "Sign up", url: "https://example.com/a" };
+    const docs = { label: "Docs", url: "https://example.com/b" };
+    const cases: [string, PageTour["end"], string[]][] = [
+      ["no end card set up", null, ["Replay"]],
+      ["Replay off, no links", { text: "Bye.", primary: null, secondary: null, replay: false }, ["Replay"]],
+      ["Replay on, no links", { text: "", primary: null, secondary: null, replay: true }, ["Replay"]],
+      ["Replay off, a primary link", { text: "", primary: sign, secondary: null, replay: false }, ["Sign up"]],
+      ["Replay off, a secondary link", { text: "", primary: null, secondary: docs, replay: false }, ["Docs"]],
+      ["Replay off, both links", { text: "", primary: sign, secondary: docs, replay: false }, ["Sign up", "Docs"]],
+      ["Replay on, both links", { text: "", primary: sign, secondary: docs, replay: true }, ["Sign up", "Docs", "Replay"]],
+    ];
+    for (const [what, end, want] of cases) {
+      const tour: PageTour = { ...ONE, end };
+      for (const [where, html, framed] of [["own page", pageHtml(tour, "", {}, { line: true, stamp: false }), false], ["embedded", pageHtml(tour, "", {}, { line: true, stamp: false }), true]] as const) {
+        const r = runPlayer(html, { framed, hash: "#chapter-1-step-3" });
+        toTheEnd(r);
+        expect(endActions(r), `${what}, ${where}`).toEqual(want);
+        expect(reachable(r).flatMap(says).filter((w) => CHAPTERISH.test(w)), `${what}, ${where}`).toEqual([]);
+      }
+    }
+  });
+
+  it("the fallback Replay is the usual one: same label and name, and it starts the tour again", () => {
+    const r = runPlayer(pageHtml({ ...ONE, end: null }, ""), { hash: "#chapter-1-step-3" });
+    toTheEnd(r);
+    const replay = r.shown().find((m) => m.tag === "button" && m.props.textContent === "Replay")!;
+    expect([replay.props.className, replay.attrs["aria-label"]]).toEqual(["dp-ghost", "Replay the tour"]);
+    r.click(replay);
+    expect(endShown(r)).toBe(false);
+    expect(r.replaced.at(-1)).toBe("#chapter-1-step-1");
+  });
+
+  it("the offline copy of the zip export offers the fallback Replay too", async () => {
+    for (const end of [null, { text: "", primary: null, secondary: null, replay: false }] as PageTour["end"][]) {
+      const r = runPlayer(await offlinePageHtml({ ...ONE, end }), { hash: "#chapter-1-step-3" });
       toTheEnd(r);
-      expect(reachable(r)).toEqual([]);
-      expect(shownWords(r).filter((w) => CHAPTERISH.test(w))).toEqual([]);
+      expect(endActions(r)).toEqual(["Replay"]);
     }
   });
 
@@ -166,6 +199,14 @@ describe("a tour of two chapters: as before", () => {
     r.click(r.of(actions.children[1])!);
     expect(menuShown(r)).toBe(true);
     expect(shownWords(r)).toContain("Chapter 1: Getting started, seen");
+  });
+
+  it("with no end card, or Replay off and no links, the end card offers Watch a chapter again alone, as before", () => {
+    for (const end of [null, { text: "", primary: null, secondary: null, replay: false }] as PageTour["end"][]) {
+      const r = runPlayer(pageHtml({ ...TWO, end }, ""), { hash: "#chapter-1-step-1" });
+      toTheEnd(r);
+      expect(endActions(r)).toEqual(["Watch a chapter again"]);
+    }
   });
 
   it("Escape opens the chapter menu from a step", () => {

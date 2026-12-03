@@ -16,6 +16,16 @@ html, body { height: 100%; margin: 0; }
    line's 46 px below the edge). */
 body { display: flex; flex-direction: column; background: var(--ground); color: var(--text); font: 15px/1.5 var(--font-sans); -webkit-text-size-adjust: 100%; }
 #player { flex: 1 0 auto; display: flex; flex-direction: column; }
+/* The lines outside the player, each one row of 13px/20px text: Back to dashboard (8 + 20 + 6), the restricted
+   page's "Shared with you" line (src/view-page.ts, 10 + 20 + 16) and the credit line (10 + 20 + 16, or 0 + 20 + 16
+   right under the shared line). --dp-outside is their height together, which the picture's height limit takes
+   into account (.dp-shot), so a picture limited by the window's height never makes the page scroll. Without
+   :has() it is 0 and the picture is as before. test/player-layout.test.ts holds these to the lines' own rules. */
+body { --dp-back-h: 0px; --dp-shared-h: 0px; --dp-made-h: 0px; --dp-outside: calc(var(--dp-back-h) + var(--dp-shared-h) + var(--dp-made-h)); }
+body:has(> .dp-back) { --dp-back-h: 34px; }
+body:has(> .dp-shared) { --dp-shared-h: 46px; }
+body:has(> .dp-made) { --dp-made-h: 46px; }
+body:has(> .dp-shared + .dp-made) { --dp-made-h: 36px; }
 [hidden] { display: none !important; }
 
 /* Before the script runs, or without it: the title and a plain message. */
@@ -98,7 +108,9 @@ body { display: flex; flex-direction: column; background: var(--ground); color: 
 .dp-frame { position: relative; overflow: hidden; border-radius: 16px; isolation: isolate; box-shadow: 0 16px 46px var(--shade), 0 0 0 1px var(--line); }
 .dp-frame.anywhere { cursor: pointer; }
 .dp-view { position: relative; transform-origin: 0 0; transition: transform 550ms var(--ease); will-change: transform; }
-.dp-shot { display: block; max-width: calc(100vw - 32px); max-height: calc(100vh - 168px); max-height: calc(100dvh - 168px); }
+/* The picture's height: the window less 168 px as in 0.1.53, or less the player's own chrome (header 56, body
+   padding 32, footer 48: 136 px) and the lines outside the player (--dp-outside) where those need more. */
+.dp-shot { display: block; max-width: calc(100vw - 32px); max-height: calc(100vh - max(168px, 136px + var(--dp-outside, 0px))); max-height: calc(100dvh - max(168px, 136px + var(--dp-outside, 0px))); }
 /* A missing or broken picture: a calm striped placeholder of the step's shape, as in the recorder's preview. */
 .dp-missing { display: flex; align-items: center; justify-content: center; padding: 16px; background: #1b1f27 repeating-linear-gradient(135deg, rgba(255, 255, 255, .03) 0 14px, transparent 14px 28px); color: #8e97a8; font-size: 13px; line-height: 1.4; text-align: center; }
 .dp-dim { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; opacity: 0; contain: strict; transition: opacity 400ms var(--ease); }
