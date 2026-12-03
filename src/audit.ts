@@ -14,7 +14,9 @@
 // Two narrow exceptions take text (NAME_EVENTS): a workspace's name before and after an admin's
 // rename, and an account's username before and after an admin's change, each value held to its own
 // rule and length; and the admin's actions name the admin by username (`actor`, ACTOR_EVENTS), so
-// the record says who acted also after that account is gone. A name is stored as a JSON string, so
+// the record says who acted also after that account is gone, and the admin's actions on an account
+// name that account by username (`username`, SUBJECT_NAME_EVENTS), so a delete does not leave an id
+// that resolves to nobody. A name is stored as a JSON string, so
 // no quote or backslash in it can end the value; it never holds a control, line break or direction
 // character (the name rules refuse them). Wherever a row is shown it is still text, never markup or
 // a formula: the Admin page sets it as text, a CSV export and the server command make it inert
@@ -132,8 +134,67 @@ export const AUDIT_EVENTS = [
   "trial_end_set",
   "workspace_renamed",
   "username_changed",
+  // Part 2c of the admin edits: the actions that left no row before. An admin's delete that began
+  // removing an account's files (src/account-removal.ts; the account's username, `account_deleted`
+  // follows when it ends); a version of the terms published on the server (`terms publish`, the
+  // version as the subject); and the server commands that change something outside the database:
+  // `monitor --forget-safety-copy`, `files-copy` (its counts, and `remove_extra`), `r2-check`
+  // (its verdict) and `mail-check --send-to` (whether the mail server took it, never the address).
+  // The server's rows are recorded under the operator's fixed id (OPERATOR_ACTOR) with `by: "cli"`.
+  "account_delete_started",
+  "terms_published",
+  "safety_copy_forgotten",
+  "files_copied",
+  "buckets_checked",
+  "mail_check_sent",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
+
+/**
+ * The admin's and the server operator's actions: the rows the viewer's "Admin actions" shows, the
+ * rows `audit --admin` prints, and the rows the trim keeps for AUDIT_ADMIN_KEEP_DAYS
+ * (src/audit-trim.ts). Every other event is something an account, a visitor, Stripe or a scheduled
+ * job did.
+ */
+export const ADMIN_EVENTS = [
+  "first_admin",
+  "signin_link_printed",
+  "email_changed_on_server",
+  "allowance_set",
+  "plan_granted",
+  "trial_end_set",
+  "workspace_renamed",
+  "username_changed",
+  "account_disabled",
+  "account_enabled",
+  "account_delete_started",
+  "account_deleted",
+  "account_removal_undone",
+  "invite_sent",
+  "invite_resent",
+  "invite_cancelled",
+  "job_schedule_changed",
+  "job_paused",
+  "job_resumed",
+  "job_run_queued",
+  "job_trial_queued",
+  "jobs_started",
+  "jobs_stopped",
+  "audit_hold_on",
+  "audit_hold_off",
+  "audit_trimmed",
+  "storage_mail_claim_cleared",
+  "billing_warning_claim_cleared",
+  "terms_published",
+  "safety_copy_forgotten",
+  "files_copied",
+  "buckets_checked",
+  "mail_check_sent",
+] as const satisfies readonly AuditEvent[];
+
+/** The SQL list of ADMIN_EVENTS, for `event IN (...)`. Fixed text: every entry is a word. */
+export const ADMIN_EVENTS_SQL = ADMIN_EVENTS.map((e) => `'${e}'`).join(", ");
+
 
 /** The mails a `mail_not_sent` row names: each one sent after its answer, which told the person it was on its way. */
 export type UnsentMail = "signin_link" | "email_change_link" | "email_change_notice" | "viewer_link" | "signup_link" | "workspace_renamed_notice" | "username_changed_notice";
@@ -227,7 +288,7 @@ const STORAGE_KEY = /^[um]\/[a-z0-9._\/-]{1,198}$/;
  * so the record says who acted also once that account is gone. A username of its shape, or null for
  * an account without one.
  */
-export const ACTOR_EVENTS: ReadonlySet<string> = new Set(["plan_granted", "trial_end_set", "workspace_renamed", "username_changed", "allowance_set", "account_disabled", "account_enabled"]);
+export const ACTOR_EVENTS: ReadonlySet<string> = new Set(["plan_granted", "trial_end_set", "workspace_renamed", "username_changed", "allowance_set", "account_disabled", "account_enabled", "account_delete_started", "account_deleted", "account_removal_undone"]);
 
 /**
  * The two events that record text that is not a word, and the rule each value is held to: a
@@ -250,6 +311,13 @@ export function auditableName(kind: "workspace" | "username" | "username_or_null
   if (typeof value !== "string" || SECRET_PREFIX.test(value) || LONG_HEX.test(value)) return false;
   return kind === "workspace" ? parseWorkspaceName(value) === value : usernameShapeOk(value);
 }
+
+/**
+ * The admin's actions on an account whose detail names that account by its username (`username`),
+ * so the record says who it was also after the account is deleted: a username of its shape, or null
+ * for an account without one.
+ */
+export const SUBJECT_NAME_EVENTS: ReadonlySet<string> = new Set(["account_disabled", "account_enabled", "account_delete_started", "account_deleted", "account_removal_undone"]);
 
 /** The detail as JSON text, or null when there is none. */
 function detailText(detail: unknown, event?: string): string | null {
@@ -275,6 +343,9 @@ function detailText(detail: unknown, event?: string): string | null {
     } else if (key === "actor" && event !== undefined && ACTOR_EVENTS.has(event)) {
       if (!auditableName("username", value)) refuse();
       out[key] = value as string;
+    } else if (key === "username" && event !== undefined && SUBJECT_NAME_EVENTS.has(event)) {
+      if (!auditableName("username_or_null", value)) refuse();
+      out[key] = value as string | null;
     } else if (event !== undefined && Object.hasOwn(NAME_EVENTS, event) && Object.hasOwn(NAME_EVENTS[event]!, key)) {
       if (!auditableName(NAME_EVENTS[event]![key]!, value)) refuse();
       out[key] = value as string;

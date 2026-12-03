@@ -181,6 +181,8 @@ export const HOST_RULES: Readonly<Record<string, HostRule>> = {
   "GET /api/v1/admin/workspaces/:id": "app",
   "PUT /api/v1/admin/workspaces/:id/name": "app",
   "PUT /api/v1/admin/accounts/:id/username": "app",
+  "GET /api/v1/admin/audit": "app",
+  "GET /api/v1/admin/audit.csv": "app",
   "PUT /api/v1/admin/workspaces/:id/plan": "app",
   "PUT /api/v1/admin/workspaces/:id/trial-end": "app",
   "POST /api/v1/admin/invites": "app",

@@ -158,7 +158,7 @@ describe("what is deleted", () => {
     expect([s.deleted, s.stoppedEarly]).toEqual([1203, false]);
     expect(await ids(w.deps)).toEqual(keep);
     // The trim itself is recorded: counts only.
-    expect(await trimRows(w.deps)).toEqual([{ event: "audit_trimmed", workspace_id: null, detail: '{"rows":1203,"keep_days":365}' }]);
+    expect(await trimRows(w.deps)).toEqual([{ event: "audit_trimmed", workspace_id: null, detail: '{"rows":1203,"keep_days":365,"admin_keep_days":2555}' }]);
     // Nothing more is due: one statement that takes nothing, and no second record.
     sizes.length = 0;
     expect((await auditTrim(w.deps, on())).deleted).toBe(0);
@@ -262,8 +262,8 @@ describe("the hold", () => {
     }
     expect([r.status, r.json]).toEqual([200, { deleted: true }]);
     expect(await count(w.deps, "SELECT count(*) AS n FROM workspace WHERE id = ?", [target.workspaceId])).toBe(0);
-    // Its 4 old rows, and the hold's own record, the disable and the delete.
-    expect(await listAuditHolds(w.deps)).toEqual([{ workspaceId: target.workspaceId, heldSince: T0, exists: false, rows: 4 + 3 }]);
+    // Its 4 old rows, and the hold's own record, the disable, the delete's start and its end.
+    expect(await listAuditHolds(w.deps)).toEqual([{ workspaceId: target.workspaceId, heldSince: T0, exists: false, rows: 4 + 4 }]);
 
     const s = await auditTrim(w.deps, on());
     expect([s.deleted, s.held]).toEqual([2, 4]);
@@ -314,6 +314,7 @@ describe("off, the dry run, overlap and interruption", () => {
     expect(auditTrimLines(off)).toEqual([
       "Audit trim is off (AUDIT_TRIM is not on): nothing was deleted.",
       `Audit rows are kept for 365 days: rows from before ${new Date(T0 - YEAR).toISOString()} are due.`,
+      `Rows of the admin's and the server operator's actions are kept for 2555 days: those from before ${new Date(T0 - 2555 * DAY_MS).toISOString()} are due.`,
       "Audit rows that would be deleted: 8.",
       "Older audit rows kept because their workspace is on hold: 0 (workspaces on hold: 0).",
       `Oldest audit row kept: ${new Date(T0).toISOString()}.`,
@@ -669,8 +670,9 @@ describe("the sanity bound (a wrong clock makes every row look old)", () => {
     const a = await seedWorkspace(w.deps, "A");
     await rows(w.deps, 5, T0 - 2 * YEAR, a.workspaceId);
     await setAuditHold(w.deps, a.workspaceId, true);
-    // The last trim, a year and more ago: its own audit_trimmed row is now the only unheld row, and due.
-    await w.deps.db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES ('aud_trim_old', ?, 'audit_trimmed', NULL, NULL, NULL, '{\"rows\":3}')", [T0 - 400 * DAY_MS]);
+    // The last trim, longer ago than an admin row is kept (AUDIT_ADMIN_KEEP_DAYS, 2555 days by default: the
+    // trim's own record is one of the server's actions): its own audit_trimmed row is now the only unheld row, and due.
+    await w.deps.db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES ('aud_trim_old', ?, 'audit_trimmed', NULL, NULL, NULL, '{\"rows\":3}')", [T0 - 2600 * DAY_MS]);
     const s = await auditTrim(w.deps, on());
     expect([s.refusal, s.deleted]).toEqual([null, 1]);
     expect(await count(w.deps, "SELECT count(*) AS n FROM audit WHERE id = 'aud_trim_old'")).toBe(0);

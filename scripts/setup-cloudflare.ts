@@ -326,7 +326,7 @@ export const KEPT_VARS = [
   // The removal switch of the billing sweep (src/removal-rules.ts).
   "BILLING_REMOVAL",
   // The audit trim (src/audit-trim.ts).
-  "AUDIT_KEEP_DAYS", "AUDIT_TRIM", "AUDIT_TRIM_ALLOW_DUE",
+  "AUDIT_KEEP_DAYS", "AUDIT_ADMIN_KEEP_DAYS", "AUDIT_TRIM", "AUDIT_TRIM_ALLOW_DUE",
 ] as const;
 
 /** The bindings wrangler.jsonc carries that this command names: their names come from the install. */

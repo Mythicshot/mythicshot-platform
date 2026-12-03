@@ -20,6 +20,34 @@
 // UNAPPROVED wording) and its functions, which src/dash/admin.ts puts into the Admin page and its script.
 import { RESERVED } from "../usernames.ts";
 
+/**
+ * The Audit record card (Part 2c of the design): read-only, with "Show" (Admin actions, Everything),
+ * Download as CSV, the rows newest first and "Show older entries". On the workspace's page (ids
+ * "audit-...") and, for the whole site, under the Accounts card (ids "site-audit-..."). No control
+ * changes or deletes an entry: none exists.
+ */
+function auditCardHtml(prefix: "audit" | "site-audit"): string {
+  return `    <div class="card" id="${prefix}-card">
+      <h2 class="card-title" id="h-${prefix}" tabindex="-1">Audit record</h2>
+      <div class="audit-tools">
+        <div><label for="${prefix}-filter">Show</label><select class="field" id="${prefix}-filter"><option value="admin">Admin actions</option><option value="all">Everything</option></select></div>
+        <button type="button" class="btn sm quiet" id="${prefix}-export">Download as CSV</button>
+      </div>
+      <p class="message plain" id="${prefix}-message" role="status" aria-live="polite" hidden></p>
+      <table class="accounts audit" id="${prefix}-table" hidden>
+        <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
+        <tbody id="${prefix}-rows"></tbody>
+      </table>
+      <p class="hint" id="${prefix}-empty" hidden>No entries yet.</p>
+      <div class="show-more"><button type="button" class="btn quiet" id="${prefix}-more" hidden>Show older entries</button></div>
+      <p class="hint" id="${prefix}-keep">Entries cannot be changed or deleted from this page. They are kept for 7 years, also after an account is deleted.</p>
+    </div>
+`;
+}
+
+/** The site-wide Audit record card, under the Accounts card on the list. */
+export const SITE_AUDIT_HTML = auditCardHtml("site-audit");
+
 /** The workspace's page, inside the Admin page's admin section, after the list. */
 export const WS_DETAIL_HTML = `    <div id="admin-detail" hidden>
       <p class="back-line"><button type="button" class="btn sm quiet" id="detail-back">Back to accounts</button></p>
@@ -32,7 +60,7 @@ export const WS_DETAIL_HTML = `    <div id="admin-detail" hidden>
         <div class="edit-rows" id="edit-rows"></div>
         <p class="hint">Every change here goes into the audit record: who made it, when, and the value before and after.</p>
       </div>
-    </div>
+${auditCardHtml("audit")}    </div>
 `;
 
 /** The question every Change of the Edit card opens, beside the page's other questions. */
@@ -176,6 +204,20 @@ export const WS_TEXT = `    plan: "Plan",
     allowConfirm: "Change the storage allowance?",
     allowWhat: "An allowance set here wins over their plan's storage. Nothing is deleted if it is below what they use; their new uploads are refused until they are under it.",
     removalFirst: "Finish or undo the removal first.",
+    auditAdminSuffix: " (admin)",
+    auditDeleted: "Deleted account",
+    auditServer: "Server operator",
+    auditUtc: " UTC",
+    auditWhatPlan: "Plan",
+    auditWhatTrial: "Trial end",
+    auditWhatName: "Workspace name",
+    auditWhatUser: "Username",
+    auditWhatAllow: "Storage allowance",
+    auditWhatDisable: "Account disabled",
+    auditWhatEnable: "Account enabled",
+    auditWhatSignin: "Signed in",
+    keepAdmin: "Entries cannot be changed or deleted from this page. They are kept for 7 years, also after an account is deleted.",
+    keepAll: "Entries cannot be changed or deleted from this page. They are kept for 12 months, also after an account is deleted.",
     paymentPending: "A payment is being confirmed for this workspace. Try again in a few minutes.",
 `;
 
@@ -353,6 +395,7 @@ export const WS_JS = `
     renderDetail();
     $("detail-title").focus();
     readDetail();
+    openAudit(a.workspace_id);
   }
 
   function readDetail() {
@@ -375,6 +418,7 @@ export const WS_JS = `
     var ws = detailWs;
     detailWs = null;
     detailView = null;
+    closeAudit();
     $("admin-detail").hidden = true;
     $("admin-list").hidden = false;
     var b = moreOf[ws];
@@ -388,6 +432,8 @@ export const WS_JS = `
       if (r === false) return;
       note("detail-note", parts);
       if (r !== true) sayIn($("detail-message"), TEXT.notReloaded);
+      // The change's own row, at the top of the workspace's record.
+      if (detailWs !== null) loadAudit(auditParts(false), false);
       return readDetail();
     });
   }
@@ -724,7 +770,162 @@ export const WS_JS = `
     });
   }
 
+  // ---- The Audit record cards (read-only: nothing here sends anything but a read) ----
+
+  var AUDIT = "/api/v1/admin/audit";
+  var AUDIT_CURSOR = /^[A-Za-z0-9_-]{1,100}$/;
+  // The two cards' parts, each looked up by its own fixed id.
+  function auditParts(site) {
+    return site
+      ? { site: true, filter: $("site-audit-filter"), exportBtn: $("site-audit-export"), message: $("site-audit-message"), table: $("site-audit-table"), rows: $("site-audit-rows"), empty: $("site-audit-empty"), more: $("site-audit-more"), keep: $("site-audit-keep") }
+      : { site: false, filter: $("audit-filter"), exportBtn: $("audit-export"), message: $("audit-message"), table: $("audit-table"), rows: $("audit-rows"), empty: $("audit-empty"), more: $("audit-more"), keep: $("audit-keep") };
+  }
+  // What each card shows: its workspace (null: the whole site), the cursor of its next page, and a token so an old answer is dropped.
+  var auditState = { site: { ws: null, next: null, token: 0, shown: 0 }, ws: { ws: null, next: null, token: 0, shown: 0 } };
+  function auditStateOf(parts) { return parts.site ? auditState.site : auditState.ws; }
+
+  function auditQuery(parts, before) {
+    var st = auditStateOf(parts);
+    var q = "?kind=" + (parts.filter.value === "all" ? "all" : "admin");
+    if (st.ws !== null && WORKSPACE_ID.test(st.ws)) q += "&workspace=" + encodeURIComponent(st.ws);
+    if (typeof before === "string" && AUDIT_CURSOR.test(before)) q += "&before=" + encodeURIComponent(before);
+    return q;
+  }
+
+  // A time as the record shows it: the UTC day and the minute.
+  function auditWhen(ms) {
+    var d = new Date(ms);
+    var two = function (n) { return (n < 10 ? "0" : "") + n; };
+    return utcDay(ms) + " " + two(d.getUTCHours()) + ":" + two(d.getUTCMinutes()) + TEXT.auditUtc;
+  }
+  function auditWho(r) {
+    var w = r.who !== null && typeof r.who === "object" ? r.who : {};
+    var name = typeof w.username === "string" ? w.username : "";
+    if (w.kind === "server") return TEXT.auditServer;
+    if (w.kind === "deleted") return TEXT.auditDeleted;
+    if (w.kind === "account") return (name !== "" ? name : (typeof r.user_id === "string" ? r.user_id : "")) + (w.admin === true ? TEXT.auditAdminSuffix : "");
+    return "";
+  }
+  var AUDIT_WHAT = { plan_granted: "auditWhatPlan", trial_end_set: "auditWhatTrial", workspace_renamed: "auditWhatName", username_changed: "auditWhatUser", allowance_set: "auditWhatAllow", account_disabled: "auditWhatDisable", account_enabled: "auditWhatEnable", signin: "auditWhatSignin" };
+  function auditWhat(event) { return Object.prototype.hasOwnProperty.call(AUDIT_WHAT, event) ? TEXT[AUDIT_WHAT[event]] : event; }
+  function grantWords(plan, until) {
+    if (plan !== "essentials" && plan !== "personal") return TEXT.noneWord;
+    return planName(plan) + TEXT.freeComma + (typeof until === "number" ? TEXT.untilLower + utcDay(until - DAY_MS) : TEXT.noEndLower);
+  }
+  function bytesWords(n) { return typeof n === "number" ? Dash.formatBytes(n) : TEXT.planDefault; }
+  // The row's detail: the JSON text the server answers, read as one flat object, or an empty one.
+  function auditDetail(r) {
+    if (typeof r.detail !== "string") return {};
+    try { var d = JSON.parse(r.detail); return d !== null && typeof d === "object" && !Array.isArray(d) ? d : {}; } catch (e) { return {}; }
+  }
+  // Before and After, from the row's detail; empty for an event that records neither.
+  function auditValues(r) {
+    var d = auditDetail(r);
+    var text = function (v) { return typeof v === "string" ? v : ""; };
+    switch (r.event) {
+      case "plan_granted": return [grantWords(d.plan_was, d.until_was), grantWords(d.plan, d.plan === "none" ? null : d.until)];
+      case "trial_end_set": return [typeof d.ends_was === "number" ? utcDay(d.ends_was) : "", typeof d.ends === "number" ? utcDay(d.ends) : ""];
+      case "workspace_renamed": return [text(d.before), text(d.after)];
+      case "username_changed": return [d.before === null ? TEXT.noUsername : text(d.before), text(d.after)];
+      case "allowance_set": return [bytesWords(d.old_bytes), bytesWords(d.new_bytes)];
+      case "account_disabled": return [TEXT.active, TEXT.disabled];
+      case "account_enabled": return [TEXT.disabled, TEXT.active];
+    }
+    return ["", ""];
+  }
+  // The row as it is stored: the event, the detail's entries and the ids, all as text.
+  function auditRecord(r) {
+    var parts = [String(r.event)];
+    var d = auditDetail(r);
+    Object.keys(d).forEach(function (k) { parts.push(k + "=" + JSON.stringify(d[k])); });
+    if (typeof r.user_id === "string") parts.push("account=" + r.user_id);
+    if (typeof r.workspace_id === "string") parts.push("workspace=" + r.workspace_id);
+    if (typeof r.subject === "string") parts.push("subject=" + r.subject);
+    return parts.join(" ");
+  }
+  function auditCell(tr, label, cls) {
+    var td = el("td", cls);
+    td.setAttribute("data-label", label);
+    tr.appendChild(td);
+    return td;
+  }
+  function auditRow(r) {
+    var tr = el("tr");
+    auditCell(tr, "When", "joined").textContent = typeof r.at === "number" ? auditWhen(r.at) : "";
+    var who = auditCell(tr, "Who", "");
+    who.appendChild(el("span", "name", auditWho(r)));
+    if (r.who !== null && typeof r.who === "object" && r.who.kind === "deleted" && typeof r.user_id === "string") who.appendChild(el("span", "rec", r.user_id));
+    var what = auditCell(tr, "What", "");
+    what.appendChild(el("span", "", auditWhat(r.event)));
+    what.appendChild(el("span", "rec", auditRecord(r)));
+    var v = auditValues(r);
+    auditCell(tr, TEXT.before, "ba").appendChild(el("s", "name", v[0]));
+    auditCell(tr, TEXT.after, "ba").appendChild(el("span", "name", v[1]));
+    return tr;
+  }
+
+  // Reads the first page (or the next, with more) and draws it; a failure says so in the card.
+  function loadAudit(parts, more) {
+    var st = auditStateOf(parts);
+    if (!parts.site && st.ws === null) return Promise.resolve(false);
+    st.token += 1;
+    var token = st.token;
+    var before = more === true ? st.next : null;
+    if (more !== true) {
+      parts.rows.textContent = "";
+      parts.table.hidden = true;
+      parts.empty.hidden = true;
+      parts.more.hidden = true;
+    }
+    parts.keep.textContent = parts.filter.value === "all" ? TEXT.keepAll : TEXT.keepAdmin;
+    sayIn(parts.message, "");
+    parts.more.disabled = true;
+    return Dash.api("GET", AUDIT + auditQuery(parts, before)).then(function (res) {
+      if (res.status === 401) { Dash.signedOut(); return false; }
+      if (token !== st.token) return false;
+      parts.more.disabled = false;
+      var data = res.status === 200 && res.data !== null && typeof res.data === "object" && Array.isArray(res.data.rows) ? res.data : null;
+      if (data === null) { sayIn(parts.message, Dash.failure(res)); return false; }
+      data.rows.forEach(function (r) { if (r !== null && typeof r === "object") parts.rows.appendChild(auditRow(r)); });
+      st.next = typeof data.next === "string" && AUDIT_CURSOR.test(data.next) ? data.next : null;
+      st.shown = (more === true ? st.shown : 0) + data.rows.length;
+      var any = st.shown > 0;
+      parts.table.hidden = !any;
+      parts.empty.hidden = any;
+      parts.more.hidden = st.next === null;
+      return true;
+    }, function () {
+      if (token !== st.token) return false;
+      parts.more.disabled = false;
+      sayIn(parts.message, Dash.TEXT.failed);
+      return false;
+    });
+  }
+  function startAudit(site) {
+    var parts = auditParts(site);
+    parts.filter.addEventListener("change", function () { loadAudit(parts, false); });
+    parts.more.addEventListener("click", function () { if (!parts.more.disabled) loadAudit(parts, true); });
+    // The file of what the card shows (the newest rows of its filter, at most the server's cap), as a plain download.
+    parts.exportBtn.addEventListener("click", function () { Dash.saveFile(AUDIT + ".csv" + auditQuery(parts, null)); });
+    noRepeat(parts.more);
+    noRepeat(parts.exportBtn);
+  }
+  function openAudit(ws) {
+    auditState.ws.ws = WORKSPACE_ID.test(ws) ? ws : null;
+    auditState.ws.next = null;
+    var parts = auditParts(false);
+    parts.filter.value = "admin";
+    return loadAudit(parts, false);
+  }
+  function closeAudit() {
+    auditState.ws.ws = null;
+    auditState.ws.next = null;
+    auditState.ws.token += 1;
+  }
+
   function startDetail() {
+    startAudit(false);
+    startAudit(true);
     $("detail-back").addEventListener("click", function () { if (!editQ.isOpen()) closeDetail(); });
     $("ed-cancel").addEventListener("click", editCancel);
     $("ed-go").addEventListener("click", editGo);

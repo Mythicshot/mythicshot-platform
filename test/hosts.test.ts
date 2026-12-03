@@ -195,6 +195,8 @@ const ROWS: Record<string, Row> = {
   "GET /api/v1/admin/workspaces/:id": admin("GET", `/api/v1/admin/workspaces/${WORKSPACE}`),
   "PUT /api/v1/admin/workspaces/:id/name": admin("PUT", `/api/v1/admin/workspaces/${WORKSPACE}/name`, { name: "Acme" }),
   "PUT /api/v1/admin/accounts/:id/username": admin("PUT", `/api/v1/admin/accounts/${ACCOUNT}/username`, { username: "mara", allow_reserved: false }),
+  "GET /api/v1/admin/audit": admin("GET", "/api/v1/admin/audit"),
+  "GET /api/v1/admin/audit.csv": admin("GET", "/api/v1/admin/audit.csv"),
   "POST /api/v1/admin/accounts/:id/disable": admin("POST", `/api/v1/admin/accounts/${ACCOUNT}/disable`),
   "POST /api/v1/admin/accounts/:id/enable": admin("POST", `/api/v1/admin/accounts/${ACCOUNT}/enable`),
   "GET /api/v1/admin/accounts/:id/removal": admin("GET", `/api/v1/admin/accounts/${ACCOUNT}/removal`),
@@ -491,7 +493,8 @@ describe("the host-routing matrix", () => {
     // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, the two of the credit line's switch, the five of the workspace's brand, and the own stamp's one; 35: going back to the previous published version and removing it (src/kept.ts); 36: a clip's own file for the clip editor (src/media-file.ts).
     expect(SESSION_KEYS.length).toBe(36);
     // 17: the scheduled jobs card's five (src/jobs-api.ts) joined the 12; 20: one workspace's read, its rename and its account's username (src/admin-edit.ts). Its plan and trial end exist only with billing (ADMIN_BILLING_ROUTE_KEYS, below).
-    expect(ADMIN_KEYS.length).toBe(20);
+    // 22: the audit record's read and its CSV file (src/audit-view.ts).
+    expect(ADMIN_KEYS.length).toBe(22);
     expect(DESCRIPTION_KEYS.length).toBe(2);
     expect(DOCS_FILE_KEYS.length).toBe(2);
     // 15, the eight routes of shared items, the read of who may view one, a tour's chapters read and changed, and a token ending itself.

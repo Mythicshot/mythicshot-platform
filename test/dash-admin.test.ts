@@ -99,6 +99,21 @@ const ADMIN_WORDING = [
   "Actions",
   "Show more",
   "You see totals only. What is in another person's workspace is never shown here.",
+  // The approved admin edits mockup: the site's audit record, read-only, under the Accounts card.
+  "Audit record",
+  "Show",
+  "Admin actions",
+  "Everything",
+  "Download as CSV",
+  "When",
+  "Who",
+  "What",
+  "Before",
+  "After",
+  "No entries yet.",
+  // UNAPPROVED wording: the audit record's paging button (the mockup shows no paging).
+  "Show older entries",
+  "Entries cannot be changed or deleted from this page. They are kept for 7 years, also after an account is deleted.",
   // Plan 7c's approved mockup: the scheduled jobs card. The intro names the viewer's own time zone after it, as the browser reports it.
   "Scheduled jobs",
   "What the service does by itself, and when. Times are in your time zone.",
@@ -115,6 +130,21 @@ const ADMIN_WORDING = [
   "Back to accounts",
   "Edit",
   "Every change here goes into the audit record: who made it, when, and the value before and after.",
+  // And the workspace's own audit record.
+  "Audit record",
+  "Show",
+  "Admin actions",
+  "Everything",
+  "Download as CSV",
+  "When",
+  "Who",
+  "What",
+  "Before",
+  "After",
+  "No entries yet.",
+  // UNAPPROVED wording: the audit record's paging button (the mockup shows no paging).
+  "Show older entries",
+  "Entries cannot be changed or deleted from this page. They are kept for 7 years, also after an account is deleted.",
   "Page not found",
   "Back to Tours",
   "Allowance",
@@ -280,6 +310,21 @@ const ADMIN_TEXT: Record<string, string> = {
   allowWhat: "An allowance set here wins over their plan's storage. Nothing is deleted if it is below what they use; their new uploads are refused until they are under it.",
   removalFirst: "Finish or undo the removal first.",
   paymentPending: "A payment is being confirmed for this workspace. Try again in a few minutes.",
+  // The audit record's rows: who and what, as the mockup's wording has them; "Server operator" and " UTC" are UNAPPROVED wording.
+  auditAdminSuffix: " (admin)",
+  auditDeleted: "Deleted account",
+  auditServer: "Server operator",
+  auditUtc: " UTC",
+  auditWhatPlan: "Plan",
+  auditWhatTrial: "Trial end",
+  auditWhatName: "Workspace name",
+  auditWhatUser: "Username",
+  auditWhatAllow: "Storage allowance",
+  auditWhatDisable: "Account disabled",
+  auditWhatEnable: "Account enabled",
+  auditWhatSignin: "Signed in",
+  keepAdmin: "Entries cannot be changed or deleted from this page. They are kept for 7 years, also after an account is deleted.",
+  keepAll: "Entries cannot be changed or deleted from this page. They are kept for 12 months, also after an account is deleted.",
   oneAccount: "1 account",
   accounts: " accounts",
   dot: " · ",
@@ -741,6 +786,8 @@ describe("the Admin page and its script", () => {
         'POST JOBS + "/" + encodeURIComponent(j.job',
         'GET JOBS + "/" + encodeURIComponent(j.job',
         'POST JOBS + "/start"',
+        // The audit record's read (src/dash/admin-workspace.ts), for both cards; its CSV file is a plain download (Dash.saveFile).
+        "GET AUDIT + auditQuery(parts",
       ].sort(),
     );
     expect(ADMIN_JS).toContain('var ACCOUNTS = "/api/v1/admin/accounts";');
@@ -824,7 +871,7 @@ describe("the Admin page and its script", () => {
     const all = doc.root.all();
     for (const b of all.filter((e) => e.tagName === "button")) expect(b.getAttribute("type"), `#${b.id}`).toBe("button");
     const messages = all.filter((e) => /\b(?:message|load)\b/.test(e.className) && e.parent?.tagName !== "noscript");
-    expect(messages.map((m) => m.id).sort()).toEqual(["admin-message", "allow-message", "cancel-message", "dash-load", "delete-message", "detail-message", "disable-message", "ed-message", "invite-message", "invites-message", "job-message", "jobs-message"]);
+    expect(messages.map((m) => m.id).sort()).toEqual(["admin-message", "allow-message", "cancel-message", "dash-load", "delete-message", "detail-message", "disable-message", "ed-message", "invite-message", "invites-message", "job-message", "jobs-message", "audit-message", "site-audit-message"].sort());
     for (const m of messages) expect([m.getAttribute("role"), m.getAttribute("aria-live")], `#${m.id}`).toEqual(["status", "polite"]);
     // A message line takes no room until it has a message; nor does a note.
     for (const m of messages.filter((e) => e.id !== "dash-load")) expect(m.hidden, `#${m.id}`).toBe(true);
@@ -851,9 +898,9 @@ describe("the Admin page and its script", () => {
     const typed = doc.getElementById("delete-input")!;
     expect([typed.getAttribute("type"), typed.getAttribute("autocomplete"), typed.getAttribute("autocapitalize"), typed.getAttribute("spellcheck")]).toEqual(["text", "off", "off", "false"]);
     // The empty headers have names a screen reader reads and the eye does not see.
-    expect(all.filter((e) => e.tagName === "th").map((th) => th.textContent)).toEqual(["Address", "Sent", "Works until", "Actions", "Account", "Workspace", "Plan", "Tours", "Share", "Used", "Allowance", "Joined", "Terms", "Actions", "Job", "Runs", "Last run", "Next run", "Actions"]);
+    expect(all.filter((e) => e.tagName === "th").map((th) => th.textContent)).toEqual(["Address", "Sent", "Works until", "Actions", "Account", "Workspace", "Plan", "Tours", "Share", "Used", "Allowance", "Joined", "Terms", "Actions", "When", "Who", "What", "Before", "After", "Job", "Runs", "Last run", "Next run", "Actions", "When", "Who", "What", "Before", "After"]);
     for (const name of ["Share", "Actions", "Email address"]) for (const e of all.filter((x) => (x.tagName === "span" || x.tagName === "label") && x.textContent === name)) expect(e.className, name).toBe("vh");
-    expect(all.filter((e) => e.tagName === "label").map((l) => l.getAttribute("for"))).toEqual(["invite-email", "allow-input", "delete-input", "job-on", "job-often", "job-at"]);
+    expect(all.filter((e) => e.tagName === "label").map((l) => l.getAttribute("for"))).toEqual(["invite-email", "site-audit-filter", "audit-filter", "allow-input", "delete-input", "job-on", "job-often", "job-at"]);
     // The scheduled job's On and Off: a real checkbox announced as a switch, inside its label.
     const on = doc.getElementById("job-on")!;
     expect([on.tagName, on.getAttribute("type"), on.getAttribute("role"), on.parent?.tagName]).toEqual(["input", "checkbox", "switch", "label"]);

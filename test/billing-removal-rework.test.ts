@@ -216,7 +216,8 @@ describe("M1: an undo that lands while the removal is asking Stripe is honoured"
     expect(await tours(s, s.b)).toBe(1);
     expect(await removal(s, s.b)).toBeNull();
     expect(await s.deps.db.all("SELECT * FROM billing_warning WHERE workspace_id = ?", [s.b.workspaceId])).toEqual([]);
-    expect((await audits(s.deps, s.b.workspaceId, "account_removal_undone")).map((r) => JSON.parse(r.detail))).toEqual([{ by: "billing_sweep" }]);
+    // With the admin's username and the account's (Part 2c of the admin edits).
+    expect((await audits(s.deps, s.b.workspaceId, "account_removal_undone")).map((r) => JSON.parse(r.detail))).toEqual([{ by: "billing_sweep", actor: "siteadmin", username: "bravo" }]);
     expect((await send(s.deps, "POST", `/api/v1/admin/accounts/${s.b.userId}/enable`, { headers: h })).status).toBe(204);
   });
 
@@ -471,7 +472,7 @@ describe("round 3", () => {
     expect([r.status, r.json]).toEqual([200, { restored: false, files_removed: 3 }]);
     expect(await removal(s, s.b)).toBeNull();
     expect(await s.deps.db.all("SELECT * FROM billing_warning WHERE workspace_id = ?", [s.b.workspaceId])).toEqual([]);
-    expect((await audits(s.deps, s.b.workspaceId, "account_removal_undone")).map((x) => JSON.parse(x.detail))).toEqual([{ by: "billing_sweep", files_removed: 3 }]);
+    expect((await audits(s.deps, s.b.workspaceId, "account_removal_undone")).map((x) => JSON.parse(x.detail))).toEqual([{ by: "billing_sweep", files_removed: 3, actor: "siteadmin", username: "bravo" }]);
     expect((await send(s.deps, "POST", `/api/v1/admin/accounts/${s.b.userId}/enable`, { headers: h })).status).toBe(204);
   });
 

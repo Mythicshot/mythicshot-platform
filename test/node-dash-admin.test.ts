@@ -227,8 +227,8 @@ describe("the Admin page for the admin", () => {
     const tab = openAdmin(standard());
     await tab.settle();
     // The invites are read once the accounts were shown, never before.
-    // The scheduled jobs card is read last (Plan 7c); with no schedule it stays hidden.
-    expect(tab.fetched.map((f) => `${f.method} ${f.path}`)).toEqual(["GET /api/v1/session", "GET /api/v1/admin/summary", "GET /api/v1/admin/accounts", "GET /api/v1/admin/invites", "GET /api/v1/admin/jobs"]);
+    // Then the site's audit record (its admin actions), and the scheduled jobs card last (Plan 7c); with no schedule it stays hidden.
+    expect(tab.fetched.map((f) => `${f.method} ${f.path}`)).toEqual(["GET /api/v1/session", "GET /api/v1/admin/summary", "GET /api/v1/admin/accounts", "GET /api/v1/admin/invites", "GET /api/v1/admin/audit?kind=admin", "GET /api/v1/admin/jobs"]);
     expect(tab.$("tab-admin").hidden).toBe(false);
     expect(tab.$("admin-summary").textContent).toBe("3 accounts · 6.6 GB used in all · standard allowance 5 GB");
     expect(rows(tab).map(rowOf)).toEqual([
@@ -252,6 +252,12 @@ describe("the Admin page for the admin", () => {
       "More",
       "More",
       "You see totals only. What is in another person's workspace is never shown here.",
+      // The site's audit record, read-only (the admin edits' mockup): its Show dropdown, its file, and no row yet.
+      "Audit record",
+      "Show",
+      "Download as CSV",
+      "No entries yet.",
+      "Entries cannot be changed or deleted from this page. They are kept for 7 years, also after an account is deleted.",
     ]);
     // The menus are closed.
     for (const row of rows(tab)) expect(row.all().find((e) => e.getAttribute("role") === "menu")!.shown).toBe(false);
@@ -807,9 +813,9 @@ describe("the list with two pages loaded: one request at a time", () => {
     type(tab, "10 GB");
     saveAllowance(tab);
     await tab.settle();
-    // The save went out; its reading of the list waits for Show more.
+    // The save went out; its reading of the list waits for Show more. (The workspace's page asked for its audit record when it opened; that read is held too, and is no read of the list.)
     expect(tab.fetched.filter((f) => f.method === "PATCH")).toHaveLength(1);
-    expect(p.waiting.map((w) => w.path)).toEqual([`/api/v1/admin/accounts?after=${U5}`]);
+    expect(p.waiting.map((w) => w.path).filter((path) => !path.startsWith("/api/v1/admin/audit?"))).toEqual([`/api/v1/admin/accounts?after=${U5}`]);
     p.hold(false);
     p.waiting.shift()!.release();
     await tab.settle();
@@ -971,6 +977,67 @@ describe("the Admin page against the real app", () => {
     // Back to accounts.
     tab.$("detail-back").click();
     expect([tab.$("admin-list").hidden, tab.$("admin-detail").hidden]).toEqual([false, true]);
+  });
+
+  it("the audit record cards: the workspace's own rows and the site's, read-only, as text, with Show, older pages and the CSV file", async () => {
+    const { deps } = await makeDeps({ hosts: { tours: "tours.example.com", app: "app.example.com" } });
+    withBilling(deps);
+    const admin = await seedAccount(deps, { admin: true, username: "realadmin" });
+    const member = await seedAccount(deps, { username: "realmember" });
+    const real = browser(deps, await sessionOf(deps, admin.userId));
+    const tab = openAdmin(async (req) => {
+      const answer = await real.respond(req);
+      return req.path === "/api/v1/session" && answer !== "network" ? { ...answer, json: { ...(answer.json as Record<string, unknown>), billing: false } } : answer;
+    });
+    await tab.settle();
+    // The site's card, under the Accounts card: no admin action yet.
+    expect([tab.$("site-audit-empty").hidden, tab.$("site-audit-table").hidden]).toEqual([false, true]);
+    const row = () => rows(tab).find((r) => rowOf(r).name === "realmember")!;
+    choose(row(), "Edit workspace");
+    await tab.settle();
+    expect(tab.$("audit-empty").hidden).toBe(false);
+    // A rename whose name holds markup: the row shows it as text, before and after.
+    tab.$("edit-name").click();
+    tab.$("ws-name").value = "<img src=x onerror=alert(1)>";
+    tab.$("ed-go").click();
+    tab.$("ed-go").click();
+    await tab.settle();
+    const auditRows = () => tab.$("audit-rows").children.filter((c): c is FakeElement => c instanceof FakeElement);
+    expect(auditRows()).toHaveLength(1);
+    const cellsOf = (r: FakeElement) => r.children.filter((c): c is FakeElement => c instanceof FakeElement);
+    const [when, who, what, before, after] = cellsOf(auditRows()[0]!);
+    expect(when!.textContent).toMatch(/^\d{1,2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2} UTC$/);
+    expect(who!.textContent).toBe("realadmin (admin)");
+    expect((what!.children[0] as FakeElement).textContent).toBe("Workspace name");
+    expect(what!.textContent).toContain('workspace_renamed before="Account" after="<img src=x onerror=alert(1)>" actor="realadmin"');
+    expect([before!.textContent, after!.textContent]).toEqual(["Account", "<img src=x onerror=alert(1)>"]);
+    expect(tab.$("audit-rows").all().some((e) => e.tagName === "img")).toBe(false);
+    // Everything: the sign-ins too, and the period of the rest.
+    tab.$("audit-filter").value = "all";
+    tab.$("audit-filter").dispatch("change");
+    await tab.settle();
+    expect(tab.fetched.some((f) => f.path === `/api/v1/admin/audit?kind=all&workspace=${member.workspaceId}`)).toBe(true);
+    expect(tab.$("audit-keep").textContent).toBe("Entries cannot be changed or deleted from this page. They are kept for 12 months, also after an account is deleted.");
+    // Older pages: more than a page of rows, then Show older entries adds the rest.
+    for (let i = 0; i < 60; i++) await deps.db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, ?, 'signin', ?, ?, NULL, NULL)", [`aud_${(i + 1).toString(16).padStart(24, "0")}`, 1_000 + i, member.userId, member.workspaceId]);
+    tab.$("audit-filter").dispatch("change");
+    await tab.settle();
+    expect(auditRows()).toHaveLength(50);
+    expect(tab.$("audit-more").hidden).toBe(false);
+    tab.$("audit-more").click();
+    await tab.settle();
+    expect(auditRows().length).toBeGreaterThan(60);
+    expect(tab.$("audit-more").hidden).toBe(true);
+    // The file: a plain link to the CSV of what the card shows.
+    const opened: string[] = [];
+    tab.doc.body.addEventListener("click", (ev) => {
+      const a = ev.target as unknown as { tagName: string; href: string };
+      if (a.tagName === "a") opened.push(a.href);
+    });
+    tab.$("audit-export").click();
+    expect(opened).toEqual([`/api/v1/admin/audit.csv?kind=all&workspace=${member.workspaceId}`]);
+    // No control on either card changes or deletes an entry: the only requests they make are reads.
+    expect(tab.fetched.filter((f) => f.path.startsWith("/api/v1/admin/audit")).every((f) => f.method === "GET")).toBe(true);
   });
 
   it("a member's browser never receives admin data and never renders the table, even when it asks the admin routes itself", async () => {

@@ -155,7 +155,7 @@ describe("disabling an account", () => {
     expect(await deps.db.all("SELECT id FROM api_token WHERE workspace_id = ? AND revoked_at IS NULL ORDER BY id", [b.workspaceId])).toEqual(
       [b.ids.tokens.live, b.ids.tokens.connected].sort().map((id) => ({ id })),
     );
-    expect(await deps.db.all("SELECT user_id, workspace_id, subject, detail FROM audit WHERE event = 'account_disabled'")).toEqual([{ user_id: a.userId, workspace_id: b.workspaceId, subject: b.userId, detail: '{"actor":null}' }]);
+    expect(await deps.db.all("SELECT user_id, workspace_id, subject, detail FROM audit WHERE event = 'account_disabled'")).toEqual([{ user_id: a.userId, workspace_id: b.workspaceId, subject: b.userId, detail: '{"actor":null,"username":null}' }]);
     // Again: 204, and nothing more is written.
     const audits = await deps.db.all("SELECT id FROM audit");
     expect((await asAdmin(w, "POST", account(b.userId, "/disable"))).status).toBe(204);
@@ -499,9 +499,11 @@ describe("after a delete", () => {
       { sql: "INSERT INTO membership (workspace_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)", params: [fresh.ws, fresh.user, deps.now()] },
     ]);
     expect(await deps.db.first("SELECT id, username FROM user WHERE email = ?", [member.email])).toEqual({ id: fresh.user, username: "rook" });
-    // The record keeps that it happened, by whom, and the ids, and nothing else of the person.
+    // The record keeps that it happened, by whom (the admin's username then, none here), the ids, and the
+    // deleted account's username (decision 13 of the admin edits: who was deleted survives the delete), and
+    // nothing else of the person.
     const record = await deps.db.all<Json>("SELECT event, user_id, workspace_id, subject, detail FROM audit WHERE event = 'account_deleted'");
-    expect(record).toEqual([{ event: "account_deleted", user_id: admin.userId, workspace_id: member.workspaceId, subject: member.userId, detail: null }]);
+    expect(record).toEqual([{ event: "account_deleted", user_id: admin.userId, workspace_id: member.workspaceId, subject: member.userId, detail: '{"actor":null,"username":"rook"}' }]);
     expect(JSON.stringify(await deps.db.all("SELECT * FROM audit"))).not.toContain(member.email);
     // A slug is no help either: nothing answers it.
     expect((await send(deps, "GET", `/t/${newSlug()}`)).status).toBe(404);

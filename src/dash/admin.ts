@@ -65,7 +65,7 @@
 // after the invites, and only for the admin.
 import { MAX_INVITES } from "../invites.ts";
 import { JOBS_CARD_HTML, JOBS_DIALOG_HTML, JOBS_JS, JOBS_TEXT } from "./admin-jobs.ts";
-import { WS_DETAIL_HTML, WS_DIALOG_HTML, WS_JS, WS_TEXT } from "./admin-workspace.ts";
+import { SITE_AUDIT_HTML, WS_DETAIL_HTML, WS_DIALOG_HTML, WS_JS, WS_TEXT } from "./admin-workspace.ts";
 import { dashHtml } from "./shell.ts";
 
 const ADMIN_MAIN = `  <section id="admin" aria-labelledby="h-page" hidden>
@@ -104,7 +104,7 @@ const ADMIN_MAIN = `  <section id="admin" aria-labelledby="h-page" hidden>
     </div>
     <div class="show-more"><button type="button" class="btn quiet" id="admin-more" hidden>Show more</button></div>
     <p class="hint">You see totals only. What is in another person's workspace is never shown here.</p>
-${JOBS_CARD_HTML}    </div>
+${SITE_AUDIT_HTML}${JOBS_CARD_HTML}    </div>
 ${WS_DETAIL_HTML}  </section>
   <section id="missing" aria-labelledby="missing-title" hidden>
     <h1 id="missing-title" tabindex="-1">Page not found</h1>
@@ -1634,8 +1634,8 @@ ${JOBS_JS}
           $("invites").hidden = false;
           sayIn($("invites-message"), v === null ? Dash.TEXT.failed : Dash.failure(v));
         }
-        // The scheduled jobs card, last: finding out costs nothing more.
-        return startJobs();
+        // The site's audit record, then the scheduled jobs card, last: finding out costs nothing more.
+        return loadAudit(auditParts(true), false).then(function () { return startJobs(); });
       });
     });
   });

@@ -9,6 +9,7 @@
 //
 // It names no host: `servers` is "/", so a tool resolves every path against the address
 // it fetched the description from. The one example carries a placeholder address.
+import { AUDIT_CSV_ROWS, AUDIT_PAGE, CSV_COLUMNS } from "../audit-view.ts";
 import { ACCESS_BODY_BYTES, MAX_VIEWERS } from "../access.ts";
 import { ADMIN_PAGE, MAX_ALLOWANCE_BYTES } from "../admin-api.ts";
 import { BILLING_PROBLEMS_LISTED } from "../billing.ts";
@@ -1432,6 +1433,24 @@ function schemas(): Record<string, Schema> {
       username: { type: "string" },
       reserved: { type: "boolean", description: "true when the name is one the site holds back, given with allow_reserved." },
       changed: { type: "boolean", description: "false when the account already had that name: nothing was written and no mail went." },
+    }),
+    AuditRow: object(["at", "event", "admin_action", "user_id", "workspace_id", "subject", "who", "detail"], {
+      at: { type: "integer", description: "When, in milliseconds since 1970 (UTC)." },
+      event: { type: "string", description: "What happened, as one word (account_disabled, plan_granted, signin, ...)." },
+      admin_action: { type: "boolean", description: "true for an action of the site's admin or of the server's operator: the rows kind=admin shows." },
+      user_id: { type: ["string", "null"], description: "The account that acted (the server's own rows name an id of all zeros). An id is shown whole only for an account, a workspace, a version of the terms or an invite; any other (a tour, an item, a session, a token) is its kind and the underscore alone, such as tour_, here, in workspace_id, subject and detail." },
+      workspace_id: { type: ["string", "null"] },
+      subject: { type: ["string", "null"], description: "The id of what was acted on: an account, a workspace, a session, a version of the terms." },
+      who: object(["kind", "username", "admin"], {
+        kind: { type: "string", enum: ["account", "deleted", "server", "none"], description: "account: an account that exists; deleted: one deleted since; server: the server's operator or the server itself; none: nobody named (a visitor, Stripe)." },
+        username: { type: ["string", "null"], description: "The username the row recorded for who acted (an admin's at that moment), else the account's now." },
+        admin: { type: "boolean" },
+      }),
+      detail: { type: ["string", "null"], description: "The row's own few entries, as the text of one flat JSON object: ids, whole numbers, short words, and for a rename or a username change the names before and after, and an admin's and an account's username. Never anything inside a workspace." },
+    }),
+    AuditPage: object(["rows", "next"], {
+      rows: { type: "array", items: ref("AuditRow") },
+      next: { type: ["string", "null"], description: "The cursor of the next (older) page, for before=; null on the last page." },
     }),
     PlanChange: object(["plan", "until"], {
       plan: { type: ["string", "null"], enum: ["essentials", "personal", null], description: "The plan to give for free; null to take a free plan back (its end becomes now)." },
@@ -3156,6 +3175,32 @@ function paths(): OpenApiDoc["paths"] {
           "400": refusal("bad_request: the body is not a JSON object holding username and allow_reserved (true or false) and nothing else. bad_username: the name is not of the shape rule.", "bad_request", "bad_username"),
           "404": answer("No such workspace or account, or anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, a session on the tours address, a change from another origin or without the anti-forgery header. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
           "409": refusal("reserved_username: the site holds this name back; send allow_reserved true to give it anyway. username_taken: another account has it, hyphens not counting. removal_in_progress: the account's delete or content removal is under way.", "reserved_username", "username_taken", "removal_in_progress"),
+        },
+      },
+    },
+    "/api/v1/admin/audit": {
+      get: {
+        tags: ["Admin"],
+        summary: "Read the audit record",
+        description: `For the site's admin: one page of the audit record, newest first, ${AUDIT_PAGE} rows at a time. The query may hold kind=admin (the admin's and the server operator's actions, the default) or kind=all, workspace=ID (the rows that name that workspace, as their workspace or their subject) and before= with the next of the previous answer, each at most once, and nothing else. It only reads: no route changes or deletes an audit row, and the audit trim is the only thing that ever deletes one (it records itself). Rows hold ids, numbers, short words and the few names the record keeps, never anything inside a workspace. ${NOT_FROM_THE_PAGE}`,
+        operationId: "adminReadAudit",
+        security: SESSION,
+        responses: {
+          "200": answer("One page of rows.", ref("AuditPage")),
+          "404": answer("A query that is not as described (another name, a malformed workspace id, kind or cursor), or anything other than the site's admin, signed in on this address: no credential, a token, another account's session, a token with a session, a session on the tours address. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
+        },
+      },
+    },
+    "/api/v1/admin/audit.csv": {
+      get: {
+        tags: ["Admin"],
+        summary: "Download the audit record as CSV",
+        description: `For the site's admin: the rows GET /api/v1/admin/audit gives for the same query, as one CSV file (UTF-8, every cell quoted, a cell that a spreadsheet would read as a formula starting with an apostrophe), newest first, at most ${AUDIT_CSV_ROWS.toLocaleString("en-US")} rows; when there are more, the header x-next-cursor holds the before= of the rest. The columns: ${CSV_COLUMNS.join(", ")}. It only reads. The server command audit --admin [--workspace ID] --csv writes every row. ${NOT_FROM_THE_PAGE}`,
+        operationId: "adminDownloadAudit",
+        security: SESSION,
+        responses: {
+          "200": { description: "The CSV file.", content: { "text/csv": { schema: { type: "string", format: "binary" } } } },
+          "404": answer("As GET /api/v1/admin/audit.", bare("not_found")),
         },
       },
     },

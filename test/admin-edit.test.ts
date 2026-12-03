@@ -279,7 +279,9 @@ describe("the record's format", () => {
       ["username_changed", { before: "rook", after: "Rook" }],
       ["allowance_set", { old_bytes: null, new_bytes: 1, actor: "Mara" }],
       ["signin", { actor: "ma-ra" }],
-      ["account_deleted", { username: "ro-ok" }],
+      ["account_deleted", { username: "Ro ok" }],
+      ["account_deleted", { username: "dp_0123456789abcdef" }],
+      ["signin", { username: "ro-ok" }],
       ["plan_granted", { plan: "Essentials, free" }],
     ] as [string, Json][]) expect(ok(event, detail), `${event} ${JSON.stringify(detail)}`).toThrow("audit: a value that must not be recorded");
   });

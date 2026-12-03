@@ -10,12 +10,16 @@
 //   Unset or empty is 365. Anything else is refused: the trim then deletes nothing and says
 //   the one fixed line for it, since falling back to a default could delete rows the operator
 //   meant to keep.
+// - AUDIT_ADMIN_KEEP_DAYS: how many days a row of an admin's or the server operator's action
+//   (ADMIN_EVENTS, src/audit.ts) is kept, the same rule as AUDIT_KEEP_DAYS; unset or empty is 2555
+//   (7 years). An admin row is never kept for fewer days than AUDIT_KEEP_DAYS says: the larger of the
+//   two applies to it. A value it cannot use is refused as AUDIT_KEEP_DAYS's is.
 // - AUDIT_TRIM: `on` (any case, spaces around allowed) lets the trim delete. Anything else,
 //   unset included, is off: the trim only counts what it would delete and changes nothing.
 //   `audit-trim --dry-run` does the same for one run with AUDIT_TRIM=on.
 //
 // What is deleted: a row of the `audit` table whose `at` is earlier than the run's clock minus
-// AUDIT_KEEP_DAYS days, and whose workspace_id is null or names no row of `audit_hold`
+// AUDIT_KEEP_DAYS days (AUDIT_ADMIN_KEEP_DAYS days for an admin row), and whose workspace_id is null or names no row of `audit_hold`
 // (migration 0029). A row exactly AUDIT_KEEP_DAYS days old is kept. Nothing of any other table
 // is ever deleted. The delete runs in batches of TRIM_BATCH rows, each its own statement that
 // reads the holds as it runs, so a batch holds the database for a moment only, a hold set while
@@ -43,18 +47,22 @@
 //   run on Node stops after NODE_MAX_BATCHES batches; the next run goes on.
 //
 // It says counts and times only, never a row's content.
-import { auditStatement } from "./audit.ts";
+import { ADMIN_EVENTS_SQL, auditStatement } from "./audit.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { DAY_MS } from "./lifetimes.ts";
 import { isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
 
 /** The setting of how long audit rows are kept, in days. */
 export const AUDIT_KEEP_SETTING = "AUDIT_KEEP_DAYS";
+/** The setting of how long the rows of the admin's and the server operator's actions are kept, in days. */
+export const AUDIT_ADMIN_KEEP_SETTING = "AUDIT_ADMIN_KEEP_DAYS";
 /** The setting that lets the trim delete: `on`, else it only counts. */
 export const AUDIT_TRIM_SETTING = "AUDIT_TRIM";
 
 /** The days an audit row is kept when AUDIT_KEEP_DAYS is not written: a year. */
 export const DEFAULT_KEEP_DAYS = 365;
+/** The days an admin row is kept when AUDIT_ADMIN_KEEP_DAYS is not written: 7 years. */
+export const DEFAULT_ADMIN_KEEP_DAYS = 2555;
 /** The fewest days AUDIT_KEEP_DAYS may say. */
 export const MIN_KEEP_DAYS = 30;
 /** The most days AUDIT_KEEP_DAYS may say: ten years. */
@@ -155,19 +163,30 @@ export function keepDaysSetting(raw: unknown): number | null {
   return n >= MIN_KEEP_DAYS && n <= MAX_KEEP_DAYS ? n : null;
 }
 
+/** The one fixed line for an AUDIT_ADMIN_KEEP_DAYS that cannot be used. It never repeats the value. */
+export const ADMIN_KEEP_UNUSABLE = `audit trim: ${AUDIT_ADMIN_KEEP_SETTING} is not a whole number of days from ${MIN_KEEP_DAYS} to ${MAX_KEEP_DAYS}, so nothing was deleted. Correct or remove the line.`;
+
+/** AUDIT_ADMIN_KEEP_DAYS: keepDaysSetting's rule, with DEFAULT_ADMIN_KEEP_DAYS when unset or empty. */
+export function adminKeepDaysSetting(raw: unknown): number | null {
+  if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) return DEFAULT_ADMIN_KEEP_DAYS;
+  return keepDaysSetting(raw);
+}
+
 /** AUDIT_TRIM: `on`, in any case, with spaces around it. Anything else, absent included, is off. */
 export function auditTrimSwitchedOn(raw: unknown): boolean {
   return typeof raw === "string" && raw.trim().toLowerCase() === "on";
 }
 
-/** The rows the trim may take: older than the bound (`?`), in no held workspace. */
-const DUE_SQL = "at < ? AND (workspace_id IS NULL OR workspace_id NOT IN (SELECT h.workspace_id FROM audit_hold h))";
+/** Older than the bound of its kind: the admin rows' bound, then every other row's (two values). */
+const OLD_SQL = `(CASE WHEN event IN (${ADMIN_EVENTS_SQL}) THEN at < ? ELSE at < ? END)`;
+/** The rows the trim may take: older than the bound of their kind (OLD_SQL's two values), in no held workspace. */
+const DUE_SQL = `${OLD_SQL} AND (workspace_id IS NULL OR workspace_id NOT IN (SELECT h.workspace_id FROM audit_hold h))`;
 /** Rows that no hold keeps, whatever their age. */
 const UNHELD_SQL = "workspace_id IS NULL OR workspace_id NOT IN (SELECT h.workspace_id FROM audit_hold h)";
 /** Rows other than the trim's and the hold's own records, which the all-due rule leaves out. */
 const NOT_BOOKKEEPING_SQL = "event NOT IN ('audit_trimmed', 'audit_hold_on', 'audit_hold_off')";
-/** Old rows that a hold keeps. */
-const HELD_SQL = "at < ? AND workspace_id IN (SELECT h.workspace_id FROM audit_hold h)";
+/** Old rows that a hold keeps (OLD_SQL's two values). */
+const HELD_SQL = `${OLD_SQL} AND workspace_id IN (SELECT h.workspace_id FROM audit_hold h)`;
 
 /** What one trim did, in counts and times. */
 export type AuditTrimSummary = {
@@ -193,6 +212,9 @@ export type AuditTrimSummary = {
   keepDays: number | null;
   /** Rows older than this time are due. */
   cutoff: number | null;
+  /** The days an admin row is kept (AUDIT_ADMIN_KEEP_DAYS, never fewer than keepDays), and the time before which one is due. */
+  adminKeepDays: number | null;
+  adminCutoff: number | null;
   deleted: number;
   /** Rows that are due, when it only counted. */
   wouldDelete: number;
@@ -216,6 +238,8 @@ export async function auditTrim(
   deps: Deps,
   opts: {
     keepDays: number | null;
+    /** adminKeepDaysSetting's answer; absent is DEFAULT_ADMIN_KEEP_DAYS. */
+    adminKeepDays?: number | null;
     remove: boolean;
     why?: "off" | "dry_run";
     calls?: () => number;
@@ -231,20 +255,27 @@ export async function auditTrim(
   const now = deps.now();
   const s: AuditTrimSummary = {
     mode: "refused", why: null, refusal: null, target: opts.target ?? "node", total: 0, unheld: 0, newest: null, now, ahead: 0, aheadFirst: null, allow: opts.allowUnusable === true ? "unusable" : typeof opts.allowLarge === "number" ? "usable" : "none",
-    keepDays: opts.keepDays, cutoff: null, deleted: 0, wouldDelete: 0, held: 0, holds: 0, oldestKept: null, stoppedEarly: false,
+    keepDays: opts.keepDays, cutoff: null, adminKeepDays: null, adminCutoff: null, deleted: 0, wouldDelete: 0, held: 0, holds: 0, oldestKept: null, stoppedEarly: false,
   };
   if (opts.keepDays === null || !Number.isSafeInteger(opts.keepDays) || opts.keepDays < MIN_KEEP_DAYS || opts.keepDays > MAX_KEEP_DAYS) {
     s.keepDays = null;
     return s;
   }
+  const adminSetting = opts.adminKeepDays === undefined ? DEFAULT_ADMIN_KEEP_DAYS : opts.adminKeepDays;
+  if (adminSetting === null || !Number.isSafeInteger(adminSetting) || adminSetting < MIN_KEEP_DAYS || adminSetting > MAX_KEEP_DAYS) return s;
   const cutoff = now - opts.keepDays * DAY_MS;
   s.cutoff = cutoff;
+  // An admin row is never kept for fewer days than any other row.
+  const adminKeepDays = Math.max(adminSetting, opts.keepDays);
+  const adminCutoff = now - adminKeepDays * DAY_MS;
+  s.adminKeepDays = adminKeepDays;
+  s.adminCutoff = adminCutoff;
   // The sanity bound, from one statement: rows, due rows, the newest row's time, and the rows from
   // after the clock with the earliest of them.
   const ahead = now + FUTURE_SLACK_MS;
   const sizes = await deps.db.first<{ total: number; unheld: number | null; unheld_work: number | null; due: number | null; due_work: number | null; newest: number | null; ahead: number | null; ahead_first: number | null }>(
     `SELECT count(*) AS total, sum(CASE WHEN ${UNHELD_SQL} THEN 1 ELSE 0 END) AS unheld, sum(CASE WHEN (${UNHELD_SQL}) AND ${NOT_BOOKKEEPING_SQL} THEN 1 ELSE 0 END) AS unheld_work, sum(CASE WHEN ${DUE_SQL} THEN 1 ELSE 0 END) AS due, sum(CASE WHEN ${DUE_SQL} AND ${NOT_BOOKKEEPING_SQL} THEN 1 ELSE 0 END) AS due_work, max(at) AS newest, sum(CASE WHEN at > ? THEN 1 ELSE 0 END) AS ahead, min(CASE WHEN at > ? THEN at END) AS ahead_first FROM audit`,
-    [cutoff, cutoff, ahead, ahead],
+    [adminCutoff, cutoff, adminCutoff, cutoff, ahead, ahead],
   );
   s.total = sizes?.total ?? 0;
   s.unheld = sizes?.unheld ?? 0;
@@ -275,7 +306,7 @@ export async function auditTrim(
     s.mode = "counted";
     s.why = "refused";
     s.wouldDelete = due;
-    return finish(deps, s, cutoff);
+    return finish(deps, s, adminCutoff, cutoff);
   }
   const batch = opts.batch ?? TRIM_BATCH;
   const calls = opts.calls;
@@ -290,7 +321,7 @@ export async function auditTrim(
       }
       // Each batch is one statement: the oldest due rows by time, then id. The holds are read
       // inside it, so a hold written between two batches applies to the next one.
-      const r = await deps.db.run(`DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE ${DUE_SQL} ORDER BY at, id LIMIT ?)`, [cutoff, batch]);
+      const r = await deps.db.run(`DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE ${DUE_SQL} ORDER BY at, id LIMIT ?)`, [adminCutoff, cutoff, batch]);
       batches += 1;
       s.deleted += r.changes;
       if (r.changes < batch) break;
@@ -299,20 +330,20 @@ export async function auditTrim(
     // layer's batch answers no count of rows changed, so the count cannot be known inside the
     // batch of the last delete. A stop between the two loses this record only; the rows it would
     // count were due by the rule, and the run printed the count.
-    if (s.deleted > 0) await deps.db.batch([auditStatement(deps, { event: "audit_trimmed", detail: { rows: s.deleted, keep_days: opts.keepDays } })]);
+    if (s.deleted > 0) await deps.db.batch([auditStatement(deps, { event: "audit_trimmed", detail: { rows: s.deleted, keep_days: opts.keepDays, admin_keep_days: adminKeepDays } })]);
   } else {
     s.mode = "counted";
     s.why = opts.why ?? "off";
     s.wouldDelete = due;
   }
-  return finish(deps, s, cutoff);
+  return finish(deps, s, adminCutoff, cutoff);
 }
 
 /** The counts after a run: one statement, so they agree with each other. */
-async function finish(deps: Deps, s: AuditTrimSummary, cutoff: number): Promise<AuditTrimSummary> {
+async function finish(deps: Deps, s: AuditTrimSummary, adminCutoff: number, cutoff: number): Promise<AuditTrimSummary> {
   const after = await deps.db.first<{ held: number; holds: number; oldest: number | null }>(
     `SELECT (SELECT count(*) FROM audit WHERE ${HELD_SQL}) AS held, (SELECT count(*) FROM audit_hold) AS holds, (SELECT min(at) FROM audit WHERE NOT (${DUE_SQL})) AS oldest`,
-    [cutoff, cutoff],
+    [adminCutoff, cutoff, adminCutoff, cutoff],
   );
   s.held = after?.held ?? 0;
   s.holds = after?.holds ?? 0;
@@ -322,7 +353,7 @@ async function finish(deps: Deps, s: AuditTrimSummary, cutoff: number): Promise<
 
 /** What a trim says, one line each, counts and times only. The admin command prints these; the Worker's scheduled handler logs them. */
 export function auditTrimLines(s: AuditTrimSummary): string[] {
-  if (s.mode === "refused") return [KEEP_UNUSABLE];
+  if (s.mode === "refused") return [s.keepDays === null ? KEEP_UNUSABLE : ADMIN_KEEP_UNUSABLE];
   const lines: string[] = [];
   const bound = s.refusal === "future" ? FUTURE_REFUSED(s.target, s.ahead, s.aheadFirst!, s.newest!, s.now) : s.refusal === "large" ? LARGE_REFUSED(s.target, s.wouldDelete, s.unheld, s.now) : s.refusal === "all_due" ? ALL_DUE_REFUSED(s.target, s.wouldDelete, s.now) : null;
   if (s.why === "refused") {
@@ -337,6 +368,7 @@ export function auditTrimLines(s: AuditTrimSummary): string[] {
     lines.push("Audit trim done.");
   }
   lines.push(`Audit rows are kept for ${s.keepDays} days: rows from before ${iso(s.cutoff!)} are due.`);
+  lines.push(`Rows of the admin's and the server operator's actions are kept for ${s.adminKeepDays} days: those from before ${iso(s.adminCutoff!)} are due.`);
   lines.push(s.mode === "counted" ? `Audit rows that would be deleted: ${s.wouldDelete}.` : `Audit rows deleted: ${s.deleted}.`);
   lines.push(`Older audit rows kept because their workspace is on hold: ${s.held} (workspaces on hold: ${s.holds}).`);
   lines.push(s.oldestKept === null ? "The audit record keeps no row." : `Oldest audit row kept: ${iso(s.oldestKept)}.`);
@@ -364,13 +396,13 @@ export function auditTrimLines(s: AuditTrimSummary): string[] {
  */
 export async function auditTrimWithinBudget(
   deps: Deps,
-  vars: { keep: unknown; trim: unknown; allowDue?: unknown },
+  vars: { keep: unknown; trim: unknown; allowDue?: unknown; adminKeep?: unknown },
   log: (line: string) => void = (line) => console.log(line),
   spent = 0,
   dryRun = false,
 ): Promise<{ summary: AuditTrimSummary | null; calls: number }> {
   const remove = !dryRun && auditTrimSwitchedOn(vars.trim);
-  if (keepDaysSetting(vars.keep) !== null) {
+  if (keepDaysSetting(vars.keep) !== null && adminKeepDaysSetting(vars.adminKeep) !== null) {
     if (!remove && !dryRun) {
       log(TRIM_OFF_UNREAD);
       return { summary: null, calls: 0 };
@@ -386,6 +418,7 @@ export async function auditTrimWithinBudget(
   const allowDue = given ? allowDueSetting(vars.allowDue) : null;
   const summary = await auditTrim(meter.deps, {
     keepDays: keepDaysSetting(vars.keep),
+    adminKeepDays: adminKeepDaysSetting(vars.adminKeep),
     remove,
     ...(remove ? {} : { why: dryRun ? ("dry_run" as const) : ("off" as const) }),
     calls: () => spent + meter.calls(),

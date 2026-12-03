@@ -689,7 +689,8 @@ describe("the dashboard's pages and files", () => {
     expect(DASH_JS).toContain('if (typeof path !== "string" || !/^\\/(?![\\/\\\\])/.test(path)) throw new TypeError("path");\n    var a = document.createElement("a");\n    a.href = path;\n    a.hidden = true;');
     // No download attribute: an answer that is no file (a refusal in plain text) is shown, never saved.
     expect(DASH_JS).not.toContain(".download =");
-    expect(every.filter((p) => p.script.body.includes("Dash.saveFile(")).map((p) => p.path)).toEqual(["/account"]);
+    // The Account page's data, and the Admin page's audit record as a CSV file (src/dash/admin-workspace.ts).
+    expect(every.filter((p) => p.script.body.includes("Dash.saveFile(")).map((p) => p.path).sort()).toEqual(["/account", "/admin"]);
   });
 
   it("the pages are usable with the keyboard and a screen reader, at phone width and in both colour schemes", () => {

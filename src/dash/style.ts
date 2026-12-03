@@ -581,6 +581,6 @@ ${SETTINGS_SKETCH_CSS}/* The Embed box on the Tours page (Plan 11, its approved 
 .audit-tools label { display: block; font-weight: 600; font-size: 13px; line-height: 18px; margin: 0 0 4px; }
 .accounts.audit td { vertical-align: top; }
 .accounts.audit .rec { display: block; margin-top: 4px; font: 12px/16px var(--font-mono); color: var(--text-muted); overflow-wrap: anywhere; }
-.accounts.audit .ba { white-space: normal; }
+.accounts.audit .ba { white-space: normal; min-width: 7em; }
 .accounts.audit .ba s { color: var(--text-muted); }
 `;

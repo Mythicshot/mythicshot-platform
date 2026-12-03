@@ -157,6 +157,8 @@ const GATE: Record<string, Entry> = {
   "GET /api/v1/admin/workspaces/:id": heldAdmin("GET", `/api/v1/admin/workspaces/${WORKSPACE}`),
   "PUT /api/v1/admin/workspaces/:id/name": heldAdmin("PUT", `/api/v1/admin/workspaces/${WORKSPACE}/name`, { name: "Acme" }),
   "PUT /api/v1/admin/accounts/:id/username": heldAdmin("PUT", `/api/v1/admin/accounts/${ACCOUNT}/username`, { username: "mara", allow_reserved: false }),
+  "GET /api/v1/admin/audit": heldAdmin("GET", "/api/v1/admin/audit"),
+  "GET /api/v1/admin/audit.csv": heldAdmin("GET", "/api/v1/admin/audit.csv"),
   "PUT /api/v1/admin/workspaces/:id/plan": heldAdmin("PUT", `/api/v1/admin/workspaces/${WORKSPACE}/plan`, { plan: "essentials", until: null }),
   "PUT /api/v1/admin/workspaces/:id/trial-end": heldAdmin("PUT", `/api/v1/admin/workspaces/${WORKSPACE}/trial-end`, { ends: "2027-03-01" }),
   "POST /api/v1/admin/invites": heldAdmin("POST", "/api/v1/admin/invites", { email: "newcomer@example.com" }),
@@ -439,7 +441,8 @@ describe("before the account agrees to the site's terms", () => {
     // 83: the two picture edits (src/draft-picture.ts); 85: going back to the previous published version and removing it (src/kept.ts).
     // 86: a clip's own file for the clip editor (src/media-file.ts).
     // 91: one workspace on the Admin page (src/admin-edit.ts): its read, its rename, its account's username, and with billing its plan and trial end.
-    expect(heldKeys.length).toBe(91);
+    // 93: the audit record's read and its CSV file (src/audit-view.ts).
+    expect(heldKeys.length).toBe(93);
     for (const key of heldKeys) {
       const e = GATE[key];
       const r = await fire(w.deps, e.sample!, e.admin ? adminSession : memberSession);

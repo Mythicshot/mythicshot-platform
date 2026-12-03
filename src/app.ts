@@ -4,6 +4,7 @@ import { accountRemovalRoutes } from "./account-removal.ts";
 import { backLinkRoutes } from "./back-link.ts";
 import { adminRoutes } from "./admin-api.ts";
 import { adminEditRoutes } from "./admin-edit.ts";
+import { auditViewRoutes } from "./audit-view.ts";
 import { billingRoutes } from "./billing.ts";
 import { brandRoutes } from "./brand-routes.ts";
 import { chapterRoutes } from "./chapters.ts";
@@ -91,6 +92,7 @@ export function createApp(deps: Deps): Hono {
   tokenRoutes(app, deps);
   adminRoutes(app, deps);
   adminEditRoutes(app, deps);
+  auditViewRoutes(app, deps);
   // The Admin page's scheduled jobs (Plan 7c, src/jobs-api.ts).
   jobsRoutes(app, deps);
   inviteRoutes(app, deps);

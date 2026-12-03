@@ -148,7 +148,9 @@ export function answers(table: Record<string, Answer | Answer[] | ((req: Fetched
   return (req) => {
     // One workspace's own read (src/dash/admin-workspace.ts), for any workspace, when the table has "GET /api/v1/admin/workspaces/*".
     const wild = /^\/api\/v1\/admin\/workspaces\/ws_[0-9a-f]{24}$/.test(req.path) && req.method === "GET" && !queues.has(`GET ${req.path}`) ? queues.get("GET /api/v1/admin/workspaces/*") : undefined;
-    const q = wild ?? queues.get(`${req.method} ${req.path}`);
+    // The audit record's read (src/dash/admin-workspace.ts), whatever its query, when the table has "GET /api/v1/admin/audit*".
+    const audit = req.method === "GET" && /^\/api\/v1\/admin\/audit\?/.test(req.path) && !queues.has(`GET ${req.path}`) ? queues.get("GET /api/v1/admin/audit*") : undefined;
+    const q = wild ?? audit ?? queues.get(`${req.method} ${req.path}`);
     if (typeof q === "function") return q(req);
     if (!q || q.length === 0) throw new Error(`unexpected request ${req.method} ${req.path}`);
     return q.length > 1 ? q.shift()! : q[0];
@@ -210,13 +212,16 @@ export const MOCKUP_USED = 1_288_490_189 + 5_690_831_667 + 96 * MB;
 export const list = (accounts: unknown[], next: string | null = null): Answer => ({ status: 200, json: { accounts, next } });
 export const inviteList = (invites: unknown[]): Answer => ({ status: 200, json: { invites } });
 
+/** The audit record with no row: "No entries yet." on both cards. */
+export const NO_AUDIT: Answer = { status: 200, json: { rows: [], next: null } };
+
 /** The scheduled jobs on a site whose database does not have the schedule yet (Plan 7c): the card stays hidden. */
 export const NO_JOBS: Answer = { status: 200, json: { ready: false, now: 1, tick_at: null, jobs: [] } };
 
 /** The standard page: the admin signed in, mockup 9's accounts, no invites, and no scheduled jobs card. */
 export function standard(extra: Record<string, Answer | Answer[] | ((req: Fetched) => Answer | Promise<Answer>)> = {}): Responder {
   // A workspace's own read answers 404 unless the test says otherwise: its page then shows what the list said (no computers' count).
-  return answers({ "GET /api/v1/session": session(true), "GET /api/v1/admin/summary": summary(3, MOCKUP_USED, STANDARD), "GET /api/v1/admin/accounts": list(MOCKUP), "GET /api/v1/admin/invites": inviteList([]), "GET /api/v1/admin/jobs": NO_JOBS, "GET /api/v1/admin/workspaces/*": NOT_FOUND, ...extra });
+  return answers({ "GET /api/v1/session": session(true), "GET /api/v1/admin/summary": summary(3, MOCKUP_USED, STANDARD), "GET /api/v1/admin/accounts": list(MOCKUP), "GET /api/v1/admin/invites": inviteList([]), "GET /api/v1/admin/jobs": NO_JOBS, "GET /api/v1/admin/workspaces/*": NOT_FOUND, "GET /api/v1/admin/audit*": NO_AUDIT, ...extra });
 }
 
 export const rows = (tab: Tab) => tab.$("admin-rows").children.filter((c): c is FakeElement => c instanceof FakeElement);

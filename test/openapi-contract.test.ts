@@ -1355,6 +1355,39 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await api.call("PUT", ws(member.workspaceId, "/name"), { token: admin.token, body: JSON.stringify({ name: "X" }), headers: JSON_HEADERS }), 404, "not_found");
   });
 
+  it("every answer of the audit record's read and its CSV file is as documented", async () => {
+    const { deps } = await makeDeps();
+    const api = client(deps);
+    const admin = await seedAccount(deps, { admin: true, username: "mara" });
+    const member = await seedAccount(deps, { username: "rook" });
+    const made = await redeemSignInCode(deps, await createSignInCode(deps, admin.userId), null, null);
+    if (made === null) throw new Error("the sign-in was refused");
+    const headers = { cookie: `${SESSION_COOKIE}=${made.secret}`, origin: "https://tours.example.com", "x-csrf-token": await csrfFor(made.secret), "content-type": JSON_TYPE };
+    // Rows of every kind of who: the admin's rename (an admin, by username), the sign-in (an account), and more than a page of them.
+    expect((await api.call("PUT", `/api/v1/admin/workspaces/${member.workspaceId}/name`, { headers, body: JSON.stringify({ name: "=Harbor" }) })).status).toBe(200);
+    for (let i = 0; i < 55; i++) await deps.db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, ?, 'signin', ?, ?, NULL, NULL)", [`aud_${i.toString(16).padStart(24, "0")}`, 1_000 + i, member.userId, member.workspaceId]);
+    const first = await api.call("GET", "/api/v1/admin/audit?kind=all", { headers });
+    expect(first.json.rows.length).toBe(50);
+    expect(typeof first.json.next).toBe("string");
+    const second = await api.call("GET", `/api/v1/admin/audit?kind=all&before=${first.json.next}`, { headers });
+    expect(second.json.rows.length).toBeGreaterThan(5);
+    expect(second.json.next).toBeNull();
+    const mine = await api.call("GET", `/api/v1/admin/audit?workspace=${member.workspaceId}`, { headers });
+    expect(mine.json.rows.map((r: Json) => [r.event, r.who, JSON.parse(r.detail as string)])).toEqual([["workspace_renamed", { kind: "account", username: "mara", admin: true }, { before: "Account", after: "=Harbor", actor: "mara" }]]);
+    const file = await api.call("GET", "/api/v1/admin/audit.csv?kind=admin", { headers });
+    expect(file.headers.get("content-type")).toBe("text/csv; charset=utf-8");
+    // A name that starts as a formula is a quoted cell starting with an apostrophe.
+    expect(file.text).toContain('""before"":""Account"",""after"":""=Harbor""');
+    expect(file.text.split("\r\n")[0]).toBe("time_utc,event,admin_action,who,who_username,who_is_admin,account_id,workspace_id,subject,detail");
+    // The rest: the one 404, for a query not as described and for anyone but the admin.
+    for (const q of ["?kind=some", "?workspace=ws_1", "?before=nope!", "?kind=all&kind=admin", "?other=1"]) {
+      refused(await api.call("GET", `/api/v1/admin/audit${q}`, { headers }), 404, "not_found");
+      refused(await api.call("GET", `/api/v1/admin/audit.csv${q}`, { headers }), 404, "not_found");
+    }
+    refused(await api.call("GET", "/api/v1/admin/audit", { token: member.token }), 404, "not_found");
+    refused(await api.call("GET", "/api/v1/admin/audit.csv", { token: admin.token }), 404, "not_found");
+  });
+
   it("every answer of disabling, enabling and deleting an account is as documented", async () => {
     const { deps } = await makeDeps();
     const api = client(deps);

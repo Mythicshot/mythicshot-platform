@@ -307,7 +307,7 @@ describe("the server command", () => {
       for (const m of readFileSync(fileURLToPath(new URL(f, import.meta.url)), "utf8").matchAll(/\benv\.([A-Z][A-Z0-9_]*)/g)) names.add(m[1]);
     }
     expect([...NODE_SETTINGS].sort()).toEqual([...names].sort());
-    expect([...ADMIN_SETTINGS].sort()).toEqual([...NODE_SETTINGS, "RECOVERY_LINKS", "BILLING_REMOVAL", "AUDIT_KEEP_DAYS", "AUDIT_TRIM"].sort());
+    expect([...ADMIN_SETTINGS].sort()).toEqual([...NODE_SETTINGS, "RECOVERY_LINKS", "BILLING_REMOVAL", "AUDIT_KEEP_DAYS", "AUDIT_ADMIN_KEEP_DAYS", "AUDIT_TRIM"].sort());
   });
 
   it("started under the command's name but not recognised as itself, it prints the usage instead of doing nothing", () => {
@@ -639,6 +639,7 @@ describe("the server command", () => {
 
     // With it: one mail, to that address, saying only that it is a test.
     const sent = await run({ ...TWO, ...SMTP }, ["mail-check", "--send-to", "Ada@Example.com"], opts);
+    // No data folder here, so there is no audit record to write to (test/audit-view.test.ts has the row of a site that has one).
     expect(sent.lines).toEqual(["Mail is set to SMTP: host, port, user, password and sender are set.", "A test mail was handed to the mail server for ada@example.com."]);
     expect(sent.code).toBe(0);
     expect(mailer.sent).toEqual([{ to: "ada@example.com", subject: "Test mail from app.example.com", text: "This is a test mail from the site at app.example.com. Nothing needs to be done.\n" }]);

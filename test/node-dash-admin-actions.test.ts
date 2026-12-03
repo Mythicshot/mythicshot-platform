@@ -1136,7 +1136,7 @@ describe("invites and account actions against the real app", () => {
     expect(rows(tab).map((r) => rowOf(r).name)).toEqual(["realadmin"]);
     expect(noteOf(tab, "admin-note")?.[0]).toBe("realmember was deleted.");
     const audit = await deps.db.all<{ event: string }>("SELECT event FROM audit WHERE event LIKE 'account_%' ORDER BY rowid");
-    expect(audit.map((a) => a.event)).toEqual(["account_disabled", "account_enabled", "account_disabled", "account_deleted"]);
+    expect(audit.map((a) => a.event)).toEqual(["account_disabled", "account_enabled", "account_disabled", "account_delete_started", "account_deleted"]);
   });
 });
 
@@ -1293,6 +1293,6 @@ describe("the whole feature, through the real routes and pages", () => {
     expect(invRows(tab).map((r) => invOf(r).address)).toEqual(["mara@example.com"]);
     expect(mail.sent.filter((m) => m.to === "mara@example.com")).toHaveLength(2);
     const audit = await deps.db.all<{ event: string }>("SELECT event FROM audit WHERE event LIKE 'account_%' OR event LIKE 'invite_%' ORDER BY rowid");
-    expect(audit.map((a) => a.event)).toEqual(["invite_sent", "invite_accepted", "account_disabled", "account_enabled", "account_disabled", "account_deleted", "invite_sent"]);
+    expect(audit.map((a) => a.event)).toEqual(["invite_sent", "invite_accepted", "account_disabled", "account_enabled", "account_disabled", "account_delete_started", "account_deleted", "invite_sent"]);
   });
 });
