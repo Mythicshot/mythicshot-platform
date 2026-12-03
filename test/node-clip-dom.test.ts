@@ -101,7 +101,8 @@ class FakeWorker extends Node0 {
   source: unknown = null;
   /** The source a make started from, which its made clip names, as the real worker does. */
   makeSource: unknown = null;
-  /** How this worker answers a make: held for the test to answer when "hold". */
+  /** Opens this worker leaves unanswered, as a worker that hangs. */
+  silent = 0;
   constructor(public url: string) {
     super();
     FakeWorker.all.push(this);
@@ -113,6 +114,10 @@ class FakeWorker extends Node0 {
     if (m.type === "probe") setTimeout(() => this.say({ type: "probed", support: { ok: true, codec: "avc1.640028", format: "avc" } }), 0);
     if (m.type === "open") {
       this.source = m.source;
+      if (this.silent > 0) {
+        this.silent--;
+        return;
+      }
       setTimeout(() => this.say({ type: "opened", info: INFO, problem: null }), 0);
     }
   }
@@ -133,7 +138,13 @@ async function settle(n = 20) {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
 }
 
-function page(o: { access?: string; item?: () => Record<string, unknown>; hold?: () => Promise<void> | null; file?: (round: number, headers: Record<string, string>) => FileAnswer; api?: (method: string, path: string, body?: unknown) => Answer | Promise<Answer> | null } = {}) {
+/** Past the shortened wait for a worker that does not answer. */
+async function pastWait() {
+  await new Promise((r) => setTimeout(r, 30));
+  await settle(40);
+}
+
+function page(o: { hangs?: (n: number) => boolean; access?: string; item?: () => Record<string, unknown>; hold?: () => Promise<void> | null; file?: (round: number, headers: Record<string, string>) => FileAnswer; api?: (method: string, path: string, body?: unknown) => Answer | Promise<Answer> | null } = {}) {
   FakeWorker.all = [];
   const doc = new Doc();
   doc.getElementById("ce").dataset = { maxBytes: "52428800", restrictedMaxBytes: "70000000" };
@@ -176,7 +187,8 @@ function page(o: { access?: string; item?: () => Record<string, unknown>; hold?:
     navigator: {},
     performance: { now: () => Date.now() },
     requestAnimationFrame: () => 0,
-    setTimeout,
+    // The page's wait for a worker's answer (20 s) ends at once when the test makes workers hang.
+    setTimeout: o.hangs === undefined ? setTimeout : (f: () => void, ms?: number) => setTimeout(f, ms === 20_000 ? 5 : ms),
     clearTimeout,
     Promise,
     Blob,
@@ -207,13 +219,22 @@ function page(o: { access?: string; item?: () => Record<string, unknown>; hold?:
     constructor(url: string) {
       super(url);
       mine.push(this);
+      // A worker the test makes hang (by its number, from 0) leaves its open unanswered.
+      if (o.hangs?.(mine.length - 1)) this.silent = 1;
     }
   };
   runInNewContext(CLIP_JS, ctx);
   const $ = (id: string) => doc.getElementById(id);
   const lastWorker = () => mine[mine.length - 1];
   const makes = () => mine.flatMap((w) => w.got.filter((m) => m.type === "make"));
-  return { doc, win, $, calls, lastWorker, makes };
+  return { doc, win, $, calls, lastWorker, makes, workers: () => mine.length };
+}
+
+/** The "Start again" button of the page's message line, when it has one. */
+function startAgain(p: ReturnType<typeof page>): { click(): void; textContent: string } | undefined {
+  const kids = (p.$("ce-message") as unknown as { children: unknown[] }).children;
+  const b = kids.filter((k): k is { click(): void; textContent: string } => typeof k === "object" && k !== null && (k as { tagName?: string }).tagName === "BUTTON").pop();
+  return b?.textContent === TEXT.again ? b : undefined;
 }
 
 describe("the clip editor's script against a stand-in page", () => {
@@ -260,6 +281,51 @@ describe("the clip editor's script against a stand-in page", () => {
     await settle(40);
     expect([p.$("ce-dialog").hidden, p.$("ce-message").textContent, p.$("ce-replace").disabled]).toEqual([true, TEXT.cancelled, false]);
     expect(p.makes()).toEqual([]);
+  });
+
+  it("a worker that does not open the clip says the browser stopped, with a Start again that opens it in a fresh worker, every time", async () => {
+    // Two hanging workers: the first open, then the first Start again.
+    const p = page({ hangs: (n) => n < 2 });
+    await pastWait();
+    expect([p.$("ce").hidden, p.$("ce-message").textContent, p.$("ce-replace").disabled]).toEqual([false, MAKE_FAILED.codec, true]);
+    startAgain(p)!.click();
+    await pastWait();
+    // The fresh worker did not answer either: the line is said again, and it still works.
+    expect([p.workers(), p.$("ce-message").textContent, p.$("ce-replace").disabled]).toEqual([2, MAKE_FAILED.codec, true]);
+    startAgain(p)!.click();
+    await pastWait();
+    expect([p.workers(), p.$("ce-message").textContent, p.$("ce-replace").disabled]).toEqual([3, "", false]);
+    expect(p.lastWorker().got.map((m) => m.type)).toEqual(["probe", "open"]);
+  });
+
+  it("a worker that stops while making and whose fresh worker does not open the clip says so, and Start again opens it before anything is made", async () => {
+    // The worker made after the first hangs on its open.
+    const p = page({ hangs: (n) => n === 1 });
+    await settle();
+    p.$("ce-replace").click();
+    await settle();
+    p.lastWorker().say({ type: "failed", reason: "codec" });
+    await pastWait();
+    expect([p.workers(), p.$("ce-message").textContent, p.$("ce-replace").disabled]).toEqual([2, MAKE_FAILED.codec, true]);
+    const made = p.makes().length;
+    startAgain(p)!.click();
+    await pastWait();
+    // Start again opened the clip in a fresh worker; it made nothing.
+    expect([p.workers(), p.makes().length, p.$("ce-message").textContent, p.$("ce-replace").disabled]).toEqual([3, made, "", false]);
+    expect(p.lastWorker().got.map((m) => m.type)).toEqual(["probe", "open"]);
+  });
+
+  it("a worker that stops while making, whose fresh worker opens the clip, has a Start again that makes it again", async () => {
+    const p = page();
+    await settle();
+    p.$("ce-replace").click();
+    await settle();
+    p.lastWorker().say({ type: "failed", reason: "codec" });
+    await settle(40);
+    expect([p.workers(), p.$("ce-message").textContent]).toEqual([2, MAKE_FAILED.codec]);
+    startAgain(p)!.click();
+    await settle();
+    expect(p.lastWorker().got.map((m) => m.type)).toEqual(["probe", "open", "make"]);
   });
 
   it("Undo and Redo set the Speed and Scale lists and the preview's speed", async () => {
