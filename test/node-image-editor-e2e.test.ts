@@ -315,6 +315,8 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       // Download image (Chrome and Edge, which can be told where downloads go): a PNG named after the title, its pixels the
       // screen's (the hidden part destroyed in it), no request of any kind, the file's address let go, and still unsaved.
       if (downloads !== null) {
+        // What the status line says while the file is encoded: the existing "Saving…".
+        await ev(`(window.__during = [], window.__toBlob = HTMLCanvasElement.prototype.toBlob, HTMLCanvasElement.prototype.toBlob = function (...a) { window.__during.push(document.getElementById("ie-msg").textContent); return window.__toBlob.apply(this, a); }, true)`);
         await ev(`(window.__urls = [], window.__made = URL.createObjectURL, window.__let = URL.revokeObjectURL, URL.createObjectURL = (b) => { const u = window.__made(b); window.__urls.push("made " + b.type); return u; }, URL.revokeObjectURL = (u) => { window.__urls.push("let go"); return window.__let(u); }, true)`);
         const sentBefore = requests.length;
         await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=download]").click(), true)`);
@@ -333,7 +335,8 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
         expect(report.download).toEqual({ msg: "Unsaved changes", toast: "Downloaded a copy. The image on the site stays as it is.", save: true, undo: true });
         expect(await mediaRows()).toBe(rowsBefore);
         expect(sha((await send(deps, "GET", `/i/${link}.png`)).bytes)).toBe(sha(file));
-        await ev(`(URL.createObjectURL = window.__made, URL.revokeObjectURL = window.__let, true)`);
+        expect(await ev<string[]>(`window.__during`)).toEqual([expect.stringMatching(/^\d\d:\d\d:\d\d – Saving…$/)]);
+        await ev(`(URL.createObjectURL = window.__made, URL.revokeObjectURL = window.__let, HTMLCanvasElement.prototype.toBlob = window.__toBlob, true)`);
       }
       await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog [data-save=replace]").click(), true)`);
       let msg = "";
@@ -453,9 +456,11 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
       for (let i = 0; i < 100 && (await ev<boolean>(`document.getElementById("ie-save").disabled`)); i++) await wait(100);
       expect(await ev<string>(`document.getElementById("ie-msg").textContent`)).toMatch(/– This image was changed on the site since you opened it, so nothing was saved\. Reload the page to see it\.$/);
       expect((await send(deps, "GET", "/api/v1/media?kind=image", { token: a.token })).json.items).toHaveLength(2);
-      // Download image from the same stale page still works (the user's own pixels), as a JPEG at quality 80, and sends nothing.
+      // Download image from the same stale page still works (the user's own pixels), as a JPEG at quality 80, sends nothing,
+      // and leaves the refusal's line in the status line as it was.
       if (downloads !== null) {
-        await ev(`(__key("r"), __drag(150, 150, 250, 250), true)`);
+        const refusal = await ev<string>(`document.getElementById("ie-msg").textContent`);
+        expect(refusal).toMatch(/Reload the page to see it\.$/);
         const sentBefore = requests.length;
         await ev(`(document.getElementById("ie-save").click(), document.querySelector("#ie-dialog input[value=jpg]").click(), (() => { const q = document.getElementById("ie-quality"); q.value = "80"; q.dispatchEvent(new Event("input", { bubbles: true })); })(), true)`);
         expect(await ev(formatRow)).toEqual({ png: false, jpg: true, quality: "80" });
@@ -463,12 +468,9 @@ describe.skipIf(BROWSER === undefined)(`the image editor in headless ${BROWSER ?
         const jpg = await fileNamed("Customers table & notes.jpg");
         expect([...jpg.subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
         for (let i = 0; i < 50 && (await ev<string>(`document.getElementById("ie-toast").textContent`)) !== "Downloaded a copy. The image on the site stays as it is."; i++) await wait(100);
-        expect(await ev(`({ msg: document.getElementById("ie-msg").textContent, toast: document.getElementById("ie-toast").textContent })`)).toEqual({ msg: "Unsaved changes", toast: "Downloaded a copy. The image on the site stays as it is." });
+        expect(await ev(`({ msg: document.getElementById("ie-msg").textContent, toast: document.getElementById("ie-toast").textContent })`)).toEqual({ msg: refusal, toast: "Downloaded a copy. The image on the site stays as it is." });
         expect(requests.slice(sentBefore), "a download sends nothing").toEqual([]);
         expect(sha((await send(deps, "GET", `/i/${link}.png`)).bytes)).toBe(sha(elsewhere));
-        // The rectangle taken back, so the page has nothing unsaved when it is left below.
-        await ev(`(__key("z", { ctrlKey: true }), true)`);
-        expect(await ev<string>(`document.getElementById("ie-msg").textContent`)).toBe("Saved");
       }
 
       // The page never saves from a picture older than the image's file. A fresh page on the current version first.

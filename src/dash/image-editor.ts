@@ -229,10 +229,9 @@ function imageMain(limits: { maxBytes: number; restrictedMaxBytes: number }): st
     <div class="ie-dialog" role="dialog" aria-modal="true" aria-labelledby="ie-dialog-title" aria-describedby="ie-dialog-text">
       <h2 id="ie-dialog-title">${w(W.dialogTitle)}</h2>
       <p id="ie-dialog-text">${w(W.dialogText)}</p>
-      <div class="ie-fmt" role="radiogroup" aria-labelledby="ie-fmt-label">
+      <div class="ie-fmt">
         <span class="ie-lbl" id="ie-fmt-label">${w(W.format)}</span>
-        <label><input type="radio" name="ie-fmt" value="png"> ${w(W.png)}</label>
-        <label><input type="radio" name="ie-fmt" value="jpg"> ${w(W.jpeg)}</label>
+        <span class="ie-fmt-radios" role="radiogroup" aria-labelledby="ie-fmt-label"><label><input type="radio" name="ie-fmt" value="png"> ${w(W.png)}</label><label><input type="radio" name="ie-fmt" value="jpg"> ${w(W.jpeg)}</label></span>
         <span class="ie-q" id="ie-q"><input type="range" id="ie-quality" min="${QUALITY.min}" max="${QUALITY.max}" step="1" value="${QUALITY.start}" aria-label="${w(W.quality)}"><output id="ie-quality-out" for="ie-quality"></output><span class="ie-lbl" aria-hidden="true">${w(W.quality)}</span></span>
       </div>
       <p class="ie-caution" id="ie-dialog-caution"><span class="ie-cic">${icon("warning")}</span>${w(W.dialogCaution)}</p>

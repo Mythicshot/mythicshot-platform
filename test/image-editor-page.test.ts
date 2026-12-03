@@ -181,6 +181,11 @@ describe("the image editor page: its words and its markup", () => {
     // The Format row: PNG and JPEG radios in one group, the quality slider 40 to 100 starting at 90.
     const radios = dialog.all().filter((e) => e.tagName === "input" && e.getAttribute("type") === "radio");
     expect(radios.map((r) => [r.getAttribute("name"), r.getAttribute("value")])).toEqual([["ie-fmt", "png"], ["ie-fmt", "jpg"]]);
+    // The radio group holds the two radios alone, labelled "Format"; the quality slider sits beside it, not in it.
+    const groups = dialog.all().filter((e) => e.getAttribute("role") === "radiogroup");
+    expect(groups).toHaveLength(1);
+    expect(groups[0].all().filter((e) => e.tagName === "input").map((e) => e.getAttribute("type"))).toEqual(["radio", "radio"]);
+    expect(doc.getElementById(groups[0].getAttribute("aria-labelledby")!)!.textContent).toBe("Format");
     const q = doc.getElementById("ie-quality")!;
     expect([q.getAttribute("type"), q.getAttribute("min"), q.getAttribute("max"), q.getAttribute("step"), q.getAttribute("value"), q.getAttribute("aria-label")]).toEqual(["range", "40", "100", "1", "90", "quality"]);
     expect(doc.getElementById("ie-dialog-download")!.textContent).toBe("Download image saves a copy on this computer. The image on the site stays as it is.");

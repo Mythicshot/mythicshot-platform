@@ -45,6 +45,9 @@ describe("the downloaded file's name", () => {
     expect(downloadName("shot.png", "image/jpeg")).toBe("shot.jpg");
     expect(downloadName("shot.JPEG", "image/png")).toBe("shot.png");
     expect(downloadName("notes.txt", "image/png")).toBe("notes.txt.png");
+    // Trailing dots and spaces go before the extension is looked at.
+    expect(downloadName("shot.png.", "image/png")).toBe("shot.png");
+    expect(downloadName("shot.jpg . ", "image/jpeg")).toBe("shot.jpg");
   });
 
   it("falls back to image.png or image.jpg for no title or one with nothing left", () => {
@@ -69,17 +72,23 @@ describe("the downloaded file's name", () => {
     // Names a Windows file system keeps for devices.
     expect(downloadName("CON", "image/png")).toBe("image.png");
     expect(downloadName("lpt1", "image/jpeg")).toBe("image.jpg");
+    // Also with an extension after them, and the console and superscript forms.
+    for (const t of ["con.txt", "NUL.tar.gz", "aux.png", "CONIN$", "conout$", "COM¹", "lpt²", "lpt³.log", "com0"]) expect(downloadName(t, "image/png"), t).toBe("image.png");
+    for (const t of ["console", "comma", "lpt10", "com1x", "icon"]) expect(downloadName(t, "image/png"), t).toBe(`${t}.png`);
     expect(downloadName("<script>alert(1)</script>", "image/png")).toBe("script alert(1) script.png");
   });
 
-  it("keeps letters of every script, and is at most 120 characters before its extension", () => {
+  it("keeps letters of every script, and is at most 200 UTF-8 bytes before its extension, never cut inside a character", () => {
+    const bytes = (t: string) => new TextEncoder().encode(t).length;
     expect(downloadName("Überblick – 日本語 ✓", "image/png")).toBe("Überblick – 日本語 ✓.png");
-    const long = downloadName("x".repeat(500), "image/png");
-    expect(long).toBe("x".repeat(120) + ".png");
-    // Never cut through a pair of surrogates.
+    expect(downloadName("x".repeat(500), "image/png")).toBe("x".repeat(200) + ".png");
+    // Four-byte characters: 1 + 49 x 4 = 197 bytes; a 50th would pass 200.
     const emoji = downloadName("a" + "😀".repeat(100), "image/png");
-    expect([...emoji.slice(0, -4)].every((c) => c === "a" || c === "😀")).toBe(true);
+    expect(emoji).toBe("a" + "😀".repeat(49) + ".png");
     expect(emoji).not.toMatch(/\p{Cs}/u);
+    // Three-byte characters: 66 x 3 = 198.
+    expect(downloadName("日".repeat(100), "image/jpeg")).toBe("日".repeat(66) + ".jpg");
+    for (const t of ["é".repeat(300), "x" + "日".repeat(300)]) expect(bytes(downloadName(t, "image/png")) - 4, t.slice(0, 3)).toBeLessThanOrEqual(200);
   });
 });
 

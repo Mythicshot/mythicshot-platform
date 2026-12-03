@@ -970,12 +970,14 @@ const browserDownload: DownloadEnv = {
  * the image's title. No request of any kind, and nothing on the site or the page changes: the edits
  * stay, still unsaved, and it works whatever the image on the site is now (these are the user's own
  * pixels). Refused while a save runs; it holds the page for its own moment (busy), so no save starts
- * while it encodes. Its result is said in the toast; the status line keeps showing the unsaved changes.
+ * while it encodes. Its result is said in the toast; the status line shows what it showed before.
  */
 async function download(chosen: Choice): Promise<void> {
   if (busy || base === null || item === null) return;
   busy = true;
-  refresh();
+  // The status line says "Saving…" while the file is made, then shows again what it showed before.
+  const before = msg;
+  say(TEXT.saving);
   const title = item.title;
   let line: string = MAKE_FAILED.failed;
   try {
@@ -988,7 +990,7 @@ async function download(chosen: Choice): Promise<void> {
     // Said below: the browser could not make the file, and nothing was changed.
   }
   busy = false;
-  msg = null;
+  msg = before;
   refresh();
   toast(line);
 }

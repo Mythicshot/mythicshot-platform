@@ -128,6 +128,7 @@
 #ie-dialog .ie-dlbtn .ie-cic { width: 15px; height: 15px; }
 .ie-fmt { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 12px; font-size: 14px; }
 .ie-fmt label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.ie-fmt-radios { display: inline-flex; align-items: center; gap: 12px; }
 .ie-fmt input[type=radio] { margin: 0; accent-color: var(--primary); }
 .ie-q { display: inline-flex; align-items: center; gap: 6px; }
 .ie-fmt input[type=range] { width: 120px; accent-color: var(--primary); }
