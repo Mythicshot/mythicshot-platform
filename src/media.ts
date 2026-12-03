@@ -95,7 +95,7 @@ import { beforeCreditLineToo, creditSql, isBeforeCreditLine } from "./credit.ts"
 import { brandLevels, brandSql } from "./workspace-brand.ts";
 import type { BrandLevel } from "./brand-db.ts";
 import { linksUpSql } from "./removal-rules.ts";
-import { trialEndToo } from "./billing-rules.ts";
+import { trialEndToo, type WithEnd } from "./billing-rules.ts";
 import { itemCreationAccess } from "./media-access.ts";
 import { ACCESS_BODY_BYTES, creationAccess, hasAccessFields, type Access } from "./viewing.ts";
 import { STAMPED_NEEDS, beforeStampedToo, isBeforeStamped, stampedField } from "./stamped.ts";
@@ -950,7 +950,7 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
   // On one 0033 has not reached, without the own stamp (brandLevels, src/brand-db.ts).
   // On one 0038 has not reached, without the item's stamp flag (src/stamped.ts), around all of these.
   const lookup = (level: ItemLevel, column: boolean, brand: boolean | BrandLevel = column) => deps.db.first<ItemRow & { online_at: number | null; workspace_id: string; credit: number | null; brand: unknown }>(
-    `SELECT ${itemColumns(level)}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id", column)} AS credit, ${brandSql(deps.config, "m.workspace_id", brand)} AS brand FROM media m
+    `SELECT ${itemColumns(level)}, m.online_at, m.workspace_id, ${creditSql(deps.config, "m.workspace_id", column, { now: deps.now(), withEnd })} AS credit, ${brandSql(deps.config, "m.workspace_id", brand, { now: deps.now(), withEnd })} AS brand FROM media m
       WHERE ((m.link_id = ? AND m.access = 'public') OR (m.private_link_id = ? AND m.access <> 'public')) AND m.state = 'online'
         AND NOT EXISTS (SELECT 1 FROM user u WHERE u.status = 'disabled'
                           AND (u.workspace_id = m.workspace_id OR u.id IN (SELECT ms.user_id FROM membership ms WHERE ms.workspace_id = m.workspace_id)))${linksUpSql(deps.config, "m.workspace_id", deps.now(), withEnd)}`,
@@ -958,7 +958,8 @@ export async function onlineItemFiles(deps: Deps, linkId: string): Promise<Onlin
   );
   const levels = (level: ItemLevel) => beforeCreditLineToo(() => brandLevels((brand) => lookup(level, true, brand)), () => lookup(level, false));
   // A database migration 0044 has not reached has no trial end of its own: all of it again without it (trialEndToo).
-  let withEnd = true;
+  // With migration 0050 the credit and the brand read a plan the admin gave as well (GrantAt).
+  let withEnd: WithEnd = true;
   const item = await trialEndToo((w) => {
     withEnd = w;
     return atItemLevel(levels);
@@ -1354,7 +1355,8 @@ async function startItem(req: Request, deps: Deps, replacing: string | null): Pr
   // out and the answer says false, which is what is stored. A replace's commit gives the item
   // the flag its replacement stored, absent being false.
   let mark = d.stamped.value;
-  const stampNow = `coalesce(${creditSql(deps.config, "q.workspace_id")} & 1, 0)`;
+  // With a plan the admin gave read at this moment: its clauses are marked, so beforeBrandBytes makes the statement again without them on a database before migration 0050.
+  const stampNow = `coalesce(${creditSql(deps.config, "q.workspace_id", true, { now, withEnd: true })} & 1, 0)`;
   const onTarget =
     target === null
       ? ""

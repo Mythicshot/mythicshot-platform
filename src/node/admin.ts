@@ -23,6 +23,8 @@
 //   node dist/node/admin.js jobs-stop
 //   node dist/node/admin.js files-copy --from disk --to r2 --app-is-stopped [--dry-run] [--remove-extra]
 //   node dist/node/admin.js files-copy --from r2 --to disk --app-is-stopped [--dry-run] [--remove-extra]
+//   node dist/node/admin.js plan --workspace <workspace id> essentials|personal|none [--until YYYY-MM-DD]
+//   node dist/node/admin.js plan list
 //
 // Without a command, `--email` with `--username` is first-admin and `--email` alone is
 // signin-link, which is how `./cpanel.sh admin --email … --username …` reads.
@@ -59,7 +61,9 @@ import { recordingMailer } from "../mail-record.ts";
 import { monitorLines, runMonitor, underRunLock } from "../monitor.ts";
 import { forgetSafetyCopy } from "../monitor-checks.ts";
 import type { Config, Deps, FileStore } from "../ports.ts";
-import { removalSwitchedOn } from "../removal-rules.ts";
+import { fullDate, removalSwitchedOn } from "../removal-rules.ts";
+import { grantEndOf, setGrant } from "../admin-edit.ts";
+import { billingConfigured, grantedPlanNameOf, isBeforeGrantedPlan } from "../billing-rules.ts";
 import { stripeOverFetch, type Stripe } from "../stripe.ts";
 import { listTerms, parseTerms, publishTerms, showTerms, TERMS_LIMITS } from "../terms.ts";
 import { parseUsername } from "../usernames.ts";
@@ -69,7 +73,7 @@ import { makeFileStores, siteDirect, siteFileStores, type FileStoreSettings, typ
 import { directSweepLines, dueDirect, resolveUnreadable, sweepDirectAll, unreadableLine } from "../direct-record.ts";
 import { noteJobEnded, noteJobRan } from "../job-runs.ts";
 import { auditTrimCounts, billingCounts, directCounts, monitorCounts, storageCounts } from "../job-counts.ts";
-import { LEASE_HOSTING_MS, commandRunEnded, commandRunStarted, commandState, fallbackRunStarted, forcedRunStarted, stopJobs, type Counts, type ScheduledJob } from "../jobs.ts";
+import { OPERATOR_ACTOR, LEASE_HOSTING_MS, commandRunEnded, commandRunStarted, commandState, fallbackRunStarted, forcedRunStarted, stopJobs, type Counts, type ScheduledJob } from "../jobs.ts";
 import { JOB_WORDS } from "../monitor-mail.ts";
 import { runTick, type JobRunner } from "../tick.ts";
 import { byPrefix, checkMarkers, holdsOtherKind, listFor, mirror, r2Probe, readMarker, reasonWords, writeMarker, type Listing, type MarkerCheck, type MirrorCounts } from "./file-tools.ts";
@@ -279,6 +283,10 @@ const usage = (name: string): string[] => [
   "  files-copy --from r2 --to disk --app-is-stopped [--dry-run] [--remove-extra --expect-extra <n>]",
   "      Copy the files to the side the site does not serve from now: the data folder's private files and the private bucket, its public files and the public bucket, never one into the other. Each file is copied with its type and cache control and read back to compare its size and SHA-256; one already the same is left alone, so it can be run again. A file at the destination that the source does not hold is counted and left in place. Prints counts. It refuses to write to the side FILE_STORE names, and to run before r2-check has marked both buckets. Run it only with the app stopped, and say so with --app-is-stopped: a copy while files are being written can leave a deleted file, or a picture of a tour just made restricted, behind at the destination. With --dry-run, counts what it would do and changes nothing.",
   "      --remove-extra also deletes every file at the destination that the source does not hold, so the destination ends holding exactly the source's files. R2 has no bin: a file deleted there cannot be brought back. It needs --expect-extra <n>, the number of extra files a run with --dry-run --remove-extra shows, and refuses when that is not the number it finds, when a source is empty while its destination is not, or when the data folder has no drafts or public folder to copy from. A copy to R2 that leaves extra files in the public bucket ends with Not done: remove them before FILE_STORE is set to r2.",
+  "  plan --workspace <workspace id> essentials|personal|none [--until YYYY-MM-DD]",
+  "      Give a workspace a plan for free, or take it back, as the Admin page does. Recorded in the audit record.",
+  "  plan list",
+  "      List the workspaces with a free plan, with the plan and its end date.",
   "",
   "Without a command, --email with --username is first-admin, and --email alone is signin-link.",
 ];
@@ -306,6 +314,26 @@ const SAID = {
   mailOn: "Mail is set to SMTP: host, port, user, password and sender are set.",
   mailNoLinkHost: "Mail is off because no address for sign-in links is set. Set APP_HOST and TOURS_HOST, or SITE_HOST.",
   auditEmpty: "The audit record is empty.",
+} as const;
+
+/** What plan says (new-wording.md's lines where it has them; UNAPPROVED wording for the rest). */
+export const PLAN_SAID = {
+  noBilling: "This site has no billing, so every workspace already has everything.",
+  noChange: "Nothing would change. Pick another plan or date.",
+  badDay: "Pick a day from tomorrow up to 5 years ahead.",
+  removal: "Finish or undo the removal first.",
+  payment: "A payment is being confirmed for this workspace. Try again in a few minutes.",
+  // UNAPPROVED wording
+  notFound: "No workspace has that id. Nothing was changed.",
+  // UNAPPROVED wording
+  hasEverything: "This workspace has everything already: it is the admin's, or it was made before billing was switched on. Nothing was changed.",
+  // UNAPPROVED wording
+  given: (id: string, name: string, until: number | null) => `${id} now has ${name} for free, ${until === null ? "with no end date" : `until ${fullDate(until - DAY_MS)}`}.`,
+  // UNAPPROVED wording
+  takenBack: (id: string) => `The free plan of ${id} was taken back.`,
+  // UNAPPROVED wording
+  none: "No workspace has a free plan.",
+  row: (id: string, plan: string, until: number | null) => `${id}  ${plan}  ${until === null ? "no end date" : `until ${new Date(until - DAY_MS).toISOString().slice(0, 10)}`}`,
 } as const;
 
 /** What the terms commands say: fixed lines, and functions for the lines that carry a version's number, id or label. */
@@ -407,6 +435,8 @@ type Parsed =
   | { kind: "monitor-forget" }
   | { kind: "tick" }
   | { kind: "jobs-stop" }
+  | { kind: "plan"; workspaceId: string; plan: "essentials" | "personal" | "none"; until: string | null }
+  | { kind: "plan-list" }
   | FilesCopy;
 
 type FilesCopy = { kind: "files-copy"; from: "disk" | "r2"; to: "disk" | "r2"; dryRun: boolean; stopped: boolean; removeExtra: boolean; expectExtra: number | null };
@@ -464,6 +494,7 @@ function parseArgs(argv: readonly string[]): Parsed | null {
   if (argv[0] === "files-copy") return parseFilesCopy(argv.slice(1));
   if (argv[0] === "tick") return argv.length === 1 ? { kind: "tick" } : null;
   if (argv[0] === "jobs-stop") return argv.length === 1 ? { kind: "jobs-stop" } : null;
+  if (argv[0] === "plan") return parsePlan(argv.slice(1));
   // The terms commands take words, not options: exactly these shapes and nothing more.
   if (argv[0] === "terms") {
     if (argv.length === 2 && argv[1] === "list") return { kind: "terms-list" };
@@ -516,6 +547,33 @@ function parseArgs(argv: readonly string[]): Parsed | null {
       return { kind: "audit", last: Number(last) };
     }
   }
+}
+
+/** plan's words: `list`, or --workspace with an id, the plan, and --until with a day, each once, in any order. */
+function parsePlan(args: readonly string[]): Parsed | null {
+  if (args.length === 1 && args[0] === "list") return { kind: "plan-list" };
+  let workspaceId: string | null = null;
+  let plan: "essentials" | "personal" | "none" | null = null;
+  let until: string | null = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--workspace" || a === "--until") {
+      const v = args[++i];
+      if (v === undefined || v.startsWith("-")) return null;
+      if (a === "--workspace") {
+        if (workspaceId !== null || !/^ws_[0-9a-f]{24}$/.test(v)) return null;
+        workspaceId = v;
+      } else {
+        if (until !== null || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(v)) return null;
+        until = v;
+      }
+    } else if (a === "essentials" || a === "personal" || a === "none") {
+      if (plan !== null) return null;
+      plan = a;
+    } else return null;
+  }
+  if (workspaceId === null || plan === null || (plan === "none" && until !== null)) return null;
+  return { kind: "plan", workspaceId, plan, until };
 }
 
 /** files-copy's options: --from and --to, disk and r2 one each way, and the three flags, each at most once. */
@@ -749,6 +807,8 @@ async function runAdminCommand(argv: string[], env: NodeJS.ProcessEnv, out: (lin
       }
       return await auditCommand(parsed, deps, env, out, opts);
     }
+
+    if (parsed.kind === "plan" || parsed.kind === "plan-list") return await planCommand(parsed, deps, out, opts);
 
     if (parsed.kind === "terms-publish" || parsed.kind === "terms-list" || parsed.kind === "terms-show") {
       if ((await db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [TERMS_MIGRATION])) === null) {
@@ -1580,6 +1640,63 @@ async function filesCommand(parsed: { kind: "r2-check" } | FilesCopy, env: NodeJ
  * only read. Each prints only its own fixed lines and the version's number, id, time, label and,
  * for show, its text, made safe for the terminal.
  */
+const DAY_MS = 86_400_000;
+const GRANTED_MIGRATION = "0050_granted_plan.sql";
+
+/**
+ * plan: gives a workspace a plan for free, changes its end, or takes it back, as the Admin page does
+ * (setGrant, src/admin-edit.ts), recorded under the operator's fixed id with by "cli"; plan list:
+ * the workspaces with a free plan that lasts, ids, plans and end dates only, never an address.
+ * On a site without billing it changes nothing and says every workspace has everything already.
+ */
+async function planCommand(parsed: { kind: "plan"; workspaceId: string; plan: "essentials" | "personal" | "none"; until: string | null } | { kind: "plan-list" }, deps: Deps, out: (line: string) => void, opts: AdminOptions): Promise<number> {
+  if (!billingConfigured(deps.config)) {
+    out(PLAN_SAID.noBilling);
+    return 0;
+  }
+  if ((await deps.db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [GRANTED_MIGRATION])) === null) {
+    out(SAID.older);
+    return 1;
+  }
+  const now = (opts.now ?? Date.now)();
+  const at = { ...deps, now: () => now };
+  if (parsed.kind === "plan-list") {
+    let rows: { id: string; plan: string; until: number | null }[];
+    try {
+      rows = await deps.db.all<{ id: string; plan: string; until: number | null }>(
+        "SELECT id, granted_plan AS plan, granted_until AS until FROM workspace WHERE granted_plan IS NOT NULL AND (granted_until IS NULL OR granted_until > ?) ORDER BY id LIMIT 10000",
+        [now],
+      );
+    } catch (err) {
+      if (!isBeforeGrantedPlan(err)) throw err;
+      out(SAID.older);
+      return 1;
+    }
+    if (rows.length === 0) out(PLAN_SAID.none);
+    for (const r of rows) out(PLAN_SAID.row(r.id, r.plan, r.until));
+    return 0;
+  }
+  let until: number | null = null;
+  if (parsed.until !== null) {
+    until = grantEndOf(parsed.until, now);
+    if (until === null) {
+      out(PLAN_SAID.badDay);
+      return 1;
+    }
+  }
+  const done = await setGrant(at, parsed.workspaceId, { plan: parsed.plan === "none" ? null : parsed.plan, until }, { id: OPERATOR_ACTOR, username: null, cli: true });
+  if (!done.ok) {
+    out(done.refusal === "removal_in_progress" ? PLAN_SAID.removal : done.refusal === "payment_pending" ? PLAN_SAID.payment : done.refusal === "has_everything" ? PLAN_SAID.hasEverything : done.refusal === "no_billing" ? PLAN_SAID.noBilling : PLAN_SAID.notFound);
+    return 1;
+  }
+  if (!done.changed) {
+    out(PLAN_SAID.noChange);
+    return 0;
+  }
+  out(parsed.plan === "none" ? PLAN_SAID.takenBack(parsed.workspaceId) : PLAN_SAID.given(parsed.workspaceId, grantedPlanNameOf(parsed.plan), until));
+  return 0;
+}
+
 async function termsCommand(
   parsed: { kind: "terms-publish"; file: string } | { kind: "terms-list" } | { kind: "terms-show"; id: string },
   deps: Deps,

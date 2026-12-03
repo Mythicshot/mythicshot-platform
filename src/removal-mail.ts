@@ -40,7 +40,7 @@ export const DORMANT_WORDS = {
  * (an address that had a trial before, open sign-up, src/signup.ts): its mails never say the trial
  * "ends", and its links were never up, so no mail says they stop working.
  */
-export type WarningOf = { kind: "trial" | "ended"; stage: WarningStage; removalAt: number; endedAt: number | null; trialUsed?: boolean };
+export type WarningOf = { kind: "trial" | "ended"; stage: WarningStage; removalAt: number; endedAt: number | null; trialUsed?: boolean; freePlanEndedAt?: number | null };
 
 /** The "Download all my data" card of the Account page (0.1.60, src/dash/account.ts), where everything can be downloaded. */
 export const ACCOUNT_PATH = "/account#h-data";
@@ -90,7 +90,10 @@ export function warningMail(to: string, w: WarningOf, origin: string, offer: Off
     if (w.endedAt === null) throw new Error("bad time");
     subject = "Your Mythicshot content is removed in 30 days";
     lines = [
-      `Your subscription ended on ${fullDate(w.endedAt)}. On ${removed} your tours, images and clips are removed.`,
+      // UNAPPROVED wording (the free plan's line: a plan the admin gave that ended, migration 0050)
+      typeof w.freePlanEndedAt === "number"
+        ? `Your free plan ended on ${fullDate(w.freePlanEndedAt)}. On ${removed} your tours, images and clips are removed.`
+        : `Your subscription ended on ${fullDate(w.endedAt)}. On ${removed} your tours, images and clips are removed.`,
       ACCOUNT_KEPT,
       keep,
       download,

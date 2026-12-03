@@ -627,6 +627,13 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
   f.put("user", "INSERT INTO user (id, workspace_id, email, created_at, username, status, is_admin) VALUES (?, ?, ?, ?, ?, 'active', ?)", [uid, ws, email, created, username, index === 0 ? 1 : 0]);
   f.put("membership", "INSERT INTO membership (workspace_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)", [ws, uid, created]);
   f.put("signin_method", "INSERT INTO signin_method (user_id, kind, created_at) VALUES (?, 'email_link', ?)", [uid, created]);
+  // A plan the admin gave for free (migration 0050, src/admin-edit.ts): the second workspace, chosen by number so the
+  // columns are set in every fill of two or more, with an end date and its one audit row. A rare, one-off change by the
+  // admin, so the profiles need no rate of their own for it.
+  if (index === 1) {
+    f.exec("UPDATE workspace SET granted_plan = 'essentials', granted_until = ?, granted_at = ? WHERE id = ?", [NOW + 180 * DAY, created + DAY, ws]);
+    audit(f, rng, ctx, created + DAY, { event: "plan_granted", userId: uid, workspaceId: ws, subject: ws, detail: { plan: "essentials", plan_was: "none", until: NOW + 180 * DAY, until_was: null, actor: null } }, true);
+  }
   // Accepting the invite signs the new account in, in the same batch (src/invites.ts).
   audit(f, rng, ctx, created, { event: "invite_accepted", userId: uid, workspaceId: ws, subject: ids.of(rng, "inv") }, false);
   audit(f, rng, ctx, created, { event: "signin", userId: uid, workspaceId: ws, subject: ids.of(rng, "ses") }, false);

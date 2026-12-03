@@ -67,6 +67,11 @@ import {
   isLive,
   isReadOnly,
   standingOf,
+  GRANT_AS_PLAN,
+  freePlanEndedAtOf,
+  grantOf,
+  grantedPlanNameOf,
+  planInForceOf,
   type BillingRow,
   type Standing,
 } from "./billing-rules.ts";
@@ -778,6 +783,8 @@ export async function editorStanding(deps: Deps, workspaceId: string, change: bo
   if (row === null) return "not_in_plan";
   const { row: now, standing } = change ? await trusted(deps, row) : { row, standing: standingOf(row, deps.now()) };
   if (standing.kind === "exempt") return "allowed";
+  // A plan the admin gave, while it lasts: as a subscriber of that plan (migration 0050).
+  if (standing.kind === "granted") return EDITOR_BY_PLAN[GRANT_AS_PLAN[standing.plan]] ? "allowed" : "not_in_plan";
   if (standing.kind !== "subscribed") return "not_in_plan";
   const plan = (PLANS as readonly string[]).includes(now.plan ?? "") ? (now.plan as Plan) : null;
   if (plan !== null && !EDITOR_BY_PLAN[plan]) return "not_in_plan";
@@ -805,8 +812,9 @@ export async function connectionLimitOf(deps: Deps, workspaceId: string): Promis
   if (row === null) return null;
   const standing = standingOf(row, deps.now());
   if (standing.kind === "exempt") return null;
-  const plan = (PLANS as readonly string[]).includes(row.plan ?? "") ? (row.plan as Plan) : null;
-  if ((standing.kind === "subscribed" || standing.kind === "ended") && plan !== null) return CONNECTIONS_BY_PLAN[plan];
+  // A subscription, live or ended, a plan the admin gave while it lasts, or one that ended: that plan's (planInForceOf).
+  const plan = planInForceOf(row, standing);
+  if ((standing.kind === "subscribed" || standing.kind === "granted" || standing.kind === "ended") && plan !== null) return CONNECTIONS_BY_PLAN[plan];
   return CONNECTIONS_BY_PLAN.trial;
 }
 
@@ -844,7 +852,7 @@ export async function accessNarrows(deps: Deps, kind: "tour" | "media", workspac
 // ---- The state the dashboard shows ----
 
 /** The dashboard's name for where a workspace stands (GET /api/v1/billing). */
-export type BillingStateName = "exempt" | "trial" | "trial_over" | "subscribed" | "past_due" | "ending" | "ended";
+export type BillingStateName = "exempt" | "trial" | "trial_over" | "subscribed" | "past_due" | "ending" | "ended" | "granted";
 
 /** The removal's dates the state answers: links, the content's removal day, and (migration 0047) when the content was removed and the day the account is. */
 type RemovalDates = { linksUntil: number; removedAt: number; contentRemovedAt: number | null; accountRemovedAt: number };
@@ -943,14 +951,38 @@ function stateAnswer(s: Standing, row: BillingRow, now: number, used: number, al
       return { state: "trial" as BillingStateName, ...base, trial_ends_at: s.endsAt, days_left: daysTo(s.endsAt), removed_at: removal?.removedAt ?? s.endsAt, ...kept };
     case "trial_over":
       return { state: "trial_over" as BillingStateName, ...base, trial_ends_at: s.endedAt, days_left: 0, removed_at: removal?.removedAt ?? s.endedAt, ...kept };
-    case "ended":
+    case "ended": {
       // Not on the clock (an allowance set by hand): neither the links nor the content go, so no date is shown.
-      return { state: "ended" as BillingStateName, ...base, ended_at: s.endedAt, links_until: removal?.linksUntil ?? null, removed_at: removal?.removedAt ?? null, ...kept };
-    case "subscribed":
+      // Ended because a plan given for free ended (migration 0050), not a subscription: when it ended, for the notice's own words.
+      const freeEnd = freePlanEndedAtOf(row, now);
+      const freeEnded = freeEnd !== null ? { free_plan_ended_at: freeEnd } : {};
+      return { state: "ended" as BillingStateName, ...base, ended_at: s.endedAt, links_until: removal?.linksUntil ?? null, removed_at: removal?.removedAt ?? null, ...kept, ...freeEnded };
+    }
+    case "granted": {
+      // A plan given for free (migration 0050): its name, its end (null for none) and the days to it. Never
+      // who gave it. Where it ends into: the trial (`trial_ends_at` its end), read-only, or nothing new.
+      const then = s.until === null ? null : standingOf(row, s.until);
+      return {
+        state: "granted" as BillingStateName,
+        ...base,
+        plan: grantedPlanNameOf(s.plan),
+        granted_until: s.until,
+        days_left: s.until === null ? null : daysTo(s.until),
+        trial_ends_at: then !== null && then.kind === "trial" ? then.endsAt : null,
+        then: then === null ? null : then.kind === "trial" ? "trial" : then.kind === "ended" || then.kind === "trial_over" ? "read_only" : "same",
+      };
+    }
+    case "subscribed": {
       if (s.endsAt !== null) {
-        return { state: "ending" as BillingStateName, ...base, ends_at: s.endsAt, links_until: s.endsAt + LINKS_GRACE_MS, removed_at: s.endsAt + REMOVAL_MS };
+        // A plan given for free that still lasts when the subscription ends: what follows (migration 0050).
+        const g = grantOf(row);
+        const after = g !== null && (g.until === null || g.until > s.endsAt) ? { granted_after: { plan: grantedPlanNameOf(g.plan), until: g.until } } : {};
+        // With a free plan after it nothing comes down or goes: no such dates.
+        const followed = "granted_after" in after;
+        return { state: "ending" as BillingStateName, ...base, ends_at: s.endsAt, links_until: followed ? null : s.endsAt + LINKS_GRACE_MS, removed_at: followed ? null : s.endsAt + REMOVAL_MS, ...after };
       }
       return { state: (s.pastDue ? "past_due" : "subscribed") as BillingStateName, ...base, next_payment_at: s.periodEnd };
+    }
   }
 }
 

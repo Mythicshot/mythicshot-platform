@@ -5,8 +5,9 @@
 // allowance, the day it joined, the version of the site's terms it agreed to last and when
 // ("Not yet" without one; the column is hidden on a site with no terms), "Show more" while
 // the list has another page; and each account's More menu:
-// Set allowance (the question that sets one workspace's allowance, with the warning when
-// the new number is below what the workspace uses), Disable or Enable, and Delete.
+// Edit workspace (the workspace's page, src/dash/admin-workspace.ts, whose Storage allowance row
+// opens the question that sets one workspace's allowance, with the warning when the new number is
+// below what the workspace uses, then a confirmation with Before and After), Disable or Enable, and Delete.
 //
 // The document is the same for everyone and holds no data (src/dash/shell.ts); the admin
 // screen in it is hidden. Its script, /dash/admin.js, asks nothing of the admin routes until
@@ -64,9 +65,11 @@
 // after the invites, and only for the admin.
 import { MAX_INVITES } from "../invites.ts";
 import { JOBS_CARD_HTML, JOBS_DIALOG_HTML, JOBS_JS, JOBS_TEXT } from "./admin-jobs.ts";
+import { WS_DETAIL_HTML, WS_DIALOG_HTML, WS_JS, WS_TEXT } from "./admin-workspace.ts";
 import { dashHtml } from "./shell.ts";
 
 const ADMIN_MAIN = `  <section id="admin" aria-labelledby="h-page" hidden>
+    <div id="admin-list">
     <h1 id="h-page" tabindex="-1">Admin</h1>
     <p class="sub" id="admin-summary"></p>
     <div class="card">
@@ -95,13 +98,14 @@ const ADMIN_MAIN = `  <section id="admin" aria-labelledby="h-page" hidden>
       <p class="note" id="admin-note" role="status" aria-live="polite" hidden></p>
       <p class="message" id="admin-message" role="status" aria-live="polite" hidden></p>
       <table class="accounts no-terms" id="accounts-table">
-        <thead><tr><th scope="col">Account</th><th scope="col">Workspace</th><th scope="col" class="n">Tours</th><th scope="col" class="bar"><span class="vh">Share</span></th><th scope="col" class="n">Used</th><th scope="col" class="n">Allowance</th><th scope="col" class="joined">Joined</th><th scope="col" class="terms">Terms</th><th scope="col"><span class="vh">Actions</span></th></tr></thead>
+        <thead><tr><th scope="col">Account</th><th scope="col">Workspace</th><th scope="col" class="plan" id="th-plan" hidden>Plan</th><th scope="col" class="n">Tours</th><th scope="col" class="bar"><span class="vh">Share</span></th><th scope="col" class="n">Used</th><th scope="col" class="n">Allowance</th><th scope="col" class="joined">Joined</th><th scope="col" class="terms">Terms</th><th scope="col"><span class="vh">Actions</span></th></tr></thead>
         <tbody id="admin-rows"></tbody>
       </table>
     </div>
     <div class="show-more"><button type="button" class="btn quiet" id="admin-more" hidden>Show more</button></div>
     <p class="hint">You see totals only. What is in another person's workspace is never shown here.</p>
-${JOBS_CARD_HTML}  </section>
+${JOBS_CARD_HTML}    </div>
+${WS_DETAIL_HTML}  </section>
   <section id="missing" aria-labelledby="missing-title" hidden>
     <h1 id="missing-title" tabindex="-1">Page not found</h1>
     <p><a href="/tours">Back to Tours</a></p>
@@ -109,15 +113,18 @@ ${JOBS_CARD_HTML}  </section>
   <div class="backdrop" id="allow-dialog" hidden>
     <div class="dialog" id="allow-box" role="dialog" aria-modal="true" aria-labelledby="allow-title" aria-describedby="allow-uses">
       <h2 id="allow-title" tabindex="-1"></h2>
+      <div id="allow-ask">
       <p class="sub" id="allow-uses"></p>
       <label for="allow-input">Allowance</label>
       <input class="field" id="allow-input" type="text" autocomplete="off" spellcheck="false" aria-describedby="allow-hint allow-message">
       <p class="hint" id="allow-hint"></p>
       <p class="warn-box" id="allow-warn" hidden></p>
+      </div>
+      <div id="allow-confirm" hidden></div>
       <p class="message" id="allow-message" role="status" aria-live="polite" hidden></p>
       <div class="two">
         <button type="button" class="btn quiet" id="allow-cancel">Cancel</button>
-        <button type="button" class="btn" id="allow-save">Save</button>
+        <button type="button" class="btn" id="allow-save">Continue</button>
       </div>
     </div>
   </div>
@@ -165,7 +172,7 @@ ${JOBS_CARD_HTML}  </section>
       </div>
     </div>
   </div>
-${JOBS_DIALOG_HTML.replace(/\n$/, "")}`;
+${WS_DIALOG_HTML}${JOBS_DIALOG_HTML.replace(/\n$/, "")}`;
 
 /** The Admin page: the shell with the page's body and its own script. */
 export const ADMIN_HTML = dashHtml({ title: "Admin", active: "admin", main: ADMIN_MAIN, script: "/dash/admin.js" });
@@ -218,7 +225,6 @@ export const ADMIN_JS = `(function () {
     admin: "Admin",
     over: "Over",
     none: "None",
-    setAllowance: "Set allowance",
     tours: "Tours",
     used: "Used",
     allowance: "Allowance",
@@ -234,8 +240,6 @@ export const ADMIN_JS = `(function () {
     warnEqualBefore: "That is exactly what this workspace uses. Nothing is deleted, but its new uploads are refused until it is under ",
     zero: "An allowance of 0 refuses every upload from this workspace.",
     badSize: "Write a size such as 500 MB or 10 GB.",
-    save: "Save",
-    saveAnyway: "Save anyway",
     saving: "Saving…",
     notFound: "Page not found",
     disabled: "Disabled",
@@ -313,7 +317,7 @@ export const ADMIN_JS = `(function () {
     agreedToBefore: "Agreed to ",
     agreedToMiddle: " on ",
 ${JOBS_TEXT}
-  };
+${WS_TEXT}  };
   var ACCOUNTS = "/api/v1/admin/accounts";
   var WORKSPACES = "/api/v1/admin/workspaces/";
   var INVITES = "/api/v1/admin/invites";
@@ -334,7 +338,7 @@ ${JOBS_TEXT}
   // What the page behind a question is, made inert while one is open.
   var BEHIND = ["dash-top", "admin"];
   // The questions (Dash.question, src/dash/script.ts).
-  var question = Dash.question({ backdrop: "allow-dialog", box: "allow-box", role: "dialog", title: "allow-title", message: "allow-message", behind: BEHIND, fields: ["allow-input"], buttons: ["allow-cancel", "allow-save"], lock: "readonly" });
+  var question = Dash.question({ backdrop: "allow-dialog", box: "allow-box", role: "dialog", title: "allow-title", message: "allow-message", behind: BEHIND, fields: ["allow-input"], buttons: ["allow-cancel", "allow-save"], lock: "readonly", order: function () { return asking !== null && asking.step === 2 ? [$("allow-cancel"), $("allow-save")] : [$("allow-input"), $("allow-cancel"), $("allow-save")]; } });
   var cancelQ = Dash.question({ backdrop: "cancel-dialog", box: "cancel-box", role: "alertdialog", title: "cancel-title", message: "cancel-message", behind: BEHIND, buttons: ["cancel-keep", "cancel-go"] });
   var disableQ = Dash.question({ backdrop: "disable-dialog", box: "disable-box", role: "alertdialog", title: "disable-title", message: "disable-message", behind: BEHIND, buttons: ["disable-keep", "disable-go"] });
   var deleteQ = Dash.question({ backdrop: "delete-dialog", box: "delete-box", role: "alertdialog", title: "delete-title", message: "delete-message", behind: BEHIND, fields: ["delete-input"], buttons: ["delete-keep", "delete-go"], lock: "readonly" });
@@ -432,7 +436,7 @@ ${SIZE_JS}
   }
 
   function anyOpen() {
-    return question.isOpen() || cancelQ.isOpen() || disableQ.isOpen() || deleteQ.isOpen() || jobQ.isOpen();
+    return question.isOpen() || cancelQ.isOpen() || disableQ.isOpen() || deleteQ.isOpen() || jobQ.isOpen() || editQ.isOpen();
   }
 
   // Whether something may start: nothing running, no question open, the page still here.
@@ -481,14 +485,14 @@ ${SIZE_JS}
 
   // The admin screen and its questions leave the page; what is left is what a missing page shows.
   function notFound() {
-    [question, cancelQ, disableQ, deleteQ].forEach(function (q) { q.close(false); });
+    [question, cancelQ, disableQ, deleteQ, editQ].forEach(function (q) { q.close(false); });
     asking = null;
     cancelling = null;
     disabling = null;
     removing = null;
     openMenu = null;
     gone = true;
-    var parts = [$("admin"), $("allow-dialog"), $("cancel-dialog"), $("disable-dialog"), $("delete-dialog")];
+    var parts = [$("admin"), $("allow-dialog"), $("cancel-dialog"), $("disable-dialog"), $("delete-dialog"), $("edit-dialog")];
     for (var i = 0; i < parts.length; i++) if (parts[i] !== null) parts[i].remove();
     $("dash-load").textContent = "";
     document.title = TEXT.notFound;
@@ -696,7 +700,7 @@ ${SIZE_JS}
       items.push({ text: TEXT.remove, danger: true, run: function () { askDelete(a); } });
       return items;
     }
-    items.push({ text: TEXT.setAllowance, run: function () { ask(a); } });
+    items.push({ text: TEXT.editWorkspace, run: function () { openDetail(a); } });
     if (own) return items;
     if (a.status === "disabled") {
       items.push({ text: TEXT.enable, run: function () { runEnable(a); } });
@@ -726,6 +730,7 @@ ${SIZE_JS}
     if (named && email !== "") who.appendChild(el("div", "d name", email));
     tr.appendChild(who);
     tr.appendChild(el("td", "ws name", typeof a.workspace_name === "string" ? a.workspace_name : ""));
+    if (planLine(a) !== null) tr.appendChild(planCell(a));
     tr.appendChild(labelled(el("td", "n tours", String(typeof a.tours === "number" ? a.tours : 0)), TEXT.tours));
 
     // The bar: what is used of the allowance in force, full when over it, none without an allowance.
@@ -790,13 +795,19 @@ ${SIZE_JS}
     for (var i = 0; i < shown.length; i++) rows.appendChild(row(shown[i], i));
     // The Terms column only on a site that has published terms (the list's current_terms): a
     // site without reads as before.
+    // The Plan column only on a site with billing, whose rows carry a plan line.
+    var plans = shown.some(function (a) { return planLine(a) !== null; });
     $("accounts-table").className = siteTerms ? "accounts" : "accounts no-terms";
+    $("th-plan").hidden = !plans;
+    if (detailWs !== null) renderDetail();
     $("admin-more").hidden = next === null;
     syncRows();
     if (hadWs !== null && moreOf[hadWs] !== undefined) moreOf[hadWs].focus();
   }
 
   function focusRow(ws) {
+    // On the workspace's own page: its title.
+    if (detailWs !== null && detailWs === ws) { $("detail-title").focus(); return; }
     var b = moreOf[ws];
     if (b !== undefined) b.focus();
     else $("h-page").focus();
@@ -858,7 +869,7 @@ ${SIZE_JS}
     warn.hidden = text === "";
     $("allow-hint").hidden = text !== "";
     $("allow-input").setAttribute("aria-describedby", text !== "" ? "allow-warn allow-message" : "allow-hint allow-message");
-    $("allow-save").textContent = text !== "" ? TEXT.saveAnyway : TEXT.save;
+    if (asking.step === 1) $("allow-save").textContent = TEXT.cont;
   }
 
   function complain(text) {
@@ -873,24 +884,60 @@ ${SIZE_JS}
     var ws = a.workspace_id;
     var input = $("allow-input");
     $("allow-uses").textContent = TEXT.usesBefore + Dash.formatBytes(a.used_bytes) + TEXT.usesAfter;
-    $("allow-hint").textContent = TEXT.hintSize + (standard !== null ? TEXT.hintStandardBefore + Dash.formatBytes(standard) + TEXT.hintStandardAfter : TEXT.hintNone);
+    // On a site with billing an empty field is what the workspace's plan gives (new-wording.md); without, the standard allowance.
+    $("allow-hint").textContent = planLine(a) !== null ? TEXT.allowHintPlan : TEXT.hintSize + (standard !== null ? TEXT.hintStandardBefore + Dash.formatBytes(standard) + TEXT.hintStandardAfter : TEXT.hintNone);
     input.value = prefill(a);
     input.removeAttribute("aria-invalid");
-    asking = { a: a, ws: ws };
+    asking = { a: a, ws: ws, step: 1, next: undefined };
+    allowStep(1);
     update();
     var opened = question.open({
       title: TEXT.askTitle + (typeof a.workspace_name === "string" ? a.workspace_name : ""),
       focus: "allow-input",
-      // Back to the account's More, as the list shows it by then.
-      back: function () { return moreOf[ws]; },
+      // Back to the account's More, as the list shows it by then (or to the workspace's page's Change).
+      back: function () { return detailWs === ws ? editButton("edit-allowance") : moreOf[ws]; },
       fallback: "h-page",
       onClose: function () {
         asking = null;
+        allowStep(1);
         $("allow-input").removeAttribute("aria-invalid");
       },
     });
     if (!opened) { asking = null; return; }
     input.select();
+  }
+
+  // The question's two steps: the size (step 1), then what changes, Before and After (step 2).
+  function allowStep(n) {
+    $("allow-ask").hidden = n !== 1;
+    $("allow-confirm").hidden = n !== 2;
+    if (asking !== null) asking.step = n;
+    $("allow-cancel").textContent = n === 2 ? TEXT.back : TEXT.cancel;
+    $("allow-save").textContent = n === 2 ? TEXT.saveChange : TEXT.cont;
+    if (n === 1) {
+      if (asking !== null) $("allow-title").textContent = TEXT.askTitle + (typeof asking.a.workspace_name === "string" ? asking.a.workspace_name : "");
+      $("allow-confirm").textContent = "";
+      return;
+    }
+    var a = asking.a;
+    var v = asking.next;
+    var billing = planLine(a) !== null;
+    var standardWords = billing ? TEXT.planDefault : standard !== null ? Dash.formatBytes(standard) : TEXT.none;
+    var own = typeof a.storage_allowance_bytes === "number" ? a.storage_allowance_bytes : null;
+    var before = own !== null ? Dash.formatBytes(own) : billing && typeof a.allowance_bytes === "number" ? TEXT.planDefault + " (" + Dash.formatBytes(a.allowance_bytes) + ")" : standardWords;
+    var after = v === null ? standardWords : Dash.formatBytes(v);
+    $("allow-title").textContent = TEXT.allowConfirm;
+    var box = $("allow-confirm");
+    box.textContent = "";
+    var ba = el("dl", "before-after");
+    ba.appendChild(el("dt", "", TEXT.before));
+    ba.appendChild(el("dd", "", before));
+    ba.appendChild(el("dt", "", TEXT.after));
+    ba.appendChild(el("dd", "", after));
+    box.appendChild(ba);
+    box.appendChild(el("p", "sub", TEXT.allowWhat));
+    var warning = warningFor(v);
+    if (warning !== "") box.appendChild(el("p", "warn-box", warning));
   }
 
   function busy(on) {
@@ -918,12 +965,25 @@ ${SIZE_JS}
   function save() {
     if (asking === null || question.isWorking()) return;
     var input = $("allow-input");
-    var v = sizeOf(input.value);
-    if (v === undefined) {
-      complain(TEXT.badSize);
-      input.focus();
+    if (asking.step === 1) {
+      var size = sizeOf(input.value);
+      if (size === undefined) {
+        complain(TEXT.badSize);
+        input.focus();
+        return;
+      }
+      if (size === (typeof asking.a.storage_allowance_bytes === "number" ? asking.a.storage_allowance_bytes : null)) {
+        complain(TEXT.nothing);
+        input.focus();
+        return;
+      }
+      complain("");
+      asking.next = size;
+      allowStep(2);
+      $("allow-save").focus();
       return;
     }
+    var v = asking.next;
     var id = asking.ws;
     complain("");
     quiet();
@@ -1242,7 +1302,7 @@ ${SIZE_JS}
     var ws = a.workspace_id;
     var opened = disableQ.open({
       focus: "disable-keep",
-      back: function () { return moreOf[ws]; },
+      back: function () { return detailWs === ws ? editButton("edit-account") : moreOf[ws]; },
       fallback: "h-accounts",
       onClose: function () { disabling = null; },
     });
@@ -1506,12 +1566,18 @@ ${SIZE_JS}
     send();
   }
 
+${WS_JS}
 ${JOBS_JS}
   function startPage() {
     // The page's own window: leaving the page stops a delete that is running.
     addEventListener("pagehide", function () { pageLeft = true; });
     $("admin-more").addEventListener("click", more);
-    $("allow-cancel").addEventListener("click", function () { question.dismiss(); });
+    startDetail();
+    // Cancel, or in the second step Back to the size.
+    $("allow-cancel").addEventListener("click", function () {
+      if (asking !== null && asking.step === 2 && !question.isWorking()) { allowStep(1); complain(""); update(); $("allow-input").focus(); return; }
+      question.dismiss();
+    });
     $("allow-save").addEventListener("click", save);
     $("allow-input").addEventListener("input", function () {
       complain("");
@@ -1521,7 +1587,7 @@ ${JOBS_JS}
     $("allow-input").addEventListener("keydown", function (ev) {
       if (ev.key !== "Enter") return;
       ev.preventDefault();
-      if (ev.repeat === true) return;
+      if (ev.repeat === true || asking === null || asking.step !== 1) return;
       save();
     });
     $("invite-go").addEventListener("click", sendInvite);

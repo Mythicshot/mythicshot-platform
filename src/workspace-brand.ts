@@ -64,9 +64,16 @@ import {
   PLAN_SQL,
   WORKSPACE_IS_ADMIN_SQL,
   billingConfigured,
+  GRANT_AS_PLAN,
+  GRANTED_PLANS,
+  grantClause,
+  grantSql,
+  grantTime,
   standingOf,
   type BillingRow,
   type BillingSettings,
+  type GrantAt,
+  type WithEnd,
   type Plan,
 } from "./billing-rules.ts";
 import { apiError, json, readCapped } from "./http.ts";
@@ -102,12 +109,17 @@ const quoted = (list: readonly string[]) => list.map((s) => `'${s}'`).join(", ")
  * The rule as a SQL expression over the row of `workspace` in scope: 1 when its brand may show,
  * else 0; never null. No parameter. Without billing it is 1 and reads no billing column.
  */
-export function brandAllowedSql(config: { billing?: BillingSettings | null }): string {
+export function brandAllowedSql(config: { billing?: BillingSettings | null }, at?: GrantAt): string {
   if (!billingConfigured(config)) return "1";
+  const now = grantTime(at);
+  // A plan the admin gave (migration 0050), while it lasts: by its plan's line in BRAND_BY_PLAN, as a subscriber of it.
+  const g = now === null ? null : grantSql("workspace", now);
+  const granted = g === null ? "" : grantClause(` WHEN ${g.trialEnd} IS NOT NULL AND ${g.active} THEN CASE WHEN workspace.granted_plan IN (${quoted(GRANTED_PLANS.filter((p) => !BRAND_BY_PLAN[GRANT_AS_PLAN[p]]))}) THEN 0 ELSE 1 END`);
   return (
     "(CASE" +
     // Subscribed (a live status wins over everything, as standingOf says): by the plan's line in BRAND_BY_PLAN; a plan not known is Essentials.
     ` WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) THEN CASE WHEN ${PLAN_SQL} IN (${quoted(NO_BRAND_PLANS)}) THEN 0 ELSE 1 END` +
+    granted +
     // Exempt: made while billing was off, or the admin's; or an allowance set by hand, never a subscription.
     ` WHEN workspace.billing_trial = 0 OR ${WORKSPACE_IS_ADMIN_SQL} THEN 1` +
     " WHEN workspace.storage_allowance_bytes IS NOT NULL AND workspace.stripe_subscription_id IS NULL THEN 1" +
@@ -125,6 +137,7 @@ export function brandRuleOf(config: { billing?: BillingSettings | null }, row: B
     const plan = (PLANS as readonly string[]).includes(row.plan ?? "") ? (row.plan as Plan) : null;
     return plan !== null && !BRAND_BY_PLAN[plan] ? { allowed: false, lock: "personal" } : { allowed: true, lock: null };
   }
+  if (s.kind === "granted") return BRAND_BY_PLAN[GRANT_AS_PLAN[s.plan]] ? { allowed: true, lock: null } : { allowed: false, lock: "personal" };
   if (s.kind === "exempt") return { allowed: true, lock: null };
   if (s.kind === "ended") return { allowed: false, lock: "lapsed" };
   return { allowed: false, lock: "trial" };
@@ -185,15 +198,17 @@ export function cornerOf(stored: unknown): StampCorner {
  * brandLevels): the stamp without its shape, a pill. "brand" (one 0033 has not reached): the brand
  * without the stamp. False or "none" (one 0032 has not reached): NULL, so nothing is read.
  */
-export function brandSql(config: { billing?: BillingSettings | null }, ws: string, column: boolean | BrandLevel = true): string {
+export function brandSql(config: { billing?: BillingSettings | null }, ws: string, column: boolean | BrandLevel = true, at?: GrantAt): string {
   if (!/^[a-z]{1,2}\.workspace_id$/.test(ws)) throw new Error("not a workspace column");
   const level: BrandLevel = column === true ? "shape" : column === false ? "none" : column;
   if (level === "none") return "NULL";
   const shows = "workspace.brand_stamp = 1 AND workspace.brand_logo_hash IS NOT NULL";
   const shape = level === "shape" ? `, 'shape', CASE WHEN ${shows} AND workspace.brand_stamp_shape = 'rectangle' THEN 'rectangle' END` : "";
   const stamp = level === "stamp" || level === "shape" ? `, 'stamp', CASE WHEN ${shows} THEN coalesce(workspace.brand_stamp_corner, 'br') END${shape}` : "";
+  // The grant (migration 0050) only at the full level: a database without a brand column is before it too.
+  const when = level === "shape" ? at : undefined;
   return (
-    `(SELECT CASE WHEN ${brandAllowedSql(config)} = 1 AND (workspace.brand_logo_hash IS NOT NULL OR workspace.brand_color_mode = 'one')` +
+    `(SELECT CASE WHEN ${brandAllowedSql(config, when)} = 1 AND (workspace.brand_logo_hash IS NOT NULL OR workspace.brand_color_mode = 'one')` +
     " THEN json_object('logo', workspace.brand_logo_hash, 'type', workspace.brand_logo_type, 'width', workspace.brand_logo_width, 'height', workspace.brand_logo_height," +
     ` 'link', workspace.brand_link, 'colour', CASE WHEN workspace.brand_color_mode = 'one' THEN workspace.brand_color END${stamp})` +
     ` END FROM workspace WHERE workspace.id = ${ws})`
@@ -439,7 +454,7 @@ const SHAPE_STORED_SQL = "workspace.brand_stamp_shape AS shape";
 async function ownOf(deps: Deps, workspaceId: string): Promise<Own | null | "before"> {
   const billing = billingConfigured(deps.config);
   // With billing, the workspace's own trial end too (migration 0044), and on a database before it the text of before (trialEndToo, below).
-  let withEnd = true;
+  let withEnd: WithEnd = true;
   const sqlOf = (columns: string) => (billing ? `SELECT ${columns}, ${billingColumnsSql(deps.config, withEnd)} FROM workspace WHERE workspace.id = ?` : `SELECT ${columns} FROM workspace WHERE workspace.id = ?`);
   type Row = Stored & Partial<BillingRow>;
   type Found = { row: Row | null; stampReady: boolean; shapeReady: boolean };
@@ -576,7 +591,7 @@ async function serveLogo(deps: Deps, file: string, ifNoneMatch: string | null): 
       trialEndToo((withEnd) =>
         deps.db.first<{ key: string; type: string; bytes: number }>(
           `SELECT workspace.brand_logo_key AS key, workspace.brand_logo_type AS type, workspace.brand_logo_bytes AS bytes FROM workspace
-      WHERE workspace.brand_logo_hash = ? AND workspace.brand_logo_key IS NOT NULL AND ${brandAllowedSql(deps.config)} = 1 AND ${noDisabledAccount("workspace.id")}${linksUpSql(deps.config, "workspace.id", deps.now(), withEnd)}`,
+      WHERE workspace.brand_logo_hash = ? AND workspace.brand_logo_key IS NOT NULL AND ${brandAllowedSql(deps.config, { now: deps.now(), withEnd })} = 1 AND ${noDisabledAccount("workspace.id")}${linksUpSql(deps.config, "workspace.id", deps.now(), withEnd)}`,
           [asked],
         ),
       ),

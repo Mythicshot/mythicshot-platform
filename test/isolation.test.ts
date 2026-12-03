@@ -687,7 +687,10 @@ const SELF_ENDS = Object.entries(SELF).filter(([, entry]) => entry.ends !== unde
 const SELF_CHANGES = Object.keys(SELF).filter((key) => SELF[key].changes !== undefined && key.includes("/account/email"));
 
 /** The fields of one account in the admin's list: who it is, its counts and its allowance. */
-const ACCOUNT_FIELDS = ["id", "username", "email", "status", "admin", "created_at", "deleting", "workspace_id", "workspace_name", "tours", "used_bytes", "allowance_bytes", "storage_allowance_bytes", "over", "counted", "counted.pictures", "counted.logos", "counted.uploads_in_progress", "counted.images", "counted.gifs", "terms"];
+/** A workspace's plan line (src/admin-edit.ts), as the list and one workspace's read give it on a site with billing; no free plan in this world. */
+const PLAN_FIELDS = ["state", "why", "name", "pays", "trial_ends_at", "trial_end", "returning", "ended_at", "granted"];
+
+const ACCOUNT_FIELDS = ["id", "username", "email", "status", "admin", "created_at", "deleting", "workspace_id", "workspace_name", "tours", "used_bytes", "allowance_bytes", "storage_allowance_bytes", "over", "counted", "counted.pictures", "counted.logos", "counted.uploads_in_progress", "counted.images", "counted.gifs", "terms", ...PLAN_FIELDS.map((f) => `plan.${f}`), "plan"];
 
 /**
  * Routes that cross workspaces on purpose, for the site's admin alone: why, a request the
@@ -716,6 +719,35 @@ const ADMIN: Record<string, { reason: string; request: (w: World) => Sample; fie
     reason: "the admin sets or clears one workspace's storage allowance, by the workspace's id; it answers the numbers only",
     request: (w) => ({ method: "PATCH", path: `/api/v1/admin/workspaces/${w.b.workspaceId}`, json: { storage_allowance_bytes: 1_000_000 } }),
     fields: ["workspace_id", "allowance_bytes", "storage_allowance_bytes", "used_bytes", "over"],
+  },
+  // One workspace on the Admin page (src/admin-edit.ts): its page's read, and the edits of its plan, trial end, name and username.
+  "GET /api/v1/admin/workspaces/:id": {
+    reason: "one workspace's page on the Admin page, by its id: its name, its account (id, username, email, status, join date), its numbers, its connected computers' count and its plan line; nothing of what is inside it",
+    request: (w) => ({ method: "GET", path: `/api/v1/admin/workspaces/${w.b.workspaceId}` }),
+    fields: ["workspace_id", "workspace_name", "created_at", "account", "account.id", "account.username", "account.email", "account.status", "account.admin", "account.created_at", "deleting", "used_bytes", "allowance_bytes", "storage_allowance_bytes", "over", "connections", "plan", ...PLAN_FIELDS.map((f) => `plan.${f}`)],
+  },
+  "PUT /api/v1/admin/workspaces/:id/trial-end": {
+    reason: "the admin sets the last day of a workspace's trial, by its id; it answers the new end, or why not",
+    request: (w) => ({ method: "PUT", path: `/api/v1/admin/workspaces/${w.b.workspaceId}/trial-end`, json: { ends: new Date(w.deps.now() + 40 * 86_400_000).toISOString().slice(0, 10) } }),
+    fields: ["workspace_id", "trial_ends_at", "returning", "changed"],
+    answers: { 200: ["workspace_id", "trial_ends_at", "returning", "changed"], 409: ["error", "detail"] },
+  },
+  "PUT /api/v1/admin/workspaces/:id/plan": {
+    reason: "the admin gives a workspace a plan for free, by its id; it answers the workspace's plan line, or why not",
+    request: (w) => ({ method: "PUT", path: `/api/v1/admin/workspaces/${w.b.workspaceId}/plan`, json: { plan: "essentials", until: null } }),
+    fields: ["workspace_id", "changed", "plan", ...PLAN_FIELDS.map((f) => `plan.${f}`), "plan.granted.plan", "plan.granted.until", "plan.granted.at", "plan.granted.active"],
+    answers: { 200: ["workspace_id", "changed", "plan", ...PLAN_FIELDS.map((f) => `plan.${f}`), "plan.granted.plan", "plan.granted.until", "plan.granted.at", "plan.granted.active"], 409: ["error", "detail"] },
+  },
+  // The admin's own workspace and account, so the other side's name, by which this suite looks for leaks, stays its own.
+  "PUT /api/v1/admin/workspaces/:id/name": {
+    reason: "the admin renames a workspace, by its id; it answers the new name",
+    request: (w) => ({ method: "PUT", path: `/api/v1/admin/workspaces/${w.a.workspaceId}/name`, json: { name: "Renamed by the admin" } }),
+    fields: ["workspace_id", "workspace_name", "changed"],
+  },
+  "PUT /api/v1/admin/accounts/:id/username": {
+    reason: "the admin changes an account's username, by its id; it answers the new username",
+    request: (w) => ({ method: "PUT", path: `/api/v1/admin/accounts/${w.a.userId}/username`, json: { username: "site-admin-renamed", allow_reserved: false } }),
+    fields: ["account_id", "username", "reserved", "changed"],
   },
   "GET /api/v1/admin/accounts/:id/removal": {
     reason: "the counts the admin's delete question shows for one account, by its id: its username and address, and how many tours, items and connections it has and the bytes it uses",
@@ -2418,7 +2450,7 @@ describe("the admin routes", () => {
       expect([...new Set(keyPaths(r.json))].sort(), key).toEqual([...(entry.answers?.[r.status] ?? entry.fields)].sort());
       // And no name of either workspace's content, by any of its names. The list of accounts
       // alone names each workspace, for the admin page's Workspace column.
-      const named = key === "GET /api/v1/admin/accounts" ? [w.a.workspaceName, w.b.workspaceName] : [];
+      const named = key === "GET /api/v1/admin/accounts" || key === "GET /api/v1/admin/workspaces/:id" ? [w.a.workspaceName, w.b.workspaceName] : [];
       for (const n of [...before.a, ...before.b]) if (!named.includes(n)) expect(r.text.includes(n), `${key} told the admin ${n}`).toBe(false);
     }
   });

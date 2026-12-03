@@ -1313,7 +1313,7 @@ It prints `The account "yourname" now signs in with new@example.com.` and `Remov
 Nothing is deleted or taken offline: the workspace's tours keep playing, and only uploads that need room are refused, as in [Over the allowance](../README.md#over-the-allowance) in the README. The way out is one of these:
 
 1. The person deletes tours they no longer need, on the dashboard's Tours or Storage page. The room is free at once.
-2. The admin raises that workspace's allowance with "Set allowance" on the Admin page, or empties it to go back to the standard allowance.
+2. The admin raises that workspace's allowance on the Admin page (More, Edit workspace, then Change on Storage allowance), or empties it to go back to the standard allowance.
 3. To change the standard allowance of every workspace, change or remove the `STORAGE_ALLOWANCE_BYTES` line in `.env` and recreate the container.
 
 > [!WARNING]
@@ -1424,7 +1424,11 @@ It prints the last rows, oldest first: 20 without `--last`, and at most 1000. Ea
 | `signout` | A session was ended by its own sign-out |
 | `session_revoked` | Another session of the account was ended from the Account page |
 | `signout_everywhere` | Every session of the account was ended |
-| `allowance_set` | The admin set a workspace's allowance; the subject is the workspace |
+| `allowance_set` | The admin set a workspace's allowance; the subject is the workspace, and the detail has the old and the new number and the admin's username at that moment, such as `{"old_bytes":null,"new_bytes":1073741824,"actor":"alex"}` |
+| `plan_granted` | The admin gave a workspace a plan for free, changed its end, or took it back (the Admin page's Edit workspace, or `plan` here); the subject is the workspace, and the detail has the plan and its end before and after, such as `{"plan":"essentials","plan_was":"none","until":1811894400000,"until_was":null,"actor":"alex"}` (`none` for no free plan, `null` for no end; taking it back records the moment). From this command the account is the operator's fixed id and the detail says `"by":"cli"` |
+| `trial_end_set` | The admin set the last day of a workspace's trial; the subject is the workspace, and the detail has the new and the old end (ms) and `returning` 1 when the address had a trial before |
+| `workspace_renamed` | The admin renamed a workspace; the subject is the workspace, and the detail has the name before and after, as text |
+| `username_changed` | The admin changed an account's username; the subject is the account, and the detail has the username before (`null` for none) and after, and `reserved_allowed` 1 when a name the site holds back was given on purpose |
 | `email_change_requested` | The account asked to change its address. It is recorded for every request, whether a link was sent or not, so it does not tell whether the new address was free |
 | `email_changed` | The account's address was changed by its confirmed link |
 | `email_changed_on_server` | The account's address was changed with `change-email` |
@@ -1441,8 +1445,8 @@ It prints the last rows, oldest first: 20 without `--last`, and at most 1000. Ea
 | `invite_cancelled` | The admin cancelled an invite; the subject is the invite |
 | `signup_completed` | Someone followed a sign-up link and made an account (`SIGNUP=open`); the account and the workspace are the new ones. A `signin` row for the new session comes with it. The address is not recorded |
 | `invite_accepted` | An invite was accepted and its account made; the account and the workspace are the new ones, and the subject is the invite. A `signin` row for the new session comes with it |
-| `account_disabled` | The admin disabled an account; the account is the admin, the subject the disabled account. On a site with billing a disable does not cancel the workspace's subscription (it can be undone); only deleting the account does |
-| `account_enabled` | The admin enabled a disabled account again; the account is the admin, the subject the enabled account |
+| `account_disabled` | The admin disabled an account; the account is the admin, the subject the disabled account, and the detail the admin's username at that moment, such as `{"actor":"alex"}`. On a site with billing a disable does not cancel the workspace's subscription (it can be undone); only deleting the account does |
+| `account_enabled` | The admin enabled a disabled account again; the account is the admin, the subject the enabled account, and the detail the admin's username at that moment |
 | `account_deleted` | The admin's delete of a disabled account finished: the account, its workspace and everything in it are gone. The account is the admin who sent the last delete request, the workspace and the subject are the deleted workspace's and account's ids. Nothing else of the person is recorded, and the rows recorded about the account before stay |
 | `account_removal_undone` | The admin took back a delete that had removed nothing yet (as when Stripe never answered its cancel): the account is disabled, as before the delete. The account is the admin, the workspace and the subject are the account's |
 | `billing_warning_sent` | On a site with billing: the billing sweep's warning mail before a removal was taken by the mail server. The detail says which (`stage` 30, 7 or 1 days before, or for a dormant account 365, 183, 30 or 7 with `kind` dormant) and of which clock (`kind` trial or ended); the subject is the account it went to. Never the address |

@@ -1,5 +1,5 @@
 // What the Admin page's script does when it runs, for the list of accounts and for setting an
-// allowance: the page's document, the shared /dash/dash.js and the page's /dash/admin.js are
+// allowance (from a workspace's page since the admin edits mockup, 2026-12-03, with a confirmation step): the page's document, the shared /dash/dash.js and the page's /dash/admin.js are
 // run in one fresh Node `vm` context against a stand-in document built from the page's own
 // HTML (test/pages-dom.ts), with a stand-in address and fetch (test/node-admin-page.ts). The fetch
 // either answers from the test or is handed to the real app, as a browser on the app address
@@ -16,6 +16,7 @@ import { makeDeps, seedAccount } from "#harness";
 import { SIZE_JS } from "../src/dash/admin.ts";
 import { DASH_JS } from "../src/dash/script.ts";
 import { send } from "./bundle.ts";
+import { withBilling } from "./fake-stripe.ts";
 import { FakeElement } from "./pages-dom.ts";
 import { SIZE_TABLE } from "./sizes.ts";
 import {
@@ -39,6 +40,9 @@ import {
   TOO_MANY,
   account,
   allowFor,
+  choose,
+  allowanceChange,
+  saveAllowance,
   answers,
   browser,
   cells,
@@ -228,9 +232,9 @@ describe("the Admin page for the admin", () => {
     expect(tab.$("tab-admin").hidden).toBe(false);
     expect(tab.$("admin-summary").textContent).toBe("3 accounts · 6.6 GB used in all · standard allowance 5 GB");
     expect(rows(tab).map(rowOf)).toEqual([
-      { name: "morgan", tags: ["Admin"], email: "you@example.com", workspace: "Cowfee Raid Tools", tours: "12", bar: { cls: "mini", width: "24%" }, used: "1.2 GB", over: [], allowance: "5 GB", joined: "17 Nov 2026", button: "More", menu: ["Set allowance"] },
-      { name: "mara", tags: [], email: "mara@example.com", workspace: "Harbor Studio", tours: "31", bar: { cls: "mini over", width: "100%" }, used: "5.3 GBOver", over: ["Over"], allowance: "5 GB", joined: "18 Nov 2026", button: "More", menu: ["Set allowance", "Disable"] },
-      { name: "bram", tags: [], email: "bram@example.com", workspace: "Bram's demos", tours: "2", bar: { cls: "mini", width: "1%" }, used: "96 MB", over: [], allowance: "20 GB", joined: "19 Nov 2026", button: "More", menu: ["Set allowance", "Disable"] },
+      { name: "morgan", tags: ["Admin"], email: "you@example.com", workspace: "Cowfee Raid Tools", tours: "12", bar: { cls: "mini", width: "24%" }, used: "1.2 GB", over: [], allowance: "5 GB", joined: "17 Nov 2026", button: "More", menu: ["Edit workspace"] },
+      { name: "mara", tags: [], email: "mara@example.com", workspace: "Harbor Studio", tours: "31", bar: { cls: "mini over", width: "100%" }, used: "5.3 GBOver", over: ["Over"], allowance: "5 GB", joined: "18 Nov 2026", button: "More", menu: ["Edit workspace", "Disable"] },
+      { name: "bram", tags: [], email: "bram@example.com", workspace: "Bram's demos", tours: "2", bar: { cls: "mini", width: "1%" }, used: "96 MB", over: [], allowance: "20 GB", joined: "19 Nov 2026", button: "More", menu: ["Edit workspace", "Disable"] },
     ]);
     expect(tab.shows()).toEqual([
       "Mythicshot",
@@ -355,8 +359,8 @@ describe("setting an allowance", () => {
   it("asks mockup 10's question: the title, what is used, the field with the workspace's own number, and the hint with the standard allowance", async () => {
     const tab = openAdmin(standard());
     await tab.settle();
-    const opener = more(rows(tab)[1]);
     allowFor(rows(tab)[1]);
+    const opener = allowanceChange(rows(tab)[1]);
     expect(tab.$("allow-dialog").hidden).toBe(false);
     expect(tab.$("allow-title").textContent).toBe("Storage allowance for Harbor Studio");
     expect(tab.$("allow-uses").textContent).toBe("Uses 5.3 GB now.");
@@ -369,23 +373,23 @@ describe("setting an allowance", () => {
     for (const e of behind) expect(e.getAttribute("aria-hidden"), e.id).toBe("true");
     expect(tab.$("allow-dialog").hasAttribute("inert")).toBe(false);
     type(tab, "10 GB");
-    expect([tab.$("allow-hint").shown, tab.$("allow-warn").shown, tab.$("allow-save").textContent]).toEqual([true, false, "Save"]);
-    expect(tab.shows().slice(-6)).toEqual(["Storage allowance for Harbor Studio", "Uses 5.3 GB now.", "Allowance", "Write a size such as 500 MB or 10 GB. Leave it empty to use the standard allowance of 5 GB.", "Cancel", "Save"]);
+    expect([tab.$("allow-hint").shown, tab.$("allow-warn").shown, tab.$("allow-save").textContent]).toEqual([true, false, "Continue"]);
+    expect(tab.shows().slice(-6)).toEqual(["Storage allowance for Harbor Studio", "Uses 5.3 GB now.", "Allowance", "Write a size such as 500 MB or 10 GB. Leave it empty to use the standard allowance of 5 GB.", "Cancel", "Continue"]);
     type(tab, "2 GB");
     expect(tab.$("allow-warn").textContent).toBe("That is less than this workspace uses. Nothing is deleted, but its new uploads are refused until it is under 2 GB.");
-    expect([tab.$("allow-hint").shown, tab.$("allow-warn").shown, tab.$("allow-save").textContent]).toEqual([false, true, "Save anyway"]);
-    expect(tab.shows().slice(-6)).toEqual(["Storage allowance for Harbor Studio", "Uses 5.3 GB now.", "Allowance", "That is less than this workspace uses. Nothing is deleted, but its new uploads are refused until it is under 2 GB.", "Cancel", "Save anyway"]);
+    expect([tab.$("allow-hint").shown, tab.$("allow-warn").shown, tab.$("allow-save").textContent]).toEqual([false, true, "Continue"]);
+    expect(tab.shows().slice(-6)).toEqual(["Storage allowance for Harbor Studio", "Uses 5.3 GB now.", "Allowance", "That is less than this workspace uses. Nothing is deleted, but its new uploads are refused until it is under 2 GB.", "Cancel", "Continue"]);
     // Exactly what is used leaves no room either: the warning says so (review follow-up B2).
     type(tab, "5690831667");
     expect(tab.$("allow-warn").textContent).toBe("That is exactly what this workspace uses. Nothing is deleted, but its new uploads are refused until it is under 5.3 GB.");
-    expect(tab.$("allow-save").textContent).toBe("Save anyway");
+    expect(tab.$("allow-save").textContent).toBe("Continue");
     // Empty is the standard allowance, which is below what this workspace uses: the warning, with the standard number.
     type(tab, "");
     expect(tab.$("allow-warn").textContent).toBe("That is less than this workspace uses. Nothing is deleted, but its new uploads are refused until it is under 5 GB.");
-    expect(tab.$("allow-save").textContent).toBe("Save anyway");
-    // A size that cannot be read gives no warning until Save.
+    expect(tab.$("allow-save").textContent).toBe("Continue");
+    // A size that cannot be read gives no warning until Continue.
     type(tab, "lots");
-    expect([tab.$("allow-hint").shown, tab.$("allow-warn").shown, tab.$("allow-save").textContent]).toEqual([true, false, "Save"]);
+    expect([tab.$("allow-hint").shown, tab.$("allow-warn").shown, tab.$("allow-save").textContent]).toEqual([true, false, "Continue"]);
     // Cancel closes it, gives the focus back, and the page is no longer inert.
     tab.$("allow-cancel").click();
     expect(tab.$("allow-dialog").hidden).toBe(true);
@@ -394,7 +398,24 @@ describe("setting an allowance", () => {
     expect(tab.fetched.filter((f) => f.method !== "GET")).toEqual([]);
   });
 
-  it("fills in the workspace's own allowance so that saving it unchanged keeps the very number, and with no standard allowance says so", async () => {
+  it("goes on to a confirmation with Before and After, what it changes and the warning; Back returns to the size", async () => {
+    const tab = openAdmin(standard());
+    await tab.settle();
+    allowFor(rows(tab)[1]);
+    type(tab, "2 GB");
+    tab.$("allow-save").click();
+    expect(tab.$("allow-title").textContent).toBe("Change the storage allowance?");
+    expect([tab.$("allow-ask").hidden, tab.$("allow-confirm").hidden, tab.$("allow-cancel").textContent, tab.$("allow-save").textContent]).toEqual([true, false, "Back", "Save change"]);
+    const parts = tab.$("allow-confirm").all().filter((e) => ["dt", "dd", "p"].includes(e.tagName)).map((e) => e.textContent);
+    expect(parts).toEqual(["Before", "5 GB", "After", "2 GB", "An allowance set here wins over their plan's storage. Nothing is deleted if it is below what they use; their new uploads are refused until they are under it.", "That is less than this workspace uses. Nothing is deleted, but its new uploads are refused until it is under 2 GB."]);
+    expect(tab.doc.activeElement).toBe(tab.$("allow-save"));
+    tab.$("allow-cancel").click();
+    expect([tab.$("allow-title").textContent, tab.$("allow-ask").hidden, tab.$("allow-input").value, tab.$("allow-save").textContent]).toEqual(["Storage allowance for Harbor Studio", false, "2 GB", "Continue"]);
+    expect(tab.doc.activeElement).toBe(tab.$("allow-input"));
+    expect(tab.fetched.filter((f) => f.method !== "GET")).toEqual([]);
+  });
+
+  it("fills in the workspace's own allowance as the very number, so that unchanged changes nothing, and with no standard allowance says so", async () => {
     const odd = account(U2, W2, { workspace_name: "Odd", used_bytes: 0, storage_allowance_bytes: 1_234_567_890, standard: null });
     const round = account(U3, W3, { workspace_name: "Round", used_bytes: 0, storage_allowance_bytes: 20 * GB, standard: null });
     const tab = openAdmin(
@@ -410,11 +431,16 @@ describe("setting an allowance", () => {
     expect(tab.$("allow-hint").textContent).toBe("Write a size such as 500 MB or 10 GB. Leave it empty for no allowance.");
     tab.$("allow-cancel").click();
     allowFor(rows(tab)[0]);
-    // 1.1 GB would not read back as the same number: the field holds the bytes.
+    // 1.1 GB would not read back as the same number: the field holds the bytes, so it is the very number and nothing would change.
     expect(tab.$("allow-input").value).toBe("1234567890");
     tab.$("allow-save").click();
     await tab.settle();
-    expect(tab.fetched.filter((f) => f.method === "PATCH").map((f) => f.body)).toEqual(['{"storage_allowance_bytes":1234567890}']);
+    expect(tab.$("allow-message").textContent).toBe("Nothing would change. Pick another plan or date.");
+    expect(tab.fetched.filter((f) => f.method === "PATCH")).toEqual([]);
+    type(tab, "1234567891");
+    saveAllowance(tab);
+    await tab.settle();
+    expect(tab.fetched.filter((f) => f.method === "PATCH").map((f) => f.body)).toEqual(['{"storage_allowance_bytes":1234567891}']);
   });
 
   it("Save sends the size in bytes with the anti-forgery header, then reads the list again rather than trusting what it sent", async () => {
@@ -430,6 +456,7 @@ describe("setting an allowance", () => {
     allowFor(rows(tab)[1]);
     type(tab, "10 GB");
     const save = tab.$("allow-save");
+    save.click();
     save.click();
     // While it runs, nothing in the question can be pressed, and Escape and a click outside do nothing.
     expect([save.textContent, save.disabled, tab.$("allow-cancel").disabled, tab.$("allow-input").hasAttribute("readonly")]).toEqual(["Saving…", true, true, true]);
@@ -449,8 +476,10 @@ describe("setting an allowance", () => {
     expect(tab.fetched.filter((f) => f.path === "/api/v1/admin/summary")).toHaveLength(2);
     expect(tab.$("allow-dialog").hidden).toBe(true);
     expect(rowOf(rows(tab)[1])).toMatchObject({ used: "5.3 GB", over: [], allowance: "10 GB", bar: { cls: "mini", width: "53%" } });
-    expect(tab.doc.activeElement).toBe(more(rows(tab)[1]));
-    expect([save.textContent, save.disabled, tab.$("allow-cancel").disabled]).toEqual(["Save", false, false]);
+    // Back on the workspace's page, which shows the new allowance too.
+    expect(tab.doc.activeElement).toBe(tab.$("detail-title"));
+    expect(tab.$("edit-rows").textContent).toContain("10 GB");
+    expect([save.textContent, save.disabled, tab.$("allow-cancel").disabled]).toEqual(["Continue", false, false]);
     expect(tab.doc.body.all().filter((e) => e.hasAttribute("inert") || e.hasAttribute("aria-hidden") && ["dash-top", "admin"].includes(e.id))).toEqual([]);
   });
 
@@ -466,13 +495,13 @@ describe("setting an allowance", () => {
       const before = rows(tab).map(rowOf);
       allowFor(rows(tab)[1]);
       type(tab, "10 GB");
-      tab.$("allow-save").click();
+      saveAllowance(tab);
       await tab.settle();
       expect(tab.$("allow-dialog").hidden).toBe(true);
       expect([tab.$("admin-message").textContent, tab.$("admin-message").hidden]).toEqual(["The change was made, but the list could not be loaded again. Reload the page to see it.", false]);
       expect(rows(tab).map(rowOf)).toEqual(before);
       expect(tab.$("admin-summary").textContent).toBe("3 accounts · 6.6 GB used in all · standard allowance 5 GB");
-      expect(tab.doc.activeElement).toBe(more(rows(tab)[1]));
+      expect(tab.doc.activeElement).toBe(tab.$("detail-title"));
     }
   });
 
@@ -482,7 +511,7 @@ describe("setting an allowance", () => {
     allowFor(rows(tab)[2]);
     expect(tab.$("allow-input").value).toBe("20 GB");
     type(tab, "  ");
-    tab.$("allow-save").click();
+    saveAllowance(tab);
     await tab.settle();
     expect(tab.fetched.filter((f) => f.method === "PATCH").map((f) => f.body)).toEqual(['{"storage_allowance_bytes":null}']);
   });
@@ -512,21 +541,23 @@ describe("setting an allowance", () => {
       await tab.settle();
       allowFor(rows(tab)[0]);
       type(tab, "2 GB");
-      tab.$("allow-save").click();
+      saveAllowance(tab);
       await tab.settle();
       expect(tab.$("allow-message").textContent, JSON.stringify(answer)).toBe(text);
       expect(tab.$("allow-dialog").hidden).toBe(false);
-      expect([tab.$("allow-save").textContent, tab.$("allow-save").disabled, tab.$("allow-cancel").disabled, tab.$("allow-input").hasAttribute("readonly")]).toEqual(["Save", false, false, false]);
+      expect([tab.$("allow-save").textContent, tab.$("allow-save").disabled, tab.$("allow-cancel").disabled, tab.$("allow-input").hasAttribute("readonly")]).toEqual(["Save change", false, false, false]);
       expect(tab.fetched.filter((f) => f.path === "/api/v1/admin/accounts"), JSON.stringify(answer)).toHaveLength(2);
       expect(tab.doc.activeElement).toBe(tab.$("allow-save"));
-      // Closing it now gives the focus to the account's button in the list as it was read again.
+      // Back to the size, then closing it gives the focus to the workspace's page's Change as it was drawn again.
       tab.$("allow-cancel").click();
-      expect(tab.doc.activeElement).toBe(more(rows(tab)[0]));
+      tab.$("allow-cancel").click();
+      expect(tab.doc.activeElement).toBe(allowanceChange(rows(tab)[0]));
     }
     const out = openAdmin(standard({ [`PATCH /api/v1/admin/workspaces/${W1}`]: SIGNED_OUT }));
     await out.settle();
     allowFor(rows(out)[0]);
-    out.$("allow-save").click();
+    type(out, "2 GB");
+    saveAllowance(out);
     await out.settle();
     expect(out.left()).toBe("/signin");
   });
@@ -534,8 +565,8 @@ describe("setting an allowance", () => {
   it("the question keeps the keyboard: Escape anywhere closes it, Tab and Shift+Tab go round its controls, a click on the backdrop closes it", async () => {
     const tab = openAdmin(standard());
     await tab.settle();
-    const opener = more(rows(tab)[1]);
     allowFor(rows(tab)[1]);
+    const opener = allowanceChange(rows(tab)[1]);
     const [input, cancel, save] = ["allow-input", "allow-cancel", "allow-save"].map((id) => tab.$(id));
     // Tab from the last goes to the first, Shift+Tab from the first to the last; in between the browser moves.
     tab.doc.activeElement = save;
@@ -562,7 +593,7 @@ describe("setting an allowance", () => {
     // Closed, the document's keys are left alone.
     expect(key(tab.doc.body, "Tab").defaultPrevented).toBe(false);
     // A click on the backdrop closes it; a click inside the question does not.
-    allowFor(rows(tab)[1]);
+    opener.click();
     tab.$("allow-title").click();
     input.click();
     expect(tab.$("allow-dialog").hidden).toBe(false);
@@ -586,7 +617,7 @@ describe("the allowance question: an allowance that leaves no room, Enter, and w
     for (const row of [0, 1]) {
       allowFor(rows(tab)[row]);
       type(tab, "0");
-      expect([tab.$("allow-warn").textContent, tab.$("allow-warn").shown, tab.$("allow-hint").shown, tab.$("allow-save").textContent], String(row)).toEqual([ZERO, true, false, "Save anyway"]);
+      expect([tab.$("allow-warn").textContent, tab.$("allow-warn").shown, tab.$("allow-hint").shown, tab.$("allow-save").textContent], String(row)).toEqual([ZERO, true, false, "Continue"]);
       type(tab, "0 GB");
       expect(tab.$("allow-warn").textContent, String(row)).toBe(ZERO);
       tab.$("allow-cancel").click();
@@ -594,20 +625,22 @@ describe("the allowance question: an allowance that leaves no room, Enter, and w
     // Above what is used, no warning: 1 KB for the empty workspace, 6 MB for the other.
     allowFor(rows(tab)[0]);
     type(tab, "1 KB");
-    expect([tab.$("allow-warn").shown, tab.$("allow-hint").shown, tab.$("allow-save").textContent]).toEqual([false, true, "Save"]);
+    expect([tab.$("allow-warn").shown, tab.$("allow-hint").shown, tab.$("allow-save").textContent]).toEqual([false, true, "Continue"]);
     tab.$("allow-cancel").click();
     allowFor(rows(tab)[1]);
     type(tab, "6 MB");
-    expect([tab.$("allow-warn").shown, tab.$("allow-save").textContent]).toEqual([false, "Save"]);
+    expect([tab.$("allow-warn").shown, tab.$("allow-save").textContent]).toEqual([false, "Continue"]);
     // Exactly what it uses, and below it.
     type(tab, "5 MB");
     expect(tab.$("allow-warn").textContent).toBe("That is exactly what this workspace uses. Nothing is deleted, but its new uploads are refused until it is under 5 MB.");
     type(tab, "4 MB");
     expect(tab.$("allow-warn").textContent).toBe("That is less than this workspace uses. Nothing is deleted, but its new uploads are refused until it is under 4 MB.");
     tab.$("allow-cancel").click();
-    // Saving 0 anyway sends 0.
+    // Saving 0 anyway sends 0: the confirmation says the warning again.
     allowFor(rows(tab)[0]);
     type(tab, "0");
+    tab.$("allow-save").click();
+    expect(tab.$("allow-confirm").textContent).toContain(ZERO);
     tab.$("allow-save").click();
     await tab.settle();
     expect(tab.fetched.filter((f) => f.method === "PATCH").map((f) => f.body)).toEqual(['{"storage_allowance_bytes":0}']);
@@ -619,10 +652,10 @@ describe("the allowance question: an allowance that leaves no room, Enter, and w
     await tab.settle();
     allowFor(rows(tab)[0]);
     type(tab, "0");
-    expect([tab.$("allow-warn").textContent, tab.$("allow-save").textContent]).toEqual([ZERO, "Save anyway"]);
+    expect([tab.$("allow-warn").textContent, tab.$("allow-save").textContent]).toEqual([ZERO, "Continue"]);
     // An empty field is no allowance at all: nothing to warn about.
     type(tab, "");
-    expect([tab.$("allow-warn").shown, tab.$("allow-save").textContent]).toEqual([false, "Save"]);
+    expect([tab.$("allow-warn").shown, tab.$("allow-save").textContent]).toEqual([false, "Continue"]);
   });
 
   it("the warning is decided on the allowance that would apply: an empty field with a standard allowance of 0 is 0, and never 'under 0 bytes'", async () => {
@@ -633,7 +666,7 @@ describe("the allowance question: an allowance that leaves no room, Enter, and w
     for (const row of [0, 1]) {
       allowFor(rows(tab)[row]);
       type(tab, "");
-      expect([tab.$("allow-warn").textContent, tab.$("allow-warn").shown, tab.$("allow-save").textContent], String(row)).toEqual([ZERO, true, "Save anyway"]);
+      expect([tab.$("allow-warn").textContent, tab.$("allow-warn").shown, tab.$("allow-save").textContent], String(row)).toEqual([ZERO, true, "Continue"]);
       type(tab, "0");
       expect(tab.$("allow-warn").textContent, String(row)).toBe(ZERO);
       expect(tab.$("allow-warn").textContent, String(row)).not.toContain("0 bytes");
@@ -648,7 +681,7 @@ describe("the allowance question: an allowance that leaves no room, Enter, and w
       await tab.settle();
       allowFor(rows(tab)[0]);
       type(tab, "0");
-      expect([tab.$("allow-warn").textContent, tab.$("allow-save").textContent], String(standardBytes)).toEqual([ZERO, "Save anyway"]);
+      expect([tab.$("allow-warn").textContent, tab.$("allow-save").textContent], String(standardBytes)).toEqual([ZERO, "Continue"]);
     }
   });
 
@@ -667,13 +700,19 @@ describe("the allowance question: an allowance that leaves no room, Enter, and w
     expect(input.getAttribute("aria-describedby")).toBe("allow-hint allow-message");
   });
 
-  it("Enter in the field saves, once, as Save does", async () => {
+  it("Enter in the field goes on, once, as Continue does; Save change sends", async () => {
     const tab = openAdmin(standard({ [`PATCH /api/v1/admin/workspaces/${W2}`]: SAVED }));
     await tab.settle();
     allowFor(rows(tab)[1]);
     type(tab, "10 GB");
     expect(key(tab.$("allow-input"), "Enter").defaultPrevented).toBe(true);
+    expect(tab.$("allow-title").textContent).toBe("Change the storage allowance?");
+    // A second Enter (the field is hidden now) and a held key's repeats send nothing.
     key(tab.$("allow-input"), "Enter");
+    key(tab.$("allow-input"), "Enter", false, true);
+    await tab.settle();
+    expect(tab.fetched.filter((f) => f.method === "PATCH")).toEqual([]);
+    tab.$("allow-save").click();
     await tab.settle();
     expect(tab.fetched.filter((f) => f.method === "PATCH").map((f) => f.body)).toEqual([`{"storage_allowance_bytes":${10 * GB}}`]);
     expect(tab.$("allow-dialog").hidden).toBe(true);
@@ -716,7 +755,7 @@ describe("the list with two pages loaded: one request at a time", () => {
       ...extra,
     });
     const respond: Responder = (req) => {
-      if (!holding || req.method !== "GET") return base(req);
+      if (!holding || req.method !== "GET" || req.path.startsWith("/api/v1/admin/workspaces/")) return base(req);
       return new Promise<Answer>((resolve) => waiting.push({ path: req.path, release: () => resolve(base(req) as Answer) }));
     };
     return { respond, hold: (on: boolean) => (holding = on), waiting };
@@ -737,7 +776,7 @@ describe("the list with two pages loaded: one request at a time", () => {
     allowFor(rows(tab)[1]);
     type(tab, "10 GB");
     p.hold(true);
-    tab.$("allow-save").click();
+    saveAllowance(tab);
     await tab.settle();
     // The save is done; the list is being read again.
     expect(p.waiting.map((w) => w.path)).toEqual(["/api/v1/admin/summary", "/api/v1/admin/accounts"]);
@@ -752,6 +791,7 @@ describe("the list with two pages loaded: one request at a time", () => {
       await tab.settle();
     }
     expect(names(tab)).toEqual(["morgan", "mara", "bram", "tess", "rook"]);
+    tab.$("detail-back").click();
     expect([tab.$("admin-more").shown, tab.$("admin-more").disabled]).toEqual([true, false]);
     expect(tab.fetched.filter((f) => f.path === `/api/v1/admin/accounts?after=${U5}`)).toEqual([]);
   });
@@ -765,7 +805,7 @@ describe("the list with two pages loaded: one request at a time", () => {
     expect(p.waiting.map((w) => w.path)).toEqual([`/api/v1/admin/accounts?after=${U5}`]);
     allowFor(rows(tab)[1]);
     type(tab, "10 GB");
-    tab.$("allow-save").click();
+    saveAllowance(tab);
     await tab.settle();
     // The save went out; its reading of the list waits for Show more.
     expect(tab.fetched.filter((f) => f.method === "PATCH")).toHaveLength(1);
@@ -784,11 +824,14 @@ describe("the list with two pages loaded: one request at a time", () => {
     const tab = await twoPages(p);
     allowFor(rows(tab)[1]);
     type(tab, "10 GB");
-    tab.$("allow-save").click();
+    saveAllowance(tab);
     await tab.settle();
     expect(tab.$("allow-message").textContent).toBe(FAILED);
     expect(names(tab)).toEqual(["morgan", "mara", "bram", "tess", "rook"]);
     expect(tab.fetched.filter((f) => f.path.startsWith("/api/v1/admin/accounts")).map((f) => f.path).slice(-2)).toEqual(["/api/v1/admin/accounts", `/api/v1/admin/accounts?after=${U3}`]);
+    tab.$("allow-cancel").click();
+    tab.$("allow-cancel").click();
+    tab.$("detail-back").click();
     expect([tab.$("admin-more").shown, tab.$("admin-more").disabled]).toEqual([true, false]);
   });
 
@@ -798,11 +841,11 @@ describe("the list with two pages loaded: one request at a time", () => {
     const tab = await twoPages(p);
     allowFor(rows(tab)[1]);
     type(tab, "10 GB");
-    tab.$("allow-save").click();
+    saveAllowance(tab);
     await tab.settle();
     expect(names(tab)).toEqual(["morgan", "mara", "bram", "tess", "rook"]);
     expect(rowOf(rows(tab)[1]).allowance).toBe("10 GB");
-    expect(tab.doc.activeElement).toBe(more(rows(tab)[1]));
+    expect(tab.doc.activeElement).toBe(tab.$("detail-title"));
   });
 });
 
@@ -826,7 +869,7 @@ describe("the Admin page against the real app", () => {
     allowFor(rows(tab)[1]);
     expect(tab.$("allow-title").textContent).toBe("Storage allowance for <b>Harbor</b> Studio");
     type(tab, "1.5 gb");
-    tab.$("allow-save").click();
+    saveAllowance(tab);
     await tab.settle();
     expect(tab.$("allow-dialog").hidden).toBe(true);
     expect(await deps.db.first("SELECT storage_allowance_bytes FROM workspace WHERE id = ?", [member.workspaceId])).toEqual({ storage_allowance_bytes: 1.5 * GB });
@@ -836,12 +879,98 @@ describe("the Admin page against the real app", () => {
     allowFor(rows(tab)[1]);
     expect(tab.$("allow-input").value).toBe("1.5 GB");
     type(tab, "");
-    tab.$("allow-save").click();
+    saveAllowance(tab);
     await tab.settle();
     expect(await deps.db.first("SELECT storage_allowance_bytes FROM workspace WHERE id = ?", [member.workspaceId])).toEqual({ storage_allowance_bytes: null });
     expect(rowOf(rows(tab)[1]).allowance).toBe("5 GB");
     const audit = await deps.db.all<{ detail: string }>("SELECT detail FROM audit WHERE event = 'allowance_set' ORDER BY rowid");
-    expect(audit.map((a) => JSON.parse(a.detail))).toEqual([{ old_bytes: null, new_bytes: 1.5 * GB }, { old_bytes: 1.5 * GB, new_bytes: null }]);
+    expect(audit.map((a) => JSON.parse(a.detail))).toEqual([{ old_bytes: null, new_bytes: 1.5 * GB, actor: "realadmin" }, { old_bytes: 1.5 * GB, new_bytes: null, actor: "realadmin" }]);
+  });
+
+  it("on a site with billing, the admin opens a workspace's page and gives, takes back and edits through the two-step questions; each change is in the database and the note says so", async () => {
+    const { deps } = await makeDeps({ hosts: { tours: "tours.example.com", app: "app.example.com" } });
+    withBilling(deps);
+    const admin = await seedAccount(deps, { admin: true, username: "realadmin" });
+    const member = await seedAccount(deps, { username: "realmember" });
+    const real = browser(deps, await sessionOf(deps, admin.userId));
+    // The stand-in document loads no further script: the session's billing flag (which loads the billing screens' script) is left out here.
+    const tab = openAdmin(async (req) => {
+      const answer = await real.respond(req);
+      return req.path === "/api/v1/session" && answer !== "network" ? { ...answer, json: { ...(answer.json as Record<string, unknown>), billing: false } } : answer;
+    });
+    await tab.settle();
+    const row = () => rows(tab).find((r) => rowOf(r).name === "realmember")!;
+    // The Plan column, with the list's plan line.
+    expect(cells(row())[2]!.textContent).toContain("Trial");
+    choose(row(), "Edit workspace");
+    await tab.settle();
+    expect([tab.$("admin-list").hidden, tab.$("admin-detail").hidden, tab.$("detail-title").textContent]).toEqual([true, false, "Account"]);
+    expect(tab.doc.activeElement).toBe(tab.$("detail-title"));
+    const go = () => tab.$("ed-go").click();
+    const pick = (id: string, value: string) => {
+      tab.$(id).value = value;
+      tab.$(id).dispatch("change");
+    };
+    // The plan: Essentials with no end date, in two steps.
+    tab.$("edit-plan").click();
+    expect(tab.$("ed-title").textContent).toBe("Plan for Account");
+    pick("pl-plan", "essentials");
+    go();
+    expect([tab.$("ed-title").textContent, tab.$("ed-go").textContent, tab.$("ed-cancel").textContent]).toEqual(["Give Account Mythicshot Essentials for free?", "Give plan", "Back"]);
+    expect(tab.$("ed-body").all().filter((e) => e.tagName === "dd").map((e) => e.textContent)).toEqual(["none", "Essentials, free, no end date"]);
+    go();
+    await tab.settle();
+    expect(tab.$("edit-dialog").hidden).toBe(true);
+    expect(await deps.db.first("SELECT granted_plan, granted_until FROM workspace WHERE id = ?", [member.workspaceId])).toEqual({ granted_plan: "essentials", granted_until: null });
+    expect(tab.$("detail-note").textContent).toBe("Saved. Account: Essentials, free, no end date.");
+    // Nothing changed: said in the first step, nothing sent.
+    tab.$("edit-plan").click();
+    go();
+    expect(tab.$("ed-message").textContent).toBe("Nothing would change. Pick another plan or date.");
+    tab.$("ed-cancel").click();
+    // The name.
+    tab.$("edit-name").click();
+    tab.$("ws-name").value = "  Harbor Studio ";
+    go();
+    expect(tab.$("ed-title").textContent).toBe("Rename the workspace?");
+    go();
+    await tab.settle();
+    expect((await deps.db.first<{ name: string }>("SELECT name FROM workspace WHERE id = ?", [member.workspaceId]))!.name).toBe("Harbor Studio");
+    expect(tab.$("detail-title").textContent).toBe("Harbor Studio");
+    // The username: held back until the box is ticked, then a warning in the confirmation.
+    tab.$("edit-username").click();
+    tab.$("us-name").value = "mythicshot-team";
+    go();
+    expect(tab.$("ed-message").textContent).toBe("The site holds this name back. Tick the box below to give it anyway.");
+    tab.$("us-reserved").click();
+    go();
+    expect(tab.$("ed-body").textContent).toContain("This name is held back for the site itself. Give it only to an account the site runs.");
+    go();
+    await tab.settle();
+    expect((await deps.db.first<{ username: string }>("SELECT username FROM user WHERE id = ?", [member.userId]))!.username).toBe("mythicshot-team");
+    // Take the plan back: back on the trial.
+    tab.$("edit-plan").click();
+    pick("pl-plan", "none");
+    go();
+    expect([tab.$("ed-title").textContent, tab.$("ed-go").textContent, tab.$("ed-go").className]).toEqual(["Take back the free plan from Harbor Studio?", "Take back", "btn danger"]);
+    go();
+    await tab.settle();
+    expect((await deps.db.first<{ until: number | null }>("SELECT granted_until AS until FROM workspace WHERE id = ?", [member.workspaceId]))!.until).not.toBeNull();
+    // The trial's end, now that it is on its trial again.
+    tab.$("edit-trial").click();
+    const day = new Date(Date.now() + 40 * 86_400_000).toISOString().slice(0, 10);
+    tab.$("tr-date").value = day;
+    go();
+    expect(tab.$("ed-title").textContent).toBe("Change the trial end of Harbor Studio?");
+    go();
+    await tab.settle();
+    expect((await deps.db.first<{ t: number }>("SELECT trial_ends_at AS t FROM workspace WHERE id = ?", [member.workspaceId]))!.t).toBe(Date.parse(day) + 86_400_000 - 1);
+    // Every change is one row in the audit record, by this admin.
+    const events = await deps.db.all<{ event: string; user_id: string }>("SELECT event, user_id FROM audit WHERE event IN ('plan_granted', 'workspace_renamed', 'username_changed', 'trial_end_set') ORDER BY at, rowid");
+    expect(events.map((e) => [e.event, e.user_id])).toEqual([["plan_granted", admin.userId], ["workspace_renamed", admin.userId], ["username_changed", admin.userId], ["plan_granted", admin.userId], ["trial_end_set", admin.userId]]);
+    // Back to accounts.
+    tab.$("detail-back").click();
+    expect([tab.$("admin-list").hidden, tab.$("admin-detail").hidden]).toEqual([false, true]);
   });
 
   it("a member's browser never receives admin data and never renders the table, even when it asks the admin routes itself", async () => {

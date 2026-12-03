@@ -453,7 +453,7 @@ describe("setting a workspace's allowance", () => {
     // Only that workspace's allowance changed, and one audit row was added.
     const after = await dumpOf(deps, w.keys, { files: true, touched });
     const audit = await deps.db.all<Json>("SELECT event, user_id, workspace_id, subject, detail FROM audit WHERE event = 'allowance_set'");
-    expect(audit).toEqual([{ event: "allowance_set", user_id: a.userId, workspace_id: b.workspaceId, subject: b.workspaceId, detail: '{"old_bytes":null,"new_bytes":12345}' }]);
+    expect(audit).toEqual([{ event: "allowance_set", user_id: a.userId, workspace_id: b.workspaceId, subject: b.workspaceId, detail: '{"old_bytes":null,"new_bytes":12345,"actor":null}' }]);
     // B now uses more than its allowance: its own account got the low storage mail (0.1.66). The new
     // record and audit row carry B's ids; A's records and audit rows are exactly as they were.
     const ofB = (x: Json) => x.workspace_id === b.workspaceId;
@@ -490,7 +490,7 @@ describe("setting a workspace's allowance", () => {
       const again = await setAllowance(w, b.workspaceId, value);
       expect(again.json, String(value)).toMatchObject({ allowance_bytes: value, storage_allowance_bytes: value });
       const last = await deps.db.first<{ detail: string }>("SELECT detail FROM audit WHERE event = 'allowance_set' ORDER BY at DESC, rowid DESC LIMIT 1");
-      expect(JSON.parse(last!.detail)).toEqual({ old_bytes: old, new_bytes: value });
+      expect(JSON.parse(last!.detail)).toEqual({ old_bytes: old, new_bytes: value, actor: null });
     }
     expect((await deps.db.all("SELECT 1 AS x FROM audit WHERE event = 'allowance_set'")).length).toBe(4);
     // The admin's own workspace can be set too.
@@ -517,7 +517,7 @@ describe("setting a workspace's allowance", () => {
     expect((await usageOf(w, b)).allowance_bytes).toBe(SITE);
     expect((await list(w)).json.accounts[1]).toMatchObject({ allowance_bytes: SITE, storage_allowance_bytes: null });
     const last = await deps.db.first<{ detail: string }>("SELECT detail FROM audit WHERE event = 'allowance_set' ORDER BY at DESC, rowid DESC LIMIT 1");
-    expect(JSON.parse(last!.detail)).toEqual({ old_bytes: 100, new_bytes: null });
+    expect(JSON.parse(last!.detail)).toEqual({ old_bytes: 100, new_bytes: null, actor: null });
     expect(await deps.db.first("SELECT storage_allowance_bytes FROM workspace WHERE id = ?", [b.workspaceId])).toEqual({ storage_allowance_bytes: null });
 
     // On a site with no number of its own, null is no limit.
@@ -604,7 +604,7 @@ describe("setting a workspace's allowance", () => {
     expect(once()).toBe(1);
     expect(r.status, r.text).toBe(200);
     expect(r.json).toMatchObject({ allowance_bytes: 5000, storage_allowance_bytes: 5000 });
-    expect((await audit()).map((x) => JSON.parse(x.detail))).toEqual([{ old_bytes: 991, new_bytes: 5000 }]);
+    expect((await audit()).map((x) => JSON.parse(x.detail))).toEqual([{ old_bytes: 991, new_bytes: 5000, actor: null }]);
     expect(await name()).toBe(b.workspaceName);
 
     // Overtaken on every try: it gives up with the server's one failure, and records nothing.

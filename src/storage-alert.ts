@@ -33,7 +33,7 @@
 //   address, a name or an id.
 import { parseEmail } from "./accounts.ts";
 import { auditStatement } from "./audit.ts";
-import { billingColumnsSql, billingConfigured, trialEndToo, isReadOnly, standingOf, type BillingRow } from "./billing-rules.ts";
+import { billingColumnsSql, billingConfigured, trialEndToo, isReadOnly, standingOf, type BillingRow, type WithEnd } from "./billing-rules.ts";
 import { plansSold } from "./billing-prices.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
@@ -81,9 +81,9 @@ type Row = BillingRow &
  * uses as the Storage page counts it, its allowance as this site has it, its oldest account
  * (the one the removal warnings write to) and whether a removal is recorded, and its records.
  */
-function checkSql(deps: Pick<Deps, "config">, withEnd = true): string {
+function checkSql(deps: Pick<Deps, "config" | "now">, withEnd: WithEnd = true): string {
   return (
-    `SELECT ${billingColumnsSql(deps.config, withEnd)}, workspace.name AS name, ${allowanceSqlFor(deps)} AS allowance, ${USAGE_COLUMNS},` +
+    `SELECT ${billingColumnsSql(deps.config, withEnd)}, workspace.name AS name, ${allowanceSqlFor(deps, withEnd)} AS allowance, ${USAGE_COLUMNS},` +
     " ou.id AS user_id, ou.email AS email, ou.status AS user_status," +
     " EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id) AS removing," +
     " (SELECT json_group_array(json_object('stage', m.stage, 'claimed_at', m.claimed_at, 'sent_at', m.sent_at)) FROM storage_mail m WHERE m.workspace_id = workspace.id) AS mails" +

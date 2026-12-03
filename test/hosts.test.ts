@@ -11,7 +11,7 @@ import { makeDeps, seedWorkspace } from "#harness";
 import { createApp } from "../src/app.ts";
 import { setClientAddress } from "../src/client.ts";
 import { DASH_LINK_PAGES, DASH_PAGES, TERMS_PAGE } from "../src/dash/routes.ts";
-import { BILLING_ROUTE_KEYS, withBilling } from "./fake-stripe.ts";
+import { ADMIN_BILLING_ROUTE_KEYS, BILLING_ROUTE_KEYS, withBilling } from "./fake-stripe.ts";
 import { SIGNUP_ROUTE_KEYS, withSignup } from "./signup-kit.ts";
 import { HOST_RULES, hostGate, type HostRule } from "../src/host-gate.ts";
 import { HOST_ROLES, type HostRole, type Hosts } from "../src/hosts.ts";
@@ -192,6 +192,9 @@ const ROWS: Record<string, Row> = {
   "GET /api/v1/admin/accounts": admin("GET", "/api/v1/admin/accounts"),
   "GET /api/v1/admin/summary": admin("GET", "/api/v1/admin/summary"),
   "PATCH /api/v1/admin/workspaces/:id": admin("PATCH", `/api/v1/admin/workspaces/${WORKSPACE}`, { storage_allowance_bytes: 1 }),
+  "GET /api/v1/admin/workspaces/:id": admin("GET", `/api/v1/admin/workspaces/${WORKSPACE}`),
+  "PUT /api/v1/admin/workspaces/:id/name": admin("PUT", `/api/v1/admin/workspaces/${WORKSPACE}/name`, { name: "Acme" }),
+  "PUT /api/v1/admin/accounts/:id/username": admin("PUT", `/api/v1/admin/accounts/${ACCOUNT}/username`, { username: "mara", allow_reserved: false }),
   "POST /api/v1/admin/accounts/:id/disable": admin("POST", `/api/v1/admin/accounts/${ACCOUNT}/disable`),
   "POST /api/v1/admin/accounts/:id/enable": admin("POST", `/api/v1/admin/accounts/${ACCOUNT}/enable`),
   "GET /api/v1/admin/accounts/:id/removal": admin("GET", `/api/v1/admin/accounts/${ACCOUNT}/removal`),
@@ -452,7 +455,7 @@ describe("the host-routing matrix", () => {
     expect(lacking(rules, routes), "add a rule to HOST_RULES in src/host-gate.ts for each of these routes").toEqual([]);
     expect(lacking(KEYS, routes), "add a row to ROWS in test/hosts.test.ts for each of these routes").toEqual([]);
     // Billing's routes exist only with the Stripe settings, and open sign-up's only with SIGNUP=open; their rules are checked in the tests below.
-    expect(lacking([...routes, ...BILLING_ROUTE_KEYS, ...SIGNUP_ROUTE_KEYS], rules), "remove these keys from HOST_RULES in src/host-gate.ts: no route has them").toEqual([]);
+    expect(lacking([...routes, ...BILLING_ROUTE_KEYS, ...ADMIN_BILLING_ROUTE_KEYS, ...SIGNUP_ROUTE_KEYS], rules), "remove these keys from HOST_RULES in src/host-gate.ts: no route has them").toEqual([]);
     expect(lacking(routes, KEYS), "remove these keys from ROWS in test/hosts.test.ts: no route has them").toEqual([]);
     // Each row's sample request reaches its own route and no other.
     for (const key of KEYS) {
@@ -487,8 +490,8 @@ describe("the host-routing matrix", () => {
     for (const key of ["GET /dash/dash.css", "GET /dash/dash.js", "GET /dash/mark.svg"]) expect(DASH_KEYS, key).toContain(key);
     // 9, the two requests of an invite, the three requests that take a short code, the three of the token list, the change of who may view a tour or an item, the three of the site's terms, the three of Download all my data, the two of the credit line's switch, the five of the workspace's brand, and the own stamp's one; 35: going back to the previous published version and removing it (src/kept.ts); 36: a clip's own file for the clip editor (src/media-file.ts).
     expect(SESSION_KEYS.length).toBe(36);
-    // 17: the scheduled jobs card's five (src/jobs-api.ts) joined the 12.
-    expect(ADMIN_KEYS.length).toBe(17);
+    // 17: the scheduled jobs card's five (src/jobs-api.ts) joined the 12; 20: one workspace's read, its rename and its account's username (src/admin-edit.ts). Its plan and trial end exist only with billing (ADMIN_BILLING_ROUTE_KEYS, below).
+    expect(ADMIN_KEYS.length).toBe(20);
     expect(DESCRIPTION_KEYS.length).toBe(2);
     expect(DOCS_FILE_KEYS.length).toBe(2);
     // 15, the eight routes of shared items, the read of who may view one, a tour's chapters read and changed, and a token ending itself.
@@ -543,6 +546,23 @@ describe("the host-routing matrix", () => {
       expect(onApp.status, key).toBe(want);
       expectNotHere(await send(deps, method, path, { origin: TOURS }), key);
       expectMisdirected(await send(deps, method, path, { origin: UNKNOWN }), key);
+    }
+  });
+
+  it("the Admin page's plan and trial end exist only with billing, on the app address alone, and answer anyone but the admin the one 404", async () => {
+    const plain = createApp({ config: { publicImageBase: "", setupCode: null } } as Deps);
+    expect(ADMIN_BILLING_ROUTE_KEYS.filter((k) => plain.routes.some((r) => `${r.method} ${r.path}` === k))).toEqual([]);
+    const { deps } = await twoAddress();
+    withBilling(deps);
+    const app = createApp(deps);
+    expect(ADMIN_BILLING_ROUTE_KEYS.filter((k) => !app.routes.some((r) => `${r.method} ${r.path}` === k))).toEqual([]);
+    for (const key of ADMIN_BILLING_ROUTE_KEYS) {
+      expect(HOST_RULES[key], key).toBe("app");
+      const path = key.split(" ")[1]!.replace(":id", WORKSPACE);
+      const onApp = await send(deps, "PUT", path, { origin: APP, headers: { "content-type": "application/json" }, body: "{}" });
+      expect([onApp.status, onApp.text], key).toEqual([404, NOT_FOUND]);
+      expectNotHere(await send(deps, "PUT", path, { origin: TOURS }), key);
+      expectMisdirected(await send(deps, "PUT", path, { origin: UNKNOWN }), key);
     }
   });
 

@@ -155,7 +155,7 @@ describe("disabling an account", () => {
     expect(await deps.db.all("SELECT id FROM api_token WHERE workspace_id = ? AND revoked_at IS NULL ORDER BY id", [b.workspaceId])).toEqual(
       [b.ids.tokens.live, b.ids.tokens.connected].sort().map((id) => ({ id })),
     );
-    expect(await deps.db.all("SELECT user_id, workspace_id, subject, detail FROM audit WHERE event = 'account_disabled'")).toEqual([{ user_id: a.userId, workspace_id: b.workspaceId, subject: b.userId, detail: null }]);
+    expect(await deps.db.all("SELECT user_id, workspace_id, subject, detail FROM audit WHERE event = 'account_disabled'")).toEqual([{ user_id: a.userId, workspace_id: b.workspaceId, subject: b.userId, detail: '{"actor":null}' }]);
     // Again: 204, and nothing more is written.
     const audits = await deps.db.all("SELECT id FROM audit");
     expect((await asAdmin(w, "POST", account(b.userId, "/disable"))).status).toBe(204);

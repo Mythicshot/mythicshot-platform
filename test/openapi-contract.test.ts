@@ -1278,6 +1278,83 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await api.call("PATCH", path, { token: admin.token, body: JSON.stringify({ storage_allowance_bytes: 1 }), headers: JSON_HEADERS }), 404, "not_found");
   });
 
+  it("every answer of one workspace's page on the Admin page and its edits is as documented, on a site with billing", async () => {
+    const { deps } = await makeDeps();
+    const now = Date.UTC(2027, 0, 10, 12);
+    deps.now = () => now;
+    withBilling(deps);
+    const api = client(deps);
+    const admin = await seedAccount(deps, { admin: true, username: "mara" });
+    const member = await seedAccount(deps, { username: "rook" });
+    const other = await seedAccount(deps, { username: "wren" });
+    const made = await redeemSignInCode(deps, await createSignInCode(deps, admin.userId), null, null);
+    if (made === null) throw new Error("the sign-in was refused");
+    const headers = { cookie: `${SESSION_COOKIE}=${made.secret}`, origin: "https://tours.example.com", "x-csrf-token": await csrfFor(made.secret), "content-type": JSON_TYPE };
+    const ws = (id: string, rest = "") => `/api/v1/admin/workspaces/${id}${rest}`;
+    const put = (path: string, body: unknown) => api.call("PUT", path, { headers, body: typeof body === "string" ? body : JSON.stringify(body) });
+    const NO_ACCOUNT = "usr_" + "0".repeat(24);
+
+    // The workspace's own read, and the list's plan line.
+    const view = await api.call("GET", ws(member.workspaceId), { headers });
+    expect(view.json).toMatchObject({ workspace_id: member.workspaceId, account: { id: member.userId, username: "rook" }, connections: 1, plan: { state: "trial" } });
+    expect((await api.call("GET", "/api/v1/admin/accounts", { headers })).json.accounts.find((x: Json) => x.id === member.userId).plan.state).toBe("trial");
+    refused(await api.call("GET", ws(NO_WORKSPACE), { headers }), 404, "not_found");
+
+    // The plan: given, changed, taken back, and every refusal.
+    expect((await put(ws(member.workspaceId, "/plan"), { plan: "essentials", until: null })).json).toMatchObject({ workspace_id: member.workspaceId, changed: true, plan: { state: "granted", granted: { plan: "essentials", until: null, active: true } } });
+    expect((await put(ws(member.workspaceId, "/plan"), { plan: "personal", until: "2027-06-30" })).json.plan.granted).toMatchObject({ plan: "personal", until: Date.UTC(2027, 6, 1) });
+    expect((await put(ws(member.workspaceId, "/plan"), { plan: null, until: null })).json).toMatchObject({ changed: true, plan: { state: "trial" } });
+    refused(await put(ws(member.workspaceId, "/plan"), { plan: "teams", until: null }), 400, "bad_request");
+    refused(await put(ws(member.workspaceId, "/plan"), { plan: "essentials", until: "2033-01-01" }), 400, "bad_until");
+    refused(await put(ws(admin.workspaceId, "/plan"), { plan: "essentials", until: null }), 409, "has_everything");
+    refused(await put(ws(NO_WORKSPACE, "/plan"), { plan: "essentials", until: null }), 404, "not_found");
+    await deps.db.run("UPDATE workspace SET subscription_status = 'incomplete', stripe_subscription_id = 'sub_P' WHERE id = ?", [other.workspaceId]);
+    refused(await put(ws(other.workspaceId, "/plan"), { plan: "essentials", until: null }), 409, "payment_pending");
+    await deps.db.run("UPDATE workspace SET subscription_status = NULL, stripe_subscription_id = NULL WHERE id = ?", [other.workspaceId]);
+
+    // The trial's end.
+    expect((await put(ws(member.workspaceId, "/trial-end"), { ends: "2027-05-31" })).json).toEqual({ workspace_id: member.workspaceId, trial_ends_at: Date.UTC(2027, 5, 1) - 1, returning: false, changed: true });
+    refused(await put(ws(member.workspaceId, "/trial-end"), { ends: "2027-01-12" }), 400, "bad_ends");
+    refused(await put(ws(member.workspaceId, "/trial-end"), { ends: "2027-05-31", more: 1 }), 400, "bad_request");
+    refused(await put(ws(admin.workspaceId, "/trial-end"), { ends: "2027-05-31" }), 409, "not_on_trial");
+    refused(await put(ws(NO_WORKSPACE, "/trial-end"), { ends: "2027-05-31" }), 404, "not_found");
+
+    // The name.
+    expect((await put(ws(member.workspaceId, "/name"), { name: "  Harbor Studio  " })).json).toEqual({ workspace_id: member.workspaceId, workspace_name: "Harbor Studio", changed: true });
+    refused(await put(ws(member.workspaceId, "/name"), { name: "" }), 400, "bad_name");
+    refused(await put(ws(member.workspaceId, "/name"), "[]"), 400, "bad_request");
+    refused(await put(ws(NO_WORKSPACE, "/name"), { name: "X" }), 404, "not_found");
+
+    // The username.
+    const user = (id: string) => `/api/v1/admin/accounts/${id}/username`;
+    expect((await put(user(member.userId), { username: "rook-two", allow_reserved: false })).json).toEqual({ account_id: member.userId, username: "rook-two", reserved: false, changed: true });
+    refused(await put(user(member.userId), { username: "Bad Name", allow_reserved: false }), 400, "bad_username");
+    refused(await put(user(member.userId), { username: "rook" }), 400, "bad_request");
+    refused(await put(user(member.userId), { username: "support", allow_reserved: false }), 409, "reserved_username");
+    expect((await put(user(member.userId), { username: "mythicshot-team", allow_reserved: true })).json).toMatchObject({ username: "mythicshot-team", reserved: true });
+    refused(await put(user(member.userId), { username: "w-ren", allow_reserved: false }), 409, "username_taken");
+    refused(await put(user(NO_ACCOUNT), { username: "nobody-here", allow_reserved: false }), 404, "not_found");
+
+    // During a removal: the edits are refused.
+    await deps.db.run("UPDATE user SET status = 'disabled' WHERE id = ?", [other.userId]);
+    await deps.db.run("INSERT INTO account_removal (user_id, workspace_id, started_by, total, created_at) VALUES (?, ?, ?, 0, ?)", [other.userId, other.workspaceId, admin.userId, now]);
+    refused(await put(ws(other.workspaceId, "/plan"), { plan: "essentials", until: null }), 409, "removal_in_progress");
+    refused(await put(ws(other.workspaceId, "/trial-end"), { ends: "2027-05-31" }), 409, "removal_in_progress");
+    refused(await put(ws(other.workspaceId, "/name"), { name: "Gone soon" }), 409, "removal_in_progress");
+    refused(await put(user(other.userId), { username: "gone-soon", allow_reserved: false }), 409, "removal_in_progress");
+
+    // On a site without billing the read has no plan line, and the plan's route does not exist.
+    const billing = deps.config.billing;
+    deps.config = { ...deps.config, billing: null };
+    const plain = await api.call("GET", ws(member.workspaceId), { headers });
+    expect("plan" in plain.json).toBe(false);
+    deps.config = { ...deps.config, billing };
+
+    // Anyone else: the one 404.
+    refused(await api.call("GET", ws(member.workspaceId), { token: member.token }), 404, "not_found");
+    refused(await api.call("PUT", ws(member.workspaceId, "/name"), { token: admin.token, body: JSON.stringify({ name: "X" }), headers: JSON_HEADERS }), 404, "not_found");
+  });
+
   it("every answer of disabling, enabling and deleting an account is as documented", async () => {
     const { deps } = await makeDeps();
     const api = client(deps);
@@ -2835,6 +2912,15 @@ describe("the error codes in the code", () => {
     expect(invitesPlain.length, "invites.ts: an error answer not built in place").toBe([...invites.matchAll(/\berror: "/g)].length);
     for (const m of invitesPlain) inCode.add(`${m[1]} ${m[2]}`);
     expect([...inCode]).toEqual(expect.arrayContaining(["404 invite_invalid", "409 signed_in", "409 has_account", "409 too_many_invites", "502 mail_failed", "400 bad_username", "400 reserved_username", "409 username_taken"]));
+    // One workspace's edits on the Admin page (src/admin-edit.ts) answer with apiError, and with plain JSON for the admin routes' one 404.
+    const edits = source("admin-edit.ts");
+    const editsLiteral = [...edits.matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
+    expect(editsLiteral.length, "admin-edit.ts: an apiError call without a literal status and code").toBe([...edits.matchAll(/\bapiError\(/g)].length);
+    for (const m of editsLiteral) inCode.add(`${m[1]} ${m[2]}`);
+    const editsPlain = [...edits.matchAll(/\bjson\((\d{3}), \{ error: "([a-z_]+)"/g)];
+    expect(editsPlain.length, "admin-edit.ts: an error answer not built in place").toBe([...edits.matchAll(/\berror: "/g)].length);
+    for (const m of editsPlain) inCode.add(`${m[1]} ${m[2]}`);
+    expect([...inCode]).toEqual(expect.arrayContaining(["409 removal_in_progress", "409 payment_pending", "409 has_everything", "409 not_on_trial", "400 bad_until", "400 bad_ends"]));
     // Open sign-up (src/signup.ts) answers with apiError alone, every call with its status and code in place.
     const signup = source("signup.ts");
     const signupLiteral = [...signup.matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
@@ -2898,7 +2984,7 @@ describe("the error codes in the code", () => {
     expect(Object.keys(UNDOCUMENTED_ROUTES)).toEqual(expect.arrayContaining(["GET /api/v1/workspace/brand", "PUT /api/v1/workspace/brand", "GET /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/logo", "DELETE /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/stamp"]));
     // These are the only modules that answer with apiError (src/http.ts defines it).
     const callers = Object.keys(SOURCES).filter((path) => /\bapiError\(/.test(SOURCES[path])).sort();
-    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-picture.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/go-back.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media-file.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/signup.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
+    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/admin-edit.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-picture.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/go-back.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media-file.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/signup.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
 
     // The one refusal that carries numbers is built in src/usage.ts, as plain JSON with its
     // status and code in place; nothing else there answers an error.

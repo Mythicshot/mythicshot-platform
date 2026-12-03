@@ -7,6 +7,7 @@ import { constantTimeEqual, isBeforeTokenAccount, requireAuth } from "./auth.ts"
 import { isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
 import { SETUP_CSS, SETUP_HTML, SETUP_JS } from "./setup/page.ts";
 import { withoutTokenAccount, workspaceStatements } from "./workspaces.ts";
+import { hasHidden, parseWorkspaceName } from "./workspace-name.ts";
 
 /** The shortest setup code that opens setup. A shorter one leaves setup unavailable. */
 export const MIN_SETUP_CODE_LENGTH = 16;
@@ -14,34 +15,12 @@ export const MIN_SETUP_CODE_LENGTH = 16;
 /** The largest JSON body a setup POST reads, in bytes. Reading stops there. */
 const MAX_BODY_BYTES = 4096;
 const MAX_CODE_CHARS = 1024;
-/** The longest workspace name setup takes; the Connections page cuts a longer one at this in its question. */
-export const MAX_WORKSPACE_CHARS = 80;
+/** The longest workspace name setup takes (src/workspace-name.ts, the one rule); the Connections page cuts a longer one at this in its question. */
+export { MAX_WORKSPACE_CHARS } from "./workspace-name.ts";
 const MAX_EMAIL_CHARS = 254;
 
 // C0 controls, DEL and C1 controls.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
-
-// The controls, plus characters that are invisible or reorder text: zero-width
-// characters and marks (U+200B to U+200F), bidi embeddings and overrides (U+202A to
-// U+202E), bidi isolates (U+2066 to U+2069), the line and paragraph separators and the BOM.
-const HIDDEN_RANGES: readonly [number, number][] = [
-  [0x0000, 0x001f],
-  [0x007f, 0x009f],
-  [0x200b, 0x200f],
-  [0x2028, 0x2029],
-  [0x202a, 0x202e],
-  [0x2066, 0x2069],
-  [0xfeff, 0xfeff],
-];
-
-/** True when the string holds any character from HIDDEN_RANGES. */
-function hasHidden(s: string): boolean {
-  for (const ch of s) {
-    const c = ch.codePointAt(0) as number;
-    for (const [lo, hi] of HIDDEN_RANGES) if (c >= lo && c <= hi) return true;
-  }
-  return false;
-}
 
 /**
  * The setup code as read from configuration: trimmed, so a trailing carriage return from
@@ -184,13 +163,8 @@ async function readBody(req: Request): Promise<Body | "too_large" | null> {
   return body as Body;
 }
 
-/** The trimmed workspace name, or null when it is not 1 to 80 characters of text. */
-function workspaceName(v: unknown): string | null {
-  if (typeof v !== "string") return null;
-  const name = v.trim();
-  if (name.length < 1 || name.length > MAX_WORKSPACE_CHARS || hasHidden(name)) return null;
-  return name;
-}
+/** The trimmed workspace name, or null when it is not 1 to 80 characters of text (src/workspace-name.ts). */
+const workspaceName = parseWorkspaceName;
 
 /** The trimmed email, or null unless it has one @ with text on both sides, no spaces and at most 254 characters. */
 function ownerEmail(v: unknown): string | null {

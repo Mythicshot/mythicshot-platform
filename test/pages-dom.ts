@@ -61,6 +61,10 @@ export class FakeElement {
     Object.defineProperty(this.style, "setProperty", { enumerable: false, value: (name: string, value: string) => void (this.style[String(name)] = String(value)) });
   }
 
+  /** The element's parent, as the DOM names it (the script walks up from a field to the question's body). */
+  get parentNode(): FakeElement | null {
+    return this.parent;
+  }
   get id(): string {
     return this.attrs.get("id") ?? "";
   }

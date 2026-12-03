@@ -10,7 +10,18 @@
 // row id has, whole numbers, nulls and short lowercase words) and refuses everything
 // else, so a mistake in a caller fails loudly in its tests instead of putting a secret
 // in the database.
+//
+// Two narrow exceptions take text (NAME_EVENTS): a workspace's name before and after an admin's
+// rename, and an account's username before and after an admin's change, each value held to its own
+// rule and length; and the admin's actions name the admin by username (`actor`, ACTOR_EVENTS), so
+// the record says who acted also after that account is gone. A name is stored as a JSON string, so
+// no quote or backslash in it can end the value; it never holds a control, line break or direction
+// character (the name rules refuse them). Wherever a row is shown it is still text, never markup or
+// a formula: the Admin page sets it as text, a CSV export and the server command make it inert
+// (src/audit-view.ts). The rows of an account outlive its delete: only the audit trim deletes rows.
 import type { Deps, Stmt, Value } from "./ports.ts";
+import { usernameShapeOk } from "./usernames.ts";
+import { parseWorkspaceName } from "./workspace-name.ts";
 
 export const AUDIT_EVENTS = [
   "first_admin",
@@ -112,11 +123,20 @@ export const AUDIT_EVENTS = [
   // owner's id and the workspace's; the detail says why (a mail client's word, `failed`, `no_address`
   // or `limit_site`) and how many items were counted. Never an address.
   "deletion_notice_not_sent",
+  // The admin's edits of one workspace on the Admin page (src/admin-edit.ts), each one row in the batch
+  // of its change, with the admin's username at that moment (`actor`) and the value before and after:
+  // a plan given for free or taken back (`plan`/`plan_was`, `until`/`until_was`), the trial's end
+  // (`ends`/`ends_was`, `returning`), the workspace's name and the account's username (`before`/`after`,
+  // the one place text that is not a word is recorded, each value held to its own rule: NAME_EVENTS).
+  "plan_granted",
+  "trial_end_set",
+  "workspace_renamed",
+  "username_changed",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 
 /** The mails a `mail_not_sent` row names: each one sent after its answer, which told the person it was on its way. */
-export type UnsentMail = "signin_link" | "email_change_link" | "email_change_notice" | "viewer_link" | "signup_link";
+export type UnsentMail = "signin_link" | "email_change_link" | "email_change_notice" | "viewer_link" | "signup_link" | "workspace_renamed_notice" | "username_changed_notice";
 
 /** The line when even the row for a mail that was not sent could not be written. Fixed text. */
 export const MAIL_NOT_RECORDED = "mail: a mail that was not sent could not be recorded either";
@@ -202,6 +222,35 @@ function checkWord(s: unknown): asserts s is string {
  */
 const STORAGE_KEY = /^[um]\/[a-z0-9._\/-]{1,198}$/;
 
+/**
+ * The admin's actions whose detail names the admin by username as it was at that moment (`actor`),
+ * so the record says who acted also once that account is gone. A username of its shape, or null for
+ * an account without one.
+ */
+export const ACTOR_EVENTS: ReadonlySet<string> = new Set(["plan_granted", "trial_end_set", "workspace_renamed", "username_changed", "allowance_set", "account_disabled", "account_enabled"]);
+
+/**
+ * The two events that record text that is not a word, and the rule each value is held to: a
+ * workspace's name before and after a rename (src/workspace-name.ts: 1 to 80 characters, trimmed,
+ * nothing hidden), and an account's username before and after a change (the shape rule of
+ * src/usernames.ts; `before` may be null, an account without one). Nothing else of any event is text.
+ */
+const NAME_EVENTS: Readonly<Record<string, Readonly<Record<string, "workspace" | "username" | "username_or_null">>>> = {
+  workspace_renamed: { before: "workspace", after: "workspace" },
+  username_changed: { before: "username_or_null", after: "username" },
+};
+
+/**
+ * True when `value` may be recorded as a name of this kind: held to its rule, at most its length,
+ * with no part of a secret (as every recorded value), so it can never be more than the name it is.
+ * The rename and the username change refuse a name this refuses before anything changes.
+ */
+export function auditableName(kind: "workspace" | "username" | "username_or_null", value: unknown): boolean {
+  if (value === null) return kind === "username_or_null";
+  if (typeof value !== "string" || SECRET_PREFIX.test(value) || LONG_HEX.test(value)) return false;
+  return kind === "workspace" ? parseWorkspaceName(value) === value : usernameShapeOk(value);
+}
+
 /** The detail as JSON text, or null when there is none. */
 function detailText(detail: unknown, event?: string): string | null {
   if (detail === undefined || detail === null) return null;
@@ -223,6 +272,12 @@ function detailText(detail: unknown, event?: string): string | null {
     } else if (event === "direct_put_unreadable" && key === "storage_key") {
       if (typeof value !== "string" || !STORAGE_KEY.test(value) || SECRET_PREFIX.test(value) || LONG_HEX.test(value)) refuse();
       out[key] = value;
+    } else if (key === "actor" && event !== undefined && ACTOR_EVENTS.has(event)) {
+      if (!auditableName("username", value)) refuse();
+      out[key] = value as string;
+    } else if (event !== undefined && Object.hasOwn(NAME_EVENTS, event) && Object.hasOwn(NAME_EVENTS[event]!, key)) {
+      if (!auditableName(NAME_EVENTS[event]![key]!, value)) refuse();
+      out[key] = value as string;
     } else {
       checkWord(value);
       out[key] = value;

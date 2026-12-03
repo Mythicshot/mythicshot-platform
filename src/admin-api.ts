@@ -27,6 +27,7 @@
 import type { Hono } from "hono";
 import { billingProblems, priceSummary } from "./billing.ts";
 import { billingConfigured } from "./billing-rules.ts";
+import { actorDetail, actorOf, billingRowsOf, planLineOf } from "./admin-edit.ts";
 import { isBeforeContentRemoved } from "./removal-rules.ts";
 import { auditStatement } from "./audit.ts";
 import { requireAuth } from "./auth.ts";
@@ -238,6 +239,15 @@ export function adminRoutes(app: Hono, deps: Deps): void {
       storage_allowance_bytes: r.own,
       terms: r.terms_version === null || r.terms_agreed_at === null ? null : { version: r.terms_version, agreed_at: r.terms_agreed_at, current: r.terms_current === 1 },
     }));
+    // With billing, each workspace's plan line (src/admin-edit.ts): one read more, of the page's workspaces.
+    if (billingConfigured(deps.config) && page.length > 0) {
+      const rows = await billingRowsOf(deps, [...new Set(page.map((r) => r.workspace_id))]);
+      const now = deps.now();
+      for (const a of accounts) {
+        const row = rows.get(a.workspace_id);
+        if (row !== undefined) (a as Record<string, unknown>).plan = planLineOf(row, now);
+      }
+    }
     const last = page[page.length - 1];
     return json(200, { accounts, next: rows.length > ADMIN_PAGE ? encodeAccountCursor(last.created_at, last.id) : null, current_terms: current === null ? null : { version: current.version_label } });
   });
@@ -256,6 +266,7 @@ export function adminRoutes(app: Hono, deps: Deps): void {
     // requireAuth with admin passes only a session; without one there is nobody to record.
     if (auth.session === undefined) return notFound();
     const adminId = auth.session.userId;
+    const actor = await actorOf(deps, adminId);
 
     const raw = await readCapped(c.req.raw, MAX_BODY_BYTES);
     if (raw === "too_large") return apiError(400, "bad_request", NEEDS_BODY);
@@ -291,7 +302,7 @@ export function adminRoutes(app: Hono, deps: Deps): void {
             sql: "UPDATE workspace SET storage_allowance_bytes = ?, name = CASE WHEN storage_allowance_bytes IS ? THEN name ELSE NULL END WHERE id = ?",
             params: [wanted, old, id],
           },
-          auditStatement(deps, { event: "allowance_set", userId: adminId, workspaceId: id, subject: id, detail: { old_bytes: old, new_bytes: wanted } }, { onlyAfterOneChange: true }),
+          auditStatement(deps, { event: "allowance_set", userId: adminId, workspaceId: id, subject: id, detail: { old_bytes: old, new_bytes: wanted, ...actorDetail(actor, "allowance_set") } }, { onlyAfterOneChange: true }),
         ]);
         break;
       } catch (err) {

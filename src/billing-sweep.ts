@@ -58,7 +58,7 @@ import { beforeKeptToo, discardKeptStatements } from "./kept.ts";
 import { exportInProgress, exportStreaming } from "./export.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { auditStatement } from "./audit.ts";
-import { BILLING_COLUMNS_SQL, PAID_COLUMNS_SQL, billingColumnsSql, trialEndToo, trialUsedBefore, DAY, LAPSED_STATUSES, LIVE_STATUSES, PLANS, REMOVAL_MS, WORKSPACE_IS_ADMIN_SQL, trialEndSql, billingConfigured, isFinal, isLive, offerOf, type BillingRow } from "./billing-rules.ts";
+import { BILLING_COLUMNS_SQL, PAID_COLUMNS_SQL, billingColumnsSql, freePlanEndedAtOf, grantSql, grantedPlanToo, trialEndToo, type WithEnd, trialUsedBefore, DAY, LAPSED_STATUSES, LIVE_STATUSES, PLANS, REMOVAL_MS, WORKSPACE_IS_ADMIN_SQL, trialEndSql, billingConfigured, isFinal, isLive, offerOf, type BillingRow } from "./billing-rules.ts";
 import { isBeforePaid, lookupForm, pricesOf } from "./billing-prices.ts";
 import { checkoutBeforeRemoval, prepareDeletion, recheckPrice, repairPaidCheckout, subscriptionBeforeRemoval } from "./billing.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
@@ -185,16 +185,28 @@ type Candidate = BillingRow & { content_removed_at: number | null; site: number;
 
 const quoted = (list: readonly string[]) => list.map((s) => `'${s}'`).join(", ");
 
-/** The stored end of the row's 90 days, for ordering: its subscription's end, or its creation. */
-const endSql = (withEnd: boolean) =>
-  `(CASE WHEN workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])})` +
-  ` THEN coalesce(workspace.subscription_ended_at, workspace.subscription_cancel_at, workspace.subscription_period_end) + ${REMOVAL_MS}` +
-  ` ELSE ${trialEndSql("workspace", withEnd)} END)`;
+/**
+ * The stored end of the row's 90 days, for ordering: its subscription's end, or its creation. With
+ * migration 0050 (`withEnd` true), a plan given for free that ended counts as clockOf counts it: the
+ * later of its end and the trial's, then the 90 days (endedAtOf, src/billing-rules.ts).
+ */
+const endSql = (withEnd: WithEnd) => {
+  const subEnd = "coalesce(workspace.subscription_ended_at, workspace.subscription_cancel_at, workspace.subscription_period_end)";
+  if (withEnd !== true) return `(CASE WHEN workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])})` + ` THEN ${subEnd} + ${REMOVAL_MS}` + ` ELSE ${trialEndSql("workspace", withEnd)} END)`;
+  const g = grantSql("workspace", 0);
+  const grantEnd = `CASE WHEN ${g.given} THEN workspace.granted_until END`;
+  return (
+    `(CASE WHEN workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])})` +
+    ` THEN CASE WHEN ${grantEnd} IS NULL THEN ${subEnd} WHEN ${subEnd} IS NULL THEN ${grantEnd} ELSE max(${subEnd}, ${grantEnd}) END + ${REMOVAL_MS}` +
+    ` WHEN ${g.given} THEN max(workspace.granted_until, ${g.trialEnd}) + ${REMOVAL_MS}` +
+    ` ELSE ${trialEndSql("workspace", withEnd)} END)`
+  );
+};
 
 /** The stored end of a subscription the workspace had, for the mark's test (contentRemovedOf). */
 const ENDED_SQL = "coalesce(workspace.subscription_ended_at, workspace.subscription_cancel_at, workspace.subscription_period_end)";
-/** The condition that the workspace's mark of migration 0047 counts (contentRemovedOf). */
-const MARKED_SQL = CONTENT_REMOVED_SQL("workspace");
+/** The condition that the workspace's mark of migration 0047 counts (contentRemovedOf); with 0050, a plan given since too. */
+const markedSql = (withEnd: WithEnd) => CONTENT_REMOVED_SQL("workspace", withEnd);
 
 /**
  * The workspaces whose content was removed and that the sweep will never remove (8th review point): the
@@ -203,8 +215,8 @@ const MARKED_SQL = CONTENT_REMOVED_SQL("workspace");
  * active account that is not an admin: disabled by an admin). Counted for the summary and the digest;
  * their ids only in a dry run.
  */
-const KEPT_OFF_CLOCK_SQL =
-  `FROM workspace WHERE ${MARKED_SQL} AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)` +
+const keptOffClockSql = (withEnd: WithEnd) =>
+  `FROM workspace WHERE ${markedSql(withEnd)} AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)` +
   ` AND (workspace.storage_allowance_bytes IS NOT NULL OR workspace.billing_trial = 0 OR ${WORKSPACE_IS_ADMIN_SQL}` +
   " OR EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id)" +
   ` OR NOT (${ONE_ACCOUNT_SQL("workspace.id")})` +
@@ -212,21 +224,23 @@ const KEPT_OFF_CLOCK_SQL =
 /** The most ids of those a dry run lists. */
 const KEPT_IDS_LISTED = 50;
 /** The end of the clock the row is on: the dormant account's 730 days from its mark, or the content's 90 days. */
-const clockEndSql = (withEnd: boolean) => `(CASE WHEN ${MARKED_SQL} THEN workspace.content_removed_at + ${DORMANT_MS} ELSE ${endSql(withEnd)} END)`;
+const clockEndSql = (withEnd: WithEnd) => `(CASE WHEN ${markedSql(withEnd)} THEN workspace.content_removed_at + ${DORMANT_MS} ELSE ${endSql(withEnd)} END)`;
 
 /**
  * The workspaces whose clock may have a warning or a removal due: the content's by `?` (now and 31
  * days), a dormant account's by `?` (now and 366 days), after (`?` end, `?` id), those whose clock ends
  * first first, so the mail cap sends to the longest due. Only on a database at 0047 or later.
  */
-const candidatesSql = (withEnd: boolean) =>
+const candidatesSql = (withEnd: WithEnd, now: number) =>
   `SELECT workspace.id AS id, ${clockEndSql(withEnd)} AS ends FROM workspace WHERE workspace.billing_trial = 1 AND workspace.storage_allowance_bytes IS NULL` +
   ` AND (workspace.subscription_status IS NULL OR workspace.subscription_status NOT IN (${quoted([...LIVE_STATUSES])}))` +
+  // With migration 0050: never a workspace whose plan given for free lasts (it is on no clock).
+  (withEnd === true ? ` AND NOT coalesce(${grantSql("workspace", Math.floor(now)).active}, 0)` : "") +
   ` AND NOT ${WORKSPACE_IS_ADMIN_SQL}` +
   " AND NOT EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id)" +
   " AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)" +
   ` AND ${ONE_ACCOUNT_SQL("workspace.id")}` +
-  ` AND ${clockEndSql(withEnd)} <= (CASE WHEN ${MARKED_SQL} THEN ? ELSE ? END) AND (${clockEndSql(withEnd)} > ? OR (${clockEndSql(withEnd)} = ? AND workspace.id > ?)) ORDER BY ends, workspace.id LIMIT ${PAGE}`;
+  ` AND ${clockEndSql(withEnd)} <= (CASE WHEN ${markedSql(withEnd)} THEN ? ELSE ? END) AND (${clockEndSql(withEnd)} > ? OR (${clockEndSql(withEnd)} = ? AND workspace.id > ?)) ORDER BY ends, workspace.id LIMIT ${PAGE}`;
 
 /**
  * Clears the marks that no longer count (the workspace subscribed since: its subscription is live, or
@@ -234,13 +248,20 @@ const candidatesSql = (withEnd: boolean) =>
  * stops the dormant clock at once (contentRemovedOf), and this clears what it left.
  */
 const STALE_MARK_SQL = `workspace.content_removed_at IS NOT NULL AND (coalesce(workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0) OR (coalesce(workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(${ENDED_SQL} > workspace.content_removed_at, 0)))`;
+/** With migration 0050 also a plan given for free since the mark (one with no end, or an end after it), as contentRemovedOf reads it. */
+const STALE_MARK_GRANT_SQL = `workspace.content_removed_at IS NOT NULL AND (coalesce(workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0) OR (coalesce(workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(${ENDED_SQL} > workspace.content_removed_at, 0)) OR coalesce(${grantSql("workspace", 0).given} AND (workspace.granted_until IS NULL OR workspace.granted_until > workspace.content_removed_at), 0))`;
 export const CLEAR_STALE_MARKS: { sql: string; params: [] }[] = [
   { sql: `DELETE FROM dormant_warning WHERE workspace_id IN (SELECT workspace.id FROM workspace WHERE ${STALE_MARK_SQL})`, params: [] },
   { sql: `UPDATE workspace SET content_removed_at = NULL WHERE ${STALE_MARK_SQL}`, params: [] },
 ];
+/** CLEAR_STALE_MARKS with migration 0050's plans given for free; on a database before it, CLEAR_STALE_MARKS (grantedPlanToo). */
+export const CLEAR_STALE_MARKS_GRANT: { sql: string; params: [] }[] = [
+  { sql: `DELETE FROM dormant_warning WHERE workspace_id IN (SELECT workspace.id FROM workspace WHERE ${STALE_MARK_GRANT_SQL})`, params: [] },
+  { sql: `UPDATE workspace SET content_removed_at = NULL WHERE ${STALE_MARK_GRANT_SQL}`, params: [] },
+];
 
 /** Everything the sweep reads of one workspace, in one call: its billing row, its oldest account, and its warnings. */
-const candidateSql = (config: Config, withEnd: boolean) =>
+const candidateSql = (config: Config, withEnd: WithEnd) =>
   `SELECT ${billingColumnsSql(config, withEnd)}, EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id) AS site,` +
   " EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id) AS removing," +
   ` CASE WHEN ou.id IS NOT NULL AND ${aloneIn("workspace.id", "ou.id")} THEN 1 ELSE 0 END AS alone,` +
@@ -264,7 +285,7 @@ export const OVERDUE_CHECKED = 5;
 export async function overdueRemovalCounts(deps: Deps, marginMs: number): Promise<{ content: number; account: number; more: boolean }> {
   const now = deps.now();
   const cut = now - marginMs;
-  const page = await trialEndToo((withEnd) => deps.db.all<{ id: string; ends: number }>(candidatesSql(withEnd), [cut, cut, Number.MIN_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, ""]));
+  const page = await trialEndToo((withEnd) => deps.db.all<{ id: string; ends: number }>(candidatesSql(withEnd, now), [cut, cut, Number.MIN_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, ""]));
   let content = 0;
   let account = 0;
   for (const { id } of page.slice(0, OVERDUE_CHECKED)) {
@@ -448,11 +469,12 @@ async function sweepUnderLock(
     s.beforeMigration = true;
     return;
   }
-  if (!s.dryRun) await deps.db.batch(CLEAR_STALE_MARKS);
+  // With migration 0050 a plan given for free since a mark clears it too; on a database before it, as before (grantedPlanToo).
+  if (!s.dryRun) await grantedPlanToo((grant) => deps.db.batch(grant ? CLEAR_STALE_MARKS_GRANT : CLEAR_STALE_MARKS));
   // The accounts kept that the sweep will never remove: counted (one read), and listed in a dry run (one more).
   if (!room(3)) return void stop(s);
-  s.keptOffClock = (await deps.db.first<{ n: number }>(`SELECT count(*) AS n ${KEPT_OFF_CLOCK_SQL}`))?.n ?? 0;
-  if (s.dryRun && s.keptOffClock > 0) s.keptOffClockIds = (await deps.db.all<{ id: string }>(`SELECT workspace.id AS id ${KEPT_OFF_CLOCK_SQL} ORDER BY workspace.id LIMIT ${KEPT_IDS_LISTED}`)).map((r) => r.id);
+  s.keptOffClock = await grantedPlanToo(async (grant) => (await deps.db.first<{ n: number }>(`SELECT count(*) AS n ${keptOffClockSql(grant)}`))?.n ?? 0);
+  if (s.dryRun && s.keptOffClock > 0) s.keptOffClockIds = await grantedPlanToo(async (grant) => (await deps.db.all<{ id: string }>(`SELECT workspace.id AS id ${keptOffClockSql(grant)} ORDER BY workspace.id LIMIT ${KEPT_IDS_LISTED}`)).map((r) => r.id));
 
   // The sweep's own removals that are not finished nor stopped: continued before anything else.
   const open = await deps.db.all<{ user_id: string; workspace_id: string }>(
@@ -486,7 +508,7 @@ async function sweepUnderLock(
   for (;;) {
     if (!room(1)) return void stop(s);
     // A database before 0044 has no trial end of its own: the query of before (trialEndToo).
-    const page = await trialEndToo((withEnd) => deps.db.all<{ id: string; ends: number }>(candidatesSql(withEnd), [deps.now() + 366 * DAY, deps.now() + 31 * DAY, afterEnd, afterEnd, afterId]));
+    const page = await trialEndToo((withEnd) => deps.db.all<{ id: string; ends: number }>(candidatesSql(withEnd, deps.now()), [deps.now() + 366 * DAY, deps.now() + 31 * DAY, afterEnd, afterEnd, afterId]));
     for (const { id, ends } of page) {
       afterEnd = ends;
       afterId = id;
@@ -649,7 +671,7 @@ async function sendWarning(deps: Deps, s: SweepSummary, c: Candidate, clock: Clo
   const dormant = clock.kind === "dormant";
   const mail = dormant
     ? dormantMail(c.email, { stage: due.stage as DormantStage, removalAt: due.namedAt, contentRemovedAt: clock.from }, origin, offer)
-    : warningMail(c.email, { kind: clock.kind as "trial" | "ended", stage: due.stage as WarningStage, removalAt: due.namedAt, endedAt: clock.kind === "ended" ? clock.started : null, trialUsed: clock.kind === "trial" && trialUsedBefore(c) }, origin, offer);
+    : warningMail(c.email, { kind: clock.kind as "trial" | "ended", stage: due.stage as WarningStage, removalAt: due.namedAt, endedAt: clock.kind === "ended" ? clock.started : null, trialUsed: clock.kind === "trial" && trialUsedBefore(c), ...(clock.kind === "ended" && freePlanEndedAtOf(c, deps.now()) !== null ? { freePlanEndedAt: freePlanEndedAtOf(c, deps.now()) } : {}) }, origin, offer);
   if (s.dryRun) {
     s.mailsWouldSend += 1;
     s.wouldWarn.push(`${c.id} (${dormant ? "account" : "content"}, ${due.stage} days before)`);
@@ -741,6 +763,8 @@ async function startRemovalAt(deps: Deps, c: Candidate, clock: Clock, k: boolean
   const ws = c.id;
   const uid = c.user_id!;
   const now = deps.now();
+  // The candidate was read with migration 0050's columns: the start holds them as read, too.
+  const granted = "granted_plan" in c;
   const counts = await deps.db.first<{ files: number; tours: number; items: number }>(
     `SELECT (${filesSql(k)}) AS files, (SELECT count(*) FROM tour WHERE workspace_id = ?) AS tours, (SELECT count(*) FROM media WHERE workspace_id = ?) AS items`,
     [...filesParams(ws, k), ws, ws],
@@ -752,12 +776,15 @@ async function startRemovalAt(deps: Deps, c: Candidate, clock: Clock, k: boolean
           "UPDATE user SET status = 'disabled' WHERE id = ? AND status = 'active' AND is_admin = 0 AND email = ?" +
           " AND EXISTS (SELECT 1 FROM workspace w WHERE w.id = ? AND w.billing_trial = 1 AND w.storage_allowance_bytes IS NULL AND w.checkout_session_id IS NULL" +
           " AND w.subscription_status IS ? AND w.stripe_subscription_id IS ? AND w.stripe_customer_id IS ? AND w.subscription_ended_at IS ? AND w.created_at = ?" +
-          " AND w.subscription_period_end IS ? AND w.subscription_cancel_at IS ? AND w.content_removed_at IS ?)" +
+          " AND w.subscription_period_end IS ? AND w.subscription_cancel_at IS ? AND w.content_removed_at IS ?" +
+          // With migration 0050 read: no plan given for free since the read (the clock held for what was read).
+          (granted ? " AND w.granted_plan IS ? AND w.granted_until IS ?" : "") +
+          ")" +
           " AND NOT EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = ?)" +
           " AND NOT EXISTS (SELECT 1 FROM stripe_checkout k WHERE k.workspace_id = ? AND k.expires_at > ?)" +
           " AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.user_id = ? OR r.workspace_id = ?)" +
           ` AND ${aloneIn("?", "user.id")}`,
-        params: [uid, c.email, ws, c.status, c.subscription, c.customer, c.ended_at, c.created_at, c.period_end, c.cancel_at, c.content_removed_at, ws, ws, now - CLOCK_SKEW_MS, uid, ws, ws, ws],
+        params: [uid, c.email, ws, c.status, c.subscription, c.customer, c.ended_at, c.created_at, c.period_end, c.cancel_at, c.content_removed_at, ...(granted ? [c.granted_plan ?? null, c.granted_until ?? null] : []), ws, ws, now - CLOCK_SKEW_MS, uid, ws, ws, ws],
       },
       auditStatement(deps, { event: "account_disabled", workspaceId: ws, subject: uid, detail: { by: "billing_sweep" } }, { onlyAfterOneChange: true }),
       { sql: "UPDATE session SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", params: [now, uid] },

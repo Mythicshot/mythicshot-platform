@@ -33,6 +33,7 @@ import type { Hono } from "hono";
 import { prepareDeletion } from "./billing.ts";
 import { SWEEP_ACTOR, isBeforeContentRemoved } from "./removal-rules.ts";
 import { auditStatement } from "./audit.ts";
+import { actorDetail, actorOf } from "./admin-edit.ts";
 import { requireAuth } from "./auth.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { apiError, json, noContent, readCapped } from "./http.ts";
@@ -527,7 +528,7 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
         try {
           await deps.db.batch([
             { sql: "UPDATE account_removal SET reenable = 0 WHERE user_id = ? AND keeps_account = 1 AND reenable = 1", params: [id] },
-            auditStatement(deps, { event: "account_disabled", userId: adminId, workspaceId: t.workspace_id, subject: id }, { onlyAfterOneChange: true }),
+            auditStatement(deps, { event: "account_disabled", userId: adminId, workspaceId: t.workspace_id, subject: id, detail: actorDetail(await actorOf(deps, adminId), "account_disabled") }, { onlyAfterOneChange: true }),
           ]);
         } catch (err) {
           // Finished or disabled by another request a moment before.
@@ -539,6 +540,7 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     if (t.status === "disabled") return noContent();
     if (t.is_admin === 1 && t.other_admins === 0) return lastAdmin();
     const now = deps.now();
+    const actor = await actorOf(deps, adminId);
     try {
       await deps.db.batch([
         {
@@ -546,7 +548,7 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
                  WHERE id = ? AND status = 'active'`,
           params: [id],
         },
-        auditStatement(deps, { event: "account_disabled", userId: adminId, workspaceId: t.workspace_id, subject: id }, { onlyAfterOneChange: true }),
+        auditStatement(deps, { event: "account_disabled", userId: adminId, workspaceId: t.workspace_id, subject: id, detail: actorDetail(actor, "account_disabled") }, { onlyAfterOneChange: true }),
         { sql: "UPDATE session SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", params: [now, id] },
         { sql: "UPDATE signin_code SET used_at = ? WHERE user_id = ? AND used_at IS NULL", params: [now, id] },
         { sql: "UPDATE email_change SET used_at = ? WHERE user_id = ? AND used_at IS NULL", params: [now, id] },
@@ -585,10 +587,11 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     if (t === null) return notFound();
     if (t.removing === 1) return (await keptRemovalOf(deps, id)) !== null ? removingContent() : deleting();
     if (t.status === "active") return noContent();
+    const actor = await actorOf(deps, adminId);
     try {
       await deps.db.batch([
         { sql: "UPDATE user SET status = 'active' WHERE id = ? AND status = 'disabled' AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.user_id = ?)", params: [id, id] },
-        auditStatement(deps, { event: "account_enabled", userId: adminId, workspaceId: t.workspace_id, subject: id }, { onlyAfterOneChange: true }),
+        auditStatement(deps, { event: "account_enabled", userId: adminId, workspaceId: t.workspace_id, subject: id, detail: actorDetail(actor, "account_enabled") }, { onlyAfterOneChange: true }),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err)) throw err;
