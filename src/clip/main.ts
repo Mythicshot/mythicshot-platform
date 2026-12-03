@@ -277,7 +277,8 @@ async function load(): Promise<void> {
   if (reloaded) say(TEXT.reloaded, undefined, true);
   loads++;
   render();
-  // Said last, so no other line takes its place.
+  // Said after load's own lines. A caller that says a line of its own after load (a replace read back)
+  // says this one instead when the clip did not open (info is then null).
   if (!opened) stopped();
 }
 
@@ -743,7 +744,9 @@ async function make(mode: "replace" | "new"): Promise<void> {
       }
       if (loads > before) {
         render();
-        say(TEXT.replaced, undefined, true);
+        // Read back, but the worker did not open it: the line that the browser stopped, with its Start again, stays.
+        if (info === null) stopped();
+        else say(TEXT.replaced, undefined, true);
       } else {
         // Nothing more may be saved or edited from the old clip, which no longer matches the site.
         stale = true;

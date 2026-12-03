@@ -315,6 +315,30 @@ describe("the clip editor's script against a stand-in page", () => {
     expect(p.lastWorker().got.map((m) => m.type)).toEqual(["probe", "open"]);
   });
 
+  it("a replace whose read-back the worker does not open keeps the stopped line and its Start again, which opens the clip read back", async () => {
+    const p = page({
+      hangs: () => false,
+      api: (method, path) => {
+        if (method === "POST" && path.endsWith("/replace")) return { status: 201, data: { id: `med_${"f".repeat(24)}` }, retryAfter: null };
+        if (method === "PUT") return { status: 204, data: null, retryAfter: null };
+        if (method === "POST" && path.endsWith("/commit")) return { status: 200, data: { id: ID, last_replace: `med_${"f".repeat(24)}` }, retryAfter: null };
+        return null;
+      },
+    });
+    await settle();
+    p.$("ce-replace").click();
+    await settle();
+    // The worker opens nothing more: the read-back's open gets no answer.
+    p.lastWorker().silent = 1;
+    p.lastWorker().say({ type: "made", mp4: new ArrayBuffer(100), preview: new ArrayBuffer(10), width: 640, height: 360, durationMs: 1000 });
+    await pastWait();
+    expect(p.calls.api.filter((c) => c.endsWith("/commit")).length).toBe(1);
+    expect([p.$("ce-message").textContent, p.$("ce-replace").disabled]).toEqual([MAKE_FAILED.codec, true]);
+    startAgain(p)!.click();
+    await pastWait();
+    expect([p.$("ce-message").textContent, p.$("ce-replace").disabled]).toEqual(["", false]);
+  });
+
   it("a worker that stops while making, whose fresh worker opens the clip, has a Start again that makes it again", async () => {
     const p = page();
     await settle();
