@@ -268,12 +268,19 @@ describe("the image editor's Save: replacing the image's file", () => {
     expect([wrong.commit.status, wrong.commit.json?.error]).toEqual([409, "changed"]);
     // Without the field a commit is as before (existing API clients: other fields, or a body that is no JSON object, are ignored),
     // and a malformed if_last_replace is refused before anything changes.
+    // Each body goes to a replace with no part sent yet, so every one gets the same fixed answer and none swaps the file.
+    const empty = await asPage(deps, sa, "POST", `/api/v1/media/${mine.id}/replace`, { content_type: "image/png", bytes: 1000, width: 800, height: 500, stamped: false });
+    expect(empty.status, empty.text).toBe(201);
     for (const body of ["not json", "[1]", JSON.stringify({ access: "public" }), "x".repeat(70_000)]) {
-      const r = await send(deps, "POST", `/api/v1/media/${wrong.rid}/commit`, { headers: { ...page(sa), "content-type": "application/json" }, body });
-      expect(r.status, body.slice(0, 20)).not.toBe(400);
-      expect(r.status, body.slice(0, 20)).not.toBe(413);
-      if (r.status === 200) break;
+      const r = await send(deps, "POST", `/api/v1/media/${empty.json.id}/commit`, { headers: { ...page(sa), "content-type": "application/json" }, body });
+      expect([r.status, r.json?.error], body.slice(0, 20)).toEqual([409, "incomplete"]);
     }
+    // A body that names if_last_replace but cannot be read is refused: the precondition is never dropped silently.
+    for (const body of ['{"if_last_replace":', '["if_last_replace"]', '"if_last_replace"', JSON.stringify({ if_last_replace: first.rid, pad: "x".repeat(70_000) })]) {
+      const r = await send(deps, "POST", `/api/v1/media/${empty.json.id}/commit`, { headers: { ...page(sa), "content-type": "application/json" }, body });
+      expect([r.status, r.json?.error], body.slice(0, 20)).toEqual([400, "bad_request"]);
+    }
+    expect((await asPage(deps, sa, "DELETE", `/api/v1/media/${empty.json.id}`)).status).toBe(204);
     const bad = await asPage(deps, sa, "POST", `/api/v1/media/${wrong.rid}/commit`, { if_last_replace: "nonsense" });
     expect([bad.status, bad.json?.error]).toEqual([400, "bad_request"]);
     const plain = await asPage(deps, sa, "POST", `/api/v1/media/${wrong.rid}/commit`);

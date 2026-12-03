@@ -1118,22 +1118,100 @@ const changedSince = () => apiError(409, "changed", "the item's file was replace
 /** How much of a commit's body is read for if_last_replace: far more than it needs. */
 const COMMIT_BODY_READ = 65_536;
 
+/** The name of the commit's one field, as its bytes, to find in a body that cannot be read as JSON. */
+const PRECONDITION_NAME = new TextEncoder().encode("if_last_replace");
+
+/** Whether `bytes` holds `name` (byte for byte). */
+function holds(bytes: Uint8Array, name: Uint8Array): boolean {
+  outer: for (let i = 0; i + name.length <= bytes.length; i++) {
+    for (let k = 0; k < name.length; k++) if (bytes[i + k] !== name[k]) continue outer;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * The body of a commit, up to COMMIT_BODY_READ bytes; past that, only whether the rest names
+ * if_last_replace (read to its end in small pieces, nothing of it kept but the last few bytes).
+ */
+async function readCommitBytes(req: Request): Promise<{ raw: Uint8Array } | { over: true; names: boolean }> {
+  if (req.body === null) return { raw: new Uint8Array(0) };
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let tail = new Uint8Array(0);
+  let over = false;
+  let names = false;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!over) {
+      total += value.byteLength;
+      if (total <= COMMIT_BODY_READ) {
+        chunks.push(value);
+        continue;
+      }
+      over = true;
+      // What was kept so far is searched with this piece.
+      const all = new Uint8Array(total);
+      let at = 0;
+      for (const c of [...chunks, value]) {
+        all.set(c, at);
+        at += c.byteLength;
+      }
+      chunks.length = 0;
+      names = holds(all, PRECONDITION_NAME);
+      tail = all.slice(Math.max(0, all.length - PRECONDITION_NAME.length + 1));
+    } else if (!names) {
+      const joined = new Uint8Array(tail.length + value.byteLength);
+      joined.set(tail);
+      joined.set(value, tail.length);
+      names = holds(joined, PRECONDITION_NAME);
+      tail = joined.slice(Math.max(0, joined.length - PRECONDITION_NAME.length + 1));
+    }
+    if (names) {
+      await reader.cancel().catch(() => {});
+      break;
+    }
+  }
+  if (over) return { over: true, names };
+  const raw = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    raw.set(c, at);
+    at += c.byteLength;
+  }
+  return { raw };
+}
+
+const UNREADABLE_PRECONDITION = "the body names if_last_replace but is not a JSON object of at most 65536 bytes; send {\"if_last_replace\": <the item's last_replace or null>}";
+
 /**
  * The body of a commit, read only for its optional if_last_replace. Before it the commit read no body
- * at all, so everything else is ignored as it always was: an empty body, one that is no JSON object,
- * any other field, and a body longer than COMMIT_BODY_READ (no client sends one; it is not read). Only
- * if_last_replace, when present, is checked: a replace's id or null, else 400.
+ * at all, so a body that does not name that field is ignored as it always was: an empty body, one that
+ * is no JSON object, any other field, a body of any length. A body that names it is honoured or
+ * refused, never dropped: if_last_replace must be a replace's id or null, in a JSON object of at most
+ * COMMIT_BODY_READ bytes, else 400 before anything changes. "Names" is the field's name in the body as
+ * sent (in a body read as JSON, after its escapes).
  */
 async function readCommitBody(req: Request): Promise<CommitPrecondition | Response> {
-  const raw = await readCapped(req, COMMIT_BODY_READ);
-  if (raw === "too_large" || raw.byteLength === 0) return { given: false };
+  const read = await readCommitBytes(req);
+  if ("over" in read) return read.names ? apiError(400, "bad_request", UNREADABLE_PRECONDITION) : { given: false };
+  const raw = read.raw;
+  if (raw.byteLength === 0) return { given: false };
   let body: unknown;
   try {
     body = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(raw));
   } catch {
-    return { given: false };
+    // Not JSON: refused when it names the field anyway, escaped or not.
+    const text = new TextDecoder("utf-8").decode(raw).replace(/\\u([0-9a-fA-F]{4})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+    return holds(raw, PRECONDITION_NAME) || text.includes("if_last_replace") ? apiError(400, "bad_request", UNREADABLE_PRECONDITION) : { given: false };
   }
-  if (body === null || typeof body !== "object" || Array.isArray(body) || !Object.hasOwn(body, "if_last_replace")) return { given: false };
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    // A JSON value that is no object but names the field (a string or a list holding it) is refused too.
+    return JSON.stringify(body).includes("if_last_replace") ? apiError(400, "bad_request", UNREADABLE_PRECONDITION) : { given: false };
+  }
+  if (!Object.hasOwn(body, "if_last_replace")) return { given: false };
   const v = (body as { if_last_replace: unknown }).if_last_replace;
   if (v !== null && (typeof v !== "string" || !ITEM_ID.test(v))) return apiError(400, "bad_request", "if_last_replace must be the item's last_replace as read (a replace's id) or null");
   return { given: true, lastReplace: v };
