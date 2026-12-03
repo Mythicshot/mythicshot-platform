@@ -57,6 +57,9 @@ describe("the image editor's build", () => {
     expect(js.startsWith('"use strict";(()=>{') || js.startsWith("(()=>{")).toBe(true);
     // The one use of the browser's storage: the remembered tool styles (src/image/remember.ts).
     expect([...js.matchAll(/localStorage/g)].length).toBe(1);
+    // One read and one write of it, nothing else of the storage.
+    expect([[...js.matchAll(/\bgetItem\(/g)].length, [...js.matchAll(/\bsetItem\(/g)].length]).toEqual([1, 1]);
+    expect(js).not.toMatch(/\bremoveItem\(/);
     expect(js.replace("window.localStorage", "")).not.toMatch(/importScripts|new Function|\beval\(|WebAssembly|XMLHttpRequest|indexedDB|localStorage|sessionStorage|innerHTML/);
   }, 60_000);
 

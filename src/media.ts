@@ -1179,14 +1179,15 @@ export async function readCommitBytes(req: Request): Promise<{ raw: Uint8Array }
   return { over: true, names: holds(extra, PRECONDITION_NAME) };
 }
 
-const UNREADABLE_PRECONDITION = "the body names if_last_replace within its first 65536 bytes but is not a JSON object of at most 65536 bytes; send {\"if_last_replace\": <the item's last_replace or null>}";
+const UNREADABLE_PRECONDITION = "the body names if_last_replace (in a body over 65536 bytes, starting within its first 65536) but is not a JSON object of at most 65536 bytes; send {\"if_last_replace\": <the item's last_replace or null>}";
 
 /**
  * The body of a commit, read only for its optional if_last_replace. Before it the commit read no body
  * at all, so a body that does not name that field is ignored as it always was: an empty body, one that
- * is no JSON object, any other field. Only the first COMMIT_BODY_READ bytes are looked at: a longer body
- * that names the field there is refused, one that does not is ignored (what lies past the cap is never
- * read). A body that names it is honoured or refused, never dropped: if_last_replace must be a replace's
+ * is no JSON object, any other field, a nested key of that name in a JSON object. Of a longer body only
+ * the first COMMIT_BODY_READ bytes are looked at, and the few that finish a name starting in them: the
+ * name written as is starting there is refused; otherwise (escaped, or later) the body is ignored, and
+ * what lies past the cap is never read. A body that names it is honoured or refused, never dropped: if_last_replace must be a replace's
  * id or null, in a JSON object of at most COMMIT_BODY_READ bytes, else 400 before anything changes.
  * "Names" is the field's name in the body as sent (in a body read as JSON, after its escapes).
  */

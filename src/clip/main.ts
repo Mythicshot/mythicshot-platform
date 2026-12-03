@@ -277,8 +277,8 @@ async function load(): Promise<void> {
   if (reloaded) say(TEXT.reloaded, undefined, true);
   loads++;
   render();
-  // Said after load's own lines. A caller that says a line of its own after load (a replace read back)
-  // says this one instead when the clip did not open (info is then null).
+  // Said after load's own lines. A replace read back says its own line instead when the clip did not open
+  // (info is then null): the clip was replaced, so "nothing was changed" would be untrue.
   if (!opened) stopped();
 }
 
@@ -742,13 +742,12 @@ async function make(mode: "replace" | "new"): Promise<void> {
       } finally {
         reloading = false;
       }
-      if (loads > before) {
+      if (loads > before && info !== null) {
         render();
-        // Read back, but the worker did not open it: the line that the browser stopped, with its Start again, stays.
-        if (info === null) stopped();
-        else say(TEXT.replaced, undefined, true);
+        say(TEXT.replaced, undefined, true);
       } else {
-        // Nothing more may be saved or edited from the old clip, which no longer matches the site.
+        // Not read back, or read but not opened by the worker: the site's file was swapped all the same, so the page
+        // says so (never that nothing was changed), and nothing more may be saved or edited from the old clip.
         stale = true;
         render();
         say(TEXT.replacedNotLoaded);

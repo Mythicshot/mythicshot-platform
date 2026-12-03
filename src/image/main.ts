@@ -1142,10 +1142,6 @@ function wire(): void {
   c.addEventListener("lostpointercapture", (e) => {
     if (e.pointerId === pointer && drag !== null) cancelDrag();
   });
-  c.addEventListener("dblclick", (e) => {
-    const it = itemAt(items, toPic(e), HIT_SCREEN / zoom(), env.widthOf);
-    if ((tool === "select" || tool === "text") && hasText(it)) openText(it);
-  });
   const input = $<HTMLTextAreaElement>("ie-text-in");
   input.addEventListener("keydown", (e) => {
     // A key that ends an input method's composition is the composition's own, never the text's Enter.

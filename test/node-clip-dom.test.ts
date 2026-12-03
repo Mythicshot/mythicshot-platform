@@ -27,7 +27,15 @@ class Node0 {
   }
 }
 class El extends Node0 {
-  textContent = "";
+  private text = "";
+  // As in a page: setting the text replaces the element's children.
+  get textContent() {
+    return this.text;
+  }
+  set textContent(v: string) {
+    this.text = v;
+    this.children = [];
+  }
   hidden = false;
   disabled = false;
   value = "";
@@ -315,7 +323,7 @@ describe("the clip editor's script against a stand-in page", () => {
     expect(p.lastWorker().got.map((m) => m.type)).toEqual(["probe", "open"]);
   });
 
-  it("a replace whose read-back the worker does not open keeps the stopped line and its Start again, which opens the clip read back", async () => {
+  it("a replace whose read-back the worker does not open says the clip is replaced but not loaded again, and locks the page: no save or edit from the old clip", async () => {
     const p = page({
       hangs: () => false,
       api: (method, path) => {
@@ -333,10 +341,15 @@ describe("the clip editor's script against a stand-in page", () => {
     p.lastWorker().say({ type: "made", mp4: new ArrayBuffer(100), preview: new ArrayBuffer(10), width: 640, height: 360, durationMs: 1000 });
     await pastWait();
     expect(p.calls.api.filter((c) => c.endsWith("/commit")).length).toBe(1);
-    expect([p.$("ce-message").textContent, p.$("ce-replace").disabled]).toEqual([MAKE_FAILED.codec, true]);
-    startAgain(p)!.click();
+    expect([p.$("ce-message").textContent, p.$("ce-replace").disabled, p.$("ce-save-new").disabled]).toEqual([TEXT.replacedNotLoaded, true, true]);
+    // No Start again (something was replaced), and a forced press makes nothing.
+    expect(startAgain(p)).toBeUndefined();
+    const makes = p.makes().length;
+    p.$("ce-replace").disabled = false;
+    p.$("ce-replace").click();
     await pastWait();
-    expect([p.$("ce-message").textContent, p.$("ce-replace").disabled]).toEqual(["", false]);
+    expect(p.makes().length).toBe(makes);
+    expect(p.calls.api.filter((c) => c.endsWith("/replace")).length).toBe(1);
   });
 
   it("a worker that stops while making, whose fresh worker opens the clip, has a Start again that makes it again", async () => {

@@ -2575,12 +2575,12 @@ function paths(): OpenApiDoc["paths"] {
         parameters: [mediaId],
         requestBody: {
           required: false,
-          description: "Optional. For a replace, if_last_replace: the item's last_replace as it was read before the new file was made (null for an item never replaced), so a file made from an older version never takes the place of a newer one. Other fields are ignored, as is a body that does not name if_last_replace (one that is no JSON object, say). Only the first 65536 bytes are looked at: a longer body is refused when it names if_last_replace within them, and ignored otherwise; nothing past them is read. A body that names it is honoured or refused, never ignored.",
+          description: "Optional. For a replace, if_last_replace: the item's last_replace as it was read before the new file was made (null for an item never replaced), so a file made from an older version never takes the place of a newer one. Other fields are ignored, as is a body that does not name if_last_replace (one that is no JSON object, say). A body that names it is honoured or refused, never ignored. A body of at most 65536 bytes is read whole: in a JSON object only a top-level if_last_replace counts (a nested key of that name is ignored); any other body that holds the name, escaped or not, is refused. Of a longer body only the first 65536 bytes are read, and at most 14 further bytes to finish a name begun in them: it is refused when the name, written as is, starts within those 65536 bytes, and ignored otherwise (a name written with \\u escapes, or starting later, is not seen); nothing more of it is read.",
           content: json(ref("MediaCommitBody")),
         },
         responses: {
           "200": answer("The item is online; for a replace, the item it was finished into, with last_replace.", { oneOf: [ref("MediaCommitted"), ref("MediaReplaceCommitted")] }),
-          "400": refusal("The body names if_last_replace but it cannot be honoured: its value is neither a replace's id nor null, or the body names it within its first 65536 bytes but is not a JSON object of at most 65536 bytes. Nothing changes.", "bad_request"),
+          "400": refusal("The body names if_last_replace but it cannot be honoured: its value is neither a replace's id nor null; or the body is at most 65536 bytes, holds the name and is no JSON object; or the body is longer and the name, written as is, starts within its first 65536 bytes. Nothing changes.", "bad_request"),
           "401": UNAUTHORIZED,
           "404": noMedia(""),
           "409": refusal(
