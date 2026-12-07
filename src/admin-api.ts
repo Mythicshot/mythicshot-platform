@@ -26,8 +26,8 @@
 //   and usageFromRow in src/usage.ts), so the two can never disagree.
 import type { Hono } from "hono";
 import { billingProblems, priceSummary } from "./billing.ts";
-import { billingConfigured } from "./billing-rules.ts";
-import { actorDetail, actorOf, billingRowsOf, planLineOf } from "./admin-edit.ts";
+import { billingColumnsSql, billingConfigured, standingOf, trialEndToo, type BillingRow } from "./billing-rules.ts";
+import { EDIT_REFUSALS, actorDetail, actorOf, billingRowsOf, planLineOf } from "./admin-edit.ts";
 import { isBeforeContentRemoved } from "./removal-rules.ts";
 import { auditStatement } from "./audit.ts";
 import { requireAuth } from "./auth.ts";
@@ -39,10 +39,16 @@ import { allowanceSqlFor, beforeBrandBytes, USAGE_COLUMNS, usageFromRow, usageOf
 
 /** The most accounts one page of the list holds. */
 
-/** The statements that forget a workspace's content-removed mark and its dormant warnings, while no removal of it is recorded. */
-const CLEAR_MARK = (id: string) => [
-  { sql: "DELETE FROM dormant_warning WHERE workspace_id = ? AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = ?)", params: [id, id] },
-  { sql: "UPDATE workspace SET content_removed_at = NULL WHERE id = ? AND content_removed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)", params: [id] },
+/**
+ * The statements that make a workspace a fresh start when an allowance set by hand takes it out of
+ * read-only (rework round 3, E3b): its content-removed mark, its dormant warnings and its content's
+ * warnings. Run only after the allowance itself was written, and only for a workspace with no
+ * subscription on record (one that had one stays read-only whatever the allowance).
+ */
+const FRESH_START = (id: string) => [
+  { sql: "DELETE FROM dormant_warning WHERE workspace_id = ? AND EXISTS (SELECT 1 FROM workspace w WHERE w.id = ? AND w.stripe_subscription_id IS NULL AND w.storage_allowance_bytes IS NOT NULL)", params: [id, id] },
+  { sql: "DELETE FROM billing_warning WHERE workspace_id = ? AND EXISTS (SELECT 1 FROM workspace w WHERE w.id = ? AND w.stripe_subscription_id IS NULL AND w.storage_allowance_bytes IS NOT NULL)", params: [id, id] },
+  { sql: "UPDATE workspace SET content_removed_at = NULL WHERE id = ? AND content_removed_at IS NOT NULL AND stripe_subscription_id IS NULL AND storage_allowance_bytes IS NOT NULL", params: [id] },
 ];
 
 export const ADMIN_PAGE = 100;
@@ -296,14 +302,27 @@ export function adminRoutes(app: Hono, deps: Deps): void {
     // not updated, and then the audit row, which guards the batch, fails it too: the next
     // try reads no workspace and answers 404, so no change that never happened is recorded.
     let changed = true;
+    // A database before migration 0047 has no mark and no dormant warnings: the plain write (E3e), clearing nothing.
+    let freshStart = true;
     for (let attempt = 1; ; attempt++) {
-      const found = await deps.db.first<{ own: number | null }>("SELECT storage_allowance_bytes AS own FROM workspace WHERE id = ?", [id]);
+      const found = await deps.db.first<{ own: number | null; removing: number }>("SELECT storage_allowance_bytes AS own, EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id) AS removing FROM workspace WHERE id = ?", [id]);
       if (found === null) return notFound();
       const old = found.own;
       // The number it has already: nothing is written and no row recorded, as the other edits (rework B5).
       if (old === wanted) {
         changed = false;
         break;
+      }
+      // Never while its delete or content removal is under way, like every other edit (rework round 3, E3a); the write's own guard holds it too.
+      if (found.removing === 1) return apiError(409, "removal_in_progress", EDIT_REFUSALS.removal);
+      // A fresh start only when this edit takes the workspace out of read-only (E3b): an allowance set where there
+      // was none, on a site with billing, on a workspace with no subscription on record that is read-only now
+      // (its trial over, or a free plan ended). Everywhere else it changes the number and clears nothing.
+      let outOfReadOnly = false;
+      if (wanted !== null && old === null && billingConfigured(deps.config)) {
+        const b = await trialEndToo((withEnd) => deps.db.first<BillingRow>(`SELECT ${billingColumnsSql(deps.config, withEnd)} FROM workspace WHERE workspace.id = ?`, [id]));
+        const kind = b === null ? null : standingOf(b, deps.now()).kind;
+        outOfReadOnly = b !== null && b.subscription === null && b.status === null && (kind === "trial_over" || kind === "ended");
       }
       try {
         // The write takes effect only while the workspace still has the number just read,
@@ -312,17 +331,20 @@ export function adminRoutes(app: Hono, deps: Deps): void {
         // and read again.
         await deps.db.batch([
           {
-            sql: "UPDATE workspace SET storage_allowance_bytes = ?, name = CASE WHEN storage_allowance_bytes IS ? THEN name ELSE NULL END WHERE id = ?",
+            sql: "UPDATE workspace SET storage_allowance_bytes = ?, name = CASE WHEN storage_allowance_bytes IS ? THEN name ELSE NULL END WHERE id = ? AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)",
             params: [wanted, old, id],
           },
           auditStatement(deps, { event: "allowance_set", userId: adminId, workspaceId: id, subject: id, detail: { old_bytes: old, new_bytes: wanted, ...actorDetail(actor, "allowance_set") } }, { onlyAfterOneChange: true }),
-          // An allowance set by hand on a workspace whose content was removed takes it out of read-only:
-          // the old mark and its dormant warnings go in the same write (rework round 2, C1), so taking the
-          // allowance off later never brings back a dormant clock that ran from before it.
-          ...(wanted === null ? [] : CLEAR_MARK(id)),
+          // An allowance set on a workspace with no subscription on record takes it out of read-only: a fresh
+          // start in the same write (E3b). Taking one off, or one on a workspace that had a subscription, clears nothing.
+          ...(outOfReadOnly && freshStart ? FRESH_START(id) : []),
         ]);
         break;
       } catch (err) {
+        if (freshStart && isBeforeContentRemoved(err)) {
+          freshStart = false;
+          continue;
+        }
         if (!isNotNullViolation(err) || attempt >= SET_TRIES) throw err;
       }
     }

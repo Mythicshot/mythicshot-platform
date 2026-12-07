@@ -409,8 +409,10 @@ describe("the review's points", () => {
     expect(sweepLines(dry)).toContain("Kept, not on the clock (content removed; the sweep never removes them): 2.");
     const run = await sweep(s);
     expect(run.keptOffClockIds).toEqual([]);
-    expect(sweepLines(run)).toContain("Kept, not on the clock (content removed; the sweep never removes them): 2.");
-    expect(billingCounts(run).kept_off_clock).toBe(2);
+    // B's mark under an allowance with no subscription counts for nothing: the run clears it first (rework round 3, E3d); A stays kept.
+    expect(sweepLines(run)).toContain("Kept, not on the clock (content removed; the sweep never removes them): 1.");
+    expect(billingCounts(run).kept_off_clock).toBe(1);
+    expect(await s.deps.db.first("SELECT content_removed_at AS at FROM workspace WHERE id = ?", [s.b.workspaceId])).toEqual({ at: null });
     expect(await exists(s.deps, s.a.workspaceId)).toBe(true);
   });
 });

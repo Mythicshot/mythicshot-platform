@@ -50,7 +50,7 @@ import { ONE_ACCOUNT_SQL, clockOf, startOfUtcDay } from "./removal-rules.ts";
 import { MAIL_REASONS, afterTheAnswer } from "./signin.ts";
 import { usageOf } from "./usage.ts";
 import { isPlainUsernameTaken, parseUsernameForAdmin } from "./usernames.ts";
-import { parseWorkspaceName, workspaceNameForRecord } from "./workspace-name.ts";
+import { parseWorkspaceName, withoutHidden, workspaceNameForRecord } from "./workspace-name.ts";
 
 const WORKSPACE_ID = /^ws_[0-9a-f]{24}$/;
 const USER_ID = /^usr_[0-9a-f]{24}$/;
@@ -277,11 +277,15 @@ export async function setGrant(deps: Deps, id: string, ask: PlanAsk, actor: Acto
       if (active !== null && active.plan === ask.plan && active.until === ask.until) return { ok: true, line: planLineOf(row, now), changed: false };
       next = { plan: ask.plan, until: ask.until, at: active !== null ? (row.granted_at ?? now) : now };
     }
+    // Giving a plan clears the content's warnings explicitly (rework round 3, E4): warnings sent before it
+    // never count for content made during it, whatever removal day a later clock names.
+    const warnings = ask.plan === null ? 0 : ((await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM billing_warning WHERE workspace_id = ?", [id]))?.n ?? 0);
     const detail = {
       plan: ask.plan ?? "none",
       plan_was: active?.plan ?? "none",
       until: ask.plan === null ? now : ask.until,
       until_was: active?.until ?? null,
+      ...(warnings > 0 ? { warnings_cleared: warnings } : {}),
       ...actorDetail(actor, "plan_granted"),
     };
     try {
@@ -295,6 +299,7 @@ export async function setGrant(deps: Deps, id: string, ask: PlanAsk, actor: Acto
           params: [next.plan, next.until, next.at, id, row.granted_plan ?? null, row.granted_until ?? null, row.granted_at ?? null, row.checkout_session],
         },
         auditStatement(deps, { event: "plan_granted", userId: actor.id, workspaceId: id, subject: id, detail }, { onlyAfterOneChange: true }),
+        ...(ask.plan === null ? [] : [{ sql: "DELETE FROM billing_warning WHERE workspace_id = ?", params: [id] }]),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err) || attempt >= SET_TRIES) throw err;
@@ -344,20 +349,28 @@ export async function setTrialEnd(deps: Deps, id: string, ends: number, actor: A
     if (row.removing === 1) return { ok: false, refusal: "removal_in_progress" };
     const now = deps.now();
     const s = standingOf(row, now);
-    if ((s.kind !== "trial" && s.kind !== "trial_over") || isLive(row.status) || isLapsed(row.status) || grantActive(row, now)) return { ok: false, refusal: "not_on_trial" };
+    // No subscription on record of any status (rework round 3, E2): an incomplete or expired one too has its own way.
+    if ((s.kind !== "trial" && s.kind !== "trial_over") || row.subscription !== null || row.status !== null || grantActive(row, now)) return { ok: false, refusal: "not_on_trial" };
     const was = trialEndOf(row);
     const returning = trialUsedBefore(row);
     if (was === ends) return { ok: true, ends, returning, changed: false };
+    const mark = (await deps.db.first<{ at: number | null }>("SELECT content_removed_at AS at FROM workspace WHERE id = ?", [id]))?.at ?? null;
     try {
       await deps.db.batch([
         {
           sql:
             "UPDATE workspace SET trial_ends_at = ? WHERE id = ? AND trial_ends_at IS ? AND billing_trial = 1 AND storage_allowance_bytes IS NULL" +
-            " AND subscription_status IS ? AND granted_plan IS ? AND granted_until IS ?" +
+            " AND subscription_status IS NULL AND stripe_subscription_id IS NULL AND granted_plan IS ? AND granted_until IS ? AND content_removed_at IS ?" +
             " AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)",
-          params: [ends, id, row.trial_ends ?? null, row.status, row.granted_plan ?? null, row.granted_until ?? null],
+          params: [ends, id, row.trial_ends ?? null, row.granted_plan ?? null, row.granted_until ?? null, mark],
         },
-        auditStatement(deps, { event: "trial_end_set", userId: actor.id, workspaceId: id, subject: id, detail: { ends, ends_was: was, returning: returning ? 1 : 0, ...actorDetail(actor, "trial_end_set") } }, { onlyAfterOneChange: true }),
+        auditStatement(deps, { event: "trial_end_set", userId: actor.id, workspaceId: id, subject: id, detail: { ends, ends_was: was, returning: returning ? 1 : 0, ...(mark !== null ? { mark_cleared: mark } : {}), ...actorDetail(actor, "trial_end_set") } }, { onlyAfterOneChange: true }),
+        // A new trial is a fresh start, explicitly (rework round 3, E1): the content-removed mark, its dormant
+        // warnings and the content's warnings go in this write, and the row above says which mark went. Nothing
+        // later reads the trial's end as a reset.
+        { sql: "DELETE FROM dormant_warning WHERE workspace_id = ?", params: [id] },
+        { sql: "DELETE FROM billing_warning WHERE workspace_id = ?", params: [id] },
+        { sql: "UPDATE workspace SET content_removed_at = NULL WHERE id = ? AND content_removed_at IS NOT NULL", params: [id] },
       ]);
     } catch (err) {
       if (!isNotNullViolation(err) || attempt >= SET_TRIES) throw err;
@@ -413,14 +426,18 @@ export async function renameWorkspace(deps: Deps, id: string, wanted: unknown, a
     // and `before_cleaned` 1 says so; nothing left of it is recorded as null. One the record will not
     // hold because it reads as part of a secret is recorded as null, and `before_withheld` 1 says that
     // (rework round 2, D6): two flags, so the record says truthfully which happened.
+    // Cleaned only when characters inside it were taken out; only trimmed of spaces or cut to the longest a name
+    // can be, `before_shortened` 1 says so, with no mark on the page (rework round 3, F7).
     const kept = workspaceNameForRecord(row.name);
-    const cleaned = kept !== row.name;
+    const stripped = withoutHidden(row.name);
+    const cleaned = stripped !== row.name;
+    const shortened = kept !== null && kept !== stripped;
     const withheld = kept !== null && !auditableName("workspace", kept);
     const before = withheld ? null : kept;
     try {
       await deps.db.batch([
         { sql: "UPDATE workspace SET name = ? WHERE id = ? AND name = ? AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)", params: [name, id, row.name] },
-        auditStatement(deps, { event: "workspace_renamed", userId: actor.id, workspaceId: id, subject: id, detail: { before, ...(cleaned ? { before_cleaned: 1 } : {}), ...(withheld ? { before_withheld: 1 } : {}), after: name, ...actorDetail(actor, "workspace_renamed") } }, { onlyAfterOneChange: true }),
+        auditStatement(deps, { event: "workspace_renamed", userId: actor.id, workspaceId: id, subject: id, detail: { before, ...(cleaned ? { before_cleaned: 1 } : {}), ...(shortened ? { before_shortened: 1 } : {}), ...(withheld ? { before_withheld: 1 } : {}), after: name, ...actorDetail(actor, "workspace_renamed") } }, { onlyAfterOneChange: true }),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err) || attempt >= SET_TRIES) throw err;

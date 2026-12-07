@@ -177,12 +177,13 @@ describe("the rules written twice agree with a granted plan", () => {
       await candidatesAgree(deps, ids, now);
     }
     expect(marked).toBeGreaterThan(0);
-    // A trial end set after the mark (C1) unmarks on both sides: some rows have one, and none of them is marked.
+    // A trial end after the mark is no reset by itself (rework round 3, E1: only the admin's edit clears a mark, explicitly):
+    // the rows with one and no other reason stay marked, on both sides alike.
     const late = await deps.db.all<BillingRow & { content_removed_at: number | null; sql_marked: number }>(
-      `SELECT ${billingColumnsSql(deps.config, true)}, workspace.content_removed_at AS content_removed_at, ${CONTENT_REMOVED_SQL("workspace", true)} AS sql_marked FROM workspace WHERE workspace.trial_ends_at > workspace.content_removed_at`,
+      `SELECT ${billingColumnsSql(deps.config, true)}, workspace.content_removed_at AS content_removed_at, ${CONTENT_REMOVED_SQL("workspace", true)} AS sql_marked FROM workspace WHERE workspace.trial_ends_at > workspace.content_removed_at AND workspace.granted_plan IS NULL AND workspace.subscription_status IS NULL`,
     );
     expect(late.length).toBeGreaterThan(0);
-    for (const row of late) expect([row.sql_marked, contentRemovedOf(row)], JSON.stringify(row)).toEqual([0, null]);
+    for (const row of late) expect([row.sql_marked, contentRemovedOf(row)], JSON.stringify(row)).toEqual([1, row.content_removed_at]);
   });
 
   it("standingOf: a live subscription wins and the grant waits; every exemption wins over a grant; an ended one is the trial while it runs, else ended from the later end", () => {
@@ -294,6 +295,10 @@ describe("the monitor's digest", () => {
     expect(planName({ ...row, granted_plan: "personal", granted_until: T0 }, T0)).toBe("trial");
     // A live subscription is named first, the grant waiting under it.
     expect(planName({ ...row, status: "active", sub_plan: "yearly", granted_plan: "essentials", granted_until: null }, T0)).toBe("yearly");
+    // A first payment that never went through (incomplete_expired) leaves it on its trial, as standingOf says (rework round 3, E6).
+    expect(planName({ ...row, status: "incomplete_expired", subscription: "sub_x" }, T0)).toBe("trial");
+    expect(standingOf({ ...STANDING_BASE, status: "incomplete_expired", subscription: "sub_x" }, T0).kind).toBe("trial");
+    expect(planName({ ...row, status: "canceled", subscription: "sub_x" }, T0)).toBe("ended");
     // A workspace that has everything is never named granted, as standingOf treats it (rework round 2, D12).
     for (const exempt of [{ trial: 0 }, { admin: 1 }, { own_allowance: 5000 }]) {
       expect(planName({ ...row, ...exempt, granted_plan: "essentials", granted_until: null }, T0), JSON.stringify(exempt)).toBe("no plan");

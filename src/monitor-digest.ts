@@ -23,7 +23,7 @@
 //
 // Only an address and a plan name go into the digest: no name, username, payment detail, file
 // or tour.
-import { GRANTED_COLUMNS_SQL, PLANS, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, grantActive, grantOf, grantedPlanToo, isEnded, isLive, LIVE_STATUSES } from "./billing-rules.ts";
+import { GRANTED_COLUMNS_SQL, PLANS, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, grantActive, grantOf, grantedPlanToo, isLapsed, isLive, LIVE_STATUSES } from "./billing-rules.ts";
 import { plansSold } from "./billing-prices.ts";
 import { paidWords } from "./billing-rules.ts";
 import { ACCOUNTED_DAY_AT_LEAST, ACCOUNTED_DAY_SHARE, DIGEST_LINES_AT_MOST, MEMBER_PLAN, type DigestLines } from "./monitor-mail.ts";
@@ -66,7 +66,8 @@ export function planName(row: PlanRow, now?: number): string {
   // A plan the admin gave for free, while it lasts at `now` (migration 0050): "granted essentials" or "granted personal".
   const g = grantOf(row);
   if (now !== undefined && g !== null && grantActive(row, now)) return `granted ${g.plan}`;
-  if (isEnded(row.status)) return "ended";
+  // Ended as standingOf says it (rework round 3, E6): a cancelled or unpaid subscription; one that never began (incomplete_expired) leaves the trial.
+  if (isLapsed(row.status)) return "ended";
   return "trial";
 }
 

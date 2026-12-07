@@ -448,8 +448,8 @@ describe("setting a workspace's allowance", () => {
     // The batches of the low storage mail that the new allowance set off after the answer (0.1.66) are its own.
     const own = batches.filter((b) => !b[0].sql.startsWith("UPDATE storage_mail"));
     expect(own).toHaveLength(1);
-    // Then, with an allowance set, the content-removed mark and its dormant warnings forgotten in the same write (rework round 2, C1).
-    expect(own[0].map((s) => s.sql.split(" ").slice(0, 3).join(" "))).toEqual(["UPDATE workspace SET", "INSERT INTO audit", "DELETE FROM dormant_warning", "UPDATE workspace SET"]);
+    // A workspace that is not read-only: nothing is cleared (rework round 3, E3b).
+    expect(own[0].map((s) => s.sql.split(" ").slice(0, 3).join(" "))).toEqual(["UPDATE workspace SET", "INSERT INTO audit"]);
 
     // Only that workspace's allowance changed, and one audit row was added.
     const after = await dumpOf(deps, w.keys, { files: true, touched });
