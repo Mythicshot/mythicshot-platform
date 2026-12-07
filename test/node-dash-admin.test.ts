@@ -16,6 +16,7 @@ import { makeDeps, seedAccount } from "#harness";
 import { SIZE_JS } from "../src/dash/admin.ts";
 import { AUDIT_CSV_ROWS } from "../src/audit-view.ts";
 import { renameWorkspace } from "../src/admin-edit.ts";
+import { HIDDEN_CODE_POINTS, hasHidden } from "../src/workspace-name.ts";
 import { DASH_JS } from "../src/dash/script.ts";
 import { send } from "./bundle.ts";
 import { withBilling } from "./fake-stripe.ts";
@@ -259,8 +260,8 @@ describe("the Admin page for the admin", () => {
       "Show",
       "Download as CSV",
       "No entries yet.",
-      // With the audit trim off nothing is deleted, and the sentence says so.
-      "Entries cannot be changed or deleted from this page, and none are deleted: the record keeps every entry, also after an account is deleted.",
+      // No period known: the first sentence only (rework round 3, F4: the record never says none are deleted).
+      "Entries cannot be changed or deleted from this page.",
     ]);
     // The menus are closed.
     for (const row of rows(tab)) expect(row.all().find((e) => e.getAttribute("role") === "menu")!.shown).toBe(false);
@@ -1063,6 +1064,22 @@ describe("the Admin page against the real app", () => {
     const runText = await confirmation("runmember");
     expect(runText).toContain("They go back to their trial, which ends on ");
     expect(runText).not.toContain("read-only");
+    // Everything in the box comes from the read made as it opens (rework round 3, F6): a trial end and a plan
+    // changed since the page was drawn show as they are now.
+    tab.$("detail-back").click();
+    choose(rows(tab).find((r) => rowOf(r).name === "runmember")!, "Edit workspace");
+    await tab.settle();
+    tab.$("edit-plan").click();
+    tab.$("pl-plan").value = "none";
+    tab.$("pl-plan").dispatch("change");
+    const later = Date.now() + 200 * DAY;
+    await deps.db.run("UPDATE workspace SET trial_ends_at = ?, granted_plan = 'essentials' WHERE id = ?", [later, running.workspaceId]);
+    tab.$("ed-go").click();
+    await tab.settle();
+    expect(tab.$("ed-body").textContent).toContain("They go back to their trial, which ends on " + day(later));
+    expect(tab.$("ed-body").all().filter((e) => e.tagName === "dd").map((e) => e.textContent)[0]).toBe("Essentials, free, no end date");
+    tab.$("ed-cancel").click();
+    tab.$("ed-cancel").click();
     // The answer says it, for any client.
     const takeBack = async (ws: string) => ((await real.respond({ method: "GET", path: `/api/v1/admin/workspaces/${ws}`, headers: {} } as Parameters<typeof real.respond>[0])) as { json: { take_back: unknown } }).json.take_back;
     expect(await takeBack(byhand.workspaceId)).toEqual({ state: "exempt", links_down_at: null, removal_day: null });
@@ -1070,10 +1087,11 @@ describe("the Admin page against the real app", () => {
     expect(await takeBack(own.workspaceId)).toEqual({ state: "ended", links_down_at: null, removal_day: null });
   });
 
-  it("the record's sentence follows the audit trim's last run: none deleted when it never deleted; the admin rows' period under Admin actions, both periods under Everything", async () => {
+  it("the record's sentence follows the audit trim's last run: the first sentence alone when no period is known, never that none are deleted; the admin rows' period under Admin actions, both periods under Everything", async () => {
     const off = openAdmin(standard());
     await off.settle();
-    expect([off.$("site-audit-keep").hidden, off.$("site-audit-keep").textContent]).toEqual([false, "Entries cannot be changed or deleted from this page, and none are deleted: the record keeps every entry, also after an account is deleted."]);
+    // Even an answer of an older build that still said null shows the first sentence only (rework round 3, F4).
+    expect([off.$("site-audit-keep").hidden, off.$("site-audit-keep").textContent]).toEqual([false, "Entries cannot be changed or deleted from this page."]);
     const on = openAdmin(standard({ "GET /api/v1/admin/audit*": { status: 200, json: { rows: [], next: null, keep: { keep_days: 365, admin_keep_days: 2555 } } } }));
     await on.settle();
     expect(on.$("site-audit-keep").textContent).toBe("Entries cannot be changed or deleted from this page. They are kept for 7 years, also after an account is deleted.");
@@ -1219,7 +1237,7 @@ describe("the Admin page against the real app", () => {
     // The hint names the part it is about: the times of its oldest and newest entries.
     expect(tab.$("site-audit-csv-more").hidden).toBe(false);
     // (The newest is the admin's own sign-in of now: the site's card shows every row.)
-    expect(tab.$("site-audit-csv-range").textContent).toMatch(/^That file holds the entries from 5 Jan 2026 09:30 UTC to \d{1,2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2} UTC; the record has older ones\.$/);
+    expect(tab.$("site-audit-csv-range").textContent).toMatch(/^That file covers 5 Jan 2026 09:30 UTC to \d{1,2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2} UTC\. For older entries:$/);
     // Show older entries meanwhile changes nothing of the part on offer.
     tab.$("site-audit-more").click();
     await tab.settle();
@@ -1275,6 +1293,35 @@ describe("the Admin page against the real app", () => {
     expect(byAfter.get("Harbor")).toEqual(["OldName", "(cleaned)"]);
     expect(byAfter.get("Wharf")).toEqual(["", "(withheld)"]);
     expect(byAfter.get("Pier")).toEqual(["Wharf"]);
+  });
+
+  it("the page's own name check refuses exactly the server's hidden characters (rework round 3, F7)", async () => {
+    const { deps } = await makeDeps({ hosts: { tours: "tours.example.com", app: "app.example.com" } });
+    const admin = await seedAccount(deps, { admin: true, username: "realadmin" });
+    await seedAccount(deps, { username: "realmember" });
+    const real = browser(deps, await sessionOf(deps, admin.userId));
+    const tab = openAdmin(real.respond);
+    await tab.settle();
+    choose(rows(tab).find((r) => rowOf(r).name === "realmember")!, "Edit workspace");
+    await tab.settle();
+    const ch = (cp: number) => String.fromCodePoint(cp);
+    const samples: string[] = [];
+    for (const [lo, hi] of HIDDEN_CODE_POINTS) {
+      for (const cp of [lo, hi, Math.floor((lo + hi) / 2)]) {
+        // A surrogate code point is a lone half: written as one code unit.
+        samples.push(cp >= 0xd800 && cp <= 0xdfff ? String.fromCharCode(cp) : ch(cp));
+      }
+    }
+    for (const fine of ["\u00e9", "\u2764\ufe0f", "\u2122\ufe0f", "\u845b\udb40\udd00", "\ud83d\udea2", "\u00ac", "\u0350", "\u2065", "\ue000"]) samples.push(fine);
+    for (const c of samples) {
+      tab.$("edit-name").click();
+      tab.$("ws-name").value = `Har${c}bor`;
+      tab.$("ed-go").click();
+      const pageRefuses = tab.$("ed-title").textContent !== "Rename the workspace?";
+      expect(pageRefuses, `U+${c.codePointAt(0)!.toString(16)}`).toBe(hasHidden(`Har${c}bor`));
+      tab.$("ed-cancel").click();
+      if (!pageRefuses) tab.$("ed-cancel").click();
+    }
   });
 
   it("a member's browser never receives admin data and never renders the table, even when it asks the admin routes itself", async () => {

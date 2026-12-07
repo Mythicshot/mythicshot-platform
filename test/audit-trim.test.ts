@@ -735,6 +735,32 @@ describe("the sanity bound (a wrong clock makes every row look old)", () => {
     expect(await count(v.deps)).toBe(900);
   });
 
+  it("old trim records, which are never deleted, never make the bound or AUDIT_TRIM_ALLOW_DUE refuse forever: both compare the rows it would delete, the count a refusal names (rework round 3, F3)", async () => {
+    const w = await world();
+    // 1,200 old rows of the trim's own (kept for good), 700 old sign-ins, 300 new ones.
+    await w.deps.db.run(
+      "WITH RECURSIVE k(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM k WHERE i + 1 < 1200) INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) SELECT printf('aud_e%023x', i), ?, 'audit_trimmed', NULL, NULL, NULL, '{\"rows\":1}' FROM k",
+      [T0 - 3000 * DAY_MS],
+    );
+    await rows(w.deps, 700, T0 - 2 * YEAR, null);
+    await rows(w.deps, 300, T0 - DAY_MS, null);
+    // 700 of 2,200 rows no hold keeps: under half, so no refusal, though 1,900 are old.
+    const s = await auditTrim(w.deps, on(DEFAULT_KEEP_DAYS, { batch: 1000 }));
+    expect([s.refusal, s.deleted]).toEqual([null, 700]);
+    // A larger share: the refusal names the rows it would delete, and that number lets the Worker's next run through.
+    const v = await world();
+    await v.deps.db.run(
+      "WITH RECURSIVE k(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM k WHERE i + 1 < 600) INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) SELECT printf('aud_e%023x', i), ?, 'audit_trimmed', NULL, NULL, NULL, '{\"rows\":1}' FROM k",
+      [T0 - 3000 * DAY_MS],
+    );
+    await rows(v.deps, 1000, T0 - 2 * YEAR, null);
+    await rows(v.deps, 300, T0 - DAY_MS, null);
+    const refused = await auditTrim(v.deps, on(DEFAULT_KEEP_DAYS, { batch: 1000 }));
+    expect([refused.refusal, refused.wouldDelete]).toEqual(["large", 1000]);
+    const allowed = await auditTrim(v.deps, { ...on(DEFAULT_KEEP_DAYS, { batch: 1000 }), allowLarge: refused.wouldDelete, target: "worker" });
+    expect([allowed.refusal, allowed.deleted]).toEqual([null, 1000]);
+  });
+
   it("held rows do not dilute the bound: 2,000 held and 1,500 unheld rows all due refuse", async () => {
     const w = await world();
     const a = await seedWorkspace(w.deps, "A");

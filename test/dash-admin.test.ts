@@ -321,9 +321,9 @@ const ADMIN_TEXT: Record<string, string> = {
   beforeCleaned: "(cleaned)",
   beforeWithheld: "(withheld)",
   // UNAPPROVED wording (rework round 2, D2): the CSV part just downloaded, by the times of its oldest and newest entry.
-  csvRangeBefore: "That file holds the entries from ",
+  csvRangeBefore: "That file covers ",
   csvRangeMiddle: " to ",
-  csvRangeAfter: "; the record has older ones.",
+  csvRangeAfter: ". For older entries:",
   auditServer: "Server operator",
   auditUtc: " UTC",
   auditWhatPlan: "Plan",
@@ -334,8 +334,7 @@ const ADMIN_TEXT: Record<string, string> = {
   auditWhatDisable: "Account disabled",
   auditWhatEnable: "Account enabled",
   auditWhatSignin: "Signed in",
-  // The sentence under the record, true for the site: UNAPPROVED wording for none deleted and for two periods; the approved sentence's words for one.
-  keepNone: "Entries cannot be changed or deleted from this page, and none are deleted: the record keeps every entry, also after an account is deleted.",
+  // The sentence under the record, true for the site: UNAPPROVED wording for two periods; the approved sentence's words for one.
   keepUnknown: "Entries cannot be changed or deleted from this page.",
   keepBefore: "Entries cannot be changed or deleted from this page. They are kept for ",
   keepAfter: ", also after an account is deleted.",

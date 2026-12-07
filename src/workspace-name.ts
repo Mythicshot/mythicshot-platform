@@ -12,19 +12,32 @@ export const MAX_WORKSPACE_CHARS = 80;
 // bidi isolates (U+2066 to U+2069), the line and paragraph separators, the BOM, and a lone surrogate
 // (half of a character, which no stored text and no audit row could hold as it was sent). The
 // variation selectors are text: an ordinary emoji is written with one.
+// Also (rework round 3, F7) characters that show as nothing: the combining grapheme joiner (U+034F), the
+// Hangul fillers (U+115F, U+1160, U+3164, U+FFA0), the Mongolian vowel separator (U+180E) and the tag
+// characters (U+E0000 to U+E007F). The Admin page's own check (src/dash/admin-workspace.ts, nameHidden)
+// refuses the same set.
 const HIDDEN_RANGES: readonly [number, number][] = [
   [0x0000, 0x001f],
   [0x007f, 0x009f],
   [0x00ad, 0x00ad],
+  [0x034f, 0x034f],
   [0x061c, 0x061c],
+  [0x115f, 0x1160],
+  [0x180e, 0x180e],
   [0x200b, 0x200f],
   [0x2028, 0x2029],
   [0x202a, 0x202e],
   [0x2060, 0x2064],
   [0x2066, 0x2069],
+  [0x3164, 0x3164],
   [0xd800, 0xdfff],
   [0xfeff, 0xfeff],
+  [0xffa0, 0xffa0],
+  [0xe0000, 0xe007f],
 ];
+
+/** Every code point HIDDEN_RANGES names, as ranges, for the test that holds the Admin page's own check to the same set. */
+export const HIDDEN_CODE_POINTS: readonly (readonly [number, number])[] = HIDDEN_RANGES;
 
 /** True for one character (a code point, or a lone surrogate) from HIDDEN_RANGES. */
 function hiddenChar(ch: string): boolean {
@@ -45,6 +58,13 @@ export function hasHidden(s: string): boolean {
  * out, trimmed, cut to MAX_WORKSPACE_CHARS without splitting a character, trimmed again. Null when
  * nothing is left. A name the rule takes is returned as it is.
  */
+/** The stored name with every hidden character taken out, and nothing else changed (rework round 3, F7). */
+export function withoutHidden(stored: string): string {
+  let kept = "";
+  for (const ch of stored) if (!hiddenChar(ch)) kept += ch;
+  return kept;
+}
+
 export function workspaceNameForRecord(stored: string): string | null {
   if (parseWorkspaceName(stored) === stored) return stored;
   let kept = "";

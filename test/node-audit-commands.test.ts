@@ -188,6 +188,14 @@ describe("the rows of the commands that left none before", () => {
     await recordServerRow({ DATA_DIR: empty }, null, entry, (l) => lines.push(l));
     expect(lines).toEqual([NOT]);
     expect(readdirSync(empty)).toEqual([]);
+    // A database there but not migrated: said in its own words (rework round 3, F8).
+    const bare = mkdtempSync(join(tmpdir(), "dp-audit-bare-"));
+    made.push(bare);
+    const bareDb = new NodeDb(join(bare, "db.sqlite"));
+    bareDb.close();
+    const older: string[] = [];
+    await recordServerRow({ DATA_DIR: bare }, null, entry, (l) => older.push(l));
+    expect(older).toEqual(["This was not written to the audit record: the site's database is from an older version."]);
     // With the database there, the row is written and nothing is said.
     const s = await site();
     const quiet: string[] = [];
@@ -254,12 +262,12 @@ describe("what the record says about how long it keeps rows", () => {
     }
   };
 
-  it("none deleted only while no run has ever deleted a row and the trim said it was off; before any run nothing is promised; on-runs that found nothing old enough give their periods", async () => {
+  it("the periods only when a run could delete and counted them; otherwise both null, before any run, with the trim off and with a setting it could not use: the record never says none are deleted (rework round 3, F4)", async () => {
     const s = await site();
     // No run yet: the first may delete if AUDIT_TRIM is on, so only the first sentence (rework round 2, D3).
     expect(await keepOf(s.dir)).toEqual({ keep_days: null, admin_keep_days: null });
     expect((await run(s.env, ["audit-trim"])).code).toBe(0);
-    expect(await keepOf(s.dir)).toBeNull();
+    expect(await keepOf(s.dir)).toEqual({ keep_days: null, admin_keep_days: null });
     expect((await run({ ...s.env, AUDIT_TRIM: "on", AUDIT_KEEP_DAYS: "400" }, ["audit-trim"])).code).toBe(0);
     expect(await keepOf(s.dir)).toEqual({ keep_days: 400, admin_keep_days: 2555 });
     // A dry run with it on says nothing new.
@@ -267,7 +275,7 @@ describe("what the record says about how long it keeps rows", () => {
     expect(await keepOf(s.dir)).toEqual({ keep_days: 400, admin_keep_days: 2555 });
     // A run that could not use a setting, when nothing was ever deleted: none deleted is still true.
     expect((await run({ ...s.env, AUDIT_TRIM: "on", AUDIT_ADMIN_KEEP_DAYS: "forever" }, ["audit-trim"])).code).toBe(1);
-    expect(await keepOf(s.dir)).toBeNull();
+    expect(await keepOf(s.dir)).toEqual({ keep_days: null, admin_keep_days: null });
   });
 
   it("once a run deleted rows, a later run that is off or cannot use a setting never says none are deleted: only the first sentence", async () => {

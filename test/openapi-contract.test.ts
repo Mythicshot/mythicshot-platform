@@ -22,6 +22,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HOSTILE_LABELS, makeDeps, makeDepsBefore, makeDirectDeps, seedAccount, seedWorkspace } from "#harness";
 import { encodeAccountCursor } from "../src/admin-api.ts";
+import { AUDIT_PART_MAX } from "../src/audit-view.ts";
 import { createApp } from "../src/app.ts";
 import { SUBSCRIPTION_ENDED } from "../src/billing.ts";
 import { TRIAL_MS } from "../src/billing-rules.ts";
@@ -1342,6 +1343,8 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     refused(await put(ws(other.workspaceId, "/trial-end"), { ends: "2027-05-31" }), 409, "removal_in_progress");
     refused(await put(ws(other.workspaceId, "/name"), { name: "Gone soon" }), 409, "removal_in_progress");
     refused(await put(user(other.userId), { username: "gone-soon", allow_reserved: false }), 409, "removal_in_progress");
+    // The allowance too (rework round 3, E3a).
+    refused(await api.call("PATCH", `/api/v1/admin/workspaces/${other.workspaceId}`, { headers, body: JSON.stringify({ storage_allowance_bytes: 1000 }) }), 409, "removal_in_progress");
 
     // On a site without billing the read has no plan line, and the plan's route does not exist.
     const billing = deps.config.billing;
@@ -1384,6 +1387,13 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     expect(plan.json.csv_part).toMatchObject({ more: false });
     const part = await api.call("GET", `/api/v1/admin/audit.csv?kind=all&workspace=${member.workspaceId}&from=${plan.json.csv_part.from}&through=${plan.json.csv_part.through}`, { headers });
     expect(part.text.split("\r\n").filter((l: string) => l !== "").length).toBe(1 + 56);
+    // A planned part grown past the bound since its plan: the refusal, and no file (rework round 3, F1).
+    const grown = (await api.call("GET", `/api/v1/admin/audit?kind=all&workspace=${member.workspaceId}&csv_part=1`, { headers })).json.csv_part;
+    await deps.db.run(
+      "WITH RECURSIVE k(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM k WHERE i + 1 < ?) INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) SELECT printf('aud_f%023x', i), 1000, 'signin', NULL, ?, NULL, NULL FROM k",
+      [AUDIT_PART_MAX + 1, member.workspaceId],
+    );
+    refused(await api.call("GET", `/api/v1/admin/audit.csv?kind=all&workspace=${member.workspaceId}&from=${grown.from}&through=${grown.through}`, { headers }), 409, "audit_part_too_large");
     // The rest: the one 404, for a query not as described and for anyone but the admin.
     for (const q of ["?kind=some", "?workspace=ws_1", "?before=nope!", "?kind=all&kind=admin", "?other=1"]) {
       refused(await api.call("GET", `/api/v1/admin/audit${q}`, { headers }), 404, "not_found");
@@ -2959,6 +2969,15 @@ describe("the error codes in the code", () => {
     expect(editsPlain.length, "admin-edit.ts: an error answer not built in place").toBe([...edits.matchAll(/\berror: "/g)].length);
     for (const m of editsPlain) inCode.add(`${m[1]} ${m[2]}`);
     expect([...inCode]).toEqual(expect.arrayContaining(["409 removal_in_progress", "409 payment_pending", "409 has_everything", "409 not_on_trial", "400 bad_until", "400 bad_ends"]));
+    // The audit record's CSV file (src/audit-view.ts) answers with apiError for a planned part grown past its bound (rework round 3, F1), and with plain JSON for the admin routes' one 404.
+    const auditView = source("audit-view.ts");
+    const auditLiteral = [...auditView.matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
+    expect(auditLiteral.length, "audit-view.ts: an apiError call without a literal status and code").toBe([...auditView.matchAll(/\bapiError\(/g)].length);
+    for (const m of auditLiteral) inCode.add(`${m[1]} ${m[2]}`);
+    const auditPlain = [...auditView.matchAll(/\bjson\((\d{3}), \{ error: "([a-z_]+)"/g)];
+    expect(auditPlain.length, "audit-view.ts: an error answer not built in place").toBe([...auditView.matchAll(/\berror: "/g)].length);
+    for (const m of auditPlain) inCode.add(`${m[1]} ${m[2]}`);
+    expect([...inCode]).toEqual(expect.arrayContaining(["409 audit_part_too_large"]));
     // Open sign-up (src/signup.ts) answers with apiError alone, every call with its status and code in place.
     const signup = source("signup.ts");
     const signupLiteral = [...signup.matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
@@ -3022,7 +3041,7 @@ describe("the error codes in the code", () => {
     expect(Object.keys(UNDOCUMENTED_ROUTES)).toEqual(expect.arrayContaining(["GET /api/v1/workspace/brand", "PUT /api/v1/workspace/brand", "GET /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/logo", "DELETE /api/v1/workspace/brand/logo", "PUT /api/v1/workspace/brand/stamp"]));
     // These are the only modules that answer with apiError (src/http.ts defines it).
     const callers = Object.keys(SOURCES).filter((path) => /\bapiError\(/.test(SOURCES[path])).sort();
-    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/admin-edit.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-picture.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/go-back.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media-file.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/signup.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
+    expect(callers).toEqual(["../src/access.ts", "../src/account-removal.ts", "../src/admin-api.ts", "../src/admin-edit.ts", "../src/audit-view.ts", "../src/billing.ts", "../src/chapters.ts", "../src/connect.ts", "../src/credit.ts", "../src/draft-picture.ts", "../src/draft-view.ts", "../src/draft.ts", "../src/email-change.ts", "../src/export.ts", "../src/go-back.ts", "../src/http.ts", "../src/invites.ts", "../src/jobs-api.ts", "../src/media-access.ts", "../src/media-direct.ts", "../src/media-file.ts", "../src/media.ts", "../src/publish.ts", "../src/signin.ts", "../src/signup.ts", "../src/steps-direct.ts", "../src/terms.ts", "../src/tokens.ts", "../src/tours.ts", "../src/uploads.ts", "../src/viewers.ts", "../src/viewing.ts", "../src/workspace-brand.ts"]);
 
     // The one refusal that carries numbers is built in src/usage.ts, as plain JSON with its
     // status and code in place; nothing else there answers an error.

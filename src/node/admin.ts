@@ -324,6 +324,8 @@ const SAID = {
   notRecorded: "This was not written to the audit record: the site's database could not be written.",
   // No data folder, or no database in it (rework round 2, D9): nothing could be written, and this says why.
   notRecordedNoDb: "This was not written to the audit record: there is no site database here.",
+  // A database there but not migrated (rework round 3, F8): the existing "older version" line does not say the row was not written, and this does. UNAPPROVED wording.
+  notRecordedOlder: "This was not written to the audit record: the site's database is from an older version.",
 } as const;
 
 /** What plan says (new-wording.md's lines where it has them; UNAPPROVED wording for the rest). */
@@ -691,7 +693,7 @@ export async function recordServerRow(env: NodeJS.ProcessEnv, config: Config | n
     db = new NodeDb(dbPath);
     const migrated = await db.first("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = '_migrations'");
     if (migrated === null || (await db.first("SELECT 1 AS x FROM _migrations WHERE name = ?", [ACCOUNTS_MIGRATION])) === null) {
-      out(SAID.notRecorded);
+      out(SAID.notRecordedOlder);
       return;
     }
     const deps: Deps = { db, drafts: NO_FILES, pub: NO_FILES, config: config ?? ({} as Config), now: () => Date.now() };

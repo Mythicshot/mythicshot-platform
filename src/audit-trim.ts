@@ -187,8 +187,7 @@ const OLD_SQL = `(CASE WHEN event IN (${ADMIN_EVENTS_SQL}) THEN at < ? ELSE at <
 const DUE_SQL = `${OLD_SQL} AND (workspace_id IS NULL OR workspace_id NOT IN (SELECT h.workspace_id FROM audit_hold h))`;
 /**
  * The rows the trim takes: the due rows but its own records (rework round 2, D3). An `audit_trimmed` row
- * is never deleted, so the record always holds every deletion there ever was, and the Admin page's
- * "none are deleted" (auditKeepOf) can rest on it.
+ * is never deleted, so the record always holds every deletion there ever was.
  */
 const DELETABLE_SQL = `${DUE_SQL} AND event <> 'audit_trimmed'`;
 /** Rows that no hold keeps, whatever their age. */
@@ -307,10 +306,12 @@ export async function auditTrim(
   }
   if (s.newest !== null && s.newest > ahead) s.refusal = "future";
   else {
-    // The size is counted over every row, as before, so no install that refused before passes
-    // now; the due rows are compared with the rows the trim could ever take.
-    const bound = s.total >= LARGE_MIN_ROWS && due * 2 > s.unheld ? "large" : dueWork > 0 && dueWork === unheldWork ? "all_due" : null;
-    const allowed = allowLarge === true || (typeof allowLarge === "number" && due <= allowLarge);
+    // The size is counted over every row, as before; the rows it would delete (its own records are
+    // never deleted, rework round 3 F3) are compared with the rows no hold keeps, and with an
+    // AUDIT_TRIM_ALLOW_DUE, which a refusal names as that same count: so the number a refusal says
+    // always lets the next run through.
+    const bound = s.total >= LARGE_MIN_ROWS && deletable * 2 > s.unheld ? "large" : dueWork > 0 && dueWork === unheldWork ? "all_due" : null;
+    const allowed = allowLarge === true || (typeof allowLarge === "number" && deletable <= allowLarge);
     if (bound !== null && !allowed) s.refusal = bound;
   }
   if (opts.remove && s.refusal !== null) {

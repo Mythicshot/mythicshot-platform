@@ -210,9 +210,9 @@ export const WS_TEXT = `    plan: "Plan",
     auditDeleted: "Deleted account",
     beforeCleaned: "(cleaned)",
     beforeWithheld: "(withheld)",
-    csvRangeBefore: "That file holds the entries from ",
+    csvRangeBefore: "That file covers ",
     csvRangeMiddle: " to ",
-    csvRangeAfter: "; the record has older ones.",
+    csvRangeAfter: ". For older entries:",
     auditServer: "Server operator",
     auditUtc: " UTC",
     auditWhatPlan: "Plan",
@@ -223,7 +223,6 @@ export const WS_TEXT = `    plan: "Plan",
     auditWhatDisable: "Account disabled",
     auditWhatEnable: "Account enabled",
     auditWhatSignin: "Signed in",
-    keepNone: "Entries cannot be changed or deleted from this page, and none are deleted: the record keeps every entry, also after an account is deleted.",
     keepUnknown: "Entries cannot be changed or deleted from this page.",
     keepBefore: "Entries cannot be changed or deleted from this page. They are kept for ",
     keepAfter: ", also after an account is deleted.",
@@ -668,13 +667,20 @@ export const WS_JS = `
         var before = cur !== null ? grantWords(cur.plan, cur.until) : TEXT.noneWord;
         var notes = [];
         if (n.plan === "none") {
+          // Everything in the box from the workspace's own read, made as the box opened (rework round 3, F6): the
+          // plan it has now (the before value), whether it pays, its trial's end and what taking it back leads to.
           // What it leads to is the server's answer (take_back), never worked out here: an exempt workspace,
           // the site's own or one with more accounts is on no clock, and gets no read-only or removal box.
-          var tb = detailView !== null && detailView.workspace_id === a.workspace_id && detailView.take_back !== null && typeof detailView.take_back === "object" ? detailView.take_back : null;
-          if (p.state === "subscribed") notes.push(el("p", "sub", TEXT.backPaying));
-          else if (tb !== null && tb.state === "trial" && typeof p.trial_end === "number") notes.push(el("p", "sub", TEXT.backTrialBefore + utcDay(p.trial_end) + TEXT.backTrialAfter));
+          var fresh = detailView !== null && detailView.workspace_id === a.workspace_id ? detailView : null;
+          var fp = fresh !== null && fresh.plan !== null && typeof fresh.plan === "object" ? fresh.plan : p;
+          var fg = grantOf(fp);
+          var fcur = fg !== null && fg.active === true ? fg : null;
+          var fbefore = fcur !== null ? grantWords(fcur.plan, fcur.until) : TEXT.noneWord;
+          var tb = fresh !== null && fresh.take_back !== null && typeof fresh.take_back === "object" ? fresh.take_back : null;
+          if (fp.state === "subscribed") notes.push(el("p", "sub", TEXT.backPaying));
+          else if (tb !== null && tb.state === "trial" && typeof fp.trial_end === "number") notes.push(el("p", "sub", TEXT.backTrialBefore + utcDay(fp.trial_end) + TEXT.backTrialAfter));
           else if (tb !== null && (tb.state === "ended" || tb.state === "trial_over") && typeof tb.links_down_at === "number" && typeof tb.removal_day === "number") notes.push(warnBox(TEXT.backEndedA + utcDay(tb.links_down_at) + TEXT.backEndedB + utcDay(tb.removal_day) + TEXT.backEndedC));
-          return { title: [TEXT.takeBackBefore, name, TEXT.question], before: before, after: TEXT.optNone, goText: TEXT.takeBack, danger: true, notes: notes };
+          return { title: [TEXT.takeBackBefore, name, TEXT.question], before: fbefore, after: TEXT.optNone, goText: TEXT.takeBack, danger: true, notes: notes };
         }
         notes.push(listOf(TEXT.getList, n.plan === "personal" ? [TEXT.getPerOne, TEXT.getPerTwo, TEXT.getPerThree, TEXT.getBothFour, TEXT.getBothFive] : [TEXT.getEssOne, TEXT.getEssTwo, TEXT.getEssThree, TEXT.getBothFour, TEXT.getBothFive]));
         if (p.state === "subscribed") notes.push(warnBox(TEXT.paysWarn));
@@ -730,6 +736,23 @@ export const WS_JS = `
 
   // ---- Workspace name ----
 
+  // The server's name rule's hidden characters (src/workspace-name.ts, HIDDEN_RANGES), the same set (rework round 3, F7):
+  // the ones in the first plane by a class, a half of a character alone, and the tag characters (a pair from U+DB40 U+DC00 to U+DC7F).
+  function nameHidden(v) {
+    if (/[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\u3164\\ufeff\\uffa0]/.test(v)) return true;
+    for (var i = 0; i < v.length; i++) {
+      var c = v.charCodeAt(i);
+      if (c >= 0xdc00 && c <= 0xdfff) return true;
+      if (c >= 0xd800 && c <= 0xdbff) {
+        var d = i + 1 < v.length ? v.charCodeAt(i + 1) : 0;
+        if (d < 0xdc00 || d > 0xdfff) return true;
+        if (c === 0xdb40 && d <= 0xdc7f) return true;
+        i++;
+      }
+    }
+    return false;
+  }
+
   function askName(a) {
     var name = typeof a.workspace_name === "string" ? a.workspace_name : "";
     var input;
@@ -743,7 +766,7 @@ export const WS_JS = `
       },
       check: function () {
         var v = String(input.value).trim();
-        if (v.length < 1 || v.length > 80 || /[\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028-\\u202e\\u2066-\\u2069\\ufeff]/.test(v)) return TEXT.nameBad;
+        if (v.length < 1 || v.length > 80 || nameHidden(v)) return TEXT.nameBad;
         if (v === name) return TEXT.nothingSame;
         q.next = v;
         return null;
@@ -963,12 +986,11 @@ export const WS_JS = `
     if (days === 365) return TEXT.twelveMonths;
     return days % 365 === 0 ? days / 365 + TEXT.yearsAfter : days + TEXT.daysAfter;
   }
-  // The sentence under the rows, true for this site, as the audit trim's last run says (keep): null, nothing
-  // has been deleted; the periods it keeps rows for; or, for a run recorded before it counted them, no period.
+  // The sentence under the rows, true for this site, as the audit trim's last run says (keep): the periods it keeps
+  // rows for, or no period (no run yet, off, or one recorded before it counted them): only the first sentence.
   function keepSentence(parts, keep) {
     var on = keep !== null && typeof keep === "object" && typeof keep.keep_days === "number" && typeof keep.admin_keep_days === "number";
-    parts.keep.textContent = keep !== null && typeof keep === "object" && !on ? TEXT.keepUnknown
-      : !on ? TEXT.keepNone
+    parts.keep.textContent = !on ? TEXT.keepUnknown
       : parts.filter.value === "all" && keep.admin_keep_days !== keep.keep_days ? TEXT.keepAllBefore + keepWords(keep.admin_keep_days) + TEXT.keepAllMiddle + keepWords(keep.keep_days) + TEXT.keepAfter
       : TEXT.keepBefore + keepWords(parts.filter.value === "all" ? keep.keep_days : keep.admin_keep_days) + TEXT.keepAfter;
     parts.keep.hidden = false;
@@ -997,11 +1019,11 @@ export const WS_JS = `
       var planned = p !== null && typeof p === "object" && typeof p.from === "string" && AUDIT_CURSOR.test(p.from) && typeof p.through === "string" && AUDIT_CURSOR.test(p.through) && typeof p.first_at === "number" && typeof p.last_at === "number";
       if (p !== null && !planned) { sayIn(parts.message, Dash.failure(res)); return; }
       st.partQuery = query;
-      // No entry: the file of the header alone, and nothing more to offer.
+      // No entry: the file of the header alone for a first part; for a later one (the older entries trimmed since), nothing to save and nothing more to offer.
       if (p === null) {
         st.part = null;
         parts.csvMore.hidden = true;
-        Dash.saveFile(AUDIT + ".csv" + query);
+        if (before === null) Dash.saveFile(AUDIT + ".csv" + query);
         return;
       }
       Dash.saveFile(AUDIT + ".csv" + query + "&from=" + encodeURIComponent(p.from) + "&through=" + encodeURIComponent(p.through));
