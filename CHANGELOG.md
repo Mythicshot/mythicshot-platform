@@ -2,6 +2,13 @@
 
 Every merged fix or update gets the next version number (0.1.1, 0.1.2, and so on) and one entry here, newest first.
 
+## 0.1.117 (2026-12-04)
+
+- A tour with one chapter no longer mentions chapters: no chapter name under the title, no "Chapters" button, no "Watch a chapter again" on the end card. A tour with two or more chapters is unchanged.
+- A one-chapter tour whose end card would have no button shows "Replay".
+- A tour's own page no longer scrolls by the height of the lines under the player: where such a line shows, a picture limited by the window's height is drawn that much shorter (14 px for the "Made with Mythicshot" line). Embedded tours keep their size.
+- No migration.
+
 ## 0.1.116 (2026-12-03)
 
 - The image editor's remaining tools: Line, Ellipse, Pen, Highlight, Bubble, Circle, Group, Cone and Slice, with the Windows app's keys, defaults and handles, and Crop, which keeps shapes editable and is undone with Undo. Each tool remembers its colour, width, fill and shadow between visits, in the browser.
