@@ -4,6 +4,8 @@
 // go out. Fake Stripe and the fake mailer only.
 import { describe, expect, it } from "vitest";
 import { setGrant, setTrialEnd, trialEndFrom, type Actor } from "../src/admin-edit.ts";
+import { send } from "./bundle.ts";
+import { sessionOf } from "./fake-stripe.ts";
 import { ON_TIME, REMOVAL_DAY, at3, audits, hasContent, mailsTo, publishedTour, site, sweep, userStatus, warned, warnings, type Site } from "./removal-world.ts";
 
 const actorOf = (s: Site): Actor => ({ id: s.admin.userId, username: "siteadmin" });
@@ -111,6 +113,24 @@ describe("A2: a warning's claim is held to the workspace as the sweep read it", 
     };
     await sweep(s);
     expect(moved).toBe(true);
+    expect(mailsTo(s, s.b.email)).toEqual([]);
+    expect(await warnings(s.deps, s.b.workspaceId)).toEqual([]);
+    expect(await audits(s.deps, s.b.workspaceId, "billing_warning_sent")).toEqual([]);
+  });
+
+  it("C3: the account disabled by an admin while the warning is made: no mail, no warning row", async () => {
+    const s = await site();
+    await warningDue(s);
+    let disabled = false;
+    s.stripe.hook = async () => {
+      if (disabled) return;
+      disabled = true;
+      const r = await send(s.deps, "POST", `/api/v1/admin/accounts/${s.b.userId}/disable`, { headers: (await sessionOf(s.deps, s.admin.userId)).headers });
+      expect(r.status, r.text).toBeLessThan(300);
+    };
+    await sweep(s);
+    expect(disabled).toBe(true);
+    expect(await userStatus(s.deps, s.b.userId)).toBe("disabled");
     expect(mailsTo(s, s.b.email)).toEqual([]);
     expect(await warnings(s.deps, s.b.workspaceId)).toEqual([]);
     expect(await audits(s.deps, s.b.workspaceId, "billing_warning_sent")).toEqual([]);

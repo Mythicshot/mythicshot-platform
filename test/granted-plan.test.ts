@@ -28,7 +28,7 @@ import { creditOf, creditRuleOf, creditSql } from "../src/credit.ts";
 import { CONTENT_REMOVED_SQL, anyClockOf, clockOf, contentRemovedOf, linksUpSql } from "../src/removal-rules.ts";
 import { brandAllowedSql, brandRuleOf } from "../src/workspace-brand.ts";
 import { usageOf } from "../src/usage.ts";
-import { planName } from "../src/monitor-digest.ts";
+import { digestLines, planName } from "../src/monitor-digest.ts";
 import { send } from "./bundle.ts";
 import type { Deps } from "../src/ports.ts";
 import { BILLING_ALL, sessionOf, withBilling } from "./fake-stripe.ts";
@@ -91,26 +91,32 @@ describe("the rules written twice agree with a granted plan", () => {
       // A grant whose end is exactly the first time read (A6): ended at that moment, as grantActive says.
       ["personal", NOW],
     ];
+    // The trial's own end (C4): none (the 90 days from creation), its own end ahead, behind, exactly the
+    // first time read, and one an admin set far ahead (after every content mark below).
+    const trialEnds: (number | null)[] = [null, NOW + 30 * DAY, NOW - 30 * DAY, NOW, T0 + 400 * DAY];
     for (const status of [null, "active", "past_due", "canceled", "incomplete"])
       for (const plan of [null, "yearly", "personal"])
         for (const trial of [0, 1])
           for (const isAdmin of [false, true])
             for (const allowance of [null, 5000])
               for (const [gp, gu] of grants)
-                for (const created of [NOW - 10 * DAY, T0]) {
-                  if (isAdmin && (allowance !== null || trial === 0)) continue;
-                  const id = "ws_" + (++n).toString(16).padStart(24, "0");
-                  ids.push(id);
-                  stmts.push({
-                    sql: "INSERT INTO workspace (id, name, created_at, billing_trial, storage_allowance_bytes, stripe_subscription_id, subscription_status, subscription_period_end, subscription_ended_at, subscription_plan, subscription_plan_personal, granted_plan, granted_until, granted_at) VALUES (?, 'W', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    params: [id, created, trial, allowance, status === null ? null : `sub_${n}`, status, NOW + DAY, status === "canceled" ? NOW - 40 * DAY : null, plan === "personal" ? null : plan, plan === "personal" ? 1 : null, gp, gu, gp === null ? null : T0],
-                  });
-                  if (isAdmin) {
-                    const user = "usr_" + n.toString(16).padStart(24, "0");
-                    stmts.push({ sql: "INSERT INTO user (id, workspace_id, email, created_at, is_admin) VALUES (?, ?, ?, 1, 1)", params: [user, id, `admin-${n}@example.com`] });
-                    stmts.push({ sql: "INSERT INTO membership (workspace_id, user_id, role, created_at) VALUES (?, ?, 'owner', 1)", params: [user, id].reverse() as [string, string] });
+                for (const created of [NOW - 10 * DAY, T0])
+                  for (const ends of trialEnds) {
+                    if (isAdmin && (allowance !== null || trial === 0)) continue;
+                    // Every trial end on the plain rows; on the rest, none and the admin's only.
+                    if (ends !== null && ends !== T0 + 400 * DAY && (plan !== null || allowance !== null || isAdmin)) continue;
+                    const id = "ws_" + (++n).toString(16).padStart(24, "0");
+                    ids.push(id);
+                    stmts.push({
+                      sql: "INSERT INTO workspace (id, name, created_at, billing_trial, storage_allowance_bytes, stripe_subscription_id, subscription_status, subscription_period_end, subscription_ended_at, subscription_plan, subscription_plan_personal, granted_plan, granted_until, granted_at, trial_ends_at) VALUES (?, 'W', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                      params: [id, created, trial, allowance, status === null ? null : `sub_${n}`, status, NOW + DAY, status === "canceled" ? NOW - 40 * DAY : null, plan === "personal" ? null : plan, plan === "personal" ? 1 : null, gp, gu, gp === null ? null : T0, ends],
+                    });
+                    if (isAdmin) {
+                      const user = "usr_" + n.toString(16).padStart(24, "0");
+                      stmts.push({ sql: "INSERT INTO user (id, workspace_id, email, created_at, is_admin) VALUES (?, ?, ?, 1, 1)", params: [user, id, `admin-${n}@example.com`] });
+                      stmts.push({ sql: "INSERT INTO membership (workspace_id, user_id, role, created_at) VALUES (?, ?, 'owner', 1)", params: [user, id].reverse() as [string, string] });
+                    }
                   }
-                }
     for (let i = 0; i < stmts.length; i += 100) await deps.db.batch(stmts.slice(i, i + 100));
     const site = 2_000_000_000;
     const kinds = new Set<string>();
@@ -122,9 +128,10 @@ describe("the rules written twice agree with a granted plan", () => {
       for (let i = 0; i < ids.length; i += 50) {
         const some = ids.slice(i, i + 50);
         const marks = some.map(() => "?").join(", ");
-        const rows = await deps.db.all<BillingRow & { sql_allowance: number | null; sql_brand: number }>(
-          `SELECT ${billingColumnsSql(deps.config, true)}, ${allowance} AS sql_allowance, ${brand} AS sql_brand FROM workspace WHERE workspace.id IN (${marks})`,
-          [site, ...some],
+        // The site's default allowance both ways (C4): a number, and none (no limit).
+        const rows = await deps.db.all<BillingRow & { sql_allowance: number | null; sql_unlimited: number | null; sql_brand: number }>(
+          `SELECT ${billingColumnsSql(deps.config, true)}, ${allowance} AS sql_allowance, ${allowance} AS sql_unlimited, ${brand} AS sql_brand FROM workspace WHERE workspace.id IN (${marks})`,
+          [site, null, ...some],
         );
         const credits = new Map((await deps.db.all<{ id: string; credit: number }>(`SELECT m.workspace_id AS id, ${credit} AS credit FROM (SELECT id AS workspace_id FROM workspace WHERE id IN (${marks})) m`, some)).map((r) => [r.id, r.credit]));
         const ups = new Set((await deps.db.all<{ id: string }>(`SELECT t.id FROM workspace t WHERE t.id IN (${marks})${linksUpSql(deps.config, "t.id", now, true)}`, some)).map((r) => r.id));
@@ -133,6 +140,7 @@ describe("the rules written twice agree with a granted plan", () => {
           const what = `${JSON.stringify(row)} at ${now}`;
           kinds.add(standingOf(row, now).kind);
           expect(row.sql_allowance, `allowance: ${what}`).toBe(allowanceOf(row, site, now));
+          expect(row.sql_unlimited, `allowance, no site default: ${what}`).toBe(allowanceOf(row, null, now));
           const rule = creditRuleOf(deps.config, row, now);
           const shown = creditOf(deps.config, credits.get(row.id));
           expect(shown.stamp, `stamp: ${what}`).toBe(rule.stamp);
@@ -169,6 +177,12 @@ describe("the rules written twice agree with a granted plan", () => {
       await candidatesAgree(deps, ids, now);
     }
     expect(marked).toBeGreaterThan(0);
+    // A trial end set after the mark (C1) unmarks on both sides: some rows have one, and none of them is marked.
+    const late = await deps.db.all<BillingRow & { content_removed_at: number | null; sql_marked: number }>(
+      `SELECT ${billingColumnsSql(deps.config, true)}, workspace.content_removed_at AS content_removed_at, ${CONTENT_REMOVED_SQL("workspace", true)} AS sql_marked FROM workspace WHERE workspace.trial_ends_at > workspace.content_removed_at`,
+    );
+    expect(late.length).toBeGreaterThan(0);
+    for (const row of late) expect([row.sql_marked, contentRemovedOf(row)], JSON.stringify(row)).toEqual([0, null]);
   });
 
   it("standingOf: a live subscription wins and the grant waits; every exemption wins over a grant; an ended one is the trial while it runs, else ended from the later end", () => {
@@ -269,6 +283,9 @@ describe("a granted plan is the plan, as a subscriber has it", () => {
   });
 });
 
+/** A billing row on its trial with nothing else, for standingOf. */
+const STANDING_BASE: BillingRow = { id: "ws_x", created_at: T0, trial: 1, admin: 0, own_allowance: null, customer: null, subscription: null, status: null, period_end: null, cancel_at: null, cancel_at_period_end: 0, ended_at: null, checkout_session: null, checkout_created_at: null, checkout_expires_at: null, checked_at: null, check_ok: null, confirmed_until: null, plan: null, checkout_plan: null, plan_column: null, plan_personal: null, trial_ends: null };
+
 describe("the monitor's digest", () => {
   it("names a plan given for free while it lasts, and what the workspace is once it ended", () => {
     const row = { status: null, trial: 1, admin: 0, own_allowance: null, subscription: null, sub_plan: null };
@@ -277,6 +294,26 @@ describe("the monitor's digest", () => {
     expect(planName({ ...row, granted_plan: "personal", granted_until: T0 }, T0)).toBe("trial");
     // A live subscription is named first, the grant waiting under it.
     expect(planName({ ...row, status: "active", sub_plan: "yearly", granted_plan: "essentials", granted_until: null }, T0)).toBe("yearly");
+    // A workspace that has everything is never named granted, as standingOf treats it (rework round 2, D12).
+    for (const exempt of [{ trial: 0 }, { admin: 1 }, { own_allowance: 5000 }]) {
+      expect(planName({ ...row, ...exempt, granted_plan: "essentials", granted_until: null }, T0), JSON.stringify(exempt)).toBe("no plan");
+      expect(standingOf({ ...STANDING_BASE, ...(exempt.trial === 0 ? { trial: 0 } : {}), ...(exempt.admin === 1 ? { admin: 1 } : {}), ...(exempt.own_allowance !== undefined ? { own_allowance: 5000 } : {}), granted_plan: "essentials", granted_until: null }, T0).kind).toBe("exempt");
+    }
+  });
+
+  it("names the plan of a new account as of the day the digest covers: a free plan that ended since is still that day's", SLOW, async () => {
+    const { deps } = await makeDeps();
+    withBilling(deps, BILLING_ALL);
+    const day = Math.floor(T0 / DAY) * DAY;
+    deps.now = () => day + DAY / 2;
+    const a = await seedAccount(deps, { username: "dayone" });
+    // Its free plan lasted through that day, and ended the day after; the digest is made two days later.
+    await grant(deps, a.workspaceId, "personal", day + DAY + 3_600_000);
+    deps.now = () => day + 3 * DAY;
+    expect((await digestLines(deps, day)).newAccounts.map((n) => n.plan)).toEqual(["granted personal"]);
+    // Its plan of the next day: none given any more, back on its trial.
+    await grant(deps, a.workspaceId, "personal", day + 3_600_000);
+    expect((await digestLines(deps, day)).newAccounts.map((n) => n.plan)).toEqual(["trial"]);
   });
 });
 

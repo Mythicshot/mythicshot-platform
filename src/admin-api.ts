@@ -38,6 +38,13 @@ import { storageMailSoon } from "./storage-alert.ts";
 import { allowanceSqlFor, beforeBrandBytes, USAGE_COLUMNS, usageFromRow, usageOf, type Usage } from "./usage.ts";
 
 /** The most accounts one page of the list holds. */
+
+/** The statements that forget a workspace's content-removed mark and its dormant warnings, while no removal of it is recorded. */
+const CLEAR_MARK = (id: string) => [
+  { sql: "DELETE FROM dormant_warning WHERE workspace_id = ? AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = ?)", params: [id, id] },
+  { sql: "UPDATE workspace SET content_removed_at = NULL WHERE id = ? AND content_removed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)", params: [id] },
+];
+
 export const ADMIN_PAGE = 100;
 
 /** The largest allowance there is: the largest whole number a JSON number keeps exactly. */
@@ -309,6 +316,10 @@ export function adminRoutes(app: Hono, deps: Deps): void {
             params: [wanted, old, id],
           },
           auditStatement(deps, { event: "allowance_set", userId: adminId, workspaceId: id, subject: id, detail: { old_bytes: old, new_bytes: wanted, ...actorDetail(actor, "allowance_set") } }, { onlyAfterOneChange: true }),
+          // An allowance set by hand on a workspace whose content was removed takes it out of read-only:
+          // the old mark and its dormant warnings go in the same write (rework round 2, C1), so taking the
+          // allowance off later never brings back a dormant clock that ran from before it.
+          ...(wanted === null ? [] : CLEAR_MARK(id)),
         ]);
         break;
       } catch (err) {

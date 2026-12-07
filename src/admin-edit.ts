@@ -128,6 +128,13 @@ export function trialEndFrom(lastDay: string, now: number): number | null {
   return day + DAY - 1;
 }
 
+/** True for an end trialEndFrom can give at `now`: the last millisecond of a day from TRIAL_END_MIN_DAYS to TRIAL_END_MAX_DAYS days ahead. */
+export function trialEndInBound(ends: number, now: number): boolean {
+  if (!Number.isSafeInteger(ends) || (ends + 1) % DAY !== 0) return false;
+  const today = startOfUtcDay(now);
+  return ends >= today + (TRIAL_END_MIN_DAYS + 1) * DAY - 1 && ends <= today + (TRIAL_END_MAX_DAYS + 1) * DAY - 1;
+}
+
 // ---- Who acted ----
 
 /** Who an edit is recorded under: the admin's account id and username at that moment, or the operator on the server. */
@@ -315,7 +322,7 @@ const BAD_UNTIL = "until must be a day from tomorrow up to 5 years ahead, writte
 
 // ---- The trial's end ----
 
-export type TrialRefusal = "not_found" | "not_on_trial" | "removal_in_progress" | "no_billing";
+export type TrialRefusal = "not_found" | "not_on_trial" | "removal_in_progress" | "no_billing" | "bad_ends";
 
 /**
  * Sets the trial's end of a workspace on its trial clock (a trial, running or over, with no
@@ -327,6 +334,10 @@ export type TrialRefusal = "not_found" | "not_on_trial" | "removal_in_progress" 
 export async function setTrialEnd(deps: Deps, id: string, ends: number, actor: Actor): Promise<{ ok: true; ends: number; returning: boolean; changed: boolean } | { ok: false; refusal: TrialRefusal }> {
   if (!billingConfigured(deps.config)) return { ok: false, refusal: "no_billing" };
   if (!WORKSPACE_ID.test(id)) return { ok: false, refusal: "not_found" };
+  // The bound is kept here too, whoever calls (rework round 2, C2): the end of a day from 7 days ahead up
+  // to a year ahead, as trialEndFrom gives it. An end in the past or close could revive an old cycle of
+  // warnings, or a content-removed mark it would not stop.
+  if (!trialEndInBound(ends, deps.now())) return { ok: false, refusal: "bad_ends" };
   for (let attempt = 1; ; attempt++) {
     const row = await planRowOf(deps, id);
     if (row === null) return { ok: false, refusal: "not_found" };
@@ -397,16 +408,19 @@ export async function renameWorkspace(deps: Deps, id: string, wanted: unknown, a
     if (row === null) return { ok: false, refusal: "not_found" };
     if (row.removing === 1) return { ok: false, refusal: "removal_in_progress" };
     if (row.name === name) return { ok: true, name, changed: false };
-    // An old name never blocks a rename (rework B9). One the record cannot hold as it is (stored by an
-    // older build, or before a character joined the hidden ones) is recorded with its hidden characters
-    // taken out, and `before_cleaned` 1 says so; nothing left of it is recorded as null.
+    // An old name never blocks a rename (rework B9). One the rule refuses now (stored by an older build,
+    // or before a character joined the hidden ones) is recorded with its hidden characters taken out,
+    // and `before_cleaned` 1 says so; nothing left of it is recorded as null. One the record will not
+    // hold because it reads as part of a secret is recorded as null, and `before_withheld` 1 says that
+    // (rework round 2, D6): two flags, so the record says truthfully which happened.
     const kept = workspaceNameForRecord(row.name);
-    const before = kept !== null && auditableName("workspace", kept) ? kept : null;
-    const cleaned = before !== row.name;
+    const cleaned = kept !== row.name;
+    const withheld = kept !== null && !auditableName("workspace", kept);
+    const before = withheld ? null : kept;
     try {
       await deps.db.batch([
         { sql: "UPDATE workspace SET name = ? WHERE id = ? AND name = ? AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)", params: [name, id, row.name] },
-        auditStatement(deps, { event: "workspace_renamed", userId: actor.id, workspaceId: id, subject: id, detail: { before, ...(cleaned ? { before_cleaned: 1 } : {}), after: name, ...actorDetail(actor, "workspace_renamed") } }, { onlyAfterOneChange: true }),
+        auditStatement(deps, { event: "workspace_renamed", userId: actor.id, workspaceId: id, subject: id, detail: { before, ...(cleaned ? { before_cleaned: 1 } : {}), ...(withheld ? { before_withheld: 1 } : {}), after: name, ...actorDetail(actor, "workspace_renamed") } }, { onlyAfterOneChange: true }),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err) || attempt >= SET_TRIES) throw err;
@@ -619,6 +633,7 @@ export function adminEditRoutes(app: Hono, deps: Deps): void {
     const done = await setTrialEnd(deps, id, ends, await actorOf(deps, adminId));
     if (!done.ok) {
       if (done.refusal === "removal_in_progress") return removalInProgress();
+      if (done.refusal === "bad_ends") return apiError(400, "bad_ends", "ends must be a day from 7 days ahead up to 1 year ahead, written YYYY-MM-DD");
       if (done.refusal === "not_on_trial") return apiError(409, "not_on_trial", "only a workspace on its trial, with no subscription and no free plan, has a trial end to set");
       return notFound();
     }

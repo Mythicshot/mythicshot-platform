@@ -170,7 +170,8 @@ export function clockOf(row: ClockRow, site: boolean, now: number, shared = fals
 /**
  * When the workspace's content was removed, while that mark counts: null for one never removed, and
  * for one whose subscription is live or ended after the mark (it subscribed since: the subscription's
- * own clock runs). The next sweep clears a mark that no longer counts (CLEAR_STALE_MARKS_SQL).
+ * own clock runs), for one given a plan for free since, and for one given a trial end after the mark
+ * (an admin's edit). The next sweep clears a mark that no longer counts (CLEAR_STALE_MARKS_GRANT).
  */
 export function contentRemovedOf(row: ClockRow): number | null {
   const at = row.content_removed_at ?? null;
@@ -180,6 +181,12 @@ export function contentRemovedOf(row: ClockRow): number | null {
   // A plan given for free since: one that lasts (no end, or an end after the mark), or ended after it.
   const g = grantOf(row);
   if (g !== null && (g.until === null || g.until > at)) return null;
+  // A trial end set after the mark (rework round 2, C1): the workspace's own trial_ends_at, which only an
+  // admin's edit can put after the content's removal (the removal always comes after the trial's end),
+  // gives it a new trial, so the old mark stops counting exactly as for a plan given for free. The 90 days
+  // from creation (no trial_ends_at) never count here. Read with the same columns as the grant (migration
+  // 0050), as CONTENT_REMOVED_SQL does.
+  if ("granted_plan" in row && typeof row.trial_ends === "number" && row.trial_ends > at) return null;
   return at;
 }
 
@@ -237,6 +244,8 @@ export const CONTENT_REMOVED_SQL = (w: string, withEnd: WithEnd) =>
   ` AND NOT (coalesce(${w}.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(coalesce(${w}.subscription_ended_at, ${w}.subscription_cancel_at, ${w}.subscription_period_end) > ${w}.content_removed_at, 0))` +
   // With migration 0050: no plan given for free since (one with no end, or an end after the mark).
   (withEnd === true ? ` AND NOT coalesce(${grantSql(w, 0).given} AND (${w}.granted_until IS NULL OR ${w}.granted_until > ${w}.content_removed_at), 0)` : "") +
+  // With it too: no trial end set after the mark (contentRemovedOf, rework round 2 C1).
+  (withEnd === true ? ` AND NOT coalesce(${w}.trial_ends_at > ${w}.content_removed_at, 0)` : "") +
   ")";
 
 /** How long after the day its newest warning named a cycle of warnings still counts: 14 days. */

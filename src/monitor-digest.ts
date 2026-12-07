@@ -59,12 +59,15 @@ function paidPlanOf(stored: unknown): string {
  */
 export function planName(row: PlanRow, now?: number): string {
   if (isLive(row.status)) return paidPlanOf(row.sub_plan);
-  // A plan the admin gave for free, while it lasts (migration 0050): "granted essentials" or "granted personal".
+  // A workspace that has everything (the admin's, made before billing, or an allowance set by hand with no
+  // subscription) is that, a plan given for free or not, as standingOf treats it (rework round 2, D12).
+  const exempt = row.trial !== 1 || row.admin === 1 || (row.own_allowance !== null && row.subscription === null);
+  if (exempt) return "no plan";
+  // A plan the admin gave for free, while it lasts at `now` (migration 0050): "granted essentials" or "granted personal".
   const g = grantOf(row);
   if (now !== undefined && g !== null && grantActive(row, now)) return `granted ${g.plan}`;
   if (isEnded(row.status)) return "ended";
-  if (row.trial === 1 && row.admin !== 1 && !(row.own_allowance !== null && row.subscription === null)) return "trial";
-  return "no plan";
+  return "trial";
 }
 
 /**
@@ -145,7 +148,8 @@ export async function digestLines(deps: Deps, dayStart: number): Promise<DigestL
       ` WHERE u.created_at >= ? AND u.created_at < ? ORDER BY u.created_at, u.id LIMIT ${DIGEST_LINES_AT_MOST}`,
     [dayStart, end],
   ));
-  const newAccounts = fresh.map((r) => ({ address: lineAddress(r.email), plan: r.own === 0 ? MEMBER_PLAN : planName(r, deps.now()) }));
+  // Each named as of the day the digest covers, its last moment (D12): a free plan that ended since is still that day's.
+  const newAccounts = fresh.map((r) => ({ address: lineAddress(r.email), plan: r.own === 0 ? MEMBER_PLAN : planName(r, end - 1) }));
 
   const rows = await deps.db.all<{ workspace_id: string | null; detail: string | null }>(
     `SELECT workspace_id, detail FROM audit WHERE event = 'billing_changed' AND at >= ? AND at < ? AND workspace_id IS NOT NULL ORDER BY at, id LIMIT ${ROWS_AT_MOST}`,

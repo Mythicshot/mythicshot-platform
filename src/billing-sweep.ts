@@ -249,8 +249,11 @@ export const candidatesSql = (withEnd: WithEnd, now: number) =>
  * stops the dormant clock at once (contentRemovedOf), and this clears what it left.
  */
 const STALE_MARK_SQL = `workspace.content_removed_at IS NOT NULL AND (coalesce(workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0) OR (coalesce(workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(${ENDED_SQL} > workspace.content_removed_at, 0)))`;
-/** With migration 0050 also a plan given for free since the mark (one with no end, or an end after it), as contentRemovedOf reads it. */
-const STALE_MARK_GRANT_SQL = `workspace.content_removed_at IS NOT NULL AND (coalesce(workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0) OR (coalesce(workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(${ENDED_SQL} > workspace.content_removed_at, 0)) OR coalesce(${grantSql("workspace", 0).given} AND (workspace.granted_until IS NULL OR workspace.granted_until > workspace.content_removed_at), 0))`;
+/**
+ * With migration 0050 also a plan given for free since the mark (one with no end, or an end after it),
+ * and a trial end set after the mark (an admin's edit, rework round 2 C1), as contentRemovedOf reads it.
+ */
+const STALE_MARK_GRANT_SQL = `workspace.content_removed_at IS NOT NULL AND (coalesce(workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0) OR (coalesce(workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(${ENDED_SQL} > workspace.content_removed_at, 0)) OR coalesce(${grantSql("workspace", 0).given} AND (workspace.granted_until IS NULL OR workspace.granted_until > workspace.content_removed_at), 0) OR coalesce(workspace.trial_ends_at > workspace.content_removed_at, 0))`;
 export const CLEAR_STALE_MARKS: { sql: string; params: [] }[] = [
   { sql: `DELETE FROM dormant_warning WHERE workspace_id IN (SELECT workspace.id FROM workspace WHERE ${STALE_MARK_SQL})`, params: [] },
   { sql: `UPDATE workspace SET content_removed_at = NULL WHERE ${STALE_MARK_SQL}`, params: [] },
@@ -681,11 +684,14 @@ async function sendWarning(deps: Deps, s: SweepSummary, c: Candidate, clock: Clo
   const table = dormant ? "dormant_warning" : "billing_warning";
   const key = [c.id, clock.removalDay, due.stage, email];
   // Claimed only while the workspace is still as it was read (rework A2): a plan given for free, a
-  // trial's end moved or anything else of its clock changed since, and nothing is claimed or sent.
+  // trial's end moved or anything else of its clock changed since, and nothing is claimed or sent. The
+  // account it goes to too (rework round 2, C3): still active, with the address read, so an admin's
+  // disable in between means no mail and no row.
   const held = asReadSql(c);
   const claimed = await deps.db.run(
-    `INSERT INTO ${table} (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) SELECT ?, ?, ?, ?, ?, NULL, ? WHERE EXISTS (SELECT 1 FROM workspace w WHERE ${held.sql}) ON CONFLICT DO NOTHING`,
-    [...key, deps.now(), due.namedAt, ...held.params],
+    `INSERT INTO ${table} (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) SELECT ?, ?, ?, ?, ?, NULL, ? WHERE EXISTS (SELECT 1 FROM workspace w WHERE ${held.sql})` +
+      " AND EXISTS (SELECT 1 FROM user u WHERE u.id = ? AND u.email = ? AND u.status = 'active') ON CONFLICT DO NOTHING",
+    [...key, deps.now(), due.namedAt, ...held.params, c.user_id, c.email],
   );
   if (claimed.changes !== 1) return false;
   try {
