@@ -14,6 +14,8 @@ import vm from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { SIZE_JS } from "../src/dash/admin.ts";
+import { AUDIT_CSV_ROWS } from "../src/audit-view.ts";
+import { renameWorkspace } from "../src/admin-edit.ts";
 import { DASH_JS } from "../src/dash/script.ts";
 import { send } from "./bundle.ts";
 import { withBilling } from "./fake-stripe.ts";
@@ -959,6 +961,8 @@ describe("the Admin page against the real app", () => {
     tab.$("edit-plan").click();
     pick("pl-plan", "none");
     go();
+    // The box opens on the workspace's own read, made again then (rework round 2, D10).
+    await tab.settle();
     expect([tab.$("ed-title").textContent, tab.$("ed-go").textContent, tab.$("ed-go").className]).toEqual(["Take back the free plan from Harbor Studio?", "Take back", "btn danger"]);
     go();
     await tab.settle();
@@ -998,11 +1002,14 @@ describe("the Admin page against the real app", () => {
     // A second account of it, as an older build recorded one (its own row names the workspace).
     await deps.db.run("INSERT INTO user (id, workspace_id, email, created_at) VALUES (?, ?, 'second@example.com', 1)", ["usr_" + "5".repeat(24), shared.workspaceId]);
     const real = browser(deps, await sessionOf(deps, admin.userId));
+    let failDetail = false;
     const tab = openAdmin(async (req) => {
+      if (failDetail && req.method === "GET" && /^\/api\/v1\/admin\/workspaces\/ws_[0-9a-f]{24}$/.test(req.path)) return "network";
       const answer = await real.respond(req);
       return req.path === "/api/v1/session" && answer !== "network" ? { ...answer, json: { ...(answer.json as Record<string, unknown>), billing: false } } : answer;
     });
     await tab.settle();
+    const detailReads = () => tab.fetched.filter((f) => f.method === "GET" && /^\/api\/v1\/admin\/workspaces\/ws_/.test(f.path)).length;
     const confirmation = async (username: string) => {
       tab.$("detail-back").click();
       choose(rows(tab).find((r) => rowOf(r).name === username)!, "Edit workspace");
@@ -1010,7 +1017,11 @@ describe("the Admin page against the real app", () => {
       tab.$("edit-plan").click();
       tab.$("pl-plan").value = "none";
       tab.$("pl-plan").dispatch("change");
+      // The box opens on the workspace's own read, made again then (rework round 2, D10).
+      const reads = detailReads();
       tab.$("ed-go").click();
+      await tab.settle();
+      expect(detailReads(), username).toBe(reads + 1);
       expect(tab.$("ed-go").textContent, username).toBe("Take back");
       const text = tab.$("ed-body").textContent;
       tab.$("ed-cancel").click();
@@ -1023,6 +1034,21 @@ describe("the Admin page against the real app", () => {
     // On an ended clock from now: the box, with the clock's own days (links 30 days, removal the day after 90).
     const day = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
     const now = Date.now();
+    // The workspace's read failing as the box would open: no confirmation without what it leads to; it says the read failed and stays on the first step.
+    tab.$("detail-back").click();
+    choose(rows(tab).find((r) => rowOf(r).name === "overmember")!, "Edit workspace");
+    await tab.settle();
+    tab.$("edit-plan").click();
+    tab.$("pl-plan").value = "none";
+    tab.$("pl-plan").dispatch("change");
+    failDetail = true;
+    tab.$("ed-go").click();
+    await tab.settle();
+    failDetail = false;
+    expect(tab.$("ed-go").textContent).toBe("Continue");
+    expect(tab.$("ed-body").textContent).not.toContain("read-only");
+    expect(tab.shows().join(" ")).toContain(FAILED);
+    tab.$("ed-cancel").click();
     const overText = await confirmation("overmember");
     expect(overText).toContain("Their workspace becomes read-only now");
     expect(overText).toContain("Their links stay up until " + day(now + 30 * DAY));
@@ -1117,8 +1143,8 @@ describe("the Admin page against the real app", () => {
     tab.$("audit-filter").dispatch("change");
     await tab.settle();
     expect(tab.fetched.some((f) => f.path === `/api/v1/admin/audit?kind=all&workspace=${member.workspaceId}`)).toBe(true);
-    // This site's trim never ran: nothing has been deleted, whichever filter.
-    expect(tab.$("audit-keep").textContent).toBe("Entries cannot be changed or deleted from this page, and none are deleted: the record keeps every entry, also after an account is deleted.");
+    // This site's trim never ran: it may delete at its first run, so only the first sentence, whichever filter (rework round 2, D3).
+    expect(tab.$("audit-keep").textContent).toBe("Entries cannot be changed or deleted from this page.");
     // Older pages: more than a page of rows, then Show older entries adds the rest.
     for (let i = 0; i < 60; i++) await deps.db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, ?, 'signin', ?, ?, NULL, NULL)", [`aud_${(i + 1).toString(16).padStart(24, "0")}`, 1_000 + i, member.userId, member.workspaceId]);
     tab.$("audit-filter").dispatch("change");
@@ -1136,9 +1162,119 @@ describe("the Admin page against the real app", () => {
       if (a.tagName === "a") opened.push(a.href);
     });
     tab.$("audit-export").click();
-    expect(opened).toEqual([`/api/v1/admin/audit.csv?kind=all&workspace=${member.workspaceId}`]);
+    await tab.settle();
+    // The server plans the part first (csv_part), then the file is the rows between its two ends (rework round 2, D1).
+    expect(tab.fetched.some((f) => f.path === `/api/v1/admin/audit?kind=all&workspace=${member.workspaceId}&csv_part=1`)).toBe(true);
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatch(new RegExp(`^/api/v1/admin/audit\\.csv\\?kind=all&workspace=${member.workspaceId}&from=[A-Za-z0-9_-]+&through=[A-Za-z0-9_-]+$`));
+    // Every row fits in one part: nothing more is offered.
+    expect(tab.$("audit-csv-more").hidden).toBe(true);
     // No control on either card changes or deletes an entry: the only requests they make are reads.
     expect(tab.fetched.filter((f) => f.path.startsWith("/api/v1/admin/audit")).every((f) => f.method === "GET")).toBe(true);
+  });
+
+  it("the CSV file in parts from the page: rows written after the card loaded are in a part, none missing or twice; the hint names the part's times; the next part is asked once, from the part's own end, whatever Show older entries does (D1, D2, D11)", { timeout: 600_000 }, async () => {
+    const { deps } = await makeDeps({ hosts: { tours: "tours.example.com", app: "app.example.com" } });
+    withBilling(deps);
+    const admin = await seedAccount(deps, { admin: true, username: "realadmin" });
+    const member = await seedAccount(deps, { username: "realmember" });
+    const cookie = await sessionOf(deps, admin.userId);
+    const real = browser(deps, cookie);
+    let made = 0;
+    const add = async (count: number, at: (k: number) => number) => {
+      for (let i = 0; i < count; i += 500) {
+        await deps.db.batch(
+          Array.from({ length: Math.min(500, count - i) }, (_, k) => {
+            const n = made++;
+            return { sql: "INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, ?, 'signin', NULL, ?, NULL, ?)", params: [`aud_${n.toString(16).padStart(24, "0")}`, at(i + k), member.workspaceId, JSON.stringify({ n })] };
+          }),
+        );
+      }
+    };
+    const base = Date.UTC(2026, 0, 5, 9, 30);
+    const n = AUDIT_CSV_ROWS + 10;
+    await add(n, (k) => base + k * 1000);
+    const tab = openAdmin(async (req) => {
+      const answer = await real.respond(req);
+      return req.path === "/api/v1/session" && answer !== "network" ? { ...answer, json: { ...(answer.json as Record<string, unknown>), billing: false } } : answer;
+    });
+    await tab.settle();
+    tab.$("site-audit-filter").value = "all";
+    tab.$("site-audit-filter").dispatch("change");
+    await tab.settle();
+    // Written after the card loaded, before the export.
+    await add(7, (k) => base + (n + k) * 1000);
+    const opened: string[] = [];
+    tab.doc.body.addEventListener("click", (ev) => {
+      const a = ev.target as unknown as { tagName: string; href: string };
+      if (a.tagName === "a") opened.push(a.href);
+    });
+    const plans = () => tab.fetched.filter((f) => f.path.includes("csv_part=1")).map((f) => f.path);
+    tab.$("site-audit-export").click();
+    tab.$("site-audit-export").click();
+    await tab.settle();
+    // Asked once while the first answer was out.
+    expect(plans()).toEqual(["/api/v1/admin/audit?kind=all&csv_part=1"]);
+    expect(opened).toHaveLength(1);
+    // The hint names the part it is about: the times of its oldest and newest entries.
+    expect(tab.$("site-audit-csv-more").hidden).toBe(false);
+    // (The newest is the admin's own sign-in of now: the site's card shows every row.)
+    expect(tab.$("site-audit-csv-range").textContent).toMatch(/^That file holds the entries from 5 Jan 2026 09:30 UTC to \d{1,2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2} UTC; the record has older ones\.$/);
+    // Show older entries meanwhile changes nothing of the part on offer.
+    tab.$("site-audit-more").click();
+    await tab.settle();
+    tab.$("site-audit-csv-next").click();
+    tab.$("site-audit-csv-next").click();
+    await tab.settle();
+    const firstThrough = new URLSearchParams(opened[0]!.split("?")[1]).get("through");
+    expect(plans()).toEqual(["/api/v1/admin/audit?kind=all&csv_part=1", `/api/v1/admin/audit?kind=all&before=${firstThrough}&csv_part=1`]);
+    expect(opened).toHaveLength(2);
+    // The filter carried over, and nothing more is offered after the last part.
+    expect(opened[1]).toMatch(/^\/api\/v1\/admin\/audit\.csv\?kind=all&from=/);
+    expect(tab.$("site-audit-csv-more").hidden).toBe(true);
+    // The two files: every row written before the export, once.
+    const got: number[] = [];
+    for (const path of opened) {
+      const r = await send(deps, "GET", path, { origin: APP, headers: { cookie, "user-agent": FIREFOX } });
+      expect(r.status).toBe(200);
+      for (const line of r.text.split("\r\n")) {
+        const m = /""n"":(\d+)/.exec(line);
+        if (m !== null) got.push(Number(m[1]));
+      }
+    }
+    expect(new Set(got).size).toBe(got.length);
+    expect(got.sort((a, b) => a - b)).toEqual(Array.from({ length: n + 7 }, (_, k) => k));
+  });
+
+  it("an old name the record altered is marked beside its Before value: cleaned of hidden characters, or withheld as reading like a secret (rework round 2, D6)", async () => {
+    const { deps } = await makeDeps({ hosts: { tours: "tours.example.com", app: "app.example.com" } });
+    withBilling(deps);
+    const admin = await seedAccount(deps, { admin: true, username: "realadmin" });
+    const member = await seedAccount(deps, { username: "realmember" });
+    const real = browser(deps, await sessionOf(deps, admin.userId));
+    const tab = openAdmin(async (req) => {
+      const answer = await real.respond(req);
+      return req.path === "/api/v1/session" && answer !== "network" ? { ...answer, json: { ...(answer.json as Record<string, unknown>), billing: false } } : answer;
+    });
+    await tab.settle();
+    const rename = async (stored: string, name: string) => {
+      await deps.db.run("UPDATE workspace SET name = ? WHERE id = ?", [stored, member.workspaceId]);
+      // As the admin's route does it.
+      expect(await renameWorkspace(deps, member.workspaceId, name, { id: admin.userId, username: "realadmin" })).toMatchObject({ ok: true, changed: true });
+    };
+    await rename("Old\u200bName", "Harbor");
+    await rename("Studio dps_0123abcd", "Wharf");
+    await rename("Wharf", "Pier");
+    tab.$("site-audit-filter").dispatch("change");
+    await tab.settle();
+    const rowsNow = tab.$("site-audit-rows").children.filter((c): c is FakeElement => c instanceof FakeElement);
+    const byAfter = new Map(rowsNow.map((r) => {
+      const cells = r.children.filter((c): c is FakeElement => c instanceof FakeElement);
+      return [cells[4]!.textContent, cells[3]!.children.filter((c): c is FakeElement => c instanceof FakeElement).map((c) => c.textContent)] as const;
+    }));
+    expect(byAfter.get("Harbor")).toEqual(["OldName", "(cleaned)"]);
+    expect(byAfter.get("Wharf")).toEqual(["", "(withheld)"]);
+    expect(byAfter.get("Pier")).toEqual(["Wharf"]);
   });
 
   it("a member's browser never receives admin data and never renders the table, even when it asks the admin routes itself", async () => {

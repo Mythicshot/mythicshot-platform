@@ -1379,6 +1379,11 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     // A name that starts as a formula is a quoted cell starting with an apostrophe.
     expect(file.text).toContain('""before"":""Account"",""after"":""=Harbor""');
     expect(file.text.split("\r\n")[0]).toBe("time_utc,event,admin_action,who,who_username,who_is_admin,account_id,workspace_id,subject,detail");
+    // The plan of a CSV part (csv_part=1), and the part downloaded from its two ends (rework round 2, D1).
+    const plan = await api.call("GET", `/api/v1/admin/audit?kind=all&workspace=${member.workspaceId}&csv_part=1`, { headers });
+    expect(plan.json.csv_part).toMatchObject({ more: false });
+    const part = await api.call("GET", `/api/v1/admin/audit.csv?kind=all&workspace=${member.workspaceId}&from=${plan.json.csv_part.from}&through=${plan.json.csv_part.through}`, { headers });
+    expect(part.text.split("\r\n").filter((l: string) => l !== "").length).toBe(1 + 56);
     // The rest: the one 404, for a query not as described and for anyone but the admin.
     for (const q of ["?kind=some", "?workspace=ws_1", "?before=nope!", "?kind=all&kind=admin", "?other=1"]) {
       refused(await api.call("GET", `/api/v1/admin/audit${q}`, { headers }), 404, "not_found");

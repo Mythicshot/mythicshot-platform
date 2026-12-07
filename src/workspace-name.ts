@@ -9,9 +9,9 @@ export const MAX_WORKSPACE_CHARS = 80;
 // The controls, plus characters that are invisible or reorder text: the soft hyphen (U+00AD), the
 // Arabic letter mark (U+061C), zero-width characters and marks (U+200B to U+200F), bidi embeddings
 // and overrides (U+202A to U+202E), the word joiner and the invisible operators (U+2060 to U+2064),
-// bidi isolates (U+2066 to U+2069), the line and paragraph separators, the variation selectors
-// (U+FE00 to U+FE0F and U+E0100 to U+E01EF), the BOM, and a lone surrogate (half of a character,
-// which no stored text and no audit row could hold as it was sent).
+// bidi isolates (U+2066 to U+2069), the line and paragraph separators, the BOM, and a lone surrogate
+// (half of a character, which no stored text and no audit row could hold as it was sent). The
+// variation selectors are text: an ordinary emoji is written with one.
 const HIDDEN_RANGES: readonly [number, number][] = [
   [0x0000, 0x001f],
   [0x007f, 0x009f],
@@ -23,9 +23,7 @@ const HIDDEN_RANGES: readonly [number, number][] = [
   [0x2060, 0x2064],
   [0x2066, 0x2069],
   [0xd800, 0xdfff],
-  [0xfe00, 0xfe0f],
   [0xfeff, 0xfeff],
-  [0xe0100, 0xe01ef],
 ];
 
 /** True for one character (a code point, or a lone surrogate) from HIDDEN_RANGES. */

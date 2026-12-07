@@ -20,12 +20,14 @@
 //
 // What is deleted: a row of the `audit` table whose `at` is earlier than the run's clock minus
 // AUDIT_KEEP_DAYS days (AUDIT_ADMIN_KEEP_DAYS days for an admin row), and whose workspace_id is null or names no row of `audit_hold`
-// (migration 0029). A row exactly AUDIT_KEEP_DAYS days old is kept. Nothing of any other table
-// is ever deleted. The delete runs in batches of TRIM_BATCH rows, each its own statement that
-// reads the holds as it runs, so a batch holds the database for a moment only, a hold set while
-// the trim runs protects every row the following batches would have taken, two runs at once
-// only split the work between them, and a run stopped at any point leaves only rows that were
-// due, which the next run deletes.
+// (migration 0029). A row exactly AUDIT_KEEP_DAYS days old is kept. The trim's own records
+// (`audit_trimmed`) are never deleted. Nothing of any other table is ever deleted. The delete runs
+// in batches of TRIM_BATCH rows, each one write of its delete statement, which reads the holds as
+// it runs, and its own `audit_trimmed` row with its count, so a batch holds the database for a
+// moment only, no row is ever deleted without the record of it, a hold set while the trim runs
+// protects every row the following batches would have taken, two runs at once only split the work
+// between them, and a run stopped at any point leaves only rows that were due, which the next run
+// deletes.
 //
 // A sanity bound, because a wrong clock makes every row look old. Before it deletes, one
 // statement counts the rows, the due rows, and reads the newest row's time. It deletes nothing,
@@ -69,10 +71,12 @@ export const MIN_KEEP_DAYS = 30;
 export const MAX_KEEP_DAYS = 3650;
 /** Rows one delete statement takes at most. */
 export const TRIM_BATCH = 500;
-/** Calls left unused under the budget of one Worker invocation, for the closing record and the last count. */
-const CALLS_KEPT = 3;
-/** The fewest calls a Worker trim starts with: the probe and one delete, besides the CALLS_KEPT. */
-export const TRIM_MIN_CALLS = 2 + CALLS_KEPT;
+/** How many times a batch whose count changed under it (a hold set in between) is counted again before the run gives up. */
+const TRIM_TRIES = 5;
+/** Calls left unused under the budget of one Worker invocation, for the last count and one to spare (each batch writes its own record, D3). */
+const CALLS_KEPT = 2;
+/** The fewest calls a Worker trim starts with: the probe and one batch (its count, then its delete with its record), besides the CALLS_KEPT. */
+export const TRIM_MIN_CALLS = 3 + CALLS_KEPT;
 /** What the Worker's trim says when AUDIT_TRIM is not on: it reads nothing, so it counts nothing either. */
 export const TRIM_OFF_UNREAD = `Audit trim is off (${AUDIT_TRIM_SETTING} is not on): nothing was read or deleted.`;
 /** What the Worker's trim says when the steps before it left it less than TRIM_MIN_CALLS. */
@@ -179,8 +183,14 @@ export function auditTrimSwitchedOn(raw: unknown): boolean {
 
 /** Older than the bound of its kind: the admin rows' bound, then every other row's (two values). */
 const OLD_SQL = `(CASE WHEN event IN (${ADMIN_EVENTS_SQL}) THEN at < ? ELSE at < ? END)`;
-/** The rows the trim may take: older than the bound of their kind (OLD_SQL's two values), in no held workspace. */
+/** The rows old enough for the trim: older than the bound of their kind (OLD_SQL's two values), in no held workspace. The sanity bound counts these, as before. */
 const DUE_SQL = `${OLD_SQL} AND (workspace_id IS NULL OR workspace_id NOT IN (SELECT h.workspace_id FROM audit_hold h))`;
+/**
+ * The rows the trim takes: the due rows but its own records (rework round 2, D3). An `audit_trimmed` row
+ * is never deleted, so the record always holds every deletion there ever was, and the Admin page's
+ * "none are deleted" (auditKeepOf) can rest on it.
+ */
+const DELETABLE_SQL = `${DUE_SQL} AND event <> 'audit_trimmed'`;
 /** Rows that no hold keeps, whatever their age. */
 const UNHELD_SQL = "workspace_id IS NULL OR workspace_id NOT IN (SELECT h.workspace_id FROM audit_hold h)";
 /** Rows other than the trim's and the hold's own records, which the all-due rule leaves out. */
@@ -232,7 +242,7 @@ export type AuditTrimSummary = {
  * One trim. `keepDays` is keepDaysSetting's answer, `remove` whether it may delete (AUDIT_TRIM
  * on and no dry run). With `calls` (a metered invocation, the Worker's scheduled handler) it
  * stops before the call budget; with `maxBatches` after that many delete statements. When it
- * deleted anything it writes one audit row, `audit_trimmed`, with the count and the days.
+ * deleted anything it wrote one audit row, `audit_trimmed`, with each batch it deleted, in the same write (its count and the days).
  */
 export async function auditTrim(
   deps: Deps,
@@ -273,9 +283,9 @@ export async function auditTrim(
   // The sanity bound, from one statement: rows, due rows, the newest row's time, and the rows from
   // after the clock with the earliest of them.
   const ahead = now + FUTURE_SLACK_MS;
-  const sizes = await deps.db.first<{ total: number; unheld: number | null; unheld_work: number | null; due: number | null; due_work: number | null; newest: number | null; ahead: number | null; ahead_first: number | null }>(
-    `SELECT count(*) AS total, sum(CASE WHEN ${UNHELD_SQL} THEN 1 ELSE 0 END) AS unheld, sum(CASE WHEN (${UNHELD_SQL}) AND ${NOT_BOOKKEEPING_SQL} THEN 1 ELSE 0 END) AS unheld_work, sum(CASE WHEN ${DUE_SQL} THEN 1 ELSE 0 END) AS due, sum(CASE WHEN ${DUE_SQL} AND ${NOT_BOOKKEEPING_SQL} THEN 1 ELSE 0 END) AS due_work, max(at) AS newest, sum(CASE WHEN at > ? THEN 1 ELSE 0 END) AS ahead, min(CASE WHEN at > ? THEN at END) AS ahead_first FROM audit`,
-    [adminCutoff, cutoff, adminCutoff, cutoff, ahead, ahead],
+  const sizes = await deps.db.first<{ total: number; unheld: number | null; unheld_work: number | null; due: number | null; due_work: number | null; deletable: number | null; newest: number | null; ahead: number | null; ahead_first: number | null }>(
+    `SELECT count(*) AS total, sum(CASE WHEN ${UNHELD_SQL} THEN 1 ELSE 0 END) AS unheld, sum(CASE WHEN (${UNHELD_SQL}) AND ${NOT_BOOKKEEPING_SQL} THEN 1 ELSE 0 END) AS unheld_work, sum(CASE WHEN ${DUE_SQL} THEN 1 ELSE 0 END) AS due, sum(CASE WHEN ${DUE_SQL} AND ${NOT_BOOKKEEPING_SQL} THEN 1 ELSE 0 END) AS due_work, sum(CASE WHEN ${DELETABLE_SQL} THEN 1 ELSE 0 END) AS deletable, max(at) AS newest, sum(CASE WHEN at > ? THEN 1 ELSE 0 END) AS ahead, min(CASE WHEN at > ? THEN at END) AS ahead_first FROM audit`,
+    [adminCutoff, cutoff, adminCutoff, cutoff, adminCutoff, cutoff, ahead, ahead],
   );
   s.total = sizes?.total ?? 0;
   s.unheld = sizes?.unheld ?? 0;
@@ -283,6 +293,7 @@ export async function auditTrim(
   s.ahead = sizes?.ahead ?? 0;
   s.aheadFirst = sizes?.ahead_first ?? null;
   const due = sizes?.due ?? 0;
+  const deletable = sizes?.deletable ?? 0;
   // The all-due rule counts neither the trim's nor the hold's own rows: on a quiet install the last
   // trim's audit_trimmed row becomes the only unheld row, and due, which would refuse every day;
   // and a fresh one beside rows that are all due must not hide a clock set ahead either.
@@ -305,7 +316,7 @@ export async function auditTrim(
   if (opts.remove && s.refusal !== null) {
     s.mode = "counted";
     s.why = "refused";
-    s.wouldDelete = due;
+    s.wouldDelete = deletable;
     return finish(deps, s, adminCutoff, cutoff);
   }
   const batch = opts.batch ?? TRIM_BATCH;
@@ -314,27 +325,37 @@ export async function auditTrim(
   if (opts.remove) {
     s.mode = "deleted";
     let batches = 0;
+    let tries = 0;
     for (;;) {
-      if (!room(1) || (opts.maxBatches !== undefined && batches >= opts.maxBatches)) {
+      if (!room(2) || (opts.maxBatches !== undefined && batches >= opts.maxBatches)) {
         s.stoppedEarly = true;
         break;
       }
-      // Each batch is one statement: the oldest due rows by time, then id. The holds are read
-      // inside it, so a hold written between two batches applies to the next one.
-      const r = await deps.db.run(`DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE ${DUE_SQL} ORDER BY at, id LIMIT ?)`, [adminCutoff, cutoff, batch]);
+      // Each batch: the count of the oldest due rows it takes (by time, then id), then one write of
+      // the delete and its own audit_trimmed row with that count (rework round 2, D3). The row is the
+      // delete's guard: unless the delete took exactly that many rows (a hold set in between), neither
+      // is written, and the batch is counted again. So no row is ever deleted without its record, and a
+      // stop between two batches leaves every batch before it recorded. The holds are read inside the
+      // delete, so a hold written between two batches applies to the next one.
+      const planned = (await deps.db.first<{ n: number }>(`SELECT count(*) AS n FROM (SELECT id FROM audit WHERE ${DELETABLE_SQL} ORDER BY at, id LIMIT ?)`, [adminCutoff, cutoff, batch]))?.n ?? 0;
+      if (planned === 0) break;
+      try {
+        await deps.db.batch([
+          { sql: `DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE ${DELETABLE_SQL} ORDER BY at, id LIMIT ?)`, params: [adminCutoff, cutoff, planned] },
+          auditStatement(deps, { event: "audit_trimmed", detail: { rows: planned, keep_days: opts.keepDays, admin_keep_days: adminKeepDays } }, { onlyAfterChanges: planned }),
+        ]);
+      } catch (err) {
+        if (!isNotNullViolation(err) || ++tries >= TRIM_TRIES) throw err;
+        continue;
+      }
       batches += 1;
-      s.deleted += r.changes;
-      if (r.changes < batch) break;
+      s.deleted += planned;
+      if (planned < batch) break;
     }
-    // The record of the run follows its last delete as a statement of its own: the database
-    // layer's batch answers no count of rows changed, so the count cannot be known inside the
-    // batch of the last delete. A stop between the two loses this record only; the rows it would
-    // count were due by the rule, and the run printed the count.
-    if (s.deleted > 0) await deps.db.batch([auditStatement(deps, { event: "audit_trimmed", detail: { rows: s.deleted, keep_days: opts.keepDays, admin_keep_days: adminKeepDays } })]);
   } else {
     s.mode = "counted";
     s.why = opts.why ?? "off";
-    s.wouldDelete = due;
+    s.wouldDelete = deletable;
   }
   return finish(deps, s, adminCutoff, cutoff);
 }
@@ -342,7 +363,7 @@ export async function auditTrim(
 /** The counts after a run: one statement, so they agree with each other. */
 async function finish(deps: Deps, s: AuditTrimSummary, adminCutoff: number, cutoff: number): Promise<AuditTrimSummary> {
   const after = await deps.db.first<{ held: number; holds: number; oldest: number | null }>(
-    `SELECT (SELECT count(*) FROM audit WHERE ${HELD_SQL}) AS held, (SELECT count(*) FROM audit_hold) AS holds, (SELECT min(at) FROM audit WHERE NOT (${DUE_SQL})) AS oldest`,
+    `SELECT (SELECT count(*) FROM audit WHERE ${HELD_SQL}) AS held, (SELECT count(*) FROM audit_hold) AS holds, (SELECT min(at) FROM audit WHERE NOT (${DELETABLE_SQL})) AS oldest`,
     [adminCutoff, cutoff, adminCutoff, cutoff],
   );
   s.held = after?.held ?? 0;

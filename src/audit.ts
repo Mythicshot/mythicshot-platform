@@ -390,7 +390,7 @@ function newAuditId(): string {
  * repeats the value. The JSON of the largest detail is under 1000 bytes, the most the
  * table takes.
  */
-export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneChange?: boolean; onlyIf?: { sql: string; params: Value[] } } = {}): Stmt {
+export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneChange?: boolean; onlyAfterChanges?: number; onlyIf?: { sql: string; params: Value[] } } = {}): Stmt {
   if (typeof e.event !== "string" || !(AUDIT_EVENTS as readonly string[]).includes(e.event)) throw new Error("audit: unknown event");
   const userId = idField(e.userId);
   const workspaceId = idField(e.workspaceId);
@@ -399,6 +399,12 @@ export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneCh
   const values = [newAuditId(), deps.now(), e.event, userId, workspaceId, subject, detail];
   if (opts.onlyIf !== undefined) {
     return { sql: `INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${opts.onlyIf.sql}`, params: [...values, ...opts.onlyIf.params] };
+  }
+  // With onlyAfterChanges (the audit trim's record of one delete, rework round 2 D3) the same guard for
+  // that many rows: the record and the delete it counts are written together or not at all.
+  if (opts.onlyAfterChanges !== undefined) {
+    if (!Number.isSafeInteger(opts.onlyAfterChanges) || opts.onlyAfterChanges < 1) throw new Error("audit: bad change count");
+    return { sql: "INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, CASE WHEN changes() = ? THEN ? END, ?, ?, ?, ?, ?)", params: [values[0]!, opts.onlyAfterChanges, ...values.slice(1)] };
   }
   return {
     // With onlyAfterOneChange the row is the guard of a batch: it must come right after the

@@ -1418,8 +1418,8 @@ function schemas(): Record<string, Schema> {
         take_back: orNull(
           object(["state", "links_down_at", "removal_day"], {
             state: { type: "string", enum: ["exempt", "trial", "trial_over", "subscribed", "granted", "ended"], description: "Where it would stand, as PlanLine's state." },
-            links_down_at: { type: ["integer", "null"], description: "When its links would come down, in milliseconds since 1970; null when it would be on no removal clock (exempt, the site's own workspace, one with more than one account)." },
-            removal_day: { type: ["integer", "null"], description: "The day its tours, images and clips would be removed after three warning mails (the start of that UTC day, in milliseconds since 1970); null when it would be on no removal clock." },
+            links_down_at: { type: ["integer", "null"], description: "When its links would come down, in milliseconds since 1970; null when it would be on no removal clock: exempt, an allowance set by hand, the site's own workspace, one with more than one account, or one whose content was removed already." },
+            removal_day: { type: ["integer", "null"], description: "The day its tours, images and clips would be removed after three warning mails (the start of that UTC day, in milliseconds since 1970); null when it would be on no removal clock, for the reasons links_down_at gives." },
           }, "What taking its free plan back now would lead to, by the server's own rules; null when it has no free plan that lasts."),
         ),
       },
@@ -1455,7 +1455,7 @@ function schemas(): Record<string, Schema> {
       }),
       detail: { type: ["string", "null"], description: "The row's own few entries, as the text of one flat JSON object: ids, whole numbers, short words, and for a rename or a username change the names before and after, and an admin's and an account's username. Never anything inside a workspace." },
     }),
-    AuditPage: object(["rows", "next", "keep", "csv_next"], {
+    AuditPage: object(["rows", "next", "keep"], {
       rows: { type: "array", items: ref("AuditRow") },
       next: { type: ["string", "null"], description: "The cursor of the next (older) page, for before=; null on the last page." },
       keep: {
@@ -1464,9 +1464,19 @@ function schemas(): Record<string, Schema> {
           admin_keep_days: { type: ["integer", "null"], description: "The days a row of an admin's or the server operator's action is kept (AUDIT_ADMIN_KEEP_DAYS, never fewer than keep_days); null as keep_days." },
         }),
         type: ["object", "null"],
-        description: "How long rows are kept, as the audit trim's own last run says. null only when no row has ever been deleted (the trim never ran, was always off, or never deleted any). Both days null when rows were deleted once but the last run was off, could not use a setting, or was recorded before the trim counted its days: say only that entries cannot be changed from the page.",
+        description: "How long rows are kept, as the audit trim's own last run says. null only when the trim has run, said it was off, and no row has ever been deleted (the trim records every deletion in the same write and never deletes that record). Both days null when no run is recorded yet (with the trim on, its first run may delete), and when rows were deleted once but the last run was off, could not use a setting, or was recorded before the trim counted its days: say only that entries cannot be changed from the page.",
       },
-      csv_next: { type: ["string", "null"], description: "Where the next part of the CSV file starts, for before= on GET /api/v1/admin/audit.csv: the file from this read's before (none: the newest) holds at most 10000 rows, and this is the cursor after them; null when that file holds every row left." },
+      csv_part: {
+        ...object(["from", "through", "first_at", "last_at", "more"], {
+          from: { type: "string", description: "The cursor of the part's newest row, for from= on GET /api/v1/admin/audit.csv." },
+          through: { type: "string", description: "The cursor of the part's oldest row, for through= on the CSV file, and before= of the next part's plan." },
+          first_at: { type: "integer", description: "The time of the part's newest row, in milliseconds since 1970." },
+          last_at: { type: "integer", description: "The time of the part's oldest row, in milliseconds since 1970." },
+          more: { type: "boolean", description: "true when older rows are left after this part." },
+        }),
+        type: ["object", "null"],
+        description: "Only with csv_part=1 in the query: the plan of one part of the CSV file, at most 10000 rows from the newest row older than before= (none: the newest of all); null when there is no such row. Download the part as from= and through= on GET /api/v1/admin/audit.csv: exactly the rows between the two, both included, so the file and the next part's start (before= this through) come from the same rows.",
+      },
     }),
     PlanChange: object(["plan", "until"], {
       plan: { type: ["string", "null"], enum: ["essentials", "personal", null], description: "The plan to give for free; null to take a free plan back (its end becomes now)." },
@@ -3199,7 +3209,7 @@ function paths(): OpenApiDoc["paths"] {
       get: {
         tags: ["Admin"],
         summary: "Read the audit record",
-        description: `For the site's admin: one page of the audit record, newest first, ${AUDIT_PAGE} rows at a time. The query may hold kind=admin (the admin's and the server operator's actions, the default) or kind=all, workspace=ID (the rows that name that workspace, as their workspace or their subject) and before= with the next of the previous answer, each at most once, and nothing else. It only reads: no route changes or deletes an audit row, and the audit trim is the only thing that ever deletes one (it records itself). Rows hold ids, numbers, short words and the few names the record keeps, never anything inside a workspace. ${NOT_FROM_THE_PAGE}`,
+        description: `For the site's admin: one page of the audit record, newest first, ${AUDIT_PAGE} rows at a time. The query may hold kind=admin (the admin's and the server operator's actions, the default) or kind=all, workspace=ID (the rows that name that workspace, as their workspace or their subject) and before= with the next of the previous answer, and csv_part=1 for the plan of a part of the CSV file (csv_part), each at most once, and nothing else. It only reads: no route changes or deletes an audit row, and the audit trim is the only thing that ever deletes one (it records itself). Rows hold ids, numbers, short words and the few names the record keeps, never anything inside a workspace. ${NOT_FROM_THE_PAGE}`,
         operationId: "adminReadAudit",
         security: SESSION,
         responses: {
@@ -3212,7 +3222,7 @@ function paths(): OpenApiDoc["paths"] {
       get: {
         tags: ["Admin"],
         summary: "Download the audit record as CSV",
-        description: `For the site's admin: the rows GET /api/v1/admin/audit gives for the same query, as one CSV file (UTF-8, every cell quoted, a cell that a spreadsheet would read as a formula starting with an apostrophe), newest first, at most ${AUDIT_CSV_ROWS.toLocaleString("en-US")} rows; when there are more, the header x-next-cursor holds the before= of the rest, and the file ends with one more line of a single cell that says older entries are left (the Admin page offers the next part). The columns: ${CSV_COLUMNS.join(", ")}. It only reads. The server command audit --admin [--workspace ID] --csv writes every row. ${NOT_FROM_THE_PAGE}`,
+        description: `For the site's admin: the rows GET /api/v1/admin/audit gives for the same query, as one CSV file (UTF-8, every cell quoted, a cell that a spreadsheet would read as a formula starting with an apostrophe), newest first, at most ${AUDIT_CSV_ROWS.toLocaleString("en-US")} rows; or, with from= and through= (together, without before=) as a part's plan in GET /api/v1/admin/audit gave them, exactly the rows between those two, both included. When older rows are left, the header x-next-cursor holds the before= of the rest, and the file ends with one more row, of the header's columns, whose first cell says the time and id of the last entry in this file and that the record has older entries (the Admin page offers the next part). The columns: ${CSV_COLUMNS.join(", ")}. It only reads. The server command audit --admin [--workspace ID] --csv writes every row. ${NOT_FROM_THE_PAGE}`,
         operationId: "adminDownloadAudit",
         security: SESSION,
         responses: {

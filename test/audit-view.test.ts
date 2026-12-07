@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { ADMIN_EVENTS, ACTOR_EVENTS, auditStatement } from "../src/audit.ts";
-import { AUDIT_CSV_ROWS, AUDIT_PAGE, CSV_HEADER, CSV_MORE_LINE, auditPageSql, csvCell, decodeAuditCursor, encodeAuditCursor, forTerminalLine, shownId } from "../src/audit-view.ts";
+import { AUDIT_CSV_ROWS, AUDIT_PAGE, CSV_HEADER, auditPage, auditPageSql, terminalLine, csvCell, decodeAuditCursor, encodeAuditCursor, forTerminalLine, shownId } from "../src/audit-view.ts";
 import { DEFAULT_ADMIN_KEEP_DAYS, adminKeepDaysSetting, auditTrim, auditTrimLines } from "../src/audit-trim.ts";
 import { auditTrimCounts } from "../src/job-counts.ts";
 import { HOST_RULES } from "../src/host-gate.ts";
@@ -277,36 +277,71 @@ describe("the CSV file and the terminal", () => {
     expect(AUDIT_CSV_ROWS).toBe(10_000);
   });
 
-  it("a file the cap cuts short says so on its last line, and the read gives where the next part starts, so every row can be fetched in parts", SLOW, async () => {
+  it("a CSV part is planned and downloaded from the same two rows: rows written before the export are all in one part, none twice; later parts are stable; the filter carries over; the last part has no final line (D1, D4, D13)", SLOW, async () => {
     const s = await site();
-    const n = AUDIT_CSV_ROWS + 5;
     const ws = s.a.workspaceId;
-    for (let i = 0; i < n; i += 500) {
-      await s.deps.db.batch(
-        Array.from({ length: Math.min(500, n - i) }, (_, k) => ({
-          sql: "INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, ?, 'signin', ?, ?, NULL, NULL)",
-          params: [`aud_${(i + k).toString(16).padStart(24, "0")}`, T0 - n + i + k, s.a.userId, ws],
-        })),
-      );
+    let made = 0;
+    const add = async (count: number, workspace: string, at: (k: number) => number) => {
+      for (let i = 0; i < count; i += 500) {
+        await s.deps.db.batch(
+          Array.from({ length: Math.min(500, count - i) }, (_, k) => {
+            const n = made++;
+            return { sql: "INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, ?, 'signin', NULL, ?, NULL, ?)", params: [`aud_${n.toString(16).padStart(24, "0")}`, at(i + k), workspace, JSON.stringify({ n })] };
+          }),
+        );
+      }
+    };
+    const n = AUDIT_CSV_ROWS + 5;
+    await add(n, ws, (k) => T0 - n + k);
+    // Another workspace's rows, interleaved in time: never in this workspace's parts.
+    await add(40, s.b.workspaceId, (k) => T0 - n + k * 100);
+    // The viewer's own page reads no part (D4).
+    expect(Object.keys((await read(s, `?kind=all&workspace=${ws}`)) as unknown as Json).sort()).toEqual(["keep", "next", "rows"]);
+    // Rows written after the card loaded, before the export: in part 1.
+    await add(7, ws, (k) => T0 + 10 + k);
+    const plan = async (before: string | null) => ((await read(s, `?kind=all&workspace=${ws}&csv_part=1${before === null ? "" : `&before=${before}`}`)) as unknown as Json).csv_part as Json;
+    const fileOf = async (part: Json) => {
+      const r = await asAdmin(s, "GET", `/api/v1/admin/audit.csv?kind=all&workspace=${ws}&from=${part.from}&through=${part.through}`);
+      expect(r.status).toBe(200);
+      return { text: r.text, lines: r.text.split("\r\n").filter((l) => l !== ""), next: r.headers.get("x-next-cursor") };
+    };
+    const ns = (lines: string[]) => lines.slice(1).filter((l) => l.includes("signin")).map((l) => Number(/""n"":(\d+)/.exec(l)![1]));
+    const p1 = await plan(null);
+    expect(p1.more).toBe(true);
+    // A row written between the plan and the download is newer than the part: not in it, so the part is the plan's.
+    await add(3, ws, (k) => T0 + 100 + k);
+    const f1 = await fileOf(p1);
+    expect(f1.lines.length).toBe(1 + AUDIT_CSV_ROWS + 1);
+    // The last line: one row of the header's ten columns, the words in the first cell naming the last entry's time and id.
+    const through = decodeAuditCursor(p1.through as string)!;
+    expect(f1.lines.at(-1)).toBe(`"This part ends with the entry of ${new Date(through.at).toISOString()} (${through.id}). The record has older entries: download the next part from the Admin page.",${Array(9).fill('""').join(",")}`);
+    expect(f1.lines.at(-1)!.split('","').length).toBe(10);
+    expect(f1.next).toBe(p1.through);
+    const p2 = await plan(p1.through as string);
+    expect([p2.more, p2.first_at]).toEqual([false, through.at - 1]);
+    const f2 = await fileOf(p2);
+    // The last part: no final line, no cursor.
+    expect([f2.lines.at(-1)!.includes("This part ends"), f2.next]).toEqual([false, null]);
+    // Every row of this workspace written before the export, once: none missing, none twice, none of the other workspace's.
+    const got = [...ns(f1.lines), ...ns(f2.lines)];
+    expect(new Set(got).size).toBe(got.length);
+    expect(got.sort((a, b) => a - b)).toEqual([...Array.from({ length: n }, (_, k) => k), ...Array.from({ length: 7 }, (_, k) => n + 40 + k)]);
+    // Part 2 is stable: downloaded again after more rows, the same file; a trim of its oldest rows only takes those away.
+    await add(5, ws, (k) => T0 + 200 + k);
+    expect((await fileOf(p2)).text).toBe(f2.text);
+    await s.deps.db.run("DELETE FROM audit WHERE id IN (?, ?)", ["aud_" + "0".repeat(24), "aud_" + "1".padStart(24, "0")]);
+    expect(ns((await fileOf(p2)).lines)).toEqual(ns(f2.lines).filter((k) => k > 1));
+    // The admin actions filter: its own part, none of the sign-ins.
+    const admin = ((await read(s, `?kind=admin&workspace=${ws}&csv_part=1`)) as unknown as Json).csv_part;
+    expect(admin).toBeNull();
+    // A part's two ends go together, without before, the newest first; anything else is refused as an unknown query.
+    for (const q of [`from=${p1.from}`, `through=${p1.through}`, `from=${p1.through}&through=${p1.from}`, `from=${p1.from}&through=${p1.through}&before=${p1.through}`, "csv_part=1"]) {
+      expect((await asAdmin(s, "GET", `/api/v1/admin/audit.csv?kind=all&workspace=${ws}&${q}`)).status, q).toBe(404);
     }
-    const first = await asAdmin(s, "GET", `/api/v1/admin/audit.csv?kind=all&workspace=${ws}`);
-    const lines = first.text.split("\r\n").filter((l) => l !== "");
-    // The header, the cap's rows, then the line that says older entries are left.
-    expect(lines.length).toBe(1 + AUDIT_CSV_ROWS + 1);
-    expect(lines.at(-1)).toBe(CSV_MORE_LINE);
-    const cursor = first.headers.get("x-next-cursor");
-    expect(cursor).not.toBeNull();
-    // The page's read says the same cursor, without reading the file.
-    const page = (await read(s, `?kind=all&workspace=${ws}`)) as unknown as Json;
-    expect(page.csv_next).toBe(cursor);
-    const second = await asAdmin(s, "GET", `/api/v1/admin/audit.csv?kind=all&workspace=${ws}&before=${cursor}`);
-    const rest = second.text.split("\r\n").filter((l) => l !== "");
-    expect(rest.at(-1)).not.toBe(CSV_MORE_LINE);
-    expect(second.headers.get("x-next-cursor")).toBeNull();
-    expect(((await read(s, `?kind=all&workspace=${ws}&before=${cursor}`)) as unknown as Json).csv_next).toBeNull();
-    // Every row once: the two parts hold all of the workspace's rows.
-    const total = (await s.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM audit WHERE workspace_id = ? OR subject = ?", [ws, ws]))!.n;
-    expect(AUDIT_CSV_ROWS + rest.length - 1).toBe(total);
+    expect((await asAdmin(s, "GET", `/api/v1/admin/audit?kind=all&csv_part=2`)).status).toBe(404);
+    // The plain file (no part) still ends with the same kind of line when the cap cuts it short.
+    const plain = await asAdmin(s, "GET", `/api/v1/admin/audit.csv?kind=all&workspace=${ws}`);
+    expect(plain.text.split("\r\n").filter((l) => l !== "").at(-1)).toMatch(/^"This part ends with the entry of \d{4}-\d{2}-\d{2}T[0-9:.]+Z \(aud_[0-9a-f]{24}\)\. The record has older entries: download the next part from the Admin page\.",(?:"",){8}""$/);
   });
 
   it("the filters' reads use migration 0050's indexes: one workspace's rows and the admin actions", SLOW, async () => {
@@ -369,9 +404,10 @@ describe("the retention of admin rows", () => {
     expect([adminKeepDaysSetting(""), adminKeepDaysSetting("  "), adminKeepDaysSetting("3650"), adminKeepDaysSetting("29"), adminKeepDaysSetting(1000)]).toEqual([DEFAULT_ADMIN_KEEP_DAYS, DEFAULT_ADMIN_KEEP_DAYS, 3650, null, 1000]);
   });
 
-  it("the record's read says how long rows are kept as the trim's last run says: null only while no row was ever deleted; its periods when it could delete; both null once rows were deleted and it is off; a trial or dry run says nothing", SLOW, async () => {
+  it("the record's read says how long rows are kept as the trim's last run says: null only while no row was ever deleted and the trim said it was off; nothing promised before any run; its periods when it could delete; both null once rows were deleted and it is off; a trial or dry run says nothing", SLOW, async () => {
     const s = await site();
-    expect(((await read(s, "")) as unknown as Json).keep).toBeNull();
+    // No run yet: with AUDIT_TRIM on the first run may delete, so nothing is promised (rework round 2, D3).
+    expect(((await read(s, "")) as unknown as Json).keep).toEqual({ keep_days: null, admin_keep_days: null });
     let n = 0;
     const ran = async (summary: Json, outcome = "ok", by = "timer") => {
       n += 1;
@@ -431,15 +467,24 @@ describe("rework round 1: the edits' rows and refusals", () => {
     await s.deps.db.run("UPDATE workspace SET name = ? WHERE id = ?", ["\u200b\u200b", s.a.workspaceId]);
     expect((await asAdmin(s, "PUT", `/api/v1/admin/workspaces/${s.a.workspaceId}/name`, { name: "Quay" })).status).toBe(200);
     expect((await rows()).find((x) => x.after === "Quay")).toEqual({ before: null, before_cleaned: 1, after: "Quay", actor: "mara" });
+    // A stored name that reads as part of a secret: withheld, and the detail says it was withheld, not cleaned (rework round 2, D6).
+    await s.deps.db.run("UPDATE workspace SET name = ? WHERE id = ?", ["Studio dps_0123abcd", s.a.workspaceId]);
+    expect((await asAdmin(s, "PUT", `/api/v1/admin/workspaces/${s.a.workspaceId}/name`, { name: "Wharf" })).status).toBe(200);
+    expect((await rows()).find((x) => x.after === "Wharf")).toEqual({ before: null, before_withheld: 1, after: "Wharf", actor: "mara" });
+    // Both: hidden characters taken out, and what is left reads as part of a secret.
+    await s.deps.db.run("UPDATE workspace SET name = ? WHERE id = ?", ["dps_\u200b0123abcd", s.a.workspaceId]);
+    expect((await asAdmin(s, "PUT", `/api/v1/admin/workspaces/${s.a.workspaceId}/name`, { name: "Dock" })).status).toBe(200);
+    expect((await rows()).find((x) => x.after === "Dock")).toEqual({ before: null, before_cleaned: 1, before_withheld: 1, after: "Dock", actor: "mara" });
+    await s.deps.db.run("UPDATE workspace SET name = 'Quay' WHERE id = ?", [s.a.workspaceId]);
     // A name the rule takes is recorded as it is, with no mark.
     expect((await asAdmin(s, "PUT", `/api/v1/admin/workspaces/${s.a.workspaceId}/name`, { name: "Pier" })).status).toBe(200);
     expect((await rows()).find((x) => x.after === "Pier")).toEqual({ before: "Quay", after: "Pier", actor: "mara" });
   });
 
-  it("B10: the name rule refuses the Arabic letter mark, the word joiner and invisible operators, the soft hyphen, variation selectors and a lone surrogate; the audit's after is what is stored", SLOW, async () => {
+  it("B10: the name rule refuses the Arabic letter mark, the word joiner and invisible operators, the soft hyphen and a lone surrogate, and takes the variation selectors of ordinary emoji (D5); the audit's after is what is stored", SLOW, async () => {
     const s = await site();
     const path = `/api/v1/admin/workspaces/${s.a.workspaceId}/name`;
-    for (const c of ["\u061c", "\u2060", "\u2061", "\u2062", "\u2063", "\u2064", "\u00ad", "\ufe0f", "\ufe00", "\udb40\udd00", "\ud800", "\udc00"]) {
+    for (const c of ["\u061c", "\u2060", "\u2061", "\u2062", "\u2063", "\u2064", "\u00ad", "\ud800", "\udc00"]) {
       const r = await asAdmin(s, "PUT", path, { name: `Har${c}bor` });
       expect([r.status, r.json.error], c.codePointAt(0)!.toString(16)).toEqual([400, "bad_workspace_name"]);
     }
@@ -448,12 +493,39 @@ describe("rework round 1: the edits' rows and refusals", () => {
     const raw = await send(s.deps, "PUT", path, { headers: { ...h, "content-type": "application/json" }, body: '{"name": "Har\\ud800bor"}' });
     expect([raw.status, raw.json.error]).toEqual([400, "bad_workspace_name"]);
     expect(await countOf(s.deps, "workspace_renamed")).toBe(0);
+    // The variation selectors are text again (rework round 2, D5): names with ordinary emoji, as before this branch.
+    for (const name of ["Caf\u00e9 \u2764\ufe0f", "Sun \u2600\ufe0f", "Brand\u2122\ufe0f", "Ideograph \u845b\udb40\udd00"]) {
+      const r = await asAdmin(s, "PUT", path, { name });
+      expect([r.status, r.json.workspace_name], name).toEqual([200, name]);
+    }
     // A real character outside the first plane (a pair of surrogates) is text, and recorded as stored.
     const ok = await asAdmin(s, "PUT", path, { name: "Harbor \ud83d\udea2" });
     expect(ok.status).toBe(200);
     const stored = (await s.deps.db.first<{ name: string }>("SELECT name FROM workspace WHERE id = ?", [s.a.workspaceId]))!.name;
-    const row = (await read(s, `?workspace=${s.a.workspaceId}`)).rows.find((x) => x.event === "workspace_renamed")!;
-    expect(JSON.parse(row.detail as string).after).toBe(stored);
+    // Every rename's row holds what was stored, character for character (rows of one millisecond come in the order of their ids).
+    const afters = (await read(s, `?workspace=${s.a.workspaceId}`)).rows.filter((x) => x.event === "workspace_renamed").map((x) => JSON.parse(x.detail as string).after);
+    expect(stored).toBe("Harbor \ud83d\udea2");
+    expect(afters.sort()).toEqual(["Brand\u2122\ufe0f", "Caf\u00e9 \u2764\ufe0f", stored, "Ideograph \u845b\udb40\udd00", "Sun \u2600\ufe0f"].sort());
+  });
+
+  it("D8: the sweeps' rows about an account, written under no account, are the server's in the viewer, the CSV file and the command's lines", SLOW, async () => {
+    const s = await site();
+    const events = ["billing_warning_sent", "billing_removal_step", "billing_removal_finished", "billing_removal_stopped", "storage_mail_sent"] as const;
+    const details: Record<(typeof events)[number], Record<string, string | number>> = {
+      billing_warning_sent: { stage: 30, kind: "trial" },
+      billing_removal_step: { left: 3 },
+      billing_removal_finished: { files: 2, kept: "account" },
+      billing_removal_stopped: { reason: "not_due" },
+      storage_mail_sent: { stage: 90 },
+    };
+    for (const event of events) await s.deps.db.batch([auditStatement(s.deps, { event, workspaceId: s.b.workspaceId, subject: s.b.userId, detail: details[event] })]);
+    const page = (await read(s, `?kind=all&workspace=${s.b.workspaceId}`)).rows.filter((r) => (events as readonly string[]).includes(r.event as string));
+    expect(page).toHaveLength(events.length);
+    for (const r of page) expect(r.who, r.event as string).toEqual({ kind: "server", username: null, admin: false });
+    const csv = (await asAdmin(s, "GET", `/api/v1/admin/audit.csv?kind=all&workspace=${s.b.workspaceId}`)).text.split("\r\n");
+    for (const event of events) expect(csv.find((l) => l.includes(`"${event}"`)), event).toMatch(new RegExp(`^"[^"]+","${event}","no","server","","no",`));
+    const views = (await auditPage(s.deps, { workspace: s.b.workspaceId, kind: "all", before: null, limit: 50 })).rows.filter((r) => (events as readonly string[]).includes(r.event));
+    for (const v of views) expect(terminalLine(v), v.event).toContain("  by=server");
   });
 
   it("B8: the codes say what is true: the rename's own code, the plan's until of another type is the body's shape", SLOW, async () => {

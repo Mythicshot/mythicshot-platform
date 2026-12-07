@@ -111,8 +111,7 @@ const ADMIN_WORDING = [
   "Before",
   "After",
   "No entries yet.",
-  // UNAPPROVED wording (rework B3): after a CSV file the server's cap cut short, the next part.
-  "That file holds the newest 10,000 entries; the record has older ones.",
+  // UNAPPROVED wording (rework B3): after a CSV part with older entries left, the next part (its times are named in words of TEXT, rework round 2 D2).
   "Download the next part",
   // UNAPPROVED wording: the audit record's paging button (the mockup shows no paging).
   "Show older entries",
@@ -144,8 +143,7 @@ const ADMIN_WORDING = [
   "Before",
   "After",
   "No entries yet.",
-  // UNAPPROVED wording (rework B3): after a CSV file the server's cap cut short, the next part.
-  "That file holds the newest 10,000 entries; the record has older ones.",
+  // UNAPPROVED wording (rework B3): after a CSV part with older entries left, the next part (its times are named in words of TEXT, rework round 2 D2).
   "Download the next part",
   // UNAPPROVED wording: the audit record's paging button (the mockup shows no paging).
   "Show older entries",
@@ -319,6 +317,13 @@ const ADMIN_TEXT: Record<string, string> = {
   // The audit record's rows: who and what, as the mockup's wording has them; "Server operator" and " UTC" are UNAPPROVED wording.
   auditAdminSuffix: " (admin)",
   auditDeleted: "Deleted account",
+  // UNAPPROVED wording (rework round 2, D6): beside a Before name the record altered.
+  beforeCleaned: "(cleaned)",
+  beforeWithheld: "(withheld)",
+  // UNAPPROVED wording (rework round 2, D2): the CSV part just downloaded, by the times of its oldest and newest entry.
+  csvRangeBefore: "That file holds the entries from ",
+  csvRangeMiddle: " to ",
+  csvRangeAfter: "; the record has older ones.",
   auditServer: "Server operator",
   auditUtc: " UTC",
   auditWhatPlan: "Plan",

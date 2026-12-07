@@ -173,9 +173,9 @@ describe("the rows of the commands that left none before", () => {
     expect(await rowsOf(s.dir, "safety_copy_forgotten")).toEqual([]);
   });
 
-  it("recordServerRow says the row was not written when there is no database to write it to (rework B7)", async () => {
+  it("recordServerRow says the row was not written when there is no database to write it to, in words true for that (rework B7, round 2 D9)", async () => {
     const entry = { event: "safety_copy_forgotten", userId: OPERATOR_ACTOR, detail: { by: "cli" } } as Parameters<typeof recordServerRow>[2];
-    const NOT = "This was not written to the audit record: the site's database could not be written.";
+    const NOT = "This was not written to the audit record: there is no site database here.";
     for (const env of [{}, { DATA_DIR: "" }, { DATA_DIR: join(tmpdir(), "dp-no-such-data-dir-b7") }]) {
       const lines: string[] = [];
       await recordServerRow(env, null, entry, (l) => lines.push(l));
@@ -254,9 +254,10 @@ describe("what the record says about how long it keeps rows", () => {
     }
   };
 
-  it("none deleted only while no run has ever deleted a row: before any, after runs with AUDIT_TRIM off, and after on-runs that found nothing old enough", async () => {
+  it("none deleted only while no run has ever deleted a row and the trim said it was off; before any run nothing is promised; on-runs that found nothing old enough give their periods", async () => {
     const s = await site();
-    expect(await keepOf(s.dir)).toBeNull();
+    // No run yet: the first may delete if AUDIT_TRIM is on, so only the first sentence (rework round 2, D3).
+    expect(await keepOf(s.dir)).toEqual({ keep_days: null, admin_keep_days: null });
     expect((await run(s.env, ["audit-trim"])).code).toBe(0);
     expect(await keepOf(s.dir)).toBeNull();
     expect((await run({ ...s.env, AUDIT_TRIM: "on", AUDIT_KEEP_DAYS: "400" }, ["audit-trim"])).code).toBe(0);

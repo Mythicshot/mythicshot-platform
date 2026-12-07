@@ -322,6 +322,8 @@ const SAID = {
   auditNoAdmin: "The audit record holds no admin action.",
   // UNAPPROVED wording
   notRecorded: "This was not written to the audit record: the site's database could not be written.",
+  // No data folder, or no database in it (rework round 2, D9): nothing could be written, and this says why.
+  notRecordedNoDb: "This was not written to the audit record: there is no site database here.",
 } as const;
 
 /** What plan says (new-wording.md's lines where it has them; UNAPPROVED wording for the rest). */
@@ -679,9 +681,9 @@ function auditLine(row: AuditRow): string {
 export async function recordServerRow(env: NodeJS.ProcessEnv, config: Config | null, entry: AuditEntry, out: (line: string) => void): Promise<void> {
   const dir = env.DATA_DIR;
   const dbPath = typeof dir === "string" && dir !== "" ? join(dir, "db.sqlite") : null;
-  // No database to write to (DATA_DIR unset, or no db.sqlite in it) while the command acted outside: said, never silent (rework B7).
+  // No database to write to (DATA_DIR unset, or no db.sqlite in it) while the command acted outside: said, never silent (rework B7), in its own true words (D9).
   if (dbPath === null || !existsSync(dbPath)) {
-    out(SAID.notRecorded);
+    out(SAID.notRecordedNoDb);
     return;
   }
   let db: NodeDb | null = null;

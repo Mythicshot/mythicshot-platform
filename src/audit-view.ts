@@ -51,6 +51,13 @@ export const SERVER_EVENTS: ReadonlySet<string> = new Set([
   "mail_check_sent",
 ]);
 
+/**
+ * The rows the scheduled sweeps write about an account, under no account of their own (rework round 2,
+ * D8): the billing sweep's warnings and removal steps, and the storage sweep's mail. They are the
+ * server's, as the sweep's other rows are (recorded under its fixed id, or with by: billing_sweep).
+ */
+export const SWEEP_EVENTS: ReadonlySet<string> = new Set(["billing_warning_sent", "billing_removal_step", "billing_removal_finished", "billing_removal_stopped", "storage_mail_sent"]);
+
 /** How many rows one page of the viewer holds. */
 export const AUDIT_PAGE = 50;
 /** The most rows one CSV file of the Admin page holds: the newest of the filter. The server command writes every row. */
@@ -130,7 +137,7 @@ function viewOf(r: Raw): AuditView {
   // that is not the server's names that account, whatever its detail's `by` says (an admin's undo of
   // the sweep's removal carries by: billing_sweep and is the admin's). `by` speaks only for a row
   // recorded under no account. The server's own events are recorded under the account they are about.
-  const byServer = SERVER_EVENTS.has(r.event) || r.user_id === SERVER_ID || (r.user_id === null && detail !== null && (detail.by === "cli" || detail.by === "billing_sweep"));
+  const byServer = SERVER_EVENTS.has(r.event) || r.user_id === SERVER_ID || (r.user_id === null && (SWEEP_EVENTS.has(r.event) || (detail !== null && (detail.by === "cli" || detail.by === "billing_sweep"))));
   // An admin's own action names the admin; another row's account is an admin when it is one now.
   const admin = ACTOR_EVENTS.has(r.event) || r.user_admin === 1;
   const who: AuditWho = byServer
@@ -144,14 +151,23 @@ function viewOf(r: Raw): AuditView {
 }
 
 /** What a read asks for: one workspace's rows or every row, the admin's actions or everything, and where to start. */
-export type AuditAsk = { workspace: string | null; kind: "admin" | "all"; before: { at: number; id: string } | null; limit: number; oldestFirst?: boolean };
+export type AuditAsk = {
+  workspace: string | null;
+  kind: "admin" | "all";
+  before: { at: number; id: string } | null;
+  limit: number;
+  oldestFirst?: boolean;
+  /** A CSV part's two ends, both included (the newest row, then the oldest), as auditPartOf planned it (rework round 2, D1). */
+  from?: { at: number; id: string };
+  through?: { at: number; id: string };
+};
 
 /**
  * One page of rows, newest first (or oldest first, for the server command, with `before` the last
  * row printed), and the cursor of the next page or null. A workspace's rows are those that name it
  * as their workspace or their subject. One statement, reads only.
  */
-/** The WHERE clause and its parameters of a read (auditPage, csvNextOf). */
+/** The WHERE clause and its parameters of a read (auditPage, auditPartOf). */
 function whereOf(ask: AuditAsk): { where: string[]; params: (string | number)[] } {
   const where: string[] = [];
   const params: (string | number)[] = [];
@@ -164,6 +180,14 @@ function whereOf(ask: AuditAsk): { where: string[]; params: (string | number)[] 
   if (ask.before !== null) {
     where.push(desc ? "(a.at < ? OR (a.at = ? AND a.id < ?))" : "(a.at > ? OR (a.at = ? AND a.id > ?))");
     params.push(ask.before.at, ask.before.at, ask.before.id);
+  }
+  if (ask.from !== undefined) {
+    where.push("(a.at < ? OR (a.at = ? AND a.id <= ?))");
+    params.push(ask.from.at, ask.from.at, ask.from.id);
+  }
+  if (ask.through !== undefined) {
+    where.push("(a.at > ? OR (a.at = ? AND a.id >= ?))");
+    params.push(ask.through.at, ask.through.at, ask.through.id);
   }
   return { where, params };
 }
@@ -190,21 +214,36 @@ export async function auditPage(deps: Deps, ask: AuditAsk): Promise<{ rows: Audi
 }
 
 /**
- * The cursor where the next CSV part of a read starts (rework B3): after the AUDIT_CSV_ROWS rows the
- * file from `ask.before` holds, newest first; null when that file holds every row left. One indexed
- * read of two rows, so the Admin page can offer "Download the next part" on either target.
+ * The plan of one CSV part (rework round 2, D1 and D4): the newest row of the filter older than
+ * `ask.before` (none: the newest of all) and the oldest of the AUDIT_CSV_ROWS rows from it, both as
+ * cursors, with their times and whether older rows are left. The part is then downloaded as exactly the
+ * rows between the two, both included (?from=&through=), so the file and the next part's start
+ * (before= its `through`) come from the same two rows and cannot drift: a row written meanwhile is newer
+ * than both, a row the trim deleted meanwhile is gone from both. Two indexed reads of one row each,
+ * and only when the Admin page asks for a part, never on the viewer's pages. Null for no row.
  */
-export async function csvNextOf(deps: Deps, ask: AuditAsk): Promise<string | null> {
-  const { where, params } = whereOf({ ...ask, oldestFirst: false });
-  const rows = await deps.db.all<{ at: number; id: string }>(
-    `SELECT a.at, a.id FROM audit a${where.length > 0 ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY a.at DESC, a.id DESC LIMIT 2 OFFSET ?`,
-    [...params, AUDIT_CSV_ROWS - 1],
-  );
-  return rows.length === 2 ? encodeAuditCursor(rows[0]!.at, rows[0]!.id) : null;
+export async function auditPartOf(deps: Deps, ask: AuditAsk): Promise<{ from: string; through: string; first_at: number; last_at: number; more: boolean } | null> {
+  const { where, params } = whereOf({ ...ask, oldestFirst: false, from: undefined, through: undefined });
+  const at = (offset: number) =>
+    deps.db.first<{ at: number; id: string }>(`SELECT a.at, a.id FROM audit a${where.length > 0 ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY a.at DESC, a.id DESC LIMIT 1 OFFSET ?`, [...params, offset]);
+  const newest = await at(0);
+  if (newest === null) return null;
+  const cut = await at(AUDIT_CSV_ROWS - 1);
+  const oldest = cut ?? (await deps.db.first<{ at: number; id: string }>(`SELECT a.at, a.id FROM audit a${where.length > 0 ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY a.at ASC, a.id ASC LIMIT 1`, params))!;
+  const more = cut !== null && (await at(AUDIT_CSV_ROWS)) !== null;
+  return { from: encodeAuditCursor(newest.at, newest.id), through: encodeAuditCursor(oldest.at, oldest.id), first_at: newest.at, last_at: oldest.at, more };
 }
 
-/** The last line of a CSV file the cap cut short (rework B3): the file says itself that older entries are left. UNAPPROVED wording. */
-export const CSV_MORE_LINE = `"This file ends here, but the record has older entries. Download the next part from the Admin page."`;
+/**
+ * The last line of a CSV file the cap or its part cut short (rework B3, round 2 D1 and D13): one row,
+ * padded to the header's columns, whose first cell says, in words a person holding the files can check,
+ * the time and id of the last entry in this file, so the next part's first entry is the one right after.
+ * Formula-safe and quoted like every cell. UNAPPROVED wording.
+ */
+export function csvMoreLine(lastAt: number, lastId: string): string {
+  const text = `This part ends with the entry of ${new Date(lastAt).toISOString()} (${lastId}). The record has older entries: download the next part from the Admin page.`;
+  return [text, ...CSV_COLUMNS.slice(1).map(() => "")].map(csvCell).join(",");
+}
 
 /** The start of a cell a spreadsheet would read as a formula: =, +, -, @, a tab or a carriage return. */
 const FORMULA_START = /^[=+\-@\t\r]/;
@@ -256,10 +295,14 @@ export function terminalLine(r: AuditView): string {
   return forTerminalLine(parts.join("  "));
 }
 
-/** The query of both routes: ?workspace=<id>&kind=admin|all&before=<cursor>, each at most once; null for anything else. */
-function askOf(url: URL, limit: number): AuditAsk | null {
+/**
+ * The query of both routes: ?workspace=<id>&kind=admin|all&before=<cursor>, each at most once; the CSV
+ * file also takes a part's two ends, ?from=<cursor>&through=<cursor> together and without before, and the
+ * viewer ?csv_part=1 for the plan of a part (auditPartOf). Null for anything else.
+ */
+function askOf(url: URL, limit: number, extra: readonly string[] = []): AuditAsk | null {
   const keys = [...url.searchParams.keys()];
-  if (keys.some((k) => k !== "workspace" && k !== "kind" && k !== "before") || new Set(keys).size !== keys.length) return null;
+  if (keys.some((k) => k !== "workspace" && k !== "kind" && k !== "before" && !extra.includes(k)) || new Set(keys).size !== keys.length) return null;
   const workspace = url.searchParams.get("workspace");
   if (workspace !== null && !WORKSPACE_ID.test(workspace)) return null;
   const kind = url.searchParams.get("kind") ?? "admin";
@@ -267,23 +310,42 @@ function askOf(url: URL, limit: number): AuditAsk | null {
   const beforeText = url.searchParams.get("before");
   const before = beforeText === null ? null : decodeAuditCursor(beforeText);
   if (beforeText !== null && before === null) return null;
-  return { workspace, kind, before, limit };
+  const ask: AuditAsk = { workspace, kind, before, limit };
+  if (extra.includes("from")) {
+    const fromText = url.searchParams.get("from");
+    const throughText = url.searchParams.get("through");
+    if ((fromText === null) !== (throughText === null)) return null;
+    if (fromText !== null && throughText !== null) {
+      const from = decodeAuditCursor(fromText);
+      const through = decodeAuditCursor(throughText);
+      if (from === null || through === null || before !== null) return null;
+      if (through.at > from.at || (through.at === from.at && through.id > from.id)) return null;
+      ask.from = from;
+      ask.through = through;
+    }
+  }
+  if (extra.includes("csv_part")) {
+    const part = url.searchParams.get("csv_part");
+    if (part !== null && part !== "1") return null;
+  }
+  return ask;
 }
 
 /**
  * How long the record keeps its rows, as the audit trim's own last run says (the app never reads the
  * trim's settings): its newest finished run, no trial and no dry run, that says whether it could delete.
- * - null only when no row has ever been deleted: no `audit_trimmed` row and no run that removed any
- *   (the trim never ran, was always off, or deleted nothing; or the database has no record of runs yet,
- *   before migration 0037). Then "none are deleted" is true.
- * - Both days null when rows were deleted once but the newest run was off or could not use a setting,
- *   or was recorded before the trim counted its days: only that entries cannot be changed here is said.
+ * - null only when the trim has run and was off every time it said so, and no row has ever been deleted
+ *   (no `audit_trimmed` row: the trim writes one with every delete, in the same write, and never deletes
+ *   it, rework round 2 D3). Then "none are deleted" is true.
+ * - Both days null when no run is recorded yet (a new site, the jobs not started, or a database before
+ *   migration 0037): with AUDIT_TRIM on, the first run may delete, so nothing is promised (D3); and when
+ *   rows were deleted once but the newest run was off or could not use a setting, or was recorded
+ *   before the trim counted its days. The page then says only that entries cannot be changed here.
  * - Otherwise the days it keeps a row and an admin row (each null for a run recorded before it counted them).
  */
 export async function auditKeepOf(deps: Pick<Deps, "db">): Promise<{ keep_days: number | null; admin_keep_days: number | null } | null> {
   const missing = (err: unknown) => /no such table: job_history/.test(String((err as Error)?.message ?? err));
   let row: { keep: unknown; admin: unknown; off: unknown } | null;
-  let removedOnce = false;
   try {
     row = await deps.db.first<{ keep: unknown; admin: unknown; off: unknown }>(
       `SELECT json_extract(summary, '$.keep_days') AS keep, json_extract(summary, '$.admin_keep_days') AS admin,
@@ -293,14 +355,19 @@ export async function auditKeepOf(deps: Pick<Deps, "db">): Promise<{ keep_days: 
                OR json_extract(summary, '$.off') = 1 OR json_extract(summary, '$.bad_setting') = 1 OR json_extract(summary, '$.bad_admin_setting') = 1)
         ORDER BY started_at DESC, id DESC LIMIT 1`,
     );
-    removedOnce = (await deps.db.first("SELECT 1 AS x FROM job_history WHERE job = 'audit-trim' AND outcome = 'ok' AND json_extract(summary, '$.removed') > 0 LIMIT 1")) !== null;
   } catch (err) {
     if (!missing(err)) throw err;
     row = null;
   }
-  // The trim's own row of what it deleted is never deleted (it is bookkeeping): it outlives the run record.
-  if (!removedOnce) removedOnce = (await deps.db.first("SELECT 1 AS x FROM audit WHERE event = 'audit_trimmed' LIMIT 1")) !== null;
-  if (row === null || Number(row.off) > 0) return removedOnce ? { keep_days: null, admin_keep_days: null } : null;
+  const unknown = { keep_days: null, admin_keep_days: null };
+  if (row === null) return unknown;
+  if (Number(row.off) > 0) {
+    // Every deletion has its audit_trimmed row, written with it and never deleted; the run record says it too while it is kept.
+    const removedOnce =
+      (await deps.db.first("SELECT 1 AS x FROM audit WHERE event = 'audit_trimmed' LIMIT 1")) !== null ||
+      (await deps.db.first("SELECT 1 AS x FROM job_history WHERE job = 'audit-trim' AND outcome = 'ok' AND json_extract(summary, '$.removed') > 0 LIMIT 1")) !== null;
+    return removedOnce ? unknown : null;
+  }
   const days = (v: unknown) => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null);
   return { keep_days: days(row.keep), admin_keep_days: days(row.admin) };
 }
@@ -314,28 +381,34 @@ export function auditViewRoutes(app: Hono, deps: Deps): void {
   app.get("/api/v1/admin/audit", async (c) => {
     const auth = await requireAuth(c.req.raw, deps, { admin: true });
     if (auth instanceof Response) return auth;
-    const ask = askOf(new URL(c.req.url), AUDIT_PAGE);
+    const url = new URL(c.req.url);
+    const ask = askOf(url, AUDIT_PAGE, ["csv_part"]);
     if (ask === null) return notFound();
     const page = await auditPage(deps, ask);
+    // The plan of a CSV part only when the Admin page asks for one (D4): no read of the cap's rows on a viewer's page.
+    const part = url.searchParams.get("csv_part") === "1" ? { csv_part: await auditPartOf(deps, ask) } : {};
     // The detail as the JSON text it is stored as: the page reads it as text, never as markup.
-    return json(200, { rows: page.rows.map((r) => ({ ...r, detail: r.detail === null ? null : JSON.stringify(r.detail) })), next: page.next, keep: await auditKeepOf(deps), csv_next: await csvNextOf(deps, ask) });
+    return json(200, { rows: page.rows.map((r) => ({ ...r, detail: r.detail === null ? null : JSON.stringify(r.detail) })), next: page.next, keep: await auditKeepOf(deps), ...part });
   });
 
-  /** GET /api/v1/admin/audit.csv: the same rows as a CSV file, at most AUDIT_CSV_ROWS, newest first; x-next-cursor names the rest. It only reads. */
+  /** GET /api/v1/admin/audit.csv: the same rows as a CSV file, at most AUDIT_CSV_ROWS (or one part's, from= through=), newest first; x-next-cursor names the rest. It only reads. */
   app.get("/api/v1/admin/audit.csv", async (c) => {
     const auth = await requireAuth(c.req.raw, deps, { admin: true });
     if (auth instanceof Response) return auth;
-    const ask = askOf(new URL(c.req.url), AUDIT_CSV_ROWS);
+    const ask = askOf(new URL(c.req.url), AUDIT_CSV_ROWS, ["from", "through"]);
     if (ask === null) return notFound();
     const page = await auditPage(deps, ask);
-    const body = [CSV_HEADER, ...page.rows.map(csvLine), ...(page.next !== null ? [CSV_MORE_LINE] : [])].join("\r\n") + "\r\n";
+    // A part ends where its plan said (through); older rows left: the last line names the last entry of this file.
+    const older = ask.through === undefined ? page.after : page.after ?? ((await auditPage(deps, { ...ask, from: undefined, through: undefined, before: ask.through, limit: 1 })).rows.length > 0 ? ask.through : null);
+    const last = older === null ? null : page.rows.length > 0 ? older : null;
+    const body = [CSV_HEADER, ...page.rows.map(csvLine), ...(last !== null ? [csvMoreLine(last.at, last.id)] : [])].join("\r\n") + "\r\n";
     const headers: Record<string, string> = {
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": `attachment; filename="audit-${ask.workspace ?? "site"}-${ask.kind}.csv"`,
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
     };
-    if (page.next !== null) headers["x-next-cursor"] = page.next;
+    if (last !== null) headers["x-next-cursor"] = encodeAuditCursor(last.at, last.id);
     return new Response(body, { status: 200, headers });
   });
 }

@@ -39,7 +39,7 @@ function auditCardHtml(prefix: "audit" | "site-audit"): string {
         <tbody id="${prefix}-rows"></tbody>
       </table>
       <p class="hint" id="${prefix}-empty" hidden>No entries yet.</p>
-      <p class="hint" id="${prefix}-csv-more" hidden>That file holds the newest 10,000 entries; the record has older ones. <button type="button" class="btn sm quiet" id="${prefix}-csv-next">Download the next part</button></p>
+      <p class="hint" id="${prefix}-csv-more" hidden><span id="${prefix}-csv-range"></span> <button type="button" class="btn sm quiet" id="${prefix}-csv-next">Download the next part</button></p>
       <div class="show-more"><button type="button" class="btn quiet" id="${prefix}-more" hidden>Show older entries</button></div>
       <p class="hint" id="${prefix}-keep" hidden></p>
     </div>
@@ -208,6 +208,11 @@ export const WS_TEXT = `    plan: "Plan",
     removalFirst: "Finish or undo the removal first.",
     auditAdminSuffix: " (admin)",
     auditDeleted: "Deleted account",
+    beforeCleaned: "(cleaned)",
+    beforeWithheld: "(withheld)",
+    csvRangeBefore: "That file holds the entries from ",
+    csvRangeMiddle: " to ",
+    csvRangeAfter: "; the record has older ones.",
     auditServer: "Server operator",
     auditUtc: " UTC",
     auditWhatPlan: "Plan",
@@ -549,6 +554,26 @@ export const WS_JS = `
     if (q.step === 1) {
       var problem = q.check();
       if (problem) { editQ.say(problem); return; }
+      // A confirmation that rests on the server's own answer reads it first, fresh (rework round 2, D10): it is never shown without it.
+      var wait = typeof q.beforeReview === "function" ? q.beforeReview() : null;
+      if (wait !== null) {
+        var asking = q;
+        editQ.busy(true, "ed-go", TEXT.cont);
+        setWorking(true);
+        wait.then(function (ok) {
+          editQ.busy(false, "ed-go");
+          setWorking(false);
+          if (q !== asking || asking.step !== 1) return;
+          if (ok !== true) { editQ.say(Dash.TEXT.failed); return; }
+          asking.step = 2;
+          drawStep();
+        }, function () {
+          editQ.busy(false, "ed-go");
+          setWorking(false);
+          if (q === asking) editQ.say(Dash.TEXT.failed);
+        });
+        return;
+      }
       q.step = 2;
       drawStep();
       return;
@@ -636,6 +661,8 @@ export const WS_JS = `
         if (before === grantWords(q.next.plan, q.next.until)) return TEXT.nothing;
         return null;
       },
+      // Taking it back: the workspace's own read again as the box opens, so what it leads to and its dates are the server's of now.
+      beforeReview: function () { return q.next.plan === "none" ? readDetail() : null; },
       review: function () {
         var n = q.next;
         var before = cur !== null ? grantWords(cur.plan, cur.until) : TEXT.noneWord;
@@ -788,12 +815,12 @@ export const WS_JS = `
   // The two cards' parts, each looked up by its own fixed id.
   function auditParts(site) {
     return site
-      ? { site: true, filter: $("site-audit-filter"), exportBtn: $("site-audit-export"), message: $("site-audit-message"), table: $("site-audit-table"), rows: $("site-audit-rows"), empty: $("site-audit-empty"), more: $("site-audit-more"), keep: $("site-audit-keep"), csvMore: $("site-audit-csv-more"), csvNext: $("site-audit-csv-next") }
-      : { site: false, filter: $("audit-filter"), exportBtn: $("audit-export"), message: $("audit-message"), table: $("audit-table"), rows: $("audit-rows"), empty: $("audit-empty"), more: $("audit-more"), keep: $("audit-keep"), csvMore: $("audit-csv-more"), csvNext: $("audit-csv-next") };
+      ? { site: true, filter: $("site-audit-filter"), exportBtn: $("site-audit-export"), message: $("site-audit-message"), table: $("site-audit-table"), rows: $("site-audit-rows"), empty: $("site-audit-empty"), more: $("site-audit-more"), keep: $("site-audit-keep"), csvMore: $("site-audit-csv-more"), csvRange: $("site-audit-csv-range"), csvNext: $("site-audit-csv-next") }
+      : { site: false, filter: $("audit-filter"), exportBtn: $("audit-export"), message: $("audit-message"), table: $("audit-table"), rows: $("audit-rows"), empty: $("audit-empty"), more: $("audit-more"), keep: $("audit-keep"), csvMore: $("audit-csv-more"), csvRange: $("audit-csv-range"), csvNext: $("audit-csv-next") };
   }
   // What each card shows: its workspace (null: the whole site), the cursor of its next page, and a token so an old answer is dropped.
-  // csv: where the CSV file's next part starts after the first (the server's csv_next of the first page); part: the next part to offer.
-  var auditState = { site: { ws: null, next: null, token: 0, shown: 0, csv: null, part: null }, ws: { ws: null, next: null, token: 0, shown: 0, csv: null, part: null } };
+  // part: where the next CSV part starts (the last part's oldest entry, as the server planned it), for the filter partQuery; busy while a part is asked for.
+  var auditState = { site: { ws: null, next: null, token: 0, shown: 0, part: null, partQuery: null, busy: false }, ws: { ws: null, next: null, token: 0, shown: 0, part: null, partQuery: null, busy: false } };
   function auditStateOf(parts) { return parts.site ? auditState.site : auditState.ws; }
 
   function auditQuery(parts, before) {
@@ -845,6 +872,12 @@ export const WS_JS = `
     }
     return ["", ""];
   }
+  // The mark beside a Before value the record altered: empty for none.
+  function auditBeforeMark(r) {
+    if (r.event !== "workspace_renamed") return "";
+    var d = auditDetail(r);
+    return d.before_withheld === 1 ? TEXT.beforeWithheld : d.before_cleaned === 1 ? TEXT.beforeCleaned : "";
+  }
   // The row as it is stored: the event, the detail's entries and the ids, all as text.
   function auditRecord(r) {
     var parts = [String(r.event)];
@@ -873,7 +906,11 @@ export const WS_JS = `
     what.appendChild(el("span", "", auditWhat(r.event)));
     what.appendChild(el("span", "rec", auditRecord(r)));
     var v = auditValues(r);
-    auditCell(tr, TEXT.before, "ba").appendChild(el("s", "name", v[0]));
+    var beforeCell = auditCell(tr, TEXT.before, "ba");
+    beforeCell.appendChild(el("s", "name", v[0]));
+    // An old name the record altered says so beside it (rework round 2, D6): its hidden characters taken out, or withheld as reading like a secret.
+    var mark = auditBeforeMark(r);
+    if (mark !== "") beforeCell.appendChild(el("span", "rec", mark));
     auditCell(tr, TEXT.after, "ba").appendChild(el("span", "name", v[1]));
     return tr;
   }
@@ -890,9 +927,12 @@ export const WS_JS = `
       parts.table.hidden = true;
       parts.empty.hidden = true;
       parts.more.hidden = true;
-      parts.csvMore.hidden = true;
-      st.csv = null;
-      st.part = null;
+      // The next CSV part stays offered while the card shows the same filter (read again after an edit); another filter or workspace forgets it.
+      if (st.partQuery !== auditQuery(parts, null)) {
+        st.part = null;
+        st.partQuery = null;
+        parts.csvMore.hidden = true;
+      }
     }
     sayIn(parts.message, "");
     parts.more.disabled = true;
@@ -905,7 +945,6 @@ export const WS_JS = `
       keepSentence(parts, data.keep);
       data.rows.forEach(function (r) { if (r !== null && typeof r === "object") parts.rows.appendChild(auditRow(r)); });
       st.next = typeof data.next === "string" && AUDIT_CURSOR.test(data.next) ? data.next : null;
-      if (more !== true) st.csv = typeof data.csv_next === "string" && AUDIT_CURSOR.test(data.csv_next) ? data.csv_next : null;
       st.shown = (more === true ? st.shown : 0) + data.rows.length;
       var any = st.shown > 0;
       parts.table.hidden = !any;
@@ -935,38 +974,59 @@ export const WS_JS = `
     parts.keep.hidden = false;
   }
 
+  // One CSV part from where before says (null: the newest), then the offer of the next one, naming the
+  // times of the part just downloaded. One at a time: both buttons wait for the plan's answer.
+  function downloadPart(parts, before) {
+    var st = auditStateOf(parts);
+    if (st.busy) return;
+    st.busy = true;
+    parts.exportBtn.disabled = true;
+    parts.csvNext.disabled = true;
+    var query = auditQuery(parts, null);
+    var done = function () {
+      st.busy = false;
+      parts.exportBtn.disabled = false;
+      parts.csvNext.disabled = false;
+    };
+    Dash.api("GET", AUDIT + auditQuery(parts, before) + "&csv_part=1").then(function (res) {
+      done();
+      if (res.status === 401) { Dash.signedOut(); return; }
+      // Another filter or workspace meanwhile: this part is not what the card shows any more.
+      if (query !== auditQuery(parts, null)) return;
+      var p = res.status === 200 && res.data !== null && typeof res.data === "object" ? res.data.csv_part : undefined;
+      var planned = p !== null && typeof p === "object" && typeof p.from === "string" && AUDIT_CURSOR.test(p.from) && typeof p.through === "string" && AUDIT_CURSOR.test(p.through) && typeof p.first_at === "number" && typeof p.last_at === "number";
+      if (p !== null && !planned) { sayIn(parts.message, Dash.failure(res)); return; }
+      st.partQuery = query;
+      // No entry: the file of the header alone, and nothing more to offer.
+      if (p === null) {
+        st.part = null;
+        parts.csvMore.hidden = true;
+        Dash.saveFile(AUDIT + ".csv" + query);
+        return;
+      }
+      Dash.saveFile(AUDIT + ".csv" + query + "&from=" + encodeURIComponent(p.from) + "&through=" + encodeURIComponent(p.through));
+      st.part = p.more === true ? p.through : null;
+      parts.csvRange.textContent = TEXT.csvRangeBefore + auditWhen(p.last_at) + TEXT.csvRangeMiddle + auditWhen(p.first_at) + TEXT.csvRangeAfter;
+      parts.csvMore.hidden = st.part === null;
+    }, function () {
+      done();
+      sayIn(parts.message, Dash.TEXT.failed);
+    });
+  }
+
   function startAudit(site) {
     var parts = auditParts(site);
     parts.filter.addEventListener("change", function () { loadAudit(parts, false); });
     parts.more.addEventListener("click", function () { if (!parts.more.disabled) loadAudit(parts, true); });
-    // The file of what the card shows (the newest rows of its filter, at most the server's cap), as a plain download.
-    // A file the server's cap cut short says so at its end, and the card offers the next part from where it stopped.
-    parts.exportBtn.addEventListener("click", function () {
-      var st = auditStateOf(parts);
-      Dash.saveFile(AUDIT + ".csv" + auditQuery(parts, null));
-      st.part = st.csv;
-      parts.csvMore.hidden = st.part === null;
-    });
+    // The file of what the card shows, in parts of at most the server's cap (rework round 2, D1): the server plans each
+    // part (csv_part: its newest and oldest entry) and the file is downloaded as exactly the entries between the two,
+    // as a plain download. So the file and the next part's start come from the same two entries: an entry written
+    // meanwhile is newer than the part, one the trim deleted meanwhile is in neither, and none is in two parts.
+    parts.exportBtn.addEventListener("click", function () { downloadPart(parts, null); });
     parts.csvNext.addEventListener("click", function () {
       var st = auditStateOf(parts);
-      var from = st.part;
-      if (from === null || parts.csvNext.disabled) return;
-      Dash.saveFile(AUDIT + ".csv" + auditQuery(parts, from));
-      // Where the part after this one starts: the server's csv_next for a read from the same place.
-      parts.csvNext.disabled = true;
-      var token = st.token;
-      Dash.api("GET", AUDIT + auditQuery(parts, from)).then(function (res) {
-        parts.csvNext.disabled = false;
-        if (res.status === 401) { Dash.signedOut(); return; }
-        if (token !== st.token) return;
-        var data = res.status === 200 && res.data !== null && typeof res.data === "object" ? res.data : null;
-        if (data === null) { sayIn(parts.message, Dash.failure(res)); return; }
-        st.part = typeof data.csv_next === "string" && AUDIT_CURSOR.test(data.csv_next) ? data.csv_next : null;
-        parts.csvMore.hidden = st.part === null;
-      }, function () {
-        parts.csvNext.disabled = false;
-        sayIn(parts.message, Dash.TEXT.failed);
-      });
+      if (st.part === null || st.partQuery !== auditQuery(parts, null) || parts.csvNext.disabled) return;
+      downloadPart(parts, st.part);
     });
     noRepeat(parts.more);
     noRepeat(parts.exportBtn);
