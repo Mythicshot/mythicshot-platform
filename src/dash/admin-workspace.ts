@@ -39,7 +39,7 @@ function auditCardHtml(prefix: "audit" | "site-audit"): string {
         <tbody id="${prefix}-rows"></tbody>
       </table>
       <p class="hint" id="${prefix}-empty" hidden>No entries yet.</p>
-      <p class="hint" id="${prefix}-csv-more" hidden><span id="${prefix}-csv-range"></span> <button type="button" class="btn sm quiet" id="${prefix}-csv-next">Download the next part</button></p>
+      <p class="hint" id="${prefix}-csv-more" hidden><span id="${prefix}-csv-range"></span> <button type="button" class="btn sm quiet" id="${prefix}-csv-again">Download this part again</button> <button type="button" class="btn sm quiet" id="${prefix}-csv-next">Download the next part</button></p>
       <div class="show-more"><button type="button" class="btn quiet" id="${prefix}-more" hidden>Show older entries</button></div>
       <p class="hint" id="${prefix}-keep" hidden></p>
     </div>
@@ -210,10 +210,17 @@ export const WS_TEXT = `    plan: "Plan",
     auditDeleted: "Deleted account",
     beforeCleaned: "(cleaned)",
     beforeWithheld: "(withheld)",
-    csvRangeBefore: "That file covers ",
-    csvRangeMiddle: " to ",
-    csvRangeAfter: ". For older entries:",
-    auditServer: "Server operator",
+    beforeShortened: "(shortened)",
+    beforeBlank: "(blank)",
+    csvAskedBefore: "Part asked for: entries ",
+    csvAskedMiddle: " to ",
+    csvAskedAfter: ".",
+    csvLast: "That is the last part.",
+    auditServer: "The site",
+    auditVisitor: "A visitor",
+    auditProvider: "Payment notice",
+    auditApp: "A connected app",
+    auditViaApp: " through a connected app",
     auditUtc: " UTC",
     auditWhatPlan: "Plan",
     auditWhatTrial: "Trial end",
@@ -737,7 +744,7 @@ export const WS_JS = `
   // ---- Workspace name ----
 
   // The server's name rule's hidden characters (src/workspace-name.ts, HIDDEN_RANGES), the same set (rework round 3, F7):
-  // the ones in the first plane by a class, a half of a character alone, and the tag characters (a pair from U+DB40 U+DC00 to U+DC7F).
+  // the ones in the first plane by a class, and a half of a character alone (the tag characters are text: rework round 4, H7).
   function nameHidden(v) {
     if (/[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\u3164\\ufeff\\uffa0]/.test(v)) return true;
     for (var i = 0; i < v.length; i++) {
@@ -746,7 +753,6 @@ export const WS_JS = `
       if (c >= 0xd800 && c <= 0xdbff) {
         var d = i + 1 < v.length ? v.charCodeAt(i + 1) : 0;
         if (d < 0xdc00 || d > 0xdfff) return true;
-        if (c === 0xdb40 && d <= 0xdc7f) return true;
         i++;
       }
     }
@@ -835,15 +841,16 @@ export const WS_JS = `
 
   var AUDIT = "/api/v1/admin/audit";
   var AUDIT_CURSOR = /^[A-Za-z0-9_-]{1,100}$/;
+  var PART_CURSOR = /^[A-Za-z0-9_-]{1,120}$/;
   // The two cards' parts, each looked up by its own fixed id.
   function auditParts(site) {
     return site
-      ? { site: true, filter: $("site-audit-filter"), exportBtn: $("site-audit-export"), message: $("site-audit-message"), table: $("site-audit-table"), rows: $("site-audit-rows"), empty: $("site-audit-empty"), more: $("site-audit-more"), keep: $("site-audit-keep"), csvMore: $("site-audit-csv-more"), csvRange: $("site-audit-csv-range"), csvNext: $("site-audit-csv-next") }
-      : { site: false, filter: $("audit-filter"), exportBtn: $("audit-export"), message: $("audit-message"), table: $("audit-table"), rows: $("audit-rows"), empty: $("audit-empty"), more: $("audit-more"), keep: $("audit-keep"), csvMore: $("audit-csv-more"), csvRange: $("audit-csv-range"), csvNext: $("audit-csv-next") };
+      ? { site: true, filter: $("site-audit-filter"), exportBtn: $("site-audit-export"), message: $("site-audit-message"), table: $("site-audit-table"), rows: $("site-audit-rows"), empty: $("site-audit-empty"), more: $("site-audit-more"), keep: $("site-audit-keep"), csvMore: $("site-audit-csv-more"), csvRange: $("site-audit-csv-range"), csvAgain: $("site-audit-csv-again"), csvNext: $("site-audit-csv-next") }
+      : { site: false, filter: $("audit-filter"), exportBtn: $("audit-export"), message: $("audit-message"), table: $("audit-table"), rows: $("audit-rows"), empty: $("audit-empty"), more: $("audit-more"), keep: $("audit-keep"), csvMore: $("audit-csv-more"), csvRange: $("audit-csv-range"), csvAgain: $("audit-csv-again"), csvNext: $("audit-csv-next") };
   }
   // What each card shows: its workspace (null: the whole site), the cursor of its next page, and a token so an old answer is dropped.
-  // part: where the next CSV part starts (the last part's oldest entry, as the server planned it), for the filter partQuery; busy while a part is asked for.
-  var auditState = { site: { ws: null, next: null, token: 0, shown: 0, part: null, partQuery: null, busy: false }, ws: { ws: null, next: null, token: 0, shown: 0, part: null, partQuery: null, busy: false } };
+  // part: the cursor of the CSV part last asked for (rework round 4, I1 and I2), with more: whether a part comes after it, for the filter partQuery; busy while a part is asked for.
+  var auditState = { site: { ws: null, next: null, token: 0, shown: 0, part: null, more: false, partQuery: null, busy: false }, ws: { ws: null, next: null, token: 0, shown: 0, part: null, more: false, partQuery: null, busy: false } };
   function auditStateOf(parts) { return parts.site ? auditState.site : auditState.ws; }
 
   function auditQuery(parts, before) {
@@ -864,8 +871,11 @@ export const WS_JS = `
     var w = r.who !== null && typeof r.who === "object" ? r.who : {};
     var name = typeof w.username === "string" ? w.username : "";
     if (w.kind === "server") return TEXT.auditServer;
-    if (w.kind === "deleted") return TEXT.auditDeleted;
-    if (w.kind === "account") return (name !== "" ? name : (typeof r.user_id === "string" ? r.user_id : "")) + (w.admin === true ? TEXT.auditAdminSuffix : "");
+    if (w.kind === "visitor") return TEXT.auditVisitor;
+    if (w.kind === "provider") return TEXT.auditProvider;
+    if (w.kind === "app") return TEXT.auditApp;
+    if (w.kind === "deleted") return TEXT.auditDeleted + (w.app === true ? TEXT.auditViaApp : "");
+    if (w.kind === "account") return (name !== "" ? name : (typeof r.user_id === "string" ? r.user_id : "")) + (w.admin === true ? TEXT.auditAdminSuffix : "") + (w.app === true ? TEXT.auditViaApp : "");
     return "";
   }
   var AUDIT_WHAT = { plan_granted: "auditWhatPlan", trial_end_set: "auditWhatTrial", workspace_renamed: "auditWhatName", username_changed: "auditWhatUser", allowance_set: "auditWhatAllow", account_disabled: "auditWhatDisable", account_enabled: "auditWhatEnable", signin: "auditWhatSignin" };
@@ -899,7 +909,12 @@ export const WS_JS = `
   function auditBeforeMark(r) {
     if (r.event !== "workspace_renamed") return "";
     var d = auditDetail(r);
-    return d.before_withheld === 1 ? TEXT.beforeWithheld : d.before_cleaned === 1 ? TEXT.beforeCleaned : "";
+    var marks = [];
+    if (d.before_withheld === 1) marks.push(TEXT.beforeWithheld);
+    if (d.before_blank === 1) marks.push(TEXT.beforeBlank);
+    if (d.before_cleaned === 1) marks.push(TEXT.beforeCleaned);
+    if (d.before_shortened === 1) marks.push(TEXT.beforeShortened);
+    return marks.join(" ");
   }
   // The row as it is stored: the event, the detail's entries and the ids, all as text.
   function auditRecord(r) {
@@ -953,6 +968,7 @@ export const WS_JS = `
       // The next CSV part stays offered while the card shows the same filter (read again after an edit); another filter or workspace forgets it.
       if (st.partQuery !== auditQuery(parts, null)) {
         st.part = null;
+        st.more = false;
         st.partQuery = null;
         parts.csvMore.hidden = true;
       }
@@ -996,40 +1012,50 @@ export const WS_JS = `
     parts.keep.hidden = false;
   }
 
-  // One CSV part from where before says (null: the newest), then the offer of the next one, naming the
-  // times of the part just downloaded. One at a time: both buttons wait for the plan's answer.
-  function downloadPart(parts, before) {
+  // One CSV part of the record (rework round 4, I1 and I2): the server plans it (csv_part, the next numbers of the
+  // record's own order after the given one, null: from the start) and the file is that part's range, as a plain download.
+  // The page cannot know a download arrived, so it says what was asked for, keeps the part to ask for again, and
+  // offers the next one. One at a time: the buttons wait for the plan's answer.
+  function downloadPart(parts, after) {
     var st = auditStateOf(parts);
     if (st.busy) return;
     st.busy = true;
     parts.exportBtn.disabled = true;
     parts.csvNext.disabled = true;
+    parts.csvAgain.disabled = true;
     var query = auditQuery(parts, null);
     var done = function () {
       st.busy = false;
       parts.exportBtn.disabled = false;
       parts.csvNext.disabled = false;
+      parts.csvAgain.disabled = false;
     };
-    Dash.api("GET", AUDIT + auditQuery(parts, before) + "&csv_part=1").then(function (res) {
+    Dash.api("GET", AUDIT + query + "&csv_part=1" + (after !== null ? "&after=" + encodeURIComponent(after) : "")).then(function (res) {
       done();
       if (res.status === 401) { Dash.signedOut(); return; }
       // Another filter or workspace meanwhile: this part is not what the card shows any more.
       if (query !== auditQuery(parts, null)) return;
       var p = res.status === 200 && res.data !== null && typeof res.data === "object" ? res.data.csv_part : undefined;
-      var planned = p !== null && typeof p === "object" && typeof p.from === "string" && AUDIT_CURSOR.test(p.from) && typeof p.through === "string" && AUDIT_CURSOR.test(p.through) && typeof p.first_at === "number" && typeof p.last_at === "number";
+      var planned = p !== null && typeof p === "object" && typeof p.part === "string" && PART_CURSOR.test(p.part) && typeof p.first_seq === "number" && typeof p.last_seq === "number";
       if (p !== null && !planned) { sayIn(parts.message, Dash.failure(res)); return; }
       st.partQuery = query;
-      // No entry: the file of the header alone for a first part; for a later one (the older entries trimmed since), nothing to save and nothing more to offer.
       if (p === null) {
-        st.part = null;
-        parts.csvMore.hidden = true;
-        if (before === null) Dash.saveFile(AUDIT + ".csv" + query);
+        // Nothing at all: the file of the header alone. Nothing after the last part (its newer entries deleted since): say so.
+        if (after === null) { parts.csvMore.hidden = true; Dash.saveFile(AUDIT + ".csv" + query); return; }
+        st.more = false;
+        parts.csvRange.textContent = TEXT.csvLast;
+        parts.csvNext.hidden = true;
+        parts.csvAgain.hidden = st.part === null;
+        parts.csvMore.hidden = false;
         return;
       }
-      Dash.saveFile(AUDIT + ".csv" + query + "&from=" + encodeURIComponent(p.from) + "&through=" + encodeURIComponent(p.through));
-      st.part = p.more === true ? p.through : null;
-      parts.csvRange.textContent = TEXT.csvRangeBefore + auditWhen(p.last_at) + TEXT.csvRangeMiddle + auditWhen(p.first_at) + TEXT.csvRangeAfter;
-      parts.csvMore.hidden = st.part === null;
+      st.part = p.part;
+      st.more = p.more === true;
+      Dash.saveFile(AUDIT + ".csv" + query + "&part=" + encodeURIComponent(p.part));
+      parts.csvRange.textContent = TEXT.csvAskedBefore + p.first_seq + TEXT.csvAskedMiddle + p.last_seq + TEXT.csvAskedAfter + (st.more ? "" : " " + TEXT.csvLast);
+      parts.csvAgain.hidden = false;
+      parts.csvNext.hidden = !st.more;
+      parts.csvMore.hidden = false;
     }, function () {
       done();
       sayIn(parts.message, Dash.TEXT.failed);
@@ -1047,8 +1073,14 @@ export const WS_JS = `
     parts.exportBtn.addEventListener("click", function () { downloadPart(parts, null); });
     parts.csvNext.addEventListener("click", function () {
       var st = auditStateOf(parts);
-      if (st.part === null || st.partQuery !== auditQuery(parts, null) || parts.csvNext.disabled) return;
+      if (st.part === null || !st.more || st.partQuery !== auditQuery(parts, null) || parts.csvNext.disabled) return;
       downloadPart(parts, st.part);
+    });
+    // The same part again (a save cancelled or lost): the same range, the same file.
+    parts.csvAgain.addEventListener("click", function () {
+      var st = auditStateOf(parts);
+      if (st.part === null || st.partQuery !== auditQuery(parts, null) || parts.csvAgain.disabled) return;
+      Dash.saveFile(AUDIT + ".csv" + st.partQuery + "&part=" + encodeURIComponent(st.part));
     });
     noRepeat(parts.more);
     noRepeat(parts.exportBtn);

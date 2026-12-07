@@ -688,7 +688,7 @@ const SELF_CHANGES = Object.keys(SELF).filter((key) => SELF[key].changes !== und
 
 /** The fields of one account in the admin's list: who it is, its counts and its allowance. */
 /** One row of the audit record as the admin reads it (src/audit-view.ts). */
-const AUDIT_ROW_FIELDS = ["at", "event", "admin_action", "user_id", "workspace_id", "subject", "who", "who.kind", "who.username", "who.admin", "detail"];
+const AUDIT_ROW_FIELDS = ["at", "event", "admin_action", "user_id", "workspace_id", "subject", "who", "who.kind", "who.username", "who.admin", "who.app", "detail"];
 
 /** A workspace's plan line (src/admin-edit.ts), as the list and one workspace's read give it on a site with billing; no free plan in this world. */
 const PLAN_FIELDS = ["state", "why", "name", "pays", "trial_ends_at", "trial_end", "returning", "ended_at", "granted"];
@@ -758,7 +758,7 @@ const ADMIN: Record<string, { reason: string; request: (w: World) => Sample; fie
     // With the plan of a CSV part asked for, so its fields are answered too.
     request: () => ({ method: "GET", path: "/api/v1/admin/audit?kind=all&csv_part=1" }),
     // keep is an object here: no run of the trim is recorded yet, so both its days are null (rework round 2, D3).
-    fields: ["rows", "next", "keep", "keep.keep_days", "keep.admin_keep_days", "csv_part", "csv_part.from", "csv_part.through", "csv_part.first_at", "csv_part.last_at", "csv_part.more", ...AUDIT_ROW_FIELDS.map((f) => `rows[].${f}`)],
+    fields: ["rows", "next", "keep", "keep.keep_days", "keep.admin_keep_days", "csv_part", "csv_part.part", "csv_part.first_seq", "csv_part.last_seq", "csv_part.first_at", "csv_part.last_at", "csv_part.more", ...AUDIT_ROW_FIELDS.map((f) => `rows[].${f}`)],
   },
   "GET /api/v1/admin/audit.csv": {
     reason: "the same rows as a CSV file: text, not JSON, so it answers no field; what it holds is checked for names below, as every admin answer is",

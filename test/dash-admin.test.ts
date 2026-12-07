@@ -112,6 +112,7 @@ const ADMIN_WORDING = [
   "After",
   "No entries yet.",
   // UNAPPROVED wording (rework B3): after a CSV part with older entries left, the next part (its times are named in words of TEXT, rework round 2 D2).
+  "Download this part again",
   "Download the next part",
   // UNAPPROVED wording: the audit record's paging button (the mockup shows no paging).
   "Show older entries",
@@ -144,6 +145,7 @@ const ADMIN_WORDING = [
   "After",
   "No entries yet.",
   // UNAPPROVED wording (rework B3): after a CSV part with older entries left, the next part (its times are named in words of TEXT, rework round 2 D2).
+  "Download this part again",
   "Download the next part",
   // UNAPPROVED wording: the audit record's paging button (the mockup shows no paging).
   "Show older entries",
@@ -314,17 +316,24 @@ const ADMIN_TEXT: Record<string, string> = {
   allowWhat: "An allowance set here wins over their plan's storage. Nothing is deleted if it is below what they use; their new uploads are refused until they are under it.",
   removalFirst: "Finish or undo the removal first.",
   paymentPending: "A payment is being confirmed for this workspace. Try again in a few minutes.",
-  // The audit record's rows: who and what, as the mockup's wording has them; "Server operator" and " UTC" are UNAPPROVED wording.
+  // The audit record's rows: who and what, as the mockup's wording has them; the five words for who acted (rework round 4, H1c) and " UTC" are UNAPPROVED wording.
   auditAdminSuffix: " (admin)",
   auditDeleted: "Deleted account",
   // UNAPPROVED wording (rework round 2, D6): beside a Before name the record altered.
   beforeCleaned: "(cleaned)",
   beforeWithheld: "(withheld)",
-  // UNAPPROVED wording (rework round 2, D2): the CSV part just downloaded, by the times of its oldest and newest entry.
-  csvRangeBefore: "That file covers ",
-  csvRangeMiddle: " to ",
-  csvRangeAfter: ". For older entries:",
-  auditServer: "Server operator",
+  beforeShortened: "(shortened)",
+  beforeBlank: "(blank)",
+  // UNAPPROVED wording (rework round 4, I2): the CSV part asked for, by the numbers of its first and last entry.
+  csvAskedBefore: "Part asked for: entries ",
+  csvAskedMiddle: " to ",
+  csvAskedAfter: ".",
+  csvLast: "That is the last part.",
+  auditServer: "The site",
+  auditVisitor: "A visitor",
+  auditProvider: "Payment notice",
+  auditApp: "A connected app",
+  auditViaApp: " through a connected app",
   auditUtc: " UTC",
   auditWhatPlan: "Plan",
   auditWhatTrial: "Trial end",
@@ -807,8 +816,8 @@ describe("the Admin page and its script", () => {
         'POST JOBS + "/start"',
         // The audit record's read (src/dash/admin-workspace.ts), for both cards; its CSV file is a plain download (Dash.saveFile).
         "GET AUDIT + auditQuery(parts",
-        // The same read from where the next CSV part starts, for the cursor of the part after it (rework B3).
-        "GET AUDIT + auditQuery(parts",
+        // The plan of a CSV part, from the start or after the part before (rework round 4, I1).
+        'GET AUDIT + query + "&csv_part=1" + (after !== null ? "&after=" + encodeURIComponent(after',
       ].sort(),
     );
     expect(ADMIN_JS).toContain('var ACCOUNTS = "/api/v1/admin/accounts";');

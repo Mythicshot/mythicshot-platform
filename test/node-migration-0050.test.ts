@@ -3,9 +3,10 @@
 // an admin gives for free (workspace.granted_plan, granted_until and granted_at, src/admin-edit.ts),
 // three nullable columns of workspace: every row keeps what it had and reads null in them, the version
 // before's statements still run, each column takes only what its rule says; and the audit record's
-// three indexes for the Admin page's filters (audit_workspace_at, audit_subject_at, audit_event_at):
+// three indexes for the Admin page's filters (audit_workspace_seq, audit_subject_seq, audit_event_seq, on the record's own order):
 // made over the rows already there, which keep what they had, and used by the viewer's reads on the
-// upgraded database, not only on a new one. A second application stops at its first statement.
+// upgraded database, not only on a new one; and the record's own order (seq, rework round 4 I1): the rows
+// there numbered in (at, id) order, every later row the next number, never one given before. A second application stops at its first statement.
 // 0050 has only ever existed on this branch (admin edits), so no database outside it has a version of
 // it to upgrade from, and nothing more is needed for one.
 import { copyFile, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
@@ -55,17 +56,29 @@ describe("migration 0050", () => {
         const old = await db.all<Record<string, unknown>>("SELECT * FROM workspace ORDER BY id");
         expect(await migrate(db, upTo)).toEqual([NAME]);
         // The three indexes, over the rows that were there, which keep what they had.
-        expect((await db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'audit' AND name IN ('audit_workspace_at', 'audit_subject_at', 'audit_event_at') ORDER BY name")).map((r) => r.name)).toEqual(["audit_event_at", "audit_subject_at", "audit_workspace_at"]);
-        expect(await db.all("SELECT * FROM audit ORDER BY id")).toEqual(oldAudit);
+        expect((await db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'audit' AND name IN ('audit_seq_order', 'audit_workspace_seq', 'audit_subject_seq', 'audit_event_seq') ORDER BY name")).map((r) => r.name)).toEqual(["audit_event_seq", "audit_seq_order", "audit_subject_seq", "audit_workspace_seq"]);
+        // Each keeps what it had, and takes its number of the record's own order, in (at, id) order (rework round 4, I1).
+        expect(await db.all("SELECT id, at, event, user_id, workspace_id, subject, detail FROM audit ORDER BY id")).toEqual(oldAudit);
+        expect((await db.all<{ seq: number }>("SELECT seq FROM audit ORDER BY at, id")).map((r) => r.seq)).toEqual(Array.from({ length: 30 }, (_, k) => k + 1));
+        // A row written after takes the next number; none may bring its own, and none changes.
+        await db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, 5, 'signin', NULL, NULL, NULL, NULL)", ["aud_" + "f".repeat(24)]);
+        expect(await db.first("SELECT seq FROM audit WHERE id = ?", ["aud_" + "f".repeat(24)])).toEqual({ seq: 31 });
+        await expect(db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail, seq) VALUES (?, 5, 'signin', NULL, NULL, NULL, NULL, 99)", ["aud_" + "e".repeat(24)])).rejects.toThrow(/audit_seq_given/);
+        await expect(db.run("UPDATE audit SET seq = 99 WHERE id = ?", ["aud_" + "f".repeat(24)])).rejects.toThrow(/audit_seq_kept/);
+        // The highest-numbered row deleted: the next row still takes a new number, never one given before.
+        await db.run("DELETE FROM audit WHERE id = ?", ["aud_" + "f".repeat(24)]);
+        await db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, 6, 'signin', NULL, NULL, NULL, NULL)", ["aud_" + "d".repeat(24)]);
+        expect(await db.first("SELECT seq FROM audit WHERE id = ?", ["aud_" + "d".repeat(24)])).toEqual({ seq: 32 });
+        await db.run("DELETE FROM audit WHERE id = ?", ["aud_" + "d".repeat(24)]);
         // The viewer's reads use them on this upgraded database: one workspace's rows, and the admin actions.
         const planOf = async (ask: Parameters<typeof auditPageSql>[0]) => {
           const q = auditPageSql(ask);
           return (await db.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${q.sql}`, q.params)).map((r) => r.detail).join(" | ");
         };
         const wsPlan = await planOf({ workspace: ws.workspaceId, kind: "all", before: null, limit: 50 });
-        expect(wsPlan).toContain("USING INDEX audit_workspace_at (workspace_id=?)");
-        expect(wsPlan).toContain("USING INDEX audit_subject_at (subject=?)");
-        expect(await planOf({ workspace: null, kind: "admin", before: null, limit: 50 })).toContain("USING INDEX audit_event_at (event=?)");
+        expect(wsPlan).toContain("USING INDEX audit_workspace_seq (workspace_id=?)");
+        expect(wsPlan).toContain("USING INDEX audit_subject_seq (subject=?)");
+        expect(await planOf({ workspace: null, kind: "admin", before: null, limit: 50 })).toContain("USING INDEX audit_event_seq (event=?)");
         // And the rows they find are the ones they should.
         const wsRows = auditPageSql({ workspace: ws.workspaceId, kind: "all", before: null, limit: 50 });
         expect((await db.all(wsRows.sql, wsRows.params)).length).toBe(20);

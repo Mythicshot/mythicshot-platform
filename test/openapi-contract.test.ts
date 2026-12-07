@@ -22,7 +22,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HOSTILE_LABELS, makeDeps, makeDepsBefore, makeDirectDeps, seedAccount, seedWorkspace } from "#harness";
 import { encodeAccountCursor } from "../src/admin-api.ts";
-import { AUDIT_PART_MAX } from "../src/audit-view.ts";
+import { AUDIT_PART_MAX, encodePartCursor } from "../src/audit-view.ts";
 import { createApp } from "../src/app.ts";
 import { SUBSCRIPTION_ENDED } from "../src/billing.ts";
 import { TRIAL_MS } from "../src/billing-rules.ts";
@@ -1376,24 +1376,24 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     expect(second.json.rows.length).toBeGreaterThan(5);
     expect(second.json.next).toBeNull();
     const mine = await api.call("GET", `/api/v1/admin/audit?workspace=${member.workspaceId}`, { headers });
-    expect(mine.json.rows.map((r: Json) => [r.event, r.who, JSON.parse(r.detail as string)])).toEqual([["workspace_renamed", { kind: "account", username: "mara", admin: true }, { before: "Account", after: "=Harbor", actor: "mara" }]]);
+    expect(mine.json.rows.map((r: Json) => [r.event, r.who, JSON.parse(r.detail as string)])).toEqual([["workspace_renamed", { kind: "account", username: "mara", admin: true, app: false }, { before: "Account", after: "=Harbor", actor: "mara" }]]);
     const file = await api.call("GET", "/api/v1/admin/audit.csv?kind=admin", { headers });
     expect(file.headers.get("content-type")).toBe("text/csv; charset=utf-8");
     // A name that starts as a formula is a quoted cell starting with an apostrophe.
     expect(file.text).toContain('""before"":""Account"",""after"":""=Harbor""');
     expect(file.text.split("\r\n")[0]).toBe("time_utc,event,admin_action,who,who_username,who_is_admin,account_id,workspace_id,subject,detail");
-    // The plan of a CSV part (csv_part=1), and the part downloaded from its two ends (rework round 2, D1).
+    // The plan of a CSV part (csv_part=1), the part downloaded by its cursor, and the plan after it (rework round 4, I1).
     const plan = await api.call("GET", `/api/v1/admin/audit?kind=all&workspace=${member.workspaceId}&csv_part=1`, { headers });
     expect(plan.json.csv_part).toMatchObject({ more: false });
-    const part = await api.call("GET", `/api/v1/admin/audit.csv?kind=all&workspace=${member.workspaceId}&from=${plan.json.csv_part.from}&through=${plan.json.csv_part.through}`, { headers });
+    const part = await api.call("GET", `/api/v1/admin/audit.csv?kind=all&workspace=${member.workspaceId}&part=${plan.json.csv_part.part}`, { headers });
     expect(part.text.split("\r\n").filter((l: string) => l !== "").length).toBe(1 + 56);
-    // A planned part grown past the bound since its plan: the refusal, and no file (rework round 3, F1).
-    const grown = (await api.call("GET", `/api/v1/admin/audit?kind=all&workspace=${member.workspaceId}&csv_part=1`, { headers })).json.csv_part;
+    expect((await api.call("GET", `/api/v1/admin/audit?kind=all&workspace=${member.workspaceId}&csv_part=1&after=${plan.json.csv_part.part}`, { headers })).json.csv_part).toBeNull();
+    // A cursor made by hand over more rows than the bound: the refusal, and no file.
     await deps.db.run(
       "WITH RECURSIVE k(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM k WHERE i + 1 < ?) INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) SELECT printf('aud_f%023x', i), 1000, 'signin', NULL, ?, NULL, NULL FROM k",
       [AUDIT_PART_MAX + 1, member.workspaceId],
     );
-    refused(await api.call("GET", `/api/v1/admin/audit.csv?kind=all&workspace=${member.workspaceId}&from=${grown.from}&through=${grown.through}`, { headers }), 409, "audit_part_too_large");
+    refused(await api.call("GET", `/api/v1/admin/audit.csv?kind=all&workspace=${member.workspaceId}&part=${encodePartCursor({ workspace: member.workspaceId, kind: "all", lo: 0, hi: 1_000_000 })}`, { headers }), 409, "audit_part_too_large");
     // The rest: the one 404, for a query not as described and for anyone but the admin.
     for (const q of ["?kind=some", "?workspace=ws_1", "?before=nope!", "?kind=all&kind=admin", "?other=1"]) {
       refused(await api.call("GET", `/api/v1/admin/audit${q}`, { headers }), 404, "not_found");
@@ -2969,7 +2969,7 @@ describe("the error codes in the code", () => {
     expect(editsPlain.length, "admin-edit.ts: an error answer not built in place").toBe([...edits.matchAll(/\berror: "/g)].length);
     for (const m of editsPlain) inCode.add(`${m[1]} ${m[2]}`);
     expect([...inCode]).toEqual(expect.arrayContaining(["409 removal_in_progress", "409 payment_pending", "409 has_everything", "409 not_on_trial", "400 bad_until", "400 bad_ends"]));
-    // The audit record's CSV file (src/audit-view.ts) answers with apiError for a planned part grown past its bound (rework round 3, F1), and with plain JSON for the admin routes' one 404.
+    // The audit record's CSV file (src/audit-view.ts) answers with apiError for a part over its bound (rework round 3 F1, round 4 I5), and with plain JSON for the admin routes' one 404.
     const auditView = source("audit-view.ts");
     const auditLiteral = [...auditView.matchAll(/\bapiError\((\d{3}), "([a-z_]+)"/g)];
     expect(auditLiteral.length, "audit-view.ts: an apiError call without a literal status and code").toBe([...auditView.matchAll(/\bapiError\(/g)].length);

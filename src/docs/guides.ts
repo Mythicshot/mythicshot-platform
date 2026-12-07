@@ -244,7 +244,7 @@ export const CODE_MEANINGS: Readonly<Record<string, string>> = {
   bad_device_name: "The device name must be 1 to 60 characters of text, without control or formatting characters.",
   bad_name: "A token's name must be 1 to 60 characters of text, without control or formatting characters.",
   bad_workspace_name: "A workspace's name must be 1 to 80 characters of text, with no hidden characters.",
-  audit_part_too_large: "The part of the audit record's CSV file asked for grew past 20,000 entries after it was planned. Plan the part again.",
+  audit_part_too_large: "The part of the audit record's CSV file asked for holds more than 10,000 entries: its cursor was not made by a plan. Plan the part again.",
   expired_code: "The device code can give no token: it is unknown, expired, refused or already used. Start again.",
   slow_down: "The app asked for its token again before the interval was up; wait 5 seconds more.",
   subscription_ended: "Only on a site with billing: the workspace's subscription has ended or its trial is over, so it can view, download and delete but not upload, publish or change who may view. Nothing was done.",

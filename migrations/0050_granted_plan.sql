@@ -5,7 +5,7 @@
 -- out and one taken back are one case. Who gave it, when and the values before and after are in
 -- the audit record (`plan_granted`), so there is no note or label column.
 --
--- Nullable columns of workspace only (and three indexes of the audit record, at the end), so rows written before this migration stay valid and the
+-- Nullable columns of workspace only (and, at the end, the audit record's own order and its indexes), so rows written before this migration stay valid and the
 -- statements of the versions before it, which name none of them, still run. Nothing is dropped,
 -- renamed or rebuilt, and no row is changed. A site without the Stripe settings never reads or
 -- writes them; they are here for when billing is switched on later.
@@ -24,9 +24,29 @@ ALTER TABLE workspace ADD COLUMN granted_until INTEGER CHECK (granted_until IS N
 -- When it was given (ms), for the Admin page's "since".
 ALTER TABLE workspace ADD COLUMN granted_at INTEGER CHECK (granted_at IS NULL OR granted_at > 0);
 
+
+-- The audit record's own order (rework round 4, I1), for the CSV file's parts: `seq` numbers every row in
+-- the order it was written, 1, 2, 3 and on, never reused and never changed. A row's `at` is the time its
+-- statement was built and its id is random, so neither orders rows by when they were written; the table's
+-- rowid can be reused once the highest row is deleted, and changed by a VACUUM. The rows already here are
+-- numbered in (at, id) order; every row after them takes the next number, given by a trigger in the
+-- statement that writes it, from the one-row table audit_seq, which only grows. No row may bring a number
+-- of its own, and a number once given cannot change. A part of the file is a range of these numbers: a row
+-- written later always has a larger one, so it is in a later part, never in the gap between two.
+ALTER TABLE audit ADD COLUMN seq INTEGER CHECK (seq IS NULL OR seq > 0);
+UPDATE audit SET seq = o.n FROM (SELECT id, row_number() OVER (ORDER BY at, id) AS n FROM audit) AS o WHERE o.id = audit.id;
+CREATE TABLE audit_seq (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  next INTEGER NOT NULL CHECK (next > 0)
+) STRICT;
+INSERT INTO audit_seq (id, next) SELECT 1, coalesce(max(seq), 0) + 1 FROM audit;
+CREATE UNIQUE INDEX audit_seq_order ON audit (seq);
 -- The audit record's two filters on the Admin page (src/audit-view.ts): one workspace's rows (those that
--- name it as their workspace or their subject) and the admin actions (their events), each newest first.
--- Indexes only: no row is changed.
-CREATE INDEX audit_workspace_at ON audit (workspace_id, at, id);
-CREATE INDEX audit_subject_at ON audit (subject, at, id);
-CREATE INDEX audit_event_at ON audit (event, at, id);
+-- name it as their workspace or their subject) and the admin actions (their events), for the viewer's pages
+-- and the CSV file's parts alike.
+CREATE INDEX audit_workspace_seq ON audit (workspace_id, seq);
+CREATE INDEX audit_subject_seq ON audit (subject, seq);
+CREATE INDEX audit_event_seq ON audit (event, seq);
+CREATE TRIGGER audit_seq_given BEFORE INSERT ON audit WHEN NEW.seq IS NOT NULL BEGIN SELECT RAISE(ABORT, 'audit_seq_given'); END;
+CREATE TRIGGER audit_seq_fill AFTER INSERT ON audit BEGIN UPDATE audit SET seq = (SELECT next FROM audit_seq WHERE id = 1) WHERE id = NEW.id; UPDATE audit_seq SET next = next + 1 WHERE id = 1; END;
+CREATE TRIGGER audit_seq_kept BEFORE UPDATE OF seq ON audit WHEN OLD.seq IS NOT NULL BEGIN SELECT RAISE(ABORT, 'audit_seq_kept'); END;

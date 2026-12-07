@@ -9,7 +9,7 @@
 //
 // It names no host: `servers` is "/", so a tool resolves every path against the address
 // it fetched the description from. The one example carries a placeholder address.
-import { AUDIT_CSV_ROWS, AUDIT_PAGE, AUDIT_PART_MAX, CSV_COLUMNS } from "../audit-view.ts";
+import { AUDIT_CSV_ROWS, AUDIT_PAGE, AUDIT_PART_MAX, AUDIT_PART_ROWS, CSV_COLUMNS } from "../audit-view.ts";
 import { ACCESS_BODY_BYTES, MAX_VIEWERS } from "../access.ts";
 import { ADMIN_PAGE, MAX_ALLOWANCE_BYTES } from "../admin-api.ts";
 import { BILLING_PROBLEMS_LISTED } from "../billing.ts";
@@ -1445,13 +1445,14 @@ function schemas(): Record<string, Schema> {
       at: { type: "integer", description: "When, in milliseconds since 1970 (UTC)." },
       event: { type: "string", description: "What happened, as one word (account_disabled, plan_granted, signin, ...)." },
       admin_action: { type: "boolean", description: "true for an action of the site's admin or of the server's operator: the rows kind=admin shows." },
-      user_id: { type: ["string", "null"], description: "The account that acted (the server's own rows name an id of all zeros). An id is shown whole only for an account, a workspace, a version of the terms or an invite; any other (a tour, an item, a session, a token) is its kind and the underscore alone, such as tour_, here, in workspace_id, subject and detail." },
+      user_id: { type: ["string", "null"], description: "The account the row is recorded under: the one that acted for an account's own action (signed in, or through its connected app), the account a mail was for in a row of a mail the site could not send (who.kind is then server), the account made or changed by an operator's command; the site's own rows name an id of all zeros. An id is shown whole only for an account, a workspace, a version of the terms or an invite; any other (a tour, an item, a session, a token) is its kind and the underscore alone, such as tour_, here, in workspace_id, subject and detail." },
       workspace_id: { type: ["string", "null"] },
       subject: { type: ["string", "null"], description: "The id of what was acted on: an account, a workspace, a session, a version of the terms." },
-      who: object(["kind", "username", "admin"], {
-        kind: { type: "string", enum: ["account", "deleted", "server"], description: "account: an account that exists; deleted: one deleted since; server: the server's operator or the server itself, and every row recorded under no account and no admin (a visitor's, Stripe's notice, a mail the server could not send)." },
-        username: { type: ["string", "null"], description: "The username the row recorded for who acted (an admin's at that moment), else the account's now." },
+      who: object(["kind", "username", "admin", "app"], {
+        kind: { type: "string", enum: ["account", "deleted", "server", "visitor", "provider", "app"], description: "Who acted, from the event and the row's own fields: account, an account that exists; deleted, one deleted since; server, the site itself (its scheduled jobs, a mail it could not send) or its operator's commands; visitor, a signed-out person; provider, a notice from the payment provider; app, a connected app whose account an older row did not record." },
+        username: { type: ["string", "null"], description: "The username the row recorded for who acted (an admin's at that moment), else the account's now; null for the other kinds." },
         admin: { type: "boolean" },
+        app: { type: "boolean", description: "true when the account acted through a connected app (a token), and for the app kind." },
       }),
       detail: { type: ["string", "null"], description: "The row's own few entries, as the text of one flat JSON object: ids, whole numbers, short words, and for a rename or a username change the names before and after, and an admin's and an account's username. Never anything inside a workspace." },
     }),
@@ -1466,15 +1467,16 @@ function schemas(): Record<string, Schema> {
         description: "How long rows are kept, as the audit trim's own last run says: its two periods when it could delete and counted them; both null when no run is recorded yet, the trim was off, could not use a setting, or the run was recorded before it counted its days. Then say only that entries cannot be changed from the page.",
       },
       csv_part: {
-        ...object(["from", "through", "first_at", "last_at", "more"], {
-          from: { type: "string", description: "The cursor of the part's newest row, for from= on GET /api/v1/admin/audit.csv." },
-          through: { type: "string", description: "The cursor of the part's oldest row, for through= on the CSV file, and before= of the next part's plan." },
-          first_at: { type: "integer", description: "The time of the part's newest row, in milliseconds since 1970." },
-          last_at: { type: "integer", description: "The time of the part's oldest row, in milliseconds since 1970." },
-          more: { type: "boolean", description: "true when older rows are left after this part." },
+        ...object(["part", "first_seq", "last_seq", "first_at", "last_at", "more"], {
+          part: { type: "string", description: "The part's cursor, for part= on GET /api/v1/admin/audit.csv with the same filter, and after= of the next part's plan. It holds the filter it was planned with." },
+          first_seq: { type: "integer", description: "The number of the part's first row in the record's own order (every row numbered 1, 2, 3 and on as it was written, never reused)." },
+          last_seq: { type: "integer", description: "The number of the part's last row." },
+          first_at: { type: "integer", description: "The time of the part's first row, in milliseconds since 1970." },
+          last_at: { type: "integer", description: "The time of the part's last row, in milliseconds since 1970." },
+          more: { type: "boolean", description: "true when rows numbered after this part are there." },
         }),
         type: ["object", "null"],
-        description: "Only with csv_part=1 in the query: the plan of one part of the CSV file, 10000 rows from the newest row older than before= (none: the newest of all); null when there is no such row. Download the part as from= and through= on GET /api/v1/admin/audit.csv: every row between the two by time and id, both ends included, rows written into that range since the plan too; the next part's plan is before= this through, strictly older, whether that row is still there or not.",
+        description: `Only with csv_part=1 in the query: the plan of one part of the CSV file, the first ${AUDIT_PART_ROWS.toLocaleString("en-US")} rows of the filter in the record's own order (the order rows were written), numbered after after= (the cursor of the part before; none: from the first row); null when there is none. A row written later always has a larger number, so it is in a later part, never in the gap between two; an export can be continued at any later time with after= the last part's cursor.`,
       },
     }),
     PlanChange: object(["plan", "until"], {
@@ -3209,7 +3211,7 @@ function paths(): OpenApiDoc["paths"] {
       get: {
         tags: ["Admin"],
         summary: "Read the audit record",
-        description: `For the site's admin: one page of the audit record, newest first, ${AUDIT_PAGE} rows at a time. The query may hold kind=admin (the admin's and the server operator's actions, the default) or kind=all, workspace=ID (the rows that name that workspace, as their workspace or their subject) and before= with the next of the previous answer, and csv_part=1 for the plan of a part of the CSV file (csv_part), each at most once, and nothing else. It only reads: no route changes or deletes an audit row, and the audit trim is the only thing that ever deletes one (it records itself). Rows hold ids, numbers, short words and the few names the record keeps, never anything inside a workspace. ${NOT_FROM_THE_PAGE}`,
+        description: `For the site's admin: one page of the audit record, newest first, ${AUDIT_PAGE} rows at a time. The query may hold kind=admin (the admin's and the server operator's actions, the default) or kind=all, workspace=ID (the rows that name that workspace, as their workspace or their subject) and before= with the next of the previous answer, and csv_part=1 for the plan of a part of the CSV file (csv_part), with after= the cursor of the part before it, each at most once, and nothing else. It only reads: no route changes or deletes an audit row, and the audit trim is the only thing that ever deletes one (it records itself). Rows hold ids, numbers, short words and the few names the record keeps, never anything inside a workspace. ${NOT_FROM_THE_PAGE}`,
         operationId: "adminReadAudit",
         security: SESSION,
         responses: {
@@ -3222,12 +3224,12 @@ function paths(): OpenApiDoc["paths"] {
       get: {
         tags: ["Admin"],
         summary: "Download the audit record as CSV",
-        description: `For the site's admin: the rows GET /api/v1/admin/audit gives for the same query, as one CSV file (UTF-8, every cell quoted, a cell that a spreadsheet would read as a formula starting with an apostrophe), newest first, at most ${AUDIT_CSV_ROWS.toLocaleString("en-US")} rows; or, with from= and through= (together, without before=) as a part's plan in GET /api/v1/admin/audit gave them, every row between those two by time and id, both ends included, however many were written into that range since the plan, up to ${AUDIT_PART_MAX.toLocaleString("en-US")} (above that it answers 409 audit_part_too_large and no file: plan the part again). The file is never cut short silently. When older rows are left, the header x-next-cursor holds the before= of the rest (for a part, the plan's through), and the file ends with one more row, of the header's columns, whose first cell says the time and id of the last entry in this file and that the record has older entries (the Admin page offers the next part). A part whose rows were all deleted since its plan is the header alone. Each part's file name holds the time of its newest end. The columns: ${CSV_COLUMNS.join(", ")}. It only reads. The server command audit --admin [--workspace ID] --csv writes every row. ${NOT_FROM_THE_PAGE}`,
+        description: `For the site's admin: the rows GET /api/v1/admin/audit gives for the same query, as one CSV file (UTF-8, every cell quoted, a cell that a spreadsheet would read as a formula starting with an apostrophe), newest first, at most ${AUDIT_CSV_ROWS.toLocaleString("en-US")} rows; when there are more, the header x-next-cursor holds the before= of the rest, and the file ends with one more row, of the header's columns, whose first cell says the time and id of its last entry and that the record has older entries. Or, with part= a plan's cursor (with the filter it was planned with: any other is the 404), every row of that part, in the record's own order (oldest first), never more and never cut: a part can only lose rows the trim deletes, and none can join it; above ${AUDIT_PART_MAX.toLocaleString("en-US")} rows (a cursor made by hand) it answers 409 audit_part_too_large and no file. When rows numbered after the part are there, the header x-part-after holds the after= of the next plan and the file ends with one more row naming the number and time of its own last entry; a part whose rows were all deleted since its plan ends with a row saying so. Each part's file name holds its range of numbers. The columns: ${CSV_COLUMNS.join(", ")}. It only reads. The server command audit --admin [--workspace ID] --csv writes every row. ${NOT_FROM_THE_PAGE}`,
         operationId: "adminDownloadAudit",
         security: SESSION,
         responses: {
           "200": { description: "The CSV file.", content: { "text/csv": { schema: { type: "string", format: "binary" } } } },
-          "409": refusal("audit_part_too_large: the part asked for with from= and through= holds more rows than the bound now; no file is sent, plan the part again.", "audit_part_too_large"),
+          "409": refusal(`audit_part_too_large: the part asked for holds more than ${AUDIT_PART_MAX.toLocaleString("en-US")} rows (a cursor not made by a plan); no file is sent, plan the part again.`, "audit_part_too_large"),
           "404": answer("As GET /api/v1/admin/audit.", bare("not_found")),
         },
       },

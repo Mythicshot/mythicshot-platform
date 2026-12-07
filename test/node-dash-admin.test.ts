@@ -14,7 +14,7 @@ import vm from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { SIZE_JS } from "../src/dash/admin.ts";
-import { AUDIT_CSV_ROWS } from "../src/audit-view.ts";
+import { AUDIT_PART_ROWS } from "../src/audit-view.ts";
 import { renameWorkspace } from "../src/admin-edit.ts";
 import { HIDDEN_CODE_POINTS, hasHidden } from "../src/workspace-name.ts";
 import { DASH_JS } from "../src/dash/script.ts";
@@ -1181,17 +1181,18 @@ describe("the Admin page against the real app", () => {
     });
     tab.$("audit-export").click();
     await tab.settle();
-    // The server plans the part first (csv_part), then the file is the rows between its two ends (rework round 2, D1).
+    // The server plans the part first (csv_part), then the file is that part by its cursor (rework round 4, I1).
     expect(tab.fetched.some((f) => f.path === `/api/v1/admin/audit?kind=all&workspace=${member.workspaceId}&csv_part=1`)).toBe(true);
     expect(opened).toHaveLength(1);
-    expect(opened[0]).toMatch(new RegExp(`^/api/v1/admin/audit\\.csv\\?kind=all&workspace=${member.workspaceId}&from=[A-Za-z0-9_-]+&through=[A-Za-z0-9_-]+$`));
-    // Every row fits in one part: nothing more is offered.
-    expect(tab.$("audit-csv-more").hidden).toBe(true);
+    expect(opened[0]).toMatch(new RegExp(`^/api/v1/admin/audit\\.csv\\?kind=all&workspace=${member.workspaceId}&part=[A-Za-z0-9_-]+$`));
+    // Every row fits in one part: what was asked for, that it is the last, and the part again (I2).
+    expect(tab.$("audit-csv-range").textContent).toMatch(/^Part asked for: entries \d+ to \d+\. That is the last part\.$/);
+    expect([tab.$("audit-csv-more").hidden, tab.$("audit-csv-again").hidden, tab.$("audit-csv-next").hidden]).toEqual([false, false, true]);
     // No control on either card changes or deletes an entry: the only requests they make are reads.
     expect(tab.fetched.filter((f) => f.path.startsWith("/api/v1/admin/audit")).every((f) => f.method === "GET")).toBe(true);
   });
 
-  it("the CSV file in parts from the page: rows written after the card loaded are in a part, none missing or twice; the hint names the part's times; the next part is asked once, from the part's own end, whatever Show older entries does (D1, D2, D11)", { timeout: 600_000 }, async () => {
+  it("the CSV file in parts from the page: what was asked for, the part again, the next part asked once from the part's own end whatever Show older entries does; rows written meanwhile are in a later part; every row once (rework round 4, I1 and I2; round 2 D11)", { timeout: 600_000 }, async () => {
     const { deps } = await makeDeps({ hosts: { tours: "tours.example.com", app: "app.example.com" } });
     withBilling(deps);
     const admin = await seedAccount(deps, { admin: true, username: "realadmin" });
@@ -1210,7 +1211,7 @@ describe("the Admin page against the real app", () => {
       }
     };
     const base = Date.UTC(2026, 0, 5, 9, 30);
-    const n = AUDIT_CSV_ROWS + 10;
+    const n = AUDIT_PART_ROWS + 10;
     await add(n, (k) => base + k * 1000);
     const tab = openAdmin(async (req) => {
       const answer = await real.respond(req);
@@ -1220,8 +1221,6 @@ describe("the Admin page against the real app", () => {
     tab.$("site-audit-filter").value = "all";
     tab.$("site-audit-filter").dispatch("change");
     await tab.settle();
-    // Written after the card loaded, before the export.
-    await add(7, (k) => base + (n + k) * 1000);
     const opened: string[] = [];
     tab.doc.body.addEventListener("click", (ev) => {
       const a = ev.target as unknown as { tagName: string; href: string };
@@ -1231,28 +1230,33 @@ describe("the Admin page against the real app", () => {
     tab.$("site-audit-export").click();
     tab.$("site-audit-export").click();
     await tab.settle();
-    // Asked once while the first answer was out.
+    // Asked once while the first answer was out; the page says what it asked for, never that a file arrived.
     expect(plans()).toEqual(["/api/v1/admin/audit?kind=all&csv_part=1"]);
     expect(opened).toHaveLength(1);
-    // The hint names the part it is about: the times of its oldest and newest entries.
-    expect(tab.$("site-audit-csv-more").hidden).toBe(false);
-    // (The newest is the admin's own sign-in of now: the site's card shows every row.)
-    expect(tab.$("site-audit-csv-range").textContent).toMatch(/^That file covers 5 Jan 2026 09:30 UTC to \d{1,2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2} UTC\. For older entries:$/);
+    expect(tab.$("site-audit-csv-range").textContent).toMatch(/^Part asked for: entries 1 to 5000\.$/);
+    expect([tab.$("site-audit-csv-again").hidden, tab.$("site-audit-csv-next").hidden]).toEqual([false, false]);
+    // The same part again (a save cancelled): the same file.
+    tab.$("site-audit-csv-again").click();
+    expect(opened).toHaveLength(2);
+    expect(opened[1]).toBe(opened[0]);
+    // Written meanwhile, with an older time: after the part, by the record's own order.
+    await add(7, (k) => base - 100_000 + k);
     // Show older entries meanwhile changes nothing of the part on offer.
     tab.$("site-audit-more").click();
     await tab.settle();
     tab.$("site-audit-csv-next").click();
     tab.$("site-audit-csv-next").click();
     await tab.settle();
-    const firstThrough = new URLSearchParams(opened[0]!.split("?")[1]).get("through");
-    expect(plans()).toEqual(["/api/v1/admin/audit?kind=all&csv_part=1", `/api/v1/admin/audit?kind=all&before=${firstThrough}&csv_part=1`]);
-    expect(opened).toHaveLength(2);
-    // The filter carried over, and nothing more is offered after the last part.
-    expect(opened[1]).toMatch(/^\/api\/v1\/admin\/audit\.csv\?kind=all&from=/);
-    expect(tab.$("site-audit-csv-more").hidden).toBe(true);
-    // The two files: every row written before the export, once.
+    const firstPart = new URLSearchParams(opened[0]!.split("?")[1]).get("part");
+    expect(plans()).toEqual(["/api/v1/admin/audit?kind=all&csv_part=1", `/api/v1/admin/audit?kind=all&csv_part=1&after=${firstPart}`]);
+    expect(opened).toHaveLength(3);
+    // The filter carried over; the last part says so and offers no next one.
+    expect(opened[2]).toMatch(/^\/api\/v1\/admin\/audit\.csv\?kind=all&part=/);
+    expect(tab.$("site-audit-csv-range").textContent).toMatch(/^Part asked for: entries 5001 to \d+\. That is the last part\.$/);
+    expect(tab.$("site-audit-csv-next").hidden).toBe(true);
+    // The files: every row once.
     const got: number[] = [];
-    for (const path of opened) {
+    for (const path of [opened[0]!, opened[2]!]) {
       const r = await send(deps, "GET", path, { origin: APP, headers: { cookie, "user-agent": FIREFOX } });
       expect(r.status).toBe(200);
       for (const line of r.text.split("\r\n")) {
@@ -1312,7 +1316,7 @@ describe("the Admin page against the real app", () => {
         samples.push(cp >= 0xd800 && cp <= 0xdfff ? String.fromCharCode(cp) : ch(cp));
       }
     }
-    for (const fine of ["\u00e9", "\u2764\ufe0f", "\u2122\ufe0f", "\u845b\udb40\udd00", "\ud83d\udea2", "\u00ac", "\u0350", "\u2065", "\ue000"]) samples.push(fine);
+    for (const fine of ["\u00e9", "\u2764\ufe0f", "\u2122\ufe0f", "\u845b\udb40\udd00", "\ud83d\udea2", "\u00ac", "\u0350", "\u2065", "\ue000", "\ud83c\udff4\udb40\udc67\udb40\udc62\udb40\udc65\udb40\udc6e\udb40\udc67\udb40\udc7f", "\udb40\udc00"]) samples.push(fine);
     for (const c of samples) {
       tab.$("edit-name").click();
       tab.$("ws-name").value = `Har${c}bor`;

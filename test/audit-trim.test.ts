@@ -234,7 +234,10 @@ describe("what is deleted", () => {
     const recent = await rows(w.deps, 3, T0 - 10 * DAY_MS, a.workspaceId);
     const before = await tables();
     expect((await auditTrim(w.deps, on())).deleted).toBe(20);
-    expect(await tables()).toEqual(before);
+    // Every other table as it was; the audit record's own counter only grows by the trim's own record (migration 0050, rework round 4 I1).
+    const after = await tables();
+    expect(after.audit_seq).toEqual([{ id: 1, next: (before.audit_seq as { next: number }[])[0]!.next + 1 }]);
+    expect({ ...after, audit_seq: before.audit_seq }).toEqual(before);
     expect(await ids(w.deps)).toEqual(recent);
   });
 });

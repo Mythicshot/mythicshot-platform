@@ -22,7 +22,7 @@
 //   every cell is quoted; on a terminal every control, line separator and direction character is
 //   replaced (forTerminalLine). The Admin page sets every value with textContent.
 import type { Hono } from "hono";
-import { ACTOR_EVENTS, ADMIN_EVENTS, ADMIN_EVENTS_SQL } from "./audit.ts";
+import { ACTOR_EVENTS, ADMIN_EVENTS, ADMIN_EVENTS_SQL, type AuditEvent } from "./audit.ts";
 
 export { ADMIN_EVENTS, ADMIN_EVENTS_SQL };
 import { requireAuth } from "./auth.ts";
@@ -30,38 +30,109 @@ import { apiError, json } from "./http.ts";
 import type { Deps } from "./ports.ts";
 
 /**
- * The admin events only the server does (its command, or the Worker's scheduled trim): their rows
- * are the server operator's, whichever account id they name (first_admin, signin_link_printed and
- * email_changed_on_server name the account they made or changed).
+ * Who acts in each event's rows (rework round 4, H1b), one table for every event the record has (a new
+ * event will not compile without its line here):
+ * - "server": the site itself (its scheduled jobs, the billing sweep, the audit trim) or its operator's
+ *   commands, whatever account the row names (first_admin names the account it made);
+ * - "mail": a mail the site could not send, recorded under the account it was for: the site acted, and
+ *   that account is what the row is about (its subject);
+ * - "visitor": a signed-out person (a viewer asking for a link, signing in with one);
+ * - "provider": a notice from the payment provider;
+ * - "account": an account, signed in or through a connected app; a row of it with no account recorded is
+ *   the site's when its detail says by "cli" or "billing_sweep", a connected app's when it says by "token"
+ *   (an older row, before the token's owner was recorded), else the site's.
  */
-export const SERVER_EVENTS: ReadonlySet<string> = new Set([
-  "first_admin",
-  "signin_link_printed",
-  "email_changed_on_server",
-  "jobs_stopped",
-  "audit_hold_on",
-  "audit_hold_off",
-  "audit_trimmed",
-  "storage_mail_claim_cleared",
-  "billing_warning_claim_cleared",
-  "terms_published",
-  "safety_copy_forgotten",
-  "files_copied",
-  "buckets_checked",
-  "mail_check_sent",
-  // A mail the server could not send is recorded under the account it was for (rework round 3, F2): that
-  // account is what the row is about (its subject), never who acted.
-  "mail_not_sent",
-  "deletion_notice_not_sent",
-]);
-
-/** The rows recorded under the account a mail was for: the viewer shows that account as their subject when they name none. */
-const MAIL_FOR_ACCOUNT_EVENTS: ReadonlySet<string> = new Set(["mail_not_sent", "deletion_notice_not_sent"]);
+export const ACTOR_OF_EVENT: Readonly<Record<AuditEvent, "server" | "mail" | "visitor" | "provider" | "account">> = {
+  first_admin: "server",
+  signin_link_sent: "account",
+  signin_link_printed: "server",
+  signin: "account",
+  signout: "account",
+  signout_everywhere: "account",
+  session_revoked: "account",
+  allowance_set: "account",
+  email_change_requested: "account",
+  email_changed: "account",
+  email_changed_on_server: "server",
+  connection_confirmed: "account",
+  connection_refused: "account",
+  connection_collected: "account",
+  connection_mail_not_sent: "mail",
+  token_renamed: "account",
+  token_revoked: "account",
+  token_ended_itself: "account",
+  invite_sent: "account",
+  invite_resent: "account",
+  invite_cancelled: "account",
+  invite_accepted: "account",
+  account_disabled: "account",
+  account_enabled: "account",
+  account_deleted: "account",
+  account_removal_undone: "account",
+  billing_warning_sent: "server",
+  billing_removal_started: "server",
+  billing_removal_step: "server",
+  billing_removal_finished: "server",
+  billing_content_removed: "server",
+  billing_removal_stopped: "server",
+  billing_warning_claim_cleared: "server",
+  billing_checkout_paid_unlinked: "provider",
+  billing_price_mismatch: "server",
+  tour_access_changed: "account",
+  media_access_changed: "account",
+  viewer_link_sent: "visitor",
+  viewer_signin: "visitor",
+  terms_agreed: "account",
+  billing_checkout_started: "account",
+  billing_changed: "provider",
+  billing_checkout_mismatch: "provider",
+  billing_checkout_unmatched: "provider",
+  billing_second_subscription: "provider",
+  billing_unlinked_subscription: "provider",
+  billing_payment_failed: "provider",
+  billing_risk: "provider",
+  billing_cancelled_for_deletion: "account",
+  billing_stale_confirmed: "server",
+  billing_answer_refused: "server",
+  data_exported: "account",
+  storage_mail_sent: "server",
+  storage_mail_claim_cleared: "server",
+  audit_trimmed: "server",
+  audit_hold_on: "server",
+  audit_hold_off: "server",
+  mail_not_sent: "mail",
+  credit_line_changed: "account",
+  brand_changed: "account",
+  brand_logo_set: "account",
+  brand_logo_removed: "account",
+  brand_stamp_changed: "account",
+  direct_put_unreadable: "server",
+  job_schedule_changed: "account",
+  job_paused: "account",
+  job_resumed: "account",
+  job_run_queued: "account",
+  job_trial_queued: "account",
+  jobs_started: "account",
+  jobs_stopped: "server",
+  signup_completed: "account",
+  deletion_notice_not_sent: "mail",
+  plan_granted: "account",
+  trial_end_set: "account",
+  workspace_renamed: "account",
+  username_changed: "account",
+  account_delete_started: "account",
+  terms_published: "server",
+  safety_copy_forgotten: "server",
+  files_copied: "server",
+  buckets_checked: "server",
+  mail_check_sent: "server",
+  content_mark_cleared: "server",
+};
 
 /** How many rows one page of the viewer holds. */
 export const AUDIT_PAGE = 50;
-/** The most rows one CSV file of the Admin page holds: the newest of the filter. The server command writes every row. */
-export const AUDIT_CSV_ROWS = 10_000;
+/** The most rows one CSV file without a part holds (the newest of the filter; rework round 4 I5: a few megabytes at most). The server command writes every row. */
+export const AUDIT_CSV_ROWS = 5_000;
 
 const WORKSPACE_ID = /^ws_[0-9a-f]{24}$/;
 /** The fixed account id the server's own rows are recorded under (OPERATOR_ACTOR in src/jobs.ts, SWEEP_ACTOR in src/removal-rules.ts). */
@@ -86,14 +157,20 @@ export function decodeAuditCursor(cursor: string): { at: number; id: string } | 
   return { at: Number(m[1]), id: m[2]! };
 }
 
-/** Who acted, as far as the record says. */
+/** Who acted, as far as the record says (rework round 4, H1b): ACTOR_OF_EVENT and the row's own fields decide. */
 export type AuditWho =
-  /** An account: by its username as the row recorded it (`actor`) or as it is now, and whether it is an admin. */
-  | { kind: "account"; username: string | null; admin: boolean }
+  /** An account: by its username as the row recorded it (`actor`) or as it is now, whether it is an admin, and whether it acted through a connected app. */
+  | { kind: "account"; username: string | null; admin: boolean; app: boolean }
   /** An account deleted since, by the username the row recorded, if any. */
-  | { kind: "deleted"; username: string | null; admin: boolean }
-  /** The server operator (its command) or the server itself: the scheduled jobs, and every row recorded under no account and no admin. */
-  | { kind: "server"; username: null; admin: false };
+  | { kind: "deleted"; username: string | null; admin: boolean; app: boolean }
+  /** The site itself (its scheduled jobs) or its operator's commands. */
+  | { kind: "server"; username: null; admin: false; app: false }
+  /** A signed-out person. */
+  | { kind: "visitor"; username: null; admin: false; app: false }
+  /** A notice from the payment provider. */
+  | { kind: "provider"; username: null; admin: false; app: false }
+  /** A connected app whose account an older row did not record. */
+  | { kind: "app"; username: null; admin: false; app: true };
 
 /** One row as the viewer, the file and the command show it. */
 export type AuditView = {
@@ -118,7 +195,7 @@ export function shownId(v: unknown): unknown {
   return m === null || SHOWN_KINDS.has(m[1]!) ? v : `${m[1]}_`;
 }
 
-type Raw = { id: string; at: number; event: string; user_id: string | null; workspace_id: string | null; subject: string | null; detail: string | null; user_now: string | null; user_admin: number | null };
+type Raw = { id: string; at: number; seq?: number | null; event: string; user_id: string | null; workspace_id: string | null; subject: string | null; detail: string | null; user_now: string | null; user_admin: number | null };
 
 function viewOf(r: Raw): AuditView {
   let detail: Record<string, unknown> | null = null;
@@ -131,20 +208,28 @@ function viewOf(r: Raw): AuditView {
     }
   }
   const actor = detail !== null && typeof detail.actor === "string" ? detail.actor : null;
-  // Who acted is decided by the row's own account first (rework B2): a row recorded under an account
-  // that is not the server's names that account, whatever its detail's `by` says (an admin's undo of
-  // the sweep's removal carries by: billing_sweep and is the admin's). `by` speaks only for a row
-  // recorded under no account. The server's own events are recorded under the account they are about.
-  // A row with no recorded account and no recorded admin is the server's (rework round 3, F2): nothing is ever shown as done by nobody.
-  const byServer = SERVER_EVENTS.has(r.event) || r.user_id === SERVER_ID || (r.user_id === null && actor === null);
+  const family = (ACTOR_OF_EVENT as Record<string, string>)[r.event] ?? "account";
+  const by = detail !== null ? detail.by : undefined;
+  const app = by === "token";
   // An admin's own action names the admin; another row's account is an admin when it is one now.
   const admin = ACTOR_EVENTS.has(r.event) || r.user_admin === 1;
-  const who: AuditWho = byServer
-    ? { kind: "server", username: null, admin: false }
-    : r.user_id !== null && r.user_admin !== null
-      ? { kind: "account", username: actor ?? r.user_now, admin }
-      : { kind: "deleted", username: actor, admin };
-  const subject = r.subject === null && MAIL_FOR_ACCOUNT_EVENTS.has(r.event) ? r.user_id : r.subject;
+  const nobody = (kind: "server" | "visitor" | "provider" | "app"): AuditWho => ({ kind, username: null, admin: false, app: kind === "app" }) as AuditWho;
+  const someone = (): AuditWho => (r.user_admin !== null ? { kind: "account", username: actor ?? r.user_now, admin, app } : { kind: "deleted", username: actor, admin, app });
+  const who: AuditWho =
+    r.user_id === SERVER_ID || family === "server" || family === "mail"
+      ? nobody("server")
+      : r.user_id !== null
+        ? someone()
+        : family === "visitor"
+          ? nobody("visitor")
+          : family === "provider"
+            ? nobody("provider")
+            : app
+              ? nobody("app")
+              : actor !== null
+                ? { kind: "deleted", username: actor, admin, app: false }
+                : nobody("server");
+  const subject = r.subject === null && family === "mail" ? r.user_id : r.subject;
   return { at: r.at, event: r.event, admin_action: (ADMIN_EVENTS as readonly string[]).includes(r.event), user_id: shownId(r.user_id) as string | null, workspace_id: shownId(r.workspace_id) as string | null, subject: shownId(subject) as string | null, who, detail };
 }
 
@@ -155,9 +240,8 @@ export type AuditAsk = {
   before: { at: number; id: string } | null;
   limit: number;
   oldestFirst?: boolean;
-  /** A CSV part's two ends, both included (the newest row, then the oldest), as auditPartOf planned it (rework round 2, D1). */
-  from?: { at: number; id: string };
-  through?: { at: number; id: string };
+  /** A CSV part: the rows of the record numbered above `lo` and up to `hi` (seq, rework round 4 I1), oldest first. */
+  part?: { lo: number; hi: number };
 };
 
 /**
@@ -179,13 +263,9 @@ function whereOf(ask: AuditAsk): { where: string[]; params: (string | number)[] 
     where.push(desc ? "(a.at < ? OR (a.at = ? AND a.id < ?))" : "(a.at > ? OR (a.at = ? AND a.id > ?))");
     params.push(ask.before.at, ask.before.at, ask.before.id);
   }
-  if (ask.from !== undefined) {
-    where.push("(a.at < ? OR (a.at = ? AND a.id <= ?))");
-    params.push(ask.from.at, ask.from.at, ask.from.id);
-  }
-  if (ask.through !== undefined) {
-    where.push("(a.at > ? OR (a.at = ? AND a.id >= ?))");
-    params.push(ask.through.at, ask.through.at, ask.through.id);
+  if (ask.part !== undefined) {
+    where.push("a.seq > ? AND a.seq <= ?");
+    params.push(ask.part.lo, ask.part.hi);
   }
   return { where, params };
 }
@@ -195,55 +275,98 @@ export function auditPageSql(ask: AuditAsk): { sql: string; params: (string | nu
   const { where, params } = whereOf(ask);
   const desc = ask.oldestFirst !== true;
   return {
-    sql: `SELECT a.id, a.at, a.event, a.user_id, a.workspace_id, a.subject, a.detail, u.username AS user_now, u.is_admin AS user_admin
+    sql: `SELECT a.id, a.at,${ask.part !== undefined ? " a.seq," : ""} a.event, a.user_id, a.workspace_id, a.subject, a.detail, u.username AS user_now, u.is_admin AS user_admin
        FROM audit a LEFT JOIN user u ON u.id = a.user_id${where.length > 0 ? ` WHERE ${where.join(" AND ")}` : ""}
-      ORDER BY a.at ${desc ? "DESC" : "ASC"}, a.id ${desc ? "DESC" : "ASC"} LIMIT ?`,
+      ORDER BY ${ask.part !== undefined ? "a.seq ASC" : `a.at ${desc ? "DESC" : "ASC"}, a.id ${desc ? "DESC" : "ASC"}`} LIMIT ?`,
     params: [...params, ask.limit + 1],
   };
 }
 
-export async function auditPage(deps: Deps, ask: AuditAsk): Promise<{ rows: AuditView[]; next: string | null; after: { at: number; id: string } | null; last: { at: number; id: string } | null }> {
+export async function auditPage(deps: Deps, ask: AuditAsk): Promise<{ rows: AuditView[]; next: string | null; after: { at: number; id: string } | null; last: { at: number; id: string; seq: number | null } | null }> {
   const q = auditPageSql(ask);
   const rows = await deps.db.all<Raw>(q.sql, q.params);
   const page = rows.slice(0, ask.limit);
   const last = page[page.length - 1];
   const more = rows.length > ask.limit && last !== undefined;
-  return { rows: page.map(viewOf), next: more ? encodeAuditCursor(last.at, last.id) : null, after: more ? { at: last.at, id: last.id } : null, last: last === undefined ? null : { at: last.at, id: last.id } };
+  return { rows: page.map(viewOf), next: more ? encodeAuditCursor(last.at, last.id) : null, after: more ? { at: last.at, id: last.id } : null, last: last === undefined ? null : { at: last.at, id: last.id, seq: last.seq ?? null } };
 }
 
-/** The most rows one planned CSV part may hold when it is downloaded (rework round 3, F1): above it the route answers audit_part_too_large and no file, never a short one. */
-export const AUDIT_PART_MAX = 20_000;
+/** The most rows a planned CSV part holds (rework round 4, I5): with every detail at its 1000-byte cap, a few megabytes of text. */
+export const AUDIT_PART_ROWS = 5_000;
+/** The most rows a part may be asked for with (a cursor made by hand): above it, audit_part_too_large and no file. */
+export const AUDIT_PART_MAX = 10_000;
+
+/** A part's cursor: its filter and its range of the record's numbers (I4: a part is only ever read with the filter it was planned with). */
+export type PartCursor = { workspace: string | null; kind: "admin" | "all"; lo: number; hi: number };
+
+export function encodePartCursor(c: PartCursor): string {
+  return btoa(`p1.${c.kind}.${c.workspace ?? "-"}.${c.lo}.${c.hi}`).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** The part a cursor names, or null for anything encodePartCursor did not make. */
+export function decodePartCursor(cursor: string): PartCursor | null {
+  if (!/^[A-Za-z0-9_-]{1,120}$/.test(cursor)) return null;
+  let text: string;
+  try {
+    text = atob(cursor.replace(/-/g, "+").replace(/_/g, "/"));
+  } catch {
+    return null;
+  }
+  const m = /^p1\.(admin|all)\.(-|ws_[0-9a-f]{24})\.(0|[1-9][0-9]{0,15})\.([1-9][0-9]{0,15})$/.exec(text);
+  if (m === null) return null;
+  const lo = Number(m[3]);
+  const hi = Number(m[4]);
+  if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || hi <= lo) return null;
+  return { kind: m[1] as "admin" | "all", workspace: m[2] === "-" ? null : m[2]!, lo, hi };
+}
 
 /**
- * The plan of one CSV part (rework round 2 D1, round 3 F1 and F5): the newest row of the filter older than
- * `ask.before` (none: the newest of all) and the oldest of the AUDIT_CSV_ROWS rows from it, both as
- * cursors, with their times and whether older rows are left. The part is then downloaded as every row
- * between the two by (time, id), both ends included (?from=&through=): a row written into that range
- * meanwhile is in it too (the file is never short), one the trim deleted meanwhile is in no part, and the
- * next part starts strictly older than `through` whether that row is still there or not. Its cost: one
- * read of the newest row, one read of the two rows at the cap (an index walk of up to AUDIT_CSV_ROWS + 1
- * entries), and, when the filter has fewer rows than the cap, one read of the oldest; only when the Admin
- * page asks for a part, never on the viewer's pages. Null for no row.
+ * The plan of one CSV part (rework round 4, I1 and I5): the first AUDIT_PART_ROWS rows of the filter
+ * numbered above `after` (the end of the part before it, or 0), oldest first, as the cursor of their range
+ * of numbers, with the first and last number and time and whether rows after it are there. A row written
+ * later has a larger number than any planned now, so it is in a later part and never in the gap between
+ * two; a row the trim deletes is in no part. An export can be continued at any later time from the last
+ * part's end. Two reads: the row at the cap's number (an index walk of up to AUDIT_PART_ROWS + 1 entries)
+ * and, when there are fewer rows, the last; then the first. Only when the Admin page asks for a part.
+ * Null for no row after `after`.
  */
-export async function auditPartOf(deps: Deps, ask: AuditAsk): Promise<{ from: string; through: string; first_at: number; last_at: number; more: boolean } | null> {
-  const { where, params } = whereOf({ ...ask, oldestFirst: false, from: undefined, through: undefined });
-  const whereSql = where.length > 0 ? ` WHERE ${where.join(" AND ")}` : "";
-  const newest = await deps.db.first<{ at: number; id: string }>(`SELECT a.at, a.id FROM audit a${whereSql} ORDER BY a.at DESC, a.id DESC LIMIT 1`, params);
-  if (newest === null) return null;
-  const atCap = await deps.db.all<{ at: number; id: string }>(`SELECT a.at, a.id FROM audit a${whereSql} ORDER BY a.at DESC, a.id DESC LIMIT 2 OFFSET ?`, [...params, AUDIT_CSV_ROWS - 1]);
-  const cut = atCap[0] ?? null;
-  const oldest = cut ?? (await deps.db.first<{ at: number; id: string }>(`SELECT a.at, a.id FROM audit a${whereSql} ORDER BY a.at ASC, a.id ASC LIMIT 1`, params))!;
-  return { from: encodeAuditCursor(newest.at, newest.id), through: encodeAuditCursor(oldest.at, oldest.id), first_at: newest.at, last_at: oldest.at, more: atCap.length === 2 };
+export async function auditPartOf(deps: Deps, ask: AuditAsk, after: number, rows = AUDIT_PART_ROWS): Promise<{ part: string; first_seq: number; last_seq: number; first_at: number; last_at: number; more: boolean } | null> {
+  const { where, params } = whereOf({ ...ask, before: null, part: undefined, oldestFirst: true });
+  const conds = [...where, "a.seq > ?"];
+  const whereSql = ` WHERE ${conds.join(" AND ")}`;
+  const first = await deps.db.first<{ at: number; seq: number }>(`SELECT a.at, a.seq FROM audit a${whereSql} ORDER BY a.seq ASC LIMIT 1`, [...params, after]);
+  if (first === null) return null;
+  const atCap = await deps.db.all<{ at: number; seq: number }>(`SELECT a.at, a.seq FROM audit a${whereSql} ORDER BY a.seq ASC LIMIT 2 OFFSET ?`, [...params, after, rows - 1]);
+  const last = atCap[0] ?? (await deps.db.first<{ at: number; seq: number }>(`SELECT a.at, a.seq FROM audit a${whereSql} ORDER BY a.seq DESC LIMIT 1`, [...params, after]))!;
+  return {
+    part: encodePartCursor({ workspace: ask.workspace, kind: ask.kind, lo: after, hi: last.seq }),
+    first_seq: first.seq,
+    last_seq: last.seq,
+    first_at: first.at,
+    last_at: last.at,
+    more: atCap.length === 2,
+  };
 }
 
 /**
- * The last line of a CSV file the cap or its part cut short (rework B3, round 2 D1 and D13): one row,
- * padded to the header's columns, whose first cell says, in words a person holding the files can check,
- * the time and id of the last entry in this file, so the next part's first entry is the one right after.
- * Formula-safe and quoted like every cell. UNAPPROVED wording.
+ * The last line of a CSV file the cap cut short (rework B3, round 2 D1 and D13): one row, padded to the
+ * header's columns, whose first cell says, in words a person holding the files can check, the time and id
+ * of the last entry in this file. Formula-safe and quoted like every cell. UNAPPROVED wording.
  */
 export function csvMoreLine(lastAt: number, lastId: string): string {
-  const text = `This part ends with the entry of ${new Date(lastAt).toISOString()} (${lastId}). The record has older entries: download the next part from the Admin page.`;
+  return padded(`This file ends with the entry of ${new Date(lastAt).toISOString()} (${lastId}). The record has older entries: download them from the Admin page.`);
+}
+
+/** The last line of a part with newer entries after it (rework round 4, I1 and I3): its real last row, by number and time. UNAPPROVED wording. */
+export function partMoreLine(lastSeq: number, lastAt: number): string {
+  return padded(`This part ends with entry ${lastSeq} of the record, of ${new Date(lastAt).toISOString()}. The record has newer entries: download the next part from the Admin page.`);
+}
+
+/** The last line of a part whose rows were all deleted from the record after it was planned (I3), so it never looks like the record's end. UNAPPROVED wording. */
+export const PART_EMPTIED_LINE = "The entries of this part were deleted from the record after it was planned.";
+
+/** One cell of text in the first column, the rest empty, as one row of the header's columns. */
+function padded(text: string): string {
   return [text, ...CSV_COLUMNS.slice(1).map(() => "")].map(csvCell).join(",");
 }
 
@@ -289,7 +412,7 @@ export function forTerminalLine(text: string): string {
 /** One row as the server command prints it: time, event, who, the ids that are set, and the detail; made safe for a terminal. */
 export function terminalLine(r: AuditView): string {
   const parts = [new Date(r.at).toISOString(), r.event];
-  parts.push(r.who.kind === "server" ? "by=server" : `by=${r.who.kind === "deleted" ? "deleted:" : ""}${r.who.username ?? "-"}${r.who.admin ? "(admin)" : ""}`);
+  parts.push(r.who.kind === "account" || r.who.kind === "deleted" ? `by=${r.who.kind === "deleted" ? "deleted:" : ""}${r.who.username ?? "-"}${r.who.admin ? "(admin)" : ""}${r.who.app ? "(app)" : ""}` : `by=${r.who.kind}`);
   if (r.user_id !== null) parts.push(`account=${r.user_id}`);
   if (r.workspace_id !== null) parts.push(`workspace=${r.workspace_id}`);
   if (r.subject !== null) parts.push(`subject=${r.subject}`);
@@ -299,8 +422,8 @@ export function terminalLine(r: AuditView): string {
 
 /**
  * The query of both routes: ?workspace=<id>&kind=admin|all&before=<cursor>, each at most once; the CSV
- * file also takes a part's two ends, ?from=<cursor>&through=<cursor> together and without before, and the
- * viewer ?csv_part=1 for the plan of a part (auditPartOf). Null for anything else.
+ * file also takes a part, ?part=<cursor> (without before), and the viewer ?csv_part=1 for the plan of a
+ * part (auditPartOf), with ?after=<cursor> for the part after that one. Null for anything else.
  */
 function askOf(url: URL, limit: number, extra: readonly string[] = []): AuditAsk | null {
   const keys = [...url.searchParams.keys()];
@@ -313,22 +436,20 @@ function askOf(url: URL, limit: number, extra: readonly string[] = []): AuditAsk
   const before = beforeText === null ? null : decodeAuditCursor(beforeText);
   if (beforeText !== null && before === null) return null;
   const ask: AuditAsk = { workspace, kind, before, limit };
-  if (extra.includes("from")) {
-    const fromText = url.searchParams.get("from");
-    const throughText = url.searchParams.get("through");
-    if ((fromText === null) !== (throughText === null)) return null;
-    if (fromText !== null && throughText !== null) {
-      const from = decodeAuditCursor(fromText);
-      const through = decodeAuditCursor(throughText);
-      if (from === null || through === null || before !== null) return null;
-      if (through.at > from.at || (through.at === from.at && through.id > from.id)) return null;
-      ask.from = from;
-      ask.through = through;
-    }
+  // A part's cursor (the CSV file's part=, the plan's after=) holds the filter it was planned with: any other
+  // filter, a before= beside it, or a cursor that is not one, is the one 404 (rework round 4, I4).
+  for (const key of ["part", "after"]) {
+    if (!extra.includes(key)) continue;
+    const text = url.searchParams.get(key);
+    if (text === null) continue;
+    const c = decodePartCursor(text);
+    if (c === null || before !== null || c.kind !== kind || c.workspace !== workspace) return null;
+    ask.part = { lo: c.lo, hi: c.hi };
   }
   if (extra.includes("csv_part")) {
     const part = url.searchParams.get("csv_part");
     if (part !== null && part !== "1") return null;
+    if (part === null && url.searchParams.has("after")) return null;
   }
   return ask;
 }
@@ -336,18 +457,20 @@ function askOf(url: URL, limit: number, extra: readonly string[] = []): AuditAsk
 /**
  * How long the record keeps its rows, as the audit trim's own last run says (the app never reads the
  * trim's settings): its newest finished run, no trial and no dry run, that says whether it could delete.
- * The days it keeps a row and an admin row when that run could delete and counted them; both null
- * otherwise (no run recorded yet, the trim off, a setting it could not use, or a run recorded before it
- * counted its days). The page then says only that entries cannot be changed here: it never says that
+ * The days it keeps a row and an admin row when that run could delete, counted them and finished its
+ * deletes (rework round 4, H5: one a safety bound refused, or one that stopped early with rows still due,
+ * leaves older rows in the record, so it gives no period); both null otherwise (no run recorded yet, the trim
+ * off, a setting it could not use, or a run recorded before it counted its days). The page then says only that entries cannot be changed here: it never says that
  * none are deleted, which no record can prove on a site upgraded from an earlier trim (rework round 3, F4).
  */
 export async function auditKeepOf(deps: Pick<Deps, "db">): Promise<{ keep_days: number | null; admin_keep_days: number | null }> {
   const missing = (err: unknown) => /no such table: job_history/.test(String((err as Error)?.message ?? err));
-  let row: { keep: unknown; admin: unknown; off: unknown } | null;
+  let row: { keep: unknown; admin: unknown; off: unknown; unfinished: unknown } | null;
   try {
-    row = await deps.db.first<{ keep: unknown; admin: unknown; off: unknown }>(
+    row = await deps.db.first<{ keep: unknown; admin: unknown; off: unknown; unfinished: unknown }>(
       `SELECT json_extract(summary, '$.keep_days') AS keep, json_extract(summary, '$.admin_keep_days') AS admin,
-              coalesce(json_extract(summary, '$.off'), 0) + coalesce(json_extract(summary, '$.bad_setting'), 0) + coalesce(json_extract(summary, '$.bad_admin_setting'), 0) AS off
+              coalesce(json_extract(summary, '$.off'), 0) + coalesce(json_extract(summary, '$.bad_setting'), 0) + coalesce(json_extract(summary, '$.bad_admin_setting'), 0) AS off,
+              coalesce(json_extract(summary, '$.refused'), 0) + coalesce(json_extract(summary, '$.more'), 0) AS unfinished
          FROM job_history WHERE job = 'audit-trim' AND outcome = 'ok' AND summary IS NOT NULL
           AND (json_extract(summary, '$.keep_days') IS NOT NULL OR json_extract(summary, '$.removed') > 0 OR json_extract(summary, '$.refused') = 1
                OR json_extract(summary, '$.off') = 1 OR json_extract(summary, '$.bad_setting') = 1 OR json_extract(summary, '$.bad_admin_setting') = 1)
@@ -357,7 +480,7 @@ export async function auditKeepOf(deps: Pick<Deps, "db">): Promise<{ keep_days: 
     if (!missing(err)) throw err;
     row = null;
   }
-  if (row === null || Number(row.off) > 0) return { keep_days: null, admin_keep_days: null };
+  if (row === null || Number(row.off) > 0 || Number(row.unfinished) > 0) return { keep_days: null, admin_keep_days: null };
   const days = (v: unknown) => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null);
   return { keep_days: days(row.keep), admin_keep_days: days(row.admin) };
 }
@@ -372,41 +495,54 @@ export function auditViewRoutes(app: Hono, deps: Deps): void {
     const auth = await requireAuth(c.req.raw, deps, { admin: true });
     if (auth instanceof Response) return auth;
     const url = new URL(c.req.url);
-    const ask = askOf(url, AUDIT_PAGE, ["csv_part"]);
+    const ask = askOf(url, AUDIT_PAGE, ["csv_part", "after"]);
     if (ask === null) return notFound();
-    const page = await auditPage(deps, ask);
+    const pageOf = await auditPage(deps, { ...ask, part: undefined });
+    // A held workspace's rows are kept for as long as it is held (rework round 4, H5): its card gives no period.
+    const keep = ask.workspace !== null && (await deps.db.first("SELECT 1 AS x FROM audit_hold WHERE workspace_id = ?", [ask.workspace])) !== null ? { keep_days: null, admin_keep_days: null } : await auditKeepOf(deps);
     // The plan of a CSV part only when the Admin page asks for one (D4): no read of the cap's rows on a viewer's page.
-    const part = url.searchParams.get("csv_part") === "1" ? { csv_part: await auditPartOf(deps, ask) } : {};
+    const after = ask.part?.hi ?? 0;
+    const part = url.searchParams.get("csv_part") === "1" ? { csv_part: await auditPartOf(deps, { ...ask, part: undefined }, after) } : {};
+    // The page reads the viewer's own rows as before (the part's cursor is only for the plan).
+    const page = ask.part === undefined ? pageOf : await auditPage(deps, { ...ask, part: undefined });
     // The detail as the JSON text it is stored as: the page reads it as text, never as markup.
-    return json(200, { rows: page.rows.map((r) => ({ ...r, detail: r.detail === null ? null : JSON.stringify(r.detail) })), next: page.next, keep: await auditKeepOf(deps), ...part });
+    return json(200, { rows: page.rows.map((r) => ({ ...r, detail: r.detail === null ? null : JSON.stringify(r.detail) })), next: page.next, keep, ...part });
   });
 
   /** GET /api/v1/admin/audit.csv: the same rows as a CSV file, at most AUDIT_CSV_ROWS (or one part's, from= through=), newest first; x-next-cursor names the rest. It only reads. */
   app.get("/api/v1/admin/audit.csv", async (c) => {
     const auth = await requireAuth(c.req.raw, deps, { admin: true });
     if (auth instanceof Response) return auth;
-    const planned = askOf(new URL(c.req.url), AUDIT_CSV_ROWS, ["from", "through"]);
+    const planned = askOf(new URL(c.req.url), AUDIT_CSV_ROWS, ["part"]);
     if (planned === null) return notFound();
-    const part = planned.through !== undefined && planned.from !== undefined ? { from: planned.from, through: planned.through } : null;
-    // A planned part is every row of its range, never cut (F1): above AUDIT_PART_MAX, no file at all.
+    const part = planned.part ?? null;
+    // A part is every row of its range of numbers, oldest first, never cut: above AUDIT_PART_MAX (a cursor made by
+    // hand), no file at all. No row can join a planned range later (a later row has a larger number).
     const ask = part === null ? planned : { ...planned, limit: AUDIT_PART_MAX };
     const page = await auditPage(deps, ask);
-    if (part !== null && page.after !== null) return apiError(409, "audit_part_too_large", `this part of the audit record grew past ${AUDIT_PART_MAX.toLocaleString("en-US")} entries after it was planned; plan it again`);
-    // Where the next part starts: strictly older than the plan's oldest end (a part), or than this file's last row (the cap's file).
-    const nextFrom = part !== null ? part.through : page.after;
-    const older = nextFrom === null ? false : (await auditPage(deps, { ...planned, from: undefined, through: undefined, before: nextFrom, limit: 1 })).rows.length > 0;
-    // The last line names the file's own last row; a part with no row left in it (all trimmed since) has none.
-    const moreLine = older && page.last !== null ? [csvMoreLine(page.last.at, page.last.id)] : [];
-    const body = [CSV_HEADER, ...page.rows.map(csvLine), ...moreLine].join("\r\n") + "\r\n";
-    // Each part its own file name: its newest end's time (F1).
-    const stamp = part === null ? "" : `-${new Date(part.from.at).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z")}`;
+    if (part !== null && page.after !== null) return apiError(409, "audit_part_too_large", `this part of the audit record holds more than ${AUDIT_PART_MAX.toLocaleString("en-US")} entries; plan the part again`);
+    let lines: string[];
+    let next: string | null = null;
+    if (part !== null) {
+      // Rows after the part (newer): its last line names its own last row; a part with none left says so.
+      const newer = (await deps.db.first(`SELECT 1 AS x FROM audit a WHERE ${[...whereOf({ ...planned, before: null, part: undefined }).where, "a.seq > ?"].join(" AND ")} LIMIT 1`, [...whereOf({ ...planned, before: null, part: undefined }).params, part.hi])) !== null;
+      const last = page.last;
+      lines = last === null ? [padded(PART_EMPTIED_LINE)] : newer && last.seq !== null ? [partMoreLine(last.seq, last.at)] : [];
+      if (newer) next = encodePartCursor({ workspace: planned.workspace, kind: planned.kind, lo: part.lo, hi: part.hi });
+    } else {
+      lines = page.after !== null ? [csvMoreLine(page.after.at, page.after.id)] : [];
+      if (page.after !== null) next = encodeAuditCursor(page.after.at, page.after.id);
+    }
+    const body = [CSV_HEADER, ...page.rows.map(csvLine), ...lines].join("\r\n") + "\r\n";
+    // Each part its own file name: its range of the record's numbers.
+    const range = part === null ? "" : `-${part.lo + 1}-${part.hi}`;
     const headers: Record<string, string> = {
       "content-type": "text/csv; charset=utf-8",
-      "content-disposition": `attachment; filename="audit-${planned.workspace ?? "site"}-${planned.kind}${stamp}.csv"`,
+      "content-disposition": `attachment; filename="audit-${planned.workspace ?? "site"}-${planned.kind}${range}.csv"`,
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
     };
-    if (older && nextFrom !== null) headers["x-next-cursor"] = encodeAuditCursor(nextFrom.at, nextFrom.id);
+    if (next !== null) headers[part === null ? "x-next-cursor" : "x-part-after"] = next;
     return new Response(body, { status: 200, headers });
   });
 }
