@@ -31,7 +31,7 @@
 import type { Hono } from "hono";
 import { requireAuth } from "./auth.ts";
 import { auditStatement } from "./audit.ts";
-import { LAPSED_STATUSES, billingColumnsSql, trialEndToo, LIVE_STATUSES, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, billingConfigured, grantClause, grantSql, grantTime, standingOf, type BillingRow, type BillingSettings, type GrantAt, type WithEnd } from "./billing-rules.ts";
+import { LAPSED_STATUSES, NO_SUBSCRIPTION_SQL, billingColumnsSql, trialEndToo, LIVE_STATUSES, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, billingConfigured, grantClause, grantSql, grantTime, standingOf, type BillingRow, type BillingSettings, type GrantAt, type WithEnd } from "./billing-rules.ts";
 import { apiError, json } from "./http.ts";
 import { isNotNullViolation, type Deps } from "./ports.ts";
 import { hitLimit, workspaceKey, type Limit } from "./rate.ts";
@@ -83,7 +83,7 @@ export function creditSql(config: CreditConfig, ws: string, column: boolean, at:
     ` WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) THEN CASE WHEN ${PLAN_SQL} = 'personal' THEN 0 ELSE ${hidden} END` +
     // Exempt: made while billing was off, or the admin's; or an allowance set by hand, never a subscription. It wins over a grant.
     ` WHEN workspace.billing_trial = 0 OR ${WORKSPACE_IS_ADMIN_SQL} THEN ${hidden}` +
-    ` WHEN workspace.storage_allowance_bytes IS NOT NULL AND workspace.stripe_subscription_id IS NULL THEN ${hidden}` +
+    ` WHEN workspace.storage_allowance_bytes IS NOT NULL AND ${NO_SUBSCRIPTION_SQL("workspace")} THEN ${hidden}` +
     (g === null ? "" : grantClause(` WHEN ${g.trialEnd} IS NOT NULL AND ${g.active} THEN CASE WHEN ${g.personal} THEN 0 ELSE ${hidden} END`)) +
     // A lapsed subscription: no stamp, the line always.
     ` WHEN workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}) THEN 0` +

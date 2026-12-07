@@ -354,7 +354,8 @@ describe("the review's points", () => {
     // Removal switched on in June: the cycle is two months old.
     s.at(at3(5, 10));
     const r = await sweep(s);
-    expect([r.removalsStarted, r.cyclesRestarted]).toEqual([0, 1]);
+    // A's complete cycle, and B's first warning of April (B's trial is over too): both stale, both start over (rework round 4, G1).
+    expect([r.removalsStarted, r.cyclesRestarted]).toEqual([0, 2]);
     expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     const again = mailsTo(s, s.a.email).slice(mails);
     expect(again.map((m) => m.subject)).toEqual(["Your Mythicshot trial ends in 30 days"]);

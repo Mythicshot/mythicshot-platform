@@ -58,14 +58,14 @@ import { beforeKeptToo, discardKeptStatements } from "./kept.ts";
 import { exportInProgress, exportStreaming } from "./export.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { auditStatement } from "./audit.ts";
-import { BILLING_COLUMNS_SQL, PAID_COLUMNS_SQL, billingColumnsSql, freePlanEndedAtOf, grantSql, grantedPlanToo, trialEndToo, type WithEnd, trialUsedBefore, DAY, LAPSED_STATUSES, LIVE_STATUSES, PLANS, REMOVAL_MS, WORKSPACE_IS_ADMIN_SQL, trialEndSql, billingConfigured, isFinal, isLive, offerOf, type BillingRow } from "./billing-rules.ts";
+import { NO_SUBSCRIPTION_SQL, BILLING_COLUMNS_SQL, PAID_COLUMNS_SQL, billingColumnsSql, freePlanEndedAtOf, grantSql, grantedPlanToo, trialEndToo, type WithEnd, trialUsedBefore, DAY, LAPSED_STATUSES, LIVE_STATUSES, PLANS, REMOVAL_MS, WORKSPACE_IS_ADMIN_SQL, trialEndSql, billingConfigured, isFinal, isLive, offerOf, type BillingRow } from "./billing-rules.ts";
 import { isBeforePaid, lookupForm, pricesOf } from "./billing-prices.ts";
 import { checkoutBeforeRemoval, prepareDeletion, recheckPrice, repairPaidCheckout, subscriptionBeforeRemoval } from "./billing.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { linkOrigin } from "./mail.ts";
 import { canMailLinks, isNotNullViolation, mailOf, type Config, type Db, type Deps } from "./ports.ts";
 import { dormantMail, warningMail } from "./removal-mail.ts";
-import { CLOCK_SKEW_MS, CONTENT_REMOVED_SQL, DORMANT_MS, ONE_ACCOUNT_SQL, accountRemovalDayOf, contentRemovalDayOf, REMOVALS_PER_DAY, REMOVALS_PER_RUN, SWEEP_ACTOR, anyClockOf, clockOf, dormantClockOf, isBeforeContentRemoved, notDueReason, planOf, removalSwitchedOn, staleCycle, type Clock, type DormantStage, type WarningStage } from "./removal-rules.ts";
+import { CLOCK_SKEW_MS, CONTENT_REMOVED_SQL, DORMANT_MS, ONE_ACCOUNT_SQL, deleteExactly, warningCounts, accountRemovalDayOf, contentRemovalDayOf, REMOVALS_PER_DAY, REMOVALS_PER_RUN, SWEEP_ACTOR, anyClockOf, clockOf, dormantClockOf, isBeforeContentRemoved, notDueReason, planOf, removalSwitchedOn, staleCycle, type Clock, type DormantStage, type WarningStage } from "./removal-rules.ts";
 import { DORMANT_WARNINGS_JSON_SQL, WARNINGS_JSON_SQL, emailSha256, warningsOf } from "./removal-store.ts";
 import { clearOldClaims, youngClaims } from "./storage-alert.ts";
 
@@ -248,26 +248,50 @@ export const candidatesSql = (withEnd: WithEnd, now: number) =>
  * workspace has everything, so the mark of before it counts for nothing; one left from before the
  * allowance edit cleared marks itself is cleared here, with its warnings.
  */
-const ALLOWANCE_MARK_SQL = "(workspace.storage_allowance_bytes IS NOT NULL AND workspace.stripe_subscription_id IS NULL)";
+const ALLOWANCE_MARK_SQL = `(workspace.storage_allowance_bytes IS NOT NULL AND ${NO_SUBSCRIPTION_SQL("workspace")})`;
+const SUBSCRIBED_MARK_SQL = `(coalesce(workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0) OR (coalesce(workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(${ENDED_SQL} > workspace.content_removed_at, 0)))`;
+const GRANT_MARK_SQL = `coalesce(${grantSql("workspace", 0).given} AND (workspace.granted_until IS NULL OR workspace.granted_until > workspace.content_removed_at), 0)`;
 /**
- * Clears the marks that no longer count (the workspace subscribed since: its subscription is live, or
- * ended after the mark) and their dormant warnings, in one batch at the start of each sweep: subscribing
- * stops the dormant clock at once (contentRemovedOf), and this clears what it left.
+ * The marks that no longer count: the workspace subscribed since (its subscription is live, or ended after
+ * the mark), has an allowance with no subscription, or (with migration 0050) was given a plan for free since
+ * (one with no end, or an end after the mark), as contentRemovedOf reads it. Subscribing stops the dormant
+ * clock at once (contentRemovedOf), and the sweep clears what it left.
  */
-const STALE_MARK_SQL = `workspace.content_removed_at IS NOT NULL AND (coalesce(workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0) OR (coalesce(workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(${ENDED_SQL} > workspace.content_removed_at, 0)) OR ${ALLOWANCE_MARK_SQL})`;
-/** With migration 0050 also a plan given for free since the mark (one with no end, or an end after it), as contentRemovedOf reads it. */
-const STALE_MARK_GRANT_SQL = `workspace.content_removed_at IS NOT NULL AND (coalesce(workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0) OR (coalesce(workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(${ENDED_SQL} > workspace.content_removed_at, 0)) OR coalesce(${grantSql("workspace", 0).given} AND (workspace.granted_until IS NULL OR workspace.granted_until > workspace.content_removed_at), 0) OR ${ALLOWANCE_MARK_SQL})`;
-export const CLEAR_STALE_MARKS: { sql: string; params: [] }[] = [
-  { sql: `DELETE FROM billing_warning WHERE workspace_id IN (SELECT workspace.id FROM workspace WHERE workspace.content_removed_at IS NOT NULL AND ${ALLOWANCE_MARK_SQL})`, params: [] },
-  { sql: `DELETE FROM dormant_warning WHERE workspace_id IN (SELECT workspace.id FROM workspace WHERE ${STALE_MARK_SQL})`, params: [] },
-  { sql: `UPDATE workspace SET content_removed_at = NULL WHERE ${STALE_MARK_SQL}`, params: [] },
-];
-/** CLEAR_STALE_MARKS with migration 0050's plans given for free; on a database before it, CLEAR_STALE_MARKS (grantedPlanToo). */
-export const CLEAR_STALE_MARKS_GRANT: { sql: string; params: [] }[] = [
-  { sql: `DELETE FROM billing_warning WHERE workspace_id IN (SELECT workspace.id FROM workspace WHERE workspace.content_removed_at IS NOT NULL AND ${ALLOWANCE_MARK_SQL})`, params: [] },
-  { sql: `DELETE FROM dormant_warning WHERE workspace_id IN (SELECT workspace.id FROM workspace WHERE ${STALE_MARK_GRANT_SQL})`, params: [] },
-  { sql: `UPDATE workspace SET content_removed_at = NULL WHERE ${STALE_MARK_GRANT_SQL}`, params: [] },
-];
+const staleMarkSql = (grant: boolean) => `workspace.content_removed_at IS NOT NULL AND (${SUBSCRIBED_MARK_SQL} OR ${ALLOWANCE_MARK_SQL}${grant ? ` OR ${GRANT_MARK_SQL}` : ""})`;
+/** The most marks one sweep clears; the next goes on. */
+const STALE_MARKS_PER_RUN = 50;
+
+/**
+ * Clears the marks that no longer count, at the start of each sweep (not in a dry run), one workspace
+ * at a time and each in one write with its own audit row, `content_mark_cleared` (rework round 4, H3a):
+ * the mark, its dormant warnings and, for an allowance, the content's warnings; the row records the
+ * mark's time, the counts deleted (exactly: deleteExactly) and why. One that changed meanwhile is left
+ * for the next sweep. Answers how many it cleared.
+ */
+async function clearStaleMarks(deps: Deps, grant: boolean, room: (cost: number) => boolean): Promise<number> {
+  const rows = await deps.db.all<{ id: string; mark: number; reason: "subscribed" | "allowance" | "plan" }>(
+    `SELECT workspace.id AS id, workspace.content_removed_at AS mark, CASE WHEN ${SUBSCRIBED_MARK_SQL} THEN 'subscribed' WHEN ${ALLOWANCE_MARK_SQL} THEN 'allowance' ELSE 'plan' END AS reason` +
+      ` FROM workspace WHERE ${staleMarkSql(grant)} ORDER BY workspace.id LIMIT ${STALE_MARKS_PER_RUN}`,
+  );
+  let cleared = 0;
+  for (const r of rows) {
+    if (!room(3)) break;
+    const counts = await warningCounts(deps.db, r.id);
+    const warnings = r.reason === "allowance" ? counts.warnings : 0;
+    try {
+      await deps.db.batch([
+        { sql: `UPDATE workspace SET content_removed_at = NULL WHERE id = ? AND content_removed_at IS ? AND ${staleMarkSql(grant)}`, params: [r.id, r.mark] },
+        auditStatement(deps, { event: "content_mark_cleared", workspaceId: r.id, subject: r.id, detail: { mark: r.mark, dormant_cleared: counts.dormant, warnings_cleared: warnings, reason: r.reason } }, { onlyAfterOneChange: true }),
+        ...deleteExactly("dormant_warning", r.id, counts.dormant),
+        ...deleteExactly("billing_warning", r.id, warnings),
+      ]);
+      cleared += 1;
+    } catch (err) {
+      if (!isNotNullViolation(err)) throw err;
+    }
+  }
+  return cleared;
+}
 
 /** Everything the sweep reads of one workspace, in one call: its billing row, its oldest account, and its warnings. */
 const candidateSql = (config: Config, withEnd: WithEnd) =>
@@ -479,7 +503,7 @@ async function sweepUnderLock(
     return;
   }
   // With migration 0050 a plan given for free since a mark clears it too; on a database before it, as before (grantedPlanToo).
-  if (!s.dryRun) await grantedPlanToo((grant) => deps.db.batch(grant ? CLEAR_STALE_MARKS_GRANT : CLEAR_STALE_MARKS));
+  if (!s.dryRun) await grantedPlanToo((grant) => clearStaleMarks(deps, grant, room));
   // The accounts kept that the sweep will never remove: counted (one read), and listed in a dry run (one more).
   if (!room(3)) return void stop(s);
   s.keptOffClock = await grantedPlanToo(async (grant) => (await deps.db.first<{ n: number }>(`SELECT count(*) AS n ${keptOffClockSql(grant)}`))?.n ?? 0);

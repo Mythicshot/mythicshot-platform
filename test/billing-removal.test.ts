@@ -378,18 +378,20 @@ describe("removal", () => {
     await s.deps.db.run("UPDATE billing_warning SET sent_at = ? WHERE workspace_id = ? AND stage = 1", [at3(3, 11) + 3_600_000, s.a.workspaceId]);
     await sweep(s);
     expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
-    // Jumped ahead: from the first warning straight to December. The 7-day mail goes, naming a week later.
+    // Jumped ahead: from the first warning straight to December. The day it named passed long ago, so the cycle
+    // starts over (rework round 4, G1): the 30-day mail goes again, naming 30 days later, and nothing is skipped.
     const t = await site();
     t.at(at3(2, 12));
     await sweep(t);
     t.at(at3(11, 1));
     await sweep(t);
     expect(await hasContent(t.deps, t.a.workspaceId)).toBe(true);
-    expect(mailsTo(t, t.a.email).map((m) => m.subject)).toEqual(["Your Mythicshot trial ends in 30 days", "7 days left to keep your Mythicshot content"]);
-    expect(mailsTo(t, t.a.email)[1].text).toContain("On 8 December 2027");
-    await daily(t, at3(11, 2), at3(11, 7));
+    const sent = mailsTo(t, t.a.email);
+    expect(sent.map((m) => m.subject)).toEqual([sent[0]!.subject, sent[0]!.subject]);
+    expect(sent[1]!.text).toContain("30 December 2027");
+    await daily(t, at3(11, 2), at3(11, 30));
     expect(await hasContent(t.deps, t.a.workspaceId)).toBe(true);
-    t.at(at3(11, 8));
+    t.at(at3(11, 31));
     await sweep(t);
     expect(await contentGone(t.deps, t.a.workspaceId)).toBe(true);
   });

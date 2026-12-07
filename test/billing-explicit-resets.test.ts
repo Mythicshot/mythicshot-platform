@@ -86,8 +86,8 @@ describe("E1: a trial end set by the admin is an explicit reset, never read agai
   });
 });
 
-describe("E2: no trial end while a subscription is on record", () => {
-  for (const status of ["active", "canceled", "incomplete", "incomplete_expired"]) {
+describe("E2: no trial end while a subscription that counts is on record", () => {
+  for (const status of ["active", "canceled", "incomplete", "unpaid"]) {
     it(`refused with ${status}, and nothing is written`, async () => {
       const s = await site();
       await s.deps.db.run("UPDATE workspace SET stripe_customer_id = 'cus_A', stripe_subscription_id = 'sub_A', subscription_status = ?, subscription_period_end = ?, subscription_ended_at = ? WHERE id = ?", [status, T0 + 10 * DAY, status === "canceled" || status === "incomplete_expired" ? T0 + 5 * DAY : null, s.a.workspaceId]);
@@ -98,6 +98,112 @@ describe("E2: no trial end while a subscription is on record", () => {
       expect(await count(s.deps, "SELECT count(*) AS n FROM workspace WHERE id = ? AND trial_ends_at IS NULL", [s.a.workspaceId])).toBe(1);
     });
   }
+});
+
+describe("G4: a first payment that never went through (incomplete_expired) is the trial, coherently", () => {
+  it("its trial end can be set, with the same resets; an allowance makes it exempt and writable, never read-only with no clock", async () => {
+    const s = await site();
+    await onlyA(s);
+    await s.deps.db.run("UPDATE workspace SET stripe_customer_id = 'cus_A', stripe_subscription_id = 'sub_A', subscription_status = 'incomplete_expired' WHERE id = ?", [s.a.workspaceId]);
+    s.at(T0 + 100 * DAY);
+    const r = await setTrialEnd(s.deps, s.a.workspaceId, trialEndFrom(isoDay(T0 + 150 * DAY), s.now())!, actorOf(s));
+    expect(r).toMatchObject({ ok: true, changed: true });
+    // Its trial over again, then an allowance: exempt (writable), as a trial workspace with one is.
+    s.at(T0 + 160 * DAY);
+    expect((await patchAllowance(s, s.a.workspaceId, 50_000_000)).status).toBe(200);
+    const state = (await send(s.deps, "GET", "/api/v1/billing", { headers: (await sessionOf(s.deps, s.a.userId)).headers })).json;
+    expect(state.state).toBe("exempt");
+  });
+});
+
+describe("G3: a database at migrations 0044 to 0046 (a trial end, no content-removed mark)", () => {
+  it("setTrialEnd works there: no 500, nothing of a mark read or cleared", async () => {
+    const made = await makeDepsBefore((n) => n < "0047", { siteHost: "tours.example.com" }, { mail: true });
+    const deps = made.deps;
+    deps.now = () => T0 + 10 * DAY;
+    withBilling(deps);
+    const admin = await seedAccount(deps, { username: "boss", admin: true });
+    const a = await seedAccount(deps, { username: "alpha" });
+    const r = await setTrialEnd(deps, a.workspaceId, trialEndFrom(isoDay(T0 + 60 * DAY), deps.now())!, { id: admin.userId, username: "boss" });
+    // Before 0050 there are no grant columns either: done all the same, and recorded.
+    expect(r).toMatchObject({ ok: true, changed: true });
+    expect(await count(deps, "SELECT count(*) AS n FROM audit WHERE event = 'trial_end_set'")).toBe(1);
+  });
+
+  it("on a database at 0047 to 0049 (a mark, no grant columns) it is done too", async () => {
+    const made = await makeDepsBefore((n) => n < "0050", { siteHost: "tours.example.com" }, { mail: true });
+    const deps = made.deps;
+    deps.now = () => T0 + 10 * DAY;
+    withBilling(deps);
+    const admin = await seedAccount(deps, { username: "boss", admin: true });
+    const a = await seedAccount(deps, { username: "alpha" });
+    const r = await setTrialEnd(deps, a.workspaceId, trialEndFrom(isoDay(T0 + 60 * DAY), deps.now())!, { id: admin.userId, username: "boss" });
+    expect(r).toMatchObject({ ok: true, changed: true });
+  });
+});
+
+describe("H3 and H4: what an edit clears is recorded, exactly as deleted", () => {
+  it("an allowance that takes a workspace out of read-only records the mark and the warnings it cleared; one on a writable trial records the warnings", async () => {
+    const s = await site();
+    await onlyA(s);
+    await warned(s, s.a, REMOVAL_DAY, ON_TIME);
+    s.at(at3(3, 11));
+    expect((await sweep(s)).removalsFinished).toBe(1);
+    const mark = (await contentRemovedAt(s.deps, s.a.workspaceId))!;
+    await s.deps.db.run("INSERT INTO dormant_warning (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES (?, 1, 365, ?, 1, 1, 1), (?, 1, 183, ?, 1, 1, 1)", [s.a.workspaceId, HEX, s.a.workspaceId, HEX]);
+    s.at(at3(3, 12));
+    expect((await patchAllowance(s, s.a.workspaceId, 50_000_000)).status).toBe(200);
+    expect((await auditDetails(s.deps, s.a.workspaceId, "allowance_set")).at(-1)).toMatchObject({ mark_cleared: mark, dormant_cleared: 2 });
+    // On a trial still running: its warnings go, and the row says how many.
+    const t = await site();
+    await onlyA(t);
+    await warned(t, t.a, REMOVAL_DAY, ON_TIME);
+    t.at(at3(2, 13));
+    expect((await patchAllowance(t, t.a.workspaceId, 50_000_000)).status).toBe(200);
+    expect((await auditDetails(t.deps, t.a.workspaceId, "allowance_set")).at(-1)).toMatchObject({ warnings_cleared: 3 });
+    expect(await count(t.deps, "SELECT count(*) AS n FROM billing_warning WHERE workspace_id = ?", [t.a.workspaceId])).toBe(0);
+  });
+
+  it("a trial end records the warnings it cleared; enabling an account clears and records its workspace's warnings", async () => {
+    const s = await site();
+    await onlyA(s);
+    await warned(s, s.a, REMOVAL_DAY, ON_TIME);
+    s.at(at3(3, 1));
+    expect(await setTrialEnd(s.deps, s.a.workspaceId, trialEndFrom("2027-05-31", s.now())!, actorOf(s))).toMatchObject({ ok: true, changed: true });
+    expect((await auditDetails(s.deps, s.a.workspaceId, "trial_end_set")).at(-1)).toMatchObject({ warnings_cleared: 3 });
+    const t = await site();
+    await onlyA(t);
+    await warned(t, t.a, REMOVAL_DAY, ON_TIME);
+    const h = (await sessionOf(t.deps, t.admin.userId)).headers;
+    expect((await send(t.deps, "POST", `/api/v1/admin/accounts/${t.a.userId}/disable`, { headers: h })).status).toBe(204);
+    expect((await send(t.deps, "POST", `/api/v1/admin/accounts/${t.a.userId}/enable`, { headers: h })).status).toBe(204);
+    expect((await auditDetails(t.deps, t.a.workspaceId, "account_enabled")).at(-1)).toMatchObject({ warnings_cleared: 3 });
+    expect(await count(t.deps, "SELECT count(*) AS n FROM billing_warning WHERE workspace_id = ?", [t.a.workspaceId])).toBe(0);
+  });
+
+  it("the sweep records each mark it forgets, with the counts it deleted and why", async () => {
+    const s = await site();
+    await onlyA(s);
+    await warned(s, s.a, REMOVAL_DAY, ON_TIME);
+    s.at(at3(3, 11));
+    expect((await sweep(s)).removalsFinished).toBe(1);
+    const mark = (await contentRemovedAt(s.deps, s.a.workspaceId))!;
+    await s.deps.db.run("UPDATE workspace SET storage_allowance_bytes = 5000 WHERE id = ?", [s.a.workspaceId]);
+    await s.deps.db.run("INSERT INTO dormant_warning (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES (?, 1, 365, ?, 1, 1, 1)", [s.a.workspaceId, HEX]);
+    s.at(at3(3, 12));
+    await sweep(s);
+    expect(await auditDetails(s.deps, s.a.workspaceId, "content_mark_cleared")).toEqual([{ mark, dormant_cleared: 1, warnings_cleared: 0, reason: "allowance" }]);
+    // A grant since the mark: reason plan.
+    const t = await site();
+    await onlyA(t);
+    await warned(t, t.a, REMOVAL_DAY, ON_TIME);
+    t.at(at3(3, 11));
+    expect((await sweep(t)).removalsFinished).toBe(1);
+    t.at(at3(3, 12));
+    expect(await setGrant(t.deps, t.a.workspaceId, { plan: "essentials", until: null }, actorOf(t))).toMatchObject({ ok: true });
+    await sweep(t);
+    expect((await auditDetails(t.deps, t.a.workspaceId, "content_mark_cleared")).map((d) => d.reason)).toEqual(["plan"]);
+  });
 });
 
 describe("E3: an allowance set by hand", () => {

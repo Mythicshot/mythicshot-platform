@@ -31,7 +31,7 @@
 import { isBeforeDeletionNotice } from "./deletion-notice.ts";
 import type { Hono } from "hono";
 import { prepareDeletion } from "./billing.ts";
-import { SWEEP_ACTOR, isBeforeContentRemoved } from "./removal-rules.ts";
+import { SWEEP_ACTOR, deleteExactly, isBeforeContentRemoved, warningCounts } from "./removal-rules.ts";
 import { auditStatement, auditableName } from "./audit.ts";
 import { actorDetail, actorOf } from "./admin-edit.ts";
 import { requireAuth } from "./auth.ts";
@@ -598,10 +598,14 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     if (t.removing === 1) return (await keptRemovalOf(deps, id)) !== null ? removingContent() : deleting();
     if (t.status === "active") return noContent();
     const actor = await actorOf(deps, adminId);
+    // An account enabled again starts its workspace's warnings over (rework round 4, G1): someone who could not
+    // sign in or download while it was disabled gets a full cycle; the count recorded is the count deleted.
+    const warnings = t.workspace_id === null ? 0 : (await warningCounts(deps.db, t.workspace_id)).warnings;
     try {
       await deps.db.batch([
         { sql: "UPDATE user SET status = 'active' WHERE id = ? AND status = 'disabled' AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.user_id = ?)", params: [id, id] },
-        auditStatement(deps, { event: "account_enabled", userId: adminId, workspaceId: t.workspace_id, subject: id, detail: { ...actorDetail(actor, "account_enabled"), username: subjectName(t) } }, { onlyAfterOneChange: true }),
+        auditStatement(deps, { event: "account_enabled", userId: adminId, workspaceId: t.workspace_id, subject: id, detail: { ...actorDetail(actor, "account_enabled"), username: subjectName(t), ...(warnings > 0 ? { warnings_cleared: warnings } : {}) } }, { onlyAfterOneChange: true }),
+        ...(t.workspace_id === null ? [] : deleteExactly("billing_warning", t.workspace_id, warnings)),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err)) throw err;

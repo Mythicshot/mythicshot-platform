@@ -171,7 +171,7 @@ export function clockOf(row: ClockRow, site: boolean, now: number, shared = fals
  * When the workspace's content was removed, while that mark counts: null for one never removed, and
  * for one whose subscription is live or ended after the mark (it subscribed since: the subscription's
  * own clock runs), and for one given a plan for free since. The next sweep clears a mark that no longer
- * counts (CLEAR_STALE_MARKS_GRANT). An admin's trial end clears the mark itself (setTrialEnd).
+ * counts (clearStaleMarks, src/billing-sweep.ts). An admin's trial end clears the mark itself (setTrialEnd).
  */
 export function contentRemovedOf(row: ClockRow): number | null {
   const at = row.content_removed_at ?? null;
@@ -242,18 +242,46 @@ export const CONTENT_REMOVED_SQL = (w: string, withEnd: WithEnd) =>
   (withEnd === true ? ` AND NOT coalesce(${grantSql(w, 0).given} AND (${w}.granted_until IS NULL OR ${w}.granted_until > ${w}.content_removed_at), 0)` : "") +
   ")";
 
+/**
+ * Deletes every row of a warning table for the workspace `ws`, then fails the whole batch (the NOT NULL of
+ * workspace.name) unless exactly `n` rows went (rework round 4, H4): the count an audit row of the same
+ * batch records is the count deleted. Put after the batch's own guarded statements.
+ */
+export function deleteExactly(table: "billing_warning" | "dormant_warning", ws: string, n: number): { sql: string; params: (string | number)[] }[] {
+  if (n === 0) return [];
+  return [
+    { sql: `DELETE FROM ${table} WHERE workspace_id = ?`, params: [ws] },
+    { sql: "UPDATE workspace SET name = CASE WHEN changes() = ? THEN name ELSE NULL END WHERE id = ?", params: [n, ws] },
+  ];
+}
+
+/** The rows of each warning table a workspace has now, for deleteExactly; 0 for a table a database before 0047 lacks. */
+export async function warningCounts(db: { first<T>(sql: string, params?: (string | number | null)[]): Promise<T | null> }, ws: string): Promise<{ warnings: number; dormant: number }> {
+  const warnings = (await db.first<{ n: number }>("SELECT count(*) AS n FROM billing_warning WHERE workspace_id = ?", [ws]))?.n ?? 0;
+  let dormant = 0;
+  try {
+    dormant = (await db.first<{ n: number }>("SELECT count(*) AS n FROM dormant_warning WHERE workspace_id = ?", [ws]))?.n ?? 0;
+  } catch (err) {
+    if (!isBeforeContentRemoved(err)) throw err;
+  }
+  return { warnings, dormant };
+}
+
 /** How long after the day its newest warning named a cycle of warnings still counts: 14 days. */
 export const STALE_CYCLE_MS = 14 * DAY;
 
 /**
- * True when every warning of the cycle went out but the newest is more than STALE_CYCLE_MS past the day
- * it named (as when they went while BILLING_REMOVAL was off, months ago): nothing is removed on them, and
- * the cycle starts over (the sweep forgets them, and the first warning names its own days after today).
+ * True when the cycle has a warning sent, complete or not, and the newest day any of them named is more
+ * than STALE_CYCLE_MS past (rework round 4, G1): the removal they announced did not happen, whatever held
+ * it (BILLING_REMOVAL off, an allowance, a disabled account, the workspace off the clock for months).
+ * Nothing is removed on them, and the cycle starts over: the sweep forgets them, and the first warning
+ * names its own days after today, so three fresh warnings go, the first at least 30 days before. A late
+ * warning moves the day it names (planOf), so a sweep a few days late never makes its own cycle stale.
  */
 export function staleCycle(clock: Clock, plan: Plan, now: number): boolean {
-  const stages = stagesOf(clock);
-  if (stages.some((stage) => plan.sent[stage] === undefined)) return false;
-  const named = Math.max(...stages.map((stage) => plan.sent[stage]!.named_at));
+  const sent = stagesOf(clock).map((stage) => plan.sent[stage]).filter((row): row is WarningRow => row !== undefined);
+  if (sent.length === 0) return false;
+  const named = Math.max(...sent.map((row) => row.named_at));
   return now > named + STALE_CYCLE_MS;
 }
 

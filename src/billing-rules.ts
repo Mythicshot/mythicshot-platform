@@ -580,6 +580,16 @@ export function trialEndOf(row: { created_at: number; trial_ends?: number | null
   return typeof row.trial_ends === "number" ? row.trial_ends : row.created_at + TRIAL_MS;
 }
 
+/**
+ * No subscription on record that counts (rework round 4, G4): none, or a first payment that never went
+ * through (incomplete_expired), which standingOf treats as the trial. NO_SUBSCRIPTION_SQL is the same
+ * rule in SQL, for the rules written twice (credit.ts, workspace-brand.ts, the sweep's stale marks).
+ */
+export function noSubscription(row: { subscription: string | null; status: string | null }): boolean {
+  return row.subscription === null || row.status === "incomplete_expired";
+}
+export const NO_SUBSCRIPTION_SQL = (w: string) => `(${w}.stripe_subscription_id IS NULL OR coalesce(${w}.subscription_status = 'incomplete_expired', 0))`;
+
 /** True when the config has billing switched on. */
 export function billingConfigured(config: { billing?: BillingSettings | null }): boolean {
   return config.billing !== undefined && config.billing !== null;
@@ -848,7 +858,8 @@ export function standingOf(row: BillingRow, now: number): Standing {
   if (row.trial === 0 || row.admin === 1) return { kind: "exempt" };
   // An allowance an admin set by hand is room given without a payment, for a workspace that
   // never had a subscription; once one existed, its end is read-only whatever the allowance.
-  if (row.own_allowance !== null && row.subscription === null) return { kind: "exempt" };
+  // A first payment that never went through (incomplete_expired) is no subscription here either (rework round 4, G4).
+  if (row.own_allowance !== null && noSubscription(row)) return { kind: "exempt" };
   // A plan the admin gave, while it lasts: the plan exactly as a subscriber of it has it.
   const g = grantOf(row);
   if (g !== null && (g.until === null || g.until > now)) return { kind: "granted", plan: g.plan, until: g.until };

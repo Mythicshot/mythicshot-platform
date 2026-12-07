@@ -23,7 +23,7 @@
 // (src/audit-view.ts). The rows of an account outlive its delete: only the audit trim deletes rows.
 import type { Deps, Stmt, Value } from "./ports.ts";
 import { usernameShapeOk } from "./usernames.ts";
-import { parseWorkspaceName } from "./workspace-name.ts";
+import { oldNameShapeOk, parseWorkspaceName } from "./workspace-name.ts";
 
 export const AUDIT_EVENTS = [
   "first_admin",
@@ -147,6 +147,10 @@ export const AUDIT_EVENTS = [
   "files_copied",
   "buckets_checked",
   "mail_check_sent",
+  // The billing sweep forgot a content-removed mark that no longer counts (rework round 4, H3a): the
+  // workspace subscribed, was given a plan for free, or has an allowance with no subscription since. The
+  // detail has the mark's time, the warnings it cleared with it, and the reason.
+  "content_mark_cleared",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 
@@ -296,9 +300,9 @@ export const ACTOR_EVENTS: ReadonlySet<string> = new Set(["plan_granted", "trial
  * nothing hidden), and an account's username before and after a change (the shape rule of
  * src/usernames.ts; `before` may be null, an account without one). Nothing else of any event is text.
  */
-const NAME_EVENTS: Readonly<Record<string, Readonly<Record<string, "workspace" | "workspace_or_null" | "username" | "username_or_null">>>> = {
-  // `before` may be null: a stored name with nothing left once its hidden characters are taken out (workspaceNameForRecord).
-  workspace_renamed: { before: "workspace_or_null", after: "workspace" },
+const NAME_EVENTS: Readonly<Record<string, Readonly<Record<string, "workspace" | "workspace_or_null" | "old_workspace" | "username" | "username_or_null">>>> = {
+  // The old name whole (oldNameForRecord, rework round 4 H6), or null for one with nothing left.
+  workspace_renamed: { before: "old_workspace", after: "workspace" },
   username_changed: { before: "username_or_null", after: "username" },
 };
 
@@ -307,8 +311,9 @@ const NAME_EVENTS: Readonly<Record<string, Readonly<Record<string, "workspace" |
  * with no part of a secret (as every recorded value), so it can never be more than the name it is.
  * The rename and the username change refuse a name this refuses before anything changes.
  */
-export function auditableName(kind: "workspace" | "workspace_or_null" | "username" | "username_or_null", value: unknown): boolean {
-  if (value === null) return kind === "username_or_null" || kind === "workspace_or_null";
+export function auditableName(kind: "workspace" | "workspace_or_null" | "old_workspace" | "username" | "username_or_null", value: unknown): boolean {
+  if (value === null) return kind === "username_or_null" || kind === "workspace_or_null" || kind === "old_workspace";
+  if (kind === "old_workspace") return typeof value === "string" && !SECRET_PREFIX.test(value) && !LONG_HEX.test(value) && oldNameShapeOk(value);
   if (typeof value !== "string" || SECRET_PREFIX.test(value) || LONG_HEX.test(value)) return false;
   return kind === "workspace" || kind === "workspace_or_null" ? parseWorkspaceName(value) === value : usernameShapeOk(value);
 }
@@ -390,8 +395,21 @@ function newAuditId(): string {
  * repeats the value. The JSON of the largest detail is under 1000 bytes, the most the
  * table takes.
  */
-export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneChange?: boolean; onlyAfterChanges?: number; onlyIf?: { sql: string; params: Value[] } } = {}): Stmt {
+export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneChange?: boolean; onlyAfterChanges?: number; onlyIf?: { sql: string; params: Value[] }; userOfToken?: string } = {}): Stmt {
   if (typeof e.event !== "string" || !(AUDIT_EVENTS as readonly string[]).includes(e.event)) throw new Error("audit: unknown event");
+  // With userOfToken (a connected app's request, rework round 4 H1a): the account the token belongs to
+  // (api_token.user_id, migration 0025), read in the same statement, as the row's account.
+  if (opts.userOfToken !== undefined) {
+    if (!/^tok_[0-9a-f]{24}$/.test(opts.userOfToken) || (e.userId !== null && e.userId !== undefined)) throw new Error("audit: bad token");
+    if (opts.onlyIf !== undefined) throw new Error("audit: token owner with onlyIf");
+    const plain = auditStatement(deps, { ...e, userId: null }, { ...opts, userOfToken: undefined });
+    // The fourth value (user_id) becomes the owner's lookup; its parameter is the token's id.
+    const sql = plain.sql.replace(/, \?, \?, \?, \?\)$/, ", (SELECT t.user_id FROM api_token t WHERE t.id = ?), ?, ?, ?)");
+    const params = [...(plain.params as Value[])];
+    const userAt = params.length - 4;
+    params[userAt] = opts.userOfToken;
+    return { sql, params };
+  }
   const userId = idField(e.userId);
   const workspaceId = idField(e.workspaceId);
   const subject = idField(e.subject);

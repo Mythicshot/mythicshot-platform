@@ -94,7 +94,7 @@ describe("the rules written twice agree with a granted plan", () => {
     // The trial's own end (C4): none (the 90 days from creation), its own end ahead, behind, exactly the
     // first time read, and one an admin set far ahead (after every content mark below).
     const trialEnds: (number | null)[] = [null, NOW + 30 * DAY, NOW - 30 * DAY, NOW, T0 + 400 * DAY];
-    for (const status of [null, "active", "past_due", "canceled", "incomplete"])
+    for (const status of [null, "active", "past_due", "canceled", "incomplete", "incomplete_expired"])
       for (const plan of [null, "yearly", "personal"])
         for (const trial of [0, 1])
           for (const isAdmin of [false, true])
@@ -295,6 +295,10 @@ describe("the monitor's digest", () => {
     expect(planName({ ...row, granted_plan: "personal", granted_until: T0 }, T0)).toBe("trial");
     // A live subscription is named first, the grant waiting under it.
     expect(planName({ ...row, status: "active", sub_plan: "yearly", granted_plan: "essentials", granted_until: null }, T0)).toBe("yearly");
+    // A free plan that ended once the trial was over: ended, as standingOf says (rework round 4, G5); during the trial: the trial.
+    expect(planName({ ...row, granted_plan: "essentials", granted_until: T0 - DAY, trial_end: T0 - 2 * DAY }, T0)).toBe("ended");
+    expect(standingOf({ ...STANDING_BASE, granted_plan: "essentials", granted_until: T0 - DAY, trial_ends: T0 - 2 * DAY }, T0).kind).toBe("ended");
+    expect(planName({ ...row, granted_plan: "essentials", granted_until: T0 - DAY, trial_end: T0 + 2 * DAY }, T0)).toBe("trial");
     // A first payment that never went through (incomplete_expired) leaves it on its trial, as standingOf says (rework round 3, E6).
     expect(planName({ ...row, status: "incomplete_expired", subscription: "sub_x" }, T0)).toBe("trial");
     expect(standingOf({ ...STANDING_BASE, status: "incomplete_expired", subscription: "sub_x" }, T0).kind).toBe("trial");

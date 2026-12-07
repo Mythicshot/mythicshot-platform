@@ -26,9 +26,9 @@
 //   and usageFromRow in src/usage.ts), so the two can never disagree.
 import type { Hono } from "hono";
 import { billingProblems, priceSummary } from "./billing.ts";
-import { billingColumnsSql, billingConfigured, standingOf, trialEndToo, type BillingRow } from "./billing-rules.ts";
+import { billingColumnsSql, billingConfigured, isLive, noSubscription, standingOf, trialEndToo, type BillingRow } from "./billing-rules.ts";
 import { EDIT_REFUSALS, actorDetail, actorOf, billingRowsOf, planLineOf } from "./admin-edit.ts";
-import { isBeforeContentRemoved } from "./removal-rules.ts";
+import { deleteExactly, isBeforeContentRemoved, warningCounts } from "./removal-rules.ts";
 import { auditStatement } from "./audit.ts";
 import { requireAuth } from "./auth.ts";
 import { apiError, json, readCapped } from "./http.ts";
@@ -38,18 +38,6 @@ import { storageMailSoon } from "./storage-alert.ts";
 import { allowanceSqlFor, beforeBrandBytes, USAGE_COLUMNS, usageFromRow, usageOf, type Usage } from "./usage.ts";
 
 /** The most accounts one page of the list holds. */
-
-/**
- * The statements that make a workspace a fresh start when an allowance set by hand takes it out of
- * read-only (rework round 3, E3b): its content-removed mark, its dormant warnings and its content's
- * warnings. Run only after the allowance itself was written, and only for a workspace with no
- * subscription on record (one that had one stays read-only whatever the allowance).
- */
-const FRESH_START = (id: string) => [
-  { sql: "DELETE FROM dormant_warning WHERE workspace_id = ? AND EXISTS (SELECT 1 FROM workspace w WHERE w.id = ? AND w.stripe_subscription_id IS NULL AND w.storage_allowance_bytes IS NOT NULL)", params: [id, id] },
-  { sql: "DELETE FROM billing_warning WHERE workspace_id = ? AND EXISTS (SELECT 1 FROM workspace w WHERE w.id = ? AND w.stripe_subscription_id IS NULL AND w.storage_allowance_bytes IS NOT NULL)", params: [id, id] },
-  { sql: "UPDATE workspace SET content_removed_at = NULL WHERE id = ? AND content_removed_at IS NOT NULL AND stripe_subscription_id IS NULL AND storage_allowance_bytes IS NOT NULL", params: [id] },
-];
 
 export const ADMIN_PAGE = 100;
 
@@ -315,15 +303,28 @@ export function adminRoutes(app: Hono, deps: Deps): void {
       }
       // Never while its delete or content removal is under way, like every other edit (rework round 3, E3a); the write's own guard holds it too.
       if (found.removing === 1) return apiError(409, "removal_in_progress", EDIT_REFUSALS.removal);
-      // A fresh start only when this edit takes the workspace out of read-only (E3b): an allowance set where there
-      // was none, on a site with billing, on a workspace with no subscription on record that is read-only now
-      // (its trial over, or a free plan ended). Everywhere else it changes the number and clears nothing.
+      // The mark goes too only when this edit takes the workspace out of read-only (E3b): an allowance set where
+      // there was none, on a site with billing, on a workspace with no subscription on record that counts
+      // (noSubscription, G4) that is read-only now (its trial over, or a free plan ended).
       let outOfReadOnly = false;
       if (wanted !== null && old === null && billingConfigured(deps.config)) {
         const b = await trialEndToo((withEnd) => deps.db.first<BillingRow>(`SELECT ${billingColumnsSql(deps.config, withEnd)} FROM workspace WHERE workspace.id = ?`, [id]));
         const kind = b === null ? null : standingOf(b, deps.now()).kind;
-        outOfReadOnly = b !== null && b.subscription === null && b.status === null && (kind === "trial_over" || kind === "ended");
+        outOfReadOnly = b !== null && noSubscription(b) && !isLive(b.status) && (kind === "trial_over" || kind === "ended");
       }
+      // Every allowance change clears the content's warnings (rework round 4, G1): a cycle begun before it never
+      // finishes on content made under it, however short the change; the counts recorded are the counts deleted.
+      let mark: number | null = null;
+      if (outOfReadOnly && freshStart) {
+        try {
+          mark = (await deps.db.first<{ at: number | null }>("SELECT content_removed_at AS at FROM workspace WHERE id = ?", [id]))?.at ?? null;
+        } catch (err) {
+          if (!isBeforeContentRemoved(err)) throw err;
+          freshStart = false;
+        }
+      }
+      const counts = await warningCounts(deps.db, id);
+      const dormant = outOfReadOnly && freshStart ? counts.dormant : 0;
       try {
         // The write takes effect only while the workspace still has the number just read,
         // so the audit row's old number is the one replaced. Otherwise the name is set to
@@ -334,10 +335,11 @@ export function adminRoutes(app: Hono, deps: Deps): void {
             sql: "UPDATE workspace SET storage_allowance_bytes = ?, name = CASE WHEN storage_allowance_bytes IS ? THEN name ELSE NULL END WHERE id = ? AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)",
             params: [wanted, old, id],
           },
-          auditStatement(deps, { event: "allowance_set", userId: adminId, workspaceId: id, subject: id, detail: { old_bytes: old, new_bytes: wanted, ...actorDetail(actor, "allowance_set") } }, { onlyAfterOneChange: true }),
-          // An allowance set on a workspace with no subscription on record takes it out of read-only: a fresh
-          // start in the same write (E3b). Taking one off, or one on a workspace that had a subscription, clears nothing.
-          ...(outOfReadOnly && freshStart ? FRESH_START(id) : []),
+          auditStatement(deps, { event: "allowance_set", userId: adminId, workspaceId: id, subject: id, detail: { old_bytes: old, new_bytes: wanted, ...(mark !== null ? { mark_cleared: mark } : {}), ...(counts.warnings > 0 ? { warnings_cleared: counts.warnings } : {}), ...(dormant > 0 ? { dormant_cleared: dormant } : {}), ...actorDetail(actor, "allowance_set") } }, { onlyAfterOneChange: true }),
+          ...deleteExactly("billing_warning", id, counts.warnings),
+          // Out of read-only (E3b): the mark and its dormant warnings in the same write, recorded above (H3b).
+          ...deleteExactly("dormant_warning", id, dormant),
+          ...(mark !== null ? [{ sql: "UPDATE workspace SET content_removed_at = NULL WHERE id = ? AND content_removed_at IS ?", params: [id, mark] }, { sql: "UPDATE workspace SET name = CASE WHEN changes() = 1 THEN name ELSE NULL END WHERE id = ?", params: [id] }] : []),
         ]);
         break;
       } catch (err) {

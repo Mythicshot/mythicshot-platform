@@ -1,7 +1,7 @@
 // An admin edit that takes a content-removed workspace out of read-only (rework round 2, C1): a trial end
 // set after the content's removal stops the dormant account's clock exactly as a plan given for free
 // does. The old mark stops counting at once (contentRemovedOf, CONTENT_REMOVED_SQL) and the next sweep
-// clears it with its dormant warnings (CLEAR_STALE_MARKS_GRANT); nothing is removed during the new trial,
+// clears it with its dormant warnings (the sweep's clearStaleMarks); nothing is removed during the new trial,
 // no dormant mail goes, and after the trial the trial's own clock runs with three fresh warnings. The
 // mirror cases: a free plan given then taken back, a trial end then a free plan, an allowance set by
 // hand. Fake Stripe and the fake mailer only.
