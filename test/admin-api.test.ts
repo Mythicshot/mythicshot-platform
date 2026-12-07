@@ -32,7 +32,7 @@ const LIST_KEYS = ["accounts", "current_terms", "next"];
 const ACCOUNT_KEYS = ["admin", "allowance_bytes", "counted", "created_at", "deleting", "email", "id", "over", "status", "storage_allowance_bytes", "terms", "tours", "used_bytes", "username", "workspace_id", "workspace_name"];
 const COUNTED_KEYS = ["gifs", "images", "logos", "pictures", "uploads_in_progress"];
 const SUMMARY_KEYS = ["accounts", "standard_allowance_bytes", "used_bytes"];
-const SET_KEYS = ["allowance_bytes", "over", "storage_allowance_bytes", "used_bytes", "workspace_id"];
+const SET_KEYS = ["allowance_bytes", "changed", "over", "storage_allowance_bytes", "used_bytes", "workspace_id"];
 
 /** The one answer every refusal of an admin route is. */
 const REFUSED = {
@@ -444,7 +444,7 @@ describe("setting a workspace's allowance", () => {
     expect(r.status, r.text).toBe(200);
     expect(r.headers.get("cache-control")).toBe("no-store");
     expect(Object.keys(r.json).sort()).toEqual(SET_KEYS);
-    expect(r.json).toEqual({ workspace_id: b.workspaceId, allowance_bytes: 12_345, storage_allowance_bytes: 12_345, used_bytes: usedB, over: usedB > 12_345 });
+    expect(r.json).toEqual({ workspace_id: b.workspaceId, allowance_bytes: 12_345, storage_allowance_bytes: 12_345, used_bytes: usedB, over: usedB > 12_345, changed: true });
     // The batches of the low storage mail that the new allowance set off after the answer (0.1.66) are its own.
     const own = batches.filter((b) => !b[0].sql.startsWith("UPDATE storage_mail"));
     expect(own).toHaveLength(1);
@@ -633,7 +633,7 @@ describe("setting a workspace's allowance", () => {
 
     const r = await setAllowance(w, b.workspaceId, 1);
     expect(r.status, r.text).toBe(200);
-    expect(r.json).toEqual({ workspace_id: b.workspaceId, allowance_bytes: 1, storage_allowance_bytes: 1, used_bytes: usage.used_bytes, over: true });
+    expect(r.json).toEqual({ workspace_id: b.workspaceId, allowance_bytes: 1, storage_allowance_bytes: 1, used_bytes: usage.used_bytes, over: true, changed: true });
 
     // Nothing of the workspace is gone or changed but its allowance: rows, files, tours, the page.
     const after = await snapshotOf(deps, b, w.keys);

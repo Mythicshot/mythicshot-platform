@@ -785,8 +785,8 @@ describe("the list with two pages loaded: one request at a time", () => {
     p.hold(true);
     saveAllowance(tab);
     await tab.settle();
-    // The save is done; the list is being read again.
-    expect(p.waiting.map((w) => w.path)).toEqual(["/api/v1/admin/summary", "/api/v1/admin/accounts"]);
+    // The save is done; the list is being read again, and the site's audit record with it (rework B11).
+    expect(p.waiting.map((w) => w.path)).toEqual(["/api/v1/admin/audit?kind=admin", "/api/v1/admin/summary", "/api/v1/admin/accounts"]);
     expect(tab.$("admin-more").disabled).toBe(true);
     tab.$("admin-more").click();
     tab.$("admin-more").dispatch("click");
@@ -980,6 +980,70 @@ describe("the Admin page against the real app", () => {
     expect([tab.$("admin-list").hidden, tab.$("admin-detail").hidden]).toEqual([false, true]);
   });
 
+  it("taking a free plan back shows the read-only and removal box only for a workspace that would really be on an ended clock, with the server's dates; never for an exempt one, the site's own or a shared one", async () => {
+    const DAY = 86_400_000;
+    const { deps } = await makeDeps({ hosts: { tours: "tours.example.com", app: "app.example.com" } });
+    withBilling(deps);
+    const admin = await seedAccount(deps, { admin: true, username: "realadmin" });
+    const over = await seedAccount(deps, { username: "overmember" });
+    const byhand = await seedAccount(deps, { username: "handmember" });
+    const own = await seedAccount(deps, { username: "sitemember" });
+    const shared = await seedAccount(deps, { username: "sharedmember" });
+    const running = await seedAccount(deps, { username: "runmember" });
+    const past = Date.now() - 10 * DAY;
+    for (const w of [over, byhand, own, shared]) await deps.db.run("UPDATE workspace SET trial_ends_at = ?, granted_plan = 'essentials', granted_until = NULL, granted_at = ? WHERE id = ?", [past, past, w.workspaceId]);
+    await deps.db.run("UPDATE workspace SET granted_plan = 'personal', granted_until = NULL, granted_at = ? WHERE id = ?", [past, running.workspaceId]);
+    await deps.db.run("UPDATE workspace SET storage_allowance_bytes = 5000 WHERE id = ?", [byhand.workspaceId]);
+    await deps.db.run("INSERT INTO setup (id, workspace_id, completed_at) VALUES (1, ?, 1)", [own.workspaceId]);
+    // A second account of it, as an older build recorded one (its own row names the workspace).
+    await deps.db.run("INSERT INTO user (id, workspace_id, email, created_at) VALUES (?, ?, 'second@example.com', 1)", ["usr_" + "5".repeat(24), shared.workspaceId]);
+    const real = browser(deps, await sessionOf(deps, admin.userId));
+    const tab = openAdmin(async (req) => {
+      const answer = await real.respond(req);
+      return req.path === "/api/v1/session" && answer !== "network" ? { ...answer, json: { ...(answer.json as Record<string, unknown>), billing: false } } : answer;
+    });
+    await tab.settle();
+    const confirmation = async (username: string) => {
+      tab.$("detail-back").click();
+      choose(rows(tab).find((r) => rowOf(r).name === username)!, "Edit workspace");
+      await tab.settle();
+      tab.$("edit-plan").click();
+      tab.$("pl-plan").value = "none";
+      tab.$("pl-plan").dispatch("change");
+      tab.$("ed-go").click();
+      expect(tab.$("ed-go").textContent, username).toBe("Take back");
+      const text = tab.$("ed-body").textContent;
+      tab.$("ed-cancel").click();
+      tab.$("ed-cancel").click();
+      return text;
+    };
+    tab.$("detail-back").click();
+    choose(rows(tab).find((r) => rowOf(r).name === "overmember")!, "Edit workspace");
+    await tab.settle();
+    // On an ended clock from now: the box, with the clock's own days (links 30 days, removal the day after 90).
+    const day = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+    const now = Date.now();
+    const overText = await confirmation("overmember");
+    expect(overText).toContain("Their workspace becomes read-only now");
+    expect(overText).toContain("Their links stay up until " + day(now + 30 * DAY));
+    expect(overText).toContain("removed on " + day(Math.floor((now + 90 * DAY) / DAY) * DAY + DAY));
+    // Exempt (an allowance set by hand, no subscription), the site's own workspace, one with two accounts: no box.
+    for (const name of ["handmember", "sitemember", "sharedmember"]) {
+      const text = await confirmation(name);
+      expect(text, name).not.toContain("read-only");
+      expect(text, name).not.toContain("removed on");
+    }
+    // Days left on the trial: back on it.
+    const runText = await confirmation("runmember");
+    expect(runText).toContain("They go back to their trial, which ends on ");
+    expect(runText).not.toContain("read-only");
+    // The answer says it, for any client.
+    const takeBack = async (ws: string) => ((await real.respond({ method: "GET", path: `/api/v1/admin/workspaces/${ws}`, headers: {} } as Parameters<typeof real.respond>[0])) as { json: { take_back: unknown } }).json.take_back;
+    expect(await takeBack(byhand.workspaceId)).toEqual({ state: "exempt", links_down_at: null, removal_day: null });
+    expect(await takeBack(shared.workspaceId)).toEqual({ state: "ended", links_down_at: null, removal_day: null });
+    expect(await takeBack(own.workspaceId)).toEqual({ state: "ended", links_down_at: null, removal_day: null });
+  });
+
   it("the record's sentence follows the audit trim's last run: none deleted when it never deleted; the admin rows' period under Admin actions, both periods under Everything", async () => {
     const off = openAdmin(standard());
     await off.settle();
@@ -1035,6 +1099,19 @@ describe("the Admin page against the real app", () => {
     expect(what!.textContent).toContain('workspace_renamed before="Account" after="<img src=x onerror=alert(1)>" actor="realadmin"');
     expect([before!.textContent, after!.textContent]).toEqual(["Account", "<img src=x onerror=alert(1)>"]);
     expect(tab.$("audit-rows").all().some((e) => e.tagName === "img")).toBe(false);
+    // The site's card is read again after the edit: the same row is at its top without a reload (rework B11).
+    const siteRows = () => tab.$("site-audit-rows").children.filter((c): c is FakeElement => c instanceof FakeElement);
+    expect([tab.$("site-audit-empty").hidden, tab.$("site-audit-table").hidden]).toEqual([true, false]);
+    expect(siteRows()).toHaveLength(1);
+    expect(cellsOf(siteRows()[0]!)[4]!.textContent).toBe("<img src=x onerror=alert(1)>");
+    // An admin since deleted: "Deleted account", then the username the row recorded, then the row's account id.
+    const gone = "usr_" + "e".repeat(24);
+    await deps.db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, ?, 'trial_end_set', ?, ?, NULL, ?)", [`aud_${"f".repeat(24)}`, Date.now() + 60_000, gone, member.workspaceId, JSON.stringify({ before: null, after: Date.now(), actor: "<b>formeradmin</b>" })]);
+    tab.$("site-audit-filter").dispatch("change");
+    await tab.settle();
+    const goneWho = cellsOf(siteRows()[0]!)[1]!;
+    expect(goneWho.children.filter((c): c is FakeElement => c instanceof FakeElement).map((c) => c.textContent)).toEqual(["Deleted account", "<b>formeradmin</b>", gone]);
+    expect(goneWho.all().some((e) => e.tagName === "b")).toBe(false);
     // Everything: the sign-ins too, and the period of the rest.
     tab.$("audit-filter").value = "all";
     tab.$("audit-filter").dispatch("change");

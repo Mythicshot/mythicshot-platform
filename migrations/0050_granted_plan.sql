@@ -5,7 +5,7 @@
 -- out and one taken back are one case. Who gave it, when and the values before and after are in
 -- the audit record (`plan_granted`), so there is no note or label column.
 --
--- Nullable columns of workspace only, so rows written before this migration stay valid and the
+-- Nullable columns of workspace only (and three indexes of the audit record, at the end), so rows written before this migration stay valid and the
 -- statements of the versions before it, which name none of them, still run. Nothing is dropped,
 -- renamed or rebuilt, and no row is changed. A site without the Stripe settings never reads or
 -- writes them; they are here for when billing is switched on later.
@@ -23,3 +23,10 @@ ALTER TABLE workspace ADD COLUMN granted_until INTEGER CHECK (granted_until IS N
 
 -- When it was given (ms), for the Admin page's "since".
 ALTER TABLE workspace ADD COLUMN granted_at INTEGER CHECK (granted_at IS NULL OR granted_at > 0);
+
+-- The audit record's two filters on the Admin page (src/audit-view.ts): one workspace's rows (those that
+-- name it as their workspace or their subject) and the admin actions (their events), each newest first.
+-- Indexes only: no row is changed.
+CREATE INDEX audit_workspace_at ON audit (workspace_id, at, id);
+CREATE INDEX audit_subject_at ON audit (subject, at, id);
+CREATE INDEX audit_event_at ON audit (event, at, id);

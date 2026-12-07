@@ -111,6 +111,9 @@ const ADMIN_WORDING = [
   "Before",
   "After",
   "No entries yet.",
+  // UNAPPROVED wording (rework B3): after a CSV file the server's cap cut short, the next part.
+  "That file holds the newest 10,000 entries; the record has older ones.",
+  "Download the next part",
   // UNAPPROVED wording: the audit record's paging button (the mockup shows no paging).
   "Show older entries",
   // Plan 7c's approved mockup: the scheduled jobs card. The intro names the viewer's own time zone after it, as the browser reports it.
@@ -141,6 +144,9 @@ const ADMIN_WORDING = [
   "Before",
   "After",
   "No entries yet.",
+  // UNAPPROVED wording (rework B3): after a CSV file the server's cap cut short, the next part.
+  "That file holds the newest 10,000 entries; the record has older ones.",
+  "Download the next part",
   // UNAPPROVED wording: the audit record's paging button (the mockup shows no paging).
   "Show older entries",
   "Page not found",
@@ -796,6 +802,8 @@ describe("the Admin page and its script", () => {
         'GET JOBS + "/" + encodeURIComponent(j.job',
         'POST JOBS + "/start"',
         // The audit record's read (src/dash/admin-workspace.ts), for both cards; its CSV file is a plain download (Dash.saveFile).
+        "GET AUDIT + auditQuery(parts",
+        // The same read from where the next CSV part starts, for the cursor of the part after it (rework B3).
         "GET AUDIT + auditQuery(parts",
       ].sort(),
     );

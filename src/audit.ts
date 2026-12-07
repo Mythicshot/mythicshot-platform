@@ -296,8 +296,9 @@ export const ACTOR_EVENTS: ReadonlySet<string> = new Set(["plan_granted", "trial
  * nothing hidden), and an account's username before and after a change (the shape rule of
  * src/usernames.ts; `before` may be null, an account without one). Nothing else of any event is text.
  */
-const NAME_EVENTS: Readonly<Record<string, Readonly<Record<string, "workspace" | "username" | "username_or_null">>>> = {
-  workspace_renamed: { before: "workspace", after: "workspace" },
+const NAME_EVENTS: Readonly<Record<string, Readonly<Record<string, "workspace" | "workspace_or_null" | "username" | "username_or_null">>>> = {
+  // `before` may be null: a stored name with nothing left once its hidden characters are taken out (workspaceNameForRecord).
+  workspace_renamed: { before: "workspace_or_null", after: "workspace" },
   username_changed: { before: "username_or_null", after: "username" },
 };
 
@@ -306,10 +307,10 @@ const NAME_EVENTS: Readonly<Record<string, Readonly<Record<string, "workspace" |
  * with no part of a secret (as every recorded value), so it can never be more than the name it is.
  * The rename and the username change refuse a name this refuses before anything changes.
  */
-export function auditableName(kind: "workspace" | "username" | "username_or_null", value: unknown): boolean {
-  if (value === null) return kind === "username_or_null";
+export function auditableName(kind: "workspace" | "workspace_or_null" | "username" | "username_or_null", value: unknown): boolean {
+  if (value === null) return kind === "username_or_null" || kind === "workspace_or_null";
   if (typeof value !== "string" || SECRET_PREFIX.test(value) || LONG_HEX.test(value)) return false;
-  return kind === "workspace" ? parseWorkspaceName(value) === value : usernameShapeOk(value);
+  return kind === "workspace" || kind === "workspace_or_null" ? parseWorkspaceName(value) === value : usernameShapeOk(value);
 }
 
 /**

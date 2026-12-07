@@ -39,6 +39,7 @@ function auditCardHtml(prefix: "audit" | "site-audit"): string {
         <tbody id="${prefix}-rows"></tbody>
       </table>
       <p class="hint" id="${prefix}-empty" hidden>No entries yet.</p>
+      <p class="hint" id="${prefix}-csv-more" hidden>That file holds the newest 10,000 entries; the record has older ones. <button type="button" class="btn sm quiet" id="${prefix}-csv-next">Download the next part</button></p>
       <div class="show-more"><button type="button" class="btn quiet" id="${prefix}-more" hidden>Show older entries</button></div>
       <p class="hint" id="${prefix}-keep" hidden></p>
     </div>
@@ -439,8 +440,9 @@ export const WS_JS = `
       if (r === false) return;
       note("detail-note", parts);
       if (r !== true) sayIn($("detail-message"), TEXT.notReloaded);
-      // The change's own row, at the top of the workspace's record.
+      // The change's own row, at the top of the workspace's record and of the site's (rework B11).
       if (detailWs !== null) loadAudit(auditParts(false), false);
+      loadAudit(auditParts(true), false);
       return readDetail();
     });
   }
@@ -567,8 +569,8 @@ export const WS_JS = `
       }
       var code = Dash.errorOf(res);
       // What the server refused, in the question; a name taken or held back goes back to the first step.
-      var text = code === "removal_in_progress" ? TEXT.removalFirst : code === "payment_pending" ? TEXT.paymentPending : code === "username_taken" ? TEXT.userTaken : code === "reserved_username" ? TEXT.userReserved : code === "bad_username" ? TEXT.userShape : code === "bad_name" ? TEXT.nameBad : code === "bad_until" ? TEXT.badDay : code === "bad_ends" ? TEXT.trialBad : res === null ? Dash.TEXT.failed : Dash.failure(res);
-      if (code === "username_taken" || code === "reserved_username" || code === "bad_username" || code === "bad_name" || code === "bad_until" || code === "bad_ends") { q.step = 1; drawStep(); }
+      var text = code === "removal_in_progress" ? TEXT.removalFirst : code === "payment_pending" ? TEXT.paymentPending : code === "username_taken" ? TEXT.userTaken : code === "reserved_username" ? TEXT.userReserved : code === "bad_username" ? TEXT.userShape : code === "bad_workspace_name" ? TEXT.nameBad : code === "bad_until" ? TEXT.badDay : code === "bad_ends" ? TEXT.trialBad : res === null ? Dash.TEXT.failed : Dash.failure(res);
+      if (code === "username_taken" || code === "reserved_username" || code === "bad_username" || code === "bad_workspace_name" || code === "bad_until" || code === "bad_ends") { q.step = 1; drawStep(); }
       editQ.say(text);
       return read().then(function () { return readDetail(); });
     }, function () {
@@ -639,10 +641,12 @@ export const WS_JS = `
         var before = cur !== null ? grantWords(cur.plan, cur.until) : TEXT.noneWord;
         var notes = [];
         if (n.plan === "none") {
-          var trialLeft = typeof p.trial_end === "number" && p.trial_end > Date.now();
+          // What it leads to is the server's answer (take_back), never worked out here: an exempt workspace,
+          // the site's own or one with more accounts is on no clock, and gets no read-only or removal box.
+          var tb = detailView !== null && detailView.workspace_id === a.workspace_id && detailView.take_back !== null && typeof detailView.take_back === "object" ? detailView.take_back : null;
           if (p.state === "subscribed") notes.push(el("p", "sub", TEXT.backPaying));
-          else if (trialLeft) notes.push(el("p", "sub", TEXT.backTrialBefore + utcDay(p.trial_end) + TEXT.backTrialAfter));
-          else notes.push(warnBox(TEXT.backEndedA + utcDay(Date.now() + 30 * DAY_MS) + TEXT.backEndedB + utcDay(startDay(Date.now() + 90 * DAY_MS) + DAY_MS) + TEXT.backEndedC));
+          else if (tb !== null && tb.state === "trial" && typeof p.trial_end === "number") notes.push(el("p", "sub", TEXT.backTrialBefore + utcDay(p.trial_end) + TEXT.backTrialAfter));
+          else if (tb !== null && (tb.state === "ended" || tb.state === "trial_over") && typeof tb.links_down_at === "number" && typeof tb.removal_day === "number") notes.push(warnBox(TEXT.backEndedA + utcDay(tb.links_down_at) + TEXT.backEndedB + utcDay(tb.removal_day) + TEXT.backEndedC));
           return { title: [TEXT.takeBackBefore, name, TEXT.question], before: before, after: TEXT.optNone, goText: TEXT.takeBack, danger: true, notes: notes };
         }
         notes.push(listOf(TEXT.getList, n.plan === "personal" ? [TEXT.getPerOne, TEXT.getPerTwo, TEXT.getPerThree, TEXT.getBothFour, TEXT.getBothFive] : [TEXT.getEssOne, TEXT.getEssTwo, TEXT.getEssThree, TEXT.getBothFour, TEXT.getBothFive]));
@@ -784,11 +788,12 @@ export const WS_JS = `
   // The two cards' parts, each looked up by its own fixed id.
   function auditParts(site) {
     return site
-      ? { site: true, filter: $("site-audit-filter"), exportBtn: $("site-audit-export"), message: $("site-audit-message"), table: $("site-audit-table"), rows: $("site-audit-rows"), empty: $("site-audit-empty"), more: $("site-audit-more"), keep: $("site-audit-keep") }
-      : { site: false, filter: $("audit-filter"), exportBtn: $("audit-export"), message: $("audit-message"), table: $("audit-table"), rows: $("audit-rows"), empty: $("audit-empty"), more: $("audit-more"), keep: $("audit-keep") };
+      ? { site: true, filter: $("site-audit-filter"), exportBtn: $("site-audit-export"), message: $("site-audit-message"), table: $("site-audit-table"), rows: $("site-audit-rows"), empty: $("site-audit-empty"), more: $("site-audit-more"), keep: $("site-audit-keep"), csvMore: $("site-audit-csv-more"), csvNext: $("site-audit-csv-next") }
+      : { site: false, filter: $("audit-filter"), exportBtn: $("audit-export"), message: $("audit-message"), table: $("audit-table"), rows: $("audit-rows"), empty: $("audit-empty"), more: $("audit-more"), keep: $("audit-keep"), csvMore: $("audit-csv-more"), csvNext: $("audit-csv-next") };
   }
   // What each card shows: its workspace (null: the whole site), the cursor of its next page, and a token so an old answer is dropped.
-  var auditState = { site: { ws: null, next: null, token: 0, shown: 0 }, ws: { ws: null, next: null, token: 0, shown: 0 } };
+  // csv: where the CSV file's next part starts after the first (the server's csv_next of the first page); part: the next part to offer.
+  var auditState = { site: { ws: null, next: null, token: 0, shown: 0, csv: null, part: null }, ws: { ws: null, next: null, token: 0, shown: 0, csv: null, part: null } };
   function auditStateOf(parts) { return parts.site ? auditState.site : auditState.ws; }
 
   function auditQuery(parts, before) {
@@ -861,6 +866,8 @@ export const WS_JS = `
     auditCell(tr, "When", "joined").textContent = typeof r.at === "number" ? auditWhen(r.at) : "";
     var who = auditCell(tr, "Who", "");
     who.appendChild(el("span", "name", auditWho(r)));
+    // A deleted account: the username the row recorded for it (its actor), then its id.
+    if (r.who !== null && typeof r.who === "object" && r.who.kind === "deleted" && typeof r.who.username === "string" && r.who.username !== "") who.appendChild(el("span", "name", r.who.username));
     if (r.who !== null && typeof r.who === "object" && r.who.kind === "deleted" && typeof r.user_id === "string") who.appendChild(el("span", "rec", r.user_id));
     var what = auditCell(tr, "What", "");
     what.appendChild(el("span", "", auditWhat(r.event)));
@@ -883,6 +890,9 @@ export const WS_JS = `
       parts.table.hidden = true;
       parts.empty.hidden = true;
       parts.more.hidden = true;
+      parts.csvMore.hidden = true;
+      st.csv = null;
+      st.part = null;
     }
     sayIn(parts.message, "");
     parts.more.disabled = true;
@@ -895,6 +905,7 @@ export const WS_JS = `
       keepSentence(parts, data.keep);
       data.rows.forEach(function (r) { if (r !== null && typeof r === "object") parts.rows.appendChild(auditRow(r)); });
       st.next = typeof data.next === "string" && AUDIT_CURSOR.test(data.next) ? data.next : null;
+      if (more !== true) st.csv = typeof data.csv_next === "string" && AUDIT_CURSOR.test(data.csv_next) ? data.csv_next : null;
       st.shown = (more === true ? st.shown : 0) + data.rows.length;
       var any = st.shown > 0;
       parts.table.hidden = !any;
@@ -929,7 +940,34 @@ export const WS_JS = `
     parts.filter.addEventListener("change", function () { loadAudit(parts, false); });
     parts.more.addEventListener("click", function () { if (!parts.more.disabled) loadAudit(parts, true); });
     // The file of what the card shows (the newest rows of its filter, at most the server's cap), as a plain download.
-    parts.exportBtn.addEventListener("click", function () { Dash.saveFile(AUDIT + ".csv" + auditQuery(parts, null)); });
+    // A file the server's cap cut short says so at its end, and the card offers the next part from where it stopped.
+    parts.exportBtn.addEventListener("click", function () {
+      var st = auditStateOf(parts);
+      Dash.saveFile(AUDIT + ".csv" + auditQuery(parts, null));
+      st.part = st.csv;
+      parts.csvMore.hidden = st.part === null;
+    });
+    parts.csvNext.addEventListener("click", function () {
+      var st = auditStateOf(parts);
+      var from = st.part;
+      if (from === null || parts.csvNext.disabled) return;
+      Dash.saveFile(AUDIT + ".csv" + auditQuery(parts, from));
+      // Where the part after this one starts: the server's csv_next for a read from the same place.
+      parts.csvNext.disabled = true;
+      var token = st.token;
+      Dash.api("GET", AUDIT + auditQuery(parts, from)).then(function (res) {
+        parts.csvNext.disabled = false;
+        if (res.status === 401) { Dash.signedOut(); return; }
+        if (token !== st.token) return;
+        var data = res.status === 200 && res.data !== null && typeof res.data === "object" ? res.data : null;
+        if (data === null) { sayIn(parts.message, Dash.failure(res)); return; }
+        st.part = typeof data.csv_next === "string" && AUDIT_CURSOR.test(data.csv_next) ? data.csv_next : null;
+        parts.csvMore.hidden = st.part === null;
+      }, function () {
+        parts.csvNext.disabled = false;
+        sayIn(parts.message, Dash.TEXT.failed);
+      });
+    });
     noRepeat(parts.more);
     noRepeat(parts.exportBtn);
   }

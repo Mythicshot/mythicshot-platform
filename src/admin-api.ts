@@ -288,10 +288,16 @@ export function adminRoutes(app: Hono, deps: Deps): void {
     // A workspace deleted between the read below and the batch (src/account-removal.ts) is
     // not updated, and then the audit row, which guards the batch, fails it too: the next
     // try reads no workspace and answers 404, so no change that never happened is recorded.
+    let changed = true;
     for (let attempt = 1; ; attempt++) {
       const found = await deps.db.first<{ own: number | null }>("SELECT storage_allowance_bytes AS own FROM workspace WHERE id = ?", [id]);
       if (found === null) return notFound();
       const old = found.own;
+      // The number it has already: nothing is written and no row recorded, as the other edits (rework B5).
+      if (old === wanted) {
+        changed = false;
+        break;
+      }
       try {
         // The write takes effect only while the workspace still has the number just read,
         // so the audit row's old number is the one replaced. Otherwise the name is set to
@@ -313,7 +319,7 @@ export function adminRoutes(app: Hono, deps: Deps): void {
     const u = await usageOf(deps, id);
     // A new allowance can cross a line of the low storage mail either way: that workspace's own
     // account is mailed, or its mails armed again, after the answer.
-    storageMailSoon(deps, id);
-    return json(200, { workspace_id: id, allowance_bytes: u.allowance, storage_allowance_bytes: wanted, used_bytes: u.used, over: u.over });
+    if (changed) storageMailSoon(deps, id);
+    return json(200, { workspace_id: id, allowance_bytes: u.allowance, storage_allowance_bytes: wanted, used_bytes: u.used, over: u.over, changed });
   });
 }

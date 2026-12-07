@@ -46,11 +46,11 @@ import {
 import { apiError, json, readCapped } from "./http.ts";
 import { NO_MAIL, usernameChangedMail, workspaceRenamedMail } from "./mail.ts";
 import { deferOf, isNotNullViolation, isUniqueViolation, mailOf, type Deps } from "./ports.ts";
-import { startOfUtcDay } from "./removal-rules.ts";
+import { ONE_ACCOUNT_SQL, clockOf, startOfUtcDay } from "./removal-rules.ts";
 import { MAIL_REASONS, afterTheAnswer } from "./signin.ts";
 import { usageOf } from "./usage.ts";
 import { isPlainUsernameTaken, parseUsernameForAdmin } from "./usernames.ts";
-import { parseWorkspaceName } from "./workspace-name.ts";
+import { parseWorkspaceName, workspaceNameForRecord } from "./workspace-name.ts";
 
 const WORKSPACE_ID = /^ws_[0-9a-f]{24}$/;
 const USER_ID = /^usr_[0-9a-f]{24}$/;
@@ -304,8 +304,9 @@ function planAskOf(body: Record<string, unknown> | null, now: number): PlanAsk |
   const plan = body.plan;
   if (plan !== null && !(GRANTED_PLANS as readonly unknown[]).includes(plan)) return "bad_request";
   if (body.until === null) return { plan: plan as GrantedPlan | null, until: null };
-  if (plan === null) return "bad_request";
-  const until = grantEndOf(body.until as string, now);
+  // Anything but a day's text or null is the body's shape (bad_request), as the API's description says.
+  if (plan === null || typeof body.until !== "string") return "bad_request";
+  const until = grantEndOf(body.until, now);
   return until === null ? "bad_until" : { plan: plan as GrantedPlan, until };
 }
 
@@ -384,24 +385,28 @@ function mailSoon(deps: Deps, kind: "workspace_renamed_notice" | "username_chang
   );
 }
 
-export type RenameRefusal = "not_found" | "bad_name" | "removal_in_progress";
+export type RenameRefusal = "not_found" | "bad_workspace_name" | "removal_in_progress";
 
 /** Renames a workspace: the name and the one `workspace_renamed` row (before and after), then a mail to its holder. */
 export async function renameWorkspace(deps: Deps, id: string, wanted: unknown, actor: Actor): Promise<{ ok: true; name: string; changed: boolean } | { ok: false; refusal: RenameRefusal }> {
   if (!WORKSPACE_ID.test(id)) return { ok: false, refusal: "not_found" };
   const name = parseWorkspaceName(wanted);
-  if (name === null || !auditableName("workspace", name)) return { ok: false, refusal: "bad_name" };
+  if (name === null || !auditableName("workspace", name)) return { ok: false, refusal: "bad_workspace_name" };
   for (let attempt = 1; ; attempt++) {
     const row = await deps.db.first<{ name: string; removing: number }>("SELECT name, EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id) AS removing FROM workspace WHERE id = ?", [id]);
     if (row === null) return { ok: false, refusal: "not_found" };
     if (row.removing === 1) return { ok: false, refusal: "removal_in_progress" };
     if (row.name === name) return { ok: true, name, changed: false };
-    // A name stored before this rule (another build) that the audit cannot hold is recorded as it is made now: refused, never half-recorded.
-    if (!auditableName("workspace", row.name)) return { ok: false, refusal: "bad_name" };
+    // An old name never blocks a rename (rework B9). One the record cannot hold as it is (stored by an
+    // older build, or before a character joined the hidden ones) is recorded with its hidden characters
+    // taken out, and `before_cleaned` 1 says so; nothing left of it is recorded as null.
+    const kept = workspaceNameForRecord(row.name);
+    const before = kept !== null && auditableName("workspace", kept) ? kept : null;
+    const cleaned = before !== row.name;
     try {
       await deps.db.batch([
         { sql: "UPDATE workspace SET name = ? WHERE id = ? AND name = ? AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = workspace.id)", params: [name, id, row.name] },
-        auditStatement(deps, { event: "workspace_renamed", userId: actor.id, workspaceId: id, subject: id, detail: { before: row.name, after: name, ...actorDetail(actor, "workspace_renamed") } }, { onlyAfterOneChange: true }),
+        auditStatement(deps, { event: "workspace_renamed", userId: actor.id, workspaceId: id, subject: id, detail: { before, ...(cleaned ? { before_cleaned: 1 } : {}), after: name, ...actorDetail(actor, "workspace_renamed") } }, { onlyAfterOneChange: true }),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err) || attempt >= SET_TRIES) throw err;
@@ -470,10 +475,12 @@ function adminIdOf(auth: { session?: { userId: string } }): string | null {
 
 /** One workspace for its page on the Admin page: the account, the plan line, the numbers, the connected computers. Never its content. */
 async function workspaceView(deps: Deps, id: string) {
-  const row = await deps.db.first<{ name: string; created_at: number; user_id: string | null; username: string | null; email: string | null; status: string | null; is_admin: number | null; joined: number | null; own: number | null; connections: number; deleting: number }>(
+  const row = await deps.db.first<{ name: string; created_at: number; user_id: string | null; username: string | null; email: string | null; status: string | null; is_admin: number | null; joined: number | null; own: number | null; connections: number; deleting: number; site: number; shared: number }>(
     `SELECT w.name, w.created_at, u.id AS user_id, u.username, u.email, u.status, u.is_admin, u.created_at AS joined, w.storage_allowance_bytes AS own,
             (SELECT count(*) FROM api_token k WHERE k.workspace_id = w.id AND k.revoked_at IS NULL) AS connections,
-            EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = w.id) AS deleting
+            EXISTS (SELECT 1 FROM account_removal r WHERE r.workspace_id = w.id) AS deleting,
+            EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = w.id) AS site,
+            CASE WHEN ${ONE_ACCOUNT_SQL("w.id")} THEN 0 ELSE 1 END AS shared
        FROM workspace w
        LEFT JOIN user u ON u.id = (SELECT m.user_id FROM membership m WHERE m.workspace_id = w.id ORDER BY m.created_at, m.user_id LIMIT 1)
       WHERE w.id = ?`,
@@ -494,8 +501,24 @@ async function workspaceView(deps: Deps, id: string) {
     storage_allowance_bytes: row.own,
     over: u.over,
     connections: row.connections,
-    ...(billing && plan !== undefined ? { plan: planLineOf(plan, deps.now()) } : {}),
+    ...(billing && plan !== undefined ? { plan: planLineOf(plan, deps.now()), take_back: takeBackOf(plan, row.site === 1, row.shared === 1, deps.now()) } : {}),
   };
+}
+
+/** What taking a plan given for free back now leads to (the Edit card's confirmation), by the server's own rules. */
+export type TakeBack = { state: PlanLine["state"]; links_down_at: number | null; removal_day: number | null };
+
+/**
+ * What the workspace would be if its free plan were taken back now, as setGrant takes it back (its end
+ * set to now), or null when it has none that lasts: its standing (planLineOf), and the clock it would
+ * be on (clockOf, with the site's own workspace and one with more accounts on none), with when its
+ * links come down and its removal day. An exempt workspace, or one on no clock, has both null.
+ */
+export function takeBackOf(row: BillingRow, site: boolean, shared: boolean, now: number): TakeBack | null {
+  if (!grantActive(row, now)) return null;
+  const after: BillingRow = { ...row, granted_until: now };
+  const clock = clockOf(after, site, now, shared);
+  return { state: planLineOf(after, now).state, links_down_at: clock?.linksDownAt ?? null, removal_day: clock?.removalDay ?? null };
 }
 
 const NAME_BODY = 'the body must be JSON such as {"name": "Acme"}, with nothing else in it';
@@ -525,7 +548,7 @@ export function adminEditRoutes(app: Hono, deps: Deps): void {
     const id = c.req.param("id");
     if (!WORKSPACE_ID.test(id)) return notFound();
     const done = await renameWorkspace(deps, id, body.name, await actorOf(deps, adminId));
-    if (!done.ok) return done.refusal === "not_found" ? notFound() : done.refusal === "bad_name" ? apiError(400, "bad_name", BAD_NAME) : removalInProgress();
+    if (!done.ok) return done.refusal === "not_found" ? notFound() : done.refusal === "bad_workspace_name" ? apiError(400, "bad_workspace_name", BAD_NAME) : removalInProgress();
     return json(200, { workspace_id: id, workspace_name: done.name, changed: done.changed });
   });
 

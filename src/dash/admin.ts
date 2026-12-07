@@ -547,6 +547,13 @@ ${SIZE_JS}
 
   // The summary and the pages of the list shown so far (at least one), read again once any
   // list request running has ended. Resolves as readNow does.
+  // After a change of the admin's: the list read again, and the site's audit record too, so the change's own row shows (rework B11).
+  function readAfterChange() {
+    var listed = read();
+    loadAudit(auditParts(true), false);
+    return listed;
+  }
+
   function read() {
     var before = listing === null ? Promise.resolve() : listing.then(null, function () {});
     return track(before.then(function () { return readNow(Math.max(1, pages)); }));
@@ -993,7 +1000,7 @@ ${SIZE_JS}
       if (res.status !== 200) return failed(Dash.failure(res));
       busy(false);
       question.close(true);
-      return read().then(function (r) {
+      return readAfterChange().then(function (r) {
         if (r === false) return;
         // The allowance is set; when the list cannot be read again, the page says so and keeps what it shows.
         say(r === true ? "" : TEXT.notReloaded);
@@ -1333,7 +1340,7 @@ ${SIZE_JS}
     function settle(res) {
       if (res !== null && res.status === 401) { Dash.signedOut(); return; }
       // However it ended, the list is read again; with no answer, the row's status decides.
-      return read().then(function (r) {
+      return readAfterChange().then(function (r) {
         if (r === false) return;
         var now = r === true ? accountById(d.id) : null;
         var done = res !== null && res.status === 204;
@@ -1367,7 +1374,7 @@ ${SIZE_JS}
     busyButton(btn, true, TEXT.enabling);
     function settle(res) {
       if (res !== null && res.status === 401) { Dash.signedOut(); return; }
-      return read().then(function (r) {
+      return readAfterChange().then(function (r) {
         busyButton(moreOf[ws] === btn ? btn : null, false);
         setWorking(false);
         if (r === false) return;
@@ -1540,7 +1547,7 @@ ${SIZE_JS}
     // so, or when the list no longer holds it (after a 404 or a lost answer). tooLong: the
     // loop reached its call limit, which has a sentence of its own.
     function finish(res, deleted, tooLong) {
-      return read().then(function (got) {
+      return readAfterChange().then(function (got) {
         if (got === false || gone) return;
         var now = got === true ? accountById(r.id) : null;
         var deletedNow = deleted || (got === true && now === null && (res === null || res.status === 404 || res.status === 500));

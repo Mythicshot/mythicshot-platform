@@ -22,7 +22,8 @@ import { FakeMailer } from "./fake-mail.ts";
 const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations/", import.meta.url));
 const ACCOUNTS_MIGRATION = "0008_accounts.sql";
 // 0044 (open sign-up) guards the username column that 0008 adds, 0046 adds a column to its session table, and 0047 one to account_removal (0013), so a database before accounts cannot have any of them.
-const NEEDS_ACCOUNTS = ["0025_token_account.sql", "0044_open_signup.sql", "0046_first_landing.sql", "0047_content_removed.sql"];
+// 0050 indexes the audit record (its workspace, subject and event filters), which the accounts migration makes.
+const NEEDS_ACCOUNTS = ["0025_token_account.sql", "0044_open_signup.sql", "0046_first_landing.sql", "0047_content_removed.sql", "0050_granted_plan.sql"];
 const SETUP_CODE = "made-up-setup-code-0123456789abcdef";
 const SMTP_PASSWORD = "pw-S3cret/with+chars=";
 const TWO = { TOURS_HOST: "tours.example.com", APP_HOST: "app.example.com" };
@@ -639,8 +640,8 @@ describe("the server command", () => {
 
     // With it: one mail, to that address, saying only that it is a test.
     const sent = await run({ ...TWO, ...SMTP }, ["mail-check", "--send-to", "Ada@Example.com"], opts);
-    // No data folder here, so there is no audit record to write to (test/audit-view.test.ts has the row of a site that has one).
-    expect(sent.lines).toEqual(["Mail is set to SMTP: host, port, user, password and sender are set.", "A test mail was handed to the mail server for ada@example.com."]);
+    // No data folder here, so there is no audit record to write to, and the command says so (rework B7; test/audit-view.test.ts has the row of a site that has one).
+    expect(sent.lines).toEqual(["Mail is set to SMTP: host, port, user, password and sender are set.", "A test mail was handed to the mail server for ada@example.com.", "This was not written to the audit record: the site's database could not be written."]);
     expect(sent.code).toBe(0);
     expect(mailer.sent).toEqual([{ to: "ada@example.com", subject: "Test mail from app.example.com", text: "This is a test mail from the site at app.example.com. Nothing needs to be done.\n" }]);
     expect(madeWith).toMatchObject({ host: "mail.example.com", port: 465, from: "no-reply@example.com" });

@@ -61,7 +61,7 @@ import { PRUNE_ROWS, pruneItemDeletions } from "../deletion-notice.ts";
 import type { Mailer } from "../mail.ts";
 import { recordingMailer } from "../mail-record.ts";
 import { monitorLines, runMonitor, underRunLock } from "../monitor.ts";
-import { forgetSafetyCopy } from "../monitor-checks.ts";
+import { forgetSafetyCopyStatement } from "../monitor-checks.ts";
 import type { Config, Deps, FileStore } from "../ports.ts";
 import { fullDate, removalSwitchedOn } from "../removal-rules.ts";
 import { grantEndOf, setGrant } from "../admin-edit.ts";
@@ -672,15 +672,18 @@ function auditLine(row: AuditRow): string {
 /**
  * Writes one audit row for a server command that changed something outside the database (r2-check,
  * files-copy, mail-check --send-to), under the operator's fixed id, in the site's database. Without
- * a data folder or a database in it there is no audit record to write to yet (a site never started,
- * or these commands run before the setup), and nothing is said. A database that is not migrated, or a
- * write that fails, says the one line that it was not recorded: the command's own work is done and
- * stays done.
+ * a data folder or a database in it (a site never started, or these commands run before the setup), a
+ * database that is not migrated, or a write that fails, it says the one line that it was not recorded:
+ * the command's own work is done and stays done. Exported for its test.
  */
-async function recordServerRow(env: NodeJS.ProcessEnv, config: Config | null, entry: AuditEntry, out: (line: string) => void): Promise<void> {
+export async function recordServerRow(env: NodeJS.ProcessEnv, config: Config | null, entry: AuditEntry, out: (line: string) => void): Promise<void> {
   const dir = env.DATA_DIR;
   const dbPath = typeof dir === "string" && dir !== "" ? join(dir, "db.sqlite") : null;
-  if (dbPath === null || !existsSync(dbPath)) return;
+  // No database to write to (DATA_DIR unset, or no db.sqlite in it) while the command acted outside: said, never silent (rework B7).
+  if (dbPath === null || !existsSync(dbPath)) {
+    out(SAID.notRecorded);
+    return;
+  }
   let db: NodeDb | null = null;
   try {
     db = new NodeDb(dbPath);
@@ -846,14 +849,14 @@ async function runAdminCommand(argv: string[], env: NodeJS.ProcessEnv, out: (lin
         return 1;
       }
       if (parsed.kind === "monitor-forget") {
-        // Under the run lock, so a run going on cannot write back what is forgotten.
+        // Under the run lock, so a run going on cannot write back what is forgotten; the delete and its
+        // row under the operator's fixed id are one batch (rework B6): neither lands without the other.
         const open = db;
-        if ((await underRunLock({ db: open }, (opts.now ?? Date.now)(), () => forgetSafetyCopy(open))) === null) {
+        const forget = () => open.batch([forgetSafetyCopyStatement(), auditStatement(deps, { event: "safety_copy_forgotten", userId: OPERATOR_ACTOR, detail: { by: "cli" } })]).then(() => true);
+        if ((await underRunLock({ db: open }, (opts.now ?? Date.now)(), forget)) === null) {
           out("The monitor is running just now. Nothing was changed; run this again in a minute.");
           return 1;
         }
-        // Recorded under the operator's fixed id, after the notes are gone.
-        await open.batch([auditStatement(deps, { event: "safety_copy_forgotten", userId: OPERATOR_ACTOR, detail: { by: "cli" } })]);
         out("The monitor forgot the safety copy: it says \"not set up\" for it until a status file or its install marker is seen again.");
         return 0;
       }

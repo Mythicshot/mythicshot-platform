@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { ADMIN_EVENTS, ACTOR_EVENTS, auditStatement } from "../src/audit.ts";
-import { AUDIT_CSV_ROWS, AUDIT_PAGE, CSV_HEADER, csvCell, decodeAuditCursor, encodeAuditCursor, forTerminalLine, shownId } from "../src/audit-view.ts";
+import { AUDIT_CSV_ROWS, AUDIT_PAGE, CSV_HEADER, CSV_MORE_LINE, auditPageSql, csvCell, decodeAuditCursor, encodeAuditCursor, forTerminalLine, shownId } from "../src/audit-view.ts";
 import { DEFAULT_ADMIN_KEEP_DAYS, adminKeepDaysSetting, auditTrim, auditTrimLines } from "../src/audit-trim.ts";
 import { auditTrimCounts } from "../src/job-counts.ts";
 import { HOST_RULES } from "../src/host-gate.ts";
@@ -206,6 +206,34 @@ describe("the viewer's read", () => {
     expect(ats).toEqual([...ats].sort((x, y) => y - x));
   });
 
+  it("who acted is the row's own account first: a detail's by never turns a recorded admin into the server, in the viewer and the CSV file", SLOW, async () => {
+    const s = await site();
+    const SERVER = "usr_000000000000000000000000";
+    const rowsOf = [
+      // The admin's undo of the sweep's removal: by billing_sweep, recorded under the admin.
+      { event: "account_removal_undone", userId: s.admin.userId, detail: { by: "billing_sweep", actor: "mara", username: "wren" }, want: { kind: "account", username: "mara", admin: true } },
+      // The sweep's own disable (no account) and its enable at the end of a content removal (the server's id).
+      { event: "account_disabled", userId: null, detail: { by: "billing_sweep" }, want: { kind: "server", username: null, admin: false } },
+      { event: "account_enabled", userId: SERVER, detail: { by: "billing_sweep" }, want: { kind: "server", username: null, admin: false } },
+      // The server operator's edit through the command: by cli, under the operator's id.
+      { event: "plan_granted", userId: SERVER, detail: { by: "cli", actor: null, plan: "essentials" }, want: { kind: "server", username: null, admin: false } },
+      // An admin's disable from the page: no by at all.
+      { event: "account_disabled", userId: s.admin.userId, detail: { actor: "mara", username: "wren" }, want: { kind: "account", username: "mara", admin: true } },
+      // A row a member wrote, with a by of its own, stays the member's.
+      { event: "signin", userId: s.b.userId, detail: { by: "cli" }, want: { kind: "account", username: "wren", admin: false } },
+    ];
+    for (const [i, r] of rowsOf.entries()) {
+      s.at(T0 + 10 + i);
+      await s.deps.db.batch([auditStatement(s.deps, { event: r.event as Parameters<typeof auditStatement>[1]["event"], userId: r.userId ?? undefined, workspaceId: s.b.workspaceId, subject: s.b.userId, detail: r.detail as unknown as Record<string, string | number | null> })]);
+    }
+    const got = (await read(s, `?kind=all&workspace=${s.b.workspaceId}`)).rows.filter((x) => (x.at as number) >= T0 + 10).reverse();
+    expect(got.map((x) => [x.event, x.who])).toEqual(rowsOf.map((r) => [r.event, r.want]));
+    // The CSV file's who and who_is_admin columns say the same.
+    const csv = (await asAdmin(s, "GET", `/api/v1/admin/audit.csv?kind=all&workspace=${s.b.workspaceId}`)).text.split("\r\n").filter((l) => l.includes("account_removal_undone"));
+    expect(csv).toHaveLength(1);
+    expect(csv[0]).toContain(`"account","mara","yes"`);
+  });
+
   it("an id of something inside a workspace is shown as its kind alone; accounts and workspaces whole", () => {
     expect(shownId("tour_0123456789abcdef01234567")).toBe("tour_");
     expect(shownId("ses_0123456789abcdef01234567")).toBe("ses_");
@@ -247,6 +275,54 @@ describe("the CSV file and the terminal", () => {
     expect(lines[1]).toContain(`"{""before"":""Account"",""after"":""=HYPERLINK(\\""x\\"")"",""actor"":""mara""}"`);
     expect(file.headers.get("x-next-cursor")).toBeNull();
     expect(AUDIT_CSV_ROWS).toBe(10_000);
+  });
+
+  it("a file the cap cuts short says so on its last line, and the read gives where the next part starts, so every row can be fetched in parts", SLOW, async () => {
+    const s = await site();
+    const n = AUDIT_CSV_ROWS + 5;
+    const ws = s.a.workspaceId;
+    for (let i = 0; i < n; i += 500) {
+      await s.deps.db.batch(
+        Array.from({ length: Math.min(500, n - i) }, (_, k) => ({
+          sql: "INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, ?, 'signin', ?, ?, NULL, NULL)",
+          params: [`aud_${(i + k).toString(16).padStart(24, "0")}`, T0 - n + i + k, s.a.userId, ws],
+        })),
+      );
+    }
+    const first = await asAdmin(s, "GET", `/api/v1/admin/audit.csv?kind=all&workspace=${ws}`);
+    const lines = first.text.split("\r\n").filter((l) => l !== "");
+    // The header, the cap's rows, then the line that says older entries are left.
+    expect(lines.length).toBe(1 + AUDIT_CSV_ROWS + 1);
+    expect(lines.at(-1)).toBe(CSV_MORE_LINE);
+    const cursor = first.headers.get("x-next-cursor");
+    expect(cursor).not.toBeNull();
+    // The page's read says the same cursor, without reading the file.
+    const page = (await read(s, `?kind=all&workspace=${ws}`)) as unknown as Json;
+    expect(page.csv_next).toBe(cursor);
+    const second = await asAdmin(s, "GET", `/api/v1/admin/audit.csv?kind=all&workspace=${ws}&before=${cursor}`);
+    const rest = second.text.split("\r\n").filter((l) => l !== "");
+    expect(rest.at(-1)).not.toBe(CSV_MORE_LINE);
+    expect(second.headers.get("x-next-cursor")).toBeNull();
+    expect(((await read(s, `?kind=all&workspace=${ws}&before=${cursor}`)) as unknown as Json).csv_next).toBeNull();
+    // Every row once: the two parts hold all of the workspace's rows.
+    const total = (await s.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM audit WHERE workspace_id = ? OR subject = ?", [ws, ws]))!.n;
+    expect(AUDIT_CSV_ROWS + rest.length - 1).toBe(total);
+  });
+
+  it("the filters' reads use migration 0050's indexes: one workspace's rows and the admin actions", SLOW, async () => {
+    const s = await site();
+    const planOf = async (ask: Parameters<typeof auditPageSql>[0]) => {
+      const q = auditPageSql(ask);
+      return (await s.deps.db.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${q.sql}`, q.params)).map((r) => r.detail).join(" | ");
+    };
+    const ws = await planOf({ workspace: s.a.workspaceId, kind: "all", before: null, limit: 50 });
+    expect(ws).toContain("audit_workspace_at");
+    expect(ws).toContain("audit_subject_at");
+    expect(ws).not.toMatch(/SCAN a\b(?! USING)/);
+    const admin = await planOf({ workspace: null, kind: "admin", before: null, limit: 50 });
+    expect(admin).toContain("audit_event_at");
+    expect(admin).not.toMatch(/SCAN a\b(?! USING)/);
+    console.log(`query plans (${typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers" ? "D1" : "SQLite"}):\n  workspace: ${ws}\n  admin: ${admin}`);
   });
 
   it("a line for a terminal holds no control, line separator or direction character", () => {
@@ -293,7 +369,7 @@ describe("the retention of admin rows", () => {
     expect([adminKeepDaysSetting(""), adminKeepDaysSetting("  "), adminKeepDaysSetting("3650"), adminKeepDaysSetting("29"), adminKeepDaysSetting(1000)]).toEqual([DEFAULT_ADMIN_KEEP_DAYS, DEFAULT_ADMIN_KEEP_DAYS, 3650, null, 1000]);
   });
 
-  it("the record's read says how long rows are kept as the trim's last run says: null when it never ran, was off or could not use a setting; its periods when it could delete; a trial or dry run says nothing", SLOW, async () => {
+  it("the record's read says how long rows are kept as the trim's last run says: null only while no row was ever deleted; its periods when it could delete; both null once rows were deleted and it is off; a trial or dry run says nothing", SLOW, async () => {
     const s = await site();
     expect(((await read(s, "")) as unknown as Json).keep).toBeNull();
     let n = 0;
@@ -310,8 +386,11 @@ describe("the retention of admin rows", () => {
     await ran({ would_remove: 9 }, "trial", "trial");
     await ran({ removed: 0, would_remove: 9, off: 0, refused: 0, more: 0 }, "ok", "manual");
     expect(await keep()).toEqual({ keep_days: 365, admin_keep_days: 2555 });
+    // Off or unusable after a run that deleted rows: never "none are deleted" (B1), only the first sentence.
     await ran({ bad_admin_setting: 1 });
-    expect(await keep()).toBeNull();
+    expect(await keep()).toEqual({ keep_days: null, admin_keep_days: null });
+    await ran({ off: 1, would_remove: 3 });
+    expect(await keep()).toEqual({ keep_days: null, admin_keep_days: null });
     // A run recorded before the trim counted its days, which deleted: on, the periods not known.
     await ran({ removed: 4, would_remove: 0, off: 0, refused: 0, more: 0 });
     expect(await keep()).toEqual({ keep_days: null, admin_keep_days: null });
@@ -322,5 +401,72 @@ describe("the retention of admin rows", () => {
 
   it("the admin actions are the events the admin and the server operator write: each actor event is one", () => {
     for (const e of ACTOR_EVENTS) expect(ADMIN_EVENTS as readonly string[], e).toContain(e);
+  });
+});
+
+describe("rework round 1: the edits' rows and refusals", () => {
+  it("B5: PATCH with the allowance the workspace has already writes nothing and no row, and answers changed false", SLOW, async () => {
+    const s = await site();
+    const path = `/api/v1/admin/workspaces/${s.b.workspaceId}`;
+    const first = await asAdmin(s, "PATCH", path, { storage_allowance_bytes: 1_000_000 });
+    expect([first.status, first.json.changed]).toEqual([200, true]);
+    expect(await countOf(s.deps, "allowance_set")).toBe(1);
+    const again = await asAdmin(s, "PATCH", path, { storage_allowance_bytes: 1_000_000 });
+    expect([again.status, again.json.changed, again.json.storage_allowance_bytes]).toEqual([200, false, 1_000_000]);
+    expect(await countOf(s.deps, "allowance_set")).toBe(1);
+    // Null on a workspace with none set is unchanged too.
+    expect((await asAdmin(s, "PATCH", `/api/v1/admin/workspaces/${s.a.workspaceId}`, { storage_allowance_bytes: null })).json.changed).toBe(false);
+    expect(await countOf(s.deps, "allowance_set")).toBe(1);
+  });
+
+  it("B9: an old name the rule refuses never blocks a rename; it is recorded with its hidden characters taken out, and before_cleaned says so", SLOW, async () => {
+    const s = await site();
+    const rows = async () => (await read(s, `?workspace=${s.a.workspaceId}`)).rows.filter((x) => x.event === "workspace_renamed").map((x) => JSON.parse(x.detail as string) as Json);
+    // Stored by an older build: a bidi override inside, and a soft hyphen (hidden since this round).
+    await s.deps.db.run("UPDATE workspace SET name = ? WHERE id = ?", ["Har\u202ebor\u00ad Studio", s.a.workspaceId]);
+    const r = await asAdmin(s, "PUT", `/api/v1/admin/workspaces/${s.a.workspaceId}/name`, { name: "Harbor" });
+    expect([r.status, r.json.workspace_name]).toEqual([200, "Harbor"]);
+    expect(await rows()).toEqual([{ before: "Harbor Studio", before_cleaned: 1, after: "Harbor", actor: "mara" }]);
+    // Nothing left once the hidden characters are out: recorded as null.
+    await s.deps.db.run("UPDATE workspace SET name = ? WHERE id = ?", ["\u200b\u200b", s.a.workspaceId]);
+    expect((await asAdmin(s, "PUT", `/api/v1/admin/workspaces/${s.a.workspaceId}/name`, { name: "Quay" })).status).toBe(200);
+    expect((await rows()).find((x) => x.after === "Quay")).toEqual({ before: null, before_cleaned: 1, after: "Quay", actor: "mara" });
+    // A name the rule takes is recorded as it is, with no mark.
+    expect((await asAdmin(s, "PUT", `/api/v1/admin/workspaces/${s.a.workspaceId}/name`, { name: "Pier" })).status).toBe(200);
+    expect((await rows()).find((x) => x.after === "Pier")).toEqual({ before: "Quay", after: "Pier", actor: "mara" });
+  });
+
+  it("B10: the name rule refuses the Arabic letter mark, the word joiner and invisible operators, the soft hyphen, variation selectors and a lone surrogate; the audit's after is what is stored", SLOW, async () => {
+    const s = await site();
+    const path = `/api/v1/admin/workspaces/${s.a.workspaceId}/name`;
+    for (const c of ["\u061c", "\u2060", "\u2061", "\u2062", "\u2063", "\u2064", "\u00ad", "\ufe0f", "\ufe00", "\udb40\udd00", "\ud800", "\udc00"]) {
+      const r = await asAdmin(s, "PUT", path, { name: `Har${c}bor` });
+      expect([r.status, r.json.error], c.codePointAt(0)!.toString(16)).toEqual([400, "bad_workspace_name"]);
+    }
+    // A body with the escape for a lone surrogate, as a client would send it: refused, nothing stored, no row.
+    const h = (await sessionOf(s.deps, s.admin.userId)).headers;
+    const raw = await send(s.deps, "PUT", path, { headers: { ...h, "content-type": "application/json" }, body: '{"name": "Har\\ud800bor"}' });
+    expect([raw.status, raw.json.error]).toEqual([400, "bad_workspace_name"]);
+    expect(await countOf(s.deps, "workspace_renamed")).toBe(0);
+    // A real character outside the first plane (a pair of surrogates) is text, and recorded as stored.
+    const ok = await asAdmin(s, "PUT", path, { name: "Harbor \ud83d\udea2" });
+    expect(ok.status).toBe(200);
+    const stored = (await s.deps.db.first<{ name: string }>("SELECT name FROM workspace WHERE id = ?", [s.a.workspaceId]))!.name;
+    const row = (await read(s, `?workspace=${s.a.workspaceId}`)).rows.find((x) => x.event === "workspace_renamed")!;
+    expect(JSON.parse(row.detail as string).after).toBe(stored);
+  });
+
+  it("B8: the codes say what is true: the rename's own code, the plan's until of another type is the body's shape", SLOW, async () => {
+    const s = await site();
+    const long = await asAdmin(s, "PUT", `/api/v1/admin/workspaces/${s.a.workspaceId}/name`, { name: "x".repeat(81) });
+    expect([long.status, long.json.error]).toEqual([400, "bad_workspace_name"]);
+    for (const until of [5, true, {}, []]) {
+      const r = await asAdmin(s, "PUT", `/api/v1/admin/workspaces/${s.b.workspaceId}/plan`, { plan: "essentials", until });
+      expect([r.status, r.json.error], JSON.stringify(until)).toEqual([400, "bad_request"]);
+    }
+    const day = await asAdmin(s, "PUT", `/api/v1/admin/workspaces/${s.b.workspaceId}/plan`, { plan: "essentials", until: "2020-01-01" });
+    expect([day.status, day.json.error]).toEqual([400, "bad_until"]);
+    // A token's name keeps its own code and meaning.
+    expect((await send(s.deps, "POST", "/api/v1/tokens", { token: s.a.token, headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "" }) })).json.error).not.toBe("bad_workspace_name");
   });
 });

@@ -1415,8 +1415,15 @@ function schemas(): Record<string, Schema> {
         over: { type: "boolean" },
         connections: whole("Its connected computers: its tokens that are not revoked. Their holder manages them."),
         plan: ref("PlanLine"),
+        take_back: orNull(
+          object(["state", "links_down_at", "removal_day"], {
+            state: { type: "string", enum: ["exempt", "trial", "trial_over", "subscribed", "granted", "ended"], description: "Where it would stand, as PlanLine's state." },
+            links_down_at: { type: ["integer", "null"], description: "When its links would come down, in milliseconds since 1970; null when it would be on no removal clock (exempt, the site's own workspace, one with more than one account)." },
+            removal_day: { type: ["integer", "null"], description: "The day its tours, images and clips would be removed after three warning mails (the start of that UTC day, in milliseconds since 1970); null when it would be on no removal clock." },
+          }, "What taking its free plan back now would lead to, by the server's own rules; null when it has no free plan that lasts."),
+        ),
       },
-      "One workspace, for its page on the Admin page: its account, its numbers and, on a site with billing, its plan (plan is left out without billing). Nothing of what is inside it.",
+      "One workspace, for its page on the Admin page: its account, its numbers and, on a site with billing, its plan and what taking a free plan back would lead to (plan and take_back are left out without billing). Nothing of what is inside it.",
     ),
     WorkspaceNameChange: object(["name"], { name: text(80, "The new name: 1 to 80 characters once trimmed, with no control, zero-width or direction character (setup's own rule).", 1) }),
     WorkspaceRenamed: object(["workspace_id", "workspace_name", "changed"], {
@@ -1448,7 +1455,7 @@ function schemas(): Record<string, Schema> {
       }),
       detail: { type: ["string", "null"], description: "The row's own few entries, as the text of one flat JSON object: ids, whole numbers, short words, and for a rename or a username change the names before and after, and an admin's and an account's username. Never anything inside a workspace." },
     }),
-    AuditPage: object(["rows", "next", "keep"], {
+    AuditPage: object(["rows", "next", "keep", "csv_next"], {
       rows: { type: "array", items: ref("AuditRow") },
       next: { type: ["string", "null"], description: "The cursor of the next (older) page, for before=; null on the last page." },
       keep: {
@@ -1457,8 +1464,9 @@ function schemas(): Record<string, Schema> {
           admin_keep_days: { type: ["integer", "null"], description: "The days a row of an admin's or the server operator's action is kept (AUDIT_ADMIN_KEEP_DAYS, never fewer than keep_days); null as keep_days." },
         }),
         type: ["object", "null"],
-        description: "How long rows are kept, as the audit trim's own last run says: null when that run was off or could not use a setting, or the trim never ran, and so no row has been deleted.",
+        description: "How long rows are kept, as the audit trim's own last run says. null only when no row has ever been deleted (the trim never ran, was always off, or never deleted any). Both days null when rows were deleted once but the last run was off, could not use a setting, or was recorded before the trim counted its days: say only that entries cannot be changed from the page.",
       },
+      csv_next: { type: ["string", "null"], description: "Where the next part of the CSV file starts, for before= on GET /api/v1/admin/audit.csv: the file from this read's before (none: the newest) holds at most 10000 rows, and this is the cursor after them; null when that file holds every row left." },
     }),
     PlanChange: object(["plan", "until"], {
       plan: { type: ["string", "null"], enum: ["essentials", "personal", null], description: "The plan to give for free; null to take a free plan back (its end becomes now)." },
@@ -1577,13 +1585,14 @@ function schemas(): Record<string, Schema> {
       username: { type: "string", description: "The account's username exactly as stored, or, for an account with no username, its email address exactly as the list of accounts shows it." },
     }),
     AllowanceSet: object(
-      ["workspace_id", "allowance_bytes", "storage_allowance_bytes", "used_bytes", "over"],
+      ["workspace_id", "allowance_bytes", "storage_allowance_bytes", "used_bytes", "over", "changed"],
       {
         workspace_id: { type: "string", pattern: "^ws_[0-9a-f]{24}$" },
         allowance_bytes: { type: ["integer", "null"], description: "The allowance now in force, in bytes. null when there is no limit." },
         storage_allowance_bytes: { type: ["integer", "null"], description: "The workspace's own number as just set. null when the site's default applies." },
         used_bytes: whole("What the workspace uses, in bytes."),
         over: { type: "boolean", description: "true when the workspace uses more than its new allowance. Nothing is deleted: only uploads that need room are refused." },
+        changed: { type: "boolean", description: "false when the workspace had this number already: nothing was written and the audit record got no row." },
       },
     ),
     Health: object(
@@ -3163,7 +3172,7 @@ function paths(): OpenApiDoc["paths"] {
         requestBody: { required: true, content: json(ref("WorkspaceNameChange")) },
         responses: {
           "200": answer("The name now.", ref("WorkspaceRenamed")),
-          "400": refusal("bad_request: the body is not a JSON object holding name and nothing else. bad_name: the name is not 1 to 80 characters of text without a hidden character.", "bad_request", "bad_name"),
+          "400": refusal("bad_request: the body is not a JSON object holding name and nothing else. bad_workspace_name: the name is not 1 to 80 characters of text without a hidden character.", "bad_request", "bad_workspace_name"),
           "404": answer("No such workspace or account, or anything other than the site's admin, signed in on this address, with a correct request: no credential, a token, another account's session, a token with a session, a session on the tours address, a change from another origin or without the anti-forgery header. The 400 and 403 answers any request can get are this 404 here.", bare("not_found")),
           "409": refusal("removal_in_progress: the account's delete or the billing sweep's content removal is under way. Finish or undo the removal first.", "removal_in_progress"),
         },
@@ -3203,7 +3212,7 @@ function paths(): OpenApiDoc["paths"] {
       get: {
         tags: ["Admin"],
         summary: "Download the audit record as CSV",
-        description: `For the site's admin: the rows GET /api/v1/admin/audit gives for the same query, as one CSV file (UTF-8, every cell quoted, a cell that a spreadsheet would read as a formula starting with an apostrophe), newest first, at most ${AUDIT_CSV_ROWS.toLocaleString("en-US")} rows; when there are more, the header x-next-cursor holds the before= of the rest. The columns: ${CSV_COLUMNS.join(", ")}. It only reads. The server command audit --admin [--workspace ID] --csv writes every row. ${NOT_FROM_THE_PAGE}`,
+        description: `For the site's admin: the rows GET /api/v1/admin/audit gives for the same query, as one CSV file (UTF-8, every cell quoted, a cell that a spreadsheet would read as a formula starting with an apostrophe), newest first, at most ${AUDIT_CSV_ROWS.toLocaleString("en-US")} rows; when there are more, the header x-next-cursor holds the before= of the rest, and the file ends with one more line of a single cell that says older entries are left (the Admin page offers the next part). The columns: ${CSV_COLUMNS.join(", ")}. It only reads. The server command audit --admin [--workspace ID] --csv writes every row. ${NOT_FROM_THE_PAGE}`,
         operationId: "adminDownloadAudit",
         security: SESSION,
         responses: {

@@ -721,13 +721,13 @@ const ADMIN: Record<string, { reason: string; request: (w: World) => Sample; fie
   "PATCH /api/v1/admin/workspaces/:id": {
     reason: "the admin sets or clears one workspace's storage allowance, by the workspace's id; it answers the numbers only",
     request: (w) => ({ method: "PATCH", path: `/api/v1/admin/workspaces/${w.b.workspaceId}`, json: { storage_allowance_bytes: 1_000_000 } }),
-    fields: ["workspace_id", "allowance_bytes", "storage_allowance_bytes", "used_bytes", "over"],
+    fields: ["workspace_id", "allowance_bytes", "storage_allowance_bytes", "used_bytes", "over", "changed"],
   },
   // One workspace on the Admin page (src/admin-edit.ts): its page's read, and the edits of its plan, trial end, name and username.
   "GET /api/v1/admin/workspaces/:id": {
-    reason: "one workspace's page on the Admin page, by its id: its name, its account (id, username, email, status, join date), its numbers, its connected computers' count and its plan line; nothing of what is inside it",
+    reason: "one workspace's page on the Admin page, by its id: its name, its account (id, username, email, status, join date), its numbers, its connected computers' count, its plan line and what taking a free plan back would lead to (null without one); nothing of what is inside it",
     request: (w) => ({ method: "GET", path: `/api/v1/admin/workspaces/${w.b.workspaceId}` }),
-    fields: ["workspace_id", "workspace_name", "created_at", "account", "account.id", "account.username", "account.email", "account.status", "account.admin", "account.created_at", "deleting", "used_bytes", "allowance_bytes", "storage_allowance_bytes", "over", "connections", "plan", ...PLAN_FIELDS.map((f) => `plan.${f}`)],
+    fields: ["workspace_id", "workspace_name", "created_at", "account", "account.id", "account.username", "account.email", "account.status", "account.admin", "account.created_at", "deleting", "used_bytes", "allowance_bytes", "storage_allowance_bytes", "over", "connections", "plan", ...PLAN_FIELDS.map((f) => `plan.${f}`), "take_back"],
   },
   "PUT /api/v1/admin/workspaces/:id/trial-end": {
     reason: "the admin sets the last day of a workspace's trial, by its id; it answers the new end, or why not",
@@ -756,7 +756,7 @@ const ADMIN: Record<string, { reason: string; request: (w: World) => Sample; fie
   "GET /api/v1/admin/audit": {
     reason: "the admin reads the audit record, every row of the site: times, events, the ids of accounts and workspaces, who acted by username, and each row's few words and numbers; another id (a tour, an item, a session, a token) only as its kind, and nothing inside a workspace",
     request: () => ({ method: "GET", path: "/api/v1/admin/audit?kind=all" }),
-    fields: ["rows", "next", "keep", ...AUDIT_ROW_FIELDS.map((f) => `rows[].${f}`)],
+    fields: ["rows", "next", "keep", "csv_next", ...AUDIT_ROW_FIELDS.map((f) => `rows[].${f}`)],
   },
   "GET /api/v1/admin/audit.csv": {
     reason: "the same rows as a CSV file: text, not JSON, so it answers no field; what it holds is checked for names below, as every admin answer is",

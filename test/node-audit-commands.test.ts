@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { auditStatement } from "../src/audit.ts";
 import { auditKeepOf } from "../src/audit-view.ts";
 import { OPERATOR_ACTOR } from "../src/jobs.ts";
-import { runAdmin, type AdminOptions } from "../src/node/admin.ts";
+import { recordServerRow, runAdmin, type AdminOptions } from "../src/node/admin.ts";
 import { NodeDb } from "../src/node/db.ts";
 import { NodeFileStore } from "../src/node/files.ts";
 import { migrate } from "../src/node/migrate.ts";
@@ -152,6 +152,50 @@ describe("the rows of the commands that left none before", () => {
     expect(await rowsOf(s.dir, "safety_copy_forgotten")).toEqual([{ event: "safety_copy_forgotten", user_id: OPERATOR_ACTOR, subject: null, detail: '{"by":"cli"}' }]);
   });
 
+  it("monitor --forget-safety-copy: the forgetting and its row are one write, so a row that cannot be written leaves the notes as they were (rework B6)", async () => {
+    const s = await site();
+    const db = new NodeDb(join(s.dir, "db.sqlite"));
+    try {
+      await db.run("INSERT INTO monitor_note (key, value, at) VALUES ('safety:seen', '1', 1), ('safety:marker', '1', 1)");
+      // The audit row refused by the database itself, after the notes' delete in the same batch.
+      await db.run("CREATE TRIGGER dp_refuse_forgotten BEFORE INSERT ON audit WHEN NEW.event = 'safety_copy_forgotten' BEGIN SELECT RAISE(ABORT, 'refused for the test'); END");
+    } finally {
+      db.close();
+    }
+    const r = await run(s.env, ["monitor", "--forget-safety-copy"]).catch((e: unknown) => ({ code: -1, lines: [String(e)] }));
+    expect(r.code).not.toBe(0);
+    const check = new NodeDb(join(s.dir, "db.sqlite"));
+    try {
+      expect((await check.all<{ key: string }>("SELECT key FROM monitor_note WHERE key LIKE 'safety:%' ORDER BY key")).map((x) => x.key)).toEqual(["safety:marker", "safety:seen"]);
+    } finally {
+      check.close();
+    }
+    expect(await rowsOf(s.dir, "safety_copy_forgotten")).toEqual([]);
+  });
+
+  it("recordServerRow says the row was not written when there is no database to write it to (rework B7)", async () => {
+    const entry = { event: "safety_copy_forgotten", userId: OPERATOR_ACTOR, detail: { by: "cli" } } as Parameters<typeof recordServerRow>[2];
+    const NOT = "This was not written to the audit record: the site's database could not be written.";
+    for (const env of [{}, { DATA_DIR: "" }, { DATA_DIR: join(tmpdir(), "dp-no-such-data-dir-b7") }]) {
+      const lines: string[] = [];
+      await recordServerRow(env, null, entry, (l) => lines.push(l));
+      expect(lines, JSON.stringify(env)).toEqual([NOT]);
+    }
+    // A data folder with no db.sqlite in it is the same, and none is made.
+    const empty = mkdtempSync(join(tmpdir(), "dp-audit-nodb-"));
+    made.push(empty);
+    const lines: string[] = [];
+    await recordServerRow({ DATA_DIR: empty }, null, entry, (l) => lines.push(l));
+    expect(lines).toEqual([NOT]);
+    expect(readdirSync(empty)).toEqual([]);
+    // With the database there, the row is written and nothing is said.
+    const s = await site();
+    const quiet: string[] = [];
+    await recordServerRow(s.env, null, entry, (l) => quiet.push(l));
+    expect(quiet).toEqual([]);
+    expect(await rowsOf(s.dir, "safety_copy_forgotten")).toHaveLength(1);
+  });
+
   it("mail-check --send-to: mail_check_sent with whether the mail server took it, never the address; without --send-to nothing", async () => {
     const s = await site();
     const mailer = new FakeMailer();
@@ -201,26 +245,54 @@ describe("r2-check and files-copy", () => {
 });
 
 describe("what the record says about how long it keeps rows", () => {
-  it("follows the trim's own runs: none deleted before any, nor after a run with AUDIT_TRIM off; the periods after a run with it on", async () => {
+  const keepOf = async (dir: string) => {
+    const db = new NodeDb(join(dir, "db.sqlite"));
+    try {
+      return await auditKeepOf({ db });
+    } finally {
+      db.close();
+    }
+  };
+
+  it("none deleted only while no run has ever deleted a row: before any, after runs with AUDIT_TRIM off, and after on-runs that found nothing old enough", async () => {
     const s = await site();
-    const keep = async () => {
-      const db = new NodeDb(join(s.dir, "db.sqlite"));
-      try {
-        return await auditKeepOf({ db });
-      } finally {
-        db.close();
-      }
-    };
-    expect(await keep()).toBeNull();
+    expect(await keepOf(s.dir)).toBeNull();
     expect((await run(s.env, ["audit-trim"])).code).toBe(0);
-    expect(await keep()).toBeNull();
+    expect(await keepOf(s.dir)).toBeNull();
     expect((await run({ ...s.env, AUDIT_TRIM: "on", AUDIT_KEEP_DAYS: "400" }, ["audit-trim"])).code).toBe(0);
-    expect(await keep()).toEqual({ keep_days: 400, admin_keep_days: 2555 });
-    // A dry run with it on says nothing new; a run that could not use a setting says nothing is deleted.
+    expect(await keepOf(s.dir)).toEqual({ keep_days: 400, admin_keep_days: 2555 });
+    // A dry run with it on says nothing new.
     expect((await run({ ...s.env, AUDIT_TRIM: "on", AUDIT_KEEP_DAYS: "500" }, ["audit-trim", "--dry-run"])).code).toBe(0);
-    expect(await keep()).toEqual({ keep_days: 400, admin_keep_days: 2555 });
+    expect(await keepOf(s.dir)).toEqual({ keep_days: 400, admin_keep_days: 2555 });
+    // A run that could not use a setting, when nothing was ever deleted: none deleted is still true.
     expect((await run({ ...s.env, AUDIT_TRIM: "on", AUDIT_ADMIN_KEEP_DAYS: "forever" }, ["audit-trim"])).code).toBe(1);
-    expect(await keep()).toBeNull();
+    expect(await keepOf(s.dir)).toBeNull();
+  });
+
+  it("once a run deleted rows, a later run that is off or cannot use a setting never says none are deleted: only the first sentence", async () => {
+    const s = await site();
+    // A row older than 400 days, so the on-run deletes it.
+    const db = new NodeDb(join(s.dir, "db.sqlite"));
+    try {
+      await db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES ('aud_old', 1000, 'signin', NULL, NULL, NULL, NULL)", []);
+    } finally {
+      db.close();
+    }
+    const deleting = await run({ ...s.env, AUDIT_TRIM: "on", AUDIT_KEEP_DAYS: "400" }, ["audit-trim", "--allow-large"]);
+    expect(deleting.code, deleting.lines.join(" / ")).toBe(0);
+    expect(await keepOf(s.dir)).toEqual({ keep_days: 400, admin_keep_days: 2555 });
+    expect((await run(s.env, ["audit-trim"])).code).toBe(0);
+    expect(await keepOf(s.dir)).toEqual({ keep_days: null, admin_keep_days: null });
+    expect((await run({ ...s.env, AUDIT_TRIM: "on", AUDIT_ADMIN_KEEP_DAYS: "forever" }, ["audit-trim"])).code).toBe(1);
+    expect(await keepOf(s.dir)).toEqual({ keep_days: null, admin_keep_days: null });
+    // The trim's own row of what it deleted says so even after the run record is gone.
+    const db2 = new NodeDb(join(s.dir, "db.sqlite"));
+    try {
+      await db2.run("DELETE FROM job_history", []);
+    } finally {
+      db2.close();
+    }
+    expect(await keepOf(s.dir)).toEqual({ keep_days: null, admin_keep_days: null });
   });
 });
 

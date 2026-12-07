@@ -1266,7 +1266,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     // Setting the allowance, and going back to the server's.
     const path = `/api/v1/admin/workspaces/${member.workspaceId}`;
     const set = await api.call("PATCH", path, { headers, body: JSON.stringify({ storage_allowance_bytes: 100 }) });
-    expect(set.json).toEqual({ workspace_id: member.workspaceId, allowance_bytes: 100, storage_allowance_bytes: 100, used_bytes: 240, over: true });
+    expect(set.json).toEqual({ workspace_id: member.workspaceId, allowance_bytes: 100, storage_allowance_bytes: 100, used_bytes: 240, over: true, changed: true });
     expect((await api.call("PATCH", path, { headers, body: JSON.stringify({ storage_allowance_bytes: null }) })).json).toMatchObject({ allowance_bytes: 1_000_000, storage_allowance_bytes: null });
     refused(await api.call("PATCH", path, { headers, body: JSON.stringify({ storage_allowance_bytes: -1 }) }), 400, "bad_allowance");
     refused(await api.call("PATCH", path, { headers, body: "[]" }), 400, "bad_request");
@@ -1321,7 +1321,7 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
 
     // The name.
     expect((await put(ws(member.workspaceId, "/name"), { name: "  Harbor Studio  " })).json).toEqual({ workspace_id: member.workspaceId, workspace_name: "Harbor Studio", changed: true });
-    refused(await put(ws(member.workspaceId, "/name"), { name: "" }), 400, "bad_name");
+    refused(await put(ws(member.workspaceId, "/name"), { name: "" }), 400, "bad_workspace_name");
     refused(await put(ws(member.workspaceId, "/name"), "[]"), 400, "bad_request");
     refused(await put(ws(NO_WORKSPACE, "/name"), { name: "X" }), 404, "not_found");
 

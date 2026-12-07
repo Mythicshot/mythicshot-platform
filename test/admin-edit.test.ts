@@ -163,7 +163,7 @@ describe("the workspace's name", () => {
   it("1 to 80 characters, trimmed, nothing hidden; one row with both names; a mail to the holder; never with mail off or to a disabled account", SLOW, async () => {
     const s = await site();
     const path = ws(s.a.workspaceId, "/name");
-    for (const name of ["", "   ", "x".repeat(81), "Tab\there", "Hidden​space", "Line break"]) expect((await put(s, path, { name })).json.error, JSON.stringify(name)).toBe("bad_name");
+    for (const name of ["", "   ", "x".repeat(81), "Tab\there", "Hidden​space", "Line break"]) expect((await put(s, path, { name })).json.error, JSON.stringify(name)).toBe("bad_workspace_name");
     expect((await put(s, path, { name: "  Harbor \"Studio\" <b>=1+1</b>  " })).json).toEqual({ workspace_id: s.a.workspaceId, workspace_name: 'Harbor "Studio" <b>=1+1</b>', changed: true });
     await s.settle();
     expect(s.mail.sent.map((m) => [m.to, m.subject, m.text])).toEqual([[s.a.email, "Your Mythicshot workspace was renamed", "Your workspace was renamed from \"Account\" to \"Harbor 'Studio' <b>=1+1</b>\" by the site's admin. Your links did not change.\n"]]);
