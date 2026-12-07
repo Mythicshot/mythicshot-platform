@@ -60,19 +60,24 @@ export function storageCounts(s: StorageSweepSummary): Counts {
  * What the audit trim's summary says that its counts need (AuditTrimSummary, src/audit-trim.ts, which
  * only the admin command and the Worker's scheduled handler import, so no route reaches the trim).
  */
-type TrimSummary = { mode: "deleted" | "counted" | "refused"; why: "off" | "dry_run" | "refused" | null; deleted: number; wouldDelete: number; stoppedEarly: boolean };
+type TrimSummary = { mode: "deleted" | "counted" | "refused"; why: "off" | "dry_run" | "refused" | null; deleted: number; wouldDelete: number; stoppedEarly: boolean; keepDays?: number | null; adminKeepDays?: number | null };
 
 /**
  * The audit trim. Null when it read nothing: off (AUDIT_TRIM is not on), or, when `on`, too little of
  * the budget left (`no_room`, and it goes on at the next tick). A safety limit is `refused`; an
- * AUDIT_KEEP_DAYS it cannot use is `bad_setting`.
+ * AUDIT_KEEP_DAYS it cannot use is `bad_setting`, and an AUDIT_ADMIN_KEEP_DAYS it cannot use (with a
+ * usable AUDIT_KEEP_DAYS, so the summary still holds its days) is `bad_admin_setting`. A run that could
+ * delete (AUDIT_TRIM on: it deleted, or a safety limit refused it) also counts the days it keeps a row and an
+ * admin row (`keep_days`, `admin_keep_days`): the Admin page's audit record says so (src/audit-view.ts).
  */
 export function auditTrimCounts(s: TrimSummary | null, on = false): Counts {
   if (s === null) return on ? { no_room: 1, more: 1 } : { off: 1 };
-  if (s.mode === "refused") return { bad_setting: 1 };
+  if (s.mode === "refused") return typeof s.keepDays === "number" ? { bad_admin_setting: 1 } : { bad_setting: 1 };
+  const deletes = (s.mode === "deleted" || s.why === "refused") && typeof s.keepDays === "number" && typeof s.adminKeepDays === "number";
   return {
     removed: s.deleted,
     would_remove: s.mode === "counted" ? s.wouldDelete : 0,
+    ...(deletes ? { keep_days: s.keepDays as number, admin_keep_days: s.adminKeepDays as number } : {}),
     off: flag(s.why === "off"),
     refused: flag(s.why === "refused"),
     more: flag(s.stoppedEarly),

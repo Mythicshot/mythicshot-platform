@@ -113,7 +113,6 @@ const ADMIN_WORDING = [
   "No entries yet.",
   // UNAPPROVED wording: the audit record's paging button (the mockup shows no paging).
   "Show older entries",
-  "Entries cannot be changed or deleted from this page. They are kept for 7 years, also after an account is deleted.",
   // Plan 7c's approved mockup: the scheduled jobs card. The intro names the viewer's own time zone after it, as the browser reports it.
   "Scheduled jobs",
   "What the service does by itself, and when. Times are in your time zone.",
@@ -144,7 +143,6 @@ const ADMIN_WORDING = [
   "No entries yet.",
   // UNAPPROVED wording: the audit record's paging button (the mockup shows no paging).
   "Show older entries",
-  "Entries cannot be changed or deleted from this page. They are kept for 7 years, also after an account is deleted.",
   "Page not found",
   "Back to Tours",
   "Allowance",
@@ -245,6 +243,8 @@ const ADMIN_TEXT: Record<string, string> = {
   after: "After",
   saveChange: "Save change",
   nothing: "Nothing would change. Pick another plan or date.",
+  // UNAPPROVED wording: the approved sentence's first half, for a name, a username or an allowance (no plan or date to pick).
+  nothingSame: "Nothing would change.",
   planFor: "Plan for ",
   nowBefore: "Now: ",
   nowAfter: ".",
@@ -323,8 +323,15 @@ const ADMIN_TEXT: Record<string, string> = {
   auditWhatDisable: "Account disabled",
   auditWhatEnable: "Account enabled",
   auditWhatSignin: "Signed in",
-  keepAdmin: "Entries cannot be changed or deleted from this page. They are kept for 7 years, also after an account is deleted.",
-  keepAll: "Entries cannot be changed or deleted from this page. They are kept for 12 months, also after an account is deleted.",
+  // The sentence under the record, true for the site: UNAPPROVED wording for none deleted and for two periods; the approved sentence's words for one.
+  keepNone: "Entries cannot be changed or deleted from this page, and none are deleted: the record keeps every entry, also after an account is deleted.",
+  keepUnknown: "Entries cannot be changed or deleted from this page.",
+  keepBefore: "Entries cannot be changed or deleted from this page. They are kept for ",
+  keepAfter: ", also after an account is deleted.",
+  keepAllBefore: "Entries cannot be changed or deleted from this page. Admin actions are kept for ",
+  keepAllMiddle: " and the rest for ",
+  twelveMonths: "12 months",
+  yearsAfter: " years",
   oneAccount: "1 account",
   accounts: " accounts",
   dot: " · ",
@@ -587,6 +594,8 @@ const ADMIN_TEXT: Record<string, string> = {
   monitorNotSentOne: "1 monitor mail not sent",
   monitorNotSentMany: " monitor mails not sent",
   trimBadSetting: "Could not run: AUDIT_KEEP_DAYS cannot be used",
+  // UNAPPROVED wording: the same sentence for the admin rows' setting.
+  trimBadAdminSetting: "Could not run: AUDIT_ADMIN_KEEP_DAYS cannot be used",
   trimNoRoom: "Could not run: too little of its call budget was left; it goes on at the next tick",
   didNotFinish: "Did not finish",
   noTick: "The timer has not ticked twice yet. Add the timer, wait for two ticks, then start.",

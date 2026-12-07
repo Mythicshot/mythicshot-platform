@@ -40,7 +40,7 @@ function auditCardHtml(prefix: "audit" | "site-audit"): string {
       </table>
       <p class="hint" id="${prefix}-empty" hidden>No entries yet.</p>
       <div class="show-more"><button type="button" class="btn quiet" id="${prefix}-more" hidden>Show older entries</button></div>
-      <p class="hint" id="${prefix}-keep">Entries cannot be changed or deleted from this page. They are kept for 7 years, also after an account is deleted.</p>
+      <p class="hint" id="${prefix}-keep" hidden></p>
     </div>
 `;
 }
@@ -140,6 +140,7 @@ export const WS_TEXT = `    plan: "Plan",
     after: "After",
     saveChange: "Save change",
     nothing: "Nothing would change. Pick another plan or date.",
+    nothingSame: "Nothing would change.",
     planFor: "Plan for ",
     nowBefore: "Now: ",
     nowAfter: ".",
@@ -216,8 +217,14 @@ export const WS_TEXT = `    plan: "Plan",
     auditWhatDisable: "Account disabled",
     auditWhatEnable: "Account enabled",
     auditWhatSignin: "Signed in",
-    keepAdmin: "Entries cannot be changed or deleted from this page. They are kept for 7 years, also after an account is deleted.",
-    keepAll: "Entries cannot be changed or deleted from this page. They are kept for 12 months, also after an account is deleted.",
+    keepNone: "Entries cannot be changed or deleted from this page, and none are deleted: the record keeps every entry, also after an account is deleted.",
+    keepUnknown: "Entries cannot be changed or deleted from this page.",
+    keepBefore: "Entries cannot be changed or deleted from this page. They are kept for ",
+    keepAfter: ", also after an account is deleted.",
+    keepAllBefore: "Entries cannot be changed or deleted from this page. Admin actions are kept for ",
+    keepAllMiddle: " and the rest for ",
+    twelveMonths: "12 months",
+    yearsAfter: " years",
     paymentPending: "A payment is being confirmed for this workspace. Try again in a few minutes.",
 `;
 
@@ -706,7 +713,7 @@ export const WS_JS = `
       check: function () {
         var v = String(input.value).trim();
         if (v.length < 1 || v.length > 80 || /[\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028-\\u202e\\u2066-\\u2069\\ufeff]/.test(v)) return TEXT.nameBad;
-        if (v === name) return TEXT.nothing;
+        if (v === name) return TEXT.nothingSame;
         q.next = v;
         return null;
       },
@@ -748,7 +755,7 @@ export const WS_JS = `
       check: function () {
         var v = String(input.value).trim().toLowerCase();
         if (!USERNAME_SHAPE.test(v)) return TEXT.userShape;
-        if (v === a.username) return TEXT.nothing;
+        if (v === a.username) return TEXT.nothingSame;
         var reserved = heldBack(v);
         if (reserved && !box.checked) return TEXT.userReserved;
         for (var i = 0; i < shown.length; i++) if (shown[i].id !== a.id && typeof shown[i].username === "string" && squashed(shown[i].username) === squashed(v)) return TEXT.userTaken;
@@ -877,7 +884,6 @@ export const WS_JS = `
       parts.empty.hidden = true;
       parts.more.hidden = true;
     }
-    parts.keep.textContent = parts.filter.value === "all" ? TEXT.keepAll : TEXT.keepAdmin;
     sayIn(parts.message, "");
     parts.more.disabled = true;
     return Dash.api("GET", AUDIT + auditQuery(parts, before)).then(function (res) {
@@ -886,6 +892,7 @@ export const WS_JS = `
       parts.more.disabled = false;
       var data = res.status === 200 && res.data !== null && typeof res.data === "object" && Array.isArray(res.data.rows) ? res.data : null;
       if (data === null) { sayIn(parts.message, Dash.failure(res)); return false; }
+      keepSentence(parts, data.keep);
       data.rows.forEach(function (r) { if (r !== null && typeof r === "object") parts.rows.appendChild(auditRow(r)); });
       st.next = typeof data.next === "string" && AUDIT_CURSOR.test(data.next) ? data.next : null;
       st.shown = (more === true ? st.shown : 0) + data.rows.length;
@@ -901,6 +908,22 @@ export const WS_JS = `
       return false;
     });
   }
+  // How long a row is kept, in the record's words: 365 days are 12 months, whole years are years, the rest days.
+  function keepWords(days) {
+    if (days === 365) return TEXT.twelveMonths;
+    return days % 365 === 0 ? days / 365 + TEXT.yearsAfter : days + TEXT.daysAfter;
+  }
+  // The sentence under the rows, true for this site, as the audit trim's last run says (keep): null, nothing
+  // has been deleted; the periods it keeps rows for; or, for a run recorded before it counted them, no period.
+  function keepSentence(parts, keep) {
+    var on = keep !== null && typeof keep === "object" && typeof keep.keep_days === "number" && typeof keep.admin_keep_days === "number";
+    parts.keep.textContent = keep !== null && typeof keep === "object" && !on ? TEXT.keepUnknown
+      : !on ? TEXT.keepNone
+      : parts.filter.value === "all" && keep.admin_keep_days !== keep.keep_days ? TEXT.keepAllBefore + keepWords(keep.admin_keep_days) + TEXT.keepAllMiddle + keepWords(keep.keep_days) + TEXT.keepAfter
+      : TEXT.keepBefore + keepWords(parts.filter.value === "all" ? keep.keep_days : keep.admin_keep_days) + TEXT.keepAfter;
+    parts.keep.hidden = false;
+  }
+
   function startAudit(site) {
     var parts = auditParts(site);
     parts.filter.addEventListener("change", function () { loadAudit(parts, false); });

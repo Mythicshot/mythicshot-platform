@@ -236,6 +236,33 @@ function askOf(url: URL, limit: number): AuditAsk | null {
   return { workspace, kind, before, limit };
 }
 
+/**
+ * How long the record keeps its rows, as the audit trim's own last run says (the app never reads the
+ * trim's settings): its newest finished run, no trial and no dry run, that says whether it could delete.
+ * Null when that run was off or could not use a setting, or when the trim never ran (or the database
+ * has no record of runs yet, before migration 0037): then no row has been deleted. Otherwise the days
+ * it keeps a row and an admin row, each null for a run recorded before it counted them.
+ */
+export async function auditKeepOf(deps: Pick<Deps, "db">): Promise<{ keep_days: number | null; admin_keep_days: number | null } | null> {
+  let row: { keep: unknown; admin: unknown; off: unknown } | null;
+  try {
+    row = await deps.db.first<{ keep: unknown; admin: unknown; off: unknown }>(
+      `SELECT json_extract(summary, '$.keep_days') AS keep, json_extract(summary, '$.admin_keep_days') AS admin,
+              coalesce(json_extract(summary, '$.off'), 0) + coalesce(json_extract(summary, '$.bad_setting'), 0) + coalesce(json_extract(summary, '$.bad_admin_setting'), 0) AS off
+         FROM job_history WHERE job = 'audit-trim' AND outcome = 'ok' AND summary IS NOT NULL
+          AND (json_extract(summary, '$.keep_days') IS NOT NULL OR json_extract(summary, '$.removed') > 0 OR json_extract(summary, '$.refused') = 1
+               OR json_extract(summary, '$.off') = 1 OR json_extract(summary, '$.bad_setting') = 1 OR json_extract(summary, '$.bad_admin_setting') = 1)
+        ORDER BY started_at DESC, id DESC LIMIT 1`,
+    );
+  } catch (err) {
+    if (/no such table: job_history/.test(String((err as Error)?.message ?? err))) return null;
+    throw err;
+  }
+  if (row === null || Number(row.off) > 0) return null;
+  const days = (v: unknown) => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null);
+  return { keep_days: days(row.keep), admin_keep_days: days(row.admin) };
+}
+
 function notFound(): Response {
   return json(404, { error: "not_found" });
 }
@@ -249,7 +276,7 @@ export function auditViewRoutes(app: Hono, deps: Deps): void {
     if (ask === null) return notFound();
     const page = await auditPage(deps, ask);
     // The detail as the JSON text it is stored as: the page reads it as text, never as markup.
-    return json(200, { rows: page.rows.map((r) => ({ ...r, detail: r.detail === null ? null : JSON.stringify(r.detail) })), next: page.next });
+    return json(200, { rows: page.rows.map((r) => ({ ...r, detail: r.detail === null ? null : JSON.stringify(r.detail) })), next: page.next, keep: await auditKeepOf(deps) });
   });
 
   /** GET /api/v1/admin/audit.csv: the same rows as a CSV file, at most AUDIT_CSV_ROWS, newest first; x-next-cursor names the rest. It only reads. */

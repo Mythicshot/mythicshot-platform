@@ -66,7 +66,7 @@ const quoted = (list: readonly string[]) => list.map((s) => `'${s}'`).join(", ")
  * in the same statement. Without billing it reads the flag alone (every workspace is exempt);
  * with the site's line off and no billing it reads nothing at all.
  */
-export function creditSql(config: CreditConfig, ws: string, column = true, at?: GrantAt): string {
+export function creditSql(config: CreditConfig, ws: string, column: boolean, at: GrantAt | null): string {
   if (!/^[a-z]{1,2}\.workspace_id$/.test(ws)) throw new Error("not a workspace column");
   // A database migration 0031 has not reached (beforeCreditLineToo): no switch to read, so no value.
   if (!column) return "NULL";

@@ -241,7 +241,7 @@ export type StorageSweepSummary = {
 };
 
 /** One page of every workspace's numbers, by id after `?`: its usage, its allowance and whether it has a record. */
-function pageSql(deps: Pick<Deps, "config">): string {
+function pageSql(deps: Pick<Deps, "config" | "now">): string {
   return (
     `SELECT p.ws AS id, ${allowanceSqlFor(deps)} AS allowance, ${USAGE_COLUMNS},` +
     " (SELECT json_group_array(json_object('stage', m.stage, 'claimed_at', m.claimed_at, 'sent_at', m.sent_at)) FROM storage_mail m WHERE m.workspace_id = p.ws) AS mails" +

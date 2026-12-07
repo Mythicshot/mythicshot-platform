@@ -10,6 +10,7 @@ import { makeDeps, seedAccount } from "#harness";
 import { ADMIN_EVENTS, ACTOR_EVENTS, auditStatement } from "../src/audit.ts";
 import { AUDIT_CSV_ROWS, AUDIT_PAGE, CSV_HEADER, csvCell, decodeAuditCursor, encodeAuditCursor, forTerminalLine, shownId } from "../src/audit-view.ts";
 import { DEFAULT_ADMIN_KEEP_DAYS, adminKeepDaysSetting, auditTrim, auditTrimLines } from "../src/audit-trim.ts";
+import { auditTrimCounts } from "../src/job-counts.ts";
 import { HOST_RULES } from "../src/host-gate.ts";
 import { DAY_MS } from "../src/lifetimes.ts";
 import type { Deps } from "../src/ports.ts";
@@ -286,7 +287,37 @@ describe("the retention of admin rows", () => {
     const bad = await auditTrim(deps, { keepDays: 365, adminKeepDays: adminKeepDaysSetting("forever"), remove: true });
     expect([bad.mode, bad.deleted]).toEqual(["refused", 0]);
     expect(auditTrimLines(bad)).toEqual(["audit trim: AUDIT_ADMIN_KEEP_DAYS is not a whole number of days from 30 to 3650, so nothing was deleted. Correct or remove the line."]);
+    // The scheduled jobs card is told which setting it could not use.
+    expect(auditTrimCounts(bad)).toEqual({ bad_admin_setting: 1 });
+    expect(auditTrimCounts(await auditTrim(deps, { keepDays: null, remove: true }))).toEqual({ bad_setting: 1 });
     expect([adminKeepDaysSetting(""), adminKeepDaysSetting("  "), adminKeepDaysSetting("3650"), adminKeepDaysSetting("29"), adminKeepDaysSetting(1000)]).toEqual([DEFAULT_ADMIN_KEEP_DAYS, DEFAULT_ADMIN_KEEP_DAYS, 3650, null, 1000]);
+  });
+
+  it("the record's read says how long rows are kept as the trim's last run says: null when it never ran, was off or could not use a setting; its periods when it could delete; a trial or dry run says nothing", SLOW, async () => {
+    const s = await site();
+    expect(((await read(s, "")) as unknown as Json).keep).toBeNull();
+    let n = 0;
+    const ran = async (summary: Json, outcome = "ok", by = "timer") => {
+      n += 1;
+      await s.deps.db.run("INSERT INTO job_history (job, started_at, ended_at, outcome, started_by, summary) VALUES ('audit-trim', ?, ?, ?, ?, ?)", [T0 + n, T0 + n, outcome, by, JSON.stringify(summary)]);
+    };
+    const keep = async () => ((await read(s, "?kind=all")) as unknown as Json).keep;
+    await ran({ off: 1, would_remove: 3 });
+    expect(await keep()).toBeNull();
+    await ran({ removed: 2, would_remove: 0, off: 0, refused: 0, more: 0, keep_days: 365, admin_keep_days: 2555 });
+    expect(await keep()).toEqual({ keep_days: 365, admin_keep_days: 2555 });
+    // A trial run, and a dry run (counted, not off, no days), change nothing of what it says.
+    await ran({ would_remove: 9 }, "trial", "trial");
+    await ran({ removed: 0, would_remove: 9, off: 0, refused: 0, more: 0 }, "ok", "manual");
+    expect(await keep()).toEqual({ keep_days: 365, admin_keep_days: 2555 });
+    await ran({ bad_admin_setting: 1 });
+    expect(await keep()).toBeNull();
+    // A run recorded before the trim counted its days, which deleted: on, the periods not known.
+    await ran({ removed: 4, would_remove: 0, off: 0, refused: 0, more: 0 });
+    expect(await keep()).toEqual({ keep_days: null, admin_keep_days: null });
+    // The counts a run records: the days only when it could delete.
+    const on = await auditTrim(s.deps, { keepDays: 365, remove: false, why: "dry_run" });
+    expect(auditTrimCounts(on)).not.toHaveProperty("keep_days");
   });
 
   it("the admin actions are the events the admin and the server operator write: each actor event is one", () => {

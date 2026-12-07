@@ -1448,9 +1448,17 @@ function schemas(): Record<string, Schema> {
       }),
       detail: { type: ["string", "null"], description: "The row's own few entries, as the text of one flat JSON object: ids, whole numbers, short words, and for a rename or a username change the names before and after, and an admin's and an account's username. Never anything inside a workspace." },
     }),
-    AuditPage: object(["rows", "next"], {
+    AuditPage: object(["rows", "next", "keep"], {
       rows: { type: "array", items: ref("AuditRow") },
       next: { type: ["string", "null"], description: "The cursor of the next (older) page, for before=; null on the last page." },
+      keep: {
+        ...object(["keep_days", "admin_keep_days"], {
+          keep_days: { type: ["integer", "null"], description: "The days a row is kept (AUDIT_KEEP_DAYS); null for a run recorded before the trim counted them." },
+          admin_keep_days: { type: ["integer", "null"], description: "The days a row of an admin's or the server operator's action is kept (AUDIT_ADMIN_KEEP_DAYS, never fewer than keep_days); null as keep_days." },
+        }),
+        type: ["object", "null"],
+        description: "How long rows are kept, as the audit trim's own last run says: null when that run was off or could not use a setting, or the trim never ran, and so no row has been deleted.",
+      },
     }),
     PlanChange: object(["plan", "until"], {
       plan: { type: ["string", "null"], enum: ["essentials", "personal", null], description: "The plan to give for free; null to take a free plan back (its end becomes now)." },

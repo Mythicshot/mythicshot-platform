@@ -210,15 +210,15 @@ export const ALLOWANCE_SQL = "coalesce(workspace.storage_allowance_bytes, ?)";
  * default for an exempt workspace, the plan's for a subscription, the trial's otherwise. Either
  * way it takes the one parameter, the site's default.
  */
-export function allowanceSqlFor(deps: Pick<Deps, "config"> & Partial<Pick<Deps, "now">>, withEnd: WithEnd = true): string {
+export function allowanceSqlFor(deps: Pick<Deps, "config" | "now">, withEnd: WithEnd = true): string {
   // With a plan the admin gave (migration 0050) read at this moment: its clauses are marked
   // (grantClause), so withoutPendingToo (and so beforeBrandBytes) makes the statement again without
   // them on a database before 0050.
-  return allowanceSqlOf(deps.config, deps.now === undefined ? undefined : { now: deps.now(), withEnd });
+  return allowanceSqlOf(deps.config, { now: deps.now(), withEnd });
 }
 
 /** ALLOWANCE_OF_SQL as this site has it (allowanceSqlFor in place of ALLOWANCE_SQL); the same three parameters. */
-export function allowanceOfSqlFor(deps: Pick<Deps, "config"> & Partial<Pick<Deps, "now">>): string {
+export function allowanceOfSqlFor(deps: Pick<Deps, "config" | "now">): string {
   return `coalesce((SELECT ${allowanceSqlFor(deps)} FROM workspace WHERE workspace.id = ?), ?)`;
 }
 

@@ -232,7 +232,7 @@ export function accountRemovalDayOf(row: ClockRow, site: boolean, now: number, s
  * counts, as contentRemovedOf reads it: set, no live subscription, and no subscription ended after it.
  * Only on a database at 0047 or later.
  */
-export const CONTENT_REMOVED_SQL = (w: string, withEnd: WithEnd = false) =>
+export const CONTENT_REMOVED_SQL = (w: string, withEnd: WithEnd) =>
   `(${w}.content_removed_at IS NOT NULL AND NOT coalesce(${w}.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0)` +
   ` AND NOT (coalesce(${w}.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(coalesce(${w}.subscription_ended_at, ${w}.subscription_cancel_at, ${w}.subscription_period_end) > ${w}.content_removed_at, 0))` +
   // With migration 0050: no plan given for free since (one with no end, or an end after the mark).

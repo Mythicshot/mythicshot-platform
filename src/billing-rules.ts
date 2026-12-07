@@ -515,8 +515,8 @@ export type WithEnd = boolean | "end";
 export type GrantAt = { now: number; withEnd: WithEnd };
 
 /** The checked whole-number time of `at` when the grant is to be read, else null. */
-export function grantTime(at: GrantAt | undefined): number | null {
-  if (at === undefined || at.withEnd !== true) return null;
+export function grantTime(at: GrantAt | null): number | null {
+  if (at === null || at.withEnd !== true) return null;
   const now = Math.floor(at.now);
   if (!Number.isSafeInteger(now)) throw new Error("bad time");
   return now;
@@ -622,7 +622,7 @@ const PLAN_BYTES_SQL = `CASE WHEN ${PERSONAL_ONLY_SQL} THEN ${PERSONAL_BYTES} EL
  * default and the plan's 1 GB (none, for no limit), so subscribing never lowers it; one with a live
  * Essentials subscription has the plan's 5 GiB, as before.
  */
-export function allowanceSqlOf(config: { billing?: BillingSettings | null }, at?: GrantAt): string {
+export function allowanceSqlOf(config: { billing?: BillingSettings | null }, at: GrantAt | null): string {
   if (!billingConfigured(config)) return "coalesce(workspace.storage_allowance_bytes, ?)";
   // With a granted plan (at a time, on a database with migration 0050), two clauses more (grantClause);
   // allowanceOf is the same rule in TypeScript, and test/granted-plan.test.ts holds the two together.

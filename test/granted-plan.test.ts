@@ -111,9 +111,9 @@ describe("the rules written twice agree with a granted plan", () => {
         }
       }
       // Without a time, the text of before; with one, that text and the marked clauses only.
-      expect(stripGrant(allowance)).toBe(allowanceSqlOf(deps.config));
-      expect(stripGrant(credit)).toBe(creditSql(deps.config, "m.workspace_id"));
-      expect(stripGrant(brand)).toBe(brandAllowedSql(deps.config));
+      expect(stripGrant(allowance)).toBe(allowanceSqlOf(deps.config, null));
+      expect(stripGrant(credit)).toBe(creditSql(deps.config, "m.workspace_id", true, null));
+      expect(stripGrant(brand)).toBe(brandAllowedSql(deps.config, null));
     }
     // Every standing came out of the rows above.
     expect([...kinds].sort()).toEqual(["ended", "exempt", "granted", "subscribed", "trial", "trial_over"]);

@@ -213,7 +213,7 @@ export const list = (accounts: unknown[], next: string | null = null): Answer =>
 export const inviteList = (invites: unknown[]): Answer => ({ status: 200, json: { invites } });
 
 /** The audit record with no row: "No entries yet." on both cards. */
-export const NO_AUDIT: Answer = { status: 200, json: { rows: [], next: null } };
+export const NO_AUDIT: Answer = { status: 200, json: { rows: [], next: null, keep: null } };
 
 /** The scheduled jobs on a site whose database does not have the schedule yet (Plan 7c): the card stays hidden. */
 export const NO_JOBS: Answer = { status: 200, json: { ready: false, now: 1, tick_at: null, jobs: [] } };

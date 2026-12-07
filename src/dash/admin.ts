@@ -973,7 +973,7 @@ ${SIZE_JS}
         return;
       }
       if (size === (typeof asking.a.storage_allowance_bytes === "number" ? asking.a.storage_allowance_bytes : null)) {
-        complain(TEXT.nothing);
+        complain(TEXT.nothingSame);
         input.focus();
         return;
       }

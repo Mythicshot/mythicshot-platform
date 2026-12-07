@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { auditStatement } from "../src/audit.ts";
+import { auditKeepOf } from "../src/audit-view.ts";
 import { OPERATOR_ACTOR } from "../src/jobs.ts";
 import { runAdmin, type AdminOptions } from "../src/node/admin.ts";
 import { NodeDb } from "../src/node/db.ts";
@@ -196,6 +197,30 @@ describe("r2-check and files-copy", () => {
     st.buckets.get(`audit-private-${n}`)!.set("u/up9/step-001.png", { body: Buffer.from("extra"), contentType: "image/png", cacheControl: null, etag: "\"e1\"" });
     expect((await run(env, ["files-copy", "--from", "disk", "--to", "r2", "--app-is-stopped", "--remove-extra", "--expect-extra", "1"], opts)).code).toBe(0);
     expect(JSON.parse((await rowsOf(s.dir, "files_copied"))[1]!.detail!)).toMatchObject({ removed: 1, remove_extra: 1 });
+  });
+});
+
+describe("what the record says about how long it keeps rows", () => {
+  it("follows the trim's own runs: none deleted before any, nor after a run with AUDIT_TRIM off; the periods after a run with it on", async () => {
+    const s = await site();
+    const keep = async () => {
+      const db = new NodeDb(join(s.dir, "db.sqlite"));
+      try {
+        return await auditKeepOf({ db });
+      } finally {
+        db.close();
+      }
+    };
+    expect(await keep()).toBeNull();
+    expect((await run(s.env, ["audit-trim"])).code).toBe(0);
+    expect(await keep()).toBeNull();
+    expect((await run({ ...s.env, AUDIT_TRIM: "on", AUDIT_KEEP_DAYS: "400" }, ["audit-trim"])).code).toBe(0);
+    expect(await keep()).toEqual({ keep_days: 400, admin_keep_days: 2555 });
+    // A dry run with it on says nothing new; a run that could not use a setting says nothing is deleted.
+    expect((await run({ ...s.env, AUDIT_TRIM: "on", AUDIT_KEEP_DAYS: "500" }, ["audit-trim", "--dry-run"])).code).toBe(0);
+    expect(await keep()).toEqual({ keep_days: 400, admin_keep_days: 2555 });
+    expect((await run({ ...s.env, AUDIT_TRIM: "on", AUDIT_ADMIN_KEEP_DAYS: "forever" }, ["audit-trim"])).code).toBe(1);
+    expect(await keep()).toBeNull();
   });
 });
 

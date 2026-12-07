@@ -756,7 +756,7 @@ const ADMIN: Record<string, { reason: string; request: (w: World) => Sample; fie
   "GET /api/v1/admin/audit": {
     reason: "the admin reads the audit record, every row of the site: times, events, the ids of accounts and workspaces, who acted by username, and each row's few words and numbers; another id (a tour, an item, a session, a token) only as its kind, and nothing inside a workspace",
     request: () => ({ method: "GET", path: "/api/v1/admin/audit?kind=all" }),
-    fields: ["rows", "next", ...AUDIT_ROW_FIELDS.map((f) => `rows[].${f}`)],
+    fields: ["rows", "next", "keep", ...AUDIT_ROW_FIELDS.map((f) => `rows[].${f}`)],
   },
   "GET /api/v1/admin/audit.csv": {
     reason: "the same rows as a CSV file: text, not JSON, so it answers no field; what it holds is checked for names below, as every admin answer is",

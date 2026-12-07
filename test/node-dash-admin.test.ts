@@ -257,7 +257,8 @@ describe("the Admin page for the admin", () => {
       "Show",
       "Download as CSV",
       "No entries yet.",
-      "Entries cannot be changed or deleted from this page. They are kept for 7 years, also after an account is deleted.",
+      // With the audit trim off nothing is deleted, and the sentence says so.
+      "Entries cannot be changed or deleted from this page, and none are deleted: the record keeps every entry, also after an account is deleted.",
     ]);
     // The menus are closed.
     for (const row of rows(tab)) expect(row.all().find((e) => e.getAttribute("role") === "menu")!.shown).toBe(false);
@@ -441,7 +442,7 @@ describe("setting an allowance", () => {
     expect(tab.$("allow-input").value).toBe("1234567890");
     tab.$("allow-save").click();
     await tab.settle();
-    expect(tab.$("allow-message").textContent).toBe("Nothing would change. Pick another plan or date.");
+    expect(tab.$("allow-message").textContent).toBe("Nothing would change.");
     expect(tab.fetched.filter((f) => f.method === "PATCH")).toEqual([]);
     type(tab, "1234567891");
     saveAllowance(tab);
@@ -979,6 +980,28 @@ describe("the Admin page against the real app", () => {
     expect([tab.$("admin-list").hidden, tab.$("admin-detail").hidden]).toEqual([false, true]);
   });
 
+  it("the record's sentence follows the audit trim's last run: none deleted when it never deleted; the admin rows' period under Admin actions, both periods under Everything", async () => {
+    const off = openAdmin(standard());
+    await off.settle();
+    expect([off.$("site-audit-keep").hidden, off.$("site-audit-keep").textContent]).toEqual([false, "Entries cannot be changed or deleted from this page, and none are deleted: the record keeps every entry, also after an account is deleted."]);
+    const on = openAdmin(standard({ "GET /api/v1/admin/audit*": { status: 200, json: { rows: [], next: null, keep: { keep_days: 365, admin_keep_days: 2555 } } } }));
+    await on.settle();
+    expect(on.$("site-audit-keep").textContent).toBe("Entries cannot be changed or deleted from this page. They are kept for 7 years, also after an account is deleted.");
+    on.$("site-audit-filter").value = "all";
+    on.$("site-audit-filter").dispatch("change");
+    await on.settle();
+    expect(on.$("site-audit-keep").textContent).toBe("Entries cannot be changed or deleted from this page. Admin actions are kept for 7 years and the rest for 12 months, also after an account is deleted.");
+    const unknown = openAdmin(standard({ "GET /api/v1/admin/audit*": { status: 200, json: { rows: [], next: null, keep: { keep_days: null, admin_keep_days: null } } } }));
+    await unknown.settle();
+    expect(unknown.$("site-audit-keep").textContent).toBe("Entries cannot be changed or deleted from this page.");
+    const same = openAdmin(standard({ "GET /api/v1/admin/audit*": { status: 200, json: { rows: [], next: null, keep: { keep_days: 400, admin_keep_days: 400 } } } }));
+    await same.settle();
+    same.$("site-audit-filter").value = "all";
+    same.$("site-audit-filter").dispatch("change");
+    await same.settle();
+    expect(same.$("site-audit-keep").textContent).toBe("Entries cannot be changed or deleted from this page. They are kept for 400 days, also after an account is deleted.");
+  });
+
   it("the audit record cards: the workspace's own rows and the site's, read-only, as text, with Show, older pages and the CSV file", async () => {
     const { deps } = await makeDeps({ hosts: { tours: "tours.example.com", app: "app.example.com" } });
     withBilling(deps);
@@ -1017,7 +1040,8 @@ describe("the Admin page against the real app", () => {
     tab.$("audit-filter").dispatch("change");
     await tab.settle();
     expect(tab.fetched.some((f) => f.path === `/api/v1/admin/audit?kind=all&workspace=${member.workspaceId}`)).toBe(true);
-    expect(tab.$("audit-keep").textContent).toBe("Entries cannot be changed or deleted from this page. They are kept for 12 months, also after an account is deleted.");
+    // This site's trim never ran: nothing has been deleted, whichever filter.
+    expect(tab.$("audit-keep").textContent).toBe("Entries cannot be changed or deleted from this page, and none are deleted: the record keeps every entry, also after an account is deleted.");
     // Older pages: more than a page of rows, then Show older entries adds the rest.
     for (let i = 0; i < 60; i++) await deps.db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, ?, 'signin', ?, ?, NULL, NULL)", [`aud_${(i + 1).toString(16).padStart(24, "0")}`, 1_000 + i, member.userId, member.workspaceId]);
     tab.$("audit-filter").dispatch("change");

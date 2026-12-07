@@ -251,6 +251,16 @@ describe("the scheduled jobs card", () => {
     expect([tab.$("job-run").shown, tab.$("job-trial").shown]).toEqual([false, true]);
   });
 
+  it("a trim that could not run names the setting it could not use: AUDIT_KEEP_DAYS, or AUDIT_ADMIN_KEEP_DAYS", async () => {
+    for (const [counts, says] of [[{ bad_setting: 1 }, "Could not run: AUDIT_KEEP_DAYS cannot be used"], [{ bad_admin_setting: 1 }, "Could not run: AUDIT_ADMIN_KEEP_DAYS cannot be used"]] as const) {
+      const jobs = allWell();
+      jobs[3] = job("audit-trim", { at_minute: 585, last_run: run(at(585) - DAY, counts), next_at: at(585) });
+      const tab = page(jobs);
+      await drain(tab);
+      expect(rowsOf(tab).map(cellsOf)[3]![2], says).toContain(says);
+    }
+  });
+
   it("stays hidden on a site whose database does not have the schedule yet, and when the list cannot be read", async () => {
     for (const answer of [NO_JOBS, { status: 500, json: { error: "internal" } }, "network" as const]) {
       const tab = page([answer as Answer]);

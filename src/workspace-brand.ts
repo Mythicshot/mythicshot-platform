@@ -109,7 +109,7 @@ const quoted = (list: readonly string[]) => list.map((s) => `'${s}'`).join(", ")
  * The rule as a SQL expression over the row of `workspace` in scope: 1 when its brand may show,
  * else 0; never null. No parameter. Without billing it is 1 and reads no billing column.
  */
-export function brandAllowedSql(config: { billing?: BillingSettings | null }, at?: GrantAt): string {
+export function brandAllowedSql(config: { billing?: BillingSettings | null }, at: GrantAt | null): string {
   if (!billingConfigured(config)) return "1";
   const now = grantTime(at);
   // A plan the admin gave (migration 0050), while it lasts: by its plan's line in BRAND_BY_PLAN, as a subscriber of it.
@@ -198,7 +198,7 @@ export function cornerOf(stored: unknown): StampCorner {
  * brandLevels): the stamp without its shape, a pill. "brand" (one 0033 has not reached): the brand
  * without the stamp. False or "none" (one 0032 has not reached): NULL, so nothing is read.
  */
-export function brandSql(config: { billing?: BillingSettings | null }, ws: string, column: boolean | BrandLevel = true, at?: GrantAt): string {
+export function brandSql(config: { billing?: BillingSettings | null }, ws: string, column: boolean | BrandLevel, at: GrantAt | null): string {
   if (!/^[a-z]{1,2}\.workspace_id$/.test(ws)) throw new Error("not a workspace column");
   const level: BrandLevel = column === true ? "shape" : column === false ? "none" : column;
   if (level === "none") return "NULL";
@@ -206,7 +206,7 @@ export function brandSql(config: { billing?: BillingSettings | null }, ws: strin
   const shape = level === "shape" ? `, 'shape', CASE WHEN ${shows} AND workspace.brand_stamp_shape = 'rectangle' THEN 'rectangle' END` : "";
   const stamp = level === "stamp" || level === "shape" ? `, 'stamp', CASE WHEN ${shows} THEN coalesce(workspace.brand_stamp_corner, 'br') END${shape}` : "";
   // The grant (migration 0050) only at the full level: a database without a brand column is before it too.
-  const when = level === "shape" ? at : undefined;
+  const when = level === "shape" ? at : null;
   return (
     `(SELECT CASE WHEN ${brandAllowedSql(config, when)} = 1 AND (workspace.brand_logo_hash IS NOT NULL OR workspace.brand_color_mode = 'one')` +
     " THEN json_object('logo', workspace.brand_logo_hash, 'type', workspace.brand_logo_type, 'width', workspace.brand_logo_width, 'height', workspace.brand_logo_height," +

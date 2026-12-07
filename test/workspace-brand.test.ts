@@ -152,11 +152,11 @@ const STATE = (over: Partial<Json> = {}) => ({ logo: null, link: null, colour_mo
 describe("the rule", () => {
   it("the plans that carry a brand are one table, Essentials and not Personal", () => {
     expect(BRAND_BY_PLAN).toEqual({ monthly: true, yearly: true, personal: false });
-    expect(brandAllowedSql({})).toBe("1");
-    expect(brandAllowedSql({ billing: BILLING_ALL })).toContain("IN ('personal')");
-    for (const bad of ["?", "t.id", "'ws_x'", "t.workspace_id; DROP TABLE tour"]) expect(() => brandSql({}, bad), bad).toThrow();
-    expect(brandSql({}, "t.workspace_id", false)).toBe("NULL");
-    expect(brandSql({}, "t.workspace_id")).not.toMatch(/billing|subscription|stripe/);
+    expect(brandAllowedSql({}, null)).toBe("1");
+    expect(brandAllowedSql({ billing: BILLING_ALL }, null)).toContain("IN ('personal')");
+    for (const bad of ["?", "t.id", "'ws_x'", "t.workspace_id; DROP TABLE tour"]) expect(() => brandSql({}, bad, true, null), bad).toThrow();
+    expect(brandSql({}, "t.workspace_id", false, null)).toBe("NULL");
+    expect(brandSql({}, "t.workspace_id", true, null)).not.toMatch(/billing|subscription|stripe/);
   });
 
   it("the SQL the pages fold in and the rule the dashboard reads agree on every billing row", SLOW, async () => {
@@ -185,7 +185,7 @@ describe("the rule", () => {
                   }
                 }
     for (let i = 0; i < stmts.length; i += 100) await deps.db.batch(stmts.slice(i, i + 100));
-    const sql = brandSql(deps.config, "m.workspace_id");
+    const sql = brandSql(deps.config, "m.workspace_id", true, null);
     const locks = new Map<string, number>();
     for (let i = 0; i < ids.length; i += 50) {
       const some = ids.slice(i, i + 50);
@@ -246,8 +246,8 @@ describe("the pieces", () => {
     expect(brandOf(json({ logo: logo.name, type: "png", width: 300, height: 60, link: "https://www.example.com/", colour: "#0f766e" }))).toEqual({ logo, link: "https://www.example.com/", colour: "#0f766e", stamp: null });
     // A name in the value is never taken: nothing of a page names the workspace.
     expect(brandOf(json({ name: "Co", logo: logo.name, type: "png", width: 300, height: 60, link: null, colour: null }))).toEqual({ logo, link: null, colour: null, stamp: null });
-    expect(brandSql({}, "t.workspace_id")).not.toMatch(/\bname\b/);
-    expect(brandSql({ billing: BILLING_ALL }, "t.workspace_id")).not.toContain("workspace.name");
+    expect(brandSql({}, "t.workspace_id", true, null)).not.toMatch(/\bname\b/);
+    expect(brandSql({ billing: BILLING_ALL }, "t.workspace_id", true, null)).not.toContain("workspace.name");
     // The logo's accessible name: the link's host name, at most 120 characters, else "Logo".
     expect(brandLabel({ link: "https://cowfee.com/about" })).toBe("cowfee.com");
     expect(brandLabel({ link: "https://WWW.Cowfee.com/" })).toBe("www.cowfee.com");
@@ -874,8 +874,10 @@ describe("a database migration 0032 has not reached yet", () => {
       const slug = await tourOf(deps, a);
       const { link } = await imageOf(deps, a.workspaceId);
       const t = await pageOf(deps, slug);
-      // With billing, two calls more: that database has no trial end of its own either (migration 0044, trialEndToo).
-      expect([t.status, dataOf(t).brand, t.calls], what).toEqual([200, undefined, billing ? 4 : 2]);
+      // With billing, one call more: that database has no trial end of its own either (migration 0044, trialEndToo).
+      // The page's lookup reads a free plan at the request's clock (migration 0050), which names the trial's
+      // end first, so the missing trial end is found by the first try and the one for 0044-0049 is skipped.
+      expect([t.status, dataOf(t).brand, t.calls], what).toEqual([200, undefined, billing ? 3 : 2]);
       const i = await imagePage(deps, link);
       expect([i.status, i.text.includes('<span class="brand">Mythicshot</span>')], what).toEqual([200, true]);
       expect((await tourForServing(deps, { slug }))?.brand, what).toBeNull();
