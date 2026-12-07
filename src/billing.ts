@@ -36,7 +36,7 @@
 // or client secret is ever logged or put in an error or an address. The audit record holds the
 // workspace's id and short words only (src/audit.ts refuses anything else).
 import type { Hono } from "hono";
-import { auditStatement } from "./audit.ts";
+import { actorNameOf, auditStatement } from "./audit.ts";
 import { constantTimeEqual, requireAuth } from "./auth.ts";
 import {
   BILLING_COLUMNS_SQL,
@@ -76,7 +76,7 @@ import {
   type Standing,
 } from "./billing-rules.ts";
 import { apiError, json, readCapped } from "./http.ts";
-import { DORMANT_MS, ONE_ACCOUNT_SQL, clockOf, dormantClockOf, isBeforeContentRemoved, planOf, removalDayOf, staleCycle } from "./removal-rules.ts";
+import { DORMANT_MS, ONE_ACCOUNT_SQL, SWEEP_ACTOR, clockOf, dormantClockOf, isBeforeContentRemoved, planOf, removalDayOf, staleCycle } from "./removal-rules.ts";
 import { DORMANT_WARNINGS_JSON_SQL, WARNINGS_JSON_SQL, emailSha256, warningsOf } from "./removal-store.ts";
 import { linkOrigin } from "./mail.ts";
 import { isNotNullViolation, isUniqueViolation, type Deps, type Stmt } from "./ports.ts";
@@ -1740,12 +1740,17 @@ async function settleCheckout(deps: Deps, workspaceId: string, adminId: string, 
     if (sub !== null && sub !== own) {
       const cancelled = await cancelAtStripe(deps, sub);
       if (cancelled === null) return "failed";
-      await deps.db.batch([auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: { checkout: 1 } })]);
+      await deps.db.batch([auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: { checkout: 1, ...(await cancelledBy(deps, adminId)) } })]);
     }
   }
   // Settled: it is no longer open, so a later delete request does not ask again.
   await deps.db.run("UPDATE stripe_checkout SET expires_at = min(expires_at, ?) WHERE id = ? AND workspace_id = ?", [deps.now(), id, workspaceId]);
   return "ok";
+}
+
+/** Who cancelled for a deletion, as the row records it (rework round 5, K2 and K6): the billing sweep, or the admin by username. */
+async function cancelledBy(deps: Deps, adminId: string): Promise<Record<string, string | null>> {
+  return adminId === SWEEP_ACTOR ? { by: "billing_sweep" } : { actor: await actorNameOf(deps.db, adminId) };
 }
 
 /**
@@ -1771,14 +1776,18 @@ export async function prepareDeletion(deps: Deps, workspaceId: string, adminId: 
     // The billing sweep takes no 404 as proof that a subscription is gone (missingAllowsRemoval).
     if (cancelled === "missing" && !missingIsGone && !missingAllowsRemoval()) return "failed";
     if (cancelled === "missing") {
-      await deps.db.run("UPDATE workspace SET subscription_status = 'canceled', subscription_ended_at = coalesce(subscription_ended_at, ?) WHERE id = ? AND stripe_subscription_id = ?", [deps.now(), workspaceId, row.subscription]);
+      // Stripe has no such subscription: stored as ended, and recorded (rework round 5, K2).
+      await deps.db.batch([
+        { sql: "UPDATE workspace SET subscription_status = 'canceled', subscription_ended_at = coalesce(subscription_ended_at, ?) WHERE id = ? AND stripe_subscription_id = ?", params: [deps.now(), workspaceId, row.subscription] },
+        auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: { missing: 1, ...(await cancelledBy(deps, adminId)) } }, { onlyAfterOneChange: true }),
+      ]);
     } else {
       await deps.db.batch([
         {
           sql: "UPDATE workspace SET subscription_status = ?, subscription_ended_at = ? WHERE id = ? AND stripe_subscription_id = ?",
           params: [cancelled.status, cancelled.endedAt ?? deps.now(), workspaceId, row.subscription],
         },
-        auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId }, { onlyAfterOneChange: true }),
+        auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: await cancelledBy(deps, adminId) }, { onlyAfterOneChange: true }),
       ]);
     }
   }

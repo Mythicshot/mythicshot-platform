@@ -160,7 +160,7 @@ describe("PATCH /api/v1/admin/jobs/:job", () => {
       ["job_paused", s.admin.userId, null],
       ["job_resumed", s.admin.userId, null],
     ]);
-    expect(JSON.parse(rows[0].detail!)).toEqual({ job: "billing_sweep", on: 1, every_minutes: 720, at_minute: 600, was_every_minutes: 1440, was_at_minute: 555 });
+    expect(JSON.parse(rows[0].detail!)).toEqual({ job: "billing_sweep", on: 1, every_minutes: 720, at_minute: 600, was_every_minutes: 1440, was_at_minute: 555, actor: "cowfee" });
   });
 });
 
@@ -316,7 +316,7 @@ describe("before the scheduled jobs are started", () => {
     expect([ok.status, ok.json]).toEqual([200, { started: true, changed: true }]);
     expect((await s.ask("POST", `${JOBS}/start`)).json).toEqual({ started: true, changed: false });
     expect((await s.ask("GET", JOBS)).json.started_at).toBe(T0);
-    expect((await audits(s.deps)).map((x) => [x.event, x.user_id, x.detail])).toEqual([["jobs_started", s.admin.userId, null]]);
+    expect((await audits(s.deps)).map((x) => [x.event, x.user_id, x.detail])).toEqual([["jobs_started", s.admin.userId, '{"actor":"cowfee"}']]);
   });
 });
 

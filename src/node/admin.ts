@@ -882,14 +882,21 @@ async function runAdminCommand(argv: string[], env: NodeJS.ProcessEnv, out: (lin
       // Every admin action, oldest first, a thousand rows a read; each line made safe for a terminal,
       // each CSV cell inert (src/audit-view.ts). No cap: the operator asked for the whole record.
       if (parsed.csv) out(CSV_HEADER);
+      // Paged on the record's own order (rework round 5, L4): a row written later with an older time is never skipped.
+      // A database before migration 0050 has no such order: by time, as before.
+      const seqToo = (await db.first<{ n: number }>("SELECT count(*) AS n FROM pragma_table_info('audit') WHERE name = 'seq'"))?.n === 1;
+      let after = 0;
       let before: { at: number; id: string } | null = null;
       let any = false;
       for (;;) {
-        const page = await auditPage(deps, { workspace: parsed.workspaceId, kind: "admin", before, limit: 1000, oldestFirst: true });
-        for (const row of page.rows) out(parsed.csv ? csvLine(row) : terminalLine(row));
+        const page: Awaited<ReturnType<typeof auditPage>> = seqToo
+          ? await auditPage(deps, { workspace: parsed.workspaceId, kind: "admin", before: null, limit: 1000, bySeq: "asc", seqAfter: after })
+          : await auditPage(deps, { workspace: parsed.workspaceId, kind: "admin", before, limit: 1000, oldestFirst: true });
+        for (const [n, row] of page.rows.entries()) out(parsed.csv ? csvLine(row, page.seqs[n] ?? null) : terminalLine(row));
         any ||= page.rows.length > 0;
-        if (page.after === null) break;
-        before = page.after;
+        if (!page.more || page.last === null) break;
+        if (seqToo && page.last.seq !== null) after = page.last.seq;
+        else before = page.after;
       }
       if (!any && !parsed.csv) out(SAID.auditNoAdmin);
       return 0;

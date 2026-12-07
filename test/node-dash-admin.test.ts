@@ -1185,9 +1185,10 @@ describe("the Admin page against the real app", () => {
     expect(tab.fetched.some((f) => f.path === `/api/v1/admin/audit?kind=all&workspace=${member.workspaceId}&csv_part=1`)).toBe(true);
     expect(opened).toHaveLength(1);
     expect(opened[0]).toMatch(new RegExp(`^/api/v1/admin/audit\\.csv\\?kind=all&workspace=${member.workspaceId}&part=[A-Za-z0-9_-]+$`));
-    // Every row fits in one part: what was asked for, that it is the last, and the part again (I2).
-    expect(tab.$("audit-csv-range").textContent).toMatch(/^Part asked for: entries \d+ to \d+\. That is the last part\.$/);
-    expect([tab.$("audit-csv-more").hidden, tab.$("audit-csv-again").hidden, tab.$("audit-csv-next").hidden]).toEqual([false, false, true]);
+    // Every row fits in one part: how many were asked for and their numbers in the record's own order, the part again,
+    // and the next part still on offer for entries written later (I2; round 5, L1 to L3).
+    expect(tab.$("audit-csv-range").textContent).toMatch(/^Part asked for: \d+ entries, numbered \d+ to \d+ in the record's own order\. Entries written later can be downloaded as a next part\.$/);
+    expect([tab.$("audit-csv-more").hidden, tab.$("audit-csv-again").hidden, tab.$("audit-csv-next").hidden]).toEqual([false, false, false]);
     // No control on either card changes or deletes an entry: the only requests they make are reads.
     expect(tab.fetched.filter((f) => f.path.startsWith("/api/v1/admin/audit")).every((f) => f.method === "GET")).toBe(true);
   });
@@ -1233,7 +1234,7 @@ describe("the Admin page against the real app", () => {
     // Asked once while the first answer was out; the page says what it asked for, never that a file arrived.
     expect(plans()).toEqual(["/api/v1/admin/audit?kind=all&csv_part=1"]);
     expect(opened).toHaveLength(1);
-    expect(tab.$("site-audit-csv-range").textContent).toMatch(/^Part asked for: entries 1 to 5000\.$/);
+    expect(tab.$("site-audit-csv-range").textContent).toBe("Part asked for: 5000 entries, numbered 1 to 5000 in the record's own order.");
     expect([tab.$("site-audit-csv-again").hidden, tab.$("site-audit-csv-next").hidden]).toEqual([false, false]);
     // The same part again (a save cancelled): the same file.
     tab.$("site-audit-csv-again").click();
@@ -1250,10 +1251,16 @@ describe("the Admin page against the real app", () => {
     const firstPart = new URLSearchParams(opened[0]!.split("?")[1]).get("part");
     expect(plans()).toEqual(["/api/v1/admin/audit?kind=all&csv_part=1", `/api/v1/admin/audit?kind=all&csv_part=1&after=${firstPart}`]);
     expect(opened).toHaveLength(3);
-    // The filter carried over; the last part says so and offers no next one.
+    // The filter carried over; the page never says a part is the last: the next part stays on offer (round 5, L2).
     expect(opened[2]).toMatch(/^\/api\/v1\/admin\/audit\.csv\?kind=all&part=/);
-    expect(tab.$("site-audit-csv-range").textContent).toMatch(/^Part asked for: entries 5001 to \d+\. That is the last part\.$/);
-    expect(tab.$("site-audit-csv-next").hidden).toBe(true);
+    expect(tab.$("site-audit-csv-range").textContent).toMatch(/^Part asked for: [0-9]+ entries, numbered 5001 to \d+ in the record's own order\. Entries written later can be downloaded as a next part\.$/);
+    expect(tab.$("site-audit-csv-next").hidden).toBe(false);
+    // Asked again with nothing newer: no file, and the page says so, the next part still on offer.
+    tab.$("site-audit-csv-next").click();
+    await tab.settle();
+    expect(opened).toHaveLength(3);
+    expect(tab.$("site-audit-csv-range").textContent).toBe("No newer entries yet.");
+    expect([tab.$("site-audit-csv-again").hidden, tab.$("site-audit-csv-next").hidden]).toEqual([false, false]);
     // The files: every row once.
     const got: number[] = [];
     for (const path of [opened[0]!, opened[2]!]) {

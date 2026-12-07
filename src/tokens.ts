@@ -121,7 +121,8 @@ export function tokenRoutes(app: Hono, deps: Deps): void {
     try {
       await deps.db.batch([
         { sql: "UPDATE api_token SET revoked_at = ? WHERE id = ? AND workspace_id = ? AND revoked_at IS NULL AND kind = 'sign_in'", params: [deps.now(), auth.tokenId, auth.workspaceId] },
-        auditStatement(deps, { event: "token_ended_itself", userId, workspaceId: auth.workspaceId, subject: auth.tokenId }, { onlyAfterOneChange: true }),
+        // A connected app's action, as every other: by token, and the token's id, never its secret (rework round 5, K4).
+        auditStatement(deps, { event: "token_ended_itself", userId, workspaceId: auth.workspaceId, subject: auth.tokenId, detail: { by: "token", token_id: auth.tokenId } }, { onlyAfterOneChange: true }),
       ]);
     } catch (err) {
       if (isBeforeKinds(err)) return notAConnection();

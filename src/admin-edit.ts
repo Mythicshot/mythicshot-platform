@@ -280,13 +280,15 @@ export async function setGrant(deps: Deps, id: string, ask: PlanAsk, actor: Acto
     // Giving a plan clears the content's warnings explicitly (rework round 3, E4): warnings sent before it
     // never count for content made during it, whatever removal day a later clock names. The count recorded is
     // the count deleted (round 4, H4: deleteExactly fails the write otherwise, and it is read again).
-    const warnings = ask.plan === null ? 0 : (await warningCounts(deps.db, id)).warnings;
+    const given = ask.plan === null ? { warnings: 0, dormant: 0 } : await warningCounts(deps.db, id);
+    const warnings = given.warnings;
     const detail = {
       plan: ask.plan ?? "none",
       plan_was: active?.plan ?? "none",
       until: ask.plan === null ? now : ask.until,
       until_was: active?.until ?? null,
       ...(warnings > 0 ? { warnings_cleared: warnings } : {}),
+      ...(given.dormant > 0 ? { dormant_cleared: given.dormant } : {}),
       ...actorDetail(actor, "plan_granted"),
     };
     try {
@@ -301,6 +303,8 @@ export async function setGrant(deps: Deps, id: string, ask: PlanAsk, actor: Acto
         },
         auditStatement(deps, { event: "plan_granted", userId: actor.id, workspaceId: id, subject: id, detail }, { onlyAfterOneChange: true }),
         ...deleteExactly("billing_warning", id, warnings),
+        // A plan given takes the workspace off whichever clock it was on: the dormant account's warnings too (rework round 5, J1).
+        ...deleteExactly("dormant_warning", id, given.dormant),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err) || attempt >= SET_TRIES) throw err;

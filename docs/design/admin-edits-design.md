@@ -315,7 +315,7 @@ Nothing on a database can be made truly impossible to change by someone with the
 10. **Reserved usernames:** an admin may override only the reserved-name rule, one account at a time, with the box and the warning; shape and uniqueness always apply. *Recommended.*
 11. **Telling the holder about a rename:** one mail for a username change and one for a workspace rename; nothing for a plan or trial change (the Billing card shows those). *Recommended.*
 12. **"It cannot be changed later" at sign-up:** keep it, because the holder still cannot change it. *Recommended.*
-13. **Names in the audit after an account is deleted:** keep the before and after names and the actor's and deleted account's usernames for the audit's retention, as proof, and say so in the site's privacy text. *Recommended.* Alternative: blank them on delete (proof weaker).
+13. **Names in the audit after an account is deleted:** keep the before and after names and the actor's and deleted account's usernames for the audit's retention, as proof, and say so in the site's privacy text. *Recommended.* Alternative: blank them on delete (proof weaker). Points for that Privacy sentence: a workspace's name is stored as it was typed, so if someone typed an email address or another personal detail into it, the audit record holds it too, for the audit's retention (rework round 5, K8).
 14. **Admin rows' retention if the trim is turned on:** 7 years for admin events (`AUDIT_ADMIN_KEEP_DAYS`), 365 days for the rest. *Recommended.*
 15. **Close the unlogged actions** (delete started, terms published, files-copy, forget-safety-copy) in the same release. *Recommended.*
 16. **The Admin page's viewer:** per workspace on its page plus a site-wide list, read-only, with CSV export. *Recommended.*

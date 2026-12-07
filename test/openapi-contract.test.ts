@@ -1381,19 +1381,21 @@ describe("the description against the real answers", { timeout: 120_000 }, () =>
     expect(file.headers.get("content-type")).toBe("text/csv; charset=utf-8");
     // A name that starts as a formula is a quoted cell starting with an apostrophe.
     expect(file.text).toContain('""before"":""Account"",""after"":""=Harbor""');
-    expect(file.text.split("\r\n")[0]).toBe("time_utc,event,admin_action,who,who_username,who_is_admin,account_id,workspace_id,subject,detail");
+    expect(file.text.split("\r\n")[0]).toBe("entry,time_utc,event,admin_action,who,who_username,who_is_admin,account_id,workspace_id,subject,detail");
     // The plan of a CSV part (csv_part=1), the part downloaded by its cursor, and the plan after it (rework round 4, I1).
     const plan = await api.call("GET", `/api/v1/admin/audit?kind=all&workspace=${member.workspaceId}&csv_part=1`, { headers });
     expect(plan.json.csv_part).toMatchObject({ more: false });
     const part = await api.call("GET", `/api/v1/admin/audit.csv?kind=all&workspace=${member.workspaceId}&part=${plan.json.csv_part.part}`, { headers });
-    expect(part.text.split("\r\n").filter((l: string) => l !== "").length).toBe(1 + 56);
+    expect(part.text.split("\r\n").filter((l: string) => l !== "").length).toBe(1 + 56 + 1);
+    // Every part ends with its line: its planned range, how many it holds, and its last entry (round 5, L1).
+    expect(part.text).toContain("This part was planned as 56 entries, numbered");
     expect((await api.call("GET", `/api/v1/admin/audit?kind=all&workspace=${member.workspaceId}&csv_part=1&after=${plan.json.csv_part.part}`, { headers })).json.csv_part).toBeNull();
     // A cursor made by hand over more rows than the bound: the refusal, and no file.
     await deps.db.run(
       "WITH RECURSIVE k(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM k WHERE i + 1 < ?) INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) SELECT printf('aud_f%023x', i), 1000, 'signin', NULL, ?, NULL, NULL FROM k",
       [AUDIT_PART_MAX + 1, member.workspaceId],
     );
-    refused(await api.call("GET", `/api/v1/admin/audit.csv?kind=all&workspace=${member.workspaceId}&part=${encodePartCursor({ workspace: member.workspaceId, kind: "all", lo: 0, hi: 1_000_000 })}`, { headers }), 409, "audit_part_too_large");
+    refused(await api.call("GET", `/api/v1/admin/audit.csv?kind=all&workspace=${member.workspaceId}&part=${encodePartCursor({ workspace: member.workspaceId, kind: "all", lo: 0, hi: 1_000_000, rows: 1_000 })}`, { headers }), 409, "audit_part_too_large");
     // The rest: the one 404, for a query not as described and for anyone but the admin.
     for (const q of ["?kind=some", "?workspace=ws_1", "?before=nope!", "?kind=all&kind=admin", "?other=1"]) {
       refused(await api.call("GET", `/api/v1/admin/audit${q}`, { headers }), 404, "not_found");

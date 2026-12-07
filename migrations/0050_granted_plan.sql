@@ -31,7 +31,8 @@ ALTER TABLE workspace ADD COLUMN granted_at INTEGER CHECK (granted_at IS NULL OR
 -- rowid can be reused once the highest row is deleted, and changed by a VACUUM. The rows already here are
 -- numbered in (at, id) order; every row after them takes the next number, given by a trigger in the
 -- statement that writes it, from the one-row table audit_seq, which only grows. No row may bring a number
--- of its own, and a number once given cannot change. A part of the file is a range of these numbers: a row
+-- of its own, a number once given cannot change, and with the counter's row missing no row is written at all
+-- (rework round 5, K7): never a row without its number. A part of the file is a range of these numbers: a row
 -- written later always has a larger one, so it is in a later part, never in the gap between two.
 ALTER TABLE audit ADD COLUMN seq INTEGER CHECK (seq IS NULL OR seq > 0);
 UPDATE audit SET seq = o.n FROM (SELECT id, row_number() OVER (ORDER BY at, id) AS n FROM audit) AS o WHERE o.id = audit.id;
@@ -48,5 +49,6 @@ CREATE INDEX audit_workspace_seq ON audit (workspace_id, seq);
 CREATE INDEX audit_subject_seq ON audit (subject, seq);
 CREATE INDEX audit_event_seq ON audit (event, seq);
 CREATE TRIGGER audit_seq_given BEFORE INSERT ON audit WHEN NEW.seq IS NOT NULL BEGIN SELECT RAISE(ABORT, 'audit_seq_given'); END;
+CREATE TRIGGER audit_seq_counter BEFORE INSERT ON audit WHEN NOT EXISTS (SELECT 1 FROM audit_seq WHERE id = 1) BEGIN SELECT RAISE(ABORT, 'audit_seq_missing'); END;
 CREATE TRIGGER audit_seq_fill AFTER INSERT ON audit BEGIN UPDATE audit SET seq = (SELECT next FROM audit_seq WHERE id = 1) WHERE id = NEW.id; UPDATE audit_seq SET next = next + 1 WHERE id = 1; END;
 CREATE TRIGGER audit_seq_kept BEFORE UPDATE OF seq ON audit WHEN OLD.seq IS NOT NULL BEGIN SELECT RAISE(ABORT, 'audit_seq_kept'); END;

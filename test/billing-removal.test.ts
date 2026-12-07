@@ -150,7 +150,7 @@ describe("the warning mails", () => {
     expect(mailsTo(s, s.admin.email)).toEqual([]);
     // One audit row per mail, with the stage and no address.
     const rowsA = await audits(s.deps, s.a.workspaceId, "billing_warning_sent");
-    expect(rowsA.map((r) => JSON.parse(r.detail))).toEqual([{ stage: 30, kind: "trial" }, { stage: 7, kind: "trial" }, { stage: 1, kind: "trial" }]);
+    expect(rowsA.map((r) => JSON.parse(r.detail))).toEqual([{ stage: 30, kind: "trial", named: REMOVAL_DAY }, { stage: 7, kind: "trial", named: REMOVAL_DAY }, { stage: 1, kind: "trial", named: REMOVAL_DAY }]);
   });
 
   it("an ended subscription's mails use its own 30-day words and the dates of its end", async () => {

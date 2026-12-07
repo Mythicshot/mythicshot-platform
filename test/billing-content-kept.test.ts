@@ -167,7 +167,7 @@ describe("the dormant account", () => {
         "If you'd rather leave, there's nothing you need to do. This can't be undone.\n",
     );
     expect(await s.deps.db.all("SELECT stage, sent_at, named_at FROM dormant_warning WHERE workspace_id = ? ORDER BY claimed_at", [s.a.workspaceId])).toEqual(DORMANT_STAGES.map((stage, i) => ({ stage, sent_at: days[i], named_at: ACCOUNT_DAY })));
-    expect((await audits(s.deps, s.a.workspaceId, "billing_warning_sent")).slice(-4).map((r) => JSON.parse(r.detail as string))).toEqual(DORMANT_STAGES.map((stage) => ({ stage, kind: "dormant" })));
+    expect((await audits(s.deps, s.a.workspaceId, "billing_warning_sent")).slice(-4).map((r) => JSON.parse(r.detail as string))).toEqual(DORMANT_STAGES.map((stage) => ({ stage, kind: "dormant", named: ACCOUNT_DAY })));
     // The day before the removal day: still there.
     s.at(ACCOUNT_DAY - DAY + 3 * 3_600_000);
     await sweep(s);

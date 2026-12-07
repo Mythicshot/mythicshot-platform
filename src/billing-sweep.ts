@@ -65,7 +65,7 @@ import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { linkOrigin } from "./mail.ts";
 import { canMailLinks, isNotNullViolation, mailOf, type Config, type Db, type Deps } from "./ports.ts";
 import { dormantMail, warningMail } from "./removal-mail.ts";
-import { CLOCK_SKEW_MS, CONTENT_REMOVED_SQL, DORMANT_MS, ONE_ACCOUNT_SQL, deleteExactly, warningCounts, accountRemovalDayOf, contentRemovalDayOf, REMOVALS_PER_DAY, REMOVALS_PER_RUN, SWEEP_ACTOR, anyClockOf, clockOf, dormantClockOf, isBeforeContentRemoved, notDueReason, planOf, removalSwitchedOn, staleCycle, type Clock, type DormantStage, type WarningStage } from "./removal-rules.ts";
+import { CLOCK_SKEW_MS, CONTENT_REMOVED_SQL, DORMANT_MS, DORMANT_STAGES, ONE_ACCOUNT_SQL, deleteExactly, warningCounts, accountRemovalDayOf, contentRemovalDayOf, REMOVALS_PER_DAY, REMOVALS_PER_RUN, SWEEP_ACTOR, anyClockOf, clockOf, dormantClockOf, isBeforeContentRemoved, notDueReason, planOf, removalSwitchedOn, staleCycle, type Clock, type DormantStage, type WarningStage } from "./removal-rules.ts";
 import { DORMANT_WARNINGS_JSON_SQL, WARNINGS_JSON_SQL, emailSha256, warningsOf } from "./removal-store.ts";
 import { clearOldClaims, youngClaims } from "./storage-alert.ts";
 
@@ -562,7 +562,9 @@ async function sweepUnderLock(
       // after today. Its rows are forgotten (not in a dry run).
       if (staleCycle(clock, plan, now)) {
         s.cyclesRestarted += 1;
-        if (!s.dryRun) await deps.db.run(`DELETE FROM ${clock.kind === "dormant" ? "dormant_warning" : "billing_warning"} WHERE workspace_id = ? AND removal_at = ?`, [c.id, clock.removalDay]);
+        // In one write with its own row, warning_cycle_restarted (rework round 5, K1): which clock, the day the old
+        // cycle named, and how many warnings went, exactly (the write fails otherwise, and the next sweep tries again).
+        if (!s.dryRun && !(await restartCycle(deps, c.id, clock, plan))) continue;
         plan = planOf(clock, [], email, now);
       }
       if (plan.unconfirmed) {
@@ -613,7 +615,7 @@ async function sweepUnderLock(
         (clock.kind === "dormant" ? s.wouldRemoveAccounts : s.wouldRemove).push(c.id);
         continue;
       }
-      if (!(await startRemoval(deps, c, clock))) {
+      if (!(await startRemoval(deps, c, clock, email))) {
         s.held += 1;
         continue;
       }
@@ -734,7 +736,7 @@ async function sendWarning(deps: Deps, s: SweepSummary, c: Candidate, clock: Clo
   }
   await deps.db.batch([
     { sql: `UPDATE ${table} SET sent_at = ? WHERE workspace_id = ? AND removal_at = ? AND stage = ? AND email_sha256 = ? AND sent_at IS NULL`, params: [deps.now(), ...key] },
-    auditStatement(deps, { event: "billing_warning_sent", workspaceId: c.id, subject: c.user_id, detail: { stage: due.stage, kind: clock.kind } }, { onlyAfterOneChange: true }),
+    auditStatement(deps, { event: "billing_warning_sent", workspaceId: c.id, subject: c.user_id, detail: { stage: due.stage, kind: clock.kind, named: due.namedAt } }, { onlyAfterOneChange: true }),
   ]);
   s.mailsSent += 1;
   return true;
@@ -820,12 +822,36 @@ function asReadSql(c: Candidate): { sql: string; params: (string | number | null
  * SWEEP_ACTOR, with two audit rows that guard the batch. False when anything changed meanwhile:
  * nothing was written.
  */
-async function startRemoval(deps: Deps, c: Candidate, clock: Clock): Promise<boolean> {
+async function startRemoval(deps: Deps, c: Candidate, clock: Clock, email: string): Promise<boolean> {
   // With the kept versions' files in the count and their removal (src/kept.ts), or on a database before migration 0042 without them.
-  return beforeKeptToo(() => startRemovalAt(deps, c, clock, true), () => startRemovalAt(deps, c, clock, false));
+  return beforeKeptToo(() => startRemovalAt(deps, c, clock, true, email), () => startRemovalAt(deps, c, clock, false, email));
 }
 
-async function startRemovalAt(deps: Deps, c: Candidate, clock: Clock, k: boolean): Promise<boolean> {
+/**
+ * The SQL condition that every warning of the removal (its clock's stages, all accepted) is still recorded for
+ * this removal day and address (rework round 5, J2): an edit pair that clears them and puts back every other
+ * column the start holds (an allowance set then taken off, a disable then an enable) leaves no removal to start
+ * or go on. Three parameters: the workspace, the removal day, the address's digest.
+ */
+export function warningsInFullSql(clock: Clock): string {
+  const table = clock.kind === "dormant" ? "dormant_warning" : "billing_warning";
+  const stages = clock.kind === "dormant" ? DORMANT_STAGES : [30, 7, 1];
+  return `(SELECT count(DISTINCT v.stage) FROM ${table} v WHERE v.workspace_id = ? AND v.removal_at = ? AND v.email_sha256 = ? AND v.sent_at IS NOT NULL AND v.stage IN (${stages.join(", ")})) = ${stages.length}`;
+}
+
+/**
+ * The same, for a removal under way (rework round 5, J2): a full set of its warnings to this address still recorded
+ * for one removal day already reached. Not the day the clock reads now: an ended subscription's end is Stripe's, and a
+ * notice that stores it a little later moves that day without undoing the warnings the removal went on (see recheck).
+ * An edit that gives a fresh cycle deletes them all, and so stops the removal. Parameters: workspace, address digest, now.
+ */
+export function warningsStillInFullSql(clock: Clock): string {
+  const table = clock.kind === "dormant" ? "dormant_warning" : "billing_warning";
+  const stages = clock.kind === "dormant" ? DORMANT_STAGES : [30, 7, 1];
+  return `EXISTS (SELECT 1 FROM ${table} v WHERE v.workspace_id = ? AND v.email_sha256 = ? AND v.sent_at IS NOT NULL AND v.removal_at <= ? AND v.stage IN (${stages.join(", ")}) GROUP BY v.removal_at HAVING count(DISTINCT v.stage) = ${stages.length})`;
+}
+
+async function startRemovalAt(deps: Deps, c: Candidate, clock: Clock, k: boolean, email: string): Promise<boolean> {
   const ws = c.id;
   const uid = c.user_id!;
   const now = deps.now();
@@ -843,8 +869,9 @@ async function startRemovalAt(deps: Deps, c: Candidate, clock: Clock, k: boolean
           " AND NOT EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = ?)" +
           " AND NOT EXISTS (SELECT 1 FROM stripe_checkout k WHERE k.workspace_id = ? AND k.expires_at > ?)" +
           " AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.user_id = ? OR r.workspace_id = ?)" +
-          ` AND ${aloneIn("?", "user.id")}`,
-        params: [uid, c.email, ...held.params, ws, ws, now - CLOCK_SKEW_MS, uid, ws, ws, ws],
+          ` AND ${aloneIn("?", "user.id")}` +
+          ` AND ${warningsInFullSql(clock)}`,
+        params: [uid, c.email, ...held.params, ws, ws, now - CLOCK_SKEW_MS, uid, ws, ws, ws, ws, clock.removalDay, email],
       },
       auditStatement(deps, { event: "account_disabled", workspaceId: ws, subject: uid, detail: { by: "billing_sweep" } }, { onlyAfterOneChange: true }),
       { sql: "UPDATE session SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", params: [now, uid] },
@@ -870,6 +897,28 @@ async function startRemovalAt(deps: Deps, c: Candidate, clock: Clock, k: boolean
   return true;
 }
 
+/**
+ * Forgets a stale cycle's warnings (staleCycle) and records it: the rows of this removal day, deleted in one write
+ * with a `warning_cycle_restarted` row that says which clock, the newest day the old cycle named, the count deleted
+ * (guarded: a different count undoes the write) and why. False when the write was undone.
+ */
+async function restartCycle(deps: Deps, ws: string, clock: Clock, plan: { sent: Partial<Record<number, { named_at: number }>> }): Promise<boolean> {
+  const table = clock.kind === "dormant" ? "dormant_warning" : "billing_warning";
+  const n = (await deps.db.first<{ n: number }>(`SELECT count(*) AS n FROM ${table} WHERE workspace_id = ? AND removal_at = ?`, [ws, clock.removalDay]))?.n ?? 0;
+  const named = Math.max(...Object.values(plan.sent).map((r) => r!.named_at));
+  try {
+    await deps.db.batch([
+      auditStatement(deps, { event: "warning_cycle_restarted", workspaceId: ws, subject: ws, detail: { clock: clock.kind === "dormant" ? "dormant" : "content", named, warnings_cleared: n, reason: "stale" } }),
+      { sql: `DELETE FROM ${table} WHERE workspace_id = ? AND removal_at = ?`, params: [ws, clock.removalDay] },
+      { sql: "UPDATE workspace SET name = CASE WHEN changes() = ? THEN name ELSE NULL END WHERE id = ?", params: [n, ws] },
+    ]);
+  } catch (err) {
+    if (!isNotNullViolation(err)) throw err;
+    return false;
+  }
+  return true;
+}
+
 /** What a removal in progress needs re-read before each pass: its billing row and what the start's guard held. */
 type Recheck = BillingRow & { content_removed_at: number | null; site: number; shared: number; user_admin: number | null; late_checkouts: number };
 
@@ -881,7 +930,7 @@ type Recheck = BillingRow & { content_removed_at: number | null; site: number; s
  * no clock any more: an allowance set by hand, billing off for it, an admin's, more accounts), "not_due"
  * (on its trial's clock, but its removal day, read again now, is not reached: its trial's end was moved later).
  */
-async function recheck(deps: Deps, ws: string, userId: string, startedAt: number, keepsAccount: boolean): Promise<"go" | "hold" | "live" | "checkout" | "left_clock" | "not_due"> {
+async function recheck(deps: Deps, ws: string, userId: string, startedAt: number, keepsAccount: boolean): Promise<"go" | "hold" | "live" | "checkout" | "left_clock" | "not_due" | "warnings_gone"> {
   const now = deps.now();
   const row = await trialEndToo((withEnd) => deps.db.first<Recheck>(
     `SELECT ${billingColumnsSql(deps.config, withEnd)}, workspace.content_removed_at AS content_removed_at, EXISTS (SELECT 1 FROM setup s WHERE s.workspace_id = workspace.id) AS site,` +
@@ -901,6 +950,11 @@ async function recheck(deps: Deps, ws: string, userId: string, startedAt: number
   // clock: its end is the one an admin edit moves. An ended subscription's end is Stripe's, and a notice
   // that stores it a little ahead of this clock must not undo a removal under way (test/billing-content-kept.test.ts).
   if (onClock.kind === "trial" && (now < onClock.removalDay || now <= onClock.end)) return "not_due";
+  // Every warning of the removal still recorded for its day and address (rework round 5, J2): cleared since, by an
+  // edit that gives a fresh cycle, the removal stops.
+  const to = await deps.db.first<{ email: string }>("SELECT email FROM user WHERE id = ?", [userId]);
+  const full = to === null ? null : await deps.db.first<{ ok: number }>(`SELECT ${warningsStillInFullSql(onClock)} AS ok`, [ws, await emailSha256(to.email), now]);
+  if (full === null || full.ok !== 1) return "warnings_gone";
   // Stripe is asked whatever the record says: what Stripe says is not over is stored, and so cancelled.
   if (row.subscription !== null) {
     const answer = await subscriptionBeforeRemoval(deps, row, "all");
@@ -990,7 +1044,7 @@ async function continueRemoval(
 }
 
 /** Stops a removal for good: marked stopped (no sweep continues it), with the audit row `billing_removal_stopped` and the reason, a billing problem for the admin. */
-async function stopRemoval(deps: Deps, ws: string, userId: string, reason: "live" | "checkout" | "left_clock" | "not_due"): Promise<void> {
+async function stopRemoval(deps: Deps, ws: string, userId: string, reason: "live" | "checkout" | "left_clock" | "not_due" | "warnings_gone"): Promise<void> {
   try {
     await deps.db.batch([
       { sql: "UPDATE account_removal SET stopped_at = ? WHERE user_id = ? AND workspace_id = ? AND stopped_at IS NULL", params: [deps.now(), userId, ws] },

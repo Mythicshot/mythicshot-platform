@@ -70,6 +70,12 @@ describe("migration 0050", () => {
         await db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, 6, 'signin', NULL, NULL, NULL, NULL)", ["aud_" + "d".repeat(24)]);
         expect(await db.first("SELECT seq FROM audit WHERE id = ?", ["aud_" + "d".repeat(24)])).toEqual({ seq: 32 });
         await db.run("DELETE FROM audit WHERE id = ?", ["aud_" + "d".repeat(24)]);
+        // The counter's row missing: no audit row is written at all, never one without its number (rework round 5, K7).
+        const counter = await db.first<{ next: number }>("SELECT next FROM audit_seq WHERE id = 1");
+        await db.run("DELETE FROM audit_seq");
+        await expect(db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, 7, 'signin', NULL, NULL, NULL, NULL)", ["aud_" + "c".repeat(24)])).rejects.toThrow(/audit_seq_missing/);
+        expect(await db.first("SELECT count(*) AS n FROM audit WHERE seq IS NULL")).toEqual({ n: 0 });
+        await db.run("INSERT INTO audit_seq (id, next) VALUES (1, ?)", [counter!.next]);
         // The viewer's reads use them on this upgraded database: one workspace's rows, and the admin actions.
         const planOf = async (ask: Parameters<typeof auditPageSql>[0]) => {
           const q = auditPageSql(ask);

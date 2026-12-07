@@ -1,27 +1,38 @@
-// Every order of the admin's edits against the removal clocks (rework round 3 E5, round 4 G2). Fifteen
-// starting states, each held by many workspaces of one site, one workspace per sequence of one, two or
-// three edits from ten (the admin's edits and two of the customer's: a payment and a cancel, a payment
+// Every order of the admin's edits against the removal clocks (rework round 3 E5, round 4 G2, round 5 J3).
+// Fifteen starting states, each held by many workspaces of one site, one workspace per sequence of one, two
+// or three edits from ten (the admin's edits and two of the customer's: a payment and a cancel, a payment
 // that failed), each sequence twice: its edits a week apart, and with long gaps (60 and 120 days). After
 // each edit that leaves the workspace writable the customer uploads; then the sweep runs daily for 200
 // days, then every 5 days to day 1000. The regular run walks the sequences of one and two; WALK_DEPTH=3
-// all three. Invariants checked for every workspace:
-// (1) a content removal follows three warnings sent after the last accepted edit (disable and enable too:
-//     someone who could not sign in or download gets a full cycle), the first at least 29 days and the last
-//     at least 20 hours before it;
-// (2) an account removal follows its four dormant warnings, all sent after the content's removal, the first
-//     at least 364 days and the last at least 6 days and 20 hours before it;
-// (3) every last (1-day) warning of the content is followed by its removal within a sweep or two, unless an
-//     edit that changed the workspace's clock (its removal day, or whether it is on one) came between;
+// all three. Each state is walked again (sequences of one and two) with gaps between sweeps of 13, 14 and
+// 15 days (a sweep on day 10, the next G days later, and so on every 30 days of the daily part), around the
+// 14 days after which a cycle is stale (round 5, J3e). Invariants checked for every workspace:
+// (1) a content removal follows three warnings (30, 7 and 1 days) that all name one removal day, not after
+//     the removal, sent after the last accepted edit (disable and enable too: someone who could not sign in
+//     or download gets a full cycle), the first at least 29 days and the last at least 20 hours before it;
+// (2) an account removal follows four dormant warnings that all name one removal day, sent after the
+//     content's removal and after the last accepted edit that took the account off a clock or that it
+//     could not act during (disable, enable, any edit that changed or ended its clock: round 5, J1 and J3a),
+//     the first at least 364 days and the last at least 6 days and 20 hours before it;
+// (3) every last (1-day) warning of the content is followed by its removal by the third sweep after it,
+//     unless an edit that changed the workspace's clock (its removal day, or whether it is on one) or the
+//     sweep's restart of a stale cycle came between;
 // (4) no second content removal without the workspace having been writable in between;
-// (5) a workspace left read-only, with no subscription, no free plan and no allowance, on an active
-//     account, ends up on a clock (or removed): nothing is immortal;
-// (6) at the end, no active account is on a clock whose removal day passed more than 60 days ago.
-// A disabled account is kept off the clock by design (the sweep's "kept, not on the clock"), so (5) and (6)
-// leave it out. Switching billing off and on is the whole site's setting, not one workspace's: it is not
-// walked here (test/billing-stale-cycle.test.ts has it). Fake Stripe and the fake mailer only.
+// (5) at the end, by case, none skipped: an account gone needs nothing; a disabled account is kept off the
+//     clock by design (the sweep's "kept, not on the clock"), so no warning, removal or account removal came
+//     after it was last disabled; a removal still under way at the end is a problem; an allowance with no
+//     subscription is exempt and on no clock; an allowance on a canceled, unpaid, incomplete or paused
+//     subscription is EXCLUDED BY NAME (round 5, J4: it stays read-only with no clock, by decision) and
+//     counted; any other workspace left read-only (trial over, or ended) is on a clock: nothing is immortal;
+// (6) at the end, no active account is on a clock whose removal day passed more than 60 days ago, the
+//     allowance cases included.
+// Every edit is accepted at least once from each starting state, except those NEVER_ACCEPTED names with
+// the reason (round 5, J3b). Switching billing off and on is the whole site's setting, not one
+// workspace's: it is not walked here (test/billing-stale-cycle.test.ts has it). Fake Stripe and the fake
+// mailer only.
 import { describe, expect, it } from "vitest";
 import { seedAccount } from "#harness";
-import { DAY, billingColumnsSql, standingOf, trialEndToo, type BillingRow } from "../src/billing-rules.ts";
+import { DAY, billingColumnsSql, noSubscription, standingOf, trialEndToo, type BillingRow } from "../src/billing-rules.ts";
 import { auditStatement } from "../src/audit.ts";
 import type { Deps } from "../src/ports.ts";
 import { DORMANT_MS, DORMANT_STAGES, anyClockOf, contentRemovedOf, removalDayOf, type ClockRow } from "../src/removal-rules.ts";
@@ -53,7 +64,7 @@ function sequences(depth: number): Edit[][] {
   return out;
 }
 
-type Lane = { seq: Edit[]; schedule: Schedule; ws: string; userId: string; email: string; n: number; edits: { at: number; edit: Edit; accepted: boolean; clockChanged: boolean }[]; uploads: number[]; writable: number[] };
+type Lane = { seq: Edit[]; schedule: Schedule; ws: string; userId: string; email: string; n: number; edits: { at: number; edit: Edit; accepted: boolean; clockChanged: boolean; offOrHeld: boolean }[]; uploads: number[]; writable: number[] };
 
 /** Where the workspace stands on the clocks: its removal day (or none), and whether its account is kept off them. */
 async function clockKey(deps: Deps, ws: string): Promise<string> {
@@ -103,7 +114,7 @@ async function warnedOnTime(s: Site, lane: Lane, removalAt: number, stages: read
   for (const stage of stages) {
     const sent = removalAt - stage * DAY + 3 * 3_600_000;
     await s.deps.db.run("INSERT INTO billing_warning (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [lane.ws, removalAt, stage, sha, sent, sent, removalAt]);
-    const st = auditStatement({ ...s.deps, now: () => sent }, { event: "billing_warning_sent", workspaceId: lane.ws, subject: lane.userId, detail: { stage, kind: "trial" } });
+    const st = auditStatement({ ...s.deps, now: () => sent }, { event: "billing_warning_sent", workspaceId: lane.ws, subject: lane.userId, detail: { stage, kind: "trial", named: removalAt } });
     await s.deps.db.run(st.sql, st.params);
   }
 }
@@ -113,7 +124,7 @@ async function dormantWarnedOnTime(s: Site, lane: Lane, removalAt: number) {
   for (const stage of DORMANT_STAGES) {
     const sent = removalAt - stage * DAY + 3 * 3_600_000;
     await s.deps.db.run("INSERT INTO dormant_warning (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [lane.ws, removalAt, stage, sha, sent, sent, removalAt]);
-    const st = auditStatement({ ...s.deps, now: () => sent }, { event: "billing_warning_sent", workspaceId: lane.ws, subject: lane.userId, detail: { stage, kind: "dormant" } });
+    const st = auditStatement({ ...s.deps, now: () => sent }, { event: "billing_warning_sent", workspaceId: lane.ws, subject: lane.userId, detail: { stage, kind: "dormant", named: removalAt } });
     await s.deps.db.run(st.sql, st.params);
   }
 }
@@ -286,58 +297,123 @@ async function apply(s: Site, h: Record<string, string>, lane: Lane, edit: Edit)
 }
 
 type Row = { event: string; at: number; detail: string | null; workspace_id: string | null };
+type Warning = { at: number; stage: number; kind: string; named: unknown };
 
-function check(lane: Lane, rows: Row[], end: { row: Awaited<ReturnType<typeof rowOf>>; now: number }): string[] {
+/**
+ * True when `w` holds a full cycle before `at` (round 5, J3c): the last warning of the last stage and, before it, the
+ * latest of each earlier stage, all naming one removal day, not after `at`, the first and last sent on time. The one
+ * exception is the sweep's own rule for a warning sent late (sweeps days apart): it names a later day, at least its
+ * stage's days after it was sent, so a day named may move later, never sooner, and only on a warning sent too late
+ * for the day named before it.
+ */
+function fullCycle(w: Warning[], stages: readonly number[], at: number, firstAtLeast: number, lastAtLeast: number): boolean {
+  const picked: Warning[] = [];
+  let before = Number.POSITIVE_INFINITY;
+  for (let i = stages.length - 1; i >= 0; i--) {
+    const x = [...w].reverse().find((y) => y.stage === stages[i] && y.at < before && typeof y.named === "number");
+    if (x === undefined) return false;
+    picked.unshift(x);
+    before = x.at;
+  }
+  for (let i = 1; i < picked.length; i++) {
+    const was = picked[i - 1]!.named as number;
+    const now = picked[i]!.named as number;
+    if (now < was) return false;
+    if (now > was && picked[i]!.at <= was - stages[i]! * DAY + 3 * 3_600_000) return false;
+  }
+  const last = picked[picked.length - 1]!;
+  return (last.named as number) <= at && at - picked[0]!.at >= firstAtLeast && at - last.at >= lastAtLeast;
+}
+
+/** How many removals a lane's cycles reached with every warning naming the same day, and how many with a day moved later by a late warning. */
+const namedDays = { content_one_day: 0, content_moved_later: 0, dormant_one_day: 0, dormant_moved_later: 0 };
+function countNamed(clock: "content" | "dormant", w: Warning[], stages: readonly number[], at: number) {
+  const of = stages.map((st) => [...w].reverse().find((y) => y.stage === st && y.at < at));
+  namedDays[`${clock}_${of.every((x) => x !== undefined && x.named === of[0]!.named) ? "one_day" : "moved_later"}`] += 1;
+}
+
+/** What the end of one lane was, for the report: checked, or excluded by name (J4). */
+type EndCase = "gone" | "disabled" | "removing" | "allowance_exempt" | "j4_excluded" | "checked";
+
+function check(lane: Lane, rows: Row[], end: { row: Awaited<ReturnType<typeof rowOf>>; now: number }, sweeps: number[]): { problems: string[]; endCase: EndCase } {
   const problems: string[] = [];
   const mine = rows.filter((r) => r.workspace_id === lane.ws);
   const d = (r: Row) => (r.detail === null ? {} : (JSON.parse(r.detail) as Record<string, unknown>));
   const accepted = lane.edits.filter((e) => e.accepted).map((e) => e.at);
   const clockEdits = lane.edits.filter((e) => e.accepted && e.clockChanged).map((e) => e.at);
+  const offOrHeld = lane.edits.filter((e) => e.offOrHeld).map((e) => e.at);
   const lastBefore = (list: number[], t: number) => Math.max(Number.NEGATIVE_INFINITY, ...list.filter((x) => x < t));
-  const warnings = mine.filter((r) => r.event === "billing_warning_sent").map((r) => ({ at: r.at, ...d(r) })) as { at: number; stage: number; kind: string }[];
+  const warnings = mine.filter((r) => r.event === "billing_warning_sent").map((r) => ({ at: r.at, ...d(r) })) as Warning[];
   const content = warnings.filter((w) => w.kind !== "dormant");
   const dormant = warnings.filter((w) => w.kind === "dormant");
   const removals = mine.filter((r) => r.event === "billing_content_removed").map((r) => r.at);
   const deleted = mine.filter((r) => r.event === "account_deleted").map((r) => r.at);
+  const restarts = mine.filter((r) => r.event === "warning_cycle_restarted").map((r) => r.at);
+  const day = (t: number) => (t === Number.NEGATIVE_INFINITY ? "the start" : isoDay(t));
   // (1)
   for (const at of removals) {
     const since = lastBefore(accepted, at);
     const w = content.filter((x) => x.at > since && x.at < at);
-    const first = w.find((x) => x.stage === 30);
-    const last = [...w].reverse().find((x) => x.stage === 1);
-    if (first === undefined || last === undefined || !w.some((x) => x.stage === 7) || at - first.at < 29 * DAY || at - last.at < 20 * 3_600_000) problems.push(`(1) content removed at ${isoDay(at)} without its three warnings after ${since === Number.NEGATIVE_INFINITY ? "the start" : isoDay(since)}`);
+    if (!fullCycle(w, [30, 7, 1], at, 29 * DAY, 20 * 3_600_000)) problems.push(`(1) content removed at ${isoDay(at)} without three warnings naming one day after ${day(since)}`);
+    else countNamed("content", w, [30, 7, 1], at);
   }
   // (2)
   for (const at of deleted) {
-    const since = lastBefore(removals, at);
+    const since = Math.max(lastBefore(removals, at), lastBefore(offOrHeld, at));
     const w = dormant.filter((x) => x.at > since && x.at < at);
-    const first = w.find((x) => x.stage === 365);
-    const last = [...w].reverse().find((x) => x.stage === 7);
-    if (!DORMANT_STAGES.every((st) => w.some((x) => x.stage === st)) || first === undefined || last === undefined || at - first.at < 364 * DAY || at - last.at < 7 * DAY - 4 * 3_600_000) problems.push(`(2) account removed at ${isoDay(at)} without its four dormant warnings after the content's removal`);
+    if (!fullCycle(w, DORMANT_STAGES, at, 364 * DAY, 7 * DAY - 4 * 3_600_000)) problems.push(`(2) account removed at ${isoDay(at)} without four dormant warnings naming one day after ${day(since)}`);
+    else countNamed("dormant", w, DORMANT_STAGES, at);
   }
   // (3)
   for (const w of content.filter((x) => x.stage === 1)) {
-    const removed = removals.some((r) => r >= w.at && r <= w.at + 9 * DAY);
-    const changed = clockEdits.some((t) => t > w.at && t <= w.at + 9 * DAY);
-    const tooLate = w.at + 9 * DAY > end.now;
-    if (!removed && !changed && !tooLate) problems.push(`(3) last warning on ${isoDay(w.at)} with no removal after it and no edit that changed the clock`);
+    const by = sweeps.filter((t) => t > w.at)[2];
+    if (by === undefined) continue;
+    const removed = removals.some((r) => r >= w.at && r <= by);
+    const changed = clockEdits.some((t) => t > w.at && t <= by);
+    const restarted = restarts.some((t) => t > w.at && t <= by);
+    if (!removed && !changed && !restarted) problems.push(`(3) last warning on ${isoDay(w.at)} with no removal by the third sweep after it, no edit that changed the clock and no restart`);
   }
   // (4)
   for (let i = 1; i < removals.length; i++) {
     if (!lane.writable.some((t) => t > removals[i - 1]! && t < removals[i]!)) problems.push(`(4) a second content removal on ${isoDay(removals[i]!)} without the workspace writable since ${isoDay(removals[i - 1]!)}`);
   }
-  // (5) and (6)
+  // (5) and (6), every case named.
   const r = end.row;
-  if (r !== null && r.status_user === "active" && r.removing === 0) {
+  let endCase: EndCase = "checked";
+  if (r === null) endCase = "gone";
+  else if (r.status_user !== "active") {
+    endCase = "disabled";
+    const since = lastBefore(lane.edits.filter((e) => e.accepted && e.edit === "disable").map((e) => e.at), Number.POSITIVE_INFINITY);
+    if (since === Number.NEGATIVE_INFINITY) problems.push(`(5) not active at the end, never disabled`);
+    if (warnings.some((w) => w.at > since) || removals.some((t) => t > since) || deleted.some((t) => t > since)) problems.push(`(5) a warning or removal after the account was disabled on ${isoDay(since)}`);
+  } else if (r.removing === 1) {
+    endCase = "removing";
+    problems.push(`(5) a removal still under way at the end`);
+  } else {
     const s = standingOf(r as BillingRow, end.now);
     const clock = anyClockOf(r, false, end.now, false);
-    if (r.own_allowance === null && (s.kind === "trial_over" || s.kind === "ended") && clock === null) problems.push(`(5) read-only with nothing to keep it, on no clock at the end`);
+    const readOnly = s.kind === "trial_over" || s.kind === "ended";
+    if (r.own_allowance !== null && noSubscription(r as BillingRow)) {
+      endCase = "allowance_exempt";
+      if (s.kind !== "exempt" || clock !== null) problems.push(`(5) an allowance with no subscription is ${s.kind}${clock === null ? "" : `, on the ${clock.kind} clock`}`);
+    } else if (r.own_allowance !== null && readOnly) {
+      // J4, excluded by name: an allowance on a canceled, unpaid, incomplete or paused subscription stays read-only with no clock, by decision.
+      endCase = "j4_excluded";
+    } else if (readOnly && clock === null) problems.push(`(5) read-only with nothing to keep it, on no clock at the end`);
     if (clock !== null && clock.removalDay < end.now - 60 * DAY) problems.push(`(6) on the ${clock.kind} clock whose removal day ${isoDay(clock.removalDay)} passed more than 60 days before the end`);
   }
-  return problems;
+  return { problems, endCase };
 }
 
-async function walkState(state: State, depth: number): Promise<{ paths: number; refused: number; problems: string[] }> {
+/** The day a sweep runs on: every day, except with a gap of G days (round 5, J3e) a sweep on day 10, the next G days later, every 30 days of the daily part. */
+function sweepsOn(day: number, gap: number): boolean {
+  if (gap === 0 || day < 10 || day >= 200) return true;
+  const k = (day - 10) % 30;
+  return k === 0 || k >= gap;
+}
+
+async function walkState(state: State, depth: number, gap = 0): Promise<{ paths: number; refused: number; problems: string[]; acceptedEdits: Set<Edit>; ends: Record<EndCase, number> }> {
+  for (const k of Object.keys(namedDays) as (keyof typeof namedDays)[]) namedDays[k] = 0;
   const s = await site();
   await s.deps.db.run("UPDATE workspace SET billing_trial = 0 WHERE id IN (?, ?)", [s.a.workspaceId, s.b.workspaceId]);
   const seqs = sequences(depth);
@@ -359,9 +435,13 @@ async function walkState(state: State, depth: number): Promise<{ paths: number; 
   let refused = 0;
   let t = at3(start) + DAY;
   const endAt = start + 1_000 * DAY;
+  const sweeps: number[] = [];
   for (let day = 1; t <= endAt; day++) {
     s.at(t);
-    await billingSweep(s.deps, sweepOpts);
+    if (sweepsOn(day, gap)) {
+      await billingSweep(s.deps, sweepOpts);
+      sweeps.push(t);
+    }
     if (lanes.some((l) => (SCHEDULES[l.schedule] as readonly number[]).includes(day))) {
       s.at(t + 9 * 3_600_000);
       for (const lane of lanes) {
@@ -371,7 +451,11 @@ async function walkState(state: State, depth: number): Promise<{ paths: number; 
         const before = await clockKey(s.deps, lane.ws);
         const accepted = await apply(s, h, lane, edit);
         if (!accepted) refused += 1;
-        lane.edits.push({ at: s.now(), edit, accepted, clockChanged: accepted && before !== (await clockKey(s.deps, lane.ws)) });
+        const after = await clockKey(s.deps, lane.ws);
+        // Off a clock, or held: an edit that ended or moved the clock it was on, or one it could not act during (J1).
+        const clockPart = (k: string) => k.split(":").slice(2).join(":");
+        const offOrHeld = accepted && (edit === "disable" || edit === "enable" || (clockPart(before) !== "none" && clockPart(before) !== clockPart(after)));
+        lane.edits.push({ at: s.now(), edit, accepted, clockChanged: accepted && before !== after, offOrHeld });
         if (await writable(s.deps, lane.ws, false)) lane.writable.push(s.now());
         if (await writable(s.deps, lane.ws)) {
           await upload(s.deps, lane.ws);
@@ -383,21 +467,50 @@ async function walkState(state: State, depth: number): Promise<{ paths: number; 
     // Daily for 200 days, then every 5 days: late sweeps only move a removal later.
     t += day < 200 ? DAY : 5 * DAY;
   }
-  const rows = await s.deps.db.all<Row>("SELECT event, at, detail, workspace_id FROM audit WHERE event IN ('billing_warning_sent', 'billing_content_removed', 'account_deleted') ORDER BY at, id");
+  const rows = await s.deps.db.all<Row>("SELECT event, at, detail, workspace_id FROM audit WHERE event IN ('billing_warning_sent', 'billing_content_removed', 'account_deleted', 'warning_cycle_restarted') ORDER BY at, id");
   const problems: string[] = [];
+  const ends: Record<EndCase, number> = { gone: 0, disabled: 0, removing: 0, allowance_exempt: 0, j4_excluded: 0, checked: 0 };
   for (const lane of lanes) {
-    for (const p of check(lane, rows, { row: await rowOf(s.deps, lane.ws), now: s.now() })) problems.push(`${state} ${lane.schedule} [${lane.seq.join(", ")}]: ${p}`);
+    const c = check(lane, rows, { row: await rowOf(s.deps, lane.ws), now: s.now() }, sweeps);
+    ends[c.endCase] += 1;
+    for (const p of c.problems) problems.push(`${state}${gap === 0 ? "" : ` gap ${gap}`} ${lane.schedule} [${lane.seq.join(", ")}]: ${p}`);
   }
-  return { paths: lanes.length, refused, problems };
+  const acceptedEdits = new Set(lanes.flatMap((l) => l.edits.filter((e) => e.accepted).map((e) => e.edit)));
+  return { paths: lanes.length, refused, problems, acceptedEdits, ends };
 }
 
-describe("every order of the admin's edits keeps the removal clocks' promises (rework round 3 E5, round 4 G2)", () => {
+/**
+ * The edits never accepted from a starting state, with the reason (round 5, J3b). Every other edit must be
+ * accepted at least once from it, in some sequence.
+ */
+const NOT_ON_TRIAL = { trial_end: "the trial is over or a subscription ended, and no edit puts a workspace back on its trial: a trial end answers not_on_trial" };
+const REMOVAL_FINISHED = "every admin edit answers 409 while a removal is under way, and the walk's first sweep finishes the removal it started (its export hold was for one pass) before the first edit lands at noon: the account is gone";
+const NEVER_ACCEPTED: Partial<Record<State, Partial<Record<Edit, string>>>> = {
+  trial_over_links_up: NOT_ON_TRIAL,
+  ended_present: NOT_ON_TRIAL,
+  ended_30_7_sent: NOT_ON_TRIAL,
+  ended_removed: NOT_ON_TRIAL,
+  grant_ended_30_7_sent: NOT_ON_TRIAL,
+  dormant_started: Object.fromEntries(EDITS.map((e) => [e, REMOVAL_FINISHED])),
+};
+
+describe("every order of the admin's edits keeps the removal clocks' promises (rework round 3 E5, round 4 G2, round 5 J3)", () => {
   for (const state of STATES) {
     it(`${state}: sequences of 1 to ${DEPTH} edits`, { timeout: 3_600_000 }, async () => {
       const r = await walkState(state, DEPTH);
-      console.log(`walk ${state}: ${r.paths} paths, ${r.refused} edits refused, ${r.problems.length} problems`);
+      console.log(`walk ${state}: ${r.paths} paths, ${r.refused} edits refused, ${r.problems.length} problems, ends ${JSON.stringify(r.ends)}, removals whose warnings named ${JSON.stringify(namedDays)}, never accepted ${JSON.stringify(EDITS.filter((e) => !r.acceptedEdits.has(e)))}`);
       for (const p of r.problems.slice(0, 40)) console.log("PROBLEM " + p);
       expect(r.problems.slice(0, 40)).toEqual([]);
+      const never = EDITS.filter((e) => !r.acceptedEdits.has(e));
+      expect(never, `never accepted from ${state}`).toEqual(Object.keys(NEVER_ACCEPTED[state] ?? {}));
     });
+    for (const gap of [13, 14, 15]) {
+      it(`${state}: sequences of 1 to 2 edits, sweeps ${gap} days apart`, { timeout: 3_600_000 }, async () => {
+        const r = await walkState(state, 2, gap);
+        console.log(`walk ${state} gap ${gap}: ${r.paths} paths, ${r.refused} edits refused, ${r.problems.length} problems, ends ${JSON.stringify(r.ends)}, removals whose warnings named ${JSON.stringify(namedDays)}`);
+        for (const p of r.problems.slice(0, 40)) console.log("PROBLEM " + p);
+        expect(r.problems.slice(0, 40)).toEqual([]);
+      });
+    }
   }
 });

@@ -92,7 +92,8 @@ describe("a trial end set after the content's removal stops the dormant clock (C
     await daily(s, ends + 3 * 3_600_000, day + 40 * DAY);
     // The warnings' own rows are cleared by the removal they led to; the audit record keeps that they went.
     const fresh = await s.deps.db.all<{ detail: string }>("SELECT detail FROM audit WHERE workspace_id = ? AND event = 'billing_warning_sent' AND at > ? ORDER BY at, id", [s.a.workspaceId, LATE]);
-    expect(fresh.map((w) => JSON.parse(w.detail))).toEqual([{ stage: 30, kind: "trial" }, { stage: 7, kind: "trial" }, { stage: 1, kind: "trial" }]);
+    // Each names the one removal day (rework round 5, J3c).
+    expect(fresh.map((w) => JSON.parse(w.detail))).toEqual([{ stage: 30, kind: "trial", named: day }, { stage: 7, kind: "trial", named: day }, { stage: 1, kind: "trial", named: day }]);
     const mark = await contentRemovedAt(s.deps, s.a.workspaceId);
     expect(mark).not.toBeNull();
     expect(mark!).toBeGreaterThanOrEqual(day);

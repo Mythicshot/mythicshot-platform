@@ -212,10 +212,13 @@ export const WS_TEXT = `    plan: "Plan",
     beforeWithheld: "(withheld)",
     beforeShortened: "(shortened)",
     beforeBlank: "(blank)",
-    csvAskedBefore: "Part asked for: entries ",
+    csvAskedBefore: "Part asked for: ",
+    csvAskedEntries: " entries, numbered ",
+    csvAskedEntry: " entry, numbered ",
     csvAskedMiddle: " to ",
-    csvAskedAfter: ".",
-    csvLast: "That is the last part.",
+    csvAskedAfter: " in the record's own order.",
+    csvLater: " Entries written later can be downloaded as a next part.",
+    csvNoNewer: "No newer entries yet.",
     auditServer: "The site",
     auditVisitor: "A visitor",
     auditProvider: "Payment notice",
@@ -841,7 +844,7 @@ export const WS_JS = `
 
   var AUDIT = "/api/v1/admin/audit";
   var AUDIT_CURSOR = /^[A-Za-z0-9_-]{1,100}$/;
-  var PART_CURSOR = /^[A-Za-z0-9_-]{1,120}$/;
+  var PART_CURSOR = /^[A-Za-z0-9_-]{1,140}$/;
   // The two cards' parts, each looked up by its own fixed id.
   function auditParts(site) {
     return site
@@ -1036,15 +1039,15 @@ export const WS_JS = `
       // Another filter or workspace meanwhile: this part is not what the card shows any more.
       if (query !== auditQuery(parts, null)) return;
       var p = res.status === 200 && res.data !== null && typeof res.data === "object" ? res.data.csv_part : undefined;
-      var planned = p !== null && typeof p === "object" && typeof p.part === "string" && PART_CURSOR.test(p.part) && typeof p.first_seq === "number" && typeof p.last_seq === "number";
+      var planned = p !== null && typeof p === "object" && typeof p.part === "string" && PART_CURSOR.test(p.part) && typeof p.rows === "number" && typeof p.first_seq === "number" && typeof p.last_seq === "number";
       if (p !== null && !planned) { sayIn(parts.message, Dash.failure(res)); return; }
       st.partQuery = query;
       if (p === null) {
-        // Nothing at all: the file of the header alone. Nothing after the last part (its newer entries deleted since): say so.
+        // Nothing at all: the file of the header alone. Nothing after the part before it: no newer entries yet, the
+        // next part still on offer for later (rework round 5, L2).
         if (after === null) { parts.csvMore.hidden = true; Dash.saveFile(AUDIT + ".csv" + query); return; }
-        st.more = false;
-        parts.csvRange.textContent = TEXT.csvLast;
-        parts.csvNext.hidden = true;
+        parts.csvRange.textContent = TEXT.csvNoNewer;
+        parts.csvNext.hidden = false;
         parts.csvAgain.hidden = st.part === null;
         parts.csvMore.hidden = false;
         return;
@@ -1052,9 +1055,11 @@ export const WS_JS = `
       st.part = p.part;
       st.more = p.more === true;
       Dash.saveFile(AUDIT + ".csv" + query + "&part=" + encodeURIComponent(p.part));
-      parts.csvRange.textContent = TEXT.csvAskedBefore + p.first_seq + TEXT.csvAskedMiddle + p.last_seq + TEXT.csvAskedAfter + (st.more ? "" : " " + TEXT.csvLast);
+      // What was asked for, as the file's last line says it: how many entries, and their numbers in the record's own
+      // order (rework round 5, L1 and L3). The next part is always on offer: entries written since go there (L2).
+      parts.csvRange.textContent = TEXT.csvAskedBefore + p.rows + (p.rows === 1 ? TEXT.csvAskedEntry : TEXT.csvAskedEntries) + p.first_seq + TEXT.csvAskedMiddle + p.last_seq + TEXT.csvAskedAfter + (st.more ? "" : TEXT.csvLater);
       parts.csvAgain.hidden = false;
-      parts.csvNext.hidden = !st.more;
+      parts.csvNext.hidden = false;
       parts.csvMore.hidden = false;
     }, function () {
       done();
@@ -1073,7 +1078,7 @@ export const WS_JS = `
     parts.exportBtn.addEventListener("click", function () { downloadPart(parts, null); });
     parts.csvNext.addEventListener("click", function () {
       var st = auditStateOf(parts);
-      if (st.part === null || !st.more || st.partQuery !== auditQuery(parts, null) || parts.csvNext.disabled) return;
+      if (st.part === null || st.partQuery !== auditQuery(parts, null) || parts.csvNext.disabled) return;
       downloadPart(parts, st.part);
     });
     // The same part again (a save cancelled or lost): the same range, the same file.

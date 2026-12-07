@@ -329,9 +329,9 @@ describe("audit --admin", () => {
     const one = await run(s.env, ["audit", "--workspace", s.workspaceId, "--admin"]);
     expect(one.lines.some((l) => l.includes("audit_hold_on"))).toBe(false);
     const csv = await run(s.env, ["audit", "--admin", "--csv", "--workspace", s.workspaceId]);
-    expect(csv.lines[0]).toBe("time_utc,event,admin_action,who,who_username,who_is_admin,account_id,workspace_id,subject,detail");
+    expect(csv.lines[0]).toBe("entry,time_utc,event,admin_action,who,who_username,who_is_admin,account_id,workspace_id,subject,detail");
     const renamed = csv.lines.find((l) => l.includes("workspace_renamed"))!;
-    expect(renamed.startsWith('"1970-01-01T00:00:01.000Z","workspace_renamed","yes"')).toBe(true);
+    expect(/^"[0-9]+","1970-01-01T00:00:01.000Z","workspace_renamed","yes"/.test(renamed), renamed).toBe(true);
     // Each cell is quoted; the detail cell starts with a brace, so nothing in it runs.
     for (const cell of renamed.match(/"(?:[^"]|"")*"/g)!) expect(/^"['{0-9a-zA-Z]|^""$/.test(cell), cell).toBe(true);
     // Arguments it does not take: the usage, exit 2.
@@ -347,6 +347,6 @@ describe("audit --admin", () => {
       db.close();
     }
     expect((await run(s.env, ["audit", "--admin"])).lines).toEqual(["The audit record holds no admin action."]);
-    expect((await run(s.env, ["audit", "--admin", "--csv"])).lines).toEqual(["time_utc,event,admin_action,who,who_username,who_is_admin,account_id,workspace_id,subject,detail"]);
+    expect((await run(s.env, ["audit", "--admin", "--csv"])).lines).toEqual(["entry,time_utc,event,admin_action,who,who_username,who_is_admin,account_id,workspace_id,subject,detail"]);
   });
 });

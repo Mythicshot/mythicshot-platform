@@ -4,16 +4,19 @@
 // code that deletes its rows.
 //
 // A row holds the time, the event, the acting account's id, the workspace id, a subject
-// id (a session, an account or a workspace) and, for some events, a few numbers. It never
-// holds an email, a network address, a sign-in code, a cookie, a token or a digest of
-// one. The writer below takes only what a row is meant to hold (ids of the one form every
+// id (a session, an account or a workspace) and, for some events, a few numbers. Outside the
+// names below it never holds an email, a network address, a sign-in code, a cookie, a token or a
+// digest of one. The writer below takes only what a row is meant to hold (ids of the one form every
 // row id has, whole numbers, nulls and short lowercase words) and refuses everything
 // else, so a mistake in a caller fails loudly in its tests instead of putting a secret
 // in the database.
 //
 // Two narrow exceptions take text (NAME_EVENTS): a workspace's name before and after an admin's
 // rename, and an account's username before and after an admin's change, each value held to its own
-// rule and length; and the admin's actions name the admin by username (`actor`, ACTOR_EVENTS), so
+// rule and length. A workspace's name is stored as it was typed (rework round 5, K8): a person may
+// have typed an email address or any other personal detail into it, and the record then holds it,
+// for the audit's retention; the site's privacy text must say so (docs/design/admin-edits-design.md,
+// decision 13); and the admin's actions name the admin by username (`actor`, ACTOR_EVENTS), so
 // the record says who acted also after that account is gone, and the admin's actions on an account
 // name that account by username (`username`, SUBJECT_NAME_EVENTS), so a delete does not leave an id
 // that resolves to nobody. A name is stored as a JSON string, so
@@ -151,6 +154,9 @@ export const AUDIT_EVENTS = [
   // workspace subscribed, was given a plan for free, or has an allowance with no subscription since. The
   // detail has the mark's time, the warnings it cleared with it, and the reason.
   "content_mark_cleared",
+  // The billing sweep started a stale cycle of warnings over (staleCycle, rework round 5 K1): the detail says which
+  // clock (content or dormant), the newest day the old cycle named, the warnings it deleted, and the reason.
+  "warning_cycle_restarted",
 ] as const;
 export type AuditEvent = (typeof AUDIT_EVENTS)[number];
 
@@ -194,6 +200,9 @@ export const ADMIN_EVENTS = [
   "files_copied",
   "buckets_checked",
   "mail_check_sent",
+  // An admin's delete cancelling the workspace's subscription (rework round 5, K2); the billing sweep's own
+  // (by billing_sweep) is no admin action.
+  "billing_cancelled_for_deletion",
 ] as const satisfies readonly AuditEvent[];
 
 /** The SQL list of ADMIN_EVENTS, for `event IN (...)`. Fixed text: every entry is a word. */
@@ -292,7 +301,43 @@ const STORAGE_KEY = /^[um]\/[a-z0-9._\/-]{1,198}$/;
  * so the record says who acted also once that account is gone. A username of its shape, or null for
  * an account without one.
  */
-export const ACTOR_EVENTS: ReadonlySet<string> = new Set(["plan_granted", "trial_end_set", "workspace_renamed", "username_changed", "allowance_set", "account_disabled", "account_enabled", "account_delete_started", "account_deleted", "account_removal_undone"]);
+export const ACTOR_EVENTS: ReadonlySet<string> = new Set([
+  "plan_granted",
+  "trial_end_set",
+  "workspace_renamed",
+  "username_changed",
+  "allowance_set",
+  "account_disabled",
+  "account_enabled",
+  "account_delete_started",
+  "account_deleted",
+  "account_removal_undone",
+  // Every other admin action an admin's account does records the admin's username too (rework round 5, K6).
+  "invite_sent",
+  "invite_resent",
+  "invite_cancelled",
+  "job_schedule_changed",
+  "job_paused",
+  "job_resumed",
+  "job_run_queued",
+  "job_trial_queued",
+  "jobs_started",
+  "billing_cancelled_for_deletion",
+]);
+
+/**
+ * The username of the account `userId` as an admin action records it (`actor`): its username when it has
+ * one the record can hold, else null (rework round 5, K6).
+ */
+export async function actorNameOf(db: { first<T>(sql: string, params?: Value[]): Promise<T | null> }, userId: string): Promise<string | null> {
+  const row = await db.first<{ username: string | null }>("SELECT username FROM user WHERE id = ?", [userId]);
+  return actorNameFrom(row?.username ?? null);
+}
+
+/** The same from a username already read with another statement (the jobs' routes read it with their own row, so no call more). */
+export function actorNameFrom(name: string | null | undefined): string | null {
+  return typeof name === "string" && auditableName("username", name) ? name : null;
+}
 
 /**
  * The two events that record text that is not a word, and the rule each value is held to: a
@@ -391,7 +436,8 @@ function newAuditId(): string {
  *   a digest;
  * - a detail value is anything but such a word, a safe whole number or null.
  *
- * So no email, network address, cookie, token, code or digest can pass. Neither message
+ * So, outside a workspace's name as it was typed (NAME_EVENTS), no email, network address, cookie,
+ * token, code or digest can pass. Neither message
  * repeats the value. The JSON of the largest detail is under 1000 bytes, the most the
  * table takes.
  */

@@ -301,6 +301,10 @@ describe("the monitor's digest", () => {
     expect(planName({ ...row, granted_plan: "essentials", granted_until: T0 - DAY, trial_end: T0 + 2 * DAY }, T0)).toBe("trial");
     // A first payment that never went through (incomplete_expired) leaves it on its trial, as standingOf says (rework round 3, E6).
     expect(planName({ ...row, status: "incomplete_expired", subscription: "sub_x" }, T0)).toBe("trial");
+    // An allowance with a subscription that never began counts as no subscription, the shared rule (round 5, J5), as standingOf says.
+    expect(planName({ ...row, own_allowance: 5_000_000, status: "incomplete_expired", subscription: "sub_x" }, T0)).toBe("no plan");
+    expect(standingOf({ ...STANDING_BASE, own_allowance: 5_000_000, status: "incomplete_expired", subscription: "sub_x" }, T0).kind).not.toBe("trial");
+    expect(planName({ ...row, own_allowance: 5_000_000, status: "canceled", subscription: "sub_x" }, T0)).toBe("ended");
     expect(standingOf({ ...STANDING_BASE, status: "incomplete_expired", subscription: "sub_x" }, T0).kind).toBe("trial");
     expect(planName({ ...row, status: "canceled", subscription: "sub_x" }, T0)).toBe("ended");
     // A workspace that has everything is never named granted, as standingOf treats it (rework round 2, D12).

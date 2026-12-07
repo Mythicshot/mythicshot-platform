@@ -361,17 +361,26 @@ describe("the CSV file and the terminal", () => {
     };
     const f1 = await file(p1.part);
     const range = decodePartCursor(p1.part)!;
+    // The file and the page name the same numbers: the range starts at the part's first entry, with a filter too (L1, L3).
+    expect([range.lo + 1, range.hi]).toEqual([p1.first_seq, p1.last_seq]);
     // Oldest first, its own name, and a last line that names its real last row by number and time.
     expect(f1.name).toBe(`attachment; filename="audit-${ws}-all-${range.lo + 1}-${range.hi}.csv"`);
     expect(f1.after).toBe(p1.part);
-    expect(f1.lines.at(-1)).toBe(`"This part ends with entry ${p1.last_seq} of the record, of ${new Date(p1.last_at).toISOString()}. The record has newer entries: download the next part from the Admin page.",${Array(9).fill('""').join(",")}`);
-    // Its last row trimmed: the line names the row now last.
+    const pad = Array(10).fill('""').join(",");
+    const iso = (at: number) => new Date(at).toISOString();
+    const head = `"This part was planned as 5 entries, numbered ${range.lo + 1} to ${range.hi} in the record's own order; this file holds`;
+    expect(range.rows).toBe(5);
+    expect(f1.lines.at(-1)).toBe(`${head} 5. Its last entry is number ${p1.last_seq}, of ${iso(p1.last_at)}. The record has newer entries: download the next part from the Admin page.",${pad}`);
+    // Each row starts with its own number in the record's order (round 5, L1).
+    expect(f1.lines.slice(1, -1).map((l) => Number(l.split('","')[0].slice(1)))).toEqual([range.lo + 1, range.lo + 2, range.lo + 3, range.lo + 4, range.lo + 5]);
+    // Its last row trimmed: the line says how many it holds, that the other was deleted, and names the row now last.
     await s.deps.db.run("DELETE FROM audit WHERE seq = ?", [p1.last_seq]);
-    expect((await file(p1.part)).lines.at(-1)).toContain(`entry ${p1.last_seq - 1} of the record`);
+    const lastNow = (await s.deps.db.first<{ at: number }>("SELECT at FROM audit WHERE seq = ?", [p1.last_seq - 1]))!.at;
+    expect((await file(p1.part)).lines.at(-1)).toBe(`${head} 4. The other 1 was deleted from the record after the part was planned. Its last entry is number ${p1.last_seq - 1}, of ${iso(lastNow)}. The record has newer entries: download the next part from the Admin page.",${pad}`);
     // All its rows trimmed: the file says so, never looking like the record's end.
     await s.deps.db.run("DELETE FROM audit WHERE seq > ? AND seq <= ?", [range.lo, range.hi]);
     const emptied = await file(p1.part);
-    expect(emptied.lines).toEqual([CSV_HEADER, `"The entries of this part were deleted from the record after it was planned.",${Array(9).fill('""').join(",")}`]);
+    expect(emptied.lines).toEqual([CSV_HEADER, `${head} 0. The other 5 were deleted from the record after the part was planned. The record has newer entries: download the next part from the Admin page.",${pad}`]);
     // The next part starts after it all the same.
     const p2 = (await auditPartOf(s.deps, ask, range.hi, 5))!;
     expect(p2.first_seq).toBeGreaterThan(range.hi);
@@ -390,7 +399,7 @@ describe("the CSV file and the terminal", () => {
       "WITH RECURSIVE k(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM k WHERE i + 1 < ?) INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) SELECT printf('aud_f%023x', i), ?, 'signin', NULL, ?, NULL, NULL FROM k",
       [AUDIT_PART_MAX + 1, T0, ws],
     );
-    const forged = encodePartCursor({ workspace: ws, kind: "all", lo: 0, hi: 1_000_000 });
+    const forged = encodePartCursor({ workspace: ws, kind: "all", lo: 0, hi: 1_000_000, rows: 1_000 });
     const big = await file(forged);
     expect([big.status, big.json.error, big.name]).toEqual([409, "audit_part_too_large", null]);
     // A plan never asks for more than its 5,000.
@@ -609,7 +618,7 @@ describe("rework round 1: the edits' rows and refusals", () => {
     expect(page).toHaveLength(events.length);
     for (const r of page) expect(r.who, r.event as string).toEqual({ kind: "server", username: null, admin: false, app: false });
     const csv = (await asAdmin(s, "GET", `/api/v1/admin/audit.csv?kind=all&workspace=${s.b.workspaceId}`)).text.split("\r\n");
-    for (const event of events) expect(csv.find((l) => l.includes(`"${event}"`)), event).toMatch(new RegExp(`^"[^"]+","${event}","no","server","","no",`));
+    for (const event of events) expect(csv.find((l) => l.includes(`"${event}"`)), event).toMatch(new RegExp(`^"[0-9]+","[^"]+","${event}","no","server","","no",`));
     const views = (await auditPage(s.deps, { workspace: s.b.workspaceId, kind: "all", before: null, limit: 50 })).rows.filter((r) => (events as readonly string[]).includes(r.event));
     for (const v of views) expect(terminalLine(v), v.event).toContain("  by=server");
   });
@@ -639,7 +648,7 @@ describe("rework round 1: the edits' rows and refusals", () => {
     expect(rows.filter((r) => r.who.kind !== expected(r.event)).map((r) => `${r.event}: ${r.who.kind}`)).toEqual([]);
     for (const r of rows) expect(terminalLine(r), r.event).toContain(`  by=${expected(r.event)}`);
     const csv = (await asAdmin(s, "GET", `/api/v1/admin/audit.csv?kind=all&workspace=${s.b.workspaceId}`)).text.split("\r\n").slice(1).filter((l) => l !== "");
-    for (const line of csv) expect(["server", "visitor", "provider"], line).toContain(line.split('","')[3]);
+    for (const line of csv) expect(["server", "visitor", "provider"], line).toContain(line.split('","')[4]);
     await s.deps.db.run("DELETE FROM audit WHERE workspace_id = ?", [s.b.workspaceId]);
     // A connected app's change records the account its token belongs to; an older row without it is the app.
     const token = (await s.deps.db.first<{ id: string }>("SELECT id FROM api_token WHERE workspace_id = ? LIMIT 1", [s.b.workspaceId]))!.id;
@@ -658,6 +667,53 @@ describe("rework round 1: the edits' rows and refusals", () => {
     }
     for (const r of (await auditPage(s.deps, { workspace: s.b.workspaceId, kind: "all", before: null, limit: 10 })).rows) {
       expect([r.event, r.who.kind, r.subject], r.event).toEqual([r.event, "server", s.b.userId]);
+    }
+  });
+
+  it("K3: who acted for every event, written down here apart from the table and from each event's call sites: the account recorded as the source records it, and the kind it must show", SLOW, async () => {
+    const s = await site();
+    const SERVER = "usr_000000000000000000000000";
+    // [event, the account the source records ("account", none, or the server's id), the detail's by, who it must show, the subject it must show].
+    type Case = [string, "account" | "none" | "server", string | null, string, "account" | null];
+    const cases: Case[] = [
+      // An account acting: signed in, or an admin.
+      ...["signin", "signout", "signout_everywhere", "session_revoked", "email_change_requested", "email_changed", "connection_confirmed", "connection_refused", "connection_collected", "token_renamed", "token_revoked", "invite_accepted", "tour_access_changed", "media_access_changed", "terms_agreed", "billing_checkout_started", "data_exported", "credit_line_changed", "brand_changed", "brand_logo_set", "brand_logo_removed", "brand_stamp_changed", "signup_completed"].map((e): Case => [e, "account", null, "account", null]),
+      ...["allowance_set", "plan_granted", "trial_end_set", "workspace_renamed", "username_changed", "account_disabled", "account_enabled", "account_delete_started", "account_deleted", "account_removal_undone", "invite_sent", "invite_resent", "invite_cancelled", "job_schedule_changed", "job_paused", "job_resumed", "job_run_queued", "job_trial_queued", "jobs_started", "billing_cancelled_for_deletion"].map((e): Case => [e, "account", null, "account", null]),
+      // A connected app acting for its account.
+      ["token_ended_itself", "account", "token", "account", null],
+      ["tour_access_changed", "none", "token", "app", null],
+      // The site's operator, by the server's id, or about an account it made or changed.
+      ...["first_admin", "signin_link_printed", "email_changed_on_server"].map((e): Case => [e, "account", null, "server", null]),
+      ...["jobs_stopped", "terms_published", "safety_copy_forgotten", "files_copied", "buckets_checked", "mail_check_sent", "billing_warning_claim_cleared", "storage_mail_claim_cleared", "plan_granted"].map((e): Case => [e, "server", "cli", "server", null]),
+      // The site itself: the sweeps, the trim, the checks, under no account or the sweep's id.
+      ...["billing_warning_sent", "billing_removal_started", "billing_removal_step", "billing_removal_finished", "billing_removal_stopped", "billing_price_mismatch", "billing_stale_confirmed", "billing_answer_refused", "storage_mail_sent", "audit_trimmed", "audit_hold_on", "audit_hold_off", "direct_put_unreadable", "content_mark_cleared", "warning_cycle_restarted"].map((e): Case => [e, "none", null, "server", null]),
+      ["billing_content_removed", "server", null, "server", null],
+      ["account_disabled", "none", "billing_sweep", "server", null],
+      ["account_enabled", "server", "billing_sweep", "server", null],
+      ["account_deleted", "server", "billing_sweep", "server", null],
+      ["billing_cancelled_for_deletion", "server", "billing_sweep", "server", null],
+      ["connection_refused", "none", null, "server", null],
+      // A mail the site could not send, under the account it was for.
+      ...["mail_not_sent", "deletion_notice_not_sent", "connection_mail_not_sent"].map((e): Case => [e, "account", null, "server", "account"]),
+      // A signed-out person: a viewer, and anyone asking for an account's sign-in link (rework round 5, K3).
+      ["viewer_link_sent", "none", null, "visitor", null],
+      ["viewer_signin", "none", null, "visitor", null],
+      ["signin_link_sent", "account", null, "visitor", "account"],
+      // A notice from the payment provider.
+      ...["billing_changed", "billing_checkout_mismatch", "billing_checkout_unmatched", "billing_checkout_paid_unlinked", "billing_second_subscription", "billing_unlinked_subscription", "billing_payment_failed", "billing_risk"].map((e): Case => [e, "none", null, "provider", null]),
+    ];
+    // Every event the record has is written down here at least once.
+    expect([...new Set(cases.map((c) => c[0]))].sort()).toEqual([...AUDIT_EVENTS].sort());
+    for (const [i, [event, user, by, want, subject]] of cases.entries()) {
+      await s.deps.db.run("DELETE FROM audit WHERE workspace_id = ?", [s.b.workspaceId]);
+      const userId = user === "account" ? s.b.userId : user === "server" ? SERVER : null;
+      await s.deps.db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, ?, ?, ?, ?, NULL, ?)", [`aud_${(i + 1).toString(16).padStart(24, "0")}`, T0 + i, event, userId, s.b.workspaceId, by === null ? null : JSON.stringify({ by })]);
+      const r = (await auditPage(s.deps, { workspace: s.b.workspaceId, kind: "all", before: null, limit: 5 })).rows[0]!;
+      expect(r.who.kind, `${event} ${user} ${by ?? ""}`).toBe(want);
+      if (subject === "account") expect(r.subject, `${event}: its subject`).toBe(s.b.userId);
+      // An admin action is one the sweep did not do itself (K5); the admin flag only for an admin's own action (K6).
+      expect(r.admin_action, `${event} ${by ?? ""}: admin action`).toBe((ADMIN_EVENTS as readonly string[]).includes(event) && !(by === "billing_sweep" && user !== "account"));
+      if (r.who.kind === "account") expect(r.who.admin, `${event}: admin`).toBe(ACTOR_EVENTS.has(event));
     }
   });
 
