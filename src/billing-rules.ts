@@ -631,13 +631,16 @@ export function allowanceSqlOf(config: { billing?: BillingSettings | null }, at:
   return (
     "coalesce(workspace.storage_allowance_bytes, CASE" +
     ` WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) AND NOT ${PERSONAL_ONLY_SQL} THEN ${PLAN_BYTES}` +
-    // A grant that lasts, under no live subscription (which wins): its plan's.
-    (g === null ? "" : grantClause(` WHEN ${g.trialEnd} IS NOT NULL AND NOT coalesce(workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0) AND ${g.active} THEN ${g.bytes}`)) +
     // max() of a null (no limit) is null; a site default is never below 0, so max(?, 0) is the default itself.
     ` WHEN workspace.billing_trial = 0 OR ${WORKSPACE_IS_ADMIN_SQL} THEN max(?, CASE WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) THEN ${PERSONAL_BYTES} ELSE 0 END)` +
+    // A grant that lasts, under no live subscription (which wins) and on no exempt workspace (which wins too): its plan's.
+    (g === null ? "" : grantClause(` WHEN ${g.trialEnd} IS NOT NULL AND NOT coalesce(workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0) AND ${g.active} THEN ${g.bytes}`)) +
     ` WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) THEN ${PERSONAL_BYTES}` +
     ` WHEN workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}) THEN ${PLAN_BYTES_SQL}` +
-    // A grant that ended: the trial's while the trial still runs, else its plan's (so nothing becomes "over").
+    // A grant that ended: the trial's while the trial still runs, else its plan's (as a lapsed subscription
+    // of it). A workspace that grew past the trial's allowance under the grant is "over" until the trial
+    // ends, and can get the storage-full mail meanwhile: today's rule, pinned in test/granted-plan.test.ts
+    // and put to the owner as a decision (keep it, or keep the grant's allowance until the trial ends).
     (g === null ? "" : grantClause(` WHEN ${g.given} THEN CASE WHEN ${g.trialEnd} > ${now} THEN ${TRIAL_BYTES} ELSE ${g.bytes} END`)) +
     ` ELSE ${TRIAL_BYTES} END)`
   );
@@ -651,9 +654,9 @@ export function allowanceOf(row: BillingRow, site: number | null, now: number): 
   if (row.own_allowance !== null) return row.own_allowance;
   const live = isLive(row.status);
   if (live && row.plan !== "personal") return PLAN_BYTES;
+  if (row.trial === 0 || row.admin === 1) return site === null ? null : Math.max(site, live ? PERSONAL_BYTES : 0);
   const g = grantOf(row);
   if (!live && g !== null && grantActive(row, now)) return planBytesOf(GRANT_AS_PLAN[g.plan]);
-  if (row.trial === 0 || row.admin === 1) return site === null ? null : Math.max(site, live ? PERSONAL_BYTES : 0);
   if (live) return PERSONAL_BYTES;
   if (isLapsed(row.status)) return planBytesOf(row.plan);
   if (g !== null) return trialEndOf(row) > now ? TRIAL_BYTES : planBytesOf(GRANT_AS_PLAN[g.plan]);
@@ -840,13 +843,15 @@ export function standingOf(row: BillingRow, now: number): Standing {
     const stale = row.period_end !== null && row.period_end < now - STALE_MS && !(row.confirmed_until !== null && row.confirmed_until > now);
     return { kind: "subscribed", pastDue: row.status === "past_due", periodEnd: row.period_end, endsAt, stale };
   }
-  // A plan the admin gave, while it lasts: the plan exactly as a subscriber of it has it.
-  const g = grantOf(row);
-  if (g !== null && (g.until === null || g.until > now)) return { kind: "granted", plan: g.plan, until: g.until };
+  // Exempt wins over a plan given for free (rework A5): a workspace that has everything keeps it when
+  // an account of it becomes the admin, or it gets an allowance by hand, after a grant.
   if (row.trial === 0 || row.admin === 1) return { kind: "exempt" };
   // An allowance an admin set by hand is room given without a payment, for a workspace that
   // never had a subscription; once one existed, its end is read-only whatever the allowance.
   if (row.own_allowance !== null && row.subscription === null) return { kind: "exempt" };
+  // A plan the admin gave, while it lasts: the plan exactly as a subscriber of it has it.
+  const g = grantOf(row);
+  if (g !== null && (g.until === null || g.until > now)) return { kind: "granted", plan: g.plan, until: g.until };
   if (isLapsed(row.status)) return { kind: "ended", endedAt: endedAtOf(row, now) ?? now };
   const endsAt = trialEndOf(row);
   // A grant that ended (or was taken back): the trial again while its clock has days, else ended.

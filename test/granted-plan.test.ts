@@ -8,7 +8,7 @@
 // days, content removed only after the three warnings. Fake Stripe and the fake mailer only.
 import { describe, expect, it } from "vitest";
 import { makeDeps, makeDepsBefore, seedAccount } from "#harness";
-import { billingSweep } from "../src/billing-sweep.ts";
+import { billingSweep, candidatesSql } from "../src/billing-sweep.ts";
 import {
   BILLING_COLUMNS_SQL,
   DAY,
@@ -25,7 +25,7 @@ import {
 } from "../src/billing-rules.ts";
 import { connectionLimitOf, editorStanding } from "../src/billing.ts";
 import { creditOf, creditRuleOf, creditSql } from "../src/credit.ts";
-import { clockOf, linksUpSql } from "../src/removal-rules.ts";
+import { CONTENT_REMOVED_SQL, anyClockOf, clockOf, contentRemovedOf, linksUpSql } from "../src/removal-rules.ts";
 import { brandAllowedSql, brandRuleOf } from "../src/workspace-brand.ts";
 import { usageOf } from "../src/usage.ts";
 import { planName } from "../src/monitor-digest.ts";
@@ -36,6 +36,35 @@ import { AFTER_0043 } from "./migration-names.ts";
 import { T0, at3, audits, contentGone, daily, hasContent, mailsTo, publishedTour, site, visit, warnings } from "./removal-world.ts";
 
 const SLOW = { timeout: 600_000 };
+
+/**
+ * The sweep's candidates at `now` (candidatesSql, paged by its own cursor) are exactly the rows among
+ * `ids` that anyClockOf puts on a clock (none of them the site's or shared), each with the end clockOf
+ * or dormantClockOf gives (endSql through clockEndSql).
+ */
+async function candidatesAgree(deps: Deps, ids: readonly string[], now: number) {
+  const got = new Map<string, number>();
+  let afterEnd = Number.MIN_SAFE_INTEGER;
+  let afterId = "";
+  for (;;) {
+    const page = await deps.db.all<{ id: string; ends: number }>(candidatesSql(true, now), [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, afterEnd, afterEnd, afterId]);
+    for (const r of page) got.set(r.id, r.ends);
+    if (page.length === 0) break;
+    afterEnd = page[page.length - 1]!.ends;
+    afterId = page[page.length - 1]!.id;
+  }
+  const want = new Map<string, number>();
+  for (let i = 0; i < ids.length; i += 50) {
+    const some = ids.slice(i, i + 50);
+    const marks = some.map(() => "?").join(", ");
+    const rows = await deps.db.all<BillingRow & { content_removed_at: number | null }>(`SELECT ${billingColumnsSql(deps.config, true)}, workspace.content_removed_at AS content_removed_at FROM workspace WHERE workspace.id IN (${marks})`, some);
+    for (const row of rows) {
+      const clock = anyClockOf(row, false, now, false);
+      if (clock !== null) want.set(row.id, clock.end);
+    }
+  }
+  expect(new Map([...got].sort()), `candidates at ${now}`).toEqual(new Map([...want].sort()));
+}
 
 /** A workspace's grant, written as the admin's route writes it. */
 async function grant(deps: Deps, ws: string, plan: "essentials" | "personal" | null, until: number | null, at: number | null = T0) {
@@ -59,6 +88,8 @@ describe("the rules written twice agree with a granted plan", () => {
       ["essentials", NOW - 5 * DAY],
       ["personal", NOW - 200 * DAY],
       ["essentials", T0 + 30 * DAY],
+      // A grant whose end is exactly the first time read (A6): ended at that moment, as grantActive says.
+      ["personal", NOW],
     ];
     for (const status of [null, "active", "past_due", "canceled", "incomplete"])
       for (const plan of [null, "yearly", "personal"])
@@ -110,6 +141,8 @@ describe("the rules written twice agree with a granted plan", () => {
           expect(ups.has(row.id), `links: ${what}`).toBe(clock === null || clock.linksDownAt > now);
         }
       }
+      // The sweep's candidates and their ends (A6): exactly the workspaces clockOf puts on a clock, each ending where clockOf says.
+      await candidatesAgree(deps, ids, now);
       // Without a time, the text of before; with one, that text and the marked clauses only.
       expect(stripGrant(allowance)).toBe(allowanceSqlOf(deps.config, null));
       expect(stripGrant(credit)).toBe(creditSql(deps.config, "m.workspace_id", true, null));
@@ -117,15 +150,42 @@ describe("the rules written twice agree with a granted plan", () => {
     }
     // Every standing came out of the rows above.
     expect([...kinds].sort()).toEqual(["ended", "exempt", "granted", "subscribed", "trial", "trial_over"]);
+    // The content's mark (A6): CONTENT_REMOVED_SQL against contentRemovedOf, and the dormant clock's candidates, on marks before, between and after the grants' ends.
+    await deps.db.run(`UPDATE workspace SET content_removed_at = CASE CAST(substr(id, -1) AS INTEGER) % 3 WHEN 0 THEN ${NOW - 100 * DAY} WHEN 1 THEN ${T0 + 20 * DAY} ELSE NULL END`);
+    let marked = 0;
+    for (const now of [NOW, NOW + 20 * DAY, NOW + 500 * DAY]) {
+      for (let i = 0; i < ids.length; i += 50) {
+        const some = ids.slice(i, i + 50);
+        const marks = some.map(() => "?").join(", ");
+        const rows = await deps.db.all<BillingRow & { content_removed_at: number | null; sql_marked: number }>(
+          `SELECT ${billingColumnsSql(deps.config, true)}, workspace.content_removed_at AS content_removed_at, ${CONTENT_REMOVED_SQL("workspace", true)} AS sql_marked FROM workspace WHERE workspace.id IN (${marks})`,
+          some,
+        );
+        for (const row of rows) {
+          expect(row.sql_marked === 1, `mark: ${JSON.stringify(row)}`).toBe(contentRemovedOf(row) !== null);
+          if (row.sql_marked === 1) marked += 1;
+        }
+      }
+      await candidatesAgree(deps, ids, now);
+    }
+    expect(marked).toBeGreaterThan(0);
   });
 
-  it("standingOf: a live subscription wins and the grant waits; a grant wins over every exemption but the admin's and made-before-billing ones it is never given to; an ended one is the trial while it runs, else ended from the later end", () => {
+  it("standingOf: a live subscription wins and the grant waits; every exemption wins over a grant; an ended one is the trial while it runs, else ended from the later end", () => {
     const base: BillingRow = { id: "ws_x", created_at: T0, trial: 1, admin: 0, own_allowance: null, customer: null, subscription: null, status: null, period_end: null, cancel_at: null, cancel_at_period_end: 0, ended_at: null, checkout_session: null, checkout_created_at: null, checkout_expires_at: null, checked_at: null, check_ok: null, confirmed_until: null, plan: null, checkout_plan: null, plan_column: null, plan_personal: null, trial_ends: null };
     const now = T0 + 10 * DAY;
     expect(standingOf({ ...base, granted_plan: "essentials", granted_until: null }, now)).toEqual({ kind: "granted", plan: "essentials", until: null });
     expect(standingOf({ ...base, granted_plan: "personal", granted_until: now + 1 }, now)).toEqual({ kind: "granted", plan: "personal", until: now + 1 });
     expect(standingOf({ ...base, status: "active", subscription: "sub_X", period_end: now + DAY, granted_plan: "essentials" }, now).kind).toBe("subscribed");
-    expect(standingOf({ ...base, own_allowance: 5, granted_plan: "personal" }, now).kind).toBe("granted");
+    // Exempt wins over a grant (rework A5): an allowance set by hand with no subscription, the admin's, made before billing.
+    expect(standingOf({ ...base, own_allowance: 5, granted_plan: "personal" }, now).kind).toBe("exempt");
+    expect(standingOf({ ...base, admin: 1, granted_plan: "personal" }, now).kind).toBe("exempt");
+    expect(standingOf({ ...base, trial: 0, granted_plan: "essentials" }, now).kind).toBe("exempt");
+    // An allowance set by hand after a subscription existed is no exemption: the grant applies.
+    expect(standingOf({ ...base, own_allowance: 5, subscription: "sub_X", status: "canceled", ended_at: now - DAY, granted_plan: "personal" }, now).kind).toBe("granted");
+    // A grant's end exactly now: ended at that moment (A6).
+    expect(standingOf({ ...base, granted_plan: "essentials", granted_until: now }, now).kind).toBe("trial");
+    expect(standingOf({ ...base, granted_plan: "essentials", granted_until: now + 1 }, now).kind).toBe("granted");
     // Taken back (its end now) within the trial: the trial again, until its own end.
     expect(standingOf({ ...base, granted_plan: "essentials", granted_until: now }, now)).toEqual({ kind: "trial", endsAt: T0 + TRIAL_MS });
     // After the trial: ended from the later of the grant's end and the trial's.
@@ -135,6 +195,17 @@ describe("the rules written twice agree with a granted plan", () => {
     // With a lapsed subscription too: the later of the two ends.
     expect(standingOf({ ...base, status: "canceled", subscription: "sub_X", ended_at: late - DAY, granted_plan: "essentials", granted_until: late }, late + 1)).toEqual({ kind: "ended", endedAt: late });
     expect(standingOf({ ...base, status: "canceled", subscription: "sub_X", ended_at: late + DAY, granted_plan: "essentials", granted_until: late }, late + 2 * DAY)).toEqual({ kind: "ended", endedAt: late + DAY });
+    // A4, today's rule pinned (a decision for the owner): a grant that ended while the trial still runs
+    // gives the trial's allowance back, so a workspace that grew under the grant is over until the trial
+    // ends; once the trial ended, the plan's allowance as a lapsed subscription of it.
+    const takenBack = { ...base, granted_plan: "essentials", granted_until: now };
+    expect(allowanceOf(takenBack, null, now)).toBe(TRIAL_BYTES);
+    expect(allowanceOf(takenBack, null, T0 + TRIAL_MS + 1)).toBe(PLAN_BYTES);
+    expect(allowanceOf({ ...base, granted_plan: "personal", granted_until: now }, null, now)).toBe(TRIAL_BYTES);
+    expect(allowanceOf({ ...base, granted_plan: "personal", granted_until: now }, null, T0 + TRIAL_MS + 1)).toBe(PERSONAL_BYTES);
+    // A5: an exempt workspace's allowance is the site's, a grant or not.
+    expect(allowanceOf({ ...base, admin: 1, granted_plan: "personal", granted_until: null }, 2_000_000_000, now)).toBe(2_000_000_000);
+    expect(allowanceOf({ ...base, admin: 1, granted_plan: "personal", granted_until: null }, null, now)).toBeNull();
     // A row read without migration 0050's columns has no grant.
     expect(standingOf(base, now).kind).toBe("trial");
   });
