@@ -386,12 +386,13 @@ describe("the low items", () => {
     expect(mailsTo(s, s.a.email)).toEqual([]);
   });
 
-  it("an ended workspace with an allowance set by hand shows neither the links' date nor the removal's", async () => {
+  // Since rework round 6, M6: the allowance makes it exempt, so it is not "ended" at all, and no date shows.
+  it("an ended subscription with an allowance set by hand is exempt: neither the end, the links' date nor the removal's shows", async () => {
     const s = await site();
     await ended(s, s.a, ENDED_AT, "A");
     await s.deps.db.run("UPDATE workspace SET storage_allowance_bytes = 1000000000 WHERE id = ?", [s.a.workspaceId]);
     const state = (await send(s.deps, "GET", "/api/v1/billing", { headers: (await sessionOf(s.deps, s.a.userId)).headers })).json;
-    expect([state.state, state.ended_at, state.links_until, state.removed_at]).toEqual(["ended", ENDED_AT, null, null]);
+    expect([state.state, state.ended_at, state.links_until, state.removed_at]).toEqual(["exempt", null, null, null]);
     const BILLING_JS = (await import("../src/dash/billing.ts")).billingScript({ monthly: "$7 a month" });
     expect(BILLING_JS).toContain("num(s.links_until) !== null");
   });

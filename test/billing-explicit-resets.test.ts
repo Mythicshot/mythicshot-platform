@@ -207,7 +207,10 @@ describe("H3 and H4: what an edit clears is recorded, exactly as deleted", () =>
 });
 
 describe("E3: an allowance set by hand", () => {
-  it("b: on a workspace whose subscription ended and whose content was removed, it clears nothing: no untrue warnings and no second removal when it is taken off", SLOW, async () => {
+  // Since rework round 6, M6 (the owner's decision): the allowance makes the workspace usable whatever its subscription's
+  // state, so on an ended one it takes it out of read-only and its mark goes; taken off, the workspace is ended again and
+  // back on its clock with a full fresh cycle of three warnings before anything is removed.
+  it("b: on a workspace whose subscription ended and whose content was removed, it makes it usable and its mark goes; taken off, three fresh warnings come before a second removal", SLOW, async () => {
     const s = await site();
     await onlyA(s);
     await publishedTour(s, s.a);
@@ -216,20 +219,23 @@ describe("E3: an allowance set by hand", () => {
     // Its content is removed on its day, after its three warnings.
     const contentDay = removalDayOf(endedAt + 90 * DAY);
     await daily(s, at3(0, 21), contentDay + 3 * 3_600_000);
-    expect(await contentRemovedAt(s.deps, s.a.workspaceId)).not.toBeNull();
     const mark = (await contentRemovedAt(s.deps, s.a.workspaceId))!;
-    const mails = mailsTo(s, s.a.email).length;
-    // Day 120: an allowance by hand; it stays read-only (ended), so the mark stays.
+    expect(mark).not.toBeNull();
+    // Day 120: an allowance by hand: usable again, its mark gone in the same write, recorded.
     s.at(endedAt + 120 * DAY);
     expect((await patchAllowance(s, s.a.workspaceId, 50_000_000)).status).toBe(200);
-    expect(await contentRemovedAt(s.deps, s.a.workspaceId)).toBe(mark);
-    // Day 150: taken off. Daily sweeps for 120 days: no warning, no second removal.
+    expect(await contentRemovedAt(s.deps, s.a.workspaceId)).toBeNull();
+    expect((await auditDetails(s.deps, s.a.workspaceId, "allowance_set")).at(-1)).toMatchObject({ mark_cleared: mark });
+    // Day 150: taken off. Ended again, on its clock: three fresh warnings, the first at least 29 days before a removal.
     s.at(endedAt + 150 * DAY);
+    const since = s.now();
     expect((await patchAllowance(s, s.a.workspaceId, null)).status).toBe(200);
     await daily(s, endedAt + 150 * DAY + 3 * 3_600_000, endedAt + 270 * DAY);
-    expect(await auditDetails(s.deps, s.a.workspaceId, "billing_content_removed")).toHaveLength(1);
-    expect(mailsTo(s, s.a.email).length).toBe(mails);
-    expect(await contentRemovedAt(s.deps, s.a.workspaceId)).toBe(mark);
+    const fresh = (await s.deps.db.all<{ detail: string; at: number }>("SELECT detail, at FROM audit WHERE workspace_id = ? AND event = 'billing_warning_sent' AND at >= ? ORDER BY at", [s.a.workspaceId, since])).map((r) => ({ stage: JSON.parse(r.detail).stage, at: r.at }));
+    expect(fresh.map((w) => w.stage)).toEqual([30, 7, 1]);
+    const removals = await s.deps.db.all<{ at: number }>("SELECT at FROM audit WHERE workspace_id = ? AND event = 'billing_content_removed' ORDER BY at", [s.a.workspaceId]);
+    expect(removals).toHaveLength(2);
+    expect(removals[1]!.at - fresh[0]!.at).toBeGreaterThanOrEqual(29 * DAY);
   });
 
   it("c: three warnings sent and the removal held; an allowance the day after its removal day, an upload, the allowance taken off: a fresh cycle of three warnings before anything is removed", SLOW, async () => {
@@ -297,7 +303,7 @@ describe("E3: an allowance set by hand", () => {
     expect(await contentRemovedAt(s.deps, s.a.workspaceId)).toBe(mark);
   });
 
-  it("d: a mark left under an allowance with no subscription is cleared by the next sweep, with its warnings", async () => {
+  it("d: a mark left under an allowance set by hand is cleared by the next sweep, with its warnings, whatever the subscription's state", async () => {
     const s = await site();
     await onlyA(s);
     await warned(s, s.a, REMOVAL_DAY, ON_TIME);
@@ -309,14 +315,14 @@ describe("E3: an allowance set by hand", () => {
     await sweep(s);
     expect(await contentRemovedAt(s.deps, s.a.workspaceId)).toBeNull();
     expect(await count(s.deps, "SELECT count(*) AS n FROM dormant_warning WHERE workspace_id = ?", [s.a.workspaceId])).toBe(0);
-    // With a subscription on record it stays.
+    // With an ended subscription on record it goes too (rework round 6, M6: the allowance makes it usable whatever the state).
     const t = await site();
     await onlyA(t);
     await ended(t, t.a, T0 + 5 * DAY, "A");
     await t.deps.db.run("UPDATE workspace SET content_removed_at = ?, storage_allowance_bytes = 5000 WHERE id = ?", [T0 + 100 * DAY, t.a.workspaceId]);
     t.at(T0 + 101 * DAY);
     await sweep(t);
-    expect(await contentRemovedAt(t.deps, t.a.workspaceId)).toBe(T0 + 100 * DAY);
+    expect(await contentRemovedAt(t.deps, t.a.workspaceId)).toBeNull();
   });
 });
 
