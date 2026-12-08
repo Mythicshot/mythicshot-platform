@@ -288,10 +288,11 @@ describe("a shared item made restricted by its create", () => {
     const c = (await create(deps, ONE, owner.token, itemBody(file, { access: "public", viewers: [LISTED] }))).json.id;
     const rows = await deps.db.all<{ subject: string; detail: string; user_id: string | null; workspace_id: string }>("SELECT subject, detail, user_id, workspace_id FROM audit WHERE event = 'media_access_changed' ORDER BY at, id");
     const tokenId = (await tokenIdOf(deps, owner.workspaceId))!;
+    // A token acts for the account it belongs to (rework round 4, H1): that account's id is the row's, never an address.
     expect(rows.map((r) => [r.subject, JSON.parse(r.detail), r.user_id, r.workspace_id])).toEqual([
-      [a, { from: "public", to: "people", viewers_before: 0, viewers: 2, by: "token", at: "creation", token_id: tokenId }, null, owner.workspaceId],
-      [b, { from: "public", to: "me", viewers_before: 0, viewers: 0, by: "token", at: "creation", token_id: tokenId }, null, owner.workspaceId],
-      [c, { from: "public", to: "public", viewers_before: 0, viewers: 1, by: "token", at: "creation", token_id: tokenId }, null, owner.workspaceId],
+      [a, { from: "public", to: "people", viewers_before: 0, viewers: 2, by: "token", at: "creation", token_id: tokenId }, owner.userId, owner.workspaceId],
+      [b, { from: "public", to: "me", viewers_before: 0, viewers: 0, by: "token", at: "creation", token_id: tokenId }, owner.userId, owner.workspaceId],
+      [c, { from: "public", to: "public", viewers_before: 0, viewers: 1, by: "token", at: "creation", token_id: tokenId }, owner.userId, owner.workspaceId],
     ]);
     expect(JSON.stringify(await deps.db.all("SELECT * FROM audit"))).not.toContain("@");
     expect(lines.join("\n")).not.toContain("@");
@@ -456,7 +457,8 @@ describe("a tour made restricted by its first publish", () => {
     const mine = await tourViewerFor(s.deps, s.owner.email);
     expect((await send(s.deps, "GET", `/t/${t.slug}`, { headers: { cookie: mine } })).status).toBe(200);
     const rows = await s.deps.db.all<{ detail: string; user_id: string | null }>("SELECT detail, user_id FROM audit WHERE event = 'tour_access_changed' AND subject = ?", [t.id]);
-    expect(rows.map((x) => [JSON.parse(x.detail), x.user_id])).toEqual([[{ from: "public", to: "me", viewers_before: 0, viewers: 1, by: "token", at: "creation", token_id: await tokenIdOf(s.deps, s.owner.workspaceId) }, null]]);
+    // A token acts for the account it belongs to (rework round 4, H1): that account's id is the row's, never an address.
+    expect(rows.map((x) => [JSON.parse(x.detail), x.user_id])).toEqual([[{ from: "public", to: "me", viewers_before: 0, viewers: 1, by: "token", at: "creation", token_id: await tokenIdOf(s.deps, s.owner.workspaceId) }, s.owner.userId]]);
     expect(JSON.stringify(await s.deps.db.all("SELECT * FROM audit"))).not.toContain("@");
     expect(lines.join("\n")).not.toContain("@");
   });

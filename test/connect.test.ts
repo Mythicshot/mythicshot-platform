@@ -633,14 +633,15 @@ describe("the dashboard's lookup, confirm and refusal", () => {
     const r = await start(deps, "Shared laptop");
     const code = r.json.user_code as string;
     expect((await lookup(deps, first, code)).status).toBe(200);
-    const before = await everythingStored(deps, ["rate_counter", "audit", "session"]);
+    // The sign-out writes its audit row, which moves the record's counter on (audit_seq, migration 0050): both left out.
+    const before = await everythingStored(deps, ["rate_counter", "audit", "audit_seq", "session"]);
 
     // The page's Sign out: this session only. Nothing about the code is sent.
     expect((await send(deps, "POST", "/api/v1/signout", { headers: page(first) })).status).toBe(204);
     expect((await send(deps, "GET", "/api/v1/session", { headers: { cookie: first.cookie } })).status).toBe(401);
     expect((await send(deps, "GET", "/api/v1/session", { headers: { cookie: firstElsewhere.cookie } })).status).toBe(200);
     // The request is as it was: open, neither confirmed nor refused, no token picked.
-    expect(await everythingStored(deps, ["rate_counter", "audit", "session"])).toBe(before);
+    expect(await everythingStored(deps, ["rate_counter", "audit", "audit_seq", "session"])).toBe(before);
     expect(await deps.db.first("SELECT confirmed_at, confirmed_by, workspace_id, token_id, refused_at, collected_at FROM connect_request")).toEqual({ confirmed_at: null, confirmed_by: null, workspace_id: null, token_id: null, refused_at: null, collected_at: null });
     // The signed-out browser can no longer settle it.
     expect((await confirm(deps, first, code)).status).toBe(401);

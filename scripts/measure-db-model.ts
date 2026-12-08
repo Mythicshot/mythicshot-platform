@@ -480,6 +480,7 @@ export const TABLE_PLAN: Record<string, TablePlan> = {
   upload_step: { kind: "share", why: "the step pictures of the open uploads" },
   direct_put: { kind: "share", why: "upload addresses handed out for writes straight to storage: at most 8 open per upload or item, each kept about two hours after it stops working, then cleaned up" },
   audit_hold: { kind: "site", why: "the workspaces an operator put on hold for the audit trim: a few rows at most" },
+  audit_seq: { kind: "site", why: "one row, written by migration 0050: the next number of the audit record's own order, moved on by a trigger with each row" },
   setup: { kind: "site", why: "one row: the site's setup was completed" },
   connect_key: { kind: "site", why: "one row, written by migration 0011: the key user codes are digested with" },
   terms_version: { kind: "site", why: "the published versions of the terms, with their full text" },

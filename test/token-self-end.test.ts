@@ -89,7 +89,7 @@ describe("a token ends itself", () => {
     expect(done.headers.get("content-type")).toBeNull();
     // Exactly that token, at the request's time; every other token as it was.
     expect(await revokedTimes(deps)).toEqual({ ...before, [laptop.id]: NOW });
-    expect(await audits(deps)).toEqual([{ event: "token_ended_itself", user_id: a.userId, workspace_id: a.workspaceId, subject: laptop.id, detail: null }]);
+    expect(await audits(deps)).toEqual([{ event: "token_ended_itself", user_id: a.userId, workspace_id: a.workspaceId, subject: laptop.id, detail: JSON.stringify({ by: "token", token_id: laptop.id }) }]);
     // The token is refused from now on; the workspace's other token and the other workspace's are not.
     const unauthorized = await send(deps, "GET", "/api/v1/tours");
     expect(seen(await me(deps, laptop.token))).toEqual(seen(unauthorized));
@@ -150,9 +150,10 @@ describe("a token ends itself", () => {
     const stray = await addToken(deps, a.workspaceId, { userId: b.userId });
     expect((await end(deps, nobody.token)).status).toBe(204);
     expect((await end(deps, stray.token)).status).toBe(204);
+    // The detail says a token did it and which (rework round 5, K4): no account id, no username.
     expect(await audits(deps)).toEqual([
-      { event: "token_ended_itself", user_id: null, workspace_id: a.workspaceId, subject: nobody.id, detail: null },
-      { event: "token_ended_itself", user_id: null, workspace_id: a.workspaceId, subject: stray.id, detail: null },
+      { event: "token_ended_itself", user_id: null, workspace_id: a.workspaceId, subject: nobody.id, detail: JSON.stringify({ by: "token", token_id: nobody.id }) },
+      { event: "token_ended_itself", user_id: null, workspace_id: a.workspaceId, subject: stray.id, detail: JSON.stringify({ by: "token", token_id: stray.id }) },
     ]);
   });
 

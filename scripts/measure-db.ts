@@ -497,7 +497,8 @@ function fillGhost(f: Filler, rng: Rng, p: Profile, ctx: Ctx, adminUser: string)
       audit(f, rng, ctx, paid, { event: "billing_checkout_started", userId: uid, workspaceId: ws }, true);
       audit(f, rng, ctx, paid + 60_000, { event: "billing_changed", workspaceId: ws, detail: { status: "active", was: "none", cancelling: 0, linked: 1 } }, true);
       renewals(f, rng, ctx, p, ws, paid, gone);
-      audit(f, rng, ctx, gone - 60_000, { event: "billing_cancelled_for_deletion", userId: adminUser, workspaceId: ws, detail: { checkout: 0 } }, true);
+      // An admin's delete names the admin by username (rework round 5, K2 and K6); the measured admin has none.
+      audit(f, rng, ctx, gone - 60_000, { event: "billing_cancelled_for_deletion", userId: adminUser, workspaceId: ws, detail: { checkout: 0, actor: null } }, true);
     }
     audit(f, rng, ctx, gone, { event: "account_deleted", userId: adminUser, workspaceId: ws, subject: uid }, true);
   } finally {
@@ -782,7 +783,8 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
       const emails = [...new Set(Array.from({ length: Math.max(1, rng.count(p.viewersPerRestrictedItem)) }, () => emailOf(rng, "viewer")))];
       for (const e of emails) f.put("media_viewer", "INSERT INTO media_viewer (media_id, email, created_at) VALUES (?, ?, ?)", [id, e, at]);
       itemTargets.push({ target: `/${kind === "image" ? "i" : "r"}/${privateLink}`, emails });
-      audit(f, rng, ctx, at, { event: "media_access_changed", userId: null, workspaceId: ws, subject: id, detail: { from: "public", to: "people", viewers_before: 0, viewers: emails.length, by: "token", at: "creation", token_id: ids.of(rng, "tok") } }, false);
+      // A token's change is the row of the account the token belongs to (rework round 4, H1).
+      audit(f, rng, ctx, at, { event: "media_access_changed", userId: uid, workspaceId: ws, subject: id, detail: { from: "public", to: "people", viewers_before: 0, viewers: emails.length, by: "token", at: "creation", token_id: ids.of(rng, "tok") } }, false);
     }
   };
   for (let n = rng.count(p.images); n > 0; n--) item("image");
@@ -826,7 +828,8 @@ export function fillWorkspace(f: Filler, rng: Rng, p: Profile, index: number, ct
     for (const stage of [30, 7]) {
       const at = removalAt - stage * DAY;
       f.put("billing_warning", "INSERT INTO billing_warning (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [ws, removalAt, stage, mail, at, at + 1_000, at]);
-      audit(f, rng, ctx, at, { event: "billing_warning_sent", workspaceId: ws, subject: uid, detail: { stage, kind: "lapsed" } }, false);
+      // With the removal day the mail named, as the sweep records it (rework round 5).
+      audit(f, rng, ctx, at, { event: "billing_warning_sent", workspaceId: ws, subject: uid, detail: { stage, kind: "lapsed", named: removalAt } }, false);
     }
     // A fifth of those had their content removed a year ago and keep their account (migration 0047):
     // the mark, and the dormant account's first warning, 365 days before its removal day.
