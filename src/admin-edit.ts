@@ -280,7 +280,8 @@ export async function setGrant(deps: Deps, id: string, ask: PlanAsk, actor: Acto
     // Giving a plan clears the content's warnings explicitly (rework round 3, E4): warnings sent before it
     // never count for content made during it, whatever removal day a later clock names. The count recorded is
     // the count deleted (round 4, H4: deleteExactly fails the write otherwise, and it is read again).
-    const given = ask.plan === null ? { warnings: 0, dormant: 0 } : await warningCounts(deps.db, id);
+    // Taking a plan back clears nothing: its deletes are left out (`present` false).
+    const given = ask.plan === null ? { warnings: 0, dormant: 0, dormantTable: false } : await warningCounts(deps.db, id);
     const warnings = given.warnings;
     const detail = {
       plan: ask.plan ?? "none",
@@ -302,9 +303,9 @@ export async function setGrant(deps: Deps, id: string, ask: PlanAsk, actor: Acto
           params: [next.plan, next.until, next.at, id, row.granted_plan ?? null, row.granted_until ?? null, row.granted_at ?? null, row.checkout_session],
         },
         auditStatement(deps, { event: "plan_granted", userId: actor.id, workspaceId: id, subject: id, detail }, { onlyAfterOneChange: true }),
-        ...deleteExactly("billing_warning", id, warnings),
+        ...deleteExactly("billing_warning", id, warnings, ask.plan !== null),
         // A plan given takes the workspace off whichever clock it was on: the dormant account's warnings too (rework round 5, J1).
-        ...deleteExactly("dormant_warning", id, given.dormant),
+        ...deleteExactly("dormant_warning", id, given.dormant, given.dormantTable),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err) || attempt >= SET_TRIES) throw err;
@@ -385,7 +386,7 @@ export async function setTrialEnd(deps: Deps, id: string, ends: number, actor: A
         // A new trial is a fresh start, explicitly (rework round 3, E1): the content-removed mark, its dormant
         // warnings and the content's warnings go in this write, each count recorded above exactly as deleted
         // (round 4, H3c and H4). Nothing later reads the trial's end as a reset.
-        ...deleteExactly("dormant_warning", id, counts.dormant),
+        ...deleteExactly("dormant_warning", id, counts.dormant, counts.dormantTable),
         ...deleteExactly("billing_warning", id, counts.warnings),
         ...(mark !== null ? [{ sql: "UPDATE workspace SET content_removed_at = NULL WHERE id = ? AND content_removed_at IS ?", params: [id, mark] }] : []),
       ]);

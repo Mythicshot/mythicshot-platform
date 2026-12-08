@@ -80,6 +80,10 @@ export const AUDIT_EVENTS = [
   "billing_payment_failed",
   "billing_risk",
   "billing_cancelled_for_deletion",
+  // A delete's other steps at Stripe (rework round 6, N4): the open invoices it voided (`count`), and an open
+  // checkout it expired; each with who did it (`actor`, or `by` billing_sweep).
+  "billing_invoices_voided",
+  "billing_checkout_expired",
   "billing_stale_confirmed",
   "billing_answer_refused",
   "data_exported",
@@ -203,10 +207,25 @@ export const ADMIN_EVENTS = [
   // An admin's delete cancelling the workspace's subscription (rework round 5, K2); the billing sweep's own
   // (by billing_sweep) is no admin action.
   "billing_cancelled_for_deletion",
+  // And its other steps at Stripe (rework round 6, N4), by the same rule.
+  "billing_invoices_voided",
+  "billing_checkout_expired",
 ] as const satisfies readonly AuditEvent[];
 
 /** The SQL list of ADMIN_EVENTS, for `event IN (...)`. Fixed text: every entry is a word. */
 export const ADMIN_EVENTS_SQL = ADMIN_EVENTS.map((e) => `'${e}'`).join(", ");
+
+/** The id the server's own rows are written under: the billing sweep's and the operator's commands'. */
+const SERVER_ACTOR_ID = "usr_000000000000000000000000";
+
+/**
+ * The one SQL rule of an admin action (rework round 6, N2), for the page's filter and the trim's keep period alike:
+ * an event of ADMIN_EVENTS, but not the billing sweep's own row (by billing_sweep, under no account or the server's
+ * id). `p` is the table's alias with its dot ("a.") or "" for none. Fixed text: no parameter.
+ */
+export function adminActionSql(p: string): string {
+  return `(${p}event IN (${ADMIN_EVENTS_SQL}) AND NOT (coalesce(json_extract(${p}detail, '$.by'), '') = 'billing_sweep' AND coalesce(${p}user_id, '${SERVER_ACTOR_ID}') = '${SERVER_ACTOR_ID}'))`;
+}
 
 
 /** The mails a `mail_not_sent` row names: each one sent after its answer, which told the person it was on its way. */
@@ -323,6 +342,8 @@ export const ACTOR_EVENTS: ReadonlySet<string> = new Set([
   "job_trial_queued",
   "jobs_started",
   "billing_cancelled_for_deletion",
+  "billing_invoices_voided",
+  "billing_checkout_expired",
 ]);
 
 /**

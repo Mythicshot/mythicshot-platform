@@ -339,7 +339,7 @@ export function adminRoutes(app: Hono, deps: Deps): void {
           },
           auditStatement(deps, { event: "allowance_set", userId: adminId, workspaceId: id, subject: id, detail: { old_bytes: old, new_bytes: wanted, ...(mark !== null ? { mark_cleared: mark } : {}), ...(counts.warnings > 0 ? { warnings_cleared: counts.warnings } : {}), ...(dormant > 0 ? { dormant_cleared: dormant } : {}), ...actorDetail(actor, "allowance_set") } }, { onlyAfterOneChange: true }),
           ...deleteExactly("billing_warning", id, counts.warnings),
-          ...deleteExactly("dormant_warning", id, dormant),
+          ...deleteExactly("dormant_warning", id, dormant, counts.dormantTable),
           // Out of read-only (E3b): the mark too, in the same write, recorded above (H3b).
           ...(mark !== null ? [{ sql: "UPDATE workspace SET content_removed_at = NULL WHERE id = ? AND content_removed_at IS ?", params: [id, mark] }, { sql: "UPDATE workspace SET name = CASE WHEN changes() = 1 THEN name ELSE NULL END WHERE id = ?", params: [id] }] : []),
         ]);

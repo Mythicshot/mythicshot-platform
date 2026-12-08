@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDeps, seedAccount } from "#harness";
 import { ADMIN_EVENTS, ACTOR_EVENTS, AUDIT_EVENTS, auditStatement } from "../src/audit.ts";
 import { changeAudit } from "../src/viewing.ts";
-import { ACTOR_OF_EVENT, AUDIT_CSV_ROWS, AUDIT_PAGE, AUDIT_PART_MAX, AUDIT_PART_ROWS, CSV_HEADER, auditPage, auditPartOf, decodePartCursor, encodePartCursor, auditPageSql, terminalLine, csvCell, decodeAuditCursor, encodeAuditCursor, forTerminalLine, shownId } from "../src/audit-view.ts";
+import { ACTOR_OF_EVENT, AUDIT_CSV_ROWS, AUDIT_PAGE, AUDIT_PART_MAX, AUDIT_PART_ROWS, CSV_HEADER, auditPage, auditPartOf, decodePartCursor, encodePartCursor, auditPageSql, terminalLine, csvCell, csvLine, decodeAuditCursor, encodeAuditCursor, forTerminalLine, shownId } from "../src/audit-view.ts";
 import { DEFAULT_ADMIN_KEEP_DAYS, adminKeepDaysSetting, auditTrim, auditTrimLines } from "../src/audit-trim.ts";
 import { auditTrimCounts } from "../src/job-counts.ts";
 import { HOST_RULES } from "../src/host-gate.ts";
@@ -162,7 +162,7 @@ describe("what a delete keeps", () => {
     expect(detail("account_disabled")).toEqual({ actor: "mara", username: "wren" });
     // The deleted account's own sign-in: who is a deleted account, with its id and no name the row did not record.
     const own = rows.find((x) => x.event === "signin" && x.user_id === s.b.userId)!;
-    expect(own.who).toEqual({ kind: "deleted", username: null, admin: false, app: false });
+    expect(own.who).toEqual({ kind: "deleted", username: null, admin: null, app: false });
   });
 });
 
@@ -214,14 +214,14 @@ describe("the viewer's read", () => {
       // The admin's undo of the sweep's removal: by billing_sweep, recorded under the admin.
       { event: "account_removal_undone", userId: s.admin.userId, detail: { by: "billing_sweep", actor: "mara", username: "wren" }, want: { kind: "account", username: "mara", admin: true, app: false } },
       // The sweep's own disable (no account) and its enable at the end of a content removal (the server's id).
-      { event: "account_disabled", userId: null, detail: { by: "billing_sweep" }, want: { kind: "server", username: null, admin: false, app: false } },
-      { event: "account_enabled", userId: SERVER, detail: { by: "billing_sweep" }, want: { kind: "server", username: null, admin: false, app: false } },
+      { event: "account_disabled", userId: null, detail: { by: "billing_sweep" }, want: { kind: "server", username: null, admin: null, app: false } },
+      { event: "account_enabled", userId: SERVER, detail: { by: "billing_sweep" }, want: { kind: "server", username: null, admin: null, app: false } },
       // The server operator's edit through the command: by cli, under the operator's id.
-      { event: "plan_granted", userId: SERVER, detail: { by: "cli", actor: null, plan: "essentials" }, want: { kind: "server", username: null, admin: false, app: false } },
+      { event: "plan_granted", userId: SERVER, detail: { by: "cli", actor: null, plan: "essentials" }, want: { kind: "server", username: null, admin: null, app: false } },
       // An admin's disable from the page: no by at all.
       { event: "account_disabled", userId: s.admin.userId, detail: { actor: "mara", username: "wren" }, want: { kind: "account", username: "mara", admin: true, app: false } },
       // A row a member wrote, with a by of its own, stays the member's.
-      { event: "signin", userId: s.b.userId, detail: { by: "cli" }, want: { kind: "account", username: "wren", admin: false, app: false } },
+      { event: "signin", userId: s.b.userId, detail: { by: "cli" }, want: { kind: "account", username: "wren", admin: null, app: false } },
     ];
     for (const [i, r] of rowsOf.entries()) {
       s.at(T0 + 10 + i);
@@ -616,9 +616,9 @@ describe("rework round 1: the edits' rows and refusals", () => {
     for (const event of events) await s.deps.db.batch([auditStatement(s.deps, { event, workspaceId: s.b.workspaceId, subject: s.b.userId, detail: details[event] })]);
     const page = (await read(s, `?kind=all&workspace=${s.b.workspaceId}`)).rows.filter((r) => (events as readonly string[]).includes(r.event as string));
     expect(page).toHaveLength(events.length);
-    for (const r of page) expect(r.who, r.event as string).toEqual({ kind: "server", username: null, admin: false, app: false });
+    for (const r of page) expect(r.who, r.event as string).toEqual({ kind: "server", username: null, admin: null, app: false });
     const csv = (await asAdmin(s, "GET", `/api/v1/admin/audit.csv?kind=all&workspace=${s.b.workspaceId}`)).text.split("\r\n");
-    for (const event of events) expect(csv.find((l) => l.includes(`"${event}"`)), event).toMatch(new RegExp(`^"[0-9]+","[^"]+","${event}","no","server","","no",`));
+    for (const event of events) expect(csv.find((l) => l.includes(`"${event}"`)), event).toMatch(new RegExp(`^"[0-9]+","[^"]+","${event}","no","server","","",`));
     const views = (await auditPage(s.deps, { workspace: s.b.workspaceId, kind: "all", before: null, limit: 50 })).rows.filter((r) => (events as readonly string[]).includes(r.event));
     for (const v of views) expect(terminalLine(v), v.event).toContain("  by=server");
   });
@@ -657,9 +657,9 @@ describe("rework round 1: the edits' rows and refusals", () => {
     await s.deps.db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, ?, 'media_access_changed', NULL, ?, NULL, ?)", ["aud_" + "e".repeat(24), T0, s.b.workspaceId, JSON.stringify({ from: "public", to: "me", viewers_before: 0, viewers: 0, by: "token" })]);
     const byApp = (await auditPage(s.deps, { workspace: s.b.workspaceId, kind: "all", before: null, limit: 10 })).rows;
     const tour = byApp.find((r) => r.event === "tour_access_changed")!;
-    expect([tour.user_id, tour.who]).toEqual([s.b.userId, { kind: "account", username: "wren", admin: false, app: true }]);
+    expect([tour.user_id, tour.who]).toEqual([s.b.userId, { kind: "account", username: "wren", admin: null, app: true }]);
     expect(terminalLine(tour)).toContain("by=wren(app)");
-    expect(byApp.find((r) => r.event === "media_access_changed")!.who).toEqual({ kind: "app", username: null, admin: false, app: true });
+    expect(byApp.find((r) => r.event === "media_access_changed")!.who).toEqual({ kind: "app", username: null, admin: null, app: true });
     // The three mail rows under the account the mail was for: the site acted, the account is what they are about.
     await s.deps.db.run("DELETE FROM audit WHERE workspace_id = ?", [s.b.workspaceId]);
     for (const [k, event] of ["mail_not_sent", "deletion_notice_not_sent", "connection_mail_not_sent"].entries()) {
@@ -673,47 +673,55 @@ describe("rework round 1: the edits' rows and refusals", () => {
   it("K3: who acted for every event, written down here apart from the table and from each event's call sites: the account recorded as the source records it, and the kind it must show", SLOW, async () => {
     const s = await site();
     const SERVER = "usr_000000000000000000000000";
-    // [event, the account the source records ("account", none, or the server's id), the detail's by, who it must show, the subject it must show].
-    type Case = [string, "account" | "none" | "server", string | null, string, "account" | null];
+    // [event, the account the source records ("account", none, or the server's id), the detail's by, who it must show, the subject it must show,
+    // whether it is an admin action, and who.admin as the row must show it], each boolean written out by hand (rework round 6, N5).
+    type Case = [string, "account" | "none" | "server", string | null, string, "account" | null, boolean, boolean | null];
+    const each = (events: string[], user: Case[1], by: string | null, want: string, subject: Case[4], adminAction: boolean, admin: boolean | null): Case[] => events.map((e) => [e, user, by, want, subject, adminAction, admin]);
     const cases: Case[] = [
-      // An account acting: signed in, or an admin.
-      ...["signin", "signout", "signout_everywhere", "session_revoked", "email_change_requested", "email_changed", "connection_confirmed", "connection_refused", "connection_collected", "token_renamed", "token_revoked", "invite_accepted", "tour_access_changed", "media_access_changed", "terms_agreed", "billing_checkout_started", "data_exported", "credit_line_changed", "brand_changed", "brand_logo_set", "brand_logo_removed", "brand_stamp_changed", "signup_completed"].map((e): Case => [e, "account", null, "account", null]),
-      ...["allowance_set", "plan_granted", "trial_end_set", "workspace_renamed", "username_changed", "account_disabled", "account_enabled", "account_delete_started", "account_deleted", "account_removal_undone", "invite_sent", "invite_resent", "invite_cancelled", "job_schedule_changed", "job_paused", "job_resumed", "job_run_queued", "job_trial_queued", "jobs_started", "billing_cancelled_for_deletion"].map((e): Case => [e, "account", null, "account", null]),
+      // An account acting: signed in. No admin action; whether it was an admin the row does not say.
+      ...each(["signin", "signout", "signout_everywhere", "session_revoked", "email_change_requested", "email_changed", "connection_confirmed", "connection_refused", "connection_collected", "token_renamed", "token_revoked", "invite_accepted", "tour_access_changed", "media_access_changed", "terms_agreed", "billing_checkout_started", "data_exported", "credit_line_changed", "brand_changed", "brand_logo_set", "brand_logo_removed", "brand_stamp_changed", "signup_completed"], "account", null, "account", null, false, null),
+      // An admin acting on the Admin page: an admin action, by an admin.
+      ...each(["allowance_set", "plan_granted", "trial_end_set", "workspace_renamed", "username_changed", "account_disabled", "account_enabled", "account_delete_started", "account_deleted", "account_removal_undone", "invite_sent", "invite_resent", "invite_cancelled", "job_schedule_changed", "job_paused", "job_resumed", "job_run_queued", "job_trial_queued", "jobs_started", "billing_cancelled_for_deletion", "billing_invoices_voided", "billing_checkout_expired"], "account", null, "account", null, true, true),
+      // An admin's undo of the sweep's removal says by billing_sweep but is the admin's.
+      ["account_removal_undone", "account", "billing_sweep", "account", null, true, true],
       // A connected app acting for its account.
-      ["token_ended_itself", "account", "token", "account", null],
-      ["tour_access_changed", "none", "token", "app", null],
-      // The site's operator, by the server's id, or about an account it made or changed.
-      ...["first_admin", "signin_link_printed", "email_changed_on_server"].map((e): Case => [e, "account", null, "server", null]),
-      ...["jobs_stopped", "terms_published", "safety_copy_forgotten", "files_copied", "buckets_checked", "mail_check_sent", "billing_warning_claim_cleared", "storage_mail_claim_cleared", "plan_granted"].map((e): Case => [e, "server", "cli", "server", null]),
-      // The site itself: the sweeps, the trim, the checks, under no account or the sweep's id.
-      ...["billing_warning_sent", "billing_removal_started", "billing_removal_step", "billing_removal_finished", "billing_removal_stopped", "billing_price_mismatch", "billing_stale_confirmed", "billing_answer_refused", "storage_mail_sent", "audit_trimmed", "audit_hold_on", "audit_hold_off", "direct_put_unreadable", "content_mark_cleared", "warning_cycle_restarted"].map((e): Case => [e, "none", null, "server", null]),
-      ["billing_content_removed", "server", null, "server", null],
-      ["account_disabled", "none", "billing_sweep", "server", null],
-      ["account_enabled", "server", "billing_sweep", "server", null],
-      ["account_deleted", "server", "billing_sweep", "server", null],
-      ["billing_cancelled_for_deletion", "server", "billing_sweep", "server", null],
-      ["connection_refused", "none", null, "server", null],
+      ["token_ended_itself", "account", "token", "account", null, false, null],
+      ["tour_access_changed", "none", "token", "app", null, false, null],
+      // The site's operator, by the server's id, or about an account it made or changed: an admin action, by no account.
+      ...each(["first_admin", "signin_link_printed", "email_changed_on_server"], "account", null, "server", null, true, null),
+      ...each(["jobs_stopped", "terms_published", "safety_copy_forgotten", "files_copied", "buckets_checked", "mail_check_sent", "billing_warning_claim_cleared", "storage_mail_claim_cleared", "plan_granted"], "server", "cli", "server", null, true, null),
+      // The site itself: the sweeps, the checks, under no account or the sweep's id. The trim and the hold are the operator's.
+      ...each(["billing_warning_sent", "billing_removal_started", "billing_removal_step", "billing_removal_finished", "billing_removal_stopped", "billing_price_mismatch", "billing_stale_confirmed", "billing_answer_refused", "storage_mail_sent", "direct_put_unreadable", "content_mark_cleared", "warning_cycle_restarted"], "none", null, "server", null, false, null),
+      ...each(["audit_trimmed", "audit_hold_on", "audit_hold_off"], "none", null, "server", null, true, null),
+      ["billing_content_removed", "server", null, "server", null, false, null],
+      // The billing sweep's own rows of admin events: no admin action (K5).
+      ["account_disabled", "none", "billing_sweep", "server", null, false, null],
+      ["account_enabled", "server", "billing_sweep", "server", null, false, null],
+      ["account_deleted", "server", "billing_sweep", "server", null, false, null],
+      ...each(["billing_cancelled_for_deletion", "billing_invoices_voided", "billing_checkout_expired"], "server", "billing_sweep", "server", null, false, null),
+      ["connection_refused", "none", null, "server", null, false, null],
       // A mail the site could not send, under the account it was for.
-      ...["mail_not_sent", "deletion_notice_not_sent", "connection_mail_not_sent"].map((e): Case => [e, "account", null, "server", "account"]),
+      ...each(["mail_not_sent", "deletion_notice_not_sent", "connection_mail_not_sent"], "account", null, "server", "account", false, null),
       // A signed-out person: a viewer, and anyone asking for an account's sign-in link (rework round 5, K3).
-      ["viewer_link_sent", "none", null, "visitor", null],
-      ["viewer_signin", "none", null, "visitor", null],
-      ["signin_link_sent", "account", null, "visitor", "account"],
+      ["viewer_link_sent", "none", null, "visitor", null, false, null],
+      ["viewer_signin", "none", null, "visitor", null, false, null],
+      ["signin_link_sent", "account", null, "visitor", "account", false, null],
       // A notice from the payment provider.
-      ...["billing_changed", "billing_checkout_mismatch", "billing_checkout_unmatched", "billing_checkout_paid_unlinked", "billing_second_subscription", "billing_unlinked_subscription", "billing_payment_failed", "billing_risk"].map((e): Case => [e, "none", null, "provider", null]),
+      ...each(["billing_changed", "billing_checkout_mismatch", "billing_checkout_unmatched", "billing_checkout_paid_unlinked", "billing_second_subscription", "billing_unlinked_subscription", "billing_payment_failed", "billing_risk"], "none", null, "provider", null, false, null),
     ];
     // Every event the record has is written down here at least once.
     expect([...new Set(cases.map((c) => c[0]))].sort()).toEqual([...AUDIT_EVENTS].sort());
-    for (const [i, [event, user, by, want, subject]] of cases.entries()) {
+    for (const [i, [event, user, by, want, subject, adminAction, admin]] of cases.entries()) {
       await s.deps.db.run("DELETE FROM audit WHERE workspace_id = ?", [s.b.workspaceId]);
       const userId = user === "account" ? s.b.userId : user === "server" ? SERVER : null;
       await s.deps.db.run("INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) VALUES (?, ?, ?, ?, ?, NULL, ?)", [`aud_${(i + 1).toString(16).padStart(24, "0")}`, T0 + i, event, userId, s.b.workspaceId, by === null ? null : JSON.stringify({ by })]);
       const r = (await auditPage(s.deps, { workspace: s.b.workspaceId, kind: "all", before: null, limit: 5 })).rows[0]!;
       expect(r.who.kind, `${event} ${user} ${by ?? ""}`).toBe(want);
       if (subject === "account") expect(r.subject, `${event}: its subject`).toBe(s.b.userId);
-      // An admin action is one the sweep did not do itself (K5); the admin flag only for an admin's own action (K6).
-      expect(r.admin_action, `${event} ${by ?? ""}: admin action`).toBe((ADMIN_EVENTS as readonly string[]).includes(event) && !(by === "billing_sweep" && user !== "account"));
-      if (r.who.kind === "account") expect(r.who.admin, `${event}: admin`).toBe(ACTOR_EVENTS.has(event));
+      expect(r.admin_action, `${event} ${by ?? ""}: admin action`).toBe(adminAction);
+      expect(r.who.admin, `${event} ${by ?? ""}: who.admin`).toBe(admin);
+      // The file says the same: yes, no, or an empty cell where the row does not say (N3).
+      expect(csvLine(r, 1).split('","')[6], `${event}: who_is_admin`).toBe(admin === null ? "" : admin ? "yes" : "no");
     }
   });
 

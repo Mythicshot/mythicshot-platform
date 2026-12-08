@@ -24,6 +24,11 @@ ALTER TABLE workspace ADD COLUMN granted_until INTEGER CHECK (granted_until IS N
 -- When it was given (ms), for the Admin page's "since".
 ALTER TABLE workspace ADD COLUMN granted_at INTEGER CHECK (granted_at IS NULL OR granted_at > 0);
 
+-- The removal day the billing sweep's start of a removal was guarded on (rework round 6, M4): each later pass
+-- goes on only while the warnings of that day, to that address, are all still recorded. Null for an admin's
+-- delete and for a removal started before this migration.
+ALTER TABLE account_removal ADD COLUMN removal_day INTEGER CHECK (removal_day IS NULL OR removal_day > 0);
+
 
 -- The audit record's own order (rework round 4, I1), for the CSV file's parts: `seq` numbers every row in
 -- the order it was written, 1, 2, 3 and on, never reused and never changed. A row's `at` is the time its
@@ -52,3 +57,7 @@ CREATE TRIGGER audit_seq_given BEFORE INSERT ON audit WHEN NEW.seq IS NOT NULL B
 CREATE TRIGGER audit_seq_counter BEFORE INSERT ON audit WHEN NOT EXISTS (SELECT 1 FROM audit_seq WHERE id = 1) BEGIN SELECT RAISE(ABORT, 'audit_seq_missing'); END;
 CREATE TRIGGER audit_seq_fill AFTER INSERT ON audit BEGIN UPDATE audit SET seq = (SELECT next FROM audit_seq WHERE id = 1) WHERE id = NEW.id; UPDATE audit_seq SET next = next + 1 WHERE id = 1; END;
 CREATE TRIGGER audit_seq_kept BEFORE UPDATE OF seq ON audit WHEN OLD.seq IS NOT NULL BEGIN SELECT RAISE(ABORT, 'audit_seq_kept'); END;
+-- Nothing changes a row once written (rework round 6, N6): no code updates the audit table, so a change of any of its
+-- own columns is refused here, and of its number by audit_seq_kept above (only its insert's trigger gives it one, once).
+-- Deleting stays possible: the audit trim deletes old rows, and records each run.
+CREATE TRIGGER audit_unchanged BEFORE UPDATE ON audit WHEN NOT (NEW.id IS OLD.id AND NEW.at IS OLD.at AND NEW.event IS OLD.event AND NEW.user_id IS OLD.user_id AND NEW.workspace_id IS OLD.workspace_id AND NEW.subject IS OLD.subject AND NEW.detail IS OLD.detail) BEGIN SELECT RAISE(ABORT, 'audit_unchanged'); END;

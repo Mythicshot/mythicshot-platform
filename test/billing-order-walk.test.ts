@@ -24,6 +24,7 @@
 //     subscription is exempt and on no clock; an allowance on a canceled, unpaid, incomplete or paused
 //     subscription is EXCLUDED BY NAME (round 5, J4: it stays read-only with no clock, by decision) and
 //     counted; any other workspace left read-only (trial over, or ended) is on a clock: nothing is immortal;
+// (7) no admin edit is accepted while a removal of the workspace is under way (round 6, M5d);
 // (6) at the end, no active account is on a clock whose removal day passed more than 60 days ago, the
 //     allowance cases included.
 // Every edit is accepted at least once from each starting state, except those NEVER_ACCEPTED names with
@@ -43,7 +44,7 @@ import { T0, site, type Site } from "./removal-world.ts";
 
 const EDITS = ["grant_end", "grant_forever", "take_back", "trial_end", "allowance_set", "allowance_clear", "disable", "enable", "subscribe_lapse", "payment_failed"] as const;
 type Edit = (typeof EDITS)[number];
-const STATES = ["on_trial", "trial_30_sent", "trial_30_7_sent", "trial_over_links_up", "links_down", "warned_held", "removed_1d", "removed_729d", "ended_present", "ended_30_7_sent", "ended_removed", "grant_ended_30_7_sent", "exempt_allowance", "dormant_started", "incomplete_expired"] as const;
+const STATES = ["on_trial", "trial_30_sent", "trial_30_7_sent", "trial_over_links_up", "links_down", "warned_held", "removed_1d", "removed_729d", "ended_present", "ended_30_7_sent", "ended_removed", "grant_ended_30_7_sent", "exempt_allowance", "dormant_started", "dormant_due_soon", "incomplete_expired"] as const;
 type State = (typeof STATES)[number];
 
 // Sequences of up to two edits in the regular run on both targets; all three with WALK_DEPTH=3 (Node).
@@ -64,7 +65,7 @@ function sequences(depth: number): Edit[][] {
   return out;
 }
 
-type Lane = { seq: Edit[]; schedule: Schedule; ws: string; userId: string; email: string; n: number; edits: { at: number; edit: Edit; accepted: boolean; clockChanged: boolean; offOrHeld: boolean }[]; uploads: number[]; writable: number[] };
+type Lane = { seq: Edit[]; schedule: Schedule; ws: string; userId: string; email: string; n: number; edits: { at: number; edit: Edit; accepted: boolean; clockChanged: boolean; offOrHeld: boolean; removing: boolean }[]; uploads: number[]; writable: number[] };
 
 /** Where the workspace stands on the clocks: its removal day (or none), and whether its account is kept off them. */
 async function clockKey(deps: Deps, ws: string): Promise<string> {
@@ -119,9 +120,9 @@ async function warnedOnTime(s: Site, lane: Lane, removalAt: number, stages: read
   }
 }
 
-async function dormantWarnedOnTime(s: Site, lane: Lane, removalAt: number) {
+async function dormantWarnedOnTime(s: Site, lane: Lane, removalAt: number, stages: readonly number[] = DORMANT_STAGES) {
   const sha = await emailSha256(lane.email);
-  for (const stage of DORMANT_STAGES) {
+  for (const stage of stages) {
     const sent = removalAt - stage * DAY + 3 * 3_600_000;
     await s.deps.db.run("INSERT INTO dormant_warning (workspace_id, removal_at, stage, email_sha256, claimed_at, sent_at, named_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [lane.ws, removalAt, stage, sha, sent, sent, removalAt]);
     const st = auditStatement({ ...s.deps, now: () => sent }, { event: "billing_warning_sent", workspaceId: lane.ws, subject: lane.userId, detail: { stage, kind: "dormant", named: removalAt } });
@@ -201,7 +202,8 @@ async function setUp(s: Site, lanes: Lane[], state: State): Promise<number> {
     case "removed_1d":
     case "removed_729d":
     case "ended_removed":
-    case "dormant_started": {
+    case "dormant_started":
+    case "dormant_due_soon": {
       const day = removalDayOf(TRIAL_END);
       if (state === "ended_removed") {
         await each(async (l) => {
@@ -219,15 +221,24 @@ async function setUp(s: Site, lanes: Lane[], state: State): Promise<number> {
         return s.now();
       }
       const accountDay = removalDayOf(mark + DORMANT_MS);
+      if (state === "dormant_due_soon") {
+        // Ten days before the account's removal day: three of its four warnings sent, the 7-day one still to come,
+        // so the walk's first edits land before the removal starts (round 6, M5d).
+        await each((l) => dormantWarnedOnTime(s, l, accountDay, [365, 183, 30]));
+        s.at(accountDay - 10 * DAY + 9 * 3_600_000);
+        return s.now();
+      }
       await each((l) => dormantWarnedOnTime(s, l, accountDay));
       if (state === "removed_729d") {
         s.at(mark + 729 * DAY + 9 * 3_600_000);
         return s.now();
       }
-      // The dormant removal starts on its day and is held by an export on its next pass.
+      // The dormant removal starts on its day and is held by an export on its next pass, and the walk holds it
+      // through the week's edit days (HELD_THROUGH), so those edits land while it is under way (round 6, M5d).
       s.at(accountDay + 3 * 3_600_000);
-      let passes = 0;
-      await billingSweep(s.deps, { ...sweepOpts, exportInProgress: async () => ++passes > lanes.length });
+      // The start's own check of each workspace finds no export; every later look (its passes) finds one.
+      const looked = new Set<string>();
+      await billingSweep(s.deps, { ...sweepOpts, exportInProgress: async (_d, ws) => looked.has(ws) || (looked.add(ws), false) });
       s.at(accountDay + 9 * 3_600_000);
       return s.now();
     }
@@ -300,18 +311,21 @@ type Row = { event: string; at: number; detail: string | null; workspace_id: str
 type Warning = { at: number; stage: number; kind: string; named: unknown };
 
 /**
- * True when `w` holds a full cycle before `at` (round 5, J3c): the last warning of the last stage and, before it, the
- * latest of each earlier stage, all naming one removal day, not after `at`, the first and last sent on time. The one
- * exception is the sweep's own rule for a warning sent late (sweeps days apart): it names a later day, at least its
- * stage's days after it was sent, so a day named may move later, never sooner, and only on a warning sent too late
- * for the day named before it.
+ * True when `w` holds a full cycle before `at` (round 5, J3c; round 6, M5): the last warning of the last stage and,
+ * before it, the latest of each earlier stage, all naming one removal day, not after `at`, the first and last sent on
+ * time. The one exception is the sweep's own rule for a warning sent late (sweeps days apart): it names a later day,
+ * so a day named may move later, never sooner, and only on a warning sent too late for the day named before it.
+ * Each picked warning names a day at least its stage's days after the start of the UTC day it was sent (M5a); and
+ * every warning in `w`, picked or not, names a day not after `at` (M5c).
  */
 function fullCycle(w: Warning[], stages: readonly number[], at: number, firstAtLeast: number, lastAtLeast: number): boolean {
+  if (w.some((x) => typeof x.named !== "number" || x.named > at)) return false;
   const picked: Warning[] = [];
   let before = Number.POSITIVE_INFINITY;
   for (let i = stages.length - 1; i >= 0; i--) {
-    const x = [...w].reverse().find((y) => y.stage === stages[i] && y.at < before && typeof y.named === "number");
+    const x = [...w].reverse().find((y) => y.stage === stages[i] && y.at < before);
     if (x === undefined) return false;
+    if ((x.named as number) < Math.floor(x.at / DAY) * DAY + stages[i]! * DAY) return false;
     picked.unshift(x);
     before = x.at;
   }
@@ -322,7 +336,7 @@ function fullCycle(w: Warning[], stages: readonly number[], at: number, firstAtL
     if (now > was && picked[i]!.at <= was - stages[i]! * DAY + 3 * 3_600_000) return false;
   }
   const last = picked[picked.length - 1]!;
-  return (last.named as number) <= at && at - picked[0]!.at >= firstAtLeast && at - last.at >= lastAtLeast;
+  return at - picked[0]!.at >= firstAtLeast && at - last.at >= lastAtLeast;
 }
 
 /** How many removals a lane's cycles reached with every warning naming the same day, and how many with a day moved later by a late warning. */
@@ -349,17 +363,20 @@ function check(lane: Lane, rows: Row[], end: { row: Awaited<ReturnType<typeof ro
   const removals = mine.filter((r) => r.event === "billing_content_removed").map((r) => r.at);
   const deleted = mine.filter((r) => r.event === "account_deleted").map((r) => r.at);
   const restarts = mine.filter((r) => r.event === "warning_cycle_restarted").map((r) => r.at);
+  // A restart of a stale cycle is a boundary like an accepted edit (round 6, M5b): an old cycle's warning never counts for a fresh one.
+  // The fresh cycle's first warning can go in the same run, at the same millisecond: the boundary is just before the restart.
+  const restartsOf = (clock: "content" | "dormant") => mine.filter((r) => r.event === "warning_cycle_restarted" && d(r).clock === clock).map((r) => r.at - 1);
   const day = (t: number) => (t === Number.NEGATIVE_INFINITY ? "the start" : isoDay(t));
   // (1)
   for (const at of removals) {
-    const since = lastBefore(accepted, at);
+    const since = Math.max(lastBefore(accepted, at), lastBefore(restartsOf("content"), at));
     const w = content.filter((x) => x.at > since && x.at < at);
     if (!fullCycle(w, [30, 7, 1], at, 29 * DAY, 20 * 3_600_000)) problems.push(`(1) content removed at ${isoDay(at)} without three warnings naming one day after ${day(since)}`);
     else countNamed("content", w, [30, 7, 1], at);
   }
   // (2)
   for (const at of deleted) {
-    const since = Math.max(lastBefore(removals, at), lastBefore(offOrHeld, at));
+    const since = Math.max(lastBefore(removals, at), lastBefore(offOrHeld, at), lastBefore(restartsOf("dormant"), at));
     const w = dormant.filter((x) => x.at > since && x.at < at);
     if (!fullCycle(w, DORMANT_STAGES, at, 364 * DAY, 7 * DAY - 4 * 3_600_000)) problems.push(`(2) account removed at ${isoDay(at)} without four dormant warnings naming one day after ${day(since)}`);
     else countNamed("dormant", w, DORMANT_STAGES, at);
@@ -373,6 +390,8 @@ function check(lane: Lane, rows: Row[], end: { row: Awaited<ReturnType<typeof ro
     const restarted = restarts.some((t) => t > w.at && t <= by);
     if (!removed && !changed && !restarted) problems.push(`(3) last warning on ${isoDay(w.at)} with no removal by the third sweep after it, no edit that changed the clock and no restart`);
   }
+  // (7) No admin edit is accepted while a removal is under way (round 6, M5d): each answers 409.
+  for (const e of lane.edits) if (e.removing && e.accepted) problems.push(`(7) ${e.edit} accepted on ${isoDay(e.at)} while a removal was under way`);
   // (4)
   for (let i = 1; i < removals.length; i++) {
     if (!lane.writable.some((t) => t > removals[i - 1]! && t < removals[i]!)) problems.push(`(4) a second content removal on ${isoDay(removals[i]!)} without the workspace writable since ${isoDay(removals[i - 1]!)}`);
@@ -405,6 +424,9 @@ function check(lane: Lane, rows: Row[], end: { row: Awaited<ReturnType<typeof ro
   return { problems, endCase };
 }
 
+/** dormant_started: its removal is held by an export through this day of the walk, past the week schedule's edits (round 6, M5d). */
+const HELD_THROUGH = 16;
+
 /** The day a sweep runs on: every day, except with a gap of G days (round 5, J3e) a sweep on day 10, the next G days later, every 30 days of the daily part. */
 function sweepsOn(day: number, gap: number): boolean {
   if (gap === 0 || day < 10 || day >= 200) return true;
@@ -412,7 +434,7 @@ function sweepsOn(day: number, gap: number): boolean {
   return k === 0 || k >= gap;
 }
 
-async function walkState(state: State, depth: number, gap = 0): Promise<{ paths: number; refused: number; problems: string[]; acceptedEdits: Set<Edit>; ends: Record<EndCase, number> }> {
+async function walkState(state: State, depth: number, gap = 0): Promise<{ paths: number; refused: number; problems: string[]; acceptedEdits: Set<Edit>; ends: Record<EndCase, number>; whileRemoving: number }> {
   for (const k of Object.keys(namedDays) as (keyof typeof namedDays)[]) namedDays[k] = 0;
   const s = await site();
   await s.deps.db.run("UPDATE workspace SET billing_trial = 0 WHERE id IN (?, ?)", [s.a.workspaceId, s.b.workspaceId]);
@@ -439,7 +461,7 @@ async function walkState(state: State, depth: number, gap = 0): Promise<{ paths:
   for (let day = 1; t <= endAt; day++) {
     s.at(t);
     if (sweepsOn(day, gap)) {
-      await billingSweep(s.deps, sweepOpts);
+      await billingSweep(s.deps, state === "dormant_started" && day <= HELD_THROUGH ? { ...sweepOpts, exportInProgress: async () => true } : sweepOpts);
       sweeps.push(t);
     }
     if (lanes.some((l) => (SCHEDULES[l.schedule] as readonly number[]).includes(day))) {
@@ -449,13 +471,14 @@ async function walkState(state: State, depth: number, gap = 0): Promise<{ paths:
         const edit = k === -1 ? undefined : lane.seq[k];
         if (edit === undefined) continue;
         const before = await clockKey(s.deps, lane.ws);
+        const removing = (await rowOf(s.deps, lane.ws))?.removing === 1;
         const accepted = await apply(s, h, lane, edit);
         if (!accepted) refused += 1;
         const after = await clockKey(s.deps, lane.ws);
         // Off a clock, or held: an edit that ended or moved the clock it was on, or one it could not act during (J1).
         const clockPart = (k: string) => k.split(":").slice(2).join(":");
         const offOrHeld = accepted && (edit === "disable" || edit === "enable" || (clockPart(before) !== "none" && clockPart(before) !== clockPart(after)));
-        lane.edits.push({ at: s.now(), edit, accepted, clockChanged: accepted && before !== after, offOrHeld });
+        lane.edits.push({ at: s.now(), edit, accepted, clockChanged: accepted && before !== after, offOrHeld, removing });
         if (await writable(s.deps, lane.ws, false)) lane.writable.push(s.now());
         if (await writable(s.deps, lane.ws)) {
           await upload(s.deps, lane.ws);
@@ -476,7 +499,8 @@ async function walkState(state: State, depth: number, gap = 0): Promise<{ paths:
     for (const p of c.problems) problems.push(`${state}${gap === 0 ? "" : ` gap ${gap}`} ${lane.schedule} [${lane.seq.join(", ")}]: ${p}`);
   }
   const acceptedEdits = new Set(lanes.flatMap((l) => l.edits.filter((e) => e.accepted).map((e) => e.edit)));
-  return { paths: lanes.length, refused, problems, acceptedEdits, ends };
+  const whileRemoving = lanes.reduce((n, l) => n + l.edits.filter((e) => e.removing).length, 0);
+  return { paths: lanes.length, refused, problems, acceptedEdits, ends, whileRemoving };
 }
 
 /**
@@ -484,30 +508,32 @@ async function walkState(state: State, depth: number, gap = 0): Promise<{ paths:
  * accepted at least once from it, in some sequence.
  */
 const NOT_ON_TRIAL = { trial_end: "the trial is over or a subscription ended, and no edit puts a workspace back on its trial: a trial end answers not_on_trial" };
-const REMOVAL_FINISHED = "every admin edit answers 409 while a removal is under way, and the walk's first sweep finishes the removal it started (its export hold was for one pass) before the first edit lands at noon: the account is gone";
+const REMOVING = "every admin edit answers 409 while the removal is under way (held through the week's edit days), and the long schedule's later edits find the account gone; the customer's payments are not walked during a removal";
 const NEVER_ACCEPTED: Partial<Record<State, Partial<Record<Edit, string>>>> = {
   trial_over_links_up: NOT_ON_TRIAL,
   ended_present: NOT_ON_TRIAL,
   ended_30_7_sent: NOT_ON_TRIAL,
   ended_removed: NOT_ON_TRIAL,
   grant_ended_30_7_sent: NOT_ON_TRIAL,
-  dormant_started: Object.fromEntries(EDITS.map((e) => [e, REMOVAL_FINISHED])),
+  dormant_started: Object.fromEntries(EDITS.map((e) => [e, REMOVING])),
 };
 
 describe("every order of the admin's edits keeps the removal clocks' promises (rework round 3 E5, round 4 G2, round 5 J3)", () => {
   for (const state of STATES) {
     it(`${state}: sequences of 1 to ${DEPTH} edits`, { timeout: 3_600_000 }, async () => {
       const r = await walkState(state, DEPTH);
-      console.log(`walk ${state}: ${r.paths} paths, ${r.refused} edits refused, ${r.problems.length} problems, ends ${JSON.stringify(r.ends)}, removals whose warnings named ${JSON.stringify(namedDays)}, never accepted ${JSON.stringify(EDITS.filter((e) => !r.acceptedEdits.has(e)))}`);
+      console.log(`walk ${state}: ${r.paths} paths, ${r.refused} edits refused, ${r.problems.length} problems, ends ${JSON.stringify(r.ends)}, ${r.whileRemoving} edits while removing, removals whose warnings named ${JSON.stringify(namedDays)}, never accepted ${JSON.stringify(EDITS.filter((e) => !r.acceptedEdits.has(e)))}`);
       for (const p of r.problems.slice(0, 40)) console.log("PROBLEM " + p);
       expect(r.problems.slice(0, 40)).toEqual([]);
       const never = EDITS.filter((e) => !r.acceptedEdits.has(e));
       expect(never, `never accepted from ${state}`).toEqual(Object.keys(NEVER_ACCEPTED[state] ?? {}));
+      // dormant_started walks the edits that land while its removal is under way, each refused (invariant 7).
+      if (state === "dormant_started") expect(r.whileRemoving).toBeGreaterThan(0);
     });
     for (const gap of [13, 14, 15]) {
       it(`${state}: sequences of 1 to 2 edits, sweeps ${gap} days apart`, { timeout: 3_600_000 }, async () => {
         const r = await walkState(state, 2, gap);
-        console.log(`walk ${state} gap ${gap}: ${r.paths} paths, ${r.refused} edits refused, ${r.problems.length} problems, ends ${JSON.stringify(r.ends)}, removals whose warnings named ${JSON.stringify(namedDays)}`);
+        console.log(`walk ${state} gap ${gap}: ${r.paths} paths, ${r.refused} edits refused, ${r.problems.length} problems, ends ${JSON.stringify(r.ends)}, ${r.whileRemoving} edits while removing, removals whose warnings named ${JSON.stringify(namedDays)}`);
         for (const p of r.problems.slice(0, 40)) console.log("PROBLEM " + p);
         expect(r.problems.slice(0, 40)).toEqual([]);
       });

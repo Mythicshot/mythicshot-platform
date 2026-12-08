@@ -602,13 +602,13 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     // An account enabled again starts its workspace's warnings over on both clocks (rework round 4 G1, round 5 J1):
     // someone who could not sign in or download while it was disabled gets a full fresh cycle on whichever clock
     // they return to, the content's or the dormant account's; the counts recorded are the counts deleted.
-    const counts = t.workspace_id === null ? { warnings: 0, dormant: 0 } : await warningCounts(deps.db, t.workspace_id);
+    const counts = t.workspace_id === null ? { warnings: 0, dormant: 0, dormantTable: false } : await warningCounts(deps.db, t.workspace_id);
     const warnings = counts.warnings;
     try {
       await deps.db.batch([
         { sql: "UPDATE user SET status = 'active' WHERE id = ? AND status = 'disabled' AND NOT EXISTS (SELECT 1 FROM account_removal r WHERE r.user_id = ?)", params: [id, id] },
         auditStatement(deps, { event: "account_enabled", userId: adminId, workspaceId: t.workspace_id, subject: id, detail: { ...actorDetail(actor, "account_enabled"), username: subjectName(t), ...(warnings > 0 ? { warnings_cleared: warnings } : {}), ...(counts.dormant > 0 ? { dormant_cleared: counts.dormant } : {}) } }, { onlyAfterOneChange: true }),
-        ...(t.workspace_id === null ? [] : [...deleteExactly("billing_warning", t.workspace_id, warnings), ...deleteExactly("dormant_warning", t.workspace_id, counts.dormant)]),
+        ...(t.workspace_id === null ? [] : [...deleteExactly("billing_warning", t.workspace_id, warnings), ...deleteExactly("dormant_warning", t.workspace_id, counts.dormant, counts.dormantTable)]),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err)) throw err;
@@ -660,7 +660,7 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     const bySweep = record.by_sweep === 1;
     const stopped = record.stopped === 1;
     // A removal the sweep started: both warning tables start over, the counts recorded exactly (rework round 5, J1).
-    const counts = bySweep ? await warningCounts(deps.db, t.workspace_id) : { warnings: 0, dormant: 0 };
+    const counts = bySweep ? await warningCounts(deps.db, t.workspace_id) : { warnings: 0, dormant: 0, dormantTable: false };
     const detail = { ...(bySweep ? { by: "billing_sweep" } : {}), ...(stopped ? { files_removed: record.removed } : {}), ...(counts.warnings > 0 ? { warnings_cleared: counts.warnings } : {}), ...(counts.dormant > 0 ? { dormant_cleared: counts.dormant } : {}), ...actorDetail(await actorOf(deps, adminId), "account_removal_undone"), username: subjectName(t) };
     try {
       await deps.db.batch([
@@ -671,8 +671,7 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
               params: [id, t.workspace_id, ...filesParams(t.workspace_id, record.kept === 1)],
             },
         auditStatement(deps, { event: "account_removal_undone", userId: adminId, workspaceId: t.workspace_id, subject: id, detail }, { onlyAfterOneChange: true }),
-        ...deleteExactly("billing_warning", t.workspace_id, counts.warnings),
-        ...deleteExactly("dormant_warning", t.workspace_id, counts.dormant),
+        ...(bySweep ? [...deleteExactly("billing_warning", t.workspace_id, counts.warnings), ...deleteExactly("dormant_warning", t.workspace_id, counts.dormant, counts.dormantTable)] : []),
       ]);
     } catch (err) {
       if (!isNotNullViolation(err)) throw err;

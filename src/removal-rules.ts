@@ -245,10 +245,12 @@ export const CONTENT_REMOVED_SQL = (w: string, withEnd: WithEnd) =>
 /**
  * Deletes every row of a warning table for the workspace `ws`, then fails the whole batch (the NOT NULL of
  * workspace.name) unless exactly `n` rows went (rework round 4, H4): the count an audit row of the same
- * batch records is the count deleted. Put after the batch's own guarded statements.
+ * batch records is the count deleted. Put after the batch's own guarded statements. Also for `n` 0 (rework
+ * round 6, M2): a warning claimed after the edit read none fails the batch, and the edit reads again, as for
+ * any other count. `present` false: a database before 0047, which has no dormant_warning, and nothing to do.
  */
-export function deleteExactly(table: "billing_warning" | "dormant_warning", ws: string, n: number): { sql: string; params: (string | number)[] }[] {
-  if (n === 0) return [];
+export function deleteExactly(table: "billing_warning" | "dormant_warning", ws: string, n: number, present = true): { sql: string; params: (string | number)[] }[] {
+  if (!present) return [];
   return [
     { sql: `DELETE FROM ${table} WHERE workspace_id = ?`, params: [ws] },
     { sql: "UPDATE workspace SET name = CASE WHEN changes() = ? THEN name ELSE NULL END WHERE id = ?", params: [n, ws] },
@@ -256,15 +258,17 @@ export function deleteExactly(table: "billing_warning" | "dormant_warning", ws: 
 }
 
 /** The rows of each warning table a workspace has now, for deleteExactly; 0 for a table a database before 0047 lacks. */
-export async function warningCounts(db: { first<T>(sql: string, params?: (string | number | null)[]): Promise<T | null> }, ws: string): Promise<{ warnings: number; dormant: number }> {
+export async function warningCounts(db: { first<T>(sql: string, params?: (string | number | null)[]): Promise<T | null> }, ws: string): Promise<{ warnings: number; dormant: number; dormantTable: boolean }> {
   const warnings = (await db.first<{ n: number }>("SELECT count(*) AS n FROM billing_warning WHERE workspace_id = ?", [ws]))?.n ?? 0;
   let dormant = 0;
+  let dormantTable = true;
   try {
     dormant = (await db.first<{ n: number }>("SELECT count(*) AS n FROM dormant_warning WHERE workspace_id = ?", [ws]))?.n ?? 0;
   } catch (err) {
     if (!isBeforeContentRemoved(err)) throw err;
+    dormantTable = false;
   }
-  return { warnings, dormant };
+  return { warnings, dormant, dormantTable };
 }
 
 /** How long after the day its newest warning named a cycle of warnings still counts: 14 days. */

@@ -49,7 +49,7 @@
 //   run on Node stops after NODE_MAX_BATCHES batches; the next run goes on.
 //
 // It says counts and times only, never a row's content.
-import { ADMIN_EVENTS_SQL, auditStatement } from "./audit.ts";
+import { adminActionSql, auditStatement } from "./audit.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
 import { DAY_MS } from "./lifetimes.ts";
 import { isNotNullViolation, type Deps, type Stmt } from "./ports.ts";
@@ -182,7 +182,8 @@ export function auditTrimSwitchedOn(raw: unknown): boolean {
 }
 
 /** Older than the bound of its kind: the admin rows' bound, then every other row's (two values). */
-const OLD_SQL = `(CASE WHEN event IN (${ADMIN_EVENTS_SQL}) THEN at < ? ELSE at < ? END)`;
+// The admin rows are the page's admin actions, by the one shared rule (rework round 6, N2): the sweep's own rows are not.
+const OLD_SQL = `(CASE WHEN ${adminActionSql("")} THEN at < ? ELSE at < ? END)`;
 /** The rows old enough for the trim: older than the bound of their kind (OLD_SQL's two values), in no held workspace. The sanity bound counts these, as before. */
 const DUE_SQL = `${OLD_SQL} AND (workspace_id IS NULL OR workspace_id NOT IN (SELECT h.workspace_id FROM audit_hold h))`;
 /**

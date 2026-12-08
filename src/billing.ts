@@ -1161,8 +1161,15 @@ const INVOICE_ID = /^in_[A-Za-z0-9_]{1,250}$/;
  * when invoices are left for the next request; "failed" when Stripe's list or a void gave no
  * definite answer, and then nothing may be removed. Needs a check against a Stripe sandbox.
  */
-async function voidOpenInvoices(deps: Deps, subscriptionId: string, room: (cost: number) => boolean): Promise<"ok" | "more" | "failed"> {
+async function voidOpenInvoices(deps: Deps, workspaceId: string, adminId: string, subscriptionId: string, room: (cost: number) => boolean): Promise<"ok" | "more" | "failed"> {
   if (deps.stripe === undefined) return "failed";
+  // Every invoice voided at Stripe is in the record (rework round 6, N4): one row for the call's voids, written
+  // after them whatever comes next, with who did it.
+  let voided = 0;
+  const done = async (result: "ok" | "more" | "failed"): Promise<"ok" | "more" | "failed"> => {
+    if (voided > 0) await deps.db.batch([auditStatement(deps, { event: "billing_invoices_voided", userId: adminId, workspaceId, detail: { count: voided, ...(await cancelledBy(deps, adminId)) } })]);
+    return result;
+  };
   let list;
   try {
     list = await deps.stripe.call("GET", "/v1/invoices", [["subscription", subscriptionId], ["status", "open"], ["limit", String(VOIDS_PER_CALL)]]);
@@ -1171,17 +1178,18 @@ async function voidOpenInvoices(deps: Deps, subscriptionId: string, room: (cost:
   }
   if (list.status !== 200 || !isObj(list.body) || !Array.isArray(list.body.data)) return "failed";
   for (const inv of list.body.data) {
-    if (!isObj(inv) || typeof inv.id !== "string" || !INVOICE_ID.test(inv.id)) return "failed";
+    if (!isObj(inv) || typeof inv.id !== "string" || !INVOICE_ID.test(inv.id)) return done("failed");
     if (inv.status !== "open") continue;
-    if (!room(1)) return "more";
+    if (!room(1)) return done("more");
     try {
       const v = await deps.stripe.call("POST", `/v1/invoices/${inv.id}/void`);
-      if (v.status !== 200 || !isObj(v.body) || v.body.status !== "void") return "failed";
+      if (v.status !== 200 || !isObj(v.body) || v.body.status !== "void") return done("failed");
+      voided += 1;
     } catch {
-      return "failed";
+      return done("failed");
     }
   }
-  return list.body.has_more === true ? "more" : "ok";
+  return done(list.body.has_more === true ? "more" : "ok");
 }
 
 /** True when a removal of the workspace or of the account is recorded, or the account is not active (0.1.62). One call. */
@@ -1710,13 +1718,18 @@ async function cancelAtStripe(deps: Deps, id: string): Promise<Subscription | "m
  * Stripe says it expired (now or before), or has no such checkout: done. Stripe says it was
  * paid: its subscription is cancelled first (cancelAtStripe). Anything else: "failed".
  */
-async function settleCheckout(deps: Deps, workspaceId: string, adminId: string, id: string, own: string | null): Promise<"ok" | "failed"> {
+async function settleCheckout(deps: Deps, workspaceId: string, adminId: string, id: string, own: string | null, missingIsGone: boolean): Promise<"ok" | "failed"> {
   if (deps.stripe === undefined) return "failed";
   let state: "expired" | "complete" | "missing" | null = null;
   let body: Obj | null = null;
+  // True when this request expired it at Stripe (not one found expired already): recorded (rework round 6, N4).
+  let expiredHere = false;
   try {
     const a = await deps.stripe.call("POST", `/v1/checkout/sessions/${id}/expire`);
-    if (a.status === 200 && isObj(a.body) && a.body.status === "expired") state = "expired";
+    if (a.status === 200 && isObj(a.body) && a.body.status === "expired") {
+      state = "expired";
+      expiredHere = true;
+    }
     else if (isMissing(a.status, a.body)) state = "missing";
   } catch {
     // No answer: what Stripe holds is asked below.
@@ -1734,17 +1747,32 @@ async function settleCheckout(deps: Deps, workspaceId: string, adminId: string, 
     }
   }
   if (state === null) return "failed";
+  const by = await cancelledBy(deps, adminId);
+  const rows: { event: "billing_cancelled_for_deletion" | "billing_checkout_expired"; detail: Record<string, string | number | null> }[] = [];
+  if (expiredHere) rows.push({ event: "billing_checkout_expired", detail: { ...by } });
   if (state === "complete") {
     const sub = body === null ? null : subscriptionNamedBy(body);
     // The workspace's own subscription is cancelled already (prepareDeletion); any other is cancelled here.
     if (sub !== null && sub !== own) {
       const cancelled = await cancelAtStripe(deps, sub);
       if (cancelled === null) return "failed";
-      await deps.db.batch([auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: { checkout: 1, ...(await cancelledBy(deps, adminId)) } })]);
+      // Stripe has no such subscription (rework round 6, N1): never recorded as a cancel. The billing sweep takes
+      // no 404 as proof, as for the workspace's own subscription (missingAllowsRemoval); an admin's delete
+      // records that it was missing.
+      if (cancelled === "missing" && !missingIsGone && !missingAllowsRemoval()) return "failed";
+      rows.push({ event: "billing_cancelled_for_deletion", detail: { checkout: 1, ...(cancelled === "missing" ? { missing: 1 } : {}), ...by } });
     }
   }
-  // Settled: it is no longer open, so a later delete request does not ask again.
-  await deps.db.run("UPDATE stripe_checkout SET expires_at = min(expires_at, ?) WHERE id = ? AND workspace_id = ?", [deps.now(), id, workspaceId]);
+  // Settled: it is no longer open, so a later delete request does not ask again. Its rows go in the same write,
+  // guarded on it: a retry that finds it settled already writes no second row.
+  try {
+    await deps.db.batch([
+      { sql: "UPDATE stripe_checkout SET expires_at = ? WHERE id = ? AND workspace_id = ? AND expires_at > ?", params: [deps.now(), id, workspaceId, deps.now()] },
+      ...rows.map((r) => auditStatement(deps, { event: r.event, userId: adminId, workspaceId, detail: r.detail }, { onlyAfterOneChange: true })),
+    ]);
+  } catch (err) {
+    if (!isNotNullViolation(err)) throw err;
+  }
   return "ok";
 }
 
@@ -1775,33 +1803,40 @@ export async function prepareDeletion(deps: Deps, workspaceId: string, adminId: 
     if (cancelled === null) return "failed";
     // The billing sweep takes no 404 as proof that a subscription is gone (missingAllowsRemoval).
     if (cancelled === "missing" && !missingIsGone && !missingAllowsRemoval()) return "failed";
-    if (cancelled === "missing") {
-      // Stripe has no such subscription: stored as ended, and recorded (rework round 5, K2).
-      await deps.db.batch([
-        { sql: "UPDATE workspace SET subscription_status = 'canceled', subscription_ended_at = coalesce(subscription_ended_at, ?) WHERE id = ? AND stripe_subscription_id = ?", params: [deps.now(), workspaceId, row.subscription] },
-        auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: { missing: 1, ...(await cancelledBy(deps, adminId)) } }, { onlyAfterOneChange: true }),
-      ]);
-    } else {
-      await deps.db.batch([
-        {
-          sql: "UPDATE workspace SET subscription_status = ?, subscription_ended_at = ? WHERE id = ? AND stripe_subscription_id = ?",
-          params: [cancelled.status, cancelled.endedAt ?? deps.now(), workspaceId, row.subscription],
-        },
-        auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: await cancelledBy(deps, adminId) }, { onlyAfterOneChange: true }),
-      ]);
+    // Each write is guarded on the subscription read: a notice that stored another one meanwhile undoes it,
+    // and the step fails for this run only (rework round 6, M1: never a throw that stops the sweep).
+    try {
+      if (cancelled === "missing") {
+        // Stripe has no such subscription: stored as ended, and recorded (rework round 5, K2).
+        await deps.db.batch([
+          { sql: "UPDATE workspace SET subscription_status = 'canceled', subscription_ended_at = coalesce(subscription_ended_at, ?) WHERE id = ? AND stripe_subscription_id = ?", params: [deps.now(), workspaceId, row.subscription] },
+          auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: { missing: 1, ...(await cancelledBy(deps, adminId)) } }, { onlyAfterOneChange: true }),
+        ]);
+      } else {
+        await deps.db.batch([
+          {
+            sql: "UPDATE workspace SET subscription_status = ?, subscription_ended_at = ? WHERE id = ? AND stripe_subscription_id = ?",
+            params: [cancelled.status, cancelled.endedAt ?? deps.now(), workspaceId, row.subscription],
+          },
+          auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: await cancelledBy(deps, adminId) }, { onlyAfterOneChange: true }),
+        ]);
+      }
+    } catch (err) {
+      if (!isNotNullViolation(err)) throw err;
+      return "failed";
     }
   }
   // Its open invoices are voided (second review N3), each request until none is left open.
   if (row.subscription !== null) {
     if (!room(2)) return "more";
-    const voided = await voidOpenInvoices(deps, row.subscription, room);
+    const voided = await voidOpenInvoices(deps, workspaceId, adminId, row.subscription, room);
     if (voided !== "ok") return voided;
   }
   if (!room(1)) return "more";
   const open = await deps.db.all<{ id: string }>("SELECT id FROM stripe_checkout WHERE workspace_id = ? AND expires_at > ? ORDER BY id LIMIT 20", [workspaceId, deps.now()]);
   for (const c of open) {
     if (!room(CALLS_PER_CHECKOUT)) return "more";
-    if ((await settleCheckout(deps, workspaceId, adminId, c.id, row.subscription)) === "failed") return "failed";
+    if ((await settleCheckout(deps, workspaceId, adminId, c.id, row.subscription, missingIsGone)) === "failed") return "failed";
   }
   return open.length === 20 ? "more" : "ok";
 }

@@ -22,7 +22,7 @@
 //   every cell is quoted; on a terminal every control, line separator and direction character is
 //   replaced (forTerminalLine). The Admin page sets every value with textContent.
 import type { Hono } from "hono";
-import { ACTOR_EVENTS, ADMIN_EVENTS, ADMIN_EVENTS_SQL, type AuditEvent } from "./audit.ts";
+import { ACTOR_EVENTS, ADMIN_EVENTS, ADMIN_EVENTS_SQL, adminActionSql, type AuditEvent } from "./audit.ts";
 
 export { ADMIN_EVENTS, ADMIN_EVENTS_SQL };
 import { requireAuth } from "./auth.ts";
@@ -92,6 +92,8 @@ export const ACTOR_OF_EVENT: Readonly<Record<AuditEvent, "server" | "mail" | "vi
   billing_payment_failed: "provider",
   billing_risk: "provider",
   billing_cancelled_for_deletion: "account",
+  billing_invoices_voided: "account",
+  billing_checkout_expired: "account",
   billing_stale_confirmed: "server",
   billing_answer_refused: "server",
   data_exported: "account",
@@ -160,18 +162,22 @@ export function decodeAuditCursor(cursor: string): { at: number; id: string } | 
 
 /** Who acted, as far as the record says (rework round 4, H1b): ACTOR_OF_EVENT and the row's own fields decide. */
 export type AuditWho =
-  /** An account: by its username as the row recorded it (`actor`) or as it is now, whether it is an admin, and whether it acted through a connected app. */
-  | { kind: "account"; username: string | null; admin: boolean; app: boolean }
+  /**
+   * An account: by its username as the row recorded it (`actor`, an admin's at that moment) or as it is now; whether
+   * it acted as an admin, as the row records it, or null where the row does not say (rework round 6, N3); and whether
+   * it acted through a connected app.
+   */
+  | { kind: "account"; username: string | null; admin: boolean | null; app: boolean }
   /** An account deleted since, by the username the row recorded, if any. */
-  | { kind: "deleted"; username: string | null; admin: boolean; app: boolean }
+  | { kind: "deleted"; username: string | null; admin: boolean | null; app: boolean }
   /** The site itself (its scheduled jobs) or its operator's commands. */
-  | { kind: "server"; username: null; admin: false; app: false }
+  | { kind: "server"; username: null; admin: null; app: false }
   /** A signed-out person. */
-  | { kind: "visitor"; username: null; admin: false; app: false }
+  | { kind: "visitor"; username: null; admin: null; app: false }
   /** A notice from the payment provider. */
-  | { kind: "provider"; username: null; admin: false; app: false }
+  | { kind: "provider"; username: null; admin: null; app: false }
   /** A connected app whose account an older row did not record. */
-  | { kind: "app"; username: null; admin: false; app: true };
+  | { kind: "app"; username: null; admin: null; app: true };
 
 /** One row as the viewer, the file and the command show it. */
 export type AuditView = {
@@ -217,9 +223,10 @@ function viewOf(r: Raw): AuditView {
   // too, but is recorded under the admin, and is the admin's.
   const adminAction = (ADMIN_EVENTS as readonly string[]).includes(r.event) && !(by === "billing_sweep" && (r.user_id === null || r.user_id === SERVER_ID));
   // Admin as recorded at the time (rework round 5, K6): an admin action done by an account was done by an admin;
-  // whether the account of any other row was an admin then the record does not say, so it is not claimed.
-  const admin = ACTOR_EVENTS.has(r.event) && adminAction;
-  const nobody = (kind: "server" | "visitor" | "provider" | "app"): AuditWho => ({ kind, username: null, admin: false, app: kind === "app" }) as AuditWho;
+  // whether the account of any other row was an admin then the record does not say, so it is null, never "no"
+  // (rework round 6, N3).
+  const admin = ACTOR_EVENTS.has(r.event) ? adminAction : null;
+  const nobody = (kind: "server" | "visitor" | "provider" | "app"): AuditWho => ({ kind, username: null, admin: null, app: kind === "app" }) as AuditWho;
   const someone = (): AuditWho => (r.user_admin !== null ? { kind: "account", username: actor ?? r.user_now, admin, app } : { kind: "deleted", username: actor, admin, app });
   const who: AuditWho =
     r.user_id === SERVER_ID || family === "server" || family === "mail"
@@ -273,7 +280,7 @@ function whereOf(ask: AuditAsk): { where: string[]; params: (string | number)[] 
     params.push(ask.workspace, ask.workspace);
   }
   // The admin actions: ADMIN_EVENTS, less the rows the billing sweep wrote itself (rework round 5, K5).
-  if (ask.kind === "admin") where.push(`a.event IN (${ADMIN_EVENTS_SQL}) AND NOT (coalesce(json_extract(a.detail, '$.by'), '') = 'billing_sweep' AND coalesce(a.user_id, '${SERVER_ID}') = '${SERVER_ID}')`);
+  if (ask.kind === "admin") where.push(adminActionSql("a."));
   const desc = ask.oldestFirst !== true;
   if (ask.before !== null) {
     where.push(desc ? "(a.at < ? OR (a.at = ? AND a.id < ?))" : "(a.at > ? OR (a.at = ? AND a.id > ?))");
@@ -437,7 +444,7 @@ export const CSV_COLUMNS = ["entry", "time_utc", "event", "admin_action", "who",
 
 /** One row as a CSV line (no line end), with its number in the record's own order (null: a database before 0050). */
 export function csvLine(r: AuditView, seq: number | null): string {
-  return [seq, new Date(r.at).toISOString(), r.event, r.admin_action ? "yes" : "no", r.who.kind, r.who.username, r.who.admin ? "yes" : "no", r.user_id, r.workspace_id, r.subject, r.detail === null ? null : JSON.stringify(r.detail)].map(csvCell).join(",");
+  return [seq, new Date(r.at).toISOString(), r.event, r.admin_action ? "yes" : "no", r.who.kind, r.who.username, r.who.admin === null ? null : r.who.admin ? "yes" : "no", r.user_id, r.workspace_id, r.subject, r.detail === null ? null : JSON.stringify(r.detail)].map(csvCell).join(",");
 }
 
 /** The header line of a CSV file. */
