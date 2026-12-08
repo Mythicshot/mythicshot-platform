@@ -54,6 +54,8 @@ Admin CLI (`src/node/admin.ts:232-280`): first-admin, signin-link, change-email,
 
 ### 4. What a hand-set allowance does today
 
+Update (rework round 6, M6, the owner's decision): an allowance set by hand now makes the workspace exempt whatever its subscription's state, canceled, unpaid, incomplete or paused included; a live subscription still wins, with the allowance as its storage. The section below describes the rule before that change.
+
 Setting any allowance (even the same as the standard one) on a trial workspace that never had a subscription makes it **exempt** at once (`src/billing-rules.ts:659`). It then gets:
 
 - the hand-set size, not a plan's size;

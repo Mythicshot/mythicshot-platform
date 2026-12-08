@@ -23,7 +23,7 @@
 //
 // Only an address and a plan name go into the digest: no name, username, payment detail, file
 // or tour.
-import { GRANTED_COLUMNS_SQL, PLANS, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, grantActive, grantOf, grantedPlanToo, isLapsed, isLive, noSubscription, trialEndSql, LIVE_STATUSES } from "./billing-rules.ts";
+import { GRANTED_COLUMNS_SQL, PLANS, PLAN_SQL, WORKSPACE_IS_ADMIN_SQL, grantActive, grantOf, grantedPlanToo, isLapsed, isLive, trialEndSql, LIVE_STATUSES } from "./billing-rules.ts";
 import { plansSold } from "./billing-prices.ts";
 import { paidWords } from "./billing-rules.ts";
 import { ACCOUNTED_DAY_AT_LEAST, ACCOUNTED_DAY_SHARE, DIGEST_LINES_AT_MOST, MEMBER_PLAN, type DigestLines } from "./monitor-mail.ts";
@@ -61,8 +61,8 @@ export function planName(row: PlanRow, now?: number): string {
   if (isLive(row.status)) return paidPlanOf(row.sub_plan);
   // A workspace that has everything (the admin's, made before billing, or an allowance set by hand with no
   // subscription) is that, a plan given for free or not, as standingOf treats it (rework round 2, D12).
-  // No subscription is the shared rule (round 5, J5): none stored, or one that never began (incomplete_expired).
-  const exempt = row.trial !== 1 || row.admin === 1 || (row.own_allowance !== null && noSubscription(row));
+  // An allowance set by hand, whatever the subscription's state but live (rework round 6, M6), as standingOf says.
+  const exempt = row.trial !== 1 || row.admin === 1 || row.own_allowance !== null;
   if (exempt) return "no plan";
   // A plan the admin gave for free, while it lasts at `now` (migration 0050): "granted essentials" or "granted personal".
   const g = grantOf(row);

@@ -196,8 +196,8 @@ describe("the rules written twice agree with a granted plan", () => {
     expect(standingOf({ ...base, own_allowance: 5, granted_plan: "personal" }, now).kind).toBe("exempt");
     expect(standingOf({ ...base, admin: 1, granted_plan: "personal" }, now).kind).toBe("exempt");
     expect(standingOf({ ...base, trial: 0, granted_plan: "essentials" }, now).kind).toBe("exempt");
-    // An allowance set by hand after a subscription existed is no exemption: the grant applies.
-    expect(standingOf({ ...base, own_allowance: 5, subscription: "sub_X", status: "canceled", ended_at: now - DAY, granted_plan: "personal" }, now).kind).toBe("granted");
+    // An allowance set by hand after a subscription ended is an exemption too (rework round 6, M6), and wins over the grant.
+    expect(standingOf({ ...base, own_allowance: 5, subscription: "sub_X", status: "canceled", ended_at: now - DAY, granted_plan: "personal" }, now).kind).toBe("exempt");
     // A grant's end exactly now: ended at that moment (A6).
     expect(standingOf({ ...base, granted_plan: "essentials", granted_until: now }, now).kind).toBe("trial");
     expect(standingOf({ ...base, granted_plan: "essentials", granted_until: now + 1 }, now).kind).toBe("granted");
@@ -304,7 +304,8 @@ describe("the monitor's digest", () => {
     // An allowance with a subscription that never began counts as no subscription, the shared rule (round 5, J5), as standingOf says.
     expect(planName({ ...row, own_allowance: 5_000_000, status: "incomplete_expired", subscription: "sub_x" }, T0)).toBe("no plan");
     expect(standingOf({ ...STANDING_BASE, own_allowance: 5_000_000, status: "incomplete_expired", subscription: "sub_x" }, T0).kind).not.toBe("trial");
-    expect(planName({ ...row, own_allowance: 5_000_000, status: "canceled", subscription: "sub_x" }, T0)).toBe("ended");
+    // And with one that was canceled (rework round 6, M6): an allowance set by hand is no plan whatever the subscription's state.
+    expect(planName({ ...row, own_allowance: 5_000_000, status: "canceled", subscription: "sub_x" }, T0)).toBe("no plan");
     expect(standingOf({ ...STANDING_BASE, status: "incomplete_expired", subscription: "sub_x" }, T0).kind).toBe("trial");
     expect(planName({ ...row, status: "canceled", subscription: "sub_x" }, T0)).toBe("ended");
     // A workspace that has everything is never named granted, as standingOf treats it (rework round 2, D12).

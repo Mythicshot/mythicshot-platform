@@ -58,7 +58,7 @@ import { beforeKeptToo, discardKeptStatements } from "./kept.ts";
 import { exportInProgress, exportStreaming } from "./export.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { auditStatement } from "./audit.ts";
-import { NO_SUBSCRIPTION_SQL, BILLING_COLUMNS_SQL, PAID_COLUMNS_SQL, billingColumnsSql, freePlanEndedAtOf, grantSql, grantedPlanToo, trialEndToo, type WithEnd, trialUsedBefore, DAY, LAPSED_STATUSES, LIVE_STATUSES, PLANS, REMOVAL_MS, WORKSPACE_IS_ADMIN_SQL, trialEndSql, billingConfigured, isFinal, isLive, offerOf, type BillingRow } from "./billing-rules.ts";
+import { BILLING_COLUMNS_SQL, PAID_COLUMNS_SQL, billingColumnsSql, freePlanEndedAtOf, grantSql, grantedPlanToo, trialEndToo, type WithEnd, trialUsedBefore, DAY, LAPSED_STATUSES, LIVE_STATUSES, PLANS, REMOVAL_MS, WORKSPACE_IS_ADMIN_SQL, trialEndSql, billingConfigured, isFinal, isLive, offerOf, type BillingRow } from "./billing-rules.ts";
 import { isBeforePaid, lookupForm, pricesOf } from "./billing-prices.ts";
 import { checkoutBeforeRemoval, prepareDeletion, recheckPrice, repairPaidCheckout, subscriptionBeforeRemoval } from "./billing.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
@@ -248,7 +248,8 @@ export const candidatesSql = (withEnd: WithEnd, now: number) =>
  * workspace has everything, so the mark of before it counts for nothing; one left from before the
  * allowance edit cleared marks itself is cleared here, with its warnings.
  */
-const ALLOWANCE_MARK_SQL = `(workspace.storage_allowance_bytes IS NOT NULL AND ${NO_SUBSCRIPTION_SQL("workspace")})`;
+// Any allowance set by hand, whatever the subscription's state (rework round 6, M6): the workspace is usable with it.
+const ALLOWANCE_MARK_SQL = "(workspace.storage_allowance_bytes IS NOT NULL)";
 const SUBSCRIBED_MARK_SQL = `(coalesce(workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}), 0) OR (coalesce(workspace.subscription_status IN (${quoted([...LAPSED_STATUSES])}), 0) AND coalesce(${ENDED_SQL} > workspace.content_removed_at, 0)))`;
 const GRANT_MARK_SQL = `coalesce(${grantSql("workspace", 0).given} AND (workspace.granted_until IS NULL OR workspace.granted_until > workspace.content_removed_at), 0)`;
 /**

@@ -26,7 +26,7 @@
 //   and usageFromRow in src/usage.ts), so the two can never disagree.
 import type { Hono } from "hono";
 import { billingProblems, priceSummary } from "./billing.ts";
-import { billingColumnsSql, billingConfigured, isLive, noSubscription, standingOf, trialEndToo, type BillingRow } from "./billing-rules.ts";
+import { billingColumnsSql, billingConfigured, isLive, standingOf, trialEndToo, type BillingRow } from "./billing-rules.ts";
 import { EDIT_REFUSALS, actorDetail, actorOf, billingRowsOf, planLineOf } from "./admin-edit.ts";
 import { deleteExactly, isBeforeContentRemoved, warningCounts } from "./removal-rules.ts";
 import { auditStatement } from "./audit.ts";
@@ -304,13 +304,14 @@ export function adminRoutes(app: Hono, deps: Deps): void {
       // Never while its delete or content removal is under way, like every other edit (rework round 3, E3a); the write's own guard holds it too.
       if (found.removing === 1) return apiError(409, "removal_in_progress", EDIT_REFUSALS.removal);
       // The mark goes too only when this edit takes the workspace out of read-only (E3b): an allowance set where
-      // there was none, on a site with billing, on a workspace with no subscription on record that counts
-      // (noSubscription, G4) that is read-only now (its trial over, or a free plan ended).
+      // there was none, on a site with billing, on a workspace with no live subscription that is read-only now (its
+      // trial over, a free plan ended, or its subscription canceled, unpaid, incomplete or paused: rework round 6, M6).
       let outOfReadOnly = false;
       if (wanted !== null && old === null && billingConfigured(deps.config)) {
         const b = await trialEndToo((withEnd) => deps.db.first<BillingRow>(`SELECT ${billingColumnsSql(deps.config, withEnd)} FROM workspace WHERE workspace.id = ?`, [id]));
         const kind = b === null ? null : standingOf(b, deps.now()).kind;
-        outOfReadOnly = b !== null && noSubscription(b) && !isLive(b.status) && (kind === "trial_over" || kind === "ended");
+        // Whatever its subscription's state but live (rework round 6, M6): the allowance makes it usable.
+        outOfReadOnly = b !== null && !isLive(b.status) && (kind === "trial_over" || kind === "ended");
       }
       // Every allowance change clears the content's warnings (rework round 4, G1): a cycle begun before it never
       // finishes on content made under it, however short the change; the counts recorded are the counts deleted.

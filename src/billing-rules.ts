@@ -856,10 +856,11 @@ export function standingOf(row: BillingRow, now: number): Standing {
   // Exempt wins over a plan given for free (rework A5): a workspace that has everything keeps it when
   // an account of it becomes the admin, or it gets an allowance by hand, after a grant.
   if (row.trial === 0 || row.admin === 1) return { kind: "exempt" };
-  // An allowance an admin set by hand is room given without a payment, for a workspace that
-  // never had a subscription; once one existed, its end is read-only whatever the allowance.
-  // A first payment that never went through (incomplete_expired) is no subscription here either (rework round 4, G4).
-  if (row.own_allowance !== null && noSubscription(row)) return { kind: "exempt" };
+  // An allowance an admin set by hand is room given without a payment: the workspace is usable with it whatever
+  // its subscription's state, canceled, unpaid, incomplete or paused included (the owner's decision, rework round 6
+  // M6), as for one that never had a subscription. A live subscription wins above; clearing the allowance gives
+  // back what the subscription's state gives. Nothing is asked of Stripe.
+  if (row.own_allowance !== null) return { kind: "exempt" };
   // A plan the admin gave, while it lasts: the plan exactly as a subscriber of it has it.
   const g = grantOf(row);
   if (g !== null && (g.until === null || g.until > now)) return { kind: "granted", plan: g.plan, until: g.until };

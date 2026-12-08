@@ -66,7 +66,6 @@ import {
   billingConfigured,
   GRANT_AS_PLAN,
   GRANTED_PLANS,
-  NO_SUBSCRIPTION_SQL,
   grantClause,
   grantSql,
   grantTime,
@@ -120,9 +119,10 @@ export function brandAllowedSql(config: { billing?: BillingSettings | null }, at
     "(CASE" +
     // Subscribed (a live status wins over everything, as standingOf says): by the plan's line in BRAND_BY_PLAN; a plan not known is Essentials.
     ` WHEN workspace.subscription_status IN (${quoted([...LIVE_STATUSES])}) THEN CASE WHEN ${PLAN_SQL} IN (${quoted(NO_BRAND_PLANS)}) THEN 0 ELSE 1 END` +
-    // Exempt: made while billing was off, or the admin's; or an allowance set by hand, never a subscription. It wins over a grant.
+    // Exempt: made while billing was off, or the admin's; or an allowance set by hand, whatever the subscription's
+    // state but live (rework round 6, M6). It wins over a grant.
     ` WHEN workspace.billing_trial = 0 OR ${WORKSPACE_IS_ADMIN_SQL} THEN 1` +
-    ` WHEN workspace.storage_allowance_bytes IS NOT NULL AND ${NO_SUBSCRIPTION_SQL("workspace")} THEN 1` +
+    ` WHEN workspace.storage_allowance_bytes IS NOT NULL THEN 1` +
     granted +
     // A lapsed subscription, and the trial (also past its end): kept, not shown.
     " ELSE 0 END)"

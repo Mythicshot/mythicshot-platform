@@ -20,10 +20,10 @@
 // (4) no second content removal without the workspace having been writable in between;
 // (5) at the end, by case, none skipped: an account gone needs nothing; a disabled account is kept off the
 //     clock by design (the sweep's "kept, not on the clock"), so no warning, removal or account removal came
-//     after it was last disabled; a removal still under way at the end is a problem; an allowance with no
-//     subscription is exempt and on no clock; an allowance on a canceled, unpaid, incomplete or paused
-//     subscription is EXCLUDED BY NAME (round 5, J4: it stays read-only with no clock, by decision) and
-//     counted; any other workspace left read-only (trial over, or ended) is on a clock: nothing is immortal;
+//     after it was last disabled; a removal still under way at the end is a problem; an allowance set by
+//     hand makes the workspace usable whatever its subscription's state (exempt, or subscribed when live) and
+//     on no clock (round 6, M6: the J4 exclusion is gone); any other workspace left read-only (trial over, or
+//     ended) is on a clock: nothing is immortal;
 // (7) no admin edit is accepted while a removal of the workspace is under way (round 6, M5d);
 // (6) at the end, no active account is on a clock whose removal day passed more than 60 days ago, the
 //     allowance cases included.
@@ -33,7 +33,7 @@
 // mailer only.
 import { describe, expect, it } from "vitest";
 import { seedAccount } from "#harness";
-import { DAY, billingColumnsSql, noSubscription, standingOf, trialEndToo, type BillingRow } from "../src/billing-rules.ts";
+import { DAY, billingColumnsSql, standingOf, trialEndToo, type BillingRow } from "../src/billing-rules.ts";
 import { auditStatement } from "../src/audit.ts";
 import type { Deps } from "../src/ports.ts";
 import { DORMANT_MS, DORMANT_STAGES, anyClockOf, contentRemovedOf, removalDayOf, type ClockRow } from "../src/removal-rules.ts";
@@ -346,8 +346,8 @@ function countNamed(clock: "content" | "dormant", w: Warning[], stages: readonly
   namedDays[`${clock}_${of.every((x) => x !== undefined && x.named === of[0]!.named) ? "one_day" : "moved_later"}`] += 1;
 }
 
-/** What the end of one lane was, for the report: checked, or excluded by name (J4). */
-type EndCase = "gone" | "disabled" | "removing" | "allowance_exempt" | "j4_excluded" | "checked";
+/** What the end of one lane was, for the report. */
+type EndCase = "gone" | "disabled" | "removing" | "allowance" | "checked";
 
 function check(lane: Lane, rows: Row[], end: { row: Awaited<ReturnType<typeof rowOf>>; now: number }, sweeps: number[]): { problems: string[]; endCase: EndCase } {
   const problems: string[] = [];
@@ -412,12 +412,11 @@ function check(lane: Lane, rows: Row[], end: { row: Awaited<ReturnType<typeof ro
     const s = standingOf(r as BillingRow, end.now);
     const clock = anyClockOf(r, false, end.now, false);
     const readOnly = s.kind === "trial_over" || s.kind === "ended";
-    if (r.own_allowance !== null && noSubscription(r as BillingRow)) {
-      endCase = "allowance_exempt";
-      if (s.kind !== "exempt" || clock !== null) problems.push(`(5) an allowance with no subscription is ${s.kind}${clock === null ? "" : `, on the ${clock.kind} clock`}`);
-    } else if (r.own_allowance !== null && readOnly) {
-      // J4, excluded by name: an allowance on a canceled, unpaid, incomplete or paused subscription stays read-only with no clock, by decision.
-      endCase = "j4_excluded";
+    if (r.own_allowance !== null) {
+      // An allowance set by hand makes the workspace usable whatever its subscription's state, and keeps it off every
+      // clock (round 6, M6: no exclusion any more); a live subscription is that.
+      endCase = "allowance";
+      if ((s.kind !== "exempt" && s.kind !== "subscribed") || clock !== null) problems.push(`(5) an allowance set by hand, yet ${s.kind}${clock === null ? "" : `, on the ${clock.kind} clock`}`);
     } else if (readOnly && clock === null) problems.push(`(5) read-only with nothing to keep it, on no clock at the end`);
     if (clock !== null && clock.removalDay < end.now - 60 * DAY) problems.push(`(6) on the ${clock.kind} clock whose removal day ${isoDay(clock.removalDay)} passed more than 60 days before the end`);
   }
@@ -492,7 +491,7 @@ async function walkState(state: State, depth: number, gap = 0): Promise<{ paths:
   }
   const rows = await s.deps.db.all<Row>("SELECT event, at, detail, workspace_id FROM audit WHERE event IN ('billing_warning_sent', 'billing_content_removed', 'account_deleted', 'warning_cycle_restarted') ORDER BY at, id");
   const problems: string[] = [];
-  const ends: Record<EndCase, number> = { gone: 0, disabled: 0, removing: 0, allowance_exempt: 0, j4_excluded: 0, checked: 0 };
+  const ends: Record<EndCase, number> = { gone: 0, disabled: 0, removing: 0, allowance: 0, checked: 0 };
   for (const lane of lanes) {
     const c = check(lane, rows, { row: await rowOf(s.deps, lane.ws), now: s.now() }, sweeps);
     ends[c.endCase] += 1;
