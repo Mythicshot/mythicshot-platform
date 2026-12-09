@@ -633,7 +633,8 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
    * removal_started: send the delete again to finish it). One read, then one batch: the record's
    * delete under those conditions, and the audit row `account_removal_undone` as its guard. What
    * the delete's preparation did at Stripe (a subscription cancelled, checkouts expired) is not
-   * undone; it is in the audit record already.
+   * undone; it is in the audit record already, unless its record failed to be written twice (rework
+   * round 8, R1: then a log line says so, and no later call claims the act).
    */
   app.post("/api/v1/admin/accounts/:id/undo-removal", async (c) => {
     const auth = await requireAuth(c.req.raw, deps, { admin: true });
@@ -776,7 +777,16 @@ export function accountRemovalRoutes(app: Hono, deps: Deps): void {
     // meanwhile and end up kept with its subscription cancelled), the workspace's subscription
     // is cancelled at Stripe and its open checkouts closed there, before anything of it is
     // deleted; without Stripe's definite answer nothing is. No call without billing.
-    const prepared = await prepareDeletion(d, t.workspace_id, adminId, (cost) => meter.calls() + cost + CALLS_AT_THE_END <= SUBREQUEST_BUDGET);
+    // A throw while preparing (a database error) ends as the other failures do (rework round 8, R2): retried by the
+    // next delete call, never an unhandled 500.
+    let prepared: "ok" | "more" | "failed";
+    try {
+      prepared = await prepareDeletion(d, t.workspace_id, adminId, (cost) => meter.calls() + cost + CALLS_AT_THE_END <= SUBREQUEST_BUDGET);
+    } catch {
+      // Fixed text only, as below.
+      console.error("account delete: could not prepare a deleted account's billing; the next delete call retries");
+      prepared = "failed";
+    }
     if (prepared === "failed") {
       return apiError(500, "cleanup_pending", "the account is being deleted, but some of its files could not be removed yet; delete it again to retry");
     }

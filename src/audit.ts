@@ -442,7 +442,7 @@ function detailText(detail: unknown, event?: string): string | null {
 }
 
 /** A new audit row id: "aud_" and 24 lowercase hex characters, the form every row id has. */
-function newAuditId(): string {
+export function newAuditId(): string {
   let s = "aud_";
   for (const b of crypto.getRandomValues(new Uint8Array(12))) s += b.toString(16).padStart(2, "0");
   return s;
@@ -474,7 +474,10 @@ function newAuditId(): string {
  * repeats the value. The JSON of the largest detail is under 1000 bytes, the most the
  * table takes.
  */
-export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneChange?: boolean; onlyAfterChanges?: number; onlyIf?: { sql: string; params: Value[] }; userOfToken?: string } = {}): Stmt {
+export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneChange?: boolean; onlyAfterChanges?: number; onlyIf?: { sql: string; params: Value[] }; userOfToken?: string; id?: string } = {}): Stmt {
+  // `id`: the row's id given by the caller (newAuditId), so one row tried twice, or in two forms, is one row at most
+  // (rework round 8, R1): the second write finds the id taken.
+  if (opts.id !== undefined && !/^aud_[0-9a-f]{24}$/.test(opts.id)) throw new Error("audit: bad id");
   if (typeof e.event !== "string" || !(AUDIT_EVENTS as readonly string[]).includes(e.event)) throw new Error("audit: unknown event");
   // With userOfToken (a connected app's request, rework round 4 H1a): the account the token belongs to
   // (api_token.user_id, migration 0025), read in the same statement, as the row's account.
@@ -493,7 +496,7 @@ export function auditStatement(deps: Deps, e: AuditEntry, opts: { onlyAfterOneCh
   const workspaceId = idField(e.workspaceId);
   const subject = idField(e.subject);
   const detail = detailText(e.detail, e.event);
-  const values = [newAuditId(), deps.now(), e.event, userId, workspaceId, subject, detail];
+  const values = [opts.id ?? newAuditId(), deps.now(), e.event, userId, workspaceId, subject, detail];
   if (opts.onlyIf !== undefined) {
     return { sql: `INSERT INTO audit (id, at, event, user_id, workspace_id, subject, detail) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${opts.onlyIf.sql}`, params: [...values, ...opts.onlyIf.params] };
   }

@@ -57,6 +57,12 @@ CREATE TRIGGER audit_seq_given BEFORE INSERT ON audit WHEN NEW.seq IS NOT NULL B
 CREATE TRIGGER audit_seq_counter BEFORE INSERT ON audit WHEN NOT EXISTS (SELECT 1 FROM audit_seq WHERE id = 1) BEGIN SELECT RAISE(ABORT, 'audit_seq_missing'); END;
 CREATE TRIGGER audit_seq_fill AFTER INSERT ON audit BEGIN UPDATE audit SET seq = (SELECT next FROM audit_seq WHERE id = 1) WHERE id = NEW.id; UPDATE audit_seq SET next = next + 1 WHERE id = 1; END;
 CREATE TRIGGER audit_seq_kept BEFORE UPDATE OF seq ON audit WHEN OLD.seq IS NOT NULL BEGIN SELECT RAISE(ABORT, 'audit_seq_kept'); END;
+-- The counter itself only grows (rework round 8, R3): an update that does not move it on is refused, and so is
+-- deleting its row. Its only writer is audit_seq_fill above (next + 1). These triggers do not stop someone with direct
+-- access to the database from replacing the row (INSERT OR REPLACE runs no delete trigger unless recursive triggers
+-- are on), nor from dropping the triggers: they guard against the app's own mistakes, not against that access.
+CREATE TRIGGER audit_seq_grows BEFORE UPDATE ON audit_seq WHEN NEW.next <= OLD.next OR NEW.id IS NOT OLD.id BEGIN SELECT RAISE(ABORT, 'audit_seq_grows'); END;
+CREATE TRIGGER audit_seq_kept_row BEFORE DELETE ON audit_seq BEGIN SELECT RAISE(ABORT, 'audit_seq_kept_row'); END;
 -- Nothing changes a row once written (rework round 6, N6): no code updates the audit table, so a change of any of its
 -- own columns is refused here, and of its number by audit_seq_kept above (only its insert's trigger gives it one, once).
 -- Deleting stays possible: the audit trim deletes old rows, and records each run.

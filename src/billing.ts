@@ -36,7 +36,7 @@
 // or client secret is ever logged or put in an error or an address. The audit record holds the
 // workspace's id and short words only (src/audit.ts refuses anything else).
 import type { Hono } from "hono";
-import { actorNameOf, auditStatement } from "./audit.ts";
+import { actorNameOf, auditStatement, newAuditId } from "./audit.ts";
 import { constantTimeEqual, requireAuth } from "./auth.ts";
 import {
   BILLING_COLUMNS_SQL,
@@ -1161,6 +1161,26 @@ const INVOICE_ID = /^in_[A-Za-z0-9_]{1,250}$/;
  * when invoices are left for the next request; "failed" when Stripe's list or a void gave no
  * definite answer, and then nothing may be removed. Needs a check against a Stripe sandbox.
  */
+/**
+ * Writes a batch that records what a request did at Stripe, tried twice with the same statements, so the same row ids
+ * (rework round 7 Q4, round 8 R1): a write committed although it reported a failure is never doubled, since its
+ * retry finds the id taken (or, for a guarded write, its guard no longer met). "guard": a row's guard was not met
+ * (onlyAfterOneChange: the record changed meanwhile). "failed": both tries failed otherwise, said in a fixed log line.
+ */
+async function recordTwice(deps: Deps, stmts: Stmt[]): Promise<"ok" | "guard" | "failed"> {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await deps.db.batch(stmts);
+      return "ok";
+    } catch (err) {
+      if (isNotNullViolation(err)) return "guard";
+      if (attempt === 2 && isUniqueViolation(err)) return "ok";
+      console.error(attempt === 1 ? "billing: a record of what a deletion did at Stripe could not be written; trying once more" : "billing: a record of what a deletion did at Stripe could not be written");
+    }
+  }
+  return "failed";
+}
+
 async function voidOpenInvoices(deps: Deps, workspaceId: string, adminId: string, subscriptionId: string, room: (cost: number) => boolean): Promise<"ok" | "more" | "failed"> {
   if (deps.stripe === undefined) return "failed";
   // Every invoice voided at Stripe is in the record (rework round 6, N4): one row for the call's voids, written
@@ -1170,15 +1190,7 @@ async function voidOpenInvoices(deps: Deps, workspaceId: string, adminId: string
     if (voided === 0) return result;
     const row = auditStatement(deps, { event: "billing_invoices_voided", userId: adminId, workspaceId, detail: { count: voided, ...(await cancelledBy(deps, adminId)) } });
     // A retry finds nothing left to void, so the row is tried twice (rework round 7, Q4); failing both, the step fails.
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        await deps.db.batch([row]);
-        return result;
-      } catch {
-        console.error(attempt === 1 ? "billing: the record of invoices voided for a deletion could not be written; trying once more" : "billing: the record of invoices voided for a deletion could not be written");
-      }
-    }
-    return "failed";
+    return (await recordTwice(deps, [row])) === "ok" ? result : "failed";
   };
   let list;
   try {
@@ -1786,18 +1798,16 @@ async function settleCheckout(deps: Deps, workspaceId: string, adminId: string, 
       else if (cancelled.act) acts.push({ event: "billing_cancelled_for_deletion", detail: { checkout: 1, ...by } });
     }
   }
-  if (acts.length > 0) await deps.db.batch(acts.map((r) => auditStatement(deps, { event: r.event, userId: adminId, workspaceId, detail: r.detail })));
+  // Tried twice (rework round 8, R1). Both failing, the step fails and the act is in no record: a later call finds the
+  // checkout expired or the subscription over at Stripe, a state it only reads, and claims no act it cannot know it did.
+  if (acts.length > 0 && (await recordTwice(deps, acts.map((r) => auditStatement(deps, { event: r.event, userId: adminId, workspaceId, detail: r.detail })))) !== "ok") return "failed";
   // Settled: it is no longer open, so a later delete request does not ask again; guarded on the end that was read,
   // so of two requests only one settles it, and only that one writes the rows it read.
-  try {
-    await deps.db.batch([
-      { sql: "UPDATE stripe_checkout SET expires_at = ? WHERE id = ? AND workspace_id = ? AND expires_at = ?", params: [deps.now(), id, workspaceId, expiresRead] },
-      ...reads.map((r) => auditStatement(deps, { event: r.event, userId: adminId, workspaceId, detail: r.detail }, { onlyAfterOneChange: true })),
-    ]);
-  } catch (err) {
-    if (!isNotNullViolation(err)) throw err;
-  }
-  return "ok";
+  const settled = await recordTwice(deps, [
+    { sql: "UPDATE stripe_checkout SET expires_at = ? WHERE id = ? AND workspace_id = ? AND expires_at = ?", params: [deps.now(), id, workspaceId, expiresRead] },
+    ...reads.map((r) => auditStatement(deps, { event: r.event, userId: adminId, workspaceId, detail: r.detail }, { onlyAfterOneChange: true })),
+  ]);
+  return settled === "failed" ? "failed" : "ok";
 }
 
 /** Who cancelled for a deletion, as the row records it (rework round 5, K2 and K6): the billing sweep, or the admin by username. */
@@ -1834,26 +1844,35 @@ export async function prepareDeletion(deps: Deps, workspaceId: string, adminId: 
     // request, or a notice that stored another subscription meanwhile: Q3), it is recorded all the same, unguarded,
     // with `record_changed`, and the step fails for this run only (round 6, M1: never a throw that stops the sweep).
     // A state only read (already over, or missing) is recorded at most once, never as this request's act.
-    try {
-      if (cancelled === "missing") {
-        // Stripe has no such subscription: stored as ended, and recorded once (rework round 5, K2).
-        await deps.db.batch([
-          { sql: "UPDATE workspace SET subscription_status = 'canceled', subscription_ended_at = coalesce(subscription_ended_at, ?) WHERE id = ? AND stripe_subscription_id = ? AND subscription_status IS ?", params: [deps.now(), workspaceId, row.subscription, row.status] },
-          auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: { missing: 1, ...by } }, { onlyAfterOneChange: true }),
-        ]);
-      } else {
-        await deps.db.batch([
-          {
-            sql: "UPDATE workspace SET subscription_status = ?, subscription_ended_at = ? WHERE id = ? AND stripe_subscription_id = ? AND subscription_status IS ?",
-            params: [cancelled.sub.status, cancelled.sub.endedAt ?? deps.now(), workspaceId, row.subscription, row.status],
-          },
-          ...(cancelled.act ? [auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: by }, { onlyAfterOneChange: true })] : []),
-        ]);
+    // Each write is tried twice with the same row id (recordTwice, rework round 8 R1): a write that failed once is
+    // recorded once; one that failed twice fails the step, never throws (the caller retries later).
+    if (cancelled === "missing") {
+      // Stripe has no such subscription: stored as ended, and recorded once (rework round 5, K2).
+      const r = await recordTwice(deps, [
+        { sql: "UPDATE workspace SET subscription_status = 'canceled', subscription_ended_at = coalesce(subscription_ended_at, ?) WHERE id = ? AND stripe_subscription_id = ? AND subscription_status IS ?", params: [deps.now(), workspaceId, row.subscription, row.status] },
+        auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: { missing: 1, ...by } }, { onlyAfterOneChange: true }),
+      ]);
+      if (r !== "ok") return "failed";
+    } else {
+      const rowId = newAuditId();
+      const r = await recordTwice(deps, [
+        {
+          sql: "UPDATE workspace SET subscription_status = ?, subscription_ended_at = ? WHERE id = ? AND stripe_subscription_id = ? AND subscription_status IS ?",
+          params: [cancelled.sub.status, cancelled.sub.endedAt ?? deps.now(), workspaceId, row.subscription, row.status],
+        },
+        ...(cancelled.act ? [auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: by }, { onlyAfterOneChange: true, id: rowId })] : []),
+      ]);
+      if (r === "failed") return "failed";
+      if (r === "guard") {
+        // The record changed meanwhile, or the first try was committed after all (its retry then finds the state
+        // stored): the act is written on its own with the same id, so a committed first try keeps the one row.
+        if (cancelled.act) {
+          const stored = await deps.db.first<{ x: number }>("SELECT 1 AS x FROM audit WHERE id = ?", [rowId]);
+          if (stored === null) await recordTwice(deps, [auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: { ...by, record_changed: 1 } }, { id: rowId })]);
+          if (stored !== null) return "ok";
+        }
+        return "failed";
       }
-    } catch (err) {
-      if (!isNotNullViolation(err)) throw err;
-      if (cancelled !== "missing" && cancelled.act) await deps.db.batch([auditStatement(deps, { event: "billing_cancelled_for_deletion", userId: adminId, workspaceId, detail: { ...by, record_changed: 1 } })]);
-      return "failed";
     }
   }
   // Its open invoices are voided (second review N3), each request until none is left open.
