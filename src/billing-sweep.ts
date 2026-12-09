@@ -58,7 +58,7 @@ import { beforeKeptToo, discardKeptStatements } from "./kept.ts";
 import { exportInProgress, exportStreaming } from "./export.ts";
 import { noteJobEnded, noteJobRan } from "./job-runs.ts";
 import { auditStatement } from "./audit.ts";
-import { BILLING_COLUMNS_SQL, PAID_COLUMNS_SQL, billingColumnsSql, freePlanEndedAtOf, grantSql, grantedPlanToo, trialEndToo, type WithEnd, trialUsedBefore, DAY, LAPSED_STATUSES, LIVE_STATUSES, PLANS, REMOVAL_MS, WORKSPACE_IS_ADMIN_SQL, trialEndSql, billingConfigured, isFinal, isLive, offerOf, type BillingRow } from "./billing-rules.ts";
+import { BILLING_COLUMNS_SQL, PAID_COLUMNS_SQL, billingColumnsSql, freePlanEndedAtOf, grantSql, grantedPlanToo, trialEndToo, type WithEnd, trialEndOf, trialUsedBefore, DAY, LAPSED_STATUSES, LIVE_STATUSES, PLANS, REMOVAL_MS, WORKSPACE_IS_ADMIN_SQL, trialEndSql, billingConfigured, isFinal, isLive, offerOf, type BillingRow } from "./billing-rules.ts";
 import { isBeforePaid, lookupForm, pricesOf } from "./billing-prices.ts";
 import { checkoutBeforeRemoval, prepareDeletion, recheckPrice, repairPaidCheckout, subscriptionBeforeRemoval } from "./billing.ts";
 import { SUBREQUEST_BUDGET, metered } from "./budget.ts";
@@ -707,7 +707,7 @@ async function sendWarning(deps: Deps, s: SweepSummary, c: Candidate, clock: Clo
   const dormant = clock.kind === "dormant";
   const mail = dormant
     ? dormantMail(c.email, { stage: due.stage as DormantStage, removalAt: due.namedAt, contentRemovedAt: clock.from }, origin, offer)
-    : warningMail(c.email, { kind: clock.kind as "trial" | "ended", stage: due.stage as WarningStage, removalAt: due.namedAt, endedAt: clock.kind === "ended" ? clock.started : null, trialUsed: clock.kind === "trial" && trialUsedBefore(c), ...(clock.kind === "ended" && freePlanEndedAtOf(c, deps.now()) !== null ? { freePlanEndedAt: freePlanEndedAtOf(c, deps.now()) } : {}) }, origin, offer);
+    : warningMail(c.email, { kind: clock.kind as "trial" | "ended", stage: due.stage as WarningStage, removalAt: due.namedAt, endedAt: clock.kind === "ended" ? clock.started : null, trialUsed: clock.kind === "trial" && trialUsedBefore(c), ...(clock.kind === "trial" ? { trialEnd: trialEndOf(c), at: deps.now() } : {}), ...(clock.kind === "ended" && freePlanEndedAtOf(c, deps.now()) !== null ? { freePlanEndedAt: freePlanEndedAtOf(c, deps.now()) } : {}) }, origin, offer);
   if (s.dryRun) {
     s.mailsWouldSend += 1;
     s.wouldWarn.push(`${c.id} (${dormant ? "account" : "content"}, ${due.stage} days before)`);

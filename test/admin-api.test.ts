@@ -448,10 +448,11 @@ describe("setting a workspace's allowance", () => {
     // The batches of the low storage mail that the new allowance set off after the answer (0.1.66) are its own.
     const own = batches.filter((b) => !b[0].sql.startsWith("UPDATE storage_mail"));
     expect(own).toHaveLength(1);
-    // A workspace that is not read-only: its mark is not touched (rework round 3, E3b); its content's warnings start over,
-    // as with every allowance change, and the count recorded is the count deleted (round 4, G1 and H4).
+    // A workspace that is not read-only: its mark is not touched (rework round 3, E3b); both clocks' warnings start over,
+    // as with every allowance change (round 4 G1, round 5 J1), each delete with its exact-count guard, also when the count
+    // read was 0 (round 6, M2: a warning claimed after the read fails the write, which reads again).
     const warned = (await deps.db.first<{ n: number }>("SELECT count(*) AS n FROM audit WHERE event = 'allowance_set' AND json_extract(detail, '$.warnings_cleared') > 0"))!.n;
-    expect(own[0].map((s) => s.sql.split(" ").slice(0, 3).join(" "))).toEqual(warned > 0 ? ["UPDATE workspace SET", "INSERT INTO audit", "DELETE FROM billing_warning", "UPDATE workspace SET"] : ["UPDATE workspace SET", "INSERT INTO audit"]);
+    expect(own[0].map((s) => s.sql.split(" ").slice(0, 3).join(" "))).toEqual(["UPDATE workspace SET", "INSERT INTO audit", "DELETE FROM billing_warning", "UPDATE workspace SET", "DELETE FROM dormant_warning", "UPDATE workspace SET"]);
 
     // Only that workspace's allowance changed, and one audit row was added.
     const after = await dumpOf(deps, w.keys, { files: true, touched });

@@ -25,6 +25,8 @@
 //     on no clock (round 6, M6: the J4 exclusion is gone); any other workspace left read-only (trial over, or
 //     ended) is on a clock: nothing is immortal;
 // (7) no admin edit is accepted while a removal of the workspace is under way (round 6, M5d);
+// (8) every warning mail names the removal day its record names, and a trial's mail that names the trial's end
+//     names the end stored when it went (round 6, M3);
 // (6) at the end, no active account is on a clock whose removal day passed more than 60 days ago, the
 //     allowance cases included.
 // Every edit is accepted at least once from each starting state, except those NEVER_ACCEPTED names with
@@ -33,7 +35,7 @@
 // mailer only.
 import { describe, expect, it } from "vitest";
 import { seedAccount } from "#harness";
-import { DAY, billingColumnsSql, standingOf, trialEndToo, type BillingRow } from "../src/billing-rules.ts";
+import { DAY, billingColumnsSql, standingOf, trialEndOf, trialEndToo, type BillingRow } from "../src/billing-rules.ts";
 import { auditStatement } from "../src/audit.ts";
 import type { Deps } from "../src/ports.ts";
 import { DORMANT_MS, DORMANT_STAGES, anyClockOf, contentRemovedOf, removalDayOf, type ClockRow } from "../src/removal-rules.ts";
@@ -65,7 +67,7 @@ function sequences(depth: number): Edit[][] {
   return out;
 }
 
-type Lane = { seq: Edit[]; schedule: Schedule; ws: string; userId: string; email: string; n: number; edits: { at: number; edit: Edit; accepted: boolean; clockChanged: boolean; offOrHeld: boolean; removing: boolean }[]; uploads: number[]; writable: number[] };
+type Lane = { seq: Edit[]; schedule: Schedule; ws: string; userId: string; email: string; n: number; edits: { at: number; edit: Edit; accepted: boolean; clockChanged: boolean; offOrHeld: boolean; removing: boolean }[]; uploads: number[]; writable: number[]; trialEnds: { at: number; end: number | null }[] };
 
 /** Where the workspace stands on the clocks: its removal day (or none), and whether its account is kept off them. */
 async function clockKey(deps: Deps, ws: string): Promise<string> {
@@ -346,6 +348,44 @@ function countNamed(clock: "content" | "dormant", w: Warning[], stages: readonly
   namedDays[`${clock}_${of.every((x) => x !== undefined && x.named === of[0]!.named) ? "one_day" : "moved_later"}`] += 1;
 }
 
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+/** A day as fullDate writes it ("11 February 2027") to its UTC midnight, or null. */
+function dayIn(text: string): number | null {
+  const m = /^(\d{1,2}) ([A-Z][a-z]+) (\d{4})$/.exec(text);
+  return m === null || !MONTHS.includes(m[2]!) ? null : Date.UTC(Number(m[3]), MONTHS.indexOf(m[2]!), Number(m[1]));
+}
+
+/**
+ * (8) Every warning mail states true days (round 6, M3): the removal day it names is the day its record names, and a
+ * trial's mail that names the trial's end names the end stored when it went. Mails and their records pair in order.
+ */
+function mailTruth(lane: Lane, rows: Row[], mails: { subject: string; text: string }[]): string[] {
+  const problems: string[] = [];
+  // The records the setup wrote for warnings "sent" before the walk have no mail: only the walk's own are paired.
+  const sent = rows.filter((r) => r.workspace_id === lane.ws && r.event === "billing_warning_sent" && r.at >= lane.trialEnds[0]!.at);
+  if (sent.length !== mails.length) return [`(8) ${mails.length} warning mails for ${sent.length} records`];
+  for (const [i, r] of sent.entries()) {
+    const d = JSON.parse(r.detail!) as { stage: number; kind: string; named: number };
+    const first = mails[i]!.text.split("\n")[0]!;
+    const end = [...lane.trialEnds].reverse().find((t) => t.at <= r.at)?.end ?? null;
+    const endDay = end === null ? null : Math.floor(end / DAY) * DAY;
+    let removal: number | null = null;
+    let trialEnd: number | null = null;
+    let m: RegExpExecArray | null;
+    if ((m = /^Your trial ends on (.+)\. If you haven't subscribed by then/.exec(first)) !== null) {
+      trialEnd = dayIn(m[1]!);
+      removal = trialEnd === null ? null : trialEnd + DAY;
+    } else if ((m = /^Your trial end(?:s|ed) on (.+)\. On (.+) your tours/.exec(first)) !== null) {
+      trialEnd = dayIn(m[1]!);
+      removal = dayIn(m[2]!);
+    } else if ((m = /On (\d{1,2} [A-Z][a-z]+ \d{4}) your (?:tours|account)/.exec(mails[i]!.text)) !== null) removal = dayIn(m[1]!);
+    else if ((m = /Tomorrow, (.+?), your tours/.exec(first)) !== null) removal = dayIn(m[1]!);
+    if (removal !== d.named) problems.push(`(8) the ${d.kind} ${d.stage}-day mail of ${isoDay(r.at)} names ${removal === null ? "no day" : isoDay(removal)}, its record ${isoDay(d.named)}`);
+    if (trialEnd !== null && trialEnd !== endDay) problems.push(`(8) the ${d.stage}-day mail of ${isoDay(r.at)} names the trial's end ${isoDay(trialEnd)}, stored ${endDay === null ? "none" : isoDay(endDay)}`);
+  }
+  return problems;
+}
+
 /** What the end of one lane was, for the report. */
 type EndCase = "gone" | "disabled" | "removing" | "allowance" | "checked";
 
@@ -445,11 +485,17 @@ async function walkState(state: State, depth: number, gap = 0): Promise<{ paths:
       // A schedule matters only from the second edit on: a single edit walks once.
       if (schedule === "long" && seq.length === 1) continue;
       const acct = await seedAccount(s.deps, { username: `walk${i}` });
-      lanes.push({ seq, schedule, ws: acct.workspaceId, userId: acct.userId, email: acct.email, n: i, edits: [], uploads: [], writable: [] });
+      lanes.push({ seq, schedule, ws: acct.workspaceId, userId: acct.userId, email: acct.email, n: i, edits: [], uploads: [], writable: [], trialEnds: [] });
       i += 1;
     }
   }
   const start = await setUp(s, lanes, state);
+  // The stored trial end of each lane, from the start and after each edit, for the mails' truth (round 6, M3).
+  const noteTrialEnd = async (lane: Lane) => {
+    const r = await rowOf(s.deps, lane.ws);
+    lane.trialEnds.push({ at: s.now(), end: r === null ? null : trialEndOf(r as BillingRow) });
+  };
+  for (const lane of lanes) await noteTrialEnd(lane);
   const h = (await sessionOf(s.deps, s.admin.userId)).headers;
   const { billingSweep } = await import("../src/billing-sweep.ts");
   // Each lane's edits on its schedule's days, at noon; the sweep each morning between.
@@ -478,6 +524,7 @@ async function walkState(state: State, depth: number, gap = 0): Promise<{ paths:
         const clockPart = (k: string) => k.split(":").slice(2).join(":");
         const offOrHeld = accepted && (edit === "disable" || edit === "enable" || (clockPart(before) !== "none" && clockPart(before) !== clockPart(after)));
         lane.edits.push({ at: s.now(), edit, accepted, clockChanged: accepted && before !== after, offOrHeld, removing });
+        await noteTrialEnd(lane);
         if (await writable(s.deps, lane.ws, false)) lane.writable.push(s.now());
         if (await writable(s.deps, lane.ws)) {
           await upload(s.deps, lane.ws);
@@ -494,6 +541,7 @@ async function walkState(state: State, depth: number, gap = 0): Promise<{ paths:
   const ends: Record<EndCase, number> = { gone: 0, disabled: 0, removing: 0, allowance: 0, checked: 0 };
   for (const lane of lanes) {
     const c = check(lane, rows, { row: await rowOf(s.deps, lane.ws), now: s.now() }, sweeps);
+    c.problems.push(...mailTruth(lane, rows, s.mail.sent.filter((m) => m.to === lane.email)));
     ends[c.endCase] += 1;
     for (const p of c.problems) problems.push(`${state}${gap === 0 ? "" : ` gap ${gap}`} ${lane.schedule} [${lane.seq.join(", ")}]: ${p}`);
   }

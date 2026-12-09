@@ -358,7 +358,9 @@ describe("the review's points", () => {
     expect([r.removalsStarted, r.cyclesRestarted]).toEqual([0, 2]);
     expect(await hasContent(s.deps, s.a.workspaceId)).toBe(true);
     const again = mailsTo(s, s.a.email).slice(mails);
-    expect(again.map((m) => m.subject)).toEqual(["Your Mythicshot trial ends in 30 days"]);
+    // Its removal day is no longer the day after the trial's end: the mail names the two apart (rework round 6, M3).
+    expect(again.map((m) => m.subject)).toEqual(["Your Mythicshot content is removed in 30 days"]);
+    expect(again[0]!.text.split("\n")[0]).toBe("Your trial ended on 10 April 2027. On 10 July 2027 your tours, images and clips are removed.");
     expect((await stateOf(s, s.a.userId)).removed_at).toBe(Date.UTC(2027, 6, 10));
     for (const at of [at3(6, 3), at3(6, 9)]) {
       s.at(at);
