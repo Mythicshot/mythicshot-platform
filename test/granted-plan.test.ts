@@ -94,7 +94,8 @@ describe("the rules written twice agree with a granted plan", () => {
     // The trial's own end (C4): none (the 90 days from creation), its own end ahead, behind, exactly the
     // first time read, and one an admin set far ahead (after every content mark below).
     const trialEnds: (number | null)[] = [null, NOW + 30 * DAY, NOW - 30 * DAY, NOW, T0 + 400 * DAY];
-    for (const status of [null, "active", "past_due", "canceled", "incomplete", "incomplete_expired"])
+    // unpaid ended by its period end with no ended_at, and paused (rework round 7, P3).
+    for (const status of [null, "active", "past_due", "canceled", "unpaid", "paused", "incomplete", "incomplete_expired"])
       for (const plan of [null, "yearly", "personal"])
         for (const trial of [0, 1])
           for (const isAdmin of [false, true])
@@ -109,7 +110,7 @@ describe("the rules written twice agree with a granted plan", () => {
                     ids.push(id);
                     stmts.push({
                       sql: "INSERT INTO workspace (id, name, created_at, billing_trial, storage_allowance_bytes, stripe_subscription_id, subscription_status, subscription_period_end, subscription_ended_at, subscription_plan, subscription_plan_personal, granted_plan, granted_until, granted_at, trial_ends_at) VALUES (?, 'W', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                      params: [id, created, trial, allowance, status === null ? null : `sub_${n}`, status, NOW + DAY, status === "canceled" ? NOW - 40 * DAY : null, plan === "personal" ? null : plan, plan === "personal" ? 1 : null, gp, gu, gp === null ? null : T0, ends],
+                      params: [id, created, trial, allowance, status === null ? null : `sub_${n}`, status, status === "unpaid" ? NOW - 40 * DAY : NOW + DAY, status === "canceled" ? NOW - 40 * DAY : null, plan === "personal" ? null : plan, plan === "personal" ? 1 : null, gp, gu, gp === null ? null : T0, ends],
                     });
                     if (isAdmin) {
                       const user = "usr_" + n.toString(16).padStart(24, "0");

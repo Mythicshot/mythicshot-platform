@@ -22,7 +22,7 @@
 //   every cell is quoted; on a terminal every control, line separator and direction character is
 //   replaced (forTerminalLine). The Admin page sets every value with textContent.
 import type { Hono } from "hono";
-import { ACTOR_EVENTS, ADMIN_EVENTS, ADMIN_EVENTS_SQL, adminActionSql, type AuditEvent } from "./audit.ts";
+import { ACTOR_EVENTS, ADMIN_EVENTS, ADMIN_EVENTS_SQL, SWEEP_ONLY_EVENTS, adminActionSql, type AuditEvent } from "./audit.ts";
 
 export { ADMIN_EVENTS, ADMIN_EVENTS_SQL };
 import { requireAuth } from "./auth.ts";
@@ -209,7 +209,9 @@ function viewOf(r: Raw): AuditView {
   if (r.detail !== null) {
     try {
       const d: unknown = JSON.parse(r.detail);
-      if (d !== null && typeof d === "object" && !Array.isArray(d)) detail = Object.fromEntries(Object.entries(d as Record<string, unknown>).map(([k, x]) => [k, shownId(x)]));
+      // A direct_put_unreadable row's storage_key names a file inside a workspace: shown as its store's kind alone,
+      // "u/" or "m/", as an id is (rework round 7, Q6); the stored row keeps it whole for the operator's own reading.
+      if (d !== null && typeof d === "object" && !Array.isArray(d)) detail = Object.fromEntries(Object.entries(d as Record<string, unknown>).map(([k, x]) => [k, k === "storage_key" && typeof x === "string" ? x.slice(0, 2) : shownId(x)]));
     } catch {
       detail = null;
     }
@@ -221,7 +223,9 @@ function viewOf(r: Raw): AuditView {
   // An admin action is one of ADMIN_EVENTS that the billing sweep did not do itself (rework round 5, K5): by
   // billing_sweep under no account or the server's id. An admin's undo of the sweep's removal says by billing_sweep
   // too, but is recorded under the admin, and is the admin's.
-  const adminAction = (ADMIN_EVENTS as readonly string[]).includes(r.event) && !(by === "billing_sweep" && (r.user_id === null || r.user_id === SERVER_ID));
+  // A row an earlier build wrote for the sweep under the all-zero id with no `by` is not one either (rework round 7,
+  // Q5): the command line never writes those events. adminActionSql in src/audit.ts is the same rule in SQL.
+  const adminAction = (ADMIN_EVENTS as readonly string[]).includes(r.event) && !(by === "billing_sweep" && (r.user_id === null || r.user_id === SERVER_ID)) && !(SWEEP_ONLY_EVENTS.includes(r.event as AuditEvent) && r.user_id === SERVER_ID);
   // Admin as recorded at the time (rework round 5, K6): an admin action done by an account was done by an admin;
   // whether the account of any other row was an admin then the record does not say, so it is null, never "no"
   // (rework round 6, N3).

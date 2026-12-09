@@ -1,5 +1,5 @@
-// Every order of the admin's edits against the removal clocks (rework round 3 E5, round 4 G2, round 5 J3).
-// Fifteen starting states, each held by many workspaces of one site, one workspace per sequence of one, two
+// Every order of the admin's edits against the removal clocks (rework round 3 E5, round 4 G2, round 5 J3, round 7 P2).
+// Nineteen starting states, each held by many workspaces of one site, one workspace per sequence of one, two
 // or three edits from ten (the admin's edits and two of the customer's: a payment and a cancel, a payment
 // that failed), each sequence twice: its edits a week apart, and with long gaps (60 and 120 days). After
 // each edit that leaves the workspace writable the customer uploads; then the sweep runs daily for 200
@@ -26,7 +26,15 @@
 //     ended) is on a clock: nothing is immortal;
 // (7) no admin edit is accepted while a removal of the workspace is under way (round 6, M5d);
 // (8) every warning mail names the removal day its record names, and a trial's mail that names the trial's end
-//     names the end stored when it went (round 6, M3);
+//     names the end stored when it went (round 6, M3), in the right tense for when it went, and says the links
+//     stop working only while they are still up (round 7, P2);
+// (9) no removal before its policy's earliest moment, with hand-written constants: a trial's content not before
+//     the day after the stored trial end, an ended one's not before 90 days after the stored end, an account not
+//     before 730 days after its content's removal (round 7, P2).
+// Not walked here, each covered by its own tests: an admin's undo of the sweep's removal, an admin's delete,
+// --clear-claim, an address change, a shared workspace, a live subscription with an allowance that later lapses,
+// a free plan ending earlier than it was given for, billing switched off and on, and notices stored through the
+// real webhook (the walk writes the subscription's state directly).
 // (6) at the end, no active account is on a clock whose removal day passed more than 60 days ago, the
 //     allowance cases included.
 // Every edit is accepted at least once from each starting state, except those NEVER_ACCEPTED names with
@@ -39,6 +47,7 @@ import { DAY, billingColumnsSql, standingOf, trialEndOf, trialEndToo, type Billi
 import { auditStatement } from "../src/audit.ts";
 import type { Deps } from "../src/ports.ts";
 import { DORMANT_MS, DORMANT_STAGES, anyClockOf, contentRemovedOf, removalDayOf, type ClockRow } from "../src/removal-rules.ts";
+import { EXPORT_RUNNING_BUCKET, workspaceKey } from "../src/rate.ts";
 import { emailSha256 } from "../src/removal-store.ts";
 import { send } from "./bundle.ts";
 import { sessionOf } from "./fake-stripe.ts";
@@ -46,7 +55,7 @@ import { T0, site, type Site } from "./removal-world.ts";
 
 const EDITS = ["grant_end", "grant_forever", "take_back", "trial_end", "allowance_set", "allowance_clear", "disable", "enable", "subscribe_lapse", "payment_failed"] as const;
 type Edit = (typeof EDITS)[number];
-const STATES = ["on_trial", "trial_30_sent", "trial_30_7_sent", "trial_over_links_up", "links_down", "warned_held", "removed_1d", "removed_729d", "ended_present", "ended_30_7_sent", "ended_removed", "grant_ended_30_7_sent", "exempt_allowance", "dormant_started", "dormant_due_soon", "incomplete_expired"] as const;
+const STATES = ["on_trial", "trial_30_sent", "trial_30_7_sent", "trial_over_links_up", "links_down", "warned_held", "removed_1d", "removed_729d", "ended_present", "ended_30_7_sent", "ended_removed", "grant_ended_30_7_sent", "exempt_allowance", "dormant_started", "dormant_due_soon", "incomplete_expired", "incomplete_allowance", "paused_allowance", "content_removing"] as const;
 type State = (typeof STATES)[number];
 
 // Sequences of up to two edits in the regular run on both targets; all three with WALK_DEPTH=3 (Node).
@@ -67,7 +76,9 @@ function sequences(depth: number): Edit[][] {
   return out;
 }
 
-type Lane = { seq: Edit[]; schedule: Schedule; ws: string; userId: string; email: string; n: number; edits: { at: number; edit: Edit; accepted: boolean; clockChanged: boolean; offOrHeld: boolean; removing: boolean }[]; uploads: number[]; writable: number[]; trialEnds: { at: number; end: number | null }[] };
+type Lane = { seq: Edit[]; schedule: Schedule; ws: string; userId: string; email: string; n: number; edits: { at: number; edit: Edit; accepted: boolean; clockChanged: boolean; offOrHeld: boolean; removing: boolean }[]; uploads: number[]; writable: number[]; trialEnds: Snapshot[] };
+/** What the walk notes of a lane's stored ends, at the start and after each edit (round 6 M3, round 7 P2). */
+type Snapshot = { at: number; end: number | null; status: string | null; subEnd: number | null; grantEnd: number | null; granted: boolean };
 
 /** Where the workspace stands on the clocks: its removal day (or none), and whether its account is kept off them. */
 async function clockKey(deps: Deps, ws: string): Promise<string> {
@@ -255,6 +266,30 @@ async function setUp(s: Site, lanes: Lane[], state: State): Promise<number> {
       await each(async (l) => void (await s.deps.db.run("UPDATE workspace SET storage_allowance_bytes = 50000000 WHERE id = ?", [l.ws])));
       s.at(TRIAL_END + 20 * DAY);
       return s.now();
+    case "incomplete_allowance":
+    case "paused_allowance": {
+      // A subscription incomplete or paused, with an allowance set by hand, the trial over (round 7, P2; M6: usable).
+      const status = state === "incomplete_allowance" ? "incomplete" : "paused";
+      await each(async (l) => {
+        await s.deps.db.run("UPDATE workspace SET stripe_customer_id = ?, stripe_subscription_id = ?, subscription_status = ?, subscription_period_end = ?, storage_allowance_bytes = 50000000 WHERE id = ?", [`cus_${l.n}`, `sub_${l.n}`, status, T0 + 30 * DAY, l.ws]);
+        // Stripe resolves an incomplete first payment within a day (incomplete_expired), as the sweep's own check expects;
+        // the stored status stays incomplete (its notice not stored). A paused one stays paused.
+        s.stripe.subscription(`sub_${l.n}`, `cus_${l.n}`, status === "incomplete" ? "incomplete_expired" : status, { periodEnd: Math.floor((T0 + 30 * DAY) / 1000) });
+      });
+      s.at(TRIAL_END + 20 * DAY);
+      return s.now();
+    }
+    case "content_removing": {
+      // A content removal started on its day and held by an export through the week's edit days (CONTENT_HELD_THROUGH),
+      // so the admin's edits, a disable among them, land while it is under way (round 7, P2).
+      const day = removalDayOf(TRIAL_END);
+      await each((l) => warnedOnTime(s, l, day));
+      s.at(day + 3 * 3_600_000);
+      const looked = new Set<string>();
+      await billingSweep(s.deps, { ...sweepOpts, exportInProgress: async (_d, ws) => looked.has(ws) || (looked.add(ws), false) });
+      s.at(day + 9 * 3_600_000);
+      return s.now();
+    }
   }
 }
 
@@ -277,10 +312,13 @@ async function apply(s: Site, h: Record<string, string>, lane: Lane, edit: Edit)
       return ok(await send(s.deps, "PATCH", wsPath, { headers: json, body: JSON.stringify({ storage_allowance_bytes: null }) }));
     case "disable":
     case "enable": {
-      // An edit only when it changed the account (enabling an active account answers 204 and changes nothing).
+      // An edit only when it changed the account (enabling an active account answers 204 and changes nothing), or was
+      // recorded: an admin's disable during a removal keeps the account disabled after it (round 7, P2).
       const was = (await rowOf(s.deps, lane.ws))?.status_user ?? null;
+      const rowsOf = async () => (await s.deps.db.first<{ n: number }>("SELECT count(*) AS n FROM audit WHERE event = ? AND subject = ? AND user_id = ?", [edit === "disable" ? "account_disabled" : "account_enabled", lane.userId, s.admin.userId]))!.n;
+      const before = await rowsOf();
       const r = await send(s.deps, "POST", `/api/v1/admin/accounts/${lane.userId}/${edit}`, { headers: h });
-      return ok(r) && (await rowOf(s.deps, lane.ws))?.status_user !== was;
+      return ok(r) && ((await rowOf(s.deps, lane.ws))?.status_user !== was || (await rowsOf()) > before);
     }
     case "subscribe_lapse":
     case "payment_failed": {
@@ -381,7 +419,42 @@ function mailTruth(lane: Lane, rows: Row[], mails: { subject: string; text: stri
     } else if ((m = /On (\d{1,2} [A-Z][a-z]+ \d{4}) your (?:tours|account)/.exec(mails[i]!.text)) !== null) removal = dayIn(m[1]!);
     else if ((m = /Tomorrow, (.+?), your tours/.exec(first)) !== null) removal = dayIn(m[1]!);
     if (removal !== d.named) problems.push(`(8) the ${d.kind} ${d.stage}-day mail of ${isoDay(r.at)} names ${removal === null ? "no day" : isoDay(removal)}, its record ${isoDay(d.named)}`);
+    // The tense against the time it went (round 7, P2): "ends" while the stored end is ahead, "ended" once past.
+    if (end !== null && /^Your trial ends on /.test(first) && r.at > end) problems.push(`(8) the ${d.stage}-day mail of ${isoDay(r.at)} says the trial ends, past its end ${isoDay(end)}`);
+    if (end !== null && /^Your trial ended on /.test(first) && r.at <= end) problems.push(`(8) the ${d.stage}-day mail of ${isoDay(r.at)} says the trial ended, before its end ${isoDay(end)}`);
+    // The links' clause only while the links are still up when it goes: a trial's come down at its end.
+    if (/the links to them stop working/.test(mails[i]!.text) && (end === null || r.at > end)) problems.push(`(8) the ${d.stage}-day mail of ${isoDay(r.at)} says the links stop working, after the trial's end`);
     if (trialEnd !== null && trialEnd !== endDay) problems.push(`(8) the ${d.stage}-day mail of ${isoDay(r.at)} names the trial's end ${isoDay(trialEnd)}, stored ${endDay === null ? "none" : isoDay(endDay)}`);
+  }
+  return problems;
+}
+
+/** Hand-written here, not read from src (round 7, P2): a day, the ended clock's 90 days, the dormant account's 730. */
+const ONE_DAY_MS = 86_400_000;
+const ENDED_DAYS = 90;
+const DORMANT_DAYS = 730;
+
+/**
+ * (9) No removal before its policy's earliest moment, from the ends stored when it happened: a trial's content not
+ * before the day after the stored trial end; an ended subscription's, or a free plan's that ended after the trial, not
+ * before 90 days after that end; an account not before 730 days after its content's removal (round 7, P2).
+ */
+function notTooSoon(lane: Lane, rows: Row[]): string[] {
+  const problems: string[] = [];
+  const mine = rows.filter((r) => r.workspace_id === lane.ws);
+  const removals = mine.filter((r) => r.event === "billing_content_removed").map((r) => r.at);
+  for (const at of removals) {
+    const snap = [...lane.trialEnds].reverse().find((t) => t.at <= at);
+    if (snap === undefined || snap.end === null) continue;
+    const lapsed = snap.status === "canceled" || snap.status === "unpaid";
+    let earliest = Math.floor(snap.end / ONE_DAY_MS) * ONE_DAY_MS + ONE_DAY_MS;
+    if (lapsed && snap.subEnd !== null) earliest = Math.max(earliest, snap.subEnd + ENDED_DAYS * ONE_DAY_MS);
+    if (snap.granted && snap.grantEnd !== null && snap.grantEnd > snap.end) earliest = Math.max(earliest, snap.grantEnd + ENDED_DAYS * ONE_DAY_MS);
+    if (at < earliest) problems.push(`(9) content removed at ${isoDay(at)}, before ${isoDay(earliest)}`);
+  }
+  for (const at of mine.filter((r) => r.event === "account_deleted").map((r) => r.at)) {
+    const mark = Math.max(Number.NEGATIVE_INFINITY, ...removals.filter((x) => x < at));
+    if (mark !== Number.NEGATIVE_INFINITY && at < mark + DORMANT_DAYS * ONE_DAY_MS) problems.push(`(9) account removed at ${isoDay(at)}, less than 730 days after its content on ${isoDay(mark)}`);
   }
   return problems;
 }
@@ -393,7 +466,9 @@ function check(lane: Lane, rows: Row[], end: { row: Awaited<ReturnType<typeof ro
   const problems: string[] = [];
   const mine = rows.filter((r) => r.workspace_id === lane.ws);
   const d = (r: Row) => (r.detail === null ? {} : (JSON.parse(r.detail) as Record<string, unknown>));
-  const accepted = lane.edits.filter((e) => e.accepted).map((e) => e.at);
+  // An admin's disable during a removal does not stop it (round 7, P2): that removal finishing is its own cycle's, so
+  // such a disable is no boundary for (1).
+  const accepted = lane.edits.filter((e) => e.accepted && !e.removing).map((e) => e.at);
   const clockEdits = lane.edits.filter((e) => e.accepted && e.clockChanged).map((e) => e.at);
   const offOrHeld = lane.edits.filter((e) => e.offOrHeld).map((e) => e.at);
   const lastBefore = (list: number[], t: number) => Math.max(Number.NEGATIVE_INFINITY, ...list.filter((x) => x < t));
@@ -428,10 +503,13 @@ function check(lane: Lane, rows: Row[], end: { row: Awaited<ReturnType<typeof ro
     const removed = removals.some((r) => r >= w.at && r <= by);
     const changed = clockEdits.some((t) => t > w.at && t <= by);
     const restarted = restarts.some((t) => t > w.at && t <= by);
-    if (!removed && !changed && !restarted) problems.push(`(3) last warning on ${isoDay(w.at)} with no removal by the third sweep after it, no edit that changed the clock and no restart`);
+    // A removal started in time and then held (an export still streaming) is no broken promise: it waits, removing nothing.
+    const started = mine.some((r) => r.event === "billing_removal_started" && r.at >= w.at && r.at <= by);
+    if (!removed && !changed && !restarted && !started) problems.push(`(3) last warning on ${isoDay(w.at)} with no removal by the third sweep after it, no edit that changed the clock and no restart`);
   }
   // (7) No admin edit is accepted while a removal is under way (round 6, M5d): each answers 409.
-  for (const e of lane.edits) if (e.removing && e.accepted) problems.push(`(7) ${e.edit} accepted on ${isoDay(e.at)} while a removal was under way`);
+  // An admin's disable is the one exception: allowed during a removal, it keeps the account disabled after it.
+  for (const e of lane.edits) if (e.removing && e.accepted && e.edit !== "disable") problems.push(`(7) ${e.edit} accepted on ${isoDay(e.at)} while a removal was under way`);
   // (4)
   for (let i = 1; i < removals.length; i++) {
     if (!lane.writable.some((t) => t > removals[i - 1]! && t < removals[i]!)) problems.push(`(4) a second content removal on ${isoDay(removals[i]!)} without the workspace writable since ${isoDay(removals[i - 1]!)}`);
@@ -442,9 +520,13 @@ function check(lane: Lane, rows: Row[], end: { row: Awaited<ReturnType<typeof ro
   if (r === null) endCase = "gone";
   else if (r.status_user !== "active") {
     endCase = "disabled";
-    const since = lastBefore(lane.edits.filter((e) => e.accepted && e.edit === "disable").map((e) => e.at), Number.POSITIVE_INFINITY);
+    const disables = lane.edits.filter((e) => e.accepted && e.edit === "disable");
+    const last = disables[disables.length - 1];
+    const since = last?.at ?? Number.NEGATIVE_INFINITY;
+    // Disabled during a removal: that removal finishes, and nothing more is sent or removed after it.
+    const finishing = last?.removing === true;
     if (since === Number.NEGATIVE_INFINITY) problems.push(`(5) not active at the end, never disabled`);
-    if (warnings.some((w) => w.at > since) || removals.some((t) => t > since) || deleted.some((t) => t > since)) problems.push(`(5) a warning or removal after the account was disabled on ${isoDay(since)}`);
+    else if (warnings.some((w) => w.at > since) || (!finishing && removals.some((t) => t > since)) || deleted.some((t) => t > since)) problems.push(`(5) a warning or removal after the account was disabled on ${isoDay(since)}`);
   } else if (r.removing === 1) {
     endCase = "removing";
     problems.push(`(5) a removal still under way at the end`);
@@ -492,11 +574,18 @@ async function walkState(state: State, depth: number, gap = 0): Promise<{ paths:
   const start = await setUp(s, lanes, state);
   // The stored trial end of each lane, from the start and after each edit, for the mails' truth (round 6, M3).
   const noteTrialEnd = async (lane: Lane) => {
-    const r = await rowOf(s.deps, lane.ws);
-    lane.trialEnds.push({ at: s.now(), end: r === null ? null : trialEndOf(r as BillingRow) });
+    const r = (await rowOf(s.deps, lane.ws)) as (BillingRow & { granted_plan?: string | null; granted_until?: number | null }) | null;
+    lane.trialEnds.push({
+      at: s.now(),
+      end: r === null ? null : trialEndOf(r),
+      status: r?.status ?? null,
+      subEnd: r === null ? null : (r.ended_at ?? r.cancel_at ?? r.period_end ?? null),
+      grantEnd: typeof r?.granted_until === "number" ? r.granted_until : null,
+      granted: typeof r?.granted_plan === "string",
+    });
   };
   for (const lane of lanes) await noteTrialEnd(lane);
-  const h = (await sessionOf(s.deps, s.admin.userId)).headers;
+  let h = (await sessionOf(s.deps, s.admin.userId)).headers;
   const { billingSweep } = await import("../src/billing-sweep.ts");
   // Each lane's edits on its schedule's days, at noon; the sweep each morning between.
   let refused = 0;
@@ -506,11 +595,18 @@ async function walkState(state: State, depth: number, gap = 0): Promise<{ paths:
   for (let day = 1; t <= endAt; day++) {
     s.at(t);
     if (sweepsOn(day, gap)) {
-      await billingSweep(s.deps, state === "dormant_started" && day <= HELD_THROUGH ? { ...sweepOpts, exportInProgress: async () => true } : sweepOpts);
+      // A content removal's export hold lasts a day unless the download is still streaming (src/export.ts): each lane's
+      // running marker (count 2, its bucket) is written fresh before each sweep of the held days.
+      if (state === "content_removing" && day <= HELD_THROUGH) {
+        for (const lane of lanes) await s.deps.db.run("INSERT INTO rate_counter (bucket, key, window_start, count) VALUES (?, ?, ?, 2) ON CONFLICT DO NOTHING", [EXPORT_RUNNING_BUCKET, await workspaceKey(lane.ws), s.now()]);
+      }
+      await billingSweep(s.deps, (state === "dormant_started" || state === "content_removing") && day <= HELD_THROUGH ? { ...sweepOpts, exportInProgress: async () => true } : sweepOpts);
       sweeps.push(t);
     }
     if (lanes.some((l) => (SCHEDULES[l.schedule] as readonly number[]).includes(day))) {
       s.at(t + 9 * 3_600_000);
+      // A fresh admin session each edit day: one idle more than 30 days ends, as it does for a person (round 7, P2).
+      h = (await sessionOf(s.deps, s.admin.userId)).headers;
       for (const lane of lanes) {
         const k = (SCHEDULES[lane.schedule] as readonly number[]).indexOf(day);
         const edit = k === -1 ? undefined : lane.seq[k];
@@ -536,12 +632,12 @@ async function walkState(state: State, depth: number, gap = 0): Promise<{ paths:
     // Daily for 200 days, then every 5 days: late sweeps only move a removal later.
     t += day < 200 ? DAY : 5 * DAY;
   }
-  const rows = await s.deps.db.all<Row>("SELECT event, at, detail, workspace_id FROM audit WHERE event IN ('billing_warning_sent', 'billing_content_removed', 'account_deleted', 'warning_cycle_restarted') ORDER BY at, id");
+  const rows = await s.deps.db.all<Row>("SELECT event, at, detail, workspace_id FROM audit WHERE event IN ('billing_warning_sent', 'billing_content_removed', 'account_deleted', 'warning_cycle_restarted', 'billing_removal_started') ORDER BY at, id");
   const problems: string[] = [];
   const ends: Record<EndCase, number> = { gone: 0, disabled: 0, removing: 0, allowance: 0, checked: 0 };
   for (const lane of lanes) {
     const c = check(lane, rows, { row: await rowOf(s.deps, lane.ws), now: s.now() }, sweeps);
-    c.problems.push(...mailTruth(lane, rows, s.mail.sent.filter((m) => m.to === lane.email)));
+    c.problems.push(...mailTruth(lane, rows, s.mail.sent.filter((m) => m.to === lane.email)), ...notTooSoon(lane, rows));
     ends[c.endCase] += 1;
     for (const p of c.problems) problems.push(`${state}${gap === 0 ? "" : ` gap ${gap}`} ${lane.schedule} [${lane.seq.join(", ")}]: ${p}`);
   }
@@ -563,6 +659,17 @@ const NEVER_ACCEPTED: Partial<Record<State, Partial<Record<Edit, string>>>> = {
   ended_removed: NOT_ON_TRIAL,
   grant_ended_30_7_sent: NOT_ON_TRIAL,
   dormant_started: Object.fromEntries(EDITS.map((e) => [e, REMOVING])),
+  paused_allowance: { trial_end: "a paused subscription is on record: a trial end is set only on a workspace with no subscription that counts (not_on_trial)" },
+  // In sequences of two only (round 7, P2): a third edit can give what the second then changes.
+  ...(DEPTH === 2
+    ? {
+        incomplete_allowance: { take_back: "the allowance makes it exempt, so a free plan is refused, and in two edits there is never one to take back" },
+        content_removing: {
+          take_back: "every edit answers 409 while the removal is under way, so after it, in two edits, no free plan was given to take back",
+          allowance_clear: "every edit answers 409 while the removal is under way, so after it, in two edits, no allowance was set to clear",
+        },
+      }
+    : {}),
 };
 
 describe("every order of the admin's edits keeps the removal clocks' promises (rework round 3 E5, round 4 G2, round 5 J3)", () => {

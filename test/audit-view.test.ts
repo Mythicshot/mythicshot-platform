@@ -637,8 +637,11 @@ describe("rework round 1: the edits' rows and refusals", () => {
     expect(written.size).toBeGreaterThan(60);
     for (const e of written) expect(Object.hasOwn(ACTOR_OF_EVENT, e), e).toBe(true);
     expect(Object.keys(ACTOR_OF_EVENT).sort()).toEqual([...AUDIT_EVENTS].sort());
-    // Each event recorded under no account: its kind from the table, never one that names nobody.
-    const expected = (e: string) => ({ server: "server", mail: "server", visitor: "visitor", provider: "provider", account: "server" })[(ACTOR_OF_EVENT as Record<string, string>)[e]!]!;
+    // Each event recorded under no account, as written down here by hand, apart from the table (rework round 7, Q8): a
+    // signed-out person's three, the payment provider's eight, and the site for every other one; never one that names nobody.
+    const VISITOR = ["viewer_link_sent", "viewer_signin", "signin_link_sent"];
+    const PROVIDER = ["billing_changed", "billing_checkout_mismatch", "billing_checkout_unmatched", "billing_checkout_paid_unlinked", "billing_second_subscription", "billing_unlinked_subscription", "billing_payment_failed", "billing_risk"];
+    const expected = (e: string) => (VISITOR.includes(e) ? "visitor" : PROVIDER.includes(e) ? "provider" : "server");
     let i = 0;
     for (const event of AUDIT_EVENTS) {
       i += 1;

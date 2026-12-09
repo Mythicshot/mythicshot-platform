@@ -224,8 +224,20 @@ const SERVER_ACTOR_ID = "usr_000000000000000000000000";
  * id). `p` is the table's alias with its dot ("a.") or "" for none. Fixed text: no parameter.
  */
 export function adminActionSql(p: string): string {
-  return `(${p}event IN (${ADMIN_EVENTS_SQL}) AND NOT (coalesce(json_extract(${p}detail, '$.by'), '') = 'billing_sweep' AND coalesce(${p}user_id, '${SERVER_ACTOR_ID}') = '${SERVER_ACTOR_ID}'))`;
+  return (
+    `(${p}event IN (${ADMIN_EVENTS_SQL}) AND NOT (coalesce(json_extract(${p}detail, '$.by'), '') = 'billing_sweep' AND coalesce(${p}user_id, '${SERVER_ACTOR_ID}') = '${SERVER_ACTOR_ID}')` +
+    // Rows an earlier build wrote for the sweep under the all-zero id with no `by` (rework round 7, Q5): the command
+    // line never writes these events, so under that id they are the sweep's, never an operator's.
+    ` AND NOT (${p}event IN (${SWEEP_ONLY_EVENTS_SQL}) AND coalesce(${p}user_id, '') = '${SERVER_ACTOR_ID}'))`
+  );
 }
+
+/**
+ * The admin events the command line never writes (checked against src/node/admin.ts, src/terms.ts and src/jobs.ts):
+ * under the all-zero id they can only be the billing sweep's (rework round 7, Q5).
+ */
+export const SWEEP_ONLY_EVENTS: readonly AuditEvent[] = ["account_deleted", "billing_cancelled_for_deletion", "account_disabled", "account_enabled"];
+const SWEEP_ONLY_EVENTS_SQL = SWEEP_ONLY_EVENTS.map((e) => `'${e}'`).join(", ");
 
 
 /** The mails a `mail_not_sent` row names: each one sent after its answer, which told the person it was on its way. */

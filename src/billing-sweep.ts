@@ -169,8 +169,10 @@ export type SweepSummary = {
   wouldWarn: string[];
   /** Removals finished this run that removed a dormant account completely (the rest removed content). */
   accountsRemoved: number;
-  /** The database is before migration 0047: nothing was sent or removed. */
+  /** The database is before migration 0047, or before 0050 (`migrationNeeded`): nothing was sent or removed. */
   beforeMigration: boolean;
+  /** The migration the database is before, when beforeMigration: "0047" or "0050" (rework round 7, P1). */
+  migrationNeeded: string | null;
   /** Workspaces whose content was removed that the sweep will never remove (KEPT_OFF_CLOCK_SQL), and in a dry run their ids. */
   keptOffClock: number;
   keptOffClockIds: string[];
@@ -365,6 +367,7 @@ function emptySummary(billing: boolean, opts: SweepOptions, publicBucket: boolea
     wouldWarn: [],
     accountsRemoved: 0,
     beforeMigration: false,
+    migrationNeeded: null,
     keptOffClock: 0,
     keptOffClockIds: [],
     cyclesRestarted: 0,
@@ -501,6 +504,17 @@ async function sweepUnderLock(
   } catch (err) {
     if (!isBeforeContentRemoved(err)) throw err;
     s.beforeMigration = true;
+    s.migrationNeeded = "0047";
+    return;
+  }
+  // And migration 0050 (rework round 7, P1): a removal records the day its warnings were for, and each pass checks
+  // them again; on a database before it the sweep would throw at its first removal, so nothing is sent or removed.
+  try {
+    await deps.db.first("SELECT removal_day FROM account_removal LIMIT 0");
+  } catch (err) {
+    if (!isBeforeRemovalDay(err)) throw err;
+    s.beforeMigration = true;
+    s.migrationNeeded = "0050";
     return;
   }
   // With migration 0050 a plan given for free since a mark clears it too; on a database before it, as before (grantedPlanToo).
@@ -921,6 +935,14 @@ async function restartCycle(deps: Deps, ws: string, clock: Clock, plan: { sent: 
 /** What a removal in progress needs re-read before each pass: its billing row and what the start's guard held. */
 type Recheck = BillingRow & { content_removed_at: number | null; site: number; shared: number; user_admin: number | null; late_checkouts: number };
 
+/** True for the error of a database before migration 0050: account_removal has no removal_day (rework round 7, P1). */
+function isBeforeRemovalDay(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if (/(?:^|: )no such column: (?:[a-z_]+\.)?removal_day(?:$|:| at offset )/.test(e.message)) return true;
+  }
+  return false;
+}
+
 /**
  * The re-check before a pass (0.1.62): "go", "hold" (Stripe gave no definite answer: try at the
  * next sweep), or the fixed word of why the removal stops for good: "live" (a live subscription,
@@ -1098,7 +1120,7 @@ export function sweepLines(s: SweepSummary): string[] {
   if (!s.billing) return ["Billing is off on this site, so there is nothing to sweep. Nothing was changed."];
   if (s.alreadyRunning) return ["A billing sweep is already running. Nothing was done."];
   // UNAPPROVED wording (this line, and the dry run's three groups and the line of accounts removed below)
-  if (s.beforeMigration) return ["The database is before migration 0047, so no warning was sent and nothing was removed. Run the migrations."];
+  if (s.beforeMigration) return [`The database is before migration ${s.migrationNeeded ?? "0047"}, so no warning was sent and nothing was removed. Run the migrations.`];
   const lines = [
     s.dryRun ? "Dry run: nothing was sent, changed or removed." : "Billing sweep done.",
     `Workspaces looked at: ${s.checked}.`,
